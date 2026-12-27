@@ -458,11 +458,21 @@ $ amq list --help
 Usage:
   amq list --me <agent> [--session <name>] [--new | --cur] [options]
 
+List messages without claiming them.
+
+--include-body reads the full text of the messages that remain after the filters, --offset
+and --limit. JSON items get a "body" string; text output shows the body under its row.
+The messages stay where they are and no receipt is written; use amq read or amq drain to
+claim them. A message that another reader claims during the listing is left out. A message
+whose body cannot be read is left out with a warning.
+
 Options:
   -cur
         List messages in inbox/cur
   -from string
         Filter by sender handle
+  -include-body
+        Show the message bodies of the listed page (read-only: claims nothing, writes no receipt)
   -json
         Emit JSON output
   -kind string
