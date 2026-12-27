@@ -69,7 +69,8 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 	}
 	resources, err := b.liveResources(ctx, name)
 	if err != nil {
-		// A window of the user keeps the bound session open after its last agent.
+		// The session is there without its layout, for example with only a window of
+		// the user. endedPrograms can still prove the end of each bound pane.
 		return InspectResult{Status: InspectUnknown, Evidence: err.Error(), ActionRequired: true, tmuxPanesDiffer: true}, nil
 	}
 	want := withoutTmuxEpoch(binding.Resources.Resources)
