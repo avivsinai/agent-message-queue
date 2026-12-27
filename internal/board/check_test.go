@@ -1488,6 +1488,45 @@ func TestCheckSeatSilentOnWork(t *testing.T) {
 	}
 }
 
+// Regression #3007: a check rebuilt the identical owner command for each
+// silent request. Compare the same check with and without eligible roots to
+// isolate the cost of adding advice from the cost of the notices themselves.
+func TestSilentRowsShareBulkWithdrawal(t *testing.T) {
+	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	old := now.Add(-2 * cfg.LivenessWindow)
+	owner := Participant{Handle: "builder"}
+	st := Station{Handle: owner.Handle, State: StationWorking, Counted: true, Eligible: 1, eligibleArrived: old, Wake: StationWake{Live: true}}
+	const rows = 128
+	m := Model{Generation: 1, PublishedAt: now, Stations: []Station{st}}
+	for i := range rows {
+		key := fmt.Sprintf("request-%d", i)
+		m.openWork = append(m.openWork, openWorkAsk{Key: key, Thread: key, Owner: owner, Requester: "lead", Kind: "todo", Opened: old})
+	}
+	measure := func(root string) float64 {
+		for i := range m.openWork {
+			m.openWork[i].root = root
+		}
+		var problems []Problem
+		var err error
+		allocs := testing.AllocsPerRun(3, func() { problems, err = Check(m, cfg, now) })
+		if err != nil || len(problems) != rows {
+			t.Fatalf("got %d problems, want %d: %v", len(problems), rows, err)
+		}
+		for _, p := range problems {
+			if p.Kind != ProblemSeatSilentOnWork || strings.Contains(p.fix, "--all-requesters") != (root != "") {
+				t.Fatalf("unexpected %s advice for %s: %q", p.Kind, p.Request, p.fix)
+			}
+		}
+		return allocs
+	}
+	without := measure("")
+	// Allow a new text string per row and space for indexing and one command.
+	if extra := measure(t.TempDir()) - without; extra > 4*rows {
+		t.Fatalf("bulk advice added %.0f allocations for %d rows", extra, rows)
+	}
+}
+
 // agent-message-queue-noly (defect 3): a multi-recipient request opens one
 // obligation per addressee under the same message key; seat_silent_on_work
 // must print the withdrawal command for the silent seat, not an earlier

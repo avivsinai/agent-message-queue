@@ -335,6 +335,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			idleLabels = append(idleLabels, seat)
 		}
 	}
+	var withdrawals map[Participant]*seatWithdrawals
+	identities := newProjectIdentityCache()
 	for _, st := range m.Stations {
 		seat := st.Handle
 		if st.HandleSessions == 0 && st.Session != "" {
@@ -416,9 +418,12 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			}
 		}
 		for _, silent := range checkSeatSilentOnWork(m, st, seat, dialogSeat, cards, cfg, now) {
-			if suffix, fix := ownerWithdrawalAction(silent.Request, st, m.openWork); fix != "" {
-				silent.words, silent.fix, silent.manual = silent.Text, fix, withdrawWords
-				silent.Text += suffix
+			if silent.Request != "" {
+				if withdrawals == nil {
+					withdrawals = indexWithdrawals(m.openWork)
+				}
+				owner := Participant{Session: st.Session, Handle: st.Handle}
+				withdrawals[owner].advise(&silent, identities)
 			}
 			if silent.CardID != "" && silent.Request == "" {
 				if added := add(st, ProblemSeatSilentOnWork, silent.CardID, silent.Text); added != nil {
@@ -992,36 +997,62 @@ func overdueAge(d time.Duration) string {
 // needs the owner's reason, so the page does not copy it.
 const withdrawWords = "You can withdraw the request in the terminal. It needs your reason."
 
-// ownerWithdrawalAction copies the command for the permitted project owner.
-// Silence selects the advice only; the withdrawal itself is named for the
-// original requester and bound to the silent seat on multi-recipient requests.
-// Three or more silent asks select the dry-run-first, all-requester withdrawal.
-// The board does not infer that the seat is dead or run any obligation action
-// on its own.
-func ownerWithdrawalAction(key string, st Station, asks []openWorkAsk) (suffix, command string) {
-	if key == "" {
-		return "", ""
-	}
-	count := 0
-	var selected *openWorkAsk
+type seatWithdrawals struct {
+	count int
+	byKey map[string]*openWorkAsk
+	bulk  map[string]string
+}
+
+// One opener can have several recipients. Index by recipient first and
+// count every eligible obligation, including those without a silence row.
+func indexWithdrawals(asks []openWorkAsk) map[Participant]*seatWithdrawals {
+	seats := make(map[Participant]*seatWithdrawals)
 	for i := range asks {
 		ask := &asks[i]
-		if participantMatchesSeat(ask.Owner, st) && ask.Thread != "" && ask.Requester != "" && filepath.IsAbs(ask.root) && !hasControl(ask.root) {
-			count++
-			if ask.Key == key {
-				selected = ask
-			}
+		if ask.Owner.Project != "" || ask.Thread == "" || ask.Requester == "" || !filepath.IsAbs(ask.root) || hasControl(ask.root) {
+			continue
 		}
+		seat := seats[ask.Owner]
+		if seat == nil {
+			seat = &seatWithdrawals{byKey: make(map[string]*openWorkAsk)}
+			seats[ask.Owner] = seat
+		}
+		seat.count++
+		seat.byKey[ask.Key] = ask
 	}
-	if selected == nil {
-		return "", ""
+	return seats
+}
+
+// Silence selects copy-only advice. A bulk command belongs to one seat
+// and root for this check only. The next check revalidates the root.
+func (seat *seatWithdrawals) advise(p *Problem, identities projectIdentityCache) {
+	if seat == nil {
+		return
 	}
-	if count >= 3 {
-		command = projectCommand(selected.root, selected.Owner.Session, reservedHuman, []string{"amq", "thread", "settle", "--me", "user", "--owed-by", selected.Owner.Handle, "--all-requesters", "--reason", "<reason>"})
-		return "; withdraw all (owner): " + command + " (dry run; append --yes to write)", command
+	ask := seat.byKey[p.Request]
+	if ask == nil {
+		return
 	}
-	command = projectCommand(selected.root, selected.Owner.Session, reservedHuman, []string{"amq", "thread", "settle", "--me", "user", "--requester", selected.Requester, "--thread", selected.Thread, "--owed-by", selected.Owner.Handle, "--older-than", "0", "--reason", "<reason>"})
-	return "; withdraw (owner): " + command + " (" + projectFolderHint + ")", command
+	p.words, p.manual = p.Text, withdrawWords
+	if seat.count >= 3 {
+		p.fix = seat.bulk[ask.root]
+		if p.fix == "" {
+			if seat.bulk == nil {
+				seat.bulk = make(map[string]string)
+			}
+			p.fix = projectCommandCached(identities, ask.root, ask.Owner.Session, reservedHuman, []string{
+				"amq", "thread", "settle", "--me", "user", "--owed-by", ask.Owner.Handle, "--all-requesters", "--reason", "<reason>",
+			})
+			seat.bulk[ask.root] = p.fix
+		}
+		p.Text += "; withdraw all (owner): " + p.fix + " (dry run; append --yes to write)"
+		return
+	}
+	p.fix = projectCommandCached(identities, ask.root, ask.Owner.Session, reservedHuman, []string{
+		"amq", "thread", "settle", "--me", "user", "--requester", ask.Requester, "--thread", ask.Thread,
+		"--owed-by", ask.Owner.Handle, "--older-than", "0", "--reason", "<reason>",
+	})
+	p.Text += "; withdraw (owner): " + p.fix + " (" + projectFolderHint + ")"
 }
 
 func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards map[string]*Card, cfg Config, now time.Time) []Problem {
