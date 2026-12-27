@@ -359,6 +359,7 @@ func teamPlacementCases(t *testing.T) []teamPlacementCase {
 		if err != nil {
 			t.Fatalf("%s plan: %v", launcher, err)
 		}
+		plan.Launcher = launcher // teamSetupPreflight fills it in production
 		prepare, err := teamPrepareRequest(plan, fixture.store, fixture.env)
 		if err != nil {
 			t.Fatalf("%s request: %v", launcher, err)
@@ -368,18 +369,20 @@ func teamPlacementCases(t *testing.T) []teamPlacementCase {
 	return cases
 }
 
+// teamPlacementWant is where each managed launcher places a new team.
+var teamPlacementWant = map[string]internallaunch.Placement{
+	internallaunch.LauncherTMux:    {Target: internallaunch.PlacementTargetSession, Layout: internallaunch.PlacementLayoutMain},
+	internallaunch.LauncherGhostty: {Target: internallaunch.PlacementTargetNewWindow, Layout: internallaunch.PlacementLayoutMain},
+	internallaunch.LauncherCMux:    {Target: internallaunch.PlacementTargetCurrentWindow, Layout: internallaunch.PlacementLayoutColumns},
+	internallaunch.LauncherRex:     {Target: internallaunch.PlacementTargetNewWindow, Layout: internallaunch.PlacementLayoutMain},
+}
+
 func TestTeamPrepareRequestPlacesOnEveryManagedLauncher(t *testing.T) {
-	// Regression: team creation asked every launcher for a tmux session, so
+	// Team creation asked every launcher for a tmux session, so
 	// `amq team new --launcher ghostty` (and cmux and rex) stopped at the
 	// preview with placement_unsupported.
-	want := map[string]internallaunch.Placement{
-		internallaunch.LauncherTMux:    {Target: internallaunch.PlacementTargetSession, Layout: internallaunch.PlacementLayoutMain},
-		internallaunch.LauncherGhostty: {Target: internallaunch.PlacementTargetNewWindow, Layout: internallaunch.PlacementLayoutMain},
-		internallaunch.LauncherCMux:    {Target: internallaunch.PlacementTargetCurrentWindow, Layout: internallaunch.PlacementLayoutColumns},
-		internallaunch.LauncherRex:     {Target: internallaunch.PlacementTargetNewWindow, Layout: internallaunch.PlacementLayoutMain},
-	}
 	for _, c := range teamPlacementCases(t) {
-		launcher, placement := c.launcher, c.request.Placement
+		launcher, placement, want := c.launcher, c.request.Placement, teamPlacementWant[c.launcher]
 		if placement == nil {
 			t.Fatalf("%s request has no placement", launcher)
 		}
@@ -387,24 +390,58 @@ func TestTeamPrepareRequestPlacesOnEveryManagedLauncher(t *testing.T) {
 		// which is unexported, so the public fields are copied here by hand.
 		resolved, err := internallaunch.ResolvePlacement(launcher, &internallaunch.Placement{Target: string(placement.Target),
 			Layout: string(placement.Layout), StaggerMS: placement.StaggerMS, LauncherPane: placement.LauncherPane})
-		if err != nil || !resolved.Supported || resolved.Effective.Target != want[launcher].Target || resolved.Effective.Layout != want[launcher].Layout {
-			t.Errorf("%s: requested %+v resolves to %+v (reason %q, err %v), want supported %+v", launcher, *placement, resolved.Effective, resolved.ReasonCode, err, want[launcher])
+		if err != nil || !resolved.Supported || resolved.Effective.Target != want.Target || resolved.Effective.Layout != want.Layout {
+			t.Errorf("%s: requested %+v resolves to %+v (reason %q, err %v), want supported %+v", launcher, *placement, resolved.Effective, resolved.ReasonCode, err, want)
 		}
 	}
 }
 
 func TestTeamPrepareRequestPlacesLikeTheTeamDeclaration(t *testing.T) {
-	// Regression: the create request pinned target "session" while the team
-	// declaration leaves the target to the launcher, so team creation and a
-	// later amq launch of the same team asked for different placements.
+	// The create request pinned target "session" while the team declaration
+	// leaves the target to the launcher, so team creation and a later
+	// amq launch of the same team asked for different placements.
 	for _, c := range teamPlacementCases(t) {
-		fleet, _, err := teamFleetSchema2(c.plan.Request, c.plan.Repository)
+		fleet, _, err := teamFleet(c.plan.Request, c.plan.Repository)
 		if err != nil {
 			t.Fatalf("%s fleet: %v", c.launcher, err)
 		}
 		placement := c.request.Placement
 		if placement == nil || string(placement.Target) != fleet.Layout.Target || placement.Layout != launchapi.PlacementMain || fleet.Layout.Type != internallaunch.LayoutMain {
 			t.Errorf("%s: request placement %+v, declaration layout %+v; want the declaration target with layout main", c.launcher, placement, fleet.Layout)
+		}
+	}
+}
+
+func TestTeamPreparePreviewPlacesOnEveryManagedLauncher(t *testing.T) {
+	// The real launch Prepare resolves the team placement for each managed
+	// launcher. Each launcher program here is a fake that reports itself
+	// unavailable, so no terminal or Ghostty window can open; Prepare still
+	// resolves the placement, and only the placement is checked.
+	fakeBin := t.TempDir()
+	scripts := map[string]string{
+		"claude":    "#!/bin/sh\necho '2.1.233 (Claude Code)'\n",
+		"tmux":      "#!/bin/sh\nif [ \"$1\" = -V ]; then echo 'tmux 3.5a'; exit 0; fi\nexit 1\n",
+		"osascript": "#!/bin/sh\nexit 1\n",
+		"cmux":      "#!/bin/sh\nexit 1\n",
+		"rex":       "#!/bin/sh\nexit 1\n",
+	}
+	for name, script := range scripts {
+		if err := os.WriteFile(filepath.Join(fakeBin, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+"/usr/bin:/bin")
+	for _, name := range []string{"CMUX_BUNDLED_CLI_PATH", "REX_BIN_DIR", "TMUX"} {
+		t.Setenv(name, "")
+	}
+	for _, c := range teamPlacementCases(t) {
+		prepared, err := launchapi.Prepare(t.Context(), c.request)
+		if err != nil {
+			t.Fatalf("%s prepare: %v", c.launcher, err)
+		}
+		got, want := prepared.Preview.Placement, teamPlacementWant[c.launcher]
+		if got == nil || !got.Supported || string(got.Effective.Target) != want.Target || string(got.Effective.Layout) != want.Layout {
+			t.Errorf("%s: prepared placement %+v (outcome %q, reason %q), want supported %s/%s", c.launcher, got, prepared.Outcome, prepared.Reason, want.Target, want.Layout)
 		}
 	}
 }
