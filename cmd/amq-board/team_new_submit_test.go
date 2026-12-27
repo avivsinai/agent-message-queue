@@ -19,6 +19,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -516,7 +517,7 @@ func TestTeamNewPreviewFromHubFolderNamesThePublishedCoordinator(t *testing.T) {
 		{"coord", "\nNo coordinator is published; the lead brief has no upward relay command.\n"},
 	} {
 		t.Run(test.role, func(t *testing.T) {
-			publishHubCoordinatorSeat(t, enterHubQueueForTest(t), test.role)
+			publishHubCoordinatorSeat(t, enterHubQueueForTest(t), "office", test.role)
 			var output bytes.Buffer
 			options := teamNewOptions{dryRun: true, repo: "alpha", coders: -1, mission: teamNewDefaultMission}
 			if err := runTeamNewWithHooks(options, strings.NewReader(""), &output, resolveTeamNewPreviewContext, quietTeamNewHooks(t)); err != nil {
@@ -532,22 +533,24 @@ func TestTeamNewPreviewFromHubFolderNamesThePublishedCoordinator(t *testing.T) {
 // The preview showed a coordinator, but Enter planned again from the live
 // roster, and the trust facts did not cover the route. A coordinator that
 // quit while the owner read the preview gave a team with no upward relay.
-// The same coordinator, published again, does not stop creation.
+// A coordinator that moves to another session changes the route too. The
+// same coordinator, published again, does not stop creation.
 func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
 	for _, test := range []struct {
-		role, refusal string
-		applies       int
+		name, session, role, refusal string
+		applies                      int
 	}{
-		{role: "coord", refusal: "coordinator route changed"},
-		{role: "coordinator", applies: 1},
+		{name: "role", session: "office", role: "coord", refusal: "coordinator route changed"},
+		{name: "session", session: "desk", role: "coordinator", refusal: "coordinator route changed"},
+		{name: "unchanged", session: "office", role: "coordinator", applies: 1},
 	} {
-		t.Run(test.role, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			newTeamNewCommandFixture(t, "claude", "claude")
 			hubStore := enterHubQueueForTest(t)
-			publishHubCoordinatorSeat(t, hubStore, "coordinator")
+			publishHubCoordinatorSeat(t, hubStore, "office", "coordinator")
 			hooks := quietTeamNewHooks(t)
 			hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) {
-				publishHubCoordinatorSeat(t, hubStore, test.role)
+				publishHubCoordinatorSeat(t, hubStore, test.session, test.role)
 				return true, nil
 			}
 			applyCalls := 0
@@ -585,26 +588,33 @@ func enterHubQueueForTest(t *testing.T) board.Store {
 	return store
 }
 
-// publishHubCoordinatorSeat publishes the launched seat "coordinator" of the
-// hub session "office" with role, through the AMQ source reader and the board
-// store, as amq-board sync does.
-func publishHubCoordinatorSeat(t *testing.T, store board.Store, role string) {
+// publishHubCoordinatorSeat publishes the launched seat "coordinator" with
+// role in one hub session, through the AMQ source reader and the board store,
+// as amq-board sync does.
+func publishHubCoordinatorSeat(t *testing.T, store board.Store, session, role string) {
 	t.Helper()
 	now := time.Now()
 	identity := agentidentity.New("coordinator", "claude", "", now)
 	identity.Launch = &agentidentity.LaunchFacts{Role: role}
+	// An amq who agent row embeds the seat registration in the same way.
+	seat := struct {
+		Handle         string `json:"handle"`
+		Active         bool   `json:"active"`
+		PresenceSource string `json:"presence_source"`
+		roster.RegistrationJSON
+	}{"coordinator", true, "notifier_live", roster.Registration{Handle: "coordinator", Status: roster.Observed, Identity: &identity}.JSON()}
 	env := boardContext{Root: store.BaseRoot, RootID: store.BaseRootID, BaseRoot: store.BaseRoot, BaseRootID: store.BaseRootID, Project: "hub", Me: "user"}
-	session := mustTeamProofJSON(t, filepath.Join(store.BaseRoot, "office"))
+	name, path := mustTeamProofJSON(t, session), mustTeamProofJSON(t, filepath.Join(store.BaseRoot, session))
 	result := source.BuildAMQ(source.AMQCapture{
 		Env:         mustTeamProofJSON(t, env),
-		SessionList: fmt.Appendf(nil, `{"sessions":[{"name":"office","path":%s,"kind":"canonical","agents":["coordinator","user"]}]}`, session),
-		Who:         fmt.Appendf(nil, `[{"name":"office","agents":[{"handle":"coordinator","active":true,"presence_source":"notifier_live","identity":%s}]}]`, mustTeamProofJSON(t, identity)),
-		Doctor:      map[string][]byte{"office": []byte(`{"ops":{"agents":[{"handle":"coordinator","unread_count":0,"presence_status":"active","presence_source":"notifier_live"}]}}`)},
+		SessionList: fmt.Appendf(nil, `{"sessions":[{"name":%s,"path":%s,"kind":"canonical","agents":["coordinator","user"]}]}`, name, path),
+		Who:         fmt.Appendf(nil, `[{"name":%s,"agents":[%s]}]`, name, mustTeamProofJSON(t, seat)),
+		Doctor:      map[string][]byte{session: []byte(`{"ops":{"agents":[{"handle":"coordinator","unread_count":0,"presence_status":"active","presence_source":"notifier_live"}]}}`)},
 		ThreadOpen:  []byte(`{"schema":"amq/thread-open/v1","items":[]}`),
 		ObservedAt:  now,
 	})
 	read := slices.ContainsFunc(result.Roster, func(entry board.RosterEntry) bool {
-		return entry.Session == "office" && entry.Handle == "coordinator" && entry.Role == role
+		return entry.Session == session && entry.Handle == "coordinator" && entry.Role == role
 	})
 	if result.Status != board.StatusOK || !read {
 		t.Fatalf("hub seat did not read: %+v", result)
