@@ -167,9 +167,12 @@ func TestInstructionListMineFindsAndPromotesOwnCapture(t *testing.T) {
 func TestInstructionListMineTakesIdentityOnlyFromThePin(t *testing.T) {
 	q := newMineQueue(t)
 	q.pinSeat(t, "lead")
-	for _, args := range [][]string{{"--me", "peer"}, {"--root", q.base}, {"--session", "team"}, {"--state", "open"}, {"--ignore-session-pin"}} {
+	// Review finding: PR #3008 review: --strict was accepted and did nothing, and
+	// --include-deviations failed with a message about --state open.
+	for _, args := range [][]string{{"--me", "peer"}, {"--root", q.base}, {"--session", "team"}, {"--state", "open"},
+		{"--ignore-session-pin"}, {"--include-deviations"}, {"--strict"}} {
 		_, stdout, err := listMine(t, args...)
-		if err == nil || GetExitCode(err) != ExitUsage || stdout != "" {
+		if err == nil || GetExitCode(err) != ExitUsage || stdout != "" || !strings.Contains(err.Error(), "takes no "+args[0]) {
 			t.Fatalf("list --mine %v = %q, %v", args, stdout, err)
 		}
 	}

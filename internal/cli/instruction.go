@@ -153,9 +153,9 @@ func runInstructionList(args []string) error {
 		"",
 		"amq instruction list --mine --json runs in a pinned agent seat. It lists only the captures of this",
 		"seat in its own queue, with their lifecycle and alias, so the seat can promote them. It takes no",
-		"--me, --root, --session, --ignore-session-pin or --state. It prints {\"records\": [...],",
-		"\"unattributed\": N}: N counts owner records with an error and no readable capture, with no ID",
-		"or words. The owner terminal sees them with amq instruction list --json.")
+		"--me, --root, --session, --ignore-session-pin, --state, --include-deviations or --strict. It prints",
+		"{\"records\": [...], \"unattributed\": N}: N counts owner records with an error and no readable",
+		"capture, with no ID or words. The owner terminal sees them with amq instruction list --json.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
 	if err != nil || handled {
 		return err
@@ -166,14 +166,14 @@ func runInstructionList(args []string) error {
 	if !common.JSON {
 		return UsageError("instruction list requires --json")
 	}
+	if *mineFlag {
+		return listMyCaptures(fs, common)
+	}
 	if *stateFlag != "" && *stateFlag != instruction.StateOpen {
 		return UsageError("instruction list --state supports only open")
 	}
 	if *includeDeviationsFlag && *stateFlag != instruction.StateOpen {
 		return UsageError("instruction list --include-deviations requires --state open")
-	}
-	if *mineFlag {
-		return listMyCaptures(fs, common)
 	}
 	if err := ownerInstructionFlags(common); err != nil {
 		return err
@@ -313,7 +313,7 @@ func runInstructionShow(args []string) error {
 // never dropped silently and never shown: it may belong to another seat, and
 // an unknown future capture type must not block this seat's list.
 func listMyCaptures(fs *flag.FlagSet, common *commonFlags) error {
-	for _, name := range []string{"me", "root", "session", "ignore-session-pin", "state"} {
+	for _, name := range []string{"me", "root", "session", "ignore-session-pin", "state", "include-deviations", "strict"} {
 		if flagWasVisited(fs, name) {
 			return UsageError("instruction list --mine takes no --%s: it reads only this pinned seat's queue", name)
 		}
