@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 func runTeamCaptured(t *testing.T, args ...string) (code int, stdout, stderr string) {
@@ -23,11 +24,22 @@ func runTeamCaptured(t *testing.T, args ...string) (code int, stdout, stderr str
 }
 
 // The owner check refused every team new call from an agent session, so an
-// agent could not see the preview of a team it proposes. Now a coder seat
-// pinned to the session ops gets the preview without the trust token. It
-// changes no file, and every amq child of the board read is marked as a
-// managed session, so a child that would write refuses.
+// agent could not see the preview of a team it proposes. Now a coder pinned to
+// the session ops, as amq env pins it, gets the preview without the trust
+// token. It changes no file, and every amq child of the board read is marked
+// as a managed session, so a child that would write refuses.
 func TestTeamNewAgentPreviewHasNoTokenAndWritesNothing(t *testing.T) {
+	checkTeamNewAgentPreview(t, false)
+}
+
+// A coop seat runs with AMQ_MANAGED_SESSION=1 and both identity pins, as coop
+// exec sets them; its preview works and writes nothing.
+func TestTeamNewAgentPreviewFromACoopSeat(t *testing.T) {
+	checkTeamNewAgentPreview(t, true)
+}
+
+func checkTeamNewAgentPreview(t *testing.T, coopSeat bool) {
+	t.Helper()
 	fixture := newTeamNewCommandFixture(t, "claude", "codex")
 	// The board is made again with this computer's host identity, as
 	// amq-board sync --init makes it, because the preview reads the real board.
@@ -59,6 +71,17 @@ func TestTeamNewAgentPreviewHasNoTokenAndWritesNothing(t *testing.T) {
 	t.Setenv("AM_BASE_ROOT", fixture.base)
 	t.Setenv("AM_SESSION", "ops")
 	t.Setenv("AM_ME", "coder")
+	// amq env and coop exec also pin both tree identities.
+	for name, path := range map[string]string{"AM_ROOT_ID": seat, "AM_BASE_ROOT_ID": fixture.base} {
+		id, err := fsq.StableTreeIdentity(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(name, id)
+	}
+	if coopSeat {
+		t.Setenv(sessionguard.ManagedSessionEnv, "1")
+	}
 	t.Chdir(filepath.Dir(fixture.base))
 	refusal := ownerproof.GuardWrite(seat, "user")
 	if refusal == nil {
@@ -70,7 +93,7 @@ func TestTeamNewAgentPreviewHasNoTokenAndWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	trees := func() []string {
-		return []string{teamNewTestTree(t, fixture.store.Dir), teamNewTestTree(t, fixture.project), teamNewTestTree(t, os.Getenv("HOME"))}
+		return []string{teamNewTestTree(t, fixture.base), teamNewTestTree(t, fixture.project), teamNewTestTree(t, os.Getenv("HOME"))}
 	}
 	before := trees()
 
@@ -96,6 +119,9 @@ func TestTeamNewAgentPreviewHasNoTokenAndWritesNothing(t *testing.T) {
 
 	if after := trees(); !slices.Equal(before, after) {
 		t.Fatalf("agent preview wrote files\nbefore=%v\nafter=%v", before, after)
+	}
+	if coopSeat {
+		return // every amq child inherits the marker from the seat
 	}
 	raw, err := os.ReadFile(calls)
 	if err != nil {
