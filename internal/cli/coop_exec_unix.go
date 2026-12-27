@@ -1041,8 +1041,9 @@ func (c *coopExecRun) execAgent() error {
 	// recorded thread lets amq-remote admit turns on it, and its guard
 	// reads that marker. recordResumedCodexThread records exactly the
 	// thread codexResumeSelection selects, or fails the launch.
-	var recorded bool
-	c.agentArgs, recorded = launchDecision.resumeArgs(c.binaryPath, c.agentArgs, c.managedCodexDaemon)
+	_, selected, unresolved := codexResumeSelection(c.agentArgs)
+	recorded := codex && selected && !unresolved && !embeddedOnly || c.managedCodexDaemon
+	c.agentArgs = launchDecision.resumeArgs(c.binaryPath, c.agentArgs, recorded)
 	// A managed plan carries the identity overrides as its own dynamic
 	// slots, which the launch wrapper fills.
 	if c.managedLaunchNonce == "" {

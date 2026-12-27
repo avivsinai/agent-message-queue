@@ -13,11 +13,11 @@ import (
 
 const resumePinThread = "01a165af-5f6d-7270-bb60-671490b46ea1"
 
-// fakeDaemonCodexForTest is a fake codex whose features list names the
-// daemon, with no daemon socket. Its app-server reads tui.resume_cwd as
-// unset, and as "current" when its arguments carry that override, as
-// Codex's config/read does.
-func fakeDaemonCodexForTest(t *testing.T, config, launchDir string) string {
+// fakeResumeCodexForTest is a fake codex with no daemon socket whose
+// features list turns the daemon on or off. Its app-server reads
+// tui.resume_cwd as unset, and as "current" when its arguments carry that
+// override, as Codex's config/read does.
+func fakeResumeCodexForTest(t *testing.T, config, launchDir string, daemon bool) string {
 	t.Helper()
 	writeCodexConfigForTest(t, config, fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n", launchDir))
 	answer := func(tui string) string {
@@ -28,7 +28,7 @@ func fakeDaemonCodexForTest(t *testing.T, config, launchDir string) string {
 	}
 	unset, current := answer(""), answer(`"resume_cwd":"current"`)
 	script := "#!/bin/sh\n" +
-		"if [ \"$1\" = features ]; then printf 'daemon_auto_start stable true\\nbedrock_setup_wizard stable false\\n'; exit 0; fi\n" +
+		fmt.Sprintf("if [ \"$1\" = features ]; then printf 'daemon_auto_start stable %v\\nbedrock_setup_wizard stable false\\n'; exit 0; fi\n", daemon) +
 		"for a in \"$@\"; do if [ \"$a\" = 'tui.resume_cwd=\"current\"' ]; then exec '" + current + "' \"$@\"; fi; done\n" +
 		"exec '" + unset + "' \"$@\"\n"
 	bin := filepath.Join(t.TempDir(), "codex")
@@ -39,21 +39,24 @@ func fakeDaemonCodexForTest(t *testing.T, config, launchDir string) string {
 }
 
 // resumeLaunchForTest runs the resume part of coop exec for a seat whose
-// wake owns it: the backend decision, then the resume pin.
-func resumeLaunchForTest(t *testing.T, bin string, args []string, wd string) (codexLaunchDecision, []string, bool, string) {
+// wake owns it: the backend decision, then the resume pin. As in coop exec,
+// a seat with a selected thread is recorded on the daemon unless it runs
+// embedded.
+func resumeLaunchForTest(t *testing.T, bin string, args []string, wd string) (codexLaunchDecision, []string, string) {
 	t.Helper()
 	var decision codexLaunchDecision
 	var final []string
-	var recorded bool
-	_, stderr := captureOutput(t, func() error {
+	_, stderr, err := captureEnvOutput(t, func() error {
 		var err error
-		if decision, err = decideCodexResumeLaunch(bin, args, []string{"AM_ME=codex", "AM_ROOT=/q"}, wd, coopNamedChoice{}, true); err != nil {
-			t.Fatal(err)
+		if decision, err = decideCodexResumeLaunch(bin, args, []string{"AM_ME=codex", "AM_ROOT=/q"}, wd, coopNamedChoice{}, true); err == nil {
+			final = decision.resumeArgs(bin, args, !decision.embeddedOnly)
 		}
-		final, recorded = decision.resumeArgs(bin, args, false)
-		return nil
+		return err
 	})
-	return decision, final, recorded, stderr
+	if err != nil {
+		t.Fatal(err)
+	}
+	return decision, final, stderr
 }
 
 // A user report: with the daemon feature on and no daemon socket, the
@@ -64,11 +67,11 @@ func resumeLaunchForTest(t *testing.T, bin string, args []string, wd string) (co
 // and no resume directory hold.
 func TestCodexResumePinComesFromTheSeatsOwnAppServer(t *testing.T) {
 	_, config, launchDir, _ := newCodexProperModeHarness(t)
-	bin := fakeDaemonCodexForTest(t, config, launchDir)
+	bin := fakeResumeCodexForTest(t, config, launchDir, true)
 	args := []string{"resume", resumePinThread, "--yolo"}
-	decision, final, recorded, stderr := resumeLaunchForTest(t, bin, args, launchDir)
-	if !decision.embeddedOnly || recorded || decision.hold && decision.marker.Kind == wakeStartupKindResumeDir {
-		t.Fatalf("decision = %+v, recorded %v; want an embedded seat with no resume directory hold", decision, recorded)
+	decision, final, stderr := resumeLaunchForTest(t, bin, args, launchDir)
+	if !decision.embeddedOnly || decision.hold && decision.marker.Kind == wakeStartupKindResumeDir {
+		t.Fatalf("decision = %+v; want an embedded seat with no resume directory hold", decision)
 	}
 	if want := append([]string{"-c", `tui.resume_cwd="current"`}, args...); !slices.Equal(final, want) {
 		t.Fatalf("resume args = %q, want %q", final, want)
@@ -84,11 +87,11 @@ func TestCodexResumePinComesFromTheSeatsOwnAppServer(t *testing.T) {
 // read.
 func TestCodexDaemonSeatWithNoDaemonAnswerKeepsItsArgs(t *testing.T) {
 	_, config, launchDir, _ := newCodexTrustDialogHarness(t)
-	bin := fakeDaemonCodexForTest(t, config, launchDir)
+	bin := fakeResumeCodexForTest(t, config, launchDir, true)
 	args := []string{"resume", resumePinThread}
-	decision, final, recorded, stderr := resumeLaunchForTest(t, bin, args, launchDir)
-	if decision.embeddedOnly || !recorded || !slices.Equal(final, args) {
-		t.Fatalf("decision = %+v, recorded %v, args %q; want a daemon seat with its own args", decision, recorded, final)
+	decision, final, stderr := resumeLaunchForTest(t, bin, args, launchDir)
+	if decision.embeddedOnly || !slices.Equal(final, args) {
+		t.Fatalf("decision = %+v, args %q; want a daemon seat with its own args", decision, final)
 	}
 	if !strings.Contains(stderr, "codex resume: tui.resume_cwd from the Codex daemon is unknown; no pin") {
 		t.Fatalf("stderr = %q", stderr)
@@ -99,13 +102,46 @@ func TestCodexDaemonSeatWithNoDaemonAnswerKeepsItsArgs(t *testing.T) {
 // read the mode: no pin, and the resume directory hold stays.
 func TestCodexResumeWithAProfileStaysUnpinned(t *testing.T) {
 	_, config, launchDir, _ := newCodexProperModeHarness(t)
-	bin := fakeDaemonCodexForTest(t, config, launchDir)
+	bin := fakeResumeCodexForTest(t, config, launchDir, true)
 	args := []string{"--profile", "work", "resume", resumePinThread}
-	decision, final, _, stderr := resumeLaunchForTest(t, bin, args, launchDir)
+	decision, final, stderr := resumeLaunchForTest(t, bin, args, launchDir)
 	if !decision.hold || decision.marker.Kind != wakeStartupKindResumeDir || !slices.Equal(final, args) {
 		t.Fatalf("decision = %+v, args %q; want the resume directory hold and the args as given", decision, final)
 	}
 	if !strings.Contains(stderr, "codex resume: tui.resume_cwd from this seat's own app-server is unknown; no pin") {
 		t.Fatalf("stderr = %q", stderr)
+	}
+}
+
+// The stderr line names the backend that read the mode. With the daemon
+// feature off, a seat with a selected thread is still recorded, but its own
+// app-server reads the mode, not the daemon.
+func TestCodexResumeLineNamesTheBackendThatAnswered(t *testing.T) {
+	_, config, launchDir, _ := newCodexTrustDialogHarness(t)
+	bin := fakeResumeCodexForTest(t, config, launchDir, false)
+	args := []string{"resume", resumePinThread}
+	decision, final, stderr := resumeLaunchForTest(t, bin, args, launchDir)
+	if want := append([]string{"-C", launchDir}, args...); decision.embeddedOnly || !slices.Equal(final, want) {
+		t.Fatalf("decision = %+v, args %q; want a recorded seat with %q", decision, final, want)
+	}
+	if !strings.Contains(stderr, "codex resume: tui.resume_cwd from this seat's own app-server is unset; pinned -C "+launchDir) {
+		t.Fatalf("stderr = %q", stderr)
+	}
+}
+
+// A fresh launch that naming turns into a resume of the new daemon thread
+// read no resume mode, so it gets no pin and no resume line.
+func TestCodexFreshNamedLaunchPrintsNoResumeLine(t *testing.T) {
+	_, config, launchDir, _ := newCodexTrustDialogHarness(t)
+	bin := fakeResumeCodexForTest(t, config, launchDir, true)
+	named := []string{"resume", resumePinThread, "--yolo"}
+	var final []string
+	_, stderr, err := captureEnvOutput(t, func() error {
+		decision, err := decideCodexResumeLaunch(bin, []string{"--yolo"}, []string{"AM_ME=codex", "AM_ROOT=/q"}, launchDir, coopNamedChoice{}, true)
+		final = decision.resumeArgs(bin, named, true)
+		return err
+	})
+	if err != nil || !slices.Equal(final, named) || stderr != "" {
+		t.Fatalf("err %v, args %q, stderr %q; want the named args and no resume line", err, final, stderr)
 	}
 }

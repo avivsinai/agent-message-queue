@@ -890,7 +890,7 @@ func TestCodexResumeWithAStartupScreenLaunchesEmbedded(t *testing.T) {
 	writeCodexConfigForTest(t, config, untrusted)
 	args := []string{"resume", "01a165af-5f6d-7270-bb60-671490b46ea1"}
 	env := []string{"AM_ME=codex", "AM_ROOT=/q"}
-	decision, err := decideCodexLaunch("/usr/local/bin/codex", args, env, real, coopNamedChoice{}, "")
+	decision, err := decideCodexLaunch("/usr/local/bin/codex", args, env, real, coopNamedChoice{}, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -938,7 +938,7 @@ func TestCodexResumeDefaultFollowsTheEffectiveConfig(t *testing.T) {
 			bin := fakeCodexForTest(t, filepath.Dir(config), "0.164.0", map[string]string{"": `{"id":2,"result":{"data":[]}}`},
 				`{"id":3,"result":{"requirements":null}}`, tc.config)
 			args := []string{"resume", thread}
-			choice := codexEffectiveResumeCwd(bin, args, launchDir, false)
+			choice, _ := codexEffectiveResumeCwd(bin, args, launchDir, false)
 			if choice != tc.want {
 				t.Fatalf("effective resume mode = %q, want %q", choice, tc.want)
 			}
