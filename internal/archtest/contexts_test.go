@@ -25,7 +25,7 @@ type boundedContext struct {
 var boundedContexts = []boundedContext{
 	{
 		name:      "Messaging",
-		programs:  `cmd/amq internal/cli`,
+		programs:  `cmd/amq cmd/amq-door internal/cli`,
 		published: layerMembers["bus"],
 	},
 	{

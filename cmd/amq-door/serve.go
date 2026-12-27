@@ -1,0 +1,364 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+)
+
+const (
+	maxBody            = 1 << 20
+	maxRequests        = 256
+	maxMailboxRequests = 8
+	maxLoginsPerMinute = 30
+	maxClients         = 10000
+	pollInterval       = 5 * time.Second
+	upgradeInterval    = 3 * time.Minute
+	sweepInterval      = time.Hour
+)
+
+const loginExtra = "amq-door"
+
+// loginOf is the login that the bearer check accepted for this request.
+func loginOf(extra *mcp.RequestExtra) (login, bool) {
+	if extra == nil || extra.TokenInfo == nil {
+		return login{}, false
+	}
+	l, ok := extra.TokenInfo.Extra[loginExtra].(login)
+	return l, ok
+}
+
+func (d *door) verify(_ context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
+	name, ok := secretName(token)
+	if !ok {
+		return nil, auth.ErrInvalidToken
+	}
+	l := login{name: name, hash: hashSecret(token)}
+	err := d.state.check(l, d.config.Load())
+	if errors.Is(err, errRevoked) {
+		return nil, auth.ErrInvalidToken
+	}
+	if err != nil {
+		d.log.Printf("check the login of %s: %v", name, err)
+		return nil, errors.New("the door could not check the login")
+	}
+	return &auth.TokenInfo{UserID: name, Extra: map[string]any{loginExtra: l}}, nil
+}
+
+// limiter counts requests for each key in windows of one minute.
+type limiter struct {
+	mu     sync.Mutex
+	window time.Time
+	counts map[string]int
+}
+
+func (l *limiter) allow(key string, limit int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if now := time.Now(); l.counts == nil || now.Sub(l.window) >= time.Minute {
+		l.window, l.counts = now, map[string]int{}
+	}
+	if _, seen := l.counts[key]; !seen && len(l.counts) >= maxClients {
+		return false
+	}
+	l.counts[key]++
+	return l.counts[key] <= limit
+}
+
+// clientKeyOf groups the addresses that one IPv6 client normally controls.
+func clientKeyOf(r *http.Request) string {
+	remote, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return ""
+	}
+	ip := remote.Addr().Unmap()
+	if ip.Is6() {
+		prefix, _ := ip.WithZone("").Prefix(64)
+		return prefix.String()
+	}
+	return ip.String()
+}
+
+func tooMany(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "60")
+	http.Error(w, "too many requests", http.StatusTooManyRequests)
+}
+
+// gate bounds the requests that run at the same time.
+type gate struct {
+	mu      sync.Mutex
+	running map[string]int
+}
+
+func (g *gate) enter(key string, limit int) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.running == nil {
+		g.running = map[string]int{}
+	}
+	if g.running[key] >= limit {
+		return false
+	}
+	g.running[key]++
+	return true
+}
+
+func (g *gate) leave(key string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.running[key]--; g.running[key] == 0 {
+		delete(g.running, key)
+	}
+}
+
+// handler serves the tools and the login at the configured origin.
+func (d *door) handler(clientKey []byte) http.Handler {
+	login := &oauthServer{door: d, key: clientKey}
+	cfg := d.config.Load()
+	server := d.mcpServer()
+	tools := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
+		// Each request stands alone: only its bearer token names the mailbox.
+		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: maxBody,
+		// The Host check below is stricter.
+		DisableLocalhostProtection: true,
+	})
+	var requests, logins limiter
+	var inFlight, total gate
+	limited := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := auth.TokenInfoFromContext(r.Context()).UserID
+		if !requests.allow(name, d.config.Load().RequestsPerMinute) || !inFlight.enter(name, maxMailboxRequests) {
+			tooMany(w)
+			return
+		}
+		defer inFlight.leave(name)
+		tools.ServeHTTP(w, r)
+	})
+	const metadataPath = "/.well-known/oauth-protected-resource"
+	public := func(next http.HandlerFunc) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !logins.allow(clientKeyOf(r), maxLoginsPerMinute) {
+				tooMany(w)
+				return
+			}
+			next(w, r)
+		})
+	}
+	mux := http.NewServeMux()
+	mux.Handle(mcpPath, auth.RequireBearerToken(d.verify, &auth.RequireBearerTokenOptions{
+		ResourceMetadataURL: cfg.Origin + metadataPath + mcpPath, AllowMissingExpiration: true,
+	})(limited))
+	metadata := auth.ProtectedResourceMetadataHandler(login.resourceMetadata())
+	mux.Handle(metadataPath, metadata)
+	mux.Handle(metadataPath+mcpPath, metadata)
+	mux.HandleFunc("GET /.well-known/oauth-authorization-server", login.serverMetadata)
+	mux.Handle("GET "+authorizePath, public(login.authorize))
+	mux.Handle("POST "+authorizePath, http.NewCrossOriginProtection().Handler(public(login.authorize)))
+	mux.Handle("POST "+tokenPath, public(login.token))
+	mux.Handle("POST "+registerPath, public(login.register))
+	host := cfg.host()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != host {
+			http.Error(w, "wrong host", http.StatusMisdirectedRequest)
+			return
+		}
+		if !total.enter("", maxRequests) {
+			tooMany(w)
+			return
+		}
+		defer total.leave("")
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// changes writes a repeated text for one subject once.
+type changes struct {
+	log  *log.Logger
+	last map[string]string
+}
+
+func (c *changes) report(subject string, err error) {
+	text := ""
+	if err != nil {
+		text = err.Error()
+	}
+	if text != "" && text != c.last[subject] {
+		c.log.Printf("%s: %s", subject, text)
+	}
+	c.last[subject] = text
+}
+
+// reload applies a valid edit of the settings and keeps the last good ones
+// after a refused edit. The queue root, origin and listen address stay.
+func (d *door) reload(certificate *atomic.Pointer[tls.Certificate]) error {
+	next, err := loadConfig(d.state.dir)
+	if err != nil {
+		return err
+	}
+	running := d.config.Load()
+	pair, err := loadCertificate(next, running.Origin)
+	if err != nil {
+		return err
+	}
+	if next.Origin != running.Origin || next.Listen != running.Listen || next.Root != running.Root {
+		err = errors.New("a changed origin, listen or root applies after a restart")
+		next.Origin, next.Listen, next.Root = running.Origin, running.Listen, running.Root
+	}
+	certificate.Store(pair)
+	d.config.Store(next)
+	return err
+}
+
+func loadCertificate(cfg *config, origin string) (*tls.Certificate, error) {
+	pair, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
+	if err != nil {
+		return nil, err
+	}
+	named := config{Origin: origin}
+	host := named.host()
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
+	}
+	if err := pair.Leaf.VerifyHostname(host); err != nil {
+		return nil, err
+	}
+	return &pair, nil
+}
+
+func runUp(ctx context.Context, stderr io.Writer, noUpgrade bool) error {
+	logger := log.New(stderr, "amq-door: ", log.LstdFlags)
+	state, err := openState()
+	if err != nil {
+		return err
+	}
+	release, ok, err := lock.TryExclusive(filepath.Join(state.dir, "locks", ".up"))
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("another amq-door up already runs with these settings")
+	}
+	defer release()
+	cfg, err := loadConfig(state.dir)
+	if err != nil {
+		return err
+	}
+	pair, err := loadCertificate(cfg, cfg.Origin)
+	if err != nil {
+		return err
+	}
+	var certificate atomic.Pointer[tls.Certificate]
+	certificate.Store(pair)
+	key, err := state.clientKey()
+	if err != nil {
+		return err
+	}
+	d := &door{state: state, log: logger}
+	d.config.Store(cfg)
+	d.amq = newAMQ(d.config.Load, state.dir)
+	if d.project, err = d.amq.project(ctx); err != nil {
+		return err
+	}
+	refresh := selfupgrade.NewController(selfupgrade.Config{ProcessKey: "door", BinaryName: "amq-door",
+		RunningVersion: version, StateDir: state.dir, NoSelfUpgrade: noUpgrade, Logger: logger})
+	handler := d.handler(key)
+	changed := &changes{log: logger, last: map[string]string{}}
+	ringer := newRinger(d)
+	settled := false
+	for {
+		server := &http.Server{
+			Handler:           handler,
+			ErrorLog:          log.New(io.Discard, "", 0),
+			ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+			WriteTimeout: toolTimeout + 30*time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10,
+			TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+				return certificate.Load(), nil
+			}},
+		}
+		listener, err := net.Listen("tcp", cfg.Listen)
+		if err != nil {
+			return err
+		}
+		failed := make(chan error, 1)
+		go func() { failed <- server.ServeTLS(listener, "", "") }()
+		logger.Printf("serving %s on %s", cfg.resource(), listener.Addr())
+		candidate, err := d.serveUntilUpgrade(ctx, failed, func(now time.Time) *selfupgrade.ImageEvidence {
+			if !settled {
+				err := refresh.Settle(now)
+				changed.report("settle the last upgrade", err)
+				settled = err == nil
+				return nil
+			}
+			if decision := refresh.Check(now); decision.State == selfupgrade.StateReady {
+				return &decision.Candidate
+			}
+			return nil
+		}, ringer, &certificate, changed)
+		stopCtx, cancel := context.WithTimeout(context.Background(), toolTimeout+commandTimeout)
+		stopErr := server.Shutdown(stopCtx)
+		cancel()
+		ringer.wg.Wait()
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return stopErr
+		}
+		// No request runs now, so a new image can take this process.
+		now := time.Now()
+		if stopErr != nil {
+			changed.report("upgrade", fmt.Errorf("a request did not end: %w", stopErr))
+		} else if err := refresh.Arm(*candidate, now); err != nil {
+			changed.report("upgrade", err)
+		} else if err := refresh.Replace(now, os.Args, os.Environ()); err != nil {
+			changed.report("upgrade", err)
+		}
+	}
+}
+
+// serveUntilUpgrade does the periodic work beside the server. It returns when
+// the door must stop, or with the newer release that must replace it.
+func (d *door) serveUntilUpgrade(ctx context.Context, failed <-chan error, upgrade func(time.Time) *selfupgrade.ImageEvidence, ringer *ringer, certificate *atomic.Pointer[tls.Certificate], changed *changes) (*selfupgrade.ImageEvidence, error) {
+	poll := time.NewTicker(pollInterval)
+	defer poll.Stop()
+	upgrades := time.NewTicker(upgradeInterval)
+	defer upgrades.Stop()
+	var swept time.Time
+	for {
+		changed.report("settings", d.reload(certificate))
+		changed.report("webhooks", ringer.pass(ctx))
+		if now := time.Now(); now.Sub(swept) >= sweepInterval {
+			changed.report("old results", d.state.sweepResults(now))
+			swept = now
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil
+		case err := <-failed:
+			return nil, err
+		case now := <-upgrades.C:
+			if candidate := upgrade(now); candidate != nil {
+				return candidate, nil
+			}
+		case <-poll.C:
+		}
+	}
+}
