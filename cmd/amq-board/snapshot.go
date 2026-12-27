@@ -254,7 +254,9 @@ func runSyncWithContext(parent context.Context, args []string) int {
 	floor := floorStep(run, *as, recipients, log)
 	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
 	if *watch {
-		run.transcripts = newTranscriptWatch(initial, startTranscriptChild, logf)
+		run.transcripts = newTranscriptWatch(initial, func(ctx context.Context, request transcriptRequest, figures func(transcriptResult)) error {
+			return startTranscriptChild(ctx, request, figures, logf)
+		}, logf)
 		sched := startEventScheduler(run, floor, logf, time.Now)
 		baseRoot := initial.BaseRoot
 		initial = board.Snapshot{}

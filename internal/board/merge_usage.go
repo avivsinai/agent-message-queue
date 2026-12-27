@@ -10,7 +10,8 @@ import "time"
 // prev's spend beside next's limits for LimitsStaleAfter from HeldSince.
 // The hold's clock is HeldSince and it does not move across quiet passes;
 // the quiet path in commitStateFrom ends once the hold expires.
-// A newer read that another process published stays in the same way.
+// A newer read that another process published stays in the same way, unless
+// it is the less complete one.
 func mergePublishedUsage(prev, next *UsageView, confirmedAt, now time.Time) *UsageView {
 	if next == nil {
 		return nil
@@ -67,13 +68,14 @@ func mergePublishedUsage(prev, next *UsageView, confirmedAt, now time.Time) *Usa
 
 // supersedes reports that prev has figures and next has only older ones or
 // none: a one-shot sync published beside a watch that still holds the read
-// of its last child. A prev far in the future is a corrected clock.
+// of its last child. A prev that is less complete than next does not
+// supersede it. A prev far in the future is a corrected clock.
 func supersedes(prev, next *UsageView, now time.Time) bool {
 	at := prev.ReadAt()
 	if at.IsZero() || at.Sub(now) > LimitsStaleAfter {
 		return false
 	}
-	return next.NotReadWhy != "" || !next.ReadAt().IsZero() && next.ReadAt().Before(at)
+	return next.NotReadWhy != "" || !next.ReadAt().IsZero() && next.ReadAt().Before(at) && !lessComplete(prev, next)
 }
 
 // lessComplete compares next's and prev's accounts by key. It reports

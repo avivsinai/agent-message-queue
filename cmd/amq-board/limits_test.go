@@ -71,7 +71,7 @@ func TestHistoryPassDoesNotRunFactsCommands(t *testing.T) {
 	}
 	t.Setenv("PATH", bin)
 	t.Setenv("HOME", home)
-	if err := publishHistory(context.Background(), boardusage.Config{Homes: map[string][]string{"claude": {transcriptHome}}}); err != nil {
+	if err := publishHistory(context.Background(), boardusage.Config{Homes: map[string][]string{"claude": {transcriptHome}}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if calls, err := os.ReadFile(marker); !os.IsNotExist(err) {

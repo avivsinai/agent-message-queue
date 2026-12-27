@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"reflect"
 	"slices"
 	"time"
@@ -22,6 +23,7 @@ import (
 // merge needs to stay incremental. restore and save carry them between
 // processes.
 type historyPublisher struct {
+	started       time.Time // of the child; it dates the collection attempt
 	hasLast       bool
 	lastRawHash   [32]byte
 	lastPriceHash string
@@ -143,9 +145,11 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	}
 	req := limitsRequest(cfg, transcriptHistoryDeadline/2)
 	req.Claude, req.Codex = collect.Claude{}, collect.Codex{}
-	// The attempt is dated some seconds after its child started; the slack
-	// keeps every child due.
-	req.Interval = transcriptInterval - time.Minute
+	// Both the attempt and the watch's interval count from the start of a
+	// child, so every child of one watch is due, however long its usage read
+	// takes.
+	req.Interval = transcriptInterval
+	req.History.Started = p.started
 	collect.Run(ctx, req, fx)
 	if err := ctx.Err(); err != nil {
 		var previousErr error
@@ -178,6 +182,11 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	p.restore(store)
 
 	at := fx.Clock().UTC()
+	if temps, ok := store.(interface{ RemoveStaleTemps(time.Time) error }); ok {
+		if err := temps.RemoveStaleTemps(at); err != nil {
+			log.Printf("amq-board: old temporary history files not removed: %v", err)
+		}
+	}
 	var viewBytes []byte
 	var existingRawHash [32]byte
 	var viewFound bool

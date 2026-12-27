@@ -910,3 +910,59 @@ func TestHistoryPublicationUpgradesLegacyViewOnce(t *testing.T) {
 		}
 	}
 }
+
+// Seen in review: a transcript child that was killed while it wrote left its
+// temporary file in the history folder for ever.
+func TestHistoryPublicationRemovesFilesOfKilledWriters(t *testing.T) {
+	t.Parallel()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := usagecache.New(filepath.Join(home, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := root.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, "usage", "history-v1")
+	at := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	old, young := at.Add(-2*time.Hour), at.Add(-time.Minute)
+	const temp = ".journal.json.tmp-1798331275022819000-92708-2536b274ba94"
+	for name, c := range map[string]struct {
+		mtime  time.Time
+		folder bool
+	}{
+		temp: {mtime: old},
+		".merge.state.tmp-1798331275022819000-92708-2536b274ba94": {mtime: young},
+		".view.json.tmp-1798331275022819000-92708-2536b274ba94":   {mtime: old, folder: true},
+		".journal.json.tmp-mine":                                  {mtime: old},
+	} {
+		path := filepath.Join(dir, name)
+		if c.folder {
+			err = os.MkdirAll(path, 0o700)
+		} else if err = os.MkdirAll(dir, 0o700); err == nil {
+			err = os.WriteFile(path, []byte("x"), 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, c.mtime, c.mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fx := edge.Effects{Clock: func() time.Time { return at }, Store: root, History: boardusage.NewHistoryDecoder()}
+	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {filepath.Join(home, "none")}}}
+	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, history.(edge.HistoryViewPersistence)); err != nil {
+		t.Fatal(err)
+	}
+	left, err := filepath.Glob(filepath.Join(dir, ".*.tmp-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 3 || slices.Contains(left, filepath.Join(dir, temp)) {
+		t.Fatalf("temporary names left = %q, want all but %s", left, temp)
+	}
+}

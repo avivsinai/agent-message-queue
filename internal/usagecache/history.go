@@ -84,6 +84,35 @@ func (s *HistoryStore) TryLock() (func(), bool, error) {
 	return (Store{dir: s.dir}).TryLock()
 }
 
+// staleTempAge is far above the time of one write, so a temporary file of this
+// age has no writer any more.
+const staleTempAge = time.Hour
+
+// RemoveStaleTemps removes the temporary files that killed writers left in
+// history-v1. The caller holds the history lock.
+func (s *HistoryStore) RemoveStaleTemps(now time.Time) error {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	var failed error
+	for _, entry := range entries {
+		name := entry.Name()
+		cut := strings.LastIndex(name, ".tmp-")
+		if cut < 2 || !fsq.IsAtomicWriteTempName(name, name[1:cut]) || !entry.Type().IsRegular() {
+			continue
+		}
+		info, err := entry.Info()
+		if err == nil && now.Sub(info.ModTime()) > staleTempAge {
+			err = os.Remove(filepath.Join(s.dir, name))
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = errors.Join(failed, err)
+		}
+	}
+	return failed
+}
+
 func (s *HistoryStore) LoadJournal() (edge.Journal, error) {
 	var file journalFileV1
 	found, err := s.load(historyJournal, maxFile, &file)
