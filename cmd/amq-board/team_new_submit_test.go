@@ -1249,7 +1249,9 @@ func TestTeamNewSetupStopsWhenTheRepositoryFolderIsReplacedWhileItRuns(t *testin
 	fixture, preview, q, operations, applyCalls := savedTeamNewAction(t)
 	operations.beforeSetupApply = func() { replaceTeamTestFolder(t, fixture.project) }
 	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
-	if !result.Indeterminate || !strings.Contains(result.Reason, "the repository folder changed while setup ran; inspect both folders before continuing") || *applyCalls != 0 {
+	name := preview.Plan.Request.Name
+	want := "the repository folder changed while setup ran; inspect both folders; " + teamStartAgain(teamSetupApplying, name)
+	if !result.Indeterminate || !strings.HasPrefix(result.Reason, want) || !strings.Contains(result.Reason, "amq session remove "+name) || *applyCalls != 0 {
 		t.Fatalf("folder replaced during setup = %+v, apply calls = %d", result, *applyCalls)
 	}
 	record, found, err := fixture.store.ReadOwnerAction(q.ActionID)
