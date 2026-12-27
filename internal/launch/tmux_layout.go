@@ -254,7 +254,7 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 		return CreateResult{}, err
 	}
 	if present {
-		return CreateResult{}, fmt.Errorf("tmux session %q already exists; journal recovery must classify it", name)
+		return CreateResult{}, b.sessionNameTaken(name)
 	}
 	if consultants := req.Placement.ConsultantCount(); consultants > 0 {
 		if _, err := b.sessionConsultantWidth(ctx, consultants); err != nil {

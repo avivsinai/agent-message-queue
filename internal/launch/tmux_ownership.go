@@ -6,6 +6,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (b *TmuxBackend) sessionNonce(ctx context.Context, name string) (string, error) {
@@ -233,7 +234,7 @@ func (b *TmuxBackend) checkBindingEpoch(ctx context.Context, binding BindingReco
 	}
 	got, err := b.serverEpoch(ctx)
 	if err != nil {
-		if tmuxTargetMissing(err) {
+		if tmuxTargetMissing(err) || tmuxNoServer(got, b.socketPath(), err) {
 			return errTmuxServerEpochMismatch
 		}
 		return err
@@ -244,12 +245,89 @@ func (b *TmuxBackend) checkBindingEpoch(ctx context.Context, binding BindingReco
 	return nil
 }
 
+// tmuxClockSlack covers a small correction of the wall clock between the start
+// that tmux reports and the start that the process table gives.
+const tmuxClockSlack = time.Minute
+
+// tmuxServerEnded reports proof that the tmux server in the binding ended: no
+// process has its id, or the process with that id started later. A server
+// takes its start time after its process starts, so an equal or earlier start
+// proves nothing, and neither does a start that cannot be read.
+func tmuxServerEnded(binding BindingRecord) bool {
+	pid, err := strconv.Atoi(parseTmuxEpoch(binding))
+	recorded, startErr := strconv.ParseInt(tmuxServerStart(binding), 10, 64)
+	if err != nil || startErr != nil || pid <= 0 || recorded <= 0 {
+		return false
+	}
+	live := inspectProcess(pid)
+	if !live.Running {
+		return true
+	}
+	started, err := processStartTime(live.StartToken)
+	return err == nil && started.After(time.Unix(recorded, 0).Add(tmuxClockSlack))
+}
+
+// ownedPanesGone reads the answer to a list-panes command whose format starts
+// with pid and start_time. It reports that no owned pane exists when another
+// server answers and the server of the binding ended, or when tmux answers that
+// no server runs on this socket. The second answer does not prove that the
+// server ended: it is the same when only the socket file was removed. A layout
+// beside a launcher pane therefore needs the proof there too.
+func (b *TmuxBackend) ownedPanesGone(binding BindingRecord, out string, err error) (bool, error) {
+	if err != nil {
+		if !tmuxNoServer(out, b.socketPath(), err) {
+			return false, err
+		}
+		if binding.Placement.Effective.LauncherPane != "" && !tmuxServerEnded(binding) {
+			return false, otherTmuxServer(binding)
+		}
+		return true, nil
+	}
+	for _, line := range strings.Fields(out) {
+		f := strings.Split(line, tmuxFieldSeparator)
+		if len(f) < 3 || !positiveTmuxNumber(f[0]) || !positiveTmuxNumber(f[1]) || f[0] == parseTmuxEpoch(binding) && f[1] == tmuxServerStart(binding) {
+			return false, nil
+		}
+	}
+	return tmuxServerEnded(binding), nil
+}
+
+// otherTmuxServer is the refusal when the server of the binding does not
+// answer and its end is not proved.
+func otherTmuxServer(binding BindingRecord) error {
+	pid := parseTmuxEpoch(binding)
+	if !positiveTmuxNumber(pid) || !positiveTmuxNumber(tmuxServerStart(binding)) {
+		return fmt.Errorf("%w: the launch record does not name the tmux server of this team, so AMQ cannot prove that its panes are gone; look at the panes with: tmux list-panes -a", errTmuxServerEpochMismatch)
+	}
+	return fmt.Errorf("%w: the tmux server of this team changed or does not answer, and the old server (process %s) can still run with the panes of the team; look at it with: ps -p %s -o lstart,command; when it has ended, run this command again", errTmuxServerEpochMismatch, pid, pid)
+}
+
+// serverChangeRemedy says what a person can do before the next launch when the
+// server of the binding does not answer. next is the step when that server
+// ended.
+func serverChangeRemedy(binding BindingRecord, next string) string {
+	if !tmuxServerEnded(binding) {
+		return otherTmuxServer(binding).Error()
+	}
+	return tmuxServerEpochMismatch + ": the tmux server of this team ended" + next
+}
+
+// renameTmuxSession names the command that makes the session name of a team
+// free again.
+func (b *TmuxBackend) renameTmuxSession(name string) string {
+	return "rename that session (any free name works) with: tmux " + commandLine("", nil, b.args("rename-session", "-t", name, name+"-old")) + "; then run amq launch again"
+}
+
+func (b *TmuxBackend) sessionNameTaken(name string) error {
+	return fmt.Errorf("tmux session %q already exists; %s", name, b.renameTmuxSession(name))
+}
+
 func (b *TmuxBackend) serverEpoch(ctx context.Context) (string, error) {
 	out, err := b.run(ctx, b.args("display-message", "-p", "#{pid}")...)
 	if err != nil {
 		out, err = b.run(ctx, b.args("list-sessions", "-F", "#{pid}")...)
 		if err != nil {
-			return "", err
+			return out, err
 		}
 	}
 	pid := strings.TrimSpace(out)
@@ -303,15 +381,17 @@ func withoutTmuxEpoch(resources []ResourceIdentity) []ResourceIdentity {
 type tmuxClosePlacement struct{ field, id string }
 
 // vacantPaneInventory removes only panes proven absent across this server
-// generation. Inspect authenticates the remaining layout. The placement ID
-// also fences the native kill if a pane moves after inspection.
+// generation, or all of them when that server ended. Inspect authenticates the
+// remaining layout. The placement ID also fences the native kill if a pane
+// moves after inspection.
 func (b *TmuxBackend) vacantPaneInventory(ctx context.Context, binding BindingRecord, vacant *vacantClose) (BindingRecord, tmuxClosePlacement, error) {
 	var placement tmuxClosePlacement
 	out, err := b.run(ctx, b.args("list-panes", "-a", "-F", tmuxFormat("pid", "start_time", "pane_id", "window_id", "session_id"))...)
+	gone, err := b.ownedPanesGone(binding, out, err)
 	if err != nil {
-		if !tmuxNoServer(out, b.socketPath(), err) || binding.Placement.Effective.LauncherPane != "" {
-			return binding, placement, err
-		}
+		return binding, placement, err
+	}
+	if gone {
 		vacant.absent = tmuxOwnedPaneIDs(binding)
 		return binding, placement, nil
 	}
@@ -321,7 +401,7 @@ func (b *TmuxBackend) vacantPaneInventory(ctx context.Context, binding BindingRe
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		f := strings.Split(line, tmuxFieldSeparator)
 		if len(f) != 5 || f[0] != epoch || f[1] != started || !tmuxPaneID(f[2]) || !tmuxObjectID(f[3], '@') || !tmuxObjectID(f[4], '$') {
-			return binding, placement, errTmuxServerEpochMismatch
+			return binding, placement, otherTmuxServer(binding)
 		}
 		if _, seen := locations[f[2]]; seen {
 			return binding, placement, errOwnedPaneIdentityUnavailable
