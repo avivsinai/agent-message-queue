@@ -1423,6 +1423,9 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		}
 		if err := checkTeamNewTrust(*operations.expectedTrust, plan, prepared, detailed); err != nil {
 			result.Reason = fmt.Sprintf("%s; resume with amq team new --action-id %s and confirm again", err, q.ActionID)
+			if errors.Is(err, errTeamRepositoryFolderChanged) {
+				result.Reason = teamFolderChangedReason(q.ActionID)
+			}
 			return result
 		}
 	}
