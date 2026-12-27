@@ -1371,10 +1371,13 @@ with the cause and the next command in `remedy`.
 `amq launch seat replace --keep-conversation` resumes an exited seat's
 validated saved conversation after an adapter-owned model-only declaration
 change. For a tmux seat whose program ended, it also accepts an unchanged
-declaration. A living seat without a model change refuses with
-`keep_conversation_requires_model_only`. It never mints a fallback ID and never rewrites the saved conversation
-record. The replacement has fresh execution authority, nonces, ticket, and
-terminal holder; the saved conversation is evidence, not execution authority.
+declaration. A dead pane that only the tmux options of the user keep open must
+be removed first with `tmux kill-pane`; the command that `amq launch` names has
+both steps. A living seat refuses with `seat_live_or_unverified`, except for
+the Pi model-only stop below. It never mints a fallback ID and never rewrites
+the saved conversation record. The replacement has fresh execution authority,
+nonces, ticket, and terminal holder; the saved conversation is evidence, not
+execution authority.
 `resume_policy` says how a normal launch starts the seat, so this explicit
 request resumes a seat that declares `resume` or `fresh` for this one
 replacement, and a seat that declares `disabled` refuses. The declaration keeps

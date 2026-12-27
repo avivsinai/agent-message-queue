@@ -243,8 +243,9 @@ the bound pane is dead, or when the exact tmux server of the binding no longer
 has the pane. `amq launch`, its `--dry-run`, and `--on-live keep` then do not
 attach. They return exit 6 with the cause for each ended seat, leave the
 terminal as it is, and name one command that starts the ended seats again.
-With `recover_exited_seats`, the launch resumes a seat in its retained pane
-instead, when that seat has a saved conversation.
+With `recover_exited_seats`, the launch starts the seat again in its retained
+pane instead, when AMQ recorded a conversation ID for that seat. It keeps this
+ID, also when the provider saved no conversation under it.
 
 - Next to a living seat the command is `amq launch seat replace`, with
   `--keep-conversation` when the seat has a saved conversation that this option
