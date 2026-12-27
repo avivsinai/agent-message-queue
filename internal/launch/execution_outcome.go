@@ -523,7 +523,7 @@ func endedBoundSeats(request ReconcileRequest, backend Backend, planned []planne
 // whether it did. An unknown layout counts only while its tmux session is
 // proven to be the bound one: otherwise no command for a seat is certain.
 func refuseEndedLayout(request ReconcileRequest, backend Backend, planned []plannedAgent, binding BindingRecord, inspection InspectResult, result *ReconcileResult) bool {
-	if inspection.Status != InspectPresent && !(inspection.Status == InspectUnknown && inspection.tmuxPanesDiffer) {
+	if inspection.Status != InspectPresent && (inspection.Status != InspectUnknown || !inspection.tmuxPanesDiffer) {
 		return false
 	}
 	ended := endedBoundSeats(request, backend, planned, binding, result.Agents)
