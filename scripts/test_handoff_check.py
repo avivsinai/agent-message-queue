@@ -155,6 +155,21 @@ publish --json >"$dir/result.json" 2>"$error_file"
             "vet ./newpkg", "vet ./pkg", "test ./newpkg", "test ./pkg",
         ], call_lines
 
+        # The root module does not reach a package of a nested module.
+        calls.write_text("")
+        write(work / "nested/go.mod", "module nested\n")
+        write(work / "nested/main.go", "package nested\n")
+        write(work / "nested/sub/sub.go", "package sub\n")
+        git("add", "nested")
+        git("commit", "-m", "add a nested module")
+        git("push")
+        run(work, "/bin/bash", str(SCRIPT), env=env)
+        actual = [line for line in calls.read_text().splitlines() if "nested" in line]
+        assert actual == [
+            *["-C ./nested vet .", "-C ./nested vet ./sub"] * 3,
+            "-C ./nested test .", "-C ./nested test ./sub",
+        ], actual
+
         # A dirty tracked correction cannot print PASS for a different tree.
         write(work / "pkg/stay.go", "package pkg\n\nvar Correction = true\n")
         failed = subprocess.run(
