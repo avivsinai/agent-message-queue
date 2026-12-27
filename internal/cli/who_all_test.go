@@ -17,6 +17,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 )
@@ -131,6 +132,45 @@ func TestWhoAllShowsBoundSessionThroughSilenceAndRecovery(t *testing.T) {
 		rows = run(peer)
 		if len(rows) != 3 || !rows[1].AsOf.Equal(recovered) || rows[1].SilentSince != nil {
 			t.Fatalf("rows after recovery = %+v", rows)
+		}
+	})
+}
+
+// A live lookup lost every signed row when another process held the
+// cache lock until the five-second command deadline.
+func TestWhoAllKeepsFreshAnswerWhenCacheIsBusy(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	local := whoLocal{Base: whoAllTestBase(t, "here", "me"), Binding: whoAllTestBinding(t, "amber", "here")}
+	remote := whoLocal{Base: whoAllTestBase(t, "there", "helper"), Binding: whoAllTestBinding(t, "box", "there")}
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x51}, ed25519.SeedSize))
+	synctest.Test(t, func(t *testing.T) {
+		peer := whoPeer{
+			Key: key.Public().(ed25519.PublicKey), Binding: remote.Binding,
+			Open:         func(ctx context.Context) (whoLink, error) { return whoAllTestLink(t, ctx, remote, key, false) },
+			WhileCurrent: func(_ context.Context, fn func()) error { fn(); return nil },
+		}
+		home, err := openWhoHome()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = home.Close() }()
+		file, err := home.OpenLockFile(whoCacheDir, peer.cacheName()+".lock", 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = file.Close() }()
+		if err := lock.Lock(file); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), whoAllBudget)
+		defer cancel()
+		var out, notes bytes.Buffer
+		err = writeWhoAll(ctx, whoAllRequest{Local: local, Peers: []whoPeer{peer}, Now: time.Now, Out: &out, Notes: &notes})
+		if err != nil || ctx.Err() != nil || !strings.Contains(out.String(), "helper") || !strings.Contains(notes.String(), "not saved") {
+			t.Fatalf("lookup with busy cache: %v, output %q, notes %q", err, out.String(), notes.String())
 		}
 	})
 }

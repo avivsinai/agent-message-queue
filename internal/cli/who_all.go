@@ -20,6 +20,9 @@ const (
 	// earlier, so a miss can still be recorded inside the budget.
 	whoAllBudget      = 5 * time.Second
 	whoExchangeBudget = 4500 * time.Millisecond
+	// Split the remaining time between committing a result and printing
+	// all rows. A busy cache must never consume the whole command budget.
+	whoCommitBudget = (whoAllBudget - whoExchangeBudget) / 2
 )
 
 // whoPeer is a snapshot of one binding with a paired host.
@@ -122,7 +125,8 @@ type whoResult struct {
 // whole command, and budget ends before it.
 func (p whoPeer) list(budget, command context.Context, now func() time.Time) whoResult {
 	attempt := whoAttempt{asked: now().UTC()}
-	exchange, cancel := context.WithTimeout(budget, whoExchangeBudget)
+	end, _ := budget.Deadline()
+	exchange, cancel := context.WithDeadline(budget, end.Add(whoExchangeBudget-whoAllBudget))
 	defer cancel()
 	if link, err := p.Open(exchange); err == nil {
 		_ = link.during(exchange, func() error {
@@ -138,9 +142,11 @@ func (p whoPeer) list(budget, command context.Context, now func() time.Time) who
 		return whoResult{}
 	}
 	var result whoResult
-	if err := p.WhileCurrent(budget, func() {
+	commit, stop := context.WithTimeout(budget, whoCommitBudget)
+	defer stop()
+	if err := p.WhileCurrent(commit, func() {
 		var err error
-		if result.record, err = p.keep(budget, attempt, now); err != nil {
+		if result.record, err = p.keep(commit, attempt, now); err != nil {
 			result.note = "this list was not saved, so it cannot be shown when the host is silent"
 		}
 	}); err != nil {
