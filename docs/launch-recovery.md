@@ -238,6 +238,20 @@ inside tmux against a healthy bound session on a server with no attached tmux
 clients (`list-clients` empty), it returns `attached` (exit 0) and reports the
 exact `tmux attach-session` command.
 
+A tmux pane whose program ended is
+not a living seat. When the tmux option `remain-on-exit` of the user keeps such
+a pane open, `amq launch` and its `--dry-run` do not attach. They return
+`execution_unconfirmed` (exit 6) with the cause, leave the pane as it is, and
+name the command that starts the seat again. With `recover_exited_seats`, the
+launch resumes the seat in its pane instead.
+
+Next to a living seat that command is `amq launch seat replace`, after a
+`tmux kill-pane` when only the tmux options of the user keep the pane open. It
+starts a new conversation. When the seat has a saved conversation, the text also
+names the way that keeps it: end the other agents of the session, then run
+`amq launch close` and `amq launch`, which resume every seat. Without a living
+seat, close and launch is the only command that the text names.
+
 Rex is a preview backend. A Rex binding records the Rex server generation and,
 when the server reports it, the server's host id, which a restart keeps. Each
 change AMQ makes to a Rex layout checks that generation on the

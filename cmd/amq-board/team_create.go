@@ -1358,7 +1358,16 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 	if applied.ResultVersion != launchapi.ResultVersionV1 || applied.SubjectSchema != launchapi.SubjectSchemaV2 ||
 		applied.SubjectDigest != plan.SubjectDigest || applied.Outcome != "applied" || applied.Disposition != launchapi.MutationDispositionCommittedV1 || applied.Backend != plan.Launcher ||
 		!teamRosterMatches(plan, applied.Roster) {
-		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch apply did not confirm a committed result; inspect its journal and session before retrying", err)
+		reason := "launch apply did not confirm a committed result"
+		if applied.FailureDetail != "" {
+			// Hide a path only in its own line of the ended program.
+			lines := strings.Split(applied.FailureDetail, " | ")
+			for i := range lines {
+				lines[i] = teamCreateLogCause(nil, lines[i])
+			}
+			reason += ": " + strings.Join(lines, " | ")
+		}
+		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, reason+"; inspect its journal and session before retrying", err)
 	}
 	if applied.BindingGeneration == "" {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch committed without a close generation; inspect its journal and session before continuing", nil)

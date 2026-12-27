@@ -161,7 +161,7 @@ func testTeamCreateRollsBackRefusedApply(t *testing.T, mode string) {
 		})
 	}
 	for _, mode := range []string{mode} {
-		if mode != "uncertain_result" && mode != "error_with_result" {
+		if mode != "uncertain_result" && mode != "error_with_result" && mode != "ended_program" {
 			continue
 		}
 		matched++
@@ -173,6 +173,10 @@ func testTeamCreateRollsBackRefusedApply(t *testing.T, mode string) {
 				if mode == "error_with_result" {
 					return result, errors.New("the Apply result was lost")
 				}
+				if mode == "ended_program" {
+					result.Outcome, result.Disposition = "action_required", launchapi.MutationDispositionCommittedV1
+					result.FailureDetail = "execution_unconfirmed: seat fleet-1: the program in pane %2 ended with exit status 3; last lines: cannot read /srv/example/config | run login"
+				}
 				return result, nil
 			}
 			runner := &teamCompensationRunner{t: t, session: request.Name, live: "generation-1"}
@@ -180,6 +184,12 @@ func testTeamCreateRollsBackRefusedApply(t *testing.T, mode string) {
 			result, _ := callTeamCreate(t, f, q, operations)
 			if !result.Indeterminate || result.Outcome == "launch undone" || len(runner.closes) != 0 {
 				t.Fatalf("uncertain Apply was rolled back: %+v, closes=%v", result, runner.closes)
+			}
+			if mode == "ended_program" {
+				want := "execution_unconfirmed: seat fleet-1: the program in pane %2 ended with exit status 3; last lines: cannot read <path> | run login; inspect its journal and session before retrying"
+				if !strings.HasSuffix(result.Reason, want) || !strings.HasSuffix(result.LogCause, want) {
+					t.Errorf("reason = %q, log cause = %q, want both to end with %q", result.Reason, result.LogCause, want)
+				}
 			}
 			if _, err := os.Stat(filepath.Join(f.base, request.Name, "extensions", "teams", "fleet.json")); err != nil {
 				t.Fatalf("uncertain Apply removed fleet: %v", err)
@@ -327,4 +337,10 @@ func TestTeamCreateRollsBackRefusedApplyUncertainResult(t *testing.T) {
 }
 func TestTeamCreateRollsBackRefusedApplyErrorWithResult(t *testing.T) {
 	testTeamCreateRollsBackRefusedApply(t, "error_with_result")
+}
+
+// Review finding of PR 2979: team new dropped the cause of a seat whose program
+// ended at once.
+func TestTeamCreateShowsWhyLaunchWasNotConfirmed(t *testing.T) {
+	testTeamCreateRollsBackRefusedApply(t, "ended_program")
 }
