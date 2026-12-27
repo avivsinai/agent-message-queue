@@ -820,8 +820,9 @@ an event from `sender` to one recipient in another session. Its body is the
 record's words byte for byte, `refs` holds the record's message ID, and
 `context.owner_relay` is `{"schema": 1, "source_session", "source_root_id",
 "message_id"}`. Its ID is the send time plus `instruction.RelaySuffix`, a hash
-of the source queue identity, the message ID, the target queue identity and
-the recipient, with no time or path in it. Without a stable identity of both
+of the message ID, the recipient, and the reboot-stable key of each queue: its
+platform and file ID, without the device number that a mount can change. The
+suffix holds no time or path. Without a stable identity of both
 queues, as on native Windows, it builds no relay. The context proves nothing
 by itself. `amq send`, `amq reply`, `amq-bridge put` and `amq-bridge enqueue`
 refuse `context.owner_relay`.

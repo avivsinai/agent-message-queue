@@ -73,16 +73,21 @@ func TestBuildRelayCarriesThePromotedRecord(t *testing.T) {
 }
 
 // The suffix is part of the relay format: a writer and a reader of different
-// releases must compute the same value, and each input must change it.
+// releases must compute the same value, and each input must change it. A queue
+// keeps its suffix when a mount gives it another device number.
 func TestRelaySuffixIsFixedForItsInputs(t *testing.T) {
-	inputs := [4]string{"v1:darwin:16777232:1001", "2026-12-09T18-00-00.000Z_pid1_abcd1234", "v1:darwin:16777232:1002", "coordinator"}
+	inputs := [4]string{"v1:darwin:1000010:3e9", "2026-12-09T18-00-00.000Z_pid1_abcd1234", "v1:darwin:1000010:3ea", "coordinator"}
 	got := RelaySuffix(inputs[0], inputs[1], inputs[2], inputs[3])
-	if got != "_relay_402c09eb9dfb373187f98a0c765608e7" {
+	if got != "_relay_5d0d0aa00a28025e54d4257d08ad47db" {
 		t.Fatalf("suffix = %q", got)
 	}
-	for i := range inputs {
+	remounted := RelaySuffix("v1:darwin:1000011:3e9", inputs[1], "v1:darwin:1000012:3ea", inputs[3])
+	if remounted != got {
+		t.Fatalf("suffix after a remount = %q, want %q", remounted, got)
+	}
+	for i, other := range []string{"v1:darwin:1000010:3eb", inputs[1] + "x", "v1:darwin:1000010:3eb", inputs[3] + "x"} {
 		changed := inputs
-		changed[i] += "x"
+		changed[i] = other
 		if RelaySuffix(changed[0], changed[1], changed[2], changed[3]) == got {
 			t.Fatalf("input %d does not change the suffix", i)
 		}

@@ -35,9 +35,12 @@ type RelayRoute struct {
 
 // RelaySuffix ends the ID of the relay of one record to one recipient. It
 // holds no time or path, so a retry by either allowed sender finds the relay
-// by suffix, and the recipient can recompute it from its own queue.
+// by suffix, and the recipient can recompute it from its own queue. A queue
+// counts by its reboot-stable key, without the device number that macOS
+// assigns again at each mount.
 func RelaySuffix(sourceRootID, messageID, targetRootID, recipient string) string {
-	identity, _ := json.Marshal([]string{"amq-owner-relay-v1", sourceRootID, messageID, targetRootID, recipient})
+	identity, _ := json.Marshal([]string{"amq-owner-relay-v1",
+		fsq.PersistedTreeKey("", sourceRootID), messageID, fsq.PersistedTreeKey("", targetRootID), recipient})
 	digest := sha256.Sum256(identity)
 	return "_relay_" + hex.EncodeToString(digest[:16])
 }
