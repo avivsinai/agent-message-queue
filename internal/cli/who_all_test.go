@@ -175,6 +175,32 @@ func TestWhoAllKeepsFreshAnswerWhenCacheIsBusy(t *testing.T) {
 	})
 }
 
+// Review found that a replaced Pi still appeared to be working on a paired
+// host after the local presence list had stopped showing its activity.
+func TestWhoCardHidesDisplacedHookActivity(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	base := whoAllTestBase(t, "alpha", "worker")
+	root := filepath.Join(base, "alpha")
+	local := whoLocal{Base: base, Binding: whoAllTestBinding(t, "box", "alpha")}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	writePresencePiGeneration(t, root, "worker", "first")
+	if err := presence.Write(root, presence.Presence{
+		Schema: 1, Handle: "worker", LastSeen: now.Format(time.RFC3339Nano),
+		HookActivity: &presence.HookActivity{State: "running", ObservedAt: now.Format(time.RFC3339Nano), SourceGeneration: "first"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	card, err := local.card(now)
+	if err != nil || len(card.Agents) != 1 || card.Agents[0].State != xferv3.WhoWorking {
+		t.Fatalf("current activity = %+v, %v", card.Agents, err)
+	}
+	writePresencePiGeneration(t, root, "worker", "replacement")
+	card, err = local.card(now)
+	if err != nil || len(card.Agents) != 1 || card.Agents[0].State != xferv3.WhoUnknown || !card.Agents[0].Since.IsZero() {
+		t.Fatalf("displaced activity = %+v, %v", card.Agents, err)
+	}
+}
+
 // A project scope lists the base queue and each session. Regression from a
 // review of this change: one old session name that the signed list could not
 // hold made the host refuse the whole list.
