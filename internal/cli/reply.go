@@ -547,6 +547,10 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		return err
 	}
 	m.pictures = pictures
+	_, decisionQuestion, decisionErr := format.ParseDecision(originalMsg.Header.Context)
+	if deliver == nil && me == thread.HumanHandle && targetHost == "" && thread.OwnerCloses(originalMsg.Header.Kind, kind, labels) && originalMsg.Header.Kind == format.KindQuestion && decisionErr == nil && decisionQuestion {
+		m.decisionOpener = &originalMsg.Header
+	}
 	if deliver != nil {
 		return deliver(m)
 	}
