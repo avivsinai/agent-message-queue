@@ -197,6 +197,9 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		if binding.Backend == LauncherTMux {
 			result.Remedy = unknownTmuxRemedy(binding, layout.Evidence)
 		}
+		if layout.Evidence == ghosttyHiddenEvidence {
+			result.Remedy = ghosttyHiddenRemedy
+		}
 	case InspectPresent:
 		attachSafe := true
 		for _, agent := range planned {

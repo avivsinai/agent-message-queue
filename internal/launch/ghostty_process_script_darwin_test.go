@@ -32,4 +32,15 @@ func TestGhosttyProcessScriptStepsRunThroughTheRunner(t *testing.T) {
 	if !notInstalled && (err != nil || parseErr != nil || !ghosttyVersionPattern.MatchString(version)) {
 		t.Fatalf("version read = %q, %v", out, err)
 	}
+	// A running Ghostty's generation must name the kernel's start of the same
+	// pid, or the hidden-process check could never match it.
+	if running != "true" {
+		return
+	}
+	generation, err := backend.run(ctx, "app-generation")
+	pid, start, _ := strings.Cut(generation, ":")
+	n, _ := strconv.Atoi(pid)
+	if err != nil || !backend.savedGhosttyHidden(generation) {
+		t.Fatalf("generation %q (start %s), kernel start %q, %v", generation, start, backend.processStart(n), err)
+	}
 }

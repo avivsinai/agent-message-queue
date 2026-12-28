@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,14 +49,16 @@ type GhosttyBackend struct {
 	// again. Upgrade path: put the running check inside the read scripts, once
 	// that is proven against a real Ghostty.
 	seenRunning atomic.Bool
-	pidAlive    func(int) bool
+	// processStart is the kernel start token of a pid ("" when none runs).
+	processStart func(int) string
 }
 
 func NewGhosttyBackend() *GhosttyBackend {
 	b := &GhosttyBackend{
 		ttyColumns: readGhosttyTTYColumns, logf: log.Printf,
-		hostname: os.Hostname, getenv: os.Getenv, pidAlive: processAlive,
-		generations: make(map[string]string),
+		hostname: os.Hostname, getenv: os.Getenv,
+		processStart: func(pid int) string { return inspectProcess(pid).StartToken },
+		generations:  make(map[string]string),
 	}
 	b.run = b.runCommand
 	return b
@@ -835,23 +838,35 @@ func (b *GhosttyBackend) ghosttyRunning(ctx context.Context) (bool, error) {
 	return running, err
 }
 
-const ghosttyHiddenEvidence = "ghostty process list is empty, but the saved ghostty process still runs"
+const (
+	ghosttyHiddenEvidence = "ghostty process list is empty, but the saved ghostty process still runs"
+	// ghosttyStartTolerance, in seconds, covers the gap between the app's
+	// launch date in a saved generation and the kernel's start time.
+	ghosttyStartTolerance = 1.0
+	ghosttyHiddenRemedy   = "AMQ cannot see Ghostty in the list of running apps, but the saved Ghostty process still runs; run the launch from a terminal in the desktop session, or quit Ghostty, then run the launch again"
+)
 
 // savedGhosttyHidden reports that the process check saw no Ghostty while the
-// process of the saved generation still runs. The process lookup can return
-// an empty list when macOS blocks it, so a live window can look absent. A
-// reused process id also reads as hidden, which closes nothing.
+// process of the saved generation still runs: the same pid, started at the
+// same time. The process lookup can return an empty list when macOS blocks
+// it, so a live window can look absent. A live pid alone does not prove the
+// same process, because macOS reuses pids, most often after a reboot.
 func (b *GhosttyBackend) savedGhosttyHidden(generation string) bool {
-	pid, _, _ := strings.Cut(generation, ":")
+	pid, start, _ := strings.Cut(generation, ":")
 	n, err := strconv.Atoi(pid)
-	return err == nil && !b.seenRunning.Load() && b.pidAlive(n)
+	if err != nil || b.seenRunning.Load() {
+		return false
+	}
+	saved, savedErr := strconv.ParseFloat(start, 64)
+	live, liveErr := strconv.ParseFloat(b.processStart(n), 64)
+	return savedErr == nil && liveErr == nil && math.Abs(live-saved) < ghosttyStartTolerance
 }
 
-// startGhostty starts a stopped Ghostty and waits until its process runs, then
-// checks the version of the copy that runs. AppleScript answers `get version`
-// itself and starts no app, so the start is an explicit launch. A cold start
-// can take longer than one command's limit, so the launch and the wait share
-// the create limit (backendCreateTimeout, 30 s).
+// startGhostty starts a stopped Ghostty and waits until its process runs and
+// it answers a script by name, then checks the version of the copy that runs.
+// AppleScript answers `get version` itself and starts no app, so the start is
+// an explicit launch. A cold start can take longer than one command's limit,
+// so the launch and the wait share the create limit (backendCreateTimeout, 30 s).
 func (b *GhosttyBackend) startGhostty() error {
 	ctx, cancel := b.createCallContext()
 	defer cancel()
@@ -868,11 +883,14 @@ func (b *GhosttyBackend) startGhostty() error {
 			if !supportedGhosttyVersion(version) {
 				return fmt.Errorf("version %q is outside %s", strings.TrimSpace(version), ghosttyProfileVersionRange)
 			}
-			b.seenRunning.Store(true)
-			return nil
+			// The process shows before the app answers a script by name.
+			if _, err = b.run(ctx, "list-windows"); err == nil {
+				b.seenRunning.Store(true)
+				return nil
+			}
 		}
-		if err := b.doSleep(ctx, poll); err != nil {
-			return fmt.Errorf("ghostty process did not appear: %w", err)
+		if sleepErr := b.doSleep(ctx, poll); sleepErr != nil {
+			return fmt.Errorf("ghostty did not start: %w", cmp.Or(err, sleepErr))
 		}
 	}
 }

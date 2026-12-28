@@ -31,14 +31,15 @@ type fakeGhostty struct {
 	reuseNext  string
 	// stopped is a Ghostty that does not run. Like macOS, the fake starts it
 	// for launch and for every script that reads or changes windows by name,
-	// and records that it did. AppleScript answers `version` itself from the
-	// app bundle, so that script starts nothing. The process script and
-	// /bin/ps never start it.
+	// and records that it did. The process script and /bin/ps never start it.
 	stopped bool
 	started bool
 	// startPolls is how many process checks after a start still see no
-	// Ghostty, as during a slow cold start.
-	startPolls int
+	// Ghostty, and busyPolls how many window lists after that still get no
+	// answer, as during a slow cold start.
+	startPolls, busyPolls int
+	// pidReused is another process that holds the pid of a stopped Ghostty.
+	pidReused bool
 	// hidden is a Ghostty that runs while the process lookup returns an
 	// empty list, as when macOS blocks the lookup.
 	hidden bool
@@ -66,7 +67,7 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 	}
 	// Route each op as runCommand does.
 	switch _, err := ghosttyScript(op); {
-	case slices.Contains(ghosttyProcessOps, op) || op == "terminal-processes" || op == "version":
+	case slices.Contains(ghosttyProcessOps, op) || op == "terminal-processes":
 	case err != nil:
 		return "", err
 	case f.stopped:
@@ -91,8 +92,6 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 			return "", errors.New("Ghostty process is missing or ambiguous")
 		}
 		return f.generation, nil
-	case "version":
-		return version, nil
 	case "launch":
 		return "", nil
 	case "new-window":
@@ -119,6 +118,10 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 		}
 		return "", errors.New("ghostty terminal not unique")
 	case "list-windows":
+		if f.busyPolls > 0 {
+			f.busyPolls--
+			return "", errors.New("Ghostty got an error: Application isn't running")
+		}
 		ids := make([]string, 0, len(f.windows))
 		for _, window := range f.windows {
 			ids = append(ids, window.id)
@@ -186,11 +189,22 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 	}
 }
 
-// pidAlive reports whether the Ghostty process of the fake's generation runs.
-func (f *fakeGhostty) pidAlive(pid int) bool {
+// processStart is the kernel start token of pid: the start in the fake's
+// generation while that Ghostty runs, or a later start when another process
+// reuses its pid.
+func (f *fakeGhostty) processStart(pid int) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return !f.stopped && strings.HasPrefix(f.generation, strconv.Itoa(pid)+":")
+	ghosttyPID, start, _ := strings.Cut(f.generation, ":")
+	switch {
+	case strconv.Itoa(pid) != ghosttyPID:
+		return ""
+	case !f.stopped:
+		return start
+	case f.pidReused:
+		return "1800000000.000000000"
+	}
+	return ""
 }
 
 func (f *fakeGhostty) nextUUID() string {
@@ -217,7 +231,7 @@ func newFakeGhosttyBackend(t *testing.T) (*GhosttyBackend, *fakeGhostty) {
 	fake := &fakeGhostty{version: "1.3.1", generation: "731:1700000000.125"}
 	backend := NewGhosttyBackend()
 	backend.hostname = func() (string, error) { return "host.test", nil }
-	backend.run, backend.pidAlive = fake.run, fake.pidAlive
+	backend.run, backend.processStart = fake.run, fake.processStart
 	backend.healthTimeout = time.Second
 	backend.healthPoll = 10 * time.Millisecond
 	return backend, fake
