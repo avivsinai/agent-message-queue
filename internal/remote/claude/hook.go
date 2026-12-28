@@ -417,8 +417,8 @@ func permissionHookEntry(home, bin, _ string) []byte {
 }
 
 // gateHookEntry forces no transport: Claude owns the prompt after an ask.
-// The receiver allows three seconds for policy and local Git discovery; the
-// configured ten-second timeout leaves room for that receiver to answer.
+// The pre-tool receiver answers inside gateHookBudget, which covers discovery
+// and the approval-state write; the ten-second timeout leaves room for that.
 func gateHookEntry(home, bin, event string) []byte {
 	if event == gateDeniedHookType {
 		command := gateHookMarker + `:; if [ -e ` + hookfile.ShellQuote(bin) + ` ]; then ` + gateHookMarker + hookfile.ShellQuote(bin) + ` claude gate-hook || :; fi`

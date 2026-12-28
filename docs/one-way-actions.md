@@ -270,10 +270,14 @@ marked entries and leaves unrelated harness hooks intact. Do not install the
 pre-tool hook alone: a call without its completion result cannot reuse its
 approval safely.
 
-The installed hooks set `onFailure: block`. Their ten-second harness timeout
-contains a cooperative three-second local Git and directory-evidence discovery
-deadline. Discovery drops resolved directory evidence that arrives after that
-deadline, leaving an incomplete observation and an ordinary owner prompt. Pure
+The installed hooks set `onFailure: block`. The pre-tool hook answers within
+four seconds, inside their ten-second harness timeout. That time covers policy,
+discovery and the approval-state write. If the write cannot finish in time, for
+example on a stalled disk, the hook denies the call and gives a reason to retry.
+Local Git and directory-evidence discovery has a cooperative three-second
+deadline, and it stops when Git does not answer its first probe. Discovery drops
+resolved directory evidence that arrives after that point, leaving an incomplete
+observation and an ordinary owner prompt. Pure
 command parsing and classification are bounded by `maxGateInput` and
 `maxGateHookInput` (1 MiB), `maxInlineNesting` (4), `maxOpaqueCommands` (64),
 and `maxResolvedDirectories` (64), not by that wall-clock deadline. The

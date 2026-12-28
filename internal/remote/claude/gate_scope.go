@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -31,6 +32,9 @@ type gateScope struct {
 	// readErr refuses new grants while retaining the last good policy. It does
 	// not prevent completion of an already-authorized attempt.
 	readErr error
+	// ctx bounds approval-state transactions for a hook that must answer in
+	// time. Nil means the caller has no deadline.
+	ctx context.Context
 }
 
 func openGateScope(home, session string) (*gateScope, error) {
@@ -132,7 +136,7 @@ func (s *gateScope) Store() *actiongate.Store {
 	if s == nil || s.root == nil {
 		return nil
 	}
-	return actiongate.NewStore(s.root, s.membership)
+	return actiongate.NewStore(s.root, s.membership).Within(s.ctx)
 }
 
 // verifyBinding matches a receiver binding to the already-verified gate scope.

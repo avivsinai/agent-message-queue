@@ -7,10 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 func TestGateHookMissingExecutableAsksWithPresentPolicy(t *testing.T) {
@@ -79,6 +81,42 @@ func TestGateHookDiscoveryDeadlineLeavesTimeForHarness(t *testing.T) {
 				t.Fatalf("late discovery stored requests = %+v", requests)
 			}
 		})
+	}
+}
+
+func TestGateHookRefusesInsideHarnessDeadlineWhenStateIsLocked(t *testing.T) {
+	// Regression for the late hook in CI job 161773250884: the approval-state
+	// write had no deadline, so another holder of its lock or a slow disk could
+	// keep the hook from answering before the harness stopped it.
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	t.Setenv("PATH", t.TempDir())
+	meta := filepath.Join(home, ".amq", "meta")
+	if err := os.Mkdir(meta, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	release, held, err := lock.TryExclusive(filepath.Join(meta, "config.lock"))
+	if err != nil || !held {
+		t.Fatalf("hold the state lock: held=%v err=%v", held, err)
+	}
+	unlock := sync.OnceFunc(release)
+	defer unlock()
+	// A hook without a deadline then fails this test instead of hanging it.
+	defer time.AfterFunc(4500*time.Millisecond, unlock).Stop()
+	started := time.Now()
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "gh pr merge 42")), &output); code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	if elapsed := time.Since(started); elapsed > 4*time.Second {
+		t.Fatalf("state write consumed the harness deadline: %v", elapsed)
+	}
+	if _, decision, reason := gateResponse(t, output.String()); decision != "deny" || reason == "" {
+		t.Fatalf("late state write response = %q", output.String())
+	}
+	unlock()
+	if requests := pendingGateRequests(t, home); len(requests) != 0 {
+		t.Fatalf("refused call stored requests = %+v", requests)
 	}
 }
 

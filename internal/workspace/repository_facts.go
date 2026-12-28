@@ -44,12 +44,21 @@ type RepositoryFacts struct {
 	CurrentBranch       string              `json:"current_branch,omitempty"`
 	Tags                map[string]bool     `json:"tags,omitempty"`
 	TagsComplete        bool                `json:"tags_complete,omitempty"`
+	// ProbeTimedOut means Git did not answer the first probe in time, so
+	// discovery stopped there and every other fact is unread.
+	ProbeTimedOut bool `json:"probe_timed_out,omitempty"`
 }
+
+// repositoryProbeTimeout bounds each Git run of the first discovery probe. It
+// reads no objects, so Git that needs longer is hung, and later probes would
+// only spend the rest of the caller's deadline.
+const repositoryProbeTimeout = time.Second
 
 // DiscoverRepository reads local Git facts without network operations. It
 // preserves the effective user routing config, including global pushInsteadOf
 // rules, while using the workspace's bounded, checked-executable Git runner.
 // A shorter caller deadline takes precedence over the default five seconds.
+// If Git does not answer the first probe, no other probe starts.
 // Remote names are provided by %(push:remotename), so a slash in a remote
 // name cannot be mistaken for part of the destination branch.
 func DiscoverRepository(ctx context.Context, cwd string) (RepositoryFacts, error) {
@@ -68,7 +77,12 @@ func DiscoverRepository(ctx context.Context, cwd string) (RepositoryFacts, error
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 	}
-	identity, identityErr := gitIdentityText(ctx, cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel")
+	identityData, identityErr := runGitWithBudget(ctx, cwd, gitPushRoutingConfig, repositoryProbeTimeout, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel")
+	if errors.Is(identityErr, context.DeadlineExceeded) {
+		facts.ProbeTimedOut = true
+		return facts, nil
+	}
+	identity := strings.TrimSuffix(string(identityData), "\n")
 	if lines := strings.Split(identity, "\n"); identityErr == nil && len(lines) == 2 && filepath.IsAbs(lines[0]) && filepath.IsAbs(lines[1]) {
 		facts.CommonDir, facts.Worktree = lines[0], lines[1]
 		facts.GitIdentityResolved = true

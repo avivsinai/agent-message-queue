@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 const deliveryRootChangedRemedy = "re-run the command against the current root"
@@ -1426,6 +1428,18 @@ func (r *DeliveryRoot) WithDLQEnvelopeLock(agent, filename string, fn func(*Deli
 // config.json mutations: EnsureAgent uses it to make its read-modify-write
 // atomic against concurrent registrations.
 func (r *DeliveryRoot) WithConfigLock(fn func(*DeliveryRoot) error) error {
+	return r.withConfigLock(WithExclusiveFileLock, fn)
+}
+
+// WithConfigLockUntil is WithConfigLock that gives up with lock.ErrStopped,
+// without running fn, once stopped reports true.
+func (r *DeliveryRoot) WithConfigLockUntil(stopped func() bool, fn func(*DeliveryRoot) error) error {
+	return r.withConfigLock(func(file *os.File, locked func() error) error {
+		return lock.WithExclusiveFileLockUntilFile(file, stopped, locked)
+	}, fn)
+}
+
+func (r *DeliveryRoot) withConfigLock(hold func(*os.File, func() error) error, fn func(*DeliveryRoot) error) error {
 	if fn == nil {
 		return fmt.Errorf("config lock callback is nil")
 	}
@@ -1434,7 +1448,7 @@ func (r *DeliveryRoot) WithConfigLock(fn func(*DeliveryRoot) error) error {
 		return fmt.Errorf("open config lock: %w", err)
 	}
 	defer func() { _ = lockFile.Close() }()
-	return WithExclusiveFileLock(lockFile, func() error {
+	return hold(lockFile, func() error {
 		if err := r.VerifyBase(); err != nil {
 			return err
 		}

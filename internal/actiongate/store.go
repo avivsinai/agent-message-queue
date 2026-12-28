@@ -1,6 +1,7 @@
 package actiongate
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,7 @@ type Store struct {
 	root     *fsq.DeliveryRoot
 	scope    RootScope
 	scopeErr error
+	ctx      context.Context
 }
 
 // NewStore binds one already-authenticated root to its explicit queue scope.
@@ -65,6 +67,18 @@ func NewStore(root *fsq.DeliveryRoot, scope RootScope) *Store {
 	s := &Store{root: root, scope: scope}
 	s.scopeErr = s.validateRoot()
 	return s
+}
+
+// Within returns the store bound to a caller that must answer before ctx ends.
+// A transaction then stops waiting for the state lock, and it saves nothing
+// after ctx ends: the caller has already refused that call.
+func (s *Store) Within(ctx context.Context) *Store {
+	if s == nil {
+		return nil
+	}
+	bound := *s
+	bound.ctx = ctx
+	return &bound
 }
 
 func channelAvailable(channel string) bool {
@@ -116,7 +130,13 @@ func (s *Store) transaction(now time.Time, apply func(*State) error) error {
 		return err
 	}
 	defer admission.Release()
-	return s.root.WithConfigLock(func(root *fsq.DeliveryRoot) error {
+	hold := s.root.WithConfigLock
+	if s.ctx != nil {
+		hold = func(fn func(*fsq.DeliveryRoot) error) error {
+			return s.root.WithConfigLockUntil(func() bool { return s.ctx.Err() != nil }, fn)
+		}
+	}
+	return hold(func(root *fsq.DeliveryRoot) error {
 		state, err := load(s.root)
 		if err != nil {
 			return err
@@ -130,6 +150,9 @@ func (s *Store) transaction(now time.Time, apply func(*State) error) error {
 		}
 		if errors.Is(applyErr, errRollback) {
 			return applyErr
+		}
+		if s.ctx != nil && s.ctx.Err() != nil {
+			return errors.Join(applyErr, fmt.Errorf("approval state was not saved: %w", s.ctx.Err()))
 		}
 		state.trim(now.Add(-7 * 24 * time.Hour))
 		saveErr := state.save(s.root)

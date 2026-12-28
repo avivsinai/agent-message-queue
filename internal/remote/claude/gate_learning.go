@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"time"
@@ -58,7 +59,7 @@ func runGateDeniedHook(home string, data []byte, in permissionInput) int {
 			_, _ = fmt.Fprintf(os.Stderr, "gate completion: %v\n", err)
 		}
 	}
-	facts, err := gateHookFacts(in, scope.policy, scope.factScope())
+	facts, err := gateHookFacts(context.Background(), in, scope.policy, scope.factScope())
 	if err != nil {
 		learningDiagnostic(err)
 		return 0

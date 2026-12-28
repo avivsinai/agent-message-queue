@@ -12,6 +12,12 @@ import (
 // Discover reads the working tree, effective push destinations, current
 // branch, remote HEADs, and tags through bounded, read-only Git commands.
 func Discover(ctx context.Context, cwd string) (gate.Repository, error) {
+	repository, _, err := discover(ctx, cwd)
+	return repository, err
+}
+
+// discover also reports whether Git stopped answering before its deadline.
+func discover(ctx context.Context, cwd string) (gate.Repository, bool, error) {
 	facts, err := workspace.DiscoverRepository(ctx, cwd)
 	return gate.Repository{
 		Worktree: facts.Worktree, CommonDir: facts.CommonDir,
@@ -21,17 +27,24 @@ func Discover(ctx context.Context, cwd string) (gate.Repository, error) {
 		RemotePushRefs: facts.RemotePushRefs,
 		PushTarget:     gate.PushTarget{Remote: facts.PushTarget.Remote, Branch: facts.PushTarget.Branch},
 		CurrentBranch:  facts.CurrentBranch, Tags: facts.Tags, TagsComplete: facts.TagsComplete,
-	}, err
+	}, facts.ProbeTimedOut, err
 }
 
 // DiscoverForCall adds only the evidence needed by the parsed call. Branch
 // claims and shared-checkout identity derive from one worktree-registry read.
 // Roster and identity evidence is separate from Git repository facts.
 func DiscoverForCall(ctx context.Context, policy gate.Policy, facts gate.Facts, scope QueueScope) (gate.Facts, error) {
-	repository, err := Discover(ctx, facts.Cwd)
+	repository, timedOut, err := discover(ctx, facts.Cwd)
 	facts.Repository = repository
 	if err != nil {
 		return facts, err
+	}
+	if timedOut {
+		// Without a repository identity, later evidence is late evidence: it
+		// must not start another Git read or complete an approval identity.
+		expired, expire := context.WithCancel(ctx)
+		expire()
+		ctx = expired
 	}
 	branchNeeded, branchErr := gate.NeedsBranchWorktrees(policy, facts)
 	branchNeeded = branchErr == nil && branchNeeded

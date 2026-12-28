@@ -7,12 +7,43 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 )
+
+func TestDiscoverForCallStopsAfterHungGitProbe(t *testing.T) {
+	// Regression for the late hook in CI job 161773250884: probes after a hung
+	// Git used all of the discovery time and left too little for the
+	// approval-state write.
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX git shim")
+	}
+	cwd, bin := t.TempDir(), t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	shim := "#!/bin/sh\necho run >> '" + calls + "'\nexec /bin/sleep 30\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(shim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	facts, err := DiscoverForCall(context.Background(), gate.Policy{Enabled: true}, gate.Facts{
+		Session: "fixture", Harness: "claude", Cwd: cwd, OwnerChannel: "terminal",
+		ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"cd ./sub && rm -f ../x"}`),
+	}, QueueScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := os.ReadFile(calls)
+	if err != nil || string(runs) != "run\n" {
+		t.Fatalf("Git runs after a hung probe = %q, %v", runs, err)
+	}
+	if facts.DirectoryResolutionComplete || facts.ResolvedDirectories != nil {
+		t.Fatalf("hung discovery completed directory evidence: %+v", facts)
+	}
+}
 
 func TestDiscoverReadsRepositoryFactsWithoutNetwork(t *testing.T) {
 	dir := t.TempDir()

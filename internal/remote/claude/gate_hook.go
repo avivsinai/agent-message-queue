@@ -19,6 +19,16 @@ import (
 const (
 	maxGateHookInput       = 1 << 20
 	maxGateCompletionInput = 64 << 20
+
+	// gateHookBudget is the time for one whole pre-tool decision: policy, facts
+	// and the approval-state write. It is far inside the installed harness
+	// timeout, because a harness that stops the hook discards its answer.
+	gateHookBudget = 3800 * time.Millisecond
+	// gateHookGrace lets work that saw the budget end return its own refusal.
+	// Work that cannot be interrupted, such as a disk flush, gets no more.
+	gateHookGrace = 100 * time.Millisecond
+	// gateDiscoveryBudget keeps the rest of gateHookBudget for the write.
+	gateDiscoveryBudget = 3 * time.Second
 )
 
 // GateHookSelfTestCapability lets doctor distinguish a read-only self-test
@@ -59,18 +69,6 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 		in = permissionInput{}
 		err = fmt.Errorf("tool input exceeds 1 MiB")
 	}
-	var scope *gateScope
-	var facts gate.Facts
-	matched := false
-	writeDecision := func(result gate.Result) int {
-		if matched && !selfTest && scope != nil && (result.Decision == gate.Ask || result.Decision == gate.Deny) {
-			recordGateLearning(scope, data, result, learningProjectRoot(facts.Repository, in.Cwd))
-		}
-		if !selfTest {
-			gatelog.Log(home, in.ToolName, result)
-		}
-		return writeGateDecision(stdout, result)
-	}
 	if selfTest && in.HookEventName != gateHookType {
 		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Action: "invalid_tool_input", Reason: "self-test requires PreToolUse"})
 	}
@@ -83,33 +81,99 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if in.HookEventName != "" && in.HookEventName != gateHookType {
 		return 0
 	}
+	return answerGateHook(stdout, func(ctx context.Context, answer func(*gate.Result)) {
+		decideGateHook(ctx, home, data, in, err, selfTest, answer)
+	})
+}
+
+// answerGateHook runs decide and writes its answer, or a refusal if none comes
+// inside gateHookBudget. A nil answer writes nothing, which keeps the ordinary
+// permission flow of Claude. answerGateHook returns on time even if decide is
+// stuck in a call that no context can stop; the process exit then ends decide.
+func answerGateHook(stdout io.Writer, decide func(context.Context, func(*gate.Result))) int {
+	ctx, cancel := context.WithTimeout(context.Background(), gateHookBudget)
+	defer cancel()
+	late := time.NewTimer(gateHookBudget + gateHookGrace)
+	defer late.Stop()
+	answers := make(chan *gate.Result, 1)
+	go func() {
+		defer close(answers)
+		decide(ctx, func(result *gate.Result) { answers <- result })
+	}()
+	select {
+	case result, ok := <-answers:
+		if !ok {
+			return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Reason: "the one-way-action gate gave no decision"})
+		}
+		code := 0
+		if result != nil {
+			code = writeGateDecision(stdout, *result)
+		}
+		// Learning and the decision log follow the answer and never change it.
+		select {
+		case <-answers:
+		case <-late.C:
+		}
+		return code
+	case <-late.C:
+		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Reason: "the one-way-action gate did not finish in time; retry the call"})
+	}
+}
+
+// decideGateHook calls answer exactly once.
+func decideGateHook(ctx context.Context, home string, data []byte, in permissionInput, err error, selfTest bool, answer func(*gate.Result)) {
+	var scope *gateScope
+	var facts gate.Facts
+	matched := false
+	logDecision := func(result gate.Result) {
+		if !selfTest && ctx.Err() == nil {
+			gatelog.Log(home, in.ToolName, result)
+		}
+	}
+	writeDecision := func(result gate.Result) {
+		answer(&result)
+		if selfTest || ctx.Err() != nil {
+			return
+		}
+		if matched && scope != nil && (result.Decision == gate.Ask || result.Decision == gate.Deny) {
+			recordGateLearning(scope, data, result, learningProjectRoot(facts.Repository, in.Cwd))
+		}
+		logDecision(result)
+	}
 	if err == nil && (in.ToolName == "" || in.Cwd == "") {
 		err = fmt.Errorf("PreToolUse requires tool_name and cwd")
 	}
 	if err != nil {
 		result := gate.Result{Decision: gate.Deny, Action: "invalid_tool_input", Reason: err.Error()}
-		return writeDecision(result)
+		writeDecision(result)
+		return
 	}
 	policy, err := gateconfig.ForHook(home)
 	if err != nil {
 		result := gate.Result{Decision: gate.Deny, Reason: "gate policy: " + err.Error()}
-		return writeDecision(result)
+		writeDecision(result)
+		return
 	}
 	if !policy.Enabled {
-		return 0
+		answer(nil)
+		return
 	}
 	scope, err = openGateScope(home, in.SessionID)
 	if err != nil {
-		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate scope: " + err.Error()})
+		writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate scope: " + err.Error()})
+		return
 	}
 	defer scope.Close()
+	scope.ctx = ctx
 	if scope.readErr != nil {
-		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate policy: " + scope.readErr.Error()})
+		writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate policy: " + scope.readErr.Error()})
+		return
 	}
-	facts, err = gateHookFacts(in, scope.policy, scope.factScope())
+	facts, err = gateHookFacts(ctx, in, scope.policy, scope.factScope())
 	if err != nil {
 		result := gate.Result{Decision: gate.Deny, Action: "repository_facts", Reason: err.Error()}
-		return writeDecision(result)
+		writeDecision(result)
+		return
 	}
 	external := gate.PermissionModeExternal(in.PermissionMode)
 	if external {
@@ -117,15 +181,18 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	}
 	scope.refresh()
 	if scope.readErr != nil {
-		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate policy: " + scope.readErr.Error()})
+		writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate policy: " + scope.readErr.Error()})
+		return
 	}
 	if scope.policy.Enabled && scope.policyRoot != "" && !scope.queue {
-		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate root has no authenticated queue scope"})
+		writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate root has no authenticated queue scope"})
+		return
 	}
 	result, _ := gate.Decide(scope.policy, facts)
 	matched = true
 	if result.PullRequestHeadError != "" {
-		return writeDecision(result)
+		writeDecision(result)
+		return
 	}
 	if result.PullRequest != nil {
 		facts.PullRequestTarget = result.PullRequest.Target
@@ -133,18 +200,15 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 		facts.PullRequestHead = result.PullRequest.Head
 	}
 	if result.Decision == gate.Allow {
-		if !selfTest {
-			gatelog.Log(home, in.ToolName, result)
-		}
-		return 0
+		answer(nil)
+		logDecision(result)
+		return
 	}
-	if selfTest {
-		return writeGateDecision(stdout, result)
-	}
-	if result.NoOwnerApproval {
+	if selfTest || result.NoOwnerApproval {
 		// A local policy refusal: no approval state, learning question or external notice.
-		gatelog.Log(home, in.ToolName, result)
-		return writeGateDecision(stdout, result)
+		answer(&result)
+		logDecision(result)
+		return
 	}
 	now := time.Now()
 	call := actiongate.Call{
@@ -156,7 +220,8 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if external {
 		owner, agent, err := externalMachineIdentity(home)
 		if err != nil {
-			return writeDecision(gate.Result{Decision: gate.Deny, Reason: "external approval pairing is unavailable"})
+			writeDecision(gate.Result{Decision: gate.Deny, Reason: "external approval pairing is unavailable"})
+			return
 		}
 		call.OwnerPubKey, call.AgentPubKey = owner, agent
 		verifier := externalBindingVerifier(scope, in, externalApprovalVerifier(home, in, result.Detail))
@@ -171,14 +236,17 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 		auth.Decision = gate.Deny
 	}
 	if auth.Decision == gate.Allow && auth.RequestID == "" {
-		gatelog.Log(home, in.ToolName, gate.Result{Decision: auth.Decision, Action: auth.Action})
-		return 0
+		answer(nil)
+		logDecision(gate.Result{Decision: auth.Decision, Action: auth.Action})
+		return
 	}
 	if auth.Decision == gate.Ask && external {
-		return writeDecision(requestExternalGate(scope, in, auth, result.Detail, time.Now()))
+		writeDecision(requestExternalGate(scope, in, auth, result.Detail, time.Now()))
+		return
 	}
 	if auth.Decision == gate.Ask && in.PermissionMode == "auto" && in.ToolName == "SubagentHandback" {
-		return writeDecision(denyNoPromptGate(scope, in, auth, time.Now()))
+		writeDecision(denyNoPromptGate(scope, in, auth, time.Now()))
+		return
 	}
 	reason := auth.Reason
 	if auth.Decision == gate.Ask && result.Reason != "" {
@@ -194,7 +262,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 			reason = "approval state unavailable"
 		}
 	}
-	return writeDecision(gate.Result{Decision: auth.Decision, Action: auth.Action, Target: auth.Target, Reason: reason})
+	writeDecision(gate.Result{Decision: auth.Decision, Action: auth.Action, Target: auth.Target, Reason: reason})
 }
 
 // denyNoPromptGate closes a request for the one tool that auto mode runs
@@ -225,8 +293,8 @@ func recordExternalRefusal(in permissionInput, auth actiongate.Authorization, no
 	}
 }
 
-func gateHookFacts(in permissionInput, policy gate.Policy, queueScope gatefacts.QueueScope) (gate.Facts, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+func gateHookFacts(ctx context.Context, in permissionInput, policy gate.Policy, queueScope gatefacts.QueueScope) (gate.Facts, error) {
+	ctx, cancel := context.WithTimeout(ctx, gateDiscoveryBudget)
 	defer cancel()
 	facts := gate.Facts{
 		Session: in.SessionID, Harness: harnessClaude, Cwd: in.Cwd,
