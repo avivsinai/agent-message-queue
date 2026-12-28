@@ -67,7 +67,8 @@ prompt appears; AMQ then closes the request, and the next exact call asks again.
 A `SubagentHandback` call runs without a prompt, so the gate denies it when a
 rule matches it. `plan` mode is denied without a dialog, because Claude Code
 [can run a planning command without a
-prompt](https://code.claude.com/docs/en/permission-modes.md). In
+prompt](https://code.claude.com/docs/en/permission-modes.md) when bypass
+permissions is available. In
 `bypassPermissions` or `dontAsk`, the first call opens an external approval
 request and is denied without waiting. A missing or unknown mode is denied
 without opening a dialog. A started tool in a no-prompt mode never supplies

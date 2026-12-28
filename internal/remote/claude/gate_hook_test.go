@@ -534,7 +534,8 @@ func TestGateHookInstallAndUninstallRoundTrip(t *testing.T) {
 }
 
 // A Claude auto session sends a hook's ask to the permission prompt. The gate
-// review found that AMQ refused there and said that no prompt exists.
+// review found that AMQ refused there and said that no prompt exists
+// (agent-message-queue-e4lw.5).
 func TestGateAutoModeAsksTheOwner(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	enableGateForTest(t, home)
