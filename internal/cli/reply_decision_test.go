@@ -69,7 +69,7 @@ func TestReplyRefusesSecondDecisionAnswer(t *testing.T) {
 			}
 			before := count()
 			stdout, err := answer()
-			if GetExitCode(err) != ExitUsage || err.Error() != "decision question "+id+" was already answered" {
+			if GetExitCode(err) != ExitUsage || err.Error() != "decision question "+id+" was already answered; to add to that answer, reply with --kind question" {
 				t.Fatalf("second answer = %v (exit %d)", err, GetExitCode(err))
 			}
 			var report struct {

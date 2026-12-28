@@ -270,7 +270,7 @@ func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 type decisionAnsweredError struct{ questionID string }
 
 func (e *decisionAnsweredError) Error() string {
-	return fmt.Sprintf("decision question %s was already answered", e.questionID)
+	return fmt.Sprintf("decision question %s was already answered; to add to that answer, reply with --kind question", e.questionID)
 }
 
 // withFirstDecisionAnswer runs send unless m is a second answer to a decision
