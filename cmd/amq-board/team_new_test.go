@@ -391,11 +391,15 @@ func TestTeamNewDryRunCommandUsesDefaultsAndWritesNothing(t *testing.T) {
 			if bytes.Contains(stdout.Bytes(), []byte("fleet_data")) {
 				t.Fatalf("preview exposed private data: %s", stdout.String())
 			}
+			// The owner preview keeps its token and has no agent-session mark.
+			if !bytes.Contains(stdout.Bytes(), []byte(`"trust_token": "`+preview.TrustToken+`"`)) || preview.TrustToken == "" || bytes.Contains(stdout.Bytes(), []byte("preview_context")) {
+				t.Fatalf("owner preview JSON changed: %s", stdout.String())
+			}
 			var human bytes.Buffer
 			if err := printTeamNewPreview(&human, preview); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(human.String(), "Outcome: "+preview.Outcome) {
+			if !strings.Contains(human.String(), "Outcome: "+preview.Outcome) || !strings.Contains(human.String(), "\nTrust token: "+preview.TrustToken+"\n") {
 				t.Fatalf("human preview = %q", human.String())
 			}
 		})
@@ -656,34 +660,6 @@ func testTeamNewTrustDriftRefusesBeforeApply(t *testing.T, selected ...string) {
 	}
 	if selectedRows != len(selected) {
 		t.Fatalf("selected %d trust-drift rows, want %d", selectedRows, len(selected))
-	}
-}
-
-func TestTeamNewOwnerProofBeforeAnyFileAccess(t *testing.T) {
-	for _, command := range []string{"new", "defaults"} {
-		t.Run(command, func(t *testing.T) {
-			clearTeamOwnerEnvironment(t)
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			t.Setenv("AM_ME", "coder")
-			var err error
-			if command == "new" {
-				var stdout bytes.Buffer
-				code := runTeamNew([]string{"--dry-run"}, strings.NewReader(""), &stdout)
-				if code != 5 {
-					t.Fatalf("team new exit = %d", code)
-				}
-			} else {
-				err = runTeamDefaults([]string{"--reset"}, &bytes.Buffer{})
-				if exitcode.GetExitCode(err) != 5 {
-					t.Fatalf("team defaults error = %v", err)
-				}
-			}
-			entries, readErr := os.ReadDir(home)
-			if readErr != nil || len(entries) != 0 {
-				t.Fatalf("agent call accessed HOME: entries=%v err=%v", entries, readErr)
-			}
-		})
 	}
 }
 

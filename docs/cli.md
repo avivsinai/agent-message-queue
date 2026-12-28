@@ -1626,7 +1626,15 @@ Team name. An explicit --name is never rewritten.
 --harness and --coder-model require at least one coder seat: pass --coders
 greater than 0 when there are no saved coder defaults, saved defaults are
 lead-only, or --coders 0 would remove every coder.
---dry-run and --plan stop after the preview and write nothing.
+--dry-run and --plan stop after the preview, and --plan prints it as JSON.
+They change no team, board or project.
+An agent session may run a plain preview, for example:
+  amq team new --dry-run --repo alpha
+Its preview has no trust token. The text names the folder and the command the
+owner runs there, and the JSON has "preview_context": "agent_session" and no
+trust_token. A value or a folder name with a control character other than
+newline and tab is refused. Any other call from an agent session is refused as
+before.
 One run lists every missing setup step that it finds before the preview, each
 with its fix: a worktree that is not configured, no lead or coder model, or no
 board for this project on a computer that has a board. An error that stops the

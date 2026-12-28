@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,7 +32,15 @@ Team name. An explicit --name is never rewritten.
 --harness and --coder-model require at least one coder seat: pass --coders
 greater than 0 when there are no saved coder defaults, saved defaults are
 lead-only, or --coders 0 would remove every coder.
---dry-run and --plan stop after the preview and write nothing.
+--dry-run and --plan stop after the preview, and --plan prints it as JSON.
+They change no team, board or project.
+An agent session may run a plain preview, for example:
+  amq team new --dry-run --repo alpha
+Its preview has no trust token. The text names the folder and the command the
+owner runs there, and the JSON has "preview_context": "agent_session" and no
+trust_token. A value or a folder name with a control character other than
+newline and tab is refused. Any other call from an agent session is refused as
+before.
 One run lists every missing setup step that it finds before the preview, each
 with its fix: a worktree that is not configured, no lead or coder model, or no
 board for this project on a computer that has a board. An error that stops the
@@ -74,7 +83,8 @@ func runTeamBoardCompanion(command string, args []string) error {
 	if runtime.GOOS == "windows" {
 		return ActionRequiredError("amq team new and team defaults are not supported on Windows")
 	}
-	if err := guardOwnerProofWrite(os.Getenv(envRoot), reservedHumanHandle); err != nil {
+	// An agent session may run a team new preview; amq-board decides again.
+	if err := guardOwnerProofWrite(os.Getenv(envRoot), reservedHumanHandle); err != nil && (command != "new" || !teamNewAsksPreview(args)) {
 		return ContextMismatchError("team %s: %v", command, err)
 	}
 	path, err := findTeamBoardCompanion()
@@ -87,6 +97,15 @@ func runTeamBoardCompanion(command string, args []string) error {
 		return err
 	}
 	return execTeamBoardCompanion(path, append([]string{"team", command}, args...))
+}
+
+// teamNewAsksPreview reports whether a bare --dry-run or --plan is among
+// args. An agent session passes such a call on: amq-board parses the flags
+// and runs the owner check again, and it allows only a plain preview.
+func teamNewAsksPreview(args []string) bool {
+	return slices.ContainsFunc(args, func(arg string) bool {
+		return slices.Contains([]string{"--dry-run", "-dry-run", "--plan", "-plan"}, arg)
+	})
 }
 
 func findTeamBoardCompanion() (string, error) {

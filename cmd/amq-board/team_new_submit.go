@@ -217,6 +217,12 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 			return exitcode.ActionRequiredError("saved team action could not be validated: %v", err)
 		}
 	}
+	if options.agentNotice != "" {
+		preview.TrustToken, preview.PreviewContext, preview.agentNotice = "", "agent_session", options.agentNotice
+		if options.plan {
+			fmt.Fprintln(os.Stderr, options.agentNotice)
+		}
+	}
 	if options.plan {
 		encoder := json.NewEncoder(stdout)
 		encoder.SetIndent("", "  ")
@@ -227,6 +233,9 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	}
 	if options.dryRun {
 		_, err = fmt.Fprintln(stdout, "Dry run: no team action was reserved and no project files were changed.")
+		if err == nil && options.agentNotice != "" {
+			_, err = fmt.Fprintln(stdout, "Agent session: launcher detection and trust state come from this session; the owner's own preview decides.")
+		}
 		return err
 	}
 	preview.confirmedTrust = preview.trustConfirmation && options.yes && options.trust == preview.TrustToken

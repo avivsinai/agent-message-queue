@@ -36,9 +36,12 @@ schema-2 flow. It prints one preview and asks for Enter once. Save reusable
 lead, coder, and launcher choices with `amq team defaults`; scripted creation
 requires `--yes --trust` with the exact preview trust token.
 
-New team is an owner-only preview and confirmed team/session creation
-flow requiring user-owned `team.roots` and an unpinned owner terminal (marked
-agent sessions are refused before any mutation). After launch and a fresh
+New team is an owner-only confirmed team/session creation flow requiring
+user-owned `team.roots` and an unpinned owner terminal (marked agent sessions
+are refused before any mutation). An agent session may run a plain preview
+with `--dry-run` or `--plan`. It has no trust token and names the folder and
+the command the owner runs there. A value or folder name with a control
+character other than newline and tab is refused. After launch and a fresh
 child-roster check, it sends Mission as `user` once (never re-sent on replay)
 and records the shared team metadata without Mission. If Apply refuses before
 mutation, or the child roster proves the lead absent, the action closes its
