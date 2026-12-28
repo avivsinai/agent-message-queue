@@ -47,6 +47,7 @@ type upDialPeer struct {
 type upDialScheduler struct {
 	// scan reads the configured routes for this transport in one pass.
 	scan           func(report func(string, error)) error
+	retryDelay     func(time.Duration) time.Duration
 	root           string
 	peers          map[string]*upDialPeer
 	debounce       time.Duration
@@ -159,6 +160,13 @@ func (s *upDialScheduler) tick(now time.Time) {
 	}
 }
 
+func (s *upDialScheduler) nextRetry(now time.Time, delay time.Duration) time.Time {
+	if s.retryDelay != nil {
+		delay = s.retryDelay(delay)
+	}
+	return now.Add(delay)
+}
+
 func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer, cfg bridge.DialConfig) {
 	defer s.wg.Done()
 	err := s.dial(ctx, cfg.Root, name, cfg)
@@ -173,7 +181,7 @@ func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer
 		// Another exchange (listen, manual sync, the peer dialing us) holds
 		// the per-peer lock. That is not a failure: re-check after one
 		// debounce and keep the backoff and the log quiet.
-		peer.retryAt = now.Add(s.debounce)
+		peer.retryAt = s.nextRetry(now, s.debounce)
 		s.mu.Unlock()
 		return
 	}
@@ -187,12 +195,12 @@ func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer
 		if peer.backoff > upDialMaxBackoff {
 			peer.backoff = upDialMaxBackoff
 		}
-		peer.retryAt = now.Add(peer.backoff)
+		peer.retryAt = s.nextRetry(now, peer.backoff)
 		// One line per state change: first failure of an outage, or the
 		// failure changing kind while capped. Not one line per attempt.
 		text := err.Error()
 		if previous == 0 || text != peer.lastErr {
-			s.logf("dial peer=%s failed; next=%s: %v", name, now.Add(peer.backoff).Format(time.RFC3339), err)
+			s.logf("dial peer=%s failed; next=%s: %v", name, peer.retryAt.Format(time.RFC3339), err)
 			peer.lastErr = text
 		}
 	} else {

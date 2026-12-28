@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/link"
@@ -24,11 +25,14 @@ type linkServices struct {
 	failed    chan error
 	workers   sync.WaitGroup
 	once      sync.Once
+	ready     atomic.Bool
+	lastIssue string
 }
 
 func listenLink(ctx context.Context, p *link.Provider) (*linkServices, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	s := &linkServices{p: p, ctx: ctx, cancel: cancel, slots: make(chan struct{}, 32), failed: make(chan error, 1)}
+	s.checkCompanion()
 	for _, service := range []linkipc.Service{linkipc.Mail, linkipc.Who} {
 		l, err := linkipc.ListenService(service)
 		if err != nil {
@@ -39,6 +43,22 @@ func listenLink(ctx context.Context, p *link.Provider) (*linkServices, error) {
 		s.workers.Go(func() { s.serve(service, l) })
 	}
 	return s, nil
+}
+
+// The watch loop owns the diagnostic. It keeps both service sockets while
+// the companion is down so no other queue can take over during an upgrade.
+func (s *linkServices) checkCompanion() {
+	err := link.CheckReady(version)
+	s.ready.Store(err == nil)
+	if err == nil {
+		if s.lastIssue != "" {
+			fmt.Fprintln(os.Stderr, "amq-bridge: amq-link ready again")
+			s.lastIssue = ""
+		}
+	} else if msg := err.Error(); msg != s.lastIssue {
+		fmt.Fprintln(os.Stderr, "amq-bridge:", msg)
+		s.lastIssue = msg
+	}
 }
 
 func (s *linkServices) close() {
@@ -62,6 +82,10 @@ func (s *linkServices) serve(service linkipc.Service, l *linkipc.Listener) {
 				}
 			}
 			return
+		}
+		if !s.ready.Load() {
+			_ = pending.Close()
+			continue
 		}
 		select {
 		case s.slots <- struct{}{}:

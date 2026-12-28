@@ -282,8 +282,19 @@ no valid list for the current binding. The private cache is in
 are up. Opening and authentication have at most five seconds within the
 exchange timeout (one minute by default).
 
-If startup or sync fails, check that the matching companion is on PATH,
-both programs are running on the peer, and the keys, route and scope agree.
+`amq-bridge up --link` needs `amq-link` 0.304.0 or later on PATH.
+A bridge upgrade can keep an older companion that speaks the same IPC
+protocol. To replace it, install the [companion release](../../INSTALL.md)
+and restart `amq-link up`. The courier reports a missing, incompatible
+or stopped companion once and checks again every five seconds. It also
+waits for the first link and continues to serve other peers if one pairing
+changes or is removed. Follow the printed command to repair that peer.
+A manual `sync --link` reports the problem immediately.
+
+When both ends try to send at once, they can each hold their own exchange
+lock. Link retries wait a random time from zero up to the current backoff
+so the two ends can separate. A busy local lock does not increase backoff.
+
 After editing a route or binding, let both programs reload it. A malformed
 edit produces a warning and keeps the last valid map. Removing a binding
 or changing trust cancels affected streams. To change a transport key,

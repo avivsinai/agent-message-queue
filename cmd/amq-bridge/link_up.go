@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"errors"
+	"math/rand/v2"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
@@ -11,37 +11,39 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
-func checkLinks(p *link.Provider) error {
-	ctx, cancel := context.WithTimeout(context.Background(), link.Opening)
-	defer cancel()
-	if len(p.Bindings(linkipc.Mail)) == 0 {
-		return errors.New("no linked mail peer in this root; run amq-bridge dial link")
-	}
-	for _, service := range []linkipc.Service{linkipc.Mail, linkipc.Who} {
-		for _, b := range p.Bindings(service) {
-			if err := p.Check(ctx, b); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 func newLinkDialer(p *link.Provider) *upDialScheduler {
 	// Only the timing and root fields feed the existing scheduler. A link
 	// peer need not have a command dial record at all.
+	// A scan checks local state only. Do not wait an exchange timeout for a
+	// pairing being edited. The next scan retries that peer independently.
+	checkPeer := func(b linkipc.Binding) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		return p.Check(ctx, b)
+	}
 	load := func(root, name string) (bridge.DialConfig, error) {
-		_, err := p.Binding(linkipc.Mail, name)
+		b, err := p.Binding(linkipc.Mail, name)
+		if err == nil {
+			err = checkPeer(b)
+		}
 		return bridge.DialConfig{Root: root, Peer: name, Timeout: defaultExchangeTimeout, Interval: defaultExchangeInterval}, err
 	}
 	dial := func(ctx context.Context, _, peer string, cfg bridge.DialConfig) error {
 		return sendLinkMail(ctx, p, peer, time.Now(), cfg.Timeout)
 	}
 	s := newUpDialScheduler(upDialSchedulerConfig{root: p.Path, load: load, dial: dial})
+	// Two couriers can both hold their own exchange lock while trying
+	// to open the other end. Identical retries would keep them in step.
+	s.retryDelay = rand.N[time.Duration]
+	empty := false
 	s.scan = func(report func(string, error)) error {
-		for _, b := range p.Bindings(linkipc.Mail) {
-			_, err := p.Project(b)
-			report(b.Host, err)
+		bindings := p.Bindings(linkipc.Mail)
+		if len(bindings) == 0 && !empty {
+			s.logf("%v", missingLink(p.Path, "HOST"))
+		}
+		empty = len(bindings) == 0
+		for _, b := range bindings {
+			report(b.Host, checkPeer(b))
 		}
 		return nil
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
@@ -116,9 +117,18 @@ func (r Root) Project(b linkipc.Binding) (string, error) {
 		return "", err
 	}
 	if b.Root != r.Path || b.RootID != r.ID || b.Scope != expected {
-		return "", fmt.Errorf("link to %s has a different root, identity or session scope; check the binding", b.Host)
+		return "", r.unlinkError(b.Host, linkipc.ErrBindingConflict)
 	}
 	return project, nil
+}
+
+func (r Root) unlinkError(host string, cause error) error {
+	// The private map accepts a wider alphabet than a bridge host.
+	// Only render a command for a host the operator can actually unlink.
+	if _, err := xferv3.ParseHost(host); err != nil {
+		return err
+	}
+	return fmt.Errorf("link to %s: %w; run amq-bridge dial unlink --root %s --peer %s", host, cause, hookfile.ShellQuote(r.Path), host)
 }
 
 // Configure changes only the lookup and mail services. The lock order is
@@ -135,6 +145,15 @@ func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer str
 	scope, err := r.scopeName(project)
 	if err != nil {
 		return err
+	}
+	// A replacement queue may not even have a bridge identity yet.
+	// EditServices checks again under the map lock before any change.
+	reg, err := linkipc.OpenRegistry(nil)
+	if err != nil {
+		return err
+	}
+	if old, ok := reg.Table().Find(linkipc.Mail, b.Host); ok && old.Root == r.Path && old.RootID != r.ID {
+		return r.unlinkError(b.Host, linkipc.ErrBindingConflict)
 	}
 	local, err := bridge.LoadHostID(r.Path)
 	if err != nil {
@@ -155,10 +174,23 @@ func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer str
 	if err := r.VerifyRoot(); err != nil {
 		return err
 	}
-	return xferv3.WithPairingContext(ctx, r.Path, host, func(p xferv3.Pairing) error {
+	err = xferv3.WithPairingContext(ctx, r.Path, host, func(p xferv3.Pairing) error {
 		b.Pairing = hex.EncodeToString(p.Digest[:])
 		return r.edit(ctx, b, true)
 	})
+	if missingPeer(err) {
+		return fmt.Errorf("pair with %s first: run amq-bridge peer add --root %s --from-line LINE --confirm-fingerprint FINGERPRINT --allow-in HANDLES: %w", host, hookfile.ShellQuote(r.Path), err)
+	}
+	if errors.Is(err, linkipc.ErrBindingConflict) {
+		return r.unlinkError(b.Host, err)
+	}
+	return err
+}
+
+// A partial pairing already names its missing half and repair command.
+func missingPeer(err error) bool {
+	_, partial := errors.AsType[*xferv3.HalfPairingError](err)
+	return errors.Is(err, xferv3.ErrNoPeer) && !partial
 }
 
 func (r Root) edit(ctx context.Context, b linkipc.Binding, enable bool) error {

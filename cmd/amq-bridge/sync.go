@@ -52,7 +52,7 @@ func runSync(args []string) error {
 		return usageError("--peer or --all is required")
 	}
 	if *stdio == *dial {
-		return usageError("sync needs exactly one of --stdio or --dial")
+		return usageError("sync needs exactly one of --stdio, --dial or --link")
 	}
 	if *all {
 		peers, err := xferv3.ListPeers(*root)

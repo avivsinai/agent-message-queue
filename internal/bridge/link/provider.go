@@ -24,6 +24,20 @@ type Provider struct {
 }
 
 func New(root string, warn func(error)) (*Provider, error) {
+	reg, err := linkipc.OpenRegistry(warn)
+	if err != nil {
+		return nil, fmt.Errorf("read link bindings: %w", err)
+	}
+	return newProvider(root, reg)
+}
+
+// NewCourier pins the local root even when there are no usable links.
+// Its first scan and all later scans use the same reload rules.
+func NewCourier(root string, warn func(error)) (*Provider, error) {
+	return newProvider(root, linkipc.NewRegistry(warn))
+}
+
+func newProvider(root string, reg *linkipc.Registry) (*Provider, error) {
 	r, err := Resolve(root)
 	if err != nil {
 		return nil, err
@@ -35,10 +49,6 @@ func New(root string, warn func(error)) (*Provider, error) {
 	host, err := xferv3.ParseHost(name)
 	if err != nil {
 		return nil, err
-	}
-	reg, err := linkipc.OpenRegistry(warn)
-	if err != nil {
-		return nil, fmt.Errorf("read link bindings: %w", err)
 	}
 	return &Provider{Root: r, Host: host, registry: reg}, nil
 }
@@ -62,9 +72,7 @@ func (p *Provider) Binding(service linkipc.Service, host string) (linkipc.Bindin
 	return b, nil
 }
 
-// Current runs fn with the authorized pair under its read lock. It may
-// register an exchange or commit a local cache entry, never wait on a peer.
-func (p *Provider) Current(ctx context.Context, b linkipc.Binding, fn func(xferv3.Pairing) error) error {
+func (p *Provider) withPair(ctx context.Context, b linkipc.Binding, fn func(xferv3.Pairing) error) error {
 	host, err := xferv3.ParseHost(b.Host)
 	if err != nil {
 		return err
@@ -72,7 +80,22 @@ func (p *Provider) Current(ctx context.Context, b linkipc.Binding, fn func(xferv
 	if host == p.Host {
 		return errors.New("a link cannot target the local host")
 	}
-	return xferv3.WithPinnedPairing(ctx, p.Path, host, func(pair xferv3.Pairing) error {
+	err = xferv3.WithPinnedPairing(ctx, p.Path, host, func(pair xferv3.Pairing) error {
+		if b.Pairing != hex.EncodeToString(pair.Digest[:]) {
+			return p.unlinkError(b.Host, errors.New("pairing changed; verify both identities before linking again"))
+		}
+		return fn(pair)
+	})
+	if missingPeer(err) {
+		return p.unlinkError(b.Host, err)
+	}
+	return err
+}
+
+// Current runs fn with the authorized pair under its read lock. It may
+// register an exchange or commit a local cache entry, never wait on a peer.
+func (p *Provider) Current(ctx context.Context, b linkipc.Binding, fn func(xferv3.Pairing) error) error {
+	return p.withPair(ctx, b, func(pair xferv3.Pairing) error {
 		if err := p.VerifyRoot(); err != nil {
 			return err
 		}
@@ -83,9 +106,6 @@ func (p *Provider) Current(ctx context.Context, b linkipc.Binding, fn func(xferv
 		if current != b {
 			return linkipc.ErrRevoked
 		}
-		if b.Pairing != hex.EncodeToString(pair.Digest[:]) {
-			return fmt.Errorf("the pairing with %s changed; verify both keys and repeat amq-bridge dial link", host)
-		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -93,9 +113,13 @@ func (p *Provider) Current(ctx context.Context, b linkipc.Binding, fn func(xferv
 	})
 }
 
-// Check confirms the pairing without a stream or a queue write.
+// Check validates one entry of a scheduler snapshot without reloading the
+// entire map per peer. Only Current can admit a stream or a cache write.
 func (p *Provider) Check(ctx context.Context, b linkipc.Binding) error {
-	return p.Current(ctx, b, func(xferv3.Pairing) error { return nil })
+	if _, err := p.Project(b); err != nil {
+		return err
+	}
+	return p.withPair(ctx, b, func(xferv3.Pairing) error { return nil })
 }
 
 func (p *Provider) LocalWho(project string) (xferv3.WhoBinding, error) {
@@ -123,7 +147,7 @@ func (p *Provider) Dial(ctx context.Context, b linkipc.Binding, openBy time.Time
 	conn, err := linkipc.DialCompanion(x.ctx, linkipc.Request{Service: b.Service, Binding: b.ID, Budget: time.Until(openBy)})
 	if err != nil {
 		_ = x.Close()
-		return nil, fmt.Errorf("%w: cannot open %s to %s; check amq-link up, its version and both bindings: %w", ErrUnavailable, b.Service, b.Host, err)
+		return nil, fmt.Errorf("%w: cannot open %s to %s: %w", ErrUnavailable, b.Service, b.Host, err)
 	}
 	return x.authenticate(conn, true, openBy)
 }
