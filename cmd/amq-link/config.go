@@ -26,14 +26,12 @@ const (
 // good settings stay in force.
 var errMalformed = errors.New("malformed")
 
-// member is one valid reading of link.json.
+// member is one valid reading of link.json. Its zero value allows nothing.
 type member struct {
-	listen    []ma.Multiaddr
-	relay     *relayRoute
-	relayOnly bool
-	direct    map[peer.ID][]string
-	// raw is the text of every file read, to tell an edit from no edit.
-	raw string
+	listen      []ma.Multiaddr
+	relay       *relayRoute
+	allowDirect bool // false for relay_only
+	direct      map[peer.ID][]string
 }
 
 // relayRoute is the one relay this member may use.
@@ -41,6 +39,7 @@ type relayRoute struct {
 	id    peer.ID
 	addr  ma.Multiaddr
 	name  string // the TLS name that the certificate must carry
+	ca    string // the file of roots, or "" for the system's
 	roots *x509.CertPool
 	// raw is the text of the setting and the certificate file, to tell a
 	// changed relay from an unchanged one.
@@ -49,13 +48,16 @@ type relayRoute struct {
 
 type memberFile linkipc.Routes
 
+// loadMember reads the settings of this moment. An error that is not
+// errMalformed comes with what it leaves allowed: nothing without link.json,
+// and no relay without the file that proves the relay.
 func loadMember() (*member, error) {
 	data, err := linkipc.ReadPrivate(settingsName, maxSettings)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", settingsName, err)
+		return &member{}, fmt.Errorf("%s: %w", settingsName, err)
 	}
 	if data == nil {
-		return nil, fmt.Errorf("%s is missing in the link directory", settingsName)
+		return &member{}, fmt.Errorf("%s is missing in the link directory", settingsName)
 	}
 	var file memberFile
 	if err := linkipc.DecodeStrict(data, &file); err != nil {
@@ -65,18 +67,48 @@ func loadMember() (*member, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w: %w", settingsName, errMalformed, err)
 	}
-	m.raw = string(data)
-	if m.relay != nil {
-		m.raw += m.relay.raw
+	if m.relay == nil {
+		return m, nil
+	}
+	if err := m.relay.loadRoots(); err != nil {
+		m.relay = nil
+		return m, fmt.Errorf("%s: %w", settingsName, err)
 	}
 	return m, nil
+}
+
+// Only a malformed but still trusted CA file may keep the previous relay.
+func (r *relayRoute) loadRoots() error {
+	roots, data, err := (linkipc.RelayRoute{CAFile: r.ca}).Roots()
+	if errors.Is(err, linkipc.ErrMalformedCA) {
+		return fmt.Errorf("%w: %w", errMalformed, err)
+	}
+	if err != nil {
+		return err
+	}
+	r.roots = roots
+	r.raw += string(data)
+	return nil
+}
+
+// recheck returns m without a relay whose ca_file is missing or untrusted now.
+func (m member) recheck() (*member, error) {
+	if m.relay == nil {
+		return &m, nil
+	}
+	err := (&relayRoute{ca: m.relay.ca}).loadRoots()
+	if err == nil || errors.Is(err, errMalformed) {
+		return &m, nil
+	}
+	m.relay = nil
+	return &m, err
 }
 
 func (f memberFile) member() (*member, error) {
 	if err := linkipc.Routes(f).Validate(); err != nil {
 		return nil, err
 	}
-	m := &member{relayOnly: f.RelayOnly, direct: map[peer.ID][]string{}}
+	m := &member{allowDirect: !f.RelayOnly, direct: map[peer.ID][]string{}}
 	for _, text := range f.Listen {
 		addr, err := listenAddr(text)
 		if err != nil {
@@ -110,13 +142,7 @@ func (f memberFile) member() (*member, error) {
 	if err != nil {
 		return nil, fmt.Errorf("relay url: %w", err)
 	}
-	m.relay = &relayRoute{id: id, addr: addr, name: f.Relay.TLSName, raw: fmt.Sprintf("%q", *f.Relay)}
-	roots, raw, err := f.Relay.Roots()
-	if err != nil {
-		return nil, err
-	}
-	m.relay.roots = roots
-	m.relay.raw += string(raw)
+	m.relay = &relayRoute{id: id, addr: addr, name: f.Relay.TLSName, ca: f.Relay.CAFile, raw: fmt.Sprintf("%q", *f.Relay)}
 	return m, nil
 }
 

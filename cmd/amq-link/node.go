@@ -111,7 +111,7 @@ func newNode(key crypto.PrivKey, gate connmgr.ConnectionGater, limits rcmgr.Part
 	}
 	// The host's own handler waits for a protocol name without a limit.
 	sw.SetStreamHandler(func(s network.Stream) {
-		_ = s.SetDeadline(time.Now().Add(openLimit))
+		_ = s.SetDeadline(s.Stat().Opened.Add(openLimit))
 		name, handle, err := h.Mux().Negotiate(s)
 		if err != nil {
 			_ = s.Reset()
@@ -146,6 +146,48 @@ func (h boundHost) NewStream(_ context.Context, id peer.ID, names ...protocol.ID
 		return nil, err
 	}
 	return s, s.SetProtocol(name)
+}
+
+// stopHost bounds the relay's requests to the far member of a circuit. The
+// relay counts a circuit for both members before the far one answers, while the
+// library selects the protocol without a limit and waits a minute for the
+// answer.
+type stopHost struct {
+	host.Host
+	within time.Duration
+}
+
+func (h stopHost) NewStream(ctx context.Context, id peer.ID, names ...protocol.ID) (network.Stream, error) {
+	ctx, cancel := context.WithTimeout(ctx, h.within)
+	defer cancel()
+	s, err := h.Network().NewStream(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	opening := time.AfterFunc(h.within, func() { _ = s.Reset() })
+	name, err := multistream.SelectOneOf(names, s)
+	if err == nil {
+		err = s.SetProtocol(name)
+	}
+	if err != nil {
+		_ = s.Reset()
+		return nil, err
+	}
+	return stopStream{s, opening}, nil
+}
+
+// stopStream ends unless the far member answers in time.
+type stopStream struct {
+	network.Stream
+	opening *time.Timer
+}
+
+// SetDeadline without a time is how the relay marks the answer.
+func (s stopStream) SetDeadline(t time.Time) error {
+	if t.IsZero() {
+		s.opening.Stop()
+	}
+	return s.Stream.SetDeadline(t)
 }
 
 // viaRelay returns the relay that carries a circuit, or "" for a direct

@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/link"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
+	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -35,9 +38,19 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 	// Two couriers can both hold their own exchange lock while trying
 	// to open the other end. Identical retries would keep them in step.
 	s.retryDelay = rand.N[time.Duration]
+	s.mailWaiting = func(name string) bool { return linkMailWaiting(p.Path, name) }
 	empty := false
 	s.scan = func(report func(string, error)) error {
-		bindings := p.Bindings(linkipc.Mail)
+		if err := p.VerifyRoot(); err != nil {
+			return err
+		}
+		bindings, err := p.ScanBindings(linkipc.Mail)
+		if err != nil && len(bindings) == 0 {
+			// The registry reported the cause. A bad map is not an
+			// instruction to create another link.
+			empty = false
+			return nil
+		}
 		if len(bindings) == 0 && !empty {
 			s.logf("%v", missingLink(p.Path, "HOST"))
 		}
@@ -57,6 +70,35 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 		}
 	}
 	return s
+}
+
+// A transfer name is enough to shorten a retry. The round itself
+// validates the contents. Do not read every queued payload on each failure.
+func linkMailWaiting(root, peer string) bool {
+	dir, err := os.Open(filepath.Join(root, "bridge", "tx", peer))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	for {
+		names, err := dir.Readdirnames(32)
+		for _, name := range names {
+			if _, err := xferv3.ParseID(name); err == nil {
+				return true
+			}
+		}
+		if err != nil {
+			return false
+		}
+	}
+}
+
+func (s *upDialScheduler) receivedMail(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if peer := s.peers[name]; peer != nil && !s.closed {
+		s.recovered(name, peer)
+	}
 }
 
 // Only startup and each individual controller operation need write

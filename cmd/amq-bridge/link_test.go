@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math/rand/v2"
 	"os"
@@ -202,5 +203,120 @@ func TestLinkSchedulesHealthyPeerAfterRevocation(t *testing.T) {
 	defer s.close()
 	if len(s.peers) != 1 || s.peers["east"] == nil || !strings.Contains(s.lastRefusals["north"], "dial unlink --root") {
 		t.Fatalf("scheduled %v, refusals %v", s.peers, s.lastRefusals)
+	}
+}
+
+// A relay outage left a question undelivered for 114 seconds. The retry
+// clock must distinguish an idle pull from a transfer waiting for this peer.
+func TestLinkMailShortensAnIdleBackoff(t *testing.T) {
+	provider, _ := configuredLink(t)
+	s := newLinkDialer(provider)
+	defer s.close()
+	now := time.Unix(100, 0)
+	s.now = func() time.Time { return now }
+	s.retryDelay = func(d time.Duration) time.Duration { return d - time.Nanosecond }
+	s.dial = func(context.Context, string, string, bridge.DialConfig) error { return linkipc.RefusalUnavailable }
+	peer := s.peers["east"]
+	peer.pullAt, peer.backoff = now, time.Minute
+	s.tick(now)
+	s.wg.Wait()
+	if delay := peer.retryAt.Sub(now); delay < time.Minute {
+		t.Fatalf("idle peer retried after %v", delay)
+	}
+
+	handle, _ := xferv3.ParseHandle("asker")
+	dest, _ := xferv3.ParseDest("east/claude")
+	msg, _ := xferv3.ParseMessageID("question")
+	thread, _ := xferv3.ParseThreadID("p2p/asker__claude")
+	body := testMessage(t, msg.String(), thread.String(), handle.String(), "Ready?")
+	rec, err := xferv3.NewRecord(provider.Host, handle, dest, msg, thread, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := xferv3.PutTx(provider.Path, testHostKey("west", defaultKeyGeneration).Private, rec, body); err != nil {
+		t.Fatal(err)
+	}
+
+	s.txChanged("east")
+	for attempt := 0; attempt < 2; attempt++ {
+		now = now.Add(15 * time.Second)
+		s.tick(now)
+		s.wg.Wait()
+		if delay := peer.retryAt.Sub(now); delay <= 0 || delay > 15*time.Second {
+			t.Fatalf("attempt %d with waiting mail: retry in %v", attempt+1, delay)
+		}
+	}
+	s.dial = func(context.Context, string, string, bridge.DialConfig) error {
+		s.txChanged("east") // a new send during the successful exchange
+		return nil
+	}
+	now = peer.retryAt
+	s.tick(now)
+	s.wg.Wait()
+	if peer.backoff != 0 || !peer.retryAt.IsZero() || !peer.txAt.Equal(now) {
+		t.Fatalf("success at %v left backoff %v, retry %v, send %v", now, peer.backoff, peer.retryAt, peer.txAt)
+	}
+}
+
+// After a move, review found no command that removed the old binding.
+func TestLinkUnlinksMovedQueue(t *testing.T) {
+	provider, peer := configuredLink(t)
+	path := filepath.Join(t.TempDir(), "moved queue")
+	if err := os.Rename(provider.Path, path); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := link.Resolve(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = moved.Configure(t.Context(), peer, "example", testTransportID, true)
+	if err == nil || !strings.Contains(err.Error(), provider.Path) || !strings.Contains(err.Error(), "dial unlink --root "+shellQuoteDialArg(moved.Path)+" --peer east") {
+		t.Errorf("moved queue repair: %v", err)
+	}
+	if err := moved.Configure(t.Context(), peer, "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := moved.Configure(t.Context(), peer, "example", testTransportID, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// In review unlink reported success but a slot still pinned the old root
+// and key. Leave all grants intact and say which one must be removed first.
+func TestLinkUnlinkExplainsSharedSlot(t *testing.T) {
+	provider, peer := configuredLink(t)
+	dir, err := linkipc.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "bindings.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Version int              `json:"version"`
+		Pairs   []map[string]any `json:"pairs"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	file.Pairs[0]["services"] = []string{"mail", "who", "zap"}
+	file.Pairs[0]["slot"] = linkipc.Slot{Name: "demo", Incarnation: "one"}
+	data, err = json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	err = provider.Configure(t.Context(), peer, "", "", false)
+	if err == nil || !strings.Contains(err.Error(), "zap") || !strings.Contains(err.Error(), "demo") || strings.Contains(err.Error(), "dial unlink") {
+		t.Fatalf("shared binding refusal: %v", err)
+	}
+	for _, service := range linkipc.Services() {
+		if len(provider.Bindings(service)) != 1 {
+			t.Fatalf("lost %s binding", service)
+		}
 	}
 }

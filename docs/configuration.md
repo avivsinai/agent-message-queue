@@ -288,9 +288,16 @@ alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](../cmd/amq-chatwatch/README.md).
 `amq-link up` follows `link.json`, `bindings.json` and the relay's CA file, and
 `amq-link relay` follows its configuration and its certificate, each within a
-second. A malformed edit keeps the last good value, a missing or untrusted file
-allows nothing, and the transport identity applies at the next start. See
+second. A malformed edit of a trusted file keeps the last good value. A missing or
+untrusted file withdraws what depends on it: the CA file only the relay, and each
+other file everything. The transport identity applies at the next start. See
 [amq-link](../cmd/amq-link/README.md).
+`amq-door up` re-reads `~/.amq/door/config.json` and the certificate files
+every five seconds. A changed certificate, `tls_cert`, `tls_key`, `amq`, `path`
+or `requests_per_minute` applies without a restart. A changed `origin`,
+`listen` or `root` needs a restart and is reported. The mailbox records that
+`amq-door add` and `amq-door remove` write apply at once, and a record that
+cannot be read grants nothing. See [amq-door](../cmd/amq-door/README.md).
 For owner-terminal capture, `amq-remote serve` reads the seat directory and
 `extensions/instructions/capture.json` on each native prompt report. More than
 512 entries refuses capture for every seat. Exactly one enabled configuration

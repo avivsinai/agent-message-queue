@@ -82,6 +82,9 @@ func (f Routes) Validate() error {
 	if _, ok := f.Direct[f.Relay.Peer]; ok {
 		return errors.New("the relay cannot also be a direct peer")
 	}
+	if err := f.Relay.checkCAName(); err != nil {
+		return err
+	}
 	_, _, err := f.Relay.Endpoint()
 	return err
 }
@@ -142,6 +145,16 @@ func ListenEndpoint(text string) (netip.AddrPort, error) {
 	return at, nil
 }
 
+// ErrMalformedCA distinguishes a trusted but invalid edit from lost trust.
+var ErrMalformedCA = errors.New("relay ca_file has no certificate")
+
+func (r RelayRoute) checkCAName() error {
+	if ca := r.CAFile; ca != "" && (ca != filepath.Base(ca) || ca == "." || ca == "..") {
+		return errors.New("relay ca_file must be a file name in the link directory")
+	}
+	return nil
+}
+
 // Roots loads only the CA selected in the local settings. The returned bytes
 // let a reader notice a replacement even when the file name is unchanged.
 func (r RelayRoute) Roots() (*x509.CertPool, []byte, error) {
@@ -149,16 +162,19 @@ func (r RelayRoute) Roots() (*x509.CertPool, []byte, error) {
 	if ca == "" {
 		return nil, nil, nil
 	}
-	if ca != filepath.Base(ca) || ca == "." || ca == ".." {
-		return nil, nil, errors.New("relay ca_file must be a file name in the link directory")
+	if err := r.checkCAName(); err != nil {
+		return nil, nil, err
 	}
 	data, err := ReadPrivate(ca, MaxSettings)
 	if err != nil {
 		return nil, nil, fmt.Errorf("relay ca_file: %w", err)
 	}
+	if data == nil {
+		return nil, nil, fmt.Errorf("relay ca_file %s is missing in the link directory", ca)
+	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(data) {
-		return nil, nil, errors.New("relay ca_file has no certificate")
+		return nil, nil, ErrMalformedCA
 	}
 	return roots, data, nil
 }

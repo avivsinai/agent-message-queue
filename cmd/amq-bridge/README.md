@@ -365,7 +365,8 @@ exchange timeout (one minute by default).
 `amq-bridge up --link` needs `amq-link` 0.304.0 or later on PATH.
 A bridge upgrade can keep an older companion that speaks the same IPC
 protocol. To replace it, install the [companion release](../../INSTALL.md)
-and restart `amq-link up`. The courier reports a missing, incompatible
+and restart `amq-link up`. Restart `amq-bridge up` too if its original PATH
+does not include the installation directory. The courier reports a missing, incompatible
 or stopped companion once and checks again every five seconds. It also
 waits for the first link and continues to serve other peers if one pairing
 changes or is removed. Follow the printed command to repair that peer.
@@ -374,13 +375,18 @@ A manual `sync --link` reports the problem immediately.
 When both ends try to send at once, they can each hold their own exchange
 lock. Link retries wait a random time from zero up to the current backoff
 so the two ends can separate. A busy local lock does not increase backoff.
+When mail waits, a link retry waits at most 15 seconds. A successful mail
+exchange in either direction clears the retry delay for that peer.
 
 After editing a route or binding, let both programs reload it. A malformed
 edit produces a warning and keeps the last valid map. Removing a binding
 or changing trust cancels affected streams. To change a transport key,
 remove the old choice, verify the new ID with the other operator and repeat
-the link command. Unlink leaves the bridge pairing, other services and any
-saved command transport in place.
+the link command. Unlink leaves the bridge pairing and any saved command
+transport in place. If a Zap slot shares the binding, remove the slot binding
+first. After moving a queue, use its new root to unlink, then link again.
+The old path must be absent and the physical queue identity must match.
+Restart the courier if a different queue has replaced the one it opened.
 
 ```sh
 amq-bridge dial unlink --root "$R" --peer "$PEER"

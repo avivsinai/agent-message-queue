@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"strings"
 	"sync"
 	"syscall"
@@ -51,6 +50,7 @@ func reason(err error) string {
 	var badCert *tls.CertificateVerificationError
 	var noName *net.DNSError
 	var notTLS tls.RecordHeaderError
+	var proxy proxyError
 	switch {
 	case err == nil:
 		return "ok"
@@ -87,12 +87,8 @@ func reason(err error) string {
 			return "the relay answered " + name
 		}
 	}
-	// The WebSocket library returns only the phrase of a proxy's answer. The
-	// phrase shown is the standard one, never the text that arrived.
-	for code := 400; code < 600; code++ {
-		if phrase := http.StatusText(code); phrase != "" && strings.HasSuffix(err.Error(), ": "+phrase) {
-			return "the proxy answered " + phrase
-		}
+	if errors.As(err, &proxy) {
+		return proxy.reason()
 	}
 	return "connection lost"
 }

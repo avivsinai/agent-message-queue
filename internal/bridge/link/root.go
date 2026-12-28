@@ -90,7 +90,7 @@ func (r Root) VerifyRoot() error {
 		return err
 	}
 	if actual != r {
-		return errors.New("link root or session changed; check the queue and bind again")
+		return fmt.Errorf("link root or session at %q changed; verify the queue and restart amq-bridge up", r.Path)
 	}
 	return nil
 }
@@ -124,6 +124,11 @@ func (r Root) Project(b linkipc.Binding) (string, error) {
 }
 
 func (r Root) unlinkError(host string, cause error) error {
+	// The replacement queue may already have a valid link. Never advise
+	// its removal from a courier that still holds the old identity.
+	if err := r.VerifyRoot(); err != nil {
+		return err
+	}
 	// The private map accepts a wider alphabet than a bridge host.
 	// Only render a command for a host the operator can actually unlink.
 	if _, err := xferv3.ParseHost(host); err != nil {

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,29 +27,15 @@ import (
 // One home serves both ends, because the calling side uses the companion
 // socket and the answering side uses the socket of the service.
 func TestAdaptersExchangeBytesThroughTwoCompanions(t *testing.T) {
-	home := socketHome(t)
-	t.Setenv("HOME", home)
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	nearKey, near := transportIdentity(t)
 	farKey, far := transportIdentity(t)
-	pair := `{"peer":%q,"host":%q,"root":"/srv/project","root_id":"v1:test:1:1","pairing":"%064d","scope":"project","services":["mail"]}`
-	bindings := fmt.Sprintf(`{"version":1,"pairs":[`+pair+`,`+pair+`]}`, near, "near", 1, far, "far", 2)
-	dir := filepath.Join(home, ".amq", "link")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "bindings.json"), []byte(bindings), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	table, err := linkipc.ParseBindings([]byte(bindings))
-	if err != nil {
-		t.Fatal(err)
-	}
-	binding, _ := table.Find(linkipc.Mail, "far")
+	_, table := bindPeers(t, near, far)
+	binding, _ := table.Find(linkipc.Mail, "host2")
 
 	say := newReporter(t.Output())
-	answering, err := newCompanion(farKey, &member{listen: []ma.Multiaddr{ma.StringCast("/ip4/127.0.0.1/tcp/0")}}, say)
+	answering, err := newCompanion(farKey, &member{allowDirect: true, listen: []ma.Multiaddr{ma.StringCast("/ip4/127.0.0.1/tcp/0")}}, say)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +46,7 @@ func TestAdaptersExchangeBytesThroughTwoCompanions(t *testing.T) {
 			port = tcp
 		}
 	}
-	calling, err := newCompanion(nearKey, &member{direct: map[peer.ID][]string{far: {"127.0.0.1:" + port}}}, say)
+	calling, err := newCompanion(nearKey, &member{allowDirect: true, direct: map[peer.ID][]string{far: {"127.0.0.1:" + port}}}, say)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +90,36 @@ func TestAdaptersExchangeBytesThroughTwoCompanions(t *testing.T) {
 	cancel()
 	_ = companion.Close()
 	if err := <-serving; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// bindPeers gives the test a home of its own, whose mail bindings are ids as
+// host1, host2 and so on. It returns the link directory.
+func bindPeers(t *testing.T, ids ...peer.ID) (string, *linkipc.Table) {
+	t.Helper()
+	home := socketHome(t)
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".amq", "link")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var pairs []string
+	for i, id := range ids {
+		pairs = append(pairs, fmt.Sprintf(`{"peer":%q,"host":"host%d","root":"/srv/project","root_id":"v1:test:1:1","pairing":"%064d","scope":"project","services":["mail"]}`, id, i+1, i+1))
+	}
+	bindings := []byte(`{"version":1,"pairs":[` + strings.Join(pairs, ",") + `]}`)
+	writeFile(t, filepath.Join(dir, "bindings.json"), bindings)
+	table, err := linkipc.ParseBindings(bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, table
+}
+
+func writeFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

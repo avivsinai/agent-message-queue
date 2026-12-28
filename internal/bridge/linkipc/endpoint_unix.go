@@ -127,12 +127,21 @@ func socketPath(name string, create bool) (string, error) {
 
 // checkSocket refuses anything at path but a private socket of this user.
 func checkSocket(path string) (os.FileInfo, error) {
+	info, err := ownSocket(path)
+	if err == nil && info.Mode().Perm() != 0o600 {
+		err = fmt.Errorf("%s is not a private socket (%s)", path, info.Mode())
+	}
+	return info, err
+}
+
+// ownSocket refuses anything at path but a socket of this user.
+func ownSocket(path string) (os.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode().Type() != os.ModeSocket || info.Mode().Perm() != 0o600 {
-		return nil, fmt.Errorf("%s is not a private socket (%s)", path, info.Mode())
+	if info.Mode().Type() != os.ModeSocket {
+		return nil, fmt.Errorf("%s is not a socket (%s)", path, info.Mode())
 	}
 	return info, ownedfile.ValidatePathOwnership("link socket", path, info)
 }
@@ -231,11 +240,15 @@ func listen(name string) (_ *Listener, err error) {
 	if !held {
 		return nil, fmt.Errorf("%s already has a listener", path)
 	}
-	switch _, err := checkSocket(path); {
+	switch _, err := ownSocket(path); {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
 		return nil, fmt.Errorf("refusing to replace: %w", err)
 	default:
+		// A process that ended before it set the mode left the umask's.
+		if err := os.Chmod(path, 0o600); err != nil {
+			return nil, err
+		}
 		probe, err := net.DialTimeout("unix", path, time.Second)
 		if err == nil {
 			_ = probe.Close()

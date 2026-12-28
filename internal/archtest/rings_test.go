@@ -49,7 +49,7 @@ var layerMembers = map[string]string{
 	"factory": `
 		internal/board internal/board/source internal/board/usage internal/boardcontract internal/dispatch internal/inventory internal/reviewaudit internal/swarm internal/team`,
 	"entry": `
-		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-board/internal/dirwatch cmd/amq-bridge cmd/amq-chatwatch cmd/amq-keepalive cmd/amq-link cmd/amq-owner-sign
+		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-board/internal/dirwatch cmd/amq-bridge cmd/amq-chatwatch cmd/amq-door cmd/amq-keepalive cmd/amq-link cmd/amq-owner-sign
 		cmd/amq-remote cmd/amq-zap internal/cli`,
 	"support": `
 		integrations/pi internal/archtest internal/relay/relaytest internal/remote/fake
