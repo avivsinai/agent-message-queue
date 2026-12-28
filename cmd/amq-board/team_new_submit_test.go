@@ -522,7 +522,7 @@ func TestTeamNewPreviewFromHubFolderNamesThePublishedCoordinator(t *testing.T) {
 			publishHubCoordinatorSeat(t, enterHubQueueForTest(t), "office", test.role)
 			var output bytes.Buffer
 			options := teamNewOptions{dryRun: true, repo: "alpha", coders: -1, mission: teamNewDefaultMission}
-			if err := runTeamNewWithHooks(options, strings.NewReader(""), &output, resolveTeamNewPreviewContext, quietTeamNewHooks(t)); err != nil {
+			if err := runTeamNewWithHooks(options, strings.NewReader(""), &output, resolveTeamNewPreviewContext(false), quietTeamNewHooks(t)); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(output.String(), test.want) {
@@ -575,7 +575,7 @@ func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
 			}
 			var stdout bytes.Buffer
 			options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
-			err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext, hooks)
+			err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext(false), hooks)
 			if err == nil || !strings.Contains(err.Error(), "coordinator route changed") || applyCalls != 0 || actionID == "" {
 				t.Fatalf("err = %v, apply calls = %d, output = %q", err, applyCalls, stdout.String())
 			}
@@ -607,7 +607,7 @@ func TestTeamNewEnterGoesOnWithAnUnchangedCoordinatorRoute(t *testing.T) {
 	}
 	var stdout bytes.Buffer
 	options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
-	if err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext, hooks); err != nil || applyCalls != 1 {
+	if err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext(false), hooks); err != nil || applyCalls != 1 {
 		t.Fatalf("err = %v, apply calls = %d, output = %q", err, applyCalls, stdout.String())
 	}
 }
