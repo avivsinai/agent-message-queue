@@ -1196,3 +1196,27 @@ func TestBoardReadOfUninitializedStoreNamesSyncInit(t *testing.T) {
 		t.Fatalf("read of a never-initialized store = %v, want remedy naming sync --init", err)
 	}
 }
+
+// A board leaves a marker next to its folder, so a lost board folder can be
+// told apart from a queue that never had a board. Init writes it, and a
+// publication on an older board that has none writes it too.
+func TestBoardPublicationWritesTheBoardMarker(t *testing.T) {
+	store := newLockTestStore(t)
+	marker := filepath.Join(store.BaseRoot, "extensions", "board.created")
+	if info, err := os.Lstat(marker); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("marker after Init: %v", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Commit(context.Background(), Acquisition{ProjectID: initial.ProjectID, Input: Input{Dir: store.BaseRoot}}); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(marker); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("marker after a publication: %v", err)
+	}
+}

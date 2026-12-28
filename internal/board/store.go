@@ -428,6 +428,50 @@ func readBounded(path string, limit int64) ([]byte, error) {
 // ErrBoardDirectoryMissing reports a project that has no board folder.
 var ErrBoardDirectoryMissing = errors.New("board directory missing; recovery required (if this project never had a board, run `amq-board sync --init`)")
 
+// BoardMarkerFile is next to the board folder, in the extensions folder of
+// the queue. Every publication writes it when it is missing, so it stays when
+// the board folder is lost.
+const BoardMarkerFile = "board.created"
+
+// BoardTrace names the first sign that the queue at base had a board: the
+// board folder, its marker, Team records, or a session that team new made. A
+// read error counts as a sign. Only a queue with no sign ("") may get a new
+// board, so a lost board is never replaced by an empty one.
+//
+// SHORTCUT: a board that never published with this release leaves no sign
+// when the whole extensions folder of a queue with no team is removed. Upgrade
+// path: amq-board sync --init also refuses a queue with a sign.
+func BoardTrace(base string) string {
+	extensions := filepath.Join(base, "extensions")
+	signs := []string{filepath.Join(extensions, "board"), filepath.Join(extensions, BoardMarkerFile), filepath.Join(extensions, "amq-team")}
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return err.Error()
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			signs = append(signs, filepath.Join(base, entry.Name(), "extensions", "teams"))
+		}
+	}
+	for _, sign := range signs {
+		if _, err := os.Lstat(sign); err == nil {
+			return sign
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err.Error()
+		}
+	}
+	return ""
+}
+
+// markBoard writes the board marker when it is missing. A marker that cannot
+// be written now is written by a later publication.
+func (s Store) markBoard() {
+	extensions := filepath.Dir(s.Dir)
+	if _, err := os.Lstat(filepath.Join(extensions, BoardMarkerFile)); errors.Is(err, os.ErrNotExist) {
+		_, _ = fsq.WriteStateFile(extensions, BoardMarkerFile, []byte("amq-board publishes a board for this queue\n"), 0o600)
+	}
+}
+
 func (s Store) safeDirectory() error {
 	for _, dir := range []string{filepath.Dir(s.Dir), s.Dir} {
 		info, err := os.Lstat(dir)
@@ -1273,6 +1317,7 @@ func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh 
 	if swapErr != nil {
 		return swapErr
 	}
+	s.markBoard()
 	size := len(data)
 	if prev.record != nil || prev.baseFile != "" {
 		size = prev.encodedSize

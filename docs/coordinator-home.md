@@ -109,13 +109,9 @@ amq launch --session office
 
 ## 3. Create each team (owner terminal)
 
-Run this in the hub folder, with the path of the repository. The first time,
-run `amq-board sync --init` once: a new hub has no board yet, and
-`amq-board sync` alone stops with `board directory missing; recovery required`.
+Run this in the hub folder, with the path of the repository:
 
 ```sh
-amq-board sync --init   # first use only
-amq-board sync
 amq team new <repository>
 ```
 
@@ -123,7 +119,7 @@ The path must be the top folder of a Git worktree. The repository has no `.amqrc
 `<hub queue>/<team>`. `amq team new` refuses a repository `.amqrc` that
 selects another queue root or that names no root.
 
-The repository needs no setup step first. The preview says that the path is not
+The command needs no setup step first. The preview says that the path is not
 in `team.roots`, and Enter approves the path.
 
 Without saved team defaults, the lead runs `claude-opus-5-5` on `claude`, one
@@ -132,6 +128,11 @@ coder runs like the lead, and the launcher is the first one from
 `--launcher` and `--name` change the preview. To keep other choices for a
 repository, add it to `team.roots` or save team defaults; see
 [New team](../cmd/amq-board/README.md#new-team).
+
+Before the preview, the command brings the board up to date. On a new hub
+queue it also makes the board and prints `Board: created for <hub queue>`. If
+the hub queue had a board that is gone, the command stops with
+`board directory missing; recovery required` and names what it found.
 
 Read the coordinator line of the preview before you press Enter:
 
@@ -142,8 +143,9 @@ Coordinator: coordinator in session office; qualifying direct owner messages are
 The line `No coordinator is published; the lead brief has no upward relay
 command.` means that this hub queue has no coordinator in its published
 roster: the role name is wrong, the board has not seen the launch yet, or the
-command runs in the wrong folder. Fix that first. A stale board refuses with
-`update first: the published view is stale`; run `amq-board sync`. If the route changes after the preview, creation stops
+command runs in the wrong folder. Fix that first. A stale board stops
+`--dry-run` and `--plan` with `update first: the published view is stale`;
+run `amq-board sync`. If the route changes after the preview, creation stops
 with `coordinator route changed` before it writes anything. Run `amq team new` again.
 
 ## How work flows
@@ -172,8 +174,8 @@ with `coordinator route changed` before it writes anything. Run `amq team new` a
 ## Order, and a changed coordinator
 
 `amq team new` sends the lead brief once, as an owner `todo` message, when it
-creates the team. It never sends the brief again. So start the coordinator and
-run `amq-board sync` before you create a team. A team created while the hub
+creates the team. It never sends the brief again. So start the coordinator
+before you create a team. A team created while the hub
 queue has no coordinator in its published roster has no relay rule.
 
 To give such a lead the rule, the owner sends it with the root of the team

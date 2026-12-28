@@ -200,6 +200,9 @@ func parseBoardHostID(raw []byte) (string, error) {
 	return identity, nil
 }
 
+// errBoardHostIDMissing reports a computer where amq-board never made a board.
+var errBoardHostIDMissing = exitcode.ActionRequiredError("board host identity is unavailable; run amq-board sync --init")
+
 func boardHostIDReadOnly(_ context.Context) (string, error) {
 	home, err := amqhome.Dir()
 	if err != nil {
@@ -208,7 +211,7 @@ func boardHostIDReadOnly(_ context.Context) (string, error) {
 	path := filepath.Join(home, "board-host-id")
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
-		return "", exitcode.ActionRequiredError("board host identity is unavailable; run amq-board sync --init")
+		return "", errBoardHostIDMissing
 	}
 	if err != nil {
 		return "", err

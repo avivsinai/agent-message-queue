@@ -438,7 +438,13 @@ coder like the lead.
 `amq team new` resolves the repository of the path, or of the current
 folder, prints one schema-2 launch preview, and asks for Enter once before
 creation. The path is one word, before or after the flags, or `--repo`.
-`--dry-run` stops without writes and `--plan` prints the preview as JSON. An agent session may run only this plain preview: it has no
+In the owner's run, `amq team new` brings the board up to date before the
+preview. On a hub queue that never had a board, it makes the board and prints
+`Board: created for <hub>`. A queue with a sign of an earlier board, such as
+the board marker, a Team record or a team session, stops with
+`board directory missing; recovery required` and the sign that it found.
+`--dry-run` stops without writes and `--plan` prints the preview as JSON. A
+board that is missing or stale stops them. An agent session may run only this plain preview: it has no
 trust token and names the folder and the command that the owner runs there.
 Scripted creation uses `--yes --trust sha256:<TrustToken>`.
 The token covers the versioned trust question, plan, executable, wrapper,

@@ -44,6 +44,7 @@ func newTeamNewInput(reader io.Reader) *teamNewInput {
 
 type teamNewHooks struct {
 	confirm func(*teamNewInput, io.Writer) (bool, error)
+	init    func(context.Context) int
 	refresh func(context.Context) int
 	submit  func(context.Context, board.Store, board.Env, teamNewPreview, board.AnswerRequest) board.AnswerResult
 	protect func() func()
@@ -52,6 +53,7 @@ type teamNewHooks struct {
 
 func defaultTeamNewHooks() teamNewHooks {
 	return teamNewHooks{confirm: confirmTeamNewTTY,
+		init:    func(ctx context.Context) int { return runSyncWithContext(ctx, []string{"--init"}) },
 		refresh: func(ctx context.Context) int { return runSyncWithContext(ctx, nil) }, submit: submitTeamNewAction,
 		protect: protectTeamNewSignals, now: time.Now}
 }
@@ -155,6 +157,14 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		}
 	}
 	store, env, state, err := teamNewResolve(cwd, resolve)
+	// An owner run makes or refreshes the board before the preview reads it.
+	// An agent session runs only previews, and a preview writes nothing.
+	if options.actionID == "" && !options.dryRun && !options.plan && options.agentNotice == "" &&
+		(err == nil || errors.Is(err, board.ErrBoardDirectoryMissing) || errors.Is(err, errBoardHostIDMissing)) {
+		if err = teamNewUpdateBoard(env, err, hooks, stdout); err == nil {
+			store, env, state, err = teamNewResolve(cwd, resolve)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -256,6 +266,33 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		log.Printf("team-new action=%s team=%s step=%s cause=%s", preview.ActionID, result.Session, result.LogStep, result.LogCause)
 	}
 	return printTeamNewResult(stdout, result)
+}
+
+// teamNewUpdateBoard brings the board of an owner run up to date before the
+// preview reads it. missing is the error of a board or host identity that is
+// missing, else nil. The board is made only for a queue with no sign of an
+// earlier board, so a lost board stops the run with its recovery error.
+func teamNewUpdateBoard(env board.Env, missing error, hooks teamNewHooks, stdout io.Writer) error {
+	ctx, cancel := context.WithTimeout(context.Background(), teamNewCreationTimeout)
+	defer cancel()
+	if missing == nil {
+		if hooks.refresh(ctx) != 0 {
+			return exitcode.ActionRequiredError("board sync failed; update the board before team new")
+		}
+		return nil
+	}
+	queue, err := readBoardContext(ctx, env)
+	if err != nil {
+		return err
+	}
+	if trace := board.BoardTrace(queue.BaseRoot); trace != "" {
+		return fmt.Errorf("%w; this queue had a board: %s", missing, trace)
+	}
+	if hooks.init(ctx) != 0 {
+		return exitcode.ActionRequiredError("board creation failed; fix the amq-board sync --init error above, then run team new again")
+	}
+	_, err = fmt.Fprintf(stdout, "Board: created for %s\n", queue.BaseRoot)
+	return err
 }
 
 const teamNewOlderSetupRefusal = "This setup was started by an older board. Start it again with amq team new."
