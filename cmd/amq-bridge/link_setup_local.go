@@ -255,11 +255,16 @@ func inspectSetupState(path string) (setupState, error) {
 		if err := l.listAgents(); err != nil {
 			return l, err
 		}
+		_, err = os.Lstat(bridge.IdentityPath(path))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return l, err
+		}
+		hasIdentity := err == nil
 		l.host, err = bridge.LoadHostID(path)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return l, err
 		}
-		if _, err := os.Lstat(bridge.IdentityPath(path)); err == nil {
+		if hasIdentity && l.host != "" {
 			_, _, _, line, err := localPairingLine(path)
 			if err != nil {
 				return l, err
@@ -268,8 +273,6 @@ func inspectSetupState(path string) (setupState, error) {
 			if err != nil {
 				return l, err
 			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return l, err
 		}
 		if l.unpaired || l.line == "" {
 			l.owedPeer, l.owedID, err = xferv3.FirstPendingTransfer(path)
@@ -277,13 +280,16 @@ func inspectSetupState(path string) (setupState, error) {
 				return l, fmt.Errorf("check outgoing mail before setup: %w", err)
 			}
 			if l.owedPeer.String() != "" {
-				if l.line == "" {
+				if !hasIdentity {
 					return l, fmt.Errorf("mail to %s was signed with the lost bridge key. Restore the original bridge identity. %s", l.owedPeer, l.discardAdvice())
 				}
 				if l.host == "" {
 					return l, fmt.Errorf("mail to %s is waiting. Restore the original bridge/host-id before setup. %s", l.owedPeer, l.discardAdvice())
 				}
 			}
+		}
+		if hasIdentity && l.host == "" {
+			return l, fmt.Errorf("bridge/host-id is missing. Restore the original host name from backup in %s with mode 0600, then run amq-bridge link setup again", shellQuoteDialArg(bridge.HostIDPath(path)))
 		}
 	}
 	table, err := linkipc.ReadBindings()

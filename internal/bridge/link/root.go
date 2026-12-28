@@ -39,14 +39,28 @@ func Resolve(raw string) (Root, error) {
 	if err != nil {
 		return Root{}, err
 	}
-	resolved, err := filepath.EvalSymlinks(path)
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
-		if parent, e := filepath.EvalSymlinks(filepath.Dir(path)); e == nil {
-			path = filepath.Join(parent, filepath.Base(path))
-		}
 		return Root{}, Root{Path: path}.explainChange(err)
 	}
-	path = resolved
+	path = filepath.Join(parent, filepath.Base(path))
+	// A replacement symlink hides the name recorded for the old queue.
+	// Diagnose that binding before following the link to another queue.
+	if info, err := os.Lstat(path); err != nil {
+		return Root{}, Root{Path: path}.explainChange(err)
+	} else if info.Mode()&os.ModeSymlink != 0 {
+		table, err := linkipc.ReadBindings()
+		if err != nil {
+			return Root{}, err
+		}
+		if err := (Root{Path: path}).CheckBindings(table); err != nil {
+			return Root{}, err
+		}
+		path, err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return Root{}, err
+		}
+	}
 	if err := route.ValidateSessionRoot(path); err != nil {
 		return Root{}, Root{Path: path}.explainChange(fmt.Errorf("link requires an initialized queue: %w", err))
 	}
@@ -123,13 +137,19 @@ func (r Root) CheckBindings(table *linkipc.Table) error {
 		case b.Root == r.Path && b.RootID != r.ID:
 			cause = fmt.Errorf("the link root at %q was replaced", b.Root)
 			if r.ID == "" {
-				cause = fmt.Errorf("the link root at %q was moved, deleted or is no longer initialized", b.Root)
+				if info, err := os.Lstat(b.Root); err != nil || info.Mode()&os.ModeSymlink == 0 {
+					cause = fmt.Errorf("the link root at %q was moved, deleted or is no longer initialized", b.Root)
+				}
 			}
 		case b.Root != r.Path && b.RootID == r.ID:
 			cause = fmt.Errorf("the link root moved from %q to %q", b.Root, r.Path)
 			// Unlink by physical identity only if the old path is gone
 			// and the same name cannot select a different local link.
-			if _, err := os.Lstat(b.Root); errors.Is(err, os.ErrNotExist) {
+			if old, err := os.Lstat(b.Root); err == nil && old.IsDir() {
+				if current, err := os.Stat(r.Path); err == nil && os.SameFile(old, current) {
+					return fmt.Errorf("this queue is linked as %q. Use --root %s", b.Root, hookfile.ShellQuote(b.Root))
+				}
+			} else if errors.Is(err, os.ErrNotExist) {
 				if _, taken := table.Find(linkipc.Mail, r.Path, b.Host); !taken {
 					path = r.Path
 				}

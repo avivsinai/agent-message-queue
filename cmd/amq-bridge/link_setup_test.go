@@ -290,6 +290,17 @@ func TestLinkSetupKeepsHostWhileMailIsOwed(t *testing.T) {
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("pending transfer count = %d, err = %v", len(pending), err)
 	}
+	// Review found that a missing host-id with the signing key still
+	// present sent installed users to a source script instead of recovery.
+	if err := os.Remove(bridge.HostIDPath(p.Path)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = inspectSetupState(p.Path)
+	discard := "amq-bridge discard --root " + shellQuoteDialArg(p.Path) + " --peer east --id " + pending[0].ID.String()
+	if err == nil || !strings.Contains(err.Error(), "Restore the original bridge/host-id") || !strings.Contains(err.Error(), discard) {
+		t.Fatalf("missing host-id with waiting mail: %v", err)
+	}
+	writeHostID(t, p.Path, cfg.SourceHost)
 	if err := xferv3.Discard(p.Path, peer, pending[0].ID); err != nil {
 		t.Fatal(err)
 	}

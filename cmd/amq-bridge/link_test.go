@@ -188,6 +188,16 @@ func TestLinkRecreatedRootCanUnlink(t *testing.T) {
 	if err := os.Rename(provider.Path, filepath.Join(t.TempDir(), "old")); err != nil {
 		t.Fatal(err)
 	}
+	// Review found that following a replacement symlink hid the binding
+	// at the name the operator gave the courier.
+	target, _ := pairedLinkRoot(t)
+	if err := os.Symlink(target.Path, provider.Path); err != nil {
+		t.Fatal(err)
+	}
+	checkCourierRepair(t, provider, provider.Path)
+	if err := os.Remove(provider.Path); err != nil {
+		t.Fatal(err)
+	}
 	if err := fsq.EnsureRootDirs(provider.Path); err != nil {
 		t.Fatal(err)
 	}
@@ -364,6 +374,18 @@ func TestLinkRefusesLongSocketPath(t *testing.T) {
 // After a move, review found no command that removed the old binding.
 func TestLinkUnlinksMovedQueue(t *testing.T) {
 	provider, peer := configuredLink(t)
+	// Review found that another spelling of the same live directory
+	// suggested removing the working binding. Use a portable second name.
+	alias := provider.Root
+	alias.Path += "/."
+	table, err := linkipc.ReadBindings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := alias.CheckBindings(table); err == nil || strings.Contains(err.Error(), "unlink") ||
+		!strings.Contains(err.Error(), "--root "+hookfile.ShellQuote(provider.Path)) {
+		t.Errorf("same directory: %v", err)
+	}
 	path := filepath.Join(t.TempDir(), "moved queue")
 	if err := os.Rename(provider.Path, path); err != nil {
 		t.Fatal(err)
