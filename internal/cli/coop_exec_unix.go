@@ -1122,6 +1122,15 @@ func (c *coopExecRun) execAgent() error {
 		if err := publish(); err != nil {
 			return cleanupAfterError(fmt.Errorf("record the startup prompt hold: %w", err))
 		}
+		// A Codex approval marker ends when the Codex process that asked
+		// exits, and a Codex daemon outlives the seat's terminal. A launch of
+		// another harness removes it. A Codex launch keeps it, because a
+		// resume can show the same prompt again.
+		if !codex {
+			if err := removeHarnessDialogMarker(c.root, c.agentHandle, harness.Codex, "PermissionRequest"); err != nil {
+				return cleanupAfterError(fmt.Errorf("remove the Codex approval hold: %w", err))
+			}
+		}
 		_, startupHeld, err = currentStartupDialogMarker(c.root, c.agentHandle)
 		if err != nil {
 			return cleanupAfterError(fmt.Errorf("read Startup evidence: %w", err))

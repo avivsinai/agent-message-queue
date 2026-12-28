@@ -79,8 +79,10 @@ type wakeDialogMarker struct {
 	// its own transcript (AgentTranscriptPath) can prove the dialog closed.
 	AgentID             string `json:"agent_id,omitempty"`
 	AgentTranscriptPath string `json:"agent_transcript_path,omitempty"`
-	// Host is the Claude Code process the opening hook ran under. Its
-	// dialog cannot outlive it, so a host proven gone closes the marker.
+	// Host is the process whose dialog this is: the Claude Code process the
+	// opening hook ran under, the Codex process that ran the Codex hook, or
+	// the agy relay. Its dialog cannot outlive it, so a host proven gone
+	// closes the marker.
 	Host *launch.HolderIdentity `json:"host,omitempty"`
 	// TurnID is the Codex turn that asked, for diagnosis.
 	TurnID            string `json:"turn_id,omitempty"`
@@ -679,8 +681,9 @@ const wakeDialogLockFileName = ".wake.dialog.lock"
 // replacement and a conditional removal never interleave: a writer cannot
 // replace the marker between a remover's read and its unlink, and a guarded
 // writer reads and replaces under it. The wake takes it only to remove a
-// Claude Code marker whose recorded host process is proven gone or whose
-// transcript proves its dialog gone, and never waits for it.
+// marker whose recorded host process (Claude Code, Codex or the agy relay)
+// is proven gone, or a Claude Code marker whose transcript proves its
+// dialog gone, and never waits for it.
 func withWakeDialogMarkerLock(dirfd int, fn func() error) error {
 	return lockWakeDialogMarker(dirfd, unix.LOCK_EX, fn)
 }
@@ -793,8 +796,9 @@ func wakeDialogMarkerClosedBy(dirfd int, agentDir *wakeAgentDir, raw []byte, in 
 	}
 	// A marker of another harness, such as a Codex approval or Startup
 	// marker, closes only by that harness's own hooks or an operator's
-	// close with empty input.
-	if decoded && !in.emptyInput && marker.Harness != "" && marker.Harness != launch.ClaudeProvider {
+	// close with empty input. A Codex approval marker with no host also
+	// closes here (codexMarkerWithoutHost).
+	if decoded && !in.emptyInput && marker.Harness != "" && marker.Harness != launch.ClaudeProvider && !codexMarkerWithoutHost(marker) {
 		return false
 	}
 	return in.ToolUseID == "" || marker.ToolUseID == in.ToolUseID

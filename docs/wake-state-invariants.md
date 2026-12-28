@@ -258,7 +258,8 @@ writers:
   of Claude Code, Codex and Cursor;
 - `amq coop exec`, which writes a `Startup` marker before it starts the
   harness (also the `claude-native` one), removes a `Startup` marker an
-  earlier launch left, and on a plain agy launch removes an agy marker;
+  earlier launch left, on a plain agy launch removes an agy marker, and on a
+  launch of any harness but Codex removes a Codex approval marker;
 - the agy relay of `amq coop exec agy`, from agy's OSC 7501 status;
 - the AMQ pi extension.
 
@@ -283,12 +284,19 @@ a tool call's close only the entry of that tool call, a main-thread `Stop`
 or `UserPromptSubmit` only the main-thread entries, `SessionEnd` all of
 them, and `SessionStart` all of them only from `startup` or `resume`. A
 Claude Code dialog hook's marker closes by these rules as an entry or as a
-single file. An entry whose recorded Claude Code host process is proven gone
-closes; one whose host is unknown holds. The directory replaces a single
+single file. Claude Code, Codex and the agy relay record a host: the process
+that ran the Claude Code hook, the Codex process that ran the Codex hook, or
+the relay process. A marker whose recorded host process is proven gone
+closes; a Claude Code entry whose host is unknown holds. A Codex approval
+marker closes only by an event of its own session, a `SessionStart` from
+`startup` or `resume`, or a close with empty input. One that records no host
+also closes by any stop, prompt or session event, from Claude Code too. The
+directory replaces a single
 file only by an atomic exchange and is removed only when empty, so the path
 is never absent while a dialog is open. It writes no marker; it removes only
-a Claude Code marker whose recorded host process is proven gone or whose
-transcript proves its dialog gone (a tool call
+a marker whose recorded host process (Claude Code, Codex or the agy relay) is
+proven gone, or a Claude Code marker whose transcript proves its dialog gone
+(a tool call
 marker by that call's result, a permission marker by a newer non-synthetic
 assistant message of its own chain; a subagent's marker only by that
 subagent's own transcript, its `agent_transcript_path` or else the one file

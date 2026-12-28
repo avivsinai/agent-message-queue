@@ -147,12 +147,20 @@ func writeTurnDialogMarker(dirfd int, agentDir *wakeAgentDir, in wakeDialogHookI
 // codexHookHost is the Codex process that ran this hook. Codex starts each
 // hook as $SHELL -c, and the hook command keeps that shell as the parent of
 // amq (it ends in || true), so the host is the second proven ancestor. With
-// no proven second ancestor there is no host, and the marker holds as before.
+// no proven second ancestor there is no host (codexMarkerWithoutHost).
 func codexHookHost() *launch.HolderIdentity {
 	if ancestors := wakeDialogAncestors(); len(ancestors) > 1 {
 		return &ancestors[1]
 	}
 	return nil
+}
+
+// codexMarkerWithoutHost reports a Codex approval marker that records no
+// host. The wake has no process to watch for it, so any stop, prompt or
+// session event closes it, of any session and from Claude Code too. A Codex
+// Startup marker keeps its own release.
+func codexMarkerWithoutHost(marker wakeDialogMarker) bool {
+	return marker.Harness == launch.CodexProvider && marker.Event != wakeDialogStartupEvent && marker.Host == nil
 }
 
 // codexStartupMarkerBytes reports a Codex Startup marker.
@@ -198,7 +206,8 @@ func clearTurnDialogMarker(dirfd int, agentDir *wakeAgentDir, in wakeDialogHookI
 		// /fork), so they close only their own session's marker. A close with
 		// empty input is the operator's and closes any turn marker; a Codex
 		// Startup marker needs the close without --harness, or close-startup.
-		return in.emptyInput || marker.Harness == launch.CodexProvider && (marker.SessionID == "" ||
+		// Any event closes a marker with no host (codexMarkerWithoutHost).
+		return in.emptyInput || codexMarkerWithoutHost(marker) || marker.Harness == launch.CodexProvider && (marker.SessionID == "" ||
 			marker.SessionID == in.SessionID ||
 			in.Event == "SessionStart" && (in.Source == "" || in.Source == "startup" || in.Source == "resume"))
 	})

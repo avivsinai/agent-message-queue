@@ -659,7 +659,8 @@ event as missing only when that release supports it.
   `legacy.json` in one atomic exchange, so the path is never absent, and
   it keeps the single-file rules below. A Claude Code hook does not remove a
   single file that Codex, agy or pi wrote, except by a close with empty
-  input. A marker the Claude Code dialog hook
+  input or when it is a Codex approval marker that records no host. A
+  marker the Claude Code dialog hook
   wrote closes by the rules above whether it is an entry or a single file.
   The directory goes with its last entry. The receiver exits 0 once its
   arguments parse and prints nothing, so it never decides a tool call or a
@@ -967,18 +968,30 @@ and enabled, the guard is off and the seat gets the plain doorbell.
   the root thread's `session_id`, so the main thread's `Stop` also closes a
   subagent's approval. A `SessionStart` from `startup` or `resume` closes the
   marker of any session, so a new Codex in the seat ends an approval that a
-  crashed one left open. A `clear` reaches the hook and closes only its own
-  session's marker. `compact` and `fork` do not reach it. With empty
+  crashed one left open. A second Codex started with the seat's `AM_ROOT`
+  and `AM_ME` therefore also closes an open approval of the first one. A
+  `clear` reaches the hook and closes only its own session's marker.
+  `compact` and `fork` do not reach it. Codex runs no `Stop` hook for a turn
+  that ends in an error. After such a turn, the next prompt of the same
+  session closes the marker. After `/clear`, the `SessionEnd` of the old
+  session closes it when Codex unloads that thread, about one minute later
+  by default (`thread_unload_delay_secs`). With empty
   input, `amq wake dialog --harness codex close` closes an approval marker
   of any session, and `amq wake dialog close` also closes a Startup marker.
   The approval marker records its host, the Codex process that ran the
   hook: Codex starts each hook as `$SHELL -c`, so the host is the parent of
   the hook's shell. While the doorbell is held, the wake removes the marker
   once that process is gone, so an approval that a crashed Codex left open
-  ends even when the seat next runs another harness. A seat on the Codex
-  daemon has the daemon as its host, so its marker ends when the daemon
-  exits. To release it sooner, run `amq wake dialog close </dev/null` with
-  the seat's `AM_ROOT` and `AM_ME`.
+  ends even when the seat next runs another harness. A marker that records
+  no host, as when the hook cannot read its process chain, closes by any
+  `Stop`, prompt or session event of any session, and by a Claude Code hook
+  too. A seat on the Codex daemon has the daemon as its host, so its marker
+  ends when the daemon exits. A launch of another harness that owns the
+  seat's wake, through `amq coop exec` or `amq launch`, removes a Codex
+  approval marker. A Codex launch keeps it, because a resume can show the
+  same prompt again. To
+  release it sooner, run `amq wake dialog close </dev/null` with the seat's
+  `AM_ROOT` and `AM_ME`.
   A doorbell due mid-turn after an approval waits for the turn's end.
   `Interrupt` and `SessionEnd` have a 1 second timeout, the rest 5 seconds.
 - **Identity.** Codex hooks run in the Codex process environment under the

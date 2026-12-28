@@ -100,26 +100,39 @@ func TestDialogCloseKeepsMarkersOfAnotherSessionOrHarness(t *testing.T) {
 		args               []string
 		input              string
 		kept               bool
+		// noHost opens the approval with no readable process chain, so
+		// its marker records no host.
+		noHost bool
 	}{
-		{"codex Stop of another session keeps an approval", "codex", closeTestApproval, codexClose, codexCloseTestInput(closeTestOtherSession, "Stop"), true},
-		{"claude Stop keeps a codex approval", "codex", closeTestApproval, []string{"close"}, closeTestClaudeStop, true},
-		{"claude prompt keeps a codex Startup marker", "codex", "", []string{"submit"}, closeTestClaudePrompt, true},
-		{"codex Stop keeps a claude Startup marker", "claude", "", codexClose, codexCloseTestInput(closeTestOtherSession, "Stop"), true},
-		{"codex Stop of the same session closes an approval", "codex", closeTestApproval, codexClose, codexCloseTestInput(closeTestSession, "Stop"), false},
-		{"main Stop closes a subagent approval", "codex", childApproval, codexClose, codexCloseTestInput(closeTestSession, "Stop"), false},
-		{"codex Stop closes an approval with no session", "codex", noSession, codexClose, codexCloseTestInput(closeTestOtherSession, "Stop"), false},
-		{"SessionStart from startup of a new session closes a stale approval", "codex", closeTestApproval, codexClose, codexSessionStartInput(closeTestOtherSession, "startup"), false},
-		{"SessionStart from resume of another session closes a stale approval", "codex", closeTestApproval, codexClose, codexSessionStartInput(closeTestOtherSession, "resume"), false},
-		{"SessionStart with no source of another session closes a stale approval", "codex", closeTestApproval, codexClose, codexCloseTestInput(closeTestOtherSession, "SessionStart"), false},
-		{"SessionStart from clear of another session keeps an approval", "codex", closeTestApproval, codexClose, codexSessionStartInput(closeTestOtherSession, "clear"), true},
-		{"SessionStart from compact of another session keeps an approval", "codex", closeTestApproval, codexClose, codexSessionStartInput(closeTestOtherSession, "compact"), true},
-		{"SessionStart from fork of another session keeps an approval", "codex", closeTestApproval, codexClose, codexSessionStartInput(closeTestOtherSession, "fork"), true},
-		{"claude prompt closes a claude Startup marker", "claude", "", []string{"submit"}, closeTestClaudePrompt, false},
-		{"a close with empty input closes a codex approval", "codex", closeTestApproval, []string{"close"}, "", false},
-		{"a codex close with empty input closes an approval", "codex", closeTestApproval, codexClose, "", false},
-		{"a close with empty input closes a codex Startup marker", "codex", "", []string{"close"}, "", false},
+		{"codex Stop of another session keeps an approval", "codex", closeTestApproval, codexClose, codexCloseTestInput(closeTestOtherSession, "Stop"), true, false},
+		{"claude Stop keeps a codex approval", "codex", closeTestApproval, []string{"close"}, closeTestClaudeStop, true, false},
+		{"claude prompt keeps a codex Startup marker", "codex", "", []string{"submit"}, closeTestClaudePrompt, true, false},
+		{"codex Stop keeps a claude Startup marker", "claude", "", codexClose, codexCloseTestInput(closeTestOtherSession, "Stop"), true, false},
+		{"codex Stop of the same session closes an approval", "codex", closeTestApproval, codexClose, codexCloseTestInput(closeTestSession, "Stop"), false, false},
+		{"main Stop closes a subagent approval", "codex", childApproval, codexClose, codexCloseTestInput(closeTestSession, "Stop"), false, false},
+		{"codex Stop closes an approval with no session", "codex", noSession, codexClose, codexCloseTestInput(closeTestOtherSession, "Stop"), false, false},
+		{"SessionStart from startup of a new session closes a stale approval", "codex", closeTestApproval, codexClose, codexSessionStartInput(closeTestOtherSession, "startup"), false, false},
+		{"SessionStart from resume of another session closes a stale approval", "codex", closeTestApproval, codexClose, codexSessionStartInput(closeTestOtherSession, "resume"), false, false},
+		{"SessionStart with no source of another session closes a stale approval", "codex", closeTestApproval, codexClose, codexCloseTestInput(closeTestOtherSession, "SessionStart"), false, false},
+		{"SessionStart from clear of another session keeps an approval", "codex", closeTestApproval, codexClose, codexSessionStartInput(closeTestOtherSession, "clear"), true, false},
+		{"SessionStart from compact of another session keeps an approval", "codex", closeTestApproval, codexClose, codexSessionStartInput(closeTestOtherSession, "compact"), true, false},
+		{"SessionStart from fork of another session keeps an approval", "codex", closeTestApproval, codexClose, codexSessionStartInput(closeTestOtherSession, "fork"), true, false},
+		{"claude prompt closes a claude Startup marker", "claude", "", []string{"submit"}, closeTestClaudePrompt, false, false},
+		{"a close with empty input closes a codex approval", "codex", closeTestApproval, []string{"close"}, "", false, false},
+		{"a codex close with empty input closes an approval", "codex", closeTestApproval, codexClose, "", false, false},
+		{"a close with empty input closes a codex Startup marker", "codex", "", []string{"close"}, "", false, false},
+		// Review finding on #3081: a Codex approval marker with no recorded
+		// host has no process for the wake to watch, so any stop, prompt or
+		// session event closes it, from Claude Code too.
+		{"codex Stop of another session closes an approval with no host", "codex", closeTestApproval, codexClose, codexCloseTestInput(closeTestOtherSession, "Stop"), false, true},
+		{"claude Stop closes a codex approval with no host", "codex", closeTestApproval, []string{"close"}, closeTestClaudeStop, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.noHost {
+				ancestors := wakeDialogAncestors
+				wakeDialogAncestors = func() []launch.HolderIdentity { return nil }
+				t.Cleanup(func() { wakeDialogAncestors = ancestors })
+			}
 			openCloseTestMarker(t, root, tc.me, tc.approval)
 			runCloseTestHook(t, tc.args, tc.input)
 			if got := closeTestHeld(root, tc.me); got != tc.kept {
@@ -329,6 +342,54 @@ func TestCodexApprovalMarkerEndsWithItsCodexProcess(t *testing.T) {
 			}
 			if got := closeTestHeld(root, "codex"); got != tc.kept {
 				t.Fatalf("marker kept = %v, want %v", got, tc.kept)
+			}
+		})
+	}
+}
+
+// Review finding on #3081: a Codex approval keeps its marker while its host
+// runs, and a Codex daemon outlives the seat's terminal. A launch of another
+// harness in the seat removes the approval marker. A Codex launch keeps it,
+// because a resume can show the same prompt again.
+func TestLaunchOfAnotherHarnessRemovesACodexApproval(t *testing.T) {
+	h, _, _, marker := newCodexTrustDialogHarness(t)
+	t.Setenv(envRoot, h.root)
+	t.Setenv(envMe, "codex")
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	oldExec := coopExecProcess
+	coopExecProcess = func(string, []string, []string) error { return nil }
+	t.Cleanup(func() { coopExecProcess = oldExec })
+	for _, tc := range []struct {
+		name, binary string
+		kept         bool
+	}{
+		{"a Claude Code launch removes it", fakeVersionBinaryForTest(t, "claude", "2.1.0 (Claude Code)"), false},
+		{"a Codex launch keeps it", fakeCodexForTest(t, t.TempDir(), "0.178.0", emptyCodexHooksForTest(), `{"id":3,"result":{"requirements":null}}`, ""), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.Remove(marker)
+			runCloseTestHook(t, []string{"--harness", "codex", "open"}, closeTestApproval)
+			raw, err := os.ReadFile(marker)
+			var opened wakeDialogMarker
+			if err != nil || json.Unmarshal(raw, &opened) != nil || opened.Host == nil {
+				t.Fatalf("approval marker %q, %v; want one with a host", raw, err)
+			}
+			if state, _ := launch.InspectHolder(*opened.Host); state == launch.LeaseStale {
+				t.Fatalf("the approval's host %v is gone, want a live one", opened.Host)
+			}
+			session, root := "", h.root
+			c := &coopExecRun{
+				rootFlag: &root, sessionFlag: &session,
+				root: h.root, agentHandle: "codex", binaryPath: tc.binary, cmdName: tc.binary,
+				baseEnv: os.Environ(), wakeOwned: true,
+				cleanupWakeHelper: func(bool) error { return nil },
+			}
+			if _, _, err := captureEnvOutput(t, c.execAgent); err == nil || !strings.Contains(err.Error(), "exec returned without replacing process") {
+				t.Fatalf("launch error = %v, want the fake exec boundary", err)
+			}
+			raw, err = os.ReadFile(marker)
+			if kept := err == nil && json.Unmarshal(raw, &opened) == nil && opened.Event == "PermissionRequest"; kept != tc.kept {
+				t.Fatalf("approval marker after the launch = %q, %v; want kept %v", raw, err, tc.kept)
 			}
 		})
 	}

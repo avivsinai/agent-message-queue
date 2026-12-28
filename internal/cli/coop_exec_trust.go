@@ -377,7 +377,7 @@ func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []st
 	}
 	facts, _ := harness.ForExecutable(binaryPath)
 	if facts.Name == harness.Agy {
-		if err := removeHarnessDialogMarker(root, handle, harness.Agy); err != nil {
+		if err := removeHarnessDialogMarker(root, handle, harness.Agy, ""); err != nil {
 			return err
 		}
 	}
@@ -398,8 +398,9 @@ func startupBypassMayShowScreen(binaryPath string, args []string) bool {
 }
 
 // removeHarnessDialogMarker removes the agent's marker when the harness
-// name wrote it, under the marker lock.
-func removeHarnessDialogMarker(root, handle, name string) error {
+// name wrote it, and with event set only a marker opened at that event,
+// under the marker lock.
+func removeHarnessDialogMarker(root, handle, name, event string) error {
 	agentDir, err := openExistingWakeAgentDir(root, handle)
 	if err != nil {
 		return err
@@ -408,7 +409,7 @@ func removeHarnessDialogMarker(root, handle, name string) error {
 	return agentDir.withFD(func(dirfd int) error {
 		return removeWakeDialogMarkerIf(dirfd, agentDir, func(current []byte) bool {
 			var marker wakeDialogMarker
-			return json.Unmarshal(current, &marker) == nil && marker.Harness == name
+			return json.Unmarshal(current, &marker) == nil && marker.Harness == name && (event == "" || marker.Event == event)
 		})
 	})
 }
