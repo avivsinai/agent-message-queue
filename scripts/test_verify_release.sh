@@ -54,7 +54,7 @@ case "$*" in
     cat "$FIXTURE_ANNOTATED_TAG"
     ;;
   'api repos/example/amq/releases/tags/v1.2.3')
-    echo '{"tag_name":"v1.2.3","draft":false,"prerelease":false,"published_at":"2026-12-12T20:00:00Z","assets":[{"name":"checksums.txt"},{"name":"amq_1.2.3_darwin_arm64.tar.gz"},{"name":"amq-board_1.2.3_darwin_arm64.tar.gz"},{"name": "amq-zap_1.2.3_linux_arm64.tar.gz"},{"name": "amq-zap_1.2.3_linux_amd64.tar.gz"},{"name": "amq-zap_1.2.3_darwin_arm64.tar.gz"},{"name": "amq-zap_1.2.3_darwin_amd64.tar.gz"},{"name": "amq-link_1.2.3_linux_arm64.tar.gz"},{"name": "amq-link_1.2.3_linux_amd64.tar.gz"},{"name": "amq-link_1.2.3_darwin_arm64.tar.gz"},{"name": "amq-link_1.2.3_darwin_amd64.tar.gz"}]}'
+    echo '{"tag_name":"v1.2.3","draft":false,"prerelease":false,"published_at":"2026-12-12T20:00:00Z","assets":[{"name":"checksums.txt"},{"name":"amq_1.2.3_darwin_arm64.tar.gz"},{"name":"amq-board_1.2.3_darwin_arm64.tar.gz"},{"name": "amq-zap_1.2.3_linux_arm64.tar.gz"},{"name": "amq-zap_1.2.3_linux_amd64.tar.gz"},{"name": "amq-zap_1.2.3_darwin_arm64.tar.gz"},{"name": "amq-zap_1.2.3_darwin_amd64.tar.gz"},{"name": "amq-door_1.2.3_linux_arm64.tar.gz"},{"name": "amq-door_1.2.3_linux_amd64.tar.gz"},{"name": "amq-door_1.2.3_darwin_arm64.tar.gz"},{"name": "amq-door_1.2.3_darwin_amd64.tar.gz"},{"name": "amq-link_1.2.3_linux_arm64.tar.gz"},{"name": "amq-link_1.2.3_linux_amd64.tar.gz"},{"name": "amq-link_1.2.3_darwin_arm64.tar.gz"},{"name": "amq-link_1.2.3_darwin_amd64.tar.gz"}]}'
     ;;
   *)
     echo "Unexpected gh invocation: $*" >&2
@@ -112,7 +112,7 @@ out="$(PATH="$scratch/bin:$PATH" \
   FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
   "$BASH" "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3)"
 grep -Fq "tag: OK ref=refs/tags/v1.2.3 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" <<<"$out"
-grep -Fq "release: OK published_at=2026-12-12T20:00:00Z assets=11" <<<"$out"
+grep -Fq "release: OK published_at=2026-12-12T20:00:00Z assets=15" <<<"$out"
 grep -Fq "homebrew: OK formula=avivsinai/tap/amq stable=1.2.3 installed=1.2.3" <<<"$out"
 grep -Fq "amq: OK path=${scratch}/bin/amq version=1.2.3" <<<"$out"
 grep -Fq "amq-board: OK path=${scratch}/bin/amq-board version=1.2.3" <<<"$out"

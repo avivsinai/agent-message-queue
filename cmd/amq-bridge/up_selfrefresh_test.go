@@ -184,7 +184,7 @@ func TestUpIdleRefreshTickerChecksWithoutStatusTick(t *testing.T) {
 		return &upWatcher{events: make(chan fsnotify.Event), errors: make(chan error), add: func(string) error { return nil }, close: func() error { return nil }}, nil
 	}
 	t.Cleanup(func() { newUpWatcher = originalFactory })
-	replaced, err := watchUpPass(ctx, root, time.Hour, driver, time.Millisecond)
+	replaced, err := watchUpPass(ctx, root, time.Hour, driver, time.Millisecond, nil)
 	if err != nil || replaced || ctrl.checks != 2 {
 		t.Fatalf("idle self-refresh = %v, %v, checks=%d; want periodic Check on its own timer", replaced, err, ctrl.checks)
 	}
@@ -219,7 +219,7 @@ func TestUpIdleRefreshNeverChecksAfterCancel(t *testing.T) {
 			now = now.Add(31 * time.Second)
 			return now
 		}, logf: func(string, ...any) {}}
-		replaced, err := watchUpPass(ctx, root, time.Hour, driver, time.Millisecond)
+		replaced, err := watchUpPass(ctx, root, time.Hour, driver, time.Millisecond, nil)
 		cancel()
 		if err != nil || replaced || ctrl.checks != 1 {
 			t.Fatalf("round %d: replaced=%v err=%v checks=%d; want no Check after cancel", round, replaced, err, ctrl.checks)

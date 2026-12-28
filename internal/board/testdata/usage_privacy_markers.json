@@ -1350,7 +1350,8 @@
     "Choices": false,
     "Decisions": false,
     "Mission": false,
-    "ReplacesTeam": false
+    "ReplacesTeam": false,
+    "RepositoryID": false
   },
   "team_defaults": {
     "Seats": false,

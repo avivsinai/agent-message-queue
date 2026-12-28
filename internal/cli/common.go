@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/inventory"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -547,10 +548,7 @@ func validateSessionName(name string) error {
 	if name == "" {
 		return UsageError("session name cannot be empty")
 	}
-	for _, r := range name {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			continue
-		}
+	if !inventory.CanonicalName(name) {
 		return UsageError("invalid session name %q (allowed: a-z, 0-9, -, _)", name)
 	}
 	return nil

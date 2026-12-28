@@ -76,6 +76,32 @@ type PendingMetadata struct {
 	Modified time.Time
 }
 
+// HasPendingTransfers checks the outgoing queues even for removed peers.
+// Their signed transfers still carry the original source host name.
+func HasPendingTransfers(root string) (bool, error) {
+	entries, err := os.ReadDir(filepath.Join(root, "bridge", txDirName))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			return false, fmt.Errorf("expected a transfer directory for %q", entry.Name())
+		}
+		peer, err := ParseHost(entry.Name())
+		if err != nil {
+			return false, err
+		}
+		pending, err := ListTxMetadataForInspection(root, peer)
+		if err != nil || len(pending) != 0 {
+			return len(pending) != 0, err
+		}
+	}
+	return false, nil
+}
+
 // ListTxMetadataForInspection takes one compact snapshot of pending evidence.
 // It never retains payload bytes. Malformed, oversized, non-regular, or torn
 // evidence fails closed; a file that vanishes after enumeration is ignored.

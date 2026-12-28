@@ -45,6 +45,10 @@ type upDialPeer struct {
 }
 
 type upDialScheduler struct {
+	// scan reads the configured routes for this transport in one pass.
+	scan           func(report func(string, error)) error
+	retryDelay     func(time.Duration) time.Duration
+	mailWaiting    func(string) bool
 	root           string
 	peers          map[string]*upDialPeer
 	debounce       time.Duration
@@ -74,6 +78,7 @@ func newUpDialScheduler(cfg upDialSchedulerConfig) *upDialScheduler {
 		cfg.logf = func(format string, args ...any) { fmt.Fprintf(os.Stderr, "amq-bridge: "+format+"\n", args...) }
 	}
 	s := &upDialScheduler{root: cfg.root, peers: map[string]*upDialPeer{}, debounce: cfg.debounce, now: cfg.now, load: cfg.load, dial: cfg.dial, logf: cfg.logf, onPeersChanged: cfg.onPeersChanged, lastRefusals: map[string]string{}}
+	s.scan = s.scanCommands
 	for _, peer := range cfg.peers {
 		s.peers[peer] = &upDialPeer{}
 	}
@@ -94,6 +99,10 @@ func (s *upDialScheduler) txChanged(name string) {
 	defer s.mu.Unlock()
 	if peer := s.peers[name]; peer != nil && peer.txAt.IsZero() {
 		peer.txAt = now.Add(s.debounce)
+		// A new transfer must not sit behind an idle link's long retry.
+		if s.mailWaiting != nil && peer.retryAt.After(peer.txAt) {
+			peer.retryAt = peer.txAt
+		}
 	}
 }
 
@@ -108,7 +117,8 @@ func (s *upDialScheduler) tick(now time.Time) {
 		if peer.running || now.Before(peer.retryAt) {
 			continue
 		}
-		txDue := !peer.txAt.IsZero() && !now.Before(peer.txAt)
+		pending := !peer.txAt.IsZero()
+		txDue := pending && !now.Before(peer.txAt)
 		retryDue := !peer.retryAt.IsZero() && !now.Before(peer.retryAt)
 		pullDue := !now.Before(peer.pullAt)
 		if !txDue && !retryDue && !pullDue {
@@ -149,16 +159,26 @@ func (s *upDialScheduler) tick(now time.Time) {
 		ctx, cancel := context.WithCancel(context.Background())
 		peer.cancel = cancel
 		s.wg.Add(1)
-		go s.run(ctx, name, peer, cfg)
+		go s.run(ctx, name, peer, cfg, pending)
 	}
 	if setChanged {
 		s.notifyPeersChanged()
 	}
 }
 
-func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer, cfg bridge.DialConfig) {
+func (s *upDialScheduler) nextRetry(now time.Time, delay time.Duration) time.Time {
+	if s.retryDelay != nil {
+		delay = s.retryDelay(delay)
+	}
+	return now.Add(delay)
+}
+
+func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer, cfg bridge.DialConfig, pending bool) {
 	defer s.wg.Done()
 	err := s.dial(ctx, cfg.Root, name, cfg)
+	// Check the queue outside the scheduler lock. A transfer can predate
+	// startup or survive an attempt that consumed the filesystem event.
+	waiting := err != nil && s.mailWaiting != nil && s.mailWaiting(name)
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -170,7 +190,12 @@ func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer
 		// Another exchange (listen, manual sync, the peer dialing us) holds
 		// the per-peer lock. That is not a failure: re-check after one
 		// debounce and keep the backoff and the log quiet.
-		peer.retryAt = now.Add(s.debounce)
+		peer.retryAt = s.nextRetry(now, s.debounce)
+		// The lock prevented the send. An incoming round can clear
+		// retryAt, so keep the send scheduled independently.
+		if (pending || waiting) && peer.txAt.IsZero() {
+			peer.txAt = peer.retryAt
+		}
 		s.mu.Unlock()
 		return
 	}
@@ -184,23 +209,36 @@ func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer
 		if peer.backoff > upDialMaxBackoff {
 			peer.backoff = upDialMaxBackoff
 		}
-		peer.retryAt = now.Add(peer.backoff)
+		delay := peer.backoff
+		if waiting || s.mailWaiting != nil && !peer.txAt.IsZero() {
+			delay = min(delay, 15*time.Second)
+		}
+		peer.retryAt = s.nextRetry(now, delay)
 		// One line per state change: first failure of an outage, or the
 		// failure changing kind while capped. Not one line per attempt.
 		text := err.Error()
 		if previous == 0 || text != peer.lastErr {
-			s.logf("dial peer=%s failed; next=%s: %v", name, now.Add(peer.backoff).Format(time.RFC3339), err)
+			s.logf("dial peer=%s failed; next=%s: %v", name, peer.retryAt.Format(time.RFC3339), err)
 			peer.lastErr = text
 		}
 	} else {
-		if peer.backoff != 0 {
-			s.logf("dial peer=%s recovered", name)
-		}
-		peer.backoff = 0
-		peer.lastErr = ""
-		peer.retryAt = time.Time{}
+		s.recovered(name, peer)
 	}
 	s.mu.Unlock()
+}
+
+// A successful round in either direction proves the link. The caller
+// holds s.mu. Preserve the next periodic pull and any concurrent send.
+func (s *upDialScheduler) recovered(name string, peer *upDialPeer) {
+	if peer.backoff != 0 {
+		s.logf("dial peer=%s recovered", name)
+	}
+	peer.backoff = 0
+	peer.lastErr = ""
+	peer.retryAt = time.Time{}
+	if s.mailWaiting != nil && !peer.txAt.IsZero() {
+		peer.txAt = s.now()
+	}
 }
 
 func (s *upDialScheduler) close() {
@@ -279,8 +317,6 @@ func (s *upDialScheduler) rescan() {
 	}
 }
 
-// configuredPeers lists the pinned peers that hold a readable dial record.
-// It never creates the user home: no ~/.amq, no records, no log.
 // recordRefusal and recordRecovery keep tick and rescan on the same raw
 // error key. Callers hold s.mu.
 func (s *upDialScheduler) recordRefusal(name string, err error) {
@@ -298,11 +334,38 @@ func (s *upDialScheduler) recordRecovery(name string) {
 	}
 }
 
+// scanCommands lists pinned peers and loads their dial records without
+// creating the user home. A link courier scans its own service map instead.
+func (s *upDialScheduler) scanCommands(report func(string, error)) error {
+	peers, err := xferv3.ListPeers(s.root)
+	if err != nil {
+		return err
+	}
+	for _, peer := range peers {
+		name := peer.Host().String()
+		_, err := bridge.LoadDialConfig(s.root, name)
+		if !errors.Is(err, bridge.ErrDialNotConfigured) {
+			report(name, err)
+		}
+	}
+	return nil
+}
+
 // configuredPeers separates readable records and per-record refusals. A
 // failed listing is not a successful empty listing and confirms no absence.
 // Callers hold s.mu.
 func (s *upDialScheduler) configuredPeers() ([]string, map[string]bool, bool) {
-	peers, err := xferv3.ListPeers(s.root)
+	var names []string
+	refused := make(map[string]bool)
+	err := s.scan(func(name string, err error) {
+		if err != nil {
+			s.recordRefusal(name, err)
+			refused[name] = true
+			return
+		}
+		s.recordRecovery(name)
+		names = append(names, name)
+	})
 	if err != nil {
 		if text := "dial peers not listed; not dialing: " + err.Error(); text != s.lastPeerErr {
 			s.logf("%s", text)
@@ -311,21 +374,6 @@ func (s *upDialScheduler) configuredPeers() ([]string, map[string]bool, bool) {
 		return nil, nil, false
 	}
 	s.lastPeerErr = ""
-	names := make([]string, 0, len(peers))
-	refused := make(map[string]bool)
-	for _, peer := range peers {
-		name := peer.Host().String()
-		if _, err := bridge.LoadDialConfig(s.root, name); err != nil {
-			if errors.Is(err, bridge.ErrDialNotConfigured) {
-				continue
-			}
-			s.recordRefusal(name, err)
-			refused[name] = true
-			continue
-		}
-		s.recordRecovery(name)
-		names = append(names, name)
-	}
 	return names, refused, true
 }
 

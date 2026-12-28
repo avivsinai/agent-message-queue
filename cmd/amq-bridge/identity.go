@@ -45,20 +45,25 @@ func runIdentityInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	key, err := bridge.GenerateHostKey(*generation)
-	if err != nil {
-		return err
-	}
 	admission, gateErr := zapgate.Admit(*root)
 	if gateErr != nil {
 		return gateErr
 	}
 	defer admission.Release()
-	if err := bridge.WriteIdentity(*root, key); err != nil {
+	key, err := createBridgeIdentity(*root, *generation)
+	if err != nil {
 		return err
 	}
 	fmt.Println(bridge.PublicRecord(hostID, key.Generation, key.Public()))
 	return nil
+}
+
+func createBridgeIdentity(root, generation string) (bridge.HostKey, error) {
+	key, err := bridge.GenerateHostKey(generation)
+	if err != nil {
+		return bridge.HostKey{}, err
+	}
+	return key, bridge.WriteIdentity(root, key)
 }
 
 func runIdentityPublic(args []string) error {

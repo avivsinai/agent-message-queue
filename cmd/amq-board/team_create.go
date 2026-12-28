@@ -82,6 +82,30 @@ type teamCreatePlan struct {
 	// ReplacesTeam names the ended team whose declaration setup replaces, as
 	// its preview reports. The trust token binds it.
 	ReplacesTeam string `json:"replaces_team,omitempty"`
+	// RepositoryID is the physical identity of Repository.ProjectRoot when an
+	// amq team new plan was made. A resume refuses when the folder is missing,
+	// or was moved away and another folder is at its path. A folder that is
+	// deleted and created again can keep the same identity. Schema-1 plans
+	// saved by older releases, and schema-2 plans saved before this field,
+	// have none and resume without the check.
+	RepositoryID string `json:"repository_id,omitempty"`
+}
+
+var errTeamRepositoryFolderChanged = errors.New("the repository folder changed after the preview")
+
+// repositoryFolderChanged reports whether the repository folder is missing or
+// is another folder than the one the plan was made for. A plan without the
+// identity has nothing to compare.
+func (plan teamCreatePlan) repositoryFolderChanged() bool {
+	if plan.RepositoryID == "" {
+		return false
+	}
+	live, err := fsq.StableTreeIdentity(plan.Repository.ProjectRoot)
+	return err != nil || !fsq.SamePersistedTreeIdentity(plan.RepositoryID, live)
+}
+
+func teamFolderChangedReason(actionID string) string {
+	return fmt.Sprintf("%s; put the original folder back at its path, then resume with amq team new --action-id %s and confirm again", errTeamRepositoryFolderChanged, actionID)
 }
 
 type teamChoicePolicy uint8
@@ -448,9 +472,17 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	}
 	sum := sha256.Sum256(configBytes)
 	request.Mission = ""
-	return teamCreatePlan{Version: request.SchemaVersion, Request: request, Repository: repository, SessionRoot: sessionRoot,
+	plan := teamCreatePlan{Version: request.SchemaVersion, Request: request, Repository: repository, SessionRoot: sessionRoot,
 		HubConfigSHA256: hex.EncodeToString(sum[:]), Fleet: fleet, FleetData: data,
-		FleetPath: filepath.Join(sessionRoot, "extensions", "teams", "fleet.json"), Created: now.UTC().Truncate(time.Second)}, nil
+		FleetPath: filepath.Join(sessionRoot, "extensions", "teams", "fleet.json"), Created: now.UTC().Truncate(time.Second)}
+	// Schema 1 is the format of plans saved by older releases; it stays the
+	// released one.
+	if request.SchemaVersion == 2 {
+		if plan.RepositoryID, err = fsq.StableTreeIdentity(repository.ProjectRoot); err != nil {
+			return teamCreatePlan{}, errors.New("the repository folder identity is unavailable")
+		}
+	}
+	return plan, nil
 }
 
 // teamNameFree refuses the name of any Team record. The name of an ended team
@@ -485,6 +517,9 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 	validated, err := board.ValidateSavedTeamRepository(plan.Repository, request.SchemaVersion)
 	if err != nil || !reflect.DeepEqual(validated, plan.Repository) {
 		return plan, errors.New("team progress repository is invalid")
+	}
+	if plan.repositoryFolderChanged() {
+		return plan, fmt.Errorf("the repository folder changed after this team action started: %s is missing or is another folder now; put the original folder back there, then resume again", plan.Repository.ProjectRoot)
 	}
 	fleet, data, err := teamFleet(request, plan.Repository)
 	if err == nil && !bytes.Equal(data, plan.FleetData) {
@@ -757,7 +792,7 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		}
 		plan, err := decodeTeamCreatePlan(saved.Payload, request, store)
 		if err != nil || operations.prepare == nil || operations.apply == nil {
-			return teamIndeterminate(result, store, request, "action-recovery", "the saved team action cannot be continued; inspect its progress record", err)
+			return teamIndeterminate(result, store, request, "action-recovery", "the saved team action cannot be continued; inspect its progress record", teamCreatePathFreeError(err, plan.Repository.ProjectRoot))
 		}
 		pinned, err := teamBaseEnvironment(ctx, store, env)
 		if err != nil || saved.State != teamCompensating && !teamHubUnchanged(plan, store) {
@@ -808,6 +843,10 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 	plan, pinned, err := teamCreateAdmissionPlan(ctx, store, env, state, cfg, request, repository, true, resolveBoardSelection)
 	if err != nil {
 		result.Reason = err.Error()
+		return result
+	}
+	if operations.expectedTrust != nil && plan.RepositoryID != operations.expectedTrust.RepositoryID {
+		result.Reason = errTeamRepositoryFolderChanged.Error() + "; run amq team new again"
 		return result
 	}
 	// The lead brief carries the route that the preview showed. This plan read
@@ -1132,6 +1171,13 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 		result.Reason = "the declaration that this team replaces changed after its preview; inspect the saved team before continuing"
 		return result
 	}
+	// A folder that took the repository path after submit must not get the
+	// setup files. The action keeps its state, so a resume sets up the right
+	// folder.
+	if plan.repositoryFolderChanged() {
+		result.Reason = teamFolderChangedReason(q.ActionID)
+		return result
+	}
 	if record.State == teamSetupPreview && plan.SetupDigest != preview.Digest {
 		return teamIndeterminate(result, store, plan.Request, teamSetupPreview, "setup preview changed after approval; inspect the declaration before continuing", nil)
 	}
@@ -1159,6 +1205,11 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 	var applied teamSetupResult
 	if err := decodeTeamCommand(raw, runErr, &applied); err != nil || applied.Status != "configured" && applied.Status != "unchanged" || applied.Preview.Digest != plan.SetupDigest {
 		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "setup apply did not confirm its result; inspect the declaration before retrying", err)
+	}
+	// A folder that took the repository path while setup ran may hold the
+	// setup files now; a person decides which folder to keep.
+	if plan.repositoryFolderChanged() {
+		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "the repository folder changed while setup ran; inspect both folders; "+teamStartAgain(teamSetupApplying, plan.Request.Name), nil)
 	}
 	if !teamHubUnchanged(plan, store) {
 		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "setup changed the hub roster; preserve the declaration and inspect the session", nil)
@@ -1195,7 +1246,9 @@ func teamPrepareRequest(plan teamCreatePlan, store board.Store, env board.Env) (
 	return launchapi.PrepareRequestV1{RequestVersion: launchapi.RequestVersionV1,
 		Target:   launchapi.TargetV1{ProjectRoot: plan.Repository.ProjectRoot, SessionRoot: plan.SessionRoot, Session: plan.Request.Name},
 		Launcher: plan.Launcher, RecoverExitedSeats: plan.Fleet.RecoverExitedSeats, AMQExecutable: amqExecutable,
-		Placement: &launchapi.PlacementV1{Target: launchapi.PlacementSession, Layout: launchapi.PlacementMain},
+		// Like the team declaration, leave the target empty: each launcher
+		// places main at its own default (a tmux session, a Ghostty window).
+		Placement: &launchapi.PlacementV1{Layout: launchapi.PlacementMain},
 		Intent:    launchapi.LaunchIntentV1{IntentVersion: launchapi.IntentVersionV1, Participants: participants}}, nil
 }
 
@@ -1384,6 +1437,9 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		}
 		if err := checkTeamNewTrust(*operations.expectedTrust, plan, prepared, detailed); err != nil {
 			result.Reason = fmt.Sprintf("%s; resume with amq team new --action-id %s and confirm again", err, q.ActionID)
+			if errors.Is(err, errTeamRepositoryFolderChanged) {
+				result.Reason = teamFolderChangedReason(q.ActionID)
+			}
 			return result
 		}
 	}

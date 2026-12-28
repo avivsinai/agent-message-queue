@@ -9,12 +9,15 @@ import (
 )
 
 // flushStdinInput discards type-ahead terminal input so the y/N prompt reads
-// only an answer typed after the fingerprints were shown. Best effort: a
-// non-terminal stdin is left untouched.
-func flushStdinInput() {
+// only an answer typed after the fingerprints were shown. A terminal
+// flush failure stops confirmation. Non-terminal input is left untouched.
+func flushStdinInput() error {
 	if !pairStdinIsTerminal() {
-		return
+		return nil
 	}
 	_, _, errno := unix.Syscall(unix.SYS_IOCTL, os.Stdin.Fd(), uintptr(unix.TCFLSH), uintptr(unix.TCIFLUSH))
-	_ = errno
+	if errno != 0 {
+		return errno
+	}
+	return nil
 }

@@ -36,6 +36,7 @@ __pycache__/
 /amq-board
 /amq-chatwatch
 /amq-link
+/amq-door
 .pi/
 .beads.gate.lock
 

@@ -64,7 +64,7 @@ Full release, signing, secret, and recovery procedures live in
 ## Build and Development Commands
 
 ```bash
-make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch, amq-zap, amq-link
+make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch, amq-zap, amq-door, amq-link
 make test           # go test ./... in both modules (cmd/amq-link has its own go.mod)
 make fmt            # gofmt -w
 make vet            # go vet
@@ -105,7 +105,7 @@ and a context.
 | --- | --- |
 | Bus | Queue and protocol primitives in `internal/{agentidentity,amqhome,config,exitcode,followup,format,fsq,jsonkeys,lock,machineid,ownedfile,presence,receipt,roster,route,sessionpin,thread}`. Imports stay within the bus. |
 | Seat runtime | One seat's launch, identity, terminal, wake (`internal/wakemutation`), supervision, remote control, bridge, usage reporting, display identifiers (`internal/displayid`), pictures (`internal/picture`), and owner-instruction evidence (`internal/instruction` and `internal/ownerproof`), and usage collection (`usage/collect`) with its process edge (`usage/edge`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
-| Factory | Fleet projection in `internal/board/...`, shared non-UI board contracts in `internal/boardcontract`, review audit decisions in `internal/reviewaudit`, work dispatch in `internal/dispatch`, orchestration in `internal/swarm`, and durable team records in `internal/team`. The factory may use the runtime and bus. |
+| Factory | Fleet projection in `internal/board/...`, shared non-UI board contracts in `internal/boardcontract`, review audit decisions in `internal/reviewaudit`, work dispatch in `internal/dispatch`, orchestration in `internal/swarm`, durable team records in `internal/team`, and shared agent inventory in `internal/inventory`. The factory may use the runtime and bus. |
 | Tool leaf | `internal/workspace` owns Git worktree operations, serves `internal/zapworktree` through the workspace runner, and may depend on the bus. The board's runner may issue read-only Git queries. |
 | Entry points | `cmd/*` and the AMQ command dispatcher in `internal/cli` wire the layers. Only `cmd/amq` links `internal/cli`. The remote-control packages stay independent of the ACP companion. |
 
@@ -210,6 +210,7 @@ Mailbox layout:
   [amq-acp](cmd/amq-acp/README.md),
   [amq-board](cmd/amq-board/README.md),
   [amq-zap](cmd/amq-zap/README.md),
+  [amq-door](cmd/amq-door/README.md),
   [amq-link](cmd/amq-link/README.md),
   [team records](internal/team/README.md), and
   [amq-chatwatch](cmd/amq-chatwatch/README.md).

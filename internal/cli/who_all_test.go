@@ -190,12 +190,12 @@ func TestWhoCardHidesDisplacedHookActivity(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	card, err := local.card(now)
+	card, err := local.Card(now)
 	if err != nil || len(card.Agents) != 1 || card.Agents[0].State != xferv3.WhoWorking {
 		t.Fatalf("current activity = %+v, %v", card.Agents, err)
 	}
 	writePresencePiGeneration(t, root, "worker", "replacement")
-	card, err = local.card(now)
+	card, err = local.Card(now)
 	if err != nil || len(card.Agents) != 1 || card.Agents[0].State != xferv3.WhoUnknown || !card.Agents[0].Since.IsZero() {
 		t.Fatalf("displaced activity = %+v, %v", card.Agents, err)
 	}
@@ -307,7 +307,7 @@ func whoAllTestLink(t *testing.T, ctx context.Context, remote whoLocal, key ed25
 			}
 			return
 		}
-		if err := remote.serve(ctx, whoLink{Session: session, Conn: right}, key, time.Now); err != nil {
+		if err := (whoLink{Session: session, Conn: right}).during(ctx, func() error { return remote.Answer(session, key, time.Now) }); err != nil {
 			t.Errorf("serve: %v", err)
 		}
 	}()

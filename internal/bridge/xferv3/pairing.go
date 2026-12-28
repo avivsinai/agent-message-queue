@@ -1,22 +1,19 @@
 package xferv3
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
-const (
-	pairingLockDirName = "pairing"
-	pairingLockRetry   = 20 * time.Millisecond
-)
+const pairingLockDirName = "pairing"
 
 // Pairing is one snapshot of both stored halves of a pairing: the trusted
 // signing key, and the peer file with the exchange key and the allowed names.
@@ -64,14 +61,20 @@ func LoadPairing(root string, host Host) (Pairing, error) {
 // held, so no command changes the pairing before fn returns. fn must not wait
 // for the network, take root admission or use this lock again.
 func WithPairing(root string, host Host, fn func(Pairing) error) error {
+	return WithPairingContext(context.Background(), root, host, fn)
+}
+
+// WithPairingContext bounds both lock waits when a caller must pin an
+// existing pair, including a pair that predates the lock file.
+func WithPairingContext(ctx context.Context, root string, host Host, fn func(Pairing) error) error {
 	// A refusal leaves no new file, also in a root without a bridge folder.
-	if err := WithPairingRead(root, host, func() error {
+	if err := withPairingRead(ctx, root, host, true, func() error {
 		_, err := readPairing(root, host)
 		return err
 	}); err != nil {
 		return err
 	}
-	return WithPairingWrite(root, host, func() error {
+	return WithPairingWriteContext(ctx, root, host, func() error {
 		p, err := readPairing(root, host)
 		if err != nil {
 			return err
@@ -83,12 +86,39 @@ func WithPairing(root string, host Host, fn func(Pairing) error) error {
 // WithPairingRead runs read, which reads both files of a pairing, while no
 // writer is between them. It creates no file. Read can run two times.
 func WithPairingRead(root string, host Host, read func() error) error {
+	return WithPairingReadContext(context.Background(), root, host, read)
+}
+
+// WithPairingReadContext bounds the wait for a read that must not create a lock.
+func WithPairingReadContext(ctx context.Context, root string, host Host, read func() error) error {
+	return withPairingRead(ctx, root, host, true, read)
+}
+
+// WithPinnedPairing reads a pair once under the lock that enrollment
+// provisioned. A query cannot create a file or register a stream twice.
+func WithPinnedPairing(ctx context.Context, root string, host Host, fn func(Pairing) error) error {
+	return withPairingRead(ctx, root, host, false, func() error {
+		pair, err := readPairing(root, host)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return fn(pair)
+	})
+}
+
+func withPairingRead(ctx context.Context, root string, host Host, allowMissingLock bool, read func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if host.s == "" {
 		return ErrName
 	}
 	path := pairingLockPath(root, host)
 	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
+	if allowMissingLock && errors.Is(err, os.ErrNotExist) {
 		// A writer makes the lock file before its first write and nothing
 		// removes it. While it is absent, no writer has started.
 		readErr := read()
@@ -97,20 +127,16 @@ func WithPairingRead(root string, host Host, read func() error) error {
 		}
 	}
 	if err != nil {
+		if !allowMissingLock && errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("missing pairing lock for %s; run amq-bridge dial link: %w", host, err)
+		}
 		return fmt.Errorf("open pairing lock: %w", err)
 	}
 	defer func() { _ = file.Close() }()
 	// A shared lock works on a file that is open only for reading, so a root
 	// that this process cannot write stays readable.
-	for {
-		ok, err := lock.TryLockShared(file)
-		if err != nil {
-			return fmt.Errorf("acquire pairing lock: %w", err)
-		}
-		if ok {
-			break
-		}
-		time.Sleep(pairingLockRetry)
+	if err := lock.LockSharedContext(ctx, file); err != nil {
+		return fmt.Errorf("acquire pairing lock: %w", err)
 	}
 	defer func() { _ = lock.Unlock(file) }()
 	return read()
@@ -123,6 +149,14 @@ func WithPairingRead(root string, host Host, read func() error) error {
 // files one atomic change, so a crash between them leaves a half or mixed
 // pairing.
 func WithPairingWrite(root string, host Host, write func() error) error {
+	return WithPairingWriteContext(context.Background(), root, host, write)
+}
+
+// WithPairingWriteContext bounds the wait for the same writer lock.
+func WithPairingWriteContext(ctx context.Context, root string, host Host, write func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if host.s == "" {
 		return ErrName
 	}
@@ -130,10 +164,17 @@ func WithPairingWrite(root string, host Host, write func() error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create pairing lock folder: %w", err)
 	}
-	return lock.WithExclusiveFileLockUntil(path, neverStop, write)
+	err := lock.WithExclusiveFileLockUntil(path, func() bool { return ctx.Err() != nil }, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return write()
+	})
+	if errors.Is(err, lock.ErrStopped) && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
-
-func neverStop() bool { return false }
 
 func pairingLockPath(root string, host Host) string {
 	return filepath.Join(root, "bridge", pairingLockDirName, host.s+".lock")

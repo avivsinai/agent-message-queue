@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
+	"github.com/avivsinai/agent-message-queue/internal/inventory"
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
@@ -334,7 +335,7 @@ func runOpsChecksWithDeliveryRoot(
 		}
 		agent, hint := readOpsAgentFacts(root, deliveryRoot, row, now, scan)
 		if agent.Doorbell != nil && agent.Doorbell.State == doorbellNoWake {
-			remedy := managedDoorbellRemedyFor(handle)
+			remedy := "remedy: " + wakeInspectRemedy(deliveryRoot.Base(), handle).String()
 			result.Hints = append(result.Hints, opsHint{
 				Code:   "no_wake",
 				Status: "warn",
@@ -449,7 +450,7 @@ func readOpsAgentFacts(root string, deliveryRoot *fsq.DeliveryRoot, row inventor
 	p, err := presence.Read(root, handle)
 	if err == nil {
 		agent.PresenceStatus = p.Status
-		agent.HookActivity = currentHookActivity(root, handle, p.HookActivity)
+		agent.HookActivity = inventory.CurrentHookActivity(root, handle, p.HookActivity)
 		agent.NotifierStatus = p.NotifierStatus
 		agent.NotifierMode = p.NotifierMode
 		agent.NotifierReason = p.NotifierReason

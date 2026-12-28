@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
-	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -14,9 +14,11 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
+	"github.com/avivsinai/agent-message-queue/internal/bridge/link"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -45,6 +47,7 @@ func runUp(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge up", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
+	useLink := fs.Bool("link", false, "serve and exchange paired mail and signed agent lists through amq-link")
 	ensure := fs.Bool("ensure", false, "write the launchd template and exit")
 	ack := fs.Bool("acknowledge-empty-ledger", false, "allow start when mail exists and the v3 ledger is empty")
 	once := fs.Bool("once", false, "run one status tick and exit")
@@ -59,13 +62,31 @@ func runUp(args []string) error {
 	if strings.TrimSpace(*root) == "" {
 		return fmt.Errorf("bridge root is required")
 	}
-	lease, err := zapgate.AcquireWriterLease(*root)
+	var native *link.Provider
+	var lease *zapgate.WriterLease
+	var err error
+	if *useLink {
+		if *ensure || *once {
+			return usageError("--link cannot be used with --once or --ensure")
+		}
+		native, err = link.NewCourier(*root, func(err error) { fmt.Fprintln(os.Stderr, "amq-bridge:", err) })
+		if err != nil {
+			return err
+		}
+		*root = native.Path
+		lease, err = linkWriter(native)
+	} else {
+		lease, err = zapgate.AcquireWriterLease(*root)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return err
 	}
 	defer lease.Release()
 	if err := xferv3.CheckEmptyLedger(*root, *ack); err != nil {
+		if errors.Is(err, xferv3.ErrEmptyLedger) {
+			return fmt.Errorf("%w; restore the ledger or add --acknowledge-empty-ledger only if you accept that an old message can arrive a second time", err)
+		}
 		return err
 	}
 	if *ensure {
@@ -86,7 +107,7 @@ func runUp(args []string) error {
 			fmt.Fprintln(os.Stderr, "amq-bridge: keeps running from the installed image:", err)
 		}
 	}
-	return xferv3.HoldPID(*root, version, func() error {
+	err = xferv3.HoldPID(*root, version, func() error {
 		if *once {
 			_, err := printStatus(*root)
 			return err
@@ -96,8 +117,28 @@ func runUp(args []string) error {
 		// Only persistent options cross an upgrade. A lost ledger needs fresh consent.
 		argv := []string{os.Args[0], "up", "--root", *root, "--interval", interval.String()}
 		driver := &upRefreshDriver{ctrl: ctrl, argv: argv, env: os.Environ(), now: time.Now, logf: logf}
+		if native != nil {
+			// The PID lock remains held. No idle link courier can block a move.
+			if err := os.MkdirAll(filepath.Join(*root, "bridge", "tx"), 0700); err != nil {
+				return err
+			}
+			lease.Release()
+			driver.argv = append(driver.argv, "--link")
+			driver.admit = func() (func(), error) {
+				held, err := linkWriter(native)
+				if err != nil {
+					return nil, err
+				}
+				return held.Release, nil
+			}
+			return watchCourier(context.Background(), *root, *interval, driver, native)
+		}
 		return startUpWatch(context.Background(), *root, *interval, driver)
 	})
+	if native != nil && (errors.Is(err, xferv3.ErrUpRunning) || errors.Is(err, syscall.EADDRINUSE)) {
+		return fmt.Errorf("another courier is running; stop it before starting the courier for queue %q: %w", *root, err)
+	}
+	return err
 }
 
 func runStatus(args []string) error {
@@ -175,8 +216,12 @@ func printStatus(root string) (xferv3.Report, error) {
 }
 
 func watchUpLoop(ctx context.Context, root string, interval time.Duration, refresh upRefresher) error {
+	return watchCourier(ctx, root, interval, refresh, nil)
+}
+
+func watchCourier(ctx context.Context, root string, interval time.Duration, refresh upRefresher, native *link.Provider) error {
 	for ctx.Err() == nil {
-		replace, err := watchUpPass(ctx, root, interval, refresh, 30*time.Second)
+		replace, err := watchUpPass(ctx, root, interval, refresh, 30*time.Second, native)
 		if err != nil {
 			return err
 		}
@@ -187,7 +232,7 @@ func watchUpLoop(ctx context.Context, root string, interval time.Duration, refre
 	return nil
 }
 
-func watchUpPass(ctx context.Context, root string, interval time.Duration, refresh upRefresher, refreshInterval time.Duration) (bool, error) {
+func watchUpPass(ctx context.Context, root string, interval time.Duration, refresh upRefresher, refreshInterval time.Duration, native *link.Provider) (bool, error) {
 	pass, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	watcher, err := newUpWatcher()
@@ -201,8 +246,10 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 		}
 	}()
 	tx := filepath.Join(root, "bridge", "tx")
-	if err := os.MkdirAll(tx, 0o700); err != nil {
-		return false, err
+	if native == nil {
+		if err := os.MkdirAll(tx, 0o700); err != nil {
+			return false, err
+		}
 	}
 	if err := watchTxTree(watcher, tx); err != nil {
 		return false, err
@@ -212,9 +259,23 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 			fmt.Fprintf(os.Stderr, "amq-bridge: %v\n", err)
 		}
 	}
-	dialer, err := newUpDialer(root)
-	if err != nil {
-		return false, err
+	var dialer *upDialScheduler
+	var failed <-chan error
+	var services *linkServices
+	if native != nil {
+		dialer = newLinkDialer(native)
+		services, err = listenLink(pass, native, dialer)
+		if err != nil {
+			dialer.close()
+			return false, err
+		}
+		defer services.close()
+		failed = services.failed
+	} else {
+		dialer, err = newUpDialer(root)
+		if err != nil {
+			return false, err
+		}
 	}
 	defer dialer.close()
 	// The 100 ms dial tick exists only while at least one dial record is
@@ -223,6 +284,11 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 	// the last one is cleared.
 	var dialC <-chan time.Time
 	var dialTicker *time.Ticker
+	defer func() {
+		if dialTicker != nil {
+			dialTicker.Stop()
+		}
+	}()
 	dialer.onPeersChanged = func(hasPeers bool) {
 		if hasPeers && dialTicker == nil {
 			dialTicker = time.NewTicker(100 * time.Millisecond)
@@ -248,6 +314,8 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 	defer refreshTicker.Stop()
 	for {
 		select {
+		case err := <-failed:
+			return false, err
 		case ev, ok := <-watcher.events:
 			if !ok {
 				return false, nil
@@ -256,6 +324,11 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 				info, err := os.Stat(ev.Name)
 				if err == nil && info.IsDir() {
 					_ = watcher.add(ev.Name)
+					// The first file may have arrived before the new peer
+					// directory was watched. Coalesce it with the file event.
+					if native != nil && filepath.Dir(ev.Name) == tx {
+						dialer.txChanged(filepath.Base(ev.Name))
+					}
 				}
 			}
 			// Only a new transfer file arms the tx dial: consumption and
@@ -271,13 +344,18 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 			cleanTick()
 			resetTimer(timer, interval)
 		case <-rescanTicker.C:
+			if services != nil {
+				services.checkCompanion()
+			}
 			dialer.rescan()
 		case err := <-watcher.errors:
 			if err != nil {
 				return false, err
 			}
 		case now := <-dialC:
-			dialer.tick(now)
+			if services == nil || services.ready.Load() {
+				dialer.tick(now)
+			}
 		case <-refreshTicker.C:
 			if refresh != nil {
 				if err := refresh.settle(); err != nil {
@@ -308,6 +386,9 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 			refreshTicker.Stop()
 			stop()
 			dialer.close()
+			if services != nil {
+				services.close()
+			}
 			replace()
 			return true, nil
 		}

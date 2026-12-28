@@ -238,7 +238,7 @@ func listen(name string) (_ *Listener, err error) {
 		return nil, fmt.Errorf("lock link socket: %w", err)
 	}
 	if !held {
-		return nil, fmt.Errorf("%s already has a listener", path)
+		return nil, fmt.Errorf("%s already has a listener: %w", path, syscall.EADDRINUSE)
 	}
 	switch _, err := ownSocket(path); {
 	case errors.Is(err, os.ErrNotExist):
@@ -252,7 +252,7 @@ func listen(name string) (_ *Listener, err error) {
 		probe, err := net.DialTimeout("unix", path, time.Second)
 		if err == nil {
 			_ = probe.Close()
-			return nil, fmt.Errorf("%s already has a listener", path)
+			return nil, fmt.Errorf("%s already has a listener: %w", path, syscall.EADDRINUSE)
 		}
 		if !errors.Is(err, syscall.ECONNREFUSED) {
 			return nil, fmt.Errorf("cannot tell whether %s is in use: %w", path, err)

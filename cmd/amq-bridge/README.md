@@ -9,6 +9,90 @@ the same `ApplyEnvelope` commit. Install the binary from the matching
 `amq-bridge_*_{linux,darwin}_{amd64,arm64}.tar.gz` release asset, or from
 the Homebrew `amq` formula. See [INSTALL.md](../../INSTALL.md).
 
+## Pair two computers
+
+On Linux or macOS put `amq`, `amq-bridge` and `amq-link` on PATH. Use the
+matching `amq` and `amq-bridge` release and `amq-link` 0.304.0 or newer.
+Choose a direct route each side can reach or a private relay supplied by
+the operator. Have a separate trusted channel open with the other operator.
+Use an owner terminal outside any managed agent session. If it has queue
+variables set, run `unset AM_ROOT AM_BASE_ROOT` before setup.
+
+From installed programs to the first answered message takes **four commands
+on west and five on east**. Run row 1 on both computers. Complete its prompts
+below before running rows 2 and 3 in separate terminals. Leave both programs
+running. Setup starts neither service. Both computers need time online together.
+
+| Step | West sends the question | East answers |
+| --- | --- | --- |
+| 1 | `amq-bridge link setup` | `amq-bridge link setup` |
+| 2 | `amq-link up` | `amq-link up` |
+| 3 | `amq-bridge up --root "$HOME/q" --link` | `amq-bridge up --root "$HOME/q" --link` |
+| 4 | `amq send --root "$HOME/q" --me asker --to east/hosted --kind question --notify wake --body 'Ready?'` | `amq drain --root "$HOME/q" --me hosted --include-body` |
+| 5 | | `amq reply --root "$HOME/q" --me hosted --id ID --kind answer --notify wake --body 'Ready.'` |
+
+In row 3 use the command that setup prints with your actual queue path.
+Wait for delivery before draining. Replace `ID` with the message ID from
+the drain. The courier returns the answer to the original thread. The send
+command confirms local queuing.
+
+### What each operator enters
+
+1. For this example enter `~/q`, a new queue on each computer. Give the
+   public host names `west` and `east` in place of the random proposals.
+   Both use the project `example`.
+   Enter `asker` on west and `hosted` on east as the local recipient.
+   For an existing queue, review the saved host and select local recipients
+   from its mailboxes. The recipients control delivery. The agent list
+   covers the base and its valid sessions, or just the chosen session for
+   a session queue. Both operators must use the same project and scope.
+2. For `direct`, give a local IP and port such as `192.0.2.10:4201` on
+   west and `192.0.2.11:4202` on east. Replace these example addresses
+   with yours. Confirm the reachable addresses to share. For `relay`,
+   both use the supplied WSS URL, TLS name and relay transport ID. Press
+   Enter for system certificate trust, or give the name of a private CA
+   file already supplied in the local link directory. It stays local.
+   The relay operator must admit both transport IDs. Existing settings retain
+   their listener and relay policy. Setup never probes an address.
+   If one computer has listeners and the other uses only a relay, use
+   the [manual link reference](#manual-link-reference).
+3. Read the file list, keys and agents that will be visible. Enter `yes`
+   to prepare the local queue and keys. Setup calls `amq init` for a new
+   queue and `amq-link identity --new` for a missing transport identity.
+   It keeps existing keys. For a first pairing, setup lists
+   `bridge/empty-ledger.ack` and writes it after both local approvals.
+   The courier can then start even if the queue already holds local mail
+   or receives mail before its first start. The acknowledgement expires
+   when the transfer ledger exists.
+4. Exchange **one public line each** over the trusted channel. Paste only
+   the other operator's complete `amq-link1.` line. It carries the bridge
+   public record, transport ID, public route, project and session scope.
+   Setup ignores surrounding spaces and asks again after a bad paste.
+   If the paste exceeds the terminal line buffer, press Ctrl-U before trying again.
+   If the projects or sessions differ, check both choices and restart setup.
+   If the two names match, run `amq-bridge link setup` again. Change the
+   public name on one unpaired queue and exchange the new lines. Deliver
+   outgoing mail first. Each queued message still uses the original host name.
+   Check the peer and route. Compare the **same 26 characters** on both
+   displays over the trusted channel. Each operator must enter `yes`
+   locally to save the pairing, route and service bindings. If you changed
+   recipients, check the old and new lists before you approve.
+5. On a mismatch stop. A refusal at the first question leaves everything
+   unchanged. A stop after local preparation leaves the queue and keys.
+   Repeat setup with the same answers to reproduce the same line. Repeating
+   a completed setup leaves matching records untouched. If a key changed,
+   verify the reason independently before using `amq-bridge dial unlink`
+   and, for a changed bridge identity, `amq-bridge peer add --replace`
+   with the verified line and fingerprint. Then run setup to bind again.
+
+If a previously paired queue has mail but no transfer record or
+acknowledgement, setup stops without changing the queue. Restore the
+ledger if possible. Only if you accept that an old message can arrive a
+second time, use `amq-bridge up --root "$HOME/q" --link --acknowledge-empty-ledger`
+with your queue path.
+
+For manual administration see the [manual link reference](#manual-link-reference).
+
 ## Identity initialization
 
 Initialize one Ed25519 bridge identity for each host before applying or
@@ -179,6 +263,148 @@ stages each wanted record under
 `bridge/rx/<peer>/`, files it into its Maildir, and answers with a signed
 `STORED` receipt. The sender removes a record from `bridge/tx/<peer>/` only
 after it verifies that receipt. Repeated exchanges are crash-idempotent; sender and receiver receipts remain distinct.
+
+### Manual link reference
+
+This example uses two Linux or macOS accounts. Each has compatible
+`amq`, `amq-bridge` and `amq-link` binaries on PATH, the
+[host bootstrap script](../../scripts/amq-host-bootstrap.sh) from the
+source tree, and a private route file supplied by the operator. The script
+is separate from the binaries. The route file is a **member** configuration
+for `amq-link`, with direct addresses or a relay that admits both transport
+IDs. The relay keeps no mail. The two hosts must be online together.
+
+With fresh queues the first answered question takes **11 commands on west
+and 12 on east**. This counts each invocation, including bootstrap, route
+installation and both long-running programs. It assumes an existing route
+and a trusted channel for comparing the public values. Use the local
+values in each shell.
+
+| Value | West | East |
+| --- | --- | --- |
+| `$HOST` | `west` | `east` |
+| `$HANDLE` | `asker` | `hosted` |
+| `$PEER` | `east` | `west` |
+| `$R` | Absolute path to the west queue | Absolute path to the east queue |
+
+On both hosts, run commands 1–5. Skip bootstrap and initialization for an
+existing bridge. Omit `--new` to show an existing transport ID.
+
+```sh
+scripts/amq-host-bootstrap.sh --root "$R" --host-id "$HOST" --agents "$HANDLE"
+amq-bridge identity init --root "$R"
+amq-bridge peer line --root "$R"
+amq-bridge peer line --root "$R" --fingerprint
+amq-link identity --new
+```
+
+Exchange the public line, fingerprint and transport ID. Check the remote
+host, fingerprint and transport ID with the other operator on the trusted
+channel. Use the confirmed remote values below. Keep the private keys on
+their own hosts. Choose the same public project name on both sides. For a
+named session use that session's own root and pairing on both sides, with
+the same session name.
+
+If a deleted queue still holds the link, use its old absolute path with
+`amq-bridge dial unlink`. The `dial link` refusal prints the command.
+
+Run commands 6–8. Keep an existing pairing and route if already configured.
+`$ROUTE` names the local member file. The directory must be private
+(mode 0700), and the file must have mode 0600.
+
+```sh
+amq-bridge peer add --root "$R" --from-line "$REMOTE_LINE" --confirm-fingerprint "$REMOTE_FINGERPRINT" --allow-in "$HANDLE"
+install -m 600 "$ROUTE" "$HOME/.amq/link/link.json"
+amq-bridge dial link --root "$R" --peer "$PEER" --transport-peer "$REMOTE_ID" --project example
+```
+
+The last command enables mail and signed agent lookup for this pair in
+`~/.amq/link/bindings.json`. Repeating it with the same values is safe.
+The allowed recipients control incoming mail. For lookup, a base root
+exposes its agents and the agents of its valid child sessions. A session
+root exposes only its own agents. The list omits private paths, notes and
+task titles. It grants no permission to send or change anything.
+
+Stop the previous courier for this root. Run commands 9 and 10 in separate
+terminals. Start one companion per account and one linked courier for the
+chosen root. The service sockets belong to that account.
+
+```sh
+amq-link up
+amq-bridge up --root "$R" --link
+```
+
+On west, run command 11.
+
+```sh
+amq send --root "$R" --me asker --to east/hosted --kind question --notify wake --body 'Ready?'
+```
+
+On east, run commands 11 and 12. Use the ID from the drain for `$ID`.
+
+```sh
+amq drain --root "$R" --me hosted --include-body
+amq reply --root "$R" --me hosted --id "$ID" --kind answer --notify wake --body 'Ready.'
+```
+
+The schedulers exchange queued mail. A send confirms local queuing.
+The sender keeps the transfer until it verifies the receiving host's
+receipt. A failed exchange leaves the same transfer available for a fresh
+round. After a lost receipt the receiver can acknowledge an already
+delivered message even after a drain.
+
+#### Check a link or change transport
+
+```sh
+amq who --root "$R" --me "$HANDLE" --all --json
+amq-bridge status --root "$R"
+amq-bridge sync --root "$R" --peer "$PEER" --link
+```
+
+Plain `amq who` stays local. With `--all`, peers share one five-second
+budget. A signed list shows its observation time (`as_of`). After a miss
+look for `silent_since` beside the last valid list, or `unknown` if there is
+no valid list for the current binding. The private cache is in
+`~/.amq/who/`. Manual sync requests one round while the peer's services
+are up. Opening and authentication have at most five seconds within the
+exchange timeout (one minute by default).
+
+`amq-bridge up --link` needs `amq-link` 0.304.0 or later on PATH.
+A bridge upgrade can keep an older companion that speaks the same IPC
+protocol. To replace it, install the [companion release](../../INSTALL.md)
+and restart `amq-link up`. Restart `amq-bridge up` too if its original PATH
+does not include the installation directory. The courier reports a missing, incompatible
+or stopped companion once and checks again every five seconds. It also
+waits for the first link and continues to serve other peers if one pairing
+changes or is removed. Follow the printed command to repair that peer.
+A manual `sync --link` reports the problem immediately.
+
+When both ends try to send at once, they can each hold their own exchange
+lock. Link retries wait a random time from zero up to the current backoff
+so the two ends can separate. A busy local lock does not increase backoff.
+When mail waits, a link retry waits at most 15 seconds. A successful mail
+exchange in either direction clears the retry delay for that peer.
+
+After editing a route or binding, let both programs reload it. A malformed
+edit produces a warning and keeps the last valid map. Removing a binding
+or changing trust cancels affected streams. To change a transport key,
+remove the old choice, verify the new ID with the other operator and repeat
+the link command. Unlink leaves the bridge pairing and any saved command
+transport in place. If a Zap slot shares the binding, remove the slot binding
+first. After deleting a queue, use its recorded absolute path to unlink.
+After a move, you can also unlink at the new path if the old path is
+absent and the physical queue identity matches. Then link again.
+Restart the courier if a different queue has replaced the one it opened.
+
+```sh
+amq-bridge dial unlink --root "$R" --peer "$PEER"
+```
+
+To use a saved command transport, stop the linked courier. Run plain
+`amq-bridge up --root "$R"` or request a single round with
+`amq-bridge sync --root "$R" --peer "$PEER" --dial`. If there is no saved
+command, use [dial set](#configured-command-dial). A link failure never
+starts a command transport or installs a companion.
 
 ### Configured command dial
 

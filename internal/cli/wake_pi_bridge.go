@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,9 +34,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
 )
 
-// wakePiBridgeProtocol is the pi bridge wire protocol (internal/remote/pi
-// ProtocolV1); the literal keeps the wake's small reader self-contained.
-const wakePiBridgeProtocol = "amq:pi-bridge:v1"
+const wakePiBridgeProtocol = harness.PiBridgeProtocol
 
 const (
 	// The bridge replaces bridge.liveness every 2 seconds; 5 seconds of age
@@ -59,7 +56,7 @@ const (
 	wakePiBridgeStaleRelease = 10 * time.Second
 	// wakePiBridgeBusyRevision is the bridge_revision that claims and queues
 	// a doorbell via pi's followUp API while pi is busy.
-	wakePiBridgeBusyRevision     = 9
+	wakePiBridgeBusyRevision     = harness.PiBridgeBusyRevision
 	wakePiBridgeLegacyBusyReason = "pi is busy with other work"
 	// wakePiBridgeDoorbellFailureBudget is how many consecutive failed
 	// doorbell turns one unread cohort tolerates before the wake stops
@@ -490,45 +487,15 @@ func unreadablePiBridgeLiveness(age time.Duration, detail string) wakePiBridgeLi
 // inspectWakePiBridgeLiveness reads agents/<me>/extensions/pi-bridge/
 // bridge.liveness and classifies its exact state, age, and revision.
 func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBridgeLiveness {
-	file := filepath.Join(root, "agents", me, "extensions", "pi-bridge", "bridge.liveness")
-	f, err := os.Open(file)
-	if err != nil {
+	rec, modified, err := harness.ReadPiHeartbeat(root, me)
+	if err != nil && modified.IsZero() {
 		if errors.Is(err, os.ErrNotExist) {
 			return wakePiBridgeLiveness{State: piBridgeLivenessAbsent, Detail: "bridge.liveness absent"}
 		}
 		return wakePiBridgeLiveness{State: piBridgeLivenessUnreadable, Detail: err.Error()}
 	}
-	defer func() { _ = f.Close() }()
-	st, err := f.Stat()
+	age := max(0, now.Sub(modified))
 	if err != nil {
-		return wakePiBridgeLiveness{State: piBridgeLivenessUnreadable, Detail: err.Error()}
-	}
-	age := now.Sub(st.ModTime())
-	if age < 0 {
-		age = 0
-	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return unreadablePiBridgeLiveness(age, err.Error())
-	}
-	var rec struct {
-		Protocol          string          `json:"protocol"`
-		Live              bool            `json:"live"`
-		PID               int             `json:"pid"`
-		ProcessStart      string          `json:"process_start"`
-		SessionGeneration string          `json:"session_generation"`
-		Surface           string          `json:"surface"`
-		Doorbell          bool            `json:"doorbell"`
-		BridgeRevision    int             `json:"bridge_revision"`
-		UrgentSteer       int             `json:"urgent_steer"`
-		OpenPrompts       int             `json:"open_prompts"`
-		Upgrade           json.RawMessage `json:"upgrade"`
-		QueuedDoorbell    *struct {
-			Attempt    string `json:"attempt"`
-			EnqueuedAt string `json:"enqueued_at"`
-		} `json:"queued_doorbell"`
-	}
-	if err := json.Unmarshal(data, &rec); err != nil {
 		return unreadablePiBridgeLiveness(age, err.Error())
 	}
 	out := wakePiBridgeLiveness{
@@ -555,12 +522,7 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		out.Detail = "bridge shut down (live=false)"
 		return out
 	}
-	if rec.PID <= 0 || rec.SessionGeneration == "" || rec.Surface != "tui" {
-		out.State = piBridgeLivenessIncompatible
-		out.Detail = "bridge lacks tui doorbell capability"
-		return out
-	}
-	if !rec.Doorbell && rec.BridgeRevision < wakePiBridgeBusyRevision {
+	if rec.ServingGeneration() == "" {
 		out.State = piBridgeLivenessIncompatible
 		out.Detail = "bridge lacks tui doorbell capability"
 		return out

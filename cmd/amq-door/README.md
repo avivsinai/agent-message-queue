@@ -8,7 +8,13 @@ and receipts stay in one place. The door runs on Linux and macOS.
 ## Install
 
 The door needs an `amq` whose `amq list` has the option `--include-body`.
-Build the door from this repository:
+Install the `amq-door_*_{linux,darwin}_{amd64,arm64}.tar.gz` release asset with
+the verified download steps in
+[companion binaries](../../INSTALL.md#companion-binaries). No package manager
+carries it. Install it as the account of the door: a door takes a newer release
+only from a file that this account owns (see [Upgrade](#upgrade)).
+
+You can also build the door from this repository:
 
 ```sh
 go build -o amq-door ./cmd/amq-door
@@ -138,11 +144,6 @@ A refused edit keeps the last good settings and prints one line. A change of
 `origin`, `listen` or `root` needs a restart. `add` and `remove` apply at once.
 A mailbox record that the door cannot read grants nothing.
 
-A door with a release version takes a newer installed release by itself: it
-ends the open requests first and then replaces its process.
-`--no-self-upgrade` turns this off. A door built from source stays as it is
-until the operator starts it again.
-
 The log goes to standard error. It names mailboxes and failures of `amq`, and
 it never holds a token, a login code, a webhook address or message text.
 
@@ -154,3 +155,17 @@ supported. An access token is valid for one hour. A refresh token is valid for
 last gives the same new one again, for a client that lost the answer or
 refreshed twice. Any other old token of the login ends the login: two programs
 hold it. Remove and add the mailbox then.
+
+## Upgrade
+
+The door downloads nothing, and `amq upgrade --all` does not replace it. Install
+the new release asset at the path from which the door was started. A running door
+that came from a release asset looks at that path every three minutes. When the
+file there is a strictly newer release, the door ends the open requests and then
+replaces its process with that file.
+
+The account of the door must own the installed file, and neither the group nor
+other users can have write permission. The door does not take any other file,
+such as one that root installed, and the log does not always say so. Restart
+the door then. `--no-self-upgrade` turns the upgrade off. A door built with the
+`go build` command above has no release version and also needs a restart.

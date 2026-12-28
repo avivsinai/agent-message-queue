@@ -231,7 +231,7 @@ func runDoctor(args []string) error {
 					result.Checks = append(result.Checks, doctorCheck{
 						Name:    "Doorbell",
 						Status:  "warn",
-						Message: fmt.Sprintf("%s: running without a doorbell (%s); %s", mailbox.Handle, doorbell.Reason, managedDoorbellRemedyFor(mailbox.Handle)),
+						Message: fmt.Sprintf("%s: running without a doorbell (%s); %s", mailbox.Handle, doorbell.Reason, "remedy: "+wakeInspectRemedy(doctorDeliveryRoot.Base(), mailbox.Handle).String()),
 					})
 				}
 			}

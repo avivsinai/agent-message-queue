@@ -80,7 +80,7 @@ var boundedContexts = []boundedContext{
 	{
 		name:      "Host bridge",
 		programs:  `cmd/amq-bridge cmd/amq-link`,
-		published: `internal/bridge internal/bridge/linkipc internal/bridge/xferv3 internal/commanddial`,
+		published: `internal/bridge internal/bridge/link internal/bridge/linkipc internal/bridge/xferv3 internal/commanddial`,
 		private:   `internal/bridge/xferv3/internal/canon`,
 	},
 	{
@@ -129,7 +129,7 @@ var boundedContexts = []boundedContext{
 	{
 		name:      "Dispatch and team",
 		programs:  `internal/cli`,
-		published: `internal/dispatch internal/reviewaudit internal/team`,
+		published: `internal/dispatch internal/inventory internal/reviewaudit internal/team`,
 	},
 	{
 		name:     "Swarm bridge",

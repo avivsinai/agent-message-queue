@@ -139,9 +139,13 @@ func parsePeerAdd(args []string) (peerPin, error) {
 	if strings.TrimSpace(*confirm) == "" || *confirm != lineFP {
 		return peerPin{}, fmt.Errorf("pin is not written until --confirm-fingerprint matches the line")
 	}
+	return makePeerPin(*root, host, generation, pub, xPublic, *allowIn, *replace, lineFP)
+}
+
+func makePeerPin(root string, host xferv3.Host, generation string, pub ed25519.PublicKey, xPublic [32]byte, allowIn string, replace bool, lineFP string) (peerPin, error) {
 	var allow []xferv3.Handle
-	if strings.TrimSpace(*allowIn) != "" {
-		for _, name := range strings.Split(*allowIn, ",") {
+	if strings.TrimSpace(allowIn) != "" {
+		for _, name := range strings.Split(allowIn, ",") {
 			handle, err := xferv3.ParseHandle(strings.TrimSpace(name))
 			if err != nil {
 				return peerPin{}, err
@@ -154,8 +158,8 @@ func parsePeerAdd(args []string) (peerPin, error) {
 		return peerPin{}, err
 	}
 	return peerPin{
-		root: *root, peer: peer, generation: generation, signingKey: pub,
-		replace: *replace, allowIn: *allowIn, fingerprint: lineFP,
+		root: root, peer: peer, generation: generation, signingKey: pub,
+		replace: replace, allowIn: allowIn, fingerprint: lineFP,
 	}, nil
 }
 

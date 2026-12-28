@@ -1386,13 +1386,17 @@ Use "amq session <subcommand> --help" for details.
 ```text
 $ amq who --help
 Usage:
-  amq who [--session <name>] [options]
+  amq who [--session <name>] [--all] [options]
 
 List sessions and agents in the current project.
 Shows active/stale status and whether activity comes from a verified notifier or recent commands.
 In a session project, duplicated base compatibility mailboxes are labeled mailbox only.
+With --all, ask paired amq-link hosts for signed lists within five seconds.
+A silent host shows its last signed list with both times, or unknown. The list grants no access.
 
 Options:
+  -all
+        include signed agent lists from paired link hosts
   -json
         Emit JSON output
   -me string
@@ -1639,11 +1643,17 @@ with its fix: a worktree that is not configured, no lead or coder model, or no
 board for this project on a computer that has a board. An error that stops the
 run, such as no queue root, follows the list.
 --yes requires the exact preview Trust token, covering the plan and trust
-facts. Repeat --consultant to replace saved consultant rows in flag order;
+facts. The token also covers the identity of the repository folder on disk.
+If that folder is moved away and another folder takes its path, the token
+changes. A restart can change it too. A folder that is deleted and created
+again can keep the same identity.
+Repeat --consultant to replace saved consultant rows in flag order;
 --consultant none clears them. --mission - requires --yes --trust.
 Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
 For one coordinator over many repositories, see the guide in amq team --help.
 Resume fills the default mission; a custom mission must be given again.
+Resume refuses when the folder is missing, or was moved away and another
+folder is at its path.
 ```
 
 ## amq team defaults

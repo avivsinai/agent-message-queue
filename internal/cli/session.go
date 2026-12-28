@@ -12,8 +12,8 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/inventory"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 func runSession(args []string) error {
@@ -341,43 +341,15 @@ func classifySessionChild(base, name string) (sessionListEntry, sessionSkipEntry
 	if err != nil {
 		abs = path
 	}
-	skip := func(reason string) (sessionListEntry, sessionSkipEntry, bool) {
+	kind, reason := inventory.SessionKind(base, name)
+	if reason != "" {
 		return sessionListEntry{}, sessionSkipEntry{Name: name, Path: abs, Reason: reason}, true
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return skip("unreadable")
+	item := sessionListEntry{Name: name, Path: abs, Kind: kind, Agents: listSessionAgents(path)}
+	if kind == sessionKindLegacy {
+		item.Hint = fmt.Sprintf("amq list --root %s", abs)
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return skip("symlink")
-	}
-	if !info.IsDir() {
-		return skip("not_a_directory")
-	}
-	if err := route.ValidateSessionRoot(path); err != nil {
-		return skip("not_a_session")
-	}
-
-	agents := listSessionAgents(path)
-	switch {
-	case isCanonicalSessionName(name):
-		return sessionListEntry{
-			Name:   name,
-			Path:   abs,
-			Kind:   sessionKindCanonical,
-			Agents: agents,
-		}, sessionSkipEntry{}, false
-	case isSafeLegacySessionName(name):
-		return sessionListEntry{
-			Name:   name,
-			Path:   abs,
-			Kind:   sessionKindLegacy,
-			Agents: agents,
-			Hint:   fmt.Sprintf("amq list --root %s", abs),
-		}, sessionSkipEntry{}, false
-	default:
-		return skip("non_canonical_name")
-	}
+	return item, sessionSkipEntry{}, false
 }
 
 func listSessionAgents(sessionRoot string) []string {

@@ -178,6 +178,15 @@ func decodeIdentity(fields map[string]string) (HostKey, error) {
 	return HostKey{Generation: fields["generation"], Private: ed25519.NewKeyFromSeed(seed)}, nil
 }
 
+// WriteHostID creates the host record in the same private directory as
+// the bridge key. Like WriteIdentity it never replaces an existing record.
+func WriteHostID(root, host string) error {
+	if err := validateBridgeIdentifier("host-id", host); err != nil {
+		return err
+	}
+	return createIdentityFile(root, HostIDPath(root), host+"\n")
+}
+
 func WriteIdentity(root string, key HostKey) error {
 	if err := validateBridgeIdentifier("key generation", key.Generation); err != nil {
 		return err
@@ -185,6 +194,11 @@ func WriteIdentity(root string, key HostKey) error {
 	if len(key.Private) != ed25519.PrivateKeySize {
 		return fmt.Errorf("bridge identity private key must be %d bytes", ed25519.PrivateKeySize)
 	}
+	body := fmt.Sprintf("generation %s\nseed %s\n", key.Generation, hex.EncodeToString(key.Private.Seed()))
+	return createIdentityFile(root, IdentityPath(root), body)
+}
+
+func createIdentityFile(root, path, body string) error {
 	release, gateErr := zapfence.Guard(root)
 	if gateErr != nil {
 		return gateErr
@@ -193,8 +207,7 @@ func WriteIdentity(root string, key HostKey) error {
 	if err := os.MkdirAll(filepath.Join(root, "bridge"), 0o700); err != nil {
 		return fmt.Errorf("create bridge directory: %w", err)
 	}
-	body := fmt.Sprintf("generation %s\nseed %s\n", key.Generation, hex.EncodeToString(key.Private.Seed()))
-	return writePrivateFile(IdentityPath(root), []byte(body))
+	return writePrivateFile(path, []byte(body))
 }
 
 func LoadTrusted(root, host string) (ed25519.PublicKey, string, error) {

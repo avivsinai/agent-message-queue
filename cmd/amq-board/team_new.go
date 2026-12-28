@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/semver"
@@ -71,6 +72,7 @@ type teamNewExpectedTrust struct {
 	TrustRequired        bool                 `json:"trust_required"`
 	TrustSession         string               `json:"trust_session"`
 	TrustProjectRoot     string               `json:"trust_project_root"`
+	RepositoryID         string               `json:"repository_id"`
 	TrustActions         []teamNewTrustAction `json:"trust_actions"`
 	Seats                []teamNewSeatTrust   `json:"seats"`
 	ReplacesTeam         string               `json:"replaces_team,omitempty"`
@@ -445,8 +447,14 @@ func teamReplacesLine(ended string) string {
 
 func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, prepared launchapi.PrepareResultV1,
 	detailed launchapi.PrepareDetails) (teamNewExpectedTrust, []teamNewSeatPreview, error) {
+	// The full identity, with the device, binds the token: a token from before
+	// a reboot fails closed, and the owner previews again.
+	repositoryID, err := fsq.StableTreeIdentity(plan.Repository.ProjectRoot)
+	if err != nil {
+		return teamNewExpectedTrust{}, nil, errors.New("the repository folder identity is unavailable")
+	}
 	expected := teamNewExpectedTrust{PlanDigest: prepared.PlanDigest, Launcher: plan.Launcher,
-		TrustQuestionVersion: 1, TrustSession: plan.Request.Name, TrustProjectRoot: plan.Repository.ProjectRoot,
+		TrustQuestionVersion: 1, TrustSession: plan.Request.Name, TrustProjectRoot: plan.Repository.ProjectRoot, RepositoryID: repositoryID,
 		TrustActions: []teamNewTrustAction{}, Seats: []teamNewSeatTrust{}, ReplacesTeam: plan.ReplacesTeam, Coordinator: plan.Coordinator}
 	for _, action := range prepared.RequiredActions {
 		allowed := make([]string, 0, len(action.AllowedDecisions))
@@ -522,6 +530,11 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 	fresh, _, err := teamNewTrustFacts(plan, plan.Request, prepared, detailed)
 	if err != nil {
 		return err
+	}
+	// The path half refuses another path to the same folder, such as a
+	// symlink to it, which the folder ID cannot see.
+	if expected.TrustProjectRoot != fresh.TrustProjectRoot || expected.RepositoryID != fresh.RepositoryID {
+		return errTeamRepositoryFolderChanged
 	}
 	if expected.PlanDigest != fresh.PlanDigest {
 		return errors.New("launch plan changed")

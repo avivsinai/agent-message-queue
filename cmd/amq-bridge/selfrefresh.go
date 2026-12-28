@@ -19,6 +19,7 @@ type upRefreshController interface {
 
 type upRefreshDriver struct {
 	ctrl    upRefreshController
+	admit   func() (func(), error) // nil when the courier already holds its lifetime lease
 	argv    []string
 	env     []string
 	now     func() time.Time
@@ -46,6 +47,13 @@ func (d *upRefreshDriver) armReady() (func(), error) {
 		return nil, nil
 	}
 	d.last = now
+	if d.admit != nil {
+		release, err := d.admit()
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 	decision := d.ctrl.Check(now)
 	if decision.State != selfupgrade.StateReady {
 		return nil, nil
@@ -55,6 +63,14 @@ func (d *upRefreshDriver) armReady() (func(), error) {
 		return nil, nil
 	}
 	return func() {
+		if d.admit != nil {
+			release, err := d.admit()
+			if err != nil {
+				d.logf("amq-bridge: cannot replace the courier: %v", err)
+				return
+			}
+			defer release()
+		}
 		if err := d.ctrl.Replace(now, d.argv, d.env); err != nil {
 			d.logf("amq-bridge: self-refresh returned; continuing on the current image: %v", err)
 		}
@@ -64,6 +80,13 @@ func (d *upRefreshDriver) armReady() (func(), error) {
 func (d *upRefreshDriver) settle() error {
 	if d == nil || d.ctrl == nil || d.settled {
 		return nil
+	}
+	if d.admit != nil {
+		release, err := d.admit()
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
 	if err := d.ctrl.Settle(d.now()); err != nil {
 		return err

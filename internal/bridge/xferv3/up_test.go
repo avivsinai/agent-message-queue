@@ -35,6 +35,28 @@ func TestUpRefusesEmptyLedgerBesideMail(t *testing.T) {
 	if err := CheckEmptyLedger(root, false); err != nil {
 		t.Fatalf("after acknowledge: %v", err)
 	}
+	// In review, the first acknowledgement hid a later loss of the ledger.
+	peer, err := ParseHost("east")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ID{sum: [32]byte{1}}
+	if err := appendFact(root, Fact{State: StatePublished, Peer: peer, ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	// An earlier courier left this file beside the ledger.
+	if err := AcknowledgeEmptyLedger(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckEmptyLedger(root, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(ledgerPath(root, id)); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckEmptyLedger(root, false); err != ErrEmptyLedger {
+		t.Fatalf("lost ledger after one acknowledgement: %v", err)
+	}
 }
 
 func TestDiscardRemovesOwedAndRecordsFact(t *testing.T) {

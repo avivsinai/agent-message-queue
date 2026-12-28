@@ -1,6 +1,7 @@
 package lock
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -54,6 +55,25 @@ func LockUntil(f *os.File, stopped func() bool) error {
 			return ErrStopped
 		}
 		time.Sleep(lockRetry)
+	}
+}
+
+// LockSharedContext takes a shared lock without letting contention outlive
+// the caller's deadline. It never creates a file.
+func LockSharedContext(ctx context.Context, f *os.File) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		held, err := TryLockShared(f)
+		if err != nil || held {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(lockRetry):
+		}
 	}
 }
 

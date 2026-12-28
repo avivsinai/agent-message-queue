@@ -398,7 +398,7 @@ func (p *closeStopPlan) waitWakeEnd(ctx context.Context, item closeStopWakeItem,
 			if wake.Status != wakeLockValid || !wake.IdentityConfirmed {
 				targets[item.index].WakeState = "unknown"
 			}
-			return "wake_unverified", fmt.Errorf("the wake for %s did not exit with its seat before the stop deadline; inspect amq wake check --me %s", item.handle, item.handle)
+			return "wake_unverified", fmt.Errorf("the wake for %s did not exit with its seat before the stop deadline; inspect %s", item.handle, wakeInspectRemedy(p.root, item.handle))
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
@@ -460,7 +460,7 @@ func classifyCloseStopWake(root, handle string, ticket *launch.ExecutionTicket, 
 	}
 	if wakeLockHasOwnerMarkers(wake) {
 		if classifyPersistedWakeClaim(wake) != wakeClaimAuthoritative || wake.Lock.Owner == nil || wake.Lock.Generation == "" {
-			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("owner-bound wake for %s is unverified; inspect amq wake check --me %s", handle, handle)
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("owner-bound wake for %s is unverified; inspect %s", handle, wakeInspectRemedy(root, handle))
 		}
 		if ticket == nil || ticket.SeatExecHolder() == nil {
 			return closeStopWakeItem{}, "wake_foreign_owner", fmt.Errorf("owner-bound wake for %s has no matching launch execution ticket", handle)
@@ -476,7 +476,7 @@ func classifyCloseStopWake(root, handle string, ticket *launch.ExecutionTicket, 
 		}
 		saved, exists, err := readWakeTarget(root, handle)
 		if err != nil || !exists {
-			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("owner-bound wake target for %s is missing or unverified; inspect amq wake check --me %s", handle, handle)
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("owner-bound wake target for %s is missing or unverified; inspect %s", handle, wakeInspectRemedy(root, handle))
 		}
 		if err := validateAuthoritativeWakeTarget(saved, root, handle); err != nil {
 			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("owner-bound wake target for %s is unverified: %w", handle, err)
@@ -515,7 +515,7 @@ func classifyCloseStopWake(root, handle string, ticket *launch.ExecutionTicket, 
 			}
 			return closeStopWakeItem{}, launch.StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet; exit it gracefully, then retry", ticket.Provider, handle)
 		default:
-			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("wake owner for %s is unknown (%s); inspect amq wake check --me %s", handle, obsReason, handle)
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("wake owner for %s is unknown (%s); inspect %s", handle, obsReason, wakeInspectRemedy(root, handle))
 		}
 	}
 	if wakeLockStaleFromProcessExamination(wake) {
@@ -528,7 +528,7 @@ func classifyCloseStopWake(root, handle string, ticket *launch.ExecutionTicket, 
 	}
 	if wake.Status == wakeLockValid {
 		if !wake.IdentityConfirmed {
-			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("wake process identity for %s is not confirmed; inspect amq wake check --me %s", handle, handle)
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("wake process identity for %s is not confirmed; inspect %s", handle, wakeInspectRemedy(root, handle))
 		}
 		if wake.Lock.WakeMode != wakeTargetInjectVia {
 			if liveSeat && wakeEndsWithSeat(wake.Lock, handle, ticket) {
@@ -546,7 +546,7 @@ func classifyCloseStopWake(root, handle string, ticket *launch.ExecutionTicket, 
 		}
 		saved, exists, err := readWakeTarget(root, handle)
 		if err != nil || !exists || saved.Owner != nil || strings.TrimSpace(saved.InjectVia) == "" {
-			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("saved wake target for %s is missing or unverified; inspect amq wake check --me %s", handle, handle)
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("saved wake target for %s is missing or unverified; inspect %s", handle, wakeInspectRemedy(root, handle))
 		}
 		if err := validateWakeTargetMatchesLock(wake.Lock, saved); err != nil {
 			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("saved wake target for %s does not match lock: %w", handle, err)
@@ -571,5 +571,5 @@ func classifyCloseStopWake(root, handle string, ticket *launch.ExecutionTicket, 
 			requested:   requested,
 		}, "", nil
 	}
-	return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("wake for %s is %s; inspect amq wake check --me %s", handle, wake.Status, handle)
+	return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("wake for %s is %s; inspect %s", handle, wake.Status, wakeInspectRemedy(root, handle))
 }

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/bridge"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
@@ -33,33 +35,105 @@ type Report struct {
 	Unhealthy   bool
 }
 
-func CheckEmptyLedger(root string, acknowledge bool) error {
-	mail, err := mailPresent(root)
+// CheckPairingLedger distinguishes a queue with no peers from one that
+// needs its first ledger acknowledgement. A prior acknowledgement cannot
+// pin the local host name. Either half of a pairing still does.
+func CheckPairingLedger(root string) (unpaired, needsAck bool, err error) {
+	unpaired = true
+	for _, dir := range []string{bridge.TrustedDirName, peersDirName} {
+		entries, err := os.ReadDir(filepath.Join(root, "bridge", dir))
+		if err != nil && !os.IsNotExist(err) {
+			return false, false, err
+		}
+		if len(entries) != 0 {
+			unpaired = false
+			break
+		}
+	}
+	present, err := ledgerPresent(root)
+	if err != nil || present {
+		return unpaired, false, err
+	}
+	if !unpaired {
+		return false, false, checkMissingLedger(root, false)
+	}
+	acked, err := emptyLedgerAcknowledged(root)
+	return true, !acked, err
+}
+
+// AcknowledgeEmptyLedger records the owner's choice at courier startup
+// or the checked first pairing. Local mail can arrive before the first up.
+func AcknowledgeEmptyLedger(root string) error {
+	release, err := zapfence.Guard(root)
 	if err != nil {
 		return err
 	}
+	defer release()
+	_, err = fsq.WriteStateFile(root, emptyLedgerAckFile(), []byte("acknowledged\n"), 0600)
+	return err
+}
+
+// CheckEmptyLedger runs at courier startup. An acknowledgement is valid
+// only until a ledger exists, even when the mailboxes have since emptied.
+func CheckEmptyLedger(root string, acknowledge bool) error {
 	ledger, err := ledgerPresent(root)
 	if err != nil {
 		return err
 	}
-	if !mail || ledger {
-		return nil
+	if !ledger {
+		return checkMissingLedger(root, acknowledge)
 	}
-	ackPath := emptyLedgerAckPath(root)
-	if acknowledge {
-		release, err := zapfence.Guard(root)
-		if err != nil {
-			return err
-		}
-		defer release()
+	release, err := zapfence.Guard(root)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return consumeEmptyLedgerAck(root)
+}
 
-		if err := os.MkdirAll(filepath.Dir(ackPath), 0o700); err != nil {
-			return err
-		}
-		return os.WriteFile(ackPath, []byte("acknowledged\n"), 0o600)
+// A directory or symlink at this path is neither an acknowledgement nor
+// a file the courier may remove.
+func emptyLedgerAcknowledged(root string) (bool, error) {
+	path := filepath.Join(root, emptyLedgerAckFile())
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
 	}
-	if _, err := os.Lstat(ackPath); err == nil {
-		return nil
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("expected an acknowledgement file at %q", path)
+	}
+	return true, nil
+}
+
+// The caller holds write admission. The first durable fact can arrive
+// long before the next courier start.
+func consumeEmptyLedgerAck(root string) error {
+	if acked, err := emptyLedgerAcknowledged(root); err != nil || !acked {
+		return err
+	}
+	path := filepath.Join(root, emptyLedgerAckFile())
+	if err := os.Remove(path); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+func checkMissingLedger(root string, acknowledge bool) error {
+	mail, err := mailPresent(root)
+	if err != nil || !mail {
+		return err
+	}
+	if acknowledge {
+		return AcknowledgeEmptyLedger(root)
+	}
+	if acked, err := emptyLedgerAcknowledged(root); err != nil || acked {
+		return err
 	}
 	return ErrEmptyLedger
 }
@@ -196,8 +270,8 @@ func pidPath(root string) string {
 	return filepath.Join(root, "bridge", "up.pid")
 }
 
-func emptyLedgerAckPath(root string) string {
-	return filepath.Join(root, "bridge", "empty-ledger.ack")
+func emptyLedgerAckFile() string {
+	return filepath.Join("bridge", "empty-ledger.ack")
 }
 
 func backoffPath(root string, peer Host, id ID) string {
