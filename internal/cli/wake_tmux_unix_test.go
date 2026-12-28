@@ -3,6 +3,8 @@
 package cli
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,12 +12,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
+	"github.com/creack/pty"
 )
 
 // installFakeTmux puts a tmux on PATH that answers from the FAKE_TMUX_*
-// variables and appends each command line to the returned log. It models
-// how tmux picks the client for a format: with no client in the pane's own
-// session, #{client_termtype} names the client of another session.
+// variables and appends each command line to the returned log. Each line of
+// FAKE_TMUX_CLIENTS is one client: 1 when its session holds the pane, else 0,
+// then its terminal type. list-clients prints, as the wake's format does, the
+// type of a client that holds the pane and an empty line for any other.
 func installFakeTmux(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -27,8 +33,11 @@ printf '%s\n' "$*" >> "$FAKE_TMUX_LOG"
 [ -z "$FAKE_TMUX_FAIL" ] || { echo "no server running" >&2; exit 1; }
 for last; do :; done
 case "$1 $last" in
-"display-message #{client_termtype}") printf '%s\n' "${FAKE_TMUX_TERMTYPE:-$FAKE_TMUX_OTHER_SESSION_TERMTYPE}" ;;
-"display-message #{?session_attached,#{client_termtype},}") printf '%s\n' "$FAKE_TMUX_TERMTYPE" ;;
+"list-clients "*)
+  printf '%s\n' "$FAKE_TMUX_CLIENTS" | while read -r holds type; do
+    if [ "$holds" = 1 ]; then printf '%s\n' "$type"; else echo; fi
+  done
+  ;;
 "show-options allow-passthrough")
   value=$FAKE_TMUX_PASSTHROUGH
   case "$2 $3 $4" in *p*" -t $TMUX_PANE")
@@ -103,26 +112,30 @@ func emitTmuxTestAttention(t *testing.T) (string, []string) {
 	return written.String(), recorded.Effects
 }
 
-// Inside tmux, TERM_PROGRAM names tmux, so the wake asks tmux which terminal
-// shows its session and sends OSC 9 through tmux passthrough only to a
-// terminal that shows it.
+// tmuxTestClientsQuery is the one command the wake runs for pane %42.
+const tmuxTestClientsQuery = "list-clients -F #{?#{W:#{P:#{?#{==:#{pane_id},%42},1,}}},#{client_termtype},}"
+
+// Inside tmux, TERM_PROGRAM names tmux, so the wake asks tmux which terminals
+// show the pane and sends OSC 9 through tmux passthrough when one of them
+// shows it.
 func TestWakeAttentionInTmuxAsksTheAttachedTerminal(t *testing.T) {
 	for _, row := range []struct {
-		name, termType, otherSession string
-		fail                         bool
-		want                         string
+		name, clients string
+		fail          bool
+		want          string
 	}{
-		{"iTerm2", "iTerm2 3.7.11", "", false, tmuxTestAttentionFloor + tmuxTestWrappedNotice},
-		{"Ghostty", "ghostty 1.2.3", "", false, tmuxTestAttentionFloor + tmuxTestWrappedNotice},
-		{"other terminal", "WezTerm 20240203-110809-5046fc22", "", false, tmuxTestAttentionFloor},
-		{"tmux error", "", "", true, tmuxTestAttentionFloor},
-		// tmux passes the notice only to clients of the pane's own session.
-		{"detached session, another session in iTerm2", "", "iTerm2 3.7.11", false, tmuxTestAttentionFloor},
+		{"iTerm2", "1 iTerm2 3.7.11", false, tmuxTestAttentionFloor + tmuxTestWrappedNotice},
+		{"Ghostty", "1 ghostty 1.2.3", false, tmuxTestAttentionFloor + tmuxTestWrappedNotice},
+		{"other terminal", "1 WezTerm 20240203-110809-5046fc22", false, tmuxTestAttentionFloor},
+		{"tmux error", "1 iTerm2 3.7.11", true, tmuxTestAttentionFloor},
+		// tmux passes the notice only to clients whose session holds the pane.
+		{"no client of the pane's session, another session in iTerm2", "0 iTerm2 3.7.11", false, tmuxTestAttentionFloor},
+		// Every client counts, not only the most recently active one.
+		{"a newer WezTerm client and an iTerm2 client", "1 WezTerm 20240203-110809-5046fc22\n1 iTerm2 3.7.11", false, tmuxTestAttentionFloor + tmuxTestWrappedNotice},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			log := installFakeTmux(t)
-			t.Setenv("FAKE_TMUX_TERMTYPE", row.termType)
-			t.Setenv("FAKE_TMUX_OTHER_SESSION_TERMTYPE", row.otherSession)
+			t.Setenv("FAKE_TMUX_CLIENTS", row.clients)
 			if row.fail {
 				t.Setenv("FAKE_TMUX_FAIL", "1")
 			}
@@ -133,8 +146,8 @@ func TestWakeAttentionInTmuxAsksTheAttachedTerminal(t *testing.T) {
 			if got, want := slices.Contains(effects, wakeAttentionEffectOSC9), row.want != tmuxTestAttentionFloor; got != want {
 				t.Fatalf("OSC 9 effect recorded = %v, want %v: %#v", got, want, effects)
 			}
-			if got := readFakeTmuxLog(t, log); !slices.Equal(got, []string{"display-message -p -t %42 #{?session_attached,#{client_termtype},}"}) {
-				t.Fatalf("tmux commands = %q, want one query for the terminal of the wake's session", got)
+			if got := readFakeTmuxLog(t, log); !slices.Equal(got, []string{tmuxTestClientsQuery}) {
+				t.Fatalf("tmux commands = %q, want one query for the terminals that show the pane", got)
 			}
 		})
 	}
@@ -144,7 +157,7 @@ func TestWakeAttentionInTmuxAsksTheAttachedTerminal(t *testing.T) {
 // notice.
 func TestWakeAttentionBoundsHungTmux(t *testing.T) {
 	log := installFakeTmux(t)
-	t.Setenv("FAKE_TMUX_TERMTYPE", "iTerm2 3.7.11")
+	t.Setenv("FAKE_TMUX_CLIENTS", "1 iTerm2 3.7.11")
 	t.Setenv("FAKE_TMUX_HANG", "1")
 	started := time.Now()
 	written, _ := emitTmuxTestAttention(t)
@@ -157,4 +170,82 @@ func TestWakeAttentionBoundsHungTmux(t *testing.T) {
 	if got := readFakeTmuxLog(t, log); len(got) != 1 {
 		t.Fatalf("tmux commands = %q, want the one terminal query", got)
 	}
+}
+
+// On a real tmux server the wake's session has no client of its own. A
+// session grouped with it shows the pane in a terminal that names itself
+// iTerm2, then in a newer WezTerm client; an unrelated session shows a
+// Ghostty client. tmux passes the notice to both clients of the grouped
+// session, so the wake sends it although the newest client is WezTerm.
+func TestWakeAttentionInRealTmuxFindsTheTerminalOfAGroupedSession(t *testing.T) {
+	testenv.LeaveCallerTmux(t)
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed")
+	}
+	socket := fmt.Sprintf("amq-osc9-%d-%d", os.Getpid(), time.Now().UnixNano())
+	tmux := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("tmux", append([]string{"-L", socket, "-f", "/dev/null"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("tmux %q: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	tmux("new-session", "-d", "-s", "wake", "-x", "80", "-y", "24")
+	t.Cleanup(func() { _ = exec.Command("tmux", "-L", socket, "kill-server").Run() })
+	tmux("new-session", "-d", "-t", "wake", "-s", "shown")
+	tmux("new-session", "-d", "-s", "other", "-x", "80", "-y", "24")
+	for _, client := range [][2]string{{"other", "ghostty 1.2.3"}, {"shown", "iTerm2 3.7.11"}, {"shown", "WezTerm 20240203-110809-5046fc22"}} {
+		attachTestTerminal(t, socket, client[0], client[1])
+		for deadline := time.Now().Add(3 * time.Second); !strings.Contains(tmux("list-clients", "-F", "#{client_termtype}"), client[1]); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the %s client never named its terminal", client[1])
+			}
+		}
+	}
+	t.Setenv("TMUX", tmux("display-message", "-p", "#{socket_path}")+",1,0")
+	t.Setenv("TMUX_PANE", tmux("display-message", "-p", "-t", "wake", "#{pane_id}"))
+
+	got, err := tmuxPaneTerminals(os.Getenv)
+	slices.Sort(got)
+	if want := []string{"WezTerm 20240203-110809-5046fc22", "iTerm2 3.7.11"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("terminals that show the pane = %q, %v; want %q", got, err, want)
+	}
+	if written, _ := emitTmuxTestAttention(t); written != tmuxTestAttentionFloor+tmuxTestWrappedNotice {
+		t.Fatalf("attention = %q, want the notice wrapped for tmux", written)
+	}
+}
+
+// attachTestTerminal attaches a tmux client to session on a pseudo-terminal
+// that answers tmux's XTVERSION query as version and reads all other output.
+func attachTestTerminal(t *testing.T, socket, session, version string) {
+	t.Helper()
+	cmd := exec.Command("tmux", "-L", socket, "attach", "-t", session)
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = terminal.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	go func() {
+		var seen []byte
+		answered := false
+		buf := make([]byte, 4096)
+		for {
+			n, err := terminal.Read(buf)
+			if err != nil {
+				return
+			}
+			if !answered {
+				seen = append(seen, buf[:n]...)
+				if answered = bytes.Contains(seen, []byte("\x1b[>q")); answered {
+					_, _ = terminal.WriteString("\x1bP>|" + version + "\x1b\\")
+				}
+			}
+		}
+	}()
 }

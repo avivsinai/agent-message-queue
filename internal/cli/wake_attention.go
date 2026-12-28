@@ -259,12 +259,12 @@ func supportedWakeAttentionNotification(cfg *wakeConfig) (string, bool) {
 	case "iTerm.app", "ghostty":
 		return wakeAttentionEffectOSC9, false
 	case "tmux":
-		// tmux names itself here; ask it which terminal is attached.
-		termType, err := tmuxOuterTerminalType(lookup)
+		// tmux names itself here; ask it which terminals show this pane.
+		terminals, err := tmuxPaneTerminals(lookup)
 		if err != nil && cfg != nil && cfg.debug {
 			_ = writeWakeDiagnostic(cfg, "amq wake [debug]: tmux outer terminal unknown: %v\n", err)
 		}
-		if err == nil && tmuxOuterShowsOSC9(termType) {
+		if err == nil && slices.ContainsFunc(terminals, tmuxOuterShowsOSC9) {
 			return wakeAttentionEffectOSC9, true
 		}
 	}

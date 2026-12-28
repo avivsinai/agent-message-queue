@@ -25,20 +25,28 @@ func validTmuxPaneID(pane string) bool {
 	return len(pane) >= 2 && pane[0] == '%' && strings.Trim(pane[1:], "0123456789") == ""
 }
 
-// tmuxOuterTerminalType returns the terminal type of the client that shows
-// the wake's tmux session, as tmux read it from the terminal's XTVERSION
-// reply (client_termtype). It is empty when the session has no client: tmux
-// would then name a client of another session, and passthrough from this
-// pane reaches no client.
-func tmuxOuterTerminalType(lookup func(string) string) (string, error) {
+// tmuxPaneTerminals returns the terminal types of the clients whose session
+// holds this pane, as tmux read them from each terminal's XTVERSION reply
+// (client_termtype). These are the clients that tmux passes a notice from
+// the pane to, also through a grouped session. A client whose terminal gave
+// no type, such as a control-mode client, is left out.
+func tmuxPaneTerminals(lookup func(string) string) ([]string, error) {
 	pane := strings.TrimSpace(lookup("TMUX_PANE"))
 	if strings.TrimSpace(lookup("TMUX")) == "" || !validTmuxPaneID(pane) {
-		return "", errors.New("tmux pane is not named")
+		return nil, errors.New("tmux pane is not named")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), tmuxProbeTimeout)
 	defer cancel()
-	out, err := runTmuxCommand(ctx, "display-message", "-p", "-t", pane, "#{?session_attached,#{client_termtype},}")
-	return strings.TrimSpace(string(out)), err
+	// Each line is one client: its type when its session has the pane, else empty.
+	holdsPane := "#{W:#{P:#{?#{==:#{pane_id}," + pane + "},1,}}}"
+	out, err := runTmuxCommand(ctx, "list-clients", "-F", "#{?"+holdsPane+",#{client_termtype},}")
+	var types []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			types = append(types, line)
+		}
+	}
+	return types, err
 }
 
 // tmuxOuterShowsOSC9 matches the XTVERSION replies of iTerm2
