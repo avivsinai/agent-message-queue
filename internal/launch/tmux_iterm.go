@@ -22,8 +22,9 @@ const itermTabScript = `on run argv
 		set cmd to cmd & quoted form of (item i of argv) & " "
 	end repeat
 	tell application id "com.googlecode.iterm2"
-		repeat with winID in (id of windows)
-			set w to first window whose id is (contents of winID)
+		set winIDs to (get id of windows)
+		repeat with i from 1 to (count of winIDs)
+			set w to first window whose id is (item i of winIDs)
 			repeat with t in tabs of w
 				if (id of sessions of t) contains callerID then
 					tell w to create tab with default profile command cmd

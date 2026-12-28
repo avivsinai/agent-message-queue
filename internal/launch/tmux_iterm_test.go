@@ -136,6 +136,9 @@ func TestTmuxFocusRequestsITermTab(t *testing.T) {
 // script that quotes each one, so no value becomes script text or shell
 // syntax. Without the quotes, a profile that runs the command in a login
 // shell turns -t $12 into -t 2, another session.
+// The fake osascript cannot catch an AppleScript error, such as a loop over
+// a live reference to iTerm's windows; only a run on a real iTerm proves the
+// script itself.
 const wantITermTabScript = `on run argv
 	if application id "com.googlecode.iterm2" is not running then return "not-running"
 	set callerID to item 1 of argv
@@ -144,8 +147,9 @@ const wantITermTabScript = `on run argv
 		set cmd to cmd & quoted form of (item i of argv) & " "
 	end repeat
 	tell application id "com.googlecode.iterm2"
-		repeat with winID in (id of windows)
-			set w to first window whose id is (contents of winID)
+		set winIDs to (get id of windows)
+		repeat with i from 1 to (count of winIDs)
+			set w to first window whose id is (item i of winIDs)
 			repeat with t in tabs of w
 				if (id of sessions of t) contains callerID then
 					tell w to create tab with default profile command cmd
