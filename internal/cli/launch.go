@@ -98,7 +98,7 @@ func runLaunchEngine(args []string) error {
 		return UsageError("--dry-run uses the committed launch declaration; use --prepare for a public launch intent")
 	}
 	if *itermTabFlag && (publicMode || *dryRunFlag) {
-		return UsageError("--iterm-tab does not take --dry-run, --plan, --prepare, --apply, or --request: they never open a terminal tab")
+		return UsageError("--iterm-tab does not take --dry-run, --plan, --prepare, --apply, --placement, or --request: they never open a terminal tab")
 	}
 	if publicMode {
 		if *resumeOnlyFlag {

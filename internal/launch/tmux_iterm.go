@@ -49,37 +49,40 @@ func runITermTabScript(ctx context.Context, args ...string) (string, error) {
 
 // requestITermTab asks iTerm once, without retries, for a tab that attaches
 // the inspected session. Any doubt about the target keeps the printed command.
-func (b *TmuxBackend) requestITermTab(ctx context.Context, sessionID, printed string) string {
-	argv, err := b.itermTabArgs(ctx, sessionID)
-	if err == nil {
-		tabCtx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
-		defer cancel()
-		out, runErr := b.openITermTab(tabCtx, argv...)
-		out = strings.TrimSpace(out)
-		switch {
-		case errors.Is(runErr, context.DeadlineExceeded):
-			return fmt.Sprintf("iTerm did not answer within %s, so a tab may have opened; %s", backendCommandTimeout, printed)
-		case runErr != nil && strings.Contains(out, "-1743"):
-			err = errors.New("macOS does not let this terminal control iTerm (Privacy & Security > Automation)")
-		case runErr != nil:
-			err = fmt.Errorf("osascript failed: %v: %s", runErr, out)
-		case out == "requested":
-			return "requested attach in a new iTerm tab: " + commandLine("", nil, argv[1:])
-		case out == "not-running":
-			err = errors.New("iTerm is not running")
-		case out == "no-window":
-			err = errors.New("no iTerm window holds this run's session")
-		default:
-			err = fmt.Errorf("osascript answered %q", out)
-		}
+func (b *TmuxBackend) requestITermTab(ctx context.Context, binding BindingRecord, sessionID, printed string) string {
+	argv, err := b.itermTabArgs(ctx, binding, sessionID)
+	if err != nil {
+		return "no iTerm tab, " + err.Error() + "; " + printed
 	}
-	return "no iTerm tab, " + err.Error() + "; " + printed
+	tabCtx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
+	defer cancel()
+	out, err := b.openITermTab(tabCtx, argv...)
+	out = strings.TrimSpace(out)
+	var reason string
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Sprintf("iTerm did not answer within %s, so a tab may have opened (a first macOS Automation prompt waits for an answer); %s", backendCommandTimeout, printed)
+	case err != nil && strings.Contains(out, "-1743"):
+		reason = "macOS does not let this terminal control iTerm (Privacy & Security > Automation)"
+	case err != nil:
+		reason = fmt.Sprintf("osascript failed: %v: %s", err, out)
+	case out == "requested":
+		return "requested attach in a new iTerm tab: " + commandLine("", nil, argv[1:])
+	case out == "not-running":
+		reason = "iTerm is not running"
+	case out == "no-window":
+		reason = "no iTerm window holds this run's session"
+	default:
+		reason = fmt.Sprintf("osascript answered %q", out)
+	}
+	return "no iTerm tab, " + reason + "; " + printed
 }
 
 // itermTabArgs returns the caller's iTerm session and the attach command. The
-// command names the inspected session ID on the server socket and executable
-// that Focus used, so a new session that reuses the name is never attached.
-func (b *TmuxBackend) itermTabArgs(ctx context.Context, sessionID string) ([]string, error) {
+// command names the inspected session ID on the server, socket and executable
+// that Focus used, so a new session or server that reuses the name is never
+// attached.
+func (b *TmuxBackend) itermTabArgs(ctx context.Context, binding BindingRecord, sessionID string) ([]string, error) {
 	_, caller, _ := strings.Cut(b.getenv("ITERM_SESSION_ID"), ":")
 	if b.getenv("TERM_PROGRAM") != "iTerm.app" || !validUUID(caller) {
 		return nil, errors.New("this run is not in an iTerm pane")
@@ -91,13 +94,14 @@ func (b *TmuxBackend) itermTabArgs(ctx context.Context, sessionID string) ([]str
 	if err != nil || !filepath.IsAbs(executable) {
 		return nil, fmt.Errorf("tmux executable %q has no absolute path", b.binary)
 	}
-	out, err := b.run(ctx, b.args("display-message", "-p", "-t", sessionID, tmuxFormat("session_id", "socket_path"))...)
+	out, err := b.run(ctx, b.args("display-message", "-p", "-t", sessionID, tmuxFormat("session_id", "pid", "socket_path"))...)
 	if err != nil {
-		return nil, fmt.Errorf("tmux session %s is gone: %w", sessionID, err)
+		return nil, fmt.Errorf("tmux session %s cannot be checked: %w", sessionID, err)
 	}
-	id, socket, _ := strings.Cut(strings.TrimSpace(out), tmuxFieldSeparator)
-	if id != sessionID || socket != b.socketPath() {
-		return nil, fmt.Errorf("tmux reports session %q on socket %q, not %s on %s", id, socket, sessionID, b.socketPath())
+	epoch, socket := parseTmuxEpoch(binding), b.socketPath()
+	got, want := strings.TrimSpace(out), strings.Join([]string{sessionID, epoch, socket}, tmuxFieldSeparator)
+	if epoch == "" || got != want {
+		return nil, fmt.Errorf("tmux reports session, server pid and socket %q, not %q", got, want)
 	}
 	for _, arg := range []string{executable, socket} {
 		if !itermTabArgPattern.MatchString(arg) {

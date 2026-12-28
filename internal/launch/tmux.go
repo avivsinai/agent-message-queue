@@ -362,11 +362,11 @@ func (b *TmuxBackend) Focus(req FocusRequest) (FocusResult, error) {
 		}
 	}
 	if strings.TrimSpace(b.getenv("TMUX")) == "" && !req.Interactive {
-		printed := "this run has no terminal for a person; from a terminal outside tmux, run tmux " + commandLine("", nil, b.args("attach-session", "-t", "="+name))
+		evidence := "this run has no terminal for a person; from a terminal outside tmux, run tmux " + commandLine("", nil, b.args("attach-session", "-t", "="+name))
 		if req.ITermTab {
-			return FocusResult{Outcome: OutcomeAttached, Evidence: b.requestITermTab(ctx, sessionID, printed)}, nil
+			evidence = b.requestITermTab(ctx, req.Binding, sessionID, evidence)
 		}
-		return FocusResult{Outcome: OutcomeAttached, Evidence: printed}, nil
+		return FocusResult{Outcome: OutcomeAttached, Evidence: evidence}, nil
 	}
 	if err := b.focus(ctx, sessionID); err != nil {
 		return FocusResult{}, err
