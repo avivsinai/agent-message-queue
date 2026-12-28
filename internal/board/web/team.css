@@ -3,7 +3,7 @@
 .team-head-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .team-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .team-title h1 { overflow-wrap: anywhere; }
-.team-title .org-chip { padding: 3px 10px 3px 8px; font-size: 13px; }
+.team-title .org-chip { align-self: center; padding: 3px 10px 3px 8px; font-size: 13px; }
 .team-facts { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
 .team-nothing { max-width: 60ch; padding: 24px 0; color: var(--muted); }
 .team-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-areas: "chat card"; align-items: start; gap: 0 28px; margin-top: 20px; }
@@ -47,6 +47,7 @@
 .coders-trust-line::before { content: counter(trust-line); position: absolute; left: 0; width: 3rem; color: var(--muted); text-align: right; user-select: none; }
 .team-agent-line { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .team-agent-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.team-agent-side .org-chip { align-self: flex-end; }
 .team-agent-who { display: flex; flex-direction: column; min-width: 0; }
 .team-agent-name { font-weight: 600; overflow-wrap: anywhere; }
 .team-model { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
