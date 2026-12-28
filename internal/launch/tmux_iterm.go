@@ -12,8 +12,8 @@ import (
 
 // itermTabScript asks a running iTerm for one new tab in the window that
 // holds the caller's session. Every value arrives in argv and never in the
-// script text. It reads the process list before it addresses iTerm, so it
-// never starts iTerm.
+// script text. It checks that iTerm runs before it addresses iTerm, so it
+// does not start iTerm, except when iTerm quits between the check and the tab.
 const itermTabScript = `on run argv
 	if application id "com.googlecode.iterm2" is not running then return "not-running"
 	set callerID to item 1 of argv

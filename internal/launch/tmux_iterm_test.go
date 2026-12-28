@@ -134,10 +134,32 @@ func TestTmuxFocusRequestsITermTab(t *testing.T) {
 
 // The tab command reaches iTerm only as osascript arguments to a fixed
 // script that quotes each one, so no value becomes script text or shell
-// syntax; a login shell would otherwise read $12 as ${1}2.
+// syntax. Without the quotes, a profile that runs the command in a login
+// shell turns -t $12 into -t 2, another session.
+const wantITermTabScript = `on run argv
+	if application id "com.googlecode.iterm2" is not running then return "not-running"
+	set callerID to item 1 of argv
+	set cmd to ""
+	repeat with i from 2 to count of argv
+		set cmd to cmd & quoted form of (item i of argv) & " "
+	end repeat
+	tell application id "com.googlecode.iterm2"
+		repeat with winID in (id of windows)
+			set w to first window whose id is (contents of winID)
+			repeat with t in tabs of w
+				if (id of sessions of t) contains callerID then
+					tell w to create tab with default profile command cmd
+					return "requested"
+				end if
+			end repeat
+		end repeat
+	end tell
+	return "no-window"
+end run`
+
 func TestITermTabScriptTakesValuesAsArguments(t *testing.T) {
-	if !strings.Contains(itermTabScript, "set cmd to cmd & quoted form of (item i of argv) & \" \"") {
-		t.Fatalf("the tab script does not quote each argument:\n%s", itermTabScript)
+	if itermTabScript != wantITermTabScript {
+		t.Fatalf("tab script = %s\nwant the fixed script that quotes each word:\n%s", itermTabScript, wantITermTabScript)
 	}
 	bin, argv := t.TempDir(), filepath.Join(t.TempDir(), "argv")
 	t.Setenv("PATH", bin)
