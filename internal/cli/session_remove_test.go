@@ -596,18 +596,28 @@ func TestSessionRemoveDryRunMarksUnknownSeatsAfterAStaleConfirmation(t *testing.
 
 func TestSessionRemoveConfirmExited(t *testing.T) {
 	fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
-	for _, handle := range []string{"alpha", "beta"} {
-		activity, err := presence.SetHookActivity(fixture.root, handle, "running", "session", nil, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		activity.HookActivity.ObservedAt = time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
-		if err := presence.Write(fixture.root, activity); err != nil {
-			t.Fatal(err)
+	otherProject := t.TempDir()
+	writeProjectAmqrc(t, otherProject)
+	otherBase := filepath.Join(otherProject, defaultCoopRoot)
+	if err := provisionCoopBaseAndSession(otherBase, "demo", []string{"alpha", "beta"}); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(otherBase, "demo")
+	for _, root := range []string{fixture.root, other} {
+		for _, handle := range []string{"alpha", "beta"} {
+			activity, err := presence.SetHookActivity(root, handle, "running", "session", nil, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			activity.HookActivity.ObservedAt = time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+			if err := presence.Write(root, activity); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	out, err := callSessionRemove("demo", "--root", fixture.base, "--json")
-	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "amq session remove demo --confirm-exited alpha,beta") {
+	_, printed, found := strings.Cut(fmt.Sprint(err), "Confirm the named seats with: amq session remove ")
+	if GetExitCode(err) != ExitActionRequired || !found {
 		t.Fatalf("unconfirmed refusal = %v (%s)", err, out)
 	}
 	out, err = callSessionRemove("demo", "--root", fixture.base, "--dry-run")
@@ -624,7 +634,15 @@ func TestSessionRemoveConfirmExited(t *testing.T) {
 			t.Fatalf("confirmed seat = %+v", seat)
 		}
 	}
-	out, err = callSessionRemove("demo", "--root", fixture.base, "--confirm-exited", "alpha,beta", "--json")
+	// Review finding (agent-message-queue-5tct): the printed command had no
+	// root. Pasted in another project, it archived the session of that project.
+	t.Chdir(otherProject)
+	resetAmqrcCache()
+	t.Cleanup(resetAmqrcCache)
+	out, err = callSessionRemove(append(strings.Fields(printed), "--json")...)
+	if _, statErr := os.Stat(other); statErr != nil {
+		t.Fatalf("the printed command %q removed the session of another project: %v", printed, statErr)
+	}
 	if err != nil {
 		t.Fatalf("confirmed removal: %v (%s)", err, out)
 	}
@@ -789,7 +807,7 @@ func TestSessionRemoveDryRunDoesNotMutate(t *testing.T) {
 	if err != nil || record.State != "open" {
 		t.Fatalf("dry-run changed team record = %+v, %v", record, err)
 	}
-	plan, err := planSessionRemoveRequestsAcross([]thread.ScanRoot{{Session: "demo", Root: fixture.root}}, "demo")
+	plan, err := planSessionRemoveRequestsAcross([]thread.ScanRoot{{Session: "demo", Root: fixture.root}}, fixture.base, "demo")
 	if err != nil || plan.count != 1 {
 		t.Fatalf("dry-run changed open requests = %+v, %v", plan, err)
 	}
@@ -876,7 +894,7 @@ func TestSessionRemoveRefusesUnsafeState(t *testing.T) {
 		}
 		_ = root.Close()
 		out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "amq launch close --session demo") {
+		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "Run "+newWakeRemedy("amq", "launch", "close", "--root", fixture.root, "--stop").String()+" and then retry.") {
 			t.Fatalf("managed refusal = %v (%s)", err, out)
 		}
 		assertSessionRemoveRefusalUnchanged(t, fixture)
@@ -1042,7 +1060,7 @@ func TestSessionRemoveReportsDeclarationFailureAfterArchive(t *testing.T) {
 	}
 	t.Cleanup(func() { afterSessionRemoveRename = previous })
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "team_record_close_failed") || !strings.Contains(out, "amq team close demo") {
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "team_record_close_failed") || !strings.Contains(out, newWakeRemedy("amq", "team", "close", "--root", fixture.base, "demo").String()) {
 		t.Fatalf("declaration failure = %v (%s)", err, out)
 	}
 	result := decodeSessionRemoveResult(t, out)
@@ -1688,8 +1706,8 @@ func TestSessionRemoveNamesTheMissingReferenceOfItsRequest(t *testing.T) {
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
 	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "requests_unverified") ||
 		!strings.Contains(err.Error(), question) || !strings.Contains(err.Error(), `session "old"`) || !strings.Contains(err.Error(), missing) ||
-		!strings.Contains(err.Error(), filepath.Join(fixture.root, "agents", "alpha", "inbox", "cur", question+".md")) || !strings.Contains(err.Error(), "Restore the missing message when a session archive holds it, or move that file out of the queue when it needs no more work, then run amq session remove demo again.") ||
-		!strings.Contains(err.Error(), "Inspect it with: amq thread open --root "+shellQuoteArg(fixture.root)+" --max-age 0.") {
+		!strings.Contains(err.Error(), filepath.Join(fixture.root, "agents", "alpha", "inbox", "cur", question+".md")) || !strings.Contains(err.Error(), "Restore the missing message when a session archive holds it, or move that file out of the queue when it needs no more work, then run "+newWakeRemedy("amq", "session", "remove", "--root", fixture.base, "demo").String()+" again.") ||
+		!strings.Contains(err.Error(), "Run amq thread open --root "+shellQuoteArg(fixture.root)+" --max-age 0 to inspect it.") {
 		t.Fatalf("refusal for a lost lineage = %v (%s)", err, out)
 	}
 	assertSessionRemoveRefusalUnchanged(t, fixture)
@@ -1723,7 +1741,7 @@ func TestSessionRemoveNamesTheLostLineageOfItsQuestionWithoutACopy(t *testing.T)
 	}
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
 	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "requests_unverified") || !strings.Contains(err.Error(), question) ||
-		!strings.Contains(err.Error(), "Inspect it with: amq thread open --root "+shellQuoteArg(other)+" --max-age 0.") {
+		!strings.Contains(err.Error(), "Run amq thread open --root "+shellQuoteArg(other)+" --max-age 0 to inspect it.") {
 		t.Fatalf("refusal for a lost lineage without a copy here = %v (%s)", err, out)
 	}
 }
@@ -1977,7 +1995,7 @@ func TestSessionRemoveRealProcessRefusalThenRetry(t *testing.T) {
 	}
 
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-	want := "Seat alpha is live (exec_record). Exit it in its terminal, then run amq session remove demo again."
+	want := "Seat alpha is live (exec_record). Exit it in its terminal, then run " + newWakeRemedy("amq", "session", "remove", "--root", fixture.base, "demo").String() + " again."
 	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), want) || !strings.Contains(out, want) {
 		t.Fatalf("live refusal = %v (%s), want %q", err, out, want)
 	}
@@ -1999,11 +2017,11 @@ func TestSessionRemoveRealProcessRefusalThenRetry(t *testing.T) {
 func TestSessionRemoveArchiveSyncFailureNamesTeamClose(t *testing.T) {
 	for _, origin := range []string{team.OriginDeclared, team.OriginLaunched} {
 		t.Run(origin, func(t *testing.T) {
-			want := "amq team close demo"
-			if origin == team.OriginLaunched {
-				want = "amq session remove demo"
-			}
 			fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
+			want := "Run " + newWakeRemedy("amq", "team", "close", "--root", fixture.base, "demo").String() + " to close its declaration."
+			if origin == team.OriginLaunched {
+				want = "Run " + newWakeRemedy("amq", "session", "remove", "--root", fixture.base, "demo").String() + " to close its team record."
+			}
 			fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
 			fixture.publishExitedSeat(t, "beta", launch.CodexProvider)
 			fixture.recordTeam(t, origin)
@@ -2060,7 +2078,7 @@ func TestSessionRemoveReportsPublishedAndFailedWithdrawals(t *testing.T) {
 	}
 	t.Cleanup(func() { beforeThreadSettleReplyLock = previous })
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-	retry := "Fix that, then run amq session remove demo again."
+	retry := "Fix that, then run " + newWakeRemedy("amq", "session", "remove", "--root", fixture.base, "demo").String() + " again."
 	result := decodeSessionRemoveResult(t, out)
 	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "withdrawal_failed") || !strings.Contains(err.Error(), retry) ||
 		!strings.Contains(result.Remedy, retry) {
@@ -2101,7 +2119,7 @@ func TestSessionRemoveRefusesRequestOpenedDuringWithdrawal(t *testing.T) {
 		runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "beta", "--kind", "todo", "--body", "late peer work", "--json")
 	}
 	t.Cleanup(func() { beforeThreadSettleReplyLock = previous })
-	retry := "Run amq session remove demo again."
+	retry := "Run " + newWakeRemedy("amq", "session", "remove", "--root", fixture.base, "demo").String() + " again."
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
 	result := decodeSessionRemoveResult(t, out)
 	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "withdrawal_incomplete") || !strings.Contains(err.Error(), retry) ||
@@ -2130,7 +2148,7 @@ func TestSessionRemoveNamesSeatForTicketlessLiveProcess(t *testing.T) {
 	}
 	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-	want := "Seat alpha is live (exec_record). Exit it in its terminal, then run amq session remove demo again."
+	want := "Seat alpha is live (exec_record). Exit it in its terminal, then run " + newWakeRemedy("amq", "session", "remove", "--root", fixture.base, "demo").String() + " again."
 	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), want) || !strings.Contains(out, want) {
 		t.Fatalf("ticketless live refusal = %v (%s)", err, out)
 	}
