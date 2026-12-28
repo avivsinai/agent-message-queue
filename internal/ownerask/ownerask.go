@@ -60,11 +60,12 @@ func Options(labels []string, options []format.DecisionOption) []format.Decision
 // and the others still count. It joins the copies of each message across the
 // roots and reduces the whole project once, so a reply or settlement in any
 // session closes the request. It returns the obligations of the owner handle
-// that are not closed, in opener order; what it could not read, a whole root
-// by its directory or one file; and how many roots it read. The cutoff goes
-// only to the reduction: every file is read, an opener created before a
+// that are not closed, in opener order; what it could not read or date, a
+// whole root by its directory or one file; each message whose earlier message
+// is missing, so it cannot be judged; and how many roots it read. The cutoff
+// goes only to the reduction: every file is read, an opener created before a
 // nonzero cutoff stays listed as Expired, and a late reply still closes it.
-func Open(roots []thread.ScanRoot, cutoff time.Time) (owed []*thread.Obligation, skipped []thread.Skipped, read int) {
+func Open(roots []thread.ScanRoot, cutoff time.Time) (owed []*thread.Obligation, skipped []thread.Skipped, unresolved []thread.Unresolved, read int) {
 	var entries []thread.Entry
 	skipped = []thread.Skipped{}
 	at := map[string]int{}
@@ -87,8 +88,9 @@ func Open(roots []thread.ScanRoot, cutoff time.Time) (owed []*thread.Obligation,
 			entries = append(entries, entry)
 		}
 	}
-	owed = slices.DeleteFunc(thread.ReduceObligationsOnly(entries, cutoff, nil), func(ob *thread.Obligation) bool {
+	red := thread.ReduceObligations(nil, entries, cutoff, nil)
+	owed = slices.DeleteFunc(red.Obligations, func(ob *thread.Obligation) bool {
 		return ob.Closed || ob.Owner.Handle != thread.HumanHandle
 	})
-	return owed, skipped, read
+	return owed, append(skipped, red.Skipped...), append([]thread.Unresolved{}, red.Unresolved...), read
 }

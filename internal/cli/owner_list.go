@@ -27,14 +27,16 @@ type ownerRequestsResult struct {
 	Requests []ownerRequestRow `json:"requests"`
 }
 
-// ownerCoverage is complete only when every root and every file was read.
-// Skipped names each root or file that was not, as thread open does.
+// ownerCoverage is complete only when every root and every file was read and
+// every message could be judged. Skipped and UnresolvedLineage name what was
+// not, as thread open does.
 type ownerCoverage struct {
-	Roots         int              `json:"roots"`
-	Read          int              `json:"read"`
-	Complete      bool             `json:"complete"`
-	MaxAgeSeconds int64            `json:"max_age_seconds"`
-	Skipped       []thread.Skipped `json:"skipped"`
+	Roots             int                 `json:"roots"`
+	Read              int                 `json:"read"`
+	Complete          bool                `json:"complete"`
+	MaxAgeSeconds     int64               `json:"max_age_seconds"`
+	Skipped           []thread.Skipped    `json:"skipped"`
+	UnresolvedLineage []thread.Unresolved `json:"unresolved_lineage"`
 }
 
 // ownerRequestRow is one request, without its body. RootID is the root_id of
@@ -94,14 +96,16 @@ func runOwnerList(args []string) error {
 	if maxAge > 0 {
 		cutoff = time.Now().UTC().Add(-maxAge)
 	}
-	owed, skipped, read := ownerask.Open(roots, cutoff)
+	owed, skipped, unresolved, read := ownerask.Open(roots, cutoff)
 	unread := unreadSessionFolders(base)
 	skipped = append(skipped, unread...)
 	result := ownerRequestsResult{Schema: ownerRequestsSchema, Open: len(owed), Requests: ownerRequestRows(owed, roots), Coverage: ownerCoverage{
-		Roots: len(roots) + len(unread), Read: read, Complete: len(skipped) == 0, MaxAgeSeconds: int64(maxAge / time.Second), Skipped: skipped,
+		Roots: len(roots) + len(unread), Read: read, Complete: len(skipped) == 0 && len(unresolved) == 0,
+		MaxAgeSeconds: int64(maxAge / time.Second), Skipped: skipped, UnresolvedLineage: unresolved,
 	}}
 	for _, row := range result.Requests {
-		if row.Blocking {
+		// As on the board, an older request is counted as older only.
+		if row.Blocking && !row.Older {
 			result.Blocking++
 		}
 		if row.Older {
@@ -201,9 +205,10 @@ func ownerRequestsText(result ownerRequestsResult) string {
 		if row.Older {
 			tag += ", older"
 		}
-		fmt.Fprintf(&b, "  [%s] %s · from %s · since %s", tag, row.Subject, participantLabel(row.From), row.Since.Format(time.RFC3339))
+		// Agents write these fields: no control byte reaches the terminal.
+		fmt.Fprintf(&b, "  [%s] %s · from %s · since %s", tag, sanitizeForTTY(row.Subject), sanitizeForTTY(participantLabel(row.From)), row.Since.Format(time.RFC3339))
 		if row.ReplyBy != "" {
-			b.WriteString(" · reply by " + row.ReplyBy)
+			b.WriteString(" · reply by " + sanitizeForTTY(row.ReplyBy))
 		}
 		b.WriteString("\n")
 		for i, option := range row.Options {
@@ -214,11 +219,14 @@ func ownerRequestsText(result ownerRequestsResult) string {
 			b.WriteString("\n")
 		}
 		if row.NotValid != "" {
-			fmt.Fprintf(&b, "    %s\n", row.NotValid)
+			fmt.Fprintf(&b, "    %s\n", sanitizeForTTY(row.NotValid))
 		}
 	}
 	for _, skipped := range result.Coverage.Skipped {
-		fmt.Fprintf(&b, "  Not read: %s: %s\n", skipped.Path, skipped.Error)
+		fmt.Fprintf(&b, "  Not read: %s\n", sanitizeForTTY(skipped.Path+": "+skipped.Error))
+	}
+	for _, un := range result.Coverage.UnresolvedLineage {
+		fmt.Fprintf(&b, "  Unresolved: %s\n", sanitizeForTTY(un.ID+" from "+un.From+" refers to "+un.Reason+" "+un.MissingRef))
 	}
 	return b.String()
 }

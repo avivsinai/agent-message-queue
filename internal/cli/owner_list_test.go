@@ -29,15 +29,19 @@ func TestOwnerListMatchesTheBoard(t *testing.T) {
 		ensureSendSessionAgent(t, root, "builder")
 		ensureSendSessionAgent(t, root, "user")
 	}
+	ensureSendSessionAgent(t, payments, "reviewer")
 	answer := func(root, id string) {
 		runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "builder", "--kind", "answer", "--refs", id, "--body", "Keep it.", "--json")
 	}
 	old := time.Now().UTC().Add(-20 * 24 * time.Hour)
-	// An open request older than the window stays listed, once, as older.
-	writeOwnerListQuestion(t, payments, "Old question nobody answered", old)
+	// An open request older than the window stays listed, once, as older. It
+	// is blocking, but as on the board the header counts it as older only.
+	writeOwnerListQuestion(t, payments, "Old question nobody answered", old, func(h *format.Header) {
+		h.Context = map[string]any{"decision": map[string]any{"options": []any{map[string]any{"label": "Yes"}, map[string]any{"label": "No"}}, "blocking": true, "door": "two-way"}}
+	})
 	// An old request answered after the window began is closed: the window
 	// limits the reduction only, so every file is read.
-	answer(payments, writeOwnerListQuestion(t, payments, "Old question answered late", old.Add(time.Minute)))
+	answer(payments, writeOwnerListQuestion(t, payments, "Old question answered late", old.Add(time.Minute), nil))
 	// A permission-learning question shows only the options the owner may
 	// pick here; the others are answered on the phone.
 	publishOwnerListPermission(t, payments)
@@ -48,7 +52,9 @@ func TestOwnerListMatchesTheBoard(t *testing.T) {
 	// A question to the other project's owner is not this owner's request,
 	// though this project holds its sent copy.
 	runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--project", "peer", "--kind", "question", "--subject", "Question to the other project's owner", "--body", "Pick one.", "--json")
-	decision := `{"decision":{"options":[{"label":"Keep"},{"label":"Drop"}],"recommended":"Keep","blocking":true,"door":"two-way","why":"The old table still serves reads."}}`
+	// A request owed by an agent does not wait on the owner.
+	runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "reviewer", "--kind", "review_request", "--subject", "Review the retry change", "--body", "Please review.", "--json")
+	decision := `{"decision":{"options":[{"label":"Keep"},{"label":"Drop"}],"recommended":"Keep","blocking":true,"door":"one-way","why":"The old table still serves reads."}}`
 	runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "question", "--subject", "Keep the old retry table or drop it?", "--body", "Pick one.", "--follow-up", "1h", "--context", decision, "--json")
 	model := ownerListBoardModel(t, base)
 	// A session that cannot be read is reported, and the others still count.
@@ -77,13 +83,13 @@ func TestOwnerListMatchesTheBoard(t *testing.T) {
 		t.Fatalf("requests = %q, want %q (blocking first, then oldest, older last)", subjects, want)
 	}
 	first, permission := result.Requests[0], result.Requests[1]
-	if !first.Blocking || first.ReplyBy == "" || first.Recommended != "Keep" || len(first.Options) != 2 || first.Older {
+	if !first.Blocking || first.Door != format.DoorOneWay || first.ReplyBy == "" || first.Recommended != "Keep" || len(first.Options) != 2 || first.Older {
 		t.Fatalf("blocking question = %+v", first)
 	}
 	if len(permission.Options) == 0 || slices.ContainsFunc(permission.Options, func(o format.DecisionOption) bool { return o.Label == permlearn.RememberOnlyDecisionLabel() }) {
 		t.Fatalf("permission options = %+v, want the phone-only option hidden", permission.Options)
 	}
-	if !result.Requests[2].Older || result.Open != 3 || result.Blocking != 1 || result.Older != 1 {
+	if older := result.Requests[2]; !older.Older || !older.Blocking || older.Door != "" || result.Open != 3 || result.Blocking != 1 || result.Older != 1 {
 		t.Fatalf("counts open=%d blocking=%d older=%d, older row %+v", result.Open, result.Blocking, result.Older, result.Requests[2])
 	}
 	if rootID, err := resolveTreeIdentityToken(payments); err == nil && first.RootID != rootID {
@@ -117,6 +123,57 @@ func TestOwnerListReportsAnUnreadRootWithNoRequest(t *testing.T) {
 	if !strings.Contains(text, "No request waits on you. Coverage: 1 of 2 roots read, incomplete.") || !strings.Contains(text, "Not read: "+filepath.Join(base, "broken")+": ") {
 		t.Fatalf("text = %q", text)
 	}
+}
+
+// A request whose created time is not valid, or whose earlier message is
+// missing, cannot be judged: it is named, and the coverage is incomplete.
+func TestOwnerListReportsARequestItCannotJudge(t *testing.T) {
+	missing, err := format.NewMessageID(time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name                string
+		edit                func(*format.Header)
+		skipped, unresolved int
+	}{
+		{"created time not valid", func(h *format.Header) { h.Created = "yesterday" }, 1, 0},
+		{"earlier message missing", func(h *format.Header) { h.Refs = []string{missing} }, 0, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			payments := ownerListSession(t)
+			writeOwnerListQuestion(t, payments, "Cannot be judged", time.Now().UTC(), c.edit)
+			result := runOwnerListJSON(t, filepath.Dir(payments))
+			cov := result.Coverage
+			if result.Open != 0 || cov.Complete || len(cov.Skipped) != c.skipped || len(cov.UnresolvedLineage) != c.unresolved {
+				t.Fatalf("result = %+v", result)
+			}
+		})
+	}
+}
+
+// Agents write subjects: the text view passes no control byte to the
+// owner's terminal.
+func TestOwnerListTextHasNoControlBytes(t *testing.T) {
+	payments := ownerListSession(t)
+	runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "question", "--subject", "Retry\x1b]0;owned\x07\x1b[2J table", "--body", "Pick one.", "--json")
+	text, _ := captureOutput(t, func() error { return runOwner([]string{"list", "--root", filepath.Dir(payments)}) })
+	if strings.ContainsFunc(text, func(r rune) bool { return r != '\n' && format.IsControl(r) }) || !strings.Contains(text, "Retry") {
+		t.Fatalf("text = %q", text)
+	}
+}
+
+// ownerListSession makes a base root with one session that holds builder
+// and user, and returns the session root.
+func ownerListSession(t *testing.T) string {
+	t.Helper()
+	clearSendMailboxTestEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	configureSendTestRoot(t, base)
+	payments := filepath.Join(base, "payments")
+	ensureSendSessionAgent(t, payments, "builder")
+	ensureSendSessionAgent(t, payments, "user")
+	return payments
 }
 
 // A session folder that cannot be opened is a root not read, not a folder
@@ -175,17 +232,22 @@ func runOwnerListJSON(t *testing.T, base string) ownerRequestsResult {
 }
 
 // writeOwnerListQuestion delivers a question from builder to user created at
-// created, as amq send writes it: the inbox copy, then the outbox copy.
-func writeOwnerListQuestion(t *testing.T, root, subject string, created time.Time) string {
+// created, which amq send cannot set, as amq send writes it: the inbox copy,
+// then the outbox copy. edit, when set, changes the header first.
+func writeOwnerListQuestion(t *testing.T, root, subject string, created time.Time, edit func(*format.Header)) string {
 	t.Helper()
 	id, err := format.NewMessageID(created)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := format.Message{Header: format.Header{
+	header := format.Header{
 		Schema: format.CurrentSchema, ID: id, From: "builder", To: []string{"user"}, Thread: "p2p/builder__user",
 		Subject: subject, Created: created.Format(time.RFC3339Nano), Kind: format.KindQuestion, Priority: format.PriorityNormal,
-	}, Body: "Pick one.\n"}.Marshal()
+	}
+	if edit != nil {
+		edit(&header)
+	}
+	data, err := format.Message{Header: header, Body: "Pick one.\n"}.Marshal()
 	if err != nil {
 		t.Fatal(err)
 	}
