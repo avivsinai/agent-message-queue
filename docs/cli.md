@@ -1440,6 +1440,8 @@ Usage:
 
 Verify AMQ installation and configuration.
 
+To prove a move between two computers with a disposable project, run: amq-zap demo USER@HOST
+
 Checks:
   - Binary location
   - .amqrc configuration
@@ -2294,7 +2296,7 @@ $ amq gate status --help
 Usage:
   amq gate status [--json] [--harness <name>]
 
-Claude has a PreToolUse adapter; pi has a tool_call adapter. Codex and agy currently have no pre-tool gate hook.
+Claude has a PreToolUse adapter; pi has a tool_call adapter. AMQ installs no gate hook for Codex or agy. Codex has a PreToolUse hook, but it does not support ask and continues the call.
 
 Options:
   -harness string

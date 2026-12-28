@@ -11,6 +11,7 @@ func TestPermissionModeAuditAndTerminalEligibility(t *testing.T) {
 		{input: "future", canonical: "unknown"},
 		{input: "default", canonical: "default", asks: true},
 		{input: "acceptEdits", canonical: "acceptEdits", asks: true},
+		{input: "auto", canonical: "auto", asks: true},
 		{input: "dontAsk", canonical: "dontAsk"},
 		{input: "bypassPermissions", canonical: "bypassPermissions"},
 		{input: "plan", canonical: "plan"},

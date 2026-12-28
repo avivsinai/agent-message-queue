@@ -71,11 +71,12 @@ func (s *Store) CompleteNativeTool(identity ToolIdentity, succeeded bool, now ti
 	return found, nil
 }
 
-// FailStartedNativeTool records a harness-proven started execution that failed.
-// For a pending reservation it records terminal approval and failure
-// atomically. Denied or expired requests never become approved retries. Only
-// a hook event that proves execution started may call this, not a transcript
-// error, timeout, cancellation, or denial.
+// FailStartedNativeTool records a harness-reported tool failure for an exact
+// reserved call. The event does not prove that execution started. For a pending
+// reservation it records terminal approval and failure atomically. Denied or
+// expired requests never become approved retries. Only a harness post-tool
+// failure event may call this, not a transcript error, cancellation, or denial.
+// A tool-reported timeout can be such an event.
 func (s *Store) FailStartedNativeTool(identity ToolIdentity, now time.Time) (bool, error) {
 	digest, err := identity.digest()
 	if err != nil {

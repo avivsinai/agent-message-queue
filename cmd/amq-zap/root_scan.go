@@ -147,10 +147,10 @@ func oldRemoteName(dir *fsq.DeliveryRoot, rel string) error {
 	}
 	queue := " --root " + hookfile.ShellQuote(strings.TrimSuffix(dir.Base(), filepath.FromSlash("/"+path.Dir(name))))
 	// A peer sees only the first 512 bytes, so the warning stands before the
-	// command that deletes.
+	// command that deletes, and its root before --yes.
 	step := "stop amq-remote; settle each open request of its thread, also to other seats: amq thread open --me " + p[1] + " --owed-to " + p[1] + " --max-age 0 --json" + queue +
-		"; amq thread settle --me " + p[1] + " --older-than 0 --thread THREAD with the same --root" +
-		"; wait a minute; this deletes the read history of all mailboxes there: amq cleanup --history-older-than 1m --yes with the same --root"
+		"; amq thread settle --me " + p[1] + " --older-than 0 --thread THREAD" + queue +
+		"; wait a minute; this deletes the read history of all mailboxes there: amq cleanup" + queue + " --history-older-than 1m --yes"
 	switch strings.Join(p[2:], "/") {
 	case "inbox/new/":
 		step = "read it with amq read --me " + p[1] + " --id " + hookfile.ShellQuote(strings.TrimSuffix(file, ".md")) + queue + "; run the command again"
@@ -311,12 +311,12 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 					}
 					defer func() { _ = session.Close() }()
 					if err := launch.InspectClosedResidue(session); err != nil {
-						return &unsettledStep{rel, "start the seat again, then run amq launch close --session " + top + "; " + err.Error()}
+						return &unsettledStep{rel, "start the seat again, then run amq launch close --root " + hookfile.ShellQuote(root.Namespace) + "; " + err.Error()}
 					}
 					return nil
 				}
 				if err := launch.InspectClosedResidue(b); err != nil {
-					return &unsettledStep{rel, "run amq launch close; " + err.Error()}
+					return &unsettledStep{rel, "run amq launch close --root " + hookfile.ShellQuote(root.Namespace) + "; " + err.Error()}
 				}
 				return nil
 			}
@@ -332,10 +332,7 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 					defer func() { _ = session.Close() }()
 				}
 				if err := remotepi.InspectClosedResidue(session, p[1]); err != nil {
-					remedy := "start the seat again, wait for its Pi bridge to settle, then run amq launch close"
-					if key != "base" {
-						remedy += " --session " + top
-					}
+					remedy := "start the seat again, wait for its Pi bridge to settle, then run amq launch close --root " + hookfile.ShellQuote(root.Namespace)
 					return &unsettledStep{rel, remedy + "; " + err.Error()}
 				}
 				return nil

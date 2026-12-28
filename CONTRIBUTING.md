@@ -111,6 +111,7 @@ AMQ_PI_ADOPTION_LIVE=1 go test ./internal/launch/adoption -run '^TestLiveCleanHo
 AMQ_AGY_LIVE=1 go test ./internal/acp/host -run '^TestAgyLiveRemembersAcrossHostRestart$' -count=1 -v
 AMQ_WAKE_SELF_UPGRADE_PTY_LIVE=1 go test ./internal/cli -run '^Test(Darwin|Linux)WakeSelfUpgradeRealPTYStableSymlink$' -count=1 -v
 AMQ_WAKE_INPUT_GUARD_PTY_LIVE=1 go test ./internal/cli -run '^TestWakeInputGuardRealPTY$' -count=1 -v
+AMQ_ZAP_DEMO_LIVE=1 go test ./cmd/amq-zap -run '^TestDemo(RoundTripWithLocalTransport|PreservesUnexpectedTopLevelFiles|RemoteCleanupRefusesUncertainOwnership)$' -count=1 -v
 ```
 
 Read the selected test before running it. The tmux proof starts a private
@@ -142,6 +143,11 @@ canary. It pauses one reader and removes its watch, then checks that no
 pending notice is delivered. It also checks the run lock, graceful shutdown
 to idle presence and deadline cancellation of a reader descendant. No
 network, browser, real provider account or real chat content is used.
+
+The zap demo proof builds the real commands and exercises pairing, transfers
+and cleanup through a local SSH shim, a PTY and a simulated two-kernel process
+table. It uses only temporary homes and no live host or network. Its remote
+cleanup cases execute the generated script with the local POSIX shell.
 
 The input-guard proof starts a real `coop exec` and wake on private pseudo
 terminals with a raw-mode reader that drains to EAGAIN and logs partial drafts.
