@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -83,6 +84,9 @@ func runUp(args []string) error {
 	}
 	defer lease.Release()
 	if err := xferv3.CheckEmptyLedger(*root, *ack); err != nil {
+		if errors.Is(err, xferv3.ErrEmptyLedger) {
+			return fmt.Errorf("%w; restore the ledger or add --acknowledge-empty-ledger only if you accept that an old message can arrive a second time", err)
+		}
 		return err
 	}
 	if *ensure {
@@ -103,7 +107,7 @@ func runUp(args []string) error {
 			fmt.Fprintln(os.Stderr, "amq-bridge: keeps running from the installed image:", err)
 		}
 	}
-	return xferv3.HoldPID(*root, version, func() error {
+	err = xferv3.HoldPID(*root, version, func() error {
 		if *once {
 			_, err := printStatus(*root)
 			return err
@@ -131,6 +135,10 @@ func runUp(args []string) error {
 		}
 		return startUpWatch(context.Background(), *root, *interval, driver)
 	})
+	if native != nil && (errors.Is(err, xferv3.ErrUpRunning) || errors.Is(err, syscall.EADDRINUSE)) {
+		return fmt.Errorf("another courier is running; stop it before starting the courier for queue %q: %w", *root, err)
+	}
+	return err
 }
 
 func runStatus(args []string) error {

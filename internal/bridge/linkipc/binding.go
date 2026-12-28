@@ -314,6 +314,15 @@ func bindingsError(err error) error {
 	return fmt.Errorf("%s: %w", filepath.Join(dir, bindingsName), err)
 }
 
+// ReadBindings reads a single validated version without creating any files.
+func ReadBindings() (*Table, error) {
+	table, err := readBindings()
+	if errors.Is(err, errMissing) {
+		return &Table{}, nil
+	}
+	return table, err
+}
+
 func readBindings() (*Table, error) {
 	data, err := ReadPrivate(bindingsName, maxBindings)
 	if err != nil {

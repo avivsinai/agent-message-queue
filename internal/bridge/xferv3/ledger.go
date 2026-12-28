@@ -221,7 +221,10 @@ func appendFact(root string, fact Fact) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(path))
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	return consumeEmptyLedgerAck(root)
 }
 
 func truncateTorn(path string, keep int64) error {

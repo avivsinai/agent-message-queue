@@ -95,9 +95,10 @@ func (r Root) VerifyRoot() error {
 	return nil
 }
 
+// ScopeName joins the local scope and the agreed public project.
 // Both the project label and the optional session are single components.
 // The slash cannot occur inside either of them.
-func (r Root) scopeName(project string) (string, error) {
+func (r Root) ScopeName(project string) (string, error) {
 	if !xferv3.ValidWhoLabel(project) || project == "." || project == ".." {
 		return "", errors.New("link needs a public project name without path separators")
 	}
@@ -112,7 +113,7 @@ func (r Root) scopeName(project string) (string, error) {
 
 func (r Root) Project(b linkipc.Binding) (string, error) {
 	project, _, _ := strings.Cut(b.Scope, "/")
-	expected, err := r.scopeName(project)
+	expected, err := r.ScopeName(project)
 	if err != nil {
 		return "", err
 	}
@@ -142,25 +143,54 @@ func unlinkAt(path, host string, cause error) error {
 
 // Unlink can retire a deleted queue by its exact recorded path. Never
 // follow a dangling symlink or infer another queue's physical identity.
-func Unlink(ctx context.Context, path string, host xferv3.Host) error {
-	missing := func() bool {
-		_, err := os.Lstat(path)
-		return errors.Is(err, os.ErrNotExist)
-	}
-	if filepath.IsAbs(path) && filepath.Clean(path) == path && missing() {
-		b := linkipc.Binding{Host: host.String(), Root: path}
-		return edit(ctx, b, false, func() error {
-			if !missing() {
-				return fmt.Errorf("cannot confirm that queue %q is still absent; check the path and retry", path)
-			}
-			return nil
-		})
-	}
-	root, err := Resolve(path)
+func Unlink(ctx context.Context, raw string, host xferv3.Host) (string, error) {
+	path, err := filepath.Abs(raw)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return root.Configure(ctx, host, "", "", false)
+	b := linkipc.Binding{Host: host.String(), Root: path}
+	verify := func() error {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("cannot confirm that queue %q is still absent; check the path and retry", path)
+		}
+		return nil
+	}
+	if info, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
+		root, err := Resolve(path)
+		if err != nil {
+			if statErr == nil && (info.Mode().IsRegular() || info.IsDir() && errors.Is(err, os.ErrNotExist)) {
+				if table, readErr := linkipc.ReadBindings(); readErr == nil {
+					if old, ok := table.Find(linkipc.Mail, b.Host); ok && old.Root == path {
+						return "", fmt.Errorf("%q is not an initialized queue; move the file or directory aside first, then repeat the unlink command: %w", path, err)
+					}
+				}
+			}
+			return "", err
+		}
+		b.Root, b.RootID, verify = root.Path, root.ID, root.VerifyRoot
+	}
+	changed, err := edit(ctx, b, false, verify, nil)
+	if err != nil {
+		return "", err
+	}
+	if changed {
+		return fmt.Sprintf("unlinked peer=%s services=mail,who; the bridge pairing and dial record are unchanged", host), nil
+	}
+	message := fmt.Sprintf("no link to %s was recorded for this queue; nothing changed", host)
+	table, err := linkipc.ReadBindings()
+	if err != nil {
+		return "", err
+	}
+	var peers []string
+	for _, peer := range table.Bindings(linkipc.Mail) {
+		if peer.Root == b.Root || peer.RootID == b.RootID {
+			peers = append(peers, peer.Host)
+		}
+	}
+	if len(peers) != 0 {
+		message += ". Recorded peers: " + strings.Join(peers, ", ")
+	}
+	return message, nil
 }
 
 // Configure changes only the lookup and mail services. The lock order is
@@ -169,22 +199,23 @@ func Unlink(ctx context.Context, path string, host xferv3.Host) error {
 func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer string, enable bool) error {
 	b := linkipc.Binding{Host: host.String(), Root: r.Path, RootID: r.ID, Peer: peer}
 	if !enable {
-		return edit(ctx, b, false, r.VerifyRoot)
+		_, err := edit(ctx, b, false, r.VerifyRoot, nil)
+		return err
 	}
 	if err := linkipc.CheckPeerID(peer); err != nil {
 		return err
 	}
-	scope, err := r.scopeName(project)
+	scope, err := r.ScopeName(project)
 	if err != nil {
 		return err
 	}
 	// A replacement queue may not even have a bridge identity yet.
 	// EditServices checks again under the map lock before any change.
-	reg, err := linkipc.OpenRegistry(nil)
+	table, err := linkipc.ReadBindings()
 	if err != nil {
 		return err
 	}
-	if old, ok := reg.Table().Find(linkipc.Mail, b.Host); ok && old.RootID != r.ID {
+	if old, ok := table.Find(linkipc.Mail, b.Host); ok && old.RootID != r.ID {
 		if old.Root != r.Path {
 			return unlinkAt(old.Root, b.Host, fmt.Errorf("already linked in queue %q", old.Root))
 		}
@@ -211,7 +242,8 @@ func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer str
 	}
 	err = xferv3.WithPairingContext(ctx, r.Path, host, func(p xferv3.Pairing) error {
 		b.Pairing = hex.EncodeToString(p.Digest[:])
-		return edit(ctx, b, true, r.VerifyRoot)
+		_, err := edit(ctx, b, true, r.VerifyRoot, nil)
+		return err
 	})
 	if missingPeer(err) {
 		return fmt.Errorf("pair with %s first: run amq-bridge peer add --root %s --from-line LINE --confirm-fingerprint FINGERPRINT --allow-in HANDLES: %w", host, hookfile.ShellQuote(r.Path), err)
@@ -228,26 +260,84 @@ func missingPeer(err error) bool {
 	return errors.Is(err, xferv3.ErrNoPeer) && !partial
 }
 
-func edit(ctx context.Context, b linkipc.Binding, enable bool, verify func() error) error {
+// Enroll publishes the route and binding of one approved setup. The caller
+// holds writer admission and the pairing lock. After validating the binding
+// under the map lock, prepare rechecks the approved plan and stores the pin.
+// A nil route leaves the companion's network policy alone.
+func (r Root) Enroll(ctx context.Context, b linkipc.Binding, prepare func() ([]byte, error)) error {
+	if b.Root != r.Path || b.RootID != r.ID || prepare == nil {
+		return errors.New("invalid link enrollment")
+	}
+	_, err := edit(ctx, b, true, r.VerifyRoot, prepare)
+	return err
+}
+
+func edit(ctx context.Context, b linkipc.Binding, enable bool, verify func() error, prepare func() ([]byte, error)) (bool, error) {
 	dir, err := linkipc.Dir()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if enable {
 		if _, err := amqhome.EnsureDir(); err != nil {
-			return err
+			return false, err
 		}
 		if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-			return err
+			return false, err
 		}
 	}
 	file, err := linkipc.OpenBindingsLock()
 	if !enable && errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
+	if err != nil {
+		return false, err
+	}
+	var changed bool
+	err = withBindings(ctx, file, verify, func() error {
+		name, body, err := linkipc.EditServices(b, enable)
+		if err != nil {
+			return err
+		}
+		var files []fsq.StateFile
+		if prepare != nil {
+			routes, err := prepare()
+			if err != nil {
+				return err
+			}
+			if routes != nil {
+				files = append(files, fsq.StateFile{Name: linkipc.SettingsName, Data: routes, Perm: 0600})
+			}
+		}
+		if body != nil {
+			changed = true
+			files = append(files, fsq.StateFile{Name: name, Data: body, Perm: 0600})
+		}
+		return fsq.WriteStateFiles(dir, files)
+	})
+	return changed && err == nil, err
+}
+
+// RenameUnpaired serializes a reviewed name change with enrollment. The
+// caller holds write admission. Recheck the approved queue, keys and lack
+// of pairings under the same map lock that protects the first enrollment.
+func (r Root) RenameUnpaired(ctx context.Context, host xferv3.Host, recheck func() error) error {
+	if host.String() == "" || recheck == nil {
+		return errors.New("invalid link host change")
+	}
+	file, err := linkipc.OpenBindingsLock()
 	if err != nil {
 		return err
 	}
+	return withBindings(ctx, file, r.VerifyRoot, func() error {
+		if err := recheck(); err != nil {
+			return err
+		}
+		_, err := fsq.WriteStateFile(r.Path, filepath.Join("bridge", bridge.HostIDFileName), []byte(host.String()+"\n"), 0600)
+		return err
+	})
+}
+
+func withBindings(ctx context.Context, file *os.File, verify, run func() error) error {
 	defer func() { _ = file.Close() }()
 	return lock.WithExclusiveFileLockUntilFile(file, func() bool { return ctx.Err() != nil }, func() error {
 		if err := ctx.Err(); err != nil {
@@ -256,11 +346,6 @@ func edit(ctx context.Context, b linkipc.Binding, enable bool, verify func() err
 		if err := verify(); err != nil {
 			return err
 		}
-		name, body, err := linkipc.EditServices(b, enable)
-		if err != nil || body == nil {
-			return err
-		}
-		_, err = fsq.WriteStateFile(dir, name, body, 0600)
-		return err
+		return run()
 	})
 }

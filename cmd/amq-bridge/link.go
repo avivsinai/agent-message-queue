@@ -49,10 +49,11 @@ func runDialLink(action string, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), link.Opening)
 	defer cancel()
 	if !enable {
-		if err := link.Unlink(ctx, *root, host); err != nil {
+		message, err := link.Unlink(ctx, *root, host)
+		if err != nil {
 			return err
 		}
-		fmt.Printf("unlinked peer=%s services=mail,who; the bridge pairing and dial record are unchanged\n", host)
+		fmt.Println(message)
 		return nil
 	}
 	if err := link.CheckInstalled(version); err != nil {

@@ -308,7 +308,7 @@ and `arm64`. `amq-keepalive`, `amq-door`, and `amq-link` are only release assets
 | `amq-keepalive` | On macOS, attaches and supervises registered wake targets. On native Windows (`amq-keepalive_*_windows_*.zip`), only the direct `inject` adapters; `attach`, `reattach`, and `supervise` are not supported. See [amq-keepalive](docs/amq-keepalive.md). |
 | `amq-bridge` | Signed cross-host courier. See [amq-bridge](cmd/amq-bridge/README.md). |
 | `amq-door` | Optional. Gives one AMQ mailbox to a hosted agent over HTTPS; only the operator of a door needs it. See [amq-door](cmd/amq-door/README.md). |
-| `amq-link` | Optional. Carries exchanges between two paired hosts, directly or through a private relay that you run. Nothing needs it or starts it. See [amq-link](cmd/amq-link/README.md). |
+| `amq-link` | Optional. Carries exchanges between two paired hosts, directly or through a private relay that you run. Interactive setup calls its identity command. You start the service. See [amq-link](cmd/amq-link/README.md). |
 | `amq-acp` | ACP v2 companion: `amq-acp host`, and the ACP v2 stdio server for the mailbox and remote modes. See [amq-acp](cmd/amq-acp/README.md). |
 | `amq-remote` | Remote-session companion. See [amq-remote](cmd/amq-remote/README.md). |
 | `amq-board` | Shows a published fleet snapshot. Sync and explicit operator commands write project-local board state. The board reads its upstream sources. Also queried by `amq thread settle --stale-resolved` and pool `amq handoff` (when `dispatch.reviewers` selects a reviewer); those paths refuse with exit `6` when `amq-board` is absent (install it with `amq`) or incompatible (upgrade with `amq upgrade --all` or your package manager). See [the board guide](cmd/amq-board/README.md). |
