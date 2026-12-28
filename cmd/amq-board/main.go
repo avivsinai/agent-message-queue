@@ -50,7 +50,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board serve
        amq-board check [--json]
        amq-board recover [--yes] [--json]
-       amq-board service install [--metrics-out FILE] [--session NAME] [--as OBSERVER [--notify HANDLES]] [--serve[=<bool>]] [--json]
+       amq-board service install [--metrics-out FILE] [--session NAME] [--as OBSERVER [--notify HANDLES]] [--serve[=<bool>] [--port N] [--proxy-origin ORIGIN]] [--json]
        amq-board service status [--json]
        amq-board service restart [--json]
        amq-board service uninstall [--json]

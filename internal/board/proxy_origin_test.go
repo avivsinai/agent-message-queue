@@ -65,6 +65,8 @@ func TestParseProxyOrigin(t *testing.T) {
 		"https://Mac.Example.ts.net":      "https://mac.example.ts.net",
 		"https://mac.example.ts.net:443":  "https://mac.example.ts.net",
 		"https://mac.example.ts.net:8443": "https://mac.example.ts.net:8443",
+		// Review finding: a leading zero was kept, so no browser Host matched.
+		"https://mac.example.ts.net:08443": "https://mac.example.ts.net:8443",
 	} {
 		if got, err := ParseProxyOrigin(raw); err != nil || got != want {
 			t.Errorf("ParseProxyOrigin(%q) = %q, %v; want %q", raw, got, err, want)

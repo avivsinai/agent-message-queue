@@ -31,13 +31,17 @@ func ParseProxyOrigin(raw string) (string, error) {
 	if !proxyHostname.MatchString(host) || net.ParseIP(host) != nil || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(parsed.Host, ":") {
 		return "", refused
 	}
-	if port == "" || port == "443" {
+	if port == "" {
 		return "https://" + host, nil
 	}
-	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
 		return "", refused
 	}
-	return "https://" + net.JoinHostPort(host, port), nil
+	if n == 443 {
+		return "https://" + host, nil
+	}
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(n)), nil
 }
 
 // proxied reports whether a request arrived on the configured proxy origin.
