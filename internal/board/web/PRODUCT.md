@@ -145,7 +145,10 @@ structured identity controls how source records are grouped.
   status projection's lead problems. Partly read sources remain in Sources,
   and navigation needs-attention state continues to use the broader health
   projection. A source that this project or computer does not use, such as
-  Beads or GitHub in a new project, says not set up and needs no attention.
+  Beads or GitHub in a new project, says Not set up and needs no attention.
+  Source states are Read, Partly read, Out of date, Failed, Not set up and
+  Turned off. Not set up and Turned off are grey: they are settings, not
+  read results.
   Source Read details give the public reason a failed or partly
   read source gave
   and retain exact task-list identities. A live update that fails because the

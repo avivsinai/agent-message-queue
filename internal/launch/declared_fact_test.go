@@ -21,7 +21,7 @@ func TestDeclaredFactLeaseCompatibilityAndValidation(t *testing.T) {
 		want      string
 	}{
 		{name: "absent fact keeps legacy launch"},
-		{name: "valid declared fact refuses launch", writeFact: true, want: "declared team record"},
+		{name: "valid declared fact refuses launch", writeFact: true, want: "declared team record; close it with CLOSE or launch"},
 		{name: "corrupt fact fails closed", fact: "{", want: "declared fact invalid"},
 		{name: "wrong version fails closed", fact: `{"version":2,"team":"root"}`, want: "declared fact invalid"},
 	} {
@@ -68,8 +68,9 @@ func TestDeclaredFactLeaseCompatibilityAndValidation(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("AcquireLease error = %v, want %q", err, tt.want)
+			want := strings.ReplaceAll(tt.want, "CLOSE", "amq team close --root "+shellQuote(filepath.Dir(root.Base()))+" "+session)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("AcquireLease error = %v, want %q", err, want)
 			}
 			if tt.fact != "" {
 				after, readErr := os.ReadFile(filepath.Join(dir, DeclaredFactPath))

@@ -1577,6 +1577,25 @@ func TestOwnerAnswerOneWayAcceptsCurrentSignedText(t *testing.T) {
 	if result := ownerAnswer(t.Context(), textFixture.store, textFixture.env)(t.Context(), textAnswer); result.ID == "" || len(textFixture.answers(t)) != 1 {
 		t.Fatalf("current signed text answer: %+v", result)
 	}
+	// PR 3063 review finding: once the board published that answer, a second
+	// signed answer must read as closed, not as a mismatched passkey proof.
+	state, err := textFixture.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, messages, blobs, receipts := source.ReadHistory(t.Context(), textFixture.env, textFixture.store.BaseRoot, nil, nil)
+	for i := range state.Input.Results {
+		if state.Input.Results[i].Name == "amq-history" {
+			state.Input.Results[i].Result = history
+		}
+	}
+	state.Input.Now = time.Now()
+	if err := textFixture.store.Commit(t.Context(), board.Acquisition{ProjectID: textFixture.store.ProjectID, Input: state.Input, Messages: messages, AnswerReceipts: receipts, Evidence: blobs}); err != nil {
+		t.Fatal(err)
+	}
+	if result := ownerAnswer(t.Context(), textFixture.store, textFixture.env)(t.Context(), textAnswer); result.Outcome != "closed" || result.ID != "" || len(textFixture.answers(t)) != 1 {
+		t.Fatalf("signed answer to a closed question: %+v", result)
+	}
 }
 
 // A stale page cannot answer a message that is no longer valid: the served

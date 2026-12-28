@@ -1129,7 +1129,9 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 					method, status = http.MethodPost, http.StatusForbidden
 					body = strings.NewReader(`{"action":"answer","item":"one-way","option":"go"}`)
 				case "signoff/answer":
-					method, status = http.MethodPost, http.StatusForbidden
+					// The board never issued this challenge, so it reports the
+					// answer as unconfirmed.
+					method, status = http.MethodPost, http.StatusBadGateway
 					body = strings.NewReader(`{"action":"answer","item":"one-way","option":"go","nonce":"nonce","credential_id":"credential"}`)
 				}
 				request := httptest.NewRequest(method, "http://"+host+"/privacy-route/"+requestPath, body)

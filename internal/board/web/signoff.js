@@ -81,8 +81,8 @@ function amqSignoffFlow(deps) {
       });
       report("Sending…", false);
       try {
-        // Browsers refuse a keepalive body over 64 KiB.
-        var response = await post("signoff/answer", body, token, new TextEncoder().encode(body).length < 65536);
+        // Browsers refuse a keepalive body over this limit.
+        var response = await post("signoff/answer", body, token, new TextEncoder().encode(body).length < 64 * 1024);
         return {response: response, reply: await response.json().catch(function () { return null; })};
       } catch (_) {
         // The board may have the answer: the caller reports it as unconfirmed.

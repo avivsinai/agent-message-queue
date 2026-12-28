@@ -8,6 +8,24 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.305.0](https://github.com/avivsinai/agent-message-queue/compare/v0.304.0...v0.305.0) (2026-12-28)
+
+
+### Features
+
+* **board:** serve the page on one private HTTPS proxy origin ([#3025](https://github.com/avivsinai/agent-message-queue/issues/3025)) ([55d67cd](https://github.com/avivsinai/agent-message-queue/commit/55d67cd90915cd966a4030a8ade87c4f265306c0))
+* **setup:** amq setup --coordinator declares the coordinator seat and its role ([#3053](https://github.com/avivsinai/agent-message-queue/issues/3053)) ([af29a1d](https://github.com/avivsinai/agent-message-queue/commit/af29a1dabcc5797fffce29ce3b9a0209b1e870fc))
+* **zap:** add disposable two-computer move demo ([#3060](https://github.com/avivsinai/agent-message-queue/issues/3060)) ([dbc8f6e](https://github.com/avivsinai/agent-message-queue/commit/dbc8f6eeb87b0708eb2681bc6e52691a62744dfc))
+
+
+### Bug Fixes
+
+* **cli:** deliver an owner's answer when the thread holds unrelated messages ([#3068](https://github.com/avivsinai/agent-message-queue/issues/3068)) ([94eb8ad](https://github.com/avivsinai/agent-message-queue/commit/94eb8ad0dd57867faf47a9dcf3da4ef9d3a05c7e))
+* **cli:** make printed recovery commands pasteable ([#3057](https://github.com/avivsinai/agent-message-queue/issues/3057)) ([f6358cc](https://github.com/avivsinai/agent-message-queue/commit/f6358cc009bab5eb299a78f2940ecafb3ee1a4e9))
+* **cli:** prevent duplicate owner decision replies ([#3061](https://github.com/avivsinai/agent-message-queue/issues/3061)) ([bb1a3d5](https://github.com/avivsinai/agent-message-queue/commit/bb1a3d5dddb00dbdaff99c3180700c0212292716))
+* **gate:** say true things about auto mode, Codex and a second run ([#3054](https://github.com/avivsinai/agent-message-queue/issues/3054)) ([351e3e7](https://github.com/avivsinai/agent-message-queue/commit/351e3e76017a255170c11f85bf4dd2ed38f054bd))
+* **setup:** resolve declared Pi executable alias in preview authority ([#3056](https://github.com/avivsinai/agent-message-queue/issues/3056)) ([be04290](https://github.com/avivsinai/agent-message-queue/commit/be04290d762e01396c07a64027df71e0dfc56ea0))
+
 ## [0.304.0](https://github.com/avivsinai/agent-message-queue/compare/v0.303.0...v0.304.0) (2026-12-28)
 
 

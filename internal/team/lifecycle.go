@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
@@ -76,7 +77,8 @@ func CheckLaunchAllowed(rootPath, session string) error {
 			if record.State == "closed" {
 				return fmt.Errorf("session %s has a closed declared team record; launch into a new session", session)
 			}
-			return fmt.Errorf("session %s has a declared team record; close it with amq team close %s or launch into a new session", session, session)
+			return fmt.Errorf("session %s has a declared team record; close it with %s or launch into a new session", session,
+				boardcontract.Quote([]string{"amq", "team", "close", "--root", root.Base(), session}))
 		}
 		if record.State == "closed" {
 			return EndedError(session)
@@ -147,7 +149,8 @@ func checkDeclaredLaunchBinding(root *fsq.DeliveryRoot, session string) error {
 	if !binding.Closable() {
 		return fmt.Errorf("%w: session %s has a launch binding that amq launch close cannot retire; declare the fleet in a new session", ErrLaunchBindingExists, session)
 	}
-	return fmt.Errorf("%w: session %s has a validated launch binding; run amq launch close --session %s before declaring the team", ErrLaunchBindingExists, session, session)
+	closeCommand := boardcontract.Quote([]string{"amq", "launch", "close", "--root", root.Base()})
+	return fmt.Errorf("%w: session %s has a validated launch binding; inside the owning project, run %s before declaring the team", ErrLaunchBindingExists, session, closeCommand)
 }
 
 // OpenDeclaredRecord reopens a closed declaration under the records lock. It
@@ -250,13 +253,14 @@ func launchedOpenError(record Record) error {
 
 // EndSteps names the commands that end the team of a session. A session folder
 // that is gone has no layout to close: only the removal is left, and it closes
-// the record.
+// the record. Each command names its root, because another project can have a
+// session of the same name.
 func EndSteps(rootPath, session string) string {
-	remove := "amq session remove " + session
+	remove := boardcontract.Quote([]string{"amq", "session", "remove", "--root", rootPath, session})
 	if _, err := os.Lstat(filepath.Join(rootPath, session)); errors.Is(err, fs.ErrNotExist) {
 		return remove
 	}
-	return "amq launch close --session " + session + " --stop, then " + remove
+	return boardcontract.Quote([]string{"amq", "launch", "close", "--root", filepath.Join(rootPath, session), "--stop"}) + " and then " + remove
 }
 
 // EndedInProject reports whether name is an ended team of this project: its

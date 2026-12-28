@@ -3,11 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -389,6 +394,43 @@ func TestPermlearnBoardRetryCompletesPhoneWrite(t *testing.T) {
 	}
 }
 
+// signPermlearnWriteHTTP signs the rule write through the served signoff
+// routes, with apply in place of the settings write.
+func signPermlearnWriteHTTP(t *testing.T, f *answerFixture, apply func(*fsq.DeliveryRoot, string, ...func() (time.Time, error)) error) *httptest.ResponseRecorder {
+	t.Helper()
+	seed := sha256.Sum256([]byte("permission write fixture"))
+	private := ed25519.NewKeyFromSeed(seed[:])
+	der, err := x509.MarshalPKIXPublicKey(private.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := passkey.Registered{Name: "laptop", Host: "localhost", CredentialID: "permission-credential", PublicKey: base64.RawURLEncoding.EncodeToString(der), Algorithm: -8}
+	live := &board.Live{WriteToken: "fixture-write-authority", Now: f.env.Now, Ctx: t.Context()}
+	live.SetSignoffKeys(func(string) ([]passkey.Registered, error) { return []passkey.Registered{key}, nil })
+	live.PermlearnDigest = func(ctx context.Context, q board.AnswerRequest) (string, error) {
+		state, err := f.store.ReadContext(ctx)
+		if err != nil {
+			return "", err
+		}
+		return boardPermlearnWriteDigest(state, q)
+	}
+	live.Submit = func(ctx context.Context, q board.AnswerRequest) (result board.AnswerResult) {
+		if err := f.store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {
+			result = submitPermlearnDecision(ctx, f.store, f.env, state, q, apply, func(context.Context) bool { return true })
+		}); err != nil {
+			t.Error(err)
+		}
+		return result
+	}
+	fields := map[string]string{"action": board.ActionPermlearnWrite, "item": f.key, "option": permlearn.WriteDecisionLabel()}
+	for _, candidate := range f.model.Inbox.Items {
+		if strings.HasSuffix(candidate.ID, "#"+f.opener) {
+			fields["item"] = candidate.ID
+		}
+	}
+	return signedHTTPPost(t, live.Handler("fixture-write-authority", "localhost:1234"), private, fields)
+}
+
 // Bead agent-message-queue-e4lw.1 review finding: retry expiry after earlier intent must remain indeterminate without new writes.
 func TestPermlearnBoardRetryExpiresBeforeFirstNewWrite(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
@@ -400,8 +442,8 @@ func TestPermlearnBoardRetryExpiresBeforeFirstNewWrite(t *testing.T) {
 	now := time.Now().UTC()
 	f.env.Now = func() time.Time { return now }
 	applied := false
-	result := submitPermlearnWriteForTest(t, f, func(root *fsq.DeliveryRoot, questionID string, authorize ...func() (time.Time, error)) error {
-		now = now.Add(2 * time.Second)
+	response := signPermlearnWriteHTTP(t, f, func(root *fsq.DeliveryRoot, questionID string, authorize ...func() (time.Time, error)) error {
+		now = now.Add(time.Minute)
 		if len(authorize) != 1 {
 			t.Fatalf("post-lock authorizers = %d, want 1", len(authorize))
 		}
@@ -410,9 +452,16 @@ func TestPermlearnBoardRetryExpiresBeforeFirstNewWrite(t *testing.T) {
 		}
 		applied = true
 		return claude.ApplyLearningAutoAllow(root, questionID)
-	}, func(q *board.AnswerRequest) {
-		q.SetSignoffDeadline(now.Add(time.Second))
 	})
+	var result board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	// PR 3063 review finding: the page reads each 4xx as "not sent", but the
+	// rule can already be in the settings.
+	if response.Code != http.StatusBadGateway {
+		t.Fatalf("expired retry HTTP %d: %s", response.Code, response.Body)
+	}
 	if result.OK || !result.Indeterminate || !strings.Contains(result.Reason, "passkey challenge expired") || applied {
 		t.Fatalf("expired retry = %+v applied=%t", result, applied)
 	}

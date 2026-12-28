@@ -283,7 +283,8 @@ each signed answer. `amq-bridge up` re-reads each peer's dial record before ever
 still exists) and dials what it reads then: a new or changed record applies on
 the next attempt, a cleared record stops dialing, and a refused read dials
 nothing until the record is readable again. The dial tick runs only while at
-least one record is scheduled. `amq-chatwatch run` reads subscriptions and configuration on
+least one record is scheduled. `amq-bridge up --link` runs no dial record and
+follows `bindings.json` instead. `amq-chatwatch run` reads subscriptions and configuration on
 each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](../cmd/amq-chatwatch/README.md).

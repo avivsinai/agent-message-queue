@@ -11,7 +11,11 @@ import (
 
 func issueSignoffAction(t *testing.T, f *signoffFixture, action string) signoffIssued {
 	t.Helper()
-	response := signoffPOST(f.live, "signoff/challenge", signoffWire{Action: action, Item: "item", Option: "go"}, "localhost:1234", "http://localhost:1234", "write-token")
+	wire := signoffWire{Action: action, Item: "item", Option: "go"}
+	if action == "answer" {
+		wire.Expect = f.displayedExpect()
+	}
+	response := signoffPOST(f.live, "signoff/challenge", wire, "localhost:1234", "http://localhost:1234", "write-token")
 	if response.Code != http.StatusOK {
 		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
 	}
@@ -27,6 +31,9 @@ func answerSignoffAction(f *signoffFixture, issued signoffIssued, action string)
 	clientData, authData, signature := signoffAssertion(f.private, challenge, "http://localhost:1234", "localhost", 0x05)
 	wire := signoffWire{Action: action, Item: "item", Option: "go", Nonce: issued.Nonce, CredentialID: f.key.CredentialID,
 		ClientData: clientData, Authenticator: authData, Signature: signature}
+	if action == "answer" {
+		wire.Expect = f.displayedExpect()
+	}
 	return signoffPOST(f.live, "signoff/answer", wire, "localhost:1234", "http://localhost:1234", "write-token")
 }
 

@@ -15,7 +15,7 @@ func TestOneWayAnswerClickUsesSignoffWithoutClientHold(t *testing.T) {
       var button = event.target.closest("[data-option],`, "\n    content.addEventListener(\"click\", async function (event) {\n      var button = event.target.closest(\"[data-overrule-option]\")")
 	harness := `const assert = require("assert");
 var click, signoffCalls = 0, holds = 0, fetches = 0;
-var row = {dataset:{question:"q-1", oneWay:"true"}, querySelector(){return null;}};
+var row = {dataset:{question:"q-1", oneWay:"true", questionDigest:"sha256:displayed"}, querySelector(){return null;}};
 var button = {dataset:{option:"Go"}, disabled:false, textContent:"Choose Go",
   hasAttribute(name){return name === "data-option";},
   closest(selector){if (selector === "[data-question]") return row; return button;}, setAttribute(){}, removeAttribute(){}};
@@ -31,7 +31,7 @@ function rememberDelivery() {}
 function markChosen() {}
 function labelNode(button) { return button; }
 function fetch() { fetches++; throw new Error("ordinary answer POST reached"); }
-var page = {token(){return "token";}, async signoff(target, payload) { signoffCalls++; assert.strictEqual(target, row); assert.strictEqual(payload.option, "Go"); return null; }};
+var page = {token(){return "token";}, async signoff(target, payload) { signoffCalls++; assert.strictEqual(target, row); assert.strictEqual(payload.option, "Go"); assert.strictEqual(payload.expect, "sha256:displayed"); return null; }};
 ` + block + `
 (async function () {
   await click({target:button});

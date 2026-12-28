@@ -197,7 +197,7 @@ func (e teamDeclarationConflict) refusal(base, project, sessionRoot string) erro
 			files += " and " + filepath.Join(project, ".amqrc")
 		}
 		if err != nil && exists && team.SameFolder(selected.QueueRoot(), declared) {
-			first = "first end its session: " + team.EndSteps(base, e.name) + ". Then "
+			first = "first end its session: " + team.EndSteps(base, e.name) + " and then "
 		}
 		// Setup accepts only the exact path.
 		reuse = selected.Config.Root == declared
@@ -715,20 +715,22 @@ func teamIndeterminate(result board.AnswerResult, store board.Store, request boa
 
 // teamUnconfirmedReason names the way out of a saved step without a confirmed
 // outcome.
-func teamUnconfirmedReason(state, session string) string {
-	return "a prior team mutation did not have a confirmed outcome; " + teamStartAgain(state, session)
+func teamUnconfirmedReason(state, base, session string) string {
+	return "a prior team mutation did not have a confirmed outcome; " + teamStartAgain(state, base, session)
 }
 
 // teamStartAgain names the way out of a team that stopped at state. Before the
 // mission step the lead has no task yet, so a person can end the team and start
 // again. Only the same name works again: the declaration of the team stays in
 // its repository.
-func teamStartAgain(state, session string) string {
+func teamStartAgain(state, base, session string) string {
+	remove := board.Quote([]string{"amq", "session", "remove", "--root", base, session})
 	switch state {
 	case teamSessionCreating:
-		return fmt.Sprintf("no agent was started; to start again, run in the project of the base queue the same amq team new command again, with --name %[1]s and without --action-id; if it says that a session uses the name, run amq session remove %[1]s first", session)
+		return fmt.Sprintf("no agent was started; to start again, run in the project of the base queue the same amq team new command again, with --name %s and without --action-id; if it says that a session uses the name, run %s first", session, remove)
 	case teamSetupApplying, teamLaunchApplying:
-		return fmt.Sprintf("to start again, exit each agent of session %[1]s in its terminal, then run in the project of the base queue: amq launch close --session %[1]s --stop, amq session remove %[1]s, and the same amq team new command with --name %[1]s", session)
+		return fmt.Sprintf("to start again, exit each agent of session %[1]s in its terminal, then run in the project of the base queue %[2]s and then %[3]s and then the same amq team new command with --name %[1]s", session,
+			board.Quote([]string{"amq", "launch", "close", "--root", filepath.Join(base, session), "--stop"}), remove)
 	}
 	return "inspect its exact records before retrying"
 }
@@ -801,7 +803,7 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		if saved.State != board.OwnerActionPending {
 			pinned, err = teamChildEnvironment(ctx, store, pinned, plan)
 			if err != nil && saved.State == teamSessionCreating {
-				return teamIndeterminate(result, store, request, saved.State, teamUnconfirmedReason(saved.State, request.Name), err)
+				return teamIndeterminate(result, store, request, saved.State, teamUnconfirmedReason(saved.State, store.BaseRoot, request.Name), err)
 			}
 			if err != nil {
 				return teamIndeterminate(result, store, request, "action-recovery", "the saved child session identity could not be authenticated", err)
@@ -913,7 +915,7 @@ func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, r
 		}
 	}
 	if record.State == teamSessionCreating || record.State == teamSetupApplying || record.State == teamLaunchApplying || record.State == teamMissionSending {
-		return teamIndeterminate(result, store, plan.Request, record.State, teamUnconfirmedReason(record.State, plan.Request.Name), nil)
+		return teamIndeterminate(result, store, plan.Request, record.State, teamUnconfirmedReason(record.State, store.BaseRoot, plan.Request.Name), nil)
 	}
 	if record.State == board.OwnerActionPending {
 		if err := teamSaveProgress(store, q, board.OwnerActionPending, teamSessionCreating, result, plan); err != nil {
@@ -1209,7 +1211,7 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 	// A folder that took the repository path while setup ran may hold the
 	// setup files now; a person decides which folder to keep.
 	if plan.repositoryFolderChanged() {
-		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "the repository folder changed while setup ran; inspect both folders; "+teamStartAgain(teamSetupApplying, plan.Request.Name), nil)
+		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "the repository folder changed while setup ran; inspect both folders; "+teamStartAgain(teamSetupApplying, store.BaseRoot, plan.Request.Name), nil)
 	}
 	if !teamHubUnchanged(plan, store) {
 		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "setup changed the hub roster; preserve the declaration and inspect the session", nil)
@@ -1575,7 +1577,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		return undoTeamLaunch(ctx, store, env, record, q, plan, operations, "launch was refused before it was applied")
 	}
 	if err != nil {
-		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch Apply outcome is unknown; "+teamStartAgain(teamLaunchApplying, plan.Request.Name), err)
+		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch Apply outcome is unknown; "+teamStartAgain(teamLaunchApplying, store.BaseRoot, plan.Request.Name), err)
 	}
 	if applied.ResultVersion != launchapi.ResultVersionV1 || applied.SubjectSchema != launchapi.SubjectSchemaV2 ||
 		applied.SubjectDigest != plan.SubjectDigest || applied.Outcome != "applied" || applied.Disposition != launchapi.MutationDispositionCommittedV1 || applied.Backend != plan.Launcher ||
@@ -1589,7 +1591,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			}
 			reason += ": " + strings.Join(lines, " | ")
 		}
-		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, reason+"; "+teamStartAgain(teamLaunchApplying, plan.Request.Name), err)
+		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, reason+"; "+teamStartAgain(teamLaunchApplying, store.BaseRoot, plan.Request.Name), err)
 	}
 	if applied.BindingGeneration == "" {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch committed without a close generation; inspect its journal and session before continuing", nil)

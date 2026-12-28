@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
@@ -51,11 +52,61 @@ func SignoffChallenge(item, option, bodyDigest, nonce string) []byte {
 
 // signoffDigestDocument is internal hashing input, never a public face.
 type signoffDigestDocument struct {
-	Request      AnswerRequest
-	Question     QuestionPlan
-	Door         string
-	Options      []OwnerOption
-	CredentialID string
+	Request  AnswerRequest
+	Question QuestionPlan
+	Door     string
+	Options  []OwnerOption
+}
+
+type signoffDisplayedDocument struct {
+	Item        string
+	Title       string
+	Body        string
+	BodyCut     bool
+	Summary     string
+	Recommended string
+	Why         string
+	LookFor     string
+	IfLater     string
+	Links       []format.Link
+	Question    QuestionPlan
+	Door        string
+	Options     []OwnerOption
+}
+
+// displayedQuestionDigest binds the question text and guidance the page
+// renders, plus its identity, plan, door and options. Thread messages, sender
+// label, reply-by, blocking and effort stay outside: a signature answers the
+// question, not the changing conversation or triage metadata.
+func displayedQuestionDigest(item OwnerItem, plan QuestionPlan) string {
+	itemID := item.ID
+	if item.messageKey != "" {
+		itemID = item.messageKey
+	}
+	raw, err := json.Marshal(signoffDisplayedDocument{
+		Item: itemID, Title: item.Title, Body: item.Body, BodyCut: item.BodyCut,
+		Summary: item.Summary, Recommended: item.Recommended, Why: item.Why,
+		LookFor: item.LookFor, IfLater: item.IfLater, Links: item.Links,
+		Question: plan, Door: item.Door, Options: item.Options,
+	})
+	if err != nil {
+		return ""
+	}
+	return "sha256:" + hex.EncodeToString(sum256(raw))
+}
+
+// bindDisplayedQuestionDigests captures the raw question before pageOwnerItems
+// replaces private project folders with display labels. The page carries this
+// digest instead of hashing the masked text a second time.
+func bindDisplayedQuestionDigests(items []OwnerItem) []OwnerItem {
+	items = slices.Clone(items)
+	for index := range items {
+		item := &items[index]
+		if item.Door == DoorOneWay && item.question != nil {
+			item.displayedDigest = displayedQuestionDigest(*item, *item.question)
+		}
+	}
+	return items
 }
 
 // OneWayAnswerDigest binds the current question snapshot to the requested
@@ -89,7 +140,6 @@ func OneWayAnswerDigest(q AnswerRequest, inbox Inbox, rootID string) (digest str
 	if rootID == "" {
 		return "", true, errors.New("the board does not know its queue; restart the board")
 	}
-	const credentialID = "" // The browser chooses the key after the challenge.
 	plan, selected, err := q.Select(inbox)
 	if err == nil && q.Option != "" && selected != q.Option {
 		err = errors.New("answer does not match the current options")
@@ -103,7 +153,10 @@ func OneWayAnswerDigest(q AnswerRequest, inbox Inbox, rootID string) (digest str
 	if match.messageKey != "" {
 		q.Item = match.messageKey
 	}
-	raw, err := json.Marshal(signoffDigestDocument{Request: q, Question: plan, Door: match.Door, Options: match.Options, CredentialID: credentialID})
+	if q.Expect != "" && subtle.ConstantTimeCompare([]byte(q.Expect), []byte(displayedQuestionDigest(*match, plan))) != 1 {
+		return "", true, errors.New("the question changed after it was displayed; reload the page")
+	}
+	raw, err := json.Marshal(signoffDigestDocument{Request: q, Question: plan, Door: match.Door, Options: match.Options})
 	if err != nil {
 		return "", true, errors.New("one-way answer could not be encoded")
 	}
@@ -305,7 +358,7 @@ func decodeSignoff(w http.ResponseWriter, r *http.Request, invalid string) (sign
 	}
 	switch wire.Action {
 	case "answer":
-		if wire.Item == "" || (wire.Option == "") == (wire.Text == "") || wire.Expect != "" {
+		if wire.Item == "" || (wire.Option == "") == (wire.Text == "") || (wire.Expect != "" && !validSHA256Digest(wire.Expect)) {
 			return signoffWire{}, invalid
 		}
 	case ActionPermlearnWrite:
@@ -389,9 +442,13 @@ func (l *Live) signoffAuthorized(w http.ResponseWriter, r *http.Request, host st
 }
 
 func writeSignoffError(w http.ResponseWriter, status int, reason string) {
+	writeSignoffResult(w, status, AnswerResult{Reason: reason})
+}
+
+func writeSignoffResult(w http.ResponseWriter, status int, result AnswerResult) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(AnswerResult{Reason: reason})
+	_ = json.NewEncoder(w).Encode(result)
 }
 
 func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest) (DialogSignoffBinding, error) {
@@ -416,7 +473,13 @@ func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest) (DialogSignof
 		return DialogSignoffBinding{}, err
 	}
 	if !oneWay {
+		if _, _, err := q.Select(model.Inbox); errors.Is(err, ErrQuestionClosed) {
+			return DialogSignoffBinding{}, err
+		}
 		return DialogSignoffBinding{}, errors.New("this answer is not a one-way door")
+	}
+	if !validSHA256Digest(q.Expect) {
+		return DialogSignoffBinding{}, errors.New("reload the page before signing this answer")
 	}
 	return DialogSignoffBinding{Digest: digest}, nil
 }
@@ -547,9 +610,7 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 	// repeat must not read as "not sent" when the first one was delivered.
 	entry, ok := l.takeSignoff(wire.Nonce)
 	if !ok {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadGateway)
-		_ = json.NewEncoder(w).Encode(AnswerResult{Indeterminate: true, Reason: "passkey challenge is unknown or already used; this request sent nothing"})
+		writeSignoffResult(w, http.StatusBadGateway, AnswerResult{Indeterminate: true, Reason: "passkey challenge is unknown or already used; this request sent nothing"})
 		return
 	}
 	rpID := signoffHost(host)
@@ -560,7 +621,13 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 	}
 	binding, err := l.signoffDigest(r.Context(), wire.request())
 	if err != nil {
-		writeSignoffError(w, http.StatusConflict, err.Error())
+		result := AnswerResult{Reason: err.Error()}
+		// The page offers no terminal answer for a closed question: that
+		// would answer it twice.
+		if errors.Is(err, ErrQuestionClosed) {
+			result.Outcome = "closed"
+		}
+		writeSignoffResult(w, http.StatusConflict, result)
 		return
 	}
 	now := l.Now()
@@ -600,14 +667,13 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		l.Logf("board signoff receipt=%s item_digest=%s option=%s key=%q fingerprint=%s at=%s", result.ID, binding.Digest, q.Option, name, fingerprint, l.Now().UTC().Format(time.RFC3339))
 	}
 	status := http.StatusOK
-	if result.forbidden || result.Outcome == "owner_proof_refused" {
-		status = http.StatusForbidden
-	} else if result.Indeterminate || result.CheckThread != "" {
+	// An unknown result comes first: the page reads each 4xx as "not sent".
+	if result.Indeterminate || result.CheckThread != "" {
 		status = http.StatusBadGateway
+	} else if result.forbidden || result.Outcome == "owner_proof_refused" {
+		status = http.StatusForbidden
 	} else if !result.OK && result.ID == "" {
 		status = http.StatusConflict
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(result)
+	writeSignoffResult(w, status, result)
 }

@@ -149,11 +149,9 @@ func signedDialogHTTPPost(handler http.Handler, path string, fields map[string]s
 	return response
 }
 
-func (f *signedDialogFixture) signedAllowHTTP(t *testing.T) board.AnswerResult {
+// signedHTTPPost answers through the challenge and the signed answer routes.
+func signedHTTPPost(t *testing.T, handler http.Handler, private ed25519.PrivateKey, fields map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	q := f.request("1")
-	handler := f.dialogLive.Handler("fixture-write-authority", "localhost:1234")
-	fields := map[string]string{"action": q.Action, "item": q.Item, "option": q.Option, "expect": q.Expect}
 	response := signedDialogHTTPPost(handler, "signoff/challenge", fields)
 	if response.Code != http.StatusOK {
 		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body)
@@ -169,12 +167,19 @@ func (f *signedDialogFixture) signedAllowHTTP(t *testing.T) board.AnswerResult {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clientData, authData, signature := passkeyTestAssertion(f.private, challenge, "http://localhost:1234")
+	clientData, authData, signature := passkeyTestAssertion(private, challenge, "http://localhost:1234")
 	fields["nonce"], fields["credential_id"] = issued.Nonce, issued.CredentialIDs[0]
 	fields["client_data_json"] = base64.RawURLEncoding.EncodeToString(clientData)
 	fields["authenticator_data"] = base64.RawURLEncoding.EncodeToString(authData)
 	fields["signature"] = base64.RawURLEncoding.EncodeToString(signature)
-	response = signedDialogHTTPPost(handler, "signoff/answer", fields)
+	return signedDialogHTTPPost(handler, "signoff/answer", fields)
+}
+
+func (f *signedDialogFixture) signedAllowHTTP(t *testing.T) board.AnswerResult {
+	t.Helper()
+	q := f.request("1")
+	handler := f.dialogLive.Handler("fixture-write-authority", "localhost:1234")
+	response := signedHTTPPost(t, handler, f.private, map[string]string{"action": q.Action, "item": q.Item, "option": q.Option, "expect": q.Expect})
 	if response.Code != http.StatusOK {
 		t.Fatalf("answer HTTP %d: %s", response.Code, response.Body)
 	}
