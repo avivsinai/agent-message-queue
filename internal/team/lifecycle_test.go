@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
@@ -45,7 +46,7 @@ func TestCloseDeclaredRecordKeepsHistoryAndBlocksLaunch(t *testing.T) {
 	}
 	changed = listing.Teams[0]
 
-	want := "session alpha has a declared team record; close it with amq team close alpha or launch into a new session"
+	want := "session alpha has a declared team record; close it with " + boardcontract.Quote([]string{"amq", "team", "close", "--root", root, "alpha"}) + " or launch into a new session"
 	if err := CheckLaunchAllowed(root, "alpha"); err == nil || err.Error() != want {
 		t.Fatalf("open declaration launch refusal = %v, want %q", err, want)
 	}
@@ -210,6 +211,7 @@ func TestDeclareOffersCloseForValidatedBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantClose := "inside the owning project, run " + boardcontract.Quote([]string{"amq", "launch", "close", "--root", sessionPath}) + " before declaring the team"
 	for _, step := range []struct {
 		backend   string
 		resources []launch.ResourceIdentity
@@ -230,7 +232,7 @@ func TestDeclareOffersCloseForValidatedBinding(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = EnsureRecord(root, declaration)
-		if !errors.Is(err, ErrLaunchBindingExists) || strings.Contains(err.Error(), "amq launch close --session alpha") != step.close {
+		if !errors.Is(err, ErrLaunchBindingExists) || strings.Contains(err.Error(), wantClose) != step.close {
 			t.Fatalf("%s binding with %d resources: refusal = %v", step.backend, len(step.resources), err)
 		}
 		if lease, err = launch.AcquireDeclarationLease(session, nonce); err != nil {
@@ -384,7 +386,7 @@ func TestCloseRefusesLaunchedRecordWithoutWriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CloseDeclaredRecord(root, "alpha"); err == nil || err.Error() != "this team was launched; to end it, run amq session remove alpha" {
+	if _, err := CloseDeclaredRecord(root, "alpha"); err == nil || err.Error() != "this team was launched; to end it, run "+boardcontract.Quote([]string{"amq", "session", "remove", "--root", root, "alpha"}) {
 		t.Fatalf("launched-record close error = %v", err)
 	}
 	after, err := os.ReadFile(path)
