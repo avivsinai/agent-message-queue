@@ -39,21 +39,24 @@ func TestDoctorReportsTmuxNoticeSettings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const focusWarning = "focus-events is on and the input guard is on for claude: the guard reads each focus change as typing"
+	const focusWarning = "focus-events is on and seats run with the input guard on: when a program in a pane turns focus reports on, the guard reads each report as typing"
 	for _, row := range []struct {
-		name, passthrough, focusEvents string
-		guard                          bool
-		status, message                string
+		name, passthrough, panePassthrough, focusEvents string
+		guard                                           bool
+		status, message                                 string
 	}{
-		{"passthrough off", "off", "off", false, "warn", "allow-passthrough is off: tmux passes no wake notice to the terminal; set it to all"},
-		{"passthrough on", "on", "off", false, "warn", "allow-passthrough is on: tmux passes a wake notice to the terminal only from a visible pane; set it to all"},
-		{"passthrough all", "all", "off", false, "ok", "allow-passthrough all, focus-events off"},
-		{"focus events with the guard on", "all", "on", true, "warn", focusWarning},
-		{"focus events with the guard off", "all", "on", false, "ok", "allow-passthrough all, focus-events on"},
+		{"passthrough off", "off", "", "off", false, "warn", "allow-passthrough is off in this pane: tmux passes no wake notice; set it to all (tmux 3.4 or later; tmux 3.3 has only on, for a visible pane)"},
+		{"passthrough on", "on", "", "off", false, "warn", "allow-passthrough is on in this pane: tmux passes a wake notice only from a visible pane; a hidden pane needs all (tmux 3.4 or later)"},
+		{"passthrough all", "all", "", "off", false, "ok", "allow-passthrough all in this pane, focus-events off"},
+		{"a pane value wins over the global one", "off", "all", "off", false, "ok", "allow-passthrough all in this pane, focus-events off"},
+		{"tmux before 3.3 has no passthrough option", "", "", "off", false, "warn", "this tmux has no allow-passthrough option (added in tmux 3.3): it passes a wake notice only from a visible pane"},
+		{"focus events with the guard on", "all", "", "on", true, "warn", focusWarning},
+		{"focus events with the guard off", "all", "", "on", false, "ok", "allow-passthrough all in this pane, focus-events on"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			log := installFakeTmux(t)
 			t.Setenv("FAKE_TMUX_PASSTHROUGH", row.passthrough)
+			t.Setenv("FAKE_TMUX_PANE_PASSTHROUGH", row.panePassthrough)
 			t.Setenv("FAKE_TMUX_FOCUS_EVENTS", row.focusEvents)
 			if row.guard {
 				guardOn(t)
@@ -63,7 +66,7 @@ func TestDoctorReportsTmuxNoticeSettings(t *testing.T) {
 				t.Fatalf("tmux check = %#v, want %s starting %q", check, row.status, row.message)
 			}
 			commands := readFakeTmuxLog(t, log)
-			for _, want := range []string{"show-options -gwv allow-passthrough", "show-options -sv focus-events"} {
+			for _, want := range []string{"show-options -pqAv -t %42 allow-passthrough", "show-options -sv focus-events"} {
 				if !slices.Contains(commands, want) {
 					t.Fatalf("tmux commands = %q, missing %q", commands, want)
 				}
