@@ -62,11 +62,14 @@ command confirms local queuing.
    It keeps existing keys. For a first pairing, setup lists
    `bridge/empty-ledger.ack` and writes it after both local approvals.
    The courier can then start even if the queue already holds local mail
-   or receives mail before its first start.
+   or receives mail before its first start. The acknowledgement expires
+   when the transfer ledger exists.
 4. Exchange **one public line each** over the trusted channel. Paste only
    the other operator's complete `amq-link1.` line. It carries the bridge
    public record, transport ID, public route, project and session scope.
    Setup ignores surrounding spaces and asks again after a bad paste.
+   If the paste exceeds the terminal line buffer, press Ctrl-U before trying again.
+   If the projects or sessions differ, check both choices and restart setup.
    If the two names match, run `amq-bridge link setup` again. Change the
    public name on one unpaired queue and exchange the new lines.
    Check the peer and route. Compare the **same 26 characters** on both

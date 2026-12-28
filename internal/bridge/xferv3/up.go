@@ -35,26 +35,30 @@ type Report struct {
 	Unhealthy   bool
 }
 
-// CheckPairingLedger reports whether a first pairing can start with an
-// empty ledger. Either half of any previous pairing requires the normal
-// courier check. A failed directory read must never look like a new queue.
-func CheckPairingLedger(root string) (first bool, err error) {
+// CheckPairingLedger distinguishes a queue with no peers from one that
+// needs its first ledger acknowledgement. A prior acknowledgement cannot
+// pin the local host name. Either half of a pairing still does.
+func CheckPairingLedger(root string) (unpaired, needsAck bool, err error) {
+	unpaired = true
 	for _, dir := range []string{bridge.TrustedDirName, peersDirName} {
 		entries, err := os.ReadDir(filepath.Join(root, "bridge", dir))
 		if err != nil && !os.IsNotExist(err) {
-			return false, err
+			return false, false, err
 		}
 		if len(entries) != 0 {
-			return false, CheckEmptyLedger(root, false)
+			unpaired = false
+			break
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(root, emptyLedgerAckFile())); err == nil {
-		return false, nil
-	} else if !os.IsNotExist(err) {
-		return false, err
-	}
 	present, err := ledgerPresent(root)
-	return err == nil && !present, err
+	if err != nil || present {
+		return unpaired, false, err
+	}
+	if !unpaired {
+		return false, false, checkMissingLedger(root, false)
+	}
+	acked, err := emptyLedgerAcknowledged(root)
+	return true, !acked, err
 }
 
 // AcknowledgeEmptyLedger records the owner's choice at courier startup
@@ -69,23 +73,67 @@ func AcknowledgeEmptyLedger(root string) error {
 	return err
 }
 
+// CheckEmptyLedger runs at courier startup. An acknowledgement is valid
+// only until a ledger exists, even when the mailboxes have since emptied.
 func CheckEmptyLedger(root string, acknowledge bool) error {
-	mail, err := mailPresent(root)
-	if err != nil {
-		return err
-	}
 	ledger, err := ledgerPresent(root)
 	if err != nil {
 		return err
 	}
-	if !mail || ledger {
-		return nil
+	if !ledger {
+		return checkMissingLedger(root, acknowledge)
+	}
+	release, err := zapfence.Guard(root)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return consumeEmptyLedgerAck(root)
+}
+
+// A directory or symlink at this path is neither an acknowledgement nor
+// a file the courier may remove.
+func emptyLedgerAcknowledged(root string) (bool, error) {
+	path := filepath.Join(root, emptyLedgerAckFile())
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("expected an acknowledgement file at %q", path)
+	}
+	return true, nil
+}
+
+// The caller holds write admission. The first durable fact can arrive
+// long before the next courier start.
+func consumeEmptyLedgerAck(root string) error {
+	if acked, err := emptyLedgerAcknowledged(root); err != nil || !acked {
+		return err
+	}
+	path := filepath.Join(root, emptyLedgerAckFile())
+	if err := os.Remove(path); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+func checkMissingLedger(root string, acknowledge bool) error {
+	mail, err := mailPresent(root)
+	if err != nil || !mail {
+		return err
 	}
 	if acknowledge {
 		return AcknowledgeEmptyLedger(root)
 	}
-	if _, err := os.Lstat(filepath.Join(root, emptyLedgerAckFile())); err == nil {
-		return nil
+	if acked, err := emptyLedgerAcknowledged(root); err != nil || acked {
+		return err
 	}
 	return ErrEmptyLedger
 }

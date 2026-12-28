@@ -87,7 +87,7 @@ type setupState struct {
 	stamp               transportStamp
 	root                link.Root
 	fresh               bool
-	firstPair           bool
+	unpaired, needsAck  bool
 	anchor              string
 	host, line          string
 	visible, recipients string
@@ -102,7 +102,7 @@ type setupLocal struct {
 // A completed pairing fixes the public host name. An interrupted setup
 // may propose its previous name again without replacing either key.
 func (l setupLocal) canNameHost() bool {
-	return l.host == "" || l.firstPair && l.line != "" && l.transport != ""
+	return l.host == "" || l.unpaired && l.line != "" && l.transport != ""
 }
 
 // Rebuild a renamed offer from the approved public values. Reading new
@@ -129,16 +129,19 @@ func setupPath(raw string) (string, error) {
 	if raw == "" || strings.ContainsFunc(raw, func(r rune) bool { return !unicode.IsPrint(r) }) {
 		return "", errors.New("enter a local queue directory")
 	}
-	if strings.HasPrefix(raw, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		raw = filepath.Join(home, raw[2:])
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if raw == "~" || strings.HasPrefix(raw, "~/") {
+		raw = filepath.Join(home, raw[1:])
 	}
 	full, err := filepath.Abs(raw)
 	if err != nil {
 		return "", err
+	}
+	if full == filepath.Clean(home) {
+		return "", errors.New("the home directory cannot be a queue; choose a dedicated directory")
 	}
 	parent, err := filepath.EvalSymlinks(filepath.Dir(full))
 	if err != nil {
@@ -202,7 +205,7 @@ func inspectSetupState(path string) (setupState, error) {
 		return l, readErr
 	}
 	var err error
-	l.firstPair, err = xferv3.CheckPairingLedger(path)
+	l.unpaired, l.needsAck, err = xferv3.CheckPairingLedger(path)
 	if errors.Is(err, xferv3.ErrEmptyLedger) {
 		return l, fmt.Errorf("the transfer record of an existing pairing is missing; restore the ledger or run amq-bridge up --root %s --link --acknowledge-empty-ledger only if you accept that an old message can arrive a second time", shellQuoteDialArg(path))
 	}
@@ -275,7 +278,7 @@ func inspectSetupState(path string) (setupState, error) {
 			}
 			// An old binding without either half of a pairing is not a
 			// new queue. Preserve its host name and missing-ledger guard.
-			if l.firstPair {
+			if l.unpaired {
 				return l, fmt.Errorf("binding for %s has no pairing; restore the pairing or unlink it before setup", b.Host)
 			}
 			if service != linkipc.Mail {

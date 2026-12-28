@@ -11,11 +11,13 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 func setupOffers(t *testing.T) (setupPeer, setupPeer) {
@@ -173,5 +175,37 @@ func TestLinkSetupRechecksRecipientsBeforeSaving(t *testing.T) {
 	pair, err := xferv3.LoadPairing(w.root.Path, toEast.line.Host)
 	if err != nil || len(pair.AllowIn) != 1 || pair.AllowIn[0].String() != "other" || pair.Digest != toEast.line.Digest() {
 		t.Fatalf("lost the newer recipient or changed the identity: %v", err)
+	}
+}
+
+// A review found that setup could overwrite a new route after waiting for
+// the binding lock. The inner check must run before the first pin is saved.
+func TestLinkSetupRechecksRouteAfterLockWait(t *testing.T) {
+	toEast, _ := setupOffers(t)
+	file, err := linkipc.OpenBindingsLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	if held, err := lock.TryLock(file); err != nil || !held {
+		t.Fatalf("hold binding lock: %v, %v", held, err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan error, 1)
+		go func() { done <- toEast.apply() }()
+		synctest.Wait()
+		settings := filepath.Join(filepath.Dir(file.Name()), linkipc.SettingsName)
+		if err := os.WriteFile(settings, []byte(`{"version":1,"listen":["127.0.0.1:4301"]}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := lock.Unlock(file); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; !errors.Is(err, errSetupChanged) {
+			t.Fatalf("route changed while waiting, got %v", err)
+		}
+	})
+	if pin, err := readPinState(toEast.pin.root, toEast.line.Host); err != nil || pin != nil {
+		t.Fatalf("pin after route change: present=%t, err=%v", pin != nil, err)
 	}
 }

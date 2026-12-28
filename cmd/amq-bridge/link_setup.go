@@ -357,7 +357,7 @@ func (c setupChoices) review(l setupLocal) error {
 	show("Only after fingerprint approval: bridge/trusted/PEER, bridge/peers/PEER.json,")
 	show("bridge/pairing/PEER.lock, link.json and bindings.json. Use bindings.lock in %s.", dir)
 	show("Use %s and %s for queue write admission.", filepath.Join(l.root.Base, "meta", zapgate.WritersLockName), filepath.Join(l.root.Base, "meta", zapgate.RegisterLockName))
-	if l.firstPair {
+	if l.needsAck {
 		show("Create bridge/empty-ledger.ack for this first pairing. The courier can start with existing local mail.")
 	}
 	if _, err := fmt.Print(b.String()); err != nil {

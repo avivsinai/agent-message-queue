@@ -106,7 +106,7 @@ func (c setupChoices) pair(l setupLocal, text string) (setupPeer, error) {
 	}
 	mine := c.offer(l)
 	if remote.Project != mine.Project || remote.Session != mine.Session {
-		return p, fmt.Errorf("different project or session: %w", errInvalidOffer)
+		return p, fmt.Errorf("project or session mismatch: you chose project %q, session %q; the other computer chose project %q, session %q. Your own answer may be wrong. Check both queues and project names, run amq-bridge link setup again and exchange new lines", mine.Project, mine.Session, remote.Project, remote.Session)
 	}
 	if (remote.Relay == nil) != (mine.Relay == nil) || mine.Relay != nil && *remote.Relay != *mine.Relay || (len(remote.Direct) == 0) != (len(mine.Direct) == 0) {
 		return p, errors.New("the route types or pinned relays differ; check both operators' network settings")
@@ -175,6 +175,16 @@ func (p setupPeer) existing() (setupRecords, error) {
 	}
 	_, body, err := linkipc.EditServices(p.binding, true)
 	if err != nil {
+		if table, readErr := linkipc.ReadBindings(); readErr == nil {
+			for _, b := range table.Bindings(linkipc.Mail) {
+				if b.Peer != p.binding.Peer || b.Host == p.binding.Host {
+					continue
+				}
+				if host, parseErr := xferv3.ParseHost(b.Host); parseErr == nil {
+					return records, fmt.Errorf("the transport key is already linked to %s. Check the host names. To replace that link, run amq-bridge dial unlink --root %s --peer %s", host, shellQuoteDialArg(b.Root), host)
+				}
+			}
+		}
 		return records, fmt.Errorf("check the existing binding before using amq-bridge dial unlink: %w", err)
 	}
 	if state == nil && body == nil {
@@ -217,13 +227,15 @@ func (p setupPeer) apply() error {
 				return nil, err
 			}
 			if !current.paired {
-				if err := p.pin.store(); err != nil {
-					return nil, err
-				}
-				if p.local.firstPair {
+				// A stop after saving the pin must never leave the first
+				// courier unable to start on a queue with local mail.
+				if p.local.needsAck {
 					if err := xferv3.AcknowledgeEmptyLedger(root.Path); err != nil {
 						return nil, err
 					}
+				}
+				if err := p.pin.store(); err != nil {
+					return nil, err
 				}
 			} else if p.changeRecipients() {
 				if err := xferv3.StorePeer(root.Path, p.pin.peer); err != nil {
@@ -239,7 +251,7 @@ func (p setupPeer) changes() string {
 	var changed []string
 	if !p.before.paired {
 		changed = append(changed, "bridge/trusted/"+p.binding.Host)
-		if p.local.firstPair {
+		if p.local.needsAck {
 			changed = append(changed, "bridge/empty-ledger.ack")
 		}
 	}

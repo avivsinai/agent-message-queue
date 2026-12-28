@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -83,6 +84,9 @@ func runUp(args []string) error {
 	}
 	defer lease.Release()
 	if err := xferv3.CheckEmptyLedger(*root, *ack); err != nil {
+		if errors.Is(err, xferv3.ErrEmptyLedger) {
+			return fmt.Errorf("%w; restore the ledger or add --acknowledge-empty-ledger only if you accept that an old message can arrive a second time", err)
+		}
 		return err
 	}
 	if *ensure {
