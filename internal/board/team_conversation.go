@@ -182,6 +182,20 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 		}
 		return teamMemberRef{}
 	}
+	// seatMessage is a direct message between two seats of this team. AMQ
+	// stamps reply_to (handle@session) on a send from another session and
+	// reply_project on a send from another project. Such a sender can have
+	// the handle of a seat here, so its seat is looked up in its own session.
+	seatMessage := func(message Message) bool {
+		if !teamMessageInSession(message, session) || len(message.To) != 1 || message.FromProject != "" || message.ReplyProject != "" {
+			return false
+		}
+		from := message.Session
+		if _, routed, ok := strings.Cut(message.ReplyTo, "@"); ok {
+			from = routed
+		}
+		return memberFor(from, message.From).Handle != "" && memberFor(message.Session, message.To[0]).Handle != ""
+	}
 	var lead string
 	var coders []string
 	for _, member := range members {
@@ -220,7 +234,7 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 	}
 	pairs = teamUniquePairs(pairs)
 	if out.LeadCount == 0 {
-		active := s.teamSeatPairs(session, coordinator, members)
+		active := s.teamSeatPairs(coordinator, members, seatMessage)
 		out.ThreadsCut = len(active) > teamThreadLimit
 		pairs = teamUniquePairs(append(active, pairs...))
 	}
@@ -238,7 +252,7 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 			continue
 		}
 		ownerMission := lead != "" && message.From == reservedHuman && message.To[0] == lead && message.Thread == teamDirectThread(message.From, lead)
-		if !ownerMission && (memberFor(message.Session, message.From).Handle == "" || !wanted[message.Thread] || memberFor(message.Session, message.To[0]).Handle == "") {
+		if !ownerMission && (!wanted[message.Thread] || !seatMessage(message)) {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339Nano, message.Created)
@@ -538,11 +552,11 @@ func teamUniquePairs(input [][2]string) [][2]string {
 
 // teamSeatPairs gives a team with no declared lead the direct threads
 // between any two of its seats and the general lead. Only pairs with a
-// message in this session are kept, most recent first. No role is inferred.
-func (s Snapshot) teamSeatPairs(session, coordinator string, members []teamMemberRef) [][2]string {
+// message between seats are kept, most recent first. No role is inferred.
+func (s Snapshot) teamSeatPairs(coordinator string, members []teamMemberRef, seatMessage func(Message) bool) [][2]string {
 	latest := make(map[string]time.Time)
 	for _, message := range s.Messages {
-		if !teamMessageInSession(message, session) || len(message.To) != 1 {
+		if !seatMessage(message) {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339Nano, message.Created)

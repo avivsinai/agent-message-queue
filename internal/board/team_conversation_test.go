@@ -201,6 +201,33 @@ func TestTeamWithoutLeadKeepsItsMostRecentThreads(t *testing.T) {
 	}
 }
 
+// A message from a mailbox that is not a seat, on the thread id of two
+// seats, does not list that thread. It does not count for the thread limit
+// either, so it cannot push out a thread between seats.
+func TestTeamWithoutLeadRanksOnlyMessagesBetweenSeats(t *testing.T) {
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	seats := []string{"s1", "s2", "s3", "s4", "s5"}
+	var members []teamMemberRef
+	var messages []format.Message
+	for i, a := range seats {
+		members = append(members, teamMemberRef{Session: "alpha", Handle: a})
+		for _, b := range seats[i+1:] {
+			if (a != "s1" || b != "s2") && len(messages) < teamThreadLimit {
+				messages = append(messages, teamSent(t, a, b, "p2p/"+a+"__"+b, at.Add(time.Duration(len(messages))*time.Minute), "", "", a+" to "+b))
+			}
+		}
+	}
+	messages = append(messages, teamSent(t, "ghost", "s2", "p2p/s1__s2", at.Add(time.Hour), "", "", "Not from a seat."))
+	state := teamEvidenceFixture(t, "alpha", teamSentEntries(t, messages...)...)
+	got := readTeamConversation(state, "alpha", members, nil)
+	listed := func(id string) bool {
+		return slices.ContainsFunc(got.Threads, func(thread TeamThread) bool { return thread.ID == id })
+	}
+	if len(got.Threads) != teamThreadLimit || got.ThreadsCut || listed("p2p/s1__s2") || !listed("p2p/s1__s3") {
+		t.Fatalf("threads of a team with no lead = %+v, cut = %v", got.Threads, got.ThreadsCut)
+	}
+}
+
 func TestTeamConversationIgnoresCoderInstructionsForMission(t *testing.T) {
 	coder := teamTestEntry("coder-start", "coder-3", "captain", 0, "Coding notes are not the Mission.")
 	coordinator := teamTestEntry("coordinator-start", "hub", "captain", 1, "Coordinate the work.")

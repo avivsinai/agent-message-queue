@@ -531,6 +531,34 @@ func TestCoopExecTeamShowsTheMessagesOfItsSeats(t *testing.T) {
 	}
 }
 
+// Coop exec seats are named after their harness, so another team or another
+// project often has a seat with the same handle. A message it sent into this
+// team showed as a message of this team's seat.
+func TestCoopExecTeamLeavesOutSendersWithTheSameHandleElsewhere(t *testing.T) {
+	at := coopExecTeamAt
+	// amq send --session plain, run in this team, stamps this team's session.
+	own := teamSent(t, "codex", "pi", "p2p/codex__pi", at, "", "", "The parser tests pass.")
+	own.Header.ReplyTo = "codex@plain"
+	// The same send run in the team other stamps that session.
+	otherTeam := teamSent(t, "codex", "pi", "p2p/codex__pi", at.Add(time.Minute), "", "", "Sent by the codex of another team.")
+	otherTeam.Header.ReplyTo = "codex@other"
+	// amq send --project from a session plain of another project stamps that project.
+	otherProject := teamSent(t, "pi", "agy", "p2p/agy__pi", at.Add(2*time.Minute), "", "", "Sent by the pi of another project.")
+	otherProject.Header.ReplyTo, otherProject.Header.ReplyProject, otherProject.Header.FromProject = "pi@plain", "elsewhere", "elsewhere"
+	model, _ := coopExecTeamPage(t, own, otherTeam, otherProject)
+	conversation := model.TeamPage.Sessions[0].Conversation
+	if len(conversation.Threads) != 1 || conversation.Threads[0].ID != "p2p/codex__pi" || conversation.Threads[0].Read != 1 || len(conversation.Messages) != 1 {
+		t.Fatalf("conversation with senders from elsewhere = %+v", conversation)
+	}
+	var html strings.Builder
+	if err := WriteHTML(&html, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html.String(), "The parser tests pass.") || strings.Contains(html.String(), "Sent by the") {
+		t.Errorf("Team page shows the wrong senders: own %v, from elsewhere %v", strings.Contains(html.String(), "The parser tests pass."), strings.Contains(html.String(), "Sent by the"))
+	}
+}
+
 // The Inbox said the team had 2 questions for the owner and the team header
 // said "waits for you", but the team chat showed none of them. The three
 // now agree on the same questions.
