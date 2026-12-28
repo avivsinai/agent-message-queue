@@ -88,16 +88,30 @@ func TestStallNoticeFirstPassWithoutGap(t *testing.T) {
 	}
 }
 
-// A shared model error does not come from the pause: its fleet notice is sent
-// on the first pass after a gap.
+// A shared model error is one the seats recorded themselves, not one inferred
+// from elapsed time: its fleet notice is sent on the first pass after a gap.
 func TestModelErrorFleetNoticeDoesNotWaitAfterServiceGap(t *testing.T) {
-	f := newOutageFloor(t, "builder", "reviewer", "tester")
-	f.fail("builder", outageUnreachable)
-	f.fail("reviewer", outageUnreachable)
-	f.plan.AfterServiceGap = true
-	problems, notices := f.pass(time.Minute)
-	outage := slices.ContainsFunc(problems, func(p Problem) bool { return p.Kind == ProblemFleetStalled && p.CardID == modelOutageCause })
-	if !outage || len(notices) != 1 || !strings.Contains(notices[0], string(ProblemFleetStalled)) {
-		t.Fatalf("first pass after the gap: problems = %+v, notices = %q, want one outage notice", problems, notices)
+	const requestError = "400 invalid request: unknown model"
+	for _, tc := range []struct {
+		name    string
+		message string
+		failing []string
+		cause   string
+	}{
+		{name: "connection error", message: outageUnreachable, failing: []string{"builder", "reviewer"}, cause: modelOutageCause},
+		{name: "same request error", message: requestError, failing: []string{"builder", "reviewer", "tester"}, cause: "model:" + normalizedModelError(requestError)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOutageFloor(t, "builder", "reviewer", "tester")
+			for _, seat := range tc.failing {
+				f.fail(seat, tc.message)
+			}
+			f.plan.AfterServiceGap = true
+			problems, notices := f.pass(time.Minute)
+			shared := slices.ContainsFunc(problems, func(p Problem) bool { return p.Kind == ProblemFleetStalled && p.CardID == tc.cause })
+			if !shared || len(notices) != 1 || !strings.Contains(notices[0], string(ProblemFleetStalled)) {
+				t.Fatalf("first pass after the gap: problems = %+v, notices = %q, want one %s notice for %q", problems, notices, ProblemFleetStalled, tc.cause)
+			}
+		})
 	}
 }

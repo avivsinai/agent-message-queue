@@ -1744,8 +1744,11 @@ the computer slept, its first pass sends no `seat_stalled`,
 `seat_silent_on_work`, `in_progress_not_worked`, `ready_not_started`,
 `seat_wake_dead` or `source_failed` notice, and no `fleet_stalled` notice for
 quiet seats. The seats get one pass to resume their work, and the sources get
-one more read. A problem that still holds on the next pass, a minute later, is
-sent then. A `fleet_stalled` notice for a shared model error is sent at once.
+one more read. A problem that still holds on the next pass is sent then. The
+next pass can come a few seconds later, when a seat writes a file, or about a
+minute later. A seat that needs more than those few seconds to start again can
+still get a notice on that pass. A `fleet_stalled` notice for a shared model
+error is sent at once.
 
 A `seat_wake_dead` incident goes to the listed recipients with the owner
 mailbox (`user`) always included: the dark seats cannot read mail with their
