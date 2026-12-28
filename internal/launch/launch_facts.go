@@ -13,7 +13,7 @@ func launchFactsForDeclaration(decl ProjectAgentConfig) *agentidentity.LaunchFac
 	}
 	facts := &agentidentity.LaunchFacts{Role: role}
 	if decl.Wrapper == nil && decl.Adapter != ACPProvider {
-		facts.Model = DeclaredModel(decl.Command)
+		facts.Model = declaredModelValue(decl.Command)
 	}
 	// Omitting empty facts keeps an ordinary ticket readable by older AMQ.
 	if facts.Role == "" && facts.Model == "" {
@@ -22,10 +22,9 @@ func launchFactsForDeclaration(decl ProjectAgentConfig) *agentidentity.LaunchFac
 	return facts
 }
 
-// DeclaredModel returns the model that a provider command declares with
-// --model, or "". It reads only the provider command from the declaration.
+// declaredModelValue reads only the provider command from the declaration.
 // Provider-added flags, wrappers, and initial input cannot supply this fact.
-func DeclaredModel(command []string) string {
+func declaredModelValue(command []string) string {
 	model := ""
 	for i := 1; i < len(command); i++ {
 		if command[i] == "--" {

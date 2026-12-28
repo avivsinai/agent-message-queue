@@ -81,12 +81,12 @@ func TestSetupCoordinatorRefusals(t *testing.T) {
 		{
 			name: "a project role file with another harness",
 			role: `{"schema":1,"command":["codex","--model","claude-opus-4-1"]}`,
-			want: []string{"declares harness codex", "does not change a role file"},
+			want: []string{`runs ["codex" "--model" "claude-opus-4-1"]`, "does not change a role file"},
 		},
 		{
 			name: "a user role file with another model",
 			role: `{"schema":1,"command":["claude","--model","claude-sonnet-4-5"]}`, user: true,
-			want: []string{`model "claude-sonnet-4-5"`, "does not change a role file"},
+			want: []string{`runs ["claude" "--model" "claude-sonnet-4-5"]`, "does not change a role file"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

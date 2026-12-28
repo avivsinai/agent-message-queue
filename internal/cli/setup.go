@@ -543,12 +543,14 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	}
 	if options.coordinator != "" {
 		// A role file that setup does not write is used as it is, so it must
-		// declare the given harness, and the given model if there is one.
+		// run the given harness, and the given model if there is one: setting
+		// that model in its command changes nothing.
 		seat := projectConfig.Agents[0]
 		harness := func(adapter string) string { return cmp.Or(launch.ProviderForExecutable(adapter), adapter) }
-		if model := launch.DeclaredModel(seat.Command); harness(seat.Adapter) != harness(options.coordinator) || options.model != "" && model != options.model {
-			return setupState{}, ActionRequiredError("role file %s declares harness %s and model %q; setup does not change a role file: edit or remove it, or pass the harness and model that it declares, then run setup again",
-				seat.RoleFile, harness(seat.Adapter), model)
+		withModel, err := launch.ProjectAgentWithModel(launch.ProjectAgentConfig{Adapter: seat.Adapter, Command: seat.Command, Env: seat.Env}, options.model)
+		if err != nil || harness(seat.Adapter) != harness(options.coordinator) || !slices.Equal(withModel.Command, seat.Command) {
+			return setupState{}, ActionRequiredError("role file %s runs %q, not the harness and model that --coordinator and --model give; setup does not change a role file: edit or remove it, or pass the harness and model that it runs, then run setup again",
+				seat.RoleFile, seat.Command)
 		}
 		if err := validateSetupCommittedConfig(projectConfig, options.projectRoot, adapters); err != nil {
 			return setupState{}, err

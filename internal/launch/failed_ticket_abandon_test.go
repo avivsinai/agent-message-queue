@@ -209,7 +209,7 @@ func TestFailedModelReplacementAbandonKeepsDeclarationAndTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent, found := findDeclaredAgent(cfg, "coder")
-	if !found || DeclaredModel(agent.Command) != "new-model" {
+	if !found || declaredModelValue(agent.Command) != "new-model" {
 		t.Fatalf("abandonment changed the model declaration: %s", declaration)
 	}
 	if _, trusted, err := f.req.TrustStore.LoadForDigest(first.TrustDigest); err != nil || !trusted {
