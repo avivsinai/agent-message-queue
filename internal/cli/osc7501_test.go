@@ -281,17 +281,19 @@ func TestGrokRelayAnswersTheStatusQuery(t *testing.T) {
 		name   string
 		chunks []string
 		want   string
+		// split: the first write ends inside the query.
+		split bool
 	}{
-		{"ESC \\ query", []string{"a\x1b]7501;?\x1b\\b"}, reply + "\x1b\\"},
-		{"query split across two writes", []string{"a\x1b]7501;", "?\x1b\\b"}, reply + "\x1b\\"},
-		{"BEL query", []string{"a\x1b]7501;?\x07b"}, reply + "\x07"},
-		{"two queries", []string{"a\x1b]7501;?\x07", "\x1b]7501;?\x07b"}, reply + "\x07" + reply + "\x07"},
+		{"ESC \\ query", []string{"a\x1b]7501;?\x1b\\b"}, reply + "\x1b\\", false},
+		{"query split across two writes", []string{"a\x1b]7501;", "?\x1b\\b"}, reply + "\x1b\\", true},
+		{"BEL query", []string{"a\x1b]7501;?\x07b"}, reply + "\x07", false},
+		{"two queries", []string{"a\x1b]7501;?\x07", "\x1b]7501;?\x07b"}, reply + "\x07" + reply + "\x07", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write, shown, input, log := relayOutputFor(t, "/opt/bin/grok", nil)
 			for i, chunk := range tc.chunks {
 				write([]byte(chunk))
-				if i == 0 && len(tc.chunks) == 2 && tc.name != "two queries" && (input.Len() != 0 || shown.String() != "a") {
+				if i == 0 && tc.split && (input.Len() != 0 || shown.String() != "a") {
 					t.Fatalf("after half a query: reply %q, shown %q", input, shown)
 				}
 			}
