@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -39,6 +40,38 @@ func TestLinkSchedulesPairedPeerWithoutDialRecord(t *testing.T) {
 	if scheduler.hasPeers() || len(provider.Bindings(linkipc.Who)) != 0 {
 		t.Fatal("unlinked peer still advertised")
 	}
+}
+
+// A second project on the same two computers must not replace the first
+// binding or depend on it when the first project is unlinked.
+func TestLinkProjectsShareOnePeer(t *testing.T) {
+	first, peer := configuredLink(t)
+	other, _ := pairedLinkRoot(t)
+	if err := other.Configure(t.Context(), peer, "second", testTransportID, true); err != nil {
+		t.Fatal(err)
+	}
+	second, err := link.New(other.Path, func(err error) { t.Error(err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(p *link.Provider, project string) {
+		t.Helper()
+		for _, service := range []linkipc.Service{linkipc.Mail, linkipc.Who} {
+			b, err := p.Binding(service, peer.String())
+			if err != nil || b.Scope != project || b.RootID != p.ID || b.Peer != testTransportID {
+				t.Fatalf("%s in %s: scope %q, root %q, err %v", service, project, b.Scope, b.RootID, err)
+			}
+		}
+	}
+	check(first, "example")
+	check(second, "second")
+	if err := first.Configure(t.Context(), peer, "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Bindings(linkipc.Mail)) != 0 {
+		t.Fatal("the first queue is still linked")
+	}
+	check(second, "second")
 }
 
 // A damaged record for an unlinked peer kept the scheduler from even
@@ -155,9 +188,22 @@ func TestLinkRecreatedRootCanUnlink(t *testing.T) {
 	if err := os.Rename(provider.Path, filepath.Join(t.TempDir(), "old")); err != nil {
 		t.Fatal(err)
 	}
+	// Review found that following a replacement symlink hid the binding
+	// at the name the operator gave the courier.
+	target, _ := pairedLinkRoot(t)
+	if err := os.Symlink(target.Path, provider.Path); err != nil {
+		t.Fatal(err)
+	}
+	checkCourierRepair(t, provider, provider.Path)
+	if err := os.Remove(provider.Path); err != nil {
+		t.Fatal(err)
+	}
 	if err := fsq.EnsureRootDirs(provider.Path); err != nil {
 		t.Fatal(err)
 	}
+	// Review found both startup and the running courier suggested a restart
+	// that failed on the replacement's missing host key.
+	checkCourierRepair(t, provider, provider.Path)
 	replacement, err := link.Resolve(provider.Path)
 	if err != nil {
 		t.Fatal(err)
@@ -193,6 +239,12 @@ func TestLinkSchedulesHealthyPeerAfterRevocation(t *testing.T) {
 	north, err := xferv3.ParseHost("north")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// In review dial link printed a pair number instead of the key's owner.
+	err = provider.Configure(t.Context(), north, "example", testTransportID, true)
+	if err == nil || !strings.Contains(err.Error(), "transport key is already linked to east") ||
+		!strings.Contains(err.Error(), "dial unlink --root "+hookfile.ShellQuote(provider.Path)+" --peer east") {
+		t.Fatalf("transport key conflict: %v", err)
 	}
 	const northID = "12D3KooW9pP4Seg3kZYhySpuVjn1RPdQBsUFZKiFxGMGQN5MeL6B"
 	if err := provider.Configure(t.Context(), north, "example", northID, true); err != nil {
@@ -275,11 +327,65 @@ func TestLinkMailShortensAnIdleBackoff(t *testing.T) {
 	if attempts != 2 {
 		t.Fatalf("busy send and retry within 1s: got %d attempts, want 2", attempts)
 	}
+
+	// Review saw remote busy replies retried twice a second for the
+	// whole outage. Keep code 7 separate from an unavailable link.
+	s.receivedMail("east")
+	var logs []string
+	s.logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+	s.dial = func(context.Context, string, string, bridge.DialConfig) error { return linkipc.RefusalBusy }
+	for _, limit := range []time.Duration{1, 2, 4, 5, 5} {
+		s.tick(now)
+		s.wg.Wait()
+		if delay := peer.retryAt.Sub(now); peer.backoff != 0 || delay <= limit*time.Second-time.Millisecond || delay > limit*time.Second {
+			t.Fatalf("busy retry after %s, want near %ds with no failure backoff, got %s", delay, limit, peer.backoff)
+		}
+		now = peer.retryAt
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "east") || !strings.Contains(logs[0], "busy") {
+		t.Fatalf("busy notices: %v", logs)
+	}
+}
+
+func checkCourierRepair(t *testing.T, p *link.Provider, path string) {
+	t.Helper()
+	_, start := link.NewCourier(path, nil)
+	for _, err := range []error{start, p.VerifyRoot()} {
+		if err == nil || !strings.Contains(err.Error(), "amq-bridge dial unlink --root "+hookfile.ShellQuote(p.Path)+" --peer east") {
+			t.Errorf("stale queue repair: %v", err)
+		}
+	}
+}
+
+// In review dial link saved an unusable binding when the socket name
+// exceeded the local limit. Check the path before any installation work.
+func TestLinkRefusesLongSocketPath(t *testing.T) {
+	home := filepath.Join(t.TempDir(), strings.Repeat("x", 110))
+	t.Setenv("HOME", home)
+	err := runDial([]string{"link", "--root", t.TempDir(), "--peer", "east", "--transport-peer", testTransportID, "--project", "example"})
+	if err == nil || !strings.Contains(err.Error(), "link socket path") {
+		t.Fatalf("long socket path: %v", err)
+	}
+	if _, err := os.Lstat(home); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("link created state before checking socket path: %v", err)
+	}
 }
 
 // After a move, review found no command that removed the old binding.
 func TestLinkUnlinksMovedQueue(t *testing.T) {
 	provider, peer := configuredLink(t)
+	// Review found that another spelling of the same live directory
+	// suggested removing the working binding. Use a portable second name.
+	alias := provider.Root
+	alias.Path += "/."
+	table, err := linkipc.ReadBindings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := alias.CheckBindings(table); err == nil || strings.Contains(err.Error(), "unlink") ||
+		!strings.Contains(err.Error(), "--root "+hookfile.ShellQuote(provider.Path)) {
+		t.Errorf("same directory: %v", err)
+	}
 	path := filepath.Join(t.TempDir(), "moved queue")
 	if err := os.Rename(provider.Path, path); err != nil {
 		t.Fatal(err)
@@ -287,6 +393,13 @@ func TestLinkUnlinksMovedQueue(t *testing.T) {
 	moved, err := link.Resolve(path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	_, startErr := link.NewCourier(path, nil)
+	_, setupErr := inspectSetupState(moved.Path)
+	for _, err := range []error{startErr, setupErr} {
+		if err == nil || !strings.Contains(err.Error(), "dial unlink --root "+shellQuoteDialArg(moved.Path)+" --peer east") {
+			t.Errorf("moved queue at startup or setup: %v", err)
+		}
 	}
 	err = moved.Configure(t.Context(), peer, "example", testTransportID, true)
 	if err == nil || !strings.Contains(err.Error(), provider.Path) || !strings.Contains(err.Error(), "dial unlink --root "+shellQuoteDialArg(moved.Path)+" --peer east") {
@@ -308,6 +421,7 @@ func TestLinkUnlinksDeletedQueue(t *testing.T) {
 	if err := os.RemoveAll(old.Path); err != nil {
 		t.Fatal(err)
 	}
+	checkCourierRepair(t, old, old.Path)
 	err := replacement.Configure(t.Context(), peer, "example", testTransportID, true)
 	if err == nil || !strings.Contains(err.Error(), "dial unlink --root "+hookfile.ShellQuote(old.Path)+" --peer east") {
 		t.Errorf("deleted queue repair: %v", err)

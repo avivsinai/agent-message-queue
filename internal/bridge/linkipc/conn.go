@@ -2,6 +2,8 @@ package linkipc
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"time"
 )
@@ -63,13 +65,14 @@ func DialCompanion(ctx context.Context, req Request) (*Conn, error) {
 	return dial(ctx, companionSocket, req)
 }
 
-// DialService opens one exchange with the adapter that listens for the service
-// of req, and otherwise works as DialCompanion does.
-func DialService(ctx context.Context, req Request) (*Conn, error) {
-	if req.Service.String() == "unknown" {
-		return nil, RefusalService
+// DialService opens one exchange with the adapter selected by the local
+// binding. No part of the network opening supplies a path or socket name.
+func DialService(ctx context.Context, b Binding, budget time.Duration) (*Conn, error) {
+	name, err := serviceSocket(b.Service, b.RootID)
+	if err != nil {
+		return nil, err
 	}
-	return dial(ctx, socketName(req.Service), req)
+	return dial(ctx, name, Request{Service: b.Service, Binding: b.ID, Budget: budget})
 }
 
 func dial(ctx context.Context, name string, req Request) (*Conn, error) {
@@ -90,17 +93,29 @@ func dial(ctx context.Context, name string, req Request) (*Conn, error) {
 
 const companionSocket = "link.sock"
 
-func socketName(s Service) string { return s.String() + ".sock" }
+// Keep the name short enough for a Unix socket. The tag routes a call,
+// while the adapter must still check the complete binding before admission.
+func serviceSocket(s Service, rootID string) (string, error) {
+	if s.String() == "unknown" {
+		return "", RefusalService
+	}
+	if rootID == "" {
+		return "", RefusalBinding
+	}
+	tag := sha256.Sum256([]byte(rootID))
+	return s.String() + "-" + hex.EncodeToString(tag[:8]), nil
+}
 
 // ListenCompanion takes the companion socket of this user.
 func ListenCompanion() (*Listener, error) { return listen(companionSocket) }
 
-// ListenService takes the socket of one service, for its local adapter.
-func ListenService(s Service) (*Listener, error) {
-	if s.String() == "unknown" {
-		return nil, RefusalService
+// ListenService takes one service socket for a physical queue.
+func ListenService(s Service, rootID string) (*Listener, error) {
+	name, err := serviceSocket(s, rootID)
+	if err != nil {
+		return nil, err
 	}
-	return listen(socketName(s))
+	return listen(name)
 }
 
 // Pending is one local caller that runs as the same user and has not opened

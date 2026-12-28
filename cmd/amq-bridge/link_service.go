@@ -14,7 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/inventory"
 )
 
-// The socket is per user and service. The request carries only an opaque
+// Each physical queue has one socket per service. The request carries only an opaque
 // local binding and can never choose a path, session or command.
 type linkServices struct {
 	p         *link.Provider
@@ -35,7 +35,7 @@ func listenLink(ctx context.Context, p *link.Provider, dialer *upDialScheduler) 
 	s := &linkServices{p: p, dialer: dialer, ctx: ctx, cancel: cancel, slots: make(chan struct{}, 32), failed: make(chan error, 1)}
 	s.checkCompanion()
 	for _, service := range []linkipc.Service{linkipc.Mail, linkipc.Who} {
-		l, err := linkipc.ListenService(service)
+		l, err := linkipc.ListenService(service, p.ID)
 		if err != nil {
 			s.close()
 			return nil, fmt.Errorf("listen for %s: %w", service, err)
@@ -47,7 +47,7 @@ func listenLink(ctx context.Context, p *link.Provider, dialer *upDialScheduler) 
 }
 
 // The watch loop owns the diagnostic. It keeps both service sockets while
-// the companion is down so no other queue can take over during an upgrade.
+// the companion is down so a second courier cannot take over during an upgrade.
 func (s *linkServices) checkCompanion() {
 	err := link.CheckReady(version)
 	s.ready.Store(err == nil)
@@ -119,6 +119,9 @@ func (s *linkServices) receive(service linkipc.Service, pending *linkipc.Pending
 		}
 		var err error
 		release, err = admitMail(opening, b.Root, b.Host)
+		if errors.Is(err, errExchangeBusy) {
+			return fmt.Errorf("%w: %w", linkipc.RefusalBusy, err)
+		}
 		return err
 	})
 	if release != nil {

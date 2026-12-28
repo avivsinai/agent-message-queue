@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
@@ -105,7 +106,7 @@ func TestLinkSetupConfirmsBothOffers(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, service := range []linkipc.Service{linkipc.Mail, linkipc.Who} {
-		b, ok := table.Find(service, "east")
+		b, ok := table.Find(service, w.root.Path, "east")
 		if !ok || b.Peer != e.transport || b.Scope != "example" || b.RootID != w.root.ID || b.Pairing != hex.EncodeToString(pinned.Digest[:]) {
 			t.Fatalf("wrong %s binding", service)
 		}
@@ -117,6 +118,10 @@ func TestLinkSetupConfirmsBothOffers(t *testing.T) {
 	var routes linkipc.Routes
 	if err := linkipc.DecodeStrict(data, &routes); err != nil {
 		t.Fatal(err)
+	}
+	// Review found a later listener change still proposed the old default.
+	if len(routes.Share) != 0 {
+		t.Fatalf("saved the default listen addresses as an explicit override: %v", routes.Share)
 	}
 	if !slices.Equal(routes.Listen, west.routes.Listen) || !slices.Equal(routes.Direct[e.transport], east.public) {
 		t.Fatal("wrong local listener or remote route")
@@ -234,7 +239,7 @@ func TestLinkSetupShowsHowToRemoveAStaleLink(t *testing.T) {
 				}
 			}
 			_, err := inspectSetupState(p.Path)
-			if err == nil || !strings.Contains(err.Error(), "amq-bridge dial unlink --root "+shellQuoteDialArg(p.Path)+" --peer east") {
+			if err == nil || !strings.Contains(err.Error(), "amq-bridge dial unlink --root "+hookfile.ShellQuote(p.Path)+" --peer east") {
 				t.Errorf("setup repair: %v", err)
 			}
 			if change == "empty directory" {
@@ -285,6 +290,17 @@ func TestLinkSetupKeepsHostWhileMailIsOwed(t *testing.T) {
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("pending transfer count = %d, err = %v", len(pending), err)
 	}
+	// Review found that a missing host-id with the signing key still
+	// present sent installed users to a source script instead of recovery.
+	if err := os.Remove(bridge.HostIDPath(p.Path)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = inspectSetupState(p.Path)
+	discard := "amq-bridge discard --root " + shellQuoteDialArg(p.Path) + " --peer east --id " + pending[0].ID.String()
+	if err == nil || !strings.Contains(err.Error(), "Restore the original bridge/host-id") || !strings.Contains(err.Error(), discard) {
+		t.Fatalf("missing host-id with waiting mail: %v", err)
+	}
+	writeHostID(t, p.Path, cfg.SourceHost)
 	if err := xferv3.Discard(p.Path, peer, pending[0].ID); err != nil {
 		t.Fatal(err)
 	}
