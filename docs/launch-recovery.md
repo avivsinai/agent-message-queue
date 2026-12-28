@@ -275,6 +275,14 @@ ID, also when the provider saved no conversation under it.
   with `fresh` it starts a new conversation. When the settlement refuses with
   `wake_active_or_unverified`, `amq wake check` names the step for a stale lock
   of the replacement's wake.
+- When the program of a tmux replacement, or AMQ itself, stopped before AMQ
+  marked the new pane, the rerun looks for that pane on the whole tmux server by
+  its start command, which has the ID of the replacement. Without such a pane it
+  names `--abandon-failed`, which settles the seat. A pane that it finds without
+  complete marks is never settled away, also in another session: the refusal
+  names the pane and the command that closes it. A pane with a different start
+  command in the session of the layout, or a pane list that AMQ cannot read,
+  keeps the refusal.
 - A replacement can confirm its conversation and then end before AMQ records it.
   The rerun then records it as an ended seat, also when its pane is gone, and
   names the command that starts the seat again. When the other agents ended too,
