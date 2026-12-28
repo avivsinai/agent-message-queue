@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.306.0](https://github.com/avivsinai/agent-message-queue/compare/v0.305.0...v0.306.0) (2026-12-28)
+
+
+### Features
+
+* **board:** order the Inbox team filters by waiting count ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** send a signed answer at once ([#3063](https://github.com/avivsinai/agent-message-queue/issues/3063)) ([4b7acb8](https://github.com/avivsinai/agent-message-queue/commit/4b7acb81abd1da91b48879cd4254d5cbb6b443b1))
+
+
+### Bug Fixes
+
+* **board:** centre the state chip next to the team name ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** one style for the Sources state words, grey when turned off ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** refuse a signature on a question that changed after display ([#3070](https://github.com/avivsinai/agent-message-queue/issues/3070)) ([6724283](https://github.com/avivsinai/agent-message-queue/commit/67242838dca4ba4d14e5667c84552d7b4943aa61))
+
 ## [0.305.0](https://github.com/avivsinai/agent-message-queue/compare/v0.304.0...v0.305.0) (2026-12-28)
 
 
