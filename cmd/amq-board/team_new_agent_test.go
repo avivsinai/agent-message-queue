@@ -241,6 +241,8 @@ func TestTeamNewAgentPreviewRefusesControlCharacters(t *testing.T) {
 		{"Ctrl-U", "--mission", []string{"--mission=ok\x15touch PWNED\r"}},
 		{"DEL", "--name", []string{"--name=be\x7fta"}},
 		{"C1", "--mission", []string{"--mission=ok\u009b2J"}},
+		// The words stay quoted, but the shown command differs from the real one.
+		{"a bidi control", "--mission", []string{"--mission=ok\u202e"}},
 		{"a raw C1 byte, invalid UTF-8", "--mission", []string{"--mission=ok\x9b2J"}},
 		{"in --repo", "--repo", []string{"--repo=alpha\x15"}},
 		{"in a later repeated value", "--consultant", []string{"--consultant=codex:gpt-5.5", "--consultant=pi:x\x1b"}},

@@ -744,10 +744,13 @@ func teamNewAgentNotice(flags *flag.FlagSet) (string, error) {
 // checkTeamNewOwnerText refuses agent text for the command that the owner
 // pastes. board.Quote adds only quotes, and a pasted control character other
 // than newline and tab (C0, DEL, C1) can clear the line and run another
-// command, also inside a bracketed paste. Invalid UTF-8 can hide a raw C1
+// command, also inside a bracketed paste. A bidi control makes the shown
+// command differ from the one that runs. Invalid UTF-8 can hide a raw C1
 // byte.
 func checkTeamNewOwnerText(what, value string) error {
-	if !utf8.ValidString(value) || strings.ContainsFunc(value, func(r rune) bool { return r != '\n' && r != '\t' && format.IsControl(r) }) {
+	if !utf8.ValidString(value) || strings.ContainsFunc(value, func(r rune) bool {
+		return r != '\n' && r != '\t' && format.IsControl(r) || format.IsBidiControl(r)
+	}) {
 		return exitcode.UsageError("%s has a control character or invalid UTF-8, which the owner's command cannot carry", what)
 	}
 	return nil
