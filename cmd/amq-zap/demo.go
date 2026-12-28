@@ -10,13 +10,23 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
+	"unicode"
 
+	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
-const demoUsage = "usage: amq-zap demo USER@HOST"
+const (
+	demoUsage     = "usage: amq-zap demo USER@HOST"
+	demoOwnerFile = ".amq-zap-demo-owner"
+)
 
 type demoFailure struct {
 	step string
@@ -73,12 +83,9 @@ type demoRun struct {
 	remoteZap        string
 	remoteServiceBin string
 
-	localParentCreated  bool
-	remoteParentCreated bool
-	localCreated        bool
-	remoteCreated       bool
-	localParent         string
-	remoteParent        string
+	localCreated  bool
+	remoteCreated bool
+	localInfo     os.FileInfo
 
 	stdin  io.Reader
 	stdout io.Writer
@@ -95,9 +102,14 @@ func runDemo(args []string) int {
 		fmt.Fprintln(os.Stderr, demoUsage)
 		return 2
 	}
+	if err := validateDemoContext(os.Environ()); err != nil {
+		fmt.Fprintln(os.Stderr, "FAIL: agent context:", err)
+		fmt.Fprintln(os.Stderr, "Next: run amq-zap demo from an unpinned terminal outside an agent session")
+		return 6
+	}
 	d := &demoRun{
 		target: args[0],
-		ssh:    []string{"ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", args[0]},
+		ssh:    []string{"ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "--", args[0]},
 		stdin:  os.Stdin,
 		stdout: os.Stdout,
 		stderr: os.Stderr,
@@ -131,11 +143,31 @@ func runDemo(args []string) int {
 }
 
 func validDemoTarget(target string) bool {
-	at := strings.LastIndexByte(target, '@')
-	if at <= 0 || at == len(target)-1 || strings.HasPrefix(target, "-") {
+	if strings.Count(target, "@") != 1 || strings.HasPrefix(target, "-") {
 		return false
 	}
-	return !strings.ContainsAny(target, " \t\r\n\x00")
+	user, host, _ := strings.Cut(target, "@")
+	if user == "" || host == "" || strings.HasPrefix(user, "-") || strings.HasPrefix(host, "-") {
+		return false
+	}
+	return !strings.ContainsFunc(target, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r)
+	})
+}
+
+func validateDemoContext(environment []string) error {
+	for _, name := range []string{"AM_ME", sessionpin.EnvRoot, sessionpin.EnvRootID, sessionpin.EnvBaseRoot, sessionpin.EnvBaseRootID, sessionpin.EnvSession, "AMQ_GLOBAL_ROOT", "AMQ_REMOTE_BINDING"} {
+		prefix := name + "="
+		for i := len(environment) - 1; i >= 0; i-- {
+			if strings.HasPrefix(environment[i], prefix) && strings.TrimSpace(strings.TrimPrefix(environment[i], prefix)) != "" {
+				return fmt.Errorf("inherited AMQ pin %s", name)
+			}
+		}
+	}
+	if sessionguard.InAgentEnvironment(environment) {
+		return errors.New("inherited agent-session marker")
+	}
+	return nil
 }
 
 func (d *demoRun) run() error {
@@ -171,6 +203,9 @@ func (d *demoRun) preflight() error {
 	localVersion, err := d.local("", nil, d.localAMQ, "--version")
 	if err != nil {
 		return demoFail("local installation", "repair amq, then rerun the demo", err)
+	}
+	if err := d.checkRemoteContext(); err != nil {
+		return demoFail("remote agent context", "use an SSH account without AMQ pins or agent-session markers, then rerun the demo", err)
 	}
 	d.remoteAMQ, err = d.findRemote("amq")
 	if err != nil {
@@ -210,7 +245,7 @@ func (d *demoRun) preflight() error {
 	}
 	d.dial = append([]string{"env", "HOME=" + home}, d.ssh...)
 	remoteHome, err := d.remoteCommand(nil, `printf %s "$HOME"`)
-	if err != nil || !path.IsAbs(remoteHome) || remoteHome == "/" || strings.ContainsAny(remoteHome, "\r\n\x00") {
+	if err != nil || !path.IsAbs(remoteHome) || path.Clean(remoteHome) != remoteHome || remoteHome == "/" || strings.ContainsAny(remoteHome, "\r\n\x00") {
 		return demoFail("remote paths", "give the SSH account a valid home directory", fmt.Errorf("invalid remote home %q: %v", remoteHome, err))
 	}
 	token, err := zapRandomID()
@@ -221,10 +256,8 @@ func (d *demoRun) preflight() error {
 	d.env = "zap" + token[:12]
 	d.localID = d.env + "-a"
 	d.remoteID = d.env + "-b"
-	d.localParent = filepath.Join(home, "amq-zap-demo")
-	d.remoteParent = path.Join(remoteHome, "amq-zap-demo")
-	d.localBase = filepath.Join(d.localParent, d.id)
-	d.remoteBase = path.Join(d.remoteParent, d.id)
+	d.localBase = filepath.Join(home, d.id)
+	d.remoteBase = path.Join(remoteHome, d.id)
 	d.localProject = filepath.Join(d.localBase, "project")
 	d.remoteProj = path.Join(d.remoteBase, "project")
 	d.localRoot = filepath.Join(d.localProject, ".agent-mail")
@@ -234,6 +267,18 @@ func (d *demoRun) preflight() error {
 	d.localAMQHome = filepath.Join(d.localBase, "home")
 	d.remoteAMQHome = path.Join(d.remoteBase, "home")
 	d.remoteServiceBin = path.Join(d.remoteBase, "bin", "amq-bridge")
+
+	pathCheck := bridge.DialConfig{Root: d.localRoot, Peer: d.remoteID, RemoteRoot: d.remoteBase, RemoteBin: d.remoteServiceBin,
+		Argv: []string{d.localBridge}, Timeout: time.Second, Interval: time.Second}
+	if err := pathCheck.Validate(); err != nil {
+		return demoFail("remote paths", "use a remote home and binary paths accepted by the bridge dial rule", err)
+	}
+	for _, binary := range []string{d.remoteAMQ, d.remoteBridge, d.remoteZap} {
+		pathCheck.RemoteBin = binary
+		if err := pathCheck.Validate(); err != nil {
+			return demoFail("remote paths", "use remote binary paths accepted by the bridge dial rule", err)
+		}
+	}
 
 	if _, err := os.Lstat(d.localBase); err == nil {
 		return demoFail("name check", "rerun the demo to generate a new name", fmt.Errorf("refusing existing path %s", d.localBase))
@@ -256,6 +301,23 @@ func (d *demoRun) preflight() error {
 	return nil
 }
 
+func (d *demoRun) checkRemoteContext() error {
+	names := []string{"AM_ME", sessionpin.EnvRoot, sessionpin.EnvRootID, sessionpin.EnvBaseRoot, sessionpin.EnvBaseRootID, sessionpin.EnvSession, "AMQ_GLOBAL_ROOT", "AMQ_REMOTE_BINDING"}
+	names = append(names, sessionguard.AgentSessionMarkers()...)
+	var command strings.Builder
+	for _, name := range names {
+		fmt.Fprintf(&command, "[ -z \"${%s-}\" ] || printf '%%s\\n' %s;", name, hookfile.ShellQuote(name))
+	}
+	out, err := d.remoteCommand(nil, command.String())
+	if err != nil {
+		return err
+	}
+	if out != "" {
+		return fmt.Errorf("remote pins or markers: %s", strings.TrimSpace(out))
+	}
+	return nil
+}
+
 func (d *demoRun) findRemote(name string) (string, error) {
 	out, err := d.remoteCommand(nil, "command -v "+hookfile.ShellQuote(name))
 	if err != nil {
@@ -269,22 +331,18 @@ func (d *demoRun) findRemote(name string) (string, error) {
 }
 
 func (d *demoRun) makeProject() error {
-	parentInfo, err := os.Lstat(d.localParent)
-	switch {
-	case os.IsNotExist(err):
-		if err := os.Mkdir(d.localParent, 0o700); err != nil {
-			return demoFail("create local demo", "check the local home directory, then rerun the demo", err)
-		}
-		d.localParentCreated = true
-	case err != nil:
-		return demoFail("create local demo", "check the local demo parent, then rerun the demo", err)
-	case !parentInfo.IsDir():
-		return demoFail("create local demo", "move the non-directory "+d.localParent+" aside, then rerun the demo", fmt.Errorf("not a directory: %s", d.localParent))
-	}
 	if err := os.Mkdir(d.localBase, 0o700); err != nil {
 		return demoFail("create local demo", "rerun the demo with a new generated name", err)
 	}
 	d.localCreated = true
+	info, err := os.Lstat(d.localBase)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return demoFail("create local demo", "inspect the generated local directory before removing it", fmt.Errorf("invalid local directory identity: %v", err))
+	}
+	d.localInfo = info
+	if err := os.WriteFile(filepath.Join(d.localBase, demoOwnerFile), []byte(d.id+"\n"), 0o600); err != nil {
+		return demoFail("create local demo", "check the generated ownership marker, then remove only the named demo directory", err)
+	}
 	if err := os.MkdirAll(filepath.Join(d.localProject, ".amq"), 0o700); err != nil {
 		return demoFail("create local demo", "check local permissions, then rerun the demo", err)
 	}
@@ -313,21 +371,18 @@ func (d *demoRun) makeProject() error {
 		}
 	}
 
-	remoteParentState, err := d.remoteCommand(nil, "if [ -d "+hookfile.ShellQuote(d.remoteParent)+" ] && [ ! -L "+hookfile.ShellQuote(d.remoteParent)+" ]; then printf directory; elif [ -e "+hookfile.ShellQuote(d.remoteParent)+" ] || [ -L "+hookfile.ShellQuote(d.remoteParent)+" ]; then printf other; fi")
-	if err != nil {
-		return demoFail("create remote demo", "check the remote home directory, then rerun the demo", err)
-	}
-	if remoteParentState == "other" {
-		return demoFail("create remote demo", "move the non-directory "+d.remoteParent+" aside on "+d.target, fmt.Errorf("remote parent is not a directory"))
-	}
-	d.remoteParentCreated = remoteParentState == ""
-	if _, err := d.remote(nil, "mkdir", "-p", "-m", "700", d.remoteParent); err != nil {
-		return demoFail("create remote demo", "check remote permissions, then rerun the demo", err)
-	}
 	if _, err := d.remote(nil, "mkdir", "-m", "700", d.remoteBase); err != nil {
 		return demoFail("create remote demo", "rerun the demo with a new generated name", err)
 	}
 	d.remoteCreated = true
+	identity, err := d.remoteCommand(nil, remoteIdentityCommand(d.remoteBase))
+	identity = strings.TrimSpace(identity)
+	if err != nil || identity == "" || strings.ContainsAny(identity, "\r\n") {
+		return demoFail("create remote demo", "inspect the generated remote directory before removing it", fmt.Errorf("invalid remote directory identity %q: %v", identity, err))
+	}
+	if err := d.remoteWritePrivate(path.Join(d.remoteBase, demoOwnerFile), d.id+"\n"+identity+"\n"); err != nil {
+		return demoFail("create remote demo", "check the generated ownership marker, then remove only the named demo directory", err)
+	}
 	bundle, err := os.ReadFile(filepath.Join(d.localBase, "start.bundle"))
 	if err != nil {
 		return demoFail("copy project", "check the local demo bundle, then rerun the demo", err)
@@ -352,7 +407,7 @@ func (d *demoRun) makeProject() error {
 	for name, target := range map[string]string{"amq-bridge": d.remoteBridge, "amq-zap": d.remoteZap} {
 		wrapper := "#!/bin/sh\nHOME=" + hookfile.ShellQuote(d.remoteAMQHome) + "\nexport HOME\nexec " + hookfile.ShellQuote(target) + " \"$@\"\n"
 		wrapperPath := path.Join(path.Dir(d.remoteServiceBin), name)
-		if _, err := d.remote(strings.NewReader(wrapper), "tee", wrapperPath); err != nil {
+		if err := d.remoteWritePrivate(wrapperPath, wrapper); err != nil {
 			return demoFail("isolate remote service", "check remote permissions, then rerun the demo", err)
 		}
 		if _, err := d.remote(nil, "chmod", "700", wrapperPath); err != nil {
@@ -386,7 +441,7 @@ func (d *demoRun) pair() error {
 		} else {
 			_, err = d.remote(nil, "mkdir", "-p", "-m", "700", path.Join(root, "bridge"))
 			if err == nil {
-				_, err = d.remote(strings.NewReader(id+"\n"), "tee", path.Join(root, "bridge", "host-id"))
+				err = d.remoteWritePrivate(path.Join(root, "bridge", "host-id"), id+"\n")
 			}
 			if err == nil {
 				_, err = d.remote(nil, bridge, "identity", "init", "--root", root)
@@ -552,6 +607,10 @@ func (d *demoRun) exchange() error {
 	if err != nil || string(localFiles) != second {
 		return demoFail("verify pull", "check the returned edit, then rerun the demo", fmt.Errorf("local content %q: %v", localFiles, err))
 	}
+	localNew, err := os.ReadFile(filepath.Join(d.localWork, "new.txt"))
+	if err != nil || string(localNew) != "new file\n" {
+		return demoFail("verify pull", "check the returned untracked file bytes, then rerun the demo", fmt.Errorf("new.txt content %q: %v", localNew, err))
+	}
 	if err := d.checkOpenEdits(true); err != nil {
 		return demoFail("verify pull", "check that the returned edits are still uncommitted", err)
 	}
@@ -559,7 +618,7 @@ func (d *demoRun) exchange() error {
 		return demoFail("verify returned answer", "check the returned mailbox, then rerun the demo", err)
 	}
 	result, err := d.read(true, "boss", reply.ID)
-	if err != nil || result.Header.Kind != "answer" || result.Header.From != "worker" || strings.TrimSpace(result.Body) != answer || result.Header.Thread != msg.Header.Thread || !contains(result.Header.Refs, sent.ID) {
+	if err != nil || result.Header.Kind != "answer" || result.Header.From != "worker" || strings.TrimSpace(result.Body) != answer || result.Header.Thread != msg.Header.Thread || !slices.Contains(result.Header.Refs, sent.ID) {
 		return demoFail("verify returned answer", "check the answer lineage, then rerun the demo", fmt.Errorf("answer %+v: %v", result, err))
 	}
 	if err := d.checkState(true, "open", ""); err != nil {
@@ -750,9 +809,15 @@ func (d *demoRun) move(operation string) (string, error) {
 }
 
 func (d *demoRun) local(dir string, stdin io.Reader, name string, args ...string) (string, error) {
+	if name == "git" {
+		args = d.gitArgs(true, args)
+	}
 	cmd := exec.CommandContext(zapCommandContext(), name, args...)
 	cmd.Dir = dir
 	cmd.Stdin = stdin
+	if name == "git" {
+		cmd.Env = workspace.StableGitEnvironment(os.Environ())
+	}
 	if d.localAMQHome != "" && (name == d.localAMQ || name == d.localZap || name == d.localBridge) {
 		cmd.Env = append(os.Environ(), "HOME="+d.localAMQHome)
 	}
@@ -767,6 +832,14 @@ func (d *demoRun) local(dir string, stdin io.Reader, name string, args ...string
 
 func (d *demoRun) remote(stdin io.Reader, name string, args ...string) (string, error) {
 	parts := []string{}
+	if name == "git" {
+		args = d.gitArgs(false, args)
+		parts = append(parts, "env")
+		for _, variable := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS"} {
+			parts = append(parts, "-u", variable)
+		}
+		parts = append(parts, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	}
 	if d.remoteAMQHome != "" && (name == d.remoteAMQ || name == d.remoteZap || name == d.remoteBridge) {
 		parts = append(parts, "env", "HOME="+hookfile.ShellQuote(d.remoteAMQHome))
 	}
@@ -775,6 +848,30 @@ func (d *demoRun) remote(stdin io.Reader, name string, args ...string) (string, 
 		parts = append(parts, hookfile.ShellQuote(arg))
 	}
 	return d.remoteCommand(stdin, strings.Join(parts, " "))
+}
+
+func (d *demoRun) gitArgs(local bool, args []string) []string {
+	base := d.remoteBase
+	if local {
+		base = d.localBase
+	}
+	prefix := []string{
+		"-c", "core.hooksPath=" + path.Join(base, "empty-hooks"),
+		"-c", "commit.gpgSign=false",
+		"-c", "tag.gpgSign=false",
+		"-c", "init.templateDir=" + path.Join(base, "empty-template"),
+	}
+	return append(prefix, args...)
+}
+
+func remoteIdentityCommand(name string) string {
+	quoted := hookfile.ShellQuote(name)
+	return "stat -c '%d:%i' -- " + quoted + " 2>/dev/null || stat -f '%d:%i' -- " + quoted
+}
+
+func (d *demoRun) remoteWritePrivate(name, body string) error {
+	_, err := d.remoteCommand(nil, "umask 077; set -C; printf '%s' "+hookfile.ShellQuote(body)+" > "+hookfile.ShellQuote(name))
+	return err
 }
 
 func (d *demoRun) remoteCommand(stdin io.Reader, command string) (string, error) {
@@ -794,26 +891,67 @@ func (d *demoRun) remoteCommand(stdin io.Reader, command string) (string, error)
 func (d *demoRun) cleanup() error {
 	var errs []error
 	if d.remoteCreated {
-		if _, err := d.remoteCommand(nil, "rm -rf -- "+hookfile.ShellQuote(d.remoteBase)); err != nil {
-			errs = append(errs, fmt.Errorf("remove remote %s: %w", d.remoteBase, err))
-		}
-	}
-	if d.remoteParentCreated {
-		if _, err := d.remote(nil, "rmdir", d.remoteParent); err != nil {
-			errs = append(errs, fmt.Errorf("remove remote parent %s: %w", d.remoteParent, err))
+		base := hookfile.ShellQuote(d.remoteBase)
+		marker := hookfile.ShellQuote(path.Join(d.remoteBase, demoOwnerFile))
+		command := "if [ ! -e " + base + " ] && [ ! -L " + base + " ]; then exit 0; fi; " +
+			"if [ -L " + base + " ] || [ ! -d " + base + " ]; then printf 'replaced remote demo directory\\n' >&2; exit 1; fi; " +
+			"actual_identity=$(" + remoteIdentityCommand(d.remoteBase) + ") || { printf 'missing remote directory identity\\n' >&2; exit 1; }; " +
+			"[ -n \"$actual_identity\" ] || { printf 'empty remote directory identity\\n' >&2; exit 1; }; " +
+			"if [ ! -f " + marker + " ] || [ -L " + marker + " ]; then printf 'remote ownership marker is not a regular file\\n' >&2; exit 1; fi; " +
+			"actual_marker=$(cat -- " + marker + ") || { printf 'missing remote ownership marker\\n' >&2; exit 1; }; " +
+			"expected_marker=$(printf '%s\\n%s' " + hookfile.ShellQuote(d.id) + " \"$actual_identity\") || exit 1; " +
+			"[ \"$actual_marker\" = \"$expected_marker\" ] || { printf 'remote directory identity or ownership marker mismatch\\n' >&2; exit 1; }; " +
+			"for entry in " + base + "/* " + base + "/.[!.]* " + base + "/..?*; do " +
+			"[ -e \"$entry\" ] || [ -L \"$entry\" ] || continue; " +
+			"case \"${entry##*/}\" in " + demoOwnerFile + "|bin|control|home|project|start.bundle) ;; *) printf 'unexpected remote top-level file\\n' >&2; exit 1;; esac; done; " +
+			"rm -rf -- " + base
+		if _, err := d.remoteCommand(nil, command); err != nil {
+			errs = append(errs, fmt.Errorf("remove remote %s without replacing unknown files: %w", d.remoteBase, err))
 		}
 	}
 	if d.localCreated {
-		if err := os.RemoveAll(d.localBase); err != nil {
-			errs = append(errs, fmt.Errorf("remove local %s: %w", d.localBase, err))
-		}
-	}
-	if d.localParentCreated {
-		if err := os.Remove(d.localParent); err != nil && !os.IsNotExist(err) {
-			errs = append(errs, fmt.Errorf("remove local parent %s: %w", d.localParent, err))
+		if err := d.cleanupLocal(); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (d *demoRun) cleanupLocal() error {
+	info, err := os.Lstat(d.localBase)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect local %s before cleanup: %w", d.localBase, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() || d.localInfo == nil || !os.SameFile(d.localInfo, info) {
+		return fmt.Errorf("refusing replaced local demo directory %s", d.localBase)
+	}
+	markerName := filepath.Join(d.localBase, demoOwnerFile)
+	markerInfo, err := os.Lstat(markerName)
+	if err != nil || !markerInfo.Mode().IsRegular() {
+		return fmt.Errorf("refusing local demo directory %s without a regular ownership marker: %v", d.localBase, err)
+	}
+	marker, err := os.ReadFile(markerName)
+	if err != nil || string(marker) != d.id+"\n" {
+		return fmt.Errorf("refusing local demo directory %s with uncertain ownership: %v", d.localBase, err)
+	}
+	entries, err := os.ReadDir(d.localBase)
+	if err != nil {
+		return fmt.Errorf("inspect local demo top level %s: %w", d.localBase, err)
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case demoOwnerFile, "bin", "control", "home", "project", "start.bundle":
+		default:
+			return fmt.Errorf("refusing local demo directory %s with unexpected top-level file %q", d.localBase, entry.Name())
+		}
+	}
+	if err := os.RemoveAll(d.localBase); err != nil {
+		return fmt.Errorf("remove local %s: %w", d.localBase, err)
+	}
+	return nil
 }
 
 func appendFile(name, text string) error {
@@ -826,13 +964,4 @@ func appendFile(name, text string) error {
 		return err
 	}
 	return file.Close()
-}
-
-func contains(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
 }

@@ -258,12 +258,14 @@ func TestZapUsageTextMentionsBothCommands(t *testing.T) {
 	}
 }
 
+// Regression: review found malformed USER@HOST values reached SSH option parsing.
 func TestDemoHelpAndTargetValidation(t *testing.T) {
 	code, text := runPrinted(t, "demo", "--help")
 	if code != 0 || !strings.Contains(text, "usage: amq-zap demo USER@HOST") {
 		t.Fatalf("demo --help: exit %d: %s", code, text)
 	}
-	for _, target := range []string{"", "host", "@host", "user@", "-oProxyCommand=bad", "user@host extra"} {
+	t.Setenv("PATH", "") // Accepted targets must never reach installation or SSH in this test.
+	for _, target := range []string{"", "host", "@host", "user@", "user@@host", "user@host@extra", "user@-host", "user@ho\nst", "-oProxyCommand=bad", "user@host extra"} {
 		if code := run([]string{"demo", target}); code != 2 {
 			t.Errorf("demo target %q: exit %d, want usage", target, code)
 		}

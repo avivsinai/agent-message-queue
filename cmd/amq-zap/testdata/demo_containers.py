@@ -19,10 +19,6 @@ import tempfile
 import time
 
 REPO = Path(__file__).resolve().parents[3]
-if REPO.parent.name.endswith("-wt"):
-    SCRATCH = REPO.parent.parent / (REPO.parent.name + "-scratch")
-else:
-    SCRATCH = REPO.parent / (REPO.name + "-wt-scratch")
 TAG = "zap-demo-test-" + secrets.token_hex(6)
 A, B = "alpha", "beta"
 USER = {A: "sender", B: "receiver"}
@@ -33,7 +29,7 @@ DOCKERFILE = """FROM debian:trixie-slim
 RUN apt-get -o Acquire::Retries=2 update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends git openssh-client openssh-server ca-certificates && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* && mkdir -p /run/sshd
 """
 BOOT = r'''set -eu
-umask 077
+umask 022
 u=$1
 useradd -m -s /bin/sh -p '*' "$u"
 install -m 700 -o "$u" -g "$u" -d "/home/$u/.ssh"
@@ -56,6 +52,14 @@ def run(*cmd, data=None, limit=120, allow_failure=False, cwd=None, env=None):
         raise RuntimeError(f"{cmd[0]} failed ({out.returncode})\n" +
                            (out.stdout + out.stderr).decode(errors="replace")[-4000:])
     return out
+
+
+def scratch_dir():
+    common = Path(run("git", "rev-parse", "--git-common-dir", cwd=REPO).stdout.decode().strip())
+    if not common.is_absolute():
+        common = REPO / common
+    project = common.resolve().parent
+    return project.parent / (project.name + "-wt-scratch")
 
 
 def docker(*args, **kw):
@@ -107,11 +111,27 @@ def trust():
     print("PASS two isolated hosts and a real pinned SSH connection")
 
 
+def poison_git():
+    # An inherited repository pin must not select this existing staged work.
+    sh(A, "git init -q -b main existing; printf 'keep staged\\n' >existing/staged.txt; git -C existing add staged.txt")
+    before = sh(A, "git -C existing status --porcelain")
+    require(before == "A  staged.txt", "unexpected staged fixture: " + before)
+    for h in USER:
+        sh(h, "mkdir poison-hooks; printf '#!/bin/sh\\nprintf fired >\"$HOME\"/hook-fired\\n' >poison-hooks/pre-commit; chmod 700 poison-hooks/pre-commit")
+        sh(h, "git config --global core.hooksPath \"$HOME/poison-hooks\"; git config --global commit.gpgSign true; git config --global gpg.program /bin/false")
+        call(h, "git", "config", "--system", "core.hooksPath", HOME[h] + "/poison-hooks", root=True)
+        call(h, "git", "config", "--system", "commit.gpgSign", "true", root=True)
+    return before
+
+
 def demo():
+    before = poison_git()
     master, slave = pty.openpty()
     cmd = argv(A)
     cmd[2] = "-it"
-    job = sp.Popen([*cmd, "amq-zap", "demo", USER[B] + "@" + B],
+    cmd[-1:-1] = ["--env", "GIT_DIR=" + HOME[A] + "/existing/.git",
+                  "--env", "GIT_WORK_TREE=" + HOME[A] + "/existing"]
+    job = sp.Popen([*cmd, "sh", "-c", "umask 022; exec amq-zap demo \"$@\"", "demo", USER[B] + "@" + B],
                    stdin=slave, stdout=slave, stderr=slave)
     os.close(slave)
     buf = b""
@@ -133,11 +153,13 @@ def demo():
             if not answered and b"Pin both hosts? [y/N]" in buf:
                 # This is an independent read while the command waits for the
                 # person. The printed remote fingerprint must equal it.
-                fp = sh(B, 'amq-bridge peer line --root "$HOME"/amq-zap-demo/*/project/.agent-mail --fingerprint')
+                fp = sh(B, 'amq-bridge peer line --root "$HOME"/zap-demo-*/project/.agent-mail --fingerprint')
+                host_id_mode = sh(B, 'stat -c %a "$HOME"/zap-demo-*/project/.agent-mail/bridge/host-id')
+                require(host_id_mode == "600", "remote host-id is not private under umask 022: " + host_id_mode)
                 prompted = re.findall(rb"^remote host=\S+ fingerprint=([a-z0-9]+) \(as reported over the dial;", buf, re.MULTILINE)
                 require(len(prompted) == 1, "pairing prompt fingerprint line missing or ambiguous")
                 require(prompted[0].decode() == fp, "pairing prompt fingerprint differs from independent remote read: " + fp)
-                print("PASS pairing fingerprint matched an independent remote read")
+                print("PASS pairing fingerprint matched an independent remote read and host-id mode 600")
                 os.write(master, b"y\n")
                 answered = True
         require(job.wait(10) == 0, "amq-zap demo failed")
@@ -150,25 +172,31 @@ def demo():
     text = buf.decode(errors="replace").replace("\r", "")
     require("PARKED_DIVERGED refused the changed closed copy" in text, "closed-copy proof missing")
     require("PASS: the project moved there and back" in text, "final PASS missing")
+    require(sh(A, "git -C existing status --porcelain") == before, "existing staged repository changed")
     for h in USER:
+        leftovers = sh(h, "find \"$HOME\" -maxdepth 1 -name 'zap-demo-*' -print")
+        require(leftovers == "", "demo directory remains on " + h + ": " + leftovers)
         result = run(*argv(h), "test", "!", "-e", HOME[h] + "/amq-zap-demo", allow_failure=True)
-        require(result.returncode == 0, "demo directory remains on " + h)
+        require(result.returncode == 0, "obsolete shared demo parent exists on " + h)
+        result = run(*argv(h), "test", "!", "-e", HOME[h] + "/hook-fired", allow_failure=True)
+        require(result.returncode == 0, "poisoned Git hook fired on " + h)
         escaped = sh(h, "if [ -d \"$HOME/.amq/zap/slots\" ]; then find \"$HOME/.amq/zap/slots\" -maxdepth 1 -name 'zap????????????.json' -print; fi")
         require(escaped == "", "demo slot escaped into the real AMQ home on " + h + ": " + escaped)
-    print("PASS public command round trip and complete demo cleanup")
+    print("PASS public command round trip, Git isolation and complete demo cleanup")
 
 
 def main():
-    os.umask(0o077)
+    os.umask(0o022)
     print("Run", TAG)
-    SCRATCH.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="zap-demo-proof-", dir=SCRATCH) as d:
+    scratch = scratch_dir()
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="zap-demo-proof-", dir=scratch) as d:
         folder = Path(d)
         arch = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "amd64", "amd64": "amd64"}[
             docker("info", "--format", "{{.Architecture}}")]
-        env = dict(os.environ, GOOS="linux", GOARCH=arch, CGO_ENABLED="0", GOTOOLCHAIN="go1.26.12")
+        env = dict(os.environ, GOOS="linux", GOARCH=arch, CGO_ENABLED="0")
         for name in ("amq", "amq-bridge", "amq-zap"):
-            run("go", "build", "-trimpath", "-o", str(folder / name), "./cmd/" + name,
+            run("go", "build", "-trimpath", "-buildvcs=false", "-o", str(folder / name), "./cmd/" + name,
                 cwd=REPO, env=env, limit=180)
         try:
             docker("build", "--pull=false", "-q", "-t", TAG, "-", data=DOCKERFILE.encode(), limit=300)
