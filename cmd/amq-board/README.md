@@ -180,8 +180,9 @@ phone locks after the request. Live refresh keeps the row visible while the
 prompt is open. The final dispatch checks the current
 question, options, route, one-way mark, and credential. It checks the pinned
 key at owner-lock entry, then rechecks the key immediately before delivery
-while still holding that lock. An answer that waits 60 seconds for the lock is
-refused. Wrong origins, relying parties, assertions, digests, replays, and
+while still holding that lock. An answer is refused when 60 seconds have passed
+since the challenge was issued: the passkey prompt and the wait for the lock
+both count. Wrong origins, relying parties, assertions, digests, replays, and
 expired or concurrent challenges write nothing. A repeated request and a lost
 connection show as unconfirmed, because the first request can be delivered.
 One-way free text is signed as exact bytes.

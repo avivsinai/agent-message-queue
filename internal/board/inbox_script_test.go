@@ -234,7 +234,7 @@ const context = {document, window, Map, WeakMap, Number, console, URLSearchParam
     sends.push(sent);
     const response = () => {
       const uncertain = deferredOutcome === "unconfirmed";
-      return {ok:!uncertain, status:uncertain ? 500 : 200, json(){return Promise.resolve(uncertain ? {check_thread:"amq trace --id absent"} : {id:"reply-1", recipient:"agent"});}};
+      return {ok:!uncertain, status:uncertain ? 500 : 200, json(){return Promise.resolve(uncertain ? {check_thread:"amq trace --id absent", reason:"the rule may already be in settings"} : {id:"reply-1", recipient:"agent"});}};
     };
     if (deferAnswers) return new Promise(resolve => {deferredResponse = () => resolve(response());});
     return Promise.resolve(response());
@@ -598,6 +598,8 @@ assert.strictEqual(sends.length, beforeEditable, "editable text triggered a keyb
   answers.restore(answers.capture());
   assert.strictEqual(row.dataset.delivery, "unconfirmed", "returned row lost its unconfirmed state");
   assert.strictEqual(result.textContent, "Delivery unconfirmed. Check the thread:", "returned row lost its unconfirmed message");
+  // PR 3063 review finding: the page dropped the reason of an unknown result.
+  assert.strictEqual(note.textContent, "the rule may already be in settings", "unconfirmed row does not show the reason");
   const returnedCheck = row.querySelector(".check-thread");
   assert.strictEqual(returnedCheck.hidden, false, "returned unconfirmed row hid Check Thread");
   assert.strictEqual(returnedCheck.querySelector("button").dataset.command, "amq trace --id absent", "returned unconfirmed row lost its copy command");

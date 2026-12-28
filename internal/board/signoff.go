@@ -357,9 +357,13 @@ func (l *Live) signoffAuthorized(w http.ResponseWriter, r *http.Request, host st
 }
 
 func writeSignoffError(w http.ResponseWriter, status int, reason string) {
+	writeSignoffResult(w, status, AnswerResult{Reason: reason})
+}
+
+func writeSignoffResult(w http.ResponseWriter, status int, result AnswerResult) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(AnswerResult{Reason: reason})
+	_ = json.NewEncoder(w).Encode(result)
 }
 
 func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest, credentialID string) (DialogSignoffBinding, error) {
@@ -384,6 +388,9 @@ func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest, credentialID 
 		return DialogSignoffBinding{}, err
 	}
 	if !oneWay {
+		if _, _, err := q.Select(model.Inbox); errors.Is(err, ErrQuestionClosed) {
+			return DialogSignoffBinding{}, err
+		}
 		return DialogSignoffBinding{}, errors.New("this answer is not a one-way door")
 	}
 	return DialogSignoffBinding{Digest: digest}, nil
@@ -514,14 +521,18 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 	// repeat must not read as "not sent" when the first one was delivered.
 	entry, ok := l.takeSignoff(wire.Nonce)
 	if !ok {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadGateway)
-		_ = json.NewEncoder(w).Encode(AnswerResult{Indeterminate: true, Reason: "passkey challenge is unknown or already used; this request sent nothing"})
+		writeSignoffResult(w, http.StatusBadGateway, AnswerResult{Indeterminate: true, Reason: "passkey challenge is unknown or already used; this request sent nothing"})
 		return
 	}
 	binding, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
 	if err != nil {
-		writeSignoffError(w, http.StatusConflict, err.Error())
+		result := AnswerResult{Reason: err.Error()}
+		// The page offers no terminal answer for a closed question: that
+		// would answer it twice.
+		if errors.Is(err, ErrQuestionClosed) {
+			result.Outcome = "closed"
+		}
+		writeSignoffResult(w, http.StatusConflict, result)
 		return
 	}
 	now := l.Now()
@@ -556,14 +567,13 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		l.Logf("board signoff receipt=%s item_digest=%s option=%s credential=%s spki=%s at=%s", result.ID, binding.Digest, q.Option, entry.key.CredentialID, fingerprint, l.Now().UTC().Format(time.RFC3339))
 	}
 	status := http.StatusOK
-	if result.forbidden || result.Outcome == "owner_proof_refused" {
-		status = http.StatusForbidden
-	} else if result.Indeterminate || result.CheckThread != "" {
+	// An unknown result comes first: the page reads each 4xx as "not sent".
+	if result.Indeterminate || result.CheckThread != "" {
 		status = http.StatusBadGateway
+	} else if result.forbidden || result.Outcome == "owner_proof_refused" {
+		status = http.StatusForbidden
 	} else if !result.OK && result.ID == "" {
 		status = http.StatusConflict
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(result)
+	writeSignoffResult(w, status, result)
 }

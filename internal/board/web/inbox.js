@@ -579,14 +579,14 @@
         button.setAttribute("aria-busy", "true");
         result(target, "Sending…", "", false);
         rememberDelivery(target);
-        function uncertain(command) {
+        function uncertain(command, reason) {
           target = currentRow();
           target.dataset.delivery = "unconfirmed";
           var check = target.querySelector(".check-thread");
           if (command) { check.querySelector("button").dataset.command = command; }
           check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
           check.hidden = false;
-          result(target, "Delivery unconfirmed. Check the thread:", "", true);
+          result(target, "Delivery unconfirmed. Check the thread:", reason || "", true);
           rememberDelivery(target);
         }
         try {
@@ -640,7 +640,7 @@
             if (reply.outcome === "closed") { result(target, "Not sent: it was already answered or closed.", "Reload the page.", true); }
             else { notSent(target, "Not sent: " + reply.reason + ".", "Copy the answer and run it in your terminal."); }
             rememberDelivery(target);
-          } else { uncertain(reply.check_thread); }
+          } else { uncertain(reply.check_thread, reply.reason); }
         } catch (_) { uncertain(); }
         finally { if (payload.disposition !== "acknowledge" || !button.disabled) { labelNode(button).textContent = label; } button.removeAttribute("aria-busy"); }
       }
