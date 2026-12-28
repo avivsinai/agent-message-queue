@@ -62,7 +62,7 @@ func runSync(args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := xferv3.LoadPeer(*root, host); err != nil {
+	if err := requirePairing(*root, host); err != nil {
 		return err
 	}
 	lock, err := acquireExchangeLock(*root, *peerName)
@@ -121,7 +121,7 @@ func runListen(args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := xferv3.LoadPeer(*root, host); err != nil {
+	if err := requirePairing(*root, host); err != nil {
 		return err
 	}
 	lock, err := acquireExchangeLock(*root, *peerName)
@@ -169,6 +169,14 @@ func syncStdio(root, peerName string, initiator bool, in io.Reader, out io.Write
 	return xferv3.Round(sess, state, initiator)
 }
 
+// requirePairing refuses a missing or half pairing before a transport starts:
+// a dial that fails later reports how its child ended and not this error.
+// loadHostState loads the pairing again for the exchange.
+func requirePairing(root string, host xferv3.Host) error {
+	_, err := xferv3.LoadPairing(root, host)
+	return err
+}
+
 func loadHostState(root, peerName string) (xferv3.HostState, error) {
 	hostID, err := bridge.LoadHostID(root)
 	if err != nil {
@@ -182,7 +190,7 @@ func loadHostState(root, peerName string) (xferv3.HostState, error) {
 	if err != nil {
 		return xferv3.HostState{}, err
 	}
-	peer, err := xferv3.LoadPeer(root, peerHost)
+	pairing, err := xferv3.LoadPairing(root, peerHost)
 	if err != nil {
 		return xferv3.HostState{}, err
 	}
@@ -194,10 +202,6 @@ func loadHostState(root, peerName string) (xferv3.HostState, error) {
 	if err != nil {
 		return xferv3.HostState{}, err
 	}
-	pub, _, err := bridge.LoadTrusted(root, peerName)
-	if err != nil {
-		return xferv3.HostState{}, err
-	}
 	return xferv3.HostState{
 		Root:     root,
 		Local:    local,
@@ -205,10 +209,10 @@ func loadHostState(root, peerName string) (xferv3.HostState, error) {
 		Static:   static,
 		Snap: xferv3.Snapshot{
 			Local:   local,
-			Peer:    peerHost,
-			PeerKey: pub,
-			AllowIn: peer.AllowIn(),
-			X25519:  peer.X25519Public(),
+			Peer:    pairing.Host,
+			PeerKey: pairing.SigningKey,
+			AllowIn: pairing.AllowIn,
+			X25519:  pairing.X25519,
 		},
 	}, nil
 }

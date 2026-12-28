@@ -264,6 +264,34 @@ func TestLaunchNonInteractiveUntrustedIsExit6AndNoRuntimeWrites(t *testing.T) {
 	}
 }
 
+// Field defect on 0.302.0 (agent-message-queue-fpjm): the refusal of another
+// queue advised an option that amq launch refuses.
+func TestLaunchPinRefusalAdvisesOnlyOptionsThatLaunchTakes(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab", "other")
+	base := filepath.Join(project, defaultCoopRoot)
+	t.Setenv(envRoot, filepath.Join(base, "collab"))
+	t.Setenv(envBaseRoot, base)
+	t.Setenv(envSession, "collab")
+
+	refusal := runLaunch([]string{"--root", filepath.Join(base, "other"), "--dry-run"})
+	if GetExitCode(refusal) != ExitContextMismatch {
+		t.Fatalf("launch with another root = %v, want exit %d", refusal, ExitContextMismatch)
+	}
+	_, advice, found := strings.Cut(refusal.Error(), ". Use ")
+	if !found {
+		t.Fatalf("refusal gives no advice: %v", refusal)
+	}
+	help, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"--help"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range strings.Fields(advice) {
+		if name, ok := strings.CutPrefix(word, "--"); ok && !strings.Contains(help, "\n  -"+name+" ") && !strings.Contains(help, "\n  -"+name+"\n") {
+			t.Errorf("advice names --%s, which amq launch does not take: %s", name, advice)
+		}
+	}
+}
+
 func TestLaunchCloseAcceptsSymlinkedNamedSessionRoot(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
 	alias := filepath.Join(t.TempDir(), "project-alias")

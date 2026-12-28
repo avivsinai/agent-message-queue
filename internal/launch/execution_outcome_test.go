@@ -395,8 +395,8 @@ func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
 		recover bool
 		want    func(project string) string
 	}{
-		{name: "beside a living seat", ended: []string{"%2"}, want: func(string) string {
-			return "correct the cause; codex cannot keep its saved conversation next to a running agent and starts a new one; then run tmux -S instance:test kill-pane -t %2 && amq launch seat replace --session collab --handle codex"
+		{name: "beside a living seat", ended: []string{"%2"}, want: func(project string) string {
+			return "correct the cause; codex cannot keep its saved conversation next to a running agent and starts a new one (to keep the conversation of codex, end the other agents of the session and run " + closeAndLaunch(project) + " instead); then run tmux -S instance:test kill-pane -t %2 && amq launch seat replace --session collab --handle codex"
 		}},
 		{name: "no living seat", ended: []string{"%1", "%2"}, want: func(project string) string {
 			return "correct the cause; claude starts with its saved conversation; codex starts with its saved conversation; then run " + closeAndLaunch(project)
@@ -425,7 +425,7 @@ func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
 		// Review finding: the replacement plans each declared agent, so it always
 		// refused beside one that is not installed.
 		{name: "beside an agent that is not installed", ended: []string{"%2"}, missing: true, want: func(project string) string {
-			return "correct the cause and end the other agents of the session, because amq launch seat replace cannot plan each declared agent; then run " + closeAndLaunch(project) + " --allow-fresh-fallback"
+			return "correct the cause and end the other agents of the session, because amq launch seat replace cannot plan each declared agent; codex starts a new conversation if AMQ cannot resume the saved one; then run " + closeAndLaunch(project) + " --allow-fresh-fallback"
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

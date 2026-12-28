@@ -1203,9 +1203,10 @@ func endedTeamRoot(fields map[string]json.RawMessage, selected, requested, proje
 }
 
 // sameSetupFolder reports whether two paths name the same existing folder. It
-// proves no ownership. Where the system has no identity token (Windows), the
-// file information answers. A folder that cannot be compared is an error and
-// not "different", because setup then replaces the .amqrc that it found.
+// proves no ownership. relateTrees also compares folders on Windows. If it
+// cannot decide, for example on a volume without file IDs, try os.SameFile.
+// An inconclusive comparison must return an error because setup replaces
+// the .amqrc it found when the folders differ.
 func sameSetupFolder(a, b string) (bool, error) {
 	switch relateTrees(a, b) {
 	case TreeRelationSame:

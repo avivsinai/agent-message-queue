@@ -59,7 +59,7 @@ func resolveTeamSession(common *commonFlags, session string) (string, string, er
 	if err != nil {
 		return "", "", err
 	}
-	if err := guardMailboxContext("team", root, routed, false, common.rootExplicit()); err != nil {
+	if err := guardMailboxContext(common.flagSet, "team", root, routed, false, common.rootExplicit()); err != nil {
 		return "", "", err
 	}
 	base, err := sessionBaseRoot(root)
@@ -76,7 +76,7 @@ func resolveTeamRecordBase(common *commonFlags, session string) (string, error) 
 		// Re-resolve only the base through the same pins and owner context.
 		root, _, resolveErr := resolveMailboxRoot(common, "")
 		if resolveErr == nil {
-			resolveErr = guardMailboxContext("team", root, false, false, common.rootExplicit())
+			resolveErr = guardMailboxContext(common.flagSet, "team", root, false, false, common.rootExplicit())
 		}
 		if resolveErr == nil {
 			base, resolveErr = sessionBaseRoot(root)

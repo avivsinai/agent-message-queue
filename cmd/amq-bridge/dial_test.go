@@ -9,22 +9,13 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
-	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	lockpkg "github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 func TestDialSetShowClearAndExchangeBusy(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	root := newBridgeRoot(t, "local")
-	host, err := xferv3.ParseHost("linux")
-	if err != nil {
-		t.Fatal(err)
-	}
-	peer, err := xferv3.NewPeer(host, nil, [32]byte{1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := xferv3.StorePeer(root, peer); err != nil {
+	if err := ensurePeerAndTrust(t, root, "linux", [32]byte{1}); err != nil {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(t.TempDir(), "transport")

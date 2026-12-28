@@ -79,8 +79,25 @@ func baselineSiblingPaneHandles(binding BindingRecord, targetHandle string) map[
 type intentPaneInventory struct {
 	matched    tmuxSeatView
 	found      bool
+	unmarked   []tmuxSeatView
 	moved      []tmuxSeatView
 	unexpected []string
+}
+
+// unmarkedPaneRemedy names each pane that runs the replacement without the
+// complete AMQ marks, with the command that closes it.
+func unmarkedPaneRemedy(binding BindingRecord, session, handle string, unmarked []tmuxSeatView) string {
+	steps := make([]string, 0, len(unmarked)+1)
+	for _, v := range unmarked {
+		steps = append(steps, "tmux -S "+tmuxRemedyArg(strings.TrimPrefix(binding.InstanceIdentity, "tmux-socket:"))+" kill-pane -t "+v.pane)
+	}
+	steps = append(steps, seatAbandonCommand(session, handle))
+	return fmt.Sprintf("replacement pane(s) %s for %s have no complete AMQ marks and cannot be used; to close them and settle target only (siblings stay untouched), run %s",
+		formatMovedPanes(unmarked), handle, strings.Join(steps, " && "))
+}
+
+func seatAbandonCommand(session, handle string) string {
+	return seatReplaceCommand(session, handle, false) + " --abandon-failed"
 }
 
 func formatMovedPanes(moved []tmuxSeatView) string {
@@ -97,8 +114,16 @@ func formatMovedPanes(moved []tmuxSeatView) string {
 // parses cleanly for the bound server identity, no pane anywhere on the server
 // matches the replacement nonce or target seat layout, and every pane in the
 // bound session belongs strictly to a surviving baseline sibling.
+//
+// The start command of a replacement pane carries the replacement nonce. tmux
+// sets it when it creates the pane and keeps it through every move, so it finds
+// a pane that has no marks yet. Only a respawn-pane with another command
+// changes it, and that ends the program that AMQ started.
 func (b *TmuxBackend) inspectServerPanesForIntent(ctx context.Context, binding BindingRecord, sessionID, sessionName, handle, seatNonce string) (intentPaneInventory, error) {
 	var inv intentPaneInventory
+	if !validUUID(seatNonce) {
+		return inv, fmt.Errorf("invalid replacement nonce")
+	}
 	wantEpoch, wantStarted := parseTmuxEpoch(binding), tmuxServerStart(binding)
 	if !positiveTmuxNumber(wantEpoch) || !positiveTmuxNumber(wantStarted) {
 		return inv, errOwnedPaneIdentityUnavailable
@@ -109,7 +134,7 @@ func (b *TmuxBackend) inspectServerPanesForIntent(ctx context.Context, binding B
 		return inv, fmt.Errorf("cannot verify tmux session %s for intent recovery: %w", sessionName, err)
 	}
 	out, err := b.run(ctx, b.args("list-panes", "-a", "-F",
-		tmuxFormat("session_id", "window_id", "pane_id", "@amq_pane_agent", tmuxPaneNonceOption, tmuxSeatGenerationOption, "pid", "pane_pid", "pane_dead", "pane_dead_time", "start_time"))...)
+		tmuxFormat("session_id", "window_id", "pane_id", "@amq_pane_agent", tmuxPaneNonceOption, tmuxSeatGenerationOption, "pid", "pane_pid", "pane_dead", "pane_dead_time", "start_time", "m:*"+seatNonce+"*,#{pane_start_command}"))...)
 	if err != nil {
 		return inv, fmt.Errorf("cannot read tmux server pane inventory: %w", err)
 	}
@@ -119,7 +144,11 @@ func (b *TmuxBackend) inspectServerPanesForIntent(ctx context.Context, binding B
 		if strings.TrimSpace(raw) == "" {
 			continue
 		}
-		v, pErr := parseTmuxPaneInspectionLine(raw, "")
+		cut := strings.LastIndex(raw, tmuxFieldSeparator)
+		if cut < 0 || raw[cut+1:] != "0" && raw[cut+1:] != "1" {
+			return inv, fmt.Errorf("unreadable start command in tmux pane inventory")
+		}
+		v, pErr := parseTmuxPaneInspectionLine(raw[:cut], "")
 		if pErr != nil {
 			return inv, fmt.Errorf("unreadable tmux pane inventory line: %w", pErr)
 		}
@@ -132,6 +161,10 @@ func (b *TmuxBackend) inspectServerPanesForIntent(ctx context.Context, binding B
 				continue
 			}
 			inv.unexpected = append(inv.unexpected, v.pane)
+			continue
+		}
+		if raw[cut+1:] == "1" && (v.handle != handle || v.layout != binding.LaunchNonce || v.generation != seatNonce) {
+			inv.unmarked = append(inv.unmarked, v)
 			continue
 		}
 		if v.generation == seatNonce || (v.layout == binding.LaunchNonce && v.handle == handle) {
@@ -791,11 +824,10 @@ func publishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBacken
 	}
 	titleCtx, titleCancel := titleContext(req.Context)
 	defer titleCancel()
-	windowID, titleErr := tmuxBackend.paneWindowID(titleCtx, newPaneID)
-	if titleErr != nil {
-		log.Printf("tmux replacement window lookup failed; title may change: %v", titleErr)
-	} else {
+	if windowID, titleErr := tmuxBackend.paneWindowID(titleCtx, newPaneID); titleErr == nil {
 		tmuxBackend.protectWindowTitle(titleCtx, windowID)
+	} else if pErr == nil {
+		log.Printf("tmux replacement window lookup failed; title may change: %v", titleErr)
 	}
 	if exitedAfterAck {
 		r.refuse("seat_replace_exited_after_ack",
@@ -960,6 +992,10 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 			r.refuse("seat_replace_unfinished", fErr.Error())
 			return r
 		}
+		if len(inv.unmarked) > 0 {
+			r.refuse("seat_replace_unfinished", unmarkedPaneRemedy(op.Baseline, req.Session, op.Handle, inv.unmarked))
+			return r
+		}
 		if len(inv.moved) > 0 {
 			if len(inv.moved) == 1 {
 				r.Target.Resource = tmuxPaneResource(inv.moved[0].pane)
@@ -976,15 +1012,27 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 			discoveredFromIntent = true
 			r.Target.Resource = tmuxPaneResource(newPaneID)
 		}
-		if !discoveredFromIntent {
-			// If tmux window creation was already dispatched, absence of a marked
-			// pane cannot prove zero effect (e.g. an unmarked window moved outside
-			// the bound session or exited before markers completed). Preserve the
-			// intent journal for operator inspection instead of rolling back.
-			if op.Dispatched {
-				r.refuse("seat_replace_unfinished", fmt.Sprintf("replacement window creation for %s was already dispatched without a verified pane in session %s; inspect tmux and reconcile before retrying", op.Handle, sessionName))
+		if !discoveredFromIntent && op.Dispatched {
+			// No pane of the server runs the replacement, so the attempt ended.
+			// Its program binds a pane to the ticket only when the marks are
+			// complete; then the pane id is known and the ticket decides below.
+			ticket, hasTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
+			if tErr != nil {
+				r.refuse("ticket_unverified", tErr.Error())
 				return r
 			}
+			if hasTicket && ticket.LaunchNonce == op.SeatNonce && ticket.TmuxPane != nil {
+				newPaneID = ticket.TmuxPane.Pane
+				discoveredFromIntent = true
+				r.Target.Resource = tmuxPaneResource(newPaneID)
+			} else if req.AbandonFailed {
+				return settleFailedPathBSeat(req, tmuxBackend, journal, "", nil, ticket, hasTicket, SeatSettlementAbandon, r)
+			} else {
+				r.refuse("seat_replace_unfinished", fmt.Sprintf("the replacement pane for %s ended before AMQ marked it; run %s to settle target only (siblings stay untouched)", op.Handle, seatAbandonCommand(req.Session, op.Handle)))
+				return r
+			}
+		}
+		if !discoveredFromIntent {
 			// Row 2: Pre-dispatch crash after Phase: "intent" with zero backend effect proven.
 			if moved, absErr := tmuxBackend.verifyPaneAbsentGlobally(req.Context, op.Baseline, oldPaneID); absErr != nil || moved {
 				r.refuse("seat_replace_unfinished", fmt.Sprintf("old pane %s is not confirmed globally absent during intent rollback", oldPaneID))
@@ -1101,27 +1149,23 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its conversation; run "+req.command()+" to finalize")
 			return r
 		}
-		if deadView != nil {
-			if req.DryRun {
-				r.refuse("seat_replace_exited_after_ack", "replacement acknowledged its new conversation and then exited; rerun apply to finalize binding revision and clear the journal")
-				return r
-			}
-			if discoveredFromIntent {
-				promoted, pOk := promoteDiscoveredPathBJournal(req, journal, newPaneID, &r)
-				if !pOk {
-					return r
-				}
-				journal = promoted
-			}
-			pendingConv, convErr := replacementConversation(req, "", op.SeatNonce)
-			if convErr != nil {
-				r.refuse("conversation_unreadable", convErr.Error())
-				return r
-			}
-			return publishPathBSeatReplacement(req, tmuxBackend, journal, newPaneID, pendingConv, true, r)
+		if req.DryRun {
+			r.refuse("seat_replace_exited_after_ack", "replacement acknowledged its new conversation and then exited; rerun apply to finalize binding revision and clear the journal")
+			return r
 		}
-		r.refuse("seat_replace_unfinished", "replacement acknowledged its conversation and its pane vanished; inspect preserved ticket and conversation before reconciling")
-		return r
+		if discoveredFromIntent {
+			promoted, pOk := promoteDiscoveredPathBJournal(req, journal, newPaneID, &r)
+			if !pOk {
+				return r
+			}
+			journal = promoted
+		}
+		pendingConv, convErr := replacementConversation(req, "", op.SeatNonce)
+		if convErr != nil {
+			r.refuse("conversation_unreadable", convErr.Error())
+			return r
+		}
+		return publishPathBSeatReplacement(req, tmuxBackend, journal, newPaneID, pendingConv, true, r)
 	}
 
 	if deadView != nil && !req.AbandonFailed {
@@ -1214,7 +1258,7 @@ func rollbackPathBIntent(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journ
 		r.refuse("seat_leaf_moved", fmt.Sprintf("replacement pane(s) %s for %s exist outside bound tmux session %s; intent preserved", formatMovedPanes(inv.moved), op.Handle, sessionName))
 		return r
 	}
-	if inv.found || len(inv.unexpected) > 0 {
+	if inv.found || len(inv.unmarked) > 0 || len(inv.unexpected) > 0 {
 		r.refuse("seat_replace_unfinished", "cannot prove zero tmux effect under lease before intent rollback; rerun to inspect")
 		return r
 	}
@@ -1266,6 +1310,9 @@ func promoteDiscoveredPathBJournal(req SeatReplaceRequest, journal LaunchJournal
 	return promoted, true
 }
 
+// settleFailedPathBSeat settles a replacement whose pane is dead or absent. An
+// empty newPaneID means that no pane of the server runs the replacement; the
+// settlement then proves that again under the lease and names the old pane.
 func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, newPaneID string, deadView *tmuxSeatView, ticket ExecutionTicket, hasTicket bool, disposition string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
 	// Joint unprogressed admissibility check: NEVER discard progressed provider evidence.
@@ -1302,7 +1349,12 @@ func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, jou
 		}
 	}
 
-	stopPlan, stopTargets, ok := preflightTargetVacancyOrStop(req, op.Baseline, op.Handle, tmuxPaneResource(newPaneID), op.PriorTicket, &r)
+	newResource, targetRes := "", op.OldResource
+	if newPaneID != "" {
+		newResource = tmuxPaneResource(newPaneID)
+		targetRes = newResource
+	}
+	stopPlan, stopTargets, ok := preflightTargetVacancyOrStop(req, op.Baseline, op.Handle, targetRes, op.PriorTicket, &r)
 	if !ok {
 		return r
 	}
@@ -1356,6 +1408,18 @@ func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, jou
 		r.refuse("seat_replace_progressed_evidence", "replacement ticket changed before lock acquisition; preserving evidence untouched")
 		return r
 	}
+	if newPaneID == "" {
+		sessionID, sessionName, err := parseTmuxSessionResource(op.Baseline)
+		if err != nil {
+			r.refuse("invalid_bound_resource", err.Error())
+			return r
+		}
+		inv, err := tmuxBackend.inspectServerPanesForIntent(req.Context, op.Baseline, sessionID, sessionName, op.Handle, op.SeatNonce)
+		if err != nil || inv.found || len(inv.unmarked) > 0 || len(inv.moved) > 0 || len(inv.unexpected) > 0 {
+			r.refuse("seat_replace_unfinished", "cannot prove under lease that no pane runs the replacement; rerun to inspect")
+			return r
+		}
+	}
 
 	if req.Stop && stopPlan != nil {
 		stopWait := req.Wait
@@ -1385,7 +1449,7 @@ func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, jou
 			return r
 		}
 	} else {
-		if _, _, ok := preflightTargetVacancyOrStop(req, op.Baseline, op.Handle, tmuxPaneResource(newPaneID), op.PriorTicket, &r); !ok {
+		if _, _, ok := preflightTargetVacancyOrStop(req, op.Baseline, op.Handle, targetRes, op.PriorTicket, &r); !ok {
 			return r
 		}
 	}
@@ -1395,7 +1459,7 @@ func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, jou
 	settling := liveJournal
 	settlingOp := *liveJournal.SeatOp
 	settlingOp.Phase = SeatOpPhaseSettlingAbsent
-	settlingOp.NewResource = tmuxPaneResource(newPaneID)
+	settlingOp.NewResource = newResource
 	settlingOp.CandidateBinding = nil
 	settlingOp.Settlement = settlement
 	settling.Phase = JournalIntent

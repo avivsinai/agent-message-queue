@@ -16,7 +16,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
-const maxGateHookInput = 1 << 20
+const (
+	maxGateHookInput       = 1 << 20
+	maxGateCompletionInput = 64 << 20
+)
 
 // GateHookSelfTestCapability lets doctor distinguish a read-only self-test
 // from an older hook before any canned call can reach approval state.
@@ -39,11 +42,22 @@ func RunGateHookSelfTest(home string, stdin io.Reader, stdout io.Writer) int {
 }
 
 func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) int {
-	data, err := io.ReadAll(io.LimitReader(stdin, maxGateHookInput+1))
-	if err == nil && len(data) > maxGateHookInput {
+	// An Edit completion can include the entire original file in tool_response.
+	limit := maxGateCompletionInput
+	if selfTest {
+		limit = maxGateHookInput
+	}
+	data, err := io.ReadAll(io.LimitReader(stdin, int64(limit)+1))
+	var in permissionInput
+	if err == nil && len(data) <= limit {
+		err = json.Unmarshal(data, &in)
+	}
+	completion := in.HookEventName == gatePostHookType || in.HookEventName == gateFailureHookType
+	if len(data) > maxGateHookInput && (err != nil || !completion) {
+		// A failed decode can leave a partial event name or tool identity.
+		in = permissionInput{}
 		err = fmt.Errorf("tool input exceeds 1 MiB")
 	}
-	var in permissionInput
 	var scope *gateScope
 	var facts gate.Facts
 	matched := false
@@ -56,13 +70,10 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 		}
 		return writeGateDecision(stdout, result)
 	}
-	if err == nil {
-		err = json.Unmarshal(data, &in)
-	}
 	if selfTest && in.HookEventName != gateHookType {
 		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Action: "invalid_tool_input", Reason: "self-test requires PreToolUse"})
 	}
-	if err == nil && (in.HookEventName == gatePostHookType || in.HookEventName == gateFailureHookType) {
+	if err == nil && completion {
 		return runGateCompletion(home, in, err)
 	}
 	if in.HookEventName == gateDeniedHookType {

@@ -196,6 +196,19 @@ func TestPeerRemoveRequiresConfirmHost(t *testing.T) {
 	}
 }
 
+// Review finding: the command left an empty lock file for a host that was
+// never paired, and no command removes that file.
+func TestPeerRemoveOfAnUnknownHostLeavesNoLockFile(t *testing.T) {
+	root := newBridgeRoot(t, "codex")
+	ensureHostID(t, root, "mac")
+	if err := runPeerRemove([]string{"--root", root, "--host", "typo", "--confirm-host", "typo"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "bridge", "pairing")); !os.IsNotExist(err) {
+		t.Fatalf("lock folder after the removal: %v", err)
+	}
+}
+
 func TestPeerLinePrintsFingerprintOfLocalIdentity(t *testing.T) {
 	root := newBridgeRoot(t, "codex")
 	ensureHostID(t, root, "mac")

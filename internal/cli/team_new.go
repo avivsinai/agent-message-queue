@@ -32,10 +32,15 @@ Team name. An explicit --name is never rewritten.
 greater than 0 when there are no saved coder defaults, saved defaults are
 lead-only, or --coders 0 would remove every coder.
 --dry-run and --plan stop after the preview and write nothing.
+One run lists every missing setup step that it finds before the preview, each
+with its fix: a worktree that is not configured, no lead or coder model, or no
+board for this project on a computer that has a board. An error that stops the
+run, such as no queue root, follows the list.
 --yes requires the exact preview Trust token, covering the plan and trust
 facts. Repeat --consultant to replace saved consultant rows in flag order;
 --consultant none clears them. --mission - requires --yes --trust.
 Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
+For one coordinator over many repositories, see the guide in amq team --help.
 Resume fills the default mission; a custom mission must be given again.`
 
 const teamDefaultsHelp = `Usage:

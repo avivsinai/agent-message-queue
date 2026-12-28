@@ -292,6 +292,12 @@ second. A malformed edit of a trusted file keeps the last good value. A missing 
 untrusted file withdraws what depends on it: the CA file only the relay, and each
 other file everything. The transport identity applies at the next start. See
 [amq-link](../cmd/amq-link/README.md).
+`amq-door up` re-reads `~/.amq/door/config.json` and the certificate files
+every five seconds. A changed certificate, `tls_cert`, `tls_key`, `amq`, `path`
+or `requests_per_minute` applies without a restart. A changed `origin`,
+`listen` or `root` needs a restart and is reported. The mailbox records that
+`amq-door add` and `amq-door remove` write apply at once, and a record that
+cannot be read grants nothing. See [amq-door](../cmd/amq-door/README.md).
 For owner-terminal capture, `amq-remote serve` reads the seat directory and
 `extensions/instructions/capture.json` on each native prompt report. More than
 512 entries refuses capture for every seat. Exactly one enabled configuration

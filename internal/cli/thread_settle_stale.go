@@ -57,7 +57,7 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 	if err != nil {
 		return err
 	}
-	if err := guardPinnedSourceContext("settle --stale-resolved", root, false, false, common.rootExplicit()); err != nil {
+	if err := guardPinnedSourceContext(common.flagSet, "settle --stale-resolved", root, false, false, common.rootExplicit()); err != nil {
 		return err
 	}
 	if me == reservedHumanHandle {

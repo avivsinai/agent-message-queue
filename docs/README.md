@@ -20,6 +20,8 @@ syntax comes from the [generated CLI reference](cli.md).
 - [Owner instruction evidence](owner-instructions.md) — configure native
   terminal capture, inspect immutable message provenance and lifecycle, and
   apply retention without changing instruction permission.
+- [Coordinator home](coordinator-home.md) — one coordinator seat in a hub
+  folder for teams in many repositories.
 - [Session routing](session-routing.md) — identities, roots, cross-session
   access, and worktree isolation.
 - [Wake operations](wake-operations.md) — inspect, repair, recover, and

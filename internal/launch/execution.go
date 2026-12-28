@@ -406,7 +406,8 @@ func (ticket ExecutionTicket) Validate() error {
 	} else if ticket.Mode == AdapterModeCapture && ticket.Provider == CodexProvider && codexCaptureVersionSupported(ticket.ProviderVersion) && ticket.Backend == "" {
 		return fmt.Errorf("codex notify capture requires execution backend identity")
 	} else if ticket.Backend != "" && ticket.Mode != AdapterModeMint &&
-		(ticket.Mode != AdapterModeCapture || ticket.Provider != CodexProvider || !codexCaptureVersionSupported(ticket.ProviderVersion)) {
+		(ticket.Mode != AdapterModeCapture || ticket.Provider != CursorProvider &&
+			(ticket.Provider != CodexProvider || !codexCaptureVersionSupported(ticket.ProviderVersion))) {
 		return fmt.Errorf("execution backend identity is unsupported without pre-spawn acquisition")
 	}
 	for name, value := range map[string]string{"project root": ticket.ProjectRoot, "project identity": ticket.ProjectIdentity, "session root": ticket.SessionRoot, "session identity": ticket.SessionIdentity, "cwd": ticket.Cwd, "cwd identity": ticket.CwdIdentity, "provider executable": ticket.ProviderExecutable, "provider executable identity": ticket.ProviderExecutableIdentity, "amq executable": ticket.AMQExecutable, "amq executable identity": ticket.AMQExecutableIdentity, "environment digest": ticket.EnvDigest} {

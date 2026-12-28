@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
 
 func TestGitHubBuildRetainsCommitCheckRuns(t *testing.T) {
@@ -77,12 +79,16 @@ type declaredRepoRunner struct {
 	t        *testing.T
 	worktree string
 	remote   string
+	err      error
 }
 
 func (r declaredRepoRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
 	r.t.Helper()
 	switch argv[1] {
 	case "remote":
+		if r.err != nil {
+			return nil, r.err
+		}
 		if r.remote != "" {
 			return []byte(r.remote + "\n"), nil
 		}
@@ -115,7 +121,7 @@ func TestGitHubRepositorySetRetainsDeclaredRoots(t *testing.T) {
 	}
 	runner := declaredRepoRunner{t: t, worktree: "worktree " + root + "\x00worktree " + other + "\x00"}
 	env := board.Env{Dir: alias, Run: runner}
-	repos, roots := (GitHub{Repos: []string{"octo-org/another"}}).repositorySet(t.Context(), env)
+	repos, roots, _ := (GitHub{Repos: []string{"octo-org/another"}}).repositorySet(t.Context(), env)
 	if want := []string{"octo-org/another", "octo-org/demo"}; !reflect.DeepEqual(repos, want) {
 		t.Fatalf("repos = %v, want %v", repos, want)
 	}
@@ -129,18 +135,31 @@ func TestGitHubRepositorySetCanonicalizesAndValidatesRemotes(t *testing.T) {
 	dir := t.TempDir()
 	for _, test := range []struct {
 		name, remote, want string
+		err                error
+		absent             bool // the project names no GitHub repository
 	}{
 		{name: "HTTPS mixed case", remote: "https://github.com/Octo-Org/Demo.git", want: "octo-org/demo"},
 		{name: "SSH mixed case", remote: "git@github.com:Octo-Org/Demo.git", want: "octo-org/demo"},
 		{name: "credentials refused", remote: "https://usr:fixture-secret-token@github.com/octo-org/demo.git"},
-		{name: "other forge refused", remote: "https://gitlab.com/octo-org/demo.git"},
+		{name: "other forge refused", remote: "https://gitlab.com/octo-org/demo.git", absent: true},
+		{name: "no origin", err: exitcode.WithExitCode(2, errors.New("git: error: No such remote 'origin'")), absent: true},
+		{name: "git failed", err: exitcode.WithExitCode(128, errors.New("git: fatal: detected dubious ownership in repository"))},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			runner := declaredRepoRunner{t: t, remote: test.remote, worktree: "worktree " + dir + "\x00"}
-			repos, roots := (GitHub{}).repositorySet(t.Context(), board.Env{Dir: dir, Run: runner})
+			runner := declaredRepoRunner{t: t, remote: test.remote, err: test.err, worktree: "worktree " + dir + "\x00"}
+			env := board.Env{Dir: dir, Run: runner}
+			repos, roots, _ := (GitHub{}).repositorySet(t.Context(), env)
 			if test.want == "" {
 				if len(repos) != 0 || len(roots) != 0 {
 					t.Fatalf("unsafe remote produced repos %v and roots %v", repos, roots)
+				}
+				if got := (GitHub{}).Read(t.Context(), env); got.Status != board.StatusUnavailable || got.HomeAbsent != test.absent {
+					t.Fatalf("GitHub source = %+v, want unavailable with absent %v", got, test.absent)
+				}
+				// The same project on a computer without gh.
+				env.LookPath = func(string) (string, error) { return "", os.ErrNotExist }
+				if ok, got := (GitHub{}).Discover(env); ok || got.HomeAbsent != test.absent {
+					t.Fatalf("GitHub source without gh = %+v, want unavailable with absent %v", got, test.absent)
 				}
 				return
 			}
