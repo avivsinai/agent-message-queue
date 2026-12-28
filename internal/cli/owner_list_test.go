@@ -151,6 +151,11 @@ func TestOwnerListReportsWhatItCannotJudge(t *testing.T) {
 		{"earlier message missing", func(payments string) {
 			writeOwnerListQuestion(t, payments, "Cannot be judged", now, func(h *format.Header) { h.Refs = []string{missing} })
 		}, 0, 1, 0},
+		{"owner reply with earlier message missing", func(payments string) {
+			writeOwnerListQuestion(t, payments, "Owner reply", now, func(h *format.Header) {
+				h.From, h.To, h.Kind, h.Refs = "user", []string{"builder"}, format.KindAnswer, []string{missing}
+			})
+		}, 0, 1, 0},
 		{"agent reply with earlier message missing", func(payments string) {
 			writeOwnerListQuestion(t, payments, "Agent reply", now, func(h *format.Header) {
 				toReviewer(h)
