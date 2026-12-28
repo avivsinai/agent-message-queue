@@ -740,44 +740,92 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 		if s.modelCostHistoryPartial {
 			composed = modelTaskCostWithPartialHistory(composed)
 		}
-		task.Cost = ModelCost{
-			Status: composed.Status, USD: composed.USD, Reason: composed.Reason, CostKind: composed.CostKind,
-			PricedRows: composed.PricedRows, AcceptedRows: composed.AcceptedRows,
-		}
+		task.Cost = modelCostFromResult(composed)
 		if (!workerIntervals.Valid || leadInvalid) && task.Cost.Status != taskcost.StatusUnavailable {
 			task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, taskcost.ReasonNotExclusive
+			task.Cost.TokenStatus = degradeModelTokenStatus(task.Cost.TokenStatus)
 		} else if task.Cost.Status != taskcost.StatusUnavailable {
 			switch {
 			case task.FinalVerdict != nil && *task.FinalVerdict == "takeover":
 				task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonTakeoverUnmeasured
+				task.Cost.TokenStatus = degradeModelTokenStatus(task.Cost.TokenStatus)
 			case workerIntervals.EndUnknown:
 				task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonEndUnknown
+				task.Cost.TokenStatus = degradeModelTokenStatus(task.Cost.TokenStatus)
 			}
-		} else if workerIntervals.EndUnknown && task.Cost.Reason == taskcost.ReasonNoRows {
-			task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonEndUnknown
+		} else {
+			if (!workerIntervals.Valid || leadInvalid) || (task.FinalVerdict != nil && *task.FinalVerdict == "takeover") || workerIntervals.EndUnknown {
+				task.Cost.TokenStatus = degradeModelTokenStatus(task.Cost.TokenStatus)
+			}
+			if workerIntervals.EndUnknown && task.Cost.Reason == taskcost.ReasonNoRows {
+				task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonEndUnknown
+			}
 		}
 	}
 }
 
+func modelCostFromResult(composed taskcost.TaskCostResult) ModelCost {
+	cost := ModelCost{
+		Status:       composed.Status,
+		USD:          composed.USD,
+		Reason:       composed.Reason,
+		CostKind:     composed.CostKind,
+		PricedRows:   composed.PricedRows,
+		AcceptedRows: composed.AcceptedRows,
+		Tokens:       composed.Tokens,
+		TokenRows:    composed.TokenRows,
+	}
+	if composed.Tokens != nil && composed.TokenStatus != "" {
+		cost.TokenStatus = composed.TokenStatus
+	}
+	if composed.DurationSeconds > 0 {
+		d := composed.DurationSeconds
+		cost.ActiveSeconds = &d
+	}
+	return cost
+}
+
+func degradeModelTokenStatus(status string) string {
+	if status == taskcost.TokenStatusOK {
+		return taskcost.TokenStatusPartial
+	}
+	return status
+}
+
 func combineModelCostIntervals(parts []taskcost.TaskCostResult) taskcost.TaskCostResult {
-	result := taskcost.TaskCostResult{Status: taskcost.StatusUnavailable}
+	result := taskcost.TaskCostResult{Status: taskcost.StatusUnavailable, TokenStatus: taskcost.TokenStatusUnavailable}
 	allOK := len(parts) > 0
+	allTokensOK := len(parts) > 0
 	var total float64
 	hasAmount := false
 	for _, part := range parts {
 		result.AcceptedRows += part.AcceptedRows
 		result.PricedRows += part.PricedRows
+		result.TokenRows += part.TokenRows
+		result.DurationSeconds += part.DurationSeconds
+		result.InFlight = result.InFlight || part.InFlight
 		result.Reason = mergeModelCostReason(result.Reason, part.Reason)
 		result.CostKind = mergeModelCostKind(result.CostKind, part.CostKind)
 		allOK = allOK && part.Status == taskcost.StatusOK
+		allTokensOK = allTokensOK && part.TokenStatus == taskcost.TokenStatusOK
+		if part.Tokens != nil {
+			result.Tokens = taskcost.AddTokenUsagePtr(result.Tokens, part.Tokens)
+		}
 		if part.USD != nil {
 			total += *part.USD
 			hasAmount = true
 		}
 	}
+	if result.Tokens != nil {
+		if allTokensOK && !result.InFlight {
+			result.TokenStatus = taskcost.TokenStatusOK
+		} else {
+			result.TokenStatus = taskcost.TokenStatusPartial
+		}
+	}
 	if hasAmount {
 		result.USD = &total
-		if allOK {
+		if allOK && !result.InFlight {
 			result.Status, result.Reason = taskcost.StatusOK, ""
 		} else {
 			result.Status = taskcost.StatusPartial
@@ -789,10 +837,11 @@ func combineModelCostIntervals(parts []taskcost.TaskCostResult) taskcost.TaskCos
 }
 
 func modelCostForSeatSpan(seat usage.RosterKey, span taskcost.Span, mapping map[usage.SessionRef]usage.RosterKey, refs []usage.SessionRef, rows map[usage.SessionRef][]edge.HistoryLine) taskcost.TaskCostResult {
-	result := taskcost.TaskCostResult{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNoRows}
+	result := taskcost.TaskCostResult{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNoRows, TokenStatus: taskcost.TokenStatusUnavailable}
 	if seat.Handle == "" || span.Start.IsZero() || !span.Start.Before(span.End) {
 		return result
 	}
+	result.DurationSeconds = span.End.Sub(span.Start).Seconds()
 	for _, ref := range refs {
 		if mapping[ref] != seat {
 			continue
@@ -803,6 +852,10 @@ func modelCostForSeatSpan(seat usage.RosterKey, span taskcost.Span, mapping map[
 		}
 		result.AcceptedRows += part.AcceptedRows
 		result.PricedRows += part.PricedRows
+		result.TokenRows += part.TokenRows
+		if part.Tokens != nil {
+			result.Tokens = taskcost.AddTokenUsagePtr(result.Tokens, part.Tokens)
+		}
 		if part.USD != nil {
 			if result.USD == nil {
 				zero := 0.0
@@ -813,8 +866,14 @@ func modelCostForSeatSpan(seat usage.RosterKey, span taskcost.Span, mapping map[
 		result.Reason = mergeModelCostReason(result.Reason, part.Reason)
 		result.CostKind = mergeModelCostKind(result.CostKind, part.CostKind)
 	}
-	if result.AcceptedRows == 0 || result.PricedRows == 0 {
+	if result.AcceptedRows == 0 {
 		result.Status = taskcost.StatusUnavailable
+		return result
+	}
+	result.TokenStatus = taskcost.TokenCoverageStatus(result.TokenRows, result.AcceptedRows)
+	if result.PricedRows == 0 {
+		result.Status = taskcost.StatusUnavailable
+		result.Reason = taskcost.ReasonUnpricedRows
 		return result
 	}
 	if result.PricedRows == result.AcceptedRows {
@@ -826,6 +885,9 @@ func modelCostForSeatSpan(seat usage.RosterKey, span taskcost.Span, mapping map[
 }
 
 func modelTaskCostWithPartialHistory(result taskcost.TaskCostResult) taskcost.TaskCostResult {
+	if result.TokenStatus == taskcost.TokenStatusOK {
+		result.TokenStatus = taskcost.TokenStatusPartial
+	}
 	if result.Status == taskcost.StatusUnavailable {
 		result.Reason = modelCostReasonHistoryPartial
 		return result

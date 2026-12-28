@@ -95,6 +95,9 @@ type OwnerItem struct {
 	Notes []Action `json:"notes,omitempty"`
 
 	signoffUnavailable bool
+	// displayedDigest is computed from the raw question before page privacy
+	// labels replace project folders. It is page-only and never serialized.
+	displayedDigest    string
 	permissionLearning bool
 	permissionRoot     string
 }

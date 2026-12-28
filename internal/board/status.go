@@ -569,21 +569,21 @@ func statusTurnRows(u *UsageView, now time.Time) []statusTurn {
 func statusSourceWords(row statusSource, disabled, absentTool, failed, stale bool, unbound string) (state, note string) {
 	switch {
 	case unbound != "":
-		return "partly read", "The board read part of this source: " + unbound + "."
+		return "Partly read", "The board read part of this source: " + unbound + "."
 	case disabled:
-		return "off", "Turned off in the board settings."
+		return "Turned off", "Turned off in the board settings."
 	case absentTool:
-		return "not set up", "Not set up. Nothing failed."
+		return "Not set up", "Not set up. Nothing failed."
 	case failed:
-		return "failed", "The board could not read this source."
+		return "Failed", "The board could not read this source."
 	case row.Partial:
-		return "partly read", "The board read part of this source."
+		return "Partly read", "The board read part of this source."
 	case stale:
-		return "out of date", "The board has not read this source recently."
+		return "Out of date", "The board has not read this source recently."
 	case row.Gap != "":
-		return "partly read", "The board did not read every record."
+		return "Partly read", "The board did not read every record."
 	default:
-		return "OK", "Read in full."
+		return "Read", "Read in full."
 	}
 }
 

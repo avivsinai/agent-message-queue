@@ -372,15 +372,19 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			}
 			add(st, ProblemSeatStalled, "", text)
 		case StationLimit:
+			limit := "its plan limit"
+			if st.Limit != nil && st.Limit.ResetsAt != nil {
+				limit += " (resets " + weekdayTime(*st.Limit.ResetsAt, now) + ")"
+			}
 			if len(st.Now) > 0 {
 				first := st.Now[0]
 				title := first
 				if card, ok := cards[first]; ok {
 					title = card.Title
 				}
-				add(st, ProblemSeatAtLimit, first, fmt.Sprintf("%s is at its plan limit and owns %d current card(s), first: %s", seat, len(st.Now), title))
+				add(st, ProblemSeatAtLimit, first, fmt.Sprintf("%s is at %s and owns %d current card(s), first: %s", seat, limit, len(st.Now), title))
 			} else if owed := len(openWorkForSeat(m, st)); owed > 0 {
-				add(st, ProblemSeatAtLimit, "", fmt.Sprintf("%s is at its plan limit and owes %d open request(s)", seat, owed))
+				add(st, ProblemSeatAtLimit, "", fmt.Sprintf("%s is at %s and owes %d open request(s)", seat, limit, owed))
 			}
 		case StationWorking:
 			hasStarted, hasReady := seatCardState(cards, st)

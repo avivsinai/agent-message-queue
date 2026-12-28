@@ -296,6 +296,215 @@ func TestDoorbellResultsRecordGuardHoldAndStaleRelease(t *testing.T) {
 	}
 }
 
+// heldByReadsHarness is a guarded seat with a 30 s stale time whose
+// terminal is read at t0 plus each offset in reads, where t0 is the start.
+func heldByReadsHarness(t *testing.T, reads func(since time.Duration) time.Duration) (h *wakeHoldHarness, t0 time.Time) {
+	t.Helper()
+	h = newWakeHoldHarness(t, wakeHoldPolicy{})
+	t0 = h.now
+	submittedAt := t0.Add(-2 * time.Second)
+	h.cfg.settings = defaultWakeSettings()
+	h.cfg.settings.inputGuard = true
+	h.cfg.settings.inputStaleFor = 30 * time.Second
+	h.cfg.inputGuard = &wakeInputGuard{
+		installation: func() string { return inputGuardProper },
+		submitTime:   func() time.Time { return submittedAt },
+		sample: func() (ttyInputState, error) {
+			return ttyInputState{hasLastRead: true, lastRead: t0.Add(reads(h.now.Sub(t0)))}, nil
+		},
+	}
+	if !h.cfg.hasCurrentSubmit() {
+		t.Fatal("submission did not arm the input sample")
+	}
+	return h, t0
+}
+
+// followDoorbell scans at each doorbell deadline until a doorbell is typed
+// or the time passes until, and returns the attempt times since t0.
+func followDoorbell(h *wakeHoldHarness, t0 time.Time, until time.Duration) (attempts []time.Duration, rang bool) {
+	h.t.Helper()
+	for h.now.Sub(t0) <= until {
+		attempts = append(attempts, h.now.Sub(t0))
+		h.scan(h.cfg)
+		if h.rings() > 0 {
+			return attempts, true
+		}
+		next := h.deadline()
+		if !next.After(h.now) {
+			h.t.Fatalf("the attempt after %v is not later (attempts at %v)", h.now.Sub(t0), attempts)
+		}
+		h.now = next
+	}
+	return attempts, false
+}
+
+// A read that is not typing, such as the focus report of a terminal tab
+// switch, held the doorbell until the next doubled step of the retry ladder:
+// 35 s after one read with a 30 s stale time, and up to 80 s late after a
+// later read. The held doorbell now retries when the last read turns stale.
+func TestHeldDoorbellRetriesWhenTheReadTurnsStale(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		reads []time.Duration
+		want  []time.Duration
+	}{
+		{"a later read", []time.Duration{0, 20 * time.Second}, []time.Duration{0, 5 * time.Second, 15 * time.Second, 30 * time.Second, 50 * time.Second}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration {
+				last := time.Duration(0)
+				for _, read := range test.reads {
+					if read <= since {
+						last = read
+					}
+				}
+				return last
+			})
+			h.send("pending", "normal")
+			attempts, rang := followDoorbell(h, t0, 5*time.Minute)
+			if !rang || !slices.Equal(attempts, test.want) {
+				t.Fatalf("attempts at %v, rang %t; want %v and the doorbell typed at the last", attempts, rang, test.want)
+			}
+		})
+	}
+}
+
+// Real typing still defers the doorbell: the terminal is read every second
+// for three minutes, then not at all. Through the real input decision and
+// retry schedule, no try types while the reads come, and the doorbell is
+// typed only when the reads have stopped for the stale time (30 s), at most
+// one first retry step (5 s) later.
+func TestRealTypingDefersTheDoorbellUntilReadsStopForTheStaleTime(t *testing.T) {
+	stop := 3 * time.Minute
+	h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration { return min(since-time.Second, stop) })
+	h.send("pending", "normal")
+	attempts, rang := followDoorbell(h, t0, 10*time.Minute)
+	stale := stop + h.cfg.settings.inputStaleFor
+	if typed := attempts[len(attempts)-1]; !rang || typed < stale || typed > stale+wakeDoorbellRetryBase {
+		t.Fatalf("attempts at %v, rang %t; want the doorbell typed from %v, when the reads have stopped for the stale time, to 5 s later", attempts, rang, stale)
+	}
+	if held := attempts[:len(attempts)-1]; len(held) < 5 || held[len(held)-1] >= stale {
+		t.Fatalf("held attempts at %v; want several while the reads come and none at or after %v", held, stale)
+	}
+}
+
+// A hook-doorbell seat releases a held doorbell after 5 minutes, also when
+// input_stale_for is shorter. The early retry uses that release time: one
+// read at 0 s keeps the retry ladder, and the doorbell is typed at 5 min,
+// not at the ladder step after it (6 min 35 s).
+func TestHookSeatRetriesAtItsFiveMinuteReleaseTime(t *testing.T) {
+	h, t0 := heldByReadsHarness(t, func(time.Duration) time.Duration { return 0 })
+	h.cfg.publishedChannel = wakeChannelHook
+	h.send("pending", "normal")
+	attempts, rang := followDoorbell(h, t0, 10*time.Minute)
+	want := []time.Duration{0, 5 * time.Second, 15 * time.Second, 35 * time.Second, 75 * time.Second, 155 * time.Second, 275 * time.Second, hookStaleReleaseTime}
+	if !rang || !slices.Equal(attempts, want) {
+		t.Fatalf("attempts at %v, rang %t; want %v and the doorbell typed at the last", attempts, rang, want)
+	}
+}
+
+// A try held by queued unread bytes is not held by a read, so it keeps the
+// retry ladder. The stale time of the read that held the try before must
+// not carry over: in the past by then, it would make every try due at once.
+func TestQueuedBytesAfterAReadHoldKeepTheRetryLadder(t *testing.T) {
+	h, t0 := heldByReadsHarness(t, func(time.Duration) time.Duration { return 0 })
+	sample := h.cfg.inputGuard.sample
+	h.cfg.inputGuard.sample = func() (ttyInputState, error) {
+		state, err := sample()
+		if h.now.Sub(t0) >= 30*time.Second {
+			state.pendingBytes = 3 // unread bytes wait in the terminal
+		}
+		return state, err
+	}
+	h.send("pending", "normal")
+	attempts, rang := followDoorbell(h, t0, 3*time.Minute)
+	if want := []time.Duration{0, 5 * time.Second, 15 * time.Second, 30 * time.Second, 70 * time.Second, 150 * time.Second}; rang || !slices.Equal(attempts, want) {
+		t.Fatalf("attempts at %v, rang %t; want %v and nothing typed", attempts, rang, want)
+	}
+}
+
+// With a short release time, the early retry still waits at least the
+// first retry step: a read every half second for a minute, with
+// input_stale_for 2 s, gives one held try every 5 s, not one per read.
+// Each try writes an attempt record.
+func TestShortStaleTimeRetriesAtMostEveryFiveSeconds(t *testing.T) {
+	h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration { return since.Truncate(500 * time.Millisecond) })
+	h.cfg.settings.inputStaleFor = 2 * time.Second
+	h.send("pending", "normal")
+	attempts, rang := followDoorbell(h, t0, time.Minute)
+	if rang || len(attempts) != 13 {
+		t.Fatalf("a minute of typing: %d tries at %v, rang %t; want 13, one every 5 s, and nothing typed", len(attempts), attempts, rang)
+	}
+	for i := 1; i < len(attempts); i++ {
+		if attempts[i]-attempts[i-1] < wakeDoorbellRetryBase {
+			t.Fatalf("tries at %v: two come less than 5 s apart", attempts)
+		}
+	}
+}
+
+// ownWritesRead makes the reader take each wake write at once: the
+// terminal's read time becomes the write's time, and own holds its offset
+// since t0.
+func ownWritesRead(h *wakeHoldHarness, t0 *time.Time, own *time.Duration) {
+	h.cfg.terminalWrite = checkedTerminalWriter(func(text string) error {
+		h.injected = append(h.injected, text)
+		*own = h.now.Sub(*t0)
+		return nil
+	})
+}
+
+// noBareEnter fails when an Enter is written with no doorbell text since
+// the Enter before it.
+func noBareEnter(t *testing.T, writes []string) {
+	t.Helper()
+	text := false
+	for _, write := range writes {
+		switch {
+		case write == "\r" && !text:
+			t.Fatalf("a bare Enter was written: %q", writes)
+		case write == "\r":
+			text = false
+		case strings.Contains(write, coopWakeDoorbell):
+			text = true
+		}
+	}
+}
+
+// With a usable terminal sample, the guard never releases a held bare
+// Enter on a timer, also when a held doorbell retries at the time a read
+// turns stale. Here the doorbell was typed, the mail stays unread, and an
+// owner read comes 25 s later. The reminder that retries when that read
+// turns stale is the full doorbell: its text and the Enter, never the Enter
+// alone. (A seat whose sample fails keeps the plain wake's Enter.)
+func TestReminderAtTheStaleTimeIsTheFullDoorbellWithAUsableSample(t *testing.T) {
+	var t0 time.Time
+	own, ownerRead := -time.Minute, 25*time.Second
+	h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration {
+		if since >= ownerRead {
+			return max(own, ownerRead)
+		}
+		return own
+	})
+	ownWritesRead(h, &t0, &own)
+	h.send("pending", "normal")
+	h.scan(h.cfg)
+	noBareEnter(t, h.injected)
+	if h.rings() != 1 {
+		t.Fatal("the first doorbell was not typed")
+	}
+	var attempts []time.Duration
+	for len(h.injected) == 0 && h.now.Sub(t0) < 5*time.Minute {
+		h.now = h.deadline()
+		attempts = append(attempts, h.now.Sub(t0))
+		h.scan(h.cfg)
+	}
+	noBareEnter(t, h.injected)
+	stale := ownerRead + h.cfg.settings.inputStaleFor
+	if attempts[len(attempts)-1] != stale || h.rings() != 1 {
+		t.Fatalf("reminder attempts at %v; want the full doorbell at %v, when the owner read turns stale", attempts, stale)
+	}
+}
+
 func TestClaudePasteSubmitStaysPlain(t *testing.T) {
 	// agent-message-queue-nkky review: only Cursor gained paste-mode submit
 	// support. Keep the established raw-only Claude Code contract explicit.

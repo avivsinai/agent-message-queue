@@ -40,6 +40,28 @@ func TestStoreBoardWriteProofShape(t *testing.T) {
 	}
 }
 
+// Bead agent-message-queue-e4lw.1 review finding: decision recording must recheck authorization inside state.lock.
+func TestStoreBoardWritePostLockClock(t *testing.T) {
+	store, key, question := setupLocalWriteQuestion(t, "local-write-post-lock")
+	decision := localWriteDecision(key, "board", &question)
+	before := stateBytes(t, store)
+	expired := errors.New("expired after lock wait")
+	if err := store.Record(decision, func() (time.Time, error) { return time.Time{}, expired }); !errors.Is(err, expired) {
+		t.Fatalf("post-lock refusal = %v", err)
+	}
+	if after := stateBytes(t, store); !bytes.Equal(before, after) {
+		t.Fatal("post-lock refusal changed state")
+	}
+	fresh := question.PublishedAt.Add(3 * time.Second)
+	if err := store.Record(decision, func() (time.Time, error) { return fresh, nil }); err != nil {
+		t.Fatal(err)
+	}
+	seen, ok, err := store.Seen(key)
+	if err != nil || !ok || !seen.At.Equal(fresh) {
+		t.Fatalf("post-lock decision time = %s, want %s (%t, %v)", seen.At, fresh, ok, err)
+	}
+}
+
 func TestStoreTerminalWriteProofRefused(t *testing.T) {
 	t.Run("record", func(t *testing.T) {
 		store, key, question := setupLocalWriteQuestion(t, "local-write-terminal-record")

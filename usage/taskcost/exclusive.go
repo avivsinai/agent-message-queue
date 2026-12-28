@@ -198,16 +198,104 @@ func contestedSpans(refs []taskIntervalRef) []Span {
 	return contested
 }
 
+// OpenInterval reports a task's currently open working span [Start, now)
+// and whether the seat was exclusive on that span through now.
+type OpenInterval struct {
+	Span      Span
+	Exclusive bool
+	Valid     bool
+}
+
+// OpenIntervalsByTask derives the open [start, now) working span for every
+// task still open at now on one seat, along with whether the seat was
+// exclusive on that span through now. Events after now are ignored so a
+// caller's observation clock bounds the sweep.
+func OpenIntervalsByTask(seatTasks []TaskEvent, now time.Time) map[string]OpenInterval {
+	if now.IsZero() {
+		return nil
+	}
+	bounded := make([]TaskEvent, 0, len(seatTasks))
+	globalValid := true
+	invalidTask := map[string]bool{}
+	for _, event := range seatTasks {
+		if event.ID == "" {
+			globalValid = false
+			continue
+		}
+		if event.At.IsZero() {
+			invalidTask[event.ID] = true
+			continue
+		}
+		if event.At.After(now) {
+			continue
+		}
+		bounded = append(bounded, event)
+	}
+	sort.SliceStable(bounded, func(i, j int) bool {
+		if bounded[i].At.Equal(bounded[j].At) {
+			return taskEventCloses(bounded[i]) && !taskEventCloses(bounded[j])
+		}
+		return bounded[i].At.Before(bounded[j].At)
+	})
+	open := map[string]time.Time{}
+	var refs []taskIntervalRef
+	for _, event := range bounded {
+		if !taskEventCloses(event) {
+			if _, found := open[event.ID]; !found {
+				open[event.ID] = event.At
+			}
+			continue
+		}
+		start, found := open[event.ID]
+		if !found || !start.Before(event.At) {
+			invalidTask[event.ID] = true
+			continue
+		}
+		refs = append(refs, taskIntervalRef{taskID: event.ID, span: Span{Start: start, End: event.At}})
+		delete(open, event.ID)
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	openRefs := make([]taskIntervalRef, 0, len(open))
+	for id, start := range open {
+		if !start.Before(now) {
+			continue
+		}
+		ref := taskIntervalRef{taskID: id, index: -1, span: Span{Start: start, End: now}}
+		refs = append(refs, ref)
+		openRefs = append(openRefs, ref)
+	}
+	if len(openRefs) == 0 {
+		return nil
+	}
+	contested := contestedSpans(refs)
+	out := make(map[string]OpenInterval, len(openRefs))
+	for _, ref := range openRefs {
+		i := sort.Search(len(contested), func(i int) bool {
+			return contested[i].End.IsZero() || ref.span.Start.Before(contested[i].End)
+		})
+		overlapped := i < len(contested) && spansOverlap(ref.span, contested[i])
+		valid := globalValid && !invalidTask[ref.taskID]
+		out[ref.taskID] = OpenInterval{
+			Span:      ref.span,
+			Exclusive: valid && !overlapped,
+			Valid:     valid,
+		}
+	}
+	return out
+}
+
 func taskEventCloses(event TaskEvent) bool {
 	return event.Delivered || event.Closed
 }
 
 func spansOverlap(a, b Span) bool {
-	if !a.Start.Before(b.Start) && !b.Start.Before(a.Start) {
-		return true
-	}
-	if !b.Start.Before(a.End) {
+	if !a.End.IsZero() && !b.Start.Before(a.End) {
 		return false
 	}
-	return b.End.IsZero() || a.Start.Before(b.End)
+	if !b.End.IsZero() && !a.Start.Before(b.End) {
+		return false
+	}
+	return true
 }

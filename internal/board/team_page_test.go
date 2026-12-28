@@ -223,6 +223,20 @@ func TestTeamMessageBoxStartsAt220Pixels(t *testing.T) {
 	}
 }
 
+// The team chip sat above the centre of the team name: the shared chip
+// rule's align-self: flex-start won over the title's centring. In an agent
+// row it put the chip at the left of a side column that aligns its items to
+// the right.
+func TestTeamChipsFollowTheirRowAlignment(t *testing.T) {
+	css := assetText(t, "team.css")
+	if got := cssRuleDeclarations(css, ".team-title .org-chip"); got["align-self"] != "center" {
+		t.Errorf("the team title chip sets %v, want align-self center", got)
+	}
+	if got := cssRuleDeclarations(css, ".team-agent-side .org-chip"); got["align-self"] != "flex-end" {
+		t.Errorf("the agent row chip sets %v, want align-self flex-end", got)
+	}
+}
+
 func TestTeamConversationUsesReferenceEmptyText(t *testing.T) {
 	model := Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{{ID: "team/alpha", Name: "alpha", Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}}}}}}
 	var out strings.Builder

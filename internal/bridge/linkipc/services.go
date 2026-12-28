@@ -39,25 +39,74 @@ func (e *TransportIDConflict) Error() string {
 	return fmt.Sprintf("the transport ID is already linked to %s", e.Host)
 }
 
-// EditServices reads the private map and returns the validated replacement
-// for one host. The caller owns the map lock through atomic replacement.
-// A nil body means that the operation made no change.
-func EditServices(b Binding, enable bool) (name string, body []byte, err error) {
+type pairFile struct {
+	Version int         `json:"version"`
+	Pairs   []pairEntry `json:"pairs"`
+}
+
+func readPairs() (pairFile, error) {
+	file := pairFile{Version: bindingFormat, Pairs: []pairEntry{}}
 	data, err := ReadPrivate(bindingsName, maxBindings)
 	if err != nil {
-		return "", nil, bindingsError(err)
+		return file, bindingsError(err)
 	}
-	file := struct {
-		Version int         `json:"version"`
-		Pairs   []pairEntry `json:"pairs"`
-	}{Version: bindingFormat, Pairs: []pairEntry{}}
 	if data != nil {
 		if _, err := ParseBindings(data); err != nil {
-			return "", nil, bindingsError(err)
+			return file, bindingsError(err)
 		}
 		if err := json.Unmarshal(data, &file); err != nil {
-			return "", nil, err
+			return file, err
 		}
+	}
+	return file, nil
+}
+
+func (f pairFile) encode() (name string, body []byte, err error) {
+	data, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return "", nil, err
+	}
+	data = append(data, '\n')
+	if len(data) > maxBindings {
+		return "", nil, errors.New("link bindings exceed the size limit")
+	}
+	if _, err = ParseBindings(data); err != nil {
+		return "", nil, err
+	}
+	return bindingsName, data, nil
+}
+
+// RefreshRootID returns the private map with the identity that the queue
+// at root has now. A mount can give its volume another device number, and
+// the companion finds the service socket of a queue by the recorded token.
+// The adapter decides with same whether a recorded root is still that
+// queue. The caller owns the map lock. A nil body means that nothing changed.
+func RefreshRootID(root, live string, same func(root, id string) bool) (name string, body []byte, err error) {
+	file, err := readPairs()
+	if err != nil {
+		return "", nil, err
+	}
+	changed := false
+	for i := range file.Pairs {
+		p := &file.Pairs[i]
+		if p.Root == root && p.RootID != live && same(p.Root, p.RootID) {
+			p.RootID, changed = live, true
+		}
+	}
+	if !changed {
+		return "", nil, nil
+	}
+	return file.encode()
+}
+
+// EditServices reads the private map and returns the validated replacement
+// for one host. The adapter decides with same whether a recorded root is the
+// queue of b, also after a move. The caller owns the map lock through atomic
+// replacement. A nil body means that the operation made no change.
+func EditServices(b Binding, enable bool, same func(root, id string) bool) (name string, body []byte, err error) {
+	file, err := readPairs()
+	if err != nil {
+		return "", nil, err
 	}
 	if enable {
 		for _, p := range file.Pairs {
@@ -70,7 +119,7 @@ func EditServices(b Binding, enable bool) (name string, body []byte, err error) 
 	if pos < 0 {
 		// A move can leave only the old path. Never take a binding from
 		// another physical queue just because it uses the same alias.
-		pos = slices.IndexFunc(file.Pairs, func(p pairEntry) bool { return p.RootID == b.RootID && p.Host == b.Host })
+		pos = slices.IndexFunc(file.Pairs, func(p pairEntry) bool { return p.Host == b.Host && same(p.Root, p.RootID) })
 	}
 	if pos < 0 {
 		if !enable {
@@ -95,7 +144,7 @@ func EditServices(b Binding, enable bool) (name string, body []byte, err error) 
 	}
 	// Recreating a queue cannot silently transfer trust to its new
 	// identity. Explicit removal at the same path must still work.
-	if enable && (p.RootID != b.RootID || p.TransportID != b.TransportID || p.Pairing != b.Pairing || p.Scope != b.Scope) {
+	if enable && (!same(p.Root, p.RootID) || p.TransportID != b.TransportID || p.Pairing != b.Pairing || p.Scope != b.Scope) {
 		return "", nil, ErrBindingConflict
 	}
 	before := len(p.Services)
@@ -114,16 +163,5 @@ func EditServices(b Binding, enable bool) (name string, body []byte, err error) 
 	if len(p.Services) == 0 {
 		file.Pairs = slices.Delete(file.Pairs, pos, pos+1)
 	}
-	data, err = json.MarshalIndent(file, "", "  ")
-	if err != nil {
-		return "", nil, err
-	}
-	data = append(data, '\n')
-	if len(data) > maxBindings {
-		return "", nil, errors.New("link bindings exceed the size limit")
-	}
-	if _, err = ParseBindings(data); err != nil {
-		return "", nil, err
-	}
-	return bindingsName, data, nil
+	return file.encode()
 }

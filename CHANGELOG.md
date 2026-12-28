@@ -8,6 +8,46 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.306.1](https://github.com/avivsinai/agent-message-queue/compare/v0.306.0...v0.306.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **wake:** retry a held doorbell when the read that held it turns stale ([#3067](https://github.com/avivsinai/agent-message-queue/issues/3067)) ([30c5a66](https://github.com/avivsinai/agent-message-queue/commit/30c5a66b810e2ddbf4317d86f75ba5e9fb911c3d))
+
+## [0.306.0](https://github.com/avivsinai/agent-message-queue/compare/v0.305.0...v0.306.0) (2026-12-28)
+
+
+### Features
+
+* **board:** order the Inbox team filters by waiting count ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** send a signed answer at once ([#3063](https://github.com/avivsinai/agent-message-queue/issues/3063)) ([4b7acb8](https://github.com/avivsinai/agent-message-queue/commit/4b7acb81abd1da91b48879cd4254d5cbb6b443b1))
+
+
+### Bug Fixes
+
+* **board:** centre the state chip next to the team name ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** one style for the Sources state words, grey when turned off ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** refuse a signature on a question that changed after display ([#3070](https://github.com/avivsinai/agent-message-queue/issues/3070)) ([6724283](https://github.com/avivsinai/agent-message-queue/commit/67242838dca4ba4d14e5667c84552d7b4943aa61))
+
+## [0.305.0](https://github.com/avivsinai/agent-message-queue/compare/v0.304.0...v0.305.0) (2026-12-28)
+
+
+### Features
+
+* **board:** serve the page on one private HTTPS proxy origin ([#3025](https://github.com/avivsinai/agent-message-queue/issues/3025)) ([55d67cd](https://github.com/avivsinai/agent-message-queue/commit/55d67cd90915cd966a4030a8ade87c4f265306c0))
+* **setup:** amq setup --coordinator declares the coordinator seat and its role ([#3053](https://github.com/avivsinai/agent-message-queue/issues/3053)) ([af29a1d](https://github.com/avivsinai/agent-message-queue/commit/af29a1dabcc5797fffce29ce3b9a0209b1e870fc))
+* **zap:** add disposable two-computer move demo ([#3060](https://github.com/avivsinai/agent-message-queue/issues/3060)) ([dbc8f6e](https://github.com/avivsinai/agent-message-queue/commit/dbc8f6eeb87b0708eb2681bc6e52691a62744dfc))
+
+
+### Bug Fixes
+
+* **cli:** deliver an owner's answer when the thread holds unrelated messages ([#3068](https://github.com/avivsinai/agent-message-queue/issues/3068)) ([94eb8ad](https://github.com/avivsinai/agent-message-queue/commit/94eb8ad0dd57867faf47a9dcf3da4ef9d3a05c7e))
+* **cli:** make printed recovery commands pasteable ([#3057](https://github.com/avivsinai/agent-message-queue/issues/3057)) ([f6358cc](https://github.com/avivsinai/agent-message-queue/commit/f6358cc009bab5eb299a78f2940ecafb3ee1a4e9))
+* **cli:** prevent duplicate owner decision replies ([#3061](https://github.com/avivsinai/agent-message-queue/issues/3061)) ([bb1a3d5](https://github.com/avivsinai/agent-message-queue/commit/bb1a3d5dddb00dbdaff99c3180700c0212292716))
+* **gate:** say true things about auto mode, Codex and a second run ([#3054](https://github.com/avivsinai/agent-message-queue/issues/3054)) ([351e3e7](https://github.com/avivsinai/agent-message-queue/commit/351e3e76017a255170c11f85bf4dd2ed38f054bd))
+* **setup:** resolve declared Pi executable alias in preview authority ([#3056](https://github.com/avivsinai/agent-message-queue/issues/3056)) ([be04290](https://github.com/avivsinai/agent-message-queue/commit/be04290d762e01396c07a64027df71e0dfc56ea0))
+
 ## [0.304.0](https://github.com/avivsinai/agent-message-queue/compare/v0.303.0...v0.304.0) (2026-12-28)
 
 

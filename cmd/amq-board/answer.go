@@ -262,6 +262,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 				return refuse("the question or its options changed after the passkey challenge")
 			}
 		} else if signedDigest != "" || signedCredential != "" {
+			if _, _, err := q.Select(model.Inbox); errors.Is(err, board.ErrQuestionClosed) {
+				return refuseErr(err)
+			}
 			return refuse("passkey proof does not match an ordinary answer")
 		}
 	}
