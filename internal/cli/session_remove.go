@@ -87,7 +87,13 @@ func sessionRemoveRefuse(code int, reason, format string, args ...any) error {
 // sessionRemoveUnreadRemedy names the roots, because the caller can select the
 // base with --root from any folder.
 func sessionRemoveUnreadRemedy(root, base, handle, name string) string {
-	return fmt.Sprintf("Run %s before you run %s again.", wakeDrainRemedy(root, handle), newWakeRemedy("amq", "session", "remove", "--root", base, name))
+	return fmt.Sprintf("Run %s before you run %s again.", wakeDrainRemedy(root, handle), sessionRemoveCommand(base, name))
+}
+
+// sessionRemoveCommand names the base root: another project can have a session
+// of the same name. Let no punctuation touch it in a text.
+func sessionRemoveCommand(base, name string, flags ...string) wakeRemedyArgv {
+	return append(newWakeRemedy("amq", "session", "remove", "--root", base, name), flags...)
 }
 
 type sessionRemoveRequestPlan struct {
@@ -259,10 +265,10 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 	defer func() {
 		var refusal *sessionRemoveRefusal
 		if errors.As(err, &refusal) && !result.archived && slices.ContainsFunc(result.Withdrawals, func(w threadSettleEntryJSON) bool { return w.MessageID != "" }) {
-			refusal.remedy += " The published withdrawals stay; a retry does not publish them again."
+			refusal.remedy = "The published withdrawals stay; a retry does not publish them again. " + refusal.remedy // a remedy can end with a command
 		}
 	}()
-	if err := withdrawSessionRemoveRequests(result, child.Base(), name, requestPlan, requestRoots); err != nil {
+	if err := withdrawSessionRemoveRequests(result, child.Base(), base, name, requestPlan, requestRoots); err != nil {
 		return err
 	}
 	if result.DryRun {
@@ -290,7 +296,7 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 		return err
 	}
 	if requestPlan.count != 0 {
-		return sessionRemoveRefuse(ExitActionRequired, "session_changed", "Session %q gained a request during removal. Withdraw it, then retry amq session remove %s.", name, name)
+		return sessionRemoveRefuse(ExitActionRequired, "session_changed", "Session %q gained a request during removal. Withdraw it, then run %s again.", name, sessionRemoveCommand(base, name))
 	}
 	if err := child.VerifyBase(); err != nil {
 		return sessionRemoveRefuse(ExitActionRequired, "session_changed", "Session %q changed before archive: %v", name, err)
@@ -318,13 +324,13 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 	if err := baseRoot.SyncDirChain(filepath.Dir(archiveRel)); err != nil {
 		remedy := fmt.Sprintf("Session %q is archived at %s, but directory sync failed: %v", name, result.ArchivePath, err)
 		if declaration.State == "open" {
-			remedy += " " + closeTeamRecordRemedy(declaration) + "."
+			remedy += " " + closeTeamRecordRemedy(base, declaration) + "."
 		}
 		return sessionRemoveRefuse(ExitActionRequired, "archive_sync_failed", "%s", remedy)
 	}
 	if declaration.State == "open" {
 		if _, err := team.CloseRemovedRecord(base, name); err != nil {
-			return sessionRemoveRefuse(ExitActionRequired, "team_record_close_failed", "Session %q is archived at %s. %s (%v)", name, result.ArchivePath, closeTeamRecordRemedy(declaration), err)
+			return sessionRemoveRefuse(ExitActionRequired, "team_record_close_failed", "Session %q is archived at %s. %s. (%v)", name, result.ArchivePath, closeTeamRecordRemedy(base, declaration), err)
 		}
 		result.TeamRecord = "closed"
 	}
@@ -358,19 +364,19 @@ func routeValidateRemovedSession(root string) error {
 
 func sessionRemoveManagedLayoutGuard(root *fsq.DeliveryRoot, name string) error {
 	if _, err := launch.LoadBinding(root); err == nil {
-		return sessionRemoveRefuse(ExitActionRequired, "managed_layout", "Session %q has a managed layout. Run amq launch close --session %s --stop, then retry.", name, name)
+		return sessionRemoveRefuse(ExitActionRequired, "managed_layout", "Session %q has a managed layout. Run %s and then retry.", name, newWakeRemedy("amq", "launch", "close", "--root", root.Base(), "--stop"))
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return sessionRemoveRefuse(ExitActionRequired, "launch_state_unresolved", "Inspect the managed launch binding for session %q: %v", name, err)
 	}
 	if _, err := launch.LoadJournal(root); err == nil {
-		return sessionRemoveRefuse(ExitActionRequired, "managed_layout", "Session %q has a managed launch journal. Run amq launch close --session %s --stop, then retry.", name, name)
+		return sessionRemoveRefuse(ExitActionRequired, "managed_layout", "Session %q has a managed launch journal. Run %s and then retry.", name, newWakeRemedy("amq", "launch", "close", "--root", root.Base(), "--stop"))
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return sessionRemoveRefuse(ExitActionRequired, "launch_state_unresolved", "Inspect the managed launch journal for session %q: %v", name, err)
 	}
 	return nil
 }
 
-func planSessionRemoveRequestsAcross(roots []thread.ScanRoot, name string) (sessionRemoveRequestPlan, error) {
+func planSessionRemoveRequestsAcross(roots []thread.ScanRoot, base, name string) (sessionRemoveRequestPlan, error) {
 	scan, reduced, err := thread.ScanObligations(roots, time.Time{}, func(path string, err error) error {
 		return fmt.Errorf("read request evidence %s: %w", path, err)
 	})
@@ -378,7 +384,7 @@ func planSessionRemoveRequestsAcross(roots []thread.ScanRoot, name string) (sess
 		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Read requests for session %q: %v", name, err)
 	}
 	if err := sessionRemoveUndecidedHistory(roots, scan, reduced, name); err != nil {
-		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Session %q has request history that cannot be decided: %v. Restore the missing message when a session archive holds it, or move that file out of the queue when it needs no more work, then run amq session remove %s again.", name, err, name)
+		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Session %q has request history that cannot be decided: %v. Restore the missing message when a session archive holds it, or move that file out of the queue when it needs no more work, then run %s again.", name, err, sessionRemoveCommand(base, name))
 	}
 	for _, routed := range reduced.OutboundOpeners {
 		if routed.Session == name && !routed.Closed {
@@ -506,7 +512,7 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 				(identityErr == nil && observedErr == nil && identity.Harness == record.Harness && !observed.After(entry.RecordedAt.Add(time.Second)))
 			evidence.process(record.Holder, "exec_record", proves)
 			if launch.RunsUnderProcess(record.Holder) {
-				return nil, sessionRemoveRefuse(ExitContextMismatch, "caller_in_target_session", "Run amq session remove from outside seat %s.", handle)
+				return nil, sessionRemoveRefuse(ExitContextMismatch, "caller_in_target_session", "Run %s from outside seat %s.", sessionRemoveCommand(base, name), handle)
 			}
 		}
 		wake := inspectWakeLock(root, handle)
@@ -584,7 +590,7 @@ func sessionRemoveSeatUsed(root, handle string) (bool, error) {
 	return false, nil
 }
 
-func checkSessionRemoveSeatConfirmation(result *sessionRemoveResult, raw, name string) error {
+func checkSessionRemoveSeatConfirmation(result *sessionRemoveResult, raw, base, name string) error {
 	confirmed := map[string]bool{}
 	if raw != "" {
 		for _, handle := range strings.Split(raw, ",") {
@@ -601,14 +607,14 @@ func checkSessionRemoveSeatConfirmation(result *sessionRemoveResult, raw, name s
 		seat := &result.Seats[i]
 		if seat.State == "live" {
 			if blocked == nil {
-				blocked = seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_live", "Seat %s is live (%s). Exit it in its terminal, then run amq session remove %s again.", seat.Handle, seat.Evidence, name), seat.Handle)
+				blocked = seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_live", "Seat %s is live (%s). Exit it in its terminal, then run %s again.", seat.Handle, seat.Evidence, sessionRemoveCommand(base, name)), seat.Handle)
 			}
 			continue
 		}
 		if confirmed[seat.Handle] {
 			if seat.State != "unknown" {
 				if blocked == nil {
-					blocked = seatErr(sessionRemoveRefuse(ExitActionRequired, "session_changed", "Seat %s is %s, not unknown; owner confirmation is no longer valid. Retry amq session remove %s without it.", seat.Handle, seat.State, name), seat.Handle)
+					blocked = seatErr(sessionRemoveRefuse(ExitActionRequired, "session_changed", "Seat %s is %s, not unknown; owner confirmation is no longer valid. Run %s again without it.", seat.Handle, seat.State, sessionRemoveCommand(base, name)), seat.Handle)
 				}
 				continue
 			}
@@ -623,7 +629,7 @@ func checkSessionRemoveSeatConfirmation(result *sessionRemoveResult, raw, name s
 		return blocked
 	}
 	if len(missing) != 0 && !result.DryRun {
-		return seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_exit_unconfirmed", "Seat exit is unproven. Confirm the named seats with: amq session remove %s --confirm-exited %s", name, strings.Join(missing, ",")), missing[0])
+		return seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_exit_unconfirmed", "Seat exit is unproven. Confirm the named seats with: %s", sessionRemoveCommand(base, name, "--confirm-exited", strings.Join(missing, ","))), missing[0])
 	}
 	return nil
 }
@@ -693,7 +699,7 @@ func sessionRemoveUndecidedHistory(roots []thread.ScanRoot, scan thread.ScanResu
 		}
 		o := e.Occurrences[max(0, slices.IndexFunc(e.Occurrences, func(o thread.Occurrence) bool { return o.Session == name }))]
 		if i := slices.IndexFunc(roots, func(r thread.ScanRoot) bool { return r.Session == o.Session }); i >= 0 {
-			return ", file " + o.Path + ". Inspect it with: amq thread open --root " + shellQuoteArg(roots[i].Root) + " --max-age 0"
+			return ", file " + o.Path + ". Run " + newWakeRemedy("amq", "thread", "open", "--root", roots[i].Root, "--max-age", "0").String() + " to inspect it"
 		}
 		return ", file " + o.Path
 	}
@@ -750,7 +756,7 @@ func sessionRemoveUnread(root, handle, name string) ([]sessionRemoveMail, error)
 	return unread, nil
 }
 
-func withdrawSessionRemoveRequests(result *sessionRemoveResult, root, name string, plan sessionRemoveRequestPlan, roots []thread.ScanRoot) error {
+func withdrawSessionRemoveRequests(result *sessionRemoveResult, root, base, name string, plan sessionRemoveRequestPlan, roots []thread.ScanRoot) error {
 	for _, owner := range plan.owners {
 		args := []string{"--root", root, "--me", reservedHumanHandle, "--owed-by", owner, "--all-requesters", "--older-than", "0", "--reason", fmt.Sprintf("removal of session %s started", name)}
 		if result.DryRun {
@@ -762,19 +768,19 @@ func withdrawSessionRemoveRequests(result *sessionRemoveResult, root, name strin
 		if err := runThreadSettleWithOptions(args, threadSettleOptions{scanAll: true, collect: &settled}); err != nil {
 			result.Withdrawals = append(result.Withdrawals, settled.Settled...)
 			result.Withdrawals = append(result.Withdrawals, settled.Failed...)
-			return sessionRemoveRefuse(ExitActionRequired, "withdrawal_failed", "Session %q was not archived. Withdraw requests owed to %s: %v. Fix that, then run amq session remove %s again.", name, owner, err, name)
+			return sessionRemoveRefuse(ExitActionRequired, "withdrawal_failed", "Session %q was not archived. Withdraw requests owed to %s: %v. Fix that, then run %s again.", name, owner, err, sessionRemoveCommand(base, name))
 		}
 		result.Withdrawals = append(result.Withdrawals, settled.Settled...)
 	}
 	if result.DryRun {
 		return nil
 	}
-	verify, err := planSessionRemoveRequestsAcross(roots, name)
+	verify, err := planSessionRemoveRequestsAcross(roots, base, name)
 	if err != nil {
 		return err
 	}
 	if verify.count != 0 {
-		return sessionRemoveRefuse(ExitActionRequired, "withdrawal_incomplete", "Session %q was not archived: %d local requests remain open. Run amq session remove %s again.", name, verify.count, name)
+		return sessionRemoveRefuse(ExitActionRequired, "withdrawal_incomplete", "Session %q was not archived: %d local requests remain open. Run %s again.", name, verify.count, sessionRemoveCommand(base, name))
 	}
 	return nil
 }
@@ -783,13 +789,13 @@ func planSessionRemoveLifecycle(result *sessionRemoveResult, child *fsq.Delivery
 	if err = sessionRemoveManagedLayoutGuard(child, name); err != nil {
 		return
 	}
-	if err = checkSessionRemoveCompanions(child.Base(), name); err != nil {
+	if err = checkSessionRemoveCompanions(child.Base(), base, name); err != nil {
 		return
 	}
 	if roots, err = canonicalSessionRoots(base); err != nil {
 		return
 	}
-	if plan, err = planSessionRemoveRequestsAcross(roots, name); err != nil {
+	if plan, err = planSessionRemoveRequestsAcross(roots, base, name); err != nil {
 		return
 	}
 	targets, err := planSessionRemoveSeats(child.Base(), base, name)
@@ -797,7 +803,7 @@ func planSessionRemoveLifecycle(result *sessionRemoveResult, child *fsq.Delivery
 		return
 	}
 	result.Seats = targets
-	err = checkSessionRemoveSeatConfirmation(result, confirm, name)
+	err = checkSessionRemoveSeatConfirmation(result, confirm, base, name)
 	return plan, roots, err
 }
 
@@ -819,7 +825,7 @@ func countSessionRemoveRetained(root *fsq.DeliveryRoot) (deadLetters, armed int,
 	return deadLetters, armed, nil
 }
 
-func checkSessionRemoveCompanions(root, name string) error {
+func checkSessionRemoveCompanions(root, base, name string) error {
 	paths := []struct{ path, label string }{
 		{filepath.Join("extensions", "remote", "v1", "owner.lock"), "amq-remote"},
 		{filepath.Join("bridge", "up.pid"), "amq-bridge up"},
@@ -835,7 +841,7 @@ func checkSessionRemoveCompanions(root, name string) error {
 			return sessionRemoveRefuse(ExitActionRequired, "companion_unverified", "Probe companion lock %s: %v", companion.path, err)
 		}
 		if active {
-			return sessionRemoveRefuse(ExitActionRequired, "companion_live", "%s holds %s. Stop that companion (Ctrl-C or its service manager), then retry amq session remove %s.", companion.label, companion.path, name)
+			return sessionRemoveRefuse(ExitActionRequired, "companion_live", "%s holds %s. Stop that companion (Ctrl-C or its service manager), then run %s again.", companion.label, companion.path, sessionRemoveCommand(base, name))
 		}
 	}
 	wake := inspectWakeLock(root, reservedHumanHandle)
@@ -859,11 +865,11 @@ func checkSessionRemoveCompanions(root, name string) error {
 // closeTeamRecordRemedy names the command that closes the record after the
 // archive rename. The removal closes the record of an archived session when it
 // runs again; amq team close accepts only a declared team.
-func closeTeamRecordRemedy(record team.Record) string {
+func closeTeamRecordRemedy(base string, record team.Record) string {
 	if record.Origin == team.OriginDeclared {
-		return "Close its declaration with: amq team close " + record.Session
+		return fmt.Sprintf("Run %s to close its declaration", newWakeRemedy("amq", "team", "close", "--root", base, record.Session))
 	}
-	return "Close its team record with: amq session remove " + record.Session
+	return fmt.Sprintf("Run %s to close its team record", sessionRemoveCommand(base, record.Session))
 }
 
 func recoverSessionRemove(result *sessionRemoveResult, baseRoot *fsq.DeliveryRoot, base, name string) error {
@@ -913,7 +919,7 @@ func recoverSessionRemove(result *sessionRemoveResult, baseRoot *fsq.DeliveryRoo
 		result.TeamRecord = "would_close"
 	} else {
 		if _, err := team.CloseRemovedRecord(base, name); err != nil {
-			return sessionRemoveRefuse(ExitActionRequired, "team_record_close_failed", "Session %q is archived at %s. %s (%v)", name, result.ArchivePath, closeTeamRecordRemedy(declaration), err)
+			return sessionRemoveRefuse(ExitActionRequired, "team_record_close_failed", "Session %q is archived at %s. %s. (%v)", name, result.ArchivePath, closeTeamRecordRemedy(base, declaration), err)
 		}
 		result.TeamRecord = "closed"
 	}

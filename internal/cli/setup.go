@@ -24,6 +24,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/route"
@@ -697,10 +698,16 @@ func (state setupState) preview() (setupPreview, error) {
 		}
 		provider := authorityAgents[i].Adapter
 		if provider == "" {
-			var err error
-			provider, err = launch.ManagedProvider(authorityAgents[i].Command[0])
+			provider = authorityAgents[i].Command[0]
+		}
+		if launch.HarnessForProvider(provider) == harness.Other {
+			resolved, err := launch.ManagedProvider(provider)
 			if err != nil {
 				return setupPreview{}, ActionRequiredError("authority for %s: %v", authorityAgents[i].Handle, err)
+			}
+			if resolved != "" {
+				authorityAgents[i].Adapter = resolved
+				provider = resolved
 			}
 		}
 		if _, _, err := launch.PartitionStaticProviderArgs(provider, authorityAgents[i].Command[1:]); err != nil {

@@ -1440,6 +1440,8 @@ Usage:
 
 Verify AMQ installation and configuration.
 
+To prove a move between two computers with a disposable project, run: amq-zap demo USER@HOST
+
 Checks:
   - Binary location
   - .amqrc configuration
