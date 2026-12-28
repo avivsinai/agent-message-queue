@@ -90,14 +90,19 @@ When the Stop hook lets the main agent stop, it also reminds the agent once
 of each request it still owes, by the same rule as
 `amq thread open --owed-by <me>`, when the agent read the request and sent
 nothing on its thread this turn. A turn starts at the previous turn end that
-the hook recorded. A message of any kind counts, so one status line ends
-the reminder for a request the agent still works on or will not do. The
-reminder names the command:
-`amq reply --id <id> --kind status --notify passive --body "<one line>"`. The agent's own open request on that thread also counts. The
-hook lists up to 3 requests, then "and N more" with the listing command, and
-marks every listed or counted request as reminded. It reminds nobody on an
-attended seat, after 5 blocks in one chain, with no recorded turn end yet, or
-when the scan takes over 500 ms, fails, or the reminder cannot be recorded.
+the hook recorded in `.stop-owed-state.json`. A message of any kind on the
+thread, a status line too, skips the request at this turn end only. The
+agent's own open request back to the requester, on that thread, also skips it
+when it refers to the request or came after it. The reminder gives the reply
+that closes each named request, as `amq drain` prints it, and a status
+command: `amq reply --id <id> --kind status --notify passive --body "<one line>"`.
+The hook names up to 3 requests, then "and N more" with the listing command,
+and marks every named or counted request as reminded, so it does not remind
+of it again while that record lasts. It reminds nobody on an attended seat,
+at a subagent stop, while the mailbox is in recovery, while mail that the
+hook announced is still unread, after 5 blocks in one chain, with no recorded
+turn end yet, or when the scan takes over 500 ms, fails, or the reminder
+cannot be recorded.
 
 At startup, a wake prepares a missing mailbox, resumes interrupted preparation,
 and publishes its complete inbox last unless a sender creates the inbox first.

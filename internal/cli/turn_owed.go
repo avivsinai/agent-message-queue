@@ -20,8 +20,7 @@ type owedRequest struct {
 	DueKind   string     `json:"due_kind,omitempty"`
 }
 
-// owedReduction reduces the same retained obligation history as thread open,
-// for turnOwed and the Stop hook's reminder.
+// owedReduction reduces the same retained obligation history as thread open.
 func owedReduction(root *fsq.DeliveryRoot, me, session string, now time.Time) (thread.ScanResult, *thread.Reduction, error) {
 	scope := thread.ScanRoot{Root: root.Base(), Session: session}
 	cutoff := now.UTC().Add(-thread.DefaultObligationMaxAge)

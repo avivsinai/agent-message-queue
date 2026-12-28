@@ -161,26 +161,22 @@ func coopHookContext() (root, me, session string, err error) {
 	return root, me, pin.Session, nil
 }
 
-func coopHookOwed(root, me, session string, now time.Time) (owed []owedRequest, err error) {
-	err = withCoopHookRoot(root, func(r *fsq.DeliveryRoot) error {
-		owed, err = turnOwed(r, me, session, now)
-		return err
-	})
-	return owed, err
-}
-
-// withCoopHookRoot opens root for one read by a hook.
-func withCoopHookRoot(root string, read func(*fsq.DeliveryRoot) error) error {
-	id, err := fsq.SnapshotDeliveryRoot(root)
+func coopHookOwed(root, me, session string, now time.Time) ([]owedRequest, error) {
+	r, err := openCoopHookRoot(root)
 	if err != nil {
-		return err
-	}
-	r, err := fsq.OpenDeliveryRoot(root, id)
-	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = r.Close() }()
-	return read(r)
+	return turnOwed(r, me, session, now)
+}
+
+// openCoopHookRoot opens root for one read by a hook.
+func openCoopHookRoot(root string) (*fsq.DeliveryRoot, error) {
+	id, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	return fsq.OpenDeliveryRoot(root, id)
 }
 
 func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
