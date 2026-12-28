@@ -13,13 +13,11 @@ import (
 )
 
 func runDial(args []string) error {
-	if len(args) == 0 {
-		return usageError("dial needs set, show, clear, link or unlink")
+	const usage = "dial needs set, show or clear"
+	if len(args) == 0 || args[0] != "set" && args[0] != "show" && args[0] != "clear" {
+		return usageError(usage)
 	}
 	action := args[0]
-	if action == "link" || action == "unlink" {
-		return runDialLink(action, args[1:])
-	}
 	fs := flag.NewFlagSet("amq-bridge dial "+action, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
@@ -82,6 +80,6 @@ func runDial(args []string) error {
 		defer admission.Release()
 		return bridge.ClearDialConfig(*root, *peer)
 	default:
-		return usageError("dial needs set, show, clear, link or unlink")
+		return usageError(usage)
 	}
 }

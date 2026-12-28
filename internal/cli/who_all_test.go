@@ -9,12 +9,14 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
@@ -98,7 +100,7 @@ func TestWhoAllShowsBoundSessionThroughSilenceAndRecovery(t *testing.T) {
 			t.Fatalf("rows = %+v", rows)
 		}
 		first := start.Add(time.Minute)
-		if d := rows[1]; d.Host != "box" || *d.Person != "Dana" || d.Project != "shop" || *d.Session != "alpha" || d.Harness != "claude" ||
+		if d := rows[1]; d.Host != "box" || *d.Person != "Dana" || d.Project == nil || *d.Project != "shop" || *d.Session != "alpha" || d.Harness != "claude" ||
 			d.State != "working" || !d.Since.Equal(start) || !d.AsOf.Equal(first) || d.SilentSince != nil {
 			t.Fatalf("director = %+v", d)
 		}
@@ -338,5 +340,56 @@ func requireNoWhoAllSecret(t *testing.T, shown, remoteBase string) {
 		if strings.Contains(shown, secret) {
 			t.Fatalf("%q left the host in:\n%s", secret, shown)
 		}
+	}
+}
+
+// Review found that a reply that failed verification looked like silence.
+func TestWhoAllNotesRefusedAnswer(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	remote := whoLocal{Base: whoAllTestBase(t, "there", "helper"), Binding: whoAllTestBinding(t, "box", "there")}
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x51}, ed25519.SeedSize))
+	synctest.Test(t, func(t *testing.T) {
+		peer := whoPeer{
+			Key: ed25519.PublicKey(bytes.Repeat([]byte{0x12}, ed25519.PublicKeySize)), Binding: remote.Binding,
+			Open:         func(ctx context.Context) (whoLink, error) { return whoAllTestLink(t, ctx, remote, key, false) },
+			WhileCurrent: func(_ context.Context, fn func()) error { fn(); return nil },
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), whoAllBudget)
+		defer cancel()
+		got := peer.list(ctx, t.Context(), time.Now)
+		if !strings.Contains(got.note, "refused") || !got.record.card.Observed.IsZero() {
+			t.Fatalf("unverified agent list: %+v", got)
+		}
+	})
+}
+
+// Review found that a queue with no project label advertised a made-up
+// project named "local" to JSON readers.
+func TestWhoAllLeavesAnUnlabeledProjectNull(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("the local link registry requires macOS or Linux")
+	}
+	clearSendMailboxTestEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	root := whoAllTestBase(t, "", "reader")
+	if err := bridge.WriteHostID(root, "desk"); err != nil {
+		t.Fatal(err)
+	}
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x51}, ed25519.SeedSize))
+	if err := bridge.WriteIdentity(root, bridge.HostKey{Generation: "g1", Private: key}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureEnvStdout(t, func() error { return runWhoAll(root, "", true) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 1 || string(rows[0]["project"]) != "null" {
+		t.Fatalf("project without a link: %s, %v", out, err)
 	}
 }

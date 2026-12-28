@@ -11,8 +11,9 @@ import (
 	"time"
 )
 
-// MinimumCompanionVersion is the first release that speaks this IPC
-// protocol. Raise it only for an incompatible protocol change.
+// MinimumCompanionVersion is the first compatible companion release.
+// Raise it for an incompatible IPC change or a new field in link.json or
+// bindings.json. Older companions reject fields they do not recognize.
 const MinimumCompanionVersion = "0.304.0"
 
 const (

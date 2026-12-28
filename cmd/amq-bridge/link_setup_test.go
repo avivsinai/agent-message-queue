@@ -107,7 +107,7 @@ func TestLinkSetupConfirmsBothOffers(t *testing.T) {
 	}
 	for _, service := range []linkipc.Service{linkipc.Mail, linkipc.Who} {
 		b, ok := table.Find(service, w.root.Path, "east")
-		if !ok || b.Peer != e.transport || b.Scope != "example" || b.RootID != w.root.ID || b.Pairing != hex.EncodeToString(pinned.Digest[:]) {
+		if !ok || b.TransportID != e.transport || b.Scope != "example" || b.RootID != w.root.ID || b.Pairing != hex.EncodeToString(pinned.Digest[:]) {
 			t.Fatalf("wrong %s binding", service)
 		}
 	}
@@ -239,7 +239,7 @@ func TestLinkSetupShowsHowToRemoveAStaleLink(t *testing.T) {
 				}
 			}
 			_, err := inspectSetupState(p.Path)
-			if err == nil || !strings.Contains(err.Error(), "amq-bridge dial unlink --root "+hookfile.ShellQuote(p.Path)+" --peer east") {
+			if err == nil || !strings.Contains(err.Error(), "amq-bridge link remove --root "+hookfile.ShellQuote(p.Path)+" --peer east") {
 				t.Errorf("setup repair: %v", err)
 			}
 			if change == "empty directory" {
@@ -250,7 +250,7 @@ func TestLinkSetupShowsHowToRemoveAStaleLink(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := runDial([]string{"unlink", "--root", p.Path, "--peer", "east"}); err != nil {
+			if err := runLink([]string{"remove", "--root", p.Path, "--peer", "east"}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := inspectSetupState(p.Path); err != nil {
@@ -269,7 +269,7 @@ func TestLinkSetupKeepsHostWhileMailIsOwed(t *testing.T) {
 	if err := putPinned(cfg, dest, testMessage(t, "question", "p2p/asker__claude", "asker", "Ready?")); err != nil {
 		t.Fatal(err)
 	}
-	if err := runDial([]string{"unlink", "--root", p.Path, "--peer", "east"}); err != nil {
+	if err := runLink([]string{"remove", "--root", p.Path, "--peer", "east"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := runPeerRemove([]string{"--root", p.Path, "--host", "east", "--confirm-host", "east"}); err != nil {
@@ -306,5 +306,13 @@ func TestLinkSetupKeepsHostWhileMailIsOwed(t *testing.T) {
 	}
 	if !canRename() {
 		t.Fatal("settled mail still blocked renaming the unpaired host")
+	}
+}
+
+// Review found that a different setup version caused an endless paste retry.
+func TestLinkSetupExplainsDifferentOfferFormat(t *testing.T) {
+	_, _, err := parseOffer("amq-link2.example")
+	if err == nil || errors.Is(err, errInvalidOffer) || !strings.Contains(err.Error(), "same AMQ release") {
+		t.Fatalf("different setup format: %v", err)
 	}
 }

@@ -49,12 +49,10 @@ func Resolve(raw string) (Root, error) {
 	if info, err := os.Lstat(path); err != nil {
 		return Root{}, Root{Path: path}.explainChange(err)
 	} else if info.Mode()&os.ModeSymlink != 0 {
-		table, err := linkipc.ReadBindings()
-		if err != nil {
-			return Root{}, err
-		}
-		if err := (Root{Path: path}).CheckBindings(table); err != nil {
-			return Root{}, err
+		// The courier's registry reports unreadable bindings and watches
+		// for a repair, just as it does for a direct path.
+		if repair := (Root{Path: path}).explainChange(nil); repair != nil {
+			return Root{}, repair
 		}
 		path, err = filepath.EvalSymlinks(path)
 		if err != nil {
@@ -205,12 +203,16 @@ func unlinkAt(path, host string, cause error) error {
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("link to %s: %w; run %s", host, cause, UnlinkCommand(path, peer))
+	step := ""
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		step = "move the symlink aside first, then "
+	}
+	return fmt.Errorf("link to %s: %w; %srun %s", host, cause, step, UnlinkCommand(path, peer))
 }
 
 // UnlinkCommand quotes the recorded path for the operator's shell.
 func UnlinkCommand(path string, host xferv3.Host) string {
-	return fmt.Sprintf("amq-bridge dial unlink --root %s --peer %s", hookfile.ShellQuote(path), host)
+	return fmt.Sprintf("amq-bridge link remove --root %s --peer %s", hookfile.ShellQuote(path), host)
 }
 
 // Unlink can retire a deleted queue by its exact recorded path. Never
@@ -234,7 +236,7 @@ func Unlink(ctx context.Context, raw string, host xferv3.Host) (string, error) {
 			if err := route.ValidateSessionRoot(path); err != nil && !errors.Is(err, os.ErrPermission) {
 				if table, readErr := linkipc.ReadBindings(); readErr == nil {
 					if _, ok := table.Find(linkipc.Mail, path, b.Host); ok {
-						return "", fmt.Errorf("%q is not an initialized queue; move the file, symlink or directory aside first, then repeat the unlink command: %w", path, err)
+						return "", fmt.Errorf("%q is not an initialized queue; move the file, symlink or directory aside first, then repeat the link remove command: %w", path, err)
 					}
 				}
 			}
@@ -272,13 +274,13 @@ func Unlink(ctx context.Context, raw string, host xferv3.Host) (string, error) {
 // Configure changes only the lookup and mail services. The lock order is
 // root admission, pairing, then private map. Unlink also works after trust
 // was removed and cannot delete an entry belonging to a different root.
-func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer string, enable bool) error {
-	b := linkipc.Binding{Host: host.String(), Root: r.Path, RootID: r.ID, Peer: peer}
+func (r Root) Configure(ctx context.Context, host xferv3.Host, project, transportID string, enable bool) error {
+	b := linkipc.Binding{Host: host.String(), Root: r.Path, RootID: r.ID, TransportID: transportID}
 	if !enable {
 		_, err := edit(ctx, b, false, r.VerifyRoot, nil)
 		return err
 	}
-	if err := linkipc.CheckPeerID(peer); err != nil {
+	if err := linkipc.CheckTransportID(transportID); err != nil {
 		return err
 	}
 	scope, err := r.ScopeName(project)
@@ -349,7 +351,7 @@ func PlanServices(b linkipc.Binding, enable bool) (string, []byte, error) {
 	if !enable || err == nil {
 		return name, body, err
 	}
-	if conflict, ok := errors.AsType[*linkipc.PeerConflict](err); ok {
+	if conflict, ok := errors.AsType[*linkipc.TransportIDConflict](err); ok {
 		err = unlinkAt(b.Root, conflict.Host, fmt.Errorf("%w. Check both host names before replacing this link", err))
 	}
 	if errors.Is(err, linkipc.ErrBindingConflict) {

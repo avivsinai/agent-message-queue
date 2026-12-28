@@ -30,7 +30,7 @@ func TestLinkSchedulesPairedPeerWithoutDialRecord(t *testing.T) {
 	scheduler := newLinkDialer(provider)
 	defer scheduler.close()
 	who, err := provider.Binding(linkipc.Who, "east")
-	if err != nil || who.Scope != "example" || who.Peer != testTransportID || scheduler.peers["east"] == nil {
+	if err != nil || who.Scope != "example" || who.TransportID != testTransportID || scheduler.peers["east"] == nil {
 		t.Fatalf("linked peer missing from lookup or scheduler: %v", err)
 	}
 	if err := provider.Configure(t.Context(), peer, "", "", false); err != nil {
@@ -58,7 +58,7 @@ func TestLinkProjectsShareOnePeer(t *testing.T) {
 		t.Helper()
 		for _, service := range []linkipc.Service{linkipc.Mail, linkipc.Who} {
 			b, err := p.Binding(service, peer.String())
-			if err != nil || b.Scope != project || b.RootID != p.ID || b.Peer != testTransportID {
+			if err != nil || b.Scope != project || b.RootID != p.ID || b.TransportID != testTransportID {
 				t.Fatalf("%s in %s: scope %q, root %q, err %v", service, project, b.Scope, b.RootID, err)
 			}
 		}
@@ -87,9 +87,28 @@ func TestLinkSchedulesOnlyFromItsOwnBindings(t *testing.T) {
 	if len(scheduler.peers) != 1 || scheduler.peers["east"] == nil {
 		t.Fatal("the valid east link did not get its own schedule")
 	}
+
+	// Review found an alias of a healthy queue made a malformed map
+	// fatal before the courier could warn and wait for a correction.
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(provider.Path, alias); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := linkipc.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bindings.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warning error
+	courier, err := link.NewCourier(alias, func(err error) { warning = err })
+	if err != nil || courier.Path != provider.Path || warning == nil || !strings.Contains(warning.Error(), "bindings.json") {
+		t.Fatalf("courier via alias: %v, warning: %v", err, warning)
+	}
 }
 
-// A concurrent pairing update held dial link beyond its setup deadline.
+// A concurrent pairing update held link add beyond its setup deadline.
 func TestLinkSetupDeadlineIncludesPairingLock(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	local, peer := pairedLinkRoot(t)
@@ -195,6 +214,11 @@ func TestLinkRecreatedRootCanUnlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkCourierRepair(t, provider, provider.Path)
+	// Review found the printed command failed while the link still stood
+	// at the recorded name. Explain the prerequisite before the command.
+	if err := provider.VerifyRoot(); err == nil || !strings.Contains(err.Error(), "move the symlink aside first, then run amq-bridge") {
+		t.Errorf("missing first step for replacement symlink: %v", err)
+	}
 	if err := os.Remove(provider.Path); err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +253,36 @@ func TestLinkCourierEntersWatchWithoutCompanion(t *testing.T) {
 	if err := runUp([]string{"--link", "--root", provider.Path}); !errors.Is(err, watching) {
 		t.Fatalf("courier exited before watching for repairs: %v", err)
 	}
+
+	// Review found that changing to --link silently stopped command-only
+	// deliveries. A command saved for a linked host remains a valid choice.
+	s := newLinkDialer(provider)
+	defer s.close()
+	var logs []string
+	s.logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+	for _, name := range []string{"east", "north", "south"} {
+		if name != "east" {
+			pinTestExchangePeer(t, provider.Path, name, testHostKey(name, defaultKeyGeneration), "asker")
+		}
+		if _, err := bridge.SaveDialConfig(bridge.DialConfig{
+			Root: provider.Path, Peer: name, RemoteRoot: "/srv/amq", RemoteBin: "/bin/amq-bridge",
+			Argv: []string{"/bin/false"}, Timeout: time.Second, Interval: time.Hour,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := runUp([]string{"--link", "--root", provider.Path})
+	if err == nil || !strings.Contains(err.Error(), "north") || !strings.Contains(err.Error(), "south") ||
+		strings.Contains(err.Error(), "east") || !strings.Contains(err.Error(), "dial clear") {
+		t.Errorf("command-only hosts at startup: %v", err)
+	}
+	s.rescan()
+	s.rescan()
+	notes := strings.Join(logs, "\n")
+	if strings.Count(notes, "north") != 1 || strings.Count(notes, "south") != 1 ||
+		len(s.peers) != 1 || s.peers["east"] == nil {
+		t.Errorf("peers %v after rescan, notes %q", s.peers, notes)
+	}
 }
 
 // Review found that removing one pairing stopped delivery to every peer
@@ -240,10 +294,10 @@ func TestLinkSchedulesHealthyPeerAfterRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// In review dial link printed a pair number instead of the key's owner.
+	// In review link add printed a pair number instead of the key's owner.
 	err = provider.Configure(t.Context(), north, "example", testTransportID, true)
-	if err == nil || !strings.Contains(err.Error(), "transport key is already linked to east") ||
-		!strings.Contains(err.Error(), "dial unlink --root "+hookfile.ShellQuote(provider.Path)+" --peer east") {
+	if err == nil || !strings.Contains(err.Error(), "transport ID is already linked to east") ||
+		!strings.Contains(err.Error(), "link remove --root "+hookfile.ShellQuote(provider.Path)+" --peer east") {
 		t.Fatalf("transport key conflict: %v", err)
 	}
 	const northID = "12D3KooW9pP4Seg3kZYhySpuVjn1RPdQBsUFZKiFxGMGQN5MeL6B"
@@ -255,7 +309,7 @@ func TestLinkSchedulesHealthyPeerAfterRevocation(t *testing.T) {
 	}
 	s := newLinkDialer(provider)
 	defer s.close()
-	if len(s.peers) != 1 || s.peers["east"] == nil || !strings.Contains(s.lastRefusals["north"], "dial unlink --root") {
+	if len(s.peers) != 1 || s.peers["east"] == nil || !strings.Contains(s.lastRefusals["north"], "link remove --root") {
 		t.Fatalf("scheduled %v, refusals %v", s.peers, s.lastRefusals)
 	}
 }
@@ -351,18 +405,18 @@ func checkCourierRepair(t *testing.T, p *link.Provider, path string) {
 	t.Helper()
 	_, start := link.NewCourier(path, nil)
 	for _, err := range []error{start, p.VerifyRoot()} {
-		if err == nil || !strings.Contains(err.Error(), "amq-bridge dial unlink --root "+hookfile.ShellQuote(p.Path)+" --peer east") {
+		if err == nil || !strings.Contains(err.Error(), "amq-bridge link remove --root "+hookfile.ShellQuote(p.Path)+" --peer east") {
 			t.Errorf("stale queue repair: %v", err)
 		}
 	}
 }
 
-// In review dial link saved an unusable binding when the socket name
+// In review link add saved an unusable binding when the socket name
 // exceeded the local limit. Check the path before any installation work.
 func TestLinkRefusesLongSocketPath(t *testing.T) {
 	home := filepath.Join(t.TempDir(), strings.Repeat("x", 110))
 	t.Setenv("HOME", home)
-	err := runDial([]string{"link", "--root", t.TempDir(), "--peer", "east", "--transport-peer", testTransportID, "--project", "example"})
+	err := runLink([]string{"add", "--root", t.TempDir(), "--peer", "east", "--transport-id", testTransportID, "--project", "example"})
 	if err == nil || !strings.Contains(err.Error(), "link socket path") {
 		t.Fatalf("long socket path: %v", err)
 	}
@@ -382,7 +436,7 @@ func TestLinkUnlinksMovedQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := alias.CheckBindings(table); err == nil || strings.Contains(err.Error(), "unlink") ||
+	if err := alias.CheckBindings(table); err == nil || strings.Contains(err.Error(), "link remove") ||
 		!strings.Contains(err.Error(), "--root "+hookfile.ShellQuote(provider.Path)) {
 		t.Errorf("same directory: %v", err)
 	}
@@ -397,12 +451,12 @@ func TestLinkUnlinksMovedQueue(t *testing.T) {
 	_, startErr := link.NewCourier(path, nil)
 	_, setupErr := inspectSetupState(moved.Path)
 	for _, err := range []error{startErr, setupErr} {
-		if err == nil || !strings.Contains(err.Error(), "dial unlink --root "+shellQuoteDialArg(moved.Path)+" --peer east") {
+		if err == nil || !strings.Contains(err.Error(), "link remove --root "+shellQuoteDialArg(moved.Path)+" --peer east") {
 			t.Errorf("moved queue at startup or setup: %v", err)
 		}
 	}
 	err = moved.Configure(t.Context(), peer, "example", testTransportID, true)
-	if err == nil || !strings.Contains(err.Error(), provider.Path) || !strings.Contains(err.Error(), "dial unlink --root "+shellQuoteDialArg(moved.Path)+" --peer east") {
+	if err == nil || !strings.Contains(err.Error(), provider.Path) || !strings.Contains(err.Error(), "link remove --root "+shellQuoteDialArg(moved.Path)+" --peer east") {
 		t.Errorf("moved queue repair: %v", err)
 	}
 	if err := moved.Configure(t.Context(), peer, "", "", false); err != nil {
@@ -423,10 +477,10 @@ func TestLinkUnlinksDeletedQueue(t *testing.T) {
 	}
 	checkCourierRepair(t, old, old.Path)
 	err := replacement.Configure(t.Context(), peer, "example", testTransportID, true)
-	if err == nil || !strings.Contains(err.Error(), "dial unlink --root "+hookfile.ShellQuote(old.Path)+" --peer east") {
+	if err == nil || !strings.Contains(err.Error(), "link remove --root "+hookfile.ShellQuote(old.Path)+" --peer east") {
 		t.Errorf("deleted queue repair: %v", err)
 	}
-	if err := runDial([]string{"unlink", "--root", old.Path, "--peer", "east"}); err != nil {
+	if err := runLink([]string{"remove", "--root", old.Path, "--peer", "east"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := replacement.Configure(t.Context(), peer, "example", testTransportID, true); err != nil {
@@ -464,7 +518,7 @@ func TestLinkUnlinkExplainsSharedSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = provider.Configure(t.Context(), peer, "", "", false)
-	if err == nil || !strings.Contains(err.Error(), "zap") || !strings.Contains(err.Error(), "demo") || strings.Contains(err.Error(), "dial unlink") {
+	if err == nil || !strings.Contains(err.Error(), "zap") || !strings.Contains(err.Error(), "demo") || strings.Contains(err.Error(), "link remove") {
 		t.Fatalf("shared binding refusal: %v", err)
 	}
 	for _, service := range linkipc.Services() {

@@ -128,7 +128,7 @@ func withPairingRead(ctx context.Context, root string, host Host, allowMissingLo
 	}
 	if err != nil {
 		if !allowMissingLock && errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("missing pairing lock for %s; run amq-bridge dial link: %w", host, err)
+			return fmt.Errorf("missing pairing lock for %s; run amq-bridge link add: %w", host, err)
 		}
 		return fmt.Errorf("open pairing lock: %w", err)
 	}

@@ -64,21 +64,51 @@ func (cfg DialConfig) Validate() error {
 }
 
 func DialConfigPath(root, peer string) (string, error) {
+	if err := ValidateHost(peer); err != nil {
+		return "", fmt.Errorf("dial peer: %w", err)
+	}
+	dir, err := dialConfigDir(root)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, peer+".json"), nil
+}
+
+func dialConfigDir(root string) (string, error) {
 	// Read-only: resolving the path must never create the user home. Writes
 	// go through SaveDialConfig and ClearDialConfig, which create it.
 	home, err := amqhome.Dir()
 	if err != nil {
 		return "", err
 	}
-	if err := ValidateHost(peer); err != nil {
-		return "", fmt.Errorf("dial peer: %w", err)
-	}
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
 	}
 	key := sha256.Sum256([]byte(filepath.Clean(absolute)))
-	return filepath.Join(home, "bridge-dial", hex.EncodeToString(key[:]), peer+".json"), nil
+	return filepath.Join(home, "bridge-dial", hex.EncodeToString(key[:])), nil
+}
+
+// DialConfigHosts lists saved command names without reading their arguments.
+func DialConfigHosts(root string) ([]string, error) {
+	dir, err := dialConfigDir(root)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var hosts []string
+	for _, entry := range entries {
+		if host, ok := strings.CutSuffix(entry.Name(), ".json"); ok && !entry.IsDir() && ValidateHost(host) == nil {
+			hosts = append(hosts, host)
+		}
+	}
+	return hosts, nil
 }
 
 func SaveDialConfig(cfg DialConfig) (string, error) {

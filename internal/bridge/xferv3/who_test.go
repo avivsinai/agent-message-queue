@@ -71,3 +71,31 @@ func testStatic(t *testing.T, fill byte) Static {
 	}
 	return static
 }
+
+// Review found that a newer state byte hid the whole signed list. Verify
+// the original bytes before presenting the new state without a start time.
+func TestWhoKeepsAgentsWithNewStates(t *testing.T) {
+	issuer, err := ParseHost("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := WhoBinding{Issuer: issuer, Generation: "g1", Project: "shop", Scope: WhoProjectScope()}
+	now := time.Unix(1_800_000_000, 0).UTC()
+	body, err := marshalWho(make([]byte, whoNonceN), binding, WhoCard{Observed: now, Agents: []WhoAgent{
+		{Handle: "lead", State: 3, Since: now}, {Handle: "writer", State: WhoIdle},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x31}, ed25519.SeedSize))
+	signed := append(body, ed25519.Sign(key, body)...)
+	answer, err := OpenWho(signed, key.Public().(ed25519.PublicKey), binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := answer.Card.Agents
+	if len(rows) != 2 || rows[0].State != WhoUnknown || !rows[0].Since.IsZero() ||
+		rows[1].State != WhoIdle || !bytes.Equal(answer.Signed(), signed) {
+		t.Fatalf("changed the signed list or lost an agent: %+v", rows)
+	}
+}
