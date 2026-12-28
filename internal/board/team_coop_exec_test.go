@@ -3,6 +3,7 @@ package board
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -453,5 +455,67 @@ func TestCoopExecProcessExitInvalidatesLiveTeam(t *testing.T) {
 	l.Refresh(context.Background())
 	if builds != start+1 || len(l.model.TeamPage.Sessions) != 0 || !l.teamRecordsReady() {
 		t.Fatalf("process exit builds = %d, teams = %+v", builds-start, l.model.TeamPage.Sessions)
+	}
+}
+
+// A team started with amq coop exec declares no role. Its page said "No
+// messages yet" while its seats had sent each other messages, and its
+// header said "waits for you" for a question the conversation left out.
+func TestCoopExecTeamShowsTheMessagesOfItsSeats(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	entries := teamSentEntries(t,
+		teamSent(t, "codex", "pi", "p2p/codex__pi", at, "", "", "The parser tests pass."),
+		teamSent(t, "pi", "codex", "p2p/codex__pi", at.Add(time.Minute), "", "", "Reviewed. One change is needed."),
+		teamSent(t, "codex", reservedHuman, "p2p/codex__user", at.Add(2*time.Minute), format.KindQuestion, "Ship the parser today?", "The change is in."),
+		teamSent(t, "ghost", "codex", "p2p/codex__ghost", at.Add(3*time.Minute), "", "", "A mailbox that is not a seat of this team."),
+	)
+	state := teamEvidenceFixture(t, "plain", entries...)
+	publishCoopExecProcess(t, state.BaseRoot, "plain", "codex", startCoopExecProcess(t))
+	model := state.Project(DefaultConfig(), at.Add(time.Hour), "test")
+	model.Roster = []RosterSession{{Session: "plain", Agents: []RosterAgent{
+		{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}},
+		{RosterEntry: RosterEntry{Session: "plain", Handle: "pi", Harness: "pi"}},
+		{RosterEntry: RosterEntry{Session: "plain", Handle: "agy", Harness: "agy"}},
+	}}}
+	spec, err := SelectView(context.Background(), "team", state, &model, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(model.TeamPage.Sessions) != 1 || model.TeamPage.Sessions[0].Session != "plain" {
+		t.Fatalf("coop teams = %+v", model.TeamPage.Sessions)
+	}
+	conversation := model.TeamPage.Sessions[0].Conversation
+	if conversation.LeadCount != 0 || len(conversation.Threads) != 1 || conversation.Threads[0].ID != "p2p/codex__pi" || len(conversation.Messages) != 2 {
+		t.Fatalf("conversation of a team with no declared role = %+v", conversation)
+	}
+	for _, message := range conversation.Messages {
+		if message.FromRole != "" || message.Badge != "?" {
+			t.Errorf("a role was inferred for %s: %+v", message.From, message)
+		}
+	}
+	if len(conversation.Questions) != 1 || conversation.Questions[0].Title != "Ship the parser today?" || !conversation.WaitingForOwner {
+		t.Fatalf("questions of a team with no declared role = %+v", conversation.Questions)
+	}
+	var html strings.Builder
+	if err := WriteHTML(&html, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"2 messages from 1 AMQ thread, oldest first.", "The parser tests pass.", "Reviewed. One change is needed.", "Ship the parser today?"} {
+		if !strings.Contains(html.String(), want) {
+			t.Errorf("Team page lacks %q", want)
+		}
+	}
+	for _, unwanted := range []string{"No messages yet", "A mailbox that is not a seat of this team."} {
+		if strings.Contains(html.String(), unwanted) {
+			t.Errorf("Team page shows %q", unwanted)
+		}
+	}
+	machine, err := json.Marshal(spec.JSONFields(model))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(machine), `"threads":[{"id":"p2p/codex__pi"`) || !strings.Contains(string(machine), `"waiting_for_owner":true`) {
+		t.Errorf("team JSON lacks the seats' thread or the waiting question: %s", machine)
 	}
 }
