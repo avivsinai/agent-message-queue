@@ -506,14 +506,6 @@ func (l *Live) Handler(token, host string) http.Handler {
 			l.handleSignoffChallenge(w, r, host)
 			return
 		}
-		if rest == "signoff/verify" && r.URL.EscapedPath() == "/"+token+"/signoff/verify" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.DialogSignoff != nil) {
-			l.handleSignoffVerify(w, r, host)
-			return
-		}
-		if rest == "signoff/cancel" && r.URL.EscapedPath() == "/"+token+"/signoff/cancel" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.DialogSignoff != nil) {
-			l.handleSignoffCancel(w, r, host)
-			return
-		}
 		if rest == "signoff/answer" && r.URL.EscapedPath() == "/"+token+"/signoff/answer" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.DialogSignoff != nil) {
 			l.handleSignoffAnswer(w, r, host)
 			return

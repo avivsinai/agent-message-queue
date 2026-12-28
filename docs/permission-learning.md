@@ -38,8 +38,8 @@ same live card record board proof and close the question through the ordinary
 settled-through marker. If close fails, retrying the same choice only retries
 the close; it does not record another decision. A question with an exact rule
 also offers `Remember and write user rule`. Its passkey challenge binds the
-question, exact rule, settings path, link route, and file identity. The fixed
-15-second server Undo hold starts after passkey verification. The board then
+question, exact rule, settings path, link route, and file identity. After
+passkey verification the board
 re-checks the delivered bytes and settings identity, records board proof,
 applies the exact rule, and closes the question. An apply failure logs the
 question, leaves it open, and shows a retry reason. Fix settings and confirm

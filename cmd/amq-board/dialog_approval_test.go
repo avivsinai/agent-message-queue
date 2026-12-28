@@ -169,11 +169,6 @@ func (f *signedDialogFixture) signedAllowHTTP(t *testing.T) board.AnswerResult {
 	fields["client_data_json"] = base64.RawURLEncoding.EncodeToString(clientData)
 	fields["authenticator_data"] = base64.RawURLEncoding.EncodeToString(authData)
 	fields["signature"] = base64.RawURLEncoding.EncodeToString(signature)
-	if response := signedDialogHTTPPost(handler, "signoff/verify", fields); response.Code != http.StatusOK {
-		t.Fatalf("verify HTTP %d: %s", response.Code, response.Body)
-	}
-	f.now = f.now.Add(16 * time.Second)
-	fields = map[string]string{"action": q.Action, "item": q.Item, "option": q.Option, "expect": q.Expect, "nonce": issued["nonce"]}
 	response = signedDialogHTTPPost(handler, "signoff/answer", fields)
 	if response.Code != http.StatusOK {
 		t.Fatalf("answer HTTP %d: %s", response.Code, response.Body)
@@ -262,7 +257,7 @@ func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "binding relaunch":
-				// The proof and final write stay inside the hold; only the binding incarnation changes.
+				// Only the binding incarnation changes.
 				if err := binding.WriteNamed(binding.Binding{Name: f.bindingName, Root: f.route.Path, Target: "claude:signed-dialog", Harness: "claude", NativeSession: "relaunched-session", BoundAt: "2026-12-15T00:00:01Z"}); err != nil {
 					t.Fatal(err)
 				}
