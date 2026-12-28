@@ -90,27 +90,37 @@ func checkForkLaunch(t *testing.T, options func(otherDir string) []string, pinne
 }
 
 // A fork with an option after fork that AMQ cannot read (an attached -C or
-// -p, or -i) keeps its arguments and the resume directory hold, as such a
-// resume does, also after a value option AMQ reads. A probe does not take
-// such an option, so it cannot say in which directory Codex opens.
+// -p, or an option AMQ does not know) keeps its arguments and the resume
+// directory hold, as such a resume does, also after options AMQ reads. A
+// probe does not take such an option, so it cannot say in which directory
+// Codex opens.
 func TestCodexForkWithOptionsAMQCannotReadKeepsTheHold(t *testing.T) {
 	for name, options := range map[string]func(string) []string{
 		"attached -C to another directory":    func(u string) []string { return []string{"-C" + u} },
 		"attached -p":                         func(string) []string { return []string{"-pwork"} },
-		"-i":                                  func(string) []string { return []string{"-i", "a.png"} },
+		"an option AMQ does not know":         func(string) []string { return []string{"--worktree"} },
 		"a value option, then an attached -C": func(u string) []string { return []string{"-m", "x", "-C" + u} },
+		// Review finding on #3082: -i reads its files, so an attached -C
+		// after them still keeps the hold.
+		"-i with a file, then an attached -C": func(u string) []string { return []string{"-i", "a.png", "-C" + u} },
 	} {
 		t.Run(name, func(t *testing.T) { checkForkLaunch(t, options, false) })
 	}
 }
 
 // A fork whose options AMQ reads still gets the pin: its own --all, a flag
-// and a value option, or text after "--", which is the prompt.
+// and a value option, -i with its files, an attached value of -c, or text
+// after "--", which is the prompt.
 func TestCodexForkWithOptionsAMQReadsGetsThePin(t *testing.T) {
 	for name, options := range map[string]func(string) []string{
 		"no options":                    func(string) []string { return nil },
 		"--all, a flag, a value option": func(string) []string { return []string{"--all", "--yolo", "-m", "x"} },
 		"an attached -C after --":       func(u string) []string { return []string{"--", "-C" + u} },
+		// Review finding on #3082: -i only attaches files, and an attached
+		// value of -c is a config override AMQ reads. Neither changes where
+		// Codex opens.
+		"-i with a file": func(string) []string { return []string{"-i", "a.png"} },
+		"an attached -c": func(string) []string { return []string{"-ccheck_for_update_on_startup=false"} },
 	} {
 		t.Run(name, func(t *testing.T) { checkForkLaunch(t, options, true) })
 	}

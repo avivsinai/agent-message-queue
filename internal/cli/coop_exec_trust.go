@@ -898,11 +898,13 @@ func codexResumeOrForkAt(args []string) int {
 }
 
 // codexForkOptionsUnread reports a fork with an option after fork that AMQ
-// cannot read. Such an option, like an attached -C or -p, or -i, may change
-// where Codex opens, so no probe can answer for the launch. The fork
-// options AMQ reads are its --last and --all (codex fork --help at
-// codex-cli 0.179, which has no --include-non-interactive) and the
-// options Codex takes before a subcommand. After "--" comes the prompt.
+// cannot read. Such an option, like an attached -C or -p, or an option AMQ
+// does not know such as --worktree, may change where Codex opens, so no
+// probe can answer for the launch. The fork options AMQ reads are its
+// --last and --all (codex fork --help at codex-cli 0.179, which has no
+// --include-non-interactive), the options Codex takes before a subcommand,
+// -i/--image with its files, and the attached values of -c, -m, -a, -s and
+// -i. After "--" comes the prompt.
 func codexForkOptionsUnread(args []string) bool {
 	at := codexResumeOrForkAt(args)
 	if at < 0 || args[at] != "fork" {
@@ -912,6 +914,10 @@ func codexForkOptionsUnread(args []string) bool {
 		flag, _, inline := strings.Cut(args[i], "=")
 		switch {
 		case !strings.HasPrefix(args[i], "-"), args[i] == "--last", args[i] == "--all":
+		case flag == "-i" || flag == "--image":
+			// Takes files only; the words after it do not start with "-".
+		case len(args[i]) > 2 && strings.IndexByte("cmasi", args[i][1]) >= 0:
+			// An attached value of -c, -m, -a, -s or -i.
 		case codexFlagOptions[flag] || codexEmbeddedFlags[flag]:
 		case codexValueOptions[flag] && (inline || i+1 < len(args)):
 			if !inline {
