@@ -49,9 +49,15 @@ func sessionGuardDecisionForContext(kind sessionguard.Kind, channel sessionguard
 // loadSessionPin distinguishes an absent legacy pin from an explicitly empty
 // base-root pin. New shell writers always replace the complete context set.
 func loadSessionPin() (sessionPin, error) {
-	rawSession, present := os.LookupEnv(envSession)
-	_, rootIDPresent := os.LookupEnv(envRootID)
-	_, baseRootIDPresent := os.LookupEnv(envBaseRootID)
+	return loadSessionPinFrom(os.LookupEnv)
+}
+
+// loadSessionPinFrom reads the pin from lookup: this process's environment,
+// or the environment of a process about to start.
+func loadSessionPinFrom(lookup func(string) (string, bool)) (sessionPin, error) {
+	rawSession, present := lookup(envSession)
+	_, rootIDPresent := lookup(envRootID)
+	_, baseRootIDPresent := lookup(envBaseRootID)
 	if !present && !rootIDPresent && !baseRootIDPresent {
 		return sessionPin{}, nil
 	}
@@ -63,7 +69,8 @@ func loadSessionPin() (sessionPin, error) {
 		}
 	}
 
-	base := strings.TrimSpace(os.Getenv(envBaseRoot))
+	base, _ := lookup(envBaseRoot)
+	base = strings.TrimSpace(base)
 	if base != "" {
 		if !filepath.IsAbs(base) {
 			return sessionPin{}, ContextMismatchError("invalid %s=%q: pinned base root must be absolute", envBaseRoot, base)
@@ -94,8 +101,8 @@ func loadSessionPin() (sessionPin, error) {
 		pin.ExpectedRoot = pin.BaseRoot
 	}
 
-	rootID, rootIDPresent := os.LookupEnv(envRootID)
-	baseRootID, baseRootIDPresent := os.LookupEnv(envBaseRootID)
+	rootID, rootIDPresent := lookup(envRootID)
+	baseRootID, baseRootIDPresent := lookup(envBaseRootID)
 	if !rootIDPresent && !baseRootIDPresent {
 		return pin, nil
 	}
@@ -311,14 +318,17 @@ func cwdLocalMailboxRoot(target string) (string, bool, error) {
 	if preferredSession == "" {
 		preferredSession = resolveSessionName(target)
 	}
-	return cwdLocalMailboxRootForSession(preferredSession)
+	local, _, ok, err := cwdLocalMailboxRootForSession(preferredSession)
+	return local, ok, err
 }
 
-func cwdLocalMailboxRootForSession(preferredSession string) (string, bool, error) {
-	var local string
+// cwdLocalMailboxRootForSession finds the initialized queue that discovery
+// selects from cwd, and the .amqrc that selected it when one did.
+func cwdLocalMailboxRootForSession(preferredSession string) (local, amqrc string, ok bool, err error) {
 	result, err := findAndLoadAmqrc()
 	switch {
 	case err == nil && result.Config.Root != "":
+		amqrc = result.Path
 		local = result.Config.Root
 		if !filepath.IsAbs(local) {
 			local = filepath.Join(result.Dir, local)
@@ -333,10 +343,10 @@ func cwdLocalMailboxRootForSession(preferredSession string) (string, bool, error
 		// ordinary conflict refusal/warning behavior.
 		local = detectAgentMailDir()
 	default:
-		return "", false, err
+		return "", "", false, err
 	}
 	if strings.TrimSpace(local) == "" {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	local = absPath(resolveRoot(local))
 
@@ -345,30 +355,30 @@ func cwdLocalMailboxRootForSession(preferredSession string) (string, bool, error
 	// base or another initialized session in this tree.
 	if preferredSession != "" {
 		if candidate, ok := initializedDirectSessionRoot(local, preferredSession); ok {
-			return candidate, true, nil
+			return candidate, amqrc, true, nil
 		}
 	}
 
 	if dirExists(filepath.Join(local, "agents")) {
-		return local, true, nil
+		return local, amqrc, true, nil
 	}
 
 	entries, err := os.ReadDir(local)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", false, nil
+			return "", "", false, nil
 		}
-		return "", false, err
+		return "", "", false, err
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		if candidate, ok := initializedDirectSessionRoot(local, entry.Name()); ok {
-			return candidate, true, nil
+			return candidate, amqrc, true, nil
 		}
 	}
-	return "", false, nil
+	return "", "", false, nil
 }
 
 func initializedDirectSessionRoot(base, session string) (string, bool) {
@@ -383,26 +393,25 @@ func initializedDirectSessionRoot(base, session string) (string, bool) {
 	return candidate, true
 }
 
+// identityPinNamesRoot reports a live identity pin whose exact root, under
+// its session name or with none, is target.
+func identityPinNamesRoot(pin sessionPin, target string) bool {
+	return pin.Present && pin.IdentityPin &&
+		verifyRootUnderBase(pin.BaseRoot, pin.BaseRootID, pin.Session, target, pin.RootID) == nil
+}
+
 func guardCwdLocalContextWithPin(command, target string, pin sessionPin) error {
 	if !pin.Present {
 		return nil
 	}
-	if pin.IdentityPin && pin.Session == "" {
+	if pin.Session == "" && identityPinNamesRoot(pin, target) {
 		// A live identity-bound exact-root pin is stronger routing evidence
-		// than ambient cwd discovery. Keep named and legacy pins subject to
-		// the cwd conflict guard because they do not express this exact-root
-		// authority.
-		if err := verifyRootUnderBase(
-			pin.BaseRoot,
-			pin.BaseRootID,
-			pin.Session,
-			target,
-			pin.RootID,
-		); err == nil {
-			return nil
-		}
+		// than ambient cwd discovery. A named identity pin also names an exact
+		// root, but only amq wake dialog acts on that (guardMailboxContextFor);
+		// every other command keeps the cwd check for named and legacy pins.
+		return nil
 	}
-	local, ok, err := cwdLocalMailboxRootForSession(pin.Session)
+	local, amqrc, ok, err := cwdLocalMailboxRootForSession(pin.Session)
 	if err != nil || !ok {
 		return err
 	}
@@ -410,17 +419,28 @@ func guardCwdLocalContextWithPin(command, target string, pin sessionPin) error {
 	if sameBaseTree(local, target) {
 		return nil
 	}
+	if amqrc != "" {
+		amqrc = " (selected by " + amqrc + ")"
+	}
 	return ContextMismatchError(
-		"refusing %s: active root %s conflicts with initialized repo-local root %s detected from cwd. Repin with `amq_context=\"$(amq env --root %s --me <handle>)\" && eval \"$amq_context\"`, or pass explicit --root %s to confirm the active queue",
+		"refusing %s: active root %s conflicts with initialized repo-local root %s detected from cwd%s. Repin with `amq_context=\"$(amq env --root %s --me <handle>)\" && eval \"$amq_context\"`, or pass explicit --root %s to confirm the active queue",
 		command,
 		target,
 		local,
+		amqrc,
 		shellQuotePosix(local),
 		shellQuotePosix(target),
 	)
 }
 
 func guardMailboxContext(fs *flag.FlagSet, command, target string, routed, ignorePin, explicitRoot bool) error {
+	return guardMailboxContextFor(fs, command, target, routed, ignorePin, explicitRoot, false)
+}
+
+// guardMailboxContextFor is guardMailboxContext. With pinOutranksCwd, an
+// identity pin that names target exactly, also under a session name, skips
+// the folder check; every other check still runs.
+func guardMailboxContextFor(fs *flag.FlagSet, command, target string, routed, ignorePin, explicitRoot, pinOutranksCwd bool) error {
 	if routed {
 		decision := sessionguard.Decide(sessionguard.Input{
 			Kind: sessionguard.KindMailbox,
@@ -458,7 +478,8 @@ func guardMailboxContext(fs *flag.FlagSet, command, target string, routed, ignor
 		return err
 	}
 	pinState := sessionGuardPinStateFor(pin)
-	if !explicitRoot {
+	pinNamesRoot := pinOutranksCwd && identityPinNamesRoot(pin, target)
+	if !explicitRoot && !pinNamesRoot {
 		if err := guardCwdLocalContextWithPin(command, target, pin); err != nil {
 			decision := sessionGuardDecisionForContext(
 				sessionguard.KindMailbox,

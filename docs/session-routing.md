@@ -55,6 +55,13 @@ pin is the narrow exception: when both identity tokens authenticate its exact
 root, that explicit context outranks ambient project discovery. Named, legacy,
 incomplete, stale, and mismatched pins still refuse.
 
+`amq wake dialog` also gives a live identity-bound named pin that
+authenticates its exact root precedence over the folder's queue, because the
+hook changes only a hold marker in its own seat's mailbox. A refused dialog
+hook writes nothing, exits 0, and says why on stderr. When amq commands typed
+in a new seat would refuse in its folder, `amq coop exec` prints one warning
+at launch, and names the `.amqrc` that selected the other queue when one did.
+
 Use a named `--session` or `--project` route when possible. For intentional
 raw-root access, `--ignore-session-pin` requires a non-empty explicit `--root`.
 Explicitly empty root or session values are usage errors. `--base-root` gives

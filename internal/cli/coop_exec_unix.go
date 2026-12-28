@@ -981,6 +981,19 @@ func (c *coopExecRun) superviseWakeHelper(wakeCmd *exec.Cmd, readyPath string) e
 	return nil
 }
 
+// warnCwdQueueConflict prints one line when amq commands typed in the seat
+// refuse in this folder: it runs their folder check with the pin that env
+// gives the seat. The refusal names the .amqrc that selected the other queue.
+func warnCwdQueueConflict(env []string, root string) {
+	pin, err := loadSessionPinFrom(func(key string) (string, bool) { return lookupEnv(env, key) })
+	if err != nil {
+		return
+	}
+	if err := guardCwdLocalContextWithPin("amq commands typed here", root, pin); GetExitCode(err) == ExitContextMismatch {
+		_ = writeStderr("warning: %v\n", err)
+	}
+}
+
 // execAgent builds the agent environment and argv, applies session naming,
 // and replaces the process. It returns only when exec fails, after cleaning
 // up the wake helper.
@@ -994,6 +1007,7 @@ func (c *coopExecRun) execAgent() error {
 	}
 	sessionIdentity := coopSessionIdentity(c.root, requestedSession, *c.rootFlag)
 	env := buildCoopExecEnvironment(c.baseEnv, c.root, c.agentHandle, sessionIdentity)
+	warnCwdQueueConflict(env, c.root)
 
 	// Automatic naming uses the resolved session identity. A custom sessionless
 	// root has no session prefix and therefore uses only the agent handle.
