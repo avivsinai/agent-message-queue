@@ -248,6 +248,52 @@ func TestOutputLaunchResult(t *testing.T) {
 	}
 }
 
+// amq launch opened a new window, tab or tmux session without saying so
+// (issue #3093). The result line now names where a new layout opens. The
+// placement of each row is the one the backend resolves.
+func TestOutputLaunchResultSaysWhereANewLayoutOpens(t *testing.T) {
+	resolved := func(backend string, requested *launch.Placement) launch.PlacementPreview {
+		t.Helper()
+		preview, err := launch.ResolvePlacement(backend, requested)
+		if err != nil || !preview.Supported {
+			t.Fatalf("placement of %s = %+v, %v", backend, preview, err)
+		}
+		return preview
+	}
+	kept := []launch.SeatDisposition{{Handle: "lead", Decision: launch.SeatKept}, {Handle: "coder", Decision: launch.SeatCreated}}
+	for _, tt := range []struct {
+		name      string
+		backend   string
+		outcome   launch.Outcome
+		placement launch.PlacementPreview
+		seats     []launch.SeatDisposition
+		want      string
+	}{
+		{"ghostty", launch.LauncherGhostty, launch.OutcomeCreated, resolved(launch.LauncherGhostty, nil), nil, "Session office: created via ghostty in a new window\n"},
+		{"rex", launch.LauncherRex, launch.OutcomeCreated, resolved(launch.LauncherRex, nil), nil, "Session office: created via rex in a new window\n"},
+		{"cmux", launch.LauncherCMux, launch.OutcomeCreated, resolved(launch.LauncherCMux, nil), nil, "Session office: created via cmux in the current window\n"},
+		{"tmux", launch.LauncherTMux, launch.OutcomeCreated, resolved(launch.LauncherTMux, nil), nil, "Session office: created via tmux in a new tmux session\n"},
+		{"tmux new window", launch.LauncherTMux, launch.OutcomeCreated, resolved(launch.LauncherTMux, &launch.Placement{Target: launch.PlacementTargetNewWindow, Layout: launch.PlacementLayoutColumns}), nil, "Session office: created via tmux in a new window\n"},
+		{"tmux current window", launch.LauncherTMux, launch.OutcomeCreated, resolved(launch.LauncherTMux, &launch.Placement{Target: launch.PlacementTargetCurrentWindow, Layout: launch.PlacementLayoutColumns, LauncherPane: "%1"}), nil, "Session office: created via tmux in the current window\n"},
+		// The commands launcher prints commands and opens nothing itself.
+		{"commands", launch.LauncherCommands, launch.OutcomeCommandsEmitted, resolved(launch.LauncherCommands, nil), nil, "Session office: commands_emitted via commands\n"},
+		// A seat added beside a kept seat opens in that seat's window.
+		{"seat added to a live layout", launch.LauncherGhostty, launch.OutcomeCreated, resolved(launch.LauncherGhostty, nil), kept, "Session office: created via ghostty\n"},
+		{"layout already open", launch.LauncherGhostty, launch.OutcomeAttached, resolved(launch.LauncherGhostty, nil), nil, "Session office: attached via ghostty\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result := launch.ReconcileResult{Session: "office", Backend: tt.backend, Outcome: tt.outcome, Placement: tt.placement, Seats: tt.seats}
+			stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, result, nil) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stdout != tt.want {
+				t.Fatalf("output = %q, want %q", stdout, tt.want)
+			}
+		})
+	}
+}
+
 func TestLaunchNonInteractiveUntrustedIsExit6AndNoRuntimeWrites(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
 	root := filepath.Join(project, defaultCoopRoot, "collab")
