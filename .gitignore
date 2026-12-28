@@ -48,3 +48,4 @@ internal/board/web/.impeccable/mocks/
 internal/board/web/.impeccable/review/
 /amq-zap
 /packaging/darwin/AMQ.app/
+/LICENSE-THIRD-PARTY.txt

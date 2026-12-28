@@ -62,6 +62,9 @@ jobs:
           # A syscall.Mkfifo in a test file compiles under vet but not as a
           # Windows test binary; fail fast here instead of in the windows leg.
           GOOS=windows go test -c ./internal/cli -o /dev/null
+      # The release build stops at a module without a license file. Find it here.
+      - name: Third-party licenses
+        run: ./scripts/third-party-licenses.py
       - name: Govulncheck
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
@@ -76,10 +79,13 @@ jobs:
           go -C cmd/amq-link test ./...
       - name: Handoff-check fixture
         run: make check-handoff
-      - name: Race tests (activity)
+      - name: Race tests
         # TestNativeEnqueueAndConsumerRunConcurrently is a data-race regression: it can
         # only fail under -race.
-        run: go test -race -count=1 ./internal/remote/activity/
+        run: |
+          go test -race -count=1 ./internal/remote/activity/
+          go test -race ./cmd/amq-door ./internal/bridge/link ./internal/bridge/linkipc
+          go -C cmd/amq-link test -race ./...
       - name: Hook script and wake process tests (serial)
         # Real SessionStart bash script and fake amq wake child processes;
         # wall-clock sensitive, so they run alone with -p 1 instead of inside
