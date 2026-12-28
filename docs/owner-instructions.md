@@ -289,7 +289,8 @@ when it expires, and public deletion requires every copy of its selected group
 in the approved plan.
 `amq doctor` reports the retained conflict count and staged captures older
 than one cleanup slice. It explains that the next owner message takes in valid
-staged records and that retained conflicts preserve both copies.
+staged records of a seat that still records, and links retained conflicts to
+this section.
 Agent-authored messages without lifecycle
 context retain ordinary history bounds even when they contain
 owner-input-shaped metadata.

@@ -63,7 +63,9 @@ func TestDoctorStagedCaptureIsTakenInByNextOwnerMessage(t *testing.T) {
 	}
 	check := checkInstructionStagedCaptures(path)
 	if check.Status != "warn" || !strings.Contains(check.Message, "1 staged owner message") ||
-		!strings.Contains(check.Message, "next owner message") || !strings.Contains(check.Message, "kept") {
+		!strings.Contains(check.Message, "next owner message") ||
+		!strings.Contains(check.Message, "seat does not record owner messages") ||
+		!strings.Contains(check.Message, "damaged") || !strings.Contains(check.Message, "kept") {
 		t.Fatalf("stale staging check = %#v", check)
 	}
 
@@ -96,7 +98,8 @@ func TestDoctorOwnerMessageWarningsDoNotNameCleanup(t *testing.T) {
 	if _, err := root.WriteFileAtomic(directory, stagedName, []byte("staged"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := root.WriteFileAtomic(directory, ".amq-prune-evidence.md.conflict-0123456789abcdef", []byte("kept"), 0o600); err != nil {
+	conflictName := ".amq-prune-evidence.md.conflict-0123456789abcdef"
+	if _, err := root.WriteFileAtomic(directory, conflictName, []byte("kept"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-time.Second)
@@ -111,8 +114,22 @@ func TestDoctorOwnerMessageWarningsDoNotNameCleanup(t *testing.T) {
 			t.Fatalf("owner-message check = %#v", check)
 		}
 	}
-	if !strings.Contains(conflict.Message, "keeps both") || !strings.Contains(conflict.Message, "nothing is lost") ||
+	if !strings.Contains(conflict.Message, "retained owner-message conflict") ||
 		!strings.Contains(conflict.Message, "docs/owner-instructions.md#observe-an-owner-terminal") {
 		t.Fatalf("conflict check = %#v", conflict)
+	}
+
+	now := time.Now()
+	if err := os.Chtimes(filepath.Join(path, directory, stagedName), now, now); err != nil {
+		t.Fatal(err)
+	}
+	if check := checkInstructionStagedCaptures(path); check.Status != "ok" {
+		t.Fatalf("fresh staging check = %#v", check)
+	}
+	if err := os.Remove(filepath.Join(path, directory, conflictName)); err != nil {
+		t.Fatal(err)
+	}
+	if check := checkInstructionPruneConflicts(path); check.Status != "ok" || !strings.Contains(check.Message, "no retained") {
+		t.Fatalf("cleared conflict check = %#v", check)
 	}
 }
