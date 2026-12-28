@@ -58,9 +58,10 @@ incomplete, stale, and mismatched pins still refuse.
 `amq wake dialog` also gives a live identity-bound named pin that
 authenticates its exact root precedence over the folder's queue, because the
 hook changes only a hold marker in its own seat's mailbox. The hook checks the
-pin before the folder, so a pin that does not authenticate the root is the
-reason that its refusal names. A dialog hook that the session guard refuses
-writes nothing, exits 0, and says why on stderr.
+pin before the folder, so when the pin's root identity is not this root, the
+refusal names that mismatch. A pin with no identity tokens still gets the
+folder check. A dialog hook that the session guard refuses writes nothing,
+exits 0, and says why on stderr.
 
 When amq commands typed in a new seat will refuse in the folder where the seat
 works, `amq coop exec` prints one warning at launch. For Codex that folder is

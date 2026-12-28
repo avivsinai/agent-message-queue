@@ -282,7 +282,9 @@ func TestCoopExecWarnsWhenTheFolderSelectsAnotherQueue(t *testing.T) {
 // folder, so the launch line checks that folder and not the one where coop
 // exec starts. From the folder of another queue with -C to a folder of the
 // seat's own base there is no line; from that folder with --cd to the
-// folder of another queue there is one.
+// folder of another queue there is one. A Git repository with its own queue
+// and no .amqrc gets the line too: the queue found there is read in that
+// repository, not in the folder where coop exec starts.
 func TestCoopExecWarnsForTheFolderWhereCodexWorks(t *testing.T) {
 	setCodexTerminalForTest(t, "xterm-256color")
 	master, terminal, err := pty.Open()
@@ -297,7 +299,8 @@ func TestCoopExecWarnsForTheFolderWhereCodexWorks(t *testing.T) {
 		_ = master.Close()
 	})
 	root, folder := seatInFolderOfAnotherQueue(t)
-	// own sits below the seat's base, so it selects the seat's own queue.
+	// own sits in the folder that holds the seat's base, so it selects the
+	// seat's own queue.
 	own := filepath.Join(filepath.Dir(folder), "own")
 	if err := os.MkdirAll(own, 0o700); err != nil {
 		t.Fatal(err)
@@ -307,6 +310,7 @@ func TestCoopExecWarnsForTheFolderWhereCodexWorks(t *testing.T) {
 		t.Fatal(err)
 	}
 	prewarmExecutableForTest(t, bin)
+	repo := gitFolderWithItsOwnQueue(t, filepath.Dir(folder))
 	sentinel := errors.New("exec sentinel")
 	oldExec := coopExecProcess
 	t.Cleanup(func() { coopExecProcess = oldExec })
@@ -314,10 +318,14 @@ func TestCoopExecWarnsForTheFolderWhereCodexWorks(t *testing.T) {
 	for _, tc := range []struct {
 		name, start string
 		cd          []string
-		warn        bool
+		// want is the warning line, or "" for none.
+		want string
 	}{
-		{"from the folder of another queue with -C to the seat's own base", folder, []string{"-C", own}, false},
-		{"from the seat's own base with --cd to the folder of another queue", own, []string{"--cd=" + folder}, true},
+		{"from the folder of another queue with -C to the seat's own base", folder, []string{"-C", own}, ""},
+		{"from the seat's own base with --cd to the folder of another queue", own, []string{"--cd=" + folder},
+			folderWarning(root, filepath.Join(folder, ".agent-mail", "collab"), filepath.Join(folder, ".amqrc"))},
+		{"from the seat's own base with -C to a Git repository of another queue without .amqrc", own, []string{"-C", repo},
+			folderWarning(root, filepath.Join(repo, ".agent-mail", "collab"), "")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(tc.start)
@@ -328,10 +336,9 @@ func TestCoopExecWarnsForTheFolderWhereCodexWorks(t *testing.T) {
 			if !errors.Is(runErr, sentinel) {
 				t.Fatalf("coop exec error = %v, want exec sentinel; stderr = %q", runErr, stderr)
 			}
-			want := folderWarning(root, filepath.Join(folder, ".agent-mail", "collab"), filepath.Join(folder, ".amqrc"))
 			lines := strings.Count(stderr, "amq commands typed")
-			if tc.warn && (lines != 1 || !strings.Contains(stderr, want)) || !tc.warn && lines != 0 {
-				t.Fatalf("folder lines = %d, want warning %v; stderr = %q", lines, tc.warn, stderr)
+			if tc.want != "" && (lines != 1 || !strings.Contains(stderr, tc.want)) || tc.want == "" && lines != 0 {
+				t.Fatalf("folder lines = %d, want %q; stderr = %q", lines, tc.want, stderr)
 			}
 		})
 	}
