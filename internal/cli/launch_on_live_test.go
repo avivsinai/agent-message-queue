@@ -5,7 +5,6 @@ package cli
 import (
 	"bufio"
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -145,17 +144,12 @@ func TestLaunchOnLiveKeepOpensNewlyDeclaredSeatInRunningLayout(t *testing.T) {
 // The tab opt-in reaches Focus only from --iterm-tab: an agent's plain launch
 // of a running team never opens a terminal tab.
 func TestLaunchPassesITermTabOnlyWithTheFlag(t *testing.T) {
-	for _, on := range []bool{false, true} {
-		t.Run(fmt.Sprint("flag ", on), func(t *testing.T) {
-			_, _, backend := prepareAttachedPhoneLaunch(t)
-			t.Setenv("TMUX", "")
-			args := []string{"--session", "collab", "--launcher", "tmux", "--json"}
-			if on {
-				args = append(args, "--iterm-tab")
-			}
-			if _, _, err := captureEnvOutput(t, func() error { return runLaunch(args) }); err != nil || backend.focused != 1 || backend.focusITermTab != on {
-				t.Fatalf("launch = %v, focuses = %d, tab opt-in = %t", err, backend.focused, backend.focusITermTab)
-			}
-		})
+	_, _, backend := prepareAttachedPhoneLaunch(t)
+	t.Setenv("TMUX", "")
+	for i, flags := range [][]string{{"--json"}, {"--json", "--iterm-tab"}} {
+		args := append([]string{"--session", "collab", "--launcher", "tmux"}, flags...)
+		if _, _, err := captureEnvOutput(t, func() error { return runLaunch(args) }); err != nil || backend.focused != i+1 || backend.focusITermTab != (i == 1) {
+			t.Fatalf("%v: launch = %v, focuses = %d, tab opt-in = %t", flags, err, backend.focused, backend.focusITermTab)
+		}
 	}
 }
