@@ -358,6 +358,9 @@ func wakeDialogHoldReasonInDir(agentDir *wakeAgentDir) func(time.Time) wakeDialo
 			handle := filepath.Base(agentDir.path)
 			root := filepath.Dir(filepath.Dir(agentDir.path))
 			if hold := inspectWakeDialogEntries(entries, "", root, handle, now, recipientHoldView).delivery; hold != nil {
+				if hold.Kind == "startup" {
+					return "Mail waits behind " + hold.description() + ". " + wakeStartupHeldStep
+				}
 				return "Mail waits behind " + hold.description()
 			}
 			return wakeDialogGenericHoldReason
@@ -365,6 +368,12 @@ func wakeDialogHoldReasonInDir(agentDir *wakeAgentDir) func(time.Time) wakeDialo
 		return cause
 	}
 }
+
+// wakeStartupHeldStep ends the held notice of a Startup marker. The marker
+// shows only that a startup screen may be open, so the step also holds when
+// none is. The request is the command the doorbell types, and amq coop exec
+// sets the seat's root and handle, so the notice names no path.
+const wakeStartupHeldStep = "Open the seat's terminal and answer the prompt. If none shows, tell the agent to run amq drain --include-body"
 
 // wakeDialogHoldDetailInDir names the markers that hold input for the wake
 // log: each one's event, kind, harness, tool and age by mtime. Marker fields
