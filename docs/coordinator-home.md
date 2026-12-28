@@ -22,7 +22,7 @@ Some steps run only in the owner's own terminal, outside every agent session:
 | --- | --- |
 | `amq setup` without `-y` | It asks its questions in a terminal. |
 | The first `amq launch` in the hub folder | It asks the owner to trust the launch. Without a terminal it exits with code 6. |
-| `amq-board team roots add` | It writes owner configuration and needs owner proof. |
+| `amq-board team roots add` (optional) | It writes owner configuration and needs owner proof. |
 | `amq team new` | It needs owner proof, then Enter or `--yes --trust sha256:<TrustToken>`. Only a plain preview works without it (see below). |
 | `amq send --me user` | Only the owner sends as the owner handle `user`. |
 | `amq session remove` | It needs owner proof. |
@@ -32,7 +32,7 @@ owner-proof commands refuse, and the refusal names an `unpinned owner
 terminal`. So the coordinator can pass work only to teams that exist.
 
 One exception: the coordinator may preview a team with `amq team new
---dry-run` or `--plan`. The preview has no trust token. It names the folder
+<repository> --dry-run` or `--plan`. The preview has no trust token. It names the folder
 and the command that the owner runs there to create the team.
 
 ## Layout
@@ -107,33 +107,34 @@ A new hub folder's declaration sets `recover_exited_seats`, so a later
 amq launch --session office
 ```
 
-## 3. Add each repository (owner terminal)
+## 3. Create each team (owner terminal)
 
-```sh
-amq-board team roots add <repository> --name <name> --harness <harness> \
-  --launcher <launcher> --model <alias>=<model-id>
-```
-
-The path must be the top folder of a Git worktree. See
-[New team](../cmd/amq-board/README.md#new-team) for every flag. The
-repository has no `.amqrc`, or one that selects exactly
-`<hub queue>/<team>`. `amq team new` refuses a repository `.amqrc` that
-selects another queue root or that names no root.
-
-## 4. Create each team (owner terminal)
-
-Run this in the hub folder. The first time, run `amq-board sync --init` once:
-a new hub has no board yet, and `amq-board sync` alone stops with
-`board directory missing; recovery required`.
+Run this in the hub folder, with the path of the repository. The first time,
+run `amq-board sync --init` once: a new hub has no board yet, and
+`amq-board sync` alone stops with `board directory missing; recovery required`.
 
 ```sh
 amq-board sync --init   # first use only
 amq-board sync
-amq team new --repo <name>
+amq team new <repository>
 ```
 
-`--repo` is required here, because the hub folder is not a configured
-worktree. Read the coordinator line of the preview before you press Enter:
+The path must be in a Git worktree, and the team uses the top folder of that
+worktree. The repository has no `.amqrc`, or one that selects exactly
+`<hub queue>/<team>`. `amq team new` refuses a repository `.amqrc` that
+selects another queue root or that names no root.
+
+The repository needs no setup step first. The preview says that the path is not
+in `team.roots`, and Enter approves the path.
+
+Without saved team defaults, the lead runs `claude-opus-5-5` on `claude`, one
+coder runs like the lead, and the launcher is the first one from
+`--launcher-preference` of step 1. Flags such as `--lead`, `--coders`,
+`--launcher` and `--name` change the preview. To keep other choices for a
+repository, add it to `team.roots` or save team defaults; see
+[New team](../cmd/amq-board/README.md#new-team).
+
+Read the coordinator line of the preview before you press Enter:
 
 ```text
 Coordinator: coordinator in session office; qualifying direct owner messages are relayed upward.
@@ -143,9 +144,8 @@ The line `No coordinator is published; the lead brief has no upward relay
 command.` means that this hub queue has no coordinator in its published
 roster: the role name is wrong, the board has not seen the launch yet, or the
 command runs in the wrong folder. Fix that first. A stale board refuses with
-`update first: the published view is stale`; run `amq-board sync`. If the
-route changes after the preview, creation stops with `coordinator route
-changed` before it writes anything. Run `amq team new` again.
+`update first: the published view is stale`; run `amq-board sync`. If the route changes after the preview, creation stops
+with `coordinator route changed` before it writes anything. Run `amq team new` again.
 
 ## How work flows
 

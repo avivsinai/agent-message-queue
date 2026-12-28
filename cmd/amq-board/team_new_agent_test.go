@@ -177,8 +177,10 @@ func TestTeamAgentRefusesEveryOtherCall(t *testing.T) {
 		{"new", "-yes", "--dry-run"},
 		{"new", "--dry-run", "--yes", "--trust", token},
 		{"new", "--plan", "--trust=" + token},
-		{"new", "--dry-run", "--", "--yes"},
-		{"new", "--dry-run", "stray"},
+		// One repository path is a plain preview; a second word is not.
+		{"new", "--dry-run", "--", "--yes", "stray"},
+		{"new", "--dry-run", "stray", "words"},
+		{"new", "--dry-run", "--repo=alpha", "stray"},
 		{"new", "--action-id", "A-01234567-0123456789ab", "--dry-run"},
 		{"new", "--choice", "a=b", "--dry-run"},
 		{"new", "--mission", "-", "--dry-run"},

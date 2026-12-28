@@ -24,6 +24,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/semver"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
@@ -44,6 +45,9 @@ type teamNewOptions struct {
 	// agentNotice is set for a plain preview from an agent session. It names
 	// the folder and the command the owner runs, in place of the token.
 	agentNotice string
+	// leadModel is the lead model of the selected team.roots choice, for a
+	// run with no --lead and no saved defaults.
+	leadModel string
 }
 
 type teamNewDetailedPrepareFunc func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error)
@@ -112,6 +116,11 @@ type teamNewPreview struct {
 	prepareDetailed   teamNewDetailedPrepareFunc
 	afterCommit       func()
 	afterUndo         func()
+
+	// repository is the repository that this preview approves; unlisted
+	// marks one that no team.roots entry names.
+	repository *board.TeamRepository
+	unlisted   bool
 }
 
 type teamNewSeatPreview struct {
@@ -133,73 +142,15 @@ type teamNewSeatPreview struct {
 	BypassArgs         []string `json:"bypass_args,omitempty"`
 }
 
-// teamNewRootsAddHint says which placeholders to replace: run as shown, the
-// command adds a placeholder path or a name that may already exist.
-func teamNewRootsAddHint(path string) string {
-	replace := "my-repo with a short name"
-	if path == "" {
-		path = "/absolute/path/to/repo"
-		replace = path + " with your code folder and " + replace
-	}
-	return fmt.Sprintf("amq-board team roots add %s --name my-repo --harness claude --launcher tmux --model opus=claude-opus-5-5 --default-coder opus (replace %s)", path, replace)
-}
-
-// teamNewSetup holds the missing setup steps that one team new run found, in
-// the order of its checks, so the owner can fix them all before the next run,
-// and the error that stopped the run after them, if any.
-type teamNewSetup struct {
-	steps []error
-	stop  error
-}
-
-func (s teamNewSetup) Error() string {
-	if len(s.steps) == 1 && s.stop == nil {
-		return s.steps[0].Error()
-	}
-	header := fmt.Sprintf("team new needs %d setup steps; fix each one, then run it again:", len(s.steps))
-	if len(s.steps) == 1 {
-		header = "team new needs 1 setup step; fix it, then run it again:"
-	}
-	lines := []string{header}
-	for i, step := range s.steps {
-		lines = append(lines, fmt.Sprintf("  %d. %v", i+1, step))
-	}
-	if s.stop != nil {
-		lines = append(lines, "Then the run stopped: "+s.stop.Error())
-	}
-	return strings.Join(lines, "\n")
-}
-
-// Unwrap gives the error that stopped the run, else the first step, for the
-// exit code. A stop keeps its own code: it is not a setup step, and the
-// steps alone would hide it. Steps keep the code of the first one, where a
-// run used to stop.
-func (s teamNewSetup) Unwrap() error {
-	if s.stop != nil {
-		return s.stop
-	}
-	return s.steps[0]
-}
-
-// with returns err as the error that stopped the run after the steps found
-// so far; with no steps it is err alone.
-func (s teamNewSetup) with(err error) error {
-	if len(s.steps) == 0 {
-		return err
-	}
-	s.stop = err
-	return s
-}
-
-// teamNewRepository returns the configured repository of the folder. When the
-// Git worktree is not configured, it returns a setup step and a stand-in
-// repository with the worktree path and name, so later checks still run.
-func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (board.TeamRepository, error) {
+// teamNewRepository returns the repository of the folder and whether a
+// team.roots entry names it. A Git worktree that no entry names is an
+// unlisted repository.
+func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (board.TeamRepository, bool, error) {
 	merged := board.MergeNewTeamRepositories(roots)
 	if selected != "" {
 		// Keep older CLI aliases usable with the full merged provider choice.
 		if root, ok := board.MergedNewTeamRepository(roots, selected); ok {
-			return root, nil
+			return root, true, nil
 		}
 	}
 	path := selected
@@ -208,11 +159,11 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 	}
 	canonical, err := launch.ResolveProjectRoot(path, cwd)
 	if err != nil {
-		return board.TeamRepository{}, exitcode.UsageError("%v", err)
+		return board.TeamRepository{}, false, exitcode.UsageError("%v", err)
 	}
 	top, err := workspace.TopLevel(canonical)
 	if err != nil {
-		return board.TeamRepository{}, errors.New("team new requires a configured Git worktree; add one with " + teamNewRootsAddHint(""))
+		return board.TeamRepository{}, false, fmt.Errorf("team new requires a Git worktree, and %s is not in one; pass the path of the repository", canonical)
 	}
 	matches := []board.TeamRepository{}
 	for _, root := range merged {
@@ -222,53 +173,93 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 		}
 	}
 	if len(matches) == 1 {
-		return matches[0], nil
+		return matches[0], true, nil
 	}
 	if len(matches) > 1 {
 		names := make([]string, len(matches))
 		for i, match := range matches {
 			names[i] = match.Name
 		}
-		return board.TeamRepository{}, exitcode.UsageError("multiple repositories match this folder (%s); select one with --repo <name>", strings.Join(names, ", "))
+		return board.TeamRepository{}, false, exitcode.UsageError("multiple repositories match this folder (%s); select one with --repo <name>", strings.Join(names, ", "))
 	}
-	// The stand-in has the harness that the printed roots add command sets.
-	return board.TeamRepository{Name: filepath.Base(top), ProjectRoot: top, Harness: launch.ClaudeProvider},
-		teamNewSetup{steps: []error{exitcode.UsageError("Git worktree %s is not configured for team new; add it with %s", top, teamNewRootsAddHint(top))}}
+	repository, err := teamNewUnlistedRepository(cwd, top)
+	return repository, false, err
+}
+
+// teamNewUnlistedRepository is the repository of a Git worktree that no
+// team.roots entry names. The preview shows its path, and the trust token
+// binds the path and the folder identity, so the owner's Enter approves it.
+// Its launchers come from the hub folder, which holds the .amqrc that selects
+// the queue: amq launch reads the same .amq/launch.local.json there.
+func teamNewUnlistedRepository(cwd, top string) (board.TeamRepository, error) {
+	repository := board.TeamRepository{Name: board.TeamNameText(filepath.Base(top)), ProjectRoot: top, Harness: launch.ClaudeProvider}
+	hub, err := route.Walker{}.FindAmqrc(cwd)
+	if errors.Is(err, route.ErrAmqrcNotFound) {
+		return repository, nil
+	}
+	if err != nil {
+		return repository, err
+	}
+	path := filepath.Join(hub.Dir, ".amq", "launch.local.json")
+	data, err := fsq.ReadRegularNoFollowBounded(path, 1<<20)
+	if errors.Is(err, os.ErrNotExist) {
+		return repository, nil
+	}
+	if err != nil {
+		return repository, err
+	}
+	config, err := launch.ParseLocalConfig(path, data)
+	repository.LauncherPreference = config.LauncherPreference
+	return repository, err
+}
+
+// teamNewUnlistedCatalog gives an unlisted repository the models and the
+// launcher of the request, as a team.roots entry lists them. The harness of
+// the lead is the primary harness. A model ID can hold ":" or "/", which an
+// alias cannot, so each seat model gets the alias m1, m2 and so on.
+func teamNewUnlistedCatalog(repository board.TeamRepository, request board.TeamCreateRequest) board.TeamRepository {
+	repository.Name, repository.Harness = request.Repository, request.Seats[0].Harness
+	repository.Models, repository.HarnessModels = map[string]string{}, map[string]map[string]string{}
+	repository.LauncherPreference = []string{request.Launcher, launch.LauncherCommands}
+	for i, seat := range request.Seats {
+		catalog := repository.Models
+		if seat.Harness != repository.Harness {
+			if catalog = repository.HarnessModels[seat.Harness]; catalog == nil {
+				catalog = map[string]string{}
+				repository.HarnessModels[seat.Harness] = catalog
+			}
+		}
+		catalog[fmt.Sprintf("m%d", i+1)] = seat.Model
+	}
+	return repository
 }
 
 func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults bool, repository board.TeamRepository) (board.TeamCreateRequest, error) {
 	if options.coders < -1 {
 		return board.TeamCreateRequest{}, exitcode.UsageError("--coders cannot be negative")
 	}
-	// A missing lead or coder model is a setup step: the checks go on, and
-	// the request returns every such step together, and with them any later
-	// error, which stops the run.
-	var missing []error
-	seats := []board.TeamCreateSeat{{Type: "lead"}}
+	// Flags come first, then saved defaults. Without both, the lead runs the
+	// lead model of the repository, with one coder like the lead.
 	lead := options.lead
 	if lead == "" && haveDefaults {
 		lead = defaults.Seats[0].Harness + ":" + defaults.Seats[0].Model
 	}
-	if lead == "" {
-		switch {
-		case options.yes:
-			missing = append(missing, exitcode.UsageError("--yes without saved defaults requires --lead or amq-board team defaults"))
-		case options.dryRun || options.plan:
-			missing = append(missing, exitcode.UsageError("no team defaults are saved; pass --lead or run amq team defaults first"))
-		default:
-			// An interactive run asks for the defaults once nothing else is
-			// missing.
-			missing = append(missing, exitcode.UsageError("no team defaults are saved; fix the other steps and team new asks for them, or pass --lead"))
-		}
-	} else {
-		leadHarness, leadModel, err := parseTeamHarnessModel(lead, launch.ClaudeProvider)
-		if err != nil {
-			return board.TeamCreateRequest{}, exitcode.UsageError("invalid --lead: %v", err)
-		}
-		seats[0].Harness, seats[0].Model = leadHarness, leadModel
+	if model := cmp.Or(options.leadModel, repository.LeadModel()); lead == "" && model != "" {
+		lead = repository.Harness + ":" + model
 	}
-	var coderSeats, consultantSeats []board.TeamCreateSeat
+	if lead == "" {
+		return board.TeamCreateRequest{}, exitcode.UsageError("repository %s has no lead model; pass --lead", repository.Name)
+	}
+	leadHarness, leadModel, err := parseTeamHarnessModel(lead, launch.ClaudeProvider)
+	if err != nil {
+		return board.TeamCreateRequest{}, exitcode.UsageError("invalid --lead: %v", err)
+	}
+	seats := []board.TeamCreateSeat{{Type: "lead", Harness: leadHarness, Model: leadModel}}
+	likeLead := board.TeamCreateSeat{Type: "coder", Harness: leadHarness, Model: leadModel}
+	coderSeats := []board.TeamCreateSeat{likeLead}
+	var consultantSeats []board.TeamCreateSeat
 	if haveDefaults {
+		coderSeats = nil
 		for _, seat := range defaults.Seats[1:] {
 			switch seat.Type {
 			case "coder":
@@ -276,7 +267,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			case "consultant":
 				consultantSeats = append(consultantSeats, seat)
 			default:
-				return board.TeamCreateRequest{}, teamNewSetup{steps: missing}.with(exitcode.UsageError("invalid saved follower type %q", seat.Type))
+				return board.TeamCreateRequest{}, exitcode.UsageError("invalid saved follower type %q", seat.Type)
 			}
 		}
 	}
@@ -285,22 +276,22 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			consultantSeats = nil
 		} else {
 			if slices.Contains(options.consultants, "none") {
-				return board.TeamCreateRequest{}, teamNewSetup{steps: missing}.with(exitcode.UsageError("invalid --consultant: none cannot be combined with another consultant"))
+				return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: none cannot be combined with another consultant")
 			}
 			var err error
 			consultantSeats, err = parseTeamConsultants(options.consultants)
 			if err != nil {
-				return board.TeamCreateRequest{}, teamNewSetup{steps: missing}.with(exitcode.UsageError("invalid --consultant: %v", err))
+				return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: %v", err)
 			}
 		}
 	}
 	if options.coders >= 0 && options.coders != len(coderSeats) {
-		template := board.TeamCreateSeat{Type: "coder", Harness: repository.Harness}
+		template := likeLead
 		if len(coderSeats) > 0 {
 			template = coderSeats[0]
 			for _, seat := range coderSeats[1:] {
 				if seat != template && (options.harness == "" || options.coderModel == "") {
-					return board.TeamCreateRequest{}, teamNewSetup{steps: missing}.with(exitcode.UsageError("mixed coder defaults; pass --harness and --coder-model, or save new defaults with amq team defaults"))
+					return board.TeamCreateRequest{}, exitcode.UsageError("mixed coder defaults; pass --harness and --coder-model, or save new defaults with amq team defaults")
 				}
 			}
 		}
@@ -309,8 +300,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			coderSeats[i] = template
 		}
 	}
-	// With no lead, the defaults questions supply the coders.
-	if len(missing) == 0 && len(coderSeats) == 0 && (options.harness != "" || options.coderModel != "") {
+	if len(coderSeats) == 0 && (options.harness != "" || options.coderModel != "") {
 		return board.TeamCreateRequest{}, exitcode.UsageError("--harness and --coder-model require at least one coder seat; pass --coders greater than 0")
 	}
 	for i := range coderSeats {
@@ -320,13 +310,6 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 		if options.coderModel != "" {
 			coderSeats[i].Model = options.coderModel
 		}
-		if coderSeats[i].Harness == "" || coderSeats[i].Model == "" {
-			missing = append(missing, exitcode.UsageError("coder harness and full model are required; pass --harness and --coder-model or save defaults"))
-			break
-		}
-	}
-	if len(missing) != 0 {
-		return board.TeamCreateRequest{}, teamNewSetup{steps: missing}
 	}
 	seats = append(seats, consultantSeats...)
 	seats = append(seats, coderSeats...)
@@ -342,7 +325,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			}
 		}
 		if launcher == "" {
-			return board.TeamCreateRequest{}, exitcode.UsageError("repository %s has no managed launcher in launcher_preference; add one to team.roots", repository.Name)
+			return board.TeamCreateRequest{}, exitcode.UsageError("repository %s has no managed launcher; pass --launcher", repository.Name)
 		}
 	}
 	mission := options.mission
@@ -351,15 +334,17 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	}
 	name := options.name
 	if name == "" {
+		// An unlisted repository whose folder name has no letter or digit
+		// has no name; the error names the folder.
 		var err error
-		name, err = board.NormalizeTeamName(repository.Name)
+		name, err = board.NormalizeTeamName(cmp.Or(repository.Name, filepath.Base(repository.ProjectRoot)))
 		if err != nil {
 			return board.TeamCreateRequest{}, exitcode.UsageError("%v; pass --name", err)
 		}
 	} else if err := board.ValidateTeamName(name); err != nil {
 		return board.TeamCreateRequest{}, exitcode.UsageError("%v; pass --name", err)
 	}
-	request := board.TeamCreateRequest{SchemaVersion: 2, Name: name, Repository: repository.Name, Mission: mission, Seats: seats, Launcher: launcher}
+	request := board.TeamCreateRequest{SchemaVersion: 2, Name: name, Repository: cmp.Or(repository.Name, name), Mission: mission, Seats: seats, Launcher: launcher}
 	raw, err := json.Marshal(request)
 	if err != nil {
 		return board.TeamCreateRequest{}, err
@@ -393,7 +378,7 @@ func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, st
 		return teamNewPreview{}, err
 	}
 	preview, err := prepareTeamNewPreview(ctx, plan, repository, actionID, prepareRequest, prepare)
-	preview.Request = request
+	preview.Request, preview.repository = request, &repository
 	return preview, err
 }
 
@@ -575,8 +560,12 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 }
 
 func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
-	if _, err := fmt.Fprintf(writer, "Action: %s\nTeam: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n%s\n",
-		preview.ActionID, preview.Request.Name, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest,
+	repository := preview.Request.Repository + " (" + preview.ProjectRoot + ")"
+	if preview.unlisted {
+		repository += ", not in team.roots; this preview approves the path"
+	}
+	if _, err := fmt.Fprintf(writer, "Action: %s\nTeam: %s\nRepository: %s\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n%s\n",
+		preview.ActionID, preview.Request.Name, repository, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest,
 		board.CoordinatorLine(preview.Plan.Coordinator)); err != nil {
 		return err
 	}
@@ -665,7 +654,7 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	var options teamNewOptions
 	flags.StringVar(&options.name, "name", "", "team name (default: normalized repository name; repeated dashes collapse, edge dashes are trimmed)")
-	flags.StringVar(&options.repo, "repo", "", "configured repository name or Git path")
+	flags.StringVar(&options.repo, "repo", "", "configured repository name or Git path; the path can also be the one word without a flag")
 	flags.StringVar(&options.lead, "lead", "", "lead as [harness:]full-model-id")
 	flags.IntVar(&options.coders, "coders", -1, "number of coders")
 	flags.StringVar(&options.harness, "harness", "", "coder harness")
@@ -679,8 +668,13 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	flags.StringVar(&options.trust, "trust", "", "exact trust token from the preview")
 	flags.StringVar(&options.actionID, "action-id", "", "resume a saved team action")
 	flags.Var(&options.choices, "choice", "launch choice as ITEM=OPTION")
-	parseErr := flags.Parse(args)
-	plainPreview := parseErr == nil && flags.NArg() == 0 && (options.dryRun || options.plan) && !options.yes &&
+	positionals, parseErr := parseTeamRootsArgs(flags, args)
+	// The repository path can be one word before or after the flags. It is
+	// --repo by another name, so the agent notice names it too.
+	if parseErr == nil && len(positionals) == 1 && options.repo == "" {
+		parseErr, positionals = flags.Set("repo", positionals[0]), nil
+	}
+	plainPreview := parseErr == nil && len(positionals) == 0 && (options.dryRun || options.plan) && !options.yes &&
 		options.trust == "" && options.actionID == "" && len(options.choices) == 0 && options.mission != "-"
 	if ownerErr != nil && !plainPreview {
 		fmt.Fprintln(os.Stderr, "amq-board:", ownerErr)
@@ -692,8 +686,8 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 		return exitUsage
 	}
-	if flags.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "amq-board: team new accepts no positional arguments")
+	if len(positionals) != 0 {
+		fmt.Fprintln(os.Stderr, "amq-board: team new accepts one repository path, as a word or as --repo")
 		return exitUsage
 	}
 	options.explicit = map[string]bool{}

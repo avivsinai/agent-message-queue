@@ -43,19 +43,17 @@ func newTeamNewInput(reader io.Reader) *teamNewInput {
 }
 
 type teamNewHooks struct {
-	confirm      func(*teamNewInput, io.Writer) (bool, error)
-	questions    func(*teamNewInput, io.Writer, []board.TeamRepository, board.TeamRepository) (teamDefaults, error)
-	refresh      func(context.Context) int
-	submit       func(context.Context, board.Store, board.Env, teamNewPreview, board.AnswerRequest) board.AnswerResult
-	protect      func() func()
-	now          func() time.Time
-	saveDefaults func(string, teamDefaults) error
+	confirm func(*teamNewInput, io.Writer) (bool, error)
+	refresh func(context.Context) int
+	submit  func(context.Context, board.Store, board.Env, teamNewPreview, board.AnswerRequest) board.AnswerResult
+	protect func() func()
+	now     func() time.Time
 }
 
 func defaultTeamNewHooks() teamNewHooks {
-	return teamNewHooks{confirm: confirmTeamNewTTY, questions: askTeamNewDefaults,
+	return teamNewHooks{confirm: confirmTeamNewTTY,
 		refresh: func(ctx context.Context) int { return runSyncWithContext(ctx, nil) }, submit: submitTeamNewAction,
-		protect: protectTeamNewSignals, now: time.Now, saveDefaults: writeTeamDefaults}
+		protect: protectTeamNewSignals, now: time.Now}
 }
 
 // teamNewResolve checks the amq sibling, then finds the queue root and reads
@@ -116,14 +114,10 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if cfg.ReadFailed {
 		return exitcode.ActionRequiredError("board configuration could not be read: %s", strings.Join(warnings, "; "))
 	}
-	// Missing setup steps do not stop the run: it lists every step that the
-	// checks before the preview find. Any other error stops after them.
-	var setup teamNewSetup
-	var stop error
 	var repository board.TeamRepository
+	listed := true
 	if options.actionID == "" {
-		repository, err = teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots)
-		if err != nil && !errors.As(err, &setup) {
+		if repository, listed, err = teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots); err != nil {
 			return err
 		}
 	}
@@ -131,61 +125,31 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if options.mission == "-" {
 		mission, err := io.ReadAll(io.LimitReader(input.reader, 1<<20))
 		if err != nil {
-			return setup.with(err)
+			return err
 		}
 		options.mission = string(mission)
 	}
-	// The queue root and the board need only cwd. They are checked before the
-	// defaults questions, so a refusal never throws away the answers.
-	store, env, state, resolveErr := teamNewResolve(cwd, resolve)
 	var request board.TeamCreateRequest
-	var defaults teamDefaults
-	var defaultsPath string
-	saveDefaults := false
 	if options.actionID == "" {
-		defaultsPath, err = teamDefaultsPath()
+		defaultsPath, err := teamDefaultsPath()
 		if err != nil {
-			return setup.with(err)
-		}
-		var haveDefaults bool
-		defaults, haveDefaults, err = readTeamDefaults(defaultsPath)
-		if err != nil {
-			return setup.with(err)
-		}
-		// The questions run only when no step was found: else the run would
-		// refuse after them.
-		if !haveDefaults && options.lead == "" && !options.yes && !options.dryRun && !options.plan && len(setup.steps) == 0 && resolveErr == nil {
-			defaults, err = hooks.questions(input, stdout, cfg.Board.TeamRoots, repository)
-			if err != nil {
-				return err
-			}
-			haveDefaults, saveDefaults = true, true
-			// The answers can take a while: read the board again for the preview.
-			store, env, state, resolveErr = teamNewResolve(cwd, resolve)
-		}
-		request, err = teamNewRequest(options, defaults, haveDefaults, repository)
-		var missing teamNewSetup
-		if errors.As(err, &missing) {
-			setup.steps, stop = append(setup.steps, missing.steps...), missing.stop
-		} else if err != nil && len(setup.steps) == 0 {
-			// Only the repository step comes before this one. Other request
-			// errors can come from its stand-in; they show once it is fixed.
 			return err
 		}
+		defaults, haveDefaults, err := readTeamDefaults(defaultsPath)
+		if err != nil {
+			return err
+		}
+		options.leadModel = board.MergedNewTeamLeadModel(cfg.Board.TeamRoots, repository)
+		if request, err = teamNewRequest(options, defaults, haveDefaults, repository); err != nil {
+			return err
+		}
+		if !listed {
+			repository = teamNewUnlistedCatalog(repository, request)
+		}
 	}
-	// A missing board is a setup step after the request steps, in the order
-	// in which a run used to stop. A request error or another root or board
-	// error stops the run after the steps.
-	if errors.Is(resolveErr, board.ErrBoardDirectoryMissing) {
-		setup.steps = append(setup.steps, resolveErr)
-	} else if stop == nil {
-		stop = resolveErr
-	}
-	if stop != nil {
-		return setup.with(stop)
-	}
-	if len(setup.steps) != 0 {
-		return setup
+	store, env, state, err := teamNewResolve(cwd, resolve)
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -199,6 +163,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		if err != nil {
 			return err
 		}
+		preview.unlisted = !listed
 	} else {
 		preview, err = previewSavedTeamCreate(ctx, store, env, options.actionID, options.mission, launchapi.PrepareDetailed)
 		if err != nil {
@@ -273,11 +238,6 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	}
 	preview.afterCommit = func() { protect("Mission delivery") }
 	preview.afterUndo = func() { protect("undo") }
-	if saveDefaults {
-		if err := hooks.saveDefaults(defaultsPath, defaults); err != nil {
-			return err
-		}
-	}
 	submitCtx, submitCancel := context.WithDeadline(context.Background(), deadline)
 	defer submitCancel()
 	log.Printf("team-new action=%s plan_digest=%s", preview.ActionID, preview.PlanDigest)
@@ -369,8 +329,8 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 		// Every allowed choice passes: Deny must not be harder than Trust.
 		return slices.Contains(action.AllowedDecisions, launchapi.DecisionChoiceV1(q.Option))
 	})
-	operations := teamCreateOperations{prepare: prepare, prepareDetailed: prepareDetailed,
-		apply: apply, expectedTrust: &preview.Expected, confirmedTrust: confirmedTrust, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}
+	operations := teamCreateOperations{prepare: prepare, prepareDetailed: prepareDetailed, apply: apply, expectedTrust: &preview.Expected,
+		repository: preview.repository, confirmedTrust: confirmedTrust, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}
 	versionMatches := func(ctx context.Context) bool {
 		return validateTeamNewSiblingVersion(ctx, env.Run.(execRunner).amqExe) == nil
 	}
@@ -432,56 +392,4 @@ func teamNewConfirmationPrompt(input *teamNewInput) string {
 		return "Press Enter to grant trust for " + input.trustSession + " and create this team; any other input cancels: "
 	}
 	return "Press Enter to create this team; any other input cancels: "
-}
-
-func askTeamNewDefaults(input *teamNewInput, stdout io.Writer, configured []board.TeamRepository, repository board.TeamRepository) (teamDefaults, error) {
-	leadModel := board.MergedNewTeamLeadModel(configured, repository)
-	if leadModel == "" {
-		leadModel = repository.LeadModel()
-	}
-	lead := repository.Harness + ":" + leadModel
-	coderModel := leadModel
-	if len(repository.DefaultCoders) != 0 {
-		coderModel = repository.Models[repository.DefaultCoders[0]]
-	}
-	coders := "1:" + repository.Harness + ":" + coderModel
-	launcher := ""
-	for _, candidate := range repository.LauncherPreference {
-		if candidate != "commands" {
-			launcher = candidate
-			break
-		}
-	}
-	answers := make([]string, 3)
-	for i, question := range []struct{ label, fallback string }{{"Lead", lead}, {"Coders", coders}, {"Launcher", launcher}} {
-		if question.fallback == "" || strings.HasSuffix(question.fallback, ":") {
-			return teamDefaults{}, errors.New("repository defaults are incomplete; run amq team defaults explicitly")
-		}
-		if _, err := fmt.Fprintf(stdout, "%s [%s]: ", question.label, question.fallback); err != nil {
-			return teamDefaults{}, err
-		}
-		answer, err := input.reader.ReadString('\n')
-		if err != nil {
-			return teamDefaults{}, err
-		}
-		answer = strings.TrimSpace(answer)
-		if answer == "" {
-			answer = question.fallback
-		}
-		answers[i] = answer
-	}
-	leadHarness, leadModel, err := parseTeamHarnessModel(answers[0], "claude")
-	if err != nil {
-		return teamDefaults{}, exitcode.UsageError("invalid lead: %v", err)
-	}
-	coderSeats, err := parseTeamDefaultCoders(answers[1])
-	if err != nil {
-		return teamDefaults{}, exitcode.UsageError("invalid coders: %v", err)
-	}
-	defaults := teamDefaults{Launcher: answers[2], Seats: []board.TeamCreateSeat{{Type: "lead", Harness: leadHarness, Model: leadModel}}}
-	defaults.Seats = append(defaults.Seats, coderSeats...)
-	if err := validateTeamDefaults(defaults); err != nil {
-		return teamDefaults{}, exitcode.UsageError("invalid team defaults: %v", err)
-	}
-	return defaults, nil
 }

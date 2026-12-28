@@ -391,11 +391,20 @@ action resumes its original repository.
 [Coordinator home](../../docs/coordinator-home.md) sets up one coordinator
 for teams in many repositories.
 
-It is available from `amq team new` when user-owned
-`~/.amq/board.json` configures `team.roots`. A project-file `team.roots` is
-refused because repository roots and launch authority do not belong to
-untrusted repository configuration. Add a root from an unpinned owner terminal
-with `amq-board team roots add <path> --name NAME --harness PROVIDER
+`amq team new <path>` creates a team for any Git worktree in one step, with no
+`team.roots` entry. The preview names the path and says that it is not in
+`team.roots`. Enter, or `--yes` with the exact Trust token, approves the path
+and the folder on disk that the token covers. Such a team uses `claude`, its
+lead runs `claude-opus-5-5`, and one coder runs like the lead. Its launcher
+is the first managed launcher in `.amq/launch.local.json` of the hub folder,
+which `amq setup --launcher-preference` writes. Its name is the folder name.
+
+A `team.roots` entry in user-owned `~/.amq/board.json` keeps other choices for
+a repository: providers, model aliases, launchers and a base. A board answer
+creates a team only for a repository in `team.roots`, because it has no Trust
+token. A project-file `team.roots` is refused because repository roots and
+launch authority do not belong to untrusted repository configuration. Add a
+root from an unpinned owner terminal with `amq-board team roots add <path> --name NAME --harness PROVIDER
 [--harness PROVIDER ...] --launcher LAUNCHER --model ALIAS=MODEL [--model
 HARNESS:ALIAS=MODEL ...] [--default-coder ALIAS] [--base REF]`. The first
 provider is the legacy primary. Later providers use `harness_models`; agy is
@@ -421,10 +430,12 @@ native Windows terminal supervision is not a contract; see
 [#891](https://github.com/avivsinai/agent-message-queue/issues/891).
 
 `amq team defaults` saves owner-only lead, coder, consultant, and launcher
-defaults in `~/.amq/team-defaults.json`. `amq team new` resolves the current
-configured Git worktree, prints one schema-2 launch preview, and asks for Enter
-once before creation. `--dry-run` stops without writes and `--plan` prints the
-preview as JSON. An agent session may run only this plain preview: it has no
+defaults in `~/.amq/team-defaults.json`. Without saved defaults, the lead runs
+the lead model of the repository, and one coder runs like the lead.
+`amq team new` resolves the Git worktree of the path, or of the current
+folder, prints one schema-2 launch preview, and asks for Enter once before
+creation. The path is one word, before or after the flags, or `--repo`.
+`--dry-run` stops without writes and `--plan` prints the preview as JSON. An agent session may run only this plain preview: it has no
 trust token and names the folder and the command that the owner runs there.
 Scripted creation uses `--yes --trust sha256:<TrustToken>`.
 The token covers the versioned trust question, plan, executable, wrapper,
