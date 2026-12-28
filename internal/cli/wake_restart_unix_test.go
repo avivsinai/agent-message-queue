@@ -441,6 +441,10 @@ func TestWakeCheckMakesAdvertisedSelfRestartActionable(t *testing.T) {
 	if !reflect.DeepEqual(decision.Action.Command.Args, wantArgs) {
 		t.Fatalf("restart action args = %#v, want %#v", decision.Action.Command.Args, wantArgs)
 	}
+	// agent-message-queue-5tct: the message named the command with no root.
+	if command := newWakeRemedy(append([]string{"amq"}, wantArgs...)...).String(); !strings.HasSuffix(decision.Action.Message, " "+command) {
+		t.Fatalf("restart action message = %q, want %s", decision.Action.Message, command)
+	}
 }
 
 // An operator restart refused in a transient boundary state says so; a refusal that is not transient does not (audit 2026-11-10).

@@ -667,9 +667,10 @@ func checkAmqrc() (doctorCheck, string, rootSource) {
 	if err != nil {
 		// If AM_ROOT is set, use it directly (session already resolved)
 		if envVal := os.Getenv(envRoot); envVal != "" {
+			root := absPath(resolveRoot(envVal))
 			check.Status = "ok"
-			check.Message = fmt.Sprintf("queue root=%s (from AM_ROOT)", envVal)
-			return check, envVal, ""
+			check.Message = fmt.Sprintf("queue root=%s (from AM_ROOT)", root)
+			return check, root, ""
 		}
 		check.Status = "error"
 		if strings.HasPrefix(err.Error(), noRootConfiguredPrefix) || strings.HasPrefix(err.Error(), noEligibleRootInGitPrefix) {
