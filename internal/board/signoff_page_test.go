@@ -49,6 +49,7 @@ var page = {token(){return "token";}, async signoff(target, payload) { signoffCa
 	}
 }
 
+// Maintainer #2549 11:26 UTC; agent-message-queue-e4lw.1: a live refresh must keep the active passkey row through the prompt and release it on completion.
 func TestSignoffPageSendsOnceAndSurvivesRefresh(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
