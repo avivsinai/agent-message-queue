@@ -230,19 +230,22 @@ func testGhosttyCreateStart(t *testing.T, rows []ghosttyCreateStartRow) {
 // unknown.
 func TestGhosttyInspectChecksProcessOnce(t *testing.T) {
 	for _, tc := range []struct {
-		name                       string
-		stopped, hidden, pidReused bool
-		status                     InspectStatus
-		ops                        []string
+		name            string
+		stopped, hidden bool
+		pidStartOffset  float64
+		status          InspectStatus
+		ops             []string
 	}{
-		{"running", false, false, false, InspectPresent, []string{"app-version", "list-windows", "app-generation", "window-terminals"}},
-		{"stopped", true, false, false, InspectAbsent, []string{"app-version", "app-running"}},
-		{"stopped, saved pid reused", true, false, true, InspectAbsent, []string{"app-version", "app-running"}},
-		{"process lookup empty", false, true, false, InspectUnknown, []string{"app-version", "app-running"}},
+		{"running", false, false, 0, InspectPresent, []string{"app-version", "list-windows", "app-generation", "window-terminals"}},
+		{"stopped", true, false, 0, InspectAbsent, []string{"app-version", "app-running"}},
+		{"stopped, saved pid reused", true, false, 3600, InspectAbsent, []string{"app-version", "app-running"}},
+		// Outside the 1 s window that covers launch date against kernel start.
+		{"stopped, saved pid reused 1.5 s later", true, false, 1.5, InspectAbsent, []string{"app-version", "app-running"}},
+		{"process lookup empty", false, true, 0, InspectUnknown, []string{"app-version", "app-running"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
-			fake.stopped, fake.hidden, fake.pidReused = tc.stopped, tc.hidden, tc.pidReused
+			fake.stopped, fake.hidden, fake.pidStartOffset = tc.stopped, tc.hidden, tc.pidStartOffset
 			before := len(fake.ops())
 			inspected, err := nextCommandBackend(t, fake).Inspect(InspectRequest{Root: request.Root, Binding: binding})
 			ops := ghosttyOpNames(fake.ops()[before:])
@@ -261,14 +264,15 @@ func TestGhosttyInspectChecksProcessOnce(t *testing.T) {
 func TestGhosttyReclaimReadsAnEmptyProcessListWithALiveProcessAsUnknown(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
-		hidden, pidReused    bool
+		hidden               bool
+		pidStartOffset       float64
 		candidateBindingOnly bool
 		status               ReclaimStatus
 	}{
-		{"stopped", false, false, false, ReclaimAbsent},
-		{"stopped, saved pid reused", false, true, false, ReclaimAbsent},
-		{"process lookup empty", true, false, false, ReclaimUnknown},
-		{"process lookup empty, candidate binding only", true, false, true, ReclaimUnknown},
+		{"stopped", false, 0, false, ReclaimAbsent},
+		{"stopped, saved pid reused", false, 3600, false, ReclaimAbsent},
+		{"process lookup empty", true, 0, false, ReclaimUnknown},
+		{"process lookup empty, candidate binding only", true, 0, true, ReclaimUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
@@ -280,7 +284,7 @@ func TestGhosttyReclaimReadsAnEmptyProcessListWithALiveProcessAsUnknown(t *testi
 			if journal.RootIdentity, err = canonicalIdentity(request.Root.Base()); err != nil {
 				t.Fatal(err)
 			}
-			fake.stopped, fake.hidden, fake.pidReused = !tc.hidden, tc.hidden, tc.pidReused
+			fake.stopped, fake.hidden, fake.pidStartOffset = !tc.hidden, tc.hidden, tc.pidStartOffset
 			reclaimed, err := nextCommandBackend(t, fake).Reclaim(ReclaimRequest{Journal: journal, Root: request.Root})
 			if err != nil || reclaimed.Status != tc.status {
 				t.Fatalf("Reclaim = %#v, %v", reclaimed, err)

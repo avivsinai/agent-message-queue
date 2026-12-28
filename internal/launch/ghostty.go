@@ -843,7 +843,7 @@ const (
 	// ghosttyStartTolerance, in seconds, covers the gap between the app's
 	// launch date in a saved generation and the kernel's start time.
 	ghosttyStartTolerance = 1.0
-	ghosttyHiddenRemedy   = "AMQ cannot see Ghostty in the list of running apps, but the saved Ghostty process still runs; run the launch from a terminal in the desktop session, or quit Ghostty, then run the launch again"
+	ghosttyHiddenRemedy   = "AMQ cannot see Ghostty in the list of running apps, but the saved Ghostty process still runs; run the launch from a terminal in the desktop session"
 )
 
 // savedGhosttyHidden reports that the process check saw no Ghostty while the

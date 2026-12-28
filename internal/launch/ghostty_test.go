@@ -38,8 +38,9 @@ type fakeGhostty struct {
 	// Ghostty, and busyPolls how many window lists after that still get no
 	// answer, as during a slow cold start.
 	startPolls, busyPolls int
-	// pidReused is another process that holds the pid of a stopped Ghostty.
-	pidReused bool
+	// pidStartOffset, in seconds after the saved start, is when another
+	// process that holds the pid of a stopped Ghostty started (0: none).
+	pidStartOffset float64
 	// hidden is a Ghostty that runs while the process lookup returns an
 	// empty list, as when macOS blocks the lookup.
 	hidden bool
@@ -201,8 +202,9 @@ func (f *fakeGhostty) processStart(pid int) string {
 		return ""
 	case !f.stopped:
 		return start
-	case f.pidReused:
-		return "1800000000.000000000"
+	case f.pidStartOffset != 0:
+		saved, _ := strconv.ParseFloat(start, 64)
+		return strconv.FormatFloat(saved+f.pidStartOffset, 'f', 9, 64)
 	}
 	return ""
 }
