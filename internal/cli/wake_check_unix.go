@@ -892,7 +892,7 @@ func classifyWakeCheckRestart(
 				Actor:      wakeActionActorAgent,
 				ReasonCode: wakeReloadReasonReady,
 				Command:    wakeRestartRemedy(decision.Root, decision.Agent).actionCommand(),
-				Message:    "ask the live wake to restart itself with amq wake restart",
+				Message:    "ask the live wake to restart itself with " + wakeRestartRemedy(decision.Root, decision.Agent).String(),
 			}
 			return
 		}

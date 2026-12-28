@@ -18,7 +18,7 @@ func HarnessStatuses() []HarnessStatus {
 	return []HarnessStatus{
 		{Harness: "claude", Seam: "PreToolUse", Adapter: true},
 		{Harness: "pi", Seam: "tool_call", Adapter: true},
-		{Harness: "codex", Reason: "no pre-tool hook; ungated"},
+		{Harness: "codex", Reason: "AMQ installs no pre-tool hook: Codex does not support ask and would run the call; ungated"},
 		{Harness: "agy", Reason: "no pre-tool hook; ungated"},
 	}
 }

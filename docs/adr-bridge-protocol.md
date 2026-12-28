@@ -24,19 +24,18 @@ existing Maildir `publishTmpNoReplace` on a stable transfer filename.
 
 ### Transport
 
-The wire unit is the signed envelope below. Local apply is the same
-`ApplyEnvelope` path in every hop.
+A peer exchange carries signed [transfer records v3](#transfer-record-v3) over
+one duplex stream between two hosts: a pipe, a transport command or a
+[link](#link). `amq-bridge apply-file` reads the signed envelope below.
 
-The peer exchange carries records over an operator-provided duplex pipe. Both
-ends use standard input and output, and each names the pinned host at the other
-end. See [peer exchange](../cmd/amq-bridge/README.md#peer-exchange) for the
+On a pipe, both ends use standard input and output, and each names the pinned
+host at the other end. See [peer exchange](../cmd/amq-bridge/README.md#peer-exchange) for the
 commands. The initiator opens the handshake
 against the responder's pinned key. The session is duplex, so records and
 signed outcomes move in both directions. `amq` Core remains local and
 daemon-free; no socket is added to it.
 
-Peer exchange carries [transfer record v3](#transfer-record-v3). The
-initiator offers records from its `bridge/tx/<peer>/` outbox; the receiver
+The initiator offers records from its `bridge/tx/<peer>/` outbox; the receiver
 files each wanted record into the destination Maildir and answers with a
 signed `STORED` receipt.
 
@@ -53,10 +52,30 @@ absolute resolved executable and safe remote path arguments.
 The manually operated **`amq-bridge apply-file`** path remains available for
 recovery and file-based exchange. It verifies one complete envelope file
 under `bridge/drop/` and uses the same local apply and receipt rules; it is not a remote drain or a Maildir synchronizer.
-
-
 Not v1: git, Maildir sync, reverse tunnels, inbound SSH to the initiator, remote drain,
 or transport sockets inside `amq`.
+
+#### Link
+
+A link carries the exchange through the `amq-link` companion of each host. The
+companions connect directly or through a relay that an operator runs, and
+encrypt from host to host either way. The courier, `amq-bridge up --link`, and
+`amq who --all` reach their companion over local sockets. The link adds:
+
+- a transport ID for each companion; it authenticates the connection, not a message;
+- a local entry for each trusted host and queue. It holds the transport ID, the
+  pairing digest, the project scope and the permitted services. A request from
+  the other host cannot name a path;
+- the service `who`, a signed agent list, beside the service `mail`.
+
+The link only moves bytes. Inside its stream both ends run the v3 handshake
+with their paired keys. The transfer record, its signature, the v3 ledger and the
+signed `STORED` receipt stay as they are, and the sender removes a record only
+after that receipt. A companion opens no queue and loads no bridge key. A relay
+cannot read the exchange. The end of a stream is not a receipt.
+[Two-host fleets](adr-two-host-fleets.md) says what a host may trust; for the use,
+see [pair two computers](../cmd/amq-bridge/README.md#pair-two-computers) and
+[amq-link](../cmd/amq-link/README.md).
 
 ### Envelope
 
@@ -283,12 +302,13 @@ sync use `fsync` on Linux and `F_FULLFSYNC` on Darwin and fail closed.
 
 ## Consequences
 
-- The companion implements `apply-file` and the signed v3 exchange over an
-  operator-provided pipe. It does not add listeners to `amq`.
+- `amq-bridge` implements `apply-file` and the signed v3 exchange over an
+  operator-provided pipe, a transport command or a link. It does not add
+  listeners to `amq`.
 - `amq-bridge apply-file` is the manual/recovery path: it uses the same
   envelope and local apply rules without a public locker, but it is not the
   live peer-exchange class.
-- The operator owns the pipe between the two peers, and destination apply
-  remains the commit.
+- The operator owns the pipe, the transport command or the link between the two
+  peers, and destination apply remains the commit.
 - Each peer is a normal AMQ install. Pin `AM_ROOT` in operator config, never in
   prompt text. Durable state belongs under a path that survives client close.

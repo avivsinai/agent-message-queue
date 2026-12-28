@@ -1,9 +1,11 @@
 package gate
 
-// PermissionModeAsks reports whether Claude can show an actual owner
-// permission dialog. dontAsk auto-denies prompts and is not owner evidence.
+// PermissionModeAsks reports whether Claude puts a hook's ask to the owner.
+// In auto mode the ask goes to the permission prompt, not to the classifier.
+// Plan mode is absent because a planning command can run with no prompt, and
+// dontAsk auto-denies prompts and is not owner evidence.
 func PermissionModeAsks(mode string) bool {
-	return mode == "default" || mode == "acceptEdits"
+	return mode == "default" || mode == "acceptEdits" || mode == "auto"
 }
 
 // PermissionModeExternal reports modes with no Claude permission prompt where

@@ -1,5 +1,43 @@
 # amq-zap
 
+## Prove a move with a disposable project
+
+```sh
+amq-zap demo USER@HOST
+```
+
+The demo needs Git and the same AMQ release on both computers, plus an SSH
+login that works without a password prompt. It refuses an SSH destination with
+options or extra arguments, inherited AMQ pins, and agent-session markers; run
+it from an unpinned terminal. Use an SSH host whose key is already in
+`known_hosts`; the command uses `StrictHostKeyChecking=yes`. The remote
+account's login shell must parse POSIX shell syntax for non-interactive SSH
+commands; having a POSIX-compatible `/bin/sh` elsewhere on the host is not
+enough. The account also needs standard POSIX utilities and GNU or BSD `stat`.
+Remote home and binary paths must be absolute and satisfy the bridge dial path
+rule, without whitespace or shell metacharacters.
+
+The command generates a new name and creates a small project only under
+`~/NAME` on each computer, without a shared demo parent. It refuses if that
+generated path already exists. It never opens or changes an existing project.
+Git commands ignore inherited repository pins, global and system configuration,
+hooks and signing configuration. The person compares the second computer's
+independently read AMQ fingerprint with the pairing prompt and answers `y`
+only when they match.
+
+The demo moves the project with an uncommitted edit, an untracked file and an
+unread question; answers that question on the second computer; changes the
+closed original and requires `PARKED_DIVERGED`; restores the closed copy and
+pulls the project back. It verifies both edits, the exact threaded answer and
+the open/closed state on both computers. It then removes the generated
+projects, queues, pairings, slots, bundles and worktrees on both computers.
+
+A successful run ends in `PASS`. A failure prints `FAIL`, the failed step and
+the next action. Cleanup checks regular ownership markers, directory identity
+on both computers and the expected top-level entries. A replaced directory,
+uncertain marker or unrelated top-level file is preserved and reported; the
+demo never claims a shared parent or unknown sibling files.
+
 ## Move a project to another host
 
 Host A owns the project and can reach host B over SSH. A runs both
