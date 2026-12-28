@@ -196,7 +196,7 @@ func TestTeamCloseRefusesLaunchedRecordsAndAgentShells(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runTeamClose([]string{"--me", reservedHumanHandle, "alpha"}); err == nil || err.Error() != "this team was launched; to end it, run amq launch close --session alpha --stop, then amq session remove alpha" {
+	if err := runTeamClose([]string{"--me", reservedHumanHandle, "alpha"}); err == nil || err.Error() != "this team was launched; to end it, run "+newWakeRemedy("amq", "launch", "close", "--root", filepath.Join(base, "alpha"), "--stop").String()+" and then "+newWakeRemedy("amq", "session", "remove", "--root", base, "alpha").String() {
 		t.Fatalf("launched close error = %v", err)
 	}
 	for _, test := range []struct {

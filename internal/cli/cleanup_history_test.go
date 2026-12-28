@@ -478,7 +478,8 @@ func TestCleanupHistoryUnreadableDLQNamesFileAndRemedy(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := runCleanup([]string{"--root", root, "--history-older-than", "1h", "--yes"})
-	if err == nil || !strings.Contains(err.Error(), "corrupt.md") || !strings.Contains(err.Error(), "dlq list") || !strings.Contains(err.Error(), "dlq purge") {
+	if err == nil || !strings.Contains(err.Error(), "corrupt.md") || !strings.Contains(err.Error(), "run "+newWakeRemedy("amq", "dlq", "list", "--root", root, "--me", "alice").String()+" ") ||
+		!strings.Contains(err.Error(), " "+newWakeRemedy("amq", "dlq", "purge", "--root", root, "--me", "alice").String()+" ") {
 		t.Fatalf("unreadable DLQ error lacks file and remedy: %v", err)
 	}
 }

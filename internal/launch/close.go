@@ -209,7 +209,7 @@ func unfinishedLaunchError(root *fsq.DeliveryRoot) error {
 		_, remedy := intent.unfinished(journal, root)
 		return errors.New(remedy)
 	}
-	return fmt.Errorf("a launch of this session did not finish and left a recovery journal; run %s, then close again",
+	return fmt.Errorf("a launch of this session did not finish and left a recovery journal; run %s and then close again",
 		commandLine("", nil, []string{"amq", "cleanup", "--launch-journal", "--root", root.Base()}))
 }
 

@@ -537,7 +537,7 @@ func appendAttempt(state *State, r Request, toolCallID string, now time.Time, de
 	return &state.Attempts[len(state.Attempts)-1]
 }
 
-const noPromptApprovalReason = "permission mode has no owner prompt"
+const noPromptApprovalReason = "owner prompt is not certain in this permission mode; run it in default, acceptEdits or auto mode"
 
 func denyNoPromptApproval(state *State, r Request, toolCallID string, now time.Time) (Authorization, error) {
 	if r.Status == Denied {

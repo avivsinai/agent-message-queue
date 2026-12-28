@@ -21,7 +21,7 @@ var permissionModeCases = []struct {
 	{name: "dontAsk", mode: "dontAsk"},
 	{name: "bypassPermissions", mode: "bypassPermissions"},
 	{name: "plan", mode: "plan"},
-	{name: "auto", mode: "auto"},
+	{name: "auto", mode: "auto", asks: true},
 	{name: "manual", mode: "manual"},
 	{name: "missing", mode: "missing"},
 	{name: "unknown", mode: "unknown"},

@@ -498,6 +498,26 @@ func TestStatusUnresolvedCardOwnerCannotAttachToBaseRoot(t *testing.T) {
 	}
 }
 
+// The Sources states mixed "OK" with lower-case words, and a source turned
+// off in the board settings showed "off" like a problem. The grey style of
+// a turned-off source was lost when the page was redesigned.
+func TestHealthSourceStatesShareOneStyleAndGreyTheTurnedOff(t *testing.T) {
+	now := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
+	state := Snapshot{Input: Input{Results: []NamedResult{
+		{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now}},
+		{Name: "linear", Result: Result{Status: StatusDisabled}},
+	}}}
+	health := viewHTML(t, renderClarityPage(t, state.Project(DefaultConfig(), now, "test")), `<section class="view view-status"`)
+	for _, want := range []string{`<span class="health-state">Read</span>`, `<span class="health-state muted">Turned off</span>`} {
+		if !strings.Contains(health, want) {
+			t.Errorf("Health Sources lack %s", want)
+		}
+	}
+	if got := cssRuleDeclarations(assetText(t, "health.css"), ".health-state.muted"); got["color"] != "var(--muted)" {
+		t.Errorf("a turned-off source state sets %v, want the muted colour", got)
+	}
+}
+
 // Health says a failure in plain words and gives the source's public reason
 // under Read details. The published snapshot turns a reader error with a
 // path into the generic reason, so no path or reader words reach the page.
@@ -546,7 +566,7 @@ func TestStatusOptionalAbsentToolIsNotAnAlert(t *testing.T) {
 		t.Fatalf("not-installed tool caused coverage failure: %+v", v)
 	}
 	page := statusViewPage(&pageData{}, m).(statusPage)
-	if len(page.Sources) != 2 || page.Sources[1].Alert || !page.Sources[1].Muted || page.Sources[1].State != "not set up" {
+	if len(page.Sources) != 2 || page.Sources[1].Alert || !page.Sources[1].Muted || page.Sources[1].State != "Not set up" {
 		t.Fatalf("absent optional tool presentation = %+v", page.Sources)
 	}
 	// It is no part of the source count and puts no dot on Health.

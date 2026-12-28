@@ -19,24 +19,23 @@ inbound SSH, or process supervision into transport.
 ### Companion, not Core
 
 `amq-bridge` is a separate binary, like `amq-keepalive`. The `amq` binary
-does not listen or interpret remote transport URLs. Local apply reuses
+opens no network listener and interprets no remote transport URLs. Local apply reuses
 existing Maildir `publishTmpNoReplace` on a stable transfer filename.
 
 ### Transport
 
-The wire unit is the signed envelope below. Local apply is the same
-`ApplyEnvelope` path in every hop.
+A peer exchange carries signed [transfer records v3](#transfer-record-v3) over
+one duplex stream between two hosts: a pipe, a transport command or a
+[link](#link). `amq-bridge apply-file` reads the signed envelope below.
 
-The peer exchange carries records over an operator-provided duplex pipe. Both
-ends use standard input and output, and each names the pinned host at the other
-end. See [peer exchange](../cmd/amq-bridge/README.md#peer-exchange) for the
+On a pipe, both ends use standard input and output, and each names the pinned
+host at the other end. See [peer exchange](../cmd/amq-bridge/README.md#peer-exchange) for the
 commands. The initiator opens the handshake
 against the responder's pinned key. The session is duplex, so records and
 signed outcomes move in both directions. `amq` Core remains local and
-daemon-free; no socket is added to it.
+daemon-free; it opens no network listener.
 
-Peer exchange carries [transfer record v3](#transfer-record-v3). The
-initiator offers records from its `bridge/tx/<peer>/` outbox; the receiver
+The initiator offers records from its `bridge/tx/<peer>/` outbox; the receiver
 files each wanted record into the destination Maildir and answers with a
 signed `STORED` receipt.
 
@@ -54,9 +53,30 @@ The manually operated **`amq-bridge apply-file`** path remains available for
 recovery and file-based exchange. It verifies one complete envelope file
 under `bridge/drop/` and uses the same local apply and receipt rules; it is not a remote drain or a Maildir synchronizer.
 
-
 Not v1: git, Maildir sync, reverse tunnels, inbound SSH to the initiator, remote drain,
-or transport sockets inside `amq`.
+or network listeners inside `amq`.
+
+#### Link
+
+A link carries the exchange through the `amq-link` companion of each host. The
+companions connect directly or through a relay that an operator runs, and
+encrypt from host to host either way. The courier, `amq-bridge up --link`, and
+`amq who --all` reach their companion over local sockets. The link adds:
+
+- a transport ID for each companion; it authenticates the connection, not a message;
+- a local entry for each trusted host and queue. It holds the transport ID, the
+  pairing digest, the project scope and the permitted services. A request from
+  the other host cannot name a path;
+- the service `who`, a signed agent list, beside the service `mail`.
+
+The link only moves bytes. Inside its stream both ends run the v3 handshake
+with their paired keys. The transfer record, its signature, the v3 ledger and the
+signed `STORED` receipt stay as they are, and the sender removes a record only
+after that receipt. A companion opens no queue and loads no bridge key. A relay
+cannot read the exchange. The end of a stream is not a receipt.
+[Two-host fleets](adr-two-host-fleets.md) says what a host may trust; for the use,
+see [pair two computers](../cmd/amq-bridge/README.md#pair-two-computers) and
+[amq-link](../cmd/amq-link/README.md).
 
 ### Envelope
 
@@ -166,6 +186,8 @@ The following constraints are normative:
 v1 client-to-AMQ access is a fixed, audited local CLI wrapper. It is not a
 general plugin or hosted remote MCP.
 The wrapper must not take prompt-controlled roots, argv, env, or endpoints.
+An agent that can only call a web address uses
+[amq-door](../cmd/amq-door/README.md), a separate program.
 
 An operator UI on one host is not the peer host and does not become an AMQ
 host principal merely because it is open. Multiple seats on one host remain
@@ -236,7 +258,7 @@ fragment and the record lands on its own line.
 ### Transfer record v3
 
 A v3 transfer is a sibling type in `internal/bridge/xferv3`; package `bridge`
-does not import it, and Core `amq` stays socket-free. Envelope v2 and `apply-file` use the v2 transfer ledger.
+does not import it, and Core `amq` opens no network listener. Envelope v2 and `apply-file` use the v2 transfer ledger.
 
 The v3 record, id, signature, receipt, offer page, seed-to-X25519 derivation,
 and Noise IK handshake are the layouts in
@@ -283,12 +305,13 @@ sync use `fsync` on Linux and `F_FULLFSYNC` on Darwin and fail closed.
 
 ## Consequences
 
-- The companion implements `apply-file` and the signed v3 exchange over an
-  operator-provided pipe. It does not add listeners to `amq`.
+- `amq-bridge` implements `apply-file` and the signed v3 exchange over an
+  operator-provided pipe, a transport command or a link. It does not add
+  listeners to `amq`.
 - `amq-bridge apply-file` is the manual/recovery path: it uses the same
   envelope and local apply rules without a public locker, but it is not the
   live peer-exchange class.
-- The operator owns the pipe between the two peers, and destination apply
-  remains the commit.
+- The operator owns the pipe, the transport command or the link between the two
+  peers, and destination apply remains the commit.
 - Each peer is a normal AMQ install. Pin `AM_ROOT` in operator config, never in
   prompt text. Durable state belongs under a path that survives client close.

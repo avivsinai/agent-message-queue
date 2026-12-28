@@ -243,4 +243,9 @@ func TestGateStatusReportsHarnessAdapters(t *testing.T) {
 			t.Fatalf("unsupported harness = %+v", statuses[i+2])
 		}
 	}
+	// Codex documents a PreToolUse hook; the status said that it has none
+	// (agent-message-queue-e4lw.5).
+	if reason := statuses[2].Reason; !strings.Contains(reason, "AMQ installs no pre-tool hook") {
+		t.Fatalf("codex reason = %q", reason)
+	}
 }

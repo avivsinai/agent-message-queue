@@ -422,7 +422,11 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 		}
 	}
 	// The sort comes last: it moves chips away from the indexes in chips.
+	// The team with the most waiting items comes first.
 	sort.Slice(p.TeamFilters, func(i, j int) bool {
+		if p.TeamFilters[i].Count != p.TeamFilters[j].Count {
+			return p.TeamFilters[i].Count > p.TeamFilters[j].Count
+		}
 		if p.TeamFilters[i].Label != p.TeamFilters[j].Label {
 			return p.TeamFilters[i].Label < p.TeamFilters[j].Label
 		}

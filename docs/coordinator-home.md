@@ -177,10 +177,12 @@ creates the team. It never sends the brief again. So start the coordinator and
 run `amq-board sync` before you create a team. A team created while the hub
 queue has no coordinator in its published roster has no relay rule.
 
-To give such a lead the rule, the owner sends it from the hub folder:
+To give such a lead the rule, the owner sends it with the root of the team
+session. The hub folder is in no session, so `--session <team>` alone is
+refused there:
 
 ```sh
-amq send --me user --to <team>-lead --session <team> --kind todo --body - <<'RULE'
+amq send --me user --to <team>-lead --root "<hub queue>/<team>" --kind todo --body - <<'RULE'
 Team operating rule:
 When the owner writes directly to you with an instruction, decision, approval, or standing order, relay his exact words upward to your coordinator.
 Replace only the placeholder line with his exact words. The quoted heredoc keeps dollar signs, quotes, and backticks literal. If his words contain a line exactly AMQ_OWNER_WORDS, choose a different quoted delimiter that does not occur in the text.
