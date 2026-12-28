@@ -26,16 +26,18 @@ type ownerRequestsResult struct {
 }
 
 // ownerCoverage is complete only when every root and every file was read.
+// Skipped names each root or file that was not, as thread open does.
 type ownerCoverage struct {
-	Roots         int                `json:"roots"`
-	Read          int                `json:"read"`
-	Complete      bool               `json:"complete"`
-	MaxAgeSeconds int64              `json:"max_age_seconds"`
-	Failed        []ownerask.Failure `json:"failed"`
+	Roots         int              `json:"roots"`
+	Read          int              `json:"read"`
+	Complete      bool             `json:"complete"`
+	MaxAgeSeconds int64            `json:"max_age_seconds"`
+	Skipped       []thread.Skipped `json:"skipped"`
 }
 
 // ownerRequestRow is one request, without its body. RootID is the root_id of
-// amq env --json for the owner's root, empty where the platform has none.
+// amq env --json for a root that holds a copy of the request, empty where the
+// platform has none.
 type ownerRequestRow struct {
 	RootID      string                  `json:"root_id,omitempty"`
 	ID          string                  `json:"id"`
@@ -90,32 +92,35 @@ func runOwnerList(args []string) error {
 	if maxAge > 0 {
 		cutoff = time.Now().UTC().Add(-maxAge)
 	}
-	owed, failed := ownerask.Open(roots, cutoff)
-	result := ownerRequestsResult{Schema: ownerRequestsSchema, Requests: []ownerRequestRow{}, Coverage: ownerCoverage{
-		Roots: len(roots), Read: len(roots), Complete: len(failed) == 0, MaxAgeSeconds: int64(maxAge / time.Second), Failed: failed,
+	owed, skipped, read := ownerask.Open(roots, cutoff)
+	result := ownerRequestsResult{Schema: ownerRequestsSchema, Open: len(owed), Requests: []ownerRequestRow{}, Coverage: ownerCoverage{
+		Roots: len(roots), Read: read, Complete: len(skipped) == 0, MaxAgeSeconds: int64(maxAge / time.Second), Skipped: skipped,
 	}}
-	for _, f := range failed {
-		if f.Path == "" {
-			result.Coverage.Read--
-		}
-	}
-	rootIDs := map[string]string{}
+	rootOf, rootIDs := map[string]string{}, map[string]string{}
 	for _, root := range roots {
-		rootIDs[root.Session], _ = resolveTreeIdentityToken(root.Root)
+		rootOf[root.Session] = root.Root
 	}
 	for _, ob := range owed {
 		opener := ob.Opener
-		row := ownerRequestRow{RootID: rootIDs[ob.Owner.Session], ID: opener.ID, Kind: opener.Kind, From: ob.Requester, Subject: opener.Subject, Since: opener.RawTime.UTC(), ReplyBy: opener.ReplyBy, Older: ob.Expired}
+		// The owner's session when it holds a copy, else the session of the
+		// first copy read: never a root that was not seen to hold it.
+		held := opener.Occurrences[0].Session
+		if slices.ContainsFunc(opener.Occurrences, func(o thread.Occurrence) bool { return o.Session == ob.Owner.Session }) {
+			held = ob.Owner.Session
+		}
+		if _, ok := rootIDs[held]; !ok {
+			rootIDs[held], _ = resolveTreeIdentityToken(rootOf[held])
+		}
+		row := ownerRequestRow{RootID: rootIDs[held], ID: opener.ID, Kind: opener.Kind, From: ob.Requester, Subject: opener.Subject, Since: opener.RawTime.UTC(), ReplyBy: opener.ReplyBy, Older: ob.Expired}
 		if d, ok, why := ownerask.Decision(*opener); ok {
 			row.Blocking, row.Recommended, row.Options = d.Blocking, d.Recommended, ownerask.Options(opener.Labels, d.Options)
 			if d.IsOneWayDoor() {
 				row.Door = format.DoorOneWay
 			}
-		} else {
-			row.NotValid = why
+		} else if why != "" {
+			row.NotValid = format.DecisionNotValidSentence(format.DecisionKey, why)
 		}
 		result.Requests = append(result.Requests, row)
-		result.Open++
 		if row.Blocking {
 			result.Blocking++
 		}
@@ -177,11 +182,11 @@ func ownerRequestsText(result ownerRequestsResult) string {
 			b.WriteString("\n")
 		}
 		if row.NotValid != "" {
-			fmt.Fprintf(&b, "    Decision not valid: %s\n", row.NotValid)
+			fmt.Fprintf(&b, "    %s\n", row.NotValid)
 		}
 	}
-	for _, f := range result.Coverage.Failed {
-		fmt.Fprintf(&b, "  Not read: %s: %s\n", strings.TrimSpace(sessionLabel(f.Session)+" "+f.Path), f.Error)
+	for _, skipped := range result.Coverage.Skipped {
+		fmt.Fprintf(&b, "  Not read: %s: %s\n", skipped.Path, skipped.Error)
 	}
 	return b.String()
 }

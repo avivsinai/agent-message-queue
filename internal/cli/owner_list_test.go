@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,20 +11,19 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	boardsource "github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
-	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // One project, written with the production writers, read by amq owner list
 // and by the board's inbox: both show the same requests, with the same facts,
 // in the same order.
 func TestOwnerListMatchesTheBoard(t *testing.T) {
-	clearOwnerListEnv(t)
-	base := filepath.Join(t.TempDir(), "mail")
+	clearSendMailboxTestEnv(t)
+	base := ownerListProjects(t)
 	payments, ops := filepath.Join(base, "payments"), filepath.Join(base, "ops")
-	configureSendTestRoot(t, base)
 	for _, root := range []string{payments, ops} {
 		ensureSendSessionAgent(t, root, "builder")
 		ensureSendSessionAgent(t, root, "user")
@@ -47,9 +44,12 @@ func TestOwnerListMatchesTheBoard(t *testing.T) {
 	// project is reduced once, not each root on its own.
 	asked := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "question", "--subject", "Question answered from ops", "--body", "Pick one.", "--json")
 	answer(ops, asked["id"].(string))
+	// A question to the other project's owner is not this owner's request,
+	// though this project holds its sent copy.
+	runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--project", "peer", "--kind", "question", "--subject", "Question to the other project's owner", "--body", "Pick one.", "--json")
 	decision := `{"decision":{"options":[{"label":"Keep"},{"label":"Drop"}],"recommended":"Keep","blocking":true,"door":"two-way","why":"The old table still serves reads."}}`
 	runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "question", "--subject", "Keep the old retry table or drop it?", "--body", "Pick one.", "--follow-up", "1h", "--context", decision, "--json")
-	model := ownerListBoardModel(t, base, []thread.ScanRoot{{Root: base}, {Session: "ops", Root: ops}, {Session: "payments", Root: payments}})
+	model := ownerListBoardModel(t, base)
 	// A session that cannot be read is reported, and the others still count.
 	breakOwnerListSession(t, filepath.Join(base, "broken"))
 
@@ -89,11 +89,12 @@ func TestOwnerListMatchesTheBoard(t *testing.T) {
 		t.Fatalf("root_id = %q, want amq env's %q", first.RootID, rootID)
 	}
 	cov := result.Coverage
-	if result.Schema != ownerRequestsSchema || cov.Roots != 4 || cov.Read != 3 || cov.Complete || len(cov.Failed) != 1 || cov.Failed[0].Session != "broken" {
+	broken := filepath.Join(base, "broken")
+	if result.Schema != ownerRequestsSchema || cov.Roots != 4 || cov.Read != 3 || cov.Complete || len(cov.Skipped) != 1 || cov.Skipped[0].Path != broken {
 		t.Fatalf("schema %q coverage = %+v", result.Schema, cov)
 	}
 	text, _ := captureOutput(t, func() error { return runOwner([]string{"list", "--root", base}) })
-	for _, line := range []string{"3 requests wait on you (1 blocking, 1 older). Coverage: 3 of 4 roots read, incomplete.", "    A) Keep (recommended)", "  Not read: broken: "} {
+	for _, line := range []string{"3 requests wait on you (1 blocking, 1 older). Coverage: 3 of 4 roots read, incomplete.", "    A) Keep (recommended)", "  Not read: " + broken + ": "} {
 		if !strings.Contains(text, line) {
 			t.Fatalf("text lacks %q:\n%s", line, text)
 		}
@@ -103,7 +104,7 @@ func TestOwnerListMatchesTheBoard(t *testing.T) {
 // With nothing listed, a root that could not be read still makes the
 // coverage incomplete: zero is not proof that nothing waits.
 func TestOwnerListReportsAnUnreadRootWithNoRequest(t *testing.T) {
-	clearOwnerListEnv(t)
+	clearSendMailboxTestEnv(t)
 	base := filepath.Join(t.TempDir(), "mail")
 	configureSendTestRoot(t, base)
 	breakOwnerListSession(t, filepath.Join(base, "broken"))
@@ -112,15 +113,33 @@ func TestOwnerListReportsAnUnreadRootWithNoRequest(t *testing.T) {
 		t.Fatalf("result = %+v", result)
 	}
 	text, _ := captureOutput(t, func() error { return runOwner([]string{"list", "--root", base}) })
-	if !strings.Contains(text, "No request waits on you. Coverage: 1 of 2 roots read, incomplete.") || !strings.Contains(text, "Not read: broken: ") {
+	if !strings.Contains(text, "No request waits on you. Coverage: 1 of 2 roots read, incomplete.") || !strings.Contains(text, "Not read: "+filepath.Join(base, "broken")+": ") {
 		t.Fatalf("text = %q", text)
 	}
 }
 
-func clearOwnerListEnv(t *testing.T) {
-	for _, key := range []string{envRoot, envBaseRoot, envSession, envRootID, envBaseRootID, envMe} {
-		setOptionalEnv(t, key, "", false)
+// ownerListProjects makes this project and a peer project that each name the
+// other, and returns this project's base root.
+func ownerListProjects(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	base, peerBase := filepath.Join(dir, "source", ".agent-mail"), filepath.Join(dir, "peer", ".agent-mail")
+	configureSendTestRoot(t, base)
+	if err := provisionCoopBaseAndSession(peerBase, "payments", []string{"user"}); err != nil {
+		t.Fatal(err)
 	}
+	for _, config := range []struct{ base, project, peer, peerBase string }{{base, "source", "peer", peerBase}, {peerBase, "peer", "source", base}} {
+		data, err := json.Marshal(map[string]any{"root": ".agent-mail", "project": config.project, "peers": map[string]string{config.peer: config.peerBase}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(filepath.Dir(config.base), ".amqrc"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resetAmqrcCache()
+	t.Cleanup(resetAmqrcCache)
+	return base
 }
 
 func runOwnerListJSON(t *testing.T, base string) ownerRequestsResult {
@@ -188,11 +207,11 @@ func breakOwnerListSession(t *testing.T, root string) {
 	}
 }
 
-// ownerListBoardModel commits the messages under roots to a board store, one
-// message per id with one copy per session that holds it, and projects the
-// board.
-func ownerListBoardModel(t *testing.T, base string, roots []thread.ScanRoot) board.Model {
+// ownerListBoardModel reads the project's mail as the board does, through
+// its history source and this build's amq commands, and projects the board.
+func ownerListBoardModel(t *testing.T, base string) board.Model {
 	t.Helper()
+	t.Chdir(filepath.Dir(base))
 	identity, err := fsq.StableTreeIdentity(base)
 	if err != nil {
 		t.Fatal(err)
@@ -209,37 +228,14 @@ func ownerListBoardModel(t *testing.T, base string, roots []thread.ScanRoot) boa
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	acquisition := board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Dir: store.BaseRoot, Now: now, Config: board.DefaultConfig()}}
-	scan, err := thread.CollectAll(roots, time.Time{}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
+	env := board.Env{Dir: filepath.Dir(base), Now: time.Now, Run: inProcessAMQRunner{t: t}}
+	history, messages, evidence, receipts := boardsource.ReadHistory(t.Context(), env, store.BaseRoot, initial.Pruned, initial.Messages)
+	if history.Status != board.StatusOK {
+		t.Fatalf("board history = %+v", history)
 	}
-	rootOf := map[string]string{}
-	for _, root := range roots {
-		rootOf[root.Session] = root.Root
-	}
-	for _, entry := range scan.Entries {
-		var copies []board.MessageCopy
-		for _, occurrence := range entry.Occurrences {
-			at := slices.IndexFunc(copies, func(c board.MessageCopy) bool { return c.Session == occurrence.Session })
-			if at < 0 {
-				copies = append(copies, board.MessageCopy{Root: rootOf[occurrence.Session], Session: occurrence.Session})
-				at = len(copies) - 1
-			}
-			if !slices.Contains(copies[at].Agents, occurrence.Agent) {
-				copies[at].Agents = append(copies[at].Agents, occurrence.Agent)
-			}
-		}
-		evidence, err := json.Marshal(entry)
-		if err != nil {
-			t.Fatal(err)
-		}
-		digest := sha256.Sum256(evidence)
-		message := board.MessageFromEntry(store.BaseRoot, copies[0].Root, copies[0].Session, entry, hex.EncodeToString(digest[:]))
-		message.Copies = copies
-		acquisition.Evidence = append(acquisition.Evidence, evidence)
-		acquisition.Messages = append(acquisition.Messages, message)
-	}
+	acquisition := board.Acquisition{ProjectID: initial.ProjectID, Messages: messages, Evidence: evidence, AnswerReceipts: receipts, Input: board.Input{
+		Dir: store.BaseRoot, Now: now, Config: board.DefaultConfig(), Results: []board.NamedResult{{Name: "amq-history", Result: history}},
+	}}
 	if _, err := store.CommitState(t.Context(), acquisition); err != nil {
 		t.Fatal(err)
 	}
@@ -271,11 +267,7 @@ func ownerListCLIFact(row ownerRequestRow) string {
 	for _, option := range row.Options {
 		labels = append(labels, option.Label)
 	}
-	notValid := ""
-	if row.NotValid != "" {
-		notValid = format.DecisionNotValidSentence(format.DecisionKey, row.NotValid)
-	}
-	return ownerListFact(row.Subject, row.Kind, row.From.Handle+" in "+row.From.Session, row.Since, row.ReplyBy, row.Blocking, row.Door, labels, row.Recommended, notValid, row.Older)
+	return ownerListFact(row.Subject, row.Kind, row.From.Handle+" in "+row.From.Session, row.Since, row.ReplyBy, row.Blocking, row.Door, labels, row.Recommended, row.NotValid, row.Older)
 }
 
 func ownerListFact(subject, kind, from string, since time.Time, replyBy string, blocking bool, door string, options []string, recommended, notValid string, older bool) string {

@@ -12,12 +12,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-// Decision is the one reader of a message's decision block, used by the
-// board's item options, decided rows and answer resolution, and by amq owner
-// list: a stale page cannot answer a message that is no longer valid. ok is
-// false, and why names the reason in one short sentence, when the stored fact
-// says the raw context repeated a key, the block does not parse, the task_ref
-// is malformed, or the block disagrees with its message's envelope.
+// Decision reads a message's decision block. ok is false, and why names the
+// reason in one short sentence, when the stored fact says the raw context
+// repeated a key, the block does not parse, the task_ref is malformed, or the
+// block disagrees with its message's envelope.
 func Decision(m thread.Entry) (d format.Decision, ok bool, why string) {
 	if m.ContextError != "" {
 		return format.Decision{}, false, "the message's context repeats the key " + m.ContextError
@@ -45,17 +43,11 @@ func Decision(m thread.Entry) (d format.Decision, ok bool, why string) {
 	return d, true, ""
 }
 
-// PermissionLearning reports whether labels mark a permission-learning
-// question.
-func PermissionLearning(labels []string) bool {
-	return slices.Contains(labels, "permlearn")
-}
-
 // Options are the decision options the owner may pick on the board or in a
 // terminal. A permission-learning question keeps only its block, deny and
 // write options: the owner answers the others on the phone.
 func Options(labels []string, options []format.DecisionOption) []format.DecisionOption {
-	if !PermissionLearning(labels) {
+	if !permlearn.IsQuestion(labels) {
 		return options
 	}
 	return slices.DeleteFunc(slices.Clone(options), func(option format.DecisionOption) bool {
@@ -64,34 +56,28 @@ func Options(labels []string, options []format.DecisionOption) []format.Decision
 	})
 }
 
-// Failure is a root, or one file in it when Path is set, that could not be
-// read.
-type Failure struct {
-	Session string `json:"session"`
-	Path    string `json:"path,omitempty"`
-	Error   string `json:"error"`
-}
-
 // Open reads each root on its own, so a root that cannot be read is reported
 // and the others still count. It joins the copies of each message across the
 // roots and reduces the whole project once, so a reply or settlement in any
 // session closes the request. It returns the obligations of the owner handle
-// that are not closed, in opener order. The cutoff goes only to the
-// reduction: every file is read, an opener created before a nonzero cutoff
-// stays listed as Expired, and a late reply still closes it.
-func Open(roots []thread.ScanRoot, cutoff time.Time) ([]*thread.Obligation, []Failure) {
+// that are not closed, in opener order; what it could not read, a whole root
+// by its directory or one file; and how many roots it read. The cutoff goes
+// only to the reduction: every file is read, an opener created before a
+// nonzero cutoff stays listed as Expired, and a late reply still closes it.
+func Open(roots []thread.ScanRoot, cutoff time.Time) (owed []*thread.Obligation, skipped []thread.Skipped, read int) {
 	var entries []thread.Entry
-	failed := []Failure{}
+	skipped = []thread.Skipped{}
 	at := map[string]int{}
 	for _, root := range roots {
 		scan, err := thread.CollectAll([]thread.ScanRoot{root}, time.Time{}, nil, func(path string, err error) error {
-			failed = append(failed, Failure{Session: root.Session, Path: path, Error: err.Error()})
+			skipped = append(skipped, thread.Skipped{Path: path, Error: err.Error()})
 			return nil
 		})
 		if err != nil {
-			failed = append(failed, Failure{Session: root.Session, Error: err.Error()})
+			skipped = append(skipped, thread.Skipped{Path: root.Root, Error: err.Error()})
 			continue
 		}
+		read++
 		for _, entry := range scan.Entries {
 			if i, ok := at[entry.ID]; ok {
 				entries[i].Occurrences = append(entries[i].Occurrences, entry.Occurrences...)
@@ -101,8 +87,8 @@ func Open(roots []thread.ScanRoot, cutoff time.Time) ([]*thread.Obligation, []Fa
 			entries = append(entries, entry)
 		}
 	}
-	owed := thread.ReduceObligations(nil, entries, cutoff, nil).Obligations
-	return slices.DeleteFunc(owed, func(ob *thread.Obligation) bool {
+	owed = slices.DeleteFunc(thread.ReduceObligationsOnly(entries, cutoff, nil), func(ob *thread.Obligation) bool {
 		return ob.Closed || ob.Owner.Handle != thread.HumanHandle
-	}), failed
+	})
+	return owed, skipped, read
 }
