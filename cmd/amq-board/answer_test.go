@@ -278,8 +278,6 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--subject", document.Subject, "--labels", board.OwnerAuditLabel, "--body", document.QuestionText, "--thread", "publish", "--context", string(context), "--json"}
 	} else if scenario == "review_request" {
 		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "review_request", "--body", "Please review the login fix.", "--thread", "publish", "--json"}
-	} else if scenario == "ordinary" {
-		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--json"}
 	} else {
 		decisionContext := `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`
 		if scenario == "permlearn" {
@@ -1116,11 +1114,7 @@ func testOverruleFindsTheDecider(t *testing.T, selected string) {
 // agent-message-queue-x36b.22: only a receipt for the answer itself proves read.
 func TestAnswerReceiptBelongsToExactAnswer(t *testing.T) {
 	t.Parallel()
-	// Ordinary questions retain corrected closing answers; a decision
-	// question now refuses the second closing answer before delivery.
-	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "ordinary", func(f *answerFixture) {
-		f.staticRouteValidation = true
-	})
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
 	send := func(body string) string {
 		var result struct {
