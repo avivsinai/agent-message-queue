@@ -32,8 +32,8 @@ func newDialogSignoffFixture(t *testing.T) *dialogSignoffFixture {
 		ApprovalTool: "Bash", ApprovalText: "Review exact tool input",
 		ApprovalRoute: &ToolApprovalRoute{RootID: "root-one"}}
 	f.live.model.Inbox.Items = []OwnerItem{{ID: "agent-dialog/" + dialogSignoffID, dialog: &f.current}}
-	f.live.DialogSignoff = func(_ Model, q AnswerRequest, credentialID string) (DialogSignoffBinding, error) {
-		return DialogAnswerBinding(q, f.current, f.toolDigest, credentialID)
+	f.live.DialogSignoff = func(_ Model, q AnswerRequest) (DialogSignoffBinding, error) {
+		return DialogAnswerBinding(q, f.current, f.toolDigest)
 	}
 	f.live.Dialog = func(_ context.Context, q AnswerRequest) AnswerResult {
 		f.mu.Lock()
@@ -51,7 +51,7 @@ func (f *dialogSignoffFixture) issueDialog(t *testing.T) signoffIssued {
 	if response.Code != http.StatusOK {
 		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
 	}
-	var fields map[string]string
+	var fields signoffFields
 	if err := json.Unmarshal(response.Body.Bytes(), &fields); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestDialogSignoffRejectsCrossDomainReplay(t *testing.T) {
 	for _, direction := range []string{"write to dialog", "dialog to write"} {
 		t.Run(direction, func(t *testing.T) {
 			f := newDialogSignoffFixture(t)
-			f.live.PermlearnDigest = func(context.Context, AnswerRequest, string) (string, error) {
+			f.live.PermlearnDigest = func(context.Context, AnswerRequest) (string, error) {
 				return strings.Repeat("d", 64), nil
 			}
 			wire := signoffWire{Action: ActionPermlearnWrite, Item: "agent-dialog/" + dialogSignoffID, Option: "Remember and write user rule"}
@@ -99,7 +99,7 @@ func TestDialogSignoffRejectsCrossDomainReplay(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
 			}
-			var fields map[string]string
+			var fields signoffFields
 			if err := json.Unmarshal(response.Body.Bytes(), &fields); err != nil {
 				t.Fatal(err)
 			}

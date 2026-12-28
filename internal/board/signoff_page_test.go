@@ -70,7 +70,7 @@ function fixture(answer) {
     fetch: async function (path, options) {
       f.posts.push({path: path, body: JSON.parse(options.body), keepalive: options.keepalive});
       if (path === "signoff/answer") { return answer(); }
-      return {ok: true, json: async function () { return {nonce: "nonce", challenge: "AAAA", credential_id: "Y3JlZA", rp_id: "localhost"}; }};
+      return {ok: true, json: async function () { return {nonce: "nonce", challenge: "AAAA", credential_ids: ["Y3JlZA"], rp_id: "localhost"}; }};
     },
     credentials: {get: function (request) {
       assert.strictEqual(request.publicKey.userVerification, "required");

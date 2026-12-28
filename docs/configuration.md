@@ -8,7 +8,7 @@ lives in the narrowest scope that owns it.
 | Agent | `<root>/agents/<me>/` | `.wake.settings` |
 | Root | `<root>/meta/` | `config.json` |
 | Project | the project directory | `.amqrc`, `.amq/launch.json`, `.amq/roles/`, `.amq/launch.local.json` (`launcher_preference`, local only) |
-| User and host | `~/.amq/` | `wake.settings`, `roles/`, `remote/binding.json`, `remote/bindings/`, `remote/machine/`, `codex-threads/`, `claude-sessions/`, `launch-roots/`, `link/`, `setup-locks/`, `state/` |
+| User and host | `~/.amq/` | `wake.settings`, `roles/`, `remote/binding.json`, `remote/bindings/`, `remote/machine/`, `codex-threads/`, `claude-sessions/`, `launch-roots/`, `link/`, `setup-locks/`, `state/`, `passkeys.json` |
 
 The user scope belongs to one user on one machine. It never travels with a
 root: a root on shared storage meets each host's own user scope.
@@ -277,7 +277,8 @@ each refresh. The watch gives its usage settings to each transcript child, so
 a changed setting reaches the usage figures with the next child, within five
 minutes on a busy board. A running watcher reads its metrics path
 (`--metrics-out`) only at its start, and `amq-board serve` reads `--port` and
-`--proxy-origin` only at its start. `amq-bridge up` re-reads each peer's dial record before every dial attempt
+`--proxy-origin` only at its start. It reads `~/.amq/passkeys.json` again for
+each signed answer. `amq-bridge up` re-reads each peer's dial record before every dial attempt
 (`argv`, remote root and binary, `PATH`, `interval`, `timeout`, and whether it
 still exists) and dials what it reads then: a new or changed record applies on
 the next attempt, a cleared record stops dialing, and a refused read dials

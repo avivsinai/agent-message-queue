@@ -15,7 +15,7 @@ func issueSignoffAction(t *testing.T, f *signoffFixture, action string) signoffI
 	if response.Code != http.StatusOK {
 		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
 	}
-	var fields map[string]string
+	var fields signoffFields
 	if err := json.NewDecoder(response.Body).Decode(&fields); err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func answerSignoffAction(f *signoffFixture, issued signoffIssued, action string)
 
 func TestSignoffDigestsCannotCrossPermissionWriteAndAnswer(t *testing.T) {
 	f := newSignoffFixture(t)
-	f.live.PermlearnDigest = func(context.Context, AnswerRequest, string) (string, error) { return "permission-write-proof", nil }
+	f.live.PermlearnDigest = func(context.Context, AnswerRequest) (string, error) { return "permission-write-proof", nil }
 	for _, test := range []struct {
 		issueAction  string
 		commitAction string
