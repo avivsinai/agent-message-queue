@@ -370,13 +370,21 @@ func TestHeldDoorbellRetriesWhenTheReadTurnsStale(t *testing.T) {
 	}
 }
 
-// Guard: reads that keep coming, as while the owner types, still hold the
-// doorbell; the earlier retry never types into the draft.
-func TestHeldDoorbellStaysHeldWhileReadsContinue(t *testing.T) {
-	h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration { return since - time.Second })
+// Real typing still defers the doorbell: the terminal is read every second
+// for three minutes, then not at all. Through the real input decision and
+// retry schedule, no try types while the reads come, and the doorbell is
+// typed only when the reads have stopped for the stale time (30 s).
+func TestRealTypingDefersTheDoorbellUntilReadsStopForTheStaleTime(t *testing.T) {
+	stop := 3 * time.Minute
+	h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration { return min(since-time.Second, stop) })
 	h.send("pending", "normal")
-	if attempts, rang := followDoorbell(h, t0, 10*time.Minute); rang || len(attempts) < 5 {
-		t.Fatalf("typed into continuous input after attempts at %v (rang %t)", attempts, rang)
+	attempts, rang := followDoorbell(h, t0, 10*time.Minute)
+	typed := stop + h.cfg.settings.inputStaleFor
+	if !rang || attempts[len(attempts)-1] != typed {
+		t.Fatalf("attempts at %v, rang %t; want the doorbell typed at %v, when the reads have stopped for the stale time", attempts, rang, typed)
+	}
+	if held := attempts[:len(attempts)-1]; len(held) < 5 || held[len(held)-1] >= typed {
+		t.Fatalf("held attempts at %v; want several while the reads come and none typed before %v", held, typed)
 	}
 }
 
