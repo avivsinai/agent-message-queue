@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"path/filepath"
 	"sync"
@@ -48,7 +47,7 @@ func (r *rules) allows(id, via peer.ID) bool {
 		return false
 	}
 	if via == "" {
-		return !r.relayOnly
+		return r.allowDirect
 	}
 	return r.relay != nil && r.relay.id == via
 }
@@ -136,7 +135,7 @@ func newCompanion(key crypto.PrivKey, settings *member, say *reporter) (_ *compa
 			if via := viaRelay(remote); via != "" {
 				return r.relay != nil && r.relay.id == via
 			}
-			return !r.relayOnly
+			return r.allowDirect
 		},
 		keep: func(way network.Direction, id peer.ID, remote ma.Multiaddr) bool {
 			r := c.rules.Load()
@@ -205,7 +204,8 @@ func bounds(conns, streams int, memory int64) rcmgr.ResourceLimits {
 }
 
 // apply puts settings and the bindings of this moment in force, and ends what
-// they no longer allow.
+// they no longer allow. It does so on every reading, changed or not, so no
+// difference can be missed.
 func (c *companion) apply(settings *member) {
 	next := &rules{member: *settings, peers: map[peer.ID]bool{}}
 	for _, text := range c.registry.Table().Peers() {
@@ -219,11 +219,6 @@ func (c *companion) apply(settings *member) {
 	}
 	var lost []*exchange
 	c.mu.Lock()
-	now := c.rules.Load()
-	if now.raw == next.raw && maps.Equal(now.peers, next.peers) {
-		c.mu.Unlock()
-		return
-	}
 	c.rules.Store(next)
 	for x := range c.exchanges {
 		if x.routed && !next.allows(x.peer, x.via) {
@@ -276,8 +271,7 @@ func (c *companion) listen() error {
 	return failed
 }
 
-// reload follows the settings and the bindings. A malformed file changes
-// nothing. A missing or untrusted one allows nothing.
+// reload follows the settings and the bindings until ctx ends.
 func (c *companion) reload(ctx context.Context) {
 	tick := time.NewTicker(reloadEvery)
 	defer tick.Stop()
@@ -287,19 +281,22 @@ func (c *companion) reload(ctx context.Context) {
 			return
 		case <-tick.C:
 		}
-		c.registry.Reload()
-		settings, err := loadMember()
-		c.once("settings", err)
-		switch {
-		case err == nil:
-		case errors.Is(err, errMalformed):
-			settings = &c.rules.Load().member
-		default:
-			settings = &member{}
-		}
-		c.apply(settings)
-		c.once("listen", c.listen())
+		c.refresh()
 	}
+}
+
+// refresh puts the files of this moment in force. A malformed file changes
+// nothing. A missing or untrusted one withdraws what depends on it.
+func (c *companion) refresh() {
+	c.registry.Reload()
+	settings, err := loadMember()
+	c.once("settings", err)
+	if errors.Is(err, errMalformed) {
+		settings, err = c.rules.Load().recheck()
+		c.once("relay ca_file", err)
+	}
+	c.apply(settings)
+	c.once("listen", c.listen())
 }
 
 // serve opens one exchange for each local caller.
@@ -475,10 +472,12 @@ func (c *companion) inbound(service linkipc.Service, remote network.Stream) {
 func (c *companion) answer(service linkipc.Service, remote network.Stream) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	started := time.Now()
+	// The caller's wait began with the stream, before the protocol selection.
+	started := remote.Stat().Opened
 	id, via := remote.Conn().RemotePeer(), viaRelay(remote.Conn().RemoteMultiaddr())
 	line := fmt.Sprintf("in %s from %s %s", service, short(id), pathName(via))
 	var opening time.Duration
+	opened := false
 	err := func() error {
 		x, err := c.begin(id, cancel)
 		if err != nil {
@@ -493,11 +492,11 @@ func (c *companion) answer(service linkipc.Service, remote network.Stream) {
 		if err := c.routed(x, via); err != nil {
 			return err
 		}
-		local, err := linkipc.DialService(ctx, linkipc.Request{Service: service, Binding: grant.Binding.ID, Budget: openLimit})
+		local, err := linkipc.DialService(ctx, linkipc.Request{Service: service, Binding: grant.Binding.ID, Budget: time.Until(started.Add(openLimit))})
 		if err != nil {
 			return err
 		}
-		opening = elapsed(started)
+		opening, opened = elapsed(started), true
 		if err := pump(ctx, local, remoteSide{remote}); err != nil {
 			return err
 		}
@@ -512,7 +511,7 @@ func (c *companion) answer(service linkipc.Service, remote network.Stream) {
 	} else {
 		_ = remote.Close()
 	}
-	if opening == 0 {
+	if !opened {
 		c.say.linef("%s: refused after %s: %s", line, elapsed(started), reason(err))
 		return
 	}
