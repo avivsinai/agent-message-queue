@@ -40,6 +40,38 @@ func TestLinkSchedulesPairedPeerWithoutDialRecord(t *testing.T) {
 	}
 }
 
+// A second project on the same two computers must not replace the first
+// binding or depend on it when the first project is unlinked.
+func TestLinkProjectsShareOnePeer(t *testing.T) {
+	first, peer := configuredLink(t)
+	other, _ := pairedLinkRoot(t)
+	if err := other.Configure(t.Context(), peer, "second", testTransportID, true); err != nil {
+		t.Fatal(err)
+	}
+	second, err := link.New(other.Path, func(err error) { t.Error(err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(p *link.Provider, project string) {
+		t.Helper()
+		for _, service := range []linkipc.Service{linkipc.Mail, linkipc.Who} {
+			b, err := p.Binding(service, peer.String())
+			if err != nil || b.Scope != project || b.RootID != p.ID || b.Peer != testTransportID {
+				t.Fatalf("%s in %s: scope %q, root %q, err %v", service, project, b.Scope, b.RootID, err)
+			}
+		}
+	}
+	check(first, "example")
+	check(second, "second")
+	if err := first.Configure(t.Context(), peer, "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Bindings(linkipc.Mail)) != 0 {
+		t.Fatal("the first queue is still linked")
+	}
+	check(second, "second")
+}
+
 // A damaged record for an unlinked peer kept the scheduler from even
 // trying a healthy link after startup.
 func TestLinkSchedulesOnlyFromItsOwnBindings(t *testing.T) {
@@ -57,6 +89,7 @@ func TestLinkSchedulesOnlyFromItsOwnBindings(t *testing.T) {
 
 // A concurrent pairing update held dial link beyond its setup deadline.
 func TestLinkSetupDeadlineIncludesPairingLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	local, peer := pairedLinkRoot(t)
 	synctest.Test(t, func(t *testing.T) {
 		done := make(chan error, 1)
@@ -84,6 +117,7 @@ const testTransportID = "12D3KooW9pP4Seg3kZYhySpuVjn1RPdQBsUFZKiFxGMGQN5MeL6A"
 
 func configuredLink(t *testing.T) (*link.Provider, xferv3.Host) {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 	local, peer := pairedLinkRoot(t)
 	if err := local.Configure(t.Context(), peer, "example", testTransportID, true); err != nil {
 		t.Fatal(err)
@@ -106,7 +140,6 @@ func configuredLink(t *testing.T) (*link.Provider, xferv3.Host) {
 
 func pairedLinkRoot(t *testing.T) (link.Root, xferv3.Host) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
 	root := newBridgeRoot(t, "asker")
 	writeHostID(t, root, "west")
 	if err := bridge.WriteIdentity(root, testHostKey("west", defaultKeyGeneration)); err != nil {

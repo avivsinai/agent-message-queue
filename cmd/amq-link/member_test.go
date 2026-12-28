@@ -32,7 +32,7 @@ func TestAdaptersExchangeBytesThroughTwoCompanions(t *testing.T) {
 	nearKey, near := transportIdentity(t)
 	farKey, far := transportIdentity(t)
 	_, table := bindPeers(t, near, far)
-	binding, _ := table.Find(linkipc.Mail, "host2")
+	binding, _ := table.Find(linkipc.Mail, "/srv/project", "host2")
 
 	say := newReporter(t.Output())
 	answering, err := newCompanion(farKey, &member{allowDirect: true, listen: []ma.Multiaddr{ma.StringCast("/ip4/127.0.0.1/tcp/0")}}, say)
@@ -55,7 +55,7 @@ func TestAdaptersExchangeBytesThroughTwoCompanions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mail, err := linkipc.ListenService(linkipc.Mail)
+	mail, err := linkipc.ListenService(linkipc.Mail, binding.RootID)
 	if err != nil {
 		t.Fatal(err)
 	}

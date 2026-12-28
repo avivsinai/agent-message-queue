@@ -60,7 +60,16 @@ const (
 	RefusalUnavailable Refusal = 6
 )
 
-func (r Refusal) known() bool { return r >= RefusalVersion && r <= RefusalUnavailable }
+// Valid reports whether this is a defined refusal on the wire.
+func (r Refusal) Valid() bool { return r >= RefusalVersion && r <= RefusalUnavailable }
+
+// RefusalCode returns only a defined refusal, never a local error string.
+func RefusalCode(err error) Refusal {
+	if code, ok := errors.AsType[Refusal](err); ok && code.Valid() {
+		return code
+	}
+	return RefusalUnavailable
+}
 
 func (r Refusal) Error() string {
 	switch r {
@@ -128,7 +137,7 @@ func (s *Stream) open(ctx context.Context, req Request) error {
 		if err := s.readFull(code[:]); err != nil {
 			return err
 		}
-		if !Refusal(code[0]).known() {
+		if !Refusal(code[0]).Valid() {
 			return fmt.Errorf("%w: unknown refusal code %d", ErrProtocol, code[0])
 		}
 		return Refusal(code[0])
@@ -199,11 +208,7 @@ func (s *Stream) accept(ctx context.Context, admit func(context.Context, Request
 		return err
 	}
 	if err := admit(admitCtx, req); err != nil {
-		var code Refusal
-		if !errors.As(err, &code) || !code.known() {
-			code = RefusalUnavailable
-		}
-		return s.refuse(code, err)
+		return s.refuse(RefusalCode(err), err)
 	}
 	if err := admitCtx.Err(); err != nil {
 		return err

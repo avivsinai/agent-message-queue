@@ -177,7 +177,7 @@ func (p setupPeer) existing() (setupRecords, error) {
 	if err != nil {
 		if table, readErr := linkipc.ReadBindings(); readErr == nil {
 			for _, b := range table.Bindings(linkipc.Mail) {
-				if b.Peer != p.binding.Peer || b.Host == p.binding.Host {
+				if b.Root != p.binding.Root || b.Peer != p.binding.Peer || b.Host == p.binding.Host {
 					continue
 				}
 				if host, parseErr := xferv3.ParseHost(b.Host); parseErr == nil {
@@ -185,7 +185,10 @@ func (p setupPeer) existing() (setupRecords, error) {
 				}
 			}
 		}
-		return records, fmt.Errorf("check the existing binding before using amq-bridge dial unlink: %w", err)
+		if errors.Is(err, linkipc.ErrBindingConflict) {
+			return records, fmt.Errorf("check the existing binding before using amq-bridge dial unlink: %w", err)
+		}
+		return records, err
 	}
 	if state == nil && body == nil {
 		return records, errors.New("binding has no pairing; verify the keys and run amq-bridge dial unlink before setup")

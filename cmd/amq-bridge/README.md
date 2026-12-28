@@ -36,6 +36,13 @@ Wait for delivery before draining. Replace `ID` with the message ID from
 the drain. The courier returns the answer to the original thread. The send
 command confirms local queuing.
 
+To link a second project on the same computers, repeat row 1 with a
+different queue on each computer. Agree on a different public project
+name for the second pair. Keep the companion in row 2 running. Run row 3
+once for each new queue. Each courier serves its own mail and agent list.
+You can also pair a queue with a third computer. Run setup on those two
+computers and start only the programs that are missing.
+
 ### What each operator enters
 
 1. For this example enter `~/q`, a new queue on each computer. Give the
@@ -322,8 +329,8 @@ root exposes only its own agents. The list omits private paths, notes and
 task titles. It grants no permission to send or change anything.
 
 Stop the previous courier for this root. Run commands 9 and 10 in separate
-terminals. Start one companion per account and one linked courier for the
-chosen root. The service sockets belong to that account.
+terminals. Run one companion per account and one courier per queue. Skip
+the first command if the companion is already running.
 
 ```sh
 amq-link up
@@ -385,9 +392,11 @@ After editing a route or binding, let both programs reload it. A malformed
 edit produces a warning and keeps the last valid map. Removing a binding
 or changing trust cancels affected streams. To change a transport key,
 remove the old choice, verify the new ID with the other operator and repeat
-the link command. Unlink leaves the bridge pairing and any saved command
-transport in place. If a Zap slot shares the binding, remove the slot binding
-first. After moving a queue, use its new root to unlink, then link again.
+setup on both computers. Do the same for a new project name, using the
+existing ID. Unlink affects only the selected queue and peer. It leaves
+other projects, the bridge pairing and any saved command transport in place.
+If a Zap slot shares the binding, remove the slot binding first. After
+moving a queue, use its new root to unlink, then link again.
 The old path must be absent and the physical queue identity must match.
 Restart the courier if a different queue has replaced the one it opened.
 

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -91,6 +92,37 @@ func atRelay(t *testing.T, key crypto.PrivKey, route *relayRoute) *companion {
 	}
 	c.link.end(route, nil)
 	return c
+}
+
+// A quiet receiver stayed unreachable for the entire 30-second delivery
+// window after a relay outage. Refuse each dial before it opens a socket.
+func TestIdleReceiverRetriesAfterRelayOutage(t *testing.T) {
+	key, _ := transportIdentity(t)
+	_, relay := transportIdentity(t)
+	synctest.Test(t, func(t *testing.T) {
+		var last time.Time
+		block := &gate{dial: func(peer.ID, ma.Multiaddr) bool {
+			last = time.Now()
+			return false
+		}}
+		n, err := newNode(key, block, memberLimits(), 4*maxPerPeer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = n.Close() }()
+		l := newRelayLink(n, nil, newReporter(io.Discard))
+		l.route = &relayRoute{id: relay, addr: ma.StringCast("/ip4/192.0.2.1/tcp/443/tls/ws")}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); l.run(ctx) }()
+		time.Sleep(100 * time.Second)
+		cancel()
+		<-done
+		// Leave time for the sender's 15-second retry and a 5-second exchange.
+		if gap := time.Since(last); gap > 10*time.Second {
+			t.Fatalf("idle for %v since the last reservation attempt", gap)
+		}
+	})
 }
 
 // Review found eight open circuits at a relay with a limit of two.

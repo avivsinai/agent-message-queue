@@ -23,7 +23,7 @@ func TestLostBindingsFileIsNamedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	var said []string
-	r, err := OpenRegistry(func(err error) { said = append(said, err.Error()) })
+	r, err := OpenRegistry("", func(err error) { said = append(said, err.Error()) })
 	if err != nil {
 		t.Fatal(err)
 	}

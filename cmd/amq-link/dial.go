@@ -179,15 +179,17 @@ func (c *companion) dialRelay(ctx context.Context, id peer.ID) (transport.Capabl
 	return conn, route.id, nil
 }
 
-// openStream selects the one protocol of the exchange on conn itself, so the
-// peer has started its side before the first byte of the adapter.
-func openStream(ctx context.Context, conn transport.CapableConn, service linkipc.Service) (network.MuxedStream, error) {
+// openStream charges the protocol selection and the peer's admission to
+// the local caller's remaining opening budget.
+func openStream(ctx context.Context, conn transport.CapableConn, b linkipc.Binding) (network.MuxedStream, error) {
 	s, err := conn.OpenStream(ctx)
 	if err != nil {
 		return nil, err
 	}
 	release := context.AfterFunc(ctx, func() { _ = s.Reset() })
-	err = multistream.SelectProtoOrFail(protocolOf(service), s)
+	if err = multistream.SelectProtoOrFail(protocolOf(b.Service), s); err == nil {
+		err = requestLink(s, b.LinkID)
+	}
 	if !release() {
 		err = context.Cause(ctx)
 	}

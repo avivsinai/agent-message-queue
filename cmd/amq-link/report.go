@@ -51,14 +51,21 @@ func reason(err error) string {
 	var noName *net.DNSError
 	var notTLS tls.RecordHeaderError
 	var proxy proxyError
-	switch {
-	case err == nil:
+	if err == nil {
 		return "ok"
-	case errors.Is(err, linkipc.ErrRevoked), errors.Is(err, errBusy),
-		errors.Is(err, linkipc.RefusalBinding), errors.Is(err, linkipc.RefusalService),
-		errors.Is(err, linkipc.ErrNoListener), errors.Is(err, errRoute), errors.Is(err, errStopping),
-		errors.Is(err, errUnconfirmed), errors.Is(err, linkipc.ErrReset), errors.Is(err, linkipc.RefusalUnavailable):
-		return leaf(err)
+	}
+	if code, ok := errors.AsType[linkipc.Refusal](err); ok && code.Valid() {
+		return code.Error()
+	}
+	for _, known := range []error{
+		linkipc.ErrRevoked, errBusy, linkipc.ErrNoListener, errRoute, errStopping,
+		errUnconfirmed, linkipc.ErrReset,
+	} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	switch {
 	case errors.Is(err, websocket.ErrBadHandshake):
 		return "the WebSocket upgrade was refused (bad handshake)"
 	case errors.As(err, &wrongKey):
@@ -91,19 +98,6 @@ func reason(err error) string {
 		return proxy.reason()
 	}
 	return "connection lost"
-}
-
-// leaf returns the text of the known local error in the chain.
-func leaf(err error) string {
-	for _, known := range []error{
-		linkipc.ErrRevoked, errBusy, linkipc.ErrNoListener, errRoute, errStopping,
-		errUnconfirmed, linkipc.ErrReset, linkipc.RefusalBinding, linkipc.RefusalService, linkipc.RefusalUnavailable,
-	} {
-		if errors.Is(err, known) {
-			return known.Error()
-		}
-	}
-	return "failed"
 }
 
 func relayStatus(status pbv2.Status) string {

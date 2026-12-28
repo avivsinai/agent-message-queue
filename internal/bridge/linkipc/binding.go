@@ -37,12 +37,13 @@ type Slot struct {
 }
 
 // Binding is one local answer to who may use which service for what. It is
-// private to this user: only ID and Service ever cross the local socket, and
-// nothing of it crosses the network.
+// selected locally by ID and service. Only LinkID crosses the network.
 type Binding struct {
 	// ID names the complete tuple below. A changed tuple has another ID.
 	ID      string
 	Service Service
+	// Only the companion knows both transport identities. Never persist this field.
+	LinkID LinkID `json:"-"`
 	// Peer is the authenticated transport key, as a libp2p peer ID.
 	Peer string
 	// Host is the paired AMQ host.
@@ -66,6 +67,7 @@ type outboundKey struct {
 type inboundKey struct {
 	service Service
 	peer    string
+	link    LinkID
 }
 
 // Table is one valid, immutable set of bindings.
@@ -80,9 +82,9 @@ func (t *Table) Peers() []string { return slices.Clone(t.peers) }
 
 // Find returns the binding of a paired host for one service, which is how a
 // local adapter learns the ID that it asks the companion for.
-func (t *Table) Find(service Service, host string) (Binding, bool) {
+func (t *Table) Find(service Service, root, host string) (Binding, bool) {
 	for _, b := range t.outbound {
-		if b.Service == service && b.Host == host {
+		if b.Service == service && b.Root == root && b.Host == host {
 			return b, true
 		}
 	}
@@ -100,9 +102,12 @@ type pairEntry struct {
 	Slot     *Slot    `json:"slot,omitempty"`
 }
 
-// ParseBindings validates one complete bindings file. Each transport key, host
-// and pairing may appear once, so a peer and a service name one entry at most.
+// ParseBindings validates a local map without opening it for network traffic.
 func ParseBindings(data []byte) (*Table, error) {
+	return parseBindings(data, "")
+}
+
+func parseBindings(data []byte, localPeer string) (*Table, error) {
 	var file struct {
 		Version int         `json:"version"`
 		Pairs   []pairEntry `json:"pairs"`
@@ -117,25 +122,42 @@ func ParseBindings(data []byte) (*Table, error) {
 		return nil, fmt.Errorf("%d pairs, at most %d", len(file.Pairs), maxPairs)
 	}
 	t := &Table{outbound: map[outboundKey]Binding{}, inbound: map[inboundKey]Binding{}}
-	seen := map[string]bool{}
+	// Host aliases and pairing records are local to one queue.
+	type localKey struct{ root, field, value string }
+	seen := make(map[localKey]bool)
 	for i, pair := range file.Pairs {
 		bindings, err := pair.bindings()
 		if err != nil {
 			return nil, fmt.Errorf("pair %d: %w", i+1, err)
 		}
-		for _, unique := range []string{"peer " + pair.Peer, "host " + pair.Host, "pairing " + pair.Pairing} {
-			if seen[unique] {
-				return nil, fmt.Errorf("pair %d: %s is used twice", i+1, unique)
+		for _, key := range []localKey{
+			{pair.Root, "peer", pair.Peer},
+			{pair.Root, "host", pair.Host},
+			{pair.Root, "pairing", pair.Pairing},
+		} {
+			if seen[key] {
+				return nil, fmt.Errorf("pair %d: %s %q is used twice in queue %q", i+1, key.field, key.value, pair.Root)
 			}
-			seen[unique] = true
+			seen[key] = true
 		}
+		// Even without our transport key, identical peer and scope fields
+		// would select the same service on the wire. Refuse before saving.
+		link := pair.linkID(localPeer)
 		for _, b := range bindings {
+			key := inboundKey{b.Service, b.Peer, link}
+			if old, ok := t.inbound[key]; ok {
+				return nil, fmt.Errorf("pair %d: %s for this peer and scope %q is already linked to %s in queue %q; choose a different project or session on both hosts", i+1, b.Service, b.Scope, old.Host, old.Root)
+			}
+			if localPeer != "" {
+				b.LinkID = link
+			}
+			t.inbound[key] = b
 			t.outbound[outboundKey{b.Service, b.ID}] = b
-			t.inbound[inboundKey{b.Service, b.Peer}] = b
 		}
 		t.peers = append(t.peers, pair.Peer)
 	}
 	slices.Sort(t.peers)
+	t.peers = slices.Compact(t.peers)
 	return t, nil
 }
 
@@ -193,20 +215,41 @@ func (p pairEntry) bindings() ([]Binding, error) {
 	return bindings, nil
 }
 
-// digest covers every field with its length, so two different tuples never
-// share an ID and an ID survives a restart.
+// digest names the entire private binding. It never goes to another host.
 func (b Binding) digest() string {
+	sum := digestFields("amq link binding 1", b.Service.String(), b.Peer, b.Host, b.Root, b.RootID,
+		b.Pairing, b.Scope, b.Slot.Name, b.Slot.Incarnation)
+	return hex.EncodeToString(sum[:])
+}
+
+// LinkID selects a shared scope within one authenticated peer and service.
+// It conveys no authority and contains no local path, host alias or pairing.
+type LinkID [sha256.Size]byte
+
+func (p pairEntry) linkID(localPeer string) LinkID {
+	first, second := localPeer, p.Peer
+	if second < first {
+		first, second = second, first
+	}
+	project, session, named := strings.Cut(p.Scope, "/")
+	kind := "project"
+	if named {
+		kind = "session"
+	}
+	return digestFields("amq link id 1", first, second, kind, project, session)
+}
+
+func digestFields(fields ...string) [sha256.Size]byte {
 	h := sha256.New()
-	for _, field := range []string{
-		"amq link binding 1", b.Service.String(), b.Peer, b.Host, b.Root, b.RootID,
-		b.Pairing, b.Scope, b.Slot.Name, b.Slot.Incarnation,
-	} {
+	for _, field := range fields {
 		var size [4]byte
 		binary.BigEndian.PutUint32(size[:], uint32(len(field)))
 		h.Write(size[:])
 		h.Write([]byte(field))
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return sum
 }
 
 func plainWord(s string) bool {
@@ -264,7 +307,8 @@ func DecodeStrict(data []byte, into any) error {
 
 // Registry holds the current bindings and the exchanges that depend on them.
 type Registry struct {
-	warn func(error)
+	localPeer string
+	warn      func(error)
 	// loading keeps two reads of the file from publishing out of order.
 	loading sync.Mutex
 	last    string
@@ -284,8 +328,10 @@ type Grant struct {
 
 // OpenRegistry reads the bindings file of this user. A missing file binds
 // nothing. warn receives each later problem once, including a deletion.
-func OpenRegistry(warn func(error)) (*Registry, error) {
+// The companion supplies its own peer ID. Local adapters leave it empty.
+func OpenRegistry(localPeer string, warn func(error)) (*Registry, error) {
 	r := NewRegistry(nil)
+	r.localPeer = localPeer
 	if _, err := r.Snapshot(); err != nil {
 		return nil, err
 	}
@@ -316,14 +362,14 @@ func bindingsError(err error) error {
 
 // ReadBindings reads a single validated version without creating any files.
 func ReadBindings() (*Table, error) {
-	table, err := readBindings()
+	table, err := readBindings("")
 	if errors.Is(err, errMissing) {
 		return &Table{}, nil
 	}
 	return table, err
 }
 
-func readBindings() (*Table, error) {
+func readBindings(localPeer string) (*Table, error) {
 	data, err := ReadPrivate(bindingsName, maxBindings)
 	if err != nil {
 		return nil, bindingsError(err)
@@ -331,7 +377,7 @@ func readBindings() (*Table, error) {
 	if data == nil {
 		return nil, bindingsError(errMissing)
 	}
-	table, err := ParseBindings(data)
+	table, err := parseBindings(data, localPeer)
 	if err != nil {
 		return nil, bindingsError(fmt.Errorf("%w: %w", errMalformed, err))
 	}
@@ -349,7 +395,7 @@ func (r *Registry) Reload() {
 func (r *Registry) Snapshot() (*Table, error) {
 	r.loading.Lock()
 	defer r.loading.Unlock()
-	table, err := readBindings()
+	table, err := readBindings(r.localPeer)
 	problem := ""
 	if err != nil {
 		problem = err.Error()
@@ -410,11 +456,14 @@ func (r *Registry) Outbound(service Service, id string, revoke context.CancelCau
 
 // Inbound finds the binding of an authenticated transport peer and otherwise
 // works as Outbound does.
-func (r *Registry) Inbound(service Service, peer string, revoke context.CancelCauseFunc) (*Grant, error) {
+func (r *Registry) Inbound(service Service, peer string, link LinkID, revoke context.CancelCauseFunc) (*Grant, error) {
+	if r.localPeer == "" {
+		return nil, RefusalBinding
+	}
 	r.Reload()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	b, ok := r.table.inbound[inboundKey{service, peer}]
+	b, ok := r.table.inbound[inboundKey{service, peer, link}]
 	return r.grant(b, ok, revoke)
 }
 

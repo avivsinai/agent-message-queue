@@ -160,7 +160,7 @@ func TestExpiredOpeningDoesNotReachTheAdapter(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.node.Close() })
-	mail, err := linkipc.ListenService(linkipc.Mail)
+	mail, err := linkipc.ListenService(linkipc.Mail, "v1:test:1:1")
 	if err != nil {
 		t.Fatal(err)
 	}

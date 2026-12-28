@@ -104,7 +104,7 @@ func TestLinkSetupConfirmsBothOffers(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, service := range []linkipc.Service{linkipc.Mail, linkipc.Who} {
-		b, ok := table.Find(service, "east")
+		b, ok := table.Find(service, w.root.Path, "east")
 		if !ok || b.Peer != e.transport || b.Scope != "example" || b.RootID != w.root.ID || b.Pairing != hex.EncodeToString(pinned.Digest[:]) {
 			t.Fatalf("wrong %s binding", service)
 		}

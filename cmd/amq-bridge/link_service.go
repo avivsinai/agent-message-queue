@@ -35,7 +35,7 @@ func listenLink(ctx context.Context, p *link.Provider, dialer *upDialScheduler) 
 	s := &linkServices{p: p, dialer: dialer, ctx: ctx, cancel: cancel, slots: make(chan struct{}, 32), failed: make(chan error, 1)}
 	s.checkCompanion()
 	for _, service := range []linkipc.Service{linkipc.Mail, linkipc.Who} {
-		l, err := linkipc.ListenService(service)
+		l, err := linkipc.ListenService(service, p.ID)
 		if err != nil {
 			s.close()
 			return nil, fmt.Errorf("listen for %s: %w", service, err)
@@ -47,7 +47,7 @@ func listenLink(ctx context.Context, p *link.Provider, dialer *upDialScheduler) 
 }
 
 // The watch loop owns the diagnostic. It keeps both service sockets while
-// the companion is down so no other queue can take over during an upgrade.
+// the companion is down so a second courier cannot take over during an upgrade.
 func (s *linkServices) checkCompanion() {
 	err := link.CheckReady(version)
 	s.ready.Store(err == nil)

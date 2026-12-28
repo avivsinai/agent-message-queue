@@ -158,7 +158,7 @@ func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer str
 	if err != nil {
 		return err
 	}
-	if old, ok := table.Find(linkipc.Mail, b.Host); ok && old.Root == r.Path && old.RootID != r.ID {
+	if old, ok := table.Find(linkipc.Mail, r.Path, b.Host); ok && old.RootID != r.ID {
 		return r.unlinkError(b.Host, linkipc.ErrBindingConflict)
 	}
 	local, err := bridge.LoadHostID(r.Path)
