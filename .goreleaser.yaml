@@ -322,6 +322,7 @@ brews:
       bin.install "amq-board"
       bin.install "amq-chatwatch"
       bin.install "amq-zap"
+      prefix.install "LICENSE-THIRD-PARTY.txt"
       on_macos do
         libexec.install "packaging/darwin/AMQ.app"
       end

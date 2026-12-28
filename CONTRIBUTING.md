@@ -67,8 +67,8 @@ go test ./internal/format  # Example: check the package you changed.
 ```
 
 `cmd/amq-link` is a Go module of its own, which `go test ./...` does not reach:
-test it with `go -C cmd/amq-link test ./...`, also after a change in
-`internal/bridge/linkipc`.
+test it with `go -C cmd/amq-link test ./...`, also after a change in a package
+that it imports, such as `internal/bridge/linkipc`.
 
 Run the tests for the packages you changed. `make ci` runs static checks, the
 package suite, smoke, contract and hook-environment checks. Hosted CI runs a
