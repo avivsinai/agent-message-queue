@@ -167,6 +167,7 @@ func TestInboxTeamFiltersUseAMQTeamRecordsAndSessions(t *testing.T) {
 	state.BaseRoot = t.TempDir()
 	writeTeamRecordAt(t, state.BaseRoot, "collab", "", "2026-12-01T09:00:00Z")
 	writeTeamRecordAt(t, state.BaseRoot, "quiet", "", "2026-12-01T09:00:00Z")
+	writeTeamRecordAt(t, state.BaseRoot, "alpha", "", "2026-12-01T09:00:00Z")
 	model := state.Project(DefaultConfig(), requestNow, "test")
 	// The Teams view's prepare step, as the served page runs it.
 	state.fillTeam(&model)
@@ -199,16 +200,21 @@ func TestInboxTeamFiltersUseAMQTeamRecordsAndSessions(t *testing.T) {
 			t.Errorf("Inbox names the base root as a team: %q", unwanted)
 		}
 	}
-	collab := strings.Index(html, `data-inbox-team="collab" aria-pressed`)
-	api := strings.Index(html, `data-inbox-team="demo-api" aria-pressed`)
-	quiet := strings.Index(html, `data-inbox-team="quiet" aria-pressed`)
-	if collab < 0 || api < 0 || quiet < 0 || collab >= api || api >= quiet {
-		t.Errorf("team chips are not sorted by label: collab=%d api=%d quiet=%d", collab, api, quiet)
+	// The team chips were sorted by name, so a team with more waiting items
+	// could come after teams with none. The most waiting items come first,
+	// and equal counts keep name order.
+	last := -1
+	for _, team := range []string{"collab", "demo-api", "alpha", "quiet"} {
+		at := strings.Index(html, `data-inbox-team="`+team+`" aria-pressed`)
+		if at <= last {
+			t.Errorf("the %s chip is out of order: the chips are not sorted by waiting count, then name", team)
+		}
+		last = at
 	}
 }
 
-// A plain message counts on its own team's chip, and the team chips stay in
-// label order. Here the open team zeta gets its chip first, a question from
+// A plain message counts on its own team's chip, and team chips with the same
+// count stay in label order. Here the open team zeta gets its chip first, a question from
 // alpha adds the second, and beta has only a plain message: zeta's message
 // counts on zeta, and beta's chip sorts between alpha and zeta.
 func TestInboxTeamChipsCountPlainMessagesOnTheirOwnTeam(t *testing.T) {
