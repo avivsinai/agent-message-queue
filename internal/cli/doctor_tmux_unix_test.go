@@ -5,6 +5,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -39,7 +40,12 @@ func TestDoctorReportsTmuxNoticeSettings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const focusWarning = "focus-events is on and seats run with the input guard on: when a program in a pane turns focus reports on, the guard reads each report as typing"
+	focusStatus, focusMessage := "warn", "focus-events is on and seats run with the input guard on: when a program in a pane turns focus reports on, the guard reads each report as typing"
+	if runtime.GOOS == "linux" {
+		// Linux has no input guard: every seat reports it off, so focus
+		// reports hold no doorbell there and doctor gives no warning.
+		focusStatus, focusMessage = "ok", "allow-passthrough all in this pane, focus-events on"
+	}
 	for _, row := range []struct {
 		name, passthrough, panePassthrough, focusEvents string
 		guard, paneGone                                 bool
@@ -50,7 +56,7 @@ func TestDoctorReportsTmuxNoticeSettings(t *testing.T) {
 		{"passthrough all", "all", "", "off", false, false, "ok", "allow-passthrough all in this pane, focus-events off"},
 		{"a pane value wins over the global one", "off", "all", "off", false, false, "ok", "allow-passthrough all in this pane, focus-events off"},
 		{"tmux before 3.3 has no passthrough option", "", "", "off", false, false, "warn", "this tmux has no allow-passthrough option (added in tmux 3.3): it passes a wake notice only from a visible pane"},
-		{"focus events with the guard on", "all", "", "on", true, false, "warn", focusWarning},
+		{"focus events with the guard on", "all", "", "on", true, false, focusStatus, focusMessage},
 		{"focus events with the guard off", "all", "", "on", false, false, "ok", "allow-passthrough all in this pane, focus-events on"},
 		{"a pane that is gone", "all", "", "off", false, true, "warn", "could not read the tmux options for this pane: no such pane: %42"},
 	} {
