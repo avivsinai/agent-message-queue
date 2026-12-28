@@ -205,3 +205,23 @@ func TestGhosttyInspectChecksProcessOnce(t *testing.T) {
 		})
 	}
 }
+
+// Where a policy blocks the process script, a read and Detect ask the app by
+// name, as they did before the process check existed.
+func TestGhosttyBlockedProcessScriptReadsByName(t *testing.T) {
+	backend, fake := newFakeGhosttyBackend(t)
+	backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if slices.Contains(ghosttyProcessOps, args[0]) {
+			return "", errors.New("the process script is blocked")
+		}
+		return fake.run(ctx, args...)
+	}
+	fake.windows = []fakeGhosttyWindow{{id: "tab-group-1", tabID: "tab-1", terminals: []string{fake.nextUUID()}}}
+	windows, err := backend.listWindowIDs(context.Background())
+	if err != nil || !slices.Equal(windows, []string{"tab-group-1"}) {
+		t.Fatalf("windows = %v, %v", windows, err)
+	}
+	if detect := backend.Detect(); !detect.Available {
+		t.Fatalf("Detect = %#v", detect)
+	}
+}

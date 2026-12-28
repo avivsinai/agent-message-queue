@@ -5,6 +5,7 @@ package launch
 import (
 	"context"
 	"os/exec"
+	"strconv"
 	"testing"
 )
 
@@ -18,7 +19,8 @@ func TestGhosttyRunningCheckRunsTheProcessScript(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 	defer cancel()
-	if _, err := NewGhosttyBackend().ghosttyRunning(ctx); err != nil {
-		t.Fatalf("running check: %v", err)
+	out, err := NewGhosttyBackend().run(ctx, "app-running")
+	if _, parseErr := strconv.ParseBool(out); err != nil || parseErr != nil {
+		t.Fatalf("running check = %q, %v", out, err)
 	}
 }

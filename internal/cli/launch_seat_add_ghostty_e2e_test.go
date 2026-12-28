@@ -22,6 +22,8 @@ func writeSeatAddFakeGhostty(t *testing.T, binDir string) string {
 last=""
 for arg in "$@"; do last="$arg"; done
 case "$*" in
+  *" app-running") printf 'true\n'; exit 0 ;;
+  *" app-version") printf 'true 1.3.1\n'; exit 0 ;;
   *app-generation*) printf 'generation\n'; exit 0 ;;
   *"get version"*) printf '1.3.1\n'; exit 0 ;;
   *"repeat with w in windows"*) printf 'window\n'; exit 0 ;;

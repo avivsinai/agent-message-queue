@@ -74,11 +74,17 @@ func (b *GhosttyBackend) Detect() DetectResult {
 	defer cancel()
 	// Asking the app would start it. The app bundle holds the version that the
 	// app reports.
-	raw, err := b.run(ctx, "app-version")
-	if err != nil {
-		return result
+	out, err := b.run(ctx, "app-version")
+	running, raw, _ := strings.Cut(out, " ")
+	if err != nil || (running != "true" && running != "false") {
+		// A setup that blocks the process script asks the app by name, as
+		// before this check existed. That starts a stopped Ghostty.
+		b.logf("ghostty: process check failed (%v, %q); asking the app by name", err, out)
+		if raw, err = b.run(ctx, "version"); err != nil {
+			return result
+		}
+		running = "true"
 	}
-	running, raw, _ := strings.Cut(raw, " ")
 	b.seenRunning.Store(running == "true")
 	host, err := b.hostname()
 	if err != nil || strings.TrimSpace(host) == "" {
@@ -819,24 +825,27 @@ func (b *GhosttyBackend) waitHealthy(parent context.Context, terminalIDs []strin
 // it never starts Ghostty. macOS starts a Ghostty that does not run for any
 // AppleScript addressed to it by name, so each read below checks this first:
 // with no Ghostty there are no windows or terminals to read.
-func (b *GhosttyBackend) ghosttyRunning(ctx context.Context) (bool, error) {
+func (b *GhosttyBackend) ghosttyRunning(ctx context.Context) bool {
 	if b.seenRunning.Load() {
-		return true, nil
+		return true
 	}
-	raw, err := b.run(ctx, "app-running")
-	if err != nil {
-		return false, fmt.Errorf("check that Ghostty runs: %w", err)
+	out, err := b.run(ctx, "app-running")
+	running, parseErr := strconv.ParseBool(out)
+	if err != nil || parseErr != nil {
+		// A setup that blocks the process script reads by name, as before this
+		// check existed. That can start a stopped Ghostty.
+		b.logf("ghostty: process check failed (%v, %q); reading by name", err, out)
+		running = true
 	}
-	running, err := strconv.ParseBool(raw)
 	if running {
 		b.seenRunning.Store(true)
 	}
-	return running, err
+	return running
 }
 
 func (b *GhosttyBackend) listWindowIDs(ctx context.Context) ([]string, error) {
-	if running, err := b.ghosttyRunning(ctx); err != nil || !running {
-		return nil, err
+	if !b.ghosttyRunning(ctx) {
+		return nil, nil
 	}
 	raw, err := b.run(ctx, "list-windows")
 	if err != nil {
@@ -846,8 +855,8 @@ func (b *GhosttyBackend) listWindowIDs(ctx context.Context) ([]string, error) {
 }
 
 func (b *GhosttyBackend) windowTerminals(ctx context.Context, windowID string) ([]string, error) {
-	if running, err := b.ghosttyRunning(ctx); err != nil || !running {
-		return nil, err
+	if !b.ghosttyRunning(ctx) {
+		return nil, nil
 	}
 	raw, err := b.run(ctx, "window-terminals", windowID)
 	if err != nil {
@@ -865,8 +874,8 @@ func (b *GhosttyBackend) windowTerminals(ctx context.Context, windowID string) (
 }
 
 func (b *GhosttyBackend) countLiveTerminals(ctx context.Context, ids []string) (int, error) {
-	if running, err := b.ghosttyRunning(ctx); err != nil || !running {
-		return 0, err
+	if !b.ghosttyRunning(ctx) {
+		return 0, nil
 	}
 	live := 0
 	for _, id := range ids {
