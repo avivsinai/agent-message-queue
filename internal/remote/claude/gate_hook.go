@@ -26,8 +26,9 @@ const (
 const GateHookSelfTestCapability = `{"schema":"amq-claude-gate-self-test/v1"}`
 
 // RunGateHook classifies a PreToolUse call and reserves approval state.
-// PostToolUse spends success; PostToolUseFailure records a proven started
-// failure. An ordinary allow keeps Claude's permission flow. Ask uses its own
+// PostToolUse spends success; PostToolUseFailure records a harness-reported
+// tool failure, not proof that the shell started or the command had no effect.
+// An ordinary allow keeps Claude's permission flow. Ask uses its own
 // dialog, which follows the existing PermissionRequest/Buzz path. Only a
 // recorded approval can allow a failed retry of the exact same action.
 func RunGateHook(home string, stdin io.Reader, stdout io.Writer) int {

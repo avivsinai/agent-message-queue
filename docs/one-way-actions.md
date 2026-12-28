@@ -4,7 +4,7 @@ AMQ can make a harness ask the owner before selected one-way tool calls. It is
 local policy evaluation, not a second permission system. The existing harness,
 terminal, Buzz and authenticated board owner-action paths supply owner
 evidence. Claude approval is bound to the exact call, spent on success, and
-retained for a limited retry only after proven started failure. AMQ stores a
+retained for a limited retry after a non-interrupt tool failure. AMQ stores a
 bounded, sanitized approval and audit record.
 
 When the policy is enabled, every gate decision appends one JSON line to
@@ -344,25 +344,31 @@ the approval without retry and the next exact call asks again. Private
 decision files prune with their resolved requests. Check `amq gate status`
 for adapters outside Claude.
 
-Success spends the approval. `PostToolUseFailure` is the harness evidence that
-an exact reserved execution started and then failed, so the same fingerprint
-may reserve another execution before expiry. An approval permits at most three
-execution reservations; the fourth asks again. This is a fixed retry cap.
-Policy configuration can be added if real workloads need it. Repeated harness
-events are idempotent and do not increase the cap. Denied or expired requests
-cannot enter the approved failed-retry state.
+Success spends the approval. A non-interrupt `PostToolUseFailure` is the
+harness evidence of a tool failure on an exact reserved tool call. AMQ treats
+it as a failed attempt, so the same fingerprint may reserve another execution
+before expiry. Claude Code uses this event for a command that ran and exited
+nonzero, a shell process it could not start, and a tool-reported timeout. AMQ
+does not inspect `error` to distinguish these cases. An approval permits at
+most three execution reservations; the fourth asks again. This is a fixed
+retry cap. Policy configuration can be added if real workloads need it.
+Repeated harness events are idempotent and do not increase the cap. Denied or
+expired requests cannot enter the approved failed-retry state.
 
-Limit: the event proves that the command started, not that it had no effect. A
-publish can succeed and lose its answer, and then an exact retry repeats it
+Limit: the event does not prove that the shell started or that the command had
+no effect. A publish can succeed and lose its answer; a tool-reported timeout
+can also happen after an effect. An exact retry then repeats the effect
 without a new owner answer. Check the destination before you retry such an
 action.
 
 A terminal-dialog outcome alone is not owner approval. The harness's exact tool
-result or post-tool event settles the call. A transcript error, timeout, or
-permission denial is ambiguous and does not create failed-retry approval. A
-verified owner denial is never replaced by a later result. An interrupt on
-`PostToolUseFailure` records `canceled` and closes the request without a
-retry. A success after a gate denial records `overridden_after_deny` for audit;
+result or post-tool event settles the call. A transcript error or permission
+denial does not create failed-retry approval. Approval expiry and a missing
+result also close without retry. A verified owner denial is never replaced by
+a later result. An interrupt on `PostToolUseFailure` records `canceled` and
+closes the request without a retry. A tool-reported timeout in a non-interrupt
+`PostToolUseFailure` is different: it follows the failed-attempt retry rule
+above. A success after a gate denial records `overridden_after_deny` for audit;
 it grants no retry. Unrelated completion events, changed tool input, and
 mismatched tool-call IDs are ignored.
 
