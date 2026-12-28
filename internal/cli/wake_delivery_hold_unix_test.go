@@ -77,7 +77,7 @@ func TestChildPermissionHoldNamesTheCauseToSenderAndOwner(t *testing.T) {
 	if err := json.Unmarshal([]byte(line), &check); err != nil {
 		t.Fatal(err)
 	}
-	if check.Hold.AgentID != marker.AgentID || check.Hold.Tool != "Bash" || !strings.Contains(check.Hold.Remedy, "amq drain --me codex --for-turn") {
+	if check.Hold.AgentID != marker.AgentID || check.Hold.Tool != "Bash" || !strings.HasSuffix(check.Hold.Remedy, wakeDrainRemedy(h.root, "codex").String()) {
 		t.Errorf("wake check hold = %+v", check.Hold)
 	}
 	dir, err := openExistingWakeAgentDir(h.root, "codex")
@@ -113,7 +113,7 @@ func TestDialogHoldReleaseConditions(t *testing.T) {
 		t.Run(strings.Join([]string{tc.harness, tc.event, tc.kind}, "/"), func(t *testing.T) {
 			m := wakeDialogMarker{Schema: 1, Harness: tc.harness, Event: tc.event, Kind: tc.kind, Tool: tc.tool}
 			now := time.Now()
-			h := describeDeliveryHold(m, wakeDialogOpen, now, now, "worker")
+			h := describeDeliveryHold(m, wakeDialogOpen, now, now, "/queue", "worker")
 			if h.Kind != tc.wantKind || !strings.Contains(h.Release, tc.wantRelease) {
 				t.Fatalf("hold = %+v", h)
 			}

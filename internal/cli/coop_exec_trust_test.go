@@ -1039,7 +1039,7 @@ func TestLocalSenderSeesHeldStartup(t *testing.T) {
 		hold := result.StartupHold
 		if hold == nil || hold.OpenedAt != start.Format(time.RFC3339) ||
 			!strings.Contains(hold.Remedy, "amq wake install-dialog-hook --harness cursor") ||
-			!strings.Contains(hold.Remedy, "amq drain --me bob --for-turn") {
+			!strings.HasSuffix(hold.Remedy, wakeDrainRemedy(root, "bob").String()) {
 			t.Fatalf("owner startup diagnostic = %+v", hold)
 		}
 	})
@@ -1083,7 +1083,7 @@ func TestLocalSenderSeesHeldStartup(t *testing.T) {
 		}
 		notice := soleDeliveredMessage(t, root, "alice")
 		if notice.Header.ID != timer.NoticeID || !strings.Contains(notice.Header.Subject, "bob has not reported that it started") ||
-			!strings.Contains(notice.Body, wantWarning) || strings.Contains(notice.Body, "amq drain --me bob") {
+			!strings.Contains(notice.Body, wantWarning) || strings.Contains(notice.Body, "amq drain") {
 			t.Fatalf("follow-up warning: %q, %q", notice.Header.Subject, notice.Body)
 		}
 	})

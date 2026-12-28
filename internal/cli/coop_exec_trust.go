@@ -1131,7 +1131,7 @@ func describeWakeStartupHold(root, handle string, marker wakeDialogMarker, modTi
 	if fallback && now.Sub(modTime) >= startupEvidenceFallback {
 		hold.senderWarning = hold.summary(handle) + "; startup evidence is missing; its owner wake should have released it after 120 seconds. Its owner can see how to recover it: amq wake check --me " + handle
 		action := "If it is still present after provider exit or the fallback, close it with: " + startupCloseCommand(root, handle, marker) + "."
-		hold.Remedy = hold.summary(handle) + ". Startup evidence is missing. The owner wake should have released it after 120 seconds and removed the launch-local signal files. " + action + " To read its mail now: amq drain --me " + handle + " --for-turn."
+		hold.Remedy = hold.summary(handle) + ". Startup evidence is missing. The owner wake should have released it after 120 seconds and removed the launch-local signal files. " + action + " To read its mail now: " + wakeDrainRemedy(root, handle).String()
 	} else if !fallback && now.Sub(modTime) >= wakeDialogQuietHold {
 		hold.senderWarning = hold.summary(handle) + "; no doorbell rings until it does. Its owner can see how to recover it: amq wake check --me " + handle
 		action := "Check its startup integration and restart the seat using its original launch and conversation resume arguments."
@@ -1147,7 +1147,7 @@ func describeWakeStartupHold(root, handle string, marker wakeDialogMarker, modTi
 			}
 			action += " Restart the seat in " + where + " using its original amq coop exec command and the resume arguments for its conversation."
 		}
-		hold.Remedy = hold.summary(handle) + ". Look at its terminal and answer the prompt if one is open. If the terminal is ready, its startup hooks may not be reaching AMQ. " + action + " To read its mail now: amq drain --me " + handle + " --for-turn."
+		hold.Remedy = hold.summary(handle) + ". Look at its terminal and answer the prompt if one is open. If the terminal is ready, its startup hooks may not be reaching AMQ. " + action + " To read its mail now: " + wakeDrainRemedy(root, handle).String()
 	}
 	return hold
 }
