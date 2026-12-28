@@ -176,7 +176,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if auth.Decision == gate.Ask && external {
 		return writeDecision(requestExternalGate(scope, in, auth, result.Detail, time.Now()))
 	}
-	if auth.Decision == gate.Ask && !gate.PermissionModeAsks(in.PermissionMode) {
+	if auth.Decision == gate.Ask && in.PermissionMode == "auto" && in.ToolName == "SubagentHandback" {
 		return writeDecision(denyNoPromptGate(scope, in, auth, time.Now()))
 	}
 	reason := auth.Reason
@@ -196,11 +196,12 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	return writeDecision(gate.Result{Decision: auth.Decision, Action: auth.Action, Target: auth.Target, Reason: reason})
 }
 
-// denyNoPromptGate closes a request when the session cannot show an owner
-// permission dialog. It creates no external dialog and no retry approval.
+// denyNoPromptGate closes a request for the one tool that auto mode runs
+// without a prompt although the hook asks. The approval store refuses the
+// permission modes. It creates no external dialog and no retry approval.
 func denyNoPromptGate(scope *gateScope, in permissionInput, auth actiongate.Authorization, now time.Time) gate.Result {
 	result := gate.Result{Decision: gate.Deny, Action: auth.Action, Target: auth.Target,
-		Reason: "one-way action blocked: this session runs without permission prompts; run it from a session in default or acceptEdits mode"}
+		Reason: "one-way action blocked: in auto mode Claude Code runs SubagentHandback without a permission prompt"}
 	if err := scope.Store().DenyTool(auth.RequestID, in.ToolUseID, result.Reason, now); err != nil {
 		result.Reason = "approval state unavailable"
 	}

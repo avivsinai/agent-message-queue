@@ -715,7 +715,7 @@ func TestGateNoPromptPermissionModeDeniesWithoutDialog(t *testing.T) {
 		t.Fatalf("pre-tool exit = %d", code)
 	}
 	_, decision, reason := gateResponse(t, output.String())
-	if decision != "deny" || !strings.Contains(reason, "no owner prompt") {
+	if decision != "deny" || !strings.Contains(reason, "owner prompt is not certain") {
 		t.Fatalf("no-prompt mode returned %q with reason %q", decision, reason)
 	}
 	requests := pendingGateRequests(t, home)
