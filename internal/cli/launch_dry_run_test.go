@@ -172,12 +172,26 @@ func TestLaunchDryRunRefusesPublicIntentMode(t *testing.T) {
 	}
 }
 
-func TestLaunchITermTabRefusesPreviews(t *testing.T) {
+// --iterm-tab is refused, not ignored, where the command already shows that
+// no tab can open.
+func TestLaunchITermTabRefusesRunsWithoutATab(t *testing.T) {
 	launchCLIFixture(t, "collab")
-	for _, args := range [][]string{{"--iterm-tab", "--dry-run"}, {"--iterm-tab", "--prepare", "--plan", "intent.json", "--json"}} {
-		err := runLaunch(args)
-		if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "--iterm-tab does not take --dry-run, --plan, --prepare") {
-			t.Fatalf("%v: error = %v", args, err)
+	for _, tt := range []struct {
+		args       []string
+		tmux, want string
+		terminal   bool
+	}{
+		{args: []string{"--dry-run"}, want: "--iterm-tab does not take --dry-run, --plan, --prepare"},
+		{args: []string{"--prepare", "--plan", "intent.json", "--json"}, want: "--iterm-tab does not take --dry-run, --plan, --prepare"},
+		{args: []string{"--launcher", "ghostty", "--json"}, want: "--iterm-tab works only with the tmux launcher, not --launcher ghostty"},
+		{args: []string{"--json"}, tmux: "/tmp/tmux-501/default,1,0", want: "--iterm-tab does not run inside tmux"},
+		{terminal: true, want: "--iterm-tab does not run in a terminal for a person"},
+	} {
+		t.Setenv("TMUX", tt.tmux)
+		launchIsTerminal = func() bool { return tt.terminal }
+		err := runLaunch(append([]string{"--iterm-tab"}, tt.args...))
+		if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), tt.want) {
+			t.Fatalf("%v: error = %v, want %q", tt.args, err, tt.want)
 		}
 	}
 }

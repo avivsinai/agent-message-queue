@@ -97,8 +97,18 @@ func runLaunchEngine(args []string) error {
 	if publicMode && *dryRunFlag {
 		return UsageError("--dry-run uses the committed launch declaration; use --prepare for a public launch intent")
 	}
-	if *itermTabFlag && (publicMode || *dryRunFlag) {
-		return UsageError("--iterm-tab does not take --dry-run, --plan, --prepare, --apply, --placement, or --request: they never open a terminal tab")
+	interactive := !common.JSON && launchIsTerminal()
+	if *itermTabFlag {
+		switch launcher := strings.TrimSpace(*launcherFlag); {
+		case publicMode || *dryRunFlag:
+			return UsageError("--iterm-tab does not take --dry-run, --plan, --prepare, --apply, --placement, or --request: they never open a terminal tab")
+		case launcher != launch.LauncherAuto && launcher != launch.LauncherTMux:
+			return UsageError("--iterm-tab works only with the tmux launcher, not --launcher %s", launcher)
+		case strings.TrimSpace(os.Getenv("TMUX")) != "":
+			return UsageError("--iterm-tab does not run inside tmux: there launch switches this tmux client to the team")
+		case interactive:
+			return UsageError("--iterm-tab does not run in a terminal for a person: there launch attaches the team in place")
+		}
 	}
 	if publicMode {
 		if *resumeOnlyFlag {
@@ -218,7 +228,6 @@ func runLaunchEngine(args []string) error {
 	}
 	request.Admission = admission
 	request.AdmissionSource = func() *zapgate.Handle { return admission }
-	interactive := !common.JSON && launchIsTerminal()
 	request.Interactive = interactive
 	if interactive {
 		reader := launchInput()
