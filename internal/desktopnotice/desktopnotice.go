@@ -15,8 +15,8 @@ import (
 const (
 	// timeout bounds one notice's child process.
 	timeout = 2 * time.Second
-	// MaxBody bounds a notice's title and body in runes.
-	MaxBody = 240
+	// maxBody bounds a notice's title and body in runes.
+	maxBody = 240
 )
 
 // Notifier returns the platform's desktop notifier, or nil when none exists:
@@ -67,8 +67,8 @@ func text(s string) string {
 		}
 		return r
 	}, s)
-	if runes := []rune(s); len(runes) > MaxBody {
-		s = string(runes[:MaxBody])
+	if runes := []rune(s); len(runes) > maxBody {
+		s = string(runes[:maxBody])
 	}
 	return strings.TrimSpace(s)
 }
