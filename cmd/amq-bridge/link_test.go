@@ -19,6 +19,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 )
 
 // The operator can add and remove both services on a paired host without
@@ -57,6 +58,7 @@ func TestLinkSchedulesOnlyFromItsOwnBindings(t *testing.T) {
 
 // A concurrent pairing update held dial link beyond its setup deadline.
 func TestLinkSetupDeadlineIncludesPairingLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	local, peer := pairedLinkRoot(t)
 	synctest.Test(t, func(t *testing.T) {
 		done := make(chan error, 1)
@@ -84,6 +86,7 @@ const testTransportID = "12D3KooW9pP4Seg3kZYhySpuVjn1RPdQBsUFZKiFxGMGQN5MeL6A"
 
 func configuredLink(t *testing.T) (*link.Provider, xferv3.Host) {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 	local, peer := pairedLinkRoot(t)
 	if err := local.Configure(t.Context(), peer, "example", testTransportID, true); err != nil {
 		t.Fatal(err)
@@ -106,7 +109,6 @@ func configuredLink(t *testing.T) (*link.Provider, xferv3.Host) {
 
 func pairedLinkRoot(t *testing.T) (link.Root, xferv3.Host) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
 	root := newBridgeRoot(t, "asker")
 	writeHostID(t, root, "west")
 	if err := bridge.WriteIdentity(root, testHostKey("west", defaultKeyGeneration)); err != nil {
@@ -256,6 +258,23 @@ func TestLinkMailShortensAnIdleBackoff(t *testing.T) {
 	if peer.backoff != 0 || !peer.retryAt.IsZero() || !peer.txAt.Equal(now) {
 		t.Fatalf("success at %v left backoff %v, retry %v, send %v", now, peer.backoff, peer.retryAt, peer.txAt)
 	}
+
+	// Review found an answer waiting for the 30 s pull when an incoming
+	// round held the exchange lock and then cleared the only retry.
+	attempts := 0
+	s.dial = func(context.Context, string, string, bridge.DialConfig) error {
+		attempts++
+		return errExchangeBusy
+	}
+	s.tick(now)
+	s.wg.Wait()
+	s.receivedMail("east")
+	now = now.Add(time.Second)
+	s.tick(now)
+	s.wg.Wait()
+	if attempts != 2 {
+		t.Fatalf("busy send and retry within 1s: got %d attempts, want 2", attempts)
+	}
 }
 
 // After a move, review found no command that removed the old binding.
@@ -277,6 +296,26 @@ func TestLinkUnlinksMovedQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := moved.Configure(t.Context(), peer, "example", testTransportID, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Review found that the printed unlink command needed the deleted queue,
+// so its old link blocked setup in the replacement queue.
+func TestLinkUnlinksDeletedQueue(t *testing.T) {
+	old, peer := configuredLink(t)
+	replacement, _ := pairedLinkRoot(t)
+	if err := os.RemoveAll(old.Path); err != nil {
+		t.Fatal(err)
+	}
+	err := replacement.Configure(t.Context(), peer, "example", testTransportID, true)
+	if err == nil || !strings.Contains(err.Error(), "dial unlink --root "+hookfile.ShellQuote(old.Path)+" --peer east") {
+		t.Errorf("deleted queue repair: %v", err)
+	}
+	if err := runDial([]string{"unlink", "--root", old.Path, "--peer", "east"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := replacement.Configure(t.Context(), peer, "example", testTransportID, true); err != nil {
 		t.Fatal(err)
 	}
 }

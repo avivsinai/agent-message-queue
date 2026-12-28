@@ -133,7 +133,34 @@ func (r Root) unlinkError(host string, cause error) error {
 	if _, err := xferv3.ParseHost(host); err != nil {
 		return err
 	}
-	return fmt.Errorf("link to %s: %w; run amq-bridge dial unlink --root %s --peer %s", host, cause, hookfile.ShellQuote(r.Path), host)
+	return unlinkAt(r.Path, host, cause)
+}
+
+func unlinkAt(path, host string, cause error) error {
+	return fmt.Errorf("link to %s: %w; run amq-bridge dial unlink --root %s --peer %s", host, cause, hookfile.ShellQuote(path), host)
+}
+
+// Unlink can retire a deleted queue by its exact recorded path. Never
+// follow a dangling symlink or infer another queue's physical identity.
+func Unlink(ctx context.Context, path string, host xferv3.Host) error {
+	missing := func() bool {
+		_, err := os.Lstat(path)
+		return errors.Is(err, os.ErrNotExist)
+	}
+	if filepath.IsAbs(path) && filepath.Clean(path) == path && missing() {
+		b := linkipc.Binding{Host: host.String(), Root: path}
+		return edit(ctx, b, false, func() error {
+			if !missing() {
+				return fmt.Errorf("cannot confirm that queue %q is still absent; check the path and retry", path)
+			}
+			return nil
+		})
+	}
+	root, err := Resolve(path)
+	if err != nil {
+		return err
+	}
+	return root.Configure(ctx, host, "", "", false)
 }
 
 // Configure changes only the lookup and mail services. The lock order is
@@ -142,7 +169,7 @@ func (r Root) unlinkError(host string, cause error) error {
 func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer string, enable bool) error {
 	b := linkipc.Binding{Host: host.String(), Root: r.Path, RootID: r.ID, Peer: peer}
 	if !enable {
-		return r.edit(ctx, b, false)
+		return edit(ctx, b, false, r.VerifyRoot)
 	}
 	if err := linkipc.CheckPeerID(peer); err != nil {
 		return err
@@ -157,7 +184,10 @@ func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer str
 	if err != nil {
 		return err
 	}
-	if old, ok := reg.Table().Find(linkipc.Mail, b.Host); ok && old.Root == r.Path && old.RootID != r.ID {
+	if old, ok := reg.Table().Find(linkipc.Mail, b.Host); ok && old.RootID != r.ID {
+		if old.Root != r.Path {
+			return unlinkAt(old.Root, b.Host, fmt.Errorf("already linked in queue %q", old.Root))
+		}
 		return r.unlinkError(b.Host, linkipc.ErrBindingConflict)
 	}
 	local, err := bridge.LoadHostID(r.Path)
@@ -181,7 +211,7 @@ func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer str
 	}
 	err = xferv3.WithPairingContext(ctx, r.Path, host, func(p xferv3.Pairing) error {
 		b.Pairing = hex.EncodeToString(p.Digest[:])
-		return r.edit(ctx, b, true)
+		return edit(ctx, b, true, r.VerifyRoot)
 	})
 	if missingPeer(err) {
 		return fmt.Errorf("pair with %s first: run amq-bridge peer add --root %s --from-line LINE --confirm-fingerprint FINGERPRINT --allow-in HANDLES: %w", host, hookfile.ShellQuote(r.Path), err)
@@ -198,7 +228,7 @@ func missingPeer(err error) bool {
 	return errors.Is(err, xferv3.ErrNoPeer) && !partial
 }
 
-func (r Root) edit(ctx context.Context, b linkipc.Binding, enable bool) error {
+func edit(ctx context.Context, b linkipc.Binding, enable bool, verify func() error) error {
 	dir, err := linkipc.Dir()
 	if err != nil {
 		return err
@@ -223,7 +253,7 @@ func (r Root) edit(ctx context.Context, b linkipc.Binding, enable bool) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := r.VerifyRoot(); err != nil {
+		if err := verify(); err != nil {
 			return err
 		}
 		name, body, err := linkipc.EditServices(b, enable)
