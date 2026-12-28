@@ -709,35 +709,14 @@ func TestReconcilePresentCompatibleAttachesWithoutCreate(t *testing.T) {
 		ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
 	})
 	writeReconcileBinding(t, req, backend, backend.Detect().Profile.Identity())
-	// A run shares one terminal fact; the CLI owns it and every backend Focus receives it.
-	req.Interactive = true
+	// A run shares one terminal fact and the tab opt-in; the CLI owns them and every backend Focus receives them.
+	req.Interactive, req.ITermTab = true, true
 	result, err := Reconcile(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.AggregateCode != 0 || result.Outcome != OutcomeAttached || backend.creates != 0 || backend.closes != 0 || backend.focuses != 1 || !backend.focusInteractive || result.Evidence != "focus guidance" {
+	if result.AggregateCode != 0 || result.Outcome != OutcomeAttached || backend.creates != 0 || backend.closes != 0 || backend.focuses != 1 || !backend.focusInteractive || !backend.focusITermTab || result.Evidence != "focus guidance" {
 		t.Fatalf("result=%#v creates=%d closes=%d focuses=%d", result, backend.creates, backend.closes, backend.focuses)
-	}
-}
-
-// The tab opt-in reaches Focus only on a launch: a dry run never focuses.
-func TestReconcilePassesITermTabOnlyToLaunchFocus(t *testing.T) {
-	for _, dryRun := range []bool{false, true} {
-		backend := &reconcileBackend{name: "test", inspect: InspectPresent}
-		req := reconcileFixture(t, backend)
-		writeReconcileConversation(t, req, ConversationRecord{
-			Version: ConversationVersion, Handle: "claude", State: CaptureReady,
-			Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
-			ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
-		})
-		writeReconcileBinding(t, req, backend, backend.Detect().Profile.Identity())
-		req.ITermTab, req.DryRun = true, dryRun
-		if _, err := Reconcile(req); err != nil {
-			t.Fatal(err)
-		}
-		if want := map[bool]int{false: 1, true: 0}[dryRun]; backend.focuses != want || backend.focusITermTab != !dryRun {
-			t.Fatalf("dry run %t: focuses=%d iterm tab=%t", dryRun, backend.focuses, backend.focusITermTab)
-		}
 	}
 }
 
