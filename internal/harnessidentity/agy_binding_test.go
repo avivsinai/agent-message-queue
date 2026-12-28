@@ -63,6 +63,29 @@ func TestAgyPublishBindingRevocationNoReclaimAndStrictChecks(t *testing.T) {
 	if err := AgyPublishBinding(rec2); err != nil {
 		t.Fatalf("AgyPublishBinding(rec2): %v", err)
 	}
+	current, ok, err := CurrentBinding(root, rec2.RootID, rec2.Me, conv2)
+	if err != nil || !ok || current.ConversationID != conv2 {
+		t.Fatalf("direct current binding = %+v, current = %v, %v", current, ok, err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		linkedRoot := filepath.Join(home, "linked-root")
+		if err := os.Symlink(root, linkedRoot); err != nil {
+			t.Fatal(err)
+		}
+		current, ok, err = CurrentBinding(linkedRoot, rec2.RootID, rec2.Me, conv2)
+		if err != nil || !ok || current.ConversationID != conv2 {
+			t.Fatalf("symlinked-root current binding = %+v, current = %v, %v", current, ok, err)
+		}
+	}
+	if _, ok, err := CurrentBinding(root, rec1.RootID, rec1.Me, conv1); err != nil || ok {
+		t.Fatalf("superseded conversation is current = %v, %v", ok, err)
+	}
+	if _, ok, err := CurrentBinding(root, "v1:test:2:1", rec2.Me, conv2); err != nil || !ok {
+		t.Fatalf("device change hid the current binding = %v, %v", ok, err)
+	}
 
 	// An ordinary command in the older superseded conversation must not reclaim current.
 	if err := AgyPublishBinding(rec1); err != nil {
@@ -109,6 +132,29 @@ func TestAgyPublishBindingRevocationNoReclaimAndStrictChecks(t *testing.T) {
 	rec3.SessionFile = ""
 	if err := AgyPublishBinding(rec3); err == nil {
 		t.Fatal("AgyPublishBinding overwrote an unreadable current marker")
+	}
+}
+
+// Review finding: without a conversation store in the home, a store below the
+// working directory proved a binding.
+func TestAgyCurrentBindingIgnoresAStoreInTheWorkingDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	record := AgyBindingRecord{
+		ConversationID: "11111111-1111-4111-8111-111111111111", AppDataDir: filepath.Join(home, "agy-data"),
+		Root: filepath.Join(home, "queue"), BaseRoot: filepath.Join(home, "queue"),
+		Me: "agy", RootID: "v1:test:1:1", BaseRootID: "v1:test:1:1",
+	}
+	if err := AgyPublishBinding(record); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(home, ".amq", agyLayout.name))
+	empty := t.TempDir()
+	t.Setenv("HOME", empty)
+	t.Setenv("USERPROFILE", empty)
+	if got, current, err := CurrentBinding(record.Root, record.RootID, record.Me, record.ConversationID); err != nil || current {
+		t.Fatalf("binding without a store = %+v, current = %v, %v", got, current, err)
 	}
 }
 

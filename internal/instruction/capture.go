@@ -34,7 +34,7 @@ var ErrCaptureLimit = errors.New("owner evidence retention limit requires prunin
 const captureHarnessUnsupported = "capture_harness_unsupported"
 
 // supportedCaptureHarnesses is the writer list used by instruction configure.
-var supportedCaptureHarnesses = []string{"claude", "pi"}
+var supportedCaptureHarnesses = []string{"claude", "pi", "agy"}
 
 // readerCaptureHarnesses also accepts formats whose writer ships in a later
 // release. Reading a newer config must not make the older writer offer it.
@@ -185,6 +185,8 @@ func EnabledCaptureConflict(root *fsq.DeliveryRoot, candidate CaptureConfig) (st
 
 // ReadCaptureConfig reloads settings on every call. An absent file is disabled,
 // not enabled with a default seat. A malformed file is never treated as disabled.
+// Settings that decode but are not valid here are returned with the error; the
+// zero value with an error means that the file could not be read or decoded.
 func ReadCaptureConfig(root *fsq.DeliveryRoot, seat string) (CaptureConfig, error) {
 	if err := fsq.ValidateHandle(seat); err != nil {
 		return CaptureConfig{}, err

@@ -124,6 +124,10 @@ func TestExecListReadsCurrentMarkerUnderLegacyKey(t *testing.T) {
 	if len(entries) != 1 || !entries[0].Current {
 		t.Fatalf("entries = %+v, want one current entry", entries)
 	}
+	entry, isCurrent, err := LookupProcess(r.Holder)
+	if err != nil || !isCurrent || entry.Record.Me != r.Me {
+		t.Fatalf("direct process lookup = %+v, current = %v, %v", entry, isCurrent, err)
+	}
 	currentEntries, err := ExecListCurrentFor([]ExecCurrentRoot{{Root: r.Root, RootID: r.RootID, Handles: []string{r.Me}}})
 	if err != nil || len(currentEntries) != 1 || !currentEntries[0].Current {
 		t.Fatalf("current-only entries = %+v, err %v", currentEntries, err)
