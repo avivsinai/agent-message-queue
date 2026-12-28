@@ -351,6 +351,15 @@ func TestSignoffChangedDigestAndCredentialWriteNothing(t *testing.T) {
 	if response := changed.answer(issued, "go", changed.key.CredentialID, changed.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusConflict || changed.count() != 0 {
 		t.Fatalf("changed options HTTP %d submissions=%d", response.Code, changed.count())
 	}
+
+	// PR 3063 review finding: a question answered elsewhere during the prompt
+	// must read as closed, or the page offers a command that answers it twice.
+	closed := newSignoffFixture(t)
+	issued = closed.issue(t, "go")
+	closed.live.model.Inbox.Items = nil
+	if response := closed.answer(issued, "go", closed.key.CredentialID, closed.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"outcome":"closed"`) || closed.count() != 0 {
+		t.Fatalf("closed question HTTP %d body=%q submissions=%d", response.Code, response.Body.String(), closed.count())
+	}
 }
 
 func TestSignoffRouteUsesExactLocalhost(t *testing.T) {

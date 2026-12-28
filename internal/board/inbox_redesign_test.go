@@ -161,12 +161,15 @@ func TestInboxTeamFiltersUseAMQTeamRecordsAndSessions(t *testing.T) {
 		requestMessage("collab-question", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "collab", requestNow.Add(-time.Hour)),
 		requestMessage("collab-review", "review_request", "p2p/requester__user", "requester", []string{reservedHuman}, "collab", requestNow.Add(-2*time.Hour)),
 		requestMessage("api-question", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "demo-api", requestNow.Add(-3*time.Hour)),
+		requestMessage("api-question-2", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "demo-api", requestNow.Add(-5*time.Hour)),
+		requestMessage("api-question-3", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "demo-api", requestNow.Add(-6*time.Hour)),
 		requestMessage("base-question", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow.Add(-4*time.Hour)),
 	}
 	state := requestSnapshot(messages...)
 	state.BaseRoot = t.TempDir()
 	writeTeamRecordAt(t, state.BaseRoot, "collab", "", "2026-12-01T09:00:00Z")
 	writeTeamRecordAt(t, state.BaseRoot, "quiet", "", "2026-12-01T09:00:00Z")
+	writeTeamRecordAt(t, state.BaseRoot, "alpha", "", "2026-12-01T09:00:00Z")
 	model := state.Project(DefaultConfig(), requestNow, "test")
 	// The Teams view's prepare step, as the served page runs it.
 	state.fillTeam(&model)
@@ -176,11 +179,11 @@ func TestInboxTeamFiltersUseAMQTeamRecordsAndSessions(t *testing.T) {
 	}
 	html := withoutEmbeddedAssets(out.String())
 	for _, want := range []string{
-		`data-inbox-filter="all" aria-pressed="false">All 4</button>`,
+		`data-inbox-filter="all" aria-pressed="false">All 6</button>`,
 		// Two or more teams: the team chips are a row of their own.
 		`<div class="chips inbox-teams" role="group" aria-label="Team"><button type="button" class="chip" data-inbox-team-filter data-inbox-team-all aria-pressed="true">All teams</button>`,
 		`data-inbox-team-filter data-inbox-team="collab" aria-pressed="false">collab 2</button>`,
-		`data-inbox-team-filter data-inbox-team="demo-api" aria-pressed="false">demo-api 1</button>`,
+		`data-inbox-team-filter data-inbox-team="demo-api" aria-pressed="false">demo-api 3</button>`,
 		`data-inbox-team-filter data-inbox-team="quiet" aria-pressed="false">quiet 0</button>`,
 		`data-inbox-kind="question" data-inbox-team="collab"`,
 		`data-inbox-kind="question" id="`,
@@ -199,18 +202,24 @@ func TestInboxTeamFiltersUseAMQTeamRecordsAndSessions(t *testing.T) {
 			t.Errorf("Inbox names the base root as a team: %q", unwanted)
 		}
 	}
-	collab := strings.Index(html, `data-inbox-team="collab" aria-pressed`)
-	api := strings.Index(html, `data-inbox-team="demo-api" aria-pressed`)
-	quiet := strings.Index(html, `data-inbox-team="quiet" aria-pressed`)
-	if collab < 0 || api < 0 || quiet < 0 || collab >= api || api >= quiet {
-		t.Errorf("team chips are not sorted by label: collab=%d api=%d quiet=%d", collab, api, quiet)
+	// The team chips were sorted by name, so a team with more waiting items
+	// could come after teams with fewer. The most waiting items come first,
+	// even when the name sorts later, and equal counts keep name order.
+	last := -1
+	for _, team := range []string{"demo-api", "collab", "alpha", "quiet"} {
+		at := strings.Index(html, `data-inbox-team="`+team+`" aria-pressed`)
+		if at <= last {
+			t.Errorf("the %s chip is out of order: the chips are not sorted by waiting count, then name", team)
+		}
+		last = at
 	}
 }
 
-// A plain message counts on its own team's chip, and the team chips stay in
-// label order. Here the open team zeta gets its chip first, a question from
-// alpha adds the second, and beta has only a plain message: zeta's message
-// counts on zeta, and beta's chip sorts between alpha and zeta.
+// A plain message counts on its own team's chip, and team chips with the
+// same count stay in label order. Here the open team zeta gets its chip
+// first, a question from alpha adds the second, and beta has only a plain
+// message: zeta's message counts on zeta, and beta's chip sorts between
+// alpha and zeta.
 func TestInboxTeamChipsCountPlainMessagesOnTheirOwnTeam(t *testing.T) {
 	state := requestSnapshot(
 		requestMessage("alpha-question", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "alpha", requestNow.Add(-3*time.Hour)),

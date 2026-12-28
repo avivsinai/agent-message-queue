@@ -296,7 +296,7 @@ func TestHealthShowsPlainNamesAndReadableTimes(t *testing.T) {
 		t.Fatalf("Sources rows = %d, want %d", len(rows), len(m.Sources))
 	}
 	for _, row := range rows {
-		want := map[string]string{"The board could not read this source.": "failed", "Read in full.": "OK", "The board read part of this source.": "partly read", "Not set up. Nothing failed.": "not set up", "The board has not read this source recently.": "out of date"}[row.Note]
+		want := map[string]string{"The board could not read this source.": "Failed", "Read in full.": "Read", "The board read part of this source.": "Partly read", "Not set up. Nothing failed.": "Not set up", "The board has not read this source recently.": "Out of date"}[row.Note]
 		if want == "" || row.State != want {
 			t.Errorf("%s: state %q does not match note %q", row.Name, row.State, row.Note)
 		}
