@@ -39,10 +39,16 @@ func TestDemoCleanupRefusesReplacementOrUncertainOwnership(t *testing.T) {
 			}[change]
 			switch change {
 			case "replacement":
+				// CI run 52311012931: allocate the replacement before removal
+				// so the filesystem cannot recycle the original directory inode.
+				replacement := filepath.Join(t.TempDir(), "replacement")
+				if err := os.Mkdir(replacement, 0o700); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.RemoveAll(base); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Mkdir(base, 0o700); err != nil {
+				if err := os.Rename(replacement, base); err != nil {
 					t.Fatal(err)
 				}
 			case "marker":
