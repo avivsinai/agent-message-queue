@@ -46,22 +46,26 @@ func TestDoctorReportsTmuxNoticeSettings(t *testing.T) {
 		// reports hold no doorbell there and doctor gives no warning.
 		focusStatus, focusMessage = "ok", "allow-passthrough all in this pane, focus-events on"
 	}
+	const iTerm2 = "1 iTerm2 3.7.11"
 	for _, row := range []struct {
-		name, passthrough, panePassthrough, focusEvents string
-		guard, paneGone                                 bool
-		status, message                                 string
+		name, clients, passthrough, panePassthrough, focusEvents string
+		guard, paneGone                                          bool
+		status, message                                          string
 	}{
-		{"passthrough off", "off", "", "off", false, false, "warn", "allow-passthrough is off in this pane: tmux passes no wake notice; set it to all (tmux 3.4 or later; tmux 3.3 has only on, for a visible pane)"},
-		{"passthrough on", "on", "", "off", false, false, "warn", "allow-passthrough is on in this pane: tmux passes a wake notice only from a visible pane; a hidden pane needs all (tmux 3.4 or later)"},
-		{"passthrough all", "all", "", "off", false, false, "ok", "allow-passthrough all in this pane, focus-events off"},
-		{"a pane value wins over the global one", "off", "all", "off", false, false, "ok", "allow-passthrough all in this pane, focus-events off"},
-		{"tmux before 3.3 has no passthrough option", "", "", "off", false, false, "warn", "this tmux has no allow-passthrough option (added in tmux 3.3): it passes a wake notice only from a visible pane"},
-		{"focus events with the guard on", "all", "", "on", true, false, focusStatus, focusMessage},
-		{"focus events with the guard off", "all", "", "on", false, false, "ok", "allow-passthrough all in this pane, focus-events on"},
-		{"a pane that is gone", "all", "", "off", false, true, "warn", "could not read the tmux options for this pane: no such pane: %42"},
+		{"passthrough off", iTerm2, "off", "", "off", false, false, "warn", "allow-passthrough is off in this pane: tmux passes no wake notice; set it to all (tmux 3.4 or later; tmux 3.3 has only on, for a visible pane)"},
+		{"passthrough on", iTerm2, "on", "", "off", false, false, "warn", "allow-passthrough is on in this pane: tmux passes a wake notice only from a visible pane; a hidden pane needs all (tmux 3.4 or later)"},
+		{"passthrough all", iTerm2, "all", "", "off", false, false, "ok", "allow-passthrough all in this pane, focus-events off"},
+		{"a pane value wins over the global one", iTerm2, "off", "all", "off", false, false, "ok", "allow-passthrough all in this pane, focus-events off"},
+		{"tmux before 3.3 has no passthrough option", iTerm2, "", "", "off", false, false, "warn", "this tmux has no allow-passthrough option (added in tmux 3.3): it passes a wake notice only from a visible pane"},
+		{"focus events with the guard on", iTerm2, "all", "", "on", true, false, focusStatus, focusMessage},
+		{"focus events with the guard off", iTerm2, "all", "", "on", false, false, "ok", "allow-passthrough all in this pane, focus-events on"},
+		{"a pane that is gone", iTerm2, "all", "", "off", false, true, "warn", "could not read the tmux options for this pane: no such pane: %42"},
+		{"another terminal gets the title and bell only", "1 WezTerm 20240203-110809-5046fc22", "off", "", "off", false, false, "ok", "the attached terminal gets the title and bell only, focus-events off"},
+		{"no terminal named: the advice is for iTerm2 or Ghostty", "", "off", "", "off", false, false, "warn", "allow-passthrough is off in this pane: tmux passes no wake notice; set it to all for a notice in iTerm2 or Ghostty (tmux 3.4 or later"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			log := installFakeTmux(t)
+			t.Setenv("FAKE_TMUX_CLIENTS", row.clients)
 			t.Setenv("FAKE_TMUX_PASSTHROUGH", row.passthrough)
 			t.Setenv("FAKE_TMUX_PANE_PASSTHROUGH", row.panePassthrough)
 			if row.paneGone {
@@ -80,7 +84,7 @@ func TestDoctorReportsTmuxNoticeSettings(t *testing.T) {
 				t.Fatalf("tmux commands = %q, missing %q", commands, want)
 			}
 			for _, command := range commands {
-				if !strings.HasPrefix(command, "show-options ") {
+				if !strings.HasPrefix(command, "show-options ") && command != tmuxTestClientsQuery {
 					t.Fatalf("doctor ran tmux %q; it may only read options", command)
 				}
 			}
