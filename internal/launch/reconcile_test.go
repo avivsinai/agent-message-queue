@@ -701,22 +701,24 @@ func TestReconcilePiResumeInputRequiresSavedConversation(t *testing.T) {
 }
 
 func TestReconcilePresentCompatibleAttachesWithoutCreate(t *testing.T) {
-	backend := &reconcileBackend{name: "test", inspect: InspectPresent, focusEvidence: "focus guidance"}
-	req := reconcileFixture(t, backend)
-	writeReconcileConversation(t, req, ConversationRecord{
-		Version: ConversationVersion, Handle: "claude", State: CaptureReady,
-		Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
-		ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
-	})
-	writeReconcileBinding(t, req, backend, backend.Detect().Profile.Identity())
 	// A run shares one terminal fact and the tab opt-in; the CLI owns them and every backend Focus receives them.
-	req.Interactive, req.ITermTab = true, true
-	result, err := Reconcile(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.AggregateCode != 0 || result.Outcome != OutcomeAttached || backend.creates != 0 || backend.closes != 0 || backend.focuses != 1 || !backend.focusInteractive || !backend.focusITermTab || result.Evidence != "focus guidance" {
-		t.Fatalf("result=%#v creates=%d closes=%d focuses=%d", result, backend.creates, backend.closes, backend.focuses)
+	for _, on := range []bool{false, true} {
+		backend := &reconcileBackend{name: "test", inspect: InspectPresent, focusEvidence: "focus guidance"}
+		req := reconcileFixture(t, backend)
+		writeReconcileConversation(t, req, ConversationRecord{
+			Version: ConversationVersion, Handle: "claude", State: CaptureReady,
+			Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
+			ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
+		})
+		writeReconcileBinding(t, req, backend, backend.Detect().Profile.Identity())
+		req.Interactive, req.ITermTab = on, on
+		result, err := Reconcile(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.AggregateCode != 0 || result.Outcome != OutcomeAttached || backend.creates != 0 || backend.closes != 0 || backend.focuses != 1 || backend.focusInteractive != on || backend.focusITermTab != on || result.Evidence != "focus guidance" {
+			t.Fatalf("on=%t result=%#v creates=%d closes=%d focuses=%d", on, result, backend.creates, backend.closes, backend.focuses)
+		}
 	}
 }
 
