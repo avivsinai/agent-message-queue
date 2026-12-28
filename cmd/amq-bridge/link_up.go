@@ -44,7 +44,11 @@ func checkLinkCommands(root string, bindings []linkipc.Binding, previous map[str
 			continue // A removed peer can leave a saved command behind.
 		}
 		if err != nil {
-			return previous, fmt.Errorf("check saved command for %s: %w", dial.Peer, err)
+			if previous[dial.Peer] {
+				current[dial.Peer] = true
+			}
+			added = append(added, fmt.Errorf("check saved command for %s: %w", dial.Peer, err))
+			continue
 		}
 		current[dial.Peer] = true
 		if !previous[dial.Peer] {

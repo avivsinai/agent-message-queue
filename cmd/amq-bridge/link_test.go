@@ -301,13 +301,37 @@ func TestLinkCourierNamesCommandOnlyHostsAndServesTheRest(t *testing.T) {
 	if err := os.WriteFile(bindings, good, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A damaged south peer must not hide the independent north warning.
+	southPeer := filepath.Join(provider.Path, "bridge", "peers", "south.json")
+	goodSouth, err := os.ReadFile(southPeer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(southPeer, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	s.rescan()
 	s.rescan()
 	notes := strings.Join(logs, "\n")
-	for _, clear := range []string{
-		"dial clear --root " + shellQuoteDialArg(provider.Path) + " --peer north",
-		"dial clear --root " + shellQuoteDialArg(alias) + " --peer south",
-	} {
+	northClear := "dial clear --root " + shellQuoteDialArg(provider.Path) + " --peer north"
+	southClear := "dial clear --root " + shellQuoteDialArg(alias) + " --peer south"
+	if strings.Count(notes, northClear) != 1 || strings.Contains(notes, southClear) || !strings.Contains(notes, "check saved command for south") {
+		t.Errorf("damaged south peer hid or duplicated a healthy warning: %q", notes)
+	}
+	if err := os.WriteFile(southPeer, goodSouth, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.rescan()
+	if err := os.WriteFile(southPeer, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.rescan()
+	if err := os.WriteFile(southPeer, goodSouth, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.rescan()
+	notes = strings.Join(logs, "\n")
+	for _, clear := range []string{northClear, southClear} {
 		if strings.Count(notes, clear) != 1 {
 			t.Errorf("notes %q, want %q once", notes, clear)
 		}
