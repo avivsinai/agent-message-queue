@@ -33,7 +33,7 @@ host at the other end. See [peer exchange](../cmd/amq-bridge/README.md#peer-exch
 commands. The initiator opens the handshake
 against the responder's pinned key. The session is duplex, so records and
 signed outcomes move in both directions. `amq` Core remains local and
-daemon-free; no socket is added to it.
+daemon-free; it opens no network listener.
 
 The initiator offers records from its `bridge/tx/<peer>/` outbox; the receiver
 files each wanted record into the destination Maildir and answers with a
@@ -52,6 +52,7 @@ absolute resolved executable and safe remote path arguments.
 The manually operated **`amq-bridge apply-file`** path remains available for
 recovery and file-based exchange. It verifies one complete envelope file
 under `bridge/drop/` and uses the same local apply and receipt rules; it is not a remote drain or a Maildir synchronizer.
+
 Not v1: git, Maildir sync, reverse tunnels, inbound SSH to the initiator, remote drain,
 or transport sockets inside `amq`.
 
@@ -185,6 +186,8 @@ The following constraints are normative:
 v1 client-to-AMQ access is a fixed, audited local CLI wrapper. It is not a
 general plugin or hosted remote MCP.
 The wrapper must not take prompt-controlled roots, argv, env, or endpoints.
+An agent that can only call a web address uses
+[amq-door](../cmd/amq-door/README.md), a separate program.
 
 An operator UI on one host is not the peer host and does not become an AMQ
 host principal merely because it is open. Multiple seats on one host remain
@@ -255,7 +258,7 @@ fragment and the record lands on its own line.
 ### Transfer record v3
 
 A v3 transfer is a sibling type in `internal/bridge/xferv3`; package `bridge`
-does not import it, and Core `amq` stays socket-free. Envelope v2 and `apply-file` use the v2 transfer ledger.
+does not import it, and Core `amq` opens no network listener. Envelope v2 and `apply-file` use the v2 transfer ledger.
 
 The v3 record, id, signature, receipt, offer page, seed-to-X25519 derivation,
 and Noise IK handshake are the layouts in
