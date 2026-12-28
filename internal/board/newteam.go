@@ -307,18 +307,37 @@ func newTeamModelPath(path string) bool {
 // TeamCoordinatorFromRoster selects coordinator seats exactly as the Team seat
 // projection does, without inventing a route from a handle.
 func TeamCoordinatorFromRoster(roster []RosterSession) (TeamCoordinator, int) {
-	var coordinator TeamCoordinator
-	count := 0
+	coordinators := teamCoordinators(roster)
+	if len(coordinators) == 0 {
+		return TeamCoordinator{}, 0
+	}
+	return coordinators[len(coordinators)-1], len(coordinators)
+}
+
+func teamCoordinators(roster []RosterSession) []TeamCoordinator {
+	var coordinators []TeamCoordinator
 	for _, group := range roster {
 		for _, seat := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
 			if seat.Human || seat.Role != "coordinator" {
 				continue
 			}
-			coordinator = TeamCoordinator{Session: seat.Session, Handle: seat.Handle}
-			count++
+			coordinators = append(coordinators, TeamCoordinator{Session: seat.Session, Handle: seat.Handle})
 		}
 	}
-	return coordinator, count
+	return coordinators
+}
+
+// manyCoordinatorsError names every published coordinator and the steps that
+// remove an old one. The roster does not say which one is old, so the owner
+// selects the session.
+func manyCoordinatorsError(coordinators []TeamCoordinator) error {
+	names := make([]string, 0, len(coordinators))
+	for _, coordinator := range coordinators {
+		names = append(names, clean(sessionLabel(coordinator.Session)+"/"+coordinator.Handle))
+	}
+	slices.Sort(names)
+	return fmt.Errorf("%d coordinators are published: %s; keep one: when every seat of the old session has exited, run in the hub folder, in an owner terminal: amq launch close --session <old session> --stop, then amq session remove <old session>, then amq-board sync",
+		len(names), strings.Join(names, ", "))
 }
 
 // Routed reports whether a lead brief carries an upward relay command to c.
@@ -348,8 +367,12 @@ func PublishedCoordinator(state Snapshot, cfg Config, now time.Time, version str
 	if err := CheckFreshnessAt(state, cfg, now, fresh); err != nil {
 		return TeamCoordinator{}, 0, errors.New("update first: the published view is stale")
 	}
-	coordinator, count := TeamCoordinatorFromRoster(state.ProjectFresh(cfg, now, version, fresh).Roster)
-	if count > 1 || (count == 1 && (coordinator.Session == "" || fsq.ValidateHandle(coordinator.Handle) != nil || fsq.ValidateHandle(coordinator.Session) != nil)) {
+	roster := state.ProjectFresh(cfg, now, version, fresh).Roster
+	coordinator, count := TeamCoordinatorFromRoster(roster)
+	if count > 1 {
+		return TeamCoordinator{}, 0, manyCoordinatorsError(teamCoordinators(roster))
+	}
+	if count == 1 && (coordinator.Session == "" || fsq.ValidateHandle(coordinator.Handle) != nil || fsq.ValidateHandle(coordinator.Session) != nil) {
 		return TeamCoordinator{}, 0, errors.New("the published coordinator route is missing, ambiguous, or invalid")
 	}
 	return coordinator, count, nil

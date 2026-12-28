@@ -64,21 +64,96 @@ func (cfg DialConfig) Validate() error {
 }
 
 func DialConfigPath(root, peer string) (string, error) {
+	if err := ValidateHost(peer); err != nil {
+		return "", fmt.Errorf("dial peer: %w", err)
+	}
+	dir, err := dialConfigDir(root)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, peer+".json"), nil
+}
+
+func dialConfigDir(root string) (string, error) {
 	// Read-only: resolving the path must never create the user home. Writes
 	// go through SaveDialConfig and ClearDialConfig, which create it.
 	home, err := amqhome.Dir()
 	if err != nil {
 		return "", err
 	}
-	if err := ValidateHost(peer); err != nil {
-		return "", fmt.Errorf("dial peer: %w", err)
-	}
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
 	}
 	key := sha256.Sum256([]byte(filepath.Clean(absolute)))
-	return filepath.Join(home, "bridge-dial", hex.EncodeToString(key[:]), peer+".json"), nil
+	return filepath.Join(home, "bridge-dial", hex.EncodeToString(key[:])), nil
+}
+
+// SavedDial names one saved command: the queue path it was saved for and its
+// peer.
+type SavedDial struct{ Root, Peer string }
+
+// SavedDials lists the commands saved for the queue at root, under each path
+// that reaches it. A record is stored by the path as typed, so a command saved
+// through a symlink is not in the directory of the resolved path. A record of
+// another path counts only if it is readable and names this same directory.
+func SavedDials(root string) ([]SavedDial, error) {
+	own, err := dialConfigDir(root)
+	if err != nil {
+		return nil, err
+	}
+	queue, err := os.Stat(root)
+	if err != nil {
+		return nil, err
+	}
+	dirs, err := os.ReadDir(filepath.Dir(own))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var saved []SavedDial
+	for _, dir := range dirs {
+		path := filepath.Join(filepath.Dir(own), dir.Name())
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			if path == own {
+				return nil, err
+			}
+			continue
+		}
+		for _, entry := range entries {
+			peer, ok := strings.CutSuffix(entry.Name(), ".json")
+			if !ok || entry.IsDir() || ValidateHost(peer) != nil {
+				continue
+			}
+			from := root
+			if path != own {
+				if from = savedDialRoot(filepath.Join(path, entry.Name())); from == "" {
+					continue
+				}
+				if info, err := os.Stat(from); err != nil || !os.SameFile(info, queue) {
+					continue
+				}
+			}
+			saved = append(saved, SavedDial{Root: from, Peer: peer})
+		}
+	}
+	return saved, nil
+}
+
+func savedDialRoot(path string) string {
+	file, _, err := fsq.OpenRegularNoFollow(path)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = file.Close() }()
+	var cfg DialConfig
+	if err := json.NewDecoder(io.LimitReader(file, maxEnqueueConfigSize)).Decode(&cfg); err != nil || !filepath.IsAbs(cfg.Root) {
+		return ""
+	}
+	return cfg.Root
 }
 
 func SaveDialConfig(cfg DialConfig) (string, error) {

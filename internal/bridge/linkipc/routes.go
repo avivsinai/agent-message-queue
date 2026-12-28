@@ -34,9 +34,9 @@ type Routes struct {
 // PublicRelay identifies the server the operator chose. Only these fields
 // can travel in a setup offer.
 type PublicRelay struct {
-	URL     string `json:"url"`
-	TLSName string `json:"tls_name"`
-	Peer    string `json:"peer"`
+	URL         string `json:"url"`
+	TLSName     string `json:"tls_name"`
+	TransportID string `json:"transport_id"`
 }
 
 // RelayRoute adds this computer's private trust store to the public route.
@@ -71,7 +71,7 @@ func (f Routes) Validate() error {
 		}
 	}
 	for text, addrs := range f.Direct {
-		err := CheckPeerID(text)
+		err := CheckTransportID(text)
 		if err != nil {
 			return fmt.Errorf("direct %q: %w", text, err)
 		}
@@ -88,7 +88,7 @@ func (f Routes) Validate() error {
 		return nil
 	}
 
-	if _, ok := f.Direct[f.Relay.Peer]; ok {
+	if _, ok := f.Direct[f.Relay.TransportID]; ok {
 		return errors.New("the relay cannot also be a direct peer")
 	}
 	if err := f.Relay.checkCAName(); err != nil {
@@ -100,7 +100,7 @@ func (f Routes) Validate() error {
 
 // Endpoint validates a relay without resolving its name or contacting it.
 func (r PublicRelay) Endpoint() (host, port string, err error) {
-	if err := CheckPeerID(r.Peer); err != nil {
+	if err := CheckTransportID(r.TransportID); err != nil {
 		return "", "", fmt.Errorf("relay: %w", err)
 	}
 	at, err := url.Parse(r.URL)

@@ -23,13 +23,17 @@ Some steps run only in the owner's own terminal, outside every agent session:
 | `amq setup` without `-y` | It asks its questions in a terminal. |
 | The first `amq launch` in the hub folder | It asks the owner to trust the launch. Without a terminal it exits with code 6. |
 | `amq-board team roots add` | It writes owner configuration and needs owner proof. |
-| `amq team new`, also with `--dry-run` | It needs owner proof, then Enter or `--yes --trust sha256:<TrustToken>`. |
+| `amq team new` | It needs owner proof, then Enter or `--yes --trust sha256:<TrustToken>`. Only a plain preview works without it (see below). |
 | `amq send --me user` | Only the owner sends as the owner handle `user`. |
 | `amq session remove` | It needs owner proof. |
 
 In an agent session or a launched seat, such as the coordinator, the
 owner-proof commands refuse, and the refusal names an `unpinned owner
 terminal`. So the coordinator can pass work only to teams that exist.
+
+One exception: the coordinator may preview a team with `amq team new
+--dry-run` or `--plan`. The preview has no trust token. It names the folder
+and the command that the owner runs there to create the team.
 
 ## Layout
 
@@ -61,50 +65,49 @@ A dedicated hub folder is recommended, not required:
 The hub folder does not need to be a Git repository. You run `amq setup` and
 `amq launch` there, and neither command requires Git for the hub folder. The
 coordinator seat has no worktree.
-Use Git only to keep the role file and the fleet file under version control.
+Use Git only to keep the role file and `.amq/launch.json` under version control.
 
-## 1. Write the role and the fleet
+## 1. Set up the hub folder
 
-In the hub folder, write the role file `.amq/roles/coordinator.json` with your
-own harness command. AMQ ships no role file, because the harness command is
-your choice. See [Roles](launch-api.md#roles) for the format.
-
-```json
-{"schema": 1, "command": ["claude"]}
-```
-
-Write a fleet file, for example `coordinator-fleet.json`, with one seat:
-
-```json
-{"schema": 1, "default_session": "office", "agents": [{"handle": "coordinator", "role": "coordinator"}]}
-```
-
-The role name must be exactly `coordinator`. A role with no role file stops
-setup with `role "<name>" not found`. A role file with another name, for
-example `coord.json` with `"role": "coord"`, starts a seat that is not a
-coordinator, and no team gets the upward relay.
-
-## 2. Set up the hub folder
-
-Run this in the hub folder. Add `--preview` first to see the changes.
+Run this in the hub folder. Run it first with `--preview` in place of `-y` to
+see the changes.
 
 ```sh
-amq setup --project-root "$PWD" --fleet "$PWD/coordinator-fleet.json" \
-  --default-session office --launcher-preference <launcher> -y
+amq setup --project-root "$PWD" --coordinator <harness> --model <model-id> \
+  --launcher-preference <launcher> -y
 ```
 
-Setup writes `.amqrc`, `.amq/launch.json` and `.amq/launch.local.json`, adds
-AMQ entries to `.gitignore`, and makes the coordinator session
-`<hub queue>/office`. Then `amq env --json` in the hub folder reports
-`"root_source": "project_amqrc"` and the hub queue as `base_root`.
+`--coordinator <harness>` declares one seat: the handle `coordinator` with
+the role `coordinator`, in the session `office`. `--default-session <name>`
+names another session. `--model` is optional; without it the harness uses its
+own default model.
 
-## 3. Start the coordinator (owner terminal)
+Setup writes the role file `.amq/roles/coordinator.json` with the harness
+command and the model. The role file is part of the same preview and the same
+question as the other files. A `coordinator` role file that already exists in
+the hub folder or in `~/.amq/roles/` is used as it is, and setup never
+replaces it. If that file declares another harness, or another model than
+`--model`, setup stops before it writes anything and names the file. Edit the
+role file to add other harness options, such as a permission mode. See
+[Roles](launch-api.md#roles) for the format.
+
+Setup also writes `.amqrc`, `.amq/launch.json` and `.amq/launch.local.json`,
+adds AMQ entries to `.gitignore`, and makes the coordinator session
+`<hub queue>/office`. Then `amq env --json` in the hub folder reports
+`"root_source": "project_amqrc"` and the hub queue as `base_root`. At the end
+setup prints the command of the next step.
+
+A new hub folder's declaration sets `recover_exited_seats`, so a later
+`amq launch` resumes a coordinator that exited. See
+[Launch recovery](launch-recovery.md) for the limits.
+
+## 2. Start the coordinator (owner terminal)
 
 ```sh
 amq launch --session office
 ```
 
-## 4. Add each repository (owner terminal)
+## 3. Add each repository (owner terminal)
 
 ```sh
 amq-board team roots add <repository> --name <name> --harness <harness> \
@@ -117,7 +120,7 @@ repository has no `.amqrc`, or one that selects exactly
 `<hub queue>/<team>`. `amq team new` refuses a repository `.amqrc` that
 selects another queue root or that names no root.
 
-## 5. Create each team (owner terminal)
+## 4. Create each team (owner terminal)
 
 Run this in the hub folder. The first time, run `amq-board sync --init` once:
 a new hub has no board yet, and `amq-board sync` alone stops with
@@ -188,17 +191,16 @@ Preserve OWNER SAID. Do not forward questions, status checks or chat. When unsur
 RULE
 ```
 
-When the coordinator gets another handle or session, start the new
-coordinator in a new session, also when only its handle changes. Change
-`default_session` (and the handle, if it changes) in the fleet file, run the
-setup command of step 2 again with `--default-session <new session>`, then
+To move the coordinator to another session, run the setup command of step 1
+again with `--default-session <new session>`, then
 `amq launch --session <new session>`. The old session holds the old identity
 record, which stays after the seat exits, and no command removes the record of
 one seat. While both records exist, two coordinators are published and
-`amq team new` refuses, so create no team in that time. When every seat of the
-old session has exited, run `amq launch close --session <old session> --stop`,
-then `amq session remove <old session>`, in the hub folder in an owner
-terminal. Then run `amq-board sync`.
+`amq team new` refuses and names both, so create no team in that time. When
+every seat of the old session has exited, run
+`amq launch close --session <old session> --stop`, then
+`amq session remove <old session>`, in the hub folder in an owner terminal.
+Then run `amq-board sync`.
 Send the same message with the new `--to` and `--session` values to every
 lead. A lead keeps the route from its brief, and its relays on the old route
 do not reach the new coordinator.

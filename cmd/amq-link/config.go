@@ -126,7 +126,7 @@ func (f memberFile) member() (*member, error) {
 	if f.Relay == nil {
 		return m, nil
 	}
-	id, err := peer.Decode(f.Relay.Peer)
+	id, err := peer.Decode(f.Relay.TransportID)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +147,7 @@ func (f memberFile) member() (*member, error) {
 }
 
 func parsePeer(text string) (peer.ID, error) {
-	if err := linkipc.CheckPeerID(text); err != nil {
+	if err := linkipc.CheckTransportID(text); err != nil {
 		return "", err
 	}
 	return peer.Decode(text)

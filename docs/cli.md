@@ -258,6 +258,8 @@ Options:
         Comma-separated agents: an adapter (claude) or handle=adapter (reviewer=claude)
   -apply string
         Apply only when the recomputed preview matches this digest
+  -coordinator string
+        Harness of the one coordinator seat: --agents coordinator=<harness> --default-session office, with the role coordinator
   -default-session string
         Default session name
   -external string
@@ -270,6 +272,8 @@ Options:
         Comma-separated launcher preference
   -layout string
         Advisory layout intent (columns or main) (default "columns")
+  -model string
+        Full model id for the --coordinator role file
   -no-gitignore
         Do not modify .gitignore
   -preview
@@ -1626,7 +1630,15 @@ Team name. An explicit --name is never rewritten.
 --harness and --coder-model require at least one coder seat: pass --coders
 greater than 0 when there are no saved coder defaults, saved defaults are
 lead-only, or --coders 0 would remove every coder.
---dry-run and --plan stop after the preview and write nothing.
+--dry-run and --plan stop after the preview, and --plan prints it as JSON.
+They change no team, board or project.
+An agent session may run a plain preview, for example:
+  amq team new --dry-run --repo alpha
+Its preview has no trust token. The text names the folder and the command the
+owner runs there, and the JSON has "preview_context": "agent_session" and no
+trust_token. A value or a folder name with a control character other than
+newline and tab is refused. Any other call from an agent session is refused as
+before.
 One run lists every missing setup step that it finds before the preview, each
 with its fix: a worktree that is not configured, no lead or coder model, or no
 board for this project on a computer that has a board. An error that stops the
@@ -1862,7 +1874,7 @@ Options:
   -enable
         Enable capture on this exact terminal binding
   -harness string
-        Native harness: claude, pi
+        Native harness: claude, pi, agy
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION pin
   -instance string
@@ -2282,7 +2294,7 @@ $ amq gate status --help
 Usage:
   amq gate status [--json] [--harness <name>]
 
-Claude has a PreToolUse adapter; pi has a tool_call adapter. Codex and agy currently have no pre-tool gate hook.
+Claude has a PreToolUse adapter; pi has a tool_call adapter. AMQ installs no gate hook for Codex or agy. Codex has a PreToolUse hook, but it does not support ask and continues the call.
 
 Options:
   -harness string

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,13 +16,16 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/semver"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
@@ -37,6 +41,9 @@ type teamNewOptions struct {
 	dryRun, plan, yes                                        bool
 	choices, consultants                                     teamNewChoiceList
 	explicit                                                 map[string]bool
+	// agentNotice is set for a plain preview from an agent session. It names
+	// the folder and the command the owner runs, in place of the token.
+	agentNotice string
 }
 
 type teamNewDetailedPrepareFunc func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error)
@@ -87,7 +94,7 @@ type teamNewPreview struct {
 	ProjectRoot string                    `json:"project_root"`
 	Launcher    string                    `json:"launcher"`
 	PlanDigest  string                    `json:"plan_digest"`
-	TrustToken  string                    `json:"trust_token"`
+	TrustToken  string                    `json:"trust_token,omitempty"`
 	Outcome     string                    `json:"outcome"`
 	Reason      string                    `json:"reason,omitempty"`
 	Replaces    string                    `json:"replaces,omitempty"`
@@ -95,9 +102,13 @@ type teamNewPreview struct {
 	Plan        teamCreatePlan            `json:"-"`
 	Prepared    launchapi.PrepareResultV1 `json:"-"`
 	Expected    teamNewExpectedTrust      `json:"-"`
+	// PreviewContext "agent_session" marks a preview the owner must repeat:
+	// it has no trust token, even when the outcome is ready.
+	PreviewContext string `json:"preview_context,omitempty"`
 
 	trustConfirmation bool
 	confirmedTrust    bool
+	agentNotice       string
 	prepareDetailed   teamNewDetailedPrepareFunc
 	afterCommit       func()
 	afterUndo         func()
@@ -574,7 +585,7 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 			return err
 		}
 	}
-	if _, err := fmt.Fprintf(writer, "Trust token: %s\n", preview.TrustToken); err != nil {
+	if _, err := fmt.Fprintln(writer, cmp.Or(preview.agentNotice, "Trust token: "+preview.TrustToken)); err != nil {
 		return err
 	}
 	if preview.trustConfirmation {
@@ -645,11 +656,13 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 }
 
 func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
-	if err := ownerproof.GuardWrite(os.Getenv(sessionpin.EnvRoot), thread.HumanHandle); err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board:", err)
-		return exitcode.GetExitCode(err)
-	}
+	// An agent session may run a plain preview. Every other call from it gets
+	// the owner refusal before any file access, and flag errors stay silent.
+	ownerErr := ownerproof.GuardWrite(os.Getenv(sessionpin.EnvRoot), thread.HumanHandle)
 	flags := flag.NewFlagSet("amq-board team new", flag.ContinueOnError)
+	if ownerErr != nil {
+		flags.SetOutput(io.Discard)
+	}
 	var options teamNewOptions
 	flags.StringVar(&options.name, "name", "", "team name (default: normalized repository name; repeated dashes collapse, edge dashes are trimmed)")
 	flags.StringVar(&options.repo, "repo", "", "configured repository name or Git path")
@@ -666,8 +679,15 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	flags.StringVar(&options.trust, "trust", "", "exact trust token from the preview")
 	flags.StringVar(&options.actionID, "action-id", "", "resume a saved team action")
 	flags.Var(&options.choices, "choice", "launch choice as ITEM=OPTION")
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
+	parseErr := flags.Parse(args)
+	plainPreview := parseErr == nil && flags.NArg() == 0 && (options.dryRun || options.plan) && !options.yes &&
+		options.trust == "" && options.actionID == "" && len(options.choices) == 0 && options.mission != "-"
+	if ownerErr != nil && !plainPreview {
+		fmt.Fprintln(os.Stderr, "amq-board:", ownerErr)
+		return exitcode.GetExitCode(ownerErr)
+	}
+	if parseErr != nil {
+		if errors.Is(parseErr, flag.ErrHelp) {
 			return 0
 		}
 		return exitUsage
@@ -678,11 +698,64 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	options.explicit = map[string]bool{}
 	flags.Visit(func(flag *flag.Flag) { options.explicit[flag.Name] = true })
-	if err := runTeamNewPreview(options, stdin, stdout, resolveTeamNewPreviewContext); err != nil {
+	if ownerErr != nil {
+		notice, err := teamNewAgentNotice(flags)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			return exitcode.GetExitCode(err)
+		}
+		options.agentNotice = notice
+	}
+	if err := runTeamNewPreview(options, stdin, stdout, resolveTeamNewPreviewContext(ownerErr != nil)); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitcode.GetExitCode(err)
 	}
 	return 0
+}
+
+// teamNewAgentNotice is the line that an agent preview prints in place of the
+// trust token: the folder and the team new command for the owner, with the
+// same flags without --dry-run and --plan, each as one --NAME=VALUE word.
+func teamNewAgentNotice(flags *flag.FlagSet) (string, error) {
+	folder, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	err = checkTeamNewOwnerText("the current folder", folder)
+	words := []string{"amq", "team", "new"}
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "dry-run" || f.Name == "plan" {
+			return
+		}
+		values := []string{f.Value.String()}
+		if list, ok := f.Value.(*teamNewChoiceList); ok {
+			values = *list
+		}
+		for _, value := range values {
+			if err == nil {
+				err = checkTeamNewOwnerText("--"+f.Name, value)
+			}
+			words = append(words, "--"+f.Name+"="+value)
+		}
+	})
+	// The folder is always quoted, so the colon after it is not read as part
+	// of the path.
+	return "Agent preview: no trust token. To create this team, the owner runs in '" + strings.ReplaceAll(folder, "'", `'\''`) + "': " + board.Quote(words), err
+}
+
+// checkTeamNewOwnerText refuses agent text for the command that the owner
+// pastes. board.Quote adds only quotes, and a pasted control character other
+// than newline and tab (C0, DEL, C1) can clear the line and run another
+// command, also inside a bracketed paste. A bidi control makes the shown
+// command differ from the one that runs. Invalid UTF-8 can hide a raw C1
+// byte.
+func checkTeamNewOwnerText(what, value string) error {
+	if !utf8.ValidString(value) || strings.ContainsFunc(value, func(r rune) bool {
+		return r != '\n' && r != '\t' && format.IsControl(r) || format.IsBidiControl(r)
+	}) {
+		return exitcode.UsageError("%s has a control character or invalid UTF-8, which the owner's command cannot carry", what)
+	}
+	return nil
 }
 
 func runTeamNewPreview(options teamNewOptions, stdin io.Reader, stdout io.Writer,
@@ -690,13 +763,22 @@ func runTeamNewPreview(options teamNewOptions, stdin io.Reader, stdout io.Writer
 	return runTeamNewWithHooks(options, stdin, stdout, resolve, defaultTeamNewHooks())
 }
 
-func resolveTeamNewPreviewContext(ctx context.Context, cwd, amqExecutable string) (board.Store, board.Env, board.Snapshot, error) {
-	store, env, err := resolveBoardSelectionGuardedWithHost(ctx, newEnv(cwd, execRunner{amqExe: amqExecutable}), boardSelection{}, true, boardHostIDReadOnly)
-	if err != nil {
-		return board.Store{}, env, board.Snapshot{}, err
+// resolveTeamNewPreviewContext reads the board for the preview. For an agent
+// session it skips the owner write check and marks every amq child as a
+// managed session, so a child that would write refuses.
+func resolveTeamNewPreviewContext(agent bool) func(context.Context, string, string) (board.Store, board.Env, board.Snapshot, error) {
+	return func(ctx context.Context, cwd, amqExecutable string) (board.Store, board.Env, board.Snapshot, error) {
+		runner := execRunner{amqExe: amqExecutable}
+		if agent {
+			runner.amqEnv = append(os.Environ(), sessionguard.ManagedSessionEnv+"=1")
+		}
+		store, env, err := resolveBoardSelectionGuardedWithHost(ctx, newEnv(cwd, runner), boardSelection{}, !agent, boardHostIDReadOnly)
+		if err != nil {
+			return board.Store{}, env, board.Snapshot{}, err
+		}
+		state, err := store.ReadContext(ctx)
+		return store, env, state, err
 	}
-	state, err := store.ReadContext(ctx)
-	return store, env, state, err
 }
 
 func teamNewSiblingExecutable(name string) (string, error) {

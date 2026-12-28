@@ -41,9 +41,9 @@ func prepareCaptureMessage(root *fsq.DeliveryRoot, cfg CaptureConfig, input Term
 	if err := fsq.ValidateMessageFilename(input.EventID + ".md"); err != nil {
 		return Capture{}, nil, "", fmt.Errorf("native source event ID: %w", err)
 	}
-	method := "input.interactive"
-	if input.Harness == "claude" {
-		method = "UserPromptSubmit"
+	method, ok := captureSourceMethod(input.Harness)
+	if !ok {
+		return Capture{}, nil, "", fmt.Errorf("unsupported capture harness %q", input.Harness)
 	}
 	proof := Capture{Schema: CaptureSchema, Type: captureType,
 		CapturedAt: input.ObservedAt.UTC().Format(time.RFC3339Nano), BodySHA256: Digest(input.Words),

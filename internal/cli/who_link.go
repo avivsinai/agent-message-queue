@@ -37,17 +37,15 @@ func runWhoAll(root, session string, jsonOutput bool) error {
 			// A replaced root or wrong session has no safe cache key.
 			// Other pairs can still answer.
 			peers[i].Unavailable = err
-			label = "unknown"
-		} else if project == "" {
+		}
+		// Only a label shared by every link describes the local queue.
+		if i == 0 {
 			project = label
 		} else if project != label {
-			project = "local"
+			project = ""
 		}
 		peers[i].LinkID = b.ID
 		peers[i].Binding = xferv3.WhoBinding{Issuer: host, Project: label, Scope: p.Scope}
-	}
-	if project == "" {
-		project = "local"
 	}
 	local, err := p.LocalWho(project)
 	if err != nil {

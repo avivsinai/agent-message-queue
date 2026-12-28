@@ -533,7 +533,7 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 	q := wire.request()
 	q.SetSignoffProof(binding.Digest, entry.key.CredentialID)
 	// The wait for the owner answer lock can outlast the signature's lifetime.
-	q.SetSignoffDeadline(now.Add(signoffLifetime))
+	q.SetSignoffDeadline(entry.issuedAt.Add(signoffLifetime))
 	if approval != nil {
 		q.SetBoardApproval(*approval)
 	}

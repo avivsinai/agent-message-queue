@@ -266,7 +266,7 @@ func heldHookUncertainty(root, me string) string {
 	for name, id := range state.Submitted {
 		pending, err := heldHookFileStillPending(root, me, name, id)
 		if err != nil || pending {
-			return "The hook may have announced unread mail for " + me + ". Terminal delivery is suppressed for that mail. To read it: amq drain --me " + me + " --for-turn."
+			return "The hook may have announced unread mail for " + me + ". Terminal delivery is suppressed for that mail. To read it: " + wakeDrainRemedy(root, me).String()
 		}
 	}
 	return ""

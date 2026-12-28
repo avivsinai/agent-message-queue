@@ -4,7 +4,7 @@ AMQ can make a harness ask the owner before selected one-way tool calls. It is
 local policy evaluation, not a second permission system. The existing harness,
 terminal, Buzz and authenticated board owner-action paths supply owner
 evidence. Claude approval is bound to the exact call, spent on success, and
-retained for a limited retry only after proven started failure. AMQ stores a
+retained for a limited retry after a non-interrupt tool failure. AMQ stores a
 bounded, sanitized approval and audit record.
 
 When the policy is enabled, every gate decision appends one JSON line to
@@ -58,7 +58,17 @@ policy denies rather than allowing a risky call. Stop with
 
 An ordinary call receives no decision from the gate. Claude's permissions apply
 normally. A matched call receives `ask`, which makes Claude present its own
-terminal dialog, only in `default` or `acceptEdits` permission mode. In
+terminal dialog, only in `default`, `acceptEdits` or `auto` permission mode. In
+`auto`, Claude Code [sends the hook's `ask` to the permission
+prompt](https://code.claude.com/docs/en/hooks.md) and its classifier does not
+decide the call, with two exceptions. The classifier can deny a call that Claude
+Code's own checks flag too, such as a write to a protected path, before any
+prompt appears; AMQ then closes the request, and the next exact call asks again.
+A `SubagentHandback` call runs without a prompt, so the gate denies it when a
+rule matches it. `plan` mode is denied without a dialog, because Claude Code
+[can run a planning command without a
+prompt](https://code.claude.com/docs/en/permission-modes.md) when bypass
+permissions is available. In
 `bypassPermissions` or `dontAsk`, the first call opens an external approval
 request and is denied without waiting. A missing or unknown mode is denied
 without opening a dialog. A started tool in a no-prompt mode never supplies
@@ -94,7 +104,7 @@ Limit: an unknown wrapper such as `xargs`, `find -exec`, `watch`, `setsid`,
 `doas`, or `parallel` is not parsed as a merge. It keeps the previous approval
 behavior and does not bind a PR head.
 
-Limit: in `default` or `acceptEdits`, a mod can still skip the hook's `ask`
+Limit: in `default`, `acceptEdits` or `auto`, a mod can still skip the hook's `ask`
 unless managed settings or a Team/Enterprise login applies. In that
 configuration, started-failure evidence can reflect a mod decision rather
 than a human decision.
@@ -334,20 +344,31 @@ the approval without retry and the next exact call asks again. Private
 decision files prune with their resolved requests. Check `amq gate status`
 for adapters outside Claude.
 
-Success spends the approval. `PostToolUseFailure` is the harness evidence that
-an exact reserved execution started and then failed, so the same fingerprint
-may reserve another execution before expiry. An approval permits at most three
-execution reservations; the fourth asks again. This is a fixed retry cap.
-Policy configuration can be added if real workloads need it. Repeated harness
-events are idempotent and do not increase the cap. Denied or expired requests
-cannot enter the approved failed-retry state.
+Success spends the approval. A non-interrupt `PostToolUseFailure` is the
+harness evidence of a tool failure on an exact reserved tool call. AMQ treats
+it as a failed attempt, so the same fingerprint may reserve another execution
+before expiry. Claude Code uses this event for a command that ran and exited
+nonzero, a shell process it could not start, and a tool-reported timeout. AMQ
+does not inspect `error` to distinguish these cases. An approval permits at
+most three execution reservations; the fourth asks again. This is a fixed
+retry cap. Policy configuration can be added if real workloads need it.
+Repeated harness events are idempotent and do not increase the cap. Denied or
+expired requests cannot enter the approved failed-retry state.
+
+Limit: the event does not prove that the shell started or that the command had
+no effect. A publish can succeed and lose its answer; a tool-reported timeout
+can also happen after an effect. An exact retry then repeats the effect
+without a new owner answer. Check the destination before you retry such an
+action.
 
 A terminal-dialog outcome alone is not owner approval. The harness's exact tool
-result or post-tool event settles the call. A transcript error, timeout, or
-permission denial is ambiguous and does not create failed-retry approval. A
-verified owner denial is never replaced by a later result. An interrupt on
-`PostToolUseFailure` records `canceled` and closes the request without a
-retry. A success after a gate denial records `overridden_after_deny` for audit;
+result or post-tool event settles the call. A transcript error or permission
+denial does not create failed-retry approval. Approval expiry and a missing
+result also close without retry. A verified owner denial is never replaced by
+a later result. An interrupt on `PostToolUseFailure` records `canceled` and
+closes the request without a retry. A tool-reported timeout in a non-interrupt
+`PostToolUseFailure` is different: it follows the failed-attempt retry rule
+above. A success after a gate denial records `overridden_after_deny` for audit;
 it grants no retry. Unrelated completion events, changed tool input, and
 mismatched tool-call IDs are ignored.
 
@@ -590,7 +611,10 @@ directory is the final fallback.
 
 `amq gate status [--json]` reports adapter support. Claude uses PreToolUse for
 classification and PostToolUse/PostToolUseFailure for completion. Pi uses
-`tool_call`. Codex and agy are ungated because they have no pre-tool hook.
+`tool_call`. Codex is ungated because AMQ installs no hook for it: Codex has
+[`PreToolUse`](https://learn.chatgpt.com/docs/hooks.md), but it does not support
+`ask`; it reports a failed hook and continues the call. AMQ has no agy adapter,
+so agy is ungated too.
 
 Launch, resume, reboot, public Apply, and seat replacement use these same facts
 for every seat they start. They warn on stderr and continue when a seat's

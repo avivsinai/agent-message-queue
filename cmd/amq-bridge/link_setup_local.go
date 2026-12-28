@@ -198,7 +198,7 @@ func inspectSetup(path string) (setupLocal, error) {
 	if err != nil {
 		return l, err
 	}
-	return l, linkipc.CheckPeerID(l.transport)
+	return l, linkipc.CheckTransportID(l.transport)
 }
 
 // inspectSetupState performs only local reads. It can revalidate a plan
@@ -337,7 +337,7 @@ func inspectSetupState(path string) (setupState, error) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return l, err
 		}
-		if len(table.Peers()) > 0 {
+		if len(table.TransportIDs()) > 0 {
 			return l, errors.New("a bound transport key is missing; restore it before pairing")
 		}
 	}

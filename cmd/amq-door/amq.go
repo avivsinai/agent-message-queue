@@ -86,7 +86,7 @@ func runProgram(ctx context.Context, cfg *config, dir, stdin string, maxOutput i
 	cmd.Dir = dir
 	// The environment is built from nothing, so no AM_ variable of the
 	// operator's shell can select another queue or sender.
-	cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + cfg.Path}
+	cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + cfg.Path, "AMQ_NO_UPDATE_CHECK=1"}
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = 2 * time.Second

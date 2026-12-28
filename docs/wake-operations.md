@@ -688,9 +688,16 @@ event as missing only when that release supports it.
   delivery attempt a marker blocks, the wake shows a desktop notification
   titled `AMQ: <handle>@<project>[:<session>]`. Its body says how many
   messages of the whole pending cohort wait (`1 message waits.`, `N messages
-  wait.`) and the hold reason, for example `1 message waits. Codex
-  startup screen open; answer it in that terminal; a prompt typed there
-  releases it`. It also
+  wait.`) and the hold reason, for example `1 message waits. Mail waits
+  behind a Claude Code dialog (AskUserQuestion) (3 min)`. A startup marker
+  shows only that a startup screen may be open, so its reason also says what
+  to do when none is: `Mail waits behind the codex startup screen
+  (resume_dir) (7 min). Open the seat's terminal and answer the prompt. If
+  none shows, tell the agent to run amq drain --include-body` That is the
+  command the doorbell types, and `amq coop exec` sets the seat's root and
+  handle, so the notice names no path. If the notice returns after a prompt
+  in that session, run `amq wake check --me <handle> --root <root>`, because
+  the startup hooks may not reach AMQ. It also
   writes the terminal attention floor (title, bell, and an OSC 9 or OSC 777
   notice where the terminal supports one) to the wake's attention output. The
   notice repeats once per attention period (30 seconds, doubling to 15
@@ -1040,9 +1047,11 @@ repairs AMQ entries; unrelated unsafe content needs an operator edit.
 
 ## Dialog guard (agy turns and prompts)
 
-agy runs no hooks with Google Cloud sign-in; its only prompt signal is the
-terminal status (OSC 7501) it writes when `AGY_CLI_OSC7501=on`. AMQ does not
-turn it on. When the person sets it and stdin is a terminal,
+AMQ reads agy's prompt state only from the terminal status (OSC 7501) that agy
+writes when `AGY_CLI_OSC7501=on`. AMQ does not turn it on. No agy hook opens or
+closes the marker: the [owner-input plugin](owner-instructions.md) handles
+submitted prompts only. With Google Cloud sign-in, agy 1.6.3 loads and runs
+that plugin's hook. When the person sets it and stdin is a terminal,
 `amq coop exec agy` runs agy on a pseudo-terminal, passes its output
 through unchanged, sets `AGY_CLI_OSC7501_MESSAGES=brief` unless it is set,
 and keeps the marker in step with the status. Otherwise agy runs directly

@@ -274,11 +274,16 @@ func SettingsIdentityReplacementAccepted(settingsPath string, pinned, current Au
 
 // BeginSettingsRuleWrite records intent only. Added remains false until the
 // exact settings write has been verified.
-func (r *SettingsRuleRegistry) BeginSettingsRuleWrite(settingsPath, rule, reference string, added bool) error {
+func (r *SettingsRuleRegistry) BeginSettingsRuleWrite(settingsPath, rule, reference string, added bool, authorize ...func() (time.Time, error)) error {
 	if err := r.checkPath(settingsPath); err != nil {
 		return err
 	}
 	return r.update(func(state *settingsRuleState) error {
+		if len(authorize) > 0 && authorize[0] != nil {
+			if _, err := authorize[0](); err != nil {
+				return err
+			}
+		}
 		key := settingsRuleKey(settingsPath, rule)
 		entry := state.Rules[key]
 		if entry == nil {
@@ -301,11 +306,16 @@ func (r *SettingsRuleRegistry) BeginSettingsRuleWrite(settingsPath, rule, refere
 
 // FinishSettingsRuleWrite records verified ownership and one live reference.
 // added is true only when this call introduced the exact rule.
-func (r *SettingsRuleRegistry) FinishSettingsRuleWrite(settingsPath, rule, reference string, added bool) error {
+func (r *SettingsRuleRegistry) FinishSettingsRuleWrite(settingsPath, rule, reference string, added bool, authorize ...func() (time.Time, error)) error {
 	if err := r.checkPath(settingsPath); err != nil {
 		return err
 	}
 	return r.update(func(state *settingsRuleState) error {
+		if len(authorize) > 0 && authorize[0] != nil {
+			if _, err := authorize[0](); err != nil {
+				return err
+			}
+		}
 		key := settingsRuleKey(settingsPath, rule)
 		entry := state.Rules[key]
 		if entry == nil || !entry.Pending[reference] && !entry.References[reference] {

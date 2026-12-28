@@ -94,7 +94,7 @@ computers and start only the programs that are missing.
    unchanged. A stop after local preparation leaves the queue and keys.
    Repeat setup with the same answers to reproduce the same line. Repeating
    a completed setup leaves matching records untouched. If a key changed,
-   verify the reason independently before using `amq-bridge dial unlink`
+   verify the reason independently before using `amq-bridge link remove`
    and, for a changed bridge identity, `amq-bridge peer add --replace`
    with the verified line and fingerprint. Then run setup to bind again.
 
@@ -319,7 +319,7 @@ named session use that session's own root and pairing on both sides, with
 the same session name.
 
 If a deleted queue still holds the link, use its old absolute path with
-`amq-bridge dial unlink`. The `dial link` refusal prints the command.
+`amq-bridge link remove`. The `link add` refusal prints the command.
 
 Run commands 6–8. Keep an existing pairing and route if already configured.
 `$ROUTE` names the local member file. The directory must be private
@@ -328,11 +328,13 @@ Run commands 6–8. Keep an existing pairing and route if already configured.
 ```sh
 amq-bridge peer add --root "$R" --from-line "$REMOTE_LINE" --confirm-fingerprint "$REMOTE_FINGERPRINT" --allow-in "$HANDLE"
 install -m 600 "$ROUTE" "$HOME/.amq/link/link.json"
-amq-bridge dial link --root "$R" --peer "$PEER" --transport-peer "$REMOTE_ID" --project example
+amq-bridge link add --root "$R" --peer "$PEER" --transport-id "$REMOTE_ID" --project example
 ```
 
 The last command enables mail and signed agent lookup for this pair in
 `~/.amq/link/bindings.json`. Repeating it with the same values is safe.
+`--peer` names the paired bridge host. `--transport-id` supplies its
+verified transport ID, stored as `transport_id`.
 The allowed recipients control incoming mail. For lookup, a base root
 exposes its agents and the agents of its valid child sessions. A session
 root exposes only its own agents. The list omits private paths, notes and
@@ -375,14 +377,21 @@ amq-bridge sync --root "$R" --peer "$PEER" --link
 ```
 
 Plain `amq who` stays local. With `--all`, peers share one five-second
-budget. A signed list shows its observation time (`as_of`). After a miss
-look for `silent_since` beside the last valid list, or `unknown` if there is
-no valid list for the current binding. The private cache is in
+budget. A signed list shows its observation time (`as_of`). An unfamiliar
+state appears as `unknown`. If the reader refuses an answer, it prints a
+note for that host on standard error. In JSON, `project` is the agreed label
+or `null` if the label is unavailable. Local rows have a label only when
+all links agree on it.
+
+After a miss, look for `silent_since` beside the last valid list, or
+`unknown` if there is no valid list for the current binding. The cache is in
 `~/.amq/who/`. Manual sync requests one round while the peer's services
 are up. Opening and authentication have at most five seconds within the
 exchange timeout (one minute by default).
 
 `amq-bridge up --link` needs `amq-link` 0.304.0 or later on PATH.
+Between releases you can also use the matching companion from the same
+`make build` run.
 A bridge upgrade can keep an older companion that speaks the same IPC
 protocol. To replace it, install the [companion release](../../INSTALL.md)
 and restart `amq-link up`. Restart `amq-bridge up` too if its original PATH
@@ -402,7 +411,7 @@ exchange in either direction clears the retry delay for that peer.
 
 After editing a route or binding, let both programs reload it. A malformed
 edit produces a warning and keeps the last valid map. Removing a binding
-or changing trust cancels affected streams. To change a transport key,
+or changing trust cancels affected streams. To change a transport ID,
 remove the old choice, verify the new ID with the other operator and repeat
 setup on both computers. Do the same for a new project name, using the
 existing ID. Unlink affects only the selected queue and peer. It leaves
@@ -410,12 +419,23 @@ other projects, the bridge pairing and any saved command transport in place.
 If a Zap slot shares the binding, remove the slot binding first. After
 deleting a queue, use its recorded absolute path to unlink. After a move,
 you can also unlink at the new path if the old path is absent and the
-physical queue identity matches. Then link again.
+physical queue identity matches. If a symlink now occupies the recorded
+path, move the symlink aside before you run `link remove`. Then link again.
 Restart the courier if a different queue has replaced the one it opened.
 
 ```sh
-amq-bridge dial unlink --root "$R" --peer "$PEER"
+amq-bridge link remove --root "$R" --peer "$PEER"
 ```
+
+To end trust in that host, also run
+`amq-bridge peer remove --root "$R" --host "$PEER" --confirm-host "$PEER"`.
+Delete its direct address from `~/.amq/link/link.json` if no other project
+uses that transport ID.
+
+`up --link` does not run saved commands. If a trusted host has a saved command
+but no mail link, the courier says so once and serves the linked hosts. Add the
+missing link with `amq-bridge link add`, clear a retired command with the
+printed `amq-bridge dial clear`, or use plain `up`.
 
 To use a saved command transport, stop the linked courier. Run plain
 `amq-bridge up --root "$R"` or request a single round with

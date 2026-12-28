@@ -64,7 +64,7 @@ func inspectWakeHolds(root, handle string, now time.Time, view wakeHoldView) wak
 				out.delivery.Transport = "typed_fallback"
 			}
 			if view == recipientHoldView && out.delivery != nil && out.delivery.Harness == harness.Claude && !coopWaitRuns(root, handle) {
-				out.delivery.HookDelivery = "The held doorbell cannot be delivered without typing. Read the mail now: amq drain --me " + handle + " --for-turn."
+				out.delivery.HookDelivery = "The held doorbell cannot be delivered without typing. Read the mail now: " + wakeDrainRemedy(root, handle).String()
 				if out.delivery.Event == "PermissionRequest" && (seat.mode == wakeInjectModeRaw || seat.mode == wakeInjectModePaste) && !seat.attended && seat.channel == wakeChannelTyped && terminalSupportsHeldHook(entries) {
 					out.delivery.HookDelivery = "The held doorbell cannot be delivered without typing. Arm the terminal waiter with amq wake config --me " + handle + " --hook-doorbell=true and end a turn in that session."
 				}
@@ -412,7 +412,7 @@ func inspectWakeDialogEntries(entries []wakeDialogEntry, name, root, handle stri
 			m = wakeDialogMarker{Harness: name}
 			state = wakeDialogUnknown
 		}
-		h := describeDeliveryHold(m, state, since, now, handle)
+		h := describeDeliveryHold(m, state, since, now, root, handle)
 		if m.Event == wakeDialogStartupEvent && out.startup != nil {
 			h.Release = out.startup.Release
 			if out.startup.Remedy != "" {
@@ -426,7 +426,7 @@ func inspectWakeDialogEntries(entries []wakeDialogEntry, name, root, handle stri
 	return out
 }
 
-func describeDeliveryHold(m wakeDialogMarker, state wakeDialogState, since, now time.Time, handle string) wakeDeliveryHold {
+func describeDeliveryHold(m wakeDialogMarker, state wakeDialogState, since, now time.Time, root, handle string) wakeDeliveryHold {
 	name := dialogguard.Name(m.Harness)
 	if name == "" && (m.Event == "PermissionRequest" || m.Event == "PreToolUse") {
 		name = harness.Claude
@@ -459,7 +459,7 @@ func describeDeliveryHold(m wakeDialogMarker, state wakeDialogState, since, now 
 	if name == harness.Claude && m.Event == "PermissionRequest" && m.AgentID != "" {
 		action = "A subagent of this session waits for a permission that may not be shown. In that session, stop the subagent or answer its request."
 	}
-	h.Remedy = action + " To read the mail now: amq drain --me " + handle + " --for-turn."
+	h.Remedy = action + " To read the mail now: " + wakeDrainRemedy(root, handle).String()
 	return h
 }
 

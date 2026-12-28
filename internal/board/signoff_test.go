@@ -208,6 +208,18 @@ func TestSignoffAnswerDeliversAtOnceAndOnlyOnce(t *testing.T) {
 	if q := f.submissions[0]; q.CheckSignoffDeadline(f.now.Add(59*time.Second)) != nil || q.CheckSignoffDeadline(f.now.Add(60*time.Second)) == nil {
 		t.Fatal("dispatch lost the signature's deadline")
 	}
+	// Verification time must not extend the one-minute challenge lifetime.
+	delayed := newSignoffFixture(t)
+	issuedAt := delayed.now
+	delayedIssued := delayed.issue(t, "go")
+	delayed.now = delayed.now.Add(59 * time.Second)
+	if response := delayed.answer(delayedIssued, "go", delayed.key.CredentialID, delayed.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK || delayed.count() != 1 {
+		t.Fatalf("delayed signed answer HTTP %d submissions=%d", response.Code, delayed.count())
+	}
+	if q := delayed.submissions[0]; q.CheckSignoffDeadline(issuedAt.Add(59*time.Second)) != nil || q.CheckSignoffDeadline(issuedAt.Add(60*time.Second)) == nil {
+		t.Fatal("verification reset the challenge deadline")
+	}
+
 	// The delivered answer closes the question.
 	f.live.model.Inbox.Items = nil
 	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusBadGateway || !strings.Contains(response.Body.String(), "already used") || f.count() != 1 {

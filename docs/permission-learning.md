@@ -315,7 +315,8 @@ active.
 `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, and `PermissionDenied` are
 installed together in one atomic settings write. Denied-hook recording and
 publication are observational: failures produce a bounded local diagnostic and
-exit zero without changing the permission result.
+exit zero without changing the permission result. The denied hook also closes
+the pending gate request of the denied call, so the next exact call asks again.
 
 ## Storage and limits
 

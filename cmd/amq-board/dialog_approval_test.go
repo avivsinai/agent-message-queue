@@ -194,8 +194,12 @@ func requireDialogRefusedWithoutAnswer(t *testing.T, f *signedDialogFixture, ter
 		t.Fatalf("resolved = %+v found=%t err=%v", resolved, found, err)
 	}
 	record, err := f.store.View(f.id, f.now)
-	if err != nil || record.Status != actiongate.Pending {
-		t.Fatalf("request status = %s, %v", record.Status, err)
+	wantStatus := actiongate.Pending
+	if !f.now.Before(record.ExpiresAt) {
+		wantStatus = actiongate.Expired
+	}
+	if err != nil || record.Status != wantStatus {
+		t.Fatalf("request status = %s, want %s, %v", record.Status, wantStatus, err)
 	}
 }
 
@@ -235,8 +239,9 @@ func TestDialogSignedAllowAndExactReplay(t *testing.T) {
 	}
 }
 
+// Bead agent-message-queue-e4lw.1 review finding: the final-key-wait rows reproduce expiry after verification.
 func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
-	for _, kind := range []string{"missing proof", "owner verified record", "changed request", "binding relaunch", "non-deny choice", "expired at commit"} {
+	for _, kind := range []string{"missing proof", "owner verified record", "changed request", "binding relaunch", "non-deny choice", "expired at commit", "expired during final key wait", "request expires during final key wait"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newSignedDialogFixture(t)
 			q := f.request("1")
@@ -265,6 +270,22 @@ func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
 				q = f.request("2")
 			case "expired at commit":
 				q.SetSignoffDeadline(f.now)
+			case "expired during final key wait":
+				q.SetSignoffDeadline(f.now.Add(time.Second))
+				q.SetSignoffGuard(func(context.Context) error {
+					f.now = f.now.Add(2 * time.Second)
+					return nil
+				})
+			case "request expires during final key wait":
+				record, err := f.store.View(f.id, f.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				q.SetSignoffDeadline(record.ExpiresAt.Add(time.Minute))
+				q.SetSignoffGuard(func(context.Context) error {
+					f.now = record.ExpiresAt
+					return nil
+				})
 			}
 			if result := f.dialogLive.Dialog(t.Context(), q); result.OK {
 				t.Fatalf("refusal succeeded: %+v", result)

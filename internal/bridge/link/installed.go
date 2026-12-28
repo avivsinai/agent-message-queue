@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
@@ -18,6 +19,10 @@ import (
 var ErrUnavailable = errors.New("link unavailable")
 
 const commandPrefix = "github.com/avivsinai/agent-message-queue/cmd/"
+
+// Between tags make build embeds the preceding release, the distance
+// from it and the abbreviated commit ID. A release tag alone never matches.
+var sourceBuild = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*-g[0-9a-f]{4,64}(-dirty)?$`)
 
 const installCompanion = `from the verified amq-link release for this platform run mkdir -p "$HOME/.local/bin" && install -m 755 ./amq-link "$HOME/.local/bin/amq-link", put that directory first on PATH and run amq-link up. Restart amq-bridge up if its PATH does not have that directory`
 
@@ -90,6 +95,9 @@ func installed(name, version string, execute bool) (string, error) {
 			return path, nil
 		}
 		installed = "unknown"
+	}
+	if name == "amq-link" && installed == version && sourceBuild.MatchString(version) {
+		return path, nil
 	}
 	if cmp, ok := semver.Compare(installed, minimum); !ok || cmp < 0 {
 		return "", fmt.Errorf("%w: incompatible %s version %s (need %s or newer); %s", ErrUnavailable, name, installed, minimum, repair)

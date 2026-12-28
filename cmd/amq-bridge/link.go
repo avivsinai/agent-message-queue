@@ -23,24 +23,47 @@ const (
 	defaultExchangeInterval = 30 * time.Second
 )
 
-func runDialLink(action string, args []string) error {
-	flags := flag.NewFlagSet("amq-bridge dial "+action, flag.ContinueOnError)
+const linkUsage = `amq-bridge link setup
+amq-bridge link add --root ROOT --peer HOST --transport-id ID --project PROJECT
+amq-bridge link remove --root ROOT --peer HOST
+
+Use setup to pair both computers. Use add or remove to change the mail and
+agent lookup services for an existing pairing. HOST is the paired bridge
+host name. ID is the other computer's verified transport ID.`
+
+func runLink(args []string) error {
+	if len(args) == 0 || len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
+		fmt.Println(linkUsage)
+		return nil
+	}
+	switch args[0] {
+	case "setup":
+		return runLinkSetup(args[1:])
+	case "add", "remove":
+		return editLink(args[0], args[1:])
+	default:
+		return usageError("link needs setup, add or remove")
+	}
+}
+
+func editLink(action string, args []string) error {
+	flags := flag.NewFlagSet("amq-bridge link "+action, flag.ContinueOnError)
 	root := flags.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	peer := flags.String("peer", "", "paired bridge host")
-	enable := action == "link"
-	var key, project string
+	enable := action == "add"
+	var transportID, project string
 	if enable {
-		flags.StringVar(&key, "transport-peer", "", "other operator's confirmed transport ID")
+		flags.StringVar(&transportID, "transport-id", "", "other operator's confirmed transport ID")
 		flags.StringVar(&project, "project", "", "public project label shared by both operators")
 	}
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || *peer == "" || *root == "" {
-		return usageError("dial %s needs --root and --peer and no extra arguments", action)
+		return usageError("link %s needs --root and --peer and no extra arguments", action)
 	}
-	if enable && (key == "" || project == "") {
-		return usageError("dial link needs --transport-peer and --project")
+	if enable && (transportID == "" || project == "") {
+		return usageError("link add needs --transport-id and --project")
 	}
 	host, err := xferv3.ParseHost(*peer)
 	if err != nil {
@@ -66,7 +89,7 @@ func runDialLink(action string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := local.Configure(ctx, host, project, key, true); err != nil {
+	if err := local.Configure(ctx, host, project, transportID, true); err != nil {
 		return err
 	}
 	scope := "base and valid child sessions"
@@ -140,7 +163,7 @@ func admitMail(ctx context.Context, root, peer string) (func(), error) {
 }
 
 func missingLink(root, peer string) error {
-	return fmt.Errorf("no linked mail peer %s in this root; run amq-bridge dial link --root %s --peer %s --transport-peer ID --project PROJECT", peer, shellQuoteDialArg(root), shellQuoteDialArg(peer))
+	return fmt.Errorf("no linked mail peer %s in this root; run amq-bridge link add --root %s --peer %s --transport-id ID --project PROJECT", peer, shellQuoteDialArg(root), shellQuoteDialArg(peer))
 }
 
 func sendLinkMail(ctx context.Context, p *link.Provider, peer string, started time.Time, timeout time.Duration) error {

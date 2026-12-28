@@ -276,7 +276,8 @@ the enrolled machine agent credential (see
 each refresh. The watch gives its usage settings to each transcript child, so
 a changed setting reaches the usage figures with the next child, within five
 minutes on a busy board. A running watcher reads its metrics path
-(`--metrics-out`) only at its start. `amq-bridge up` re-reads each peer's dial record before every dial attempt
+(`--metrics-out`) only at its start, and `amq-board serve` reads `--port` and
+`--proxy-origin` only at its start. `amq-bridge up` re-reads each peer's dial record before every dial attempt
 (`argv`, remote root and binary, `PATH`, `interval`, `timeout`, and whether it
 still exists) and dials what it reads then: a new or changed record applies on
 the next attempt, a cleared record stops dialing, and a refused read dials
@@ -304,8 +305,10 @@ must match the live binding.
 Pi observed TUI input and Claude Code use only the live endpoint's exact
 native binding and prompt handler. Changing `enabled`, the exact native binding,
 or retention limits takes effect on the
-next attempt. A malformed or unknown setting produces a reported capture
-error, not silent capture-off or a new authority. Settings and the owner outbox
+next attempt. The agy hook reads the capture settings itself on each prompt,
+without an endpoint. A malformed or unknown setting produces a reported capture
+error, not silent capture-off or a new authority. For agy the report is only on
+the hook's stderr, which agy does not show. Settings and the owner outbox
 are traversed through direct, non-symlink child directories of the pinned
 root. Disabling does not delete existing records or the other settings.
 Configuration is an owner-terminal operation and refuses an agent session.

@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -166,6 +167,10 @@ func QueryWho(s *Session, pinned ed25519.PublicKey, binding WhoBinding) (WhoAnsw
 	}
 	answer, answered, err := openWho(raw, pinned, binding)
 	if err != nil {
+		// A complete reply that failed verification is not a silent host.
+		if !errors.Is(err, ErrWho) {
+			err = fmt.Errorf("%w: %w", ErrWho, err)
+		}
 		return WhoAnswer{}, err
 	}
 	if !bytes.Equal(answered, nonce) {
@@ -198,6 +203,12 @@ func AnswerWho(s *Session, key ed25519.PrivateKey, binding WhoBinding, card func
 	current, err := card()
 	if err != nil {
 		return err
+	}
+	// Only the issuer is limited to states this version understands.
+	for _, agent := range current.Agents {
+		if agent.State > WhoIdle {
+			return fmt.Errorf("%w: agent state", ErrWho)
+		}
 	}
 	current.Agents = slices.Clone(current.Agents)
 	slices.SortFunc(current.Agents, compareWhoAgents)
@@ -235,6 +246,14 @@ func openWho(signed []byte, pinned ed25519.PublicKey, binding WhoBinding) (WhoAn
 	}
 	if !bytes.Equal(want, body) {
 		return WhoAnswer{}, nil, fmt.Errorf("%w: binding", ErrWho)
+	}
+	// Check the original state byte and timestamp against the signed
+	// bytes before hiding a state this version cannot describe.
+	for i, agent := range card.Agents {
+		if agent.State > WhoIdle {
+			card.Agents[i].State = WhoUnknown
+			card.Agents[i].Since = time.Time{}
+		}
 	}
 	return WhoAnswer{Card: card, raw: bytes.Clone(signed)}, nonce, nil
 }
@@ -274,7 +293,7 @@ func marshalWho(nonce []byte, binding WhoBinding, card WhoCard) ([]byte, error) 
 			return nil, fmt.Errorf("%w: agent outside the scope", ErrWho)
 		case !validWhoName(agent.Handle), agent.Harness != "" && !validWhoName(agent.Harness):
 			return nil, fmt.Errorf("%w: agent", ErrName)
-		case !ok, agent.State > WhoIdle, agent.State == WhoUnknown && !agent.Since.IsZero():
+		case !ok, agent.State == WhoUnknown && !agent.Since.IsZero():
 			return nil, fmt.Errorf("%w: agent state", ErrWho)
 		case agent.Task != "" && !ValidWhoTask(agent.Task):
 			return nil, fmt.Errorf("%w: task", ErrName)

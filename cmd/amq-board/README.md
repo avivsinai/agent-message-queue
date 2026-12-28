@@ -399,7 +399,9 @@ native Windows terminal supervision is not a contract; see
 defaults in `~/.amq/team-defaults.json`. `amq team new` resolves the current
 configured Git worktree, prints one schema-2 launch preview, and asks for Enter
 once before creation. `--dry-run` stops without writes and `--plan` prints the
-preview as JSON. Scripted creation uses `--yes --trust sha256:<TrustToken>`.
+preview as JSON. An agent session may run only this plain preview: it has no
+trust token and names the folder and the command that the owner runs there.
+Scripted creation uses `--yes --trust sha256:<TrustToken>`.
 The token covers the versioned trust question, plan, executable, wrapper,
 reviewer, terminal-only trust facts, the coordinator route, and the identity of
 the repository folder on disk. When the route
@@ -414,8 +416,8 @@ until the stated deadline while Mission delivery finishes. `--action-id`
 resumes a saved action and `--choice ITEM=OPTION` answers a launch choice.
 Resume needs the original repository folder at its path. Resume fills the
 default mission; a custom mission must be given again with `--mission` before
-any write. Both commands use the matching `amq-board`
-sibling and owner proof.
+any write. Both commands use the matching `amq-board` sibling and owner proof,
+except the plain preview from an agent session.
 
 A schema-2 `consultant` row declares an advice seat through the existing launch
 `consultants` field. `amq team new --consultant harness:full-model-id` adds
@@ -2401,11 +2403,13 @@ harness home for a harness that writes no record; for example
 
 ## The page
 
-The live server binds 127.0.0.1 and [::1] on the same free port, publishes it as
-`http://localhost:<port>`, and uses a random token on every route except the
+The live server binds 127.0.0.1 and [::1] on the same port, which is a free port
+unless `--port` fixes it. It publishes the page as `http://localhost:<port>`
+and uses a random token on every route except the
 tokenless `/loopback-proof` nonce challenge and a static help page at the bare
-`/`. Host checks refuse DNS rebinding
-except for the same-port localhost and 127.0.0.1 aliases. Existing
+`/`. Host checks refuse DNS rebinding: they accept only the same-port localhost
+and 127.0.0.1 aliases and the exact `--proxy-origin` host (see
+[Private HTTPS proxy](#private-https-proxy)). Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
 and Origin; signoff routes require localhost. The page opens on
 Inbox. Its HTML routes are Inbox, Teams, Rules, Health,
@@ -2630,6 +2634,31 @@ read-only error on a command still exits nonzero. The page meanwhile probes the 
 the current view. The panel retains its existing `pane.json` polls and runs
 no acquisition, initialization or worker.
 
+### Private HTTPS proxy
+
+To open the page from another device on a private network, put a local HTTPS
+reverse proxy in front of it and name its exact origin:
+
+```sh
+amq-board serve --port 8765 --proxy-origin https://my-mac.example.ts.net
+tailscale serve --bg 8765
+```
+
+On the other device open `https://my-mac.example.ts.net/<token>/`, with the
+token from the localhost link that `amq-board serve` prints in a terminal or
+`amq-board service status` prints for the login service.
+
+The board still listens on localhost only, and AMQ does not run or configure
+the proxy. The proxy must keep the original `Host` header. `--proxy-origin`
+takes one `https://host[:port]` with a full domain name; every other `Host`
+is still refused against DNS rebinding. `--port` refuses a port in use.
+
+Everyone who can reach the proxy and has the token URL has the authority of
+the page, which includes ordinary answers and owner messages. Keep the proxy
+private: do not publish it with `tailscale funnel`. Answers signed with a
+passkey are refused there and need the page opened on localhost. The token
+changes at each start, so a saved link stops working after a restart.
+
 ### Login service
 
 After initializing the board with `amq-board sync --init`, run the following
@@ -2675,7 +2704,9 @@ directory first and duplicate directories removed. Reinstalling refreshes it.
 working directory and session. A plain reinstall refreshes an existing
 second unit without enabling a missing one; only `--serve=false` removes it.
 Uninstall removes both units. Each process
-start chooses a new loopback port and token. Run `amq-board service status`
+start chooses a new token, and a new loopback port unless `--port` fixes it.
+`--port` and `--proxy-origin` need `--serve`, and a plain reinstall keeps
+them; `--port 0` and `--proxy-origin=` clear them. Run `amq-board service status`
 for the current URL. Install JSON carries `store_digest`; direct serve prints
 the token URL only on a terminal. Service and piped output name the mode-0600
 serve discovery record instead. Self-upgrade keeps the existing URL through

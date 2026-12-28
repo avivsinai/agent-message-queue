@@ -84,6 +84,12 @@ func sessionRemoveRefuse(code int, reason, format string, args ...any) error {
 	return &sessionRemoveRefusal{code: code, reason: reason, remedy: fmt.Sprintf(format, args...)}
 }
 
+// sessionRemoveUnreadRemedy names the roots, because the caller can select the
+// base with --root from any folder.
+func sessionRemoveUnreadRemedy(root, base, handle, name string) string {
+	return fmt.Sprintf("Run %s before you run %s again.", wakeDrainRemedy(root, handle), newWakeRemedy("amq", "session", "remove", "--root", base, name))
+}
+
 type sessionRemoveRequestPlan struct {
 	owners []string
 	count  int
@@ -275,7 +281,7 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 			return sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Recheck seat %s before archive: %v", handle, err)
 		}
 		if len(unread) != 0 {
-			return seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s received %d messages during removal; the queue is not archived. Run amq drain --session %s --me %s, then run amq session remove %s again.", handle, len(unread), name, handle, name), handle)
+			return seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s received %d messages during removal; the queue is not archived. %s", handle, len(unread), sessionRemoveUnreadRemedy(child.Base(), base, handle, name)), handle)
 		}
 	}
 	beforeSessionRemoveRecheck()
@@ -469,7 +475,7 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 			return nil, seatErr(sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Seat %s has unreadable inbox state: %v", handle, err), handle)
 		}
 		if len(unread) != 0 {
-			return nil, seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s has %d unread messages. Run amq drain --session %s --me %s, then run amq session remove %s again.", handle, len(unread), name, handle, name), handle)
+			return nil, seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s has %d unread messages. %s", handle, len(unread), sessionRemoveUnreadRemedy(root, base, handle, name)), handle)
 		}
 		target := sessionRemoveSeat{Handle: handle, WakeState: "none"}
 		var evidence sessionRemoveSeatEvidence

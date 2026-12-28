@@ -68,7 +68,8 @@ var boundedContexts = []boundedContext{
 			internal/remote/mailboxsetup internal/remote/mailprompt internal/remote/manifest
 			internal/remote/pi internal/remote/sessionlog internal/remote/turn`,
 		private: `
-			internal/relay internal/relayurl internal/remote/activity internal/remote/amqio
+			internal/relay internal/relayurl internal/remote/activity internal/remote/agy
+			internal/remote/amqio
 			internal/remote/bodykey internal/remote/buzzdirect internal/remote/buzzio
 			internal/remote/buzzop internal/remote/buzzwire internal/remote/core
 			internal/remote/ipc internal/remote/jcs internal/remote/linkcontract

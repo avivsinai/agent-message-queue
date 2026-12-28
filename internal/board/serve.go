@@ -59,7 +59,10 @@ func (v liveView) copy() liveView {
 }
 
 type Live struct {
-	WriteToken   string
+	WriteToken string
+	// ProxyOrigin is the one extra origin, from ParseProxyOrigin, that a
+	// local HTTPS reverse proxy serves the page on. Empty allows none.
+	ProxyOrigin  string
 	AnswerNotice string
 	Submit       SubmitAnswer
 	// Gate handles only strict tool-approval decisions through the server's
@@ -473,7 +476,9 @@ const bareRootHelp = `<!doctype html>
 // /<token>/review?event=<id> (the
 // retained source of a current owner-audit question), and POST /<token>/actions. A
 // path without the exact token is 404. A Host other than host or the same-port
-// localhost/127.0.0.1 alias is refused against DNS rebinding. An authenticated
+// localhost/127.0.0.1 alias is refused against DNS rebinding, except the exact
+// ProxyOrigin host. That host gets no loopback proof and no signed answers. An
+// authenticated
 // action rechecks its published authority. Owner messages use literal stdin
 // to checked base or team handles. Model changes also require an exact declared
 // team and append their model history through the team package.
@@ -483,11 +488,14 @@ func (l *Live) Handler(token, host string) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-store")
 		h.Set("Referrer-Policy", "no-referrer")
-		if r.Host != host && !loopbackHostAlias(host, r.Host) {
+		proxied, origin := l.proxied(r.Host), "http://"+r.Host
+		if proxied {
+			origin = l.ProxyOrigin
+		} else if r.Host != host && !loopbackHostAlias(host, r.Host) {
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
-		if r.URL.Path == LoopbackProofPath {
+		if !proxied && r.URL.Path == LoopbackProofPath {
 			ServeLoopbackProof(w, r, token)
 			return
 		}
@@ -502,6 +510,10 @@ func (l *Live) Handler(token, host string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		if proxied && strings.HasPrefix(rest, "signoff/") {
+			writeSignoffError(w, http.StatusForbidden, SignoffProxyReason)
+			return
+		}
 		if rest == "signoff/challenge" && r.URL.EscapedPath() == "/"+token+"/signoff/challenge" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.DialogSignoff != nil) {
 			l.handleSignoffChallenge(w, r, host)
 			return
@@ -511,7 +523,7 @@ func (l *Live) Handler(token, host string) http.Handler {
 			return
 		}
 		if rest == "actions" && r.URL.EscapedPath() == "/"+token+"/actions" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.Gate != nil || l.Dialog != nil) {
-			l.handleAnswer(w, r, r.Host)
+			l.handleAnswer(w, r, origin)
 			return
 		}
 		if r.Method != http.MethodGet {

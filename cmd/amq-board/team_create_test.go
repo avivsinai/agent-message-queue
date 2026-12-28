@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -176,7 +177,7 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 	}
 	base, project, argv := os.Getenv("AMQ_TEST_TEAM_BASE"), os.Getenv("AMQ_TEST_TEAM_PROJECT"), os.Args[separator+1:]
 	if log, err := os.OpenFile(teamTestEvidence("calls.ndjson"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-		_ = json.NewEncoder(log).Encode(map[string]any{"argv": argv, "base_id": os.Getenv("AMQ_TEST_TEAM_BASE_ID"), "root": os.Getenv("AM_ROOT"), "root_id": os.Getenv("AM_ROOT_ID"), "base_root": os.Getenv("AM_BASE_ROOT"), "base_root_id": os.Getenv("AM_BASE_ROOT_ID"), "me": os.Getenv("AM_ME")})
+		_ = json.NewEncoder(log).Encode(map[string]any{"argv": argv, "base_id": os.Getenv("AMQ_TEST_TEAM_BASE_ID"), "root": os.Getenv("AM_ROOT"), "root_id": os.Getenv("AM_ROOT_ID"), "base_root": os.Getenv("AM_BASE_ROOT"), "base_root_id": os.Getenv("AM_BASE_ROOT_ID"), "me": os.Getenv("AM_ME"), "managed_session": os.Getenv("AMQ_TEST_MANAGED_SESSION")})
 		_ = log.Close()
 	}
 	fail := func() {
@@ -207,10 +208,16 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 				root = base
 			}
 		}
-		result := boardContext{Root: root, BaseRoot: base, BaseRootID: os.Getenv("AMQ_TEST_TEAM_BASE_ID"), Me: "user"}
+		// Like amq env: --me names the handle, else the pinned AM_ME; a seat
+		// pinned to another session of this base gets its own route.
+		me := cmp.Or(teamTestFlag(argv, "--me"), os.Getenv("AM_ME"), "user")
+		result := boardContext{Root: root, BaseRoot: base, BaseRootID: os.Getenv("AMQ_TEST_TEAM_BASE_ID"), Me: me}
 		result.RootID = result.BaseRootID
+		seat := os.Getenv("AM_SESSION")
 		if root == child {
 			result.RootID, result.Session = "child-tree-id", "alpha"
+		} else if seat != "" && root == filepath.Join(base, seat) {
+			result.RootID, result.Session = "seat-tree-id", seat
 		} else if root != base {
 			fail()
 		}

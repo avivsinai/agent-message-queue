@@ -1458,6 +1458,54 @@ owner's opt-in for that settings file; no other hook's opt-in installs it.
 and never after `uninstall-prompt-hook`; the machine agent posts about it
 only for such a file.
 
+### agy owner-input plugin
+
+```text
+amq-remote agy install-prompt-hook     # installs ~/.gemini/config/plugins/amq-owner
+amq-remote agy uninstall-prompt-hook   # removes only that AMQ plugin
+amq-remote agy prompt-hook             # the receiver the plugin runs
+```
+
+Capture supports macOS only; installation and `amq instruction configure
+--enable` refuse other platforms. The agy service controls plugin-loading
+flags, so some accounts do not load this plugin. Do not set those service flags
+yourself. The explicit command writes the Agent Plugins 1.1.0 manifest and `hooks.json`
+under `~/.gemini/config/plugins/amq-owner` in agy's configuration folder.
+The portable `UserPromptSubmit` handler runs `./amq-owner-hook` from the
+plugin root. The wrapper requires POSIX `/bin/sh` and executes the stable
+installed `amq-remote` by absolute path. Before that `exec`, the wrapper
+probes the command with empty stdin and exits 0 if it is unsupported, so an
+older binary cannot return exit 2 to agy. A missing stable binary also exits 0
+with no output. Empty stdout is no opinion; `{}` is not a valid no-op response.
+The receiver has a four-second budget for the whole local capture attempt.
+It records owner evidence only when the direct parent is the seat's live wake
+owner and the payload's conversation is that seat's current, certain agy
+binding. OSC relay mode (`AGY_CLI_OSC7501=on`) is unsupported; use a direct
+launch without that setting. Capture remains subject to the explicit
+`amq instruction configure` consent and exact binding described in
+`docs/owner-instructions.md`. A process without a current AMQ launch record
+saves nothing: start agy again in the seat. agy does not show the messages of
+this hook: if a prompt is not saved, nothing appears in agy. Check with
+`amq instruction list --root ROOT --json`, with the queue root of the seat, and
+with `amq-remote doctor`.
+
+With agy 1.6.3 and Google Cloud sign-in, agy loads and runs this hook as a
+direct child of the seat's process. Saving a typed prompt from a real agy
+session is not yet verified; check that your first prompt appears in
+that list.
+
+In agy 1.6.3, background and subagent results did not fire the hook. Text
+injected by another terminal program is indistinguishable from owner typing;
+AMQ refuses only its own recognized wake and injection lines.
+A queued prompt is captured once when agy submits it, and a continuation after
+a Stop hook is not captured. Install and uninstall also accept a plugin folder
+that a stopped install or uninstall left. Installation never changes repository plugins,
+launch declarations, or setup digests. Doctor probes an installed receiver,
+reports service-controlled plugin-loading uncertainty, and shows an enabled
+conversation that is not the seat's current one. A missing-plugin note
+appears only when an enabled agy capture binding opts in. Before downgrading to an `amq-remote` without the `agy` subcommand, run
+the uninstall command while the newer binary is still installed.
+
 ### Claude Code approval hook
 
 Install or remove the Claude Code `PermissionRequest` hook once (see

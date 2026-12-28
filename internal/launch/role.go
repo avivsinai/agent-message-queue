@@ -58,8 +58,9 @@ func userRolesDir() (string, error) {
 
 // resolveSeatRole fills a seat that names a role from its role file. The
 // project directory .amq/roles beside the declaration wins over the user's
-// AMQ home roles directory. fields are the seat entry as written.
-func resolveSeatRole(declarationPath string, agent *ProjectAgentConfig, fields map[string]json.RawMessage) error {
+// AMQ home roles directory. fields are the seat entry as written. The role
+// named pending reads pendingData in place of the project file, when set.
+func resolveSeatRole(declarationPath string, agent *ProjectAgentConfig, fields map[string]json.RawMessage, pending string, pendingData []byte) error {
 	for _, field := range roleSeatFields {
 		if _, ok := fields[field]; ok {
 			return fmt.Errorf("agent %q names role %q and also sets %q; a seat that names a role sets only handle, role, cwd, worktree and named", agent.Handle, agent.Role, field)
@@ -70,7 +71,10 @@ func resolveSeatRole(declarationPath string, agent *ProjectAgentConfig, fields m
 	}
 	fileName := agent.Role + roleFileSuffix
 	projectPath := filepath.Join(filepath.Dir(declarationPath), rolesDirName, fileName)
-	data, resolved, err := readRoleFile(projectPath)
+	data, resolved, err := pendingData, projectPath, error(nil)
+	if agent.Role != pending || pendingData == nil {
+		data, resolved, err = readRoleFile(projectPath)
+	}
 	path := projectPath
 	if errors.Is(err, os.ErrNotExist) {
 		userDir, dirErr := userRolesDir()

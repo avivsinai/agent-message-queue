@@ -5,6 +5,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
@@ -47,6 +48,15 @@ func runGateDeniedHook(home string, data []byte, in permissionInput) int {
 	}
 	if !scope.policy.Enabled {
 		return 0
+	}
+	// Auto mode can deny a call after the gate asked and before any prompt.
+	// Close that reservation, or it blocks the same call until it expires.
+	if store := scope.Store(); store != nil && in.ToolUseID != "" && len(in.ToolInput) != 0 {
+		identity := actiongate.ToolIdentity{Actor: scope.actor, Session: in.SessionID,
+			Harness: harnessClaude, ToolName: in.ToolName, ToolCallID: in.ToolUseID, Input: in.ToolInput}
+		if _, err := store.CompleteNativeTool(identity, false, time.Now()); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "gate completion: %v\n", err)
+		}
 	}
 	facts, err := gateHookFacts(in, scope.policy, scope.factScope())
 	if err != nil {

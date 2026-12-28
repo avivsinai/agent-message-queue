@@ -106,7 +106,7 @@ func bindPeers(t *testing.T, ids ...peer.ID) (string, *linkipc.Table) {
 	}
 	var pairs []string
 	for i, id := range ids {
-		pairs = append(pairs, fmt.Sprintf(`{"peer":%q,"host":"host%d","root":"/srv/project","root_id":"v1:test:1:1","pairing":"%064d","scope":"project","services":["mail"]}`, id, i+1, i+1))
+		pairs = append(pairs, fmt.Sprintf(`{"transport_id":%q,"host":"host%d","root":"/srv/project","root_id":"v1:test:1:1","pairing":"%064d","scope":"project","services":["mail"]}`, id, i+1, i+1))
 	}
 	bindings := []byte(`{"version":1,"pairs":[` + strings.Join(pairs, ",") + `]}`)
 	writeFile(t, filepath.Join(dir, "bindings.json"), bindings)

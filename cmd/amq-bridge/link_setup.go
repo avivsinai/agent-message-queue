@@ -30,12 +30,12 @@ relay route. Review local files before creating keys. Exchange one public
 line each over a trusted channel and compare the same fingerprint. Confirm
 on both sides to pair. Setup prints the two start commands and runs neither.`
 
-func runLink(args []string) error {
-	if len(args) == 0 || len(args) == 1 && (args[0] == "help" || args[0] == "--help") || len(args) == 2 && args[0] == "setup" && (args[1] == "--help" || args[1] == "-h") {
+func runLinkSetup(args []string) error {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Println(setupUsage)
 		return nil
 	}
-	if len(args) != 1 || args[0] != "setup" {
+	if len(args) != 0 {
 		return usageError("usage: amq-bridge link setup")
 	}
 	if err := setupTerminal(); err != nil {
@@ -244,7 +244,7 @@ func (c *setupChoices) askNetwork(l setupLocal) error {
 			if err != nil {
 				return err
 			}
-			r.Peer, err = askSetup("Relay transport ID", "")
+			r.TransportID, err = askSetup("Relay transport ID", "")
 			if err != nil {
 				return err
 			}
@@ -311,8 +311,8 @@ func (c setupChoices) validate(l setupLocal) error {
 			return err
 		}
 	}
-	if offer.Transport == "" {
-		offer.Transport = strings.Repeat("x", 52)
+	if offer.TransportID == "" {
+		offer.TransportID = strings.Repeat("x", 52)
 	}
 	_, err = offer.encode()
 	return err
@@ -355,7 +355,7 @@ func (c setupChoices) review(l setupLocal) error {
 		show("Listen on %s. Share %s.", strings.Join(c.routes.Listen, ","), strings.Join(c.public, ","))
 	}
 	if r := c.routes.Relay; r != nil {
-		show("Relay %s, TLS name %s, transport ID %s.", r.URL, r.TLSName, r.Peer)
+		show("Relay %s, TLS name %s, transport ID %s.", r.URL, r.TLSName, r.TransportID)
 		if r.CAFile != "" {
 			show("Use local CA file %q only on this computer.", r.CAFile)
 		}
@@ -379,7 +379,7 @@ func (p setupPeer) review() error {
 	}
 
 	if _, err := fmt.Printf("\nPeer %s. Transport ID %s.\nPeer route: %s.\nFiles to change: %s.\nUse bridge/pairing/%s.lock and bindings.lock.\nCompare this fingerprint with the other operator over your trusted channel.\n%s\n",
-		p.binding.Host, p.binding.Peer, network, p.changes(), p.binding.Host, p.fingerprint); err != nil {
+		p.binding.Host, p.binding.TransportID, network, p.changes(), p.binding.Host, p.fingerprint); err != nil {
 		return err
 	}
 	if p.changeRecipients() {

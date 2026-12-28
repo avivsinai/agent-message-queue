@@ -44,11 +44,11 @@ has mode `0600` and is not a symlink. Anything else is refused.
    {
      "version": 1,
      "listen": ["192.0.2.10:4710"],
-     "direct": {"12D3KooW...peer": ["peer.example.com:4710"]},
+     "direct": {"12D3KooW...member": ["peer.example.com:4710"]},
      "relay": {
        "url": "wss://relay.example.com",
        "tls_name": "relay.example.com",
-       "peer": "12D3KooW...relay",
+       "transport_id": "12D3KooW...relay",
        "ca_file": "relay-ca.pem"
      },
      "relay_only": false
@@ -59,36 +59,36 @@ has mode `0600` and is not a symlink. Anything else is refused.
    | --- | --- |
    | `listen` | Up to 4 IP addresses with a port for direct connections. Empty means none. |
    | `share` | Up to 4 public addresses that setup proposes for the next project. These do not change the listener. |
-   | `direct` | Up to 4 `host:port` addresses for each peer ID. |
-   | `relay` | The one relay. Its certificate must carry `tls_name`, and its transport key must be `peer`. `ca_file` is a file in the same directory and replaces the system's certificate authorities. |
+   | `direct` | Up to 4 `host:port` addresses for each transport ID. |
+   | `relay` | The certificate must cover `tls_name`. The relay identity must match `transport_id`. The optional `ca_file` in the same directory replaces the system's certificate authorities. |
    | `relay_only` | No listener and no direct dial. Needs a relay, and refuses `listen` and `direct`. |
 
-3. Write `bindings.json`, which says who may use which service. A peer without
-   an entry cannot connect:
+3. Run `amq-bridge link setup` or use `amq-bridge link add` for an existing
+   pairing. Both write `bindings.json`. Only a host with an entry can
+   connect. Each entry lists the services the host can use.
 
    ```json
    {
      "version": 1,
      "pairs": [{
-       "peer": "12D3KooW...peer",
+       "transport_id": "12D3KooW...member",
        "host": "buildbox",
        "root": "/srv/project/.agent-mail",
        "root_id": "v1:linux:fd01:2a4c",
        "pairing": "<SHA-256 of the pairing record, 64 hex digits>",
        "scope": "project",
-       "services": ["mail", "zap", "who"],
-       "slot": {"name": "main", "incarnation": "1"}
+       "services": ["mail", "who"]
      }]
    }
    ```
 
-   `services` lists what this pair may use, and `slot` belongs to `zap`. The
-   companion never opens `root`: it passes a digest of the entry to the local
+   The names `zap` and `slot` are reserved. No program serves them yet.
+   The companion never opens `root`. It passes a digest of the entry to the local
    adapter, which compares the root, its identity, the pairing and the scope
    with its own state. A changed field is another binding.
 
    Use one entry per queue and peer. A second project can reuse the same
-   peer ID and host name in another queue. For a given peer, the agreed
+   transport ID and host name in another queue. For a given peer, the agreed
    project and optional session select one queue for each service. Use
    `project` for a base queue and `project/session` for a session queue.
    Limits per peer apply across all these entries.
@@ -168,9 +168,11 @@ the relay's user. `relay.json`, the identity and the certificate key have mode
 `0600`. None is a symlink, so copy a renewed certificate instead of linking to
 it.
 
-Run the relay as an operating system account of its own. It needs no AMQ
-installation, no home directory and no member key, and it reads only the files
-above. Never run it as a user who holds a member identity, an AMQ queue or the
+Run the relay as an operating system account of its own. On Linux, the
+service manager must allow that account to bind port 443 when using the
+example address. The relay needs no AMQ installation, home directory or
+member key. It reads only the files above.
+Never run it as a user who holds a member identity, an AMQ queue or the
 tokens of another service on that server.
 
 | Limit | Default | Meaning |
@@ -228,6 +230,6 @@ service.
 
 The companions compute the link ID in memory. Hash these UTF-8 fields with
 SHA-256, each preceded by its byte count as a four-byte big-endian integer.
-Use `amq link id 1`, the two transport peer IDs in lexical order, the kind
+Use `amq link id 1`, the two transport IDs in lexical order, the kind
 (`project` or `session`), the project name and the session name (empty for
 a base queue). The ID selects a link and grants no access on its own.
