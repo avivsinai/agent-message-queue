@@ -206,22 +206,26 @@ func TestGhosttyInspectChecksProcessOnce(t *testing.T) {
 	}
 }
 
-// Where a policy blocks the process script, a read and Detect ask the app by
-// name, as they did before the process check existed.
-func TestGhosttyBlockedProcessScriptReadsByName(t *testing.T) {
-	backend, fake := newFakeGhosttyBackend(t)
+// When the process check fails, a dry run treats Ghostty as not available and
+// makes no call addressed to the app by name, which would start it.
+func TestGhosttyDryRunWithFailedProcessCheckAsksNoAppByName(t *testing.T) {
+	backend, fake, request := seedStoppedGhostty(t)
 	backend.run = func(ctx context.Context, args ...string) (string, error) {
 		if slices.Contains(ghosttyProcessOps, args[0]) {
-			return "", errors.New("the process script is blocked")
+			return "", errors.New("the process script failed")
 		}
 		return fake.run(ctx, args...)
 	}
-	fake.windows = []fakeGhosttyWindow{{id: "tab-group-1", tabID: "tab-1", terminals: []string{fake.nextUUID()}}}
-	windows, err := backend.listWindowIDs(context.Background())
-	if err != nil || !slices.Equal(windows, []string{"tab-group-1"}) {
-		t.Fatalf("windows = %v, %v", windows, err)
+	request.Launcher = LauncherTMux
+	request.Backends[LauncherTMux] = &reconcileBackend{name: LauncherTMux}
+	request.ConfirmTrust = nil
+	before := len(fake.ops())
+	// The reported untrusted run, then a trusted run, which also detects.
+	trustDryRunPlan(t, &request)
+	if _, err := Reconcile(request); err != nil {
+		t.Fatalf("trusted dry run: %v", err)
 	}
-	if detect := backend.Detect(); !detect.Available {
-		t.Fatalf("Detect = %#v", detect)
+	if ops := fake.ops()[before:]; len(ops) != 0 {
+		t.Fatalf("the dry run asked Ghostty by name: ops %v", ops)
 	}
 }

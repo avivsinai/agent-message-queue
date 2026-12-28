@@ -840,10 +840,8 @@ and `rex`.
   list whether Ghostty runs, and reads the version from the app bundle. Each
   later read first asks the process list, unless the same command already saw
   Ghostty run. When Ghostty does not run, a saved Ghostty layout reads as
-  absent. If the process check fails, for example where a policy blocks
-  JavaScript for `osascript`, Detect and the reads ask the app by name, as
-  before, and that can start Ghostty. Only a launch that opens terminals
-  starts Ghostty on purpose, and it checks the version of the copy it started.
+  absent. Only a launch that opens terminals starts Ghostty, and it checks the
+  version of the copy it started.
 - Rex is a preview backend: its only proof is the opt-in live test, which CI
   does not run. It is available only on macOS, from inside a Rex pane, with
   Rex API revision 24 or later. Outside a pane, `auto` falls through to the
