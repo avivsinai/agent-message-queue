@@ -1,0 +1,156 @@
+# amq-door
+
+`amq-door` gives one AMQ mailbox to an agent that can only call a web address.
+The agent gets five MCP tools over HTTPS: `who`, `send`, `read`, `reply` and
+`done`. Each tool runs the installed `amq`, so the rules for messages, routes
+and receipts stay in one place. The door runs on Linux and macOS.
+
+## Install
+
+The door needs an `amq` whose `amq list` has the option `--include-body`.
+Build the door from this repository:
+
+```sh
+go build -o amq-door ./cmd/amq-door
+```
+
+Run the door under its own OS account. This account owns the queue root and
+`~/.amq/door/`, and no other service uses it. Run a relay under a different
+account, so that neither can read the private files of the other.
+
+## Settings
+
+Write `~/.amq/door/config.json` as the account of the door. The directory
+`~/.amq/door` has mode `0700`.
+
+```json
+{
+  "origin": "https://door.example.com",
+  "listen": ":443",
+  "tls_cert": "/etc/door/fullchain.pem",
+  "tls_key": "/etc/door/key.pem",
+  "root": "/srv/fleet/.agent-mail",
+  "amq": "/usr/local/bin/amq",
+  "path": "/usr/local/bin:/usr/bin:/bin",
+  "requests_per_minute": 120
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `origin` | The public address, in lower case and without a path. The door answers only for this host name. |
+| `listen` | The local address and port of the HTTPS server. The door ends TLS itself. |
+| `tls_cert`, `tls_key` | The certificate chain and the key for the host name of `origin`. |
+| `root` | The base root of one initialized queue. |
+| `amq` | The program that each tool runs. |
+| `path` | The `PATH` of that program. Include the directory of `amq-bridge` when a mailbox writes to another machine. The default is `/usr/local/bin:/usr/bin:/bin`. |
+| `requests_per_minute` | The limit for one mailbox. The default is 120. |
+
+## Commands
+
+```sh
+amq-door add writer                  # prints the address and a login code
+amq-door add writer --token          # prints the address and a fixed token
+amq-door add writer --webhook URL    # also calls URL when mail waits
+amq-door remove writer               # ends the login
+amq-door up                          # serves until stopped
+```
+
+`add` makes the mailbox and one login. It refuses a mailbox that exists and
+that the door did not make, and it refuses the owner's mailbox `user`. The
+login code works once, for 15 minutes. Give the address to the hosted agent,
+and type the login code on the page that opens. A client that cannot log in
+with a browser sends the fixed token as `Authorization: Bearer TOKEN`. The
+door shows each secret once and stores only a hash.
+
+`remove` ends the login code, the tokens and the webhook before it returns.
+The mail stays. A later `add` of the same name gives a new login to the same
+mailbox, and the old one stays dead. This is also the way to a new login code
+after a lost or expired login.
+
+A login belongs to one queue root and one address. After a change of `origin`,
+remove and add each mailbox. The door knows its own mailboxes only by its
+records. When `root` changes to a queue that already has the mailbox, when a
+record is damaged, or when `add` stops after `amq` made the mailbox, a later
+`add` refuses the name. Choose another name then.
+
+## Tools
+
+| Tool | Input | Effect |
+| --- | --- | --- |
+| `who` | none | Lists the agents of the local project with agent, project and state. A mailbox that no roster names and no agent ran under is not an agent. |
+| `send` | `to`, `kind`, `notify`, `text`, optional `subject` | Sends one new message to one agent. `HOST/AGENT` names an agent on a paired machine; the door cannot check that name, so a wrong one also gives `queued_for_exchange`. A local name that no roster has and no agent ran under is refused, and nothing is sent. |
+| `read` | optional `offset` | Shows up to 20 waiting messages with their text. It changes nothing. `next_offset` is present when more can wait. Start at 0 again after `reply` or `done`. When nothing can be shown but `amq` left out a message that it cannot read, the tool says so, and the log names the message. |
+| `reply` | `id`, `text`, optional `progress` | Sends the final answer and closes the message. With `progress: true` it sends an update and the message stays. |
+| `done` | `id` | Closes one message that needs no answer. It refuses an open request, and a message that `amq thread open` reports as ambiguous, unresolved or skipped. `reply` closes those. |
+
+`send` and `reply` return `delivered`, or `queued_for_exchange` for a message
+that waits for the next exchange with another machine. The second is not a
+receipt from that machine.
+
+### Repeated calls
+
+After a success, a repeated `reply` or `done` with the same input returns the
+first result and sends nothing. A different final answer for the same message
+is refused. The door keeps a result, without the message text, for 30 days.
+After that the answer is `not waiting`. A repeated `send` sends a second
+message.
+
+If the server stops after sending a reply and before saving the result, a retry can send a second reply on the same thread for the same incoming ID.
+
+When the door cannot store a result, it refuses `reply` and `done` before they
+do anything. If the storage fails after that, the tool says that the message was
+sent or closed, and that the call must not be repeated: the door cannot
+recognise the repeat, and it can send the message a second time.
+
+When `amq` fails or does not finish, the tool can say that the delivery is not
+certain. The door then saves no result and does not send the message again by
+itself. If the agent repeats the call, the message can arrive a second time.
+
+### Limits
+
+The door refuses a send at 1,000 waiting messages in that mailbox, but trusted local and bridge deliveries can exceed the limit and read, reply and done remain available.
+
+One request holds at most 1 MiB. One mailbox runs at most 8 requests at a
+time, and calls that change it run one after the other. The door runs at most
+four `amq` programs at a time, each for at most 30 seconds.
+
+After 30 refused bearer tokens in one minute, the door answers 429 to each token
+that it does not know, without a look at its files. It knows the last tokens
+that it issued or accepted since its start, so an agent that works continues. An
+agent whose token the door has not seen since its start can wait in that time.
+
+## Webhook
+
+The webhook is one public HTTPS address. When mail starts to wait, the door
+posts the text `you have mail`, and nothing else. While mail still waits, it
+calls again 10 minutes, 1 hour and 6 hours after the first call. The schedule
+starts again when the door sees the mailbox empty; it looks every five
+seconds. The door does not repeat a failed call before the next time in the
+schedule, and a restart of the door can cause one more call. It follows no
+redirect and refuses a private or local destination.
+
+## Operation
+
+`up` reads the settings again every five seconds. A valid change of the
+certificate, `amq`, `path` or `requests_per_minute` applies without a restart.
+A refused edit keeps the last good settings and prints one line. A change of
+`origin`, `listen` or `root` needs a restart. `add` and `remove` apply at once.
+A mailbox record that the door cannot read grants nothing.
+
+A door with a release version takes a newer installed release by itself: it
+ends the open requests first and then replaces its process.
+`--no-self-upgrade` turns this off. A door built from source stays as it is
+until the operator starts it again.
+
+The log goes to standard error. It names mailboxes and failures of `amq`, and
+it never holds a token, a login code, a webhook address or message text.
+
+Login follows the MCP authorization standard: protected resource metadata,
+authorization server metadata, dynamic client registration, and the
+authorization code flow with PKCE S256. Client ID metadata documents are not
+supported. An access token is valid for one hour. A refresh token is valid for
+90 days, and each use gives a new one. For one minute, the token that was used
+last gives the same new one again, for a client that lost the answer or
+refreshed twice. Any other old token of the login ends the login: two programs
+hold it. Remove and add the mailbox then.
