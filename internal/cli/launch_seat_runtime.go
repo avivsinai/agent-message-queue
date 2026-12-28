@@ -82,7 +82,12 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 			owner = lock.ResumeOwner
 		}
 		if owner == nil || wakelock.ValidateAuthoritativeOwner(*owner) != nil || owner.PID != exec.PID || owner.ProcessStart != exec.ProcessStart || launch.CompareBootID(owner.BootID, exec.BootID) != launch.BootIDMatch || lock.Agent != handle || lock.Generation == "" {
-			return "", fmt.Errorf("wake owner does not match the recorded exec; inspect %s", seatWakeLockRemedy(root, handle))
+			inspect := seatWakeLockRemedy(root, handle)
+			if !exited {
+				// A running agent needs a wake of its own, so the check decides.
+				inspect = wakeInspectRemedy(root, handle).String()
+			}
+			return "", fmt.Errorf("wake owner does not match the recorded exec; inspect %s", inspect)
 		}
 		// Linux wake locks lack a PID namespace. A live process tree can prove
 		// ownership there, but that evidence disappears when the exec exits.
@@ -140,8 +145,9 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 	return wake, nil
 }
 
-// seatWakeLockRemedy is the wake check of a refused seat action. The check of a
-// stale lock also names a new wake; with a live wake the action refuses again.
+// seatWakeLockRemedy is the wake check for a lock that must go before a seat
+// action can run. The check of a stale lock also names a new wake; with a live
+// wake the action refuses again.
 func seatWakeLockRemedy(root, handle string) string {
 	return wakeInspectRemedy(root, handle).String() + " (when it names a stale lock, do only its step that removes the lock, start no wake, then run the refused command again)"
 }

@@ -114,7 +114,7 @@ func TestRetainedCodexNeighborKeepsItsBoundWake(t *testing.T) {
 // named a wake check without the session root, so in the project folder it read
 // the base mailbox and reported the leftover lock as missing. The check also
 // names a new wake, and with a live wake the replacement refused again.
-func TestExitedSeatRefusalNamesSessionRootInWakeCheck(t *testing.T) {
+func TestSeatRefusalNamesSessionRootInWakeCheck(t *testing.T) {
 	root := filepath.Join(secureTempDirForTest(t), "o'brien team")
 	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
 		t.Fatal(err)
@@ -127,9 +127,13 @@ func TestExitedSeatRefusalNamesSessionRootInWakeCheck(t *testing.T) {
 	lock.Agent, lock.Root = "coder", canonicalWakeRoot(root)
 	writeWakeLockForTest(t, root, lock.Agent, lock)
 	ticket := launch.ExecutionTicket{SessionRoot: root, Handle: lock.Agent, TmuxPane: &launch.TmuxSeatProcess{Exec: holder}}
-	_, err = checkFreshSeatRuntime(ticket, launch.SeatExited, root)
-	want := "wake owner does not match the recorded exec; inspect amq wake check --root " + shellQuoteArg(root) + " --me coder (when it names a stale lock, do only its step that removes the lock, start no wake, then run the refused command again)"
-	if err == nil || err.Error() != want {
-		t.Fatalf("refusal = %v, want %q", err, want)
+	want := "wake owner does not match the recorded exec; inspect amq wake check --root " + shellQuoteArg(root) + " --me coder"
+	for state, advice := range map[launch.SeatRuntimeState]string{
+		launch.SeatExited:       " (when it names a stale lock, do only its step that removes the lock, start no wake, then run the refused command again)",
+		launch.SeatLiveNeighbor: "", // needs a wake of its own
+	} {
+		if _, err := checkFreshSeatRuntime(ticket, state, root); err == nil || err.Error() != want+advice {
+			t.Fatalf("state %d refusal = %v, want %q", state, err, want+advice)
+		}
 	}
 }
