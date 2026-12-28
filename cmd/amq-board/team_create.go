@@ -1246,7 +1246,9 @@ func teamPrepareRequest(plan teamCreatePlan, store board.Store, env board.Env) (
 	return launchapi.PrepareRequestV1{RequestVersion: launchapi.RequestVersionV1,
 		Target:   launchapi.TargetV1{ProjectRoot: plan.Repository.ProjectRoot, SessionRoot: plan.SessionRoot, Session: plan.Request.Name},
 		Launcher: plan.Launcher, RecoverExitedSeats: plan.Fleet.RecoverExitedSeats, AMQExecutable: amqExecutable,
-		Placement: &launchapi.PlacementV1{Target: launchapi.PlacementSession, Layout: launchapi.PlacementMain},
+		// Like the team declaration, leave the target empty: each launcher
+		// places main at its own default (a tmux session, a Ghostty window).
+		Placement: &launchapi.PlacementV1{Layout: launchapi.PlacementMain},
 		Intent:    launchapi.LaunchIntentV1{IntentVersion: launchapi.IntentVersionV1, Participants: participants}}, nil
 }
 

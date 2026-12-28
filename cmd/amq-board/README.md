@@ -456,6 +456,16 @@ on both the base and the new session root before any lookup, reservation, or
 write. A marked agent session or conflicting root pin is refused before
 mutation.
 
+The team request asks for the `main` layout and leaves the placement target
+to the launcher, as the team declaration does, so every managed launcher can
+start a team. tmux starts a detached session. Ghostty and Rex open one new window
+with the lead on top and the consultant and coders below, because the team
+request carries the consultant as an ordinary participant. Rex works only
+inside a Rex pane, and only a later `amq launch` of the team declaration opens
+a Rex team with a consultant in columns. Cmux opens a new workspace with
+columns. A Ghostty team ends when Ghostty quits; a tmux team
+keeps running.
+
 A schema-2 team
 starts only with exact preview trust from `amq team new`. Any other schema-2
 request refuses before reservation, and a
@@ -464,9 +474,10 @@ resumes it, and a custom mission is given again with `--mission`. Before
 reserving the action, a read-only setup preview validates the project `.amqrc`
 root and an available managed launcher. An open, closed, or unreadable Team
 record with the requested name also refuses Start. A refusal reserves no action
-and creates no child session. The server then creates the session, previews and
-applies its own fleet through `amq setup`, then uses the typed launch
-Prepare/Apply API. The declaration and prepared request both enable
+and creates no child session. `amq team new` in the owner's terminal then
+creates the session, previews and applies its own fleet through `amq setup`,
+and starts the team with the typed launch Prepare/Apply API. The declaration
+and prepared request both enable
 `recover_exited_seats`, so new board seats record holder and conversation
 evidence for later in-place recovery on tmux, Ghostty and Rex. Cmux seats use
 `amq launch seat replace`. A saved team action keeps its original recovery
@@ -481,6 +492,16 @@ keeps an `.amqrc` that setup kept. A different prepared
 subject also stops the existing choice before Apply. Only a real
 stale, rebind, capability, or other native launch decision adds a second
 confirmation, with the required action ID and its allowed choices.
+
+A team launch that was interrupted during Apply does not resume.
+`amq team new --action-id <id>` refuses and prints how to start again: exit
+each agent of the session, run `amq launch close --session <team> --stop` and
+`amq session remove <team>`, then run the same `amq team new` command with
+`--name <team>`. If the close or a later `amq launch` reports a recovery
+journal (`launch_journal_context_mismatch`), inspect it with
+`amq cleanup --launch-journal --root <session root> --dry-run`, then run it
+again without `--dry-run`. Cleanup asks first and leaves any half-started
+window or session as it is; close that one by hand.
 
 After committed launch, the owner handle `user` sends Mission once directly
 to `<team>-lead` in the authenticated child session created by that action,

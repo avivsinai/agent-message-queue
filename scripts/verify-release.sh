@@ -180,7 +180,7 @@ if not any(name.startswith(f"amq-board_{version}_") for name in assets):
     errors.append(f"missing amq-board_{version}_* archive")
 for system in ("darwin", "linux"):
     for arch in ("amd64", "arm64"):
-        for companion in ("amq-zap", "amq-link"):
+        for companion in ("amq-zap", "amq-door", "amq-link"):
             name = f"{companion}_{version}_{system}_{arch}.tar.gz"
             if name not in asset_set:
                 errors.append(f"missing {name}")
