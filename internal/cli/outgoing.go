@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -44,6 +45,9 @@ type outgoingMessage struct {
 	context    map[string]any
 	body       string
 	pictures   []picture.Picture
+	// answers is the decision question that this owner reply closes. Such a
+	// reply is refused when the owner has already answered the question.
+	answers *format.Header
 
 	// sourceSession is the sender's session, empty at a base root. It decides
 	// whether reply_to names handle@session or the bare handle.
@@ -254,7 +258,7 @@ func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 		err := deliverWithOwnerReferenceLock(m, func(outgoingMessage) error { return send() })
 		return out, err
 	}
-	err := withOwnerSendEvidenceLocks(m, send)
+	err := withFirstDecisionAnswer(m, func() error { return withOwnerSendEvidenceLocks(m, send) })
 	if err == nil && out.OutboxWritten {
 		if aliasErr := allocateOutgoingDisplayAlias(m, out.ID); aliasErr != nil && !displayid.Deferred(aliasErr) {
 			_ = writeStderr("warning: display alias deferred for %s: %v\n", out.ID, aliasErr)
@@ -263,9 +267,79 @@ func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 	return out, err
 }
 
+type decisionAnsweredError struct{ questionID string }
+
+func (e *decisionAnsweredError) Error() string {
+	return fmt.Sprintf("decision question %s was already answered", e.questionID)
+}
+
+// withFirstDecisionAnswer runs send unless m is a second answer to a decision
+// question. The reply lock orders the check and the write against a phone
+// answer. A refused first answer is worse than a second answer, so a lock that
+// is not available does not stop the send.
+func withFirstDecisionAnswer(m outgoingMessage, send func() error) error {
+	if m.answers == nil {
+		return send()
+	}
+	ran := false
+	first := func() error {
+		ran = true
+		if decisionAnswered(m) {
+			return UsageError("%w", &decisionAnsweredError{questionID: m.answers.ID})
+		}
+		return send()
+	}
+	err := thread.WithObligationReplyLock(m.sourceFS, m.answers.ID, first)
+	if !ran {
+		_ = writeStderr("warning: the answer is sent without the reply lock: %v\n", err)
+		return first()
+	}
+	return err
+}
+
+// decisionAnswered reports whether the source root holds an answer from the
+// owner to m.answers. A terminal answer has a copy in the owner's sent mail. A
+// phone answer has its only copy in the requester's inbox, where a read moves
+// it from new to cur; new is listed first, so a move during the check does not
+// hide it. Anything unreadable is skipped: only a readable answer refuses.
+func decisionAnswered(m outgoingMessage) bool {
+	question := m.answers
+	asked, _ := fsq.IDTime(question.ID)
+	requester := m.recipients[0]
+	answered := errors.New("answered")
+	for _, dir := range []string{
+		fsq.MailboxRootRelativePath(m.me, fsq.MailboxOutboxSent),
+		fsq.MailboxRootRelativePath(requester, fsq.MailboxInboxNew),
+		fsq.MailboxRootRelativePath(requester, fsq.MailboxInboxCur),
+	} {
+		err := m.sourceFS.ScanDirNames(dir, func(name string) error {
+			if at, ok := fsq.IDTime(name); !ok || at.Before(asked) || !strings.HasSuffix(name, ".md") {
+				return nil
+			}
+			h, err := format.ReadHeaderFileRoot(m.sourceFS, filepath.Join(dir, name))
+			if err == nil && h.From == m.me && slices.Contains(h.To, requester) &&
+				len(h.Refs) > 0 && h.Refs[len(h.Refs)-1] == question.ID &&
+				thread.OwnerCloses(question.Kind, h.Kind, h.Labels) {
+				return answered
+			}
+			return nil
+		})
+		if errors.Is(err, answered) {
+			return true
+		}
+	}
+	return false
+}
+
 func reportOutgoing(m outgoingMessage, o outgoingOutcome, err error) error {
 	if err != nil {
 		if m.json && !m.silent {
+			var answered *decisionAnsweredError
+			if errors.As(err, &answered) {
+				out := outgoingJSONResult(m, "")
+				out["refusal"] = map[string]any{"code": boardcontract.DecisionAnsweredCode}
+				return joinOutcomeErr(err, writeJSON(os.Stdout, out))
+			}
 			return joinOutcomeErr(err, printIndeterminateDelivery(m, o, err))
 		}
 		return err
