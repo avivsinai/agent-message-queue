@@ -28,6 +28,11 @@ type fakeGhostty struct {
 	unhealthy  bool
 	processes  string
 	reuseNext  string
+	// stopped is a Ghostty that does not run. Like macOS, the fake starts it
+	// for any script addressed to the app by name (every ghosttyScript op),
+	// and records that it did.
+	stopped bool
+	started bool
 }
 
 type fakeGhosttyWindow struct {
@@ -47,8 +52,18 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 	if f.fail == op || f.fail == "*" {
 		return "", errors.New("injected failure")
 	}
+	if _, err := ghosttyScript(op); err == nil && f.stopped {
+		f.stopped, f.started = false, true
+	}
 	switch op {
+	case "app-running":
+		return strconv.FormatBool(!f.stopped), nil
+	case "bundle-version":
+		return f.version, nil
 	case "app-generation":
+		if f.stopped {
+			return "", errors.New("Ghostty process is missing or ambiguous")
+		}
 		return f.generation, nil
 	case "version":
 		return f.version, nil
