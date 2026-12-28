@@ -1596,7 +1596,8 @@ The board never edits the template.
   open and other notices continue. Later direct non-blocked status re-arms
   them. Each open request has its own incident and owner-only
   `amq thread settle --me user ...` remedy.
-- `seat_at_limit`: a seat is at its plan limit and owns current work.
+- `seat_at_limit`: a seat is at its plan limit and owns current work. The
+  notice gives the reset time when the harness reports one.
 - `account_near_cap`: an active harness account's freshest cap or
   weekly-or-longer current window shows 90 percent or more used. The newest
   fact for each cap/window decides before the threshold: an older 95-percent
