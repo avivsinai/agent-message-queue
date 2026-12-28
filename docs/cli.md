@@ -259,7 +259,7 @@ Options:
   -apply string
         Apply only when the recomputed preview matches this digest
   -coordinator string
-        Harness of the one coordinator seat: --agents coordinator=<harness> --default-session office, with the role coordinator
+        Harness of the one coordinator seat: --agents coordinator=<harness> --default-session office, with the role coordinator. Run it in a new, empty hub folder that holds no product code
   -default-session string
         Default session name
   -external string
