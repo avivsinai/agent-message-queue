@@ -31,7 +31,7 @@ func checkInstructionStagedCaptures(root string) doctorCheck {
 	}
 	if count > 0 {
 		check.Status = "warn"
-		check.Message = fmt.Sprintf("%d staged owner message(s) wait to be taken in; AMQ does this when it records the next owner message; if the count stays, the seat does not record owner messages or the staged file is damaged; the file is kept", count)
+		check.Message = fmt.Sprintf("%d staged owner message(s) wait to be taken in; AMQ does this when it records the next owner message; if the count stays, the original recording binding may no longer match or the file may be unreadable; the file is kept", count)
 		return check
 	}
 	check.Status = "ok"

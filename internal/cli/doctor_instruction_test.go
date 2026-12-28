@@ -64,8 +64,8 @@ func TestDoctorStagedCaptureIsTakenInByNextOwnerMessage(t *testing.T) {
 	check := checkInstructionStagedCaptures(path)
 	if check.Status != "warn" || !strings.Contains(check.Message, "1 staged owner message") ||
 		!strings.Contains(check.Message, "next owner message") ||
-		!strings.Contains(check.Message, "seat does not record owner messages") ||
-		!strings.Contains(check.Message, "damaged") || !strings.Contains(check.Message, "kept") {
+		!strings.Contains(check.Message, "original recording binding may no longer match") ||
+		!strings.Contains(check.Message, "unreadable") || !strings.Contains(check.Message, "kept") {
 		t.Fatalf("stale staging check = %#v", check)
 	}
 
@@ -119,8 +119,8 @@ func TestDoctorOwnerMessageWarningsDoNotNameCleanup(t *testing.T) {
 		t.Fatalf("conflict check = %#v", conflict)
 	}
 
-	now := time.Now()
-	if err := os.Chtimes(filepath.Join(path, directory, stagedName), now, now); err != nil {
+	fresh := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(path, directory, stagedName), fresh, fresh); err != nil {
 		t.Fatal(err)
 	}
 	if check := checkInstructionStagedCaptures(path); check.Status != "ok" {
