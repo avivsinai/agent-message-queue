@@ -68,11 +68,8 @@ func runUp(args []string) error {
 		if *ensure || *once {
 			return usageError("--link cannot be used with --once or --ensure")
 		}
-		native, err = openProvider(*root)
+		native, err = link.NewCourier(*root, func(err error) { fmt.Fprintln(os.Stderr, "amq-bridge:", err) })
 		if err != nil {
-			return err
-		}
-		if err := checkLinks(native); err != nil {
 			return err
 		}
 		*root = native.Path
@@ -338,13 +335,18 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 			cleanTick()
 			resetTimer(timer, interval)
 		case <-rescanTicker.C:
+			if services != nil {
+				services.checkCompanion()
+			}
 			dialer.rescan()
 		case err := <-watcher.errors:
 			if err != nil {
 				return false, err
 			}
 		case now := <-dialC:
-			dialer.tick(now)
+			if services == nil || services.ready.Load() {
+				dialer.tick(now)
+			}
 		case <-refreshTicker.C:
 			if refresh != nil {
 				if err := refresh.settle(); err != nil {

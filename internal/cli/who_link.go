@@ -62,10 +62,7 @@ func runWhoAll(root, session string, jsonOutput bool) error {
 	// It does not erase the last signed list or make a local result remote.
 	var unavailable error
 	if len(bindings) > 0 {
-		unavailable = link.CheckInstalled(cliVersion)
-		if unavailable == nil {
-			unavailable = link.CheckListener()
-		}
+		unavailable = link.CheckReady(cliVersion)
 	}
 	var wg sync.WaitGroup
 	lookup, stop := context.WithTimeout(ctx, whoAllBudget-whoExchangeBudget)

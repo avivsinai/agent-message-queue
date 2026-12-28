@@ -19,6 +19,10 @@ func (t *Table) Bindings(service Service) []Binding {
 	return result
 }
 
+// ErrBindingConflict requires an explicit unlink before a different
+// identity or scope can replace an entry at this path.
+var ErrBindingConflict = errors.New("different root identity, key, pairing or scope")
+
 // EditServices reads the private map and returns the validated replacement
 // for one host. The caller owns the map lock through atomic replacement.
 // A nil body means that the operation made no change.
@@ -33,7 +37,7 @@ func EditServices(b Binding, enable bool) (name string, body []byte, err error) 
 	}{Version: bindingFormat, Pairs: []pairEntry{}}
 	if data != nil {
 		if _, err := ParseBindings(data); err != nil {
-			return "", nil, err
+			return "", nil, fmt.Errorf("%s: %w", bindingsName, err)
 		}
 		if err := json.Unmarshal(data, &file); err != nil {
 			return "", nil, err
@@ -48,11 +52,13 @@ func EditServices(b Binding, enable bool) (name string, body []byte, err error) 
 		pos = len(file.Pairs) - 1
 	}
 	p := &file.Pairs[pos]
-	if p.Root != b.Root || p.RootID != b.RootID {
+	if p.Root != b.Root {
 		return "", nil, fmt.Errorf("link to %s belongs to a different root", b.Host)
 	}
-	if enable && (p.Peer != b.Peer || p.Pairing != b.Pairing || p.Scope != b.Scope) {
-		return "", nil, fmt.Errorf("link to %s has a different key, pairing or scope; check both identities and explicitly unlink the old binding first", b.Host)
+	// Recreating a queue cannot silently transfer trust to its new
+	// identity. Explicit removal at the same path must still work.
+	if enable && (p.RootID != b.RootID || p.Peer != b.Peer || p.Pairing != b.Pairing || p.Scope != b.Scope) {
+		return "", nil, ErrBindingConflict
 	}
 	before := len(p.Services)
 	for _, service := range []Service{Mail, Who} {

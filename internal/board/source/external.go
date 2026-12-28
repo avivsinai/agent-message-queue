@@ -30,7 +30,7 @@ type External struct {
 
 func (e External) Name() string { return "ext:" + e.Provider.Name }
 
-func (e External) Discover(board.Env) (bool, string) { return true, "" }
+func (e External) Discover(board.Env) (bool, board.Result) { return true, board.Result{} }
 
 func (e External) Read(ctx context.Context, env board.Env) board.Result {
 	out, err := e.Fetch(ctx, env)

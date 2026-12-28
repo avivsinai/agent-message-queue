@@ -74,10 +74,7 @@ func runDialLink(action string, args []string) error {
 }
 
 func openProvider(root string) (*link.Provider, error) {
-	if err := link.CheckInstalled(version); err != nil {
-		return nil, err
-	}
-	if err := link.CheckListener(); err != nil {
+	if err := link.CheckReady(version); err != nil {
 		return nil, err
 	}
 	return link.New(root, func(err error) { fmt.Fprintln(os.Stderr, "amq-bridge:", err) })
@@ -102,6 +99,9 @@ func syncLink(root, peer string, all bool, timeout time.Duration) error {
 	}
 	if all {
 		bindings := provider.Bindings(linkipc.Mail)
+		if len(bindings) == 0 {
+			return missingLink(provider.Path, "HOST")
+		}
 		if len(bindings) != 1 {
 			return usageError("single-peer sync --all needs exactly one linked peer")
 		}
@@ -131,6 +131,10 @@ func admitMail(ctx context.Context, root, peer string) (func(), error) {
 	}, nil
 }
 
+func missingLink(root, peer string) error {
+	return fmt.Errorf("no linked mail peer %s in this root; run amq-bridge dial link --root %s --peer %s --transport-peer ID --project PROJECT", peer, shellQuoteDialArg(root), shellQuoteDialArg(peer))
+}
+
 func sendLinkMail(ctx context.Context, p *link.Provider, peer string, started time.Time, timeout time.Duration) error {
 	exchange, cancel := context.WithDeadline(ctx, started.Add(timeout))
 	defer cancel()
@@ -139,7 +143,7 @@ func sendLinkMail(ctx context.Context, p *link.Provider, peer string, started ti
 	end, _ := opening.Deadline()
 	b, err := p.Binding(linkipc.Mail, peer)
 	if errors.Is(err, bridge.ErrDialNotConfigured) {
-		return fmt.Errorf("no mail link for %s in this root; run amq-bridge dial link", peer)
+		return missingLink(p.Path, peer)
 	}
 	if err != nil {
 		return err

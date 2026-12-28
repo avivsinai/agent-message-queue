@@ -11,6 +11,10 @@ import (
 	"time"
 )
 
+// MinimumCompanionVersion is the first release that speaks this IPC
+// protocol. Raise it only for an incompatible protocol change.
+const MinimumCompanionVersion = "0.304.0"
+
 const (
 	version    = 1
 	headerSize = 1 + 1 + 4

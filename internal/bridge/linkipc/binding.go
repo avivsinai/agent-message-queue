@@ -285,13 +285,19 @@ type Grant struct {
 // OpenRegistry reads the bindings file of this user. A missing file binds
 // nothing. warn receives each later problem once.
 func OpenRegistry(warn func(error)) (*Registry, error) {
-	r := &Registry{warn: warn, table: &Table{}, grants: map[*Grant]struct{}{}}
+	r := NewRegistry(warn)
 	table, err := ReadBindings()
 	if err != nil {
 		return nil, err
 	}
 	r.replace(table)
 	return r, nil
+}
+
+// NewRegistry starts with no grants. A long-running service can call
+// Reload even if the initial file is unreadable.
+func NewRegistry(warn func(error)) *Registry {
+	return &Registry{warn: warn, table: &Table{}, grants: map[*Grant]struct{}{}}
 }
 
 // errMalformed marks a trusted file with invalid content. The last good
@@ -302,14 +308,14 @@ var errMalformed = errors.New("malformed")
 func ReadBindings() (*Table, error) {
 	data, err := ReadPrivate(bindingsName, maxBindings)
 	if err != nil {
-		return nil, fmt.Errorf("link bindings: %w", err)
+		return nil, fmt.Errorf("%s: %w", bindingsName, err)
 	}
 	if data == nil {
 		return &Table{}, nil
 	}
 	table, err := ParseBindings(data)
 	if err != nil {
-		return nil, fmt.Errorf("link bindings: %w: %w", errMalformed, err)
+		return nil, fmt.Errorf("%s: %w: %w", bindingsName, errMalformed, err)
 	}
 	return table, nil
 }
