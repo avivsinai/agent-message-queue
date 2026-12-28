@@ -1069,9 +1069,9 @@ func claudeDialogHookCheck(version dialogguard.ClaudeVersion, known bool) (docto
 // name is installed, which is the opt-in that lets a marker that proves no
 // open dialog keep holding input: in full with its amq binary present, and
 // for Codex trusted and enabled in /hooks. Only Claude Code, Codex and
-// Cursor have one. The agy relay (an opt-in through AGY_CLI_OSC7501=on) and
-// the pi extension are not visible to the wake, so their markers hold only
-// while they prove an open prompt or turn. It starts no process.
+// Cursor have one. The agy and Grok status relays and the pi extension are
+// not visible to the wake, so their markers hold only while they prove an
+// open prompt or turn. It starts no process.
 func dialogGuardEnabled(name string) bool {
 	var check func() (doctorCheck, bool)
 	switch name {

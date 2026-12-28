@@ -107,6 +107,9 @@ func TestDialogHoldReleaseConditions(t *testing.T) {
 		{"agy", "OSC7501", "working", "", "turn", "reporting done or idle"},
 		{"agy", "OSC7501", "permission", "", "permission", "reporting done or idle"},
 		{"agy", "OSC7501", "auth", "", "auth", "reporting done or idle"},
+		{"grok", "OSC7501", "permission", "", "permission", "reporting working, done or idle"},
+		{"grok", "OSC7501", "question", "", "question", "reporting working, done or idle"},
+		{"grok", "OSC7501", "auth", "", "auth", "reporting working, done or idle"},
 		{"pi", "project_trust", "", "", "project_trust", "session starting"},
 		{"pi", "ui_prompt", "select", "", "ui_prompt", "extension prompt returning"},
 	} {

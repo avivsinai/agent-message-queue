@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,17 +22,49 @@ const (
 	agyStatusMessagesEnv = "AGY_CLI_OSC7501_MESSAGES"
 )
 
-// agyRelayPlan decides whether coop exec relays agy's terminal. No agy hook
-// reports an open permission or sign-in prompt: the only signal is the OSC
-// 7501 status that agy writes to its terminal when the person set
-// AGY_CLI_OSC7501=on. Only then, and only when stdin is
-// a terminal, coop exec stays as agy's terminal: agy runs on a pty whose
-// output the relay reads, and the wake holds the doorbell while a prompt is
-// open. Otherwise agy runs directly and gets the plain doorbell.
-func agyRelayPlan(binaryPath string, env []string, stdinIsTerminal bool) bool {
+// osc7501Harness is how the relay reads one harness's OSC 7501 status.
+type osc7501Harness struct {
+	name string
+	// holds are the blocked kinds that hold the doorbell.
+	holds []string
+	// turnHold holds the doorbell for a whole working turn too.
+	turnHold bool
+}
+
+var (
+	// agy queues a doorbell typed during a turn and ignores the Enter-only
+	// reminders, so its working turn holds too.
+	agyStatus = osc7501Harness{name: harness.Agy, holds: []string{"permission", "auth"}, turnHold: true}
+	// Grok names all three blocked kinds. Without the status a Grok turn
+	// gets the plain doorbell, so only an open prompt holds.
+	grokStatus = osc7501Harness{name: harness.Grok, holds: []string{"permission", "question", "auth"}}
+)
+
+// osc7501RelayPlan returns the harness whose terminal coop exec relays, or
+// nil to run binaryPath directly with the plain doorbell. No agy or Grok
+// hook reports an open permission or sign-in prompt: the only signal is the
+// OSC 7501 status the harness writes to its terminal. A relayed harness runs
+// on a pty whose output the relay reads, and the wake holds the doorbell
+// while a prompt is open. The relay needs stdin to be a terminal. agy writes
+// the status only when the person set AGY_CLI_OSC7501=on, so only then is it
+// relayed. Grok writes it when its terminal answers the status query or the
+// person turns it on, so it is always relayed: with no status the relay
+// writes no marker and the doorbell stays plain. Claude Code and Codex keep
+// their dialog hooks.
+func osc7501RelayPlan(binaryPath string, env []string, stdinIsTerminal bool) *osc7501Harness {
+	if !stdinIsTerminal {
+		return nil
+	}
 	facts, _ := harness.ForExecutable(binaryPath)
-	value, _ := lookupEnv(env, agyStatusEnv)
-	return facts.Name == harness.Agy && stdinIsTerminal && value == "on"
+	switch facts.Name {
+	case harness.Agy:
+		if value, _ := lookupEnv(env, agyStatusEnv); value == "on" {
+			return &agyStatus
+		}
+	case harness.Grok:
+		return &grokStatus
+	}
+	return nil
 }
 
 // agyRelayEnv is env for a relayed agy: brief status messages unless the
@@ -53,17 +86,19 @@ func lookupEnv(env []string, key string) (string, bool) {
 	return "", false
 }
 
-// agyDialogSink keeps the wake dialog marker in step with agy's status:
-// blocked:kind=permission and blocked:kind=auth write it, and so does
-// working, with kind "working": agy queues a doorbell typed during a turn
-// and ignores the Enter-only reminders, so the doorbell waits for the end
-// of the turn, as it does for Cursor. done and idle remove it. agy reports
-// working once when a turn starts and again after a prompt is answered.
-// Another blocked kind changes nothing and is logged once, so a new kind is
-// seen, never guessed. The sink removes only the exact
-// marker it wrote: a marker another writer put in its place stays. coop
-// exec creates a sink only when this launch's wake owns the agent's wake.
-type agyDialogSink struct {
+// osc7501Sink keeps the wake dialog marker in step with a relayed harness's
+// status. A blocked report of one of its hold kinds writes the marker with
+// that kind. agy's working writes it too, with kind "working", so the
+// doorbell waits for the end of the turn, as it does for Cursor; agy reports
+// working once when a turn starts and again after a prompt is answered. A
+// Grok working report means the prompt was answered and removes the marker.
+// done and idle remove it. Another blocked kind changes nothing and is logged
+// once, so a new kind is seen, never guessed. The sink removes only the
+// exact marker it wrote: a marker another writer put in its place stays.
+// coop exec creates a sink only when this launch's wake owns the agent's
+// wake.
+type osc7501Sink struct {
+	harness  osc7501Harness
 	agentDir *wakeAgentDir
 	log      io.Writer
 	open     string
@@ -71,43 +106,43 @@ type agyDialogSink struct {
 	logged   map[string]bool
 }
 
-func newAgyDialogSink(root, handle string, log io.Writer) (*agyDialogSink, error) {
+func newOSC7501Sink(root, handle string, h osc7501Harness, log io.Writer) (*osc7501Sink, error) {
 	agentDir, err := openExistingWakeAgentDir(root, handle)
 	if err != nil {
 		return nil, err
 	}
-	sink := &agyDialogSink{agentDir: agentDir, log: log, logged: map[string]bool{}}
-	// An agy marker left by an earlier relay of this seat (a crash) would
-	// hold this session; this launch owns the agent's wake, so no other
-	// relay of it runs. Any other marker stays.
+	sink := &osc7501Sink{harness: h, agentDir: agentDir, log: log, logged: map[string]bool{}}
+	// A marker left by an earlier relay of this seat (a crash) would hold
+	// this session; this launch owns the agent's wake, so no other relay of
+	// it runs. Any other marker stays.
 	_ = agentDir.withFD(func(dirfd int) error {
 		return removeWakeDialogMarkerIf(dirfd, agentDir, func(current []byte) bool {
 			var marker wakeDialogMarker
-			return json.Unmarshal(current, &marker) == nil && marker.Event == agyDialogEvent && marker.Harness == "agy"
+			return json.Unmarshal(current, &marker) == nil && marker.Event == osc7501DialogEvent && marker.Harness == h.name
 		})
 	})
 	return sink, nil
 }
 
 const (
-	// agyDialogEvent marks a dialog marker an agy relay wrote.
-	agyDialogEvent = "OSC7501"
+	// osc7501DialogEvent marks a dialog marker a status relay wrote.
+	osc7501DialogEvent = "OSC7501"
 	// agyWorkingKind is the marker kind of a running agy turn.
 	agyWorkingKind = "working"
 )
 
 // agyTurnMarker reports a marker of a running agy turn.
 func agyTurnMarker(marker wakeDialogMarker) bool {
-	return marker.Event == agyDialogEvent && marker.Harness == "agy" && marker.Kind == agyWorkingKind
+	return marker.Event == osc7501DialogEvent && marker.Harness == harness.Agy && marker.Kind == agyWorkingKind
 }
 
-func (s *agyDialogSink) onState(state, kind string) {
+func (s *osc7501Sink) onState(state, kind string) {
 	switch state {
 	case "blocked":
-		if kind != "permission" && kind != "auth" {
+		if !slices.Contains(s.harness.holds, kind) {
 			if !s.logged[kind] && s.log != nil {
 				s.logged[kind] = true
-				_, _ = fmt.Fprintf(s.log, "amq coop exec: agy reports blocked kind %q; the doorbell hold does not change for it\n", kind)
+				_, _ = fmt.Fprintf(s.log, "amq coop exec: %s reports blocked kind %q; the doorbell hold does not change for it\n", s.harness.name, kind)
 			}
 			return
 		}
@@ -116,6 +151,10 @@ func (s *agyDialogSink) onState(state, kind string) {
 		}
 		s.write(kind)
 	case "working":
+		if !s.harness.turnHold {
+			s.clear()
+			return
+		}
 		// Written each time, so the marker's age is the time since agy last
 		// reported the turn.
 		s.write(agyWorkingKind)
@@ -125,9 +164,9 @@ func (s *agyDialogSink) onState(state, kind string) {
 }
 
 // write replaces the marker with one of kind.
-func (s *agyDialogSink) write(kind string) {
+func (s *osc7501Sink) write(kind string) {
 	raw, err := json.Marshal(wakeDialogMarker{
-		Schema: 1, Event: agyDialogEvent, Harness: "agy", Kind: kind,
+		Schema: 1, Event: osc7501DialogEvent, Harness: s.harness.name, Kind: kind,
 		OpenedAt: time.Now().UTC().Format(time.RFC3339Nano),
 	})
 	if err != nil {
@@ -142,7 +181,7 @@ func (s *agyDialogSink) write(kind string) {
 }
 
 // clear removes the marker only while it is still the one this sink wrote.
-func (s *agyDialogSink) clear() {
+func (s *osc7501Sink) clear() {
 	if s.written == nil {
 		return
 	}
@@ -155,24 +194,25 @@ func (s *agyDialogSink) clear() {
 	s.open, s.written = "", nil
 }
 
-func (s *agyDialogSink) Close() error {
+func (s *osc7501Sink) Close() error {
 	s.clear()
 	return s.agentDir.Close()
 }
 
-// runAgyRelay runs agy on a pty and relays the terminal both ways until agy
-// exits, then exits with agy's status (128+signal for a signal). coop exec
-// keeps its pid, so the wake's owner binding and controlling terminal are
-// unchanged: the wake types into the outer terminal, and the relay forwards
-// every input byte to agy. It returns only when agy cannot start.
-func runAgyRelay(binaryPath string, argv, env []string, sink *agyDialogSink) error {
+// runOSC7501Relay runs the harness on a pty and relays the terminal both
+// ways until it exits, then exits with its status (128+signal for a signal).
+// coop exec keeps its pid, so the wake's owner binding and controlling
+// terminal are unchanged: the wake types into the outer terminal, and the
+// relay forwards every input byte to the harness. It returns only when the
+// harness cannot start.
+func runOSC7501Relay(binaryPath string, argv, env []string, sink *osc7501Sink) error {
 	var mu sync.Mutex
 	parser := &osc7501Parser{onState: func(state, kind string) {
 		mu.Lock()
 		defer mu.Unlock()
 		sink.onState(state, kind)
 	}}
-	code, err := terminalrelay.Run(binaryPath, argv, env, agyRelayWriter{parser: parser})
+	code, err := terminalrelay.Run(binaryPath, argv, env, osc7501RelayWriter{parser: parser})
 	mu.Lock()
 	_ = sink.Close()
 	mu.Unlock()
@@ -183,9 +223,9 @@ func runAgyRelay(binaryPath string, argv, env []string, sink *agyDialogSink) err
 	return nil
 }
 
-type agyRelayWriter struct{ parser *osc7501Parser }
+type osc7501RelayWriter struct{ parser *osc7501Parser }
 
-func (w agyRelayWriter) Write(data []byte) (int, error) {
+func (w osc7501RelayWriter) Write(data []byte) (int, error) {
 	_, err := os.Stdout.Write(w.parser.feed(data))
 	if err != nil {
 		return 0, err

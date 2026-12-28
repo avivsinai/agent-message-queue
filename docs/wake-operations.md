@@ -295,6 +295,7 @@ a dialog that an opted-in writer reports in the `.wake.dialog` marker:
 | Codex | `amq wake install-dialog-hook --harness codex`, then trust and enable **AMQ approval guard** in Codex `/hooks` |
 | Cursor | `amq wake install-dialog-hook --harness cursor` |
 | agy | `AGY_CLI_OSC7501=on` in the environment of `amq coop exec agy` |
+| Grok | Grok's own terminal status under `amq coop exec grok` ([below](#dialog-guard-grok-prompts)) |
 | pi | the AMQ pi extension, installed in pi |
 
 `amq coop exec` prints one line on stderr before it starts the harness:
@@ -308,9 +309,9 @@ than 10 minutes, dated in the future, unreadable, or behind an agent
 directory that is no longer canonical) holds input only while the AMQ dialog hook of the harness that
 wrote it is installed: Claude Code, Codex (trusted) or Cursor. A Claude
 Code hook marker names no harness; a marker that cannot be read falls back
-to the wake's `--harness`. The wake cannot see the agy relay or the pi
-extension, so an agy or pi marker holds only while it proves an open prompt
-or turn. Otherwise the wake reads the marker as closed and rings, so no
+to the wake's `--harness`. The wake cannot see the agy or Grok relay or the
+pi extension, so an agy, Grok or pi marker holds only while it proves an open
+prompt or turn. Otherwise the wake reads the marker as closed and rings, so no
 non-Startup hold outlasts 10 minutes without an installed hook. A plain agy launch, which
 runs no relay, removes an agy marker an earlier relay left. An open marker
 holds as described below. The wake checks the hook without starting a
@@ -1074,6 +1075,27 @@ and gets the plain doorbell.
   prompt still open after 10 minutes. Another `blocked` kind changes
   nothing and is logged once. A plain launch removes a marker that a relay
   killed during a turn left.
+
+## Dialog guard (Grok prompts)
+
+AMQ has no Grok dialog hook. Grok reports its prompts in the same terminal
+status (OSC 7501) when its terminal answers Grok's status query, or when the
+person turns the status on in Grok. When stdin is a terminal,
+`amq coop exec grok` always runs Grok on a pseudo-terminal, passes its output
+through unchanged and keeps the marker in step with the status. AMQ does not
+answer the query itself. Without the status nothing changes: no marker is
+written and the doorbell stays plain. The startup line still says
+`dialog guard: plain`, because it cannot know whether Grok will report.
+
+- **Open.** `blocked` with kind `permission`, `question` or `auth` (sign-in)
+  opens the marker. Grok's `working` does not: a Grok turn keeps the plain
+  doorbell, as it has without the status.
+- **Close.** `working` (the prompt was answered), `done` and `idle` close it,
+  and so does Grok's exit. The doorbell rings within 2 seconds of the close.
+- **Not covered.** A record with an `id` is a child's, such as a
+  subagent's, and changes nothing. Another `blocked` kind changes nothing
+  and is logged once. After 10 minutes the marker proves nothing and reads
+  as closed. A managed launch and `amq coop exec --no-wake` run no relay.
 
 ## pi bridge doorbell
 

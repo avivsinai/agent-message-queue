@@ -3,12 +3,17 @@
 package cli
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // Bead agent-message-queue-vd4.4 (agy doorbell probe): the doorbell's Enter
@@ -24,7 +29,7 @@ func TestAgyStatusHoldsTheDoorbellWhileAPromptOrTurnIsOpen(t *testing.T) {
 	if err := fsq.EnsureAgentDirs(root, "agy"); err != nil {
 		t.Fatal(err)
 	}
-	sink, err := newAgyDialogSink(root, "agy", nil)
+	sink, err := newOSC7501Sink(root, "agy", agyStatus, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +91,7 @@ func TestAgyRelayKeepsMarkersItDidNotWrite(t *testing.T) {
 	if err := os.WriteFile(marker, foreign, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sink, err := newAgyDialogSink(root, "agy", nil)
+	sink, err := newOSC7501Sink(root, "agy", agyStatus, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,5 +108,118 @@ func TestAgyRelayKeepsMarkersItDidNotWrite(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(marker); string(got) != string(foreign) {
 		t.Fatalf("marker after relay exit = %q, want the one that replaced the relay's", got)
+	}
+}
+
+// coop exec relays the terminal of agy (only with its status on) and of
+// Grok. Claude Code and Codex keep their dialog hooks, even though Codex
+// writes the status unasked.
+func TestOSC7501RelayIsForAgyAndGrokOnly(t *testing.T) {
+	on := []string{"AGY_CLI_OSC7501=on"}
+	for _, tc := range []struct {
+		name, binary string
+		env          []string
+		terminal     bool
+		want         string
+	}{
+		{"grok", "/opt/bin/grok", nil, true, harness.Grok},
+		{"grok without a terminal", "/opt/bin/grok", nil, false, ""},
+		{"agy with its status on", "/opt/bin/agy", on, true, harness.Agy},
+		{"agy without it", "/opt/bin/agy", nil, true, ""},
+		{"codex", "/opt/bin/codex", on, true, ""},
+		{"claude", "/opt/bin/claude", on, true, ""},
+		{"cursor", "/opt/bin/agent", on, true, ""},
+		{"pi", "/opt/bin/pi", on, true, ""},
+	} {
+		got := ""
+		if relay := osc7501RelayPlan(tc.binary, tc.env, tc.terminal); relay != nil {
+			got = relay.name
+		}
+		if got != tc.want {
+			t.Errorf("%s: relay = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// grokRelayWake is a wake whose doorbell the relay of a Grok seat guards.
+func grokRelayWake(t *testing.T) (*wakeHoldHarness, *osc7501Parser) {
+	t.Helper()
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	// The relay dates its marker with the real clock.
+	h.now = time.Now()
+	agentDir, err := openWakeAgentDir(h.root, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = agentDir.Close() })
+	h.cfg.dialogSource = wakeDialogSourceInDir(agentDir, harness.Grok)
+	relay := osc7501RelayPlan("/opt/bin/grok", nil, true)
+	if relay == nil {
+		t.Fatal("no relay for grok")
+	}
+	sink, err := newOSC7501Sink(h.root, "codex", *relay, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sink.Close() })
+	return h, &osc7501Parser{onState: sink.onState}
+}
+
+// Grok reports an open permission, question or sign-in prompt only as an
+// OSC 7501 blocked status. The doorbell waits while one is open and rings
+// once Grok reports working, done or idle. A child's record (with an id)
+// does not close the prompt, and the fields may come in any order. Grok's
+// output passes through unchanged.
+func TestGrokStatusHoldsTheDoorbellUntilThePromptCloses(t *testing.T) {
+	h, parser := grokRelayWake(t)
+	b64 := base64.StdEncoding.EncodeToString
+	steps := []struct {
+		name, out string
+		held      bool
+	}{
+		{"permission opens", "Run make test?\x1b]7501;state=blocked:kind=permission:app=grok-build:msg=" + b64([]byte("approve Bash: make test")) + "\x07 1. Yes", true},
+		{"answered", "\x1b]7501;state=working:app=grok-build:msg=" + b64([]byte("Responding")) + "\x1b\\", false},
+		{"question opens", "\x1b]7501;app=grok-build:kind=question:state=blocked\x07", true},
+		{"a child finishes", "\x1b]7501;state=done:id=task-1:app=grok-build\x07", true},
+		{"done", "\x1b]7501;state=done:app=grok-build\x07", false},
+		{"sign-in opens", "\x1b]7501;state=blocked:kind=auth:app=grok-build\x07", true},
+		{"idle", "\x1b]7501;state=idle:app=grok-build\x07", false},
+	}
+	waiting := false
+	for i, step := range steps {
+		if shown := string(parser.feed([]byte(step.out))); shown != step.out {
+			t.Fatalf("%s: shown %q, want Grok's output %q", step.name, shown, step.out)
+		}
+		if !waiting {
+			h.send(fmt.Sprintf("m%d", i), format.PriorityNormal)
+		}
+		h.advance(wakeDialogRecheck)
+		h.scan(h.cfg)
+		if got, want := h.rings(), map[bool]int{true: 0, false: 1}[step.held]; got != want {
+			t.Fatalf("%s: doorbells = %d, want %d", step.name, got, want)
+		}
+		if waiting = step.held; !waiting {
+			h.drain()
+		}
+	}
+}
+
+// A Grok seat whose terminal never answers the status query gets no status
+// and keeps the plain doorbell: the query and Grok's other output pass
+// through, no marker is written, and mail rings at once.
+func TestGrokWithoutTheStatusKeepsThePlainDoorbell(t *testing.T) {
+	h, parser := grokRelayWake(t)
+	out := "\x1b]7501;?\x1b\\\x1b]0;grok\x07Grok ready\r\n> "
+	if shown := string(parser.feed([]byte(out))); shown != out {
+		t.Fatalf("shown %q, want %q", shown, out)
+	}
+	marker := filepath.Join(fsq.AgentBase(h.root, "codex"), wakeDialogFileName)
+	if raw, err := os.ReadFile(marker); !os.IsNotExist(err) {
+		t.Fatalf("marker %q (%v), want none", raw, err)
+	}
+	h.send("a", format.PriorityNormal)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("doorbells = %d, want 1", got)
 	}
 }

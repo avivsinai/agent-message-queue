@@ -1060,12 +1060,14 @@ func (c *coopExecRun) execAgent() error {
 			fmt.Errorf("cleanup exact coop wake helper: %w", cleanupErr),
 		)
 	}
-	// agy's prompts show only in its terminal output, so with the status the
-	// person turned on coop exec stays as its terminal instead of exec'ing
-	// it. Only a launch whose wake owns the agent's wake keeps the marker:
-	// with --no-wake, or beside another owner's wake, the marker is not this
-	// launch's to change.
-	agyRelay := c.wakeOwned && c.managedLaunchNonce == "" && agyRelayPlan(c.binaryPath, env, term.IsTerminal(int(os.Stdin.Fd())))
+	// agy's and Grok's prompts show only in their terminal output, so coop
+	// exec stays as their terminal instead of exec'ing them. Only a launch
+	// whose wake owns the agent's wake keeps the marker: with --no-wake, or
+	// beside another owner's wake, the marker is not this launch's to change.
+	var relay *osc7501Harness
+	if c.wakeOwned && c.managedLaunchNonce == "" {
+		relay = osc7501RelayPlan(c.binaryPath, env, term.IsTerminal(int(os.Stdin.Fd())))
+	}
 	// The marker follows the final arguments, which determine the harness
 	// working directory. It changes only once this launch's wake holds the agent's wake
 	// lock, so a launch that loses the race touches no other owner's hold.
@@ -1112,7 +1114,9 @@ func (c *coopExecRun) execAgent() error {
 				// -C pins its directory, and its own -c turns the update
 				// prompt off. Clear any marker an earlier launch left.
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, launchDialogGuard(c.binaryPath))
-			case agyRelay:
+			case relay != nil && relay.name == harness.Agy:
+				// The person turned agy's status on. Grok's status depends on
+				// its terminal, so a Grok launch keeps the plain startup path.
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, harness.Agy)
 			case c.managedLaunchNonce != "":
 				return syncStartupDialogMarkerModeGated(c.root, c.agentHandle, c.binaryPath, c.agentArgs, recorded, true, gate)
@@ -1200,15 +1204,18 @@ func (c *coopExecRun) execAgent() error {
 			}
 		}
 		execErr = reexecManagedLaunchWrapper(c.root, c.agentHandle, c.managedLaunchNonce, c.binaryPath, argv, env, c.executionOptions)
-	case agyRelay:
+	case relay != nil:
 		log, _ := openCoopWakeOutput(c.root, c.agentHandle)
-		sink, sinkErr := newAgyDialogSink(c.root, c.agentHandle, log)
+		sink, sinkErr := newOSC7501Sink(c.root, c.agentHandle, *relay, log)
 		if sinkErr != nil {
-			_ = writeStderr("warning: cannot watch agy's prompts (%v); a doorbell can answer agy's permission prompt\n", sinkErr)
+			_ = writeStderr("warning: cannot watch %s's prompts (%v); a doorbell can answer %s's permission prompt\n", relay.name, sinkErr, relay.name)
 			execErr = coopExecProcess(c.binaryPath, argv, env)
 			break
 		}
-		execErr = runAgyRelay(c.binaryPath, argv, agyRelayEnv(env), sink)
+		if relay.name == harness.Agy {
+			env = agyRelayEnv(env)
+		}
+		execErr = runOSC7501Relay(c.binaryPath, argv, env, sink)
 		_ = sink.Close()
 	default:
 		if startupHeld {

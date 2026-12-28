@@ -8,9 +8,9 @@ import "strings"
 // through unchanged and changes no state.
 const osc7501MaxBody = 64 << 10
 
-// osc7501Prefix starts the body of agy's status sequence:
+// osc7501Prefix starts the body of a program status sequence, such as
 // ESC ] 7501 ; state=<idle|working|done|blocked>[:kind=<k>][:app=..][:msg=..]
-// terminated by BEL or ESC \ (agy with AGY_CLI_OSC7501=on).
+// terminated by BEL or ESC \ (agy with AGY_CLI_OSC7501=on, or Grok).
 const osc7501Prefix = "7501;"
 
 type osc7501State uint8
@@ -22,7 +22,7 @@ const (
 	osc7501BodyEsc
 )
 
-// osc7501Parser scans a terminal output stream for agy's OSC 7501 status
+// osc7501Parser scans a terminal output stream for OSC 7501 status
 // sequences. It passes every other byte through unchanged, keeps a sequence
 // split across writes, and passes each status sequence on once it is read
 // whole. Other OSC sequences pass through as soon as their body stops
@@ -104,21 +104,25 @@ func (p *osc7501Parser) finish(out []byte, bel byte) []byte {
 	}
 	body := string(p.pending[2:end])
 	rest, ok := strings.CutPrefix(body, osc7501Prefix)
-	if !ok || !strings.HasPrefix(rest, "state=") {
-		// The query (7501;?) and anything else pass through.
+	if !ok {
 		return p.flush(out)
 	}
+	// The fields are key=value pairs in any order. A record with an id is a
+	// child's, such as a subagent's: only the program's own record says
+	// whether its prompt is open. The query (7501;?) has no state.
 	var state, kind string
-	for i, field := range strings.Split(rest, ":") {
+	for field := range strings.SplitSeq(rest, ":") {
 		key, value, _ := strings.Cut(field, "=")
-		switch {
-		case i == 0:
+		switch key {
+		case "state":
 			state = value
-		case key == "kind":
+		case "kind":
 			kind = value
+		case "id":
+			return p.flush(out)
 		}
 	}
-	if p.onState != nil {
+	if state != "" && p.onState != nil {
 		p.onState(state, kind)
 	}
 	return p.flush(out)

@@ -259,13 +259,16 @@ writers:
 - `amq coop exec`, which writes a `Startup` marker before it starts the
   harness (also the `claude-native` one), removes a `Startup` marker an
   earlier launch left, and on a plain agy launch removes an agy marker;
-- the agy relay of `amq coop exec agy`, from agy's OSC 7501 status;
+- the status relay of `amq coop exec agy` and `amq coop exec grok`, from
+  the harness's OSC 7501 status;
 - the AMQ pi extension.
 
 **Invariant:** hook and relay writers are opt-in. A hook writes only once
 the person installed it (for Codex, also trusted it); a guarded coop exec
 writes a `Startup` marker only while that harness's hook is installed; the
-agy relay runs only when the person set `AGY_CLI_OSC7501=on`; the pi
+agy relay runs only when the person set `AGY_CLI_OSC7501=on`; the Grok
+relay writes only while Grok reports a prompt, which it does only when its
+terminal answers its status query or the person turned the status on; the pi
 extension only when the person installed it. An unguarded managed Codex or
 Pi launch writes a `Startup` marker only with launch-owned rollout or
 launch-local session-signal evidence. Without an evidence path no marker
