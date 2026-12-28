@@ -549,6 +549,10 @@ func TestStatusOptionalAbsentToolIsNotAnAlert(t *testing.T) {
 	if len(page.Sources) != 2 || page.Sources[1].Alert || !page.Sources[1].Muted || page.Sources[1].State != "not set up" {
 		t.Fatalf("absent optional tool presentation = %+v", page.Sources)
 	}
+	// It is no part of the source count and puts no dot on Health.
+	if page.SourcesFull != 1 || page.SourcesTotal != 1 || healthNeedsLook(m, StatusView{}) {
+		t.Fatalf("absent optional tool counts as a problem: %d of %d sources", page.SourcesFull, page.SourcesTotal)
+	}
 	if row := page.Sources[1]; strings.Contains(row.Note+row.Gap, "/private/example") {
 		t.Fatalf("absent tool exposed its home: %+v", row)
 	}
@@ -559,10 +563,23 @@ func TestStatusOptionalAbsentToolIsNotAnAlert(t *testing.T) {
 	if got := text.String(); !strings.Contains(got, "codex-goals not present") || strings.Contains(got, "codex-goals unavailable") || strings.Contains(got, "Coverage codex-goals") {
 		t.Fatalf("absent optional tool became a text read failure: %s", got)
 	}
+	text.Reset()
+	if err := WriteViewText(&text, m, "sources"); err != nil {
+		t.Fatal(err)
+	}
+	if got := text.String(); !strings.Contains(got, "codex-goals not present: ") || strings.Contains(got, "codex-goals unavailable") {
+		t.Fatalf("the sources view calls an absent optional tool unavailable: %s", got)
+	}
 	m.Sources[1].HomeAbsent = false
 	m.Sources[1].Detail = "Claude home is absent"
 	if !statusForModel(m).CoverageIncomplete || statusAbsentTool(m.Sources[1]) || !statusViewPage(&pageData{}, m).(statusPage).Sources[1].Alert {
 		t.Fatalf("legacy English detail is still deciding absence: %+v", m.Sources[1])
+	}
+	// Review of bead agent-message-queue-olnb: a source that failed had no dot
+	// on Health when no other source was read in part.
+	m.Sources[1].Partial = false
+	if !healthNeedsLook(m, StatusView{}) {
+		t.Fatalf("a failed source puts no dot on Health: %+v", m.Sources[1])
 	}
 }
 

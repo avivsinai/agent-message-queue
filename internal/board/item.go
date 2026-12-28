@@ -467,8 +467,10 @@ type Result struct {
 	// from an earlier pass or absent. A healthy partial or unavailable
 	// source is false.
 	ReadFailed bool `json:"read_failed,omitempty"`
-	// HomeAbsent records a not-installed native tool home. It is a typed
-	// fact distinct from a present unreadable home or a failed source read.
+	// HomeAbsent records a source that is not set up here: no native tool
+	// home on this machine, or nothing in this project that names the
+	// tracker. It is a typed fact distinct from a present unreadable home or
+	// a failed source read.
 	HomeAbsent bool `json:"home_absent,omitempty"`
 	Detail     string
 	Coverage   Coverage
@@ -522,7 +524,10 @@ type Env struct {
 // Source is one read-only provider of items.
 type Source interface {
 	Name() string
-	Discover(env Env) (bool, string)
+	// Discover says whether the source can be read here. When it cannot, the
+	// result gives the reason in Detail, and HomeAbsent when the source is
+	// not set up here, so nothing failed.
+	Discover(env Env) (bool, Result)
 	Read(ctx context.Context, env Env) Result
 }
 

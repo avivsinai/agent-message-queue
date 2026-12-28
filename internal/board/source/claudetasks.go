@@ -25,8 +25,8 @@ type ClaudeTasks struct {
 	Bindings map[string]board.ClaudeListBinding
 }
 
-func (ClaudeTasks) Name() string                      { return "claude-tasks" }
-func (ClaudeTasks) Discover(board.Env) (bool, string) { return true, "" }
+func (ClaudeTasks) Name() string                            { return "claude-tasks" }
+func (ClaudeTasks) Discover(board.Env) (bool, board.Result) { return true, board.Result{} }
 
 func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *claudeReadBudget) board.Result {
 	// The producer can use an injected storageV5 backend. This adapter reads

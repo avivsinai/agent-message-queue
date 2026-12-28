@@ -44,11 +44,11 @@ type AMQ struct {
 
 func (AMQ) Name() string { return "amq" }
 
-func (AMQ) Discover(env board.Env) (bool, string) {
+func (AMQ) Discover(env board.Env) (bool, board.Result) {
 	if _, err := env.LookPath("amq"); err != nil {
-		return false, "amq not on PATH"
+		return false, board.Result{Detail: "amq not on PATH"}
 	}
-	return true, ""
+	return true, board.Result{}
 }
 
 // AMQCapture is the raw output of every AMQ command one read runs.

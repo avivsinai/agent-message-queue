@@ -14,8 +14,7 @@ import (
 // Git, only the exact project directory is eligible. Other Git failures do
 // not establish scope. A listed worktree whose directory is gone is skipped.
 func projectWorktrees(ctx context.Context, env board.Env) (map[string]bool, error) {
-	out, err := env.Run.Run(ctx, env.Dir, []string{"git", "worktree", "list", "--porcelain", "-z"})
-	paths := []string{}
+	paths, err := listedWorktrees(ctx, env)
 	if err != nil {
 		if !OutsideGit(err) {
 			return nil, err
@@ -24,13 +23,7 @@ func projectWorktrees(ctx context.Context, env board.Env) (map[string]bool, erro
 		if err != nil {
 			return nil, err
 		}
-		paths = append(paths, path)
-	} else {
-		for _, field := range strings.Split(string(out), "\x00") {
-			if path, ok := strings.CutPrefix(field, "worktree "); ok {
-				paths = append(paths, path)
-			}
-		}
+		paths = []string{path}
 	}
 	worktrees := map[string]bool{}
 	for _, path := range paths {
@@ -44,6 +37,22 @@ func projectWorktrees(ctx context.Context, env board.Env) (map[string]bool, erro
 		worktrees[real] = true
 	}
 	return worktrees, nil
+}
+
+// listedWorktrees returns the project's worktrees as git lists them: the main
+// checkout, or the bare repository, is first.
+func listedWorktrees(ctx context.Context, env board.Env) ([]string, error) {
+	out, err := env.Run.Run(ctx, env.Dir, []string{"git", "worktree", "list", "--porcelain", "-z"})
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, field := range strings.Split(string(out), "\x00") {
+		if path, ok := strings.CutPrefix(field, "worktree "); ok {
+			paths = append(paths, path)
+		}
+	}
+	return paths, nil
 }
 
 // OutsideGit reports whether a git error says the directory is in no
