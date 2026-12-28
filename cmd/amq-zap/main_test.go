@@ -246,6 +246,7 @@ func TestZapUsageTextMentionsBothCommands(t *testing.T) {
 		"plan ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]",
 		"push ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]",
 		"pull ENV --from HOST",
+		"demo USER@HOST",
 		"status --root R [--tx TX]",
 		"recover --root R TX",
 		"recover --slot ENV TX",
@@ -253,6 +254,18 @@ func TestZapUsageTextMentionsBothCommands(t *testing.T) {
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("usage text lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestDemoHelpAndTargetValidation(t *testing.T) {
+	code, text := runPrinted(t, "demo", "--help")
+	if code != 0 || !strings.Contains(text, "usage: amq-zap demo USER@HOST") {
+		t.Fatalf("demo --help: exit %d: %s", code, text)
+	}
+	for _, target := range []string{"", "host", "@host", "user@", "-oProxyCommand=bad", "user@host extra"} {
+		if code := run([]string{"demo", target}); code != 2 {
+			t.Errorf("demo target %q: exit %d, want usage", target, code)
 		}
 	}
 }

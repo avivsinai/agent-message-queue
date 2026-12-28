@@ -1,5 +1,33 @@
 # amq-zap
 
+## Prove a move with a disposable project
+
+```sh
+amq-zap demo USER@HOST
+```
+
+The demo needs Git and the same AMQ release on both computers, plus an SSH
+login that works without a password prompt. It refuses an SSH destination with
+options or extra arguments. Use an SSH host whose key is already in
+`known_hosts`; the command uses `StrictHostKeyChecking=yes`.
+
+The command generates a new name and creates a small project only under
+`~/amq-zap-demo/NAME` on each computer. It refuses if that generated path
+already exists. It never opens or changes an existing project. The person
+compares the second computer's independently read AMQ fingerprint with the
+pairing prompt and answers `y` only when they match.
+
+The demo moves the project with an uncommitted edit, an untracked file and an
+unread question; answers that question on the second computer; changes the
+closed original and requires `PARKED_DIVERGED`; restores the closed copy and
+pulls the project back. It verifies both edits, the exact threaded answer and
+the open/closed state on both computers. It then removes the generated
+projects, queues, pairings, slots, bundles and worktrees on both computers.
+
+A successful run ends in `PASS`. A failure prints `FAIL`, the failed step and
+the next action. Cleanup is best-effort after a failure; a cleanup error is
+reported separately.
+
 ## Move a project to another host
 
 Host A owns the project and can reach host B over SSH. A runs both
