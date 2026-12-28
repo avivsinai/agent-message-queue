@@ -72,7 +72,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 	wakeDisabled := !exited && ticket.Execution != nil && ticket.Execution.WakeMode == "disabled"
 	if wakeDisabled {
 		if observation.Exists || observation.Status != wakeLockMissing {
-			return "", fmt.Errorf("unexpected wake lock while wake is disabled; inspect amq wake check --me %s", handle)
+			return "", fmt.Errorf("unexpected wake lock while wake is disabled; inspect %s", wakeInspectRemedy(root, handle))
 		}
 		wake = "disabled"
 	} else {
@@ -82,7 +82,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 			owner = lock.ResumeOwner
 		}
 		if owner == nil || wakelock.ValidateAuthoritativeOwner(*owner) != nil || owner.PID != exec.PID || owner.ProcessStart != exec.ProcessStart || launch.CompareBootID(owner.BootID, exec.BootID) != launch.BootIDMatch || lock.Agent != handle || lock.Generation == "" {
-			return "", fmt.Errorf("wake owner does not match the recorded exec; inspect amq wake check --me %s", handle)
+			return "", fmt.Errorf("wake owner does not match the recorded exec; inspect %s", wakeInspectRemedy(root, handle))
 		}
 		// Linux wake locks lack a PID namespace. A live process tree can prove
 		// ownership there, but that evidence disappears when the exec exits.
@@ -91,7 +91,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 			if runtime.GOOS == "darwin" && wakeLockStaleFromProcessExamination(observation) {
 				return "", nil
 			}
-			return "", fmt.Errorf("previous wake is %s; inspect amq wake check --me %s", observation.Status, handle)
+			return "", fmt.Errorf("previous wake is %s; inspect %s", observation.Status, wakeInspectRemedy(root, handle))
 		}
 		if observation.Status != wakeLockValid || !observation.IdentityConfirmed || !observation.Process.Running {
 			return "", fmt.Errorf("matching wake is not live")
@@ -172,7 +172,7 @@ func checkDefaultTmuxExitedRuntime(ticket launch.ExecutionTicket) (string, error
 	if runtime.GOOS == "darwin" && wakeLockStaleFromProcessExamination(observation) {
 		return "", nil
 	}
-	return "", fmt.Errorf("previous wake is %s; inspect amq wake check --me %s", observation.Status, ticket.Handle)
+	return "", fmt.Errorf("previous wake is %s; inspect %s", observation.Status, wakeInspectRemedy(ticket.SessionRoot, ticket.Handle))
 }
 
 const (

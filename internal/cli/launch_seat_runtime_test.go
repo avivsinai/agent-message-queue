@@ -5,6 +5,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -107,5 +108,28 @@ func TestRetainedCodexNeighborKeepsItsBoundWake(t *testing.T) {
 	ticket.TmuxPane.Exec.PID++
 	if _, err := checkManagedSeatRuntime(ticket, launch.SeatLiveNeighbor, root); err == nil {
 		t.Fatal("accepted a wake owned by a different exec")
+	}
+}
+
+// Regression (agent-message-queue-ro4j): the refusal of a seat replacement
+// named a wake check without the session root, so in the project folder it read
+// the base mailbox and reported the leftover lock as missing.
+func TestExitedSeatRefusalNamesSessionRootInWakeCheck(t *testing.T) {
+	root := filepath.Join(secureTempDirForTest(t), "o'brien team")
+	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := validWakeResumeLockForTest()
+	lock.Agent, lock.Root = "coder", canonicalWakeRoot(root)
+	writeWakeLockForTest(t, root, lock.Agent, lock)
+	ticket := launch.ExecutionTicket{SessionRoot: root, Handle: lock.Agent, TmuxPane: &launch.TmuxSeatProcess{Exec: holder}}
+	_, err = checkFreshSeatRuntime(ticket, launch.SeatExited, root)
+	want := "wake owner does not match the recorded exec; inspect amq wake check --root " + shellQuoteArg(root) + " --me coder"
+	if err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("refusal = %v, want %q", err, want)
 	}
 }

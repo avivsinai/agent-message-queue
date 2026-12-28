@@ -249,7 +249,7 @@ func checkCloseRuntime(root *fsq.DeliveryRoot, targets []launch.LayoutCloseTarge
 		if !wake.Exists && wake.Status == wakeLockMissing || wakeLockStaleFromProcessExamination(wake) {
 			continue
 		}
-		return t.Handle, "wake_active_or_unverified", fmt.Errorf("inspect amq wake check --me %s: wake is %s", t.Handle, wake.Status)
+		return t.Handle, "wake_active_or_unverified", fmt.Errorf("wake is %s; inspect %s", wake.Status, wakeInspectRemedy(root.Base(), t.Handle))
 	}
 	// A managed exec can outlive its terminal. Match records by the pinned
 	// queue identity so another session with the same handle cannot interfere.

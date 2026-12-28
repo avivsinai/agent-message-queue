@@ -577,7 +577,7 @@ func checkSeatReplaceCaller(root *fsq.DeliveryRoot, _ []string) (string, error) 
 func checkSeatReplaceTargetVacant(root *fsq.DeliveryRoot, targetHandle string) (string, error) {
 	wake := inspectWakeLock(root.Base(), targetHandle)
 	if (wake.Exists || wake.Status != wakeLockMissing) && !wakeLockStaleFromProcessExamination(wake) {
-		return "wake_active_or_unverified", fmt.Errorf("inspect amq wake check --me %s: wake is %s (or pass --stop to retire a leftover wake)", targetHandle, wake.Status)
+		return "wake_active_or_unverified", fmt.Errorf("wake is %s; pass --stop to retire a leftover wake, or inspect %s", wake.Status, wakeInspectRemedy(root.Base(), targetHandle))
 	}
 	entries, err := harnessidentity.ExecList()
 	if err != nil {
