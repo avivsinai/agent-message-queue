@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
@@ -365,16 +364,24 @@ func printAuthorityBlock(lines []string) error {
 	return nil
 }
 
-// launchPlace says where a launch opened its new layout. Seats added to a
-// layout that keeps live seats open in that layout, so they get no place.
+// launchPlace says where a launch opened its new layout. Seats that joined
+// a layout that was already open open in that layout, so they get no place.
+// The words follow what each backend opens: Rex opens a tab, and cmux opens
+// a workspace that does not take the focus.
 func launchPlace(result launch.ReconcileResult) string {
-	if result.Outcome != launch.OutcomeCreated || slices.ContainsFunc(result.Seats, func(seat launch.SeatDisposition) bool { return seat.Decision == launch.SeatKept }) {
+	if result.Outcome != launch.OutcomeCreated || result.Joined {
 		return ""
 	}
 	switch result.Placement.Effective.Target {
 	case launch.PlacementTargetNewWindow:
+		if result.Backend == launch.LauncherRex {
+			return " in a new tab"
+		}
 		return " in a new window"
 	case launch.PlacementTargetCurrentWindow:
+		if result.Backend == launch.LauncherCMux {
+			return " in a new cmux workspace"
+		}
 		return " in the current window"
 	case launch.PlacementTargetSession:
 		return " in a new " + result.Backend + " session"

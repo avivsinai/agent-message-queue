@@ -24,7 +24,7 @@ func runningRexLayoutAt(t *testing.T, beside bool) (*fakeRex, ReconcileRequest, 
 	if beside {
 		request.Placement = &Placement{Target: PlacementTargetCurrentWindow, Layout: PlacementLayoutColumns, LauncherPane: fake.sessions[0].Windows[0].Panes[0].ID}
 	}
-	if result, err := Reconcile(request); err != nil || result.Outcome != OutcomeCreated {
+	if result, err := Reconcile(request); err != nil || result.Outcome != OutcomeCreated || result.Joined {
 		t.Fatalf("launch = %+v, %v", result, err)
 	}
 	binding, err := LoadBinding(request.Root)
@@ -75,7 +75,7 @@ func TestRexLaunchOpensNewlyDeclaredSeatInRunningLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := Reconcile(request)
-	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated {
+	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated || !result.Joined {
 		t.Fatalf("join = %+v, %v", result, err)
 	}
 	requireTesterJoined(t, fake.launched(), request, before)
@@ -99,7 +99,9 @@ func TestRexJoinRetryAfterCrashOpensNoSecondPane(t *testing.T) {
 		t.Fatal("the join was not interrupted")
 	}
 	request.CrashHook = nil
-	if result, err := Reconcile(request); err != nil || result.AggregateCode != 0 {
+	// The retry of a join reported no join, so amq launch said that the seat
+	// opened in a new tab, although it joined the tab that was already open.
+	if result, err := Reconcile(request); err != nil || result.AggregateCode != 0 || !result.Joined {
 		t.Fatalf("retry = %+v, %v", result, err)
 	}
 	requireTesterJoined(t, fake.launched(), request, before)

@@ -208,6 +208,9 @@ type ReconcileResult struct {
 	ExecutionReport *ExecutionReport `json:"-"`
 	// Restart is set when the backend proved that the program of a seat ended.
 	Restart *SeatRestart `json:"-"`
+	// Joined is set when the launch added seats to a layout that was already
+	// open, also on the retry of such a join after a crash.
+	Joined bool `json:"-"`
 	// Remedy carries an operator command on an action-required outcome.
 	// Reason stays the stable machine code.
 	Remedy string `json:"remedy,omitempty"`
@@ -1145,6 +1148,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.Placement = resolvedPlacement
 	}
 	result.Outcome, result.Commands = create.Outcome, create.Commands
+	result.Joined = joinBinding != nil
 	if create.Outcome == OutcomeUnsupported {
 		reason := create.Reason
 		if reason == "" {
