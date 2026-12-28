@@ -1,0 +1,199 @@
+# amq-link
+
+`amq-link` is an optional companion that carries exchanges between two paired
+AMQ hosts. An exchange is one two-way byte stream between a local adapter on
+one host and a local adapter on the other. The companion connects the hosts
+directly, or through a private relay that you run, and encrypts from host to
+host in both cases.
+
+It moves opaque bytes. It opens no queue, loads no AMQ bridge key, chooses no
+recipient, and starts no program. Messages stay signed and checked by the
+[bridge protocol](../../docs/adr-bridge-protocol.md) inside the exchange.
+No other AMQ program needs it or starts it, and SSH dials work without it.
+
+Install the `amq-link_*_{linux,darwin}_{amd64,arm64}.tar.gz` release asset; see
+[companion binaries](../../INSTALL.md#companion-binaries). No package manager
+carries it, and `amq upgrade --all` does not replace it. On other systems it
+builds, and each command refuses to run.
+
+## Set up a member
+
+Each user of each host runs one companion, which keeps everything in
+`~/.amq/link/`. The directory has mode `0700` and belongs to the user. Each file
+has mode `0600` and is not a symlink. Anything else is refused.
+
+1. Create the transport identity and give its public ID to the other operator
+   over a channel that you trust:
+
+   ```sh
+   amq-link identity --new
+   ```
+
+   The key names the host on the link and signs no message. `identity.pem` is
+   an Ed25519 key in PKCS #8 PEM form, so you can also supply your own. The
+   companion never replaces a missing or refused key: a new key is a new host
+   to every peer.
+
+2. Write `link.json`:
+
+   ```json
+   {
+     "version": 1,
+     "listen": ["192.0.2.10:4710"],
+     "direct": {"12D3KooW...peer": ["peer.example.com:4710"]},
+     "relay": {
+       "url": "wss://relay.example.com",
+       "tls_name": "relay.example.com",
+       "peer": "12D3KooW...relay",
+       "ca_file": "relay-ca.pem"
+     },
+     "relay_only": false
+   }
+   ```
+
+   | Field | Meaning |
+   | --- | --- |
+   | `listen` | Up to 4 IP addresses with a port for direct connections. Empty means none. |
+   | `direct` | Up to 4 `host:port` addresses for each peer ID. |
+   | `relay` | The one relay. Its certificate must carry `tls_name`, and its transport key must be `peer`. `ca_file` is a file in the same directory and replaces the system's certificate authorities. |
+   | `relay_only` | No listener and no direct dial. Needs a relay, and refuses `listen` and `direct`. |
+
+3. Write `bindings.json`, which says who may use which service. A peer without
+   an entry cannot connect:
+
+   ```json
+   {
+     "version": 1,
+     "pairs": [{
+       "peer": "12D3KooW...peer",
+       "host": "buildbox",
+       "root": "/srv/project/.agent-mail",
+       "root_id": "v1:linux:fd01:2a4c",
+       "pairing": "<SHA-256 of the pairing record, 64 hex digits>",
+       "scope": "project",
+       "services": ["mail", "zap", "who"],
+       "slot": {"name": "main", "incarnation": "1"}
+     }]
+   }
+   ```
+
+   `services` lists what this pair may use, and `slot` belongs to `zap`. The
+   companion never opens `root`: it passes a digest of the entry to the local
+   adapter, which compares the root, its identity, the pairing and the scope
+   with its own state. A changed field is another binding.
+
+4. Run `amq-link up` below a service manager. It logs one line for each
+   exchange with the service, the peer, the path, the times and the reason for
+   its end, and no payload.
+
+Replace a file by writing a new one and renaming it. The companion follows
+`link.json`, `bindings.json` and `ca_file` within a second. A malformed edit of a
+trusted file keeps the last good value. A missing file, or one that others can
+use, withdraws what depends on it until it is good again: without `link.json` or
+`bindings.json` nothing is allowed, and without `ca_file` the relay is not used.
+An exchange whose binding or path is no longer allowed ends at once. An edit of
+the relay setting or of `ca_file` ends the open exchanges through the relay, also
+when the same relay stays allowed. A new exchange works at once. The identity
+applies at the next start.
+
+## How an exchange finds its path
+
+Direct addresses start first and at the same time. The relay follows after
+250 ms, or as soon as every direct address has failed. The first authenticated
+connection wins, and the others are closed before the service opens. All of
+this, with both local adapters, has to fit in five seconds.
+
+Each exchange has its own connection, so one that fails or stalls does not
+touch another. An exchange never moves to another path: when its connection is
+lost, both adapters see a failure and the adapter decides about a new one. A
+clean end of file means that the other side has sent everything. It does not
+say that the other side has used what you sent, so the adapters confirm that
+themselves.
+
+The companion has no discovery, no hole punching and no port mapping, and it
+never tells a peer or the relay an address. A relay sees the address that a
+member connects from. A relay-only member shows a peer nothing but the relay.
+
+The connection to the relay honours `HTTPS_PROXY` and `NO_PROXY` from the
+environment of the companion. The log names the proxy's refusal.
+
+A companion that loses its relay tries again after 1 s, and then in longer steps
+of up to 60 s, or at once when it opens an exchange itself. Until its next try no
+other member can reach it through the relay.
+
+| Limit of one companion | Value |
+| --- | --- |
+| Opening | 5 s |
+| Open exchanges | 32, and 8 with one peer |
+| Unread data of one direction of one exchange | 4 MiB |
+| Pairs | 256 |
+
+## Run a relay
+
+A relay is a server that members connect to over TLS on one port. It forwards
+encrypted circuits between the listed members and cannot read them.
+
+```sh
+amq-link identity --new --file /etc/amq-link/identity.pem
+amq-link relay --config /etc/amq-link/relay.json
+```
+
+```json
+{
+  "version": 1,
+  "identity": "identity.pem",
+  "certificate": "cert.pem",
+  "key": "key.pem",
+  "listen": "0.0.0.0:443",
+  "members": ["12D3KooW...a", "12D3KooW...b"],
+  "limits": {"circuit_bytes": 4294967296}
+}
+```
+
+The files lie beside `relay.json` in a directory of mode `0700` that belongs to
+the relay's user. `relay.json`, the identity and the certificate key have mode
+`0600`. None is a symlink, so copy a renewed certificate instead of linking to
+it.
+
+Run the relay as an operating system account of its own. It needs no AMQ
+installation, no home directory and no member key, and it reads only the files
+above. Never run it as a user who holds a member identity, an AMQ queue or the
+tokens of another service on that server.
+
+| Limit | Default | Meaning |
+| --- | --- | --- |
+| `reservation_seconds` | 3600 | Life of a member's reservation; the member renews it at half time. |
+| `reservations`, `reservations_per_ip` | 128, 32 | Members that can be reachable at one time. |
+| `circuits`, `circuits_per_member` | 64, 16 | Open circuits of all members, and of one member as the caller or the called one. |
+| `circuit_seconds` | 3600 | Longest life of one circuit. |
+| `circuit_bytes` | 4 GiB | Most bytes in each direction of one circuit, encryption included. |
+| `memory_bytes` | 512 MiB | Memory for all buffers. |
+
+A circuit that reaches a limit is cut without a warning, and both adapters see
+a lost connection, never a clean end. Set `circuit_bytes` and `circuit_seconds`
+above your largest transfer.
+
+A circuit counts for the called member before that member accepts it. Listed
+members can therefore use up each other's circuits, even without a binding
+between them. List only members that you trust to share the relay.
+
+The relay follows its configuration and its certificate within a second. A
+removed member loses its connection and its circuits. A malformed edit of a
+trusted file keeps the last good value. While the configuration, the certificate
+or its key is missing or untrusted, the relay serves nobody and cuts every
+circuit. So renew a certificate by writing the new files under other names in the
+same directory and renaming them over the old ones. A changed listen address
+or limit restarts the server inside the process, which cuts every circuit. The
+identity applies at the next start.
+
+## For adapter authors
+
+The local side is `internal/bridge/linkipc`. An adapter finds a binding with
+`ReadPrivate`, `ParseBindings` and `Table.Find`, or keeps a `Registry` that
+revokes its grants. `DialCompanion` opens an exchange with a peer.
+`ListenService` receives the exchanges of one service, and `Pending.Open` gives
+the adapter the binding ID before the first byte. Both return a `net.Conn` with
+`CloseWrite` and `Reset`. Only an end of file is a complete exchange.
+
+The sockets are `~/.amq/link/{link,mail,zap,who}.sock`. Both ends check that the
+other runs as the same user.

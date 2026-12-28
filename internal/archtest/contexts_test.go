@@ -79,7 +79,7 @@ var boundedContexts = []boundedContext{
 	},
 	{
 		name:      "Host bridge",
-		programs:  `cmd/amq-bridge`,
+		programs:  `cmd/amq-bridge cmd/amq-link`,
 		published: `internal/bridge internal/bridge/linkipc internal/bridge/xferv3 internal/commanddial`,
 		private:   `internal/bridge/xferv3/internal/canon`,
 	},

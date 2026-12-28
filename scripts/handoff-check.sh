@@ -38,6 +38,20 @@ $package
 $package"
 }
 
+# go_package runs one go subcommand on a package from the module that owns it.
+# The root module does not reach a package of a nested module.
+go_package() {
+  local verb="$1" package="$2" module="$2"
+  while [[ "$module" != "." && ! -f "$module/go.mod" ]]; do
+    module="${module%/*}"
+  done
+  if [[ "$module" == "." ]]; then
+    go "$verb" "$package"
+  else
+    go -C "$module" "$verb" ".${package#"$module"}"
+  fi
+}
+
 # Deleted and renamed-away paths select their directory only when Go files
 # survive there. Each enumeration writes to the listing with its own status;
 # a failed Git command cannot turn into a false empty package set.
@@ -95,7 +109,7 @@ if [[ -n "$packages" ]]; then
     echo "handoff-check: GOOS=$goos go vet"
     while IFS= read -r package; do
       [[ -n "$package" ]] || continue
-      GOOS="$goos" go vet "$package"
+      GOOS="$goos" go_package vet "$package"
     done <<<"$packages"
   done
 
@@ -111,7 +125,7 @@ if [[ -n "$packages" ]]; then
     unset CLAUDE_CONFIG_DIR CODEX_HOME
     while IFS= read -r package; do
       [[ -n "$package" ]] || continue
-      HOME="$scratch" USERPROFILE="$scratch" go test "$package"
+      HOME="$scratch" USERPROFILE="$scratch" go_package test "$package"
     done <<<"$packages"
   )
 else
