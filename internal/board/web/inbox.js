@@ -528,6 +528,7 @@
       var row = button.closest("[data-question]");
       if (!row || button.disabled || row.dataset.delivery || stale(row)) { return; }
       var payload = {action: "answer", item: row.dataset.question};
+      if (row.dataset.oneWay === "true") { payload.expect = row.dataset.questionDigest || ""; }
       var permissionWrite = button.dataset.permlearnWrite === "true";
       if (row.dataset.permlearn === "true") { payload.action = permissionWrite ? "permlearn.write" : "permlearn.block"; }
       if (payload.action === "permlearn.block" && row.dataset.permlearnConfirm !== button.dataset.option) {

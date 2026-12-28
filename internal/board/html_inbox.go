@@ -147,14 +147,15 @@ type pageOwnerMessage struct {
 }
 
 type pageInboxItem struct {
-	QuestionKey, GateKey, CheckThread string
-	DialogKey, DialogDigest           string
-	DialogTool, DialogText            string
-	DialogPermission, DialogFreeText  bool
-	GateExternal, PermissionLearning  bool
-	ID, Prefix, Title, Summary        string
-	Body                              string
-	BodyCut, BodyLong                 bool
+	QuestionKey, QuestionDigest      string
+	GateKey, CheckThread             string
+	DialogKey, DialogDigest          string
+	DialogTool, DialogText           string
+	DialogPermission, DialogFreeText bool
+	GateExternal, PermissionLearning bool
+	ID, Prefix, Title, Summary       string
+	Body                             string
+	BodyCut, BodyLong                bool
 	// ReadButton copies the command that reads the whole message; the
 	// page offers it only for a body the board cut.
 	ReadButton                                 *pageButton
@@ -367,11 +368,11 @@ func inboxTeamKey(session string) string { return clean(session) }
 func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) pageInbox {
 	now := m.GeneratedAt
 	inbox := m.Inbox
-	inbox.Items = pageOwnerItems(&m, inbox.Items)
+	inbox.Items = pageOwnerItems(&m, bindDisplayedQuestionDigests(inbox.Items))
 	inbox.messages = pageOwnerMessages(&m, inbox.messages)
 	if inbox.Older != nil {
 		older := *inbox.Older
-		older.Owner = pageOwnerItems(&m, older.Owner)
+		older.Owner = pageOwnerItems(&m, bindDisplayedQuestionDigests(older.Owner))
 		inbox.Older = &older
 	}
 	p := buildInboxPage(inbox, now)
@@ -570,6 +571,9 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	if it.question != nil && it.Read != nil && !it.signoffUnavailable {
 		pi.QuestionKey = it.ID
 		pi.CheckThread = it.Read.Command
+		if it.Door == DoorOneWay {
+			pi.QuestionDigest = it.displayedDigest
+		}
 	}
 	if it.question != nil && it.question.IsReview() {
 		pi.ReviewOptions = []pageOption{
