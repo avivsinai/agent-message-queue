@@ -451,9 +451,11 @@ mutation.
 The team request leaves the placement target to the launcher, as the team
 declaration does, so every managed launcher can start a team with the `main`
 layout. tmux starts a detached session. Ghostty and Rex open one new window
-with the lead on top and the coders below; Rex works only inside a Rex pane,
-and there a team with a consultant opens with columns. Cmux opens a new
-workspace with columns. A Ghostty team ends when Ghostty quits; a tmux team
+with the lead on top and the consultant and coders below, because the team
+request carries the consultant as an ordinary participant. Rex works only
+inside a Rex pane, and only a later `amq launch` of the team declaration opens
+a Rex team with a consultant in columns. Cmux opens a new workspace with
+columns. A Ghostty team ends when Ghostty quits; a tmux team
 keeps running.
 
 A schema-2 team
@@ -483,11 +485,15 @@ subject also stops the existing choice before Apply. Only a real
 stale, rebind, capability, or other native launch decision adds a second
 confirmation, with the required action ID and its allowed choices.
 
-A team launch interrupted on an older AMQ, which asked every launcher for a
-tmux session, stops on resume with `launch_journal_context_mismatch`. Inspect
-its journal with `amq cleanup --launch-journal --root <session root> --dry-run`,
-then run the same command without `--dry-run` to remove it. Cleanup asks first
-and leaves any half-started window or session as it is.
+A team launch that was interrupted during Apply does not resume.
+`amq team new --action-id <id>` refuses and prints how to start again: exit
+each agent of the session, run `amq launch close --session <team> --stop` and
+`amq session remove <team>`, then run the same `amq team new` command with
+`--name <team>`. If the close or a later `amq launch` reports a recovery
+journal (`launch_journal_context_mismatch`), inspect it with
+`amq cleanup --launch-journal --root <session root> --dry-run`, then run it
+again without `--dry-run`. Cleanup asks first and leaves any half-started
+window or session as it is; close that one by hand.
 
 After committed launch, the owner handle `user` sends Mission once directly
 to `<team>-lead` in the authenticated child session created by that action,

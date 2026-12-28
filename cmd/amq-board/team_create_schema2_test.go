@@ -377,25 +377,6 @@ var teamPlacementWant = map[string]internallaunch.Placement{
 	internallaunch.LauncherRex:     {Target: internallaunch.PlacementTargetNewWindow, Layout: internallaunch.PlacementLayoutMain},
 }
 
-func TestTeamPrepareRequestPlacesOnEveryManagedLauncher(t *testing.T) {
-	// Team creation asked every launcher for a tmux session, so
-	// `amq team new --launcher ghostty` (and cmux and rex) stopped at the
-	// preview with placement_unsupported.
-	for _, c := range teamPlacementCases(t) {
-		launcher, placement, want := c.launcher, c.request.Placement, teamPlacementWant[c.launcher]
-		if placement == nil {
-			t.Fatalf("%s request has no placement", launcher)
-		}
-		// Prepare resolves the request through launchapi.toInternalPlacement,
-		// which is unexported, so the public fields are copied here by hand.
-		resolved, err := internallaunch.ResolvePlacement(launcher, &internallaunch.Placement{Target: string(placement.Target),
-			Layout: string(placement.Layout), StaggerMS: placement.StaggerMS, LauncherPane: placement.LauncherPane})
-		if err != nil || !resolved.Supported || resolved.Effective.Target != want.Target || resolved.Effective.Layout != want.Layout {
-			t.Errorf("%s: requested %+v resolves to %+v (reason %q, err %v), want supported %+v", launcher, *placement, resolved.Effective, resolved.ReasonCode, err, want)
-		}
-	}
-}
-
 func TestTeamPrepareRequestPlacesLikeTheTeamDeclaration(t *testing.T) {
 	// The create request pinned target "session" while the team declaration
 	// leaves the target to the launcher, so team creation and a later
@@ -413,6 +394,10 @@ func TestTeamPrepareRequestPlacesLikeTheTeamDeclaration(t *testing.T) {
 }
 
 func TestTeamPreparePreviewPlacesOnEveryManagedLauncher(t *testing.T) {
+	// Team creation asked every launcher for a tmux session, so
+	// `amq team new --launcher ghostty` (and cmux and rex) stopped at the
+	// preview with placement_unsupported.
+	//
 	// The real launch Prepare resolves the team placement for each managed
 	// launcher. Each launcher program is a fake that starts nothing, so no
 	// terminal or Ghostty window can open; Prepare still resolves the
