@@ -38,6 +38,11 @@ func checkClaudeDialogHook() (doctorCheck, bool) {
 	return doctorCheck{}, false
 }
 
+// checkTmuxNotices has nothing to report where amq wake cannot run.
+func checkTmuxNotices(string, []string) (doctorCheck, bool) {
+	return doctorCheck{}, false
+}
+
 // checkCodexDialogHook has nothing to report where amq wake cannot run.
 func checkCodexDialogHook() (doctorCheck, bool) {
 	return doctorCheck{}, false
