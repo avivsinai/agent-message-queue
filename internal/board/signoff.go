@@ -27,7 +27,6 @@ import (
 
 const (
 	signoffLifetime = 60 * time.Second
-	signoffUndoHold = 15 * time.Second
 	signoffMaxLive  = 16
 
 	// SignoffIPv4OnlyReason is the shared card, route, and registration refusal
@@ -149,14 +148,10 @@ func DialogAnswerBinding(q AnswerRequest, selected InboxDialog, toolDigest, cred
 }
 
 type signoffEntry struct {
-	digest     string
-	challenge  []byte
-	issuedAt   time.Time
-	consumedAt time.Time
-	verifiedAt time.Time
-	key        passkey.Key
-	credential string
-	approval   *passkey.BoardSignoff
+	digest    string
+	challenge []byte
+	issuedAt  time.Time
+	key       passkey.Key
 }
 
 type signoffState struct {
@@ -362,9 +357,13 @@ func (l *Live) signoffAuthorized(w http.ResponseWriter, r *http.Request, host st
 }
 
 func writeSignoffError(w http.ResponseWriter, status int, reason string) {
+	writeSignoffResult(w, status, AnswerResult{Reason: reason})
+}
+
+func writeSignoffResult(w http.ResponseWriter, status int, result AnswerResult) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(AnswerResult{Reason: reason})
+	_ = json.NewEncoder(w).Encode(result)
 }
 
 func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest, credentialID string) (DialogSignoffBinding, error) {
@@ -389,6 +388,9 @@ func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest, credentialID 
 		return DialogSignoffBinding{}, err
 	}
 	if !oneWay {
+		if _, _, err := q.Select(model.Inbox); errors.Is(err, ErrQuestionClosed) {
+			return DialogSignoffBinding{}, err
+		}
 		return DialogSignoffBinding{}, errors.New("this answer is not a one-way door")
 	}
 	return DialogSignoffBinding{Digest: digest}, nil
@@ -434,7 +436,7 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, ho
 	if l.signoff.entries == nil {
 		l.signoff.entries = map[string]signoffEntry{}
 	}
-	l.signoff.entries[nonce] = signoffEntry{digest: binding.Digest, challenge: challenge, issuedAt: now, key: key, credential: key.CredentialID}
+	l.signoff.entries[nonce] = signoffEntry{digest: binding.Digest, challenge: challenge, issuedAt: now, key: key}
 	// Public, non-secret WebAuthn inputs. Assertions and signatures never
 	// enter the journal, model, or challenge response.
 	_ = json.NewEncoder(w).Encode(map[string]string{
@@ -443,171 +445,52 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, ho
 	})
 }
 
-func signoffEntryExpiry(entry signoffEntry) time.Time {
-	since := entry.issuedAt
-	if !entry.consumedAt.IsZero() {
-		since = entry.consumedAt
-	}
-	if !entry.verifiedAt.IsZero() {
-		since = entry.verifiedAt
-	}
-	return since.Add(signoffLifetime)
-}
-
 func (l *Live) sweepSignoff(now time.Time) {
 	for nonce, entry := range l.signoff.entries {
-		if !now.Before(signoffEntryExpiry(entry)) {
+		if !now.Before(entry.issuedAt.Add(signoffLifetime)) {
 			delete(l.signoff.entries, nonce)
 		}
 	}
 }
 
-// beginSignoffVerification consumes the nonce before assertion verification.
-// A verified entry remains only to finish its server-enforced Undo hold.
-func (l *Live) beginSignoffVerification(nonce, digest string, now time.Time) (signoffEntry, error) {
+// takeSignoff consumes a nonce: only the first signed POST gets its entry.
+func (l *Live) takeSignoff(nonce string) (signoffEntry, bool) {
 	l.signoffMu.Lock()
 	defer l.signoffMu.Unlock()
 	entry, ok := l.signoff.entries[nonce]
-	if !ok || !entry.consumedAt.IsZero() {
-		return signoffEntry{}, errors.New("passkey challenge is unknown or already used")
-	}
+	delete(l.signoff.entries, nonce)
+	return entry, ok
+}
+
+// verifySignoff checks the assertion of a consumed challenge. A dialog answer
+// also returns its approval proof.
+func verifySignoff(wire signoffWire, entry signoffEntry, binding DialogSignoffBinding, originOK func(string) bool, now time.Time) (*passkey.BoardSignoff, error) {
 	if !now.Before(entry.issuedAt.Add(signoffLifetime)) {
-		delete(l.signoff.entries, nonce)
-		return signoffEntry{}, errors.New("passkey challenge expired")
+		return nil, errors.New("passkey challenge expired")
 	}
-	entry.consumedAt = now
-	l.signoff.entries[nonce] = entry
-	if subtle.ConstantTimeCompare([]byte(entry.digest), []byte(digest)) != 1 {
-		delete(l.signoff.entries, nonce)
-		return signoffEntry{}, errors.New("the one-way answer changed after the challenge")
+	if subtle.ConstantTimeCompare([]byte(entry.digest), []byte(binding.Digest)) != 1 {
+		return nil, errors.New("the one-way answer changed after the challenge")
 	}
-	return entry, nil
-}
-
-func (l *Live) dropSignoff(nonce string) {
-	l.signoffMu.Lock()
-	delete(l.signoff.entries, nonce)
-	l.signoffMu.Unlock()
-}
-
-func (l *Live) markSignoffVerified(nonce string, now time.Time, approval *passkey.BoardSignoff) error {
-	l.signoffMu.Lock()
-	defer l.signoffMu.Unlock()
-	entry, ok := l.signoff.entries[nonce]
-	if !ok || entry.consumedAt.IsZero() || !entry.verifiedAt.IsZero() {
-		return errors.New("passkey challenge is unknown or already used")
+	if wire.CredentialID != entry.key.CredentialID {
+		return nil, errors.New("the assertion used a different credential")
 	}
-	entry.verifiedAt = now
-	entry.approval = approval
-	l.signoff.entries[nonce] = entry
-	return nil
-}
-
-func (l *Live) completeSignoff(nonce, digest string, now time.Time) (signoffEntry, error) {
-	l.signoffMu.Lock()
-	defer l.signoffMu.Unlock()
-	entry, ok := l.signoff.entries[nonce]
-	if !ok || entry.consumedAt.IsZero() {
-		return signoffEntry{}, errors.New("passkey challenge is unknown or already used")
-	}
-	if entry.verifiedAt.IsZero() {
-		return signoffEntry{}, errors.New("passkey assertion is not verified")
-	}
-	if subtle.ConstantTimeCompare([]byte(entry.digest), []byte(digest)) != 1 {
-		return signoffEntry{}, errors.New("the one-way answer changed after the challenge")
-	}
-	if now.Before(entry.verifiedAt.Add(signoffUndoHold)) {
-		return signoffEntry{}, errors.New("the 15-second Undo hold is still active")
-	}
-	if !now.Before(signoffEntryExpiry(entry)) {
-		delete(l.signoff.entries, nonce)
-		return signoffEntry{}, errors.New("passkey challenge expired")
-	}
-	delete(l.signoff.entries, nonce)
-	return entry, nil
-}
-
-func (l *Live) handleSignoffVerify(w http.ResponseWriter, r *http.Request, host string) {
-	if r.Method != http.MethodPost || !l.signoffAuthorized(w, r, host) {
-		if r.Method != http.MethodPost {
-			writeSignoffError(w, http.StatusMethodNotAllowed, "use POST")
-		}
-		return
-	}
-	wire, refused := decodeSignoff(w, r, "invalid signed answer")
-	if refused == "" && (wire.Nonce == "" || wire.CredentialID == "") {
-		refused = "invalid signed answer"
-	}
-	if refused != "" {
-		writeSignoffError(w, http.StatusBadRequest, refused)
-		return
-	}
-	key, refused := l.signoffKey(r.Context())
-	if refused != "" {
-		writeSignoffError(w, http.StatusForbidden, refused)
-		return
-	}
-	binding, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
-	if err != nil {
-		writeSignoffError(w, http.StatusConflict, err.Error())
-		return
-	}
-	entry, err := l.beginSignoffVerification(wire.Nonce, binding.Digest, l.Now())
-	if err != nil {
-		writeSignoffError(w, http.StatusForbidden, err.Error())
-		return
-	}
-	if wire.CredentialID != entry.credential {
-		l.dropSignoff(wire.Nonce)
-		writeSignoffError(w, http.StatusForbidden, "the assertion used a different credential")
-		return
-	}
-	originOK := func(origin string) bool { return origin == "http://"+host }
-	var approval *passkey.BoardSignoff
+	failed := errors.New("passkey verification failed; use the terminal or phone answer path")
 	if wire.Action == ActionDialogAnswer {
-		proof, verifyErr := passkey.VerifyBoardSignoff(entry.key, entry.challenge, originOK, wire.Authenticator, wire.ClientData, wire.Signature,
+		proof, err := passkey.VerifyBoardSignoff(entry.key, entry.challenge, originOK, wire.Authenticator, wire.ClientData, wire.Signature,
 			binding.RequestID, binding.ToolCallID, binding.Digest, binding.Digest, binding.ToolDigest)
-		if verifyErr != nil {
-			l.dropSignoff(wire.Nonce)
-			writeSignoffError(w, http.StatusForbidden, "passkey verification failed; use the terminal or phone answer path")
-			return
+		if err != nil {
+			return nil, failed
 		}
-		approval = &proof
-	} else if err := passkey.VerifyAssertion(entry.key, entry.challenge, originOK, wire.Authenticator, wire.ClientData, wire.Signature); err != nil {
-		l.dropSignoff(wire.Nonce)
-		writeSignoffError(w, http.StatusForbidden, "passkey verification failed; use the terminal or phone answer path")
-		return
+		return &proof, nil
 	}
-	if err := l.markSignoffVerified(wire.Nonce, l.Now(), approval); err != nil {
-		writeSignoffError(w, http.StatusForbidden, err.Error())
-		return
+	if err := passkey.VerifyAssertion(entry.key, entry.challenge, originOK, wire.Authenticator, wire.ClientData, wire.Signature); err != nil {
+		return nil, failed
 	}
-	_ = json.NewEncoder(w).Encode(map[string]string{"nonce": wire.Nonce})
+	return nil, nil
 }
 
-func (l *Live) handleSignoffCancel(w http.ResponseWriter, r *http.Request, host string) {
-	if r.Method != http.MethodPost || !l.signoffAuthorized(w, r, host) {
-		if r.Method != http.MethodPost {
-			writeSignoffError(w, http.StatusMethodNotAllowed, "use POST")
-		}
-		return
-	}
-	var body map[string]string
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	if err := decoder.Decode(&body); err != nil || len(body) != 1 || body["nonce"] == "" {
-		writeSignoffError(w, http.StatusBadRequest, "invalid signoff cancellation")
-		return
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		writeSignoffError(w, http.StatusBadRequest, "invalid signoff cancellation")
-		return
-	}
-	l.signoffMu.Lock()
-	delete(l.signoff.entries, body["nonce"])
-	l.signoffMu.Unlock()
-	_ = json.NewEncoder(w).Encode(map[string]bool{"cancelled": true})
-}
-
+// handleSignoffAnswer verifies one signed answer and delivers it at once: the
+// passkey prompt is the owner's confirmation.
 func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host string) {
 	if r.Method != http.MethodPost || !l.signoffAuthorized(w, r, host) {
 		if r.Method != http.MethodPost {
@@ -616,7 +499,7 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		return
 	}
 	wire, refused := decodeSignoff(w, r, "invalid signed answer")
-	if refused == "" && wire.Nonce == "" {
+	if refused == "" && (wire.Nonce == "" || wire.CredentialID == "") {
 		refused = "invalid signed answer"
 	}
 	if refused != "" {
@@ -634,21 +517,36 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		writeSignoffError(w, http.StatusForbidden, refused)
 		return
 	}
-	binding, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
-	if err != nil {
-		writeSignoffError(w, http.StatusConflict, err.Error())
+	// Consume the nonce before any check that the first POST can change: a
+	// repeat must not read as "not sent" when the first one was delivered.
+	entry, ok := l.takeSignoff(wire.Nonce)
+	if !ok {
+		writeSignoffResult(w, http.StatusBadGateway, AnswerResult{Indeterminate: true, Reason: "passkey challenge is unknown or already used; this request sent nothing"})
 		return
 	}
-	entry, err := l.completeSignoff(wire.Nonce, binding.Digest, l.Now())
+	binding, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
+	if err != nil {
+		result := AnswerResult{Reason: err.Error()}
+		// The page offers no terminal answer for a closed question: that
+		// would answer it twice.
+		if errors.Is(err, ErrQuestionClosed) {
+			result.Outcome = "closed"
+		}
+		writeSignoffResult(w, http.StatusConflict, result)
+		return
+	}
+	now := l.Now()
+	approval, err := verifySignoff(wire, entry, binding, func(origin string) bool { return origin == "http://"+host }, now)
 	if err != nil {
 		writeSignoffError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	q := wire.request()
-	q.SetSignoffProof(binding.Digest, entry.credential)
-	q.SetSignoffDeadline(signoffEntryExpiry(entry))
-	if entry.approval != nil {
-		q.SetBoardApproval(*entry.approval)
+	q.SetSignoffProof(binding.Digest, entry.key.CredentialID)
+	// The wait for the owner answer lock can outlast the signature's lifetime.
+	q.SetSignoffDeadline(entry.issuedAt.Add(signoffLifetime))
+	if approval != nil {
+		q.SetBoardApproval(*approval)
 	}
 	q.SetSignoffGuard(func(ctx context.Context) error {
 		if _, refused := l.signoffKey(ctx); refused != "" {
@@ -656,25 +554,26 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		}
 		return nil
 	})
+	// The owner has confirmed: a page that closes now does not stop the answer.
+	ctx := context.WithoutCancel(r.Context())
 	var result AnswerResult
 	if wire.Action == ActionDialogAnswer {
-		result = l.Dialog(r.Context(), q)
+		result = l.Dialog(ctx, q)
 	} else {
-		result = l.Submit(r.Context(), q)
+		result = l.Submit(ctx, q)
 	}
 	if result.ID != "" && !result.Indeterminate && l.Logf != nil {
 		fingerprint, _ := passkey.Fingerprint(entry.key)
-		l.Logf("board signoff receipt=%s item_digest=%s option=%s credential=%s spki=%s at=%s", result.ID, binding.Digest, q.Option, entry.credential, fingerprint, l.Now().UTC().Format(time.RFC3339))
+		l.Logf("board signoff receipt=%s item_digest=%s option=%s credential=%s spki=%s at=%s", result.ID, binding.Digest, q.Option, entry.key.CredentialID, fingerprint, l.Now().UTC().Format(time.RFC3339))
 	}
 	status := http.StatusOK
-	if result.forbidden || result.Outcome == "owner_proof_refused" {
-		status = http.StatusForbidden
-	} else if result.Indeterminate || result.CheckThread != "" {
+	// An unknown result comes first: the page reads each 4xx as "not sent".
+	if result.Indeterminate || result.CheckThread != "" {
 		status = http.StatusBadGateway
+	} else if result.forbidden || result.Outcome == "owner_proof_refused" {
+		status = http.StatusForbidden
 	} else if !result.OK && result.ID == "" {
 		status = http.StatusConflict
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(result)
+	writeSignoffResult(w, status, result)
 }

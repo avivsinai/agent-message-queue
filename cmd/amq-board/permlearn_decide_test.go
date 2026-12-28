@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -157,7 +163,7 @@ func withRealPermlearnWriteQuestion(f *answerFixture) {
 	writeRealPermlearnRule(f, "Running Bash with exactly `go test` in project `/work/project` is allowed: the owner approved this exact action.")
 }
 
-func submitPermlearnWriteForTest(t *testing.T, f *answerFixture, apply func(*fsq.DeliveryRoot, string) error) board.AnswerResult {
+func submitPermlearnWriteForTest(t *testing.T, f *answerFixture, apply func(*fsq.DeliveryRoot, string, ...func() (time.Time, error)) error, configure ...func(*board.AnswerRequest)) board.AnswerResult {
 	t.Helper()
 	item := f.key
 	for _, candidate := range f.model.Inbox.Items {
@@ -166,7 +172,10 @@ func submitPermlearnWriteForTest(t *testing.T, f *answerFixture, apply func(*fsq
 		}
 	}
 	q := board.AnswerRequest{Action: board.ActionPermlearnWrite, Item: item, Option: permlearn.WriteDecisionLabel()}
-	q.SetSignoffDeadline(time.Now().Add(time.Minute))
+	q.SetSignoffDeadline(f.env.Now().Add(time.Minute))
+	for _, setup := range configure {
+		setup(&q)
+	}
 	var result board.AnswerResult
 	err := f.store.WithAnswerSnapshot(t.Context(), func(state board.Snapshot) {
 		digest, err := boardPermlearnWriteDigest(state, q, "test-credential")
@@ -186,7 +195,14 @@ func submitPermlearnWriteForTest(t *testing.T, f *answerFixture, apply func(*fsq
 // Review finding: the enabled board path must write only the exact rule shown to the owner.
 func TestPermlearnBoardWriteExactRule(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
-	result := submitPermlearnWriteForTest(t, f, claude.ApplyLearningAutoAllow)
+	now := time.Now().UTC()
+	f.env.Now = func() time.Time { return now }
+	result := submitPermlearnWriteForTest(t, f, claude.ApplyLearningAutoAllow, func(q *board.AnswerRequest) {
+		q.SetSignoffGuard(func(context.Context) error {
+			now = now.Add(2 * time.Second)
+			return nil
+		})
+	})
 	if !result.OK {
 		t.Fatalf("board write = %+v", result)
 	}
@@ -202,6 +218,9 @@ func TestPermlearnBoardWriteExactRule(t *testing.T) {
 	record := records[0]
 	if record.Decision == nil || record.Decision.Kind != permlearn.KindWrite || !record.Decision.Applied || record.Decision.Proof.Channel != "board" {
 		t.Fatalf("board write decision = %+v", record.Decision)
+	}
+	if !record.Decision.At.Equal(now) {
+		t.Fatalf("decision time = %s, want final commit time %s", record.Decision.At, now)
 	}
 	data, err := os.ReadFile(record.Question.SettingsPath)
 	if err != nil {
@@ -227,6 +246,42 @@ func TestPermlearnBoardWriteExactRule(t *testing.T) {
 	response := f.serve(f.request(`{"action":"permlearn.block","item":"$ITEM","option":"Keep blocked"}`))
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "recorded kind write") {
 		t.Fatalf("block replaced an applied write: %d %s", response.Code, response.Body.String())
+	}
+}
+
+// Bead agent-message-queue-e4lw.1 review finding: final key waits must not extend signed-answer expiry.
+func TestPermlearnBoardWriteExpiresDuringFinalKeyWait(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
+	now := time.Now().UTC()
+	f.env.Now = func() time.Time { return now }
+	applied := false
+	result := submitPermlearnWriteForTest(t, f, func(root *fsq.DeliveryRoot, questionID string, _ ...func() (time.Time, error)) error {
+		applied = true
+		return claude.ApplyLearningAutoAllow(root, questionID)
+	}, func(q *board.AnswerRequest) {
+		q.SetSignoffDeadline(now.Add(time.Second))
+		q.SetSignoffGuard(func(context.Context) error {
+			now = now.Add(2 * time.Second)
+			return nil
+		})
+	})
+	if result.OK || !strings.Contains(result.Reason, "passkey challenge expired") || applied {
+		t.Fatalf("expired board write = %+v applied=%t", result, applied)
+	}
+	learningStore, err := openBoardLearningStore(f.rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := learningStore.ShowQuestion(f.opener)
+	if err != nil || record.Decision != nil {
+		t.Fatalf("expired decision = %+v, %v", record.Decision, err)
+	}
+	if data, err := os.ReadFile(record.Question.SettingsPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired settings write = %s, %v", data, err)
+	}
+	_ = learningStore.Close()
+	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 0 {
+		t.Fatalf("expired write close markers = %d, want 0", closed)
 	}
 }
 
@@ -339,6 +394,95 @@ func TestPermlearnBoardRetryCompletesPhoneWrite(t *testing.T) {
 	}
 }
 
+// signPermlearnWriteHTTP signs the rule write through the served signoff
+// routes, with apply in place of the settings write.
+func signPermlearnWriteHTTP(t *testing.T, f *answerFixture, apply func(*fsq.DeliveryRoot, string, ...func() (time.Time, error)) error) *httptest.ResponseRecorder {
+	t.Helper()
+	seed := sha256.Sum256([]byte("permission write fixture"))
+	private := ed25519.NewKeyFromSeed(seed[:])
+	der, err := x509.MarshalPKIXPublicKey(private.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := passkey.Key{CredentialID: "permission-credential", SPKI: base64.RawURLEncoding.EncodeToString(der), Alg: -8, RPID: "localhost"}
+	live := &board.Live{WriteToken: "fixture-write-authority", Now: f.env.Now, Ctx: t.Context()}
+	live.SetSignoffKey(&key, func(context.Context) *passkey.Key { return &key })
+	live.PermlearnDigest = func(ctx context.Context, q board.AnswerRequest, credentialID string) (string, error) {
+		state, err := f.store.ReadContext(ctx)
+		if err != nil {
+			return "", err
+		}
+		return boardPermlearnWriteDigest(state, q, credentialID)
+	}
+	live.Submit = func(ctx context.Context, q board.AnswerRequest) (result board.AnswerResult) {
+		if err := f.store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {
+			result = submitPermlearnDecision(ctx, f.store, f.env, state, q, apply, func(context.Context) bool { return true })
+		}); err != nil {
+			t.Error(err)
+		}
+		return result
+	}
+	fields := map[string]string{"action": board.ActionPermlearnWrite, "item": f.key, "option": permlearn.WriteDecisionLabel()}
+	for _, candidate := range f.model.Inbox.Items {
+		if strings.HasSuffix(candidate.ID, "#"+f.opener) {
+			fields["item"] = candidate.ID
+		}
+	}
+	return signedHTTPPost(t, live.Handler("fixture-write-authority", "localhost:1234"), private, fields)
+}
+
+// Bead agent-message-queue-e4lw.1 review finding: retry expiry after earlier intent must remain indeterminate without new writes.
+func TestPermlearnBoardRetryExpiresBeforeFirstNewWrite(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
+	application := recordPermlearnWriteMidApply(t, f, "buzz")
+	before, err := os.ReadFile(application.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	f.env.Now = func() time.Time { return now }
+	applied := false
+	response := signPermlearnWriteHTTP(t, f, func(root *fsq.DeliveryRoot, questionID string, authorize ...func() (time.Time, error)) error {
+		now = now.Add(time.Minute)
+		if len(authorize) != 1 {
+			t.Fatalf("post-lock authorizers = %d, want 1", len(authorize))
+		}
+		if _, err := authorize[0](); err != nil {
+			return err
+		}
+		applied = true
+		return claude.ApplyLearningAutoAllow(root, questionID)
+	})
+	var result board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	// PR 3063 review finding: the page reads each 4xx as "not sent", but the
+	// rule can already be in the settings.
+	if response.Code != http.StatusBadGateway {
+		t.Fatalf("expired retry HTTP %d: %s", response.Code, response.Body)
+	}
+	if result.OK || !result.Indeterminate || !strings.Contains(result.Reason, "passkey challenge expired") || applied {
+		t.Fatalf("expired retry = %+v applied=%t", result, applied)
+	}
+	after, err := os.ReadFile(application.SettingsPath)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("expired retry changed settings: %s, %v", after, err)
+	}
+	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 0 {
+		t.Fatalf("expired retry close markers = %d, want 0", closed)
+	}
+	learningStore, err := openBoardLearningStore(f.rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = learningStore.Close() }()
+	current, err := learningStore.Show(application.Key)
+	if err != nil || current.Decision == nil || !current.Decision.RuleWritePending || current.Decision.Applied {
+		t.Fatalf("expired retry recovery evidence = %+v, %v", current.Decision, err)
+	}
+}
+
 // Review finding: a forgotten pending write must not close as a successful board retry.
 func TestPermlearnBoardRetryRefusesForgottenWrite(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
@@ -387,7 +531,7 @@ func TestPermlearnBoardRetryRefusesForgetBeforeApply(t *testing.T) {
 	if err := os.WriteFile(application.SettingsPath, []byte(`{"autoMode":{"allow":[]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	apply := func(root *fsq.DeliveryRoot, questionID string) error {
+	apply := func(root *fsq.DeliveryRoot, questionID string, _ ...func() (time.Time, error)) error {
 		store := permlearn.StoreFromRoot(root)
 		if err := store.ForgetAutoAllow(application.Key, application.Rule); err != nil {
 			return err

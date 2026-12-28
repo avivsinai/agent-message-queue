@@ -442,6 +442,25 @@ func TestPublishUnknownPresenceKeepsReservation(t *testing.T) {
 	}
 }
 
+// Bead agent-message-queue-e4lw.1 review finding: close delivery must recheck authorization under its lock.
+func TestCloseQuestionPostLockRefusalWritesNoMarker(t *testing.T) {
+	root := openRecordRoot(t)
+	question := testQuestion(9)
+	expired := errors.New("expired after close lock wait")
+	if err := CloseQuestion(root, *question, "expired", func() (time.Time, error) {
+		return time.Time{}, expired
+	}); !errors.Is(err, expired) {
+		t.Fatalf("post-lock close = %v", err)
+	}
+	id, err := closeQuestionID(question.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists, known := questionFilePresence(root, id); !known || exists {
+		t.Fatalf("post-lock close marker: exists=%t known=%t", exists, known)
+	}
+}
+
 func TestCloseQuestionReadMarkerIsNotRedelivered(t *testing.T) {
 	root := openRecordRoot(t)
 	question := testQuestion(7)

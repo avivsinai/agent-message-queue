@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
@@ -58,6 +59,39 @@ func TestSettingsRuleRegistrySharesAcrossQueueRoots(t *testing.T) {
 	remove, reason, err = registry.SettingsRuleForgetAction(path, rule, second)
 	if err != nil || !remove || reason != AutoAllowForgetNone {
 		t.Fatalf("last shared forget = %v %q %v", remove, reason, err)
+	}
+}
+
+// Bead agent-message-queue-e4lw.1 review finding: registry intent and finalization must recheck authorization after lock waits.
+func TestSettingsRuleRegistryPostLockRefusalWritesNoIntent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	registry := openSettingsRegistryForTest(t, path)
+	rule := "Running Bash with exactly `go test` in project `/work/api` is allowed: the owner approved this exact action."
+	root := openRecordRoot(t)
+	expired := errors.New("expired after lock wait")
+	err := registry.BeginSettingsRuleWrite(path, rule, SettingsRuleReference(root, "pattern"), false, func() (time.Time, error) {
+		return time.Time{}, expired
+	})
+	if !errors.Is(err, expired) {
+		t.Fatalf("post-lock registry refusal = %v", err)
+	}
+	state, err := registry.read()
+	if err != nil || len(state.Rules) != 0 {
+		t.Fatalf("post-lock refusal wrote registry intent: %+v, %v", state.Rules, err)
+	}
+	reference := SettingsRuleReference(root, "pattern")
+	if err := registry.BeginSettingsRuleWrite(path, rule, reference, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.FinishSettingsRuleWrite(path, rule, reference, false, func() (time.Time, error) {
+		return time.Time{}, expired
+	}); !errors.Is(err, expired) {
+		t.Fatalf("post-lock registry finish = %v", err)
+	}
+	state, err = registry.read()
+	entry := state.Rules[settingsRuleKey(path, rule)]
+	if err != nil || entry == nil || !entry.Pending[reference] || entry.References[reference] {
+		t.Fatalf("post-lock finish changed recovery evidence: %+v, %v", entry, err)
 	}
 }
 

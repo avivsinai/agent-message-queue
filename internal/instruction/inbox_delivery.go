@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -87,8 +88,13 @@ func DeliverToInbox(root *fsq.DeliveryRoot, agent, filename string, data []byte)
 }
 
 // DeliverToInboxes is fsq.DeliverToInboxes plus owner-evidence reference locking.
-func DeliverToInboxes(root *fsq.DeliveryRoot, recipients []string, filename string, data []byte) (paths map[string]string, err error) {
+func DeliverToInboxes(root *fsq.DeliveryRoot, recipients []string, filename string, data []byte, authorize ...func() (time.Time, error)) (paths map[string]string, err error) {
 	err = withOwnerInboxDeliveryLock(root, recipients, data, func() error {
+		if len(authorize) > 0 && authorize[0] != nil {
+			if _, err := authorize[0](); err != nil {
+				return err
+			}
+		}
 		paths, err = fsq.DeliverToInboxes(root, recipients, filename, data)
 		return err
 	})
