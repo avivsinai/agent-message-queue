@@ -213,10 +213,11 @@ func TestInboxTeamFiltersUseAMQTeamRecordsAndSessions(t *testing.T) {
 	}
 }
 
-// A plain message counts on its own team's chip, and team chips with the same
-// count stay in label order. Here the open team zeta gets its chip first, a question from
-// alpha adds the second, and beta has only a plain message: zeta's message
-// counts on zeta, and beta's chip sorts between alpha and zeta.
+// A plain message counts on its own team's chip, and team chips with the
+// same count stay in label order. Here the open team zeta gets its chip
+// first, a question from alpha adds the second, and beta has only a plain
+// message: zeta's message counts on zeta, and beta's chip sorts between
+// alpha and zeta.
 func TestInboxTeamChipsCountPlainMessagesOnTheirOwnTeam(t *testing.T) {
 	state := requestSnapshot(
 		requestMessage("alpha-question", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "alpha", requestNow.Add(-3*time.Hour)),
