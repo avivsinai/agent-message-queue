@@ -57,7 +57,7 @@ func TestClosedSeatResidueScannerMatrix(t *testing.T) {
 		}},
 		{name: "active binding refuses", mutate: func(t *testing.T, root, _ string) {
 			put(t, filepath.Join(root, "meta/launch/binding.json"), []byte(`{}`))
-		}, want: "amq launch close"},
+		}, want: "amq launch close --root"},
 		{name: "launch journal refuses", mutate: func(t *testing.T, root, _ string) {
 			put(t, filepath.Join(root, "meta/launch/journal.json"), []byte(`{}`))
 		}, want: "journal.json"},
@@ -72,7 +72,7 @@ func TestClosedSeatResidueScannerMatrix(t *testing.T) {
 		}, want: "unexpected launch residue"},
 		{name: "declared team residue refuses", mutate: func(t *testing.T, root, _ string) {
 			put(t, filepath.Join(root, "meta/launch/declared.json"), []byte(`{"version":1,"team":"demo"}`))
-		}, want: "amq team close demo"},
+		}, want: "amq team close --root"},
 		{name: "mismatched declared reservation filename refuses", mutate: func(t *testing.T, root, _ string) {
 			put(t, filepath.Join(root, "meta/launch/declared-0123456789abcdef01234567.json"), []byte(`{"version":1,"team":"other"}`))
 		}, want: "does not match its team"},
