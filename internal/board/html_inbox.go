@@ -368,11 +368,11 @@ func inboxTeamKey(session string) string { return clean(session) }
 func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) pageInbox {
 	now := m.GeneratedAt
 	inbox := m.Inbox
-	inbox.Items = pageOwnerItems(&m, inbox.Items)
+	inbox.Items = pageOwnerItems(&m, bindDisplayedQuestionDigests(inbox.Items))
 	inbox.messages = pageOwnerMessages(&m, inbox.messages)
 	if inbox.Older != nil {
 		older := *inbox.Older
-		older.Owner = pageOwnerItems(&m, older.Owner)
+		older.Owner = pageOwnerItems(&m, bindDisplayedQuestionDigests(older.Owner))
 		inbox.Older = &older
 	}
 	p := buildInboxPage(inbox, now)
@@ -568,7 +568,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.QuestionKey = it.ID
 		pi.CheckThread = it.Read.Command
 		if it.Door == DoorOneWay {
-			pi.QuestionDigest = displayedQuestionDigest(it, *it.question)
+			pi.QuestionDigest = it.displayedDigest
 		}
 	}
 	if it.question != nil && it.question.IsReview() {

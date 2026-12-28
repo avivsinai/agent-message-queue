@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
@@ -57,27 +58,54 @@ type signoffDigestDocument struct {
 }
 
 type signoffDisplayedDocument struct {
-	Item     string
-	Title    string
-	Body     string
-	Summary  string
-	Question QuestionPlan
-	Door     string
-	Options  []OwnerOption
+	Item        string
+	Title       string
+	Body        string
+	BodyCut     bool
+	Summary     string
+	Recommended string
+	Why         string
+	LookFor     string
+	IfLater     string
+	Links       []format.Link
+	Question    QuestionPlan
+	Door        string
+	Options     []OwnerOption
 }
 
-// displayedQuestionDigest binds what the page rendered, independently of the
-// answer and credential the owner chooses later.
+// displayedQuestionDigest binds the question text and guidance the page
+// renders, plus its identity, plan, door and options. Thread messages, sender
+// label, reply-by, blocking and effort stay outside: a signature answers the
+// question, not the changing conversation or triage metadata.
 func displayedQuestionDigest(item OwnerItem, plan QuestionPlan) string {
 	itemID := item.ID
 	if item.messageKey != "" {
 		itemID = item.messageKey
 	}
-	raw, err := json.Marshal(signoffDisplayedDocument{Item: itemID, Title: item.Title, Body: item.Body, Summary: item.Summary, Question: plan, Door: item.Door, Options: item.Options})
+	raw, err := json.Marshal(signoffDisplayedDocument{
+		Item: itemID, Title: item.Title, Body: item.Body, BodyCut: item.BodyCut,
+		Summary: item.Summary, Recommended: item.Recommended, Why: item.Why,
+		LookFor: item.LookFor, IfLater: item.IfLater, Links: item.Links,
+		Question: plan, Door: item.Door, Options: item.Options,
+	})
 	if err != nil {
 		return ""
 	}
 	return "sha256:" + hex.EncodeToString(sum256(raw))
+}
+
+// bindDisplayedQuestionDigests captures the raw question before pageOwnerItems
+// replaces private project folders with display labels. The page carries this
+// digest instead of hashing the masked text a second time.
+func bindDisplayedQuestionDigests(items []OwnerItem) []OwnerItem {
+	items = slices.Clone(items)
+	for index := range items {
+		item := &items[index]
+		if item.Door == DoorOneWay && item.question != nil {
+			item.displayedDigest = displayedQuestionDigest(*item, *item.question)
+		}
+	}
+	return items
 }
 
 // OneWayAnswerDigest binds the current question snapshot to the requested
