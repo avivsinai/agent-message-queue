@@ -55,11 +55,14 @@ func wakeRestartRemedy(root, agent string) wakeRemedyArgv {
 	return newWakeRemedy("amq", "wake", "restart", "--root", root, "--me", agent)
 }
 
+// wakeInspectRemedy is the check a person pastes. Its text output prints the
+// next command ready to paste; JSON output escapes the quotes of that command.
+func wakeInspectRemedy(root, agent string) wakeRemedyArgv {
+	return newWakeRemedy("amq", "wake", "check", "--root", root, "--me", agent)
+}
+
 func wakeCheckRemedy(root, agent string) wakeRemedyArgv {
-	return newWakeRemedy(
-		"amq", "wake", "check", "--root", root, "--me", agent,
-		"--json", "--json-schema=2",
-	)
+	return append(wakeInspectRemedy(root, agent), "--json", "--json-schema=2")
 }
 
 func wakeDoctorStaleWakeRemedy(root string) wakeRemedyArgv {

@@ -273,8 +273,10 @@ ID, also when the provider saved no conversation under it.
   conversation that the replacement kept as it was, and both name the
   `amq launch` that starts the seat again. That launch follows `resume_policy`:
   with `fresh` it starts a new conversation. When the settlement refuses with
-  `wake_active_or_unverified`, `amq wake check` names the step for a stale lock
-  of the replacement's wake.
+  `wake_active_or_unverified`, `amq wake check --root <session-root> --me HANDLE`
+  inspects the lock of the replacement's wake. When it names a stale lock, do
+  only its step that removes the lock, start no wake, then run the refused
+  command again.
 - When the program of a tmux replacement, or AMQ itself, stopped before AMQ
   marked the new pane, the rerun looks for that pane on the whole tmux server by
   its start command, which has the ID of the replacement. Without such a pane it
@@ -695,9 +697,11 @@ the recovery remedy. Each live neighbor must still own its pane, conversation
 and wake. Only the replacement reports its running session ID. The
 attempt records each neighbor’s exec, saved conversation, generation and wake
 for comparison on retry. An unconfirmed wake, a live shell, or a replacement
-adapter without running-session evidence returns exit 6. Use `amq wake check --me HANDLE` to inspect a wake that survived
-its seat. Linux requires a live wake in the exec’s process tree or, for a dead
-seat, an absent wake lock. Linux locks omit the PID namespace, and process
+adapter without running-session evidence returns exit 6. Use
+`amq wake check --root <session-root> --me HANDLE` to inspect a wake that
+survived its seat. When it names a stale lock, do only its step that removes the
+lock, start no wake, then run the refused command again. Linux requires a live
+wake in the exec’s process tree or, for a dead seat, an absent wake lock. Linux locks omit the PID namespace, and process
 ancestry is unavailable after exit. Darwin has one PID space and also accepts a
 matching wake lock whose recorded process is proven stale.
 

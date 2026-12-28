@@ -109,3 +109,31 @@ func TestRetainedCodexNeighborKeepsItsBoundWake(t *testing.T) {
 		t.Fatal("accepted a wake owned by a different exec")
 	}
 }
+
+// Regression (agent-message-queue-ro4j): the refusal of a seat replacement
+// named a wake check without the session root, so in the project folder it read
+// the base mailbox and reported the leftover lock as missing. The check also
+// names a new wake, and with a live wake the replacement refused again.
+func TestSeatRefusalNamesSessionRootInWakeCheck(t *testing.T) {
+	root := filepath.Join(secureTempDirForTest(t), "o'brien team")
+	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := validWakeResumeLockForTest()
+	lock.Agent, lock.Root = "coder", canonicalWakeRoot(root)
+	writeWakeLockForTest(t, root, lock.Agent, lock)
+	ticket := launch.ExecutionTicket{SessionRoot: root, Handle: lock.Agent, TmuxPane: &launch.TmuxSeatProcess{Exec: holder}}
+	want := "wake owner does not match the recorded exec; inspect amq wake check --root " + shellQuoteArg(root) + " --me coder"
+	for state, advice := range map[launch.SeatRuntimeState]string{
+		launch.SeatExited:       " (when it names a stale lock, do only its step that removes the lock, start no wake, then run the refused command again)",
+		launch.SeatLiveNeighbor: "", // needs a wake of its own
+	} {
+		if _, err := checkFreshSeatRuntime(ticket, state, root); err == nil || err.Error() != want+advice {
+			t.Fatalf("state %d refusal = %v, want %q", state, err, want+advice)
+		}
+	}
+}

@@ -707,11 +707,11 @@ func TestDoctorOpsReportsManagedDoorbell(t *testing.T) {
 			hint = &result.Hints[i]
 		}
 	}
-	if hint == nil || hint.ManagedDoorbell == nil || hint.ManagedDoorbell.Remedy != managedDoorbellRemedyFor("coder") {
+	if hint == nil || hint.ManagedDoorbell == nil || hint.ManagedDoorbell.Remedy != "remedy: amq wake check --root "+shellQuoteArg(root)+" --me coder" {
 		t.Fatalf("doorbell hint = %+v", hint)
 	}
 	stdout, _, err := captureEnvOutput(t, func() error { return runDoctor([]string{"--root", root}) })
-	if err != nil || !strings.Contains(stdout, "coder: running without a doorbell") || !strings.Contains(stdout, "remedy: amq wake check --me coder") {
+	if err != nil || !strings.Contains(stdout, "coder: running without a doorbell") || !strings.Contains(stdout, "remedy: amq wake check --root "+shellQuoteArg(root)+" --me coder") {
 		t.Fatalf("plain doctor: err=%v stdout=%s", err, stdout)
 	}
 	stdout, _, err = captureEnvOutput(t, func() error { return runDoctor([]string{"--root", root, "--json", "--ops"}) })
