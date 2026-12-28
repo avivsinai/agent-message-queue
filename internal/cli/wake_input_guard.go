@@ -94,7 +94,10 @@ func (cfg *wakeConfig) retryWhenInputStale(now time.Time) {
 	if g == nil || g.staleAt.IsZero() || cfg.doorbell.phase != wakeDoorbellRetrying {
 		return
 	}
-	at := g.staleAt
+	// staleAt comes from the terminal's read time, which has no monotonic
+	// clock reading. Measure from now, so a wall clock step before the retry
+	// does not move it.
+	at := now.Add(g.staleAt.Sub(now))
 	if floor := now.Add(wakeDoorbellRetryBase); at.Before(floor) {
 		at = floor
 	}
