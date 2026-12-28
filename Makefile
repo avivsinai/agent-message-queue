@@ -27,6 +27,7 @@ build:
 	go build -ldflags "-X main.version=$(EMBED_VERSION)" -o amq-board ./cmd/amq-board
 	go build -ldflags "-X main.version=$(EMBED_VERSION)" -o amq-chatwatch ./cmd/amq-chatwatch
 	go build -ldflags "-X main.version=$(EMBED_VERSION)" -o amq-zap ./cmd/amq-zap
+	go build -ldflags "-X main.version=$(EMBED_VERSION)" -o amq-door ./cmd/amq-door
 	$(LINK_GO) build -ldflags "-X main.version=$(EMBED_VERSION)" -o "$(CURDIR)/amq-link" .
 
 # Every target that runs go test goes through this rule: the Go environment is

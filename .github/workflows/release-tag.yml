@@ -65,6 +65,7 @@ jobs:
         run: |
           ./amq version | grep -Fx "${{ needs.prepare.outputs.version }}"
           ./amq-keepalive --version | grep -Fx "${{ needs.prepare.outputs.version }}"
+          ./amq-door --version | grep -Fx "${{ needs.prepare.outputs.version }}"
           ./amq-link --version | grep -Fx "amq-link ${{ needs.prepare.outputs.version }}"
 
   tag:
