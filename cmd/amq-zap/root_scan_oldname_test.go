@@ -19,8 +19,8 @@ func TestOldRemoteAnswerNameRefusalNamesTheStep(t *testing.T) {
 	const id = "2026-12-24T07:49:18.535Z_reply_f41e12c4_f358000ffbdc"
 	for _, tc := range []struct{ file, unsent, step string }{
 		{"inbox/new/" + id + ".md", "", "amq read --me alice --id '" + id + "' --root 'BASE'"},
-		{"inbox/cur/" + id + ".md", "", "deletes the read history of all mailboxes there: amq cleanup --history-older-than 1m"},
-		{"receipts/" + id + "__alice__read.json", "", "amq thread open --me alice --owed-to alice --max-age 0 --json --root 'BASE'; amq thread settle --me alice"},
+		{"inbox/cur/" + id + ".md", "", "deletes the read history of all mailboxes there: amq cleanup --root 'BASE' --history-older-than 1m --yes"},
+		{"receipts/" + id + "__alice__read.json", "", "amq thread open --me alice --owed-to alice --max-age 0 --json --root 'BASE'; amq thread settle --me alice --older-than 0 --thread THREAD --root 'BASE'"},
 		{"receipts/" + id + "__alice__drained.json", "s1/agents/remote/extensions/remote/replies/2026-12-24T07-49-18.535Z_pid1_00000001.json", "this answer was not delivered; run amq-remote up --root 'BASE/s1'"},
 	} {
 		t.Run(tc.file, func(t *testing.T) {

@@ -119,7 +119,7 @@ func TestDeclaredRecordStopsLegacyLaunchBeforePlanning(t *testing.T) {
 			stdout, _, err := captureEnvOutput(t, func() error {
 				return runLaunchEngine([]string{"--root", root, "--json"})
 			})
-			want := "session collab has a declared team record; close it with amq team close collab or launch into a new session"
+			want := "session collab has a declared team record; close it with " + newWakeRemedy("amq", "team", "close", "--root", filepath.Join(project, defaultCoopRoot), "collab").String() + " or launch into a new session"
 			if test.closed {
 				want = "session collab has a closed declared team record; launch into a new session"
 			}
@@ -194,7 +194,7 @@ func TestDeclaredRecordStopsPublicPrepareAndApply(t *testing.T) {
 	declaredLaunchRecord(t, project, "collab", false)
 	before := declaredLaunchSnapshot(t, project, state)
 	stdout, _, err := captureEnvOutput(t, func() error { return runPublicPrepareThenApply(t.Context(), request, true) })
-	want := "session collab has a declared team record; close it with amq team close collab or launch into a new session"
+	want := "session collab has a declared team record; close it with " + newWakeRemedy("amq", "team", "close", "--root", filepath.Join(project, defaultCoopRoot), "collab").String() + " or launch into a new session"
 	if GetExitCode(err) != ExitActionRequired || err == nil || err.Error() != want {
 		t.Fatalf("public prepare error = %v, code=%d, stdout=%s", err, GetExitCode(err), stdout)
 	}

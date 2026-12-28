@@ -1074,8 +1074,8 @@ func TestTeamCreateRejectsMalformedRequiredActions(t *testing.T) {
 // project may be replaced.
 func TestTeamCreateRefusesDifferentDeclarationBeforeMutation(t *testing.T) {
 	const (
-		remove = "amq session remove another-team"
-		end    = "amq launch close --session another-team --stop, then " + remove
+		remove = "amq session remove --root BASE another-team"
+		end    = "amq launch close --root BASE/another-team --stop and then " + remove
 		ways   = ". To continue, choose another project root for this team (for example a lead worktree) in board config team.roots. Or "
 		reuse  = "run amq team new again with the name another-team and the same seats, or "
 		unused = " if nothing else needs this declaration"
@@ -1085,10 +1085,10 @@ func TestTeamCreateRefusesDifferentDeclarationBeforeMutation(t *testing.T) {
 		foreign     bool   // the record names another project
 		session     bool   // the session folder exists
 		root        string // the session that .amqrc selects, if it exists
-		want        string // LAUNCH and AMQRC stand for the files
+		want        string // BASE stands for the queue, LAUNCH and AMQRC for the files
 	}{
 		{"no record", "", false, false, "another-team", "project PROJECT already declares team another-team without a Team record" + ways + reuse + "remove LAUNCH and AMQRC" + unused},
-		{"no record with a session", "", false, true, "another-team", "without a Team record" + ways + "first end its session: " + end + ". Then " + reuse + "remove LAUNCH and AMQRC" + unused},
+		{"no record with a session", "", false, true, "another-team", "without a Team record" + ways + "first end its session: " + end + " and then " + reuse + "remove LAUNCH and AMQRC" + unused},
 		// The session of that name belonged to the hub, and the refusal told the
 		// person to end it.
 		{"no record and a session of the hub", "", false, true, "a-queue", "without a Team record" + ways + "remove LAUNCH and AMQRC" + unused},
@@ -1118,7 +1118,7 @@ func TestTeamCreateRefusesDifferentDeclarationBeforeMutation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			want := strings.NewReplacer("PROJECT", f.project, "LAUNCH", filepath.Join(f.project, ".amq", "launch.json"), "AMQRC", amqrc).Replace(tc.want)
+			want := strings.NewReplacer("BASE", f.base, "PROJECT", f.project, "LAUNCH", filepath.Join(f.project, ".amq", "launch.json"), "AMQRC", amqrc).Replace(tc.want)
 			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, newTeamTestOperations(t, f.base, false, &f.applyCall), func(context.Context) bool { return true })
 			if result.Indeterminate || !strings.Contains(result.Reason, "already declares team another-team") ||
 				!strings.HasSuffix(result.Reason, want) {

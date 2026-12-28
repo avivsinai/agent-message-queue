@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,34 +136,49 @@ func TestCleanupMailboxRemovesEmptyMailboxThenReportsAbsent(t *testing.T) {
 }
 
 func TestCleanupMailboxRefusesMailboxHoldingMail(t *testing.T) {
-	rootPath := filepath.Join(t.TempDir(), "owner's queue")
-	if err := os.Rename(newCleanupMailboxRoot(t, "chat-1"), rootPath); err != nil {
-		t.Fatal(err)
-	}
-	message := filepath.Join(fsq.AgentInboxNew(rootPath, "chat-1"), "pending.md")
-	if err := os.WriteFile(message, []byte("pending"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	for _, test := range []struct {
+		name, dir, refusal string
+		commands           [][]string // ROOT stands for the queue root
+	}{
+		// Review finding: the drain command had an unquoted root.
+		{"unread mail", "inbox/new", mailboxRefusalMail, [][]string{{"amq", "drain", "--root", "ROOT", "--me", "chat-1", "--for-turn"}}},
+		// agent-message-queue-5tct: these commands had an unquoted root too.
+		{"dead letter", "dlq/new", mailboxRefusalDLQ, [][]string{{"amq", "dlq", "list", "--root", "ROOT", "--me", "chat-1"}, {"amq", "dlq", "purge", "--root", "ROOT", "--me", "chat-1"}}},
+		{"unfinished write", "inbox/tmp", mailboxRefusalMail, [][]string{{"amq", "cleanup", "--root", "ROOT", "--tmp-older-than", "1h"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rootPath := filepath.Join(t.TempDir(), "owner's queue")
+			if err := os.Rename(newCleanupMailboxRoot(t, "chat-1"), rootPath); err != nil {
+				t.Fatal(err)
+			}
+			message := filepath.Join(fsq.AgentBase(rootPath, "chat-1"), filepath.FromSlash(test.dir), "pending.md")
+			if err := os.WriteFile(message, []byte("pending"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 
-	stdout, _, err := captureEnvOutput(t, func() error {
-		return runCleanup([]string{"--mailbox", "chat-1", "--root", rootPath, "--yes", "--json"})
-	})
-	if GetExitCode(err) != ExitActionRequired {
-		t.Fatalf("cleanup --mailbox exit=%d err=%v", GetExitCode(err), err)
-	}
-	var report mailboxCleanupReport
-	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
-		t.Fatalf("report=%s err=%v", stdout, err)
-	}
-	if report.Removed || report.Refusal != mailboxRefusalMail || report.Inbox == nil || report.Inbox.New != 1 {
-		t.Fatalf("report=%s", stdout)
-	}
-	// Review finding: the drain command had an unquoted root.
-	if drain := newWakeRemedy("amq", "drain", "--root", report.Root, "--me", "chat-1", "--for-turn").String(); !strings.Contains(err.Error(), "run "+drain+" before removal") {
-		t.Fatalf("refusal = %v, want %s", err, drain)
-	}
-	if _, err := os.Lstat(message); err != nil {
-		t.Fatalf("message after refusal: %v", err)
+			stdout, _, err := captureEnvOutput(t, func() error {
+				return runCleanup([]string{"--mailbox", "chat-1", "--root", rootPath, "--yes", "--json"})
+			})
+			if GetExitCode(err) != ExitActionRequired {
+				t.Fatalf("cleanup --mailbox exit=%d err=%v", GetExitCode(err), err)
+			}
+			var report mailboxCleanupReport
+			if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+				t.Fatalf("report=%s err=%v", stdout, err)
+			}
+			if report.Removed || report.Refusal != test.refusal {
+				t.Fatalf("report=%s", stdout)
+			}
+			for _, argv := range test.commands {
+				argv[slices.Index(argv, "ROOT")] = report.Root
+				if command := newWakeRemedy(argv...).String(); !strings.Contains(err.Error(), "run "+command+" ") {
+					t.Fatalf("refusal = %v, want %s", err, command)
+				}
+			}
+			if _, err := os.Lstat(message); err != nil {
+				t.Fatalf("message after refusal: %v", err)
+			}
+		})
 	}
 }
 

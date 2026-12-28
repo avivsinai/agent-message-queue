@@ -92,7 +92,8 @@ func checkDeclaredFact(root *fsq.DeliveryRoot) error {
 	if !present {
 		return nil
 	}
-	return fmt.Errorf("team %s has a declared team record; close it with amq team close %s or launch into a new session", session, session)
+	return fmt.Errorf("team %s has a declared team record; close it with %s or launch into a new session", session,
+		commandLine("", nil, []string{"amq", "team", "close", "--root", filepath.Dir(root.Base()), session}))
 }
 
 // DeclaredReservationPath returns the base-root reservation for one session
