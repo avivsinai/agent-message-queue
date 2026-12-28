@@ -1045,7 +1045,8 @@ closed long message keeps a visible eight-line preview outside its disclosure.
 Native `Show all` / `Show less` expands the bounded text without another read.
 Unreadable evidence leaves metadata visible but withholds its text explicitly.
 Existing owner-question asks also join the timeline by time. Their sender's
-session and handle must match a declared team lead or coder. They show the
+session and handle must match a declared team lead, consultant or coder, or,
+in a team with no declared lead, a seat without a role. They show the
 question id, subject (bounded to 200 characters), state, and creation time,
 without another history read. `owner_replied` displays Answered, a ruling
 without a reply displays Accepted by default. A latest direct owner reply

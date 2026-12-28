@@ -458,9 +458,6 @@ func TestCoopExecProcessExitInvalidatesLiveTeam(t *testing.T) {
 	}
 }
 
-// A team started with amq coop exec declares no role. Its page said "No
-// messages yet" while its seats had sent each other messages, and its
-// header said "waits for you" for a question the conversation left out.
 // coopExecTeamAt is when the coop exec team fixtures send their first message.
 var coopExecTeamAt = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 
@@ -488,6 +485,10 @@ func coopExecTeamPage(t *testing.T, messages ...format.Message) (Model, ViewSpec
 	return model, spec
 }
 
+// Review finding: user report on the v0.303.0 board: a team started with
+// amq coop exec declares no role. Its page said "No messages yet" while its
+// seats had sent each other messages, and its header said "waits for you"
+// for a question the conversation left out.
 func TestCoopExecTeamShowsTheMessagesOfItsSeats(t *testing.T) {
 	at := coopExecTeamAt
 	model, spec := coopExecTeamPage(t,
