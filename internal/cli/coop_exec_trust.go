@@ -897,6 +897,33 @@ func codexResumeOrForkAt(args []string) int {
 	return at
 }
 
+// codexForkOptionsUnread reports a fork with an option after fork that AMQ
+// cannot read. Such an option, like an attached -C or -p, or -i, may change
+// where Codex opens, so no probe can answer for the launch. The fork
+// options AMQ reads are its --last and --all (codex fork --help at
+// codex-cli 0.179, which has no --include-non-interactive) and the
+// options Codex takes before a subcommand. After "--" comes the prompt.
+func codexForkOptionsUnread(args []string) bool {
+	at := codexResumeOrForkAt(args)
+	if at < 0 || args[at] != "fork" {
+		return false
+	}
+	for i := at + 1; i < len(args) && args[i] != "--"; i++ {
+		flag, _, inline := strings.Cut(args[i], "=")
+		switch {
+		case !strings.HasPrefix(args[i], "-"), args[i] == "--last", args[i] == "--all":
+		case codexFlagOptions[flag] || codexEmbeddedFlags[flag]:
+		case codexValueOptions[flag] && (inline || i+1 < len(args)):
+			if !inline {
+				i++
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
 // codexTerminalDumbIn reports whether Codex reads the terminal of the
 // environment lookup reads as dumb and so asks "Continue anyway? [y/N]"
 // before its TUI starts (cli/src/main.rs:2518-2533 at rust-v0.164.0), where
