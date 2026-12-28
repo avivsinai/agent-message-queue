@@ -295,7 +295,10 @@ func runNativeWorktreeGit(ctx context.Context, projectRoot string, mode gitConfi
 		// subsequent read-only checks still honor the canceled context.
 		cmd.Cancel = func() error { return nil }
 	} else {
-		cmd.WaitDelay = time.Second
+		// Diagnostic probes must not consume the harness deadline. A 100 ms
+		// grace period lets a well-behaved git exit after SIGKILL without
+		// starving the caller's budget.
+		cmd.WaitDelay = 100 * time.Millisecond
 	}
 	// Stable diagnostic tokens support the typed offline-fetch refusal.
 	environment := StableGitEnvironment(os.Environ())
