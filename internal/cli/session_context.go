@@ -325,7 +325,23 @@ func cwdLocalMailboxRoot(target string) (string, bool, error) {
 // cwdLocalMailboxRootForSession finds the initialized queue that discovery
 // selects from cwd, and the .amqrc that selected it when one did.
 func cwdLocalMailboxRootForSession(preferredSession string) (local, amqrc string, ok bool, err error) {
-	result, err := findAndLoadAmqrc()
+	cwd, err := os.Getwd()
+	if err != nil {
+		// With no working directory there is no folder queue to find. AM_ROOT
+		// outranks the failed lookup, as it outranks a broken .amqrc below.
+		if strings.TrimSpace(os.Getenv(envRoot)) != "" {
+			return "", "", false, nil
+		}
+		return "", "", false, err
+	}
+	return folderMailboxRoot(cwd, os.LookupEnv, preferredSession)
+}
+
+// folderMailboxRoot is cwdLocalMailboxRootForSession for a process that
+// works in dir with the environment that lookup reads.
+func folderMailboxRoot(dir string, lookup func(string) (string, bool), preferredSession string) (local, amqrc string, ok bool, err error) {
+	result, err := routeWalker().FindAmqrc(dir)
+	ambientRoot, _ := lookup(envRoot)
 	switch {
 	case err == nil && result.Config.Root != "":
 		amqrc = result.Path
@@ -334,19 +350,22 @@ func cwdLocalMailboxRootForSession(preferredSession string) (local, amqrc string
 			local = filepath.Join(result.Dir, local)
 		}
 	case err == nil, errors.Is(err, errAmqrcNotFound):
-		local = detectAgentMailDir()
-	case strings.TrimSpace(os.Getenv(envRoot)) != "":
+		local = detectAgentMailDirFrom(dir)
+	case strings.TrimSpace(ambientRoot) != "":
 		// AM_ROOT outranks a project config, including a broken one. The cwd
 		// safety probe must not re-select that lower-precedence error after root
 		// resolution already accepted the override. A detectable repo-local
 		// .agent-mail is still independent routing evidence and must keep the
 		// ordinary conflict refusal/warning behavior.
-		local = detectAgentMailDir()
+		local = detectAgentMailDirFrom(dir)
 	default:
 		return "", "", false, err
 	}
 	if strings.TrimSpace(local) == "" {
 		return "", "", false, nil
+	}
+	if !filepath.IsAbs(local) {
+		local = filepath.Join(dir, local)
 	}
 	local = absPath(resolveRoot(local))
 
@@ -400,25 +419,33 @@ func identityPinNamesRoot(pin sessionPin, target string) bool {
 		verifyRootUnderBase(pin.BaseRoot, pin.BaseRootID, pin.Session, target, pin.RootID) == nil
 }
 
-func guardCwdLocalContextWithPin(command, target string, pin sessionPin) error {
+// folderQueueConflict reports the initialized queue that find selects for
+// the pin's session when it is not in target's tree, and the .amqrc that
+// selected it when one did.
+func folderQueueConflict(target string, pin sessionPin, find func(session string) (local, amqrc string, ok bool, err error)) (local, amqrc string, conflict bool, err error) {
 	if !pin.Present {
-		return nil
+		return "", "", false, nil
 	}
 	if pin.Session == "" && identityPinNamesRoot(pin, target) {
 		// A live identity-bound exact-root pin is stronger routing evidence
 		// than ambient cwd discovery. A named identity pin also names an exact
 		// root, but only amq wake dialog acts on that (guardMailboxContextFor);
 		// every other command keeps the cwd check for named and legacy pins.
-		return nil
+		return "", "", false, nil
 	}
-	local, amqrc, ok, err := cwdLocalMailboxRootForSession(pin.Session)
-	if err != nil || !ok {
+	local, amqrc, ok, err := find(pin.Session)
+	if err != nil || !ok || sameBaseTree(local, absPath(resolveRoot(target))) {
+		return "", "", false, err
+	}
+	return local, amqrc, true, nil
+}
+
+func guardCwdLocalContextWithPin(command, target string, pin sessionPin) error {
+	local, amqrc, conflict, err := folderQueueConflict(target, pin, cwdLocalMailboxRootForSession)
+	if err != nil || !conflict {
 		return err
 	}
 	target = absPath(resolveRoot(target))
-	if sameBaseTree(local, target) {
-		return nil
-	}
 	if amqrc != "" {
 		amqrc = " (selected by " + amqrc + ")"
 	}
@@ -437,9 +464,10 @@ func guardMailboxContext(fs *flag.FlagSet, command, target string, routed, ignor
 	return guardMailboxContextFor(fs, command, target, routed, ignorePin, explicitRoot, false)
 }
 
-// guardMailboxContextFor is guardMailboxContext. With pinOutranksCwd, an
-// identity pin that names target exactly, also under a session name, skips
-// the folder check; every other check still runs.
+// guardMailboxContextFor is guardMailboxContext. With pinOutranksCwd, the
+// pin check runs before the folder check, and an identity pin that names
+// target exactly, also under a session name, skips the folder check; every
+// other check still runs.
 func guardMailboxContextFor(fs *flag.FlagSet, command, target string, routed, ignorePin, explicitRoot, pinOutranksCwd bool) error {
 	if routed {
 		decision := sessionguard.Decide(sessionguard.Input{
@@ -479,7 +507,11 @@ func guardMailboxContextFor(fs *flag.FlagSet, command, target string, routed, ig
 	}
 	pinState := sessionGuardPinStateFor(pin)
 	pinNamesRoot := pinOutranksCwd && identityPinNamesRoot(pin, target)
-	if !explicitRoot && !pinNamesRoot {
+	// folderCheck runs the cwd check; done reports that it decided the guard.
+	folderCheck := func() (done bool, err error) {
+		if explicitRoot || pinNamesRoot {
+			return false, nil
+		}
 		if err := guardCwdLocalContextWithPin(command, target, pin); err != nil {
 			decision := sessionGuardDecisionForContext(
 				sessionguard.KindMailbox,
@@ -489,10 +521,25 @@ func guardMailboxContextFor(fs *flag.FlagSet, command, target string, routed, ig
 				sessionguard.Flags{ExplicitRoot: explicitRoot},
 			)
 			if decision.Verdict == sessionguard.Allow {
-				return nil
+				return true, nil
 			}
+			return true, err
+		}
+		return false, nil
+	}
+	// With pinOutranksCwd the pin check runs first, so a pin that does not
+	// name target is the reason that a refusal names.
+	if !pinOutranksCwd {
+		if done, err := folderCheck(); done {
 			return err
 		}
+	}
+	pinAllows := func() error {
+		if !pinOutranksCwd {
+			return nil
+		}
+		_, err := folderCheck()
+		return err
 	}
 	mismatch, err := sessionPinMismatchWithPin(target, pin)
 	if err != nil {
@@ -504,7 +551,7 @@ func guardMailboxContextFor(fs *flag.FlagSet, command, target string, routed, ig
 			sessionguard.Flags{ExplicitRoot: explicitRoot},
 		)
 		if decision.Verdict == sessionguard.Allow {
-			return nil
+			return pinAllows()
 		}
 		return err
 	}
@@ -516,7 +563,7 @@ func guardMailboxContextFor(fs *flag.FlagSet, command, target string, routed, ig
 		sessionguard.Flags{ExplicitRoot: explicitRoot},
 	)
 	if decision.Verdict == sessionguard.Allow {
-		return nil
+		return pinAllows()
 	}
 	return ContextMismatchError("refusing %s: %s. Use %s", command, mismatch.Error(), mailboxPinRemedy(fs))
 }

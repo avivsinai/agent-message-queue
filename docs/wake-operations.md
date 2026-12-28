@@ -660,8 +660,9 @@ event as missing only when that release supports it.
   it keeps the single-file rules below. A marker the Claude Code dialog hook
   wrote closes by the rules above whether it is an entry or a single file.
   The directory goes with its last entry. The receiver exits 0 once its
-  arguments parse and prints nothing, so it never decides a tool call or a
-  permission. The marker is
+  arguments parse and prints nothing on stdout; a refused hook says why on
+  stderr. So the receiver never decides a tool call or a permission. The
+  marker is
   advisory and is written without fsync; a marker lost in a crash leaves the
   wake as it is without the hook. Every hook has a 5 second timeout, except
   `SessionEnd` at 1 second, so the hook never extends Claude Code's exit.

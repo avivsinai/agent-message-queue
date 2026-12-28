@@ -57,10 +57,17 @@ incomplete, stale, and mismatched pins still refuse.
 
 `amq wake dialog` also gives a live identity-bound named pin that
 authenticates its exact root precedence over the folder's queue, because the
-hook changes only a hold marker in its own seat's mailbox. A refused dialog
-hook writes nothing, exits 0, and says why on stderr. When amq commands typed
-in a new seat would refuse in its folder, `amq coop exec` prints one warning
-at launch, and names the `.amqrc` that selected the other queue when one did.
+hook changes only a hold marker in its own seat's mailbox. The hook checks the
+pin before the folder, so a pin that does not authenticate the root is the
+reason that its refusal names. A dialog hook that the session guard refuses
+writes nothing, exits 0, and says why on stderr.
+
+When amq commands typed in a new seat will refuse in the folder where the seat
+works, `amq coop exec` prints one warning at launch. For Codex that folder is
+the `-C`/`--cd` folder. The check reads the pin and `AM_ROOT` from the seat's
+environment. The warning names the seat's queue, the folder's queue and the
+`.amqrc` that selected it when one did, and it says to pass `--root` with the
+seat's queue.
 
 Use a named `--session` or `--project` route when possible. For intentional
 raw-root access, `--ignore-session-pin` requires a non-empty explicit `--root`.

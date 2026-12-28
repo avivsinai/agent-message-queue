@@ -981,17 +981,26 @@ func (c *coopExecRun) superviseWakeHelper(wakeCmd *exec.Cmd, readyPath string) e
 	return nil
 }
 
-// warnCwdQueueConflict prints one line when amq commands typed in the seat
-// refuse in this folder: it runs their folder check with the pin that env
-// gives the seat. The refusal names the .amqrc that selected the other queue.
-func warnCwdQueueConflict(env []string, root string) {
-	pin, err := loadSessionPinFrom(func(key string) (string, bool) { return lookupEnv(env, key) })
+// warnFolderQueueConflict prints one line when amq commands typed in the
+// seat will refuse in dir, the folder where the seat works: it runs their
+// folder check with the environment env that the seat gets.
+func warnFolderQueueConflict(env []string, root, dir string) {
+	lookup := func(key string) (string, bool) { return lookupEnv(env, key) }
+	pin, err := loadSessionPinFrom(lookup)
 	if err != nil {
 		return
 	}
-	if err := guardCwdLocalContextWithPin("amq commands typed here", root, pin); GetExitCode(err) == ExitContextMismatch {
-		_ = writeStderr("warning: %v\n", err)
+	local, amqrc, conflict, err := folderQueueConflict(root, pin, func(session string) (string, string, bool, error) {
+		return folderMailboxRoot(dir, lookup, session)
+	})
+	if err != nil || !conflict {
+		return
 	}
+	if amqrc != "" {
+		amqrc = " (selected by " + amqrc + ")"
+	}
+	_ = writeStderr("warning: amq commands typed in this folder will refuse: the seat uses %s, but the folder selects %s%s. Pass --root %s to them, or start the seat in another folder.\n",
+		root, local, amqrc, shellQuotePosix(root))
 }
 
 // execAgent builds the agent environment and argv, applies session naming,
@@ -1007,7 +1016,6 @@ func (c *coopExecRun) execAgent() error {
 	}
 	sessionIdentity := coopSessionIdentity(c.root, requestedSession, *c.rootFlag)
 	env := buildCoopExecEnvironment(c.baseEnv, c.root, c.agentHandle, sessionIdentity)
-	warnCwdQueueConflict(env, c.root)
 
 	// Automatic naming uses the resolved session identity. A custom sessionless
 	// root has no session prefix and therefore uses only the agent handle.
@@ -1023,6 +1031,13 @@ func (c *coopExecRun) execAgent() error {
 	codex := launch.ProviderForExecutable(c.binaryPath) == launch.CodexProvider
 	// syscall.Getwd, not os.Getwd: the TUI's cwd is getcwd, not $PWD.
 	wd, wdErr := syscall.Getwd()
+	if wdErr == nil {
+		seatDir := wd
+		if codex {
+			seatDir = codexLaunchDir(c.agentArgs, wd)
+		}
+		warnFolderQueueConflict(env, c.root, seatDir)
+	}
 	named := c.named
 	// The effective resume mode, read before naming or recording, and the
 	// backend when this launch's wake owns the seat.

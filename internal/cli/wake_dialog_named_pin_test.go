@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/creack/pty"
 )
 
 // seatInFolderOfAnotherQueue provisions the session queue
@@ -93,12 +95,16 @@ const (
 	cursorPreToolInput   = `{"conversation_id":"c-1","generation_id":"g-1","hook_event_name":"preToolUse","tool_name":"Shell","tool_input":{"command":"touch x"}}`
 )
 
-// A pin whose root identity is not this root gets no waiver. In the folder
-// of another queue, named by its .amqrc or found from its Git repository,
-// the folder check refuses; in a folder without one the pin check refuses.
-// With no AM_ROOT the folder's .amqrc picks its own queue, so the folder
-// check passes and the seat's pin refuses that queue. Each time the hook
-// writes nothing in either queue, exits 0, and says why on stderr.
+// Regression test for the field report in #3080: a pin whose root identity
+// is not this root gets no waiver, and each refusal says why. The hook
+// writes nothing in either queue, exits 0, and names the reason on stderr.
+//
+// Review finding on #3080: the seat's pin is checked before the folder, so a
+// pin with another root identity names the identity mismatch, also in the
+// folder of another queue, named by its .amqrc or found from its Git
+// repository. With no AM_ROOT the folder's .amqrc picks its own queue, and
+// the seat's pin refuses that queue. A pin with no identity tokens gets no
+// waiver either, so the folder check still refuses it there.
 func TestWakeDialogRefusalSaysWhyOnStderr(t *testing.T) {
 	root, folder := seatInFolderOfAnotherQueue(t)
 	plain := filepath.Join(filepath.Dir(folder), "plain")
@@ -110,14 +116,19 @@ func TestWakeDialogRefusalSaysWhyOnStderr(t *testing.T) {
 	seatID := os.Getenv(envRootID)
 	otherID, _ := treeIdentityTokens(filepath.Dir(root), filepath.Dir(root))
 	t.Setenv(envRootID, otherID)
+	const (
+		identity = "session context mismatch"
+		folderQ  = "conflicts with initialized repo-local root"
+	)
 	for _, tc := range []struct {
-		name, dir, reason string
-		noRoot            bool
+		name, dir, reason, notReason string
+		noRoot, noIdentity           bool
 	}{
-		{"folder of another queue", folder, "conflicts with initialized repo-local root", false},
-		{"Git repository of another queue without .amqrc", repo, "conflicts with initialized repo-local root", false},
-		{"folder without a queue", plain, "session context mismatch", false},
-		{"folder of another queue without AM_ROOT", folder, "session context mismatch", true},
+		{"folder of another queue", folder, identity, folderQ, false, false},
+		{"Git repository of another queue without .amqrc", repo, identity, folderQ, false, false},
+		{"folder without a queue", plain, identity, folderQ, false, false},
+		{"folder of another queue without AM_ROOT", folder, identity, folderQ, true, false},
+		{"pin with no identity tokens in the folder of another queue", folder, folderQ, identity, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(tc.dir)
@@ -125,20 +136,26 @@ func TestWakeDialogRefusalSaysWhyOnStderr(t *testing.T) {
 				t.Setenv(envRootID, seatID)
 				setOptionalEnv(t, envRoot, "", false)
 			}
+			if tc.noIdentity {
+				setOptionalEnv(t, envRootID, "", false)
+				setOptionalEnv(t, envBaseRootID, "", false)
+			}
 			stdout, stderr, err := captureEnvOutput(t, func() error {
 				return runWakeDialog([]string{"--harness", "codex", "open"}, strings.NewReader(codexPermissionInput))
 			})
 			// The seat's queue and the folders' queues are each two levels below git.
 			markers, _ := filepath.Glob(filepath.Join(filepath.Dir(folder), "*", "*", "agents", "*", wakeDialogFileName))
-			if err != nil || stdout != "" || !strings.Contains(stderr, "refusing wake dialog") || !strings.Contains(stderr, tc.reason) || len(markers) != 0 {
+			if err != nil || stdout != "" || !strings.Contains(stderr, "refusing wake dialog") || !strings.Contains(stderr, tc.reason) ||
+				strings.Contains(stderr, tc.notReason) || len(markers) != 0 {
 				t.Fatalf("err = %v, stdout = %q, stderr = %q, markers = %v", err, stdout, stderr, markers)
 			}
 		})
 	}
 }
 
-// A seat started with a session root has a pin with a session name. When
-// that pin names this exact root, it outranks the queue of the folder, named
+// Regression test for the field report in #3080: a seat started with a
+// session root has a pin with a session name. When that pin names this exact
+// root, it outranks the queue of the folder, named
 // by the folder's .amqrc or found from its Git repository. So an open
 // permission dialog gets its hold, and the prompt of the launch releases the
 // Codex Startup hold. The installed hook commands run here as Codex, Claude
@@ -206,18 +223,46 @@ func TestInstalledDialogHooksUseTheSeatPinInAFolderOfAnotherQueue(t *testing.T) 
 	}
 }
 
-// coop exec says at launch when amq commands typed in the seat refuse in
-// this folder, and names the .amqrc that selects the other queue. An .amqrc
+// folderWarning is the line that coop exec prints at launch when amq
+// commands typed in the seat will refuse in its folder.
+func folderWarning(root, local, amqrc string) string {
+	if amqrc != "" {
+		amqrc = " (selected by " + amqrc + ")"
+	}
+	return "warning: amq commands typed in this folder will refuse: the seat uses " + root +
+		", but the folder selects " + local + amqrc + ". Pass --root " + root + " to them, or start the seat in another folder.\n"
+}
+
+// Regression test for the field report in #3080: coop exec says at launch
+// when amq commands typed in the seat will refuse in its folder. An .amqrc
 // that names the seat's own base gives no line.
+//
+// Review finding on #3080: the line says what will refuse, names the seat's
+// queue first, and gives --root with the seat's queue as the first remedy.
+// The check reads AM_ROOT from the seat's environment, as a command typed in
+// the seat does, so a folder whose .amqrc cannot be parsed still gets the
+// line: AM_ROOT outranks that .amqrc, and the folder's .agent-mail selects
+// its queue.
 func TestCoopExecWarnsWhenTheFolderSelectsAnotherQueue(t *testing.T) {
 	root, folder := seatInFolderOfAnotherQueue(t)
-	_, stderr, err := captureCoopExecStderr(t, []string{"--root", root, "--me", "codex", "--no-wake", "sh"})
-	if err != nil {
+	local := filepath.Join(folder, ".agent-mail", "collab")
+	start := func() string {
+		t.Helper()
+		_, stderr, err := captureCoopExecStderr(t, []string{"--root", root, "--me", "codex", "--no-wake", "sh"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stderr
+	}
+	if stderr := start(); strings.Count(stderr, "warning: ") != 1 || !strings.Contains(stderr, folderWarning(root, local, filepath.Join(folder, ".amqrc"))) {
+		t.Fatalf("another queue: stderr = %q", stderr)
+	}
+
+	if err := os.WriteFile(filepath.Join(folder, ".amqrc"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(stderr, "warning: ") != 1 || !strings.Contains(stderr, "warning: refusing amq commands typed here") ||
-		!strings.Contains(stderr, "(selected by "+filepath.Join(folder, ".amqrc")+")") {
-		t.Fatalf("another queue: stderr = %q", stderr)
+	if stderr := start(); strings.Count(stderr, "warning: ") != 1 || !strings.Contains(stderr, folderWarning(root, local, "")) {
+		t.Fatalf(".amqrc that cannot be parsed: stderr = %q", stderr)
 	}
 
 	same := filepath.Join(filepath.Dir(folder), "same")
@@ -228,8 +273,66 @@ func TestCoopExecWarnsWhenTheFolderSelectsAnotherQueue(t *testing.T) {
 	if _, err := captureStdout(t, func() error { return runCoopInit([]string{"--root", filepath.Dir(root), "--no-gitignore"}) }); err != nil {
 		t.Fatal(err)
 	}
-	_, stderr, err = captureCoopExecStderr(t, []string{"--root", root, "--me", "codex", "--no-wake", "sh"})
-	if err != nil || strings.Contains(stderr, "warning: ") {
-		t.Fatalf("own base: err = %v, stderr = %q", err, stderr)
+	if stderr := start(); strings.Contains(stderr, "warning: ") {
+		t.Fatalf("own base: stderr = %q", stderr)
+	}
+}
+
+// Review finding on #3080: Codex started with -C or --cd works in that
+// folder, so the launch line checks that folder and not the one where coop
+// exec starts. From the folder of another queue with -C to a folder of the
+// seat's own base there is no line; from that folder with --cd to the
+// folder of another queue there is one.
+func TestCoopExecWarnsForTheFolderWhereCodexWorks(t *testing.T) {
+	setCodexTerminalForTest(t, "xterm-256color")
+	master, terminal, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin, stdout := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = terminal, terminal
+	t.Cleanup(func() {
+		os.Stdin, os.Stdout = stdin, stdout
+		_ = terminal.Close()
+		_ = master.Close()
+	})
+	root, folder := seatInFolderOfAnotherQueue(t)
+	// own sits below the seat's base, so it selects the seat's own queue.
+	own := filepath.Join(filepath.Dir(folder), "own")
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "codex")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'codex-cli 0.164.0\\n'; else exit 1; fi\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prewarmExecutableForTest(t, bin)
+	sentinel := errors.New("exec sentinel")
+	oldExec := coopExecProcess
+	t.Cleanup(func() { coopExecProcess = oldExec })
+	coopExecProcess = func(string, []string, []string) error { return sentinel }
+	for _, tc := range []struct {
+		name, start string
+		cd          []string
+		warn        bool
+	}{
+		{"from the folder of another queue with -C to the seat's own base", folder, []string{"-C", own}, false},
+		{"from the seat's own base with --cd to the folder of another queue", own, []string{"--cd=" + folder}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(tc.start)
+			var runErr error
+			stderr := captureWakeStderr(t, func() {
+				runErr = runCoopExec(append([]string{"--root", root, "--me", "codex", "--no-wake", "--named=false", bin}, tc.cd...))
+			})
+			if !errors.Is(runErr, sentinel) {
+				t.Fatalf("coop exec error = %v, want exec sentinel; stderr = %q", runErr, stderr)
+			}
+			want := folderWarning(root, filepath.Join(folder, ".agent-mail", "collab"), filepath.Join(folder, ".amqrc"))
+			lines := strings.Count(stderr, "amq commands typed")
+			if tc.warn && (lines != 1 || !strings.Contains(stderr, want)) || !tc.warn && lines != 0 {
+				t.Fatalf("folder lines = %d, want warning %v; stderr = %q", lines, tc.warn, stderr)
+			}
+		})
 	}
 }
