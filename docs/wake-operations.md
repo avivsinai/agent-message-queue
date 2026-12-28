@@ -113,6 +113,17 @@ instead of written again; one timestamped line reports the count before the
 next different notice. The keepalive launcher's detached variant is in
 [the keepalive reference](amq-keepalive.md#detached-wake-diagnostics).
 
+Inside tmux, `TERM_PROGRAM` names tmux, so the wake asks tmux which terminal
+is attached to its pane (`client_termtype`). For iTerm2 or Ghostty it sends
+the OSC 9 notice wrapped for tmux passthrough; any other terminal, no attached
+terminal, or a failed query gets the title and bell only. Use regular tmux,
+not `tmux -CC`: a control-mode client reports no terminal type and gets no
+passthrough. Set `allow-passthrough all`; with `on`, tmux passes the notice
+only from a visible pane. With the input guard on, set `focus-events off`:
+the guard reads each focus report as typing and holds the doorbell up to
+`input_stale_for`. Inside tmux, `amq doctor` reads both options with
+`show-options` and warns; it never changes them.
+
 A notice for a person (the terminal title, the OSC 9 or OSC 777 notice, and a
 desktop notice) is addressed as `AMQ: <handle>@<project>[:<session>]`; the
 terminal title reads `AMQ attention: <handle>@<project>[:<session>]`. The
