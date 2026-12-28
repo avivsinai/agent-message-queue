@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -34,6 +35,9 @@ const (
 	setupConfigPath      = ".amq/launch.json"
 	setupLocalConfigPath = ".amq/launch.local.json"
 	setupAmqrcPath       = ".amqrc"
+	// setupCoordinator is the handle and the role of the --coordinator seat.
+	setupCoordinator         = "coordinator"
+	setupCoordinatorRolePath = ".amq/roles/" + setupCoordinator + ".json"
 )
 
 type setupChange struct {
@@ -87,6 +91,8 @@ type setupState struct {
 	localData     []byte
 	amqrcData     []byte
 	gitignoreData []byte
+	roleData      []byte // the coordinator role file that setup writes, or nil
+	coordinator   bool   // the first seat is the --coordinator seat
 	// declarationAtStart is .amq/launch.json as setup first read it, nil when
 	// there was none, and canonicalAtStart is its canonical form.
 	declarationAtStart []byte
@@ -161,6 +167,8 @@ func runSetup(args []string) (returnErr error) {
 	externalFlag := fs.String("external", "", "Comma-separated mailbox handles that launch never opens")
 	agentsFlag := fs.String("agents", "", "Comma-separated agents: an adapter (claude) or handle=adapter (reviewer=claude)")
 	fleetFlag := fs.String("fleet", "", "Fleet file, in the format of .amq/launch.json, to check, preview, and write as this project's declaration")
+	coordinatorFlag := fs.String("coordinator", "", "Harness of the one coordinator seat: --agents coordinator=<harness> --default-session office, with the role coordinator")
+	modelFlag := fs.String("model", "", "Full model id for the --coordinator role file")
 	sessionFlag := fs.String("default-session", "", "Default session name")
 	launchersFlag := fs.String("launcher-preference", "", "Comma-separated launcher preference")
 	layoutFlag := fs.String("layout", launch.LayoutColumns, "Advisory layout intent (columns or main)")
@@ -206,6 +214,29 @@ func runSetup(args []string) (returnErr error) {
 	}
 	if fleetExplicit && flagWasVisited(fs, "agents") {
 		return UsageError("--fleet and --agents are mutually exclusive; fleet file %s supplies the agents", *fleetFlag)
+	}
+	coordinatorExplicit := flagWasVisited(fs, "coordinator")
+	if coordinatorExplicit && (fleetExplicit || flagWasVisited(fs, "agents")) {
+		return UsageError("--coordinator, --agents and --fleet are mutually exclusive; --coordinator declares the coordinator seat")
+	}
+	for name, value := range map[string]string{"--coordinator": *coordinatorFlag, "--model": *modelFlag} {
+		if strings.ContainsFunc(value, format.IsControl) {
+			return UsageError("%s must not hold control characters", name)
+		}
+	}
+	if coordinatorExplicit && (*coordinatorFlag == "" || strings.ContainsAny(*coordinatorFlag, ", =")) {
+		return UsageError("--coordinator names one harness, for example claude")
+	}
+	if flagWasVisited(fs, "model") && !coordinatorExplicit {
+		return UsageError("--model requires --coordinator")
+	}
+	agents, agentsExplicit := *agentsFlag, flagWasVisited(fs, "agents")
+	session, sessionExplicit := *sessionFlag, flagWasVisited(fs, "default-session")
+	if coordinatorExplicit {
+		agents, agentsExplicit = setupCoordinator+"="+*coordinatorFlag, true
+		if !sessionExplicit {
+			session, sessionExplicit = "office", true
+		}
 	}
 	if fleetExplicit && flagWasVisited(fs, "layout") {
 		return UsageError("--fleet and --layout are mutually exclusive; fleet file %s supplies the layout", *fleetFlag)
@@ -276,9 +307,10 @@ func runSetup(args []string) (returnErr error) {
 		projectRoot: projectRoot, projectRootExplicit: projectRootExplicit || cwdOwnsProjectConfig,
 		root: *rootFlag, rootExplicit: flagWasVisited(fs, "root"),
 		external: *externalFlag, externalExplicit: flagWasVisited(fs, "external"),
-		agents: *agentsFlag, agentsExplicit: flagWasVisited(fs, "agents"),
+		agents: agents, agentsExplicit: agentsExplicit,
+		coordinator: *coordinatorFlag, model: *modelFlag,
 		fleet: *fleetFlag, fleetData: fleetData, fleetExplicit: fleetExplicit,
-		defaultSession: *sessionFlag, sessionExplicit: flagWasVisited(fs, "default-session"),
+		defaultSession: session, sessionExplicit: sessionExplicit,
 		launchers: *launchersFlag, launchersExplicit: flagWasVisited(fs, "launcher-preference"),
 		layout: *layoutFlag, noGitignore: *noGitignoreFlag, nonInteractive: nonInteractive, input: input,
 	})
@@ -330,10 +362,14 @@ func runSetup(args []string) (returnErr error) {
 	if *jsonFlag {
 		return writeJSON(os.Stdout, result)
 	}
+	line := fmt.Sprintf("Setup committed (%d step(s)).", len(written))
 	if status == "unchanged" {
-		return writeStdoutLine("Setup already matches; no writes performed.")
+		line = "Setup already matches; no writes performed."
 	}
-	return writeStdout("Setup committed (%d step(s)).\n", len(written))
+	if coordinatorExplicit {
+		line += "\nStart the coordinator in an owner terminal:\n  amq launch --session " + preview.DefaultSession
+	}
+	return writeStdoutLine(line)
 }
 
 type setupOptions struct {
@@ -345,6 +381,7 @@ type setupOptions struct {
 	rootExplicit, agentsExplicit       bool
 	fleetExplicit                      bool
 	fleetData                          []byte
+	coordinator, model                 string
 	sessionExplicit, launchersExplicit bool
 	projectRootExplicit                bool
 	noGitignore, nonInteractive        bool
@@ -367,7 +404,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	// default session that a first setup otherwise needs as flags.
 	if !projectExists && options.nonInteractive && (!options.launchersExplicit ||
 		!options.fleetExplicit && (!options.agentsExplicit || !options.sessionExplicit)) {
-		return setupState{}, UsageError("first non-interactive setup requires explicit --agents, --default-session, and --launcher-preference, or --fleet and --launcher-preference")
+		return setupState{}, UsageError("first non-interactive setup requires explicit --agents, --default-session, and --launcher-preference, or --fleet or --coordinator with --launcher-preference")
 	}
 	var fleet launch.ProjectConfig
 	if options.fleetExplicit {
@@ -455,6 +492,27 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if err != nil {
 		return setupState{}, err
 	}
+	var roleData []byte
+	if options.coordinator != "" {
+		// Without a coordinator role file in the project or the user's roles,
+		// setup writes the project's: the harness command and --model.
+		agents[0].Role = setupCoordinator
+		if !slices.ContainsFunc(roles, func(role launch.RoleSource) bool { return role.Name == setupCoordinator }) {
+			// A role path that the role list skips, like a folder, is not replaced.
+			if _, err := os.Lstat(setupCoordinatorRolePath); !errors.Is(err, os.ErrNotExist) {
+				return setupState{}, ActionRequiredError("%s is not a role file that setup can read; setup does not replace it: remove it, then run setup again", filepath.Join(options.projectRoot, setupCoordinatorRolePath))
+			}
+			command := agents[0].Command[:1]
+			if options.model != "" {
+				command = append(slices.Clone(command), "--model", options.model)
+			}
+			roleData, _ = json.Marshal(struct {
+				Schema  int      `json:"schema"`
+				Command []string `json:"command"`
+			}{launch.RoleSchema, command})
+			roleData = append(roleData, '\n')
+		}
+	}
 	explanations := setupAgentExplanations(agents)
 	availableLaunchers := detectSetupLaunchers()
 	launcherPreference, err := chooseSetupLaunchers(options, availableLaunchers, existingLocal, localExists)
@@ -487,9 +545,24 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if err != nil {
 		return setupState{}, err
 	}
-	projectConfig, err = launch.ParseProjectConfig(filepath.Join(options.projectRoot, setupConfigPath), projectData)
+	projectConfig, err = launch.ParseProjectConfigWithRole(filepath.Join(options.projectRoot, setupConfigPath), projectData, setupCoordinator, roleData)
 	if err != nil {
 		return setupState{}, err
+	}
+	if options.coordinator != "" {
+		// A role file that setup does not write is used as it is, so it must
+		// run the given harness, and the given model if there is one: setting
+		// that model in its command changes nothing.
+		seat := projectConfig.Agents[0]
+		harness := func(adapter string) string { return cmp.Or(launch.ProviderForExecutable(adapter), adapter) }
+		withModel, err := launch.ProjectAgentWithModel(launch.ProjectAgentConfig{Adapter: seat.Adapter, Command: seat.Command, Env: seat.Env}, options.model)
+		if err != nil || harness(seat.Adapter) != harness(options.coordinator) || !slices.Equal(withModel.Command, seat.Command) {
+			return setupState{}, ActionRequiredError("role file %s runs %q, not the harness and model that --coordinator and --model give; setup does not change a role file: edit or remove it, or pass the harness and model that it runs, then run setup again",
+				seat.RoleFile, seat.Command)
+		}
+		if err := validateSetupCommittedConfig(projectConfig, options.projectRoot, adapters); err != nil {
+			return setupState{}, err
+		}
 	}
 	var existingCanonical []byte
 	if projectExists {
@@ -554,7 +627,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	state := setupState{
 		projectRoot: options.projectRoot, queueRoot: root, projectConfig: projectConfig, roles: roles,
 		localConfig: localConfig, projectData: projectData, localData: localData,
-		amqrcData: amqrcData, gitignoreData: gitignoreData,
+		amqrcData: amqrcData, gitignoreData: gitignoreData, roleData: roleData, coordinator: options.coordinator != "",
 		declarationAtStart: existingProjectData, canonicalAtStart: existingCanonical,
 		amqrcAtStart:  amqrcAtStart,
 		rosterAtStart: rosterAtStart, baseConfig: baseConfig,
@@ -565,6 +638,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if !sessionRootDirect {
 		provisionPath = filepath.Join(root, defaultSession)
 	}
+	state.addChange(roleData != nil, setupCoordinatorRolePath, "write coordinator role")
 	state.addChange(needsProvision, provisionPath, "ensure queue and roster mailboxes")
 	state.addChange(!bytes.Equal(rosterAtStart, unionConfigData), filepath.Join(root, "meta", "config.json"), "update compatible roster")
 	state.addChange(fileDiffers(setupConfigPath, projectData), setupConfigPath,
@@ -1717,6 +1791,18 @@ func commitSetupLocked(state setupState) ([]string, error) {
 	if err := setupAmqrcAtCommit(state); err != nil {
 		return []string{}, err
 	}
+	// A role path taken after the preview is refused before the first write,
+	// and so is a coordinator role that no longer resolves to the seat that
+	// the preview showed: another file, harness, model or other field.
+	if _, err := os.Lstat(setupCoordinatorRolePath); state.roleData != nil && !errors.Is(err, os.ErrNotExist) {
+		return []string{}, setupChangedRefusal(setupCoordinatorRolePath, "the file was created")
+	}
+	if state.coordinator {
+		cfg, err := launch.ParseProjectConfigWithRole(filepath.Join(state.projectRoot, setupConfigPath), state.projectData, setupCoordinator, state.roleData)
+		if err != nil || !reflect.DeepEqual(cfg.Agents[0], state.projectConfig.Agents[0]) {
+			return []string{}, setupChangedRefusal("role "+setupCoordinator, "it no longer resolves to the role file and the command that the preview showed")
+		}
+	}
 	written := make([]string, 0, len(state.changes))
 	step := func(name string) error {
 		written = append(written, name)
@@ -1751,6 +1837,23 @@ func commitSetupLocked(state setupState) ([]string, error) {
 			union, final, err := setupRosterAtCommit(state, current, exists)
 			if err != nil {
 				return err
+			}
+			if state.roleData != nil {
+				// The role file comes before the declaration that names it, and
+				// never replaces a file: one made after the preview is refused.
+				if err := os.MkdirAll(filepath.Dir(setupCoordinatorRolePath), 0o755); err != nil {
+					return err
+				}
+				created, err := fsq.CreateNewFile(setupCoordinatorRolePath, state.roleData, 0o644)
+				if err == nil && !created {
+					err = setupChangedRefusal(setupCoordinatorRolePath, "the file was created")
+				}
+				if err != nil {
+					return err
+				}
+				if err := step("role"); err != nil {
+					return err
+				}
 			}
 			if state.needsProvision {
 				if err := provisionSetupMailboxes(state); err != nil {
@@ -1842,12 +1945,12 @@ func provisionSetupMailboxes(state setupState) error {
 	return nil
 }
 
-// setupRosterStepsPending reports whether setup still has a mailbox, roster,
-// or declaration to write. Without one, setup takes no config lock. A declared
+// setupRosterStepsPending reports whether setup still has a role file, a
+// mailbox, a roster, or a declaration to write. Without one, setup takes no config lock. A declared
 // order that is not the sorted order always has one: the compatible roster is
 // sorted and the final roster is not.
 func setupRosterStepsPending(state setupState) bool {
-	return state.needsProvision ||
+	return state.roleData != nil || state.needsProvision ||
 		!bytes.Equal(state.unionConfigData, state.baseConfigData) ||
 		fileDiffers(filepath.Join(state.queueRoot, "meta", "config.json"), state.baseConfigData) ||
 		fileDiffers(setupConfigPath, state.projectData)
