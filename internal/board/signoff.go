@@ -56,6 +56,30 @@ type signoffDigestDocument struct {
 	CredentialID string
 }
 
+type signoffDisplayedDocument struct {
+	Item     string
+	Title    string
+	Body     string
+	Summary  string
+	Question QuestionPlan
+	Door     string
+	Options  []OwnerOption
+}
+
+// displayedQuestionDigest binds what the page rendered, independently of the
+// answer and credential the owner chooses later.
+func displayedQuestionDigest(item OwnerItem, plan QuestionPlan) string {
+	itemID := item.ID
+	if item.messageKey != "" {
+		itemID = item.messageKey
+	}
+	raw, err := json.Marshal(signoffDisplayedDocument{Item: itemID, Title: item.Title, Body: item.Body, Summary: item.Summary, Question: plan, Door: item.Door, Options: item.Options})
+	if err != nil {
+		return ""
+	}
+	return "sha256:" + hex.EncodeToString(sum256(raw))
+}
+
 // OneWayAnswerDigest binds the current question snapshot to the requested
 // answer. oneWay is false for every ordinary two-way answer.
 func OneWayAnswerDigest(q AnswerRequest, inbox Inbox, credentialID string) (digest string, oneWay bool, err error) {
@@ -96,6 +120,9 @@ func OneWayAnswerDigest(q AnswerRequest, inbox Inbox, credentialID string) (dige
 	}
 	if match.messageKey != "" {
 		q.Item = match.messageKey
+	}
+	if q.Expect != "" && subtle.ConstantTimeCompare([]byte(q.Expect), []byte(displayedQuestionDigest(*match, plan))) != 1 {
+		return "", true, errors.New("the question changed after it was displayed; reload the page")
 	}
 	raw, err := json.Marshal(signoffDigestDocument{Request: q, Question: plan, Door: match.Door, Options: match.Options, CredentialID: credentialID})
 	if err != nil {
@@ -269,7 +296,7 @@ func decodeSignoff(w http.ResponseWriter, r *http.Request, invalid string) (sign
 	}
 	switch wire.Action {
 	case "answer":
-		if wire.Item == "" || (wire.Option == "") == (wire.Text == "") || wire.Expect != "" {
+		if wire.Item == "" || (wire.Option == "") == (wire.Text == "") || (wire.Expect != "" && !validSHA256Digest(wire.Expect)) {
 			return signoffWire{}, invalid
 		}
 	case ActionPermlearnWrite:
@@ -385,6 +412,9 @@ func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest, credentialID 
 	}
 	if !oneWay {
 		return DialogSignoffBinding{}, errors.New("this answer is not a one-way door")
+	}
+	if !validSHA256Digest(q.Expect) {
+		return DialogSignoffBinding{}, errors.New("reload the page before signing this answer")
 	}
 	return DialogSignoffBinding{Digest: digest}, nil
 }
