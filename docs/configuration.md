@@ -286,7 +286,8 @@ native binding and prompt handler. Changing `enabled`, the exact native binding,
 or retention limits takes effect on the
 next attempt. The agy hook reads the capture settings itself on each prompt,
 without an endpoint. A malformed or unknown setting produces a reported capture
-error, not silent capture-off or a new authority. Settings and the owner outbox
+error, not silent capture-off or a new authority. For agy the report is only on
+the hook's stderr, which agy does not show. Settings and the owner outbox
 are traversed through direct, non-symlink child directories of the pinned
 root. Disabling does not delete existing records or the other settings.
 Configuration is an owner-terminal operation and refuses an agent session.

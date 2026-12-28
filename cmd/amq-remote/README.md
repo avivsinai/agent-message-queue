@@ -1463,12 +1463,13 @@ launch without that setting. Capture remains subject to the explicit
 `docs/owner-instructions.md`. A process without a current AMQ launch record
 saves nothing: start agy again in the seat. agy does not show the messages of
 this hook: if a prompt is not saved, nothing appears in agy. Check with
-`amq instruction list --json` and `amq-remote doctor`.
+`amq instruction list --root ROOT --json`, with the queue root of the seat, and
+with `amq-remote doctor`.
 
 With agy 1.6.3 and Google Cloud sign-in, agy loads and runs this hook as a
 direct child of the seat's process. Saving a typed prompt from a real agy
 session is not yet verified; check that your first prompt appears in
-`amq instruction list`.
+that list.
 
 In agy 1.6.3, background and subagent results did not fire the hook. Text
 injected by another terminal program is indistinguishable from owner typing;

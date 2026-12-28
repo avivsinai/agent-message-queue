@@ -162,12 +162,13 @@ direct launch without that setting.
 
 The receiver has a four-second local capture budget. agy does not show the
 messages of this hook: if a prompt is not saved, nothing appears in agy. Check
-with `amq instruction list --json` and `amq-remote doctor`.
+with `amq instruction list --root ROOT --json`, with the queue root of the seat,
+and with `amq-remote doctor`.
 
 With agy 1.6.3 and Google Cloud sign-in, agy loads and runs this hook as a
 direct child of the seat's process. Saving a typed prompt from a real agy
 session is not yet verified; check that your first prompt appears in
-`amq instruction list`.
+that list.
 
 `amq coop exec` starts agy also when it cannot write its launch record in
 `~/.amq`; it then prints a warning. Without that record AMQ saves nothing until
