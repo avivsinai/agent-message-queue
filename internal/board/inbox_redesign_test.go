@@ -161,6 +161,8 @@ func TestInboxTeamFiltersUseAMQTeamRecordsAndSessions(t *testing.T) {
 		requestMessage("collab-question", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "collab", requestNow.Add(-time.Hour)),
 		requestMessage("collab-review", "review_request", "p2p/requester__user", "requester", []string{reservedHuman}, "collab", requestNow.Add(-2*time.Hour)),
 		requestMessage("api-question", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "demo-api", requestNow.Add(-3*time.Hour)),
+		requestMessage("api-question-2", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "demo-api", requestNow.Add(-5*time.Hour)),
+		requestMessage("api-question-3", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "demo-api", requestNow.Add(-6*time.Hour)),
 		requestMessage("base-question", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow.Add(-4*time.Hour)),
 	}
 	state := requestSnapshot(messages...)
@@ -177,11 +179,11 @@ func TestInboxTeamFiltersUseAMQTeamRecordsAndSessions(t *testing.T) {
 	}
 	html := withoutEmbeddedAssets(out.String())
 	for _, want := range []string{
-		`data-inbox-filter="all" aria-pressed="false">All 4</button>`,
+		`data-inbox-filter="all" aria-pressed="false">All 6</button>`,
 		// Two or more teams: the team chips are a row of their own.
 		`<div class="chips inbox-teams" role="group" aria-label="Team"><button type="button" class="chip" data-inbox-team-filter data-inbox-team-all aria-pressed="true">All teams</button>`,
 		`data-inbox-team-filter data-inbox-team="collab" aria-pressed="false">collab 2</button>`,
-		`data-inbox-team-filter data-inbox-team="demo-api" aria-pressed="false">demo-api 1</button>`,
+		`data-inbox-team-filter data-inbox-team="demo-api" aria-pressed="false">demo-api 3</button>`,
 		`data-inbox-team-filter data-inbox-team="quiet" aria-pressed="false">quiet 0</button>`,
 		`data-inbox-kind="question" data-inbox-team="collab"`,
 		`data-inbox-kind="question" id="`,
@@ -201,10 +203,10 @@ func TestInboxTeamFiltersUseAMQTeamRecordsAndSessions(t *testing.T) {
 		}
 	}
 	// The team chips were sorted by name, so a team with more waiting items
-	// could come after teams with none. The most waiting items come first,
-	// and equal counts keep name order.
+	// could come after teams with fewer. The most waiting items come first,
+	// even when the name sorts later, and equal counts keep name order.
 	last := -1
-	for _, team := range []string{"collab", "demo-api", "alpha", "quiet"} {
+	for _, team := range []string{"demo-api", "collab", "alpha", "quiet"} {
 		at := strings.Index(html, `data-inbox-team="`+team+`" aria-pressed`)
 		if at <= last {
 			t.Errorf("the %s chip is out of order: the chips are not sorted by waiting count, then name", team)
