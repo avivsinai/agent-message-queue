@@ -15,7 +15,6 @@ import (
 	"github.com/fsnotify/fsnotify"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/link"
-	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
@@ -75,9 +74,6 @@ func runUp(args []string) error {
 			return err
 		}
 		*root = native.Path
-		if _, err := checkLinkCommands(*root, native.Bindings(linkipc.Mail), nil); err != nil {
-			return err
-		}
 		lease, err = linkWriter(native)
 	} else {
 		lease, err = zapgate.AcquireWriterLease(*root)

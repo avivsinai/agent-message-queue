@@ -432,11 +432,10 @@ To end trust in that host, also run
 Delete its direct address from `~/.amq/link/link.json` if no other project
 uses that transport ID.
 
-`up --link` refuses to start if a trusted host has a saved command but no
-mail link. Add the missing link with `amq-bridge link add`, clear a retired
-command with `amq-bridge dial clear --root "$R" --peer "$PEER"`, or use plain
-`up`. If this happens after startup, the courier reports the affected host
-once and keeps the other links running.
+`up --link` does not run saved commands. If a trusted host has a saved command
+but no mail link, the courier says so once and serves the linked hosts. Add the
+missing link with `amq-bridge link add`, clear a retired command with the
+printed `amq-bridge dial clear`, or use plain `up`.
 
 To use a saved command transport, stop the linked courier. Run plain
 `amq-bridge up --root "$R"` or request a single round with

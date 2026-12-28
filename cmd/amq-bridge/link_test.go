@@ -254,34 +254,66 @@ func TestLinkCourierEntersWatchWithoutCompanion(t *testing.T) {
 		t.Fatalf("courier exited before watching for repairs: %v", err)
 	}
 
-	// Review found that changing to --link silently stopped command-only
-	// deliveries. A command saved for a linked host remains a valid choice.
-	s := newLinkDialer(provider)
-	defer s.close()
-	var logs []string
-	s.logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
-	for _, name := range []string{"east", "north", "south"} {
+}
+
+// Review found that changing to --link silently stopped command-only
+// deliveries, also for a command saved through a symlink to the queue. A
+// refusal at the start was no remedy: the start after an unattended upgrade
+// then stopped the linked hosts too, and a damaged bindings file made a
+// linked host look unlinked.
+func TestLinkCourierNamesCommandOnlyHostsAndServesTheRest(t *testing.T) {
+	provider, _ := configuredLink(t)
+	alias := filepath.Join(t.TempDir(), "queue link")
+	if err := os.Symlink(provider.Path, alias); err != nil {
+		t.Fatal(err)
+	}
+	for name, root := range map[string]string{"east": provider.Path, "north": provider.Path, "south": alias} {
 		if name != "east" {
 			pinTestExchangePeer(t, provider.Path, name, testHostKey(name, defaultKeyGeneration), "asker")
 		}
 		if _, err := bridge.SaveDialConfig(bridge.DialConfig{
-			Root: provider.Path, Peer: name, RemoteRoot: "/srv/amq", RemoteBin: "/bin/amq-bridge",
+			Root: root, Peer: name, RemoteRoot: "/srv/amq", RemoteBin: "/bin/amq-bridge",
 			Argv: []string{"/bin/false"}, Timeout: time.Second, Interval: time.Hour,
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	err := runUp([]string{"--link", "--root", provider.Path})
-	if err == nil || !strings.Contains(err.Error(), "north") || !strings.Contains(err.Error(), "south") ||
-		strings.Contains(err.Error(), "east") || !strings.Contains(err.Error(), "dial clear") {
-		t.Errorf("command-only hosts at startup: %v", err)
+	bindings := filepath.Join(os.Getenv("HOME"), ".amq", "link", "bindings.json")
+	good, err := os.ReadFile(bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bindings, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	courier, err := link.NewCourier(provider.Path, func(error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newLinkDialer(courier)
+	defer s.close()
+	var logs []string
+	s.logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+	s.rescan()
+	if notes := strings.Join(logs, "\n"); strings.Contains(notes, "dial clear") {
+		t.Fatalf("damaged bindings file read as missing links: %q", notes)
+	}
+	if err := os.WriteFile(bindings, good, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	s.rescan()
 	s.rescan()
 	notes := strings.Join(logs, "\n")
-	if strings.Count(notes, "north") != 1 || strings.Count(notes, "south") != 1 ||
-		len(s.peers) != 1 || s.peers["east"] == nil {
-		t.Errorf("peers %v after rescan, notes %q", s.peers, notes)
+	for _, clear := range []string{
+		"dial clear --root " + shellQuoteDialArg(provider.Path) + " --peer north",
+		"dial clear --root " + shellQuoteDialArg(alias) + " --peer south",
+	} {
+		if strings.Count(notes, clear) != 1 {
+			t.Errorf("notes %q, want %q once", notes, clear)
+		}
+	}
+	if strings.Contains(notes, "mail to east") || len(s.peers) != 1 || s.peers["east"] == nil {
+		t.Errorf("peers %v, notes %q", s.peers, notes)
 	}
 }
 

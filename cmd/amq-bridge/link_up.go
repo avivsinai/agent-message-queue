@@ -7,7 +7,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
@@ -17,27 +16,26 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
-// At startup every command-only host needs a repair. Later scans report
-// only new ones. An incomplete scan cannot confirm that a host was removed.
+// checkLinkCommands names each trusted host that has a saved command but no
+// link, so that a change to --link does not silently stop its mail. It only
+// warns: the same start follows an unattended upgrade, and the linked hosts
+// must stay served. It returns the hosts already named, and reports new ones.
 func checkLinkCommands(root string, bindings []linkipc.Binding, previous map[string]bool) (map[string]bool, error) {
-	hosts, err := bridge.DialConfigHosts(root)
+	saved, err := bridge.SavedDials(root)
 	if err != nil {
 		return previous, fmt.Errorf("cannot list saved commands: %w", err)
-	}
-	if len(hosts) == 0 {
-		return nil, nil
 	}
 	linked := make(map[string]bool, len(bindings))
 	for _, b := range bindings {
 		linked[b.Host] = true
 	}
 	current := make(map[string]bool)
-	var added []string
-	for _, name := range hosts {
-		if linked[name] {
+	var added []error
+	for _, dial := range saved {
+		if linked[dial.Peer] {
 			continue
 		}
-		host, err := xferv3.ParseHost(name)
+		host, err := xferv3.ParseHost(dial.Peer)
 		if err != nil {
 			return previous, err
 		}
@@ -46,17 +44,15 @@ func checkLinkCommands(root string, bindings []linkipc.Binding, previous map[str
 			continue // A removed peer can leave a saved command behind.
 		}
 		if err != nil {
-			return previous, fmt.Errorf("check saved command for %s: %w", name, err)
+			return previous, fmt.Errorf("check saved command for %s: %w", dial.Peer, err)
 		}
-		current[name] = true
-		if !previous[name] {
-			added = append(added, name)
+		current[dial.Peer] = true
+		if !previous[dial.Peer] {
+			added = append(added, fmt.Errorf("mail to %s waits: it has a saved command but no link, and up --link does not run saved commands. Add the link with amq-bridge link add, use amq-bridge up without --link, or remove a retired command: amq-bridge dial clear --root %s --peer %s",
+				dial.Peer, shellQuoteDialArg(dial.Root), dial.Peer))
 		}
 	}
-	if len(added) == 0 {
-		return current, nil
-	}
-	return current, fmt.Errorf("up --link cannot dial hosts with only a saved command: %s. Run amq-bridge up without --link, link each host with amq-bridge link add, or remove a retired command with amq-bridge dial clear --root %s --peer HOST", strings.Join(added, ", "), shellQuoteDialArg(root))
+	return current, errors.Join(added...)
 }
 
 func newLinkDialer(p *link.Provider) *upDialScheduler {

@@ -67,7 +67,7 @@ func reason(err error) string {
 	case errors.Is(err, websocket.ErrBadHandshake):
 		return "the WebSocket upgrade was refused (bad handshake)"
 	case errors.As(err, &wrongKey):
-		return "the other side has transport key " + wrongKey.Actual.String() + ", which is not the pinned one"
+		return "the other side has transport ID " + wrongKey.Actual.String() + ", which is not the pinned one"
 	case errors.As(err, &badCert), isCertError(err):
 		return "the TLS certificate is not trusted for the configured name"
 	case errors.As(err, &notTLS):
