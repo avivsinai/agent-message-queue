@@ -5,7 +5,6 @@ package cli
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -113,7 +112,8 @@ func TestRetainedCodexNeighborKeepsItsBoundWake(t *testing.T) {
 
 // Regression (agent-message-queue-ro4j): the refusal of a seat replacement
 // named a wake check without the session root, so in the project folder it read
-// the base mailbox and reported the leftover lock as missing.
+// the base mailbox and reported the leftover lock as missing. The check also
+// names a new wake, and with a live wake the replacement refused again.
 func TestExitedSeatRefusalNamesSessionRootInWakeCheck(t *testing.T) {
 	root := filepath.Join(secureTempDirForTest(t), "o'brien team")
 	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
@@ -128,8 +128,8 @@ func TestExitedSeatRefusalNamesSessionRootInWakeCheck(t *testing.T) {
 	writeWakeLockForTest(t, root, lock.Agent, lock)
 	ticket := launch.ExecutionTicket{SessionRoot: root, Handle: lock.Agent, TmuxPane: &launch.TmuxSeatProcess{Exec: holder}}
 	_, err = checkFreshSeatRuntime(ticket, launch.SeatExited, root)
-	want := "wake owner does not match the recorded exec; inspect amq wake check --root " + shellQuoteArg(root) + " --me coder"
-	if err == nil || !strings.HasSuffix(err.Error(), want) {
+	want := "wake owner does not match the recorded exec; inspect amq wake check --root " + shellQuoteArg(root) + " --me coder (when it names a stale lock, do only its step that removes the lock, start no wake, then run the refused command again)"
+	if err == nil || err.Error() != want {
 		t.Fatalf("refusal = %v, want %q", err, want)
 	}
 }

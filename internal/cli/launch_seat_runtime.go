@@ -72,7 +72,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 	wakeDisabled := !exited && ticket.Execution != nil && ticket.Execution.WakeMode == "disabled"
 	if wakeDisabled {
 		if observation.Exists || observation.Status != wakeLockMissing {
-			return "", fmt.Errorf("unexpected wake lock while wake is disabled; inspect %s", wakeInspectRemedy(root, handle))
+			return "", fmt.Errorf("unexpected wake lock while wake is disabled; inspect %s", seatWakeLockRemedy(root, handle))
 		}
 		wake = "disabled"
 	} else {
@@ -82,7 +82,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 			owner = lock.ResumeOwner
 		}
 		if owner == nil || wakelock.ValidateAuthoritativeOwner(*owner) != nil || owner.PID != exec.PID || owner.ProcessStart != exec.ProcessStart || launch.CompareBootID(owner.BootID, exec.BootID) != launch.BootIDMatch || lock.Agent != handle || lock.Generation == "" {
-			return "", fmt.Errorf("wake owner does not match the recorded exec; inspect %s", wakeInspectRemedy(root, handle))
+			return "", fmt.Errorf("wake owner does not match the recorded exec; inspect %s", seatWakeLockRemedy(root, handle))
 		}
 		// Linux wake locks lack a PID namespace. A live process tree can prove
 		// ownership there, but that evidence disappears when the exec exits.
@@ -91,7 +91,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 			if runtime.GOOS == "darwin" && wakeLockStaleFromProcessExamination(observation) {
 				return "", nil
 			}
-			return "", fmt.Errorf("previous wake is %s; inspect %s", observation.Status, wakeInspectRemedy(root, handle))
+			return "", fmt.Errorf("previous wake is %s; inspect %s", observation.Status, seatWakeLockRemedy(root, handle))
 		}
 		if observation.Status != wakeLockValid || !observation.IdentityConfirmed || !observation.Process.Running {
 			return "", fmt.Errorf("matching wake is not live")
@@ -140,6 +140,12 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 	return wake, nil
 }
 
+// seatWakeLockRemedy is the wake check of a refused seat action. The check of a
+// stale lock also names a new wake; with a live wake the action refuses again.
+func seatWakeLockRemedy(root, handle string) string {
+	return wakeInspectRemedy(root, handle).String() + " (when it names a stale lock, do only its step that removes the lock, start no wake, then run the refused command again)"
+}
+
 func ticketRootIdentity(ticket launch.ExecutionTicket) (string, error) {
 	if ticket.SessionIdentity != "" {
 		return ticket.SessionIdentity, nil
@@ -172,7 +178,7 @@ func checkDefaultTmuxExitedRuntime(ticket launch.ExecutionTicket) (string, error
 	if runtime.GOOS == "darwin" && wakeLockStaleFromProcessExamination(observation) {
 		return "", nil
 	}
-	return "", fmt.Errorf("previous wake is %s; inspect %s", observation.Status, wakeInspectRemedy(ticket.SessionRoot, ticket.Handle))
+	return "", fmt.Errorf("previous wake is %s; inspect %s", observation.Status, seatWakeLockRemedy(ticket.SessionRoot, ticket.Handle))
 }
 
 const (

@@ -334,7 +334,7 @@ func runOpsChecksWithDeliveryRoot(
 		}
 		agent, hint := readOpsAgentFacts(root, deliveryRoot, row, now, scan)
 		if agent.Doorbell != nil && agent.Doorbell.State == doorbellNoWake {
-			remedy := managedDoorbellRemedyFor(handle)
+			remedy := "remedy: " + wakeInspectRemedy(deliveryRoot.Base(), handle).String()
 			result.Hints = append(result.Hints, opsHint{
 				Code:   "no_wake",
 				Status: "warn",
