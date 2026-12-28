@@ -61,6 +61,12 @@ func wakeInspectRemedy(root, agent string) wakeRemedyArgv {
 	return newWakeRemedy("amq", "wake", "check", "--root", root, "--me", agent)
 }
 
+// wakeDrainRemedy reads the held mail of one queue from any folder. Let no
+// punctuation touch it in a text, or it joins the command a person pastes.
+func wakeDrainRemedy(root, agent string) wakeRemedyArgv {
+	return newWakeRemedy("amq", "drain", "--root", root, "--me", agent, "--for-turn")
+}
+
 func wakeCheckRemedy(root, agent string) wakeRemedyArgv {
 	return append(wakeInspectRemedy(root, agent), "--json", "--json-schema=2")
 }

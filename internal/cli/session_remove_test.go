@@ -699,7 +699,8 @@ func TestSessionRemoveRefusesMailDuringRemoval(t *testing.T) {
 		return nil
 	})
 	defer restore()
-	drain := "amq drain --session demo --me alpha"
+	drain := "Run " + newWakeRemedy("amq", "drain", "--root", fixture.root, "--me", "alpha", "--for-turn").String() +
+		" before you run " + newWakeRemedy("amq", "session", "remove", "--root", fixture.base, "demo").String() + " again."
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
 	result := decodeSessionRemoveResult(t, out)
 	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "seat_unread_mail") || !strings.Contains(err.Error(), drain) ||
@@ -840,7 +841,8 @@ func TestSessionRemoveRefusesUnsafeState(t *testing.T) {
 	t.Run("unread seat mail", func(t *testing.T) {
 		fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
 		runSendJSONForTest(t, "--root", fixture.root, "--me", "beta", "--to", "alpha", "--kind", "todo", "--body", "wait", "--json")
-		drain := "amq drain --session demo --me alpha"
+		drain := "Run " + newWakeRemedy("amq", "drain", "--root", fixture.root, "--me", "alpha", "--for-turn").String() +
+			" before you run " + newWakeRemedy("amq", "session", "remove", "--root", fixture.base, "demo").String() + " again."
 		out, err := callSessionRemove("--root", fixture.base, "demo")
 		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), drain) {
 			t.Fatalf("unread refusal = %v (%s), want %s", err, out, drain)

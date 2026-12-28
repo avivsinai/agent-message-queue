@@ -155,7 +155,7 @@ func TestDrainForTurnOrdersBeforeTheLimit(t *testing.T) {
 	urgent, normal := strings.Index(out, "ID: u1"), strings.Index(out, "ID: n1")
 	if urgent < 0 || normal < urgent || strings.Contains(out, "ID: n2") || strings.Contains(out, "ID: p") ||
 		!strings.Contains(out, "[AMQ] 2 new message(s) for alice:") ||
-		!strings.HasSuffix(out, "[AMQ] Unread: 0 urgent, 1 other wake-eligible, 3 passive. Run amq drain --for-turn again for the actionable mail.\n") {
+		!strings.HasSuffix(out, "[AMQ] Unread: 0 urgent, 1 other wake-eligible, 3 passive. Run "+newWakeRemedy("amq", "drain", "--root", root, "--me", "alice", "--for-turn").String()+" again for the actionable mail.\n") {
 		t.Fatalf("output:\n%s", out)
 	}
 	entries, err := os.ReadDir(fsq.AgentInboxNew(root, "alice"))

@@ -107,8 +107,8 @@ func (s mailboxState) refusalMessage(handle, root string) string {
 			return fmt.Sprintf("mailbox %s holds an unfinished inbox write (inbox tmp=%d); %s", handle, s.Inbox.Tmp, tmpSweep)
 		}
 		return fmt.Sprintf(
-			"mailbox %s holds unread mail (inbox tmp=%d new=%d); run 'amq drain --me %s --root %s' before removal",
-			handle, s.Inbox.Tmp, s.Inbox.New, handle, root,
+			"mailbox %s holds unread mail (inbox tmp=%d new=%d); run %s before removal",
+			handle, s.Inbox.Tmp, s.Inbox.New, wakeDrainRemedy(root, handle),
 		)
 	case mailboxRefusalDLQ:
 		if s.DLQ.New+s.DLQ.Cur == 0 {

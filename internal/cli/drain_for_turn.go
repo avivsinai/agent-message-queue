@@ -108,9 +108,6 @@ func digestPassive(me string, route []string, item inboxItem) passiveDigest {
 		preview = append(preview[:passivePreviewLimit-1], '…')
 	}
 	argv := slices.Concat([]string{"amq", "read"}, route, []string{"--me", me, "--id", item.ID})
-	for i, arg := range argv {
-		argv[i] = shellQuoteArg(arg)
-	}
 	return passiveDigest{
 		ID:        item.ID,
 		From:      item.From,
@@ -122,7 +119,7 @@ func digestPassive(me string, route []string, item inboxItem) passiveDigest {
 		Labels:    item.Labels,
 		Preview:   string(preview),
 		Truncated: truncated,
-		Read:      strings.Join(argv, " "),
+		Read:      newWakeRemedy(argv...).String(),
 	}
 }
 
@@ -228,7 +225,7 @@ func outputForTurn(jsonOutput bool, me string, route []string, items []inboxItem
 	next := ""
 	switch {
 	case rest.Urgent+rest.Eligible > 0:
-		next = " Run amq drain --for-turn again for the actionable mail."
+		next = " Run " + newWakeRemedy(slices.Concat([]string{"amq", "drain"}, route, []string{"--me", me, "--for-turn"})...).String() + " again for the actionable mail."
 	case rest.Passive > 0:
 		next = " Passive mail needs no turn of its own."
 	}
