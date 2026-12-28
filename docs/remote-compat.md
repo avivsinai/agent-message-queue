@@ -164,8 +164,16 @@ of its agent. ACP facts are from agentclientprotocol.com.
 | Session-switch epoch triggers | A host start mints a new `session_generation` | delivered | `Host.startBridge` |
 | Local draft access (must not submit) | n/a: the host has no editor | n/a | - |
 
+### 3.5 agy
 
-### 3.5 Wake compatibility
+`amq-remote` has no agy session adapter. Its only agy seam is the owner-input
+plugin in `internal/remote/agy`.
+
+| Row | Mechanism | Evidence class | Citation |
+| --- | --- | --- | --- |
+| Owner terminal input | The user-level Agent Plugin `~/.gemini/config/plugins/amq-owner` registers a `UserPromptSubmit` command hook in `hooks.json`. AMQ reads `session_id` (the conversation), `prompt` and `hook_event_name` from its stdin. `[live]` on agy 1.6.3 with Google Cloud sign-in: agy loads the plugin and runs the hook as a direct child of the seat's process, and it does not show the hook's stderr when the hook exits 0. **Unverified:** a saved typed prompt from a real agy session | observed (hook run only) | `ParsePromptInput`; [Owner instruction evidence](owner-instructions.md) |
+
+### 3.6 Wake compatibility
 
 #### Claude Code wake seams
 

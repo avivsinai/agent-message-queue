@@ -16,7 +16,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
 const agyTestConversation = "01a165af-5f6d-7270-bb60-671490b46ea1"
@@ -46,7 +45,6 @@ func agyCaptureFixture(t *testing.T) *verifiedPromptFixture {
 	liveAgyIdentity.readOwner = func(string, string) (launch.HolderIdentity, bool) { return parent, true }
 	liveAgyIdentity.inspectHolder = func(launch.HolderIdentity) (launch.LeaseState, string) { return launch.LeaseValid, "" }
 	liveAgyIdentity.directChild = func(launch.HolderIdentity, launch.HolderIdentity) bool { return true }
-	liveAgyIdentity.relayMode = func() bool { return false }
 	return fixture
 }
 
@@ -117,8 +115,9 @@ func TestAgyPromptHookCapturesExactOwnerInput(t *testing.T) {
 }
 
 // Review finding: the user-level plugin wrote a refusal for every prompt of
-// each agy session that is not an AMQ seat or has no enabled capture.
-func TestAgyPromptHookIsQuietWithoutEnabledCapture(t *testing.T) {
+// each agy session that is not an AMQ seat or has no enabled capture. A process
+// without a current launch record of its own is not a seat and saves nothing.
+func TestAgyPromptHookIsQuietWithoutASeatOrEnabledCapture(t *testing.T) {
 	prompt := agyHookInput(t, "private words")
 	for _, tc := range []struct {
 		name  string
@@ -126,17 +125,20 @@ func TestAgyPromptHookIsQuietWithoutEnabledCapture(t *testing.T) {
 		setup func(*testing.T, *verifiedPromptFixture)
 	}{
 		{"not a seat", prompt, func(*testing.T, *verifiedPromptFixture) { liveAgyIdentity.lookupProcess = noAgyRecord }},
-		{"nested agy in the seat's tool shell", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
-			t.Setenv(sessionpin.EnvRoot, fixture.rootPath)
-			t.Setenv(sessionpin.EnvMe, "lead")
-			liveAgyIdentity.lookupProcess = noAgyRecord
-			liveAgyIdentity.readOwner = func(string, string) (launch.HolderIdentity, bool) {
-				return launch.HolderIdentity{PID: 4242, ProcessStart: "seat", BootID: "boot"}, true
+		{"agy below the terminal relay", prompt, func(_ *testing.T, fixture *verifiedPromptFixture) {
+			relay := launch.HolderIdentity{PID: 4242, ProcessStart: "relay", BootID: "boot"}
+			liveAgyIdentity.lookupProcess = func(holder launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error) {
+				return agyExecEntry(fixture.rootPath, relay), holder == relay, nil
 			}
 		}},
-		{"not a seat with terminal relay set", prompt, func(*testing.T, *verifiedPromptFixture) {
-			liveAgyIdentity.lookupProcess = noAgyRecord
-			liveAgyIdentity.relayMode = func() bool { return true }
+		{"later launch of the handle", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
+			parent, err := launch.HolderOf(os.Getppid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			publishAgyLaunch(t, fixture, parent)
+			publishAgyLaunch(t, fixture, launch.HolderIdentity{PID: 4242, ProcessStart: "later", BootID: parent.BootID})
+			liveAgyIdentity.lookupProcess = harnessidentity.LookupProcess
 		}},
 		{"not a seat with an unreadable payload", []byte(`{"prompt":"private words"`), func(*testing.T, *verifiedPromptFixture) { liveAgyIdentity.lookupProcess = noAgyRecord }},
 		{"seat with capture off and no recorded conversation", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
@@ -161,11 +163,21 @@ func TestAgyPromptHookIsQuietWithoutEnabledCapture(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.setup(t, agyCaptureFixture(t))
+			fixture := agyCaptureFixture(t)
+			tc.setup(t, fixture)
 			if output, diagnostics := runAgyHook(t, tc.raw); output != "" || diagnostics != "" {
 				t.Fatalf("hook output = %q, diagnostics = %q", output, diagnostics)
 			}
+			requireNoAgyEvidence(t, fixture)
 		})
+	}
+}
+
+func requireNoAgyEvidence(t *testing.T, fixture *verifiedPromptFixture) {
+	t.Helper()
+	eventID, _ := fixedAgyEventID(time.Time{})
+	if _, err := instruction.Lookup(fixture.root, "", eventID); !errors.Is(err, instruction.ErrNotFound) {
+		t.Fatalf("prompt that is not saved left evidence: %v", err)
 	}
 }
 
@@ -227,31 +239,6 @@ func TestAgyPromptHookGivesOneReasonWhenWordsAreNotSaved(t *testing.T) {
 		{"parent is not the wake owner", prompt, func(*testing.T, *verifiedPromptFixture) {
 			liveAgyIdentity.readOwner = func(string, string) (launch.HolderIdentity, bool) { return launch.HolderIdentity{}, false }
 		}, "wake owner"},
-		// Review finding: a second launch of the handle, or a launch record that
-		// cannot be read, lost the words with no reason.
-		{"later launch of the handle", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
-			parent, err := launch.HolderOf(os.Getppid())
-			if err != nil {
-				t.Fatal(err)
-			}
-			publishAgyLaunch(t, fixture, parent)
-			publishAgyLaunch(t, fixture, launch.HolderIdentity{PID: 4242, ProcessStart: "later", BootID: parent.BootID})
-			liveAgyIdentity.lookupProcess = harnessidentity.LookupProcess
-		}, "not the seat's current AMQ launch"},
-		// Review finding: a launch that could not write its record lost the
-		// words with no reason.
-		{"no launch record", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
-			t.Setenv(sessionpin.EnvRoot, fixture.rootPath)
-			t.Setenv(sessionpin.EnvMe, "lead")
-			liveAgyIdentity.lookupProcess = noAgyRecord
-		}, "no launch record"},
-		{"unreadable launch record", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
-			t.Setenv(sessionpin.EnvRoot, fixture.rootPath)
-			t.Setenv(sessionpin.EnvMe, "lead")
-			liveAgyIdentity.lookupProcess = func(launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error) {
-				return harnessidentity.ExecEntry{}, false, os.ErrPermission
-			}
-		}, "launch record"},
 		{"settings cannot be decoded", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
 			path := filepath.Join(fixture.rootPath, "agents", "lead", "extensions", "instructions", "capture.json")
 			if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
@@ -268,10 +255,7 @@ func TestAgyPromptHookGivesOneReasonWhenWordsAreNotSaved(t *testing.T) {
 			if output != "" || strings.Count(diagnostics, "\n") != 1 || !strings.Contains(diagnostics, tc.want) || strings.Contains(diagnostics, words) {
 				t.Fatalf("hook output = %q, diagnostics = %q, want one line with %q", output, diagnostics, tc.want)
 			}
-			eventID, _ := fixedAgyEventID(time.Time{})
-			if _, err := instruction.Lookup(fixture.root, "", eventID); !errors.Is(err, instruction.ErrNotFound) {
-				t.Fatalf("refused prompt left evidence: %v", err)
-			}
+			requireNoAgyEvidence(t, fixture)
 		})
 	}
 }
@@ -355,21 +339,5 @@ func TestAgyPromptHookAnswersDoctorProbe(t *testing.T) {
 	t.Setenv(hookProbeEnv, "1")
 	if output, diagnostics := runAgyHook(t, nil); output != "amq-remote "+version+"\n" || diagnostics != "" {
 		t.Fatalf("doctor probe output = %q, diagnostics = %q", output, diagnostics)
-	}
-}
-
-// A relayed seat is found above agy, and its refusal names the relay.
-func TestAgyPromptHookNamesUnsupportedRelay(t *testing.T) {
-	fixture := agyCaptureFixture(t)
-	relay := launch.HolderIdentity{PID: 4242, ProcessStart: "relay", BootID: "boot"}
-	liveAgyIdentity.relayMode = func() bool { return true }
-	liveAgyIdentity.ancestors = func() []launch.HolderIdentity {
-		return []launch.HolderIdentity{{PID: 4244}, {PID: 4243}, relay}
-	}
-	liveAgyIdentity.lookupProcess = func(holder launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error) {
-		return agyExecEntry(fixture.rootPath, relay), holder == relay, nil
-	}
-	if output, diagnostics := runAgyHook(t, agyHookInput(t, "private words")); output != "" || strings.Count(diagnostics, "\n") != 1 || !strings.Contains(diagnostics, "OSC relay mode is unsupported") {
-		t.Fatalf("hook output = %q, relay diagnostics = %q", output, diagnostics)
 	}
 }

@@ -145,9 +145,13 @@ seat, ask agy to run `amq who --json` once, and again after agy starts another
 conversation. The command needs write access to `~/.amq`. When agy's tool
 sandbox denies that access, the command still succeeds, but AMQ records nothing
 and gives no notice. If agy asks to run the command outside its sandbox, you
-decide. AMQ changes no agy sandbox or permission setting. The record is a file
-in `~/.amq/agy-conversations/current/`; its `conversation_id` is the
-`CONVERSATION_UUID` for the command above.
+decide. AMQ changes no agy sandbox or permission setting. In the same request,
+ask agy to print `$ANTIGRAVITY_CONVERSATION_ID`; that value is the
+`CONVERSATION_UUID` for the command above. For a seat in a named session,
+`amq session list --json` shows the record: the `conversations[]` entry of the
+seat with provider `agy` and state `ready` has that ID. The list does not show a
+seat in the base root. A conversation that another one replaced in the seat
+cannot be captured again, so use a new conversation.
 
 The receiver accepts only a `UserPromptSubmit` whose direct parent is the
 seat's live AMQ wake owner and whose conversation is that seat's current,
@@ -155,25 +159,22 @@ certain agy binding. It checks both again before capture. A child `agy-stream`,
 a stale conversation, an unmanaged process, or another seat records nothing.
 OSC relay mode (`AGY_CLI_OSC7501=on`) is unsupported for owner capture. Use a
 direct launch without that setting.
-The receiver has a four-second local capture budget. In a session that is not
-an AMQ seat, or in a seat without enabled agy capture, it writes nothing. In a
-seat with enabled agy capture it writes one reason line, without the prompt, on
-stderr when the owner's words are not saved. When the binding is proved, AMQ's
-own wake and injection lines are skipped with no line. A capture settings file
-that cannot be read or decoded also gets a reason line. A queue root that no
-longer exists has no settings, so its seat gets no line. When the four seconds
-end before the hook has read the seat's settings, it cannot know that capture
-is enabled and gives no line.
+
+The receiver has a four-second local capture budget. agy does not show the
+messages of this hook: if a prompt is not saved, nothing appears in agy. Check
+with `amq instruction list --json` and `amq-remote doctor`.
+
+With agy 1.6.3 and Google Cloud sign-in, agy loads and runs this hook as a
+direct child of the seat's process. Saving a typed prompt from a real agy
+session is not yet verified; check that your first prompt appears in
+`amq instruction list`.
 
 `amq coop exec` starts agy also when it cannot write its launch record in
 `~/.amq`; it then prints a warning. Without that record AMQ saves nothing until
-you start agy again in the seat. It gives a reason for each prompt when the
-seat's live wake belongs to this agy, and no line in a launch without a wake.
-
-Another `amq coop exec` launch of the same handle replaces the seat's current
-agy process, also when that launch has already ended. The first process then
-saves nothing and gives a reason for each prompt until you start agy again in
-the seat.
+you start agy again in the seat. Another `amq coop exec` launch of the same
+handle replaces the seat's current agy process, also when that launch has
+already ended. The first process then saves nothing until you start agy again
+in the seat.
 
 Every prompt keeps stdout empty and exits 0. In agy 1.6.3, background and
 subagent results did not fire this hook. Text injected by another terminal

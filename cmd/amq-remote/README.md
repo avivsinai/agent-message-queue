@@ -1460,15 +1460,19 @@ owner and the payload's conversation is that seat's current, certain agy
 binding. OSC relay mode (`AGY_CLI_OSC7501=on`) is unsupported; use a direct
 launch without that setting. Capture remains subject to the explicit
 `amq instruction configure` consent and exact binding described in
-`docs/owner-instructions.md`. The receiver writes nothing in a session that is
-not an AMQ seat or in a seat without enabled agy capture. In a seat with
-enabled capture, or with a settings file that cannot be read or decoded, it
-writes one reason line, without the prompt, when the owner's words are not
-saved. A later launch of the same handle, also one that has ended, is such a
-reason, and so is a launch that AMQ could not record: start agy again in the
-seat. In agy 1.6.3, background and subagent
-results did not fire the hook. Text injected by another terminal program is
-indistinguishable from owner typing; AMQ refuses only its own recognized wake and injection lines.
+`docs/owner-instructions.md`. A process without a current AMQ launch record
+saves nothing: start agy again in the seat. agy does not show the messages of
+this hook: if a prompt is not saved, nothing appears in agy. Check with
+`amq instruction list --json` and `amq-remote doctor`.
+
+With agy 1.6.3 and Google Cloud sign-in, agy loads and runs this hook as a
+direct child of the seat's process. Saving a typed prompt from a real agy
+session is not yet verified; check that your first prompt appears in
+`amq instruction list`.
+
+In agy 1.6.3, background and subagent results did not fire the hook. Text
+injected by another terminal program is indistinguishable from owner typing;
+AMQ refuses only its own recognized wake and injection lines.
 A queued prompt is captured once when agy submits it, and a continuation after
 a Stop hook is not captured. Install and uninstall also accept a plugin folder
 that a stopped install or uninstall left. Installation never changes repository plugins,

@@ -21,7 +21,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
-	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"github.com/avivsinai/agent-message-queue/internal/wakelock"
 )
 
@@ -29,10 +28,6 @@ import (
 type agySeat struct {
 	record harnessidentity.ExecRecord
 	root   string // canonical
-	// relayed means coop exec stays above agy, so agy is not the wake owner.
-	relayed bool
-	// refusal is why the launch record does not prove this process as the seat.
-	refusal error
 }
 
 type agyOwnerBinding struct {
@@ -42,13 +37,11 @@ type agyOwnerBinding struct {
 
 type agyIdentityResolver struct {
 	processes      func() (parent, child launch.HolderIdentity, err error)
-	ancestors      func() []launch.HolderIdentity
 	lookupProcess  func(launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error)
 	currentBinding func(string, string, string, string) (harnessidentity.AgyBindingRecord, bool, error)
 	readOwner      func(string, string) (launch.HolderIdentity, bool)
 	inspectHolder  func(launch.HolderIdentity) (launch.LeaseState, string)
 	directChild    func(launch.HolderIdentity, launch.HolderIdentity) bool
-	relayMode      func() bool
 }
 
 var liveAgyIdentity = agyIdentityResolver{
@@ -58,18 +51,12 @@ var liveAgyIdentity = agyIdentityResolver{
 		}
 		return parent, child, err
 	},
-	ancestors:      launch.Ancestors,
 	lookupProcess:  harnessidentity.LookupProcess,
 	currentBinding: harnessidentity.CurrentBinding,
 	readOwner:      wakelock.ReadOwner,
 	inspectHolder:  launch.InspectHolder,
 	directChild:    launch.DirectChild,
-	relayMode:      func() bool { return os.Getenv("AGY_CLI_OSC7501") == "on" },
 }
-
-// agyRelayAncestor is the position of coop exec among the hook's ancestors
-// when it relays agy's terminal: agy, the relay helper, coop exec.
-const agyRelayAncestor = 2
 
 const (
 	agyTargetPrefix = "agy:"
@@ -87,82 +74,21 @@ func sameAgyProcess(a, b launch.HolderIdentity) bool {
 	return a.PID > 0 && a.PID == b.PID && a.ProcessStart != "" && a.ProcessStart == b.ProcessStart && launch.CompareBootID(a.BootID, b.BootID) == launch.BootIDMatch
 }
 
-// seat names the AMQ seat of the agy process that runs the hook. It only
-// selects the seat whose capture settings apply; bind proves the prompt.
+// seat names the AMQ seat whose current launch record names the hook's direct
+// parent. Without that record the process is not a seat: a plain agy session,
+// an agy that a later launch of the handle replaced, or an agy below the OSC
+// relay, whose record names coop exec. bind proves the prompt.
 func (r agyIdentityResolver) seat(parent launch.HolderIdentity) (agySeat, bool) {
 	entry, found, err := r.lookupProcess(parent)
-	seat, ok := recordedAgySeat(entry, found, err)
-	if !found && err == nil {
-		seat, ok = r.unrecordedAgySeat(parent)
-	}
-	if ok || !r.relayMode() {
-		return seat, ok
-	}
-	chain := r.ancestors()
-	if len(chain) <= agyRelayAncestor {
+	if err != nil || !found || !entry.Current || entry.Record.Harness != "agy" {
 		return agySeat{}, false
 	}
-	seat, ok = recordedAgySeat(r.lookupProcess(chain[agyRelayAncestor]))
-	seat.relayed = true
-	return seat, ok
-}
-
-// recordedAgySeat is the seat that a launch-record lookup names. A record that
-// is not the seat's current one still names the seat, with a refusal.
-func recordedAgySeat(entry harnessidentity.ExecEntry, found bool, err error) (agySeat, bool) {
-	if err != nil && !found {
-		return environmentAgySeat(agyLaunchUnreadable(err))
-	}
-	seat := agySeat{record: entry.Record, root: canonicalAgyRoot(entry.Record.Root)}
-	if err != nil {
-		seat.refusal = agyLaunchUnreadable(err)
-	} else if !entry.Current {
-		seat.refusal = errors.New("this agy process is not the seat's current AMQ launch; start agy again in the seat")
-	}
-	return seat, found && entry.Record.Harness == "agy"
-}
-
-// unrecordedAgySeat finds the seat of an agy process that has no launch record,
-// because coop exec starts agy also when it cannot write one. Only the live
-// wake owner of the seat in the environment gets the refusal: an agy that runs
-// in the seat's tool shell has the same environment and is not the seat.
-func (r agyIdentityResolver) unrecordedAgySeat(parent launch.HolderIdentity) (agySeat, bool) {
-	seat, ok := environmentAgySeat(errors.New("AMQ has no launch record of this agy process; start agy again in the seat"))
-	if !ok {
-		return agySeat{}, false
-	}
-	owner, ok := r.readOwner(seat.root, seat.record.Me)
-	return seat, ok && sameAgyProcess(owner, parent)
-}
-
-// environmentAgySeat is the seat that coop exec put in the environment, with
-// the reason why the launch record does not prove it. The environment is no
-// proof: it only selects the settings that decide whether the refusal is
-// written.
-func environmentAgySeat(refusal error) (agySeat, bool) {
-	root, me := os.Getenv(sessionpin.EnvRoot), os.Getenv(sessionpin.EnvMe)
-	if !filepath.IsAbs(root) || me == "" {
-		return agySeat{}, false
-	}
-	return agySeat{
-		record: harnessidentity.ExecRecord{Root: root, Me: me}, root: canonicalAgyRoot(root),
-		refusal: refusal,
-	}, true
-}
-
-func agyLaunchUnreadable(err error) error {
-	return fmt.Errorf("the AMQ launch record of this agy process cannot be read: %w", err)
+	return agySeat{record: entry.Record, root: canonicalAgyRoot(entry.Record.Root)}, true
 }
 
 // bind proves that the prompt came from the seat's live agy process and from
 // the conversation that AMQ recorded for the seat.
 func (r agyIdentityResolver) bind(seat agySeat, parent, child launch.HolderIdentity, conversation string) (agyOwnerBinding, error) {
-	if seat.refusal != nil {
-		return agyOwnerBinding{}, seat.refusal
-	}
-	if seat.relayed {
-		return agyOwnerBinding{}, errors.New("agy OSC relay mode is unsupported for owner capture; unset AGY_CLI_OSC7501 or use a direct launch")
-	}
 	if state, _ := r.inspectHolder(parent); state != launch.LeaseValid || !r.directChild(parent, child) {
 		return agyOwnerBinding{}, errors.New("agy prompt parent is not the live direct parent")
 	}
@@ -176,7 +102,7 @@ func (r agyIdentityResolver) bind(seat agySeat, parent, child launch.HolderIdent
 		return agyOwnerBinding{}, fmt.Errorf("the seat's agy conversation record cannot be read: %w", err)
 	}
 	if !current || canonicalAgyRoot(binding.Root) != seat.root || canonicalAgyRoot(binding.BaseRoot) != canonicalAgyRoot(record.BaseRoot) || binding.Me != record.Me {
-		return agyOwnerBinding{}, errors.New("AMQ has not recorded this conversation as the seat's current one; an amq command that agy runs with write access to ~/.amq records it")
+		return agyOwnerBinding{}, errors.New("AMQ has not recorded this conversation as the seat's current one; an amq command that agy runs with write access to ~/.amq records it, but a conversation that another one replaced cannot be captured again: start a new conversation")
 	}
 	return agyOwnerBinding{
 		root: seat.root, seat: record.Me, target: agyTargetPrefix + record.Me,
@@ -199,7 +125,8 @@ type agyHookOutcome struct {
 // runAgyPromptHook bounds the whole attempt by promptHookBudget. agy loads the
 // plugin for every session of the user, so the hook writes nothing until it
 // has found a seat with enabled agy capture. For such a seat it writes one
-// reason line when the owner's words are not saved.
+// reason line on stderr when the owner's words are not saved; agy does not show
+// that line.
 func runAgyPromptHook(stdin io.Reader, stdout, stderr io.Writer, newMessageID func(time.Time) (string, error), r agyIdentityResolver) int {
 	deadline := time.Now().Add(promptHookBudget)
 	var enabled atomic.Bool
@@ -247,8 +174,6 @@ func captureAgyPrompt(stdin io.Reader, deadline time.Time, newMessageID func(tim
 	parent, child, err := r.processes()
 	if err == nil {
 		seat, found = r.seat(parent)
-	} else {
-		seat, found = environmentAgySeat(agyLaunchUnreadable(err))
 	}
 	var cfg instruction.CaptureConfig
 	var settingsErr error
