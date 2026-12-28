@@ -37,11 +37,17 @@ with its fix: a worktree that is not configured, no lead or coder model, or no
 board for this project on a computer that has a board. An error that stops the
 run, such as no queue root, follows the list.
 --yes requires the exact preview Trust token, covering the plan and trust
-facts. Repeat --consultant to replace saved consultant rows in flag order;
+facts. The token also covers the identity of the repository folder on disk.
+If that folder is moved away and another folder takes its path, the token
+changes. A restart can change it too. A folder that is deleted and created
+again can keep the same identity.
+Repeat --consultant to replace saved consultant rows in flag order;
 --consultant none clears them. --mission - requires --yes --trust.
 Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
 For one coordinator over many repositories, see the guide in amq team --help.
-Resume fills the default mission; a custom mission must be given again.`
+Resume fills the default mission; a custom mission must be given again.
+Resume refuses when the folder is missing, or was moved away and another
+folder is at its path.`
 
 const teamDefaultsHelp = `Usage:
   amq team defaults --lead [harness:]model --coders N:harness:model [--consultant harness:model] --launcher LAUNCHER

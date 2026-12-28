@@ -32,6 +32,7 @@ type pathBSeatFixture struct {
 	panes         map[string]*tmuxSeatView
 	commands      map[string]string // start command of each created pane
 	retain        map[string]bool
+	look          string // second session of the group, which was used last
 	sessionUp     bool
 	nextPaneNum   int
 	created       []string
@@ -225,6 +226,11 @@ func (f *pathBSeatFixture) runTmux(_ context.Context, args ...string) (string, e
 			if !ok {
 				return "", errors.New("can't find pane: " + pane)
 			}
+			if f.look != "" && v.session == "$1" {
+				seen := *v
+				seen.session = f.look
+				v = &seen
+			}
 			dead := "0"
 			if v.dead {
 				dead = "1"
@@ -255,7 +261,16 @@ func (f *pathBSeatFixture) runTmux(_ context.Context, args ...string) (string, e
 				sessionScope = argValue(args, "-t")
 			}
 			var lines []string
+			listed := make([]*tmuxSeatView, 0, 2*len(f.panes))
 			for _, v := range f.panes {
+				listed = append(listed, v)
+				if f.look != "" && v.session == "$1" {
+					seen := *v
+					seen.session = f.look
+					listed = append(listed, &seen)
+				}
+			}
+			for _, v := range listed {
 				if sessionScope != "" && sessionScope != "=trial" && v.session != sessionScope {
 					continue
 				}
@@ -960,7 +975,7 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 			t.Fatalf("journal was unexpectedly cleared on partial window: present=%t err=%v", present, err)
 		}
 
-		// Even with zero extra panes, failed validateJoinSession cannot prove zero effect.
+		// Even with zero extra panes, a session that cannot be read does not prove zero effect.
 		f2 := newPathBSeatFixture(t, false)
 		crashStaged := f2.req
 		crashStaged.CrashHook = func(stage string) error {
@@ -1426,6 +1441,144 @@ func TestReplaceSeatPathBDispatchedUnmarkedWindowMovedToAnotherSessionRefusesRol
 		t.Fatalf("interrupted settlement = %+v remedy=%s", got, seatRemedy(got))
 	}
 	if got := ReplaceSeat(f.req); got.ExitCode != 0 || got.Outcome != "abandoned_failed" || journalPresent(f.req.Root) {
+		t.Fatalf("settlement = %+v remedy=%s, want abandoned_failed", got, seatRemedy(got))
+	}
+}
+
+// Review finding on #3035: after the tmux session of the team or its server
+// ended, the rerun and --abandon-failed refused and named each other. The pane
+// ended with them. A state that does not prove the end stays a refusal.
+func TestReplaceSeatPathBSettlesAfterItsSessionOrServerEnded(t *testing.T) {
+	noServer := func(context.Context, ...string) (string, error) {
+		return "no server running", tmuxTestExitError(1)
+	}
+	for name, tc := range map[string]struct {
+		change  func(*testing.T, *pathBSeatFixture)
+		settles bool
+	}{
+		"session_ended": {func(_ *testing.T, f *pathBSeatFixture) {
+			clear(f.panes)
+			f.panes["%99"] = &tmuxSeatView{session: "$2", window: "@99", pane: "%99", serverPID: f.holder.PID, panePID: f.siblingPID, epoch: "1"}
+			f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+				if slices.Contains(args, "has-session") {
+					return "can't find session", tmuxTestExitError(1)
+				}
+				return f.runTmux(ctx, args...)
+			}
+		}, true},
+		"server_ended": {func(_ *testing.T, f *pathBSeatFixture) { f.backend.run = noServer }, true},
+		"new_server_uses_the_pane_numbers": {func(_ *testing.T, f *pathBSeatFixture) {
+			clear(f.panes)
+			for _, pane := range []string{"%10", "%11", "%31"} {
+				f.panes[pane] = &tmuxSeatView{session: "$1", window: "@1", pane: pane, serverPID: f.siblingPID, panePID: f.siblingPID, epoch: "2"}
+			}
+		}, true},
+		"server_does_not_answer_and_its_end_is_not_proved": {func(t *testing.T, f *pathBSeatFixture) {
+			f.backend.run = noServer
+			inspect := inspectProcess
+			t.Cleanup(func() { inspectProcess = inspect })
+			inspectProcess = func(pid int) processInfo {
+				info := inspect(pid)
+				if pid == f.holder.PID {
+					info.StartToken = "unknown"
+				}
+				return info
+			}
+		}, false},
+		"pane_list_unreadable": {func(_ *testing.T, f *pathBSeatFixture) {
+			f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+				if slices.Contains(args, "list-panes") {
+					return "server exited unexpectedly", tmuxTestExitError(1)
+				}
+				return f.runTmux(ctx, args...)
+			}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPathBSeatFixture(t, false)
+			f.onNewWindow = nil
+			crash := f.req
+			crash.CrashHook = func(stage string) error {
+				if stage == "seat_pathb_window_unmarked" {
+					return errors.New("crash after new-window before markers")
+				}
+				return nil
+			}
+			if got := ReplaceSeat(crash); got.Reason != "seat_replace_indeterminate" || len(f.created) != 1 {
+				t.Fatalf("setup = %+v, created=%v", got, f.created)
+			}
+			tc.change(t, f)
+			abandon := f.req
+			abandon.AbandonFailed = true
+			if !tc.settles {
+				if got := ReplaceSeat(abandon); got.ExitCode != 6 || !journalPresent(f.req.Root) {
+					t.Fatalf("--abandon-failed = %+v remedy=%s, want a refusal", got, seatRemedy(got))
+				}
+				return
+			}
+			got := ReplaceSeat(f.req)
+			if got.Reason != "seat_replace_unfinished" || !strings.Contains(seatRemedy(got), "has no pane; run amq launch seat replace --session collab --handle coder --abandon-failed") {
+				t.Fatalf("rerun = %+v remedy=%s, want --abandon-failed", got, seatRemedy(got))
+			}
+			abandon.CrashHook = func(stage string) error {
+				if stage == "seat_settling_journal_written" {
+					return errors.New("crash during the settlement")
+				}
+				return nil
+			}
+			if got := ReplaceSeat(abandon); got.Reason != "crash_injected" {
+				t.Fatalf("interrupted settlement = %+v remedy=%s", got, seatRemedy(got))
+			}
+			if got := ReplaceSeat(f.req); got.ExitCode != 0 || got.Outcome != "abandoned_failed" || journalPresent(f.req.Root) {
+				t.Fatalf("settlement = %+v remedy=%s, want abandoned_failed", got, seatRemedy(got))
+			}
+		})
+	}
+}
+
+// Review finding on #3035: tmux lists a pane for each session of a group
+// (tmux new-session -t TEAM). The rerun named the pane of a healthy agent for
+// closing, and the replacement itself was refused as moved.
+func TestReplaceSeatPathBInGroupedSession(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	f.look = "$2"
+	if got := ReplaceSeat(f.req); got.ExitCode != 0 || got.Outcome != "replaced" {
+		t.Fatalf("replacement = %+v remedy=%s, want replaced", got, seatRemedy(got))
+	}
+
+	f = newPathBSeatFixture(t, false)
+	f.look, f.onNewWindow = "$2", nil
+	crash := f.req
+	crash.CrashHook = func(stage string) error {
+		if stage == "seat_pathb_window_unmarked" {
+			return errors.New("crash after new-window before markers")
+		}
+		return nil
+	}
+	if got := ReplaceSeat(crash); got.Reason != "seat_replace_indeterminate" || len(f.created) != 1 {
+		t.Fatalf("setup = %+v, created=%v", got, f.created)
+	}
+	if got := ReplaceSeat(f.req); strings.Count(seatRemedy(got), "kill-pane -t "+f.created[0]) != 1 || strings.Contains(seatRemedy(got), "%10") {
+		t.Fatalf("rerun with a living pane = %+v remedy=%s, want only the command that closes it", got, seatRemedy(got))
+	}
+
+	// Review finding on #3035: the rerun named the pane for closing while the
+	// command that opened it still ran.
+	lease, err := AcquireLease(f.req.Root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ReplaceSeat(f.req); got.Reason != "lease_unavailable" || !strings.Contains(seatRemedy(got), "wait until it ends") || strings.Contains(seatRemedy(got), "%") {
+		t.Fatalf("rerun beside another command = %+v remedy=%s, want to wait", got, seatRemedy(got))
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	delete(f.panes, f.created[0])
+	abandon := f.req
+	abandon.AbandonFailed = true
+	if got := ReplaceSeat(abandon); got.ExitCode != 0 || got.Outcome != "abandoned_failed" {
 		t.Fatalf("settlement = %+v remedy=%s, want abandoned_failed", got, seatRemedy(got))
 	}
 }

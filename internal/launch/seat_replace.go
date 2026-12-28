@@ -1899,7 +1899,7 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 	var stopPlan StopSeatPlan
 	var stopTargets []LayoutCloseTarget
 	paneStillPresent := false
-	if view, vErr := tmuxBackend.paneInspection(req.Context, paneID); vErr == nil {
+	if view, vErr := tmuxBackend.recordedPane(req.Context, op.Baseline, paneID); vErr == nil {
 		paneStillPresent = true
 		if !view.dead || view.pane != paneID || view.layout != op.Baseline.LaunchNonce ||
 			view.handle != op.Handle || view.generation != op.SeatNonce ||
@@ -2027,7 +2027,7 @@ func applySettlingAbsentSteps(req SeatReplaceRequest, tmuxBackend *TmuxBackend, 
 	paneID, _ := parseTmuxPaneResource(targetRes)
 
 	// Step 2: Close ONLY the positively verified vacant dead target pane if still present.
-	if view, vErr := tmuxBackend.paneInspection(req.Context, paneID); vErr == nil {
+	if view, vErr := tmuxBackend.recordedPane(req.Context, op.Baseline, paneID); vErr == nil {
 		if !view.dead || view.pane != paneID || view.layout != op.Baseline.LaunchNonce ||
 			view.handle != op.Handle || view.generation != op.SeatNonce ||
 			strconv.Itoa(view.serverPID) != parseTmuxEpoch(op.Baseline) {
@@ -2613,6 +2613,9 @@ func verifySiblingsPresentInTmux(ctx context.Context, b *TmuxBackend, binding Bi
 	}
 	if err := b.validateBindingContext(binding); err != nil {
 		return err
+	}
+	if b.recordedServerEnded(ctx, binding) {
+		return nil // each pane ended with its server
 	}
 	// Check that every sibling pane that still exists belongs to this layout and
 	// agent.
