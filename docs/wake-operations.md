@@ -1063,17 +1063,19 @@ and gets the plain doorbell.
   and ignores the Enter-only reminders, so without the turn hold the
   attempt budget ends while agy is busy and nothing rings when it is
   idle. agy reports `working` once when a turn starts and again after a
-  prompt is answered.
+  prompt is answered. Each `blocked` or `working` report writes the marker
+  again, so its age is the time since agy last reported.
 - **Close.** `done` and `idle` close it, and so does agy's exit. Esc reports
   `idle`. The doorbell rings once, within 2 seconds of the close. A held
   attempt is not an attempt, so the turn spends no budget. A turn hold is
   quiet: it shows no desktop notice and no terminal attention, and the
   `.wake.log` hold line says the harness is busy. A permission or sign-in
   prompt shows the held notice at once.
-- **Not covered.** After 10 minutes the marker proves nothing and reads as
+- **Not covered.** A marker agy has not renewed for 10 minutes reads as
   closed, so the doorbell rings during a longer turn (agy queues it) or at a
   prompt still open after 10 minutes. Another `blocked` kind changes
-  nothing and is logged once. A plain launch removes a marker that a relay
+  nothing and is logged once. A record with an `id`, a child's, changes
+  nothing. A plain launch removes a marker that a relay
   killed during a turn left.
 
 ## Dialog guard (Grok prompts)
@@ -1093,14 +1095,26 @@ whether Grok will report.
 
 - **Open.** `blocked` with kind `permission`, `question` or `auth` (sign-in)
   opens the marker. Grok's `working` does not: a Grok turn keeps the plain
-  doorbell, as it has without the status.
-- **Close.** `working` (the prompt was answered), `done`, `idle`, `error`
-  and `clear` close it, and so does Grok's exit. The doorbell rings within
-  2 seconds of the close.
-- **Not covered.** A record with an `id` is a child's, such as a
-  subagent's, and changes nothing, a `clear` with an `id` included. Another `blocked` kind changes nothing
-  and is logged once. After 10 minutes the marker proves nothing and reads
-  as closed. A managed launch and `amq coop exec --no-wake` run no relay.
+  doorbell, as it has without the status. A record with an `id` is a
+  child's, such as a subagent's. Its prompt shows in the same terminal, so
+  its `blocked` holds too, also while Grok's own record says `working`.
+  Each `blocked` report writes the marker again, so its age is the time
+  since Grok last reported a prompt.
+- **Close.** Each record closes on its own: `working` (the prompt was
+  answered), `done`, `idle` or `error` for that record, or a `clear` of it
+  or of its parent. A `clear` with no `id` closes all records, and so does
+  Grok's exit. The marker stays while any record holds. The doorbell rings
+  within 2 seconds of the last close.
+- **Not covered.** Another `blocked` kind changes nothing and is logged
+  once. A marker Grok has not renewed for 10 minutes reads as closed, also
+  while the prompt is still open: the doorbell can then answer it. A
+  status or query inside a DCS string, such as tmux's passthrough wrapper,
+  is the outer terminal's and is not read. Only the plain query
+  (`OSC 7501 ; ?`) is answered, not a form with parameters. Output Grok
+  shows as it is, such as a file's raw bytes, can carry a false status. A
+  managed launch and `amq coop exec --no-wake` run no relay, and such a
+  launch does not remove a marker a crashed relay left: it reads as closed
+  after 10 minutes, and the next relayed launch removes it.
 
 ## pi bridge doorbell
 

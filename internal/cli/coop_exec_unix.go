@@ -384,11 +384,14 @@ func (c *coopExecRun) defineFlags(args []string) ([]string, func()) {
 	c.namedFlag = c.fs.Bool("named", true, "Stamp the session and AM_ME onto the spawned CLI session name")
 
 	usage := usageWithFlags(c.fs, "amq coop exec [options] <command> [-- <command-flags>]",
-		"Set up co-op mode and exec into the agent (replaces this process).",
+		"Set up co-op mode and exec into the agent (usually replaces this process).",
 		"",
 		"Sets AM_ROOT to the selected base or session root, and AM_ME,",
 		"starts amq wake in background, then",
 		"replaces itself with the given command via exec.",
+		"In a terminal, Grok, and agy with AGY_CLI_OSC7501=on, run behind a",
+		"terminal relay instead: coop exec stays as their terminal and reads",
+		"their prompt status, so the doorbell waits while a prompt is open.",
 		"",
 		"If neither --session nor --root is given, defaults to the declared",
 		"default_session from .amq/launch.json, or collab when none is declared.",
@@ -1114,10 +1117,8 @@ func (c *coopExecRun) execAgent() error {
 				// -C pins its directory, and its own -c turns the update
 				// prompt off. Clear any marker an earlier launch left.
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, launchDialogGuard(c.binaryPath))
-			case relay != nil && relay.name == harness.Agy:
-				// The person turned agy's status on. Grok's status depends on
-				// its terminal, so a Grok launch keeps the plain startup path.
-				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, harness.Agy)
+			case relay != nil && relay.startupGuard != "":
+				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, relay.startupGuard)
 			case c.managedLaunchNonce != "":
 				return syncStartupDialogMarkerModeGated(c.root, c.agentHandle, c.binaryPath, c.agentArgs, recorded, true, gate)
 			}
@@ -1212,8 +1213,8 @@ func (c *coopExecRun) execAgent() error {
 			execErr = coopExecProcess(c.binaryPath, argv, env)
 			break
 		}
-		if relay.name == harness.Agy {
-			env = agyRelayEnv(env)
+		if relay.env != nil {
+			env = relay.env(env)
 		}
 		execErr = runOSC7501Relay(c.binaryPath, argv, env, sink)
 		_ = sink.Close()

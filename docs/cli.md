@@ -3014,11 +3014,14 @@ $ amq coop exec --help
 Usage:
   amq coop exec [options] <command> [-- <command-flags>]
 
-Set up co-op mode and exec into the agent (replaces this process).
+Set up co-op mode and exec into the agent (usually replaces this process).
 
 Sets AM_ROOT to the selected base or session root, and AM_ME,
 starts amq wake in background, then
 replaces itself with the given command via exec.
+In a terminal, Grok, and agy with AGY_CLI_OSC7501=on, run behind a
+terminal relay instead: coop exec stays as their terminal and reads
+their prompt status, so the doorbell waits while a prompt is open.
 
 If neither --session nor --root is given, defaults to the declared
 default_session from .amq/launch.json, or collab when none is declared.

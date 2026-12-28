@@ -9,7 +9,7 @@ import "strings"
 const osc7501MaxBody = 64 << 10
 
 // osc7501Prefix starts the body of a program status sequence, such as
-// ESC ] 7501 ; state=<idle|working|done|blocked>[:kind=<k>][:app=..][:msg=..]
+// ESC ] 7501 ; state=<idle|working|done|blocked>[:kind=<k>][:id=..][:msg=..]
 // terminated by BEL or ESC \ (agy with AGY_CLI_OSC7501=on, or Grok).
 const osc7501Prefix = "7501;"
 
@@ -20,15 +20,21 @@ const (
 	osc7501Esc
 	osc7501Body
 	osc7501BodyEsc
+	osc7501String
+	osc7501StringEsc
 )
 
 // osc7501Parser scans a terminal output stream for OSC 7501 status
 // sequences. It passes every other byte through unchanged, keeps a sequence
 // split across writes, and passes each status sequence on once it is read
 // whole. Other OSC sequences pass through as soon as their body stops
-// matching the prefix, so they are never held back.
+// matching the prefix, so they are never held back. A DCS, SOS, PM or APC
+// string, such as tmux's passthrough wrapper, passes through unread up to
+// its ESC \: a status or query inside it is the outer terminal's.
 type osc7501Parser struct {
-	onState func(state, kind string)
+	// onState gets each status record; id is "" for the program's own
+	// record and names a child's, such as a subagent's.
+	onState func(state, kind, id string)
 	// onQuery, when set, answers the status query (7501;?) as the
 	// program's terminal. It gets the query's terminator, BEL or ESC \, and
 	// the query is not passed on.
@@ -56,12 +62,28 @@ func (p *osc7501Parser) feed(in []byte) []byte {
 				continue
 			}
 			out = p.flush(out)
-			if b == 0x1b {
+			switch b {
+			case 0x1b:
 				p.state = osc7501Esc
 				p.pending = append(p.pending[:0], b)
 				continue
+			case 'P', 'X', '^', '_':
+				p.state = osc7501String
 			}
 			out = append(out, b)
+		case osc7501String:
+			out = append(out, b)
+			if b == 0x1b {
+				p.state = osc7501StringEsc
+			}
+		case osc7501StringEsc:
+			// ESC \ ends the string. tmux doubles each ESC inside its
+			// wrapper, so ESC ESC is one escaped ESC and does not end it.
+			out = append(out, b)
+			p.state = osc7501String
+			if b == '\\' {
+				p.state = osc7501Text
+			}
 		case osc7501Body:
 			body := len(p.pending) - 2
 			switch {
@@ -116,10 +138,8 @@ func (p *osc7501Parser) finish(out []byte, bel byte) []byte {
 		p.pending, p.state = p.pending[:0], osc7501Text
 		return out
 	}
-	// The fields are key=value pairs in any order. A record with an id is a
-	// child's, such as a subagent's: only the program's own record says
-	// whether its prompt is open. The query (7501;?) has no state.
-	var state, kind string
+	// The fields are key=value pairs in any order.
+	var state, kind, id string
 	for field := range strings.SplitSeq(rest, ":") {
 		key, value, _ := strings.Cut(field, "=")
 		switch key {
@@ -128,11 +148,11 @@ func (p *osc7501Parser) finish(out []byte, bel byte) []byte {
 		case "kind":
 			kind = value
 		case "id":
-			return p.flush(out)
+			id = value
 		}
 	}
 	if state != "" && p.onState != nil {
-		p.onState(state, kind)
+		p.onState(state, kind, id)
 	}
 	return p.flush(out)
 }

@@ -34,20 +34,32 @@ type osc7501Harness struct {
 	// answersQuery makes the relay answer the harness's status query as its
 	// terminal, instead of passing it to the outer terminal.
 	answersQuery bool
+	// children makes a child's record, such as a subagent's, hold and
+	// release on its own. Without it a child's record is ignored.
+	children bool
+	// startupGuard names the harness in the launch's "dialog guard" line,
+	// or is "" for the plain startup path.
+	startupGuard string
+	// env, when set, is the harness's environment behind the relay.
+	env func([]string) []string
 }
 
 var (
 	// agy queues a doorbell typed during a turn and ignores the Enter-only
 	// reminders, so its working turn holds too.
+	// The person turned agy's status on, so the launch says agy's guard.
 	agyStatus = osc7501Harness{name: harness.Agy, holds: []string{"permission", "auth"}, turnHold: true,
-		releases: []string{"idle", "done"}}
+		releases: []string{"idle", "done"}, startupGuard: harness.Agy, env: agyRelayEnv}
 	// Grok names all three blocked kinds. Without the status a Grok turn
 	// gets the plain doorbell, so only an open prompt holds. Each report
-	// replaces Grok's record, so any other state means no prompt is open.
-	// Grok sends its status only after its terminal answers the status
-	// query, and tmux and most terminals do not, so the relay answers.
+	// replaces its record, so any other state means that record's prompt
+	// is closed. A subagent's prompt shows in the same terminal, so a
+	// child's record holds too. Grok sends its status only after its
+	// terminal answers the status query, and tmux and most terminals do
+	// not, so the relay answers. Whether Grok reports depends on that
+	// answer, so the launch keeps the plain startup path.
 	grokStatus = osc7501Harness{name: harness.Grok, holds: []string{"permission", "question", "auth"},
-		releases: []string{"working", "idle", "done", "error", "clear"}, answersQuery: true}
+		releases: []string{"working", "idle", "done", "error", "clear"}, answersQuery: true, children: true}
 )
 
 // osc7501QueryReply, followed by the query's terminator, answers the status
@@ -105,21 +117,26 @@ func lookupEnv(env []string, key string) (string, bool) {
 // that kind. agy's working writes it too, with kind "working", so the
 // doorbell waits for the end of the turn, as it does for Cursor; agy reports
 // working once when a turn starts and again after a prompt is answered.
-// The harness's release states remove it: done and idle for agy, and for
-// Grok also working (the prompt was answered), error and clear. Only the
-// program's own record counts: the parser drops a child's record, a clear
-// with an id included. Another blocked kind changes nothing and is logged
-// once, so a new kind is seen, never guessed. The sink removes only the
-// exact marker it wrote: a marker another writer put in its place stays.
-// coop exec creates a sink only when this launch's wake owns the agent's
-// wake.
+// Each blocked report writes the marker again, so the age the wake reads
+// is the time since the last report. A harness's release state closes the
+// record it names: done and idle for agy, and for Grok also working (the
+// prompt was answered) and error. A clear closes the record and its
+// children; a clear with no id closes all. For Grok a child's record holds
+// and releases on its own, and the marker stays while any record holds;
+// agy's child records are ignored. Another blocked kind changes nothing and
+// is logged once, so a new kind is seen, never guessed. The sink removes
+// only the exact marker it wrote: a marker another writer put in its place
+// stays. coop exec creates a sink only when this launch's wake owns the
+// agent's wake.
 type osc7501Sink struct {
 	harness  osc7501Harness
 	agentDir *wakeAgentDir
 	log      io.Writer
-	open     string
-	written  []byte
-	logged   map[string]bool
+	// holds maps each record that holds the doorbell ("" is the program's
+	// own) to its blocked kind.
+	holds   map[string]string
+	written []byte
+	logged  map[string]bool
 }
 
 func newOSC7501Sink(root, handle string, h osc7501Harness, log io.Writer) (*osc7501Sink, error) {
@@ -127,7 +144,7 @@ func newOSC7501Sink(root, handle string, h osc7501Harness, log io.Writer) (*osc7
 	if err != nil {
 		return nil, err
 	}
-	sink := &osc7501Sink{harness: h, agentDir: agentDir, log: log, logged: map[string]bool{}}
+	sink := &osc7501Sink{harness: h, agentDir: agentDir, log: log, holds: map[string]string{}, logged: map[string]bool{}}
 	// A marker left by an earlier relay of this seat (a crash) would hold
 	// this session; this launch owns the agent's wake, so no other relay of
 	// it runs. Any other marker stays.
@@ -152,7 +169,10 @@ func agyTurnMarker(marker wakeDialogMarker) bool {
 	return marker.Event == osc7501DialogEvent && marker.Harness == harness.Agy && marker.Kind == agyWorkingKind
 }
 
-func (s *osc7501Sink) onState(state, kind string) {
+func (s *osc7501Sink) onState(state, kind, id string) {
+	if id != "" && !s.harness.children {
+		return
+	}
 	switch {
 	case state == "blocked":
 		if !slices.Contains(s.harness.holds, kind) {
@@ -162,16 +182,21 @@ func (s *osc7501Sink) onState(state, kind string) {
 			}
 			return
 		}
-		if s.open == kind {
-			return
-		}
+		s.holds[id] = kind
 		s.write(kind)
-	case state == "working" && s.harness.turnHold:
+	case id == "" && state == "working" && s.harness.turnHold:
 		// Written each time, so the marker's age is the time since agy last
 		// reported the turn.
 		s.write(agyWorkingKind)
 	case slices.Contains(s.harness.releases, state):
-		s.clear()
+		for open := range s.holds {
+			if open == id || state == "clear" && (id == "" || strings.HasPrefix(open, id+"/")) {
+				delete(s.holds, open)
+			}
+		}
+		if len(s.holds) == 0 {
+			s.clear()
+		}
 	}
 }
 
@@ -188,7 +213,7 @@ func (s *osc7501Sink) write(kind string) {
 	if s.agentDir.withFD(func(dirfd int) error {
 		return replaceWakeDialogMarkerAt(dirfd, s.agentDir, raw)
 	}) == nil {
-		s.open, s.written = kind, raw
+		s.written = raw
 	}
 }
 
@@ -203,7 +228,7 @@ func (s *osc7501Sink) clear() {
 			return bytes.Equal(current, written)
 		})
 	})
-	s.open, s.written = "", nil
+	s.written = nil
 }
 
 func (s *osc7501Sink) Close() error {
@@ -236,10 +261,10 @@ func runOSC7501Relay(binaryPath string, argv, env []string, sink *osc7501Sink) e
 // before the rest of that output goes out, and logs the first one.
 func osc7501RelayOutput(sink *osc7501Sink, mu *sync.Mutex, out io.Writer) func(input io.Writer) io.Writer {
 	return func(input io.Writer) io.Writer {
-		parser := &osc7501Parser{onState: func(state, kind string) {
+		parser := &osc7501Parser{onState: func(state, kind, id string) {
 			mu.Lock()
 			defer mu.Unlock()
-			sink.onState(state, kind)
+			sink.onState(state, kind, id)
 		}}
 		if sink.harness.answersQuery {
 			answered := false
