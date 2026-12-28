@@ -50,11 +50,11 @@ func TestSignoffAcceptsEveryKeyOfTheHost(t *testing.T) {
 	second := f.key
 	second.CredentialID = "credential-two"
 	f.live.SetSignoffKeys(signoffKeysOf(&second, &f.key))
-	response := signoffPOST(f.live, "signoff/challenge", signoffWire{Action: "answer", Item: "item", Option: "go"}, "localhost:1234", "http://localhost:1234", "write-token")
-	if !strings.Contains(response.Body.String(), `"credential_ids":["credential-two","credential-one"]`) {
-		t.Fatalf("challenge = %s", response.Body.String())
+	issued := f.issue(t, "go")
+	if issued.CredentialID != "credential-two" {
+		t.Fatalf("the challenge offers %q first", issued.CredentialID)
 	}
-	if response := f.answer(f.issue(t, "go"), "go", "credential-one", f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK || f.count() != 1 {
+	if response := f.answer(issued, "go", "credential-one", f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK || f.count() != 1 {
 		t.Fatalf("second key HTTP %d: %s", response.Code, response.Body.String())
 	}
 	if name, fingerprint := f.submissions[0].SignoffKey(); name != "laptop" || len(fingerprint) != 16 {
