@@ -21,7 +21,9 @@ create release branches, tags, or GitHub releases manually.
    `release-please-config.json`, `CHANGELOG.md`, and
    `.release-please-manifest.json`), and `./scripts/check-release-version.sh
    X.Y.Z` on the pinned PR head, then waits for green required CI on the PR
-   before landing it. An extra file takes the ordinary exact-head review path.
+   before landing it. The check refuses a release PR that does not contain the
+   present `main`, so the release owner runs it again directly before the
+   merge. An extra file takes the ordinary exact-head review path.
    Release timing is an owner decision. After publication, verify
    `brew update && brew upgrade amq` reports the release and that
    `amq --version` prints that version; report the result. A Homebrew
