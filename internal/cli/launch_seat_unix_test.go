@@ -255,7 +255,9 @@ func TestLaunchSeatReplaceTrustPromptNeedsTheOwner(t *testing.T) {
 		before := snapshotTreeDigest(t, stateDir)
 		t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
 		stdout, err := replace(t)
-		if GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "owner-proof writes require an unpinned owner terminal outside an agent session") {
+		// Review finding on #3079: the refusal says that saving launch trust is what it refused.
+		// Seat replace reports the reason code before the message.
+		if GetExitCode(err) != ExitContextMismatch || !strings.HasPrefix(err.Error(), "context_mismatch: saving launch trust: owner-proof writes require an unpinned owner terminal outside an agent session") {
 			t.Fatalf("agent answer = exit %d, %v\n%s", GetExitCode(err), err, stdout)
 		}
 		if strings.Contains(stdout, "Trust this declaration") {

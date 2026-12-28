@@ -441,7 +441,8 @@ func TestPublicLaunchApplyTrustDecisionNeedsTheOwner(t *testing.T) {
 		projectBefore, stateBefore := snapshotTreeDigest(t, project), snapshotTreeDigest(t, stateDir)
 		t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
 		stdout, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"--apply", path, "--json"}) })
-		if GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "unpinned owner terminal outside an agent session") || stdout != "" {
+		// Review finding on #3079: the refusal says that saving launch trust is what it refused.
+		if GetExitCode(err) != ExitContextMismatch || !strings.HasPrefix(err.Error(), "saving launch trust: owner-proof writes require an unpinned owner terminal outside an agent session") || stdout != "" {
 			t.Fatalf("agent --apply = exit %d, %v\n%s", GetExitCode(err), err, stdout)
 		}
 		if snapshotTreeDigest(t, project) != projectBefore || snapshotTreeDigest(t, stateDir) != stateBefore {

@@ -347,7 +347,8 @@ func TestLaunchSeatAddTrustPromptRefusesAgentSession(t *testing.T) {
 	stdout, _, err := captureEnvOutput(t, func() error {
 		return runLaunch([]string{"seat", "add", "--session", "collab", "--handle", "worker", "--adapter", "claude"})
 	})
-	if GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "owner-proof writes require an unpinned owner terminal outside an agent session") {
+	// Review finding on #3079: the refusal says that saving launch trust is what it refused.
+	if GetExitCode(err) != ExitContextMismatch || !strings.HasPrefix(err.Error(), "saving launch trust: owner-proof writes require an unpinned owner terminal outside an agent session") {
 		t.Fatalf("agent answer = exit %d, %v\n%s", GetExitCode(err), err, stdout)
 	}
 	if strings.Contains(stdout, "Trust this declaration") || !strings.Contains(stdout, "Declaration written: no.") {
