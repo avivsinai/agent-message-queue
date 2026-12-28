@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -562,6 +563,9 @@ func (b *GhosttyBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 		return ReclaimResult{Status: ReclaimUnknown, Evidence: err.Error()}, nil
 	}
 	if windowID != "" && !slices.Contains(listed, windowID) {
+		if saved := cmp.Or(req.Journal.Binding, req.Journal.CandidateBinding); saved != nil && b.savedGhosttyHidden(closeGeneration(*saved)) {
+			return ReclaimResult{Status: ReclaimUnknown, Evidence: ghosttyHiddenEvidence}, nil
+		}
 		live, liveErr := b.countLiveTerminals(ctx, want)
 		if liveErr != nil {
 			return ReclaimResult{Status: ReclaimUnknown, Evidence: liveErr.Error()}, nil
@@ -632,11 +636,8 @@ func (b *GhosttyBackend) inspect(ctx context.Context, binding BindingRecord) (In
 	}
 	generation := closeGeneration(binding)
 	if !slices.Contains(listed, windowID) {
-		// The process lookup can return an empty list when macOS blocks it.
-		// If the saved Ghostty process still runs, the window can still exist.
-		pid, _, _ := strings.Cut(generation, ":")
-		if n, err := strconv.Atoi(pid); err == nil && !b.seenRunning.Load() && b.pidAlive(n) {
-			return InspectResult{Status: InspectUnknown, Evidence: "ghostty process list is empty, but the saved ghostty process still runs", ActionRequired: true}, nil
+		if b.savedGhosttyHidden(generation) {
+			return InspectResult{Status: InspectUnknown, Evidence: ghosttyHiddenEvidence, ActionRequired: true}, nil
 		}
 		return InspectResult{Status: InspectAbsent, Evidence: "ghostty window is absent"}, nil
 	}
@@ -832,6 +833,18 @@ func (b *GhosttyBackend) ghosttyRunning(ctx context.Context) (bool, error) {
 		b.seenRunning.Store(true)
 	}
 	return running, err
+}
+
+const ghosttyHiddenEvidence = "ghostty process list is empty, but the saved ghostty process still runs"
+
+// savedGhosttyHidden reports that the process check saw no Ghostty while the
+// process of the saved generation still runs. The process lookup can return
+// an empty list when macOS blocks it, so a live window can look absent. A
+// reused process id also reads as hidden, which closes nothing.
+func (b *GhosttyBackend) savedGhosttyHidden(generation string) bool {
+	pid, _, _ := strings.Cut(generation, ":")
+	n, err := strconv.Atoi(pid)
+	return err == nil && !b.seenRunning.Load() && b.pidAlive(n)
 }
 
 // startGhostty starts a stopped Ghostty and waits until its process runs, then

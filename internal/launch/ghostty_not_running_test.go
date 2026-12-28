@@ -220,6 +220,35 @@ func TestGhosttyInspectChecksProcessOnce(t *testing.T) {
 	}
 }
 
+// The journal of an interrupted launch, read by a new command. With Ghostty
+// stopped, its terminals are absent. When the process lookup comes back empty
+// but the saved Ghostty process still runs, Reclaim answers unknown, as
+// Inspect does.
+func TestGhosttyReclaimReadsAnEmptyProcessListWithALiveProcessAsUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		hidden bool
+		status ReclaimStatus
+	}{
+		{"stopped", false, ReclaimAbsent},
+		{"process lookup empty", true, ReclaimUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
+			journal := LaunchJournal{Phase: JournalCreated, Backend: LauncherGhostty, LaunchNonce: binding.LaunchNonce, Binding: &binding}
+			var err error
+			if journal.RootIdentity, err = canonicalIdentity(request.Root.Base()); err != nil {
+				t.Fatal(err)
+			}
+			fake.stopped, fake.hidden = !tc.hidden, tc.hidden
+			reclaimed, err := nextCommandBackend(t, fake).Reclaim(ReclaimRequest{Journal: journal, Root: request.Root})
+			if err != nil || reclaimed.Status != tc.status {
+				t.Fatalf("Reclaim = %#v, %v", reclaimed, err)
+			}
+		})
+	}
+}
+
 // When the process check fails, a dry run treats Ghostty as not available and
 // makes no call addressed to the app by name, which would start it.
 func TestGhosttyDryRunWithFailedProcessCheckAsksNoAppByName(t *testing.T) {

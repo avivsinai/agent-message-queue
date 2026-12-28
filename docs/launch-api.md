@@ -841,7 +841,8 @@ and `rex`.
   later read first asks the process list, unless the same command already saw
   Ghostty run. When Ghostty does not run, a saved Ghostty layout reads as
   absent. If the process list is empty but the saved Ghostty process still
-  runs, the layout reads as unknown. Only a launch that opens terminals starts
+  runs, the layout, or the journal of an interrupted launch, reads as
+  unknown. Only a launch that opens terminals starts
   Ghostty: it sends `launch`, waits up to 30 seconds until the process runs,
   and checks the version of the copy that runs.
 - Rex is a preview backend: its only proof is the opt-in live test, which CI
