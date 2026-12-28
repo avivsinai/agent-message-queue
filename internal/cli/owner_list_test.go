@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -115,6 +116,27 @@ func TestOwnerListReportsAnUnreadRootWithNoRequest(t *testing.T) {
 	text, _ := captureOutput(t, func() error { return runOwner([]string{"list", "--root", base}) })
 	if !strings.Contains(text, "No request waits on you. Coverage: 1 of 2 roots read, incomplete.") || !strings.Contains(text, "Not read: "+filepath.Join(base, "broken")+": ") {
 		t.Fatalf("text = %q", text)
+	}
+}
+
+// A session folder that cannot be opened is a root not read, not a folder
+// that holds no session: the list is incomplete even with nothing in it.
+func TestOwnerListCountsASessionFolderItCannotOpen(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs Unix permissions that apply to this user")
+	}
+	clearSendMailboxTestEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	configureSendTestRoot(t, base)
+	locked := filepath.Join(base, "locked")
+	ensureSendSessionAgent(t, locked, "builder")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	cov := runOwnerListJSON(t, base).Coverage
+	if cov.Complete || cov.Roots != 2 || cov.Read != 1 || len(cov.Skipped) != 1 || cov.Skipped[0].Path != locked {
+		t.Fatalf("coverage = %+v", cov)
 	}
 }
 

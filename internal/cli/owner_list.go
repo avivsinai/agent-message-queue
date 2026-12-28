@@ -2,9 +2,11 @@ package cli
 
 import (
 	"cmp"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -93,8 +95,19 @@ func runOwnerList(args []string) error {
 		cutoff = time.Now().UTC().Add(-maxAge)
 	}
 	owed, skipped, read := ownerask.Open(roots, cutoff)
+	// A folder whose agents folder cannot be opened may be a session that
+	// the list above left out: it is a root not read.
+	children, _ := os.ReadDir(base)
+	unread := 0
+	for _, child := range children {
+		path := filepath.Join(base, child.Name())
+		if _, err := os.Lstat(filepath.Join(path, "agents")); child.IsDir() && err != nil && !errors.Is(err, os.ErrNotExist) {
+			skipped = append(skipped, thread.Skipped{Path: path, Error: err.Error()})
+			unread++
+		}
+	}
 	result := ownerRequestsResult{Schema: ownerRequestsSchema, Open: len(owed), Requests: []ownerRequestRow{}, Coverage: ownerCoverage{
-		Roots: len(roots), Read: read, Complete: len(skipped) == 0, MaxAgeSeconds: int64(maxAge / time.Second), Skipped: skipped,
+		Roots: len(roots) + unread, Read: read, Complete: len(skipped) == 0, MaxAgeSeconds: int64(maxAge / time.Second), Skipped: skipped,
 	}}
 	rootOf, rootIDs := map[string]string{}, map[string]string{}
 	for _, root := range roots {
