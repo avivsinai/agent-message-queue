@@ -85,7 +85,9 @@ has mode `0600` and is not a symlink. Anything else is refused.
    The names `zap` and `slot` are reserved. No program serves them yet.
    The companion never opens `root`. It passes a digest of the entry to the local
    adapter, which compares the root, its identity, the pairing and the scope
-   with its own state. A changed field is another binding.
+   with its own state. A changed field is another binding. The third part of
+   `root_id` is the device number of the volume, which a mount can change.
+   `amq-bridge up --link` then records the new number for the same directory.
 
    Use one entry per queue and peer. A second project can reuse the same
    transport ID and host name in another queue. For a given peer, the agreed

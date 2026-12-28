@@ -89,7 +89,7 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 	s.mailWaiting = func(name string) bool { return linkMailWaiting(p.Path, name) }
 	empty := false
 	var warned map[string]bool
-	var lastCommandError string
+	var lastCommandError, lastRefreshError string
 	s.scan = func(report func(string, error)) error {
 		if err := p.VerifyRoot(); err != nil {
 			return err
@@ -100,6 +100,16 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 			// instruction to create another link.
 			empty = false
 			return nil
+		}
+		// Another writer may hold the map. The next scan retries.
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		err = p.RefreshBindings(ctx)
+		cancel()
+		if err == nil {
+			lastRefreshError = ""
+		} else if err.Error() != lastRefreshError {
+			lastRefreshError = err.Error()
+			s.logf("incoming link exchanges wait: cannot record the queue's new volume number: %v", err)
 		}
 		warned, err = checkLinkCommands(p.Path, bindings, warned)
 		if err == nil {

@@ -240,6 +240,46 @@ func TestLinkRecreatedRootCanUnlink(t *testing.T) {
 	}
 }
 
+// Review found that a restart, which can mount the volume of a queue under
+// another device number, made each link read as one to a replaced queue.
+func TestLinkSurvivesRemount(t *testing.T) {
+	provider, peer := configuredLink(t)
+	dir, err := linkipc.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "bindings.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.Split(provider.ID, ":")
+	token[2] += "0" // the device number
+	data = []byte(strings.ReplaceAll(string(data), provider.ID, strings.Join(token, ":")))
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	courier, err := link.NewCourier(provider.Path, func(err error) { t.Error(err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := courier.Configure(t.Context(), peer, "example", testTransportID, true); err != nil {
+		t.Errorf("repeated link add: %v", err)
+	}
+	s := newLinkDialer(courier)
+	defer s.close()
+	if s.peers["east"] == nil {
+		t.Errorf("east is not scheduled: %v", s.lastRefusals)
+	}
+	// The companion reaches the service sockets by the recorded identity.
+	for _, service := range []linkipc.Service{linkipc.Mail, linkipc.Who} {
+		b, err := courier.Binding(service, "east")
+		if err != nil || b.RootID != courier.ID {
+			t.Errorf("%s binding names %q, the courier listens for %q: %v", service, b.RootID, courier.ID, err)
+		}
+	}
+}
+
 // A missing companion during a bridge refresh stopped the courier before
 // it could watch for repairs. Stop at the real watch loop's first action.
 func TestLinkCourierEntersWatchWithoutCompanion(t *testing.T) {
