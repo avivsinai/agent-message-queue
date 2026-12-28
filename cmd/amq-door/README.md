@@ -21,8 +21,11 @@ go build -o amq-door ./cmd/amq-door
 ```
 
 Run the door under its own OS account. This account owns the queue root and
-`~/.amq/door/`, and no other service uses it. Run a relay under a different
-account, so that neither can read the private files of the other.
+`~/.amq/door/`. A door that exchanges mail with other computers also runs
+`amq-link up` and `amq-bridge up` under this account; see
+[pair two computers](../amq-bridge/README.md#pair-two-computers). Run a relay
+under a different account, so that neither can read the private files of the
+other.
 
 ## Settings
 
@@ -72,6 +75,10 @@ login code works once, for 15 minutes. Give the address to the hosted agent,
 and type the login code on the page that opens. A client that cannot log in
 with a browser sends the fixed token as `Authorization: Bearer TOKEN`. The
 door shows each secret once and stores only a hash.
+
+On a server that is already paired with other computers, `add` does not open
+the new mailbox to the paired computers. Their mail waits with `reason=acl`
+until `amq-bridge link setup` runs again with the longer list of mailboxes.
 
 `remove` ends the login code, the tokens and the webhook before it returns.
 The mail stays. A later `add` of the same name gives a new login to the same

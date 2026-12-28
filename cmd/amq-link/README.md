@@ -97,6 +97,11 @@ has mode `0600` and is not a symlink. Anything else is refused.
    exchange with the service, the peer, the path, the times and the reason for
    its end, and no payload.
 
+   Pair before starting the companion: without `link.json` and `bindings.json`
+   `amq-link up` exits with status 1, so a service manager that starts the
+   companion before pairing restarts it in a loop. Run `amq-bridge link setup`
+   first, then start the companion.
+
 Replace a file by writing a new one and renaming it. The companion follows
 `link.json`, `bindings.json` and `ca_file` within a second. A malformed edit of a
 trusted file keeps the last good value. A missing file, or one that others can
