@@ -242,6 +242,11 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		refuse("present_binding_incompatible")
 		return
 	case InspectAbsent:
+		if gone := inspectBoundSeatsGone(request.Root, binding); !gone.allGone {
+			refuse("seat_live_or_unverified")
+			result.Detail = fmt.Sprintf("seat %s is not proven gone (%s); no seats were created", gone.handle, gone.reason)
+			return
+		}
 		if binding.Backend != selected && !request.Rebind {
 			if requested == LauncherAuto {
 				refuse("launcher_not_available")

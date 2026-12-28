@@ -2457,6 +2457,12 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		}
 		return selected, backend, detect, true, nil
 	case InspectAbsent:
+		if gone := inspectBoundSeatsGone(request.Root, binding); !gone.allGone {
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "seat_live_or_unverified"
+			result.Detail = fmt.Sprintf("seat %s is not proven gone (%s); no seats were created", gone.handle, gone.reason)
+			markPlannedAgents(result, planned, 6, result.Reason)
+			return selected, backend, detect, false, nil
+		}
 		if requested == LauncherAuto {
 			preferredName, preferredBackend, preferredDetect, ok, err := selectPreferredBackend(*request)
 			if err != nil {

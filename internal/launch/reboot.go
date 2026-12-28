@@ -128,9 +128,11 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 		state.Remedy = err.Error() + ". " + state.Remedy
 		return state
 	}
-	if boot != BootIDMismatch {
+	gone := inspectBoundSeatsGone(root, b)
+	if !gone.required && !gone.allLocked && boot != BootIDMismatch {
 		return refuse("layout_absent_same_boot")
 	}
+	// Preserve the established Ghostty close and unreadable-evidence reasons.
 	if b.Backend == LauncherGhostty {
 		if handle, reason := ghosttyAbsentLayoutRefusal(root, b, holder.BootID); reason != "" {
 			state := refuse(reason)
@@ -144,6 +146,14 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 			}
 			return state
 		}
+	}
+	if !gone.allGone {
+		state := refuse("seat_live_or_unverified")
+		state.Remedy = fmt.Sprintf("seat %s is not proven gone (%s); no seats were changed", gone.handle, gone.reason)
+		return state
+	}
+	if !gone.allLocked && boot != BootIDMismatch {
+		return refuse("layout_absent_same_boot")
 	}
 	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration(), Remedy: rebootResumeRemedy}
 }

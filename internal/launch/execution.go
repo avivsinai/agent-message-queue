@@ -145,6 +145,7 @@ type ExecutionTicket struct {
 	// that acknowledged immediately before Unix exec. The outcome reporter
 	// accepts that acknowledgement only after this process changes image.
 	ExecutionProcess           *HolderIdentity `json:"execution_process,omitempty"`
+	ExecutionLock              *ExecutionLock  `json:"execution_lock,omitempty"`
 	LauncherExecutableIdentity string          `json:"launcher_executable_identity,omitempty"`
 }
 
@@ -176,6 +177,7 @@ type ExecutionEnvelope struct {
 	Cwd, AMQExecutable, ProviderExecutable string
 	TargetArgv, Environment                []string
 	Execution                              *PrepareExecutionOptions
+	ExecutionLock                          *ExecutionLock
 	// AcquireIdentity supplies the provider protocol at the execution boundary.
 	// Nil retains the built-in command-based acquisition.
 	AcquireIdentity func(ExecutionTicket) (CaptureEvidence, error)
@@ -414,6 +416,9 @@ func (ticket ExecutionTicket) Validate() error {
 		if strings.TrimSpace(value) == "" {
 			return fmt.Errorf("%s is required", name)
 		}
+	}
+	if ticket.ExecutionLock != nil && ticket.ExecutionLock.Path != ticket.Handle+executionLockSuffix {
+		return fmt.Errorf("execution ticket has an invalid execution lock path")
 	}
 	if ticket.Execution != nil && ticket.Execution.InjectorVia != "" {
 		if ticket.InjectorExecutable == "" || ticket.InjectorExecutableIdentity == "" {
@@ -1197,6 +1202,14 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 		if ticket.Provider == CodexProvider && ticket.PreSpawnAcquire && (ticket.State == ExecutionIdentityRequested || ticket.State == ExecutionIdentityAcquired || ticket.State == ExecutionSpawnAttempted) {
 			return ticket, errors.Join(err, codexExecutionRecoveryRequired(ticket))
 		}
+		return ticket, err
+	}
+	// Record the inherited lifetime lock in the lease-held acknowledgement
+	// critical section, before any ticket state transition or provider exec.
+	// A competing wrapper therefore cannot pass acknowledgement in the gap
+	// between a state-only acknowledgement and a later lock acquisition.
+	ticket, err = bindExecutionLock(root, lease, ticket, envelope.ExecutionLock)
+	if err != nil {
 		return ticket, err
 	}
 	resolveStartup := ticket.State != ExecutionPending

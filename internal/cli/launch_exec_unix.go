@@ -68,9 +68,14 @@ func runLaunchExec(args []string) error {
 		return ActionRequiredError("resolve launch wrapper executable: %v", err)
 	}
 	environment := os.Environ()
+	executionLock, err := launch.AcquireExecutionLock(root, *handleFlag)
+	if err != nil {
+		return ActionRequiredError("acquire managed execution lock: %v", err)
+	}
+	defer func() { _ = executionLock.Close() }()
 	envelope := launch.ExecutionEnvelope{
 		Cwd: cwd, AMQExecutable: amqExecutable, ProviderExecutable: *targetFlag,
-		TargetArgv: targetArgv, Environment: environment, Execution: executionOptions,
+		TargetArgv: targetArgv, Environment: environment, Execution: executionOptions, ExecutionLock: executionLock,
 		ProviderCallbacks: func(ticket launch.ExecutionTicket) (func(launch.ExecutionTicket) (launch.CaptureEvidence, error), func(launch.ExecutionTicket) error) {
 			if ticket.Provider == launch.CodexProvider && ticket.PreSpawnAcquire {
 				return func(t launch.ExecutionTicket) (launch.CaptureEvidence, error) {

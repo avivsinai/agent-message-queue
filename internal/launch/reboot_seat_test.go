@@ -277,7 +277,9 @@ func TestAbsentLayoutCurrentBootEvidence(t *testing.T) {
 		{name: "live current holder", holder: "live", wantStatus: "action_required", wantReason: "current_boot_seat_closed"},
 		{name: "unverified current holder", holder: "unverified", wantStatus: "action_required", wantReason: "current_boot_seat_closed"},
 		{name: "fallback boot identity is uncertain", holder: "fallback", wantStatus: "action_required", wantReason: "boot_identity_uncertain"},
-		{name: "second reboot reopens", holder: "older", wantStatus: "eligible", wantReason: "previous_boot_layout_absent"},
+		// agent-message-queue-cxgm.3: without an inherited lock, an older boot
+		// cannot distinguish an exited seat from a live container seat.
+		{name: "second reboot without lock refuses", holder: "older", wantStatus: "action_required", wantReason: "seat_live_or_unverified"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPartialRecoveryOnCurrentBoot(t)
@@ -688,7 +690,8 @@ func TestRecoveryGenerationRefusesAbsentLayoutWithoutCreate(t *testing.T) {
 	f.request.RecoveryGeneration = f.binding(t).LaunchNonce
 	windows := f.fake.windowCount()
 	result, err := Reconcile(f.request)
-	if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "previous_boot_layout_absent" {
+	// agent-message-queue-cxgm.3: legacy cross-boot evidence is unverified.
+	if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "seat_live_or_unverified" {
 		t.Fatalf("absent delegated recovery = %+v, %v", result, err)
 	}
 	if f.fake.windowCount() != windows || len(f.dispatched) != 0 {
