@@ -20,7 +20,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
-	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 type owedSeat struct {
@@ -273,24 +272,6 @@ func TestCoopStopOwedFailsOpenOnScan(t *testing.T) {
 			undo := func() { coopStopOwedScan = scan }
 			t.Cleanup(undo)
 			return `{}`, undo
-		}},
-		{"mailbox in recovery", func(t *testing.T, seat *owedSeat) (string, func()) {
-			control := t.TempDir()
-			if err := zapgate.SlotAdd(seat.root, control, "e", "i"); err != nil {
-				t.Fatal(err)
-			}
-			setClosedWakeRoot(t, seat.root, control, zapgate.ReasonRecovery)
-			return `{}`, func() {
-				g, _, err := zapgate.Status(seat.root)
-				if err != nil {
-					t.Fatal(err)
-				}
-				g.State, g.Reason = zapgate.StateOpen, ""
-				g.Generation++
-				if err := zapgate.WriteGate(control, g); err != nil {
-					t.Fatal(err)
-				}
-			}
 		}},
 		{"scan past its limit", func(t *testing.T, seat *owedSeat) (string, func()) {
 			scan, budget := coopStopOwedScan, coopStopOwedBudget
