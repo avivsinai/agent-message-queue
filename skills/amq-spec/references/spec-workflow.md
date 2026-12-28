@@ -139,7 +139,7 @@ printed:
 
 ```bash
 amq reply --id "$gate_id" --kind decision --labels closed --notify passive \
-  --body "Approved in chat: <short answer>"
+  --body "Answered in chat: <short answer>"
 ```
 
 ## Phase 6: Execute
