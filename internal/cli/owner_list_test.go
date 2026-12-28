@@ -129,27 +129,52 @@ func TestOwnerListReportsAnUnreadRootWithNoRequest(t *testing.T) {
 	}
 }
 
-// A request whose created time is not valid, or whose earlier message is
-// missing, cannot be judged: it is named, and the coverage is incomplete.
-func TestOwnerListReportsARequestItCannotJudge(t *testing.T) {
+// A message to or from the owner whose created time is not valid, whose
+// earlier message is missing, or whose effect cannot be decided is named, and
+// the coverage is incomplete. The same gap in mail between two agents cannot
+// change an owner request and leaves the coverage complete.
+func TestOwnerListReportsWhatItCannotJudge(t *testing.T) {
 	missing, err := format.NewMessageID(time.Now().Add(-time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
+	now := time.Now().UTC()
+	toReviewer := func(h *format.Header) { h.To, h.Thread = []string{"reviewer"}, "p2p/builder__reviewer" }
 	for _, c := range []struct {
-		name                string
-		edit                func(*format.Header)
-		skipped, unresolved int
+		name                           string
+		write                          func(payments string)
+		skipped, unresolved, ambiguous int
 	}{
-		{"created time not valid", func(h *format.Header) { h.Created = "yesterday" }, 1, 0},
-		{"earlier message missing", func(h *format.Header) { h.Refs = []string{missing} }, 0, 1},
+		{"created time not valid", func(payments string) {
+			writeOwnerListQuestion(t, payments, "Cannot be judged", now, func(h *format.Header) { h.Created = "yesterday" })
+		}, 1, 0, 0},
+		{"earlier message missing", func(payments string) {
+			writeOwnerListQuestion(t, payments, "Cannot be judged", now, func(h *format.Header) { h.Refs = []string{missing} })
+		}, 0, 1, 0},
+		{"agent reply with earlier message missing", func(payments string) {
+			writeOwnerListQuestion(t, payments, "Agent reply", now, func(h *format.Header) {
+				toReviewer(h)
+				h.Kind, h.Refs = format.KindAnswer, []string{missing}
+			})
+		}, 0, 0, 0},
+		{"todo forwarded before its parent was created", func(payments string) {
+			parent := writeOwnerListQuestion(t, payments, "Parent todo", now, func(h *format.Header) {
+				toReviewer(h)
+				h.Kind = format.KindTodo
+			})
+			writeOwnerListQuestion(t, payments, "Forwarded todo", now.Add(-time.Minute), func(h *format.Header) {
+				h.Kind, h.Thread, h.Refs = format.KindTodo, "p2p/builder__reviewer", []string{parent}
+			})
+		}, 0, 0, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			payments := ownerListSession(t)
-			writeOwnerListQuestion(t, payments, "Cannot be judged", time.Now().UTC(), c.edit)
+			ensureSendSessionAgent(t, payments, "reviewer")
+			c.write(payments)
 			result := runOwnerListJSON(t, filepath.Dir(payments))
 			cov := result.Coverage
-			if result.Open != 0 || cov.Complete || len(cov.Skipped) != c.skipped || len(cov.UnresolvedLineage) != c.unresolved {
+			complete := c.skipped+c.unresolved+c.ambiguous == 0
+			if result.Open != 0 || cov.Complete != complete || len(cov.Skipped) != c.skipped || len(cov.UnresolvedLineage) != c.unresolved || len(cov.Ambiguous) != c.ambiguous {
 				t.Fatalf("result = %+v", result)
 			}
 		})
@@ -208,7 +233,12 @@ func TestOwnerListCountsASessionFolderItCannotOpen(t *testing.T) {
 // other, and returns this project's base root.
 func ownerListProjects(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	// The board keeps the real path of the base and amq names the base by the
+	// path it was given, so the temporary folder must have no symbolic link.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	base, peerBase := filepath.Join(dir, "source", ".agent-mail"), filepath.Join(dir, "peer", ".agent-mail")
 	configureSendTestRoot(t, base)
 	if err := provisionCoopBaseAndSession(peerBase, "payments", []string{"user"}); err != nil {
@@ -240,7 +270,8 @@ func runOwnerListJSON(t *testing.T, base string) ownerRequestsResult {
 
 // writeOwnerListQuestion delivers a question from builder to user created at
 // created, which amq send cannot set, as amq send writes it: the inbox copy,
-// then the outbox copy. edit, when set, changes the header first.
+// then the outbox copy. edit, when set, changes the header first; the copies
+// go to its first recipient and its sender.
 func writeOwnerListQuestion(t *testing.T, root, subject string, created time.Time, edit func(*format.Header)) string {
 	t.Helper()
 	id, err := format.NewMessageID(created)
@@ -259,10 +290,10 @@ func writeOwnerListQuestion(t *testing.T, root, subject string, created time.Tim
 		t.Fatal(err)
 	}
 	delivery := openDeliveryRootForCLITest(t, root)
-	if _, err := fsq.DeliverToInbox(delivery, "user", id+".md", data); err != nil {
+	if _, err := fsq.DeliverToInbox(delivery, header.To[0], id+".md", data); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := delivery.WriteFileAtomic(fsq.MailboxRootRelativePath("builder", fsq.MailboxOutboxSent), id+".md", data, 0o600); err != nil {
+	if _, err := delivery.WriteFileAtomic(fsq.MailboxRootRelativePath(header.From, fsq.MailboxOutboxSent), id+".md", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return id

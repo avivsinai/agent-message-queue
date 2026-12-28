@@ -59,15 +59,13 @@ func Options(labels []string, options []format.DecisionOption) []format.Decision
 // Open reads each root on its own, so a root that cannot be read is reported
 // and the others still count. It joins the copies of each message across the
 // roots and reduces the whole project once, so a reply or settlement in any
-// session closes the request. It returns the obligations of the owner handle
-// that are not closed, in opener order; what it could not read or date, a
-// whole root by its directory or one file; each message whose earlier message
-// is missing, so it cannot be judged; and how many roots it read. The cutoff
-// goes only to the reduction: every file is read, an opener created before a
-// nonzero cutoff stays listed as Expired, and a late reply still closes it.
-func Open(roots []thread.ScanRoot, cutoff time.Time) (owed []*thread.Obligation, skipped []thread.Skipped, unresolved []thread.Unresolved, read int) {
+// session closes the request. The cutoff goes only to the reduction: every
+// file is read, an opener created before a nonzero cutoff stays listed as
+// Expired, and a late reply still closes it.
+func Open(roots []thread.ScanRoot, cutoff time.Time) Result {
 	var entries []thread.Entry
-	skipped = []thread.Skipped{}
+	skipped := []thread.Skipped{}
+	read := 0
 	at := map[string]int{}
 	for _, root := range roots {
 		scan, err := thread.CollectAll([]thread.ScanRoot{root}, time.Time{}, nil, func(path string, err error) error {
@@ -89,8 +87,30 @@ func Open(roots []thread.ScanRoot, cutoff time.Time) (owed []*thread.Obligation,
 		}
 	}
 	red := thread.ReduceObligations(nil, entries, cutoff, nil)
-	owed = slices.DeleteFunc(red.Obligations, func(ob *thread.Obligation) bool {
-		return ob.Closed || ob.Owner.Handle != thread.HumanHandle
-	})
-	return owed, append(skipped, red.Skipped...), append([]thread.Unresolved{}, red.Unresolved...), read
+	// Only a message to or from the owner can open or close an owner request.
+	apart := func(id, from string) bool {
+		return from != thread.HumanHandle && !slices.Contains(entries[at[id]].To, thread.HumanHandle)
+	}
+	return Result{
+		Owed: slices.DeleteFunc(red.Obligations, func(ob *thread.Obligation) bool {
+			return ob.Closed || ob.Owner.Handle != thread.HumanHandle
+		}),
+		Skipped:    append(skipped, red.Skipped...),
+		Unresolved: slices.DeleteFunc(append([]thread.Unresolved{}, red.Unresolved...), func(u thread.Unresolved) bool { return apart(u.ID, u.From) }),
+		Ambiguous:  slices.DeleteFunc(append([]thread.Ambiguous{}, red.Ambiguous...), func(a thread.Ambiguous) bool { return apart(a.ID, a.From) }),
+		Read:       read,
+	}
+}
+
+// Result is what Open found. Owed holds the obligations of the owner handle
+// that are not closed, in opener order. Skipped names what could not be read
+// or dated: a whole root by its directory, or one file. Unresolved and
+// Ambiguous name each message to or from the owner whose earlier message is
+// missing, or whose effect cannot be decided. Read counts the roots read.
+type Result struct {
+	Owed       []*thread.Obligation
+	Skipped    []thread.Skipped
+	Unresolved []thread.Unresolved
+	Ambiguous  []thread.Ambiguous
+	Read       int
 }

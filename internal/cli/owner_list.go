@@ -28,8 +28,8 @@ type ownerRequestsResult struct {
 }
 
 // ownerCoverage is complete only when every root and every file was read and
-// every message could be judged. Skipped and UnresolvedLineage name what was
-// not, as thread open does.
+// every message to or from the owner could be judged. Skipped,
+// UnresolvedLineage and Ambiguous name what was not, as thread open does.
 type ownerCoverage struct {
 	Roots             int                 `json:"roots"`
 	Read              int                 `json:"read"`
@@ -37,6 +37,7 @@ type ownerCoverage struct {
 	MaxAgeSeconds     int64               `json:"max_age_seconds"`
 	Skipped           []thread.Skipped    `json:"skipped"`
 	UnresolvedLineage []thread.Unresolved `json:"unresolved_lineage"`
+	Ambiguous         []thread.Ambiguous  `json:"ambiguous"`
 }
 
 // ownerRequestRow is one request, without its body. RootID is the root_id of
@@ -96,12 +97,12 @@ func runOwnerList(args []string) error {
 	if maxAge > 0 {
 		cutoff = time.Now().UTC().Add(-maxAge)
 	}
-	owed, skipped, unresolved, read := ownerask.Open(roots, cutoff)
+	found := ownerask.Open(roots, cutoff)
 	unread := unreadSessionFolders(base)
-	skipped = append(skipped, unread...)
-	result := ownerRequestsResult{Schema: ownerRequestsSchema, Open: len(owed), Requests: ownerRequestRows(owed, roots), Coverage: ownerCoverage{
-		Roots: len(roots) + len(unread), Read: read, Complete: len(skipped) == 0 && len(unresolved) == 0,
-		MaxAgeSeconds: int64(maxAge / time.Second), Skipped: skipped, UnresolvedLineage: unresolved,
+	skipped := append(found.Skipped, unread...)
+	result := ownerRequestsResult{Schema: ownerRequestsSchema, Open: len(found.Owed), Requests: ownerRequestRows(found.Owed, roots), Coverage: ownerCoverage{
+		Roots: len(roots) + len(unread), Read: found.Read, Complete: len(skipped)+len(found.Unresolved)+len(found.Ambiguous) == 0,
+		MaxAgeSeconds: int64(maxAge / time.Second), Skipped: skipped, UnresolvedLineage: found.Unresolved, Ambiguous: found.Ambiguous,
 	}}
 	for _, row := range result.Requests {
 		// As on the board, an older request is counted as older only.
@@ -230,6 +231,9 @@ func ownerRequestsText(result ownerRequestsResult) string {
 	}
 	for _, un := range result.Coverage.UnresolvedLineage {
 		fmt.Fprintf(&b, "  Unresolved: %s\n", sanitizeForTTY(un.ID+" from "+un.From+" refers to "+un.Reason+" "+un.MissingRef))
+	}
+	for _, amb := range result.Coverage.Ambiguous {
+		fmt.Fprintf(&b, "  Ambiguous: %s\n", sanitizeForTTY(amb.ID+" from "+amb.From+": "+amb.Reason))
 	}
 	return b.String()
 }
