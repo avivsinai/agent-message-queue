@@ -8,6 +8,44 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.304.0](https://github.com/avivsinai/agent-message-queue/compare/v0.303.0...v0.304.0) (2026-12-28)
+
+
+### Features
+
+* **bridge:** exchange a signed agent list over a given connection ([#3033](https://github.com/avivsinai/agent-message-queue/issues/3033)) ([55f0cd8](https://github.com/avivsinai/agent-message-queue/commit/55f0cd8c975a8d8324ebe18ed9c52860d3e70aef))
+* **bridge:** frame one local exchange with the link companion ([#3032](https://github.com/avivsinai/agent-message-queue/issues/3032)) ([caa1161](https://github.com/avivsinai/agent-message-queue/commit/caa116128d12ede93d9b747bd127054ddd150ca1))
+* **bridge:** pair two machines with one interactive setup command ([#3042](https://github.com/avivsinai/agent-message-queue/issues/3042)) ([8689478](https://github.com/avivsinai/agent-message-queue/commit/868947805eacf0f4a697909465ce7e935224777e))
+* **bridge:** use the link companion for paired mail and agent lookup ([#3041](https://github.com/avivsinai/agent-message-queue/issues/3041)) ([2fc4f2e](https://github.com/avivsinai/agent-message-queue/commit/2fc4f2ed16e36d4d5a4765d7fccadad2c69475b9))
+* **door:** give one hosted mailbox five tools over HTTPS ([#3036](https://github.com/avivsinai/agent-message-queue/issues/3036)) ([cd4eb08](https://github.com/avivsinai/agent-message-queue/commit/cd4eb08a62463cc09578b859acc4ebdc5357f135))
+* **door:** publish amq-door as a release asset ([#3047](https://github.com/avivsinai/agent-message-queue/issues/3047)) ([a9f761d](https://github.com/avivsinai/agent-message-queue/commit/a9f761d397377f33491a9612b508bf1a4e3a8126))
+* **link:** carry a local exchange directly or through a private relay ([#3037](https://github.com/avivsinai/agent-message-queue/issues/3037)) ([ba8cf72](https://github.com/avivsinai/agent-message-queue/commit/ba8cf7214d2643f2e3f9e420b6a41f07bfb745f0))
+* **link:** link each project of one computer on its own ([#3044](https://github.com/avivsinai/agent-message-queue/issues/3044)) ([c99edcd](https://github.com/avivsinai/agent-message-queue/commit/c99edcd8632d8e4f3a1e28c0e36e3b96715f5b75))
+* **remote:** capture agy owner input ([#2740](https://github.com/avivsinai/agent-message-queue/issues/2740)) ([75754c1](https://github.com/avivsinai/agent-message-queue/commit/75754c145fc48ef5c7c93f5387dacc7584b395aa))
+* **team:** an agent session can preview amq team new ([#3046](https://github.com/avivsinai/agent-message-queue/issues/3046)) ([fb6589a](https://github.com/avivsinai/agent-message-queue/commit/fb6589a339fbeb474666458a35a8b32eb9f87365))
+
+
+### Bug Fixes
+
+* **coop:** pin a Codex resume with the answer of the backend the seat runs on ([#3027](https://github.com/avivsinai/agent-message-queue/issues/3027)) ([cafd8ee](https://github.com/avivsinai/agent-message-queue/commit/cafd8ee3c0647aad4d74d950e08c788732900587))
+* **launch:** name the session root in the wake check that a refusal prints ([#3048](https://github.com/avivsinai/agent-message-queue/issues/3048)) ([d7a5622](https://github.com/avivsinai/agent-message-queue/commit/d7a5622c9342dc94cbb6613032289300e930dab7))
+* **launch:** settle a failed replacement after its tmux session or server ended ([#3045](https://github.com/avivsinai/agent-message-queue/issues/3045)) ([638d80a](https://github.com/avivsinai/agent-message-queue/commit/638d80ad493d95291b41b583dd164b3fda1cfd24))
+* **launch:** settle a replacement whose pane ended before AMQ marked it ([#3035](https://github.com/avivsinai/agent-message-queue/issues/3035)) ([3edc221](https://github.com/avivsinai/agent-message-queue/commit/3edc2216704afa88536377ffc92f81f6e672d46f))
+* **link:** warn when changing transport would stop mail to a host ([#3051](https://github.com/avivsinai/agent-message-queue/issues/3051)) ([8c088f6](https://github.com/avivsinai/agent-message-queue/commit/8c088f676433823b2ca5607ec6b4644a97f85c47))
+* **release:** ship third-party license texts in every archive ([#3050](https://github.com/avivsinai/agent-message-queue/issues/3050)) ([365eb47](https://github.com/avivsinai/agent-message-queue/commit/365eb4792e2dca58dd44a6cde5700c6bcb19da53))
+* **team:** check the repository folder again before team new creates the team ([#3021](https://github.com/avivsinai/agent-message-queue/issues/3021)) ([54d3b86](https://github.com/avivsinai/agent-message-queue/commit/54d3b869a4b4428b2a0451007d9a4be2d5f12793))
+* **team:** let Ghostty, cmux and Rex start a team ([4d46cff](https://github.com/avivsinai/agent-message-queue/commit/4d46cff83f88bc28bbc50110038c6afa53b6522f))
+* **team:** name both coordinators when team new finds two ([#3049](https://github.com/avivsinai/agent-message-queue/issues/3049)) ([6facdbc](https://github.com/avivsinai/agent-message-queue/commit/6facdbcc5f0d6610befb427616c8ce5620519d99))
+* **wake:** a held startup notice says what to do ([#3043](https://github.com/avivsinai/agent-message-queue/issues/3043)) ([634ecc8](https://github.com/avivsinai/agent-message-queue/commit/634ecc8d5abb1e3ffe6720fbf9b8fbd3cf5fadc2))
+* **wake:** name the queue root in each printed drain command ([#3052](https://github.com/avivsinai/agent-message-queue/issues/3052)) ([172e223](https://github.com/avivsinai/agent-message-queue/commit/172e2237c83a1e11b34651078f4ff2349769be4c))
+
+
+### Dependencies
+
+* bump actions/create-github-app-token from 3.4.0 to 3.5.0 ([#3039](https://github.com/avivsinai/agent-message-queue/issues/3039)) ([084e7e6](https://github.com/avivsinai/agent-message-queue/commit/084e7e67e430c0b2e2aee8a194bcff3159624a8d))
+* bump github.com/coder/websocket in / ([#3038](https://github.com/avivsinai/agent-message-queue/issues/3038)) ([9999f5a](https://github.com/avivsinai/agent-message-queue/commit/9999f5aa5392bcb1f37b526c5f808ec99abb1503))
+* bump golangci/golangci-lint-action from 9.3.0 to 10.0.0 ([#3040](https://github.com/avivsinai/agent-message-queue/issues/3040)) ([520663e](https://github.com/avivsinai/agent-message-queue/commit/520663e49b4490ba004917ed39e4b62809d1f1c5))
+
 ## [0.303.0](https://github.com/avivsinai/agent-message-queue/compare/v0.302.0...v0.303.0) (2026-12-27)
 
 
