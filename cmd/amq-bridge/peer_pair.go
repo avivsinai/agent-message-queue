@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"golang.org/x/term"
 )
 
@@ -150,10 +151,16 @@ func runPeerPair(args []string) error {
 	// P1-2 (b): the local step is a no-op when the stored trust, generation,
 	// and x25519 equal the remote line, so a rerun after a remote failure
 	// reaches the remote step.
-	if !localPinned {
-		if err := runPeerAdd([]string{"--root", *root, "--from-line", remoteLine, "--allow-in", localAllow, "--confirm-fingerprint", remoteParsed.Fingerprint()}); err != nil {
-			return fmt.Errorf("pin local peer: %w", err)
+	if localPinned {
+		again, err := loadPinState(*root, host)
+		if err != nil {
+			return err
 		}
+		if again == nil || !localPinMatches(again, remoteParsed, localAllow) {
+			return errLocalPinChanged(host)
+		}
+	} else if err := pinLocalPeer(*root, remoteLine, remoteParsed, localAllow); err != nil {
+		return fmt.Errorf("pin local peer: %w", err)
 	}
 	remotePinArgs := []string{"peer", "add", "--root", cfg.RemoteRoot, "--allow-in", remoteAllow,
 		"--x25519", hex.EncodeToString(localStatic[:]), "--confirm-fingerprint", localLine.Fingerprint()}
@@ -185,6 +192,40 @@ func runPeerPair(args []string) error {
 	return nil
 }
 
+func errLocalPinChanged(host xferv3.Host) error {
+	return fmt.Errorf("the local pairing with %s changed while this command waited for an answer; nothing was written, run peer pair again", host)
+}
+
+// pinLocalPeer stores the confirmed pairing. Another command can have stored
+// one during the question: the same pairing stays, a different one is refused.
+func pinLocalPeer(root, remoteLine string, remote xferv3.Line, allow string) error {
+	pin, err := parsePeerAdd([]string{"--root", root, "--from-line", remoteLine, "--allow-in", allow, "--confirm-fingerprint", remote.Fingerprint()})
+	if err != nil {
+		return err
+	}
+	admission, err := zapgate.Admit(root)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
+	if err := xferv3.WithPairingWrite(root, remote.Host, func() error {
+		state, err := readPinState(root, remote.Host)
+		switch {
+		case err != nil:
+			return err
+		case state == nil:
+			return pin.store()
+		case !localPinMatches(state, remote, allow):
+			return errLocalPinChanged(remote.Host)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	pin.print()
+	return nil
+}
+
 // shellQuoteDialArg quotes one argv element for a POSIX shell when it
 // contains characters the shell would treat specially.
 func shellQuoteDialArg(arg string) string {
@@ -194,13 +235,23 @@ func shellQuoteDialArg(arg string) string {
 	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 }
 
-// loadPinState reads the complete stored pin for host: trusted record and
+// loadPinState is readPinState under the pairing lock.
+func loadPinState(root string, host xferv3.Host) (state *pinState, err error) {
+	err = xferv3.WithPairingRead(root, host, func() (err error) {
+		state, err = readPinState(root, host)
+		return err
+	})
+	return state, err
+}
+
+// readPinState reads the complete stored pin for host: trusted record and
 // peer store entry. A nil result means neither half exists. A one-sided pin
 // (trusted record without the peer file, or the reverse) loads as an
 // existing pin that will not match the line, so the rerun refuses with the
 // removal remedy instead of writing a half pin. Read failures other than a
-// missing file propagate instead of becoming a claimed mismatch.
-func loadPinState(root string, host xferv3.Host) (*pinState, error) {
+// missing file propagate instead of becoming a claimed mismatch. The caller
+// holds the pairing lock.
+func readPinState(root string, host xferv3.Host) (*pinState, error) {
 	trusted, generation, err := bridge.LoadTrusted(root, host.String())
 	trustMissing := errors.Is(err, os.ErrNotExist)
 	if err != nil && !trustMissing {
@@ -307,7 +358,7 @@ func localPairingLine(root string) (string, string, [32]byte, xferv3.Line, error
 	if err != nil {
 		return "", "", [32]byte{}, xferv3.Line{}, err
 	}
-	record := fmt.Sprintf("host=%s generation=%s public=%x", hostID, key.Generation, key.Public())
+	record := bridge.PublicRecord(hostID, key.Generation, key.Public())
 	line, err := xferv3.FormatLine(host, record, "", static.Public())
 	if err != nil {
 		return "", "", [32]byte{}, xferv3.Line{}, err

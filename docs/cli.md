@@ -461,11 +461,21 @@ $ amq list --help
 Usage:
   amq list --me <agent> [--session <name>] [--new | --cur] [options]
 
+List messages without claiming them.
+
+--include-body reads the full text of the messages that remain after the filters, --offset
+and --limit. JSON items get a "body" string; text output shows the body under its row.
+The messages stay where they are and no receipt is written; use amq read or amq drain to
+claim them. A message that another reader claims during the listing is left out. A message
+whose body cannot be read is left out with a warning.
+
 Options:
   -cur
         List messages in inbox/cur
   -from string
         Filter by sender handle
+  -include-body
+        Show the message bodies of the listed page (read-only: claims nothing, writes no receipt)
   -json
         Emit JSON output
   -kind string
@@ -1613,6 +1623,10 @@ Team name. An explicit --name is never rewritten.
 greater than 0 when there are no saved coder defaults, saved defaults are
 lead-only, or --coders 0 would remove every coder.
 --dry-run and --plan stop after the preview and write nothing.
+One run lists every missing setup step that it finds before the preview, each
+with its fix: a worktree that is not configured, no lead or coder model, or no
+board for this project on a computer that has a board. An error that stops the
+run, such as no queue root, follows the list.
 --yes requires the exact preview Trust token, covering the plan and trust
 facts. The token also covers the identity of the repository folder on disk.
 If that folder is moved away and another folder takes its path, the token

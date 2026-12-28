@@ -8,6 +8,35 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.303.0](https://github.com/avivsinai/agent-message-queue/compare/v0.302.0...v0.303.0) (2026-12-27)
+
+
+### Features
+
+* **cli:** show message bodies in a read-only inbox list ([#3028](https://github.com/avivsinai/agent-message-queue/issues/3028)) ([bd253fd](https://github.com/avivsinai/agent-message-queue/commit/bd253fd127c5574ad38f842af8678db1e6e1a5e0))
+* **instruction:** list a seat's own captured owner words ([#3008](https://github.com/avivsinai/agent-message-queue/issues/3008)) ([6ea800b](https://github.com/avivsinai/agent-message-queue/commit/6ea800b302599ddae344c21e8c15d6ddac7d8e1b))
+* **instruction:** reserve context.owner_relay for owner relays ([#3018](https://github.com/avivsinai/agent-message-queue/issues/3018)) ([19ee012](https://github.com/avivsinai/agent-message-queue/commit/19ee012cb8ae9e2a0303403f526603d591bf9767))
+* **team:** a coordinator home for teams in many repositories ([#3011](https://github.com/avivsinai/agent-message-queue/issues/3011)) ([32284fb](https://github.com/avivsinai/agent-message-queue/commit/32284fba134b09a6a459e0032c196c4272bbde14))
+
+
+### Bug Fixes
+
+* **board:** keep checking blocked work when unread mail has no expired lease ([#3009](https://github.com/avivsinai/agent-message-queue/issues/3009)) ([68e84be](https://github.com/avivsinai/agent-message-queue/commit/68e84be7ea61469a6e115673d972e7c38aa4645c))
+* **board:** keep the keyboard focus when a seat's details close ([#3005](https://github.com/avivsinai/agent-message-queue/issues/3005)) ([883a508](https://github.com/avivsinai/agent-message-queue/commit/883a508f60368c02b4b1d60bb24a2e9ba8d6ca8b))
+* **board:** say not set up for a missing source and show the session of equal names ([#3031](https://github.com/avivsinai/agent-message-queue/issues/3031)) ([351e070](https://github.com/avivsinai/agent-message-queue/commit/351e0709f3e4683a563e04d1920f3999f00c23fd))
+* **bridge:** ask again for the empty-ledger waiver after a self-upgrade ([#3012](https://github.com/avivsinai/agent-message-queue/issues/3012)) ([25b72f0](https://github.com/avivsinai/agent-message-queue/commit/25b72f0540225f1a934f1f7b95e66e9877cb390f))
+* **bridge:** read and write both halves of a pairing under one lock ([#3030](https://github.com/avivsinai/agent-message-queue/issues/3030)) ([c32c794](https://github.com/avivsinai/agent-message-queue/commit/c32c79451e80a510970b0630964d056f3c3c2b52))
+* **launch:** give advice that amq launch accepts when the pinned root differs ([#3017](https://github.com/avivsinai/agent-message-queue/issues/3017)) ([06d6662](https://github.com/avivsinai/agent-message-queue/commit/06d66629f592efef8f8bec10a8b0b6d83b3ddef3))
+* **launch:** replace a resumed Cursor agent and show a settled seat as ended ([#3029](https://github.com/avivsinai/agent-message-queue/issues/3029)) ([a646bc9](https://github.com/avivsinai/agent-message-queue/commit/a646bc979ce46b136b20740bcbe82707f9476cfc))
+* **remote:** accept the completion of a large edit ([#3016](https://github.com/avivsinai/agent-message-queue/issues/3016)) ([f26167b](https://github.com/avivsinai/agent-message-queue/commit/f26167bf08c1b06a64a87a62a3d7058010693343))
+* **team:** team new lists every missing setup step in one run ([#3020](https://github.com/avivsinai/agent-message-queue/issues/3020)) ([c9d156a](https://github.com/avivsinai/agent-message-queue/commit/c9d156a89e3bd8ccf38c97ef27d7de8b3a8c79fc))
+* **zap:** show the registered root in pause, resume and status ([#3014](https://github.com/avivsinai/agent-message-queue/issues/3014)) ([fda3dbc](https://github.com/avivsinai/agent-message-queue/commit/fda3dbcd6d3e0196506a9684c12f324fb04cafd1))
+
+
+### Performance Improvements
+
+* **board:** share withdrawal advice across silent requests in one check ([#3010](https://github.com/avivsinai/agent-message-queue/issues/3010)) ([c62eec6](https://github.com/avivsinai/agent-message-queue/commit/c62eec6199d84a37ba6b4f0a8a818c629944e0e5))
+
 ## [0.302.0](https://github.com/avivsinai/agent-message-queue/compare/v0.301.0...v0.302.0) (2026-12-27)
 
 

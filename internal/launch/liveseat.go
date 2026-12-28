@@ -126,10 +126,10 @@ func (r ReconcileRequest) keptHandles() []string {
 }
 
 // liveJoinRemedy names the command that opens the declared seats which a
-// running layout lacks. It is empty when none is missing, the request already
-// keeps live seats, or the layout cannot take new seats.
+// running layout lacks. It is empty when none is missing or the request already
+// keeps live seats.
 func liveJoinRemedy(request ReconcileRequest, binding BindingRecord) string {
-	if !request.TrustDeclaration || len(request.keptHandles()) > 0 || !joinPlacementSupported(binding, request.Placement) {
+	if !request.TrustDeclaration || len(request.keptHandles()) > 0 {
 		return ""
 	}
 	var missing []string
@@ -138,11 +138,28 @@ func liveJoinRemedy(request ReconcileRequest, binding BindingRecord) string {
 			missing = append(missing, agent.Handle)
 		}
 	}
-	if len(missing) == 0 || binding.Backend == LauncherGhostty && len(missing) != 1 {
+	if len(missing) == 0 {
 		return ""
+	}
+	if !joinPlacementSupported(binding, request.Placement) || binding.Backend == LauncherGhostty && len(missing) != 1 {
+		return fmt.Sprintf("the running layout has no seat for %s and cannot open it next to its live seats; end the other agents of the session, then run amq launch close --session %s && amq launch --session %s --launcher %s",
+			strings.Join(missing, ", "), request.Session, request.Session, binding.Backend)
 	}
 	return fmt.Sprintf("the running layout has no seat for %s; to keep its live seats and open the missing ones, run amq launch --session %s --on-live %s",
 		strings.Join(missing, ", "), request.Session, OnLiveKeep)
+}
+
+// layoutLacksPlannedSeat reports whether a seat that this launch would start has
+// no terminal in the bound layout. That seat does not run, so a launch that only
+// attaches must not report success. A binding that names no agent does not tell.
+func layoutLacksPlannedSeat(result *ReconcileResult, planned []plannedAgent, binding BindingRecord) bool {
+	if boundAgentCount(binding.Resources.Resources) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(planned, func(agent plannedAgent) bool {
+		_, bound := findBoundResource(binding, agent.plan.Handle)
+		return bound == 0 && result.Agents[agent.index].Code == 0
+	})
 }
 
 // joinRefusalRemedy says what to do when live seats cannot be joined.

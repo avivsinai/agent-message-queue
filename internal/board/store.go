@@ -425,11 +425,14 @@ func readBounded(path string, limit int64) ([]byte, error) {
 	return b, nil
 }
 
+// ErrBoardDirectoryMissing reports a project that has no board folder.
+var ErrBoardDirectoryMissing = errors.New("board directory missing; recovery required (if this project never had a board, run `amq-board sync --init`)")
+
 func (s Store) safeDirectory() error {
 	for _, dir := range []string{filepath.Dir(s.Dir), s.Dir} {
 		info, err := os.Lstat(dir)
 		if errors.Is(err, os.ErrNotExist) {
-			return errors.New("board directory missing; recovery required (if this project never had a board, run `amq-board sync --init`)")
+			return ErrBoardDirectoryMissing
 		}
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return errors.New("board directory missing or unsafe; recovery required")

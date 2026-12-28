@@ -146,6 +146,30 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	}
 }
 
+// The owner tells seats with one name apart in the List itself: each such row
+// names its session in the panel's words. A name in one row stays alone.
+func TestTeamListNamesTheSessionOfARepeatedHandle(t *testing.T) {
+	m := Model{GeneratedAt: time.Now(), Stations: []Station{
+		{Session: "one", Handle: "builder", State: StationWorking},
+		{Session: "two", Handle: "builder", State: StationWorking},
+		{Session: "", Handle: "builder", Role: "coder", State: StationWorking},
+		{Session: "two", Handle: "reviewer", State: StationWorking},
+	}}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := withoutEmbeddedAssets(out.String())
+	for key, want := range map[string]string{
+		"one/builder": "AMQ session: one", "two/builder": "AMQ session: two", "/builder": "AMQ session: base root", "two/reviewer": "",
+	} {
+		cell := sourceBlock(t, html, `<button type="button" class="linkish" data-org-open="`+key+`"`, "</th>")
+		if strings.Contains(cell, "AMQ session: ") != (want != "") || !strings.Contains(cell, want) {
+			t.Errorf("row %s = %s, want session words %q", key, cell, want)
+		}
+	}
+}
+
 // A seat on no team opens a side panel from the List. The panel names its
 // session, its unread mail and the command that messages it, and, when its
 // doorbell has a delivery state, says how to check the wake in one plain

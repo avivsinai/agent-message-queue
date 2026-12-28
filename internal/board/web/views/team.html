@@ -162,7 +162,7 @@
         <div class="table-wrap" data-team-list-table><table class="stack agent-table"><caption class="sr-only">Every agent</caption>
           <thead><tr><th scope="col">Agent</th><th scope="col">Team</th><th scope="col">State</th><th scope="col">Doing now</th><th scope="col">Last activity</th></tr></thead>
           <tbody>{{range .ListRows}}<tr id="{{.ID}}" data-team-list-row data-team-list-groups="{{.Groups}}">
-            <th scope="row"><button type="button" class="linkish" data-org-open="{{.Session}}/{{.Handle}}" aria-expanded="false"{{if .NoTeam}} aria-controls="{{.PanelID}}"{{end}}>{{.Handle}}</button><span class="cell-sub">{{if .Harness}}{{.Harness}}, {{end}}{{.Model}}</span></th>
+            <th scope="row"><button type="button" class="linkish" data-org-open="{{.Session}}/{{.Handle}}" aria-expanded="false"{{if .NoTeam}} aria-controls="{{.PanelID}}"{{end}}>{{.Handle}}</button>{{if .Repeated}}<span class="cell-sub">AMQ session: {{.SessionName}}</span>{{end}}<span class="cell-sub">{{if .Harness}}{{.Harness}}, {{end}}{{.Model}}</span></th>
             <td data-label="Team">{{if .Coordinator}}<span class="muted">All teams</span>{{else if .NoTeam}}<span class="muted">Not on a team</span>{{else}}<a href="#{{.PanelID}}">{{.Team}}</a>{{end}}</td>
             <td data-label="State">{{.StateWord}}{{if .Why}}<span class="cell-sub">{{.Why}}</span>{{end}}{{if .HasUnread}}<span class="cell-sub">{{.UnreadMail}}</span>{{end}}</td>
             <td data-label="Doing now">{{.Doing}}</td>

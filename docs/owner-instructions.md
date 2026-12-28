@@ -853,6 +853,10 @@ whole-history scan failure returns the function error. `ProjectAll` uses
 original instruction IDs, not lifecycle action IDs. Ordinary owner messages with these reserved context keys can only be
 written through the instruction command.
 
+`context.owner_relay` is reserved for owner relays. `amq send`, `amq reply`,
+`amq-bridge put` and `amq-bridge enqueue` refuse it in any letter case. No
+command writes or checks a relay yet.
+
 ## Shared evidence commits
 
 `instruction.CaptureThread` names the `owner-instructions` thread used by

@@ -225,8 +225,8 @@ func TestTrustAddRotateCrossesDigitBoundary(t *testing.T) {
 func TestTrustAddRejectsUnparseableRecord(t *testing.T) {
 	key := testHostKey("src-x", "g1")
 	// Two-line record (no host field) so --host is required and the given
-	// alias is the only defect: it reaches validateBridgeIdentifier inside
-	// WriteTrusted, which refuses it before any file is written.
+	// alias is the only defect, and the command refuses it before any file
+	// is written.
 	validRecord := fmt.Sprintf("generation %s\npublic %x\n", key.Generation, key.Public())
 	for name, tc := range map[string]struct {
 		host    string

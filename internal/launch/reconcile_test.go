@@ -183,6 +183,38 @@ func TestReconcileCursorPreSpawnLeavesPendingConversationForWrapper(t *testing.T
 	}
 }
 
+// Review finding on #2997: the ticket of a resumed Cursor seat had no backend, so
+// the replacement that launch named always refused it.
+func TestReconcileResumedCursorTicketMatchesItsBinding(t *testing.T) {
+	backend := &reconcileBackend{name: LauncherTMux}
+	req := reconcileFixture(t, backend)
+	req.Config.Agents[0].Adapter = CursorProvider
+	req.Config.Agents[0].Command = []string{CursorProvider}
+	req.Adapters = map[string]HarnessAdapter{CursorProvider: reconcileAdapter{
+		name: CursorProvider, mode: AdapterModeCapture, available: true, preSpawnAcquire: true,
+	}}
+	writeReconcileConversation(t, req, ConversationRecord{
+		Version: ConversationVersion, Handle: "claude", State: CaptureReady,
+		Identity: ConversationIdentity{Provider: CursorProvider, ID: testConversationID}, LaunchNonce: testLaunchNonce,
+		ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
+	})
+	result, err := Reconcile(req)
+	if err != nil || result.Outcome != OutcomeCreated || result.Agents[0].ConversationDisposition != DispositionResumed {
+		t.Fatalf("Cursor resume = %#v, %v", result, err)
+	}
+	ticket, err := LoadExecutionTicket(req.Root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := LoadBinding(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateSeatTicketForBinding(req.Root, binding, ResourceIdentity{OpaqueID: tmuxPaneResource("%1"), Agent: "claude"}, ticket); err != nil {
+		t.Fatalf("replacement refuses the resumed seat: %v", err)
+	}
+}
+
 func (a reconcileAdapter) PlanFresh(req PlanRequest) (AgentPlan, error) {
 	if a.name == CodexProvider && a.mode == AdapterModeCapture {
 		notify, err := codexNotifyOverride(req)
@@ -683,6 +715,61 @@ func TestReconcilePresentCompatibleAttachesWithoutCreate(t *testing.T) {
 	}
 	if result.AggregateCode != 0 || result.Outcome != OutcomeAttached || backend.creates != 0 || backend.closes != 0 || backend.focuses != 1 || !backend.focusInteractive || result.Evidence != "focus guidance" {
 		t.Fatalf("result=%#v creates=%d closes=%d focuses=%d", result, backend.creates, backend.closes, backend.focuses)
+	}
+}
+
+// Review finding on #2997: after a failed replacement was settled, its seat had no
+// terminal, and launch still attached and called it resumed.
+func TestReconcileDoesNotAttachWithoutSettledSeat(t *testing.T) {
+	for _, test := range []struct {
+		name, backend, want string
+		ended               map[string]programEnd
+	}{
+		{name: "layout takes a new seat", backend: LauncherTMux, want: "the running layout has no seat for codex; to keep its live seats and open the missing ones, run amq launch --session collab --on-live keep"},
+		{name: "layout takes no new seat", backend: LauncherCMux, want: "the running layout has no seat for codex and cannot open it next to its live seats; end the other agents of the session, then run amq launch close --session collab && amq launch --session collab --launcher cmux"},
+		// Review finding: beside an ended seat the settled one was still called resumed.
+		{name: "another seat ended", backend: LauncherTMux, want: "correct the cause; claude starts with its saved conversation; then run cd PROJECT && amq launch close --session collab && amq launch --session collab --launcher tmux",
+			ended: map[string]programEnd{tmuxPaneResource("%1"): {cause: "pane %1 is gone"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend := endedProgramBackend{&reconcileBackend{name: test.backend, inspect: InspectPresent}, test.ended}
+			req := reconcileFixture(t, backend)
+			req.TrustDeclaration = true
+			req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "codex", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
+			for _, agent := range req.Config.Agents {
+				writeReconcileConversation(t, req, ConversationRecord{
+					Version: ConversationVersion, Handle: agent.Handle, State: CaptureReady,
+					Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
+					ExecutionEvidence: reconcileExecutionEvidence(backend.reconcileBackend, testLaunchNonce),
+				})
+			}
+			lease, err := AcquireLease(req.Root, testLaunchNonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteBinding(req.Root, lease, BindingRecord{
+				Version: BindingVersion, Backend: test.backend, HostIdentity: "host:test", InstanceIdentity: "instance:test",
+				Profile: backend.Detect().Profile.Identity(), LaunchNonce: testLaunchNonce,
+				Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{{OpaqueID: tmuxPaneResource("%1"), Agent: "claude"}}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := lease.Release(); err != nil {
+				t.Fatal(err)
+			}
+			preview := req
+			preview.DryRun = true
+			for _, request := range []ReconcileRequest{req, preview} {
+				result, err := Reconcile(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || backend.focuses != 0 ||
+					result.Remedy != strings.ReplaceAll(test.want, "PROJECT", shellQuote(req.ProjectRoot)) || result.Agents[1].ConversationDisposition != DispositionNotAttempted {
+					t.Errorf("dry-run %v = %+v, focuses=%d", request.DryRun, result, backend.focuses)
+				}
+			}
+		})
 	}
 }
 

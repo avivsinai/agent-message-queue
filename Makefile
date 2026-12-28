@@ -13,6 +13,9 @@ GOLANGCI_LINT_VERSION := 2.13.1
 GO_LINE := $(shell sed -n 's/^go //p' go.mod)
 GO_TOOLCHAIN := $(or $(shell sed -n 's/^toolchain //p' go.mod),go$(GO_LINE)$(if $(word 3,$(subst ., ,$(GO_LINE))),,.0))
 GOFMT := $(shell GOTOOLCHAIN=$(GO_TOOLCHAIN) go env GOROOT)/bin/gofmt
+# amq-link is a module of its own, so its libraries stay out of AMQ's. A ./...
+# pattern of the root module does not reach it.
+LINK_GO := GOWORK=off go -C cmd/amq-link
 
 build:
 	go build -ldflags "-X main.version=$(EMBED_VERSION)" -o amq ./cmd/amq
@@ -24,6 +27,7 @@ build:
 	go build -ldflags "-X main.version=$(EMBED_VERSION)" -o amq-board ./cmd/amq-board
 	go build -ldflags "-X main.version=$(EMBED_VERSION)" -o amq-chatwatch ./cmd/amq-chatwatch
 	go build -ldflags "-X main.version=$(EMBED_VERSION)" -o amq-zap ./cmd/amq-zap
+	$(LINK_GO) build -ldflags "-X main.version=$(EMBED_VERSION)" -o "$(CURDIR)/amq-link" .
 
 # Every target that runs go test goes through this rule: the Go environment is
 # resolved from the real home first, then HOME points at a scratch directory.
@@ -43,6 +47,7 @@ endef
 
 test:
 	$(call with_scratch_home,go test ./...)
+	$(call with_scratch_home,$(LINK_GO) test ./...)
 
 fmt:
 	$(GOFMT) -w $(GO_FILES)
@@ -53,6 +58,7 @@ fmt-check:
 
 vet:
 	go vet ./...
+	$(LINK_GO) vet ./...
 
 lint:
 	@command -v golangci-lint >/dev/null 2>&1 || { echo "golangci-lint not installed. Install from https://golangci-lint.run/usage/install/"; exit 1; }
@@ -62,6 +68,7 @@ lint:
 		exit 1; \
 	fi
 	GOTOOLCHAIN=$(GO_TOOLCHAIN) GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)" golangci-lint run --allow-serial-runners
+	cd cmd/amq-link && GOWORK=off GOTOOLCHAIN=$(GO_TOOLCHAIN) GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)" golangci-lint run --allow-serial-runners
 
 # Keep this hostile AMQ context tuple aligned with smoke-test.sh's startup scrub.
 smoke:
@@ -93,6 +100,7 @@ check-handoff:
 
 mod-tidy-check:
 	@go mod tidy -diff
+	@$(LINK_GO) mod tidy -diff
 
 hook-env-check:
 	@sh scripts/test_pre_push_hook_env.sh
