@@ -91,7 +91,7 @@ func Open(roots []thread.ScanRoot, cutoff time.Time) Result {
 	apart := func(id, from string) bool {
 		return from != thread.HumanHandle && !slices.Contains(entries[at[id]].To, thread.HumanHandle)
 	}
-	return Result{
+	result := Result{
 		Owed: slices.DeleteFunc(red.Obligations, func(ob *thread.Obligation) bool {
 			return ob.Closed || ob.Owner.Handle != thread.HumanHandle
 		}),
@@ -100,17 +100,44 @@ func Open(roots []thread.ScanRoot, cutoff time.Time) Result {
 		Ambiguous:  slices.DeleteFunc(append([]thread.Ambiguous{}, red.Ambiguous...), func(a thread.Ambiguous) bool { return apart(a.ID, a.From) }),
 		Read:       read,
 	}
+	// The reduction never opens work from a message whose earlier message is
+	// missing, but a request to the owner still waits: list it as open.
+	for _, un := range result.Unresolved {
+		opener := &entries[at[un.ID]]
+		if !thread.OpensObligation(opener.Kind, opener.Labels) {
+			continue
+		}
+		thread.VisitEntryDirectParties(opener, func(requester, owner thread.Participant) {
+			if owner.Handle == thread.HumanHandle && owner != requester {
+				expired := !cutoff.IsZero() && opener.RawTime.Before(cutoff)
+				result.Owed = append(result.Owed, &thread.Obligation{Opener: opener, Owner: owner, Requester: requester, Expired: expired})
+			}
+		})
+	}
+	return result
 }
 
 // Result is what Open found. Owed holds the obligations of the owner handle
-// that are not closed, in opener order. Skipped names what could not be read
-// or dated: a whole root by its directory, or one file. Unresolved and
-// Ambiguous name each message to or from the owner whose earlier message is
-// missing, or whose effect cannot be decided. Read counts the roots read.
+// that are not closed. Skipped names what could not be read or dated: a whole
+// root by its directory, or one file. Unresolved and Ambiguous name each
+// message to or from the owner whose earlier message is missing, or whose
+// effect cannot be decided. Read counts the roots read.
 type Result struct {
 	Owed       []*thread.Obligation
 	Skipped    []thread.Skipped
 	Unresolved []thread.Unresolved
 	Ambiguous  []thread.Ambiguous
 	Read       int
+}
+
+// Complete reports whether every root and file was read and every message
+// that could hide an owner request was judged. A reply of the owner whose
+// earlier message is missing can only close a request, so it does not count.
+func (r Result) Complete() bool {
+	for _, un := range r.Unresolved {
+		if un.From != thread.HumanHandle || slices.Contains(thread.OpenerKinds, un.Kind) {
+			return false
+		}
+	}
+	return len(r.Skipped)+len(r.Ambiguous) == 0
 }

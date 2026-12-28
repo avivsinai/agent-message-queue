@@ -101,7 +101,8 @@ func TestOwnerListMatchesTheBoard(t *testing.T) {
 		t.Fatalf("schema %q coverage = %+v", result.Schema, cov)
 	}
 	text, _ := captureOutput(t, func() error { return runOwner([]string{"list", "--root", base}) })
-	for _, line := range []string{"3 requests wait on you (1 blocking, 1 older). Coverage: 3 of 4 roots read, incomplete.", "    A) Keep (recommended)", "  Not read: " + broken + ": "} {
+	// The text names the door and the id that amq reply --id needs.
+	for _, line := range []string{"3 requests wait on you (1 blocking, 1 older). Coverage: 3 of 4 roots read, incomplete.", "  [question, blocking, one-way] Keep the old retry table or drop it? · from ", " · id " + first.ID + "\n", "    A) Keep (recommended)", "  Not read: " + broken + ": "} {
 		if !strings.Contains(text, line) {
 			t.Fatalf("text lacks %q:\n%s", line, text)
 		}
@@ -131,8 +132,10 @@ func TestOwnerListReportsAnUnreadRootWithNoRequest(t *testing.T) {
 
 // A message to or from the owner whose created time is not valid, whose
 // earlier message is missing, or whose effect cannot be decided is named, and
-// the coverage is incomplete. The same gap in mail between two agents cannot
-// change an owner request and leaves the coverage complete.
+// the coverage is incomplete. A question to the owner whose earlier message is
+// gone still waits, so it is listed. A reply of the owner whose earlier message
+// is gone can only close a request, and a gap in mail between two agents
+// cannot change one: both leave the coverage complete.
 func TestOwnerListReportsWhatItCannotJudge(t *testing.T) {
 	missing, err := format.NewMessageID(time.Now().Add(-time.Hour))
 	if err != nil {
@@ -141,27 +144,33 @@ func TestOwnerListReportsWhatItCannotJudge(t *testing.T) {
 	now := time.Now().UTC()
 	toReviewer := func(h *format.Header) { h.To, h.Thread = []string{"reviewer"}, "p2p/builder__reviewer" }
 	for _, c := range []struct {
-		name                           string
-		write                          func(payments string)
-		skipped, unresolved, ambiguous int
+		name                                 string
+		write                                func(payments string)
+		open, skipped, unresolved, ambiguous int
+		complete                             bool
 	}{
 		{"created time not valid", func(payments string) {
 			writeOwnerListQuestion(t, payments, "Cannot be judged", now, func(h *format.Header) { h.Created = "yesterday" })
-		}, 1, 0, 0},
-		{"earlier message missing", func(payments string) {
-			writeOwnerListQuestion(t, payments, "Cannot be judged", now, func(h *format.Header) { h.Refs = []string{missing} })
-		}, 0, 1, 0},
+		}, 0, 1, 0, 0, false},
+		{"question to the owner with earlier message missing", func(payments string) {
+			writeOwnerListQuestion(t, payments, "Still waits", now, func(h *format.Header) { h.Refs = []string{missing} })
+		}, 1, 0, 1, 0, false},
 		{"owner reply with earlier message missing", func(payments string) {
 			writeOwnerListQuestion(t, payments, "Owner reply", now, func(h *format.Header) {
 				h.From, h.To, h.Kind, h.Refs = "user", []string{"builder"}, format.KindAnswer, []string{missing}
 			})
-		}, 0, 1, 0},
+		}, 0, 0, 1, 0, true},
+		{"owner question with earlier message missing", func(payments string) {
+			writeOwnerListQuestion(t, payments, "Owner question", now, func(h *format.Header) {
+				h.From, h.To, h.Refs = "user", []string{"builder"}, []string{missing}
+			})
+		}, 0, 0, 1, 0, false},
 		{"agent reply with earlier message missing", func(payments string) {
 			writeOwnerListQuestion(t, payments, "Agent reply", now, func(h *format.Header) {
 				toReviewer(h)
 				h.Kind, h.Refs = format.KindAnswer, []string{missing}
 			})
-		}, 0, 0, 0},
+		}, 0, 0, 0, 0, true},
 		{"todo forwarded before its parent was created", func(payments string) {
 			parent := writeOwnerListQuestion(t, payments, "Parent todo", now, func(h *format.Header) {
 				toReviewer(h)
@@ -170,7 +179,7 @@ func TestOwnerListReportsWhatItCannotJudge(t *testing.T) {
 			writeOwnerListQuestion(t, payments, "Forwarded todo", now.Add(-time.Minute), func(h *format.Header) {
 				h.Kind, h.Thread, h.Refs = format.KindTodo, "p2p/builder__reviewer", []string{parent}
 			})
-		}, 0, 0, 1},
+		}, 0, 0, 0, 1, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			payments := ownerListSession(t)
@@ -178,8 +187,7 @@ func TestOwnerListReportsWhatItCannotJudge(t *testing.T) {
 			c.write(payments)
 			result := runOwnerListJSON(t, filepath.Dir(payments))
 			cov := result.Coverage
-			complete := c.skipped+c.unresolved+c.ambiguous == 0
-			if result.Open != 0 || cov.Complete != complete || len(cov.Skipped) != c.skipped || len(cov.UnresolvedLineage) != c.unresolved || len(cov.Ambiguous) != c.ambiguous {
+			if result.Open != c.open || cov.Complete != c.complete || len(cov.Skipped) != c.skipped || len(cov.UnresolvedLineage) != c.unresolved || len(cov.Ambiguous) != c.ambiguous {
 				t.Fatalf("result = %+v", result)
 			}
 		})
@@ -187,13 +195,55 @@ func TestOwnerListReportsWhatItCannotJudge(t *testing.T) {
 }
 
 // Agents write subjects: the text view passes no control byte to the
-// owner's terminal.
-func TestOwnerListTextHasNoControlBytes(t *testing.T) {
+// owner's terminal, and it names an empty subject as amq thread open does.
+func TestOwnerListTextView(t *testing.T) {
 	payments := ownerListSession(t)
 	runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "question", "--subject", "Retry\x1b]0;owned\x07\x1b[2J table", "--body", "Pick one.", "--json")
+	writeOwnerListQuestion(t, payments, "", time.Now().UTC(), nil)
 	text, _ := captureOutput(t, func() error { return runOwner([]string{"list", "--root", filepath.Dir(payments)}) })
-	if strings.ContainsFunc(text, func(r rune) bool { return r != '\n' && format.IsControl(r) }) || !strings.Contains(text, "Retry") {
+	if strings.ContainsFunc(text, func(r rune) bool { return r != '\n' && format.IsControl(r) }) || !strings.Contains(text, "Retry") || !strings.Contains(text, "] (no subject) · from ") {
 		t.Fatalf("text = %q", text)
+	}
+}
+
+// A session that the command does not read is named, so the coverage is
+// incomplete: one with a legacy name, and one whose agents entry is a link
+// or a file.
+func TestOwnerListNamesSessionsItDoesNotRead(t *testing.T) {
+	for _, c := range []struct{ name, folder string }{
+		{"legacy name", "Solo.A"}, {"agents is a link", "linked"}, {"agents is a file", "flat"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			base := filepath.Join(t.TempDir(), "mail")
+			configureSendTestRoot(t, base)
+			session := filepath.Join(base, c.folder)
+			switch c.folder {
+			case "Solo.A":
+				ensureSendSessionAgent(t, session, "builder")
+			case "linked":
+				if runtime.GOOS == "windows" {
+					t.Skip("a symbolic link needs extra rights on Windows")
+				}
+				if err := os.MkdirAll(session, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(t.TempDir(), filepath.Join(session, "agents")); err != nil {
+					t.Fatal(err)
+				}
+			case "flat":
+				if err := os.MkdirAll(session, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(session, "agents"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cov := runOwnerListJSON(t, base).Coverage
+			if cov.Complete || cov.Roots != 2 || cov.Read != 1 || len(cov.Skipped) != 1 || cov.Skipped[0].Path != session {
+				t.Fatalf("coverage = %+v", cov)
+			}
+		})
 	}
 }
 

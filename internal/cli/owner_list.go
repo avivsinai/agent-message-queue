@@ -101,7 +101,7 @@ func runOwnerList(args []string) error {
 	unread := unreadSessionFolders(base)
 	skipped := append(found.Skipped, unread...)
 	result := ownerRequestsResult{Schema: ownerRequestsSchema, Open: len(found.Owed), Requests: ownerRequestRows(found.Owed, roots), Coverage: ownerCoverage{
-		Roots: len(roots) + len(unread), Read: found.Read, Complete: len(skipped)+len(found.Unresolved)+len(found.Ambiguous) == 0,
+		Roots: len(roots) + len(unread), Read: found.Read, Complete: found.Complete() && len(unread) == 0,
 		MaxAgeSeconds: int64(maxAge / time.Second), Skipped: skipped, UnresolvedLineage: found.Unresolved, Ambiguous: found.Ambiguous,
 	}}
 	for _, row := range result.Requests {
@@ -120,8 +120,9 @@ func runOwnerList(args []string) error {
 }
 
 // unreadSessionFolders lists each folder under base, other than the base's
-// own state folders, whose agents folder cannot be opened. The session list
-// leaves such a folder out, but it may be a session, so it is a root not read.
+// own state folders, that may be a session the session list leaves out: one
+// whose agents folder cannot be opened, is a link or is not a folder, and one
+// with a legacy name. Each is a root not read.
 func unreadSessionFolders(base string) []thread.Skipped {
 	unread := []thread.Skipped{}
 	children, _ := os.ReadDir(base)
@@ -130,8 +131,19 @@ func unreadSessionFolders(base string) []thread.Skipped {
 			continue
 		}
 		path := filepath.Join(base, child.Name())
-		if _, err := os.Lstat(filepath.Join(path, "agents")); err != nil && !errors.Is(err, os.ErrNotExist) {
-			unread = append(unread, thread.Skipped{Path: path, Error: err.Error()})
+		item, _, _ := classifySessionChild(base, child.Name())
+		agents, err := os.Lstat(filepath.Join(path, "agents"))
+		why := ""
+		switch {
+		case err != nil && !errors.Is(err, os.ErrNotExist):
+			why = err.Error()
+		case item.Kind == sessionKindLegacy:
+			why = "a session with a legacy name is not read"
+		case err == nil && !agents.IsDir():
+			why = "its agents entry is a link or not a folder"
+		}
+		if why != "" {
+			unread = append(unread, thread.Skipped{Path: path, Error: why})
 		}
 	}
 	return unread
@@ -209,11 +221,19 @@ func ownerRequestsText(result ownerRequestsResult) string {
 		if row.Older {
 			tag += ", older"
 		}
+		if row.Door != "" {
+			tag += ", " + row.Door
+		}
+		subject := row.Subject
+		if subject == "" {
+			subject = "(no subject)"
+		}
 		// Agents write these fields: no control byte reaches the terminal.
-		fmt.Fprintf(&b, "  [%s] %s · from %s · since %s", tag, sanitizeForTTY(row.Subject), sanitizeForTTY(participantLabel(row.From)), row.Since.Format(time.RFC3339))
+		fmt.Fprintf(&b, "  [%s] %s · from %s · since %s", tag, sanitizeForTTY(subject), sanitizeForTTY(participantLabel(row.From)), row.Since.Format(time.RFC3339))
 		if row.ReplyBy != "" {
 			b.WriteString(" · reply by " + sanitizeForTTY(row.ReplyBy))
 		}
+		b.WriteString(" · id " + row.ID)
 		b.WriteString("\n")
 		for i, option := range row.Options {
 			fmt.Fprintf(&b, "    %c) %s", 'A'+i, option.Label)
