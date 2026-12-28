@@ -191,10 +191,14 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 			return false
 		}
 		from := message.Session
-		if _, routed, ok := strings.Cut(message.ReplyTo, "@"); ok {
+		_, routed, isRouted := strings.Cut(message.ReplyTo, "@")
+		if isRouted {
 			from = routed
 		}
-		return memberFor(from, message.From).Handle != "" && memberFor(message.Session, message.To[0]).Handle != ""
+		// memberFor finds the general lead by its handle in any session. A
+		// routed sender is the general lead only from the lead's own session.
+		sender := memberFor(from, message.From)
+		return sender.Handle != "" && (!isRouted || sender.Session == from) && memberFor(message.Session, message.To[0]).Handle != ""
 	}
 	var lead string
 	var coders []string

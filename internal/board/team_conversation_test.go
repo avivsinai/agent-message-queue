@@ -242,6 +242,33 @@ func TestTeamWithoutLeadRanksOnlyMessagesBetweenSeats(t *testing.T) {
 	}
 }
 
+// The general lead was found by its handle in any session, so a seat of
+// another session with the same handle showed as the general lead.
+func TestTeamConversationMatchesTheGeneralLeadInItsOwnSessionOnly(t *testing.T) {
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name, session, replyTo string
+	}{
+		// From the base root, amq send --session alpha stamps no reply_to.
+		{name: "base root", session: "", replyTo: ""},
+		// From the session central, it stamps that session.
+		{name: "own session", session: "central", replyTo: "hub@central"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			own := teamSent(t, "hub", "captain", "p2p/captain__hub", at, "", "", "Coordinate the work.")
+			own.Header.ReplyTo = test.replyTo
+			other := teamSent(t, "hub", "captain", "p2p/captain__hub", at.Add(time.Minute), "", "", "Sent by the hub of another session.")
+			other.Header.ReplyTo = "hub@other"
+			state := teamEvidenceFixture(t, "alpha", teamSentEntries(t, own, other)...)
+			members := []teamMemberRef{{Session: test.session, Handle: "hub", Role: "coordinator"}, {Session: "alpha", Handle: "captain", Role: "lead"}}
+			got := readTeamConversation(state, "alpha", members, nil)
+			if len(got.Messages) != 1 || got.Messages[0].ID != own.Header.ID || got.Messages[0].FromRole != "coordinator" || got.Threads[0].Read != 1 {
+				t.Fatalf("messages of the general lead = %+v", got.Messages)
+			}
+		})
+	}
+}
+
 func TestTeamConversationIgnoresCoderInstructionsForMission(t *testing.T) {
 	coder := teamTestEntry("coder-start", "coder-3", "captain", 0, "Coding notes are not the Mission.")
 	coordinator := teamTestEntry("coordinator-start", "hub", "captain", 1, "Coordinate the work.")
