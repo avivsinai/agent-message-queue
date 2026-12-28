@@ -163,7 +163,7 @@ func TestTeamCreateRejectsWrongProjectRootBeforeReservation(t *testing.T) {
 		refusal  teamProjectRootRefusal
 	}{
 		// The refusal named no next step for a project of another queue (issue #3093).
-		{"another queue root", func(base, _ string) map[string]string { return map[string]string{"root": base} }, "the selected project .amqrc selects a different queue root; if this project no longer needs that queue, move the file to a backup with mv .amqrc .amqrc.bak in the project folder and run the same amq team new again, or choose another project root for this team"},
+		{"another queue root", func(base, _ string) map[string]string { return map[string]string{"root": base} }, "the selected project .amqrc selects a different queue root; if this project no longer needs that queue, move the file to a backup with mv -i .amqrc .amqrc.bak in the project folder and run the same amq team new again, or choose another project root for this team"},
 		// Found in the review of agent-message-queue-suiy: setup got a new text for
 		// this file, and the board then named a missing launcher. The review of #2978
 		// found that the first advice, to add the queue folder, was refused too, and
