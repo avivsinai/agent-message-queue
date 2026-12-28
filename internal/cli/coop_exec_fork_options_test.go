@@ -109,18 +109,27 @@ func TestCodexForkWithOptionsAMQCannotReadKeepsTheHold(t *testing.T) {
 }
 
 // A fork whose options AMQ reads still gets the pin: its own --all, a flag
-// and a value option, -i with its files, an attached value of -c, or text
-// after "--", which is the prompt.
+// and a value option, or an attached value of -c.
 func TestCodexForkWithOptionsAMQReadsGetsThePin(t *testing.T) {
 	for name, options := range map[string]func(string) []string{
 		"no options":                    func(string) []string { return nil },
 		"--all, a flag, a value option": func(string) []string { return []string{"--all", "--yolo", "-m", "x"} },
-		"an attached -C after --":       func(u string) []string { return []string{"--", "-C" + u} },
-		// Review finding on #3082: -i only attaches files, and an attached
-		// value of -c is a config override AMQ reads. Neither changes where
-		// Codex opens.
-		"-i with a file": func(string) []string { return []string{"-i", "a.png"} },
+		// Review finding on #3082: an attached value of -c is a config
+		// override AMQ reads. It does not change where Codex opens.
 		"an attached -c": func(string) []string { return []string{"-ccheck_for_update_on_startup=false"} },
+	} {
+		t.Run(name, func(t *testing.T) { checkForkLaunch(t, options, true) })
+	}
+}
+
+// A fork with words that Codex only reads still gets the pin: -i with its
+// files, or text after "--", which is the prompt.
+func TestCodexForkWithFilesOrPromptGetsThePin(t *testing.T) {
+	for name, options := range map[string]func(string) []string{
+		"an attached -C after --": func(u string) []string { return []string{"--", "-C" + u} },
+		// Review finding on #3082: -i only attaches files. It does not
+		// change where Codex opens.
+		"-i with a file": func(string) []string { return []string{"-i", "a.png"} },
 	} {
 		t.Run(name, func(t *testing.T) { checkForkLaunch(t, options, true) })
 	}
