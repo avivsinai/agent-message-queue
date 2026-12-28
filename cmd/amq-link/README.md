@@ -97,11 +97,18 @@ has mode `0600` and is not a symlink. Anything else is refused.
    exchange with the service, the peer, the path, the times and the reason for
    its end, and no payload.
 
+   Pair before starting the companion. `amq-link up` exits with status 1 when
+   `identity.pem`, `link.json` or the `ca_file` that it names is missing, so a
+   service manager that starts the companion before pairing restarts it in a
+   loop. Without `bindings.json` the companion starts with 0 bound peers. Run
+   `amq-bridge link setup` first, then start the companion.
+
 Replace a file by writing a new one and renaming it. The companion follows
 `link.json`, `bindings.json` and `ca_file` within a second. A malformed edit of a
-trusted file keeps the last good value. A missing file, or one that others can
-use, withdraws what depends on it until it is good again: without `link.json` or
-`bindings.json` nothing is allowed, and without `ca_file` the relay is not used.
+trusted file keeps the last good value. In a companion that already runs, a
+missing file, or one that others can use, withdraws what depends on it until it
+is good again: without `link.json` or `bindings.json` nothing is allowed, and
+without `ca_file` the relay is not used.
 An exchange whose binding or path is no longer allowed ends at once. An edit of
 the relay setting or of `ca_file` ends the open exchanges through the relay, also
 when the same relay stays allowed. The member that made the edit can call

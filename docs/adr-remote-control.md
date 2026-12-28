@@ -16,7 +16,7 @@ and they cannot reach a session the user already started.
 
 AMQ already owns durable local delivery, receipts, a bridge envelope, a wake
 capability vector, and a session guard. It does not own execution, and its
-core has no daemon and no socket.
+core has no daemon and no network listener.
 
 ## Decision
 
@@ -299,7 +299,7 @@ the resolution. No Buzz client change is required.
 
 ## Kill-list amendments
 
-Unchanged: `amq` gains no socket or listener; AMQ never holds a human's Buzz
+Unchanged: `amq` gains no network listener; AMQ never holds a human's Buzz
 nsec; prompt text never selects an executable, root, argv, or environment.
 
 Clarified: a companion may hold a body key that the human owner attests. The
