@@ -12,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/ownerask"
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -273,7 +274,7 @@ type Inbox struct {
 // suppressing a phone question. The separate permlearn.block action records
 // board proof instead; write has its own passkey action and release gate.
 func PermissionLearningAnswerRefusal(message Message) string {
-	if ownerask.PermissionLearning(message.Labels) {
+	if permlearn.IsQuestion(message.Labels) {
 		return "Answer on the phone, or run `amq permissions decide <key> block` from the project to keep it blocked."
 	}
 	return ""
@@ -702,8 +703,10 @@ func foldOldMail(inbox *Inbox, cfg Config) {
 	inbox.OldMail = &om
 }
 
-// readDecision reads a stored message's decision block with the shared owner
-// rules; see ownerask.Decision.
+// readDecision is the board's one reader of a message's decision block, used
+// by the item options, the decided rows, and the resolution of a submitted
+// answer or overrule: a stale page cannot answer a message that is no longer
+// valid. The rules are ownerask.Decision.
 func readDecision(m Message) (d format.Decision, ok bool, why string) {
 	return ownerask.Decision(thread.Entry{Kind: m.Kind, Labels: m.Labels, Priority: m.Priority, Notify: m.Notify,
 		ReplyBy: m.ReplyBy, NewsBy: m.NewsBy, Context: m.Context, ContextError: m.ContextError})

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -17,6 +18,12 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+// QuestionLabel marks the owner question that Publish writes.
+const QuestionLabel = "permlearn"
+
+// IsQuestion reports whether labels mark a permission-learning question.
+func IsQuestion(labels []string) bool { return slices.Contains(labels, QuestionLabel) }
 
 const (
 	ReaskDelay                  = 7 * 24 * time.Hour
@@ -272,7 +279,7 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 	message := format.Message{Header: format.Header{
 		Schema: format.CurrentSchema, ID: question.ID, From: question.From, To: []string{thread.HumanHandle},
 		Thread: question.Thread, Subject: "Permission learning: " + string(class), Created: question.Created.UTC().Format(time.RFC3339Nano),
-		Kind: format.KindQuestion, Priority: format.PriorityNormal, Notify: format.NotifyWake, Labels: []string{"permlearn"},
+		Kind: format.KindQuestion, Priority: format.PriorityNormal, Notify: format.NotifyWake, Labels: []string{QuestionLabel},
 		Context: map[string]any{
 			// The message format accepts 64 code points; the phone reconciler matches the prefix.
 			format.TaskRefKey:  question.Thread[:min(len(question.Thread), 64)],

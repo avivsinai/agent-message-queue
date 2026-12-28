@@ -25,6 +25,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
@@ -2741,7 +2742,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	addRadarFlowCards(&m, now)
 	for i := range m.Asks {
 		if m.Asks[i].Human && m.Asks[i].Kind == "question" && !m.Asks[i].Ruling {
-			permissionLearning := m.Asks[i].question != nil && slices.Contains(m.Asks[i].question.Labels, "permlearn")
+			permissionLearning := m.Asks[i].question != nil && permlearn.IsQuestion(m.Asks[i].question.Labels)
 			if m.Asks[i].ReplyBy.IsZero() && cfg.OwnerQuestionReminder > 0 && !permissionLearning {
 				m.Asks[i].reminderBy = pausedDeadline(m.Asks[i].Opened, m.Asks[i].Opened.Add(cfg.OwnerQuestionReminder), s.AwayPeriods)
 			}
