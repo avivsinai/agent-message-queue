@@ -40,6 +40,7 @@ func TestTmuxFocusRequestsITermTab(t *testing.T) {
 		{name: "not in iTerm", termProgram: "Apple_Terminal", want: "no iTerm tab, this run is not in an iTerm pane; " + printed},
 		{name: "an iTerm session ID without a UUID", itermSession: "w0t1p0:not-a-uuid", want: "no iTerm tab, this run is not in an iTerm pane; " + printed},
 		{name: "session cannot be checked", checkFails: true, want: "no iTerm tab, tmux session $1 cannot be checked: can't find session; " + printed},
+		{name: "session gone after the inspection", check: "|4242|SOCK", want: "no iTerm tab, tmux session $1 is gone; " + printed},
 		{name: "a new session reuses the name", check: "$2|4242|SOCK", want: `no iTerm tab, tmux reports session, server pid and socket "$2|4242|SOCK", not ` + target + "; " + printed},
 		{name: "a restarted server", check: "$1|5151|SOCK", want: `no iTerm tab, tmux reports session, server pid and socket "$1|5151|SOCK", not ` + target + "; " + printed},
 		{name: "another server socket", check: "$1|4242|/tmp/other", want: `no iTerm tab, tmux reports session, server pid and socket "$1|4242|/tmp/other", not ` + target + "; " + printed},

@@ -101,6 +101,11 @@ func (b *TmuxBackend) itermTabArgs(ctx context.Context, binding BindingRecord, s
 	}
 	epoch, socket := parseTmuxEpoch(binding), b.socketPath()
 	got, want := strings.TrimSpace(out), strings.Join([]string{sessionID, epoch, socket}, tmuxFieldSeparator)
+	// A session that ended after the inspection can still answer with exit 0
+	// and an empty session ID.
+	if id, _, _ := strings.Cut(got, tmuxFieldSeparator); id == "" {
+		return nil, fmt.Errorf("tmux session %s is gone", sessionID)
+	}
 	if epoch == "" || got != want {
 		return nil, fmt.Errorf("tmux reports session, server pid and socket %q, not %q", got, want)
 	}

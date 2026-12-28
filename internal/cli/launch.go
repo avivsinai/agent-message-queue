@@ -102,7 +102,7 @@ func runLaunchEngine(args []string) error {
 		switch launcher := strings.TrimSpace(*launcherFlag); {
 		case publicMode || *dryRunFlag:
 			return UsageError("--iterm-tab does not take --dry-run, --plan, --prepare, --apply, --placement, or --request: they never open a terminal tab")
-		case launcher != launch.LauncherAuto && launcher != launch.LauncherTMux:
+		case launcher != "" && launcher != launch.LauncherAuto && launcher != launch.LauncherTMux:
 			return UsageError("--iterm-tab works only with the tmux launcher, not --launcher %s", launcher)
 		case strings.TrimSpace(os.Getenv("TMUX")) != "":
 			return UsageError("--iterm-tab does not run inside tmux: there launch moves the tmux client to the team, or prints the attach command when no client is attached")

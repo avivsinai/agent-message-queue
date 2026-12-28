@@ -186,6 +186,7 @@ func TestLaunchITermTabRefusesRunsWithoutATab(t *testing.T) {
 		{args: []string{"--dry-run"}, want: "--iterm-tab does not take --dry-run, --plan, --prepare"},
 		{args: []string{"--prepare", "--plan", "intent.json", "--json"}, want: "--iterm-tab does not take --dry-run, --plan, --prepare"},
 		{args: []string{"--launcher", "ghostty", "--json"}, want: "--iterm-tab works only with the tmux launcher, not --launcher ghostty"},
+		{args: []string{"--launcher", " ", "--json"}, want: "--launcher must not be blank"},
 		{args: []string{"--json"}, tmux: "/tmp/tmux-501/default,1,0", want: "--iterm-tab does not run inside tmux"},
 		{terminal: true, want: "--iterm-tab does not run in a terminal for a person"},
 	} {
