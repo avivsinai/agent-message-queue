@@ -331,15 +331,16 @@ BIN=amq-keepalive
 ASSET=amq-keepalive_X.Y.Z_darwin_arm64.tar.gz
 base="https://github.com/avivsinai/agent-message-queue/releases/download/$TAG"
 curl -fsSLO "$base/$ASSET" && curl -fsSLO "$base/checksums.txt"
-grep "  $ASSET\$" checksums.txt | shasum -a 256 -c   # or: sha256sum -c
-tar -xzf "$ASSET" "$BIN"
-mkdir -p ~/.local/bin && install -m 0755 "$BIN" ~/.local/bin/"$BIN"
-~/.local/bin/"$BIN" --version
+grep "  $ASSET\$" checksums.txt | shasum -a 256 -c &&
+  tar -xzf "$ASSET" "$BIN" &&
+  mkdir -p ~/.local/bin && install -m 0755 "$BIN" ~/.local/bin/"$BIN" &&
+  ~/.local/bin/"$BIN" --version
 ```
 
-To check also that this repository built the asset, run
-`gh attestation verify "$ASSET" --repo avivsinai/agent-message-queue` before you
-extract it. The command needs a `gh` that is logged in.
+On a system without `shasum`, use `sha256sum -c`. To check also that this
+repository built the asset, run
+`gh attestation verify "$ASSET" --repo avivsinai/agent-message-queue`. The
+command needs a `gh` that is logged in.
 
 Install `amq-keepalive` at a stable path, not a versioned package-manager path:
 wake identity includes the resolved injector executable. Replacing that file is
