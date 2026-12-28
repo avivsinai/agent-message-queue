@@ -111,6 +111,22 @@ func TestLostTrustRootWithdrawsTheRelay(t *testing.T) {
 			t.Errorf("%s: relay in use %t, want %t; direct allowed %t, want true", step.name, got.relay != nil, step.relay, got.allows(far, ""))
 		}
 	}
+
+	// Review found that link.json then disappeared without any effect.
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	x, err := c.begin(far, cancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.end(x)
+	if err := errors.Join(c.routed(x, ""), os.Remove(settings)); err != nil {
+		t.Fatal(err)
+	}
+	c.refresh()
+	if c.rules.Load().allows(far, "") || !errors.Is(context.Cause(ctx), linkipc.ErrRevoked) {
+		t.Errorf("link.json is missing: direct allowed %t, open exchange ended with %v", c.rules.Load().allows(far, ""), context.Cause(ctx))
+	}
 }
 
 // lateStream has used up its opening time before its service is known.

@@ -288,6 +288,9 @@ func (l *relayLink) reserve(ctx context.Context, route *relayRoute) (time.Time, 
 	}
 	reservation, err := client.Reserve(ctx, boundHost{l.node.host, ctx}, peer.AddrInfo{ID: route.id})
 	if err != nil {
+		if ended := context.Cause(ctx); ended != nil {
+			err = ended
+		}
 		return time.Time{}, err
 	}
 	return reservation.Expiration, nil

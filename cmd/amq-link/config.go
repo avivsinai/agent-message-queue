@@ -37,8 +37,6 @@ type member struct {
 	relay       *relayRoute
 	allowDirect bool // false for relay_only
 	direct      map[peer.ID][]string
-	// raw is the text of every file read, to tell an edit from no edit.
-	raw string
 }
 
 // relayRoute is the one relay this member may use.
@@ -85,7 +83,6 @@ func loadMember() (*member, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w: %w", settingsName, errMalformed, err)
 	}
-	m.raw = string(data)
 	if m.relay == nil {
 		return m, nil
 	}
@@ -93,7 +90,6 @@ func loadMember() (*member, error) {
 		m.relay = nil
 		return m, fmt.Errorf("%s: %w", settingsName, err)
 	}
-	m.raw += m.relay.raw
 	return m, nil
 }
 
@@ -126,7 +122,7 @@ func (m member) recheck() (*member, error) {
 	if err == nil || errors.Is(err, errMalformed) {
 		return &m, nil
 	}
-	m.relay, m.raw = nil, ""
+	m.relay = nil
 	return &m, err
 }
 

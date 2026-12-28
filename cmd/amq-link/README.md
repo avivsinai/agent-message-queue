@@ -91,7 +91,9 @@ Replace a file by writing a new one and renaming it. The companion follows
 trusted file keeps the last good value. A missing file, or one that others can
 use, withdraws what depends on it until it is good again: without `link.json` or
 `bindings.json` nothing is allowed, and without `ca_file` the relay is not used.
-An exchange whose binding or path is no longer allowed ends at once. The identity
+An exchange whose binding or path is no longer allowed ends at once. An edit of
+the relay setting or of `ca_file` ends the open exchanges through the relay, also
+when the same relay stays allowed. A new exchange works at once. The identity
 applies at the next start.
 
 ## How an exchange finds its path

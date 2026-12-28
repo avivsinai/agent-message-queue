@@ -165,8 +165,11 @@ func (c *companion) dialRelay(ctx context.Context, id peer.ID) (transport.Capabl
 	}
 	through := route.addr.Encapsulate(ma.StringCast("/p2p/" + route.id.String() + "/p2p-circuit"))
 	conn, err := circuits.Dial(ctx, through, id)
-	if !release() && err == nil {
-		_ = conn.Close()
+	if !release() {
+		// The reset ended the dial, so its own error says nothing.
+		if err == nil {
+			_ = conn.Close()
+		}
 		err = context.Cause(ctx)
 	}
 	if err != nil {

@@ -283,11 +283,13 @@ type Grant struct {
 }
 
 // OpenRegistry reads the bindings file of this user. A missing file binds
-// nothing. warn receives each later problem once.
+// nothing. warn receives each later problem once, a file that disappears too.
 func OpenRegistry(warn func(error)) (*Registry, error) {
 	r := &Registry{warn: warn, table: &Table{}, grants: map[*Grant]struct{}{}}
 	table, err := readBindings()
-	if err != nil {
+	if errors.Is(err, errMissing) {
+		table, r.last = &Table{}, err.Error()
+	} else if err != nil {
 		return nil, err
 	}
 	r.replace(table)
@@ -298,13 +300,15 @@ func OpenRegistry(warn func(error)) (*Registry, error) {
 // bindings stay in force for it. Any other failure binds nothing.
 var errMalformed = errors.New("malformed")
 
+var errMissing = errors.New(bindingsName + " is missing in the link directory")
+
 func readBindings() (*Table, error) {
 	data, err := ReadPrivate(bindingsName, maxBindings)
 	if err != nil {
 		return nil, fmt.Errorf("link bindings: %w", err)
 	}
 	if data == nil {
-		return &Table{}, nil
+		return nil, fmt.Errorf("link bindings: %w", errMissing)
 	}
 	table, err := ParseBindings(data)
 	if err != nil {

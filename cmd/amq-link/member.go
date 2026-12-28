@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"path/filepath"
 	"sync"
@@ -205,7 +204,8 @@ func bounds(conns, streams int, memory int64) rcmgr.ResourceLimits {
 }
 
 // apply puts settings and the bindings of this moment in force, and ends what
-// they no longer allow.
+// they no longer allow. It does so on every reading, changed or not, so no
+// difference can be missed.
 func (c *companion) apply(settings *member) {
 	next := &rules{member: *settings, peers: map[peer.ID]bool{}}
 	for _, text := range c.registry.Table().Peers() {
@@ -219,11 +219,6 @@ func (c *companion) apply(settings *member) {
 	}
 	var lost []*exchange
 	c.mu.Lock()
-	now := c.rules.Load()
-	if now.raw == next.raw && maps.Equal(now.peers, next.peers) {
-		c.mu.Unlock()
-		return
-	}
 	c.rules.Store(next)
 	for x := range c.exchanges {
 		if x.routed && !next.allows(x.peer, x.via) {
@@ -482,6 +477,7 @@ func (c *companion) answer(service linkipc.Service, remote network.Stream) {
 	id, via := remote.Conn().RemotePeer(), viaRelay(remote.Conn().RemoteMultiaddr())
 	line := fmt.Sprintf("in %s from %s %s", service, short(id), pathName(via))
 	var opening time.Duration
+	opened := false
 	err := func() error {
 		x, err := c.begin(id, cancel)
 		if err != nil {
@@ -500,7 +496,7 @@ func (c *companion) answer(service linkipc.Service, remote network.Stream) {
 		if err != nil {
 			return err
 		}
-		opening = elapsed(started)
+		opening, opened = elapsed(started), true
 		if err := pump(ctx, local, remoteSide{remote}); err != nil {
 			return err
 		}
@@ -515,7 +511,7 @@ func (c *companion) answer(service linkipc.Service, remote network.Stream) {
 	} else {
 		_ = remote.Close()
 	}
-	if opening == 0 {
+	if !opened {
 		c.say.linef("%s: refused after %s: %s", line, elapsed(started), reason(err))
 		return
 	}

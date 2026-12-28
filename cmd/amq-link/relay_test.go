@@ -81,7 +81,7 @@ func testRelay(t *testing.T, limits relayLimits, members ...peer.ID) (*relayServ
 // atRelay starts a relay-only companion with a reservation at the relay.
 func atRelay(t *testing.T, key crypto.PrivKey, route *relayRoute) *companion {
 	t.Helper()
-	c, err := newCompanion(key, &member{relay: route, raw: "settings"}, newReporter(t.Output()))
+	c, err := newCompanion(key, &member{relay: route}, newReporter(t.Output()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +163,38 @@ func TestSilentMemberDoesNotHoldACircuit(t *testing.T) {
 	}
 }
 
+// Review found that an opening through the relay that had used up its time was
+// reported as a lost connection.
+func TestSpentOpeningThroughTheRelayTimesOut(t *testing.T) {
+	nearKey, near := transportIdentity(t)
+	farKey, far := transportIdentity(t)
+	bindPeers(t, near, far)
+	server, route := testRelay(t, defaultRelayLimits(), near, far)
+	calling, silent := atRelay(t, nearKey, route), atRelay(t, farKey, route)
+	hold := func(s network.Stream) { _, _ = io.Copy(io.Discard, s) }
+	for _, step := range []struct {
+		name string
+		node *node
+		open func(context.Context) error
+	}{
+		{"silent member", silent.node, func(ctx context.Context) error {
+			_, _, err := calling.connect(ctx, far)
+			return err
+		}},
+		{"silent relay", server.node, func(ctx context.Context) error {
+			_, err := calling.link.reserve(ctx, route)
+			return err
+		}},
+	} {
+		step.node.swarm.SetStreamHandler(hold)
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		if got := reason(step.open(ctx)); got != "timed out" {
+			t.Errorf("%s: %s", step.name, got)
+		}
+		cancel()
+	}
+}
+
 // Review found that the relay went on with its old certificate, and with new
 // reservations, after the certificate file had been removed.
 func TestRelayServesNobodyWithoutItsCertificate(t *testing.T) {
@@ -200,7 +232,7 @@ func TestProxyRefusalIsNamed(t *testing.T) {
 	_, relay := transportIdentity(t)
 	bindPeers(t)
 	route := &relayRoute{id: relay, addr: ma.StringCast("/dns/relay.test/tcp/443/tls/ws"), name: "relay.test", raw: "relay"}
-	c, err := newCompanion(key, &member{relay: route, raw: "settings"}, newReporter(t.Output()))
+	c, err := newCompanion(key, &member{relay: route}, newReporter(t.Output()))
 	if err != nil {
 		t.Fatal(err)
 	}
