@@ -196,11 +196,15 @@ func TestPublishedCoordinator(t *testing.T) {
 		stale    bool
 		want     TeamCoordinator
 		wantErr  bool
+		wantText string
 	}{
 		{name: "unique coordinator", roster: []RosterEntry{coordinator}, want: TeamCoordinator{Session: "hub", Handle: "coordinator"}},
 		{name: "zero coordinators"},
-		{name: "multiple coordinators", roster: []RosterEntry{coordinator, {Session: "other", Handle: "second", Role: "coordinator", ValidHandle: true}}, wantErr: true},
-		{name: "coordinator without named session", roster: []RosterEntry{{Handle: "coordinator", Role: "coordinator", ValidHandle: true}}, wantErr: true},
+		// Owner review of issue 3022: the refusal named no coordinator and no step.
+		{name: "multiple coordinators", roster: []RosterEntry{coordinator, {Session: "other", Handle: "second", Role: "coordinator", ValidHandle: true}}, wantErr: true,
+			wantText: "2 coordinators are published: hub/coordinator, other/second; keep one: when every seat of the old session has exited, run in the hub folder, in an owner terminal: amq launch close --session <old session> --stop, then amq session remove <old session>, then amq-board sync"},
+		{name: "coordinator without named session", roster: []RosterEntry{{Handle: "coordinator", Role: "coordinator", ValidHandle: true}}, wantErr: true,
+			wantText: "the published coordinator route is missing, ambiguous, or invalid"},
 		{name: "same handle in two sessions", roster: []RosterEntry{coordinator, {Session: "other", Handle: "coordinator", Role: "coordinator", ValidHandle: true}}, wantErr: true},
 		{name: "stale snapshot", roster: []RosterEntry{coordinator}, stale: true, wantErr: true},
 		{name: "degraded AMQ source", roster: []RosterEntry{coordinator}, degraded: "amq", wantErr: true},
@@ -238,6 +242,9 @@ func TestPublishedCoordinator(t *testing.T) {
 			if test.wantErr {
 				if err == nil {
 					t.Fatalf("route = %+v, count = %d, want refusal", route, count)
+				}
+				if test.wantText != "" && err.Error() != test.wantText {
+					t.Fatalf("refusal = %q, want %q", err, test.wantText)
 				}
 				return
 			}

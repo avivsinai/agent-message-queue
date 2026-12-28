@@ -76,8 +76,12 @@ your choice. See [Roles](launch-api.md#roles) for the format.
 Write a fleet file, for example `coordinator-fleet.json`, with one seat:
 
 ```json
-{"schema": 1, "default_session": "office", "agents": [{"handle": "coordinator", "role": "coordinator"}]}
+{"schema": 1, "default_session": "office", "recover_exited_seats": true, "agents": [{"handle": "coordinator", "role": "coordinator"}]}
 ```
+
+With `recover_exited_seats`, a later `amq launch` resumes a coordinator that
+exited. Setup takes the value from the fleet file, and a file without the field
+means `false`. See [Launch recovery](launch-recovery.md) for the limits.
 
 The role name must be exactly `coordinator`. A role with no role file stops
 setup with `role "<name>" not found`. A role file with another name, for
@@ -195,10 +199,11 @@ setup command of step 2 again with `--default-session <new session>`, then
 `amq launch --session <new session>`. The old session holds the old identity
 record, which stays after the seat exits, and no command removes the record of
 one seat. While both records exist, two coordinators are published and
-`amq team new` refuses, so create no team in that time. When every seat of the
-old session has exited, run `amq launch close --session <old session> --stop`,
-then `amq session remove <old session>`, in the hub folder in an owner
-terminal. Then run `amq-board sync`.
+`amq team new` refuses and names both, so create no team in that time. When
+every seat of the old session has exited, run
+`amq launch close --session <old session> --stop`, then
+`amq session remove <old session>`, in the hub folder in an owner terminal.
+Then run `amq-board sync`.
 Send the same message with the new `--to` and `--session` values to every
 lead. A lead keeps the route from its brief, and its relays on the old route
 do not reach the new coordinator.
