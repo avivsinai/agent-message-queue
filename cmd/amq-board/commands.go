@@ -25,6 +25,7 @@ var boardCommands = []boardCommand{
 	{name: "query", runIO: runBoardQuery},
 	{name: "retro", run: runRetro},
 	{name: "metrics", run: runMetrics},
+	{name: "tasks", run: runTasks},
 	{name: "models", run: runModels},
 	{name: "team", runIO: runTeam},
 	{name: "passkey", runIO: runPasskey},

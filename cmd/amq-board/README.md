@@ -35,11 +35,35 @@ amq-board recover                   # inspect an interrupted publication
 amq-board recover --yes             # complete a verified interrupted publication
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
+amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json]  # live and completed task activity (schema amq/board-tasks/v1)
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
 amq-board query <reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
 ```
+
+## Export tasks
+
+`amq-board tasks` projects live active tasks and recent completed or delivered
+tasks from the published snapshot (and bounded read-only local usage history
+when usage is enabled). It works across Beads and non-Beads projects without
+scanning transcripts or writing source state. The JSON schema is
+`amq/board-tasks/v1`.
+
+```sh
+amq-board tasks
+amq-board tasks --since 14d --limit 100 --json
+amq-board tasks --since 14d --limit 100 --json --out tasks.json
+```
+
+- `active` lists live tasks (`in_progress`, `in_review`, `blocked`, or waiting)
+  with `started_at`, `elapsed_seconds`, `exclusive`, `in_flight`, and
+  lower-bound `tokens`/`usd` when the seat's work interval is exclusive.
+- `history` lists completed or delivered tasks sorted newest-first with
+  `active_seconds`, `wall_seconds`, `tokens`, `usd`, `token_status`, and
+  `cost_status`. Unpriced rows retain exact token counts while leaving `usd`
+  omitted. Non-exclusive or unmeasured tasks omit `tokens` and `usd` rather
+  than inventing zeros.
 
 ## Export metrics
 

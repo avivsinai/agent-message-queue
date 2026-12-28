@@ -290,6 +290,9 @@ func (b Beads) item(r beadRow, byID map[string]beadRow, humans map[string]bool) 
 	if r.IssueType != "" {
 		it.Evidence = append(it.Evidence, board.Evidence{Field: "issue_type", Value: r.IssueType, At: updated})
 	}
+	if !started.IsZero() {
+		it.Evidence = append(it.Evidence, board.Evidence{Field: "started_at", Value: r.StartedAt, At: started})
+	}
 	// Every bead carries its one-sentence summary; only open work carries its
 	// full prose, which keeps a project's closed history out of every snapshot.
 	if sentence := board.Sentence(r.Description); sentence != "" {
