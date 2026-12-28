@@ -255,20 +255,52 @@ func TestTeamCreateUsesThePreviewRepositoryOnlyUnderExactTrust(t *testing.T) {
 	}
 }
 
-// The hub launcher file is read only when no flag and no saved default gives
-// the launcher. With --launcher, a hub file that does not parse does not stop
-// the preview. Without it, the error names the file.
+// The hub launcher file is read only for a repository that no team.roots
+// entry names, and only when no flag and no saved default gives the
+// launcher. Then a hub file that does not parse stops the preview, and the
+// error names the file. In every other run, it is not read.
 func TestTeamNewReadsTheHubLauncherFileOnlyWhenItIsUsed(t *testing.T) {
-	project := newUnlistedTeamNewHub(t)
-	if err := os.WriteFile(filepath.Join(".amq", "launch.local.json"), []byte(`{"schema": 1, "launcher_preference": ["no-such-launcher"]}`), 0o600); err != nil {
-		t.Fatal(err)
+	writeBadHubFile := func(t *testing.T) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(".amq", "launch.local.json"), []byte(`{"schema": 1, "launcher_preference": ["no-such-launcher"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	code, stdout, stderr := runTeamCaptured(t, "new", project, "--launcher", "tmux", "--dry-run")
-	if code != 0 || !strings.Contains(stdout, "\nLauncher: tmux\n") {
-		t.Fatalf("with --launcher: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
-	}
-	code, stdout, stderr = runTeamCaptured(t, "new", project, "--dry-run")
-	if code == 0 || stdout != "" || !strings.Contains(stderr, filepath.Join(".amq", "launch.local.json")) {
-		t.Fatalf("without --launcher: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
-	}
+	t.Run("unlisted path", func(t *testing.T) {
+		project := newUnlistedTeamNewHub(t)
+		writeBadHubFile(t)
+		code, stdout, stderr := runTeamCaptured(t, "new", project, "--launcher", "tmux", "--dry-run")
+		if code != 0 || !strings.Contains(stdout, "\nLauncher: tmux\n") {
+			t.Fatalf("with --launcher: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		code, stdout, stderr = runTeamCaptured(t, "new", project, "--dry-run")
+		if code == 0 || stdout != "" || !strings.Contains(stderr, filepath.Join(".amq", "launch.local.json")) {
+			t.Fatalf("without --launcher: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		var saved bytes.Buffer
+		if err := runTeamDefaults([]string{"--lead", "claude:claude-opus-5-5", "--coders", "1:claude:claude-opus-5-5", "--launcher", "tmux"}, &saved); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr = runTeamCaptured(t, "new", project, "--dry-run")
+		if code != 0 || !strings.Contains(stdout, "\nLauncher: tmux\n") {
+			t.Fatalf("with saved defaults: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+	})
+	t.Run("listed repository without saved defaults", func(t *testing.T) {
+		newTeamNewCommandFixture(t, "claude", "claude")
+		defaults, err := teamDefaultsPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(defaults); err != nil {
+			t.Fatal(err)
+		}
+		publishHubCoordinatorSeat(t, enterHubQueueForTest(t), "office", "coordinator")
+		writeTeamNewHub(t, "tmux", "commands")
+		writeBadHubFile(t)
+		code, stdout, stderr := runTeamCaptured(t, "new", "--repo", "alpha", "--dry-run")
+		if code != 0 || !strings.Contains(stdout, "\nLauncher: tmux\n") || strings.Contains(stdout, "not in team.roots") {
+			t.Fatalf("listed repository: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+	})
 }
