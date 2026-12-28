@@ -185,9 +185,9 @@ func TestTeamNewEnterCreatesATeamForAnUnlistedPath(t *testing.T) {
 	}
 }
 
-// A board answer has no exact trust, so it still needs a team.roots entry for
-// its repository.
-func TestTeamCreateBoardAnswerNeedsATeamRootsEntry(t *testing.T) {
+// Without exact trust, creation still needs a team.roots entry for its
+// repository.
+func TestTeamCreateWithoutExactTrustNeedsATeamRootsEntry(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	request := fixture.request
 	request.Repository = "unlisted"
@@ -200,7 +200,7 @@ func TestTeamCreateBoardAnswerNeedsATeamRootsEntry(t *testing.T) {
 	applyCalls := 0
 	result := submitTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, q, newTeamTestOperations(t, fixture.base, false, &applyCalls), func(context.Context) bool { return true })
 	if result.Reason != "repository is not configured for team creation" || applyCalls != 0 {
-		t.Fatalf("board answer = %+v, apply calls = %d", result, applyCalls)
+		t.Fatalf("request without exact trust = %+v, apply calls = %d", result, applyCalls)
 	}
 	if _, found, err := fixture.store.ReadOwnerAction(q.ActionID); err != nil || found {
 		t.Fatalf("the refused answer reserved the action: found=%t err=%v", found, err)
@@ -233,8 +233,8 @@ func TestTeamNewRegisteredRepositoryKeepsItsRequest(t *testing.T) {
 	}
 }
 
-// The repository of the preview counts only under exact trust: a board
-// answer that carries one still needs a team.roots entry.
+// The repository of the preview counts only under exact trust: a request
+// without exact trust that carries one still needs a team.roots entry.
 func TestTeamCreateUsesThePreviewRepositoryOnlyUnderExactTrust(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	request := fixture.request
@@ -251,6 +251,24 @@ func TestTeamCreateUsesThePreviewRepositoryOnlyUnderExactTrust(t *testing.T) {
 		Models: map[string]string{"standard": "model-coder"}, LauncherPreference: []string{"tmux", "commands"}}
 	result := submitTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, q, operations, func(context.Context) bool { return true })
 	if result.Reason != "repository is not configured for team creation" || applyCalls != 0 {
-		t.Fatalf("board answer = %+v, apply calls = %d", result, applyCalls)
+		t.Fatalf("request without exact trust = %+v, apply calls = %d", result, applyCalls)
+	}
+}
+
+// The hub launcher file is read only when no flag and no saved default gives
+// the launcher. With --launcher, a hub file that does not parse does not stop
+// the preview. Without it, the error names the file.
+func TestTeamNewReadsTheHubLauncherFileOnlyWhenItIsUsed(t *testing.T) {
+	project := newUnlistedTeamNewHub(t)
+	if err := os.WriteFile(filepath.Join(".amq", "launch.local.json"), []byte(`{"schema": 1, "launcher_preference": ["no-such-launcher"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := runTeamCaptured(t, "new", project, "--launcher", "tmux", "--dry-run")
+	if code != 0 || !strings.Contains(stdout, "\nLauncher: tmux\n") {
+		t.Fatalf("with --launcher: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	code, stdout, stderr = runTeamCaptured(t, "new", project, "--dry-run")
+	if code == 0 || stdout != "" || !strings.Contains(stderr, filepath.Join(".amq", "launch.local.json")) {
+		t.Fatalf("without --launcher: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 }

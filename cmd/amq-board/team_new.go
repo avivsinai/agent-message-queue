@@ -159,7 +159,7 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 	}
 	canonical, err := launch.ResolveProjectRoot(path, cwd)
 	if err != nil {
-		return board.TeamRepository{}, false, exitcode.UsageError("%v", err)
+		return board.TeamRepository{}, false, exitcode.UsageError("%v", strings.ReplaceAll(err.Error(), "--project-root", "repository path"))
 	}
 	top, err := workspace.TopLevel(canonical)
 	if err != nil {
@@ -182,35 +182,39 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 		}
 		return board.TeamRepository{}, false, exitcode.UsageError("multiple repositories match this folder (%s); select one with --repo <name>", strings.Join(names, ", "))
 	}
-	repository, err := teamNewUnlistedRepository(cwd, top)
-	return repository, false, err
+	// A worktree that no entry names is approved by its path in the preview,
+	// so the path must be the worktree top folder, as for team roots add.
+	if filepath.Clean(top) != canonical {
+		return board.TeamRepository{}, false, exitcode.UsageError("repository path is inside Git worktree %q; pass that worktree root", top)
+	}
+	return board.TeamRepository{Name: board.TeamNameText(filepath.Base(top)), ProjectRoot: top, Harness: launch.ClaudeProvider}, false, nil
 }
 
-// teamNewUnlistedRepository is the repository of a Git worktree that no
-// team.roots entry names. The preview shows its path, and the trust token
-// binds the path and the folder identity, so the owner's Enter approves it.
-// Its launchers come from the hub folder, which holds the .amqrc that selects
-// the queue: amq launch reads the same .amq/launch.local.json there.
-func teamNewUnlistedRepository(cwd, top string) (board.TeamRepository, error) {
-	repository := board.TeamRepository{Name: board.TeamNameText(filepath.Base(top)), ProjectRoot: top, Harness: launch.ClaudeProvider}
+// teamNewHubLaunchers returns the launcher preference of the hub folder, for
+// a repository that no team.roots entry names. The hub folder holds the .amqrc
+// that selects the queue, and amq launch reads the same
+// .amq/launch.local.json there. No hub folder or no file gives no launchers.
+func teamNewHubLaunchers(cwd string) ([]string, error) {
 	hub, err := route.Walker{}.FindAmqrc(cwd)
 	if errors.Is(err, route.ErrAmqrcNotFound) {
-		return repository, nil
+		return nil, nil
 	}
 	if err != nil {
-		return repository, err
+		return nil, err
 	}
 	path := filepath.Join(hub.Dir, ".amq", "launch.local.json")
 	data, err := fsq.ReadRegularNoFollowBounded(path, 1<<20)
 	if errors.Is(err, os.ErrNotExist) {
-		return repository, nil
+		return nil, nil
 	}
 	if err != nil {
-		return repository, err
+		return nil, fmt.Errorf("hub launcher file %s: %w", path, err)
 	}
 	config, err := launch.ParseLocalConfig(path, data)
-	repository.LauncherPreference = config.LauncherPreference
-	return repository, err
+	if err != nil {
+		return nil, fmt.Errorf("hub launcher file %s: %w; pass --launcher or fix the file", path, err)
+	}
+	return config.LauncherPreference, nil
 }
 
 // teamNewUnlistedCatalog gives an unlisted repository the models and the
@@ -239,7 +243,8 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 		return board.TeamCreateRequest{}, exitcode.UsageError("--coders cannot be negative")
 	}
 	// Flags come first, then saved defaults. Without both, the lead runs the
-	// lead model of the repository, with one coder like the lead.
+	// lead model of the repository, with one coder: the first default coder
+	// of a team.roots entry, else a coder like the lead.
 	lead := options.lead
 	if lead == "" && haveDefaults {
 		lead = defaults.Seats[0].Harness + ":" + defaults.Seats[0].Model
@@ -255,8 +260,13 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 		return board.TeamCreateRequest{}, exitcode.UsageError("invalid --lead: %v", err)
 	}
 	seats := []board.TeamCreateSeat{{Type: "lead", Harness: leadHarness, Model: leadModel}}
-	likeLead := board.TeamCreateSeat{Type: "coder", Harness: leadHarness, Model: leadModel}
-	coderSeats := []board.TeamCreateSeat{likeLead}
+	coder := board.TeamCreateSeat{Type: "coder", Harness: leadHarness, Model: leadModel}
+	if len(repository.DefaultCoders) != 0 {
+		if model := repository.Models[repository.DefaultCoders[0]]; model != "" {
+			coder.Harness, coder.Model = repository.Harness, model
+		}
+	}
+	coderSeats := []board.TeamCreateSeat{coder}
 	var consultantSeats []board.TeamCreateSeat
 	if haveDefaults {
 		coderSeats = nil
@@ -286,7 +296,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 		}
 	}
 	if options.coders >= 0 && options.coders != len(coderSeats) {
-		template := likeLead
+		template := coder
 		if len(coderSeats) > 0 {
 			template = coderSeats[0]
 			for _, seat := range coderSeats[1:] {

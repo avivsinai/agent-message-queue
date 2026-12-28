@@ -841,8 +841,8 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 	repository, ok := teamRepository(cfg.Board.TeamRoots, request.Repository)
 	// Under exact trust, the repository of the preview is the registration:
 	// the trust token binds its path and folder identity, and the owner
-	// approved that preview. A board answer has no exact trust and still needs
-	// a team.roots entry.
+	// approved that preview. Without exact trust, creation still needs a
+	// team.roots entry.
 	if operations.expectedTrust != nil && operations.repository != nil && operations.repository.Name == request.Repository {
 		repository, ok = *operations.repository, true
 	}

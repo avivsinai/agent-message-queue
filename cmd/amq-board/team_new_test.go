@@ -66,6 +66,23 @@ func TestTeamNewRepositoryOfAnUnlistedWorktree(t *testing.T) {
 			t.Fatalf("unlisted repository from %s = %+v, listed = %t, err = %v", test.cwd, repository, listed, err)
 		}
 	}
+	// The preview approves the path that the owner gave, so a folder inside
+	// the worktree is refused, and the error names the top folder to pass.
+	inside := filepath.Join(project, "services", "api")
+	if err := os.MkdirAll(inside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("repository path is inside Git worktree %q; pass that worktree root", project)
+	for _, test := range []struct{ cwd, selected string }{{inside, ""}, {outside, inside}} {
+		if repository, _, err := teamNewRepository(test.cwd, test.selected, nil); exitcode.GetExitCode(err) != 2 || err.Error() != want {
+			t.Fatalf("folder inside the worktree from %s = %+v, %v; want %q", test.cwd, repository, err, want)
+		}
+	}
+	// team new has no --project-root flag, so a path error names the path.
+	missing := filepath.Join(outside, "missing")
+	if _, _, err := teamNewRepository(outside, missing, nil); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("repository path %q does not exist", missing)) {
+		t.Fatalf("missing path error = %v", err)
+	}
 }
 
 // Review finding: the browser could show a merged provider that preview rejected.
@@ -202,6 +219,26 @@ func TestTeamNewRequestLeadWithoutSavedDefaults(t *testing.T) {
 	lead := board.TeamCreateSeat{Type: "lead", Harness: "codex", Model: "gpt-5.5"}
 	if err != nil || !slices.Equal(request.Seats, []board.TeamCreateSeat{lead, {Type: "coder", Harness: "codex", Model: "gpt-5.5"}}) || request.Launcher != "tmux" {
 		t.Fatalf("request = %+v, err=%v", request, err)
+	}
+	// A team.roots entry with default coders gives one coder: the first
+	// default coder, on the harness of the entry. --coders N repeats it, and
+	// coder flags change it.
+	registered := board.TeamRepository{Name: "demo", Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5"},
+		DefaultCoders: []string{"sonnet", "opus"}, LauncherPreference: []string{"tmux", "commands"}}
+	sonnet := board.TeamCreateSeat{Type: "coder", Harness: "claude", Model: "claude-sonnet-5-5"}
+	for _, test := range []struct {
+		options teamNewOptions
+		coders  []board.TeamCreateSeat
+	}{
+		{teamNewOptions{coders: -1}, []board.TeamCreateSeat{sonnet}},
+		{teamNewOptions{coders: 2}, []board.TeamCreateSeat{sonnet, sonnet}},
+		{teamNewOptions{coders: -1, coderModel: "model-coder"}, []board.TeamCreateSeat{{Type: "coder", Harness: "claude", Model: "model-coder"}}},
+	} {
+		test.options.name, test.options.lead = "demo", "codex:gpt-5.5"
+		request, err := teamNewRequest(test.options, teamDefaults{}, false, registered)
+		if err != nil || !slices.Equal(request.Seats, append([]board.TeamCreateSeat{lead}, test.coders...)) {
+			t.Fatalf("default coder request %+v = %+v, err = %v", test.options, request.Seats, err)
+		}
 	}
 	_, err = teamNewRequest(teamNewOptions{name: "demo", lead: "claude:claude-opus-5-5", coders: -1}, teamDefaults{}, false,
 		board.TeamRepository{Name: "demo", Harness: "claude", LauncherPreference: []string{"commands"}})

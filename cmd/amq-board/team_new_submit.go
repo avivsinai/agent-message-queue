@@ -140,6 +140,13 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 			return err
 		}
 		options.leadModel = board.MergedNewTeamLeadModel(cfg.Board.TeamRoots, repository)
+		// The hub folder gives the launcher only when no flag and no saved
+		// default does, so its file is read only then.
+		if !listed && options.launcher == "" && !haveDefaults {
+			if repository.LauncherPreference, err = teamNewHubLaunchers(cwd); err != nil {
+				return err
+			}
+		}
 		if request, err = teamNewRequest(options, defaults, haveDefaults, repository); err != nil {
 			return err
 		}

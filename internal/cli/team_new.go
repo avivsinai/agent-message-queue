@@ -29,10 +29,12 @@ it. Run it in the hub folder and give the path of the repository, for example:
   amq team new ~/src/repo-a
 The path can come before or after the flags, or as --repo. A path that no
 team.roots entry names needs no setup step: the preview says so, and Enter
-approves the path. Its name is the folder name.
+approves the path. It must be the top folder of a Git worktree, and its name
+is the folder name.
 Flags come first, then saved team defaults. Without both, the lead runs the
 lead model of the first harness of the repository (claude-opus-5-5 on
-claude), and one coder runs like the lead. A path that no entry names uses
+claude), and there is one coder: the first default coder of the team.roots
+entry, or else a coder like the lead. A path that no entry names uses
 claude. The launcher is the first managed launcher of the team.roots entry;
 a path that no entry names uses the first one in .amq/launch.local.json of
 the hub folder.

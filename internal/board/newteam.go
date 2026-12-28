@@ -646,7 +646,7 @@ func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView 
 		view.CoordinatorCount = count
 	}
 	if len(repositories) == 0 {
-		view.Reason = "No repositories are configured. Add one: amq-board team roots add /absolute/path/to/repo --name my-repo --harness claude --launcher tmux --model opus=claude-opus-5-5 --default-coder opus"
+		view.Reason = "No repositories are configured. Run amq team new /absolute/path/to/repo in the hub folder; it needs no team.roots entry."
 	}
 	return view
 }
@@ -697,5 +697,5 @@ func writeNewTeam(b *strings.Builder, m Model) {
 		coordinator = *view.Coordinator
 	}
 	b.WriteString(CoordinatorLine(coordinator) + "\n")
-	b.WriteString("amq team new in the repository previews the team, then starts it. Worktrees are per coder.\n")
+	b.WriteString("amq team new <path> in the hub folder previews the team, then starts it. Worktrees are per coder.\n")
 }

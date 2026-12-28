@@ -119,8 +119,7 @@ amq-board sync
 amq team new <repository>
 ```
 
-The path must be in a Git worktree, and the team uses the top folder of that
-worktree. The repository has no `.amqrc`, or one that selects exactly
+The path must be the top folder of a Git worktree. The repository has no `.amqrc`, or one that selects exactly
 `<hub queue>/<team>`. `amq team new` refuses a repository `.amqrc` that
 selects another queue root or that names no root.
 
