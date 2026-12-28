@@ -168,36 +168,50 @@ func TestTeamConversationChoosesEarliestOwnerOrCoordinatorMission(t *testing.T) 
 }
 
 // A team with no declared lead lists the threads between its seats, most
-// recent first. Past the thread limit the oldest are cut, and the page and
-// the text say so.
+// recent first. Past the thread limit the oldest are cut, and the page, the
+// text and the JSON say so. At the limit nothing is cut.
 func TestTeamWithoutLeadKeepsItsMostRecentThreads(t *testing.T) {
 	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	seats := []string{"s1", "s2", "s3", "s4", "s5"}
-	var members []teamMemberRef
-	var messages []format.Message
-	for i, a := range seats {
-		members = append(members, teamMemberRef{Session: "alpha", Handle: a})
-		for _, b := range seats[i+1:] {
-			if len(messages) <= teamThreadLimit {
-				messages = append(messages, teamSent(t, a, b, "p2p/"+a+"__"+b, at.Add(time.Duration(len(messages))*time.Minute), "", "", a+" to "+b))
+	for _, active := range []int{teamThreadLimit, teamThreadLimit + 1} {
+		t.Run(fmt.Sprintf("%d threads", active), func(t *testing.T) {
+			var members []teamMemberRef
+			var messages []format.Message
+			for i, a := range seats {
+				members = append(members, teamMemberRef{Session: "alpha", Handle: a})
+				for _, b := range seats[i+1:] {
+					if len(messages) < active {
+						messages = append(messages, teamSent(t, a, b, "p2p/"+a+"__"+b, at.Add(time.Duration(len(messages))*time.Minute), "", "", a+" to "+b))
+					}
+				}
 			}
-		}
-	}
-	state := teamEvidenceFixture(t, "alpha", teamSentEntries(t, messages...)...)
-	got := readTeamConversation(state, "alpha", members, nil)
-	if len(got.Threads) != teamThreadLimit || got.Threads[0].ID != "p2p/s2__s5" || slices.ContainsFunc(got.Threads, func(thread TeamThread) bool { return thread.ID == "p2p/s1__s2" }) {
-		t.Fatalf("threads of a team with no lead = %+v", got.Threads)
-	}
-	model := Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{{ID: "team/alpha", Name: "alpha", Agents: []teamAgentFace{}, Conversation: got}}}}
-	var page, text strings.Builder
-	if err := WriteHTML(&page, model, ""); err != nil {
-		t.Fatal(err)
-	}
-	writeTeam(&text, model.TeamPage)
-	for face, out := range map[string]string{"page": page.String(), "text": text.String()} {
-		if !strings.Contains(out, "Only the 6 threads with the newest messages are shown.") {
-			t.Errorf("the %s does not say that threads are cut", face)
-		}
+			state := teamEvidenceFixture(t, "alpha", teamSentEntries(t, messages...)...)
+			got := readTeamConversation(state, "alpha", members, nil)
+			cut := active > teamThreadLimit
+			newest := messages[active-1].Header.Thread
+			oldestKept := slices.ContainsFunc(got.Threads, func(thread TeamThread) bool { return thread.ID == "p2p/s1__s2" })
+			if len(got.Threads) != teamThreadLimit || got.Threads[0].ID != newest || oldestKept == cut || got.ThreadsCut != cut {
+				t.Fatalf("threads of a team with no lead = %+v, cut = %v", got.Threads, got.ThreadsCut)
+			}
+			model := Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{{ID: "team/alpha", Name: "alpha", Agents: []teamAgentFace{}, Conversation: got}}}}
+			var page, text strings.Builder
+			if err := WriteHTML(&page, model, ""); err != nil {
+				t.Fatal(err)
+			}
+			writeTeam(&text, model.TeamPage)
+			machine, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for face, out := range map[string]string{"page": page.String(), "text": text.String()} {
+				if strings.Contains(out, "Only the 6 threads with the newest messages are shown.") != cut {
+					t.Errorf("the %s says that threads are cut: %v, want %v", face, !cut, cut)
+				}
+			}
+			if strings.Contains(string(machine), `"threads_cut":true`) != cut || strings.Contains(string(machine), `"threads_cut":false`) {
+				t.Errorf("conversation JSON = %s, want threads_cut only when cut", machine)
+			}
+		})
 	}
 }
 
