@@ -544,6 +544,7 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			for _, r := range g.Repos {
 				if !boardcontract.IsRepoSlug(r) {
 					warn("%s: forges.github.repos entry %q is not owner/repo; ignored", path, r)
+					cfg.RejectedKeys = append(cfg.RejectedKeys, "forges")
 					continue
 				}
 				cfg.GitHubRepos = append(cfg.GitHubRepos, r)

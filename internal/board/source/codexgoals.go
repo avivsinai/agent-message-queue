@@ -24,11 +24,32 @@ type CodexGoals struct{ Home string }
 
 func (CodexGoals) Name() string { return "codex-goals" }
 
-func (CodexGoals) Discover(env board.Env) (bool, string) {
+func (source CodexGoals) Discover(env board.Env) (bool, board.Result) {
 	if _, err := env.LookPath("sqlite3"); err != nil {
-		return false, board.SQLite3Missing
+		// Without a Codex home there is nothing to read, so the missing
+		// command is not a failure.
+		if source.homeAbsent() {
+			return false, board.Result{Detail: codexHomeAbsent, HomeAbsent: true}
+		}
+		return false, board.Result{Detail: board.SQLite3Missing}
 	}
-	return true, ""
+	return true, board.Result{}
+}
+
+const codexHomeAbsent = "codex home is absent"
+
+// homeAbsent uses Lstat: a home that is a broken link is a failure, not an absence.
+func (source CodexGoals) homeAbsent() bool {
+	home := source.Home
+	if home == "" {
+		dir, err := harness.UserCodexHome()
+		if err != nil {
+			return false
+		}
+		home = dir
+	}
+	_, err := os.Lstat(home)
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 var codexGoalsFeeds = []board.Column{board.ColumnInFlight, board.ColumnBlocked}
@@ -56,10 +77,10 @@ func (source CodexGoals) Read(ctx context.Context, env board.Env) board.Result {
 	}
 	home, err = filepath.EvalSymlinks(home)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) && source.homeAbsent() {
 			// No Codex home on this machine: the source is not present,
 			// not a failed read. Any other home error stays a failed read.
-			res.Status, res.Detail = board.StatusUnavailable, "codex home is absent"
+			res.Status, res.Detail = board.StatusUnavailable, codexHomeAbsent
 			res.HomeAbsent = true
 			res.Coverage.Unresolved++
 			return res
