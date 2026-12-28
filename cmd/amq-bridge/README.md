@@ -36,6 +36,13 @@ Wait for delivery before draining. Replace `ID` with the message ID from
 the drain. The courier returns the answer to the original thread. The send
 command confirms local queuing.
 
+To link a second project on the same computers, repeat row 1 with a
+different queue on each computer. Agree on a different public project
+name for the second pair. Keep the companion in row 2 running. Run row 3
+once for each new queue. Each courier serves its own mail and agent list.
+You can also pair a queue with a third computer. Run setup on those two
+computers and start only the programs that are missing.
+
 ### What each operator enters
 
 1. For this example enter `~/q`, a new queue on each computer. Give the
@@ -53,7 +60,9 @@ command confirms local queuing.
    Enter for system certificate trust, or give the name of a private CA
    file already supplied in the local link directory. It stays local.
    The relay operator must admit both transport IDs. Existing settings retain
-   their listener and relay policy. Setup never probes an address.
+   their listener and relay policy. Setup proposes the last confirmed public
+   addresses for the next project. Check them before sharing the line.
+   Setup never probes an address.
    If one computer has listeners and the other uses only a relay, use
    the [manual link reference](#manual-link-reference).
 3. Read the file list, keys and agents that will be visible. Enter `yes`
@@ -71,8 +80,12 @@ command confirms local queuing.
    If the paste exceeds the terminal line buffer, press Ctrl-U before trying again.
    If the projects or sessions differ, check both choices and restart setup.
    If the two names match, run `amq-bridge link setup` again. Change the
-   public name on one unpaired queue and exchange the new lines. Deliver
-   outgoing mail first. Each queued message still uses the original host name.
+   public name on one unpaired queue and exchange the new lines. Before
+   changing the name, deliver the mail to the peer that setup names. If
+   the bridge key is lost, restore it. A new key cannot deliver mail
+   signed with the old one. If the peer is gone or the key cannot be
+   restored, use the printed `amq-bridge discard` command only if you
+   accept losing that message. Repeat setup to check for more mail.
    Check the peer and route. Compare the **same 26 characters** on both
    displays over the trusted channel. Each operator must enter `yes`
    locally to save the pairing, route and service bindings. If you changed
@@ -326,8 +339,8 @@ root exposes only its own agents. The list omits private paths, notes and
 task titles. It grants no permission to send or change anything.
 
 Stop the previous courier for this root. Run commands 9 and 10 in separate
-terminals. Start one companion per account and one linked courier for the
-chosen root. The service sockets belong to that account.
+terminals. Run one companion per account and one courier per queue. Skip
+the first command if the companion is already running.
 
 ```sh
 amq-link up
@@ -382,6 +395,8 @@ A manual `sync --link` reports the problem immediately.
 When both ends try to send at once, they can each hold their own exchange
 lock. Link retries wait a random time from zero up to the current backoff
 so the two ends can separate. A busy local lock does not increase backoff.
+If the remote peer stays busy, the courier reports it once and increases
+the retry window to at most five seconds.
 When mail waits, a link retry waits at most 15 seconds. A successful mail
 exchange in either direction clears the retry delay for that peer.
 
@@ -389,11 +404,13 @@ After editing a route or binding, let both programs reload it. A malformed
 edit produces a warning and keeps the last valid map. Removing a binding
 or changing trust cancels affected streams. To change a transport key,
 remove the old choice, verify the new ID with the other operator and repeat
-the link command. Unlink leaves the bridge pairing and any saved command
-transport in place. If a Zap slot shares the binding, remove the slot binding
-first. After deleting a queue, use its recorded absolute path to unlink.
-After a move, you can also unlink at the new path if the old path is
-absent and the physical queue identity matches. Then link again.
+setup on both computers. Do the same for a new project name, using the
+existing ID. Unlink affects only the selected queue and peer. It leaves
+other projects, the bridge pairing and any saved command transport in place.
+If a Zap slot shares the binding, remove the slot binding first. After
+deleting a queue, use its recorded absolute path to unlink. After a move,
+you can also unlink at the new path if the old path is absent and the
+physical queue identity matches. Then link again.
 Restart the courier if a different queue has replaced the one it opened.
 
 ```sh

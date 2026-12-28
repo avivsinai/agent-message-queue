@@ -94,8 +94,9 @@ func probeCodexStartup(binaryPath string, args []string, wd, dir string, recorde
 // planCodexStartupProbe decides the backend, CODEX_HOME and overrides of
 // a probe for a seat started as binaryPath with args in wd. A relative
 // binary path resolves against wd, as the seat's exec resolves it. ok is
-// false for a seat a probe cannot ask: an unknown backend, or options a
-// probe app-server does not take.
+// false for a seat a probe cannot ask: an unknown backend, options a probe
+// app-server does not take, or resume options AMQ cannot read (an attached
+// -C, -p or -i may change what the seat opens), on either backend.
 func planCodexStartupProbe(ctx context.Context, binaryPath string, args []string, wd, dir string, recorded bool) (codexStartupPlan, bool) {
 	codexHome, err := codexHomeDir()
 	if err != nil {
@@ -105,14 +106,14 @@ func planCodexStartupProbe(ctx context.Context, binaryPath string, args []string
 		binaryPath = filepath.Join(wd, binaryPath)
 	}
 	plan := codexStartupPlan{Binary: filepath.Clean(binaryPath), Dir: dir, CodexHome: absPath(filepath.Clean(codexHome))}
-	if recorded {
-		opts := args
-		if r, ok := parseCodexResume(args); ok {
-			if r.unparsed {
-				return codexStartupPlan{}, false
-			}
-			opts = append(slices.Clone(args[:r.start]), r.opts...)
+	opts := args
+	if r, ok := parseCodexResume(args); ok {
+		if r.unparsed {
+			return codexStartupPlan{}, false
 		}
+		opts = append(slices.Clone(args[:r.start]), r.opts...)
+	}
+	if recorded {
 		backend, _ := codexLaunchBackend(ctx, plan.Binary, opts, wd, plan.CodexHome)
 		switch backend {
 		case codexOnDaemon:

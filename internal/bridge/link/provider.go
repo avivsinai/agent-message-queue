@@ -24,7 +24,7 @@ type Provider struct {
 }
 
 func New(root string, warn func(error)) (*Provider, error) {
-	reg, err := linkipc.OpenRegistry(warn)
+	reg, err := linkipc.OpenRegistry("", warn)
 	if err != nil {
 		return nil, fmt.Errorf("read link bindings: %w", err)
 	}
@@ -41,6 +41,13 @@ func newProvider(root string, reg *linkipc.Registry) (*Provider, error) {
 	r, err := Resolve(root)
 	if err != nil {
 		return nil, err
+	}
+	// A replacement can lack even the host key. Diagnose stale links
+	// before looking for any bridge files in the new directory.
+	if table, readErr := reg.Snapshot(); readErr == nil {
+		if err := r.CheckBindings(table); err != nil {
+			return nil, err
+		}
 	}
 	name, err := bridge.LoadHostID(r.Path)
 	if err != nil {
@@ -69,8 +76,8 @@ func (p *Provider) ScanBindings(service linkipc.Service) ([]linkipc.Binding, err
 // malformed or stale binding, so the scheduler can explain a refusal.
 func (p *Provider) Binding(service linkipc.Service, host string) (linkipc.Binding, error) {
 	table, err := p.registry.Snapshot()
-	b, ok := table.Find(service, host)
-	if !ok || b.Root != p.Path {
+	b, ok := table.Find(service, p.Path, host)
+	if !ok {
 		if err != nil {
 			return linkipc.Binding{}, err
 		}

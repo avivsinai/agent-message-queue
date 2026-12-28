@@ -56,6 +56,9 @@ func runDialLink(action string, args []string) error {
 		fmt.Println(message)
 		return nil
 	}
+	if err := linkipc.CheckServicePaths(); err != nil {
+		return err
+	}
 	if err := link.CheckInstalled(version); err != nil {
 		return err
 	}
@@ -71,7 +74,7 @@ func runDialLink(action string, args []string) error {
 		scope = "only session " + name
 	}
 	fmt.Printf("linked peer=%s project=%s services=mail,who; agent list covers %s\n", host, project, scope)
-	fmt.Printf("run amq-link up and amq-bridge up --link --root %s\n", shellQuoteDialArg(local.Path))
+	fmt.Printf("run amq-link up if it is not running yet. In a separate terminal run amq-bridge up --link --root %s\n", shellQuoteDialArg(local.Path))
 	return nil
 }
 

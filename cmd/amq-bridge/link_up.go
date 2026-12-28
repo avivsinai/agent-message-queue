@@ -25,6 +25,9 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 		return p.Check(ctx, b)
 	}
 	load := func(root, name string) (bridge.DialConfig, error) {
+		if err := p.VerifyRoot(); err != nil {
+			return bridge.DialConfig{}, err
+		}
 		b, err := p.Binding(linkipc.Mail, name)
 		if err == nil {
 			err = checkPeer(b)

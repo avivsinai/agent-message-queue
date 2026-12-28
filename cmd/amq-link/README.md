@@ -58,6 +58,7 @@ has mode `0600` and is not a symlink. Anything else is refused.
    | Field | Meaning |
    | --- | --- |
    | `listen` | Up to 4 IP addresses with a port for direct connections. Empty means none. |
+   | `share` | Up to 4 public addresses that setup proposes for the next project. These do not change the listener. |
    | `direct` | Up to 4 `host:port` addresses for each peer ID. |
    | `relay` | The one relay. Its certificate must carry `tls_name`, and its transport key must be `peer`. `ca_file` is a file in the same directory and replaces the system's certificate authorities. |
    | `relay_only` | No listener and no direct dial. Needs a relay, and refuses `listen` and `direct`. |
@@ -86,6 +87,12 @@ has mode `0600` and is not a symlink. Anything else is refused.
    adapter, which compares the root, its identity, the pairing and the scope
    with its own state. A changed field is another binding.
 
+   Use one entry per queue and peer. A second project can reuse the same
+   peer ID and host name in another queue. For a given peer, the agreed
+   project and optional session select one queue for each service. Use
+   `project` for a base queue and `project/session` for a session queue.
+   Limits per peer apply across all these entries.
+
 4. Run `amq-link up` below a service manager. It logs one line for each
    exchange with the service, the peer, the path, the times and the reason for
    its end, and no payload.
@@ -97,8 +104,10 @@ use, withdraws what depends on it until it is good again: without `link.json` or
 `bindings.json` nothing is allowed, and without `ca_file` the relay is not used.
 An exchange whose binding or path is no longer allowed ends at once. An edit of
 the relay setting or of `ca_file` ends the open exchanges through the relay, also
-when the same relay stays allowed. A new exchange works at once. The identity
-applies at the next start.
+when the same relay stays allowed. The member that made the edit can call
+at once. Other members can call it through the relay after it reserves a
+place again, usually in about a second. An identity change takes effect at
+the next start.
 
 ## How an exchange finds its path
 
@@ -121,9 +130,9 @@ member connects from. A relay-only member shows a peer nothing but the relay.
 The connection to the relay honours `HTTPS_PROXY` and `NO_PROXY` from the
 environment of the companion. The log names the proxy's refusal.
 
-A companion that loses its relay tries again after 1 s, and then in longer steps
-of up to 60 s, or at once when it opens an exchange itself. Until its next try no
-other member can reach it through the relay.
+A companion that loses its relay waits 1 s before trying again. The wait
+doubles after each failure up to 8 s. An outgoing call can wake it sooner.
+An idle member also needs a new reservation before it can receive calls.
 
 | Limit of one companion | Value |
 | --- | --- |
@@ -192,12 +201,33 @@ identity applies at the next start.
 
 ## For adapter authors
 
-The local side is `internal/bridge/linkipc`. An adapter finds a binding with
-`ReadPrivate`, `ParseBindings` and `Table.Find`, or keeps a `Registry` that
-revokes its grants. `DialCompanion` opens an exchange with a peer.
-`ListenService` receives the exchanges of one service, and `Pending.Open` gives
-the adapter the binding ID before the first byte. Both return a `net.Conn` with
+The local side is `internal/bridge/linkipc`. Look up the service, queue path
+and host with `ReadBindings` and `Table.Find`, or keep a `Registry` that
+revokes its grants. `DialCompanion` calls the account's `~/.amq/link/link.sock`.
+`ListenService` takes the service and the physical queue ID. Its socket in
+the same directory is named `<service>-<tag>`, where the tag is the first
+16 hexadecimal digits of SHA-256 of the queue ID. Both ends check that the
+other runs as the same user. `Pending.Open` gives the adapter the full local
+binding ID to check before it accepts. The resulting `net.Conn` supports
 `CloseWrite` and `Reset`. Only an end of file is a complete exchange.
 
-The sockets are `~/.amq/link/{link,mail,zap,who}.sock`. Both ends check that the
-other runs as the same user.
+On the network the protocol is `/amq/<service>/1`. The caller sends version
+1 and flags 0 (one byte each), length 32 (two bytes, big endian) and a
+32-byte link ID. The receiver checks the service, authenticated peer and
+link ID against the current map. It answers with one byte, 0 after the
+local adapter accepts or a `linkipc.Refusal` code. Only 0 opens the caller's
+stream for application data. All steps share the opening deadline.
+
+Every nonzero byte is a refusal. Codes are 1 for an unsupported version,
+2 for a malformed or truncated request, 3 for an unsupported service,
+4 for an unknown binding, 5 for an expired request, 6 for an unavailable
+service and 7 for a busy peer. The courier retries a busy peer without
+counting a failure. For any other code, log its number, pass the byte to
+the caller as `refused, unknown code N` and retry as for an unavailable
+service.
+
+The companions compute the link ID in memory. Hash these UTF-8 fields with
+SHA-256, each preceded by its byte count as a four-byte big-endian integer.
+Use `amq link id 1`, the two transport peer IDs in lexical order, the kind
+(`project` or `session`), the project name and the session name (empty for
+a base queue). The ID selects a link and grants no access on its own.

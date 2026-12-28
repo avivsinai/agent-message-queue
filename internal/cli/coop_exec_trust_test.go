@@ -890,7 +890,7 @@ func TestCodexResumeWithAStartupScreenLaunchesEmbedded(t *testing.T) {
 	writeCodexConfigForTest(t, config, untrusted)
 	args := []string{"resume", "01a165af-5f6d-7270-bb60-671490b46ea1"}
 	env := []string{"AM_ME=codex", "AM_ROOT=/q"}
-	decision, err := decideCodexLaunch("/usr/local/bin/codex", args, env, real, coopNamedChoice{}, "")
+	decision, err := decideCodexLaunch("/usr/local/bin/codex", args, env, real, coopNamedChoice{}, "", codexResumeFromAppServer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -915,7 +915,7 @@ func TestCodexSessionResumeHoldsWithoutItsDirectoryEvidence(t *testing.T) {
 	bin := fakeCodexForTest(t, filepath.Dir(config), "0.164.0", map[string]string{
 		"": `{"id":2,"result":{"data":[{"cwd":"` + launchDir + `","hooks":[]}]}}`,
 	}, `{"id":3,"result":{"requirements":null}}`, session)
-	marker, hold := startupDialogMarkerFor(bin, []string{"-c", "check_for_update_on_startup=false", "resume", "01a165af-5f6d-7270-bb60-671490b46ea1"}, launchDir, false)
+	marker, hold := startupDialogMarkerFor(bin, []string{"-c", "check_for_update_on_startup=false", "resume", "01a165af-5f6d-7270-bb60-671490b46ea1"}, launchDir, false, nil)
 	if !hold || marker.Kind != wakeStartupKindResumeDir {
 		t.Fatalf("session resume decision = %+v, %v; want a resume_dir hold", marker, hold)
 	}
@@ -938,7 +938,7 @@ func TestCodexResumeDefaultFollowsTheEffectiveConfig(t *testing.T) {
 			bin := fakeCodexForTest(t, filepath.Dir(config), "0.164.0", map[string]string{"": `{"id":2,"result":{"data":[]}}`},
 				`{"id":3,"result":{"requirements":null}}`, tc.config)
 			args := []string{"resume", thread}
-			choice := codexEffectiveResumeCwd(bin, args, launchDir, false)
+			choice, _ := codexEffectiveResumeCwd(bin, args, launchDir, false)
 			if choice != tc.want {
 				t.Fatalf("effective resume mode = %q, want %q", choice, tc.want)
 			}
@@ -961,7 +961,7 @@ func TestCodexLastResumeOverrideKeepsTheStartupHold(t *testing.T) {
 	}, `{"id":3,"result":{"requirements":null}}`,
 		`{"id":4,"result":{"config":{"check_for_update_on_startup":false,"tui":{"resume_cwd":"session"}}}}`)
 	args := []string{"-c", `tui.resume_cwd="current"`, "-c", `tui.resume_cwd="session"`, "resume", "01a165af-5f6d-7270-bb60-671490b46ea1"}
-	if marker, held := startupDialogMarkerFor(bin, args, dir, false); !held {
+	if marker, held := startupDialogMarkerFor(bin, args, dir, false, nil); !held {
 		t.Fatalf("a later session choice was ignored, startup declared clear: %+v", marker)
 	}
 }

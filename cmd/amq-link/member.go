@@ -120,10 +120,6 @@ func runMember(ctx context.Context, say *reporter) error {
 // newCompanion starts the network side. The caller closes its node.
 func newCompanion(key crypto.PrivKey, settings *member, say *reporter) (_ *companion, err error) {
 	c := &companion{say: say, exchanges: map[*exchange]struct{}{}, listening: map[string]ma.Multiaddr{}, said: map[string]string{}}
-	c.registry, err = linkipc.OpenRegistry(func(err error) { c.say.linef("warning: %v", err) })
-	if err != nil {
-		return nil, err
-	}
 	c.rules.Store(&rules{})
 	c.gate = &gate{
 		dial: func(id peer.ID, addr ma.Multiaddr) bool {
@@ -148,6 +144,11 @@ func newCompanion(key crypto.PrivKey, settings *member, say *reporter) (_ *compa
 	}
 	c.node, err = newNode(key, c.gate, memberLimits(), 4*maxPerPeer)
 	if err != nil {
+		return nil, err
+	}
+	c.registry, err = linkipc.OpenRegistry(c.node.id.String(), func(err error) { c.say.linef("warning: %v", err) })
+	if err != nil {
+		_ = c.node.Close()
 		return nil, err
 	}
 	if err := c.connectors(); err != nil {
@@ -294,6 +295,8 @@ func (c *companion) refresh() {
 	if errors.Is(err, errMalformed) {
 		settings, err = c.rules.Load().recheck()
 		c.once("relay ca_file", err)
+	} else {
+		c.once("relay ca_file", nil)
 	}
 	c.apply(settings)
 	c.once("listen", c.listen())
@@ -373,7 +376,7 @@ func (c *companion) begin(id peer.ID, cancel context.CancelCauseFunc) (*exchange
 		}
 	}
 	if len(c.exchanges) >= maxExchanges || same >= maxPerPeer {
-		return nil, errBusy
+		return nil, linkipc.RefusalBusy
 	}
 	x := &exchange{peer: id, cancel: cancel}
 	c.exchanges[x] = struct{}{}
@@ -438,7 +441,7 @@ func (c *companion) outbound(parent context.Context, caller *linkipc.Pending, op
 		if err := c.routed(x, via); err != nil {
 			return err
 		}
-		remote, err = openStream(openCtx, conn, req.Service)
+		remote, err = openStream(openCtx, conn, grant.Binding)
 		opening = elapsed(started)
 		return err
 	})
@@ -477,14 +480,30 @@ func (c *companion) answer(service linkipc.Service, remote network.Stream) {
 	id, via := remote.Conn().RemotePeer(), viaRelay(remote.Conn().RemoteMultiaddr())
 	line := fmt.Sprintf("in %s from %s %s", service, short(id), pathName(via))
 	var opening time.Duration
-	opened := false
+	deadline := started.Add(openLimit)
+	mayRefuse, opened := false, false
 	err := func() error {
+		if !time.Now().Before(deadline) {
+			return linkipc.RefusalExpired
+		}
+		if err := remote.SetDeadline(deadline); err != nil {
+			return err
+		}
+		mayRefuse = true
 		x, err := c.begin(id, cancel)
 		if err != nil {
 			return err
 		}
 		defer c.end(x)
-		grant, err := c.registry.Inbound(service, id.String(), cancel)
+		stop := context.AfterFunc(ctx, func() { _ = remote.Reset() })
+		link, err := readLink(remote)
+		if !stop() {
+			return context.Cause(ctx)
+		}
+		if err != nil {
+			return err
+		}
+		grant, err := c.registry.Inbound(service, id.String(), link, cancel)
 		if err != nil {
 			return err
 		}
@@ -492,8 +511,21 @@ func (c *companion) answer(service linkipc.Service, remote network.Stream) {
 		if err := c.routed(x, via); err != nil {
 			return err
 		}
-		local, err := linkipc.DialService(ctx, linkipc.Request{Service: service, Binding: grant.Binding.ID, Budget: time.Until(started.Add(openLimit))})
+		local, err := linkipc.DialService(ctx, grant.Binding, time.Until(deadline))
 		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			local.Reset()
+			return linkipc.RefusalExpired
+		}
+		mayRefuse = false
+		if err := writeOpening(remote, []byte{0}); err != nil {
+			local.Reset()
+			return err
+		}
+		if err := remote.SetDeadline(time.Time{}); err != nil {
+			local.Reset()
 			return err
 		}
 		opening, opened = elapsed(started), true
@@ -507,7 +539,13 @@ func (c *companion) answer(service linkipc.Service, remote network.Stream) {
 		if cause := context.Cause(ctx); cause != nil {
 			err = cause
 		}
-		_ = remote.Reset()
+		// Reset can discard a queued refusal. Finish the stream normally
+		// after the one-byte reply, and never append it to an open exchange.
+		if mayRefuse && time.Now().Before(deadline) && writeOpening(remote, []byte{byte(linkipc.RefusalCode(err))}) == nil {
+			_ = remote.Close()
+		} else {
+			_ = remote.Reset()
+		}
 	} else {
 		_ = remote.Close()
 	}

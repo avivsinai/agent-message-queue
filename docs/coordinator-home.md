@@ -93,6 +93,10 @@ adds AMQ entries to `.gitignore`, and makes the coordinator session
 `"root_source": "project_amqrc"` and the hub queue as `base_root`. At the end
 setup prints the command of the next step.
 
+A new hub folder's declaration sets `recover_exited_seats`, so a later
+`amq launch` resumes a coordinator that exited. See
+[Launch recovery](launch-recovery.md) for the limits.
+
 ## 2. Start the coordinator (owner terminal)
 
 ```sh
@@ -188,10 +192,11 @@ again with `--default-session <new session>`, then
 `amq launch --session <new session>`. The old session holds the old identity
 record, which stays after the seat exits, and no command removes the record of
 one seat. While both records exist, two coordinators are published and
-`amq team new` refuses, so create no team in that time. When every seat of the
-old session has exited, run `amq launch close --session <old session> --stop`,
-then `amq session remove <old session>`, in the hub folder in an owner
-terminal. Then run `amq-board sync`.
+`amq team new` refuses and names both, so create no team in that time. When
+every seat of the old session has exited, run
+`amq launch close --session <old session> --stop`, then
+`amq session remove <old session>`, in the hub folder in an owner terminal.
+Then run `amq-board sync`.
 Send the same message with the new `--to` and `--session` values to every
 lead. A lead keeps the route from its brief, and its relays on the old route
 do not reach the new coordinator.

@@ -76,30 +76,33 @@ type PendingMetadata struct {
 	Modified time.Time
 }
 
-// HasPendingTransfers checks the outgoing queues even for removed peers.
-// Their signed transfers still carry the original source host name.
-func HasPendingTransfers(root string) (bool, error) {
+// FirstPendingTransfer identifies mail to deliver or discard before a rename.
+// Include removed peers. Each transfer still carries the old host name.
+func FirstPendingTransfer(root string) (Host, ID, error) {
 	entries, err := os.ReadDir(filepath.Join(root, "bridge", txDirName))
 	if os.IsNotExist(err) {
-		return false, nil
+		return Host{}, ID{}, nil
 	}
 	if err != nil {
-		return false, err
+		return Host{}, ID{}, err
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
-			return false, fmt.Errorf("expected a transfer directory for %q", entry.Name())
+			return Host{}, ID{}, fmt.Errorf("expected a transfer directory for %q", entry.Name())
 		}
 		peer, err := ParseHost(entry.Name())
 		if err != nil {
-			return false, err
+			return Host{}, ID{}, err
 		}
 		pending, err := ListTxMetadataForInspection(root, peer)
-		if err != nil || len(pending) != 0 {
-			return len(pending) != 0, err
+		if err != nil {
+			return Host{}, ID{}, err
+		}
+		if len(pending) != 0 {
+			return peer, pending[0].ID, nil
 		}
 	}
-	return false, nil
+	return Host{}, ID{}, nil
 }
 
 // ListTxMetadataForInspection takes one compact snapshot of pending evidence.

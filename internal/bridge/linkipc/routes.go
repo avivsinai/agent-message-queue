@@ -25,6 +25,7 @@ const (
 type Routes struct {
 	Version   int                 `json:"version"`
 	Listen    []string            `json:"listen,omitempty"`
+	Share     []string            `json:"share,omitempty"` // Last confirmed public addresses for setup only.
 	Relay     *RelayRoute         `json:"relay,omitempty"`
 	RelayOnly bool                `json:"relay_only,omitempty"`
 	Direct    map[string][]string `json:"direct,omitempty"`
@@ -59,6 +60,14 @@ func (f Routes) Validate() error {
 		_, err := ListenEndpoint(text)
 		if err != nil {
 			return err
+		}
+	}
+	if len(f.Share) > MaxDirect {
+		return fmt.Errorf("at most %d addresses to share", MaxDirect)
+	}
+	for _, addr := range f.Share {
+		if _, _, err := SplitHostPort(addr); err != nil {
+			return fmt.Errorf("share: %w", err)
 		}
 	}
 	for text, addrs := range f.Direct {

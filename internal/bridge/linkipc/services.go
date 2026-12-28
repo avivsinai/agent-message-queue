@@ -6,23 +6,38 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 )
 
 // Bindings lists the locally authorized routes for service in peer order.
 // The returned values do not grant a live stream. Use Outbound for that.
 func (t *Table) Bindings(service Service) []Binding {
 	var result []Binding
-	for _, peer := range t.peers {
-		if b, ok := t.inbound[inboundKey{service, peer}]; ok {
+	for _, b := range t.outbound {
+		if b.Service == service {
 			result = append(result, b)
 		}
 	}
+	slices.SortFunc(result, func(a, b Binding) int {
+		if a.Peer == b.Peer {
+			return strings.Compare(a.Root, b.Root)
+		}
+		return strings.Compare(a.Peer, b.Peer)
+	})
 	return result
 }
 
 // ErrBindingConflict requires an explicit unlink before a different
 // identity or scope can replace an entry at this path.
 var ErrBindingConflict = errors.New("different root identity, key, pairing or scope")
+
+// PeerConflict names the host already using a proposed transport key.
+// Malformed saved entries are still reported by their file position.
+type PeerConflict struct{ Host string }
+
+func (e *PeerConflict) Error() string {
+	return fmt.Sprintf("the transport key is already linked to %s", e.Host)
+}
 
 // EditServices reads the private map and returns the validated replacement
 // for one host. The caller owns the map lock through atomic replacement.
@@ -44,7 +59,19 @@ func EditServices(b Binding, enable bool) (name string, body []byte, err error) 
 			return "", nil, err
 		}
 	}
-	pos := slices.IndexFunc(file.Pairs, func(p pairEntry) bool { return p.Host == b.Host })
+	if enable {
+		for _, p := range file.Pairs {
+			if p.Root == b.Root && p.Peer == b.Peer && p.Host != b.Host {
+				return "", nil, &PeerConflict{Host: p.Host}
+			}
+		}
+	}
+	pos := slices.IndexFunc(file.Pairs, func(p pairEntry) bool { return p.Root == b.Root && p.Host == b.Host })
+	if pos < 0 {
+		// A move can leave only the old path. Never take a binding from
+		// another physical queue just because it uses the same alias.
+		pos = slices.IndexFunc(file.Pairs, func(p pairEntry) bool { return p.RootID == b.RootID && p.Host == b.Host })
+	}
 	if pos < 0 {
 		if !enable {
 			return "", nil, nil
@@ -56,7 +83,7 @@ func EditServices(b Binding, enable bool) (name string, body []byte, err error) 
 	if p.Root != b.Root {
 		// A move preserves the physical identity. Only explicit unlink
 		// can retire the old path, and only once that path is gone.
-		if _, err := os.Lstat(p.Root); !errors.Is(err, os.ErrNotExist) || p.RootID != b.RootID {
+		if _, err := os.Lstat(p.Root); !errors.Is(err, os.ErrNotExist) {
 			return "", nil, fmt.Errorf("link to %s belongs to a different root %q; remove the link in that queue first", b.Host, p.Root)
 		}
 		if enable {

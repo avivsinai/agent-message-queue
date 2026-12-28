@@ -27,7 +27,9 @@ import (
 
 const (
 	retryFirst = time.Second
-	retryMost  = time.Minute
+	// An idle receiver cannot be called until it reserves again. Leave
+	// room in the 30-second recovery window for the sender's next try.
+	retryMost = 8 * time.Second
 	// watchEvery is how often the link looks for a wake or a changed route.
 	watchEvery = 5 * time.Second
 )
@@ -199,6 +201,7 @@ func (l *relayLink) run(ctx context.Context) {
 		}
 		l.mu.Unlock()
 		if route == nil {
+			said = ""
 			l.sleep(ctx, watch, time.Hour)
 			continue
 		}

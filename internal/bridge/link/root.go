@@ -39,12 +39,30 @@ func Resolve(raw string) (Root, error) {
 	if err != nil {
 		return Root{}, err
 	}
-	path, err = filepath.EvalSymlinks(path)
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
-		return Root{}, err
+		return Root{}, Root{Path: path}.explainChange(err)
+	}
+	path = filepath.Join(parent, filepath.Base(path))
+	// A replacement symlink hides the name recorded for the old queue.
+	// Diagnose that binding before following the link to another queue.
+	if info, err := os.Lstat(path); err != nil {
+		return Root{}, Root{Path: path}.explainChange(err)
+	} else if info.Mode()&os.ModeSymlink != 0 {
+		table, err := linkipc.ReadBindings()
+		if err != nil {
+			return Root{}, err
+		}
+		if err := (Root{Path: path}).CheckBindings(table); err != nil {
+			return Root{}, err
+		}
+		path, err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return Root{}, err
+		}
 	}
 	if err := route.ValidateSessionRoot(path); err != nil {
-		return Root{}, fmt.Errorf("link requires an initialized queue: %w", err)
+		return Root{}, Root{Path: path}.explainChange(fmt.Errorf("link requires an initialized queue: %w", err))
 	}
 	var walker route.Walker
 	id, err := walker.TreeIdentityToken(path)
@@ -87,12 +105,61 @@ func Resolve(raw string) (Root, error) {
 func (r Root) VerifyRoot() error {
 	actual, err := Resolve(r.Path)
 	if err != nil {
-		return err
+		return fmt.Errorf("link root %q is unavailable: %w", r.Path, err)
 	}
 	if actual != r {
-		return fmt.Errorf("link root or session at %q changed; verify the queue and restart amq-bridge up", r.Path)
+		return actual.explainChange(fmt.Errorf("link root or session at %q changed; verify the queue and restart amq-bridge up", r.Path))
 	}
 	return nil
+}
+
+// On failure consult the current map, not the old courier's snapshot.
+// A replacement queue may already have valid links of its own.
+func (r Root) explainChange(cause error) error {
+	if !errors.Is(cause, os.ErrPermission) {
+		if table, err := linkipc.ReadBindings(); err == nil {
+			if repair := r.CheckBindings(table); repair != nil {
+				return repair
+			}
+		}
+	}
+	return cause
+}
+
+// CheckBindings reports every link left behind by a queue move or
+// replacement. The same physical directory can move with all its peers.
+func (r Root) CheckBindings(table *linkipc.Table) error {
+	var problems []error
+	for _, b := range table.Bindings(linkipc.Mail) {
+		path := b.Root
+		var cause error
+		switch {
+		case b.Root == r.Path && b.RootID != r.ID:
+			cause = fmt.Errorf("the link root at %q was replaced", b.Root)
+			if r.ID == "" {
+				if info, err := os.Lstat(b.Root); err != nil || info.Mode()&os.ModeSymlink == 0 {
+					cause = fmt.Errorf("the link root at %q was moved, deleted or is no longer initialized", b.Root)
+				}
+			}
+		case b.Root != r.Path && b.RootID == r.ID:
+			cause = fmt.Errorf("the link root moved from %q to %q", b.Root, r.Path)
+			// Unlink by physical identity only if the old path is gone
+			// and the same name cannot select a different local link.
+			if old, err := os.Lstat(b.Root); err == nil && old.IsDir() {
+				if current, err := os.Stat(r.Path); err == nil && os.SameFile(old, current) {
+					return fmt.Errorf("this queue is linked as %q. Use --root %s", b.Root, hookfile.ShellQuote(b.Root))
+				}
+			} else if errors.Is(err, os.ErrNotExist) {
+				if _, taken := table.Find(linkipc.Mail, r.Path, b.Host); !taken {
+					path = r.Path
+				}
+			}
+		default:
+			continue
+		}
+		problems = append(problems, unlinkAt(path, b.Host, cause))
+	}
+	return errors.Join(problems...)
 }
 
 // ScopeName joins the local scope and the agreed public project.
@@ -129,16 +196,21 @@ func (r Root) unlinkError(host string, cause error) error {
 	if err := r.VerifyRoot(); err != nil {
 		return err
 	}
-	// The private map accepts a wider alphabet than a bridge host.
-	// Only render a command for a host the operator can actually unlink.
-	if _, err := xferv3.ParseHost(host); err != nil {
-		return err
-	}
 	return unlinkAt(r.Path, host, cause)
 }
 
 func unlinkAt(path, host string, cause error) error {
-	return fmt.Errorf("link to %s: %w; run amq-bridge dial unlink --root %s --peer %s", host, cause, hookfile.ShellQuote(path), host)
+	// The private map accepts a wider alphabet than a bridge host.
+	peer, err := xferv3.ParseHost(host)
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("link to %s: %w; run %s", host, cause, UnlinkCommand(path, peer))
+}
+
+// UnlinkCommand quotes the recorded path for the operator's shell.
+func UnlinkCommand(path string, host xferv3.Host) string {
+	return fmt.Sprintf("amq-bridge dial unlink --root %s --peer %s", hookfile.ShellQuote(path), host)
 }
 
 // Unlink can retire a deleted queue by its exact recorded path. Never
@@ -155,16 +227,20 @@ func Unlink(ctx context.Context, raw string, host xferv3.Host) (string, error) {
 		}
 		return nil
 	}
-	if info, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
-		root, err := Resolve(path)
-		if err != nil {
-			if statErr == nil && (info.Mode().IsRegular() || info.IsDir() && errors.Is(err, os.ErrNotExist)) {
+	if _, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
+		if statErr == nil {
+			// Check the recorded name before following a symlink. Its
+			// target could be a different queue with the same peer.
+			if err := route.ValidateSessionRoot(path); err != nil && !errors.Is(err, os.ErrPermission) {
 				if table, readErr := linkipc.ReadBindings(); readErr == nil {
-					if old, ok := table.Find(linkipc.Mail, b.Host); ok && old.Root == path {
-						return "", fmt.Errorf("%q is not an initialized queue; move the file or directory aside first, then repeat the unlink command: %w", path, err)
+					if _, ok := table.Find(linkipc.Mail, path, b.Host); ok {
+						return "", fmt.Errorf("%q is not an initialized queue; move the file, symlink or directory aside first, then repeat the unlink command: %w", path, err)
 					}
 				}
 			}
+		}
+		root, err := Resolve(path)
+		if err != nil {
 			return "", err
 		}
 		b.Root, b.RootID, verify = root.Path, root.ID, root.VerifyRoot
@@ -215,11 +291,8 @@ func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer str
 	if err != nil {
 		return err
 	}
-	if old, ok := table.Find(linkipc.Mail, b.Host); ok && old.RootID != r.ID {
-		if old.Root != r.Path {
-			return unlinkAt(old.Root, b.Host, fmt.Errorf("already linked in queue %q", old.Root))
-		}
-		return r.unlinkError(b.Host, linkipc.ErrBindingConflict)
+	if err := r.CheckBindings(table); err != nil {
+		return err
 	}
 	local, err := bridge.LoadHostID(r.Path)
 	if err != nil {
@@ -248,9 +321,6 @@ func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer str
 	if missingPeer(err) {
 		return fmt.Errorf("pair with %s first: run amq-bridge peer add --root %s --from-line LINE --confirm-fingerprint FINGERPRINT --allow-in HANDLES: %w", host, hookfile.ShellQuote(r.Path), err)
 	}
-	if errors.Is(err, linkipc.ErrBindingConflict) {
-		return r.unlinkError(b.Host, err)
-	}
 	return err
 }
 
@@ -270,6 +340,28 @@ func (r Root) Enroll(ctx context.Context, b linkipc.Binding, prepare func() ([]b
 	}
 	_, err := edit(ctx, b, true, r.VerifyRoot, prepare)
 	return err
+}
+
+// PlanServices names the conflicting link and a safe removal command.
+// Never suggest unlinking another live project to reuse its scope.
+func PlanServices(b linkipc.Binding, enable bool) (string, []byte, error) {
+	name, body, err := linkipc.EditServices(b, enable)
+	if !enable || err == nil {
+		return name, body, err
+	}
+	if conflict, ok := errors.AsType[*linkipc.PeerConflict](err); ok {
+		err = unlinkAt(b.Root, conflict.Host, fmt.Errorf("%w. Check both host names before replacing this link", err))
+	}
+	if errors.Is(err, linkipc.ErrBindingConflict) {
+		err = unlinkAt(b.Root, b.Host, err)
+	}
+	if conflict, ok := errors.AsType[*linkipc.ScopeConflict](err); ok {
+		old := conflict.Existing
+		if _, statErr := os.Lstat(old.Root); errors.Is(statErr, os.ErrNotExist) {
+			err = unlinkAt(old.Root, old.Host, err)
+		}
+	}
+	return name, body, err
 }
 
 func edit(ctx context.Context, b linkipc.Binding, enable bool, verify func() error, prepare func() ([]byte, error)) (bool, error) {
@@ -294,7 +386,7 @@ func edit(ctx context.Context, b linkipc.Binding, enable bool, verify func() err
 	}
 	var changed bool
 	err = withBindings(ctx, file, verify, func() error {
-		name, body, err := linkipc.EditServices(b, enable)
+		name, body, err := PlanServices(b, enable)
 		if err != nil {
 			return err
 		}

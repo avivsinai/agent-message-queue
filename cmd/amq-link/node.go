@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -58,6 +59,11 @@ func newNode(key crypto.PrivKey, gate connmgr.ConnectionGater, limits rcmgr.Part
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			_ = store.Close()
+		}
+	}()
 	if err := store.AddPrivKey(id, key); err != nil {
 		return nil, err
 	}
@@ -76,6 +82,11 @@ func newNode(key crypto.PrivKey, gate connmgr.ConnectionGater, limits rcmgr.Part
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			_ = manager.Close()
+		}
+	}()
 	bus := eventbus.NewBus()
 	sw, err := swarm.NewSwarm(id, store, bus,
 		swarm.WithConnectionGater(gate),
@@ -86,7 +97,6 @@ func newNode(key crypto.PrivKey, gate connmgr.ConnectionGater, limits rcmgr.Part
 		swarm.WithIPv6BlackHoleSuccessCounter(nil),
 	)
 	if err != nil {
-		_ = manager.Close()
 		return nil, err
 	}
 	defer func() {
@@ -123,7 +133,11 @@ func newNode(key crypto.PrivKey, gate connmgr.ConnectionGater, limits rcmgr.Part
 	return &node{id: id, swarm: sw, host: h, upgrader: up, limits: manager}, nil
 }
 
-func (n *node) Close() error { return n.host.Close() }
+// The blank host closes its swarm. The peer store and the resource
+// manager each run a separate worker owned by the code that opened them.
+func (n *node) Close() error {
+	return errors.Join(n.host.Close(), n.host.Peerstore().Close(), n.limits.Close())
+}
 
 // boundHost gives one relay request a stream that ends with ctx. The circuit
 // client bounds its own requests by a minute only, and it selects the protocol

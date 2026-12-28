@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -325,7 +326,7 @@ func syncStartupDialogMarkerMode(root, handle, binaryPath string, args []string,
 
 func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []string, recorded, managed bool, gate func() error) error {
 	guard := launchDialogGuard(binaryPath)
-	marker, hold, err := decideStartupDialogMarker(binaryPath, args, recorded, guard != "" || managed)
+	marker, hold, err := decideStartupDialogMarker(binaryPath, args, recorded, guard != "" || managed, nil)
 	if err != nil {
 		return err
 	}
@@ -435,6 +436,63 @@ type codexLaunchDecision struct {
 	embeddedOnly bool
 	// guard is "codex" when the Codex dialog guard is on, else "".
 	guard string
+	// resumeChoice is the last resume mode codexEffectiveResumeCwd read,
+	// and resumeSource is where it came from. resumeArgs pins with it.
+	resumeChoice, resumeSource string
+	// wd is the launch directory of a resume or fork, or "" when coop exec
+	// does not pin it.
+	wd string
+}
+
+// Where a resume mode came from, as the coop exec stderr line names it.
+const (
+	codexResumeFromDaemon    = "the Codex daemon"
+	codexResumeFromAppServer = "this seat's own app-server"
+	codexResumeFromCd        = "the -C/--cd option"
+	codexResumeFromNothing   = "no backend (none could be asked)"
+)
+
+// decideCodexResumeLaunch reads the resume mode of a Codex launch and, when
+// decide is set, decides its startup marker and backend. The mode is asked
+// of the daemon for a selected thread, else of the seat's own app-server.
+func decideCodexResumeLaunch(binaryPath string, args, env []string, wd string, named coopNamedChoice, decide bool) (codexLaunchDecision, error) {
+	choice, source, at := "unknown", codexResumeFromNothing, codexResumeOrForkAt(args)
+	if at >= 0 {
+		_, selected, unresolved := codexResumeSelection(args)
+		choice, source = codexEffectiveResumeCwd(binaryPath, args, wd, selected && !unresolved)
+	}
+	decision := codexLaunchDecision{resumeChoice: choice, resumeSource: source}
+	if decide {
+		var err error
+		if decision, err = decideCodexLaunch(binaryPath, args, env, wd, named, choice, source); err != nil {
+			return codexLaunchDecision{}, err
+		}
+	}
+	if at >= 0 {
+		decision.wd = wd
+	}
+	return decision, nil
+}
+
+// resumeArgs pins a Codex resume or fork with the resume mode its backend
+// read, and says on stderr which backend read it and whether it pinned.
+func (d codexLaunchDecision) resumeArgs(binaryPath string, args []string, recorded bool) []string {
+	if d.wd == "" {
+		return args
+	}
+	pinned := pinCodexResumeLaunchDir(binaryPath, args, d.wd, recorded, d.resumeChoice)
+	// The line names the pin, not the directory: such lines get pasted
+	// into issues.
+	result := "no pin"
+	switch {
+	case len(pinned) == len(args):
+	case recorded:
+		result = "pinned -C (launch directory)"
+	default:
+		result = `pinned -c tui.resume_cwd="current"`
+	}
+	_ = writeStderr("codex resume: tui.resume_cwd from %s is %s; %s\n", d.resumeSource, cmp.Or(d.resumeChoice, "unset"), result)
+	return pinned
 }
 
 // decideCodexLaunch decides a Codex seat's startup marker before naming and
@@ -445,8 +503,8 @@ type codexLaunchDecision struct {
 // children run the dialog hook (startupPromptOfLaunch). A seat stays on the
 // daemon only when no screen can show. Without the Codex dialog guard the
 // seat stays on the daemon and gets no marker.
-func decideCodexLaunch(binaryPath string, args, env []string, wd string, named coopNamedChoice, resumeChoice string) (codexLaunchDecision, error) {
-	decision := codexLaunchDecision{guard: launchDialogGuard(binaryPath)}
+func decideCodexLaunch(binaryPath string, args, env []string, wd string, named coopNamedChoice, resumeChoice, resumeSource string) (codexLaunchDecision, error) {
+	decision := codexLaunchDecision{guard: launchDialogGuard(binaryPath), resumeChoice: resumeChoice, resumeSource: resumeSource}
 	var err error
 	if decision.guard == "" {
 		decision.decided = true
@@ -458,7 +516,7 @@ func decideCodexLaunch(binaryPath string, args, env []string, wd string, named c
 		named.enabled && facts.Naming == harness.NamingTUI && !agentArgsPreventAutoName(facts, args)
 	if daemonCandidate {
 		daemonArgs := pinCodexResumeLaunchDir(binaryPath, args, wd, true, resumeChoice)
-		if decision.marker, decision.hold, err = decideStartupDialogMarker(binaryPath, daemonArgs, true, true); err != nil {
+		if decision.marker, decision.hold, err = decideStartupDialogMarker(binaryPath, daemonArgs, true, true, codexPinnedChoice(args, daemonArgs, resumeChoice)); err != nil {
 			return codexLaunchDecision{}, err
 		}
 		if !decision.hold {
@@ -466,8 +524,20 @@ func decideCodexLaunch(binaryPath string, args, env []string, wd string, named c
 			return decision, nil
 		}
 	}
-	embeddedArgs := pinCodexShellIdentity(binaryPath, pinCodexResumeLaunchDir(binaryPath, args, wd, false, resumeChoice), env, false)
-	if decision.marker, decision.hold, err = decideStartupDialogMarker(binaryPath, embeddedArgs, false, true); err != nil {
+	if codexResumeOrForkAt(args) >= 0 && resumeSource != codexResumeFromAppServer {
+		// This seat now runs its own app-server, so ask it unless it
+		// already answered. The daemon may have answered, or no backend
+		// could be asked (no feature list or login status). This path sets
+		// embeddedOnly for any daemon candidate, so a seat on the daemon
+		// never gets this answer.
+		decision.resumeChoice, decision.resumeSource = codexEffectiveResumeCwd(binaryPath, args, wd, false)
+	}
+	pinned := pinCodexResumeLaunchDir(binaryPath, args, wd, false, decision.resumeChoice)
+	embeddedArgs := pinCodexShellIdentity(binaryPath, pinned, env, false)
+	// SHORTCUT: the full probe in startupDialogMarkerFor starts the
+	// app-server once more after the resume read. Reuse the resume read's
+	// probe if those starts slow launches.
+	if decision.marker, decision.hold, err = decideStartupDialogMarker(binaryPath, embeddedArgs, false, true, codexPinnedChoice(args, pinned, decision.resumeChoice)); err != nil {
 		return codexLaunchDecision{}, err
 	}
 	if decision.hold {
@@ -481,10 +551,26 @@ func decideCodexLaunch(binaryPath string, args, env []string, wd string, named c
 	return decision, nil
 }
 
+// codexPinnedChoice is the resume mode of pinned, which is args with the
+// resume pin for choice, if any, or nil when it must be read again. The pin
+// makes the mode "current" unless a later -c sets the whole tui table:
+// Codex applies -c values in order, and that table replaces the pin.
+func codexPinnedChoice(args, pinned []string, choice string) *string {
+	if len(pinned) > len(args) {
+		for _, v := range codexConfigOverrides(args) {
+			if key, _, _ := strings.Cut(v, "="); strings.TrimSpace(key) == "tui" {
+				return nil // the table replaces the pin: read the mode again
+			}
+		}
+		choice = "current"
+	}
+	return &choice
+}
+
 // decideStartupDialogMarker is the Startup marker decision of
 // syncStartupDialogMarker, without publishing it. Only a launch whose
 // dialog guard is on gets a marker: its hook is what releases it.
-func decideStartupDialogMarker(binaryPath string, args []string, recorded, guarded bool) (wakeDialogMarker, bool, error) {
+func decideStartupDialogMarker(binaryPath string, args []string, recorded, guarded bool, resumeChoice *string) (wakeDialogMarker, bool, error) {
 	if !guarded {
 		return wakeDialogMarker{}, false, nil
 	}
@@ -492,7 +578,7 @@ func decideStartupDialogMarker(binaryPath string, args []string, recorded, guard
 	if err != nil {
 		return wakeDialogMarker{}, false, err
 	}
-	marker, hold := startupDialogMarkerFor(binaryPath, args, wd, recorded)
+	marker, hold := startupDialogMarkerFor(binaryPath, args, wd, recorded, resumeChoice)
 	if hold && marker.Harness == launch.CodexProvider {
 		// coop exec execs Codex in this process, so its pid and start time
 		// name the launch whose prompt hook may release the marker.
@@ -589,8 +675,10 @@ func syncStartupDialogMarkerState(root, handle string, marker wakeDialogMarker, 
 }
 
 // startupDialogMarkerFor returns the Startup marker a harness started as
-// binaryPath with args in wd needs, and whether it needs one.
-func startupDialogMarkerFor(binaryPath string, args []string, wd string, recorded bool) (wakeDialogMarker, bool) {
+// binaryPath with args in wd needs, and whether it needs one. resumeChoice
+// is the resume mode already read for a Codex resume or fork, or nil to
+// read it here.
+func startupDialogMarkerFor(binaryPath string, args []string, wd string, recorded bool, resumeChoice *string) (wakeDialogMarker, bool) {
 	harness, dir, trust := startupTrustDialog(binaryPath, args, wd)
 	if harness != launch.CodexProvider {
 		return startupDialogMarkerDecision(harness, dir, trust, true)
@@ -599,7 +687,14 @@ func startupDialogMarkerFor(binaryPath string, args []string, wd string, recorde
 	// resume in the thread's own directory ("session") has none, a mode AMQ
 	// cannot read may still ask which directory to use, and arguments AMQ
 	// cannot parse may be a resume or fork.
-	if at, known := codexResumeOrFork(args); !known || at >= 0 && codexEffectiveResumeCwd(binaryPath, args, wd, recorded) != "current" {
+	at, known := codexResumeOrFork(args)
+	choice := "current"
+	if known && at >= 0 && resumeChoice != nil {
+		choice = *resumeChoice
+	} else if known && at >= 0 {
+		choice, _ = codexEffectiveResumeCwd(binaryPath, args, wd, recorded)
+	}
+	if !known || choice != "current" {
 		return wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness, Cwd: dir, Kind: wakeStartupKindResumeDir}, true
 	}
 	installed, known := codexInstalledVersion(binaryPath)
@@ -673,26 +768,29 @@ func pinCodexResumeLaunchDir(binaryPath string, args []string, wd string, record
 // applies in order, the last one winning (config/src/overrides.rs:9-13 and
 // 31-65 at rust-v0.164.0), and merges system, user and trusted project
 // layers. A probe that cannot run or answer, as for a --profile seat,
-// gives "unknown".
-func codexEffectiveResumeCwd(binaryPath string, args []string, wd string, recorded bool) string {
+// gives "unknown". source is the codexResumeFrom value for the answer.
+func codexEffectiveResumeCwd(binaryPath string, args []string, wd string, recorded bool) (choice, source string) {
 	if codexArgsHaveCd(args) {
-		return "current"
+		return "current", codexResumeFromCd
 	}
 	physical, ok := codexPhysicalLaunchDir(args, wd)
 	if !ok {
-		return "unknown"
+		return "unknown", codexResumeFromNothing
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), codexHooksProbeTimeout)
 	defer cancel()
 	plan, ok := planCodexStartupProbe(ctx, binaryPath, args, wd, physical, recorded)
 	if !ok {
-		return "unknown"
+		return "unknown", codexResumeFromNothing
 	}
-	probe := runCodexStartupProbe(ctx, plan)
-	if !probe.configRead {
-		return "unknown"
+	source = codexResumeFromAppServer
+	if plan.Daemon {
+		source = codexResumeFromDaemon
 	}
-	return probe.resumeCwd
+	if probe := runCodexStartupProbe(ctx, plan); probe.configRead {
+		return probe.resumeCwd, source
+	}
+	return "unknown", source
 }
 
 // codexArgsHaveCd reports a -C/--cd before the prompt, which makes Codex's

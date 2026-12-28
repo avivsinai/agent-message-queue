@@ -84,7 +84,7 @@ func runLink(args []string) error {
 	if err := peer.apply(); err != nil {
 		return err
 	}
-	fmt.Printf("\nLinked %s to %s. Run each command in its own terminal.\namq-link up\namq-bridge up --root %s --link\n", choices.host, peer.binding.Host, shellQuoteDialArg(path))
+	fmt.Printf("\nLinked %s to %s. Start the companion if it is not running yet.\namq-link up\nRun the courier in a separate terminal.\namq-bridge up --root %s --link\n", choices.host, peer.binding.Host, shellQuoteDialArg(path))
 	return nil
 }
 
@@ -190,8 +190,8 @@ func askChoices(l setupLocal) (setupChoices, error) {
 		if err != nil {
 			return c, err
 		}
-	} else if l.owed {
-		fmt.Printf("Keeping host %s because outgoing mail still uses this name. Deliver that mail before changing the name.\n", c.host)
+	} else if l.owedPeer.String() != "" {
+		fmt.Printf("Keeping host %s. Deliver the waiting mail to %s before changing the name. If that peer is gone, you can discard the transfer. %s\n", c.host, l.owedPeer, l.discardAdvice())
 	} else {
 		fmt.Printf("Using host %s.\n", c.host)
 	}
@@ -269,7 +269,11 @@ func (c *setupChoices) askNetwork(l setupLocal) error {
 		c.ca = string(raw)
 	}
 	if len(c.routes.Listen) > 0 {
-		raw, err := askSetup("Addresses to share (host:port, comma separated)", strings.Join(c.routes.Listen, ","))
+		addresses := c.routes.Share
+		if len(addresses) == 0 {
+			addresses = c.routes.Listen
+		}
+		raw, err := askSetup("Addresses to share (host:port, comma separated)", strings.Join(addresses, ","))
 		if err != nil {
 			return err
 		}
