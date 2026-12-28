@@ -613,3 +613,19 @@ func TestDoctorRootConfigWarnsInAnUnconfiguredGitRepository(t *testing.T) {
 		t.Fatalf("root config check = %#v, root %q; want a warning", check, root)
 	}
 }
+
+// Review finding (agent-message-queue-5tct): with an invalid AM_ME, doctor
+// kept a relative AM_ROOT as typed, so its commands failed in another folder.
+func TestDoctorRootConfigIsAbsoluteForARelativeAMRoot(t *testing.T) {
+	project := isolateSessionProject(t)
+	t.Chdir(project)
+	if err := os.Mkdir(filepath.Join(project, "queue"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envRoot, "queue")
+	t.Setenv(envMe, "Not A Handle")
+	check, root, _ := checkAmqrc()
+	if !filepath.IsAbs(root) || filepath.Base(root) != "queue" || !strings.Contains(check.Message, "queue root="+root+" (from AM_ROOT)") {
+		t.Fatalf("root config check = %#v, root %q; want the absolute root", check, root)
+	}
+}

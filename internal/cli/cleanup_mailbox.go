@@ -98,9 +98,18 @@ func (s mailboxState) refusal() string {
 	return ""
 }
 
+func cleanupMailboxRemedy(root, handle string) wakeRemedyArgv {
+	return newWakeRemedy("amq", "cleanup", "--root", root, "--mailbox", handle)
+}
+
+func dlqRemedy(root, handle, action string) wakeRemedyArgv {
+	return newWakeRemedy("amq", "dlq", action, "--root", root, "--me", handle)
+}
+
+// refusalMessage does not end with a command, because callers add punctuation.
 func (s mailboxState) refusalMessage(handle, root string) string {
 	// drain and dlq purge never touch tmp; only the tmp sweep does.
-	tmpSweep := fmt.Sprintf("wait for the write to finish, or remove stale tmp files with 'amq cleanup --tmp-older-than <duration> --root %s'", root)
+	tmpSweep := fmt.Sprintf("wait for the write to finish, or run %s to remove tmp files older than one hour", newWakeRemedy("amq", "cleanup", "--root", root, "--tmp-older-than", "1h"))
 	switch s.refusal() {
 	case mailboxRefusalMail:
 		if s.Inbox.New == 0 {
@@ -115,8 +124,8 @@ func (s mailboxState) refusalMessage(handle, root string) string {
 			return fmt.Sprintf("mailbox %s holds an unfinished dead-letter write (dlq tmp=%d); %s", handle, s.DLQ.Tmp, tmpSweep)
 		}
 		return fmt.Sprintf(
-			"mailbox %s holds dead letters (dlq tmp=%d new=%d cur=%d); inspect them with 'amq dlq list --me %s --root %s', then retry or run 'amq dlq purge --me %s --root %s' before removal",
-			handle, s.DLQ.Tmp, s.DLQ.New, s.DLQ.Cur, handle, root, handle, root,
+			"mailbox %s holds dead letters (dlq tmp=%d new=%d cur=%d); run %s to inspect them, then retry them or run %s before removal",
+			handle, s.DLQ.Tmp, s.DLQ.New, s.DLQ.Cur, dlqRemedy(root, handle, "list"), dlqRemedy(root, handle, "purge"),
 		)
 	case mailboxRefusalReferenced:
 		return fmt.Sprintf("mailbox %s holds %d picture(s) named by unread, open, or dead-letter mail under %s; drain or purge that mail, or answer the open question, before removal", handle, s.ReferencedFiles, root)
@@ -127,8 +136,8 @@ func (s mailboxState) refusalMessage(handle, root string) string {
 		)
 	case mailboxRefusalWake:
 		return fmt.Sprintf(
-			"mailbox %s has a %s wake lock; stop the wake (see 'amq wake check --me %s --root %s') before removal",
-			handle, s.Wake.Status, handle, root,
+			"mailbox %s has a %s wake lock; run %s to see how to stop the wake before removal",
+			handle, s.Wake.Status, wakeInspectRemedy(root, handle),
 		)
 	}
 	return ""
@@ -298,8 +307,8 @@ func (c *mailboxCleanup) refuseLiveBlocked(s *mailboxSurvey) error {
 	if len(s.dirty) > 0 {
 		c.report.Preserved = s.removing.DisplayPath(s.dirty[0].name)
 		message += fmt.Sprintf(
-			"; an interrupted removal also preserved %s: clear the block above, then run 'amq cleanup --mailbox %s --root %s' again",
-			c.report.Preserved, c.handle, c.report.Root,
+			"; an interrupted removal also preserved %s: clear the block above, then run %s again",
+			c.report.Preserved, cleanupMailboxRemedy(c.report.Root, c.handle),
 		)
 	}
 	return c.refuse(s.live.refusal(), "%s", message)
@@ -401,8 +410,8 @@ func (c *mailboxCleanup) removeLive(removing *fsq.DeliveryRoot, original os.File
 	}
 	if restoreErr := c.root.RenameNoReplace(stagingPath, agentPath); restoreErr != nil {
 		c.report.Preserved = removing.DisplayPath(staging)
-		return c.refuse(mailboxRefusalPreserved, "%v; could not restore %s (%v), preserved at %s; run cleanup --mailbox %s again to restore it",
-			cause, c.report.Path, restoreErr, c.report.Preserved, c.handle)
+		return c.refuse(mailboxRefusalPreserved, "%v; could not restore %s (%v), preserved at %s; run %s again to restore it",
+			cause, c.report.Path, restoreErr, c.report.Preserved, cleanupMailboxRemedy(c.report.Root, c.handle))
 	}
 	if err != nil {
 		return c.refuseUnsafe(err)
@@ -699,8 +708,8 @@ func checkMailboxRemovalHints(root string) []opsHint {
 		message := fmt.Sprintf("%s is not a tree that cleanup --mailbox made; inspect it", path)
 		if handle, ok := fsq.ParseMailboxRemovalName(entry.Name()); ok {
 			message = fmt.Sprintf(
-				"Interrupted mailbox removal for %s left %s; run 'amq cleanup --mailbox %s --root %s' to remove it, or to restore it to agents/%s when it holds mail",
-				handle, path, handle, root, handle,
+				"Interrupted mailbox removal for %s left %s; run %s to remove it, or to restore it to agents/%s when it holds mail",
+				handle, path, cleanupMailboxRemedy(root, handle), handle,
 			)
 		}
 		hints = append(hints, opsHint{Code: "mailbox_removal_left", Status: "warn", Message: message})

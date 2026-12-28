@@ -69,6 +69,8 @@ func runDoctor(args []string) error {
 	usage := usageWithFlags(fs, "amq doctor [options]",
 		"Verify AMQ installation and configuration.",
 		"",
+		"To prove a move between two computers with a disposable project, run: amq-zap demo USER@HOST",
+		"",
 		"Checks:",
 		"  - Binary location",
 		"  - .amqrc configuration",
@@ -377,7 +379,6 @@ func runDoctor(args []string) error {
 	if err := writeStdoutLine("Remote control from Buzz: run `amq-remote doctor` to check its hooks, machine agent, channels and wakes."); err != nil {
 		return err
 	}
-
 	// Pretty-print ops if present
 	if result.Ops != nil {
 		if err := writeStdoutLine(""); err != nil {
@@ -667,9 +668,10 @@ func checkAmqrc() (doctorCheck, string, rootSource) {
 	if err != nil {
 		// If AM_ROOT is set, use it directly (session already resolved)
 		if envVal := os.Getenv(envRoot); envVal != "" {
+			root := absPath(resolveRoot(envVal))
 			check.Status = "ok"
-			check.Message = fmt.Sprintf("queue root=%s (from AM_ROOT)", envVal)
-			return check, envVal, ""
+			check.Message = fmt.Sprintf("queue root=%s (from AM_ROOT)", root)
+			return check, root, ""
 		}
 		check.Status = "error"
 		if strings.HasPrefix(err.Error(), noRootConfiguredPrefix) || strings.HasPrefix(err.Error(), noEligibleRootInGitPrefix) {
