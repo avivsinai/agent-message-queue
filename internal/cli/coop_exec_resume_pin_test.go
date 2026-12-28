@@ -153,7 +153,7 @@ func TestCodexResumeLineNamesWhereTheModeCameFrom(t *testing.T) {
 		name, features, line string
 		cd                   bool
 	}{
-		{"daemon feature off", codexDaemonOffFeatures, "from this seat's own app-server is unset; pinned -C ", false},
+		{"daemon feature off", codexDaemonOffFeatures, "from this seat's own app-server is unset; pinned -C (launch directory)", false},
 		{"-C in the arguments", codexDaemonOnFeatures, "from the -C/--cd option is current; no pin", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -170,6 +170,11 @@ func TestCodexResumeLineNamesWhereTheModeCameFrom(t *testing.T) {
 			}
 			if line := "codex resume: tui.resume_cwd " + tc.line; !strings.Contains(stderr, line) {
 				t.Fatalf("stderr = %q, want %q", stderr, line)
+			}
+			// Review finding: PR 3027 review found that the line printed the
+			// full launch directory, and such lines get pasted into issues.
+			if strings.Contains(stderr, launchDir) {
+				t.Fatalf("stderr = %q names the launch directory", stderr)
 			}
 		})
 	}
@@ -190,4 +195,95 @@ func TestCodexFreshNamedLaunchPrintsNoResumeLine(t *testing.T) {
 	if err != nil || !slices.Equal(final, named) || stderr != "" {
 		t.Fatalf("err %v, args %q, stderr %q; want the named args and no resume line", err, final, stderr)
 	}
+}
+
+// Review finding: PR 3027 review found a lost hold. With resume options
+// AMQ cannot read (an attached -C, -p or -i), the seat's own app-server was
+// asked anyway: it ignored them, read the mode as unset, and the pin
+// cleared the resume directory hold. Codex then opened in an untrusted
+// directory with no hold. Neither backend can be asked for such options.
+func TestCodexResumeWithOptionsAMQCannotReadKeepsTheHold(t *testing.T) {
+	for _, tc := range []struct{ name, features string }{
+		{"attached -C to an untrusted directory", codexDaemonOnFeatures},
+		{"attached -p", codexDaemonOnFeatures},
+		{"-i with the daemon feature off", codexDaemonOffFeatures},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, config, launchDir, _ := newCodexProperModeHarness(t)
+			bin := fakeResumeCodexForTest(t, config, launchDir, tc.features)
+			option := map[string][]string{
+				"attached -C to an untrusted directory": {"-C" + t.TempDir()},
+				"attached -p":                           {"-pwork"},
+				"-i with the daemon feature off":        {"-i", "a.png"},
+			}[tc.name]
+			args := append([]string{"resume", resumePinThread}, option...)
+			decision, final, stderr := resumeLaunchForTest(t, bin, args, launchDir)
+			if !decision.hold || decision.marker.Kind != wakeStartupKindResumeDir || !slices.Equal(final, args) {
+				t.Fatalf("decision = %+v, args %q; want the resume directory hold and the args as given", decision, final)
+			}
+			if !strings.Contains(stderr, "codex resume: tui.resume_cwd from no backend (none could be asked) is unknown; no pin") {
+				t.Fatalf("stderr = %q", stderr)
+			}
+		})
+	}
+}
+
+// countAppServerStartsForTest wraps the fake codex bin so that each
+// app-server start is counted, and so that the app-server exits without an
+// answer when answers is false. It returns the wrapper and the count.
+func countAppServerStartsForTest(t *testing.T, bin string, answers bool) (string, func() int) {
+	t.Helper()
+	log := filepath.Join(t.TempDir(), "starts")
+	fail := ""
+	if !answers {
+		fail = "; exit 1"
+	}
+	script := "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = app-server ]; then echo start >> '" + log + "'" + fail + "; fi; done\nexec '" + bin + "' \"$@\"\n"
+	wrapper := filepath.Join(t.TempDir(), "codex")
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return wrapper, func() int {
+		raw, err := os.ReadFile(log)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return strings.Count(string(raw), "start")
+	}
+}
+
+// checkAppServerStarts runs a guarded launch with args and checks its hold
+// and how many app-servers it starts. answers is whether each app-server
+// answers. Each start can wait up to its time limit, so a launch starts no
+// more of them than it needs.
+func checkAppServerStarts(t *testing.T, args []string, answers, hold bool, want int) {
+	t.Helper()
+	_, config, launchDir, _ := newCodexProperModeHarness(t)
+	bin, starts := countAppServerStartsForTest(t, fakeResumeCodexForTest(t, config, launchDir, codexDaemonOnFeatures), answers)
+	decision, _, _ := resumeLaunchForTest(t, bin, args, launchDir)
+	if got := starts(); decision.hold != hold || got != want {
+		t.Fatalf("decision = %+v, app-server starts %d; want hold %v and %d starts", decision, got, hold, want)
+	}
+}
+
+// Review finding: PR 3027 review found that a fresh launch started one more
+// app-server: its resume mode was "from no backend", so its own app-server
+// was asked for it. A fresh guarded launch starts one, for its trust and
+// hooks probe.
+func TestCodexFreshGuardedLaunchStartsOneAppServer(t *testing.T) {
+	checkAppServerStarts(t, []string{"--yolo"}, true, false, 1)
+}
+
+// Review finding: PR 3027 review found that the startup check read the
+// resume mode again after it was known, a second wait when the app-server
+// does not answer. A resume starts its own app-server once for the mode,
+// and once more for the probe after the pin only when the mode was read.
+// An unknown mode goes straight to the hold.
+func TestCodexGuardedResumeReadsItsModeOnce(t *testing.T) {
+	t.Run("its own app-server answers", func(t *testing.T) {
+		checkAppServerStarts(t, []string{"resume", resumePinThread}, true, false, 2)
+	})
+	t.Run("its own app-server does not answer", func(t *testing.T) {
+		checkAppServerStarts(t, []string{"resume", resumePinThread}, false, true, 1)
+	})
 }

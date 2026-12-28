@@ -22,7 +22,7 @@ func TestCoopExecRunsTheResumeWithItsBackendsPin(t *testing.T) {
 		// pinned is whether the command line gets -C <launch directory>.
 		pinned bool
 	}{
-		{"daemon feature off", codexDaemonOffFeatures, "from this seat's own app-server is unset; pinned -C ", true},
+		{"daemon feature off", codexDaemonOffFeatures, "from this seat's own app-server is unset; pinned -C (launch directory)", true},
 		{"daemon with no answer", codexDaemonOnFeatures, "from the Codex daemon is unknown; no pin", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
