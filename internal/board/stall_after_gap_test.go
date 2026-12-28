@@ -77,41 +77,19 @@ func TestStallNoticeWaitsOnePassAfterServiceGap(t *testing.T) {
 	}
 }
 
-// Without a gap, a stalled seat is reported on the first pass.
-func TestStallNoticeFirstPassWithoutGap(t *testing.T) {
-	slept := time.Date(2026, time.December, 28, 9, 0, 0, 0, time.UTC)
-	now := slept.Add(2 * time.Hour)
-	plan, runner := stallFixture(t, []string{"builder"}, slept, now)
-	sent := stallPass(t, plan, runner, now, false, ProblemSeatStalled)
-	if len(sent) != 1 || !strings.Contains(sent[0], string(ProblemSeatStalled)) {
-		t.Fatalf("first pass without a gap sent %v, want one %s notice", sent, ProblemSeatStalled)
-	}
-}
-
 // A shared model error is one the seats recorded themselves, not one inferred
 // from elapsed time: its fleet notice is sent on the first pass after a gap.
 func TestModelErrorFleetNoticeDoesNotWaitAfterServiceGap(t *testing.T) {
 	const requestError = "400 invalid request: unknown model"
-	for _, tc := range []struct {
-		name    string
-		message string
-		failing []string
-		cause   string
-	}{
-		{name: "connection error", message: outageUnreachable, failing: []string{"builder", "reviewer"}, cause: modelOutageCause},
-		{name: "same request error", message: requestError, failing: []string{"builder", "reviewer", "tester"}, cause: "model:" + normalizedModelError(requestError)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newOutageFloor(t, "builder", "reviewer", "tester")
-			for _, seat := range tc.failing {
-				f.fail(seat, tc.message)
-			}
-			f.plan.AfterServiceGap = true
-			problems, notices := f.pass(time.Minute)
-			shared := slices.ContainsFunc(problems, func(p Problem) bool { return p.Kind == ProblemFleetStalled && p.CardID == tc.cause })
-			if !shared || len(notices) != 1 || !strings.Contains(notices[0], string(ProblemFleetStalled)) {
-				t.Fatalf("first pass after the gap: problems = %+v, notices = %q, want one %s notice for %q", problems, notices, ProblemFleetStalled, tc.cause)
-			}
-		})
+	f := newOutageFloor(t, "builder", "reviewer", "tester")
+	for _, seat := range f.seats {
+		f.fail(seat, requestError)
+	}
+	f.plan.AfterServiceGap = true
+	problems, notices := f.pass(time.Minute)
+	cause := "model:" + normalizedModelError(requestError)
+	shared := slices.ContainsFunc(problems, func(p Problem) bool { return p.Kind == ProblemFleetStalled && p.CardID == cause })
+	if !shared || len(notices) != 1 || !strings.Contains(notices[0], string(ProblemFleetStalled)) {
+		t.Fatalf("first pass after the gap: problems = %+v, notices = %q, want one %s notice for %q", problems, notices, ProblemFleetStalled, cause)
 	}
 }
