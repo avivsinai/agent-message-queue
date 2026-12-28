@@ -25,9 +25,11 @@ func validTmuxPaneID(pane string) bool {
 	return len(pane) >= 2 && pane[0] == '%' && strings.Trim(pane[1:], "0123456789") == ""
 }
 
-// tmuxOuterTerminalType returns the terminal type of the client attached to
-// the wake's tmux pane, as tmux read it from the terminal's XTVERSION reply
-// (client_termtype). It is empty when no client is attached.
+// tmuxOuterTerminalType returns the terminal type of the client that shows
+// the wake's tmux session, as tmux read it from the terminal's XTVERSION
+// reply (client_termtype). It is empty when the session has no client: tmux
+// would then name a client of another session, and passthrough from this
+// pane reaches no client.
 func tmuxOuterTerminalType(lookup func(string) string) (string, error) {
 	pane := strings.TrimSpace(lookup("TMUX_PANE"))
 	if strings.TrimSpace(lookup("TMUX")) == "" || !validTmuxPaneID(pane) {
@@ -35,7 +37,7 @@ func tmuxOuterTerminalType(lookup func(string) string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), tmuxProbeTimeout)
 	defer cancel()
-	out, err := runTmuxCommand(ctx, "display-message", "-p", "-t", pane, "#{client_termtype}")
+	out, err := runTmuxCommand(ctx, "display-message", "-p", "-t", pane, "#{?session_attached,#{client_termtype},}")
 	return strings.TrimSpace(string(out)), err
 }
 
