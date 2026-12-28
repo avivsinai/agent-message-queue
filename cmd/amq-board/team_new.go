@@ -738,7 +738,9 @@ func teamNewAgentNotice(flags *flag.FlagSet) (string, error) {
 			words = append(words, "--"+f.Name+"="+value)
 		}
 	})
-	return "Agent preview: no trust token. To create this team, the owner runs in " + board.Quote([]string{folder}) + ": " + board.Quote(words), err
+	// The folder is always quoted, so the colon after it is not read as part
+	// of the path.
+	return "Agent preview: no trust token. To create this team, the owner runs in '" + strings.ReplaceAll(folder, "'", `'\''`) + "': " + board.Quote(words), err
 }
 
 // checkTeamNewOwnerText refuses agent text for the command that the owner

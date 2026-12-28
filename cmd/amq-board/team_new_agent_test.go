@@ -90,7 +90,7 @@ func checkTeamNewAgentPreview(t *testing.T, coopSeat bool) {
 	// Review finding: PR 3046 review found that a successful agent preview
 	// started with "owner proof refused", which reads like a failure. It now
 	// says that it is an agent preview and names the folder for the owner.
-	notice := "Agent preview: no trust token. To create this team, the owner runs in " + board.Quote([]string{folder}) + ": "
+	notice := "Agent preview: no trust token. To create this team, the owner runs in '" + folder + "': "
 	calls := teamTestEvidence("calls.ndjson")
 	if err := os.Remove(calls); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
