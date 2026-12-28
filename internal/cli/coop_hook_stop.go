@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 const (
@@ -30,6 +32,11 @@ type coopStopState struct {
 	BlockedIDs  []string `json:"blocked_ids"`
 	NoticedIDs  []string `json:"noticed_ids,omitempty"`
 	ChainBlocks int      `json:"chain_blocks"`
+	// LastTurnEnd is when the guard last let the main agent stop. The owed
+	// reminder counts the messages sent after it as this turn's.
+	LastTurnEnd time.Time `json:"last_turn_end,omitzero"`
+	// RemindedIDs are the open requests the owed reminder already named.
+	RemindedIDs []string `json:"reminded_ids,omitempty"`
 }
 
 // coopStopMessage is the part of an unread message the co-op hooks read.
@@ -96,7 +103,8 @@ func writeCoopPromptFor(w io.Writer, prompt, root, me, session string) {
 
 // writeCoopStop is the co-op Stop guard. It blocks a stop once for unread
 // mail it has not reported, so an agent does not end its turn on mail no
-// doorbell will announce. It writes its state only when the state changes.
+// doorbell will announce. Then it blocks once for each request the main
+// agent read and left without an answer. It writes only a changed state.
 func writeCoopStop(stdin io.Reader, w io.Writer) error {
 	var in struct {
 		StopHookActive bool   `json:"stop_hook_active"`
@@ -121,6 +129,7 @@ func writeCoopStop(stdin io.Reader, w io.Writer) error {
 	if err != nil {
 		return writeCoopHookJSON(w, map[string]string{"systemMessage": fmt.Sprintf("AMQ mailbox unreadable at %s; pending messages may exist.", root)})
 	}
+	inbox := pending
 	statePath := filepath.Join(fsq.AgentBase(root, me), coopStopStateFile)
 	old := readCoopStopState(statePath)
 	// The seat decision is read before the wake baseline, and only when mail
@@ -149,16 +158,17 @@ func writeCoopStop(stdin io.Reader, w io.Writer) error {
 			baseline = &at
 		}
 	}
-	if session == "" {
-		session = "(none)"
-	}
 	// An attended seat never blocks: the person reads the systemMessage and
 	// the model learns of the mail at their next prompt.
 	if attended {
 		return writeCoopStopAttended(w, pending, old, statePath)
 	}
-	next, out := decideCoopStop(pending, baseline, old, in.StopHookActive, "root="+root+" session="+session)
-	if !slices.Equal(next.BlockedIDs, old.BlockedIDs) || next.ChainBlocks != old.ChainBlocks || !slices.Equal(next.NoticedIDs, old.NoticedIDs) {
+	next, out := decideCoopStop(pending, baseline, old, in.StopHookActive, "root="+root+" session="+cmp.Or(session, "(none)"))
+	if out == nil && in.AgentID == "" {
+		next, out = coopStopOwed(root, me, session, inbox, old, next, in.StopHookActive, statePath)
+	}
+	if !slices.Equal(next.BlockedIDs, old.BlockedIDs) || next.ChainBlocks != old.ChainBlocks || !slices.Equal(next.NoticedIDs, old.NoticedIDs) ||
+		!next.LastTurnEnd.Equal(old.LastTurnEnd) || !slices.Equal(next.RemindedIDs, old.RemindedIDs) {
 		_ = writeCoopHookState(statePath, next)
 	}
 	if out == nil {
@@ -209,7 +219,7 @@ func decideCoopStopAttended(pending []coopStopMessage, old coopStopState) coopSt
 		}
 	}
 	slices.Sort(ids)
-	return coopStopState{Schema: 1, NoticedIDs: slices.Compact(ids), BlockedIDs: old.BlockedIDs, ChainBlocks: old.ChainBlocks}
+	return coopStopState{Schema: 1, NoticedIDs: slices.Compact(ids), BlockedIDs: old.BlockedIDs, ChainBlocks: old.ChainBlocks, LastTurnEnd: old.LastTurnEnd, RemindedIDs: old.RemindedIDs}
 }
 
 // freshAttendedIDs is the pending ids the attended Stop guard has not
@@ -254,7 +264,7 @@ func decideCoopStop(pending []coopStopMessage, baseline *time.Time, old coopStop
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
 
-	next := coopStopState{Schema: 1, NoticedIDs: old.NoticedIDs, BlockedIDs: []string{}}
+	next := coopStopState{Schema: 1, NoticedIDs: old.NoticedIDs, BlockedIDs: []string{}, LastTurnEnd: old.LastTurnEnd, RemindedIDs: old.RemindedIDs}
 	// Drained mail leaves the state: keep only ids still pending, so the
 	// state does not grow with every message ever reported (the same filter
 	// decideCoopStopAttended applies on the attended path). The set is every
@@ -302,6 +312,120 @@ func decideCoopStop(pending []coopStopMessage, baseline *time.Time, old coopStop
 			"You have %d pending AMQ message(s), including %d not previously reported. Run amq drain --for-turn before stopping. %s.",
 			len(ids), len(fresh), where)}
 	}
+}
+
+// coopStopOwedBudget bounds the owed scan. Past it, no reminder.
+var coopStopOwedBudget = 500 * time.Millisecond
+
+// coopStopOwedScan reads the obligation history for the owed reminder.
+var coopStopOwedScan = func(root, me, session string, now time.Time) (scan thread.ScanResult, red *thread.Reduction, err error) {
+	err = withCoopHookRoot(root, func(r *fsq.DeliveryRoot) error {
+		scan, red, err = owedReduction(r, me, session, now)
+		return err
+	})
+	return scan, red, err
+}
+
+// coopStopOwed runs at a turn end that the mail guard lets through. It returns
+// the next state and a block for the due requests, or nil. Each failure lets
+// the stop go: no earlier turn end, recovery, a failed or slow scan, an
+// attended seat, a used-up chain budget, or a failed state write.
+func coopStopOwed(root, me, session string, inbox []coopStopMessage, old, next coopStopState, active bool, statePath string) (coopStopState, map[string]string) {
+	now := time.Now().UTC()
+	next.LastTurnEnd = now
+	if old.LastTurnEnd.IsZero() || hookMailInRecovery(root) {
+		return next, nil
+	}
+	// The scan owns its root, so the hook can return without it.
+	var scan thread.ScanResult
+	var red *thread.Reduction
+	done, read := make(chan error, 1), coopStopOwedScan
+	go func() {
+		var err error
+		scan, red, err = read(root, me, session, now)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			return next, nil
+		}
+	case <-time.After(coopStopOwedBudget):
+		return next, nil
+	}
+	var due []*thread.Obligation
+	next.RemindedIDs, due = decideCoopStopOwed(red, scan.Entries, me, session, inbox, old.LastTurnEnd, old.RemindedIDs)
+	chain := 0
+	if active {
+		chain = old.ChainBlocks
+	}
+	if len(due) == 0 || chain >= coopStopBlockLimit || readSeatDoorbell(root, me).ringer == doorbellNone {
+		return next, nil
+	}
+	// The turn goes on, so its start stays.
+	blocked := next
+	blocked.LastTurnEnd, blocked.ChainBlocks = old.LastTurnEnd, chain+1
+	for _, ob := range due {
+		blocked.RemindedIDs = append(blocked.RemindedIDs, ob.Opener.ID)
+	}
+	// A block that cannot be recorded would repeat at every turn end.
+	if writeCoopHookState(statePath, blocked) != nil {
+		return next, nil
+	}
+	return blocked, map[string]string{"decision": "block", "reason": coopStopOwedReason(due, me)}
+}
+
+// decideCoopStopOwed returns the reminded ids me still owes and the due
+// requests: owed by me (as in thread open --owed-by), read, never reminded,
+// and on a thread where me sent nothing since the last turn end and has no
+// open request of its own.
+func decideCoopStopOwed(red *thread.Reduction, entries []thread.Entry, me, session string, inbox []coopStopMessage, since time.Time, reminded []string) ([]string, []*thread.Obligation) {
+	// The threads where me acted this turn or waits on its own request.
+	acted := map[string]bool{}
+	for _, entry := range entries {
+		if entry.RawTime.After(since) && slices.ContainsFunc(entry.Occurrences, func(occ thread.Occurrence) bool {
+			return occ.Dir == fsq.MailboxOutboxSent && occ.Agent == me
+		}) {
+			acted[entry.Thread] = true
+		}
+	}
+	for _, ob := range red.Obligations {
+		if ob.Open() && ob.Requester == (thread.Participant{Session: session, Handle: me}) {
+			acted[ob.Opener.Thread] = true
+		}
+	}
+	was := coopIDSet(reminded)
+	var kept []string
+	var due []*thread.Obligation
+	for _, ob := range red.Obligations {
+		switch id := ob.Opener.ID; {
+		case !owedBy(ob, me, session):
+		case was[id]:
+			kept = append(kept, id)
+		case !acted[ob.Opener.Thread] && !slices.ContainsFunc(inbox, func(msg coopStopMessage) bool { return msg.ID == id }):
+			due = append(due, ob)
+		}
+	}
+	return kept, due
+}
+
+// coopStopOwedReason names up to three due requests, in the reduction's order
+// (oldest first), and the command that lists them all.
+func coopStopOwedReason(due []*thread.Obligation, me string) string {
+	named := make([]string, 0, 3)
+	for _, ob := range due[:min(3, len(due))] {
+		named = append(named, fmt.Sprintf("request %s from %s on thread %s", sanitizeForTTY(ob.Opener.ID), sanitizeForTTY(participantLabel(ob.Requester)), sanitizeForTTY(ob.Opener.Thread)))
+	}
+	id := "<id>"
+	text := fmt.Sprintf("AMQ: you read %d requests and sent nothing on their threads this turn: %s", len(due), strings.Join(named, "; "))
+	if len(due) == 1 {
+		id = sanitizeForTTY(due[0].Opener.ID)
+		text = "AMQ: you read " + named[0] + " and sent nothing on that thread this turn"
+	}
+	if more := len(due) - len(named); more > 0 {
+		text += fmt.Sprintf("; and %d more (amq thread open --owed-by %s)", more, me)
+	}
+	return text + ". Reply with amq reply --id " + id + ", or send one line with --kind status if you still work on it or will not do it. This reminder comes once per request."
 }
 
 // coopIDSet is ids as a set, for a caller that tests many ids against it.
