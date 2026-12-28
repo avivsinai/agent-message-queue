@@ -791,6 +791,12 @@ func wakeDialogMarkerClosedBy(dirfd int, agentDir *wakeAgentDir, raw []byte, in 
 	if decoded && marker.Harness == "cursor" {
 		return cursorDialogCloseMatches(marker, in)
 	}
+	// A marker of another harness, such as a Codex approval or Startup
+	// marker, closes only by that harness's own hooks or an operator's
+	// close with empty input.
+	if decoded && !in.emptyInput && marker.Harness != "" && marker.Harness != launch.ClaudeProvider {
+		return false
+	}
 	return in.ToolUseID == "" || marker.ToolUseID == in.ToolUseID
 }
 

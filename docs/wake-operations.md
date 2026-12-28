@@ -308,8 +308,8 @@ than 10 minutes, dated in the future, unreadable, or behind an agent
 directory that is no longer canonical) holds input only while the AMQ dialog hook of the harness that
 wrote it is installed: Claude Code, Codex (trusted) or Cursor. A Claude
 Code hook marker names no harness; a marker that cannot be read falls back
-to the wake's `--harness`. The wake cannot see the agy relay or the pi
-extension, so an agy or pi marker holds only while it proves an open prompt
+to the wake's `--harness`. No dialog hook is installed for agy or
+pi, so an agy or pi marker holds only while it proves an open prompt
 or turn. Otherwise the wake reads the marker as closed and rings, so no
 non-Startup hold outlasts 10 minutes without an installed hook. A plain agy launch, which
 runs no relay, removes an agy marker an earlier relay left. An open marker
@@ -657,7 +657,9 @@ event as missing only when that release supports it.
   pi, `amq coop exec`) keep the single file `.wake.dialog`. When a Claude
   Code dialog opens over that file, the file becomes the entry
   `legacy.json` in one atomic exchange, so the path is never absent, and
-  it keeps the single-file rules below. A marker the Claude Code dialog hook
+  it keeps the single-file rules below. A Claude Code hook does not remove a
+  single file that Codex, agy or pi wrote, except by a close with empty
+  input. A marker the Claude Code dialog hook
   wrote closes by the rules above whether it is an entry or a single file.
   The directory goes with its last entry. The receiver exits 0 once its
   arguments parse and prints nothing, so it never decides a tool call or a
@@ -961,6 +963,22 @@ and enabled, the guard is off and the seat gets the plain doorbell.
   `SessionEnd`. A tool call's `PostToolUse` does not: Codex gives a prompt
   no call token, and a parallel call that Codex allowed without asking can
   finish with the same tool and input as the call whose prompt still shows.
+  Each event closes only a marker of its own `session_id`. Subagents carry
+  the root thread's `session_id`, so the main thread's `Stop` also closes a
+  subagent's approval. A `SessionStart` from `startup` or `resume` closes the
+  marker of any session, so a new Codex in the seat ends an approval that a
+  crashed one left open. A `clear` reaches the hook and closes only its own
+  session's marker. `compact` and `fork` do not reach it. With empty
+  input, `amq wake dialog --harness codex close` closes an approval marker
+  of any session, and `amq wake dialog close` also closes a Startup marker.
+  The approval marker records its host, the Codex process that ran the
+  hook: Codex starts each hook as `$SHELL -c`, so the host is the parent of
+  the hook's shell. While the doorbell is held, the wake removes the marker
+  once that process is gone, so an approval that a crashed Codex left open
+  ends even when the seat next runs another harness. A seat on the Codex
+  daemon has the daemon as its host, so its marker ends when the daemon
+  exits. To release it sooner, run `amq wake dialog close </dev/null` with
+  the seat's `AM_ROOT` and `AM_ME`.
   A doorbell due mid-turn after an approval waits for the turn's end.
   `Interrupt` and `SessionEnd` have a 1 second timeout, the rest 5 seconds.
 - **Identity.** Codex hooks run in the Codex process environment under the
@@ -1064,7 +1082,9 @@ and gets the plain doorbell.
   idle. agy reports `working` once when a turn starts and again after a
   prompt is answered.
 - **Close.** `done` and `idle` close it, and so does agy's exit. Esc reports
-  `idle`. The doorbell rings once, within 2 seconds of the close. A held
+  `idle`. The marker records the relay process (`amq coop exec`) as its
+  host, so the wake removes a marker that a killed relay left once that
+  process is gone. A Claude Code hook does not remove it. The doorbell rings once, within 2 seconds of the close. A held
   attempt is not an attempt, so the turn spends no budget. A turn hold is
   quiet: it shows no desktop notice and no terminal attention, and the
   `.wake.log` hold line says the harness is busy. A permission or sign-in

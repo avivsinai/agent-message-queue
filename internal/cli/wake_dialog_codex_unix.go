@@ -124,20 +124,35 @@ func adoptCodexHookIdentity(sessionID string) error {
 // so no tool call's close can remove it. It never replaces a Codex Startup
 // marker: a turn of an older daemon session could otherwise swap it for a
 // marker that its own Stop then removes, while this launch's startup screen
-// still shows.
+// still shows. A Codex marker records its host, the Codex process that
+// ran the hook, so the wake releases it once that process is gone.
 func writeTurnDialogMarker(dirfd int, agentDir *wakeAgentDir, in wakeDialogHookInput, harness string) error {
 	turnID := in.TurnID
+	var host *launch.HolderIdentity
 	if harness == "cursor" {
 		turnID = in.GenerationID
+	} else {
+		host = codexHookHost()
 	}
 	raw, err := json.Marshal(wakeDialogMarker{
 		Schema: 1, Event: in.Event, Harness: harness, Tool: in.Tool, TurnID: turnID,
-		SessionID: in.SessionID, OpenedAt: time.Now().UTC().Format(time.RFC3339),
+		SessionID: in.SessionID, OpenedAt: time.Now().UTC().Format(time.RFC3339), Host: host,
 	})
 	if err != nil {
 		return err
 	}
 	return replaceWakeDialogMarkerUnlessAt(dirfd, agentDir, append(raw, '\n'), codexStartupMarkerBytes)
+}
+
+// codexHookHost is the Codex process that ran this hook. Codex starts each
+// hook as $SHELL -c, and the hook command keeps that shell as the parent of
+// amq (it ends in || true), so the host is the second proven ancestor. With
+// no proven second ancestor there is no host, and the marker holds as before.
+func codexHookHost() *launch.HolderIdentity {
+	if ancestors := wakeDialogAncestors(); len(ancestors) > 1 {
+		return &ancestors[1]
+	}
+	return nil
 }
 
 // codexStartupMarkerBytes reports a Codex Startup marker.
@@ -175,7 +190,17 @@ func clearTurnDialogMarker(dirfd int, agentDir *wakeAgentDir, in wakeDialogHookI
 		case marker.Harness == "cursor":
 			return cursorDialogCloseMatches(marker, in)
 		}
-		return true
+		// A turn closes only a Codex marker of its own session: subagents
+		// carry the root's session_id, so the main Stop still closes a
+		// child's approval. A SessionStart from startup or resume closes any
+		// Codex marker, so a new Codex ends an approval a crashed one left
+		// open. Clear, compact and fork start inside a running Codex (/clear,
+		// /fork), so they close only their own session's marker. A close with
+		// empty input is the operator's and closes any turn marker; a Codex
+		// Startup marker needs the close without --harness, or close-startup.
+		return in.emptyInput || marker.Harness == launch.CodexProvider && (marker.SessionID == "" ||
+			marker.SessionID == in.SessionID ||
+			in.Event == "SessionStart" && (in.Source == "" || in.Source == "startup" || in.Source == "resume"))
 	})
 	if err == nil && startupLaunch != nil {
 		publishCodexLaunchThread(in.ownIdentity, in.SessionID, in.AgentID, in.AgentType, startupLaunch)
