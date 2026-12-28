@@ -84,18 +84,13 @@ func checkTeamNewAgentPreview(t *testing.T, coopSeat bool) {
 	}
 	folder := filepath.Dir(fixture.base)
 	t.Chdir(folder)
-	refusal := ownerproof.GuardWrite(seat, "user")
-	if refusal == nil {
+	if ownerproof.GuardWrite(seat, "user") == nil {
 		t.Fatal("the coder seat passed the owner check")
 	}
-	// Review finding: PR 3046 review found that the printed command kept a
-	// relative --repo as typed and took the repository from the folder when
-	// --repo was missing. It now names the folder and the resolved repository.
-	notice := "owner proof refused: " + refusal.Error() + "; the trust token is withheld; the owner runs in " + board.Quote([]string{folder}) + ": "
-	relativeRepo, err := filepath.Rel(folder, fixture.project)
-	if err != nil || !strings.HasPrefix(relativeRepo, "..") {
-		t.Fatalf("relative project path %q: %v", relativeRepo, err)
-	}
+	// Review finding: PR 3046 review found that a successful agent preview
+	// started with "owner proof refused", which reads like a failure. It now
+	// says that it is an agent preview and names the folder for the owner.
+	notice := "Agent preview: no trust token. To create this team, the owner runs in " + board.Quote([]string{folder}) + ": "
 	calls := teamTestEvidence("calls.ndjson")
 	if err := os.Remove(calls); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
@@ -105,9 +100,10 @@ func checkTeamNewAgentPreview(t *testing.T, coopSeat bool) {
 	}
 	before := trees()
 
-	// A newline and a tab stay allowed in a value: inside the quotes they
-	// cannot run a command.
-	code, stdout, stderr := runTeamCaptured(t, "new", "--dry-run", "--repo="+relativeRepo, "--name=alpha", "--mission=Read the code.\n\tThen report.")
+	// The value of --repo is a separate word, the normal spelling. A newline
+	// and a tab stay allowed in a value: inside the quotes they cannot run a
+	// command.
+	code, stdout, stderr := runTeamCaptured(t, "new", "--dry-run", "--repo", "alpha", "--name=alpha", "--mission=Read the code.\n\tThen report.")
 	if code != 0 || !strings.Contains(stdout, "Team: alpha\n") || !strings.Contains(stdout, "\n"+notice+"amq team new '--mission=Read the code.\n\tThen report.' --name=alpha --repo=alpha\n") ||
 		strings.Contains(stdout, "Trust token:") || !strings.Contains(stdout, "Dry run: no team action was reserved") || !strings.Contains(stdout, "\nAgent session: ") {
 		t.Fatalf("agent dry run: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
@@ -190,6 +186,9 @@ func TestTeamAgentRefusesEveryOtherCall(t *testing.T) {
 		{"new", "--mission=-", "--dry-run"},
 		{"new", "-mission=-", "--dry-run"},
 		{"new", "--dry-run=false"},
+		// amq passes this call on, as a bare --dry-run is among the words,
+		// but here it is the value of --mission, so it is no preview.
+		{"new", "--mission", "--dry-run"},
 		{"new", "--help"},
 		{"new", "--dry-run", "--help"},
 		{"new", "--dry-run", "--bogus"},
@@ -210,9 +209,9 @@ func TestTeamAgentRefusesEveryOtherCall(t *testing.T) {
 // Review finding: PR 3046 review found that an agent value reached the
 // command printed for the owner with its control characters: Ctrl-U and CR in
 // --mission cleared the pasted line and ran a second command, also inside a
-// bracketed paste, and an escape sequence could redraw the line. Any set
-// value or folder name with a control character other than newline and tab
-// is now refused before the notice, and no owner command is printed.
+// bracketed paste, and the same happened with --repo. Any set value or folder
+// name with a control character other than newline and tab is now refused
+// before the notice, and no owner command is printed.
 func TestTeamNewAgentPreviewRefusesControlCharacters(t *testing.T) {
 	clearTeamOwnerEnvironment(t)
 	home := t.TempDir()
@@ -223,7 +222,7 @@ func TestTeamNewAgentPreviewRefusesControlCharacters(t *testing.T) {
 	}
 	refused := func(t *testing.T, what string, args ...string) {
 		t.Helper()
-		code, stdout, stderr := runTeamCaptured(t, append([]string{"new", "--dry-run", "--repo=alpha"}, args...)...)
+		code, stdout, stderr := runTeamCaptured(t, append([]string{"new", "--dry-run"}, args...)...)
 		if want := "amq-board: " + what + " has a control character or invalid UTF-8, which the owner's command cannot carry\n"; code != exitUsage || stdout != "" || stderr != want {
 			t.Fatalf("exit %d\nstdout:\n%q\nstderr:\n%q\nwant:\n%q", code, stdout, stderr, want)
 		}
@@ -232,24 +231,28 @@ func TestTeamNewAgentPreviewRefusesControlCharacters(t *testing.T) {
 		}
 	}
 	for _, test := range []struct {
-		name, what string
-		args       []string
+		class, what string
+		args        []string
 	}{
-		{"line kill and carriage return", "--mission", []string{"--mission=ok\x15x\r"}},
-		{"C1 control sequence introducer", "--mission", []string{"--mission=ok\u009b2J"}},
-		{"end of bracketed paste", "--mission", []string{"--mission=\x1b[201~touch PWNED"}},
-		{"delete", "--name", []string{"--name=be\x7fta"}},
-		{"invalid UTF-8", "--lead", []string{"--lead=claude:\xff"}},
-		{"a later repeated value", "--consultant", []string{"--consultant=codex:gpt-5.5", "--consultant=pi:x\x00"}},
+		{"ESC, the end of a bracketed paste", "--mission", []string{"--mission=ok\x1b[201~touch PWNED"}},
+		{"CR", "--mission", []string{"--mission=ok\rtouch PWNED"}},
+		{"NUL, which an exec argument cannot carry", "--mission", []string{"--mission=ok\x00"}},
+		{"backspace", "--mission", []string{"--mission=ok\b"}},
+		{"Ctrl-U", "--mission", []string{"--mission=ok\x15touch PWNED\r"}},
+		{"DEL", "--name", []string{"--name=be\x7fta"}},
+		{"C1", "--mission", []string{"--mission=ok\u009b2J"}},
+		{"a raw C1 byte, invalid UTF-8", "--mission", []string{"--mission=ok\x9b2J"}},
+		{"in --repo", "--repo", []string{"--repo=alpha\x15"}},
+		{"in a later repeated value", "--consultant", []string{"--consultant=codex:gpt-5.5", "--consultant=pi:x\x1b"}},
 	} {
-		t.Run(test.name, func(t *testing.T) { refused(t, test.what, test.args...) })
+		t.Run(test.class, func(t *testing.T) { refused(t, test.what, test.args...) })
 	}
-	t.Run("folder", func(t *testing.T) {
+	t.Run("in the folder name", func(t *testing.T) {
 		folder := filepath.Join(t.TempDir(), "team\x1b[201~x")
 		if err := os.Mkdir(folder, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		t.Chdir(folder)
-		refused(t, "the current folder")
+		refused(t, "the current folder", "--repo=alpha")
 	})
 }

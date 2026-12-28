@@ -109,12 +109,6 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if err != nil {
 		return err
 	}
-	if options.agentNotice != "" {
-		// The notice names this folder for the owner.
-		if err := checkTeamNewOwnerText("the current folder", cwd); err != nil {
-			return err
-		}
-	}
 	cfg, warnings := loadConfig(cwd)
 	if slices.Contains(cfg.RejectedKeys, "team") {
 		return exitcode.ActionRequiredError("board team configuration is invalid; fix team.roots before team new")
@@ -224,13 +218,9 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		}
 	}
 	if options.agentNotice != "" {
-		// The resolved repository and the folder make the command the same
-		// for the owner as for this preview.
-		notice := options.agentNotice + "; the owner runs in " + board.Quote([]string{cwd}) + ": " +
-			board.Quote(append(slices.Clone(options.ownerWords), "--repo="+preview.Request.Repository))
-		preview.TrustToken, preview.PreviewContext, preview.agentNotice = "", "agent_session", notice
+		preview.TrustToken, preview.PreviewContext, preview.agentNotice = "", "agent_session", options.agentNotice
 		if options.plan {
-			fmt.Fprintln(os.Stderr, notice)
+			fmt.Fprintln(os.Stderr, options.agentNotice)
 		}
 	}
 	if options.plan {

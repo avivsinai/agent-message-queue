@@ -42,10 +42,8 @@ type teamNewOptions struct {
 	choices, consultants                                     teamNewChoiceList
 	explicit                                                 map[string]bool
 	// agentNotice is set for a plain preview from an agent session. It names
-	// the owner refusal; the preview adds the folder and the command the owner
-	// runs, built from ownerWords, in place of the token.
+	// the folder and the command the owner runs, in place of the token.
 	agentNotice string
-	ownerWords  []string
 }
 
 type teamNewDetailedPrepareFunc func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error)
@@ -701,13 +699,12 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	options.explicit = map[string]bool{}
 	flags.Visit(func(flag *flag.Flag) { options.explicit[flag.Name] = true })
 	if ownerErr != nil {
-		words, err := teamNewOwnerWords(flags)
+		notice, err := teamNewAgentNotice(flags)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board:", err)
 			return exitcode.GetExitCode(err)
 		}
-		options.agentNotice = "owner proof refused: " + ownerErr.Error() + "; the trust token is withheld"
-		options.ownerWords = words
+		options.agentNotice = notice
 	}
 	if err := runTeamNewPreview(options, stdin, stdout, resolveTeamNewPreviewContext(ownerErr != nil)); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
@@ -716,13 +713,20 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	return 0
 }
 
-// teamNewOwnerWords returns the team new command for the owner: the same
-// flags without --dry-run, --plan and --repo, each as one --NAME=VALUE word.
-// The preview adds the resolved repository. It refuses any set value that
-// the printed command cannot carry; see checkTeamNewOwnerText.
-func teamNewOwnerWords(flags *flag.FlagSet) (words []string, err error) {
-	words = []string{"amq", "team", "new"}
+// teamNewAgentNotice is the line that an agent preview prints in place of the
+// trust token: the folder and the team new command for the owner, with the
+// same flags without --dry-run and --plan, each as one --NAME=VALUE word.
+func teamNewAgentNotice(flags *flag.FlagSet) (string, error) {
+	folder, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	err = checkTeamNewOwnerText("the current folder", folder)
+	words := []string{"amq", "team", "new"}
 	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "dry-run" || f.Name == "plan" {
+			return
+		}
 		values := []string{f.Value.String()}
 		if list, ok := f.Value.(*teamNewChoiceList); ok {
 			values = *list
@@ -731,19 +735,17 @@ func teamNewOwnerWords(flags *flag.FlagSet) (words []string, err error) {
 			if err == nil {
 				err = checkTeamNewOwnerText("--"+f.Name, value)
 			}
-			if f.Name != "dry-run" && f.Name != "plan" && f.Name != "repo" {
-				words = append(words, "--"+f.Name+"="+value)
-			}
+			words = append(words, "--"+f.Name+"="+value)
 		}
 	})
-	return words, err
+	return "Agent preview: no trust token. To create this team, the owner runs in " + board.Quote([]string{folder}) + ": " + board.Quote(words), err
 }
 
-// checkTeamNewOwnerText refuses agent text that the owner's printed command
-// would carry. board.Quote adds only quotes, and a pasted control character
-// other than newline and tab (C0, DEL, C1) can clear the line and submit
-// another command, also inside a bracketed paste. Invalid UTF-8 can hold a
-// raw C1 byte.
+// checkTeamNewOwnerText refuses agent text for the command that the owner
+// pastes. board.Quote adds only quotes, and a pasted control character other
+// than newline and tab (C0, DEL, C1) can clear the line and run another
+// command, also inside a bracketed paste. Invalid UTF-8 can hide a raw C1
+// byte.
 func checkTeamNewOwnerText(what, value string) error {
 	if !utf8.ValidString(value) || strings.ContainsFunc(value, func(r rune) bool { return r != '\n' && r != '\t' && format.IsControl(r) }) {
 		return exitcode.UsageError("%s has a control character or invalid UTF-8, which the owner's command cannot carry", what)

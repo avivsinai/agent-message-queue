@@ -38,11 +38,11 @@ requires `--yes --trust` with the exact preview trust token.
 
 New team is an owner-only confirmed team/session creation flow requiring
 user-owned `team.roots` and an unpinned owner terminal (marked agent sessions
-are refused before any mutation). An agent session may run a plain preview:
-`--dry-run` or `--plan` with every value in `--NAME=VALUE` form. It has no
-trust token and names the folder and the command the owner runs there. A
-value or folder name with a control character is refused. After launch and a
-fresh child-roster check, it sends Mission as `user` once (never re-sent on replay)
+are refused before any mutation). An agent session may run a plain preview
+with `--dry-run` or `--plan`. It has no trust token and names the folder and
+the command the owner runs there. A value or folder name with a control
+character is refused. After launch and a fresh
+child-roster check, it sends Mission as `user` once (never re-sent on replay)
 and records the shared team metadata without Mission. If Apply refuses before
 mutation, or the child roster proves the lead absent, the action closes its
 exact launch generation if one exists, removes only the files it created, and

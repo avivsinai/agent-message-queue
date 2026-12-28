@@ -58,63 +58,36 @@ func TestTeamBoardCompanionVersionMustMatch(t *testing.T) {
 	}
 }
 
-// From an agent session amq passes team new on only when the arguments are
-// surely a plain preview; amq-board parses them again. The test binary has no
-// amq-board next to it, so a call that passes on stops at that check.
-func TestTeamNewAgentSessionPassesOnlyAPlainPreview(t *testing.T) {
+// From an agent session amq passes team new on when a bare --dry-run or
+// --plan is among the arguments; amq-board parses them and runs the owner
+// check again (see TestTeamAgentRefusesEveryOtherCall there). The test binary
+// has no amq-board next to it, so a call that passes on stops at that check.
+func TestTeamNewAgentSessionPassesOnAPreview(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("team new is not supported on Windows")
 	}
 	t.Setenv(envMe, "coder")
 	refusal := ContextMismatchError("team new: %v", guardOwnerProofWrite("", reservedHumanHandle)).Error()
-	const (
-		pass = iota
-		refuse
-		hint
-	)
 	for _, test := range []struct {
-		args    []string
-		outcome int
+		args   []string
+		passes bool
 	}{
-		{[]string{"--dry-run"}, pass},
-		{[]string{"-plan"}, pass},
-		{[]string{"--dry-run", "--repo=alpha", "--name=beta", "--mission=Read the code."}, pass},
-		{[]string{"-plan", "-dry-run", "-consultant=codex", "--launcher=tmux"}, pass},
-		{[]string{}, refuse},
-		{[]string{"--repo=alpha"}, refuse},
-		{[]string{"--dry-run", "--repo", "alpha"}, hint},
-		{[]string{"--dry-run", "stray"}, hint},
-		{[]string{"--dry-run", "a=b"}, hint},
-		{[]string{"--dry-run", "--mission", "--plan"}, hint},
-		{[]string{"--dry-run", "--", "--yes"}, hint},
-		{[]string{"--dry-run", "-"}, hint},
-		{[]string{"--dry-run", "---repo=alpha"}, hint},
-		{[]string{"--dry-run", "--=alpha"}, hint},
-		{[]string{"--dry-run", "--mission=-"}, hint},
-		{[]string{"--dry-run", "-mission=-"}, hint},
-		{[]string{"--dry-run=true"}, hint},
-		{[]string{"--dry-run=false"}, hint},
-		{[]string{"--plan=1"}, hint},
-		{[]string{"--dry-run", "--yes"}, hint},
-		{[]string{"--dry-run", "--yes=true"}, hint},
-		{[]string{"--dry-run", "--trust=sha256:1"}, hint},
-		{[]string{"--dry-run", "--action-id=A-1"}, hint},
-		{[]string{"--dry-run", "-choice=a=b"}, hint},
-		{[]string{"--dry-run", "--help"}, hint},
-		{[]string{"--dry-run", "--help=1"}, hint},
-		{[]string{"--dry-run", "-h=1"}, hint},
+		{[]string{"--dry-run"}, true},
+		{[]string{"-plan"}, true},
+		// Review finding: PR 3046 review found that the normal spelling, with
+		// the value as a separate word, was refused for an agent.
+		{[]string{"--dry-run", "--repo", "alpha"}, true},
+		{[]string{}, false},
+		{[]string{"--repo", "alpha"}, false},
+		{[]string{"--dry-run=true"}, false},
+		// --dry-run inside a value is not the flag.
+		{[]string{"--mission=--dry-run"}, false},
 	} {
 		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
 			err := runTeamBoardCompanion("new", test.args)
 			want := refusal
-			switch test.outcome {
-			case pass:
+			if test.passes {
 				want = "amq-board must be installed next to amq for team new; PATH fallback is not accepted"
-			case hint:
-				// Review finding: PR 3046 review found that a preview with a
-				// separate value got only the owner refusal, so the agent
-				// learned that no preview was possible.
-				want += "; an agent session may run a plain preview with every value as --NAME=VALUE"
 			}
 			if err == nil || err.Error() != want {
 				t.Fatalf("err = %v, want %q", err, want)

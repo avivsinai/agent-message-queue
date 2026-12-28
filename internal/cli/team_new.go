@@ -33,17 +33,14 @@ Team name. An explicit --name is never rewritten.
 greater than 0 when there are no saved coder defaults, saved defaults are
 lead-only, or --coders 0 would remove every coder.
 --dry-run and --plan stop after the preview, and --plan prints it as JSON.
-They change no team, board or project; like every board read, they can create
-an empty writer.lock in the board folder, ~/.amq/board-label-key and
-~/.amq/board-label-key.lock when these are missing.
-An agent session may run a plain preview: --dry-run or --plan, with every value
-in --NAME=VALUE form, for example:
-  amq team new --dry-run --repo=alpha --name=beta
+They change no team, board or project.
+An agent session may run a plain preview, for example:
+  amq team new --dry-run --repo alpha
 Its preview has no trust token. The text names the folder and the command the
-owner runs there, with the resolved repository name, and the JSON has
-"preview_context": "agent_session" and no trust_token. A value with a control
-character other than newline and tab is refused. Any other call from an agent
-session is refused as before.
+owner runs there, and the JSON has "preview_context": "agent_session" and no
+trust_token. A value or a folder name with a control character other than
+newline and tab is refused. Any other call from an agent session is refused as
+before.
 One run lists every missing setup step that it finds before the preview, each
 with its fix: a worktree that is not configured, no lead or coder model, or no
 board for this project on a computer that has a board. An error that stops the
@@ -86,11 +83,8 @@ func runTeamBoardCompanion(command string, args []string) error {
 	if runtime.GOOS == "windows" {
 		return ActionRequiredError("amq team new and team defaults are not supported on Windows")
 	}
-	// An agent session may run a plain team new preview; amq-board decides again.
-	if err := guardOwnerProofWrite(os.Getenv(envRoot), reservedHumanHandle); err != nil && (command != "new" || !teamNewPlainPreview(args)) {
-		if command == "new" && teamNewAsksPreview(args) {
-			return ContextMismatchError("team %s: %v; an agent session may run a plain preview with every value as --NAME=VALUE", command, err)
-		}
+	// An agent session may run a team new preview; amq-board decides again.
+	if err := guardOwnerProofWrite(os.Getenv(envRoot), reservedHumanHandle); err != nil && (command != "new" || !teamNewAsksPreview(args)) {
 		return ContextMismatchError("team %s: %v", command, err)
 	}
 	path, err := findTeamBoardCompanion()
@@ -105,35 +99,12 @@ func runTeamBoardCompanion(command string, args []string) error {
 	return execTeamBoardCompanion(path, append([]string{"team", command}, args...))
 }
 
-// teamNewPlainPreview reports whether args are surely a plain preview, which
-// an agent session may run. It has no flag table: each argument is a bare
-// --dry-run or --plan, or one whole --NAME=VALUE that cannot confirm, resume or
-// read stdin. amq-board parses the arguments again and refuses the rest.
-func teamNewPlainPreview(args []string) bool {
-	preview := false
-	for _, arg := range args {
-		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
-		switch {
-		case !strings.HasPrefix(arg, "-") || name == "" || strings.HasPrefix(name, "-"):
-			return false // a separate value, a positional, "-", "--" or "---x"
-		case name == "dry-run" || name == "plan":
-			if hasValue {
-				return false
-			}
-			preview = true
-		case !hasValue || value == "-" || slices.Contains([]string{"yes", "trust", "action-id", "choice", "help", "h"}, name):
-			return false
-		}
-	}
-	return preview
-}
-
-// teamNewAsksPreview reports whether args name --dry-run or --plan, in any
-// form, so a refusal can say how a preview from an agent session works.
+// teamNewAsksPreview reports whether a bare --dry-run or --plan is among
+// args. An agent session passes such a call on: amq-board parses the flags
+// and runs the owner check again, and it allows only a plain preview.
 func teamNewAsksPreview(args []string) bool {
 	return slices.ContainsFunc(args, func(arg string) bool {
-		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
-		return strings.HasPrefix(arg, "-") && (name == "dry-run" || name == "plan")
+		return slices.Contains([]string{"--dry-run", "-dry-run", "--plan", "-plan"}, arg)
 	})
 }
 

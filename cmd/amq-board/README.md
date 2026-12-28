@@ -397,10 +397,9 @@ native Windows terminal supervision is not a contract; see
 defaults in `~/.amq/team-defaults.json`. `amq team new` resolves the current
 configured Git worktree, prints one schema-2 launch preview, and asks for Enter
 once before creation. `--dry-run` stops without writes and `--plan` prints the
-preview as JSON. An agent session may run only this plain preview, with every
-value as `--NAME=VALUE`: it has no trust token and names the folder and the
-command that the owner runs there. Scripted creation uses
-`--yes --trust sha256:<TrustToken>`.
+preview as JSON. An agent session may run only this plain preview: it has no
+trust token and names the folder and the command that the owner runs there.
+Scripted creation uses `--yes --trust sha256:<TrustToken>`.
 The token covers the versioned trust question, plan, executable, wrapper,
 reviewer, terminal-only trust facts, the coordinator route, and the identity of
 the repository folder on disk. When the route

@@ -1627,17 +1627,14 @@ Team name. An explicit --name is never rewritten.
 greater than 0 when there are no saved coder defaults, saved defaults are
 lead-only, or --coders 0 would remove every coder.
 --dry-run and --plan stop after the preview, and --plan prints it as JSON.
-They change no team, board or project; like every board read, they can create
-an empty writer.lock in the board folder, ~/.amq/board-label-key and
-~/.amq/board-label-key.lock when these are missing.
-An agent session may run a plain preview: --dry-run or --plan, with every value
-in --NAME=VALUE form, for example:
-  amq team new --dry-run --repo=alpha --name=beta
+They change no team, board or project.
+An agent session may run a plain preview, for example:
+  amq team new --dry-run --repo alpha
 Its preview has no trust token. The text names the folder and the command the
-owner runs there, with the resolved repository name, and the JSON has
-"preview_context": "agent_session" and no trust_token. A value with a control
-character other than newline and tab is refused. Any other call from an agent
-session is refused as before.
+owner runs there, and the JSON has "preview_context": "agent_session" and no
+trust_token. A value or a folder name with a control character other than
+newline and tab is refused. Any other call from an agent session is refused as
+before.
 One run lists every missing setup step that it finds before the preview, each
 with its fix: a worktree that is not configured, no lead or coder model, or no
 board for this project on a computer that has a board. An error that stops the

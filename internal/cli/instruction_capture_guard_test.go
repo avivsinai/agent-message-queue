@@ -70,8 +70,8 @@ func ownerProofWriterCases(replyIDs map[string]string) []ownerProofWriterCase {
 			return runTeamDeclare([]string{"--root", root, "--me", "user", "--lead", "lead=opus", "collab"})
 		}},
 		{path: "team new", name: "team new as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {
-			// The real create; TestTeamNewAgentSessionPassesOnlyAPlainPreview
-			// covers the plain preview that an agent session may run.
+			// The real create; TestTeamNewAgentSessionPassesOnAPreview covers
+			// the preview that an agent session may run.
 			return runTeam([]string{"new"})
 		}},
 		{path: "team defaults", name: "team defaults as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {

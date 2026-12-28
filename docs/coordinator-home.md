@@ -32,9 +32,8 @@ owner-proof commands refuse, and the refusal names an `unpinned owner
 terminal`. So the coordinator can pass work only to teams that exist.
 
 One exception: the coordinator may preview a team with `amq team new
---dry-run` or `--plan`, with every value as `--NAME=VALUE`. The preview has
-no trust token. It names the folder and the command that the owner runs
-there to create the team.
+--dry-run` or `--plan`. The preview has no trust token. It names the folder
+and the command that the owner runs there to create the team.
 
 ## Layout
 
