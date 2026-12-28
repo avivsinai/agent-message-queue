@@ -74,7 +74,7 @@ func runLaunchEngine(args []string) error {
 	baseUsage := usageWithFlags(fs, "amq launch [options]",
 		"Reconcile one existing AMQ session from the committed launch declaration.",
 		"Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.",
-		"An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.",
+		"An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how the owner confirms an untrusted launch plan from a terminal outside an agent session or authorizes it explicitly with `trust_exact_subject` from that terminal.",
 		"With an enrolled AMQ Remote machine-agent credential, each live seat gets its owner mailbox binding and an optional phone_link result (linked, off, or unavailable). Without it, phone files and output stay unchanged. Link failures do not change launch success. Explicit /amq-remote off wins.")
 	usage := func() {
 		baseUsage()
@@ -215,6 +215,7 @@ func runLaunchEngine(args []string) error {
 	request.AdmissionSource = func() *zapgate.Handle { return admission }
 	interactive := !common.JSON && launchIsTerminal()
 	request.Interactive = interactive
+	var ownerErr error
 	if interactive {
 		reader := launchInput()
 		// A person can leave a prompt open indefinitely. Recheck the gate
@@ -227,6 +228,10 @@ func runLaunchEngine(args []string) error {
 			return ok, err
 		}
 		request.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
+			// Only the owner answers the trust question.
+			if ownerErr = guardOwnerProofWrite(root, reservedHumanHandle); ownerErr != nil {
+				return false, ownerErr
+			}
 			if err := printLaunchPlan(plan, cfg, digest, false); err != nil {
 				return false, err
 			}
@@ -251,6 +256,9 @@ func runLaunchEngine(args []string) error {
 	result, err := launch.Reconcile(request)
 	if err != nil {
 		return launchCLIError(err)
+	}
+	if ownerErr != nil {
+		return ownerErr
 	}
 	if admission != nil {
 		admission.Release()

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -367,5 +369,130 @@ func TestPublicLaunchRequestRejectsPrepareRequestV1ThroughPlan(t *testing.T) {
 	err = runLaunch([]string{"--plan", path, "--prepare", "--json"})
 	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "request_version") {
 		t.Fatalf("--plan on a PrepareRequestV1 error = %v (exit=%d), want usage mentioning request_version", err, GetExitCode(err))
+	}
+}
+
+// publicTrustApply prepares a launch whose plan needs trust and writes the
+// Apply request that trusts that exact subject.
+func publicTrustApply(t *testing.T) (string, string, func() launchapi.PrepareResultV1) {
+	t.Helper()
+	project, _ := launchCLIFixture(t, "collab")
+	provider := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(provider, []byte("#!/bin/sh\ncase \"$1\" in --version) echo '1.0.0 (Claude Code)' ;; --help) echo '--session-id <uuid> --resume [value]' ;; *) exit 1 ;; esac\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	request := launchapi.PrepareRequestV1{
+		RequestVersion: launchapi.RequestVersionV1,
+		Target:         launchapi.TargetV1{ProjectRoot: project, SessionRoot: filepath.Join(project, defaultCoopRoot, "collab"), Session: "collab"},
+		Launcher:       "commands",
+		Intent: launchapi.LaunchIntentV1{IntentVersion: launchapi.IntentVersionV1, Participants: []launchapi.ParticipantV1{{
+			Handle: "claude", Runnable: true, Executable: provider,
+			Cwd:          &launchapi.WorkingDirectoryV1{Kind: launchapi.WorkingDirectoryAbsolute, Path: project},
+			ResumePolicy: launchapi.ResumePolicyFresh,
+			Execution:    &launchapi.ExecutionOptionsV1{Wake: launchapi.WakeOptionsV1{Mode: launchapi.WakeDisabled, AuditReason: "test fixture"}},
+		}}},
+	}
+	prepare := func() launchapi.PrepareResultV1 {
+		t.Helper()
+		prepared, err := launchapi.Prepare(context.Background(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return prepared
+	}
+	prepared := prepare()
+	decisions := []launchapi.DecisionV1{}
+	for _, action := range prepared.RequiredActions {
+		decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
+	}
+	data, err := json.Marshal(launchapi.ApplyRequestV1{
+		RequestVersion: launchapi.RequestVersionV1, Prepare: request,
+		SubjectSchema: prepared.SubjectSchema, SubjectDigest: prepared.SubjectDigest, Decisions: decisions,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "apply.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return project, path, prepare
+}
+
+func needsTrust(prepared launchapi.PrepareResultV1) bool {
+	return slices.ContainsFunc(prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
+		return action.Kind == launchapi.RequiredActionTrustConfirmation
+	})
+}
+
+// Only the owner saves trust with a trust_exact_subject decision on --apply:
+// an agent session gets exit 5 and nothing is written, and the owner terminal
+// saves trust.
+func TestPublicLaunchApplyTrustDecisionNeedsTheOwner(t *testing.T) {
+	t.Run("agent session", func(t *testing.T) {
+		project, path, prepare := publicTrustApply(t)
+		if !needsTrust(prepare()) {
+			t.Fatal("fixture plan does not need trust")
+		}
+		stateDir, err := launch.DefaultLaunchStateDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		projectBefore, stateBefore := snapshotTreeDigest(t, project), snapshotTreeDigest(t, stateDir)
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
+		stdout, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"--apply", path, "--json"}) })
+		if GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "unpinned owner terminal outside an agent session") || stdout != "" {
+			t.Fatalf("agent --apply = exit %d, %v\n%s", GetExitCode(err), err, stdout)
+		}
+		if snapshotTreeDigest(t, project) != projectBefore || snapshotTreeDigest(t, stateDir) != stateBefore {
+			t.Fatal("refused --apply wrote files")
+		}
+	})
+
+	t.Run("owner terminal", func(t *testing.T) {
+		setOptionalEnv(t, envMe, "", false) // The owner terminal has no seat pin.
+		_, path, prepare := publicTrustApply(t)
+		stdout, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"--apply", path, "--json"}) })
+		if GetExitCode(err) == ExitContextMismatch {
+			t.Fatalf("owner --apply refused: %v\n%s", err, stdout)
+		}
+		if needsTrust(prepare()) {
+			t.Fatalf("owner --apply did not save trust: %v\n%s", err, stdout)
+		}
+	})
+}
+
+// The owner check applies only to a trust decision: an agent session still
+// applies a plan that needs no trust.
+func TestPublicLaunchApplyWithoutTrustDecisionRunsInAgentSession(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	request := launchapi.PrepareRequestV1{
+		RequestVersion: launchapi.RequestVersionV1,
+		Target:         launchapi.TargetV1{ProjectRoot: project, SessionRoot: filepath.Join(project, defaultCoopRoot, "collab"), Session: "collab"},
+		Launcher:       "commands",
+		Intent: launchapi.LaunchIntentV1{IntentVersion: launchapi.IntentVersionV1, Participants: []launchapi.ParticipantV1{{
+			Handle: "operator", Runnable: false,
+		}}},
+	}
+	prepared, err := launchapi.Prepare(context.Background(), request)
+	if err != nil || len(prepared.RequiredActions) != 0 {
+		t.Fatalf("Prepare = %#v, %v", prepared, err)
+	}
+	data, err := json.Marshal(launchapi.ApplyRequestV1{
+		RequestVersion: launchapi.RequestVersionV1, Prepare: request,
+		SubjectSchema: prepared.SubjectSchema, SubjectDigest: prepared.SubjectDigest, Decisions: []launchapi.DecisionV1{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "apply.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
+	stdout, _, cliErr := captureEnvOutput(t, func() error { return runLaunch([]string{"--apply", path, "--json"}) })
+	var result launchapi.ApplyResultV1
+	if cliErr != nil || json.Unmarshal([]byte(stdout), &result) != nil || result.Outcome != "provisioned_no_runnable" {
+		t.Fatalf("agent --apply without trust = %v\n%s", cliErr, stdout)
 	}
 }

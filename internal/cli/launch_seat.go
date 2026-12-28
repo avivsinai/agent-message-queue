@@ -319,9 +319,14 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 		},
 		GateWarningOutput: os.Stderr,
 	}
+	var ownerErr error
 	if !dry && !jsonMode && launchIsTerminal() {
 		reader := launchInput()
 		req.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
+			// Only the owner answers the trust question.
+			if ownerErr = ownerproof.GuardWrite(pinned.Base(), thread.HumanHandle); ownerErr != nil {
+				return false, ownerErr
+			}
 			text, err := launch.SeatReplaceTrustText(req, plan, digest)
 			if err != nil {
 				return false, err
@@ -341,7 +346,8 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 	if trustDigest != "" {
 		req.ConfirmTrust = func(_ launch.Plan, digest string) (bool, error) { return digest == trustDigest, nil }
 	}
-	return replace(req), nil
+	result := replace(req)
+	return result, ownerErr
 }
 
 func runLaunchSeatRemove(args []string) error {

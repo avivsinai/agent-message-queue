@@ -294,7 +294,7 @@ Usage:
 
 Reconcile one existing AMQ session from the committed launch declaration.
 Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.
-An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.
+An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how the owner confirms an untrusted launch plan from a terminal outside an agent session or authorizes it explicitly with `trust_exact_subject` from that terminal.
 With an enrolled AMQ Remote machine-agent credential, each live seat gets its owner mailbox binding and an optional phone_link result (linked, off, or unavailable). Without it, phone files and output stay unchanged. Link failures do not change launch success. Explicit /amq-remote off wins.
 
 Options:
@@ -3729,7 +3729,7 @@ $ amq launch seat add --help
 Usage: amq launch seat add (--session SESSION | --root ROOT) --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--if-generation TOKEN] [--dry-run] [--json]
 Append one managed seat to .amq/launch.json and join it to a running tmux, Rex, or Ghostty layout.
 Use --root ROOT in place of --session SESSION to address a session root directly.
-A changed declaration needs the same terminal trust prompt as amq launch. Scripted adds use the launch API trust_exact_subject decision.
+A changed declaration needs the same terminal trust prompt as amq launch, answered by the owner outside an agent session. Scripted adds use the launch API trust_exact_subject decision from an owner terminal.
   -adapter string
         Provider adapter
   -dry-run

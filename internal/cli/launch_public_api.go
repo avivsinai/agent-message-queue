@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/launchapi"
@@ -76,6 +77,15 @@ func runPublicLaunch(common *commonFlags, session, launcher, planSource string, 
 			return UsageError("%v", err)
 		}
 		request.Prepare.ApprovePi = request.Prepare.ApprovePi || approvePi
+		// Saving trust is the owner's decision, so the owner check comes before
+		// every other step. Go callers of launchapi check the owner themselves.
+		if slices.ContainsFunc(request.Decisions, func(decision launchapi.DecisionV1) bool {
+			return decision.Choice == launchapi.DecisionTrustExactSubject
+		}) {
+			if err := guardOwnerProofWrite(request.Prepare.Target.SessionRoot, reservedHumanHandle); err != nil {
+				return err
+			}
+		}
 		if err := guardPublicTeamLaunch(request.Prepare.Target); err != nil {
 			return err
 		}

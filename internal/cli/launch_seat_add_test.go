@@ -332,6 +332,35 @@ func TestLaunchSeatAddNonTerminalAndDeclinedPromptWriteNothing(t *testing.T) {
 	}
 }
 
+// Only the owner answers the seat add trust question: an agent session in a
+// terminal gets exit 5 before the question, and nothing is written.
+func TestLaunchSeatAddTrustPromptRefusesAgentSession(t *testing.T) {
+	project, declaration := prepareSeatAddCLI(t)
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	stateDir, err := launchStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	declarationBefore, stateBefore := snapshotTreeDigest(t, declaration), snapshotTreeDigest(t, stateDir)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"seat", "add", "--session", "collab", "--handle", "worker", "--adapter", "claude"})
+	})
+	if GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "owner-proof writes require an unpinned owner terminal outside an agent session") {
+		t.Fatalf("agent answer = exit %d, %v\n%s", GetExitCode(err), err, stdout)
+	}
+	if strings.Contains(stdout, "Trust this declaration") || !strings.Contains(stdout, "Declaration written: no.") {
+		t.Fatalf("output:\n%s", stdout)
+	}
+	if snapshotTreeDigest(t, declaration) != declarationBefore || snapshotTreeDigest(t, stateDir) != stateBefore {
+		t.Fatal("refused answer changed the declaration or saved trust")
+	}
+	if _, err := os.Stat(filepath.Join(project, defaultCoopRoot, "collab", "agents", "worker")); !os.IsNotExist(err) {
+		t.Fatalf("refused answer provisioned the worker mailbox: %v", err)
+	}
+}
+
 func TestLaunchSeatAddDryRunShowsDigestWithoutWriting(t *testing.T) {
 	project, declaration := prepareSeatAddCLI(t)
 	before, err := os.ReadFile(declaration)

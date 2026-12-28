@@ -50,7 +50,7 @@ func runLaunchSeatAdd(args []string) error {
 		_, _ = fmt.Fprintf(fs.Output(), "Usage: amq launch seat add (--session SESSION | --root ROOT) --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--if-generation TOKEN] [--dry-run] [--json]\n")
 		_, _ = fmt.Fprintln(fs.Output(), "Append one managed seat to .amq/launch.json and join it to a running tmux, Rex, or Ghostty layout.")
 		_, _ = fmt.Fprintln(fs.Output(), "Use --root ROOT in place of --session SESSION to address a session root directly.")
-		_, _ = fmt.Fprintln(fs.Output(), "A changed declaration needs the same terminal trust prompt as amq launch. Scripted adds use the launch API trust_exact_subject decision.")
+		_, _ = fmt.Fprintln(fs.Output(), "A changed declaration needs the same terminal trust prompt as amq launch, answered by the owner outside an agent session. Scripted adds use the launch API trust_exact_subject decision from an owner terminal.")
 		fs.PrintDefaults()
 	}
 	parseErr := fs.Parse(args)
@@ -318,9 +318,14 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 	request.AdmissionSource = func() *zapgate.Handle { return admission }
 	interactive := !options.json && launchIsTerminal()
 	request.Interactive = interactive
+	var ownerErr error
 	if interactive {
 		reader := launchInput()
 		request.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
+			// Only the owner answers the trust question.
+			if ownerErr = guardOwnerProofWrite(pinned.Base(), reservedHumanHandle); ownerErr != nil {
+				return false, ownerErr
+			}
 			planJSON, marshalErr := json.MarshalIndent(trustPlanWithRoles(plan, updated), "", "  ")
 			if marshalErr != nil {
 				return false, marshalErr
@@ -394,6 +399,9 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return err
 	}
 	launched, err := launch.Reconcile(request)
+	if ownerErr != nil {
+		return result, ownerErr
+	}
 	if errors.Is(err, errSeatAddDeclarationChanged) {
 		result.refuse(ExitActionRequired, "declaration_changed", "re-read .amq/launch.json and preview the add again")
 		return result, nil
@@ -429,7 +437,7 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		result.Outcome = string(launch.OutcomeNoAction)
 	}
 	if result.Reason == "untrusted_config_digest" {
-		result.Remedy = "a person must approve the changed declaration from a terminal; scripted adds use the launch API trust_exact_subject decision"
+		result.Remedy = "the owner must approve the changed declaration from a terminal outside an agent session; scripted adds use the launch API trust_exact_subject decision from that terminal"
 	}
 	return result, err
 }
@@ -462,7 +470,7 @@ func (result *launchSeatAddResult) applyLaunchOutcome(launched launch.ReconcileR
 	if result.Remedy == "" && launched.AggregateCode != 0 {
 		result.Remedy = "inspect the per-seat evidence and retry the exact declaration command"
 		if result.Reason == "untrusted_config_digest" {
-			result.Remedy = "run amq launch from a terminal and confirm the plan, or use the launch API trust_exact_subject decision"
+			result.Remedy = "the owner runs amq launch from a terminal outside an agent session and confirms the plan, or uses the launch API trust_exact_subject decision from that terminal"
 		}
 	}
 	result.ExitCode = launched.AggregateCode
