@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
+	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 )
 
@@ -40,6 +41,7 @@ type upDialPeer struct {
 	retryAt    time.Time
 	txAt       time.Time
 	backoff    time.Duration
+	busyDelay  time.Duration
 	running    bool
 	cancel     context.CancelFunc
 }
@@ -186,11 +188,25 @@ func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer
 	}
 	now := s.now()
 	peer.running, peer.cancel = false, nil
-	if err != nil && errors.Is(err, errExchangeBusy) {
-		// Another exchange (listen, manual sync, the peer dialing us) holds
-		// the per-peer lock. That is not a failure: re-check after one
-		// debounce and keep the backoff and the log quiet.
-		peer.retryAt = s.nextRetry(now, s.debounce)
+	// A remote capacity refusal can persist. Give the peer more time
+	// without counting it as an outage. A local lock stays a short retry.
+	remoteBusy := errors.Is(err, linkipc.RefusalBusy)
+	if !remoteBusy {
+		peer.busyDelay = 0
+	}
+	if remoteBusy || errors.Is(err, errExchangeBusy) {
+		if remoteBusy {
+			if peer.busyDelay == s.debounce {
+				s.logf("dial peer=%s is busy; retrying", name)
+			}
+			peer.busyDelay = min(5*time.Second, max(s.debounce, 2*peer.busyDelay))
+			// Jitter only the second half so repeated collisions cannot
+			// produce an unbounded series of immediate retries.
+			half := peer.busyDelay / 2
+			peer.retryAt = s.nextRetry(now.Add(half), peer.busyDelay-half)
+		} else {
+			peer.retryAt = s.nextRetry(now, s.debounce)
+		}
 		// The lock prevented the send. An incoming round can clear
 		// retryAt, so keep the send scheduled independently.
 		if (pending || waiting) && peer.txAt.IsZero() {
@@ -234,6 +250,7 @@ func (s *upDialScheduler) recovered(name string, peer *upDialPeer) {
 		s.logf("dial peer=%s recovered", name)
 	}
 	peer.backoff = 0
+	peer.busyDelay = 0
 	peer.lastErr = ""
 	peer.retryAt = time.Time{}
 	if s.mailWaiting != nil && !peer.txAt.IsZero() {

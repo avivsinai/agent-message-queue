@@ -88,7 +88,8 @@ type setupState struct {
 	root                link.Root
 	fresh               bool
 	unpaired, needsAck  bool
-	owed                bool
+	owedPeer            xferv3.Host
+	owedID              xferv3.ID
 	anchor              string
 	host, line          string
 	visible, recipients string
@@ -100,9 +101,13 @@ type setupLocal struct {
 	transport string
 }
 
+func (l setupState) discardAdvice() string {
+	return fmt.Sprintf("Only if you accept losing this message, run amq-bridge discard --root %s --peer %s --id %s", shellQuoteDialArg(l.root.Path), l.owedPeer, l.owedID)
+}
+
 // Both a pairing and a queued transfer bind the public host name.
 func (l setupLocal) canNameHost() bool {
-	return l.host == "" || l.unpaired && !l.owed && l.line != "" && l.transport != ""
+	return l.host == "" || l.unpaired && l.owedPeer.String() == "" && l.line != "" && l.transport != ""
 }
 
 // Rebuild a renamed offer from the approved public values. Reading new
@@ -254,15 +259,6 @@ func inspectSetupState(path string) (setupState, error) {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return l, err
 		}
-		if l.unpaired {
-			l.owed, err = xferv3.HasPendingTransfers(path)
-			if err != nil {
-				return l, fmt.Errorf("check outgoing mail before setup: %w", err)
-			}
-			if l.owed && l.host == "" {
-				return l, errors.New("outgoing mail is waiting; restore the original bridge/host-id before setup")
-			}
-		}
 		if _, err := os.Lstat(bridge.IdentityPath(path)); err == nil {
 			_, _, _, line, err := localPairingLine(path)
 			if err != nil {
@@ -275,10 +271,29 @@ func inspectSetupState(path string) (setupState, error) {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return l, err
 		}
+		if l.unpaired || l.line == "" {
+			l.owedPeer, l.owedID, err = xferv3.FirstPendingTransfer(path)
+			if err != nil {
+				return l, fmt.Errorf("check outgoing mail before setup: %w", err)
+			}
+			if l.owedPeer.String() != "" {
+				if l.line == "" {
+					return l, fmt.Errorf("mail to %s was signed with the lost bridge key. Restore the original bridge identity. %s", l.owedPeer, l.discardAdvice())
+				}
+				if l.host == "" {
+					return l, fmt.Errorf("mail to %s is waiting. Restore the original bridge/host-id before setup. %s", l.owedPeer, l.discardAdvice())
+				}
+			}
+		}
 	}
 	table, err := linkipc.ReadBindings()
 	if err != nil {
 		return l, err
+	}
+	if !l.fresh {
+		if err := l.root.CheckBindings(table); err != nil {
+			return l, err
+		}
 	}
 	for _, service := range linkipc.Services() {
 		for _, b := range table.Bindings(service) {
@@ -290,7 +305,7 @@ func inspectSetupState(path string) (setupState, error) {
 				if err != nil {
 					return l, err
 				}
-				unlink := fmt.Sprintf("amq-bridge dial unlink --root %s --peer %s", shellQuoteDialArg(path), host)
+				unlink := link.UnlinkCommand(path, host)
 				if l.line == "" {
 					if l.fresh && readErr == nil {
 						return l, fmt.Errorf("this linked queue lost its bridge identity; restore the queue or move the empty directory aside, then run %s", unlink)

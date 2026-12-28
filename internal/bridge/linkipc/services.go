@@ -31,6 +31,14 @@ func (t *Table) Bindings(service Service) []Binding {
 // identity or scope can replace an entry at this path.
 var ErrBindingConflict = errors.New("different root identity, key, pairing or scope")
 
+// PeerConflict names the host already using a proposed transport key.
+// Malformed saved entries are still reported by their file position.
+type PeerConflict struct{ Host string }
+
+func (e *PeerConflict) Error() string {
+	return fmt.Sprintf("the transport key is already linked to %s", e.Host)
+}
+
 // EditServices reads the private map and returns the validated replacement
 // for one host. The caller owns the map lock through atomic replacement.
 // A nil body means that the operation made no change.
@@ -49,6 +57,13 @@ func EditServices(b Binding, enable bool) (name string, body []byte, err error) 
 		}
 		if err := json.Unmarshal(data, &file); err != nil {
 			return "", nil, err
+		}
+	}
+	if enable {
+		for _, p := range file.Pairs {
+			if p.Root == b.Root && p.Peer == b.Peer && p.Host != b.Host {
+				return "", nil, &PeerConflict{Host: p.Host}
+			}
 		}
 	}
 	pos := slices.IndexFunc(file.Pairs, func(p pairEntry) bool { return p.Root == b.Root && p.Host == b.Host })

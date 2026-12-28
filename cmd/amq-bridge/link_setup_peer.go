@@ -38,15 +38,20 @@ func (c setupChoices) offer(l setupLocal) linkOffer {
 func (c setupChoices) routeChange(l setupLocal, peer linkOffer) ([]byte, error) {
 	proposed := c.routes
 	proposed.Direct = maps.Clone(proposed.Direct)
-	changed := l.routes == "" || !slices.Equal(proposed.Share, c.public)
+	// A default follows later listener changes. Only an explicit
+	// override should outlive the address it was chosen for.
 	proposed.Share = c.public
+	if slices.Equal(proposed.Share, proposed.Listen) {
+		proposed.Share = nil
+	}
+	changed := l.routes == "" || !slices.Equal(proposed.Share, c.routes.Share)
 	if len(peer.Direct) > 0 {
 		if proposed.Direct == nil {
 			proposed.Direct = make(map[string][]string)
 		}
 		if old, exists := proposed.Direct[peer.Transport]; exists {
 			if !slices.Equal(old, peer.Direct) {
-				return nil, errors.New("direct addresses differ from the existing route; check link.json before pairing")
+				return nil, fmt.Errorf("direct addresses differ from the existing route. Run amq-bridge link setup again on both computers. On the other computer, share the addresses already saved here: %s", strings.Join(old, ","))
 			}
 		} else {
 			proposed.Direct[peer.Transport] = peer.Direct
@@ -176,19 +181,6 @@ func (p setupPeer) existing() (setupRecords, error) {
 	}
 	_, body, err := link.PlanServices(p.binding, true)
 	if err != nil {
-		if table, readErr := linkipc.ReadBindings(); readErr == nil {
-			for _, b := range table.Bindings(linkipc.Mail) {
-				if b.Root != p.binding.Root || b.Peer != p.binding.Peer || b.Host == p.binding.Host {
-					continue
-				}
-				if host, parseErr := xferv3.ParseHost(b.Host); parseErr == nil {
-					return records, fmt.Errorf("the transport key is already linked to %s. Check the host names. To replace that link, run amq-bridge dial unlink --root %s --peer %s", host, shellQuoteDialArg(b.Root), host)
-				}
-			}
-		}
-		if errors.Is(err, linkipc.ErrBindingConflict) {
-			return records, fmt.Errorf("check the existing binding before using amq-bridge dial unlink: %w", err)
-		}
 		return records, err
 	}
 	if state == nil && body == nil {

@@ -114,7 +114,7 @@ func (s *linkServices) receive(service linkipc.Service, pending *linkipc.Pending
 		if service != linkipc.Mail {
 			return nil
 		}
-		if err := checkLinkRoot(s.p); err != nil {
+		if err := s.p.VerifyRoot(); err != nil {
 			return err
 		}
 		var err error

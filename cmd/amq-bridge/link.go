@@ -56,6 +56,9 @@ func runDialLink(action string, args []string) error {
 		fmt.Println(message)
 		return nil
 	}
+	if err := linkipc.CheckServicePaths(); err != nil {
+		return err
+	}
 	if err := link.CheckInstalled(version); err != nil {
 		return err
 	}
@@ -153,7 +156,7 @@ func sendLinkMail(ctx context.Context, p *link.Provider, peer string, started ti
 	if err != nil {
 		return err
 	}
-	if err := checkLinkRoot(p); err != nil {
+	if err := p.VerifyRoot(); err != nil {
 		return err
 	}
 	release, err := admitMail(opening, p.Path, peer)

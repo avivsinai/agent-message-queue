@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
@@ -117,6 +118,10 @@ func TestLinkSetupConfirmsBothOffers(t *testing.T) {
 	var routes linkipc.Routes
 	if err := linkipc.DecodeStrict(data, &routes); err != nil {
 		t.Fatal(err)
+	}
+	// Review found a later listener change still proposed the old default.
+	if len(routes.Share) != 0 {
+		t.Fatalf("saved the default listen addresses as an explicit override: %v", routes.Share)
 	}
 	if !slices.Equal(routes.Listen, west.routes.Listen) || !slices.Equal(routes.Direct[e.transport], east.public) {
 		t.Fatal("wrong local listener or remote route")
@@ -234,7 +239,7 @@ func TestLinkSetupShowsHowToRemoveAStaleLink(t *testing.T) {
 				}
 			}
 			_, err := inspectSetupState(p.Path)
-			if err == nil || !strings.Contains(err.Error(), "amq-bridge dial unlink --root "+shellQuoteDialArg(p.Path)+" --peer east") {
+			if err == nil || !strings.Contains(err.Error(), "amq-bridge dial unlink --root "+hookfile.ShellQuote(p.Path)+" --peer east") {
 				t.Errorf("setup repair: %v", err)
 			}
 			if change == "empty directory" {

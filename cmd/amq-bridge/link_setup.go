@@ -190,8 +190,8 @@ func askChoices(l setupLocal) (setupChoices, error) {
 		if err != nil {
 			return c, err
 		}
-	} else if l.owed {
-		fmt.Printf("Keeping host %s because outgoing mail still uses this name. Deliver that mail before changing the name.\n", c.host)
+	} else if l.owedPeer.String() != "" {
+		fmt.Printf("Keeping host %s. Deliver the waiting mail to %s before changing the name. If that peer is gone, you can discard the transfer. %s\n", c.host, l.owedPeer, l.discardAdvice())
 	} else {
 		fmt.Printf("Using host %s.\n", c.host)
 	}

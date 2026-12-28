@@ -42,6 +42,13 @@ func newProvider(root string, reg *linkipc.Registry) (*Provider, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A replacement can lack even the host key. Diagnose stale links
+	// before looking for any bridge files in the new directory.
+	if table, readErr := reg.Snapshot(); readErr == nil {
+		if err := r.CheckBindings(table); err != nil {
+			return nil, err
+		}
+	}
 	name, err := bridge.LoadHostID(r.Path)
 	if err != nil {
 		return nil, fmt.Errorf("load the local bridge host: %w", err)

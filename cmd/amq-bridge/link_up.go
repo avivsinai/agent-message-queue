@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -27,7 +25,7 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 		return p.Check(ctx, b)
 	}
 	load := func(root, name string) (bridge.DialConfig, error) {
-		if err := checkLinkRoot(p); err != nil {
+		if err := p.VerifyRoot(); err != nil {
 			return bridge.DialConfig{}, err
 		}
 		b, err := p.Binding(linkipc.Mail, name)
@@ -37,11 +35,7 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 		return bridge.DialConfig{Root: root, Peer: name, Timeout: defaultExchangeTimeout, Interval: defaultExchangeInterval}, err
 	}
 	dial := func(ctx context.Context, _, peer string, cfg bridge.DialConfig) error {
-		err := sendLinkMail(ctx, p, peer, time.Now(), cfg.Timeout)
-		if errors.Is(err, linkipc.RefusalBusy) {
-			return errExchangeBusy
-		}
-		return err
+		return sendLinkMail(ctx, p, peer, time.Now(), cfg.Timeout)
 	}
 	s := newUpDialScheduler(upDialSchedulerConfig{root: p.Path, load: load, dial: dial})
 	// Two couriers can both hold their own exchange lock while trying
@@ -50,7 +44,7 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 	s.mailWaiting = func(name string) bool { return linkMailWaiting(p.Path, name) }
 	empty := false
 	s.scan = func(report func(string, error)) error {
-		if err := checkLinkRoot(p); err != nil {
+		if err := p.VerifyRoot(); err != nil {
 			return err
 		}
 		bindings, err := p.ScanBindings(linkipc.Mail)
@@ -61,7 +55,7 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 			return nil
 		}
 		if len(bindings) == 0 && !empty {
-			s.logf("%v", movedLink(p, missingLink(p.Path, "HOST")))
+			s.logf("%v", missingLink(p.Path, "HOST"))
 		}
 		empty = len(bindings) == 0
 		for _, b := range bindings {
@@ -79,37 +73,6 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 		}
 	}
 	return s
-}
-
-func checkLinkRoot(p *link.Provider) error {
-	err := p.VerifyRoot()
-	if errors.Is(err, os.ErrNotExist) {
-		return movedLink(p, err)
-	}
-	return err
-}
-
-// A courier may still hold the original root or have just opened its
-// new path. Only an absent recorded path for this physical queue can be
-// retired without inspecting another queue.
-func movedLink(p *link.Provider, cause error) error {
-	table, err := linkipc.ReadBindings()
-	if err != nil {
-		return cause
-	}
-	for _, b := range table.Bindings(linkipc.Mail) {
-		if b.RootID != p.ID {
-			continue
-		}
-		if _, err := os.Lstat(b.Root); !errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		host, err := xferv3.ParseHost(b.Host)
-		if err == nil {
-			return fmt.Errorf("link root %q moved or was deleted; run amq-bridge dial unlink --root %s --peer %s, then link the new queue", b.Root, shellQuoteDialArg(b.Root), host)
-		}
-	}
-	return cause
 }
 
 // A transfer name is enough to shorten a retry. The round itself
@@ -147,7 +110,7 @@ func (s *upDialScheduler) receivedMail(name string) {
 func linkWriter(p *link.Provider) (*zapgate.WriterLease, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), link.Opening)
 	defer cancel()
-	if err := checkLinkRoot(p); err != nil {
+	if err := p.VerifyRoot(); err != nil {
 		return nil, err
 	}
 	return zapgate.AcquireWriterLeaseContext(ctx, p.Path)

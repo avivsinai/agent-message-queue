@@ -80,8 +80,12 @@ computers and start only the programs that are missing.
    If the paste exceeds the terminal line buffer, press Ctrl-U before trying again.
    If the projects or sessions differ, check both choices and restart setup.
    If the two names match, run `amq-bridge link setup` again. Change the
-   public name on one unpaired queue and exchange the new lines. Deliver
-   outgoing mail first. Each queued message still uses the original host name.
+   public name on one unpaired queue and exchange the new lines. Before
+   changing the name, deliver the mail to the peer that setup names. If
+   the bridge key is lost, restore it. A new key cannot deliver mail
+   signed with the old one. If the peer is gone or the key cannot be
+   restored, use the printed `amq-bridge discard` command only if you
+   accept losing that message. Repeat setup to check for more mail.
    Check the peer and route. Compare the **same 26 characters** on both
    displays over the trusted channel. Each operator must enter `yes`
    locally to save the pairing, route and service bindings. If you changed
@@ -391,6 +395,8 @@ A manual `sync --link` reports the problem immediately.
 When both ends try to send at once, they can each hold their own exchange
 lock. Link retries wait a random time from zero up to the current backoff
 so the two ends can separate. A busy local lock does not increase backoff.
+If the remote peer stays busy, the courier reports it once and increases
+the retry window to at most five seconds.
 When mail waits, a link retry waits at most 15 seconds. A successful mail
 exchange in either direction clears the retry delay for that peer.
 
