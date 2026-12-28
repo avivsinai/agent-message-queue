@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/usage/taskcost"
 )
 
 // ModelsReport is the model-quality command's JSON contract. Pointers preserve
@@ -100,15 +102,21 @@ type ModelRates struct {
 // ModelCost preserves the primary partial reason and separate coverage
 // units. Rows are accepted usage responses. Tasks are the settled cohort in
 // an aggregate report; task-level costs leave those task counts unset.
+// TokenStatus, Tokens, and TokenRows track token coverage independently from
+// USD pricing: unpriced rows still preserve exact attributed tokens.
 type ModelCost struct {
-	Status        string   `json:"status"`
-	USD           *float64 `json:"usd"`
-	Reason        string   `json:"reason,omitempty"`
-	CostKind      string   `json:"cost_kind,omitempty"`
-	PricedRows    int      `json:"priced_rows,omitempty"`
-	AcceptedRows  int      `json:"accepted_rows,omitempty"`
-	CoveredTasks  int      `json:"covered_tasks,omitempty"`
-	AcceptedTasks int      `json:"accepted_tasks,omitempty"`
+	Status        string               `json:"status"`
+	USD           *float64             `json:"usd"`
+	Reason        string               `json:"reason,omitempty"`
+	CostKind      string               `json:"cost_kind,omitempty"`
+	PricedRows    int                  `json:"priced_rows,omitempty"`
+	AcceptedRows  int                  `json:"accepted_rows,omitempty"`
+	CoveredTasks  int                  `json:"covered_tasks,omitempty"`
+	AcceptedTasks int                  `json:"accepted_tasks,omitempty"`
+	Tokens        *taskcost.TokenUsage `json:"tokens,omitempty"`
+	TokenStatus   string               `json:"token_status,omitempty"`
+	TokenRows     int                  `json:"token_rows,omitempty"`
+	ActiveSeconds *float64             `json:"active_seconds,omitempty"`
 }
 
 type ModelMiss struct {
