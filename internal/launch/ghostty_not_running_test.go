@@ -2,19 +2,23 @@ package launch
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
+	"math"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // A user reported that amq launch --launcher tmux --dry-run --json opened the
 // Ghostty app when the session's saved layout was a Ghostty one and Ghostty
-// was not running. macOS starts an app for any AppleScript addressed to it by
-// name, and the read-only Ghostty checks did that. With Ghostty not running,
+// was not running. macOS starts an app for an AppleScript that reads its
+// windows by name, and the read-only Ghostty checks did that. With Ghostty not running,
 // the dry run, the reconcile before the trust check and the launch preview must
 // read no window and start no app, and a real launch must still start it.
 
@@ -37,7 +41,7 @@ func seedStoppedGhostty(t *testing.T) (*GhosttyBackend, *fakeGhostty, ReconcileR
 // same Ghostty.
 func nextCommandBackend(t *testing.T, fake *fakeGhostty) *GhosttyBackend {
 	backend, _ := newFakeGhosttyBackend(t)
-	backend.run = fake.run
+	backend.run, backend.pidAlive = fake.run, fake.pidAlive
 	return backend
 }
 
@@ -132,22 +136,28 @@ func TestGhosttyDryRunWithLaunchJournalStartsNoGhostty(t *testing.T) {
 }
 
 // A real launch starts a Ghostty that does not run, once, before its first
-// window, and later reads skip the process check. It does not start a running
-// Ghostty again, and it refuses when the copy it started is too old. A Ghostty
-// that quit after the same command saw it run is started again.
+// window, and waits until its process runs. Later reads skip the process
+// check. It does not start a running Ghostty again, and it refuses when the
+// copy that runs is too old or when no process appears within the create
+// limit. A Ghostty that quit after the same command saw it run is started
+// again.
 func TestGhosttyCreateStartsGhosttyOnce(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		stopped      bool
-		namedVersion string
-		starts       int
-		refused      bool
+		name           string
+		stopped        bool
+		runningVersion string
+		startPolls     int
+		limit          time.Duration
+		starts         int
+		refused        string
 		// sameCommand keeps the backend that saw Ghostty run before it quit.
 		sameCommand bool
 	}{
 		{name: "not running", stopped: true, starts: 1},
+		{name: "slow cold start", stopped: true, startPolls: 3, starts: 1},
 		{name: "running", starts: 0},
-		{name: "started copy too old", stopped: true, namedVersion: "1.2.0", starts: 1, refused: true},
+		{name: "started copy too old", stopped: true, runningVersion: "1.2.0", starts: 1, refused: "outside"},
+		{name: "no process appears", stopped: true, startPolls: math.MaxInt, limit: 100 * time.Millisecond, starts: 1, refused: "did not appear"},
 		{name: "quit after the command saw it run", stopped: true, starts: 1, sameCommand: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,23 +166,24 @@ func TestGhosttyCreateStartsGhosttyOnce(t *testing.T) {
 			if !tc.sameCommand {
 				backend = nextCommandBackend(t, fake)
 			}
-			fake.stopped, fake.namedVersion = tc.stopped, tc.namedVersion
+			backend.createTimeout = cmp.Or(tc.limit, 500*time.Millisecond)
+			fake.stopped, fake.runningVersion, fake.startPolls = tc.stopped, tc.runningVersion, tc.startPolls
 			before := len(fake.ops())
 			plan := ghosttyTestPlan(request.ProjectRoot, "019c5a10-75d8-7eef-8db7-5ee77f70a300")
 			_, err := backend.Create(CreateRequest{ProjectRoot: request.ProjectRoot, Session: request.Session, Plan: plan, AMQPath: writeGhosttySleepAMQ(t), Root: request.Root})
 			var refused *DefinitePreCreateError
-			if (err != nil) != tc.refused || (err != nil && !errors.As(err, &refused)) {
+			if (err != nil) != (tc.refused != "") || (err != nil && (!errors.As(err, &refused) || !strings.Contains(err.Error(), tc.refused))) {
 				t.Fatalf("Create err = %v", err)
 			}
 			ops := ghosttyOpNames(fake.ops()[before:])
 			starts := 0
 			for _, op := range ops {
-				if op == "version" {
+				if op == "launch" {
 					starts++
 				}
 			}
-			start, window := slices.Index(ops, "version"), slices.Index(ops, "new-window")
-			if starts != tc.starts || (tc.refused && window != -1) || (!tc.refused && start > window) ||
+			start, window := slices.Index(ops, "launch"), slices.Index(ops, "new-window")
+			if starts != tc.starts || (tc.refused != "" && window != -1) || (tc.refused == "" && start > window) ||
 				(start != -1 && slices.Contains(ops[start:], "app-running")) {
 				t.Fatalf("Create ran %d starts, ops %v", starts, ops)
 			}
@@ -182,7 +193,9 @@ func TestGhosttyCreateStartsGhosttyOnce(t *testing.T) {
 
 // One Inspect runs the process check once. With Ghostty running, Detect's
 // check covers the reads, so Inspect runs the same four scripts as before the
-// check existed. With Ghostty stopped, the saved window reads as absent.
+// check existed. With Ghostty stopped, the saved window reads as absent. When
+// the process lookup comes back empty but the saved Ghostty process still
+// runs, the window reads as unknown.
 func TestGhosttyInspectChecksProcessOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -192,10 +205,11 @@ func TestGhosttyInspectChecksProcessOnce(t *testing.T) {
 	}{
 		{"running", false, InspectPresent, []string{"app-version", "list-windows", "app-generation", "window-terminals"}},
 		{"stopped", true, InspectAbsent, []string{"app-version", "app-running"}},
+		{"process lookup empty", false, InspectUnknown, []string{"app-version", "app-running"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
-			fake.stopped = tc.stopped
+			fake.stopped, fake.hidden = tc.stopped, tc.status == InspectUnknown
 			before := len(fake.ops())
 			inspected, err := nextCommandBackend(t, fake).Inspect(InspectRequest{Root: request.Root, Binding: binding})
 			ops := ghosttyOpNames(fake.ops()[before:])

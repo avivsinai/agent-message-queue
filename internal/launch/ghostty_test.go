@@ -30,13 +30,21 @@ type fakeGhostty struct {
 	processes  string
 	reuseNext  string
 	// stopped is a Ghostty that does not run. Like macOS, the fake starts it
-	// for any script addressed to the app by name (every ghosttyScript op),
-	// and records that it did. The process script and /bin/ps never start it.
+	// for launch and for every script that reads or changes windows by name,
+	// and records that it did. AppleScript answers `version` itself from the
+	// app bundle, so that script starts nothing. The process script and
+	// /bin/ps never start it.
 	stopped bool
 	started bool
-	// namedVersion is the version of the copy that a script addressed to the
-	// app by name reaches, when it is not the copy whose bundle Detect reads.
-	namedVersion string
+	// startPolls is how many process checks after a start still see no
+	// Ghostty, as during a slow cold start.
+	startPolls int
+	// hidden is a Ghostty that runs while the process lookup returns an
+	// empty list, as when macOS blocks the lookup.
+	hidden bool
+	// runningVersion is the version of the copy that runs, when it is not the
+	// copy whose bundle Detect reads.
+	runningVersion string
 }
 
 type fakeGhosttyWindow struct {
@@ -58,27 +66,35 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 	}
 	// Route each op as runCommand does.
 	switch _, err := ghosttyScript(op); {
-	case slices.Contains(ghosttyProcessOps, op) || op == "terminal-processes":
+	case slices.Contains(ghosttyProcessOps, op) || op == "terminal-processes" || op == "version":
 	case err != nil:
 		return "", err
 	case f.stopped:
 		f.stopped, f.started = false, true
 	}
+	listed := !f.stopped && !f.hidden
+	if listed && f.started && f.startPolls > 0 && (op == "app-running" || op == "app-version") {
+		f.startPolls--
+		listed = false
+	}
+	version := f.version
+	if !f.stopped && f.runningVersion != "" {
+		version = f.runningVersion
+	}
 	switch op {
 	case "app-running":
-		return strconv.FormatBool(!f.stopped), nil
+		return strconv.FormatBool(listed), nil
 	case "app-version":
-		return strconv.FormatBool(!f.stopped) + " " + f.version, nil
+		return strconv.FormatBool(listed) + " " + version, nil
 	case "app-generation":
-		if f.stopped {
+		if !listed {
 			return "", errors.New("Ghostty process is missing or ambiguous")
 		}
 		return f.generation, nil
 	case "version":
-		if f.namedVersion != "" {
-			return f.namedVersion, nil
-		}
-		return f.version, nil
+		return version, nil
+	case "launch":
+		return "", nil
 	case "new-window":
 		f.seq++
 		windowID := f.reuseNext
@@ -170,6 +186,13 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 	}
 }
 
+// pidAlive reports whether the Ghostty process of the fake's generation runs.
+func (f *fakeGhostty) pidAlive(pid int) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.stopped && strings.HasPrefix(f.generation, strconv.Itoa(pid)+":")
+}
+
 func (f *fakeGhostty) nextUUID() string {
 	f.seq++
 	return fmt.Sprintf("019C5A10-75D8-7EEF-8DB7-%012X", f.seq)
@@ -194,7 +217,7 @@ func newFakeGhosttyBackend(t *testing.T) (*GhosttyBackend, *fakeGhostty) {
 	fake := &fakeGhostty{version: "1.3.1", generation: "731:1700000000.125"}
 	backend := NewGhosttyBackend()
 	backend.hostname = func() (string, error) { return "host.test", nil }
-	backend.run = fake.run
+	backend.run, backend.pidAlive = fake.run, fake.pidAlive
 	backend.healthTimeout = time.Second
 	backend.healthPoll = 10 * time.Millisecond
 	return backend, fake

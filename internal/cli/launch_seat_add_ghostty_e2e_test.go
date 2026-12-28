@@ -25,7 +25,7 @@ case "$*" in
   *" app-running") printf 'true\n'; exit 0 ;;
   *" app-version") printf 'true 1.3.1\n'; exit 0 ;;
   *app-generation*) printf 'generation\n'; exit 0 ;;
-  *"get version"*) printf '1.3.1\n'; exit 0 ;;
+  *"to launch"*) exit 0 ;;
   *"repeat with w in windows"*) printf 'window\n'; exit 0 ;;
   *"repeat with t in terminals"*) cat %s 2>/dev/null || true; exit 0 ;;
   *"return count of (terminals whose id"*) grep -i -c "$last" %s 2>/dev/null || printf '0\n'; exit 0 ;;

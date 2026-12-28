@@ -47,12 +47,13 @@ type GhosttyBackend struct {
 	// again. Upgrade path: put the running check inside the read scripts, once
 	// that is proven against a real Ghostty.
 	seenRunning atomic.Bool
+	pidAlive    func(int) bool
 }
 
 func NewGhosttyBackend() *GhosttyBackend {
 	b := &GhosttyBackend{
 		ttyColumns: readGhosttyTTYColumns, logf: log.Printf,
-		hostname: os.Hostname, getenv: os.Getenv,
+		hostname: os.Hostname, getenv: os.Getenv, pidAlive: processAlive,
 		generations: make(map[string]string),
 	}
 	b.run = b.runCommand
@@ -206,17 +207,10 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("ghostty %s is unavailable", ghosttyProfileVersionRange)}
 	}
 	// Detect starts no app, and the generation check needs a running Ghostty.
-	// An Apple event addressed to Ghostty by name starts it and returns the
-	// version of the copy that it started.
 	if !b.seenRunning.Load() {
-		raw, err := b.run(context.Background(), "version")
-		if err == nil && !supportedGhosttyVersion(raw) {
-			err = fmt.Errorf("version %q is outside %s", strings.TrimSpace(raw), ghosttyProfileVersionRange)
-		}
-		if err != nil {
+		if err := b.startGhostty(); err != nil {
 			return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("start Ghostty: %w", err)}
 		}
-		b.seenRunning.Store(true)
 	}
 	generation, err := b.run(context.Background(), "app-generation")
 	if err != nil {
@@ -636,11 +630,17 @@ func (b *GhosttyBackend) inspect(ctx context.Context, binding BindingRecord) (In
 	if err != nil {
 		return InspectResult{}, err
 	}
+	generation := closeGeneration(binding)
 	if !slices.Contains(listed, windowID) {
+		// The process lookup can return an empty list when macOS blocks it.
+		// If the saved Ghostty process still runs, the window can still exist.
+		pid, _, _ := strings.Cut(generation, ":")
+		if n, err := strconv.Atoi(pid); err == nil && !b.seenRunning.Load() && b.pidAlive(n) {
+			return InspectResult{Status: InspectUnknown, Evidence: "ghostty process list is empty, but the saved ghostty process still runs", ActionRequired: true}, nil
+		}
 		return InspectResult{Status: InspectAbsent, Evidence: "ghostty window is absent"}, nil
 	}
 	liveGeneration, err := b.run(ctx, "app-generation")
-	generation := closeGeneration(binding)
 	if generation == "" || err != nil || liveGeneration == "" {
 		return InspectResult{Status: InspectUnknown, Evidence: "ghostty application generation could not be verified", ActionRequired: true}, nil
 	}
@@ -834,6 +834,36 @@ func (b *GhosttyBackend) ghosttyRunning(ctx context.Context) (bool, error) {
 	return running, err
 }
 
+// startGhostty starts a stopped Ghostty and waits until its process runs, then
+// checks the version of the copy that runs. AppleScript answers `get version`
+// itself and starts no app, so the start is an explicit launch. A cold start
+// can take longer than one command's limit, so the launch and the wait share
+// the create limit (backendCreateTimeout, 30 s).
+func (b *GhosttyBackend) startGhostty() error {
+	ctx, cancel := b.createCallContext()
+	defer cancel()
+	if _, err := b.run(ctx, "launch"); err != nil {
+		return err
+	}
+	_, poll := b.healthBudget()
+	for {
+		raw, err := b.run(ctx, "app-version")
+		if err != nil {
+			return err
+		}
+		if running, version, _ := strings.Cut(raw, " "); running == "true" {
+			if !supportedGhosttyVersion(version) {
+				return fmt.Errorf("version %q is outside %s", strings.TrimSpace(version), ghosttyProfileVersionRange)
+			}
+			b.seenRunning.Store(true)
+			return nil
+		}
+		if err := b.doSleep(ctx, poll); err != nil {
+			return fmt.Errorf("ghostty process did not appear: %w", err)
+		}
+	}
+}
+
 func (b *GhosttyBackend) listWindowIDs(ctx context.Context) ([]string, error) {
 	if running, err := b.ghosttyRunning(ctx); err != nil || !running {
 		return nil, err
@@ -942,8 +972,8 @@ func (b *GhosttyBackend) runCommand(ctx context.Context, args ...string) (string
 
 func ghosttyScript(op string) (string, error) {
 	switch op {
-	case "version":
-		return `tell application "Ghostty" to get version`, nil
+	case "launch":
+		return `tell application "Ghostty" to launch`, nil
 	case "new-window":
 		return `
 on run argv
