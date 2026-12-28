@@ -19,6 +19,9 @@ type wakeInputGuard struct {
 	plainAttempt bool // sampling failed during this attempt; use legacy behavior until its next retry
 	lastSubmit   time.Time
 	lastOwnRead  time.Time
+	// staleAt is when the read that held this attempt's doorbell turns
+	// stale; zero when the attempt was not held by a read.
+	staleAt time.Time
 }
 
 const (
@@ -75,6 +78,26 @@ var errWakeInputHeld = errors.New("terminal input was read after the doorbell te
 func (cfg *wakeConfig) beginInputAttempt() {
 	if cfg.inputGuard != nil {
 		cfg.inputGuard.plainAttempt = false
+		cfg.inputGuard.staleAt = time.Time{}
+	}
+}
+
+// retryWhenInputStale moves the next attempt of a doorbell that a read held
+// up to the time when that read turns stale. The guard cannot tell keys from
+// other reads, such as the focus report of a tab switch, so such a read then
+// holds the doorbell for input_stale_for, not until the next, doubled step
+// of the retry ladder. A later read holds it again.
+func (cfg *wakeConfig) retryWhenInputStale(now time.Time) {
+	g := cfg.inputGuard
+	if g == nil || g.staleAt.IsZero() || cfg.doorbell.phase != wakeDoorbellRetrying {
+		return
+	}
+	at := g.staleAt
+	if at.Before(now) {
+		at = now
+	}
+	if at.Before(cfg.doorbell.nextAttempt) {
+		cfg.doorbell.nextAttempt = at
 	}
 }
 
@@ -162,8 +185,14 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 	if !g.lastOwnRead.After(now) && !state.lastRead.After(g.lastOwnRead) {
 		return inputCleanOwn
 	}
-	if stale := cfg.staleReleaseFor(); stale > 0 && now.Sub(state.lastRead) >= stale {
-		return inputStale
+	if stale := cfg.staleReleaseFor(); stale > 0 {
+		if now.Sub(state.lastRead) >= stale {
+			return inputStale
+		}
+		if !owedEnter {
+			// Staleness releases only a full doorbell, never an owed Enter.
+			g.staleAt = state.lastRead.Add(stale)
+		}
 	}
 	return inputUnknown
 }

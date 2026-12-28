@@ -296,6 +296,117 @@ func TestDoorbellResultsRecordGuardHoldAndStaleRelease(t *testing.T) {
 	}
 }
 
+// heldByReadsHarness is a guarded seat with a 30 s stale time whose
+// terminal is read at t0 plus each offset in reads, where t0 is the start.
+func heldByReadsHarness(t *testing.T, reads func(since time.Duration) time.Duration) (h *wakeHoldHarness, t0 time.Time) {
+	t.Helper()
+	h = newWakeHoldHarness(t, wakeHoldPolicy{})
+	t0 = h.now
+	submittedAt := t0.Add(-2 * time.Second)
+	h.cfg.settings = defaultWakeSettings()
+	h.cfg.settings.inputGuard = true
+	h.cfg.settings.inputStaleFor = 30 * time.Second
+	h.cfg.inputGuard = &wakeInputGuard{
+		installation: func() string { return inputGuardProper },
+		submitTime:   func() time.Time { return submittedAt },
+		sample: func() (ttyInputState, error) {
+			return ttyInputState{hasLastRead: true, lastRead: t0.Add(reads(h.now.Sub(t0)))}, nil
+		},
+	}
+	if !h.cfg.hasCurrentSubmit() {
+		t.Fatal("submission did not arm the input sample")
+	}
+	return h, t0
+}
+
+// followDoorbell scans at each doorbell deadline until a doorbell is typed
+// or the time passes until, and returns the attempt times since t0.
+func followDoorbell(h *wakeHoldHarness, t0 time.Time, until time.Duration) (attempts []time.Duration, rang bool) {
+	h.t.Helper()
+	for h.now.Sub(t0) <= until {
+		attempts = append(attempts, h.now.Sub(t0))
+		h.scan(h.cfg)
+		if h.rings() > 0 {
+			return attempts, true
+		}
+		next := h.deadline()
+		if !next.After(h.now) {
+			h.t.Fatalf("the attempt after %v is not later (attempts at %v)", h.now.Sub(t0), attempts)
+		}
+		h.now = next
+	}
+	return attempts, false
+}
+
+// A read that is not typing, such as the focus report of a terminal tab
+// switch, held the doorbell until the next doubled step of the retry ladder:
+// 35 s after one read with a 30 s stale time, and up to 80 s late after a
+// later read. The held doorbell now retries when the last read turns stale.
+func TestHeldDoorbellRetriesWhenTheReadTurnsStale(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		reads []time.Duration
+		want  []time.Duration
+	}{
+		{"one read", []time.Duration{0}, []time.Duration{0, 5 * time.Second, 15 * time.Second, 30 * time.Second}},
+		{"a later read", []time.Duration{0, 20 * time.Second}, []time.Duration{0, 5 * time.Second, 15 * time.Second, 30 * time.Second, 50 * time.Second}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration {
+				last := time.Duration(0)
+				for _, read := range test.reads {
+					if read <= since {
+						last = read
+					}
+				}
+				return last
+			})
+			h.send("pending", "normal")
+			attempts, rang := followDoorbell(h, t0, 5*time.Minute)
+			if !rang || !slices.Equal(attempts, test.want) {
+				t.Fatalf("attempts at %v, rang %t; want %v and the doorbell typed at the last", attempts, rang, test.want)
+			}
+		})
+	}
+}
+
+// Guard: reads that keep coming, as while the owner types, still hold the
+// doorbell; the earlier retry never types into the draft.
+func TestHeldDoorbellStaysHeldWhileReadsContinue(t *testing.T) {
+	h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration { return since - time.Second })
+	h.send("pending", "normal")
+	if attempts, rang := followDoorbell(h, t0, 10*time.Minute); rang || len(attempts) < 5 {
+		t.Fatalf("typed into continuous input after attempts at %v (rang %t)", attempts, rang)
+	}
+}
+
+// Guard: a dialog hold keeps its own schedule. The stale time of a read
+// that held an earlier attempt does not move the next dialog recheck.
+func TestDialogHoldKeepsItsScheduleAfterAReadHold(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		state wakeDialogState
+		want  time.Duration // after the dialog attempt at 15 s
+	}{
+		{"an old marker", wakeDialogUnknown, 20 * time.Second}, // the retry ladder's third step
+		{"an open dialog", wakeDialogOpen, wakeDialogRecheck},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h, t0 := heldByReadsHarness(t, func(time.Duration) time.Duration { return 0 })
+			h.send("pending", "normal")
+			if attempts, _ := followDoorbell(h, t0, 10*time.Second); !slices.Equal(attempts, []time.Duration{0, 5 * time.Second}) {
+				t.Fatalf("held attempts at %v, want 0s and 5s", attempts)
+			}
+			h.cfg.dialogSource = func(time.Time) (wakeDialogState, error) { return test.state, nil }
+			at := h.now
+			h.scan(h.cfg)
+			if h.rings() > 0 || !h.deadline().Equal(at.Add(test.want)) {
+				t.Fatalf("next attempt after the dialog hold at %v, want %v", h.deadline().Sub(at), test.want)
+			}
+		})
+	}
+}
+
 func TestClaudePasteSubmitStaysPlain(t *testing.T) {
 	// agent-message-queue-nkky review: only Cursor gained paste-mode submit
 	// support. Keep the established raw-only Claude Code contract explicit.
