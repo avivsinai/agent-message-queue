@@ -975,7 +975,7 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 			t.Fatalf("journal was unexpectedly cleared on partial window: present=%t err=%v", present, err)
 		}
 
-		// Even with zero extra panes, failed validateJoinSession cannot prove zero effect.
+		// Even with zero extra panes, a session that cannot be read does not prove zero effect.
 		f2 := newPathBSeatFixture(t, false)
 		crashStaged := f2.req
 		crashStaged.CrashHook = func(stage string) error {
@@ -1445,7 +1445,7 @@ func TestReplaceSeatPathBDispatchedUnmarkedWindowMovedToAnotherSessionRefusesRol
 	}
 }
 
-// Review finding on #3029: after the tmux session of the team or its server
+// Review finding on #3035: after the tmux session of the team or its server
 // ended, the rerun and --abandon-failed refused and named each other. The pane
 // ended with them. A state that does not prove the end stays a refusal.
 func TestReplaceSeatPathBSettlesAfterItsSessionOrServerEnded(t *testing.T) {
@@ -1536,7 +1536,7 @@ func TestReplaceSeatPathBSettlesAfterItsSessionOrServerEnded(t *testing.T) {
 	}
 }
 
-// Review finding on #3029: tmux lists a pane for each session of a group
+// Review finding on #3035: tmux lists a pane for each session of a group
 // (tmux new-session -t TEAM). The rerun named the pane of a healthy agent for
 // closing, and the replacement itself was refused as moved.
 func TestReplaceSeatPathBInGroupedSession(t *testing.T) {
@@ -1562,7 +1562,7 @@ func TestReplaceSeatPathBInGroupedSession(t *testing.T) {
 		t.Fatalf("rerun with a living pane = %+v remedy=%s, want only the command that closes it", got, seatRemedy(got))
 	}
 
-	// Review finding on #3029: the rerun named the pane for closing while the
+	// Review finding on #3035: the rerun named the pane for closing while the
 	// command that opened it still ran.
 	lease, err := AcquireLease(f.req.Root, "")
 	if err != nil {
