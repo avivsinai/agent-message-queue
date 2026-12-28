@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.306.2](https://github.com/avivsinai/agent-message-queue/compare/v0.306.1...v0.306.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **doctor:** say how held owner messages are taken in ([#3090](https://github.com/avivsinai/agent-message-queue/issues/3090)) ([3e18347](https://github.com/avivsinai/agent-message-queue/commit/3e1834766628cf81f7649a9609ec186a4bdb5509))
+
 ## [0.306.1](https://github.com/avivsinai/agent-message-queue/compare/v0.306.0...v0.306.1) (2026-12-28)
 
 
