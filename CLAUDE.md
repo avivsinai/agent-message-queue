@@ -104,7 +104,7 @@ and a context.
 | Layer | Responsibility and packages |
 | --- | --- |
 | Bus | Queue and protocol primitives in `internal/{agentidentity,amqhome,config,exitcode,followup,format,fsq,jsonkeys,lock,machineid,ownedfile,presence,receipt,roster,route,sessionpin,thread}`. Imports stay within the bus. |
-| Seat runtime | One seat's launch, identity, terminal, wake (`internal/wakemutation`), supervision, remote control, bridge, usage reporting, display identifiers (`internal/displayid`), pictures (`internal/picture`), and owner-instruction evidence (`internal/instruction` and `internal/ownerproof`), and usage collection (`usage/collect`) with its process edge (`usage/edge`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
+| Seat runtime | One seat's launch, identity, terminal, wake (`internal/wakemutation`), supervision, remote control, bridge, usage reporting, display identifiers (`internal/displayid`), pictures (`internal/picture`), and owner-instruction evidence (`internal/instruction` and `internal/ownerproof`), the requests that wait on the owner (`internal/ownerask`), and usage collection (`usage/collect`) with its process edge (`usage/edge`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
 | Factory | Fleet projection in `internal/board/...`, shared non-UI board contracts in `internal/boardcontract`, review audit decisions in `internal/reviewaudit`, work dispatch in `internal/dispatch`, orchestration in `internal/swarm`, durable team records in `internal/team`, and shared agent inventory in `internal/inventory`. The factory may use the runtime and bus. |
 | Tool leaf | `internal/workspace` owns Git worktree operations, serves `internal/zapworktree` through the workspace runner, and may depend on the bus. The board's runner may issue read-only Git queries. |
 | Entry points | `cmd/*` and the AMQ command dispatcher in `internal/cli` wire the layers. Only `cmd/amq` links `internal/cli`. The remote-control packages stay independent of the ACP companion. |
@@ -251,7 +251,7 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 | Area | Commands |
 | --- | --- |
 | Onboarding & sessions | `setup`, `launch`, `team new\|defaults\|declare\|list\|close\|open`, `session create\|list\|remove`, `env`, `who`, `shell-setup` (opt-in; `amx` runs Codex with approvals and sandbox bypassed), `completion` |
-| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `monitor`, `instruction [list\|show\|configure\|answer\|promote\|resolve\|accept\|supersede\|promise\|start-numbering\|backfill\|import]` |
+| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `owner list`, `trace`, `receipts list\|wait`, `monitor`, `instruction [list\|show\|configure\|answer\|promote\|resolve\|accept\|supersede\|promise\|start-numbering\|backfill\|import]` |
 | Work items | `dispatch next\|assign\|move\|finish\|land` |
 | Policy & permissions | `gate check\|status`, `permissions status\|list\|show\|decide\|forget\|reset` |
 | Routing & presence | `route explain\|peers`, `presence set\|list` |
