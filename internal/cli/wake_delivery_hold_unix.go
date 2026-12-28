@@ -483,7 +483,7 @@ func deliveryHoldCause(m wakeDialogMarker) (kind, cause, release string) {
 	case (m.Harness == "" || m.Harness == harness.Claude) && m.Event == "PreToolUse":
 		return "tool_dialog", "a Claude Code dialog" + tool, "The matching tool result, the owning turn or subagent stopping, or the session ending releases this hold."
 	case m.Harness == harness.Codex && m.Event == "PermissionRequest" && m.Host == nil:
-		return "permission", "a Codex permission request" + tool, "Any Codex or Claude Code stop, prompt or session event in this seat, or a launch of another harness in this seat, releases this hold."
+		return "permission", "a Codex permission request" + tool, "Any Codex, Claude Code or Cursor stop, prompt or session event in this seat, or a launch of another harness in this seat, releases this hold."
 	case m.Harness == harness.Codex && m.Event == "PermissionRequest":
 		return "permission", "a Codex permission request" + tool, "The same Codex session stopping, being interrupted, taking its next prompt or ending, a Codex start or resume in this seat, the exit of the Codex process that asked, or a launch of another harness in this seat releases this hold."
 	case m.Harness == harness.Cursor && m.Event == "preToolUse":

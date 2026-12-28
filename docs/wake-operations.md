@@ -984,8 +984,8 @@ and enabled, the guard is off and the seat gets the plain doorbell.
   once that process is gone, so an approval that a crashed Codex left open
   ends even when the seat next runs another harness. A marker that records
   no host, as when the hook cannot read its process chain, closes by any
-  `Stop`, prompt or session event of any session, and by a Claude Code hook
-  too. A seat on the Codex daemon has the daemon as its host, so its marker
+  `Stop`, prompt or session event of any session, and by a Claude Code or
+  Cursor hook too. A seat on the Codex daemon has the daemon as its host, so its marker
   ends when the daemon exits. A launch of another harness that owns the
   seat's wake, through `amq coop exec` or `amq launch`, removes a Codex
   approval marker. A Codex launch keeps it, because a resume can show the

@@ -102,7 +102,7 @@ func TestDialogHoldReleaseConditions(t *testing.T) {
 	for _, tc := range []struct{ harness, event, kind, tool, wantKind, wantRelease string }{
 		{"", "PermissionRequest", "", "Bash", "permission", "main session's next prompt"},
 		{"", "PreToolUse", "", "AskUserQuestion", "tool_dialog", "matching tool result"},
-		{"codex", "PermissionRequest", "", "Bash", "permission", "Codex or Claude Code stop"},
+		{"codex", "PermissionRequest", "", "Bash", "permission", "Codex, Claude Code or Cursor stop"},
 		{"cursor", "preToolUse", "", "Shell", "turn", "matching turn stopping"},
 		{"agy", "OSC7501", "working", "", "turn", "reporting done or idle"},
 		{"agy", "OSC7501", "permission", "", "permission", "reporting done or idle"},
@@ -132,7 +132,7 @@ func TestCodexApprovalHoldNamesItsRelease(t *testing.T) {
 		want string
 	}{
 		{"with a host", &host, "The same Codex session stopping, being interrupted, taking its next prompt or ending, a Codex start or resume in this seat, the exit of the Codex process that asked"},
-		{"with no host", nil, "Any Codex or Claude Code stop, prompt or session event in this seat"},
+		{"with no host", nil, "Any Codex, Claude Code or Cursor stop, prompt or session event in this seat"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := wakeDialogMarker{Schema: 1, Harness: "codex", Event: "PermissionRequest", Tool: "Bash", Host: tc.host}

@@ -123,7 +123,7 @@ func TestDialogCloseKeepsMarkersOfAnotherSessionOrHarness(t *testing.T) {
 		{"a close with empty input closes a codex Startup marker", "codex", "", []string{"close"}, "", false, false},
 		// Review finding on #3081: a Codex approval marker with no recorded
 		// host has no process for the wake to watch, so any stop, prompt or
-		// session event closes it, from Claude Code too.
+		// session event closes it, from Claude Code and Cursor too.
 		{"codex Stop of another session closes an approval with no host", "codex", closeTestApproval, codexClose, codexCloseTestInput(closeTestOtherSession, "Stop"), false, true},
 		{"claude Stop closes a codex approval with no host", "codex", closeTestApproval, []string{"close"}, closeTestClaudeStop, false, true},
 	} {

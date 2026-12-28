@@ -157,8 +157,8 @@ func codexHookHost() *launch.HolderIdentity {
 
 // codexMarkerWithoutHost reports a Codex approval marker that records no
 // host. The wake has no process to watch for it, so any stop, prompt or
-// session event closes it, of any session and from Claude Code too. A Codex
-// Startup marker keeps its own release.
+// session event closes it, of any session and from Claude Code and Cursor
+// too. A Codex Startup marker keeps its own release.
 func codexMarkerWithoutHost(marker wakeDialogMarker) bool {
 	return marker.Harness == launch.CodexProvider && marker.Event != wakeDialogStartupEvent && marker.Host == nil
 }

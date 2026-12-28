@@ -287,10 +287,12 @@ Claude Code dialog hook's marker closes by these rules as an entry or as a
 single file. Claude Code, Codex and the agy relay record a host: the process
 that ran the Claude Code hook, the Codex process that ran the Codex hook, or
 the relay process. A marker whose recorded host process is proven gone
-closes; a Claude Code entry whose host is unknown holds. A Codex approval
-marker closes only by an event of its own session, a `SessionStart` from
-`startup` or `resume`, or a close with empty input. One that records no host
-also closes by any stop, prompt or session event, from Claude Code too. The
+closes; a Claude Code entry whose host is unknown holds. A Codex hook
+closes a Codex approval marker only at an event of its own session, at a
+`SessionStart` from `startup` or `resume` or with no source, or when the
+marker has no session id. One that records no host also closes at any stop,
+prompt or session event, from Claude Code and Cursor too. A close with empty
+input closes any marker. The
 directory replaces a single
 file only by an atomic exchange and is removed only when empty, so the path
 is never absent while a dialog is open. It writes no marker; it removes only
