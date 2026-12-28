@@ -118,15 +118,18 @@ func runOwnerList(args []string) error {
 	return writeStdout("%s", ownerRequestsText(result))
 }
 
-// unreadSessionFolders lists each folder under base whose agents folder
-// cannot be opened. The session list leaves such a folder out, but it may be
-// a session, so it is a root not read.
+// unreadSessionFolders lists each folder under base, other than the base's
+// own state folders, whose agents folder cannot be opened. The session list
+// leaves such a folder out, but it may be a session, so it is a root not read.
 func unreadSessionFolders(base string) []thread.Skipped {
 	unread := []thread.Skipped{}
 	children, _ := os.ReadDir(base)
 	for _, child := range children {
+		if !child.IsDir() || baseOwnsDirName(child.Name()) {
+			continue
+		}
 		path := filepath.Join(base, child.Name())
-		if _, err := os.Lstat(filepath.Join(path, "agents")); child.IsDir() && err != nil && !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(path, "agents")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			unread = append(unread, thread.Skipped{Path: path, Error: err.Error()})
 		}
 	}

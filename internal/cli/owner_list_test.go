@@ -115,6 +115,10 @@ func TestOwnerListReportsAnUnreadRootWithNoRequest(t *testing.T) {
 	base := filepath.Join(t.TempDir(), "mail")
 	configureSendTestRoot(t, base)
 	breakOwnerListSession(t, filepath.Join(base, "broken"))
+	// A stray file at the top of the base is not a session.
+	if err := os.WriteFile(filepath.Join(base, ".DS_Store"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	result := runOwnerListJSON(t, base)
 	if result.Open != 0 || result.Coverage.Complete || result.Coverage.Roots != 2 || result.Coverage.Read != 1 {
 		t.Fatalf("result = %+v", result)
@@ -185,12 +189,15 @@ func TestOwnerListCountsASessionFolderItCannotOpen(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	base := filepath.Join(t.TempDir(), "mail")
 	configureSendTestRoot(t, base)
-	locked := filepath.Join(base, "locked")
+	locked, meta := filepath.Join(base, "locked"), filepath.Join(base, "meta")
 	ensureSendSessionAgent(t, locked, "builder")
-	if err := os.Chmod(locked, 0); err != nil {
-		t.Fatal(err)
+	// The base's own state folders are never sessions, even when locked.
+	for _, dir := range []string{locked, meta} {
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 	cov := runOwnerListJSON(t, base).Coverage
 	if cov.Complete || cov.Roots != 2 || cov.Read != 1 || len(cov.Skipped) != 1 || cov.Skipped[0].Path != locked {
 		t.Fatalf("coverage = %+v", cov)
