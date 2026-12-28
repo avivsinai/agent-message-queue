@@ -138,6 +138,9 @@ func bindTmuxSeatProcess(root *fsq.DeliveryRoot, lease *Lease, ticket *Execution
 	if err != nil {
 		return err
 	}
+	if tmuxPersistedPaneHandles(binding)[pane] != ticket.Handle {
+		v = b.inBoundSession(ctx, binding, v)
+	}
 	if v.dead || v.handle != ticket.Handle || v.generation != ticket.LaunchNonce || v.layout != binding.LaunchNonce || strconv.Itoa(v.serverPID) != parseTmuxEpoch(binding) {
 		return fmt.Errorf("seat %s pane %s generation differs from its binding", ticket.Handle, pane)
 	}
