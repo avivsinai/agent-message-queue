@@ -6,10 +6,12 @@ Accepted.
 
 ## Decision
 
-The bus and all its companion programs live in one Go module and ship in one
-release. The board, the host move, remote control, the host bridge, chat
-watch, the ACP companion, and keepalive do not move to repositories of their
-own. The swarm bridge stays a part of `amq`.
+The bus and all its companion programs live in one repository and ship in one
+release. All except `cmd/amq-link` share one Go module; that one has a module of
+its own, which keeps its network libraries out of the other programs. The
+board, the host move, remote control, the host bridge, the door, chat watch,
+the ACP companion, and keepalive do not move to repositories of their own. The
+swarm bridge stays a part of `amq`.
 
 Safety and approval code decides this. Every program that writes a queue must
 obey the same pause gate. The board answers harness dialogs, checks owner
@@ -43,7 +45,7 @@ writes.
 | Seat launch | Starts and identifies one harness seat, and recovers a launch. | **Seat**: one agent position with a handle and a harness. **Binding**: the committed record of a launched session. **Journal**: the record written before a terminal is created. **Trust**: the owner's confirmation of a launch declaration. | `<root>/meta/launch/`, `~/.amq/launch-roots/`, `~/.amq/state/launch/` (launch trust; a host that still has the older `launch` folder in its platform state directory keeps it there), the identity stores such as `~/.amq/claude-sessions/` | `amq launch`, `amq coop exec` |
 | Wake and keepalive | Tells a seat that mail waits, and keeps that notifier attached. | **Wake**: the process that notifies one seat. **Doorbell**: the text or signal that starts a turn. **Cohort**: the unread messages that one doorbell covers. **Target**: the injector that a wake uses. | `<seat>/.wake.*`, `<seat>/receipts/notification-attempts.jsonl`, `~/.amq/keepalive/` | `amq wake`, `amq-keepalive` |
 | Remote control | Lets the owner reach a running session from another client. | **Attach**: serve a session that already runs. **Remote binding**: the consent record of one served session. **Request**: one remote work item with an identity and a result. **Dialog**: a harness question that is open for an answer. **Link**: the connection to a linked server. | `<root>/extensions/remote/`, `<seat>/extensions/remote/`, `~/.amq/remote/` | `amq-remote`, `amq-owner-sign` |
-| Host bridge | Carries messages between two hosts. | **Peer**: a trusted remote host. **Envelope**: the signed unit on the wire. **Alias**: a `<host>/<agent>` address that the receiver publishes. **Dial**: the operator's saved transport command. **Exchange**: one two-way byte stream between the adapters of two hosts. **Transport key**: the key that names a host on the link and signs no message. **Setup offer**: a public statement of both local identities, route and project scope. The bridge matches two offers and obtains owner consent. Only the companion handles the transport secret. | `<root>/bridge/`, `~/.amq/bridge-dial/`, `~/.amq/link/` | `amq-bridge`, `amq-link` |
+| Host bridge | Carries messages and agent lists between two hosts. | **Trusted host**: a remote host whose signing key this root holds; commands name it with `--peer`. **Pairing**: the signing key and the exchange key of a trusted host, with the local handles that it may write to. **Transfer record**: the signed unit that carries one message in an exchange. **Envelope**: the signed file that `apply-file` reads. **Alias**: a `<host>/<agent>` address that the receiver publishes. **Dial**: the operator's saved transport command. **Exchange**: one two-way byte stream between the adapters of two hosts. **Transport ID**: the name of a host's transport key, which signs no message. **Link**: the local entry that lets one trusted host use the mail and agent list services of one queue. **Companion**: the `amq-link up` process of one user. **Courier**: the `amq-bridge up` process of one queue. **Setup offer**: the public line that two operators exchange to make a pairing and a link. | `<root>/bridge/`, `~/.amq/bridge-dial/`, `~/.amq/link/` | `amq-bridge`, `amq-link` |
 | Host move | Moves a queue and its worktrees to another host. Also owns the pause gate for every writer. | **Slot**: one registered environment that can move. **Gate**: the open or closed state that admits writers. **Fence**: the check that stops an unadmitted write. **Transaction**: one side of one transfer. | `<root>/meta/zap/`, `<root>/meta/zap-binding`, `~/.amq/zap/slots/`, the control directory of the slot | `amq-zap` |
 | Action policy | Decides one-way actions and remembers approvals and permission answers. | **One-way action**: a tool call that the policy guards. **Decision**: allow, ask, or deny for one call. **Approval**: owner evidence bound to one exact call. **Pattern**: a redacted group of equal permission prompts. | `extensions/actiongate/` and `extensions/permlearn/`, below `<root>` or, for a session without a queue root, below `~/.amq/`; `~/.amq/gate-decisions.jsonl` | `amq gate`, `amq permissions` |
 | Owner instructions | Keeps the owner's words with their evidence, and lists the requests that wait on the owner. | **Event**: a raw capture, which is not an instruction. **Capture**: the opt-in recording of one native terminal. **Promotion**: the explicit step from event to instruction. **Display alias**: a short stable name for a message ID. **Owner request**: an open question, review request or todo owed by `user`. | Owner messages in the `user` mailbox, `<root>/agents/user/remote-files/` (pictures), `<root>/extensions/instructions/`, `<seat>/extensions/instructions/`, `<root>/meta/display-aliases.json` | `amq instruction`, `amq owner list` |
@@ -55,6 +57,15 @@ writes.
 | Swarm bridge | Connects a seat to a Claude Code Agent Team. | **Agent Team**: the harness's own team and task list. **Member**: a registered participant. **Bridge**: the process that turns task changes into messages. | `meta/swarm-bridge/` in the base root | `amq swarm` |
 
 AMQ never deletes an archive under `<base>/meta/session-archive/`; the owner does.
+
+The host bridge owns `amq-bridge`, `amq-link`, `internal/commanddial` and
+the packages below `internal/bridge`: `xferv3` holds transfer records,
+pairings and signed agent lists; `link` opens an exchange for one queue;
+`linkipc` holds the companion settings and local sockets.
+
+Dispatch and team owns `internal/inventory`, which builds the agent list.
+Messaging owns `amq-door`, which runs the installed `amq` for each tool and
+takes no part in an exchange.
 
 ## Rules
 
