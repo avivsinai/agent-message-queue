@@ -122,7 +122,11 @@ func runDemo(args []string) int {
 		fmt.Fprintln(os.Stderr, "Next: remove only the generated demo directories named above, then rerun amq-zap demo", d.target)
 		return 6
 	}
-	fmt.Fprintln(d.stdout, "PASS: the project moved there and back; both edits and the answer returned; the changed closed copy was refused; all demo files were removed.")
+	if _, err := fmt.Fprintln(d.stdout, "PASS: the project moved there and back; both edits and the answer returned; the changed closed copy was refused; all demo files were removed."); err != nil {
+		fmt.Fprintln(os.Stderr, "FAIL: write result:", err)
+		fmt.Fprintln(os.Stderr, "Next: check terminal output, then rerun amq-zap demo", d.target)
+		return 6
+	}
 	return 0
 }
 
@@ -243,8 +247,12 @@ func (d *demoRun) preflight() error {
 	if exists != "" {
 		return demoFail("name check", "rerun the demo to generate a new name", fmt.Errorf("refusing existing remote path %s", d.remoteBase))
 	}
-	fmt.Fprintf(d.stdout, "Demo: %s\nLocal: %s\nRemote: %s\n", d.id, d.localBase, d.target+":"+d.remoteBase)
-	fmt.Fprintln(d.stdout, "ok   both computers run", strings.TrimSpace(localVersion))
+	if _, err := fmt.Fprintf(d.stdout, "Demo: %s\nLocal: %s\nRemote: %s\n", d.id, d.localBase, d.target+":"+d.remoteBase); err != nil {
+		return demoFail("write progress", "check terminal output, then rerun the demo", err)
+	}
+	if _, err := fmt.Fprintln(d.stdout, "ok   both computers run", strings.TrimSpace(localVersion)); err != nil {
+		return demoFail("write progress", "check terminal output, then rerun the demo", err)
+	}
 	return nil
 }
 
@@ -354,7 +362,9 @@ func (d *demoRun) makeProject() error {
 	if _, err := d.local("", nil, d.localAMQ, "init", "--root", d.localRoot, "--agents", "boss,worker"); err != nil {
 		return demoFail("initialize local queue", "check the local AMQ installation, then rerun the demo", err)
 	}
-	fmt.Fprintln(d.stdout, "ok   created a new project and queue on both computers")
+	if _, err := fmt.Fprintln(d.stdout, "ok   created a new project and queue on both computers"); err != nil {
+		return demoFail("write progress", "check terminal output, then rerun the demo", err)
+	}
 	return nil
 }
 
@@ -390,7 +400,9 @@ func (d *demoRun) pair() error {
 	if err != nil {
 		return demoFail("read remote fingerprint", "check amq-bridge on "+d.target, err)
 	}
-	fmt.Fprintf(d.stdout, "Second computer fingerprint, read there:\n%s\nCompare it with the remote fingerprint below, then answer the pairing prompt.\n", strings.TrimSpace(fingerprint))
+	if _, err := fmt.Fprintf(d.stdout, "Second computer fingerprint, read there:\n%s\nCompare it with the remote fingerprint below, then answer the pairing prompt.\n", strings.TrimSpace(fingerprint)); err != nil {
+		return demoFail("write fingerprint", "check terminal output, then rerun the demo", err)
+	}
 	dial := []string{"--remote-root", d.remoteRoot, "--remote-bin", d.remoteServiceBin, "--"}
 	dial = append(dial, d.dial...)
 	pairArgs := []string{d.localBridge, "peer", "pair", "--root", d.localRoot, "--dial", d.remoteID, "--allow-in", "worker", "--remote-allow-in", "worker"}
@@ -426,7 +438,9 @@ func (d *demoRun) pair() error {
 			return demoFail("register demo", "check both slot configurations, then rerun the demo", err)
 		}
 	}
-	fmt.Fprintln(d.stdout, "ok   paired the computers and registered only the demo slots")
+	if _, err := fmt.Fprintln(d.stdout, "ok   paired the computers and registered only the demo slots"); err != nil {
+		return demoFail("write progress", "check terminal output, then rerun the demo", err)
+	}
 	return nil
 }
 
@@ -466,7 +480,9 @@ func (d *demoRun) exchange() error {
 	if out, err := d.move("push"); err != nil {
 		return demoFail("push", "read the transfer error, then rerun the demo", err)
 	} else {
-		fmt.Fprint(d.stdout, out)
+		if _, err := fmt.Fprint(d.stdout, out); err != nil {
+			return demoFail("write progress", "check terminal output, then rerun the demo", err)
+		}
 	}
 	first := "line 1\nedit here\n"
 	remoteFiles, err := d.remote(nil, "cat", path.Join(d.remoteWork, "README.md"), path.Join(d.remoteWork, "new.txt"))
@@ -485,7 +501,9 @@ func (d *demoRun) exchange() error {
 	if err := d.requireUnread(false, "worker", sent.ID); err != nil {
 		return demoFail("verify unread question", "check the moved mailbox, then rerun the demo", err)
 	}
-	fmt.Fprintln(d.stdout, "ok   open edits and the unread question moved to the second computer")
+	if _, err := fmt.Fprintln(d.stdout, "ok   open edits and the unread question moved to the second computer"); err != nil {
+		return demoFail("write progress", "check terminal output, then rerun the demo", err)
+	}
 
 	msg, err := d.read(false, "worker", sent.ID)
 	if err != nil || msg.Header.ID != sent.ID || msg.Header.From != "boss" || msg.Header.Kind != "question" || strings.TrimSpace(msg.Body) != question {
@@ -516,14 +534,18 @@ func (d *demoRun) exchange() error {
 	if err := d.checkState(false, "open", ""); err != nil {
 		return demoFail("closed-copy refusal", "check the remote slot, then rerun the demo", err)
 	}
-	fmt.Fprintln(d.stdout, "ok   PARKED_DIVERGED refused the changed closed copy; neither side moved")
+	if _, err := fmt.Fprintln(d.stdout, "ok   PARKED_DIVERGED refused the changed closed copy; neither side moved"); err != nil {
+		return demoFail("write progress", "check terminal output, then rerun the demo", err)
+	}
 	if err := os.WriteFile(filepath.Join(d.localWork, "README.md"), []byte(first), 0o600); err != nil {
 		return demoFail("restore closed copy", "check the local worktree, then rerun the demo", err)
 	}
 	if out, err := d.move("pull"); err != nil {
 		return demoFail("pull", "read the transfer error, then rerun the demo", err)
 	} else {
-		fmt.Fprint(d.stdout, out)
+		if _, err := fmt.Fprint(d.stdout, out); err != nil {
+			return demoFail("write progress", "check terminal output, then rerun the demo", err)
+		}
 	}
 	second := first + "edit there\n"
 	localFiles, err := os.ReadFile(filepath.Join(d.localWork, "README.md"))
@@ -546,7 +568,9 @@ func (d *demoRun) exchange() error {
 	if err := d.checkState(false, "closed", "surrendered"); err != nil {
 		return demoFail("verify pull", "check the closed remote slot, then rerun the demo", err)
 	}
-	fmt.Fprintln(d.stdout, "ok   the remote edit and exact threaded answer returned; the original copy is open")
+	if _, err := fmt.Fprintln(d.stdout, "ok   the remote edit and exact threaded answer returned; the original copy is open"); err != nil {
+		return demoFail("write progress", "check terminal output, then rerun the demo", err)
+	}
 	return nil
 }
 
@@ -664,7 +688,7 @@ func (d *demoRun) checkOpenEdits(local bool) error {
 	}
 	const want = " M README.md\n?? new.txt\n"
 	if out != want {
-		return fmt.Errorf("Git status %q, want uncommitted and untracked edits %q", out, want)
+		return fmt.Errorf("git status %q, want uncommitted and untracked edits %q", out, want)
 	}
 	return nil
 }
