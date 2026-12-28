@@ -258,6 +258,8 @@ Options:
         Comma-separated agents: an adapter (claude) or handle=adapter (reviewer=claude)
   -apply string
         Apply only when the recomputed preview matches this digest
+  -coordinator string
+        Harness of the one coordinator seat: --agents coordinator=<harness> --default-session office, with the role coordinator
   -default-session string
         Default session name
   -external string
@@ -270,6 +272,8 @@ Options:
         Comma-separated launcher preference
   -layout string
         Advisory layout intent (columns or main) (default "columns")
+  -model string
+        Full model id for the --coordinator role file
   -no-gitignore
         Do not modify .gitignore
   -preview

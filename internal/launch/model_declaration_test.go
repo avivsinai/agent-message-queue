@@ -57,7 +57,7 @@ func TestModelDeclarationSwapPreservesUnrelatedBytesAndMode(t *testing.T) {
 		t.Fatalf("mode = %o, want 640", info.Mode().Perm())
 	}
 	agent, _ := findDeclaredAgent(updated, "claude")
-	if got := declaredModelValue(agent.Command); got != "new" {
+	if got := DeclaredModel(agent.Command); got != "new" {
 		t.Fatalf("updated model = %q, want new", got)
 	}
 	if err := RollbackModelDeclaration(edit, nil); err != nil {

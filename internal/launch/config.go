@@ -120,6 +120,12 @@ var canonicalSessionPattern = regexp.MustCompile(`^[a-z0-9_][a-z0-9_-]*$`)
 // .amq/launch.json of a project, and resolves each seat's role before the
 // seats are validated, so a plan built from the result is the resolved plan.
 func ParseProjectConfig(declarationPath string, data []byte) (ProjectConfig, error) {
+	return ParseProjectConfigWithRole(declarationPath, data, "", nil)
+}
+
+// ParseProjectConfigWithRole is ParseProjectConfig with roleData read as the
+// project's role file of the role named role, a file not written yet.
+func ParseProjectConfigWithRole(declarationPath string, data []byte, role string, roleData []byte) (ProjectConfig, error) {
 	if err := format.RejectDuplicateJSONKeysFold(data, "$"); err != nil {
 		return ProjectConfig{}, fmt.Errorf("decode launch config: %w", err)
 	}
@@ -144,7 +150,7 @@ func ParseProjectConfig(declarationPath string, data []byte) (ProjectConfig, err
 	}
 	for i, agentFields := range fields.Agents {
 		if _, ok := agentFields["role"]; ok {
-			if err := resolveSeatRole(declarationPath, &cfg.Agents[i], agentFields); err != nil {
+			if err := resolveSeatRole(declarationPath, &cfg.Agents[i], agentFields, role, roleData); err != nil {
 				return ProjectConfig{}, err
 			}
 			continue

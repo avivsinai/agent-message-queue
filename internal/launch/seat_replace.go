@@ -144,7 +144,7 @@ func confirmedRunningTicketModel(ticket ExecutionTicket, view tmuxSeatView) (str
 	if state, _ := InspectHolder(*holder); state != LeaseValid {
 		return "", false
 	}
-	return declaredModelValue(ticket.TargetArgv), true
+	return DeclaredModel(ticket.TargetArgv), true
 }
 
 func newSeatReplaceResult(req SeatReplaceRequest) SeatReplaceResult {
@@ -2927,7 +2927,7 @@ func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest, amqPath, 
 	// A model edit preserves the authority the owner already confirmed for the
 	// current declaration. Rebuild that exact declaration and accept only when
 	// its digest is the active trust record; every other change still refuses.
-	if !req.DryRun && req.Model != "" && req.ModelEdit != nil && !req.ModelEdit.Written && declaredModelValue(req.ModelEdit.Command) == req.Model {
+	if !req.DryRun && req.Model != "" && req.ModelEdit != nil && !req.ModelEdit.Written && DeclaredModel(req.ModelEdit.Command) == req.Model {
 		currentConfig := req.Config
 		currentConfig.Agents = slices.Clone(req.Config.Agents)
 		currentConfig, configErr := replaceDeclaredCommand(currentConfig, req.Handle, req.ModelEdit.OriginalCommand)

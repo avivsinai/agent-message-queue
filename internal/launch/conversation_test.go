@@ -20,8 +20,8 @@ func TestDeclaredModelValue(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := declaredModelValue(test.command); got != test.want {
-				t.Fatalf("declaredModelValue(%q) = %q, want %q", test.command, got, test.want)
+			if got := DeclaredModel(test.command); got != test.want {
+				t.Fatalf("DeclaredModel(%q) = %q, want %q", test.command, got, test.want)
 			}
 		})
 	}

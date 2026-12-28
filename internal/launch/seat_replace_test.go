@@ -1172,7 +1172,7 @@ func TestEnsureSeatReplaceTrustLeavesSharedAgentsUnchanged(t *testing.T) {
 	if _, _, err := ensureSeatReplaceTrust(f.req, plan, digest, f.req.AMQPath, testConversationID, new(SeatReplaceResult)); err != nil {
 		t.Fatal(err)
 	}
-	if got := declaredModelValue(f.req.Config.Agents[1].Command); got != "new" {
+	if got := DeclaredModel(f.req.Config.Agents[1].Command); got != "new" {
 		t.Fatalf("trust derivation mutated shared command model to %q", got)
 	}
 }
