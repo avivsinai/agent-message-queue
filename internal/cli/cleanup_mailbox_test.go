@@ -135,7 +135,10 @@ func TestCleanupMailboxRemovesEmptyMailboxThenReportsAbsent(t *testing.T) {
 }
 
 func TestCleanupMailboxRefusesMailboxHoldingMail(t *testing.T) {
-	rootPath := newCleanupMailboxRoot(t, "chat-1")
+	rootPath := filepath.Join(t.TempDir(), "owner's queue")
+	if err := os.Rename(newCleanupMailboxRoot(t, "chat-1"), rootPath); err != nil {
+		t.Fatal(err)
+	}
 	message := filepath.Join(fsq.AgentInboxNew(rootPath, "chat-1"), "pending.md")
 	if err := os.WriteFile(message, []byte("pending"), 0o600); err != nil {
 		t.Fatal(err)
@@ -153,6 +156,10 @@ func TestCleanupMailboxRefusesMailboxHoldingMail(t *testing.T) {
 	}
 	if report.Removed || report.Refusal != mailboxRefusalMail || report.Inbox == nil || report.Inbox.New != 1 {
 		t.Fatalf("report=%s", stdout)
+	}
+	// Review finding: the drain command had an unquoted root.
+	if drain := newWakeRemedy("amq", "drain", "--root", report.Root, "--me", "chat-1", "--for-turn").String(); !strings.Contains(err.Error(), "run "+drain+" before removal") {
+		t.Fatalf("refusal = %v, want %s", err, drain)
 	}
 	if _, err := os.Lstat(message); err != nil {
 		t.Fatalf("message after refusal: %v", err)

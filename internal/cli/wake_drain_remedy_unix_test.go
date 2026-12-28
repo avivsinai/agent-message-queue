@@ -84,6 +84,9 @@ func TestPrintedDrainReadsTheHeldQueueFromAnotherFolder(t *testing.T) {
 				t.Fatalf("no %q in:\n%s", tc.before, out)
 			}
 			command, _, _ = strings.Cut(command, "\n")
+			if strings.Contains(out, "'close-startup'.") {
+				t.Fatalf("a period touches the close command:\n%s", out)
+			}
 
 			t.Chdir(pasted)
 			words, err := exec.Command("/bin/sh", "-c", `printf '%s\n' `+command).Output()

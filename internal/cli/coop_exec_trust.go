@@ -1130,14 +1130,14 @@ func describeWakeStartupHold(root, handle string, marker wakeDialogMarker, modTi
 	}
 	if fallback && now.Sub(modTime) >= startupEvidenceFallback {
 		hold.senderWarning = hold.summary(handle) + "; startup evidence is missing; its owner wake should have released it after 120 seconds. Its owner can see how to recover it: amq wake check --me " + handle
-		action := "If it is still present after provider exit or the fallback, close it with: " + startupCloseCommand(root, handle, marker) + "."
+		action := "If it is still present after provider exit or the fallback, run " + startupCloseCommand(root, handle, marker) + " to close it."
 		hold.Remedy = hold.summary(handle) + ". Startup evidence is missing. The owner wake should have released it after 120 seconds and removed the launch-local signal files. " + action + " To read its mail now: " + wakeDrainRemedy(root, handle).String()
 	} else if !fallback && now.Sub(modTime) >= wakeDialogQuietHold {
 		hold.senderWarning = hold.summary(handle) + "; no doorbell rings until it does. Its owner can see how to recover it: amq wake check --me " + handle
 		action := "Check its startup integration and restart the seat using its original launch and conversation resume arguments."
 		switch marker.Harness {
 		case harness.Claude, harness.Codex, harness.Cursor:
-			action = "Run amq wake install-dialog-hook --harness " + marker.Harness + "."
+			action = "Run amq wake install-dialog-hook --harness " + marker.Harness + " to install the hooks."
 			if marker.Harness == harness.Codex {
 				action += " Trust the installed AMQ hooks in /hooks."
 			}
