@@ -34,7 +34,7 @@ function amqSignoffFlow(deps) {
     amqSignoffActiveRows.add(row);
     try {
       if (!deps.credentials || typeof deps.credentials.get !== "function") {
-        report("Not sent: passkey support is unavailable. Use the terminal or phone answer path.", true);
+        report("Not sent: this browser has no passkey support. Open the board in Safari or Chrome and answer again.", true);
         return null;
       }
       var challengeResponse;

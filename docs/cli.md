@@ -385,6 +385,7 @@ Receipt example:
 
 Owner questions accept repeatable --picture paths below the current directory: PNG or JPEG, 4 MiB each, 6 pictures and 24 MiB total. Decoded size is capped at 32 MiB (about 8 MP for 8-bit color, 4 MP for 16-bit color; gray and palette pictures allow more). A 12 MP color photo or a 5K screenshot is refused. Windows refuses with code=platform.
 Owner writes require an unpinned owner terminal outside an agent session.
+context.owner_proof is reserved for the owner's own answers.
 The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.
 
 When owner_questions.require_guidance is true in meta/config.json, send and reply
@@ -879,6 +880,7 @@ A host/agent sender routes through the pinned bridge for the next exchange; loca
 To follow up on a sent cross-session message, use amq send --session instead.
 Direct replies to owner questions accept repeatable --picture paths below the current directory: PNG or JPEG, 4 MiB each, 6 pictures and 24 MiB total. Decoded size is capped at 32 MiB (about 8 MP for 8-bit color, 4 MP for 16-bit color; gray and palette pictures allow more). A 12 MP color photo or a 5K screenshot is refused. Windows refuses with code=platform.
 Owner replies require an unpinned owner terminal outside an agent session, including replies that use an exact option label.
+An owner answer records context.owner_proof: the surface and what it checked. An agent cannot set this field.
 
 --id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID
 matches more than one stored message, the command fails with a general error (exit 1) naming both
@@ -2155,6 +2157,12 @@ Usage:
 List open review requests, questions, and todos per thread.
 An obligation closes when its owner replies with the expected kind, with a closing label, or when its requester settles it.
 Read-only: it never moves a message, writes a receipt, or reads a body.
+
+With --json, a question to the owner has an owner_question object: one_way, state (waiting,
+answered, refused, expired) and answer_on, the surfaces known to accept an answer now:
+terminal, and chat when amq-remote connects the asking seat. The board is never listed,
+because only the running board knows whether it can accept one. A question that is closed or
+older than --max-age has its owner_question under coverage.action_outcomes, without answer_on.
 
 --follow adds, for each listed request and each request sent to a root outside
 the scan (outbound_routed_openers), where it was delivered and drained and whether

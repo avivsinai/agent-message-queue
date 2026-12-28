@@ -40,7 +40,7 @@ func TestExternalDialogStoresSignedProofAndSendsRetryNudge(t *testing.T) {
 	}
 	f.s.dialogTick(now)
 	posts := f.agentMessages(machineChanA)
-	if len(posts) != 1 || !strings.Contains(posts[0].Content, dialog.ExternalCommand(req)) || strings.Contains(posts[0].Content, "React ✅") {
+	if len(posts) != 1 || !strings.Contains(posts[0].Content, "One-way door\n\n"+dialog.ExternalCommand(req)) || strings.Contains(posts[0].Content, "React ✅") {
 		t.Fatalf("external post = %+v", posts)
 	}
 	f.startMachine(t)

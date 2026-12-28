@@ -255,10 +255,10 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		}
 		if oneWay {
 			if signedDigest == "" {
-				return refuse("one-way answers require a passkey; use the terminal or phone answer path")
+				return refuse("one-way answers require a passkey; if you have none, run `amq-board passkey register` in your terminal, then restart the board")
 			}
 			if subtle.ConstantTimeCompare([]byte(digest), []byte(signedDigest)) != 1 {
-				return refuse("the question or its options changed after the passkey challenge")
+				return refuse("the question or its options changed after the passkey challenge; read the card again, then answer")
 			}
 		} else if signedDigest != "" || signedCredential != "" {
 			return refuse("passkey proof does not match an ordinary answer")
@@ -643,6 +643,11 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 		return ownerMessage{}, err
 	}
 	o := plan.Obligation
+	proof := format.OwnerProof{Surface: format.OwnerSurfaceBoard, Proof: format.OwnerProofClick}
+	if _, credential := q.SignoffProof(); credential != "" {
+		proof.Proof = format.OwnerProofPasskey
+	}
+	context := map[string]any{}
 	m := ownerMessage{question: plan, root: plan.Root, session: o.OwnerSession, thread: o.Thread, recipient: o.Destination.Handle, opener: o.OpenerID, body: body, argv: plan.AnswerArgv()}
 	if q.Action == "overrule" {
 		m.argv = plan.OverruleArgv()
@@ -659,7 +664,17 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 		m.argv = append(m.argv, "--labels", board.OwnerAuditDeclinedLabel+",done")
 	} else if q.Action == "answer" && len(q.Context) > 0 {
 		m.argv = plan.DecisionArgv()
-		m.argv = append(m.argv, "--labels", "done", "--context", string(m.question.DecisionContext))
+		if err := json.Unmarshal(m.question.DecisionContext, &context); err != nil {
+			return ownerMessage{}, err
+		}
+		m.argv = append(m.argv, "--labels", "done")
+	}
+	if q.Action == "answer" && q.Disposition != "acknowledge" {
+		raw, err := json.Marshal(format.WithOwnerProof(context, proof))
+		if err != nil {
+			return ownerMessage{}, err
+		}
+		m.argv = append(m.argv, "--context", string(raw))
 	}
 	return m, nil
 }

@@ -171,14 +171,14 @@ func (l *Live) SetSignoffKey(key *passkey.Key, current func(context.Context) *pa
 // signoffKey returns the pinned key only while the store still holds it.
 func (l *Live) signoffKey(ctx context.Context) (passkey.Key, string) {
 	if l.signoff.key == nil || l.signoff.current == nil {
-		return passkey.Key{}, "passkey unavailable; restart the board to use the registered passkey, or use the terminal or phone answer path"
+		return passkey.Key{}, "passkey unavailable; if you have none, run `amq-board passkey register` in your terminal, then restart the board"
 	}
 	current := l.signoff.current(ctx)
 	if current == nil {
-		return passkey.Key{}, "passkey unavailable; restart the board to use the registered passkey, or use the terminal or phone answer path"
+		return passkey.Key{}, "passkey unavailable; if you have none, run `amq-board passkey register` in your terminal, then restart the board"
 	}
 	if *current != *l.signoff.key {
-		return passkey.Key{}, "the registered passkey changed; restart the board, or use the terminal or phone answer path"
+		return passkey.Key{}, "the registered passkey changed; restart the board, then answer again"
 	}
 	return *l.signoff.key, ""
 }
@@ -459,10 +459,10 @@ func (l *Live) takeSignoff(nonce string) (signoffEntry, bool) {
 // also returns its approval proof.
 func verifySignoff(wire signoffWire, entry signoffEntry, binding DialogSignoffBinding, originOK func(string) bool, now time.Time) (*passkey.BoardSignoff, error) {
 	if !now.Before(entry.issuedAt.Add(signoffLifetime)) {
-		return nil, errors.New("passkey challenge expired")
+		return nil, errors.New("passkey challenge expired; answer again and confirm within 60 seconds")
 	}
 	if subtle.ConstantTimeCompare([]byte(entry.digest), []byte(binding.Digest)) != 1 {
-		return nil, errors.New("the one-way answer changed after the challenge")
+		return nil, errors.New("the question or its options changed after the passkey challenge; read the card again, then answer")
 	}
 	if wire.CredentialID != entry.key.CredentialID {
 		return nil, errors.New("the assertion used a different credential")

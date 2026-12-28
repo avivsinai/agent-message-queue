@@ -858,6 +858,9 @@ func testOwnerAnswerDeliversInTheOriginalThread(t *testing.T, selected string) {
 			if result.Recipient != "asker" || result.ID != e.ID || e.From != "user" || !slices.Equal(e.To, []string{"asker"}) || e.Thread != "publish" || !slices.Equal(e.Refs, []string{f.opener}) || strings.TrimSuffix(e.Body, "\n") != tc.body {
 				t.Fatalf("reply %+v, delivered %+v", result, e)
 			}
+			if got := fmt.Sprint(e.Context["owner_proof"]); got != "map[proof:click surface:board]" {
+				t.Fatalf("owner_proof = %s", got)
+			}
 		})
 	}
 	if matched != 1 {
@@ -1560,6 +1563,9 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 	q.SetSignoffGuard(nil)
 	if result := submit(t.Context(), q); result.ID == "" || len(f.answers(t)) != 1 {
 		t.Fatalf("current signed answer: %+v", result)
+	}
+	if got := fmt.Sprint(f.answers(t)[0].Context["owner_proof"]); got != "map[proof:passkey surface:board]" {
+		t.Fatalf("owner_proof = %s", got)
 	}
 }
 
