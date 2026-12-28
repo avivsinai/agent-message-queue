@@ -16,22 +16,28 @@ import (
 // On a queue that never had a board, the owner's run makes the board before
 // the preview and says so: amq-board sync --init is not a separate step. A
 // computer with no board host identity gets one in the same step. A queue
-// with a sign of an earlier board stops, and the error names the sign.
+// with a sign of an earlier board stops, and the error names the sign, also
+// on a computer with no board host identity. Only a board folder that still
+// exists keeps the host identity error, because sync --init refuses it.
 func TestTeamNewOwnerRunMakesTheBoardOfANewQueue(t *testing.T) {
 	for _, test := range []struct {
-		name           string
-		noHost, marker bool
+		name                      string
+		noHost, marker, keepBoard bool
 	}{
-		{"new queue", false, false},
-		{"new computer", true, false},
-		{"lost board", false, true},
+		{"new queue", false, false, false},
+		{"new computer", true, false, false},
+		{"lost board", false, true, false},
+		{"lost board on a new computer", true, true, false},
+		{"board on a new computer", true, true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			newTeamNewCommandFixture(t, "claude", "claude")
 			hub := enterHubQueueForTest(t)
 			marker := filepath.Join(hub.BaseRoot, "extensions", board.BoardMarkerFile)
-			if err := os.RemoveAll(hub.Dir); err != nil {
-				t.Fatal(err)
+			if !test.keepBoard {
+				if err := os.RemoveAll(hub.Dir); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if !test.marker {
 				if err := os.RemoveAll(marker); err != nil {
@@ -67,6 +73,12 @@ func TestTeamNewOwnerRunMakesTheBoardOfANewQueue(t *testing.T) {
 			var stdout bytes.Buffer
 			options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
 			err := runTeamNewWithHooks(options, strings.NewReader(""), &stdout, resolveTeamNewPreviewContext(false), hooks)
+			if test.keepBoard {
+				if want := errBoardHostIDMissing.Error() + "; this queue had a board: " + hub.Dir; err == nil || err.Error() != want || inits != 0 || stdout.Len() != 0 {
+					t.Fatalf("team new = %v, want %q; inits = %d, stdout %q", err, want, inits, stdout.String())
+				}
+				return
+			}
 			if test.marker {
 				// The error names the sign, and has no sync --init hint: --init
 				// would make an empty board in place of the lost one.
