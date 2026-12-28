@@ -48,6 +48,7 @@ type upDialScheduler struct {
 	// scan reads the configured routes for this transport in one pass.
 	scan           func(report func(string, error)) error
 	retryDelay     func(time.Duration) time.Duration
+	mailWaiting    func(string) bool
 	root           string
 	peers          map[string]*upDialPeer
 	debounce       time.Duration
@@ -98,6 +99,10 @@ func (s *upDialScheduler) txChanged(name string) {
 	defer s.mu.Unlock()
 	if peer := s.peers[name]; peer != nil && peer.txAt.IsZero() {
 		peer.txAt = now.Add(s.debounce)
+		// A new transfer must not sit behind an idle link's long retry.
+		if s.mailWaiting != nil && peer.retryAt.After(peer.txAt) {
+			peer.retryAt = peer.txAt
+		}
 	}
 }
 
@@ -170,6 +175,9 @@ func (s *upDialScheduler) nextRetry(now time.Time, delay time.Duration) time.Tim
 func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer, cfg bridge.DialConfig) {
 	defer s.wg.Done()
 	err := s.dial(ctx, cfg.Root, name, cfg)
+	// Check the queue outside the scheduler lock. A transfer can predate
+	// startup or survive an attempt that consumed the filesystem event.
+	waiting := err != nil && s.mailWaiting != nil && s.mailWaiting(name)
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -195,7 +203,11 @@ func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer
 		if peer.backoff > upDialMaxBackoff {
 			peer.backoff = upDialMaxBackoff
 		}
-		peer.retryAt = s.nextRetry(now, peer.backoff)
+		delay := peer.backoff
+		if waiting || s.mailWaiting != nil && !peer.txAt.IsZero() {
+			delay = min(delay, 15*time.Second)
+		}
+		peer.retryAt = s.nextRetry(now, delay)
 		// One line per state change: first failure of an outage, or the
 		// failure changing kind while capped. Not one line per attempt.
 		text := err.Error()
@@ -204,14 +216,23 @@ func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer
 			peer.lastErr = text
 		}
 	} else {
-		if peer.backoff != 0 {
-			s.logf("dial peer=%s recovered", name)
-		}
-		peer.backoff = 0
-		peer.lastErr = ""
-		peer.retryAt = time.Time{}
+		s.recovered(name, peer)
 	}
 	s.mu.Unlock()
+}
+
+// A successful round in either direction proves the link. The caller
+// holds s.mu. Preserve the next periodic pull and any concurrent send.
+func (s *upDialScheduler) recovered(name string, peer *upDialPeer) {
+	if peer.backoff != 0 {
+		s.logf("dial peer=%s recovered", name)
+	}
+	peer.backoff = 0
+	peer.lastErr = ""
+	peer.retryAt = time.Time{}
+	if s.mailWaiting != nil && !peer.txAt.IsZero() {
+		peer.txAt = s.now()
+	}
 }
 
 func (s *upDialScheduler) close() {

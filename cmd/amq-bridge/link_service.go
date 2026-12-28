@@ -18,6 +18,7 @@ import (
 // local binding and can never choose a path, session or command.
 type linkServices struct {
 	p         *link.Provider
+	dialer    *upDialScheduler
 	ctx       context.Context
 	cancel    context.CancelFunc
 	listeners []*linkipc.Listener
@@ -29,9 +30,9 @@ type linkServices struct {
 	lastIssue string
 }
 
-func listenLink(ctx context.Context, p *link.Provider) (*linkServices, error) {
+func listenLink(ctx context.Context, p *link.Provider, dialer *upDialScheduler) (*linkServices, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	s := &linkServices{p: p, ctx: ctx, cancel: cancel, slots: make(chan struct{}, 32), failed: make(chan error, 1)}
+	s := &linkServices{p: p, dialer: dialer, ctx: ctx, cancel: cancel, slots: make(chan struct{}, 32), failed: make(chan error, 1)}
 	s.checkCompanion()
 	for _, service := range []linkipc.Service{linkipc.Mail, linkipc.Who} {
 		l, err := linkipc.ListenService(service)
@@ -128,7 +129,11 @@ func (s *linkServices) receive(service linkipc.Service, pending *linkipc.Pending
 	}
 	defer func() { _ = x.Close() }()
 	if service == linkipc.Mail {
-		return exchangeMail(x, false)
+		if err := exchangeMail(x, false); err != nil {
+			return err
+		}
+		s.dialer.receivedMail(x.Binding.Host)
+		return nil
 	}
 	project, err := s.p.Project(x.Binding)
 	if err != nil {

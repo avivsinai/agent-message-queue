@@ -255,13 +255,14 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 	var failed <-chan error
 	var services *linkServices
 	if native != nil {
-		services, err = listenLink(pass, native)
+		dialer = newLinkDialer(native)
+		services, err = listenLink(pass, native, dialer)
 		if err != nil {
+			dialer.close()
 			return false, err
 		}
 		defer services.close()
 		failed = services.failed
-		dialer = newLinkDialer(native)
 	} else {
 		dialer, err = newUpDialer(root)
 		if err != nil {

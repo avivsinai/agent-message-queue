@@ -54,16 +54,26 @@ func newProvider(root string, reg *linkipc.Registry) (*Provider, error) {
 }
 
 func (p *Provider) Bindings(service linkipc.Service) []linkipc.Binding {
-	p.registry.Reload()
-	return slices.DeleteFunc(p.registry.Table().Bindings(service), func(b linkipc.Binding) bool { return b.Root != p.Path })
+	bindings, _ := p.ScanBindings(service)
+	return bindings
+}
+
+// ScanBindings returns the effective map and any problem already reported
+// by the registry. A refused edit is distinct from an empty configuration.
+func (p *Provider) ScanBindings(service linkipc.Service) ([]linkipc.Binding, error) {
+	table, err := p.registry.Snapshot()
+	return slices.DeleteFunc(table.Bindings(service), func(b linkipc.Binding) bool { return b.Root != p.Path }), err
 }
 
 // Binding looks up a host by its local name. Absence is distinct from a
 // malformed or stale binding, so the scheduler can explain a refusal.
 func (p *Provider) Binding(service linkipc.Service, host string) (linkipc.Binding, error) {
-	p.registry.Reload()
-	b, ok := p.registry.Table().Find(service, host)
+	table, err := p.registry.Snapshot()
+	b, ok := table.Find(service, host)
 	if !ok || b.Root != p.Path {
+		if err != nil {
+			return linkipc.Binding{}, err
+		}
 		return linkipc.Binding{}, bridge.ErrDialNotConfigured
 	}
 	if _, err := p.Project(b); err != nil {

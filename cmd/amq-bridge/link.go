@@ -98,8 +98,11 @@ func syncLink(root, peer string, all bool, timeout time.Duration) error {
 		return err
 	}
 	if all {
-		bindings := provider.Bindings(linkipc.Mail)
+		bindings, err := provider.ScanBindings(linkipc.Mail)
 		if len(bindings) == 0 {
+			if err != nil {
+				return err
+			}
 			return missingLink(provider.Path, "HOST")
 		}
 		if len(bindings) != 1 {

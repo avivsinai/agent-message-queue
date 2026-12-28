@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 )
 
@@ -29,7 +30,7 @@ var ErrBindingConflict = errors.New("different root identity, key, pairing or sc
 func EditServices(b Binding, enable bool) (name string, body []byte, err error) {
 	data, err := ReadPrivate(bindingsName, maxBindings)
 	if err != nil {
-		return "", nil, err
+		return "", nil, bindingsError(err)
 	}
 	file := struct {
 		Version int         `json:"version"`
@@ -37,7 +38,7 @@ func EditServices(b Binding, enable bool) (name string, body []byte, err error) 
 	}{Version: bindingFormat, Pairs: []pairEntry{}}
 	if data != nil {
 		if _, err := ParseBindings(data); err != nil {
-			return "", nil, fmt.Errorf("%s: %w", bindingsName, err)
+			return "", nil, bindingsError(err)
 		}
 		if err := json.Unmarshal(data, &file); err != nil {
 			return "", nil, err
@@ -53,7 +54,17 @@ func EditServices(b Binding, enable bool) (name string, body []byte, err error) 
 	}
 	p := &file.Pairs[pos]
 	if p.Root != b.Root {
-		return "", nil, fmt.Errorf("link to %s belongs to a different root", b.Host)
+		// A move preserves the physical identity. Only explicit unlink
+		// can retire the old path, and only once that path is gone.
+		if _, err := os.Lstat(p.Root); !errors.Is(err, os.ErrNotExist) || p.RootID != b.RootID {
+			return "", nil, fmt.Errorf("link to %s belongs to a different root %q; remove the link in that queue first", b.Host, p.Root)
+		}
+		if enable {
+			return "", nil, fmt.Errorf("the linked queue moved from %q: %w", p.Root, ErrBindingConflict)
+		}
+	}
+	if !enable && p.Slot != nil {
+		return "", nil, fmt.Errorf("link to %s at %q also serves zap slot %q; remove the slot binding first to release the shared key and root", b.Host, p.Root, p.Slot.Name)
 	}
 	// Recreating a queue cannot silently transfer trust to its new
 	// identity. Explicit removal at the same path must still work.

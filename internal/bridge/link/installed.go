@@ -18,7 +18,7 @@ var ErrUnavailable = errors.New("link unavailable")
 
 const companionPackage = "github.com/avivsinai/agent-message-queue/cmd/amq-link"
 
-const installCompanion = `from the verified amq-link release for this platform run mkdir -p "$HOME/.local/bin" && install -m 755 ./amq-link "$HOME/.local/bin/amq-link", put that directory first on PATH and run amq-link up`
+const installCompanion = `from the verified amq-link release for this platform run mkdir -p "$HOME/.local/bin" && install -m 755 ./amq-link "$HOME/.local/bin/amq-link", put that directory first on PATH and run amq-link up. Restart amq-bridge up if its PATH does not have that directory`
 
 // CheckInstalled reads the embedded version from the installed Go image.
 // Looking up agents must never execute a program found on PATH. The peer
