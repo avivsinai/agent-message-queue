@@ -41,8 +41,8 @@ type GhosttyBackend struct {
 	getenv      func(string) string
 	mu          sync.Mutex
 	generations map[string]string
-	// seenRunning is set once this backend sees Ghostty run. Reads after that
-	// skip the process check, so one command runs it at most once.
+	// seenRunning records that this backend saw Ghostty run. Reads skip the
+	// process check while it is set, and each Detect sets it again.
 	// SHORTCUT: if Ghostty quits during one command, a later read can start it
 	// again. Upgrade path: put the running check inside the read scripts, once
 	// that is proven against a real Ghostty.
@@ -79,9 +79,7 @@ func (b *GhosttyBackend) Detect() DetectResult {
 		return result
 	}
 	running, raw, _ := strings.Cut(raw, " ")
-	if running == "true" {
-		b.seenRunning.Store(true)
-	}
+	b.seenRunning.Store(running == "true")
 	host, err := b.hostname()
 	if err != nil || strings.TrimSpace(host) == "" {
 		return result
@@ -922,7 +920,7 @@ func (b *GhosttyBackend) runCommand(ctx context.Context, args ...string) (string
 		}
 		return strings.TrimSpace(string(output)), nil
 	}
-	if slices.Contains([]string{"app-running", "app-version", "app-generation", "close-terminal"}, args[0]) {
+	if slices.Contains(ghosttyProcessOps, args[0]) {
 		output, err := exec.CommandContext(ctx, "osascript", append([]string{"-l", "JavaScript", "-e", ghosttyCloseScript}, args...)...).CombinedOutput()
 		if err != nil {
 			return "", fmt.Errorf("ghostty %s: %w: %s", args[0], err, strings.TrimSpace(string(output)))
@@ -1359,6 +1357,11 @@ func (b *GhosttyBackend) generationWindow(ctx context.Context, nonce string) (st
 	b.forgetGeneration(nonce, windowID)
 	return "", nil
 }
+
+// ghosttyProcessOps run ghosttyCloseScript, which finds Ghostty by its bundle id
+// in the process list. Unlike the ghosttyScript ops, which address the app by
+// name, they never start Ghostty.
+var ghosttyProcessOps = []string{"app-running", "app-version", "app-generation", "close-terminal"}
 
 // Address the Apple event to the verified process, with the terminal specified
 // inside its original window. A bundle-targeted close could relaunch the app.

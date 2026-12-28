@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,7 +31,7 @@ type fakeGhostty struct {
 	reuseNext  string
 	// stopped is a Ghostty that does not run. Like macOS, the fake starts it
 	// for any script addressed to the app by name (every ghosttyScript op),
-	// and records that it did.
+	// and records that it did. The process script and /bin/ps never start it.
 	stopped bool
 	started bool
 	// namedVersion is the version of the copy that a script addressed to the
@@ -55,7 +56,12 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 	if f.fail == op || f.fail == "*" {
 		return "", errors.New("injected failure")
 	}
-	if _, err := ghosttyScript(op); err == nil && f.stopped {
+	// Route each op as runCommand does.
+	switch _, err := ghosttyScript(op); {
+	case slices.Contains(ghosttyProcessOps, op) || op == "terminal-processes":
+	case err != nil:
+		return "", err
+	case f.stopped:
 		f.stopped, f.started = false, true
 	}
 	switch op {

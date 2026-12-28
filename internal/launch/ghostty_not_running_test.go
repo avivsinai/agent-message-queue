@@ -132,8 +132,9 @@ func TestGhosttyDryRunWithLaunchJournalStartsNoGhostty(t *testing.T) {
 }
 
 // A real launch starts a Ghostty that does not run, once, before its first
-// window. It does not start a running Ghostty again, and it refuses when the
-// copy it started is too old.
+// window, and later reads skip the process check. It does not start a running
+// Ghostty again, and it refuses when the copy it started is too old. A Ghostty
+// that quit after the same command saw it run is started again.
 func TestGhosttyCreateStartsGhosttyOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -141,15 +142,20 @@ func TestGhosttyCreateStartsGhosttyOnce(t *testing.T) {
 		namedVersion string
 		starts       int
 		refused      bool
+		// sameCommand keeps the backend that saw Ghostty run before it quit.
+		sameCommand bool
 	}{
 		{name: "not running", stopped: true, starts: 1},
 		{name: "running", starts: 0},
 		{name: "started copy too old", stopped: true, namedVersion: "1.2.0", starts: 1, refused: true},
+		{name: "quit after the command saw it run", stopped: true, starts: 1, sameCommand: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend, fake := newFakeGhosttyBackend(t)
 			request := reconcileFixture(t, backend)
-			backend = nextCommandBackend(t, fake)
+			if !tc.sameCommand {
+				backend = nextCommandBackend(t, fake)
+			}
 			fake.stopped, fake.namedVersion = tc.stopped, tc.namedVersion
 			before := len(fake.ops())
 			plan := ghosttyTestPlan(request.ProjectRoot, "019c5a10-75d8-7eef-8db7-5ee77f70a300")
@@ -166,21 +172,36 @@ func TestGhosttyCreateStartsGhosttyOnce(t *testing.T) {
 				}
 			}
 			start, window := slices.Index(ops, "version"), slices.Index(ops, "new-window")
-			if starts != tc.starts || (tc.refused && window != -1) || (!tc.refused && start > window) {
+			if starts != tc.starts || (tc.refused && window != -1) || (!tc.refused && start > window) ||
+				(start != -1 && slices.Contains(ops[start:], "app-running")) {
 				t.Fatalf("Create ran %d starts, ops %v", starts, ops)
 			}
 		})
 	}
 }
 
-// Once a command has seen Ghostty run, its reads skip the process check, so an
-// Inspect runs the same four scripts as before that check existed.
+// One Inspect runs the process check once. With Ghostty running, Detect's
+// check covers the reads, so Inspect runs the same four scripts as before the
+// check existed. With Ghostty stopped, the saved window reads as absent.
 func TestGhosttyInspectChecksProcessOnce(t *testing.T) {
-	_, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
-	before := len(fake.ops())
-	inspected, err := nextCommandBackend(t, fake).Inspect(InspectRequest{Root: request.Root, Binding: binding})
-	ops := ghosttyOpNames(fake.ops()[before:])
-	if err != nil || inspected.Status != InspectPresent || !slices.Equal(ops, []string{"app-version", "list-windows", "app-generation", "window-terminals"}) {
-		t.Fatalf("Inspect = %#v, %v; ops %v", inspected, err, ops)
+	for _, tc := range []struct {
+		name    string
+		stopped bool
+		status  InspectStatus
+		ops     []string
+	}{
+		{"running", false, InspectPresent, []string{"app-version", "list-windows", "app-generation", "window-terminals"}},
+		{"stopped", true, InspectAbsent, []string{"app-version", "app-running"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
+			fake.stopped = tc.stopped
+			before := len(fake.ops())
+			inspected, err := nextCommandBackend(t, fake).Inspect(InspectRequest{Root: request.Root, Binding: binding})
+			ops := ghosttyOpNames(fake.ops()[before:])
+			if err != nil || inspected.Status != tc.status || !slices.Equal(ops, tc.ops) {
+				t.Fatalf("Inspect = %#v, %v; ops %v", inspected, err, ops)
+			}
+		})
 	}
 }
