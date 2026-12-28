@@ -175,6 +175,8 @@ func TestLaunchDryRunRefusesPublicIntentMode(t *testing.T) {
 // --iterm-tab is refused, not ignored, where the command already shows that
 // no tab can open.
 func TestLaunchITermTabRefusesRunsWithoutATab(t *testing.T) {
+	isTerminal := launchIsTerminal
+	t.Cleanup(func() { launchIsTerminal = isTerminal })
 	launchCLIFixture(t, "collab")
 	for _, tt := range []struct {
 		args       []string

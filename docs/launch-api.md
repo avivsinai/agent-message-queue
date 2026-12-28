@@ -868,10 +868,11 @@ and `rex`.
   within the command timeout, for example while a first macOS Automation
   prompt waits, a tab may still open. AMQ says so and does not retry.
   `amq launch` refuses `--iterm-tab` with `--dry-run`, `--plan`, `--prepare`,
-  `--apply`, `--placement` or `--request`, with a launcher other than tmux,
-  inside tmux, and in a terminal for a person. When no team runs yet, or the
-  team runs in panes of an existing tmux window, `amq launch` works as it
-  does without the flag.
+  `--apply`, `--placement` or `--request`, with an explicit `--launcher`
+  other than tmux, inside tmux, and in a terminal for a person. When no team
+  runs yet, when `--launcher auto` picks another launcher, or when the team
+  runs in panes of an existing tmux window, `amq launch` works as it does
+  without the flag.
 - New tmux windows and Ghostty terminals receive a static
   `<session>/<handle>` title, or `<session>/<role>-<handle>` for a role seat.
   A tmux layout window containing several seats uses `<session>` instead.

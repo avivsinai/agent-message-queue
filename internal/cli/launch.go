@@ -105,7 +105,7 @@ func runLaunchEngine(args []string) error {
 		case launcher != launch.LauncherAuto && launcher != launch.LauncherTMux:
 			return UsageError("--iterm-tab works only with the tmux launcher, not --launcher %s", launcher)
 		case strings.TrimSpace(os.Getenv("TMUX")) != "":
-			return UsageError("--iterm-tab does not run inside tmux: there launch switches this tmux client to the team")
+			return UsageError("--iterm-tab does not run inside tmux: there launch moves the tmux client to the team, or prints the attach command when no client is attached")
 		case interactive:
 			return UsageError("--iterm-tab does not run in a terminal for a person: there launch attaches the team in place")
 		}
