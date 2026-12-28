@@ -149,7 +149,7 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	}
 	if !gone.allGone {
 		state := refuse("seat_live_or_unverified")
-		state.Remedy = fmt.Sprintf("seat %s is not proven gone (%s); no seats were changed", gone.handle, gone.reason)
+		state.Remedy = fmt.Sprintf("Seat %s may still run in another container or host (%s). AMQ can resume by itself after that seat ends; no seats were changed.", gone.handle, gone.reason)
 		return state
 	}
 	if !gone.allLocked && boot != BootIDMismatch {

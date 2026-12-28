@@ -493,6 +493,17 @@ small interval after ready promotion and before the kernel replaces the AMQ
 image can leave a ready record. The normal stale-conversation policy absorbs
 this case; AMQ does not infer a second successful spawn.
 
+On Unix, Claude Code, Codex, pi and agy seats also hold an exclusive execution
+file lock for their process lifetime. The ticket records the lock path, device
+and inode. Same-namespace, same-boot recovery uses only the existing process
+checks; a foreign namespace or boot is live while that exact lock is held and
+gone only when it is free. A missing, replaced, unreadable or unsupported lock
+is not proven gone. Grok records no lock because its descriptor inheritance is
+unmeasured. A platform without `flock` keeps the existing unlocked provider
+execution, and cross-namespace recovery remains unverified. The lock protects
+computers or containers that share one file system; it does not replace
+one-pod-per-volume in a cluster.
+
 ## Codex daemon capture
 
 A managed Codex seat uses an existing compatible app-server daemon when its

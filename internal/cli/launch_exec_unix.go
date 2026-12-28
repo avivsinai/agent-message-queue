@@ -175,6 +175,10 @@ func runLaunchExec(args []string) error {
 			_ = writeStderr("warning: cannot flush pending startup input (%v); starting provider\n", flushErr)
 		}
 	}
+	if err := executionLock.AllowExec(); err != nil {
+		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
+		return errors.Join(ActionRequiredError("prepare execution lock inheritance: %v", err), revertErr)
+	}
 	execErr := launchExecProcess(*targetFlag, resolvedArgv, environment)
 	if execErr == nil {
 		execErr = fmt.Errorf("provider exec returned without replacing process")

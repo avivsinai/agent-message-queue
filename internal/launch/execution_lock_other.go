@@ -1,16 +1,25 @@
-//go:build !darwin && !linux
+//go:build !unix
 
 package launch
 
 import (
-	"fmt"
 	"os"
+
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
-func tryExecutionLock(file *os.File) (bool, error) {
-	return false, fmt.Errorf("execution locks are not supported on this platform")
+func tryExecutionLock(*os.File) (bool, error) {
+	return false, lock.ErrUnsupported
 }
 
-func inheritExecutionLock(file *os.File) error {
-	return fmt.Errorf("provider execution lock inheritance is not supported on this platform")
+func inheritExecutionLock(*os.File) error {
+	return nil
+}
+
+func executionLockFileIdentity(os.FileInfo) (uint64, uint64, error) {
+	return 0, 0, lock.ErrUnsupported
+}
+
+func executionLockIdentityMatches(os.FileInfo, *ExecutionLock) bool {
+	return false
 }

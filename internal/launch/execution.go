@@ -417,8 +417,9 @@ func (ticket ExecutionTicket) Validate() error {
 			return fmt.Errorf("%s is required", name)
 		}
 	}
-	if ticket.ExecutionLock != nil && ticket.ExecutionLock.Path != ticket.Handle+executionLockSuffix {
-		return fmt.Errorf("execution ticket has an invalid execution lock path")
+	if ticket.ExecutionLock != nil && (ticket.ExecutionLock.Path != ticket.Handle+executionLockSuffix ||
+		ticket.ExecutionLock.Device == 0 || ticket.ExecutionLock.Inode == 0) {
+		return fmt.Errorf("execution ticket has an invalid execution lock identity")
 	}
 	if ticket.Execution != nil && ticket.Execution.InjectorVia != "" {
 		if ticket.InjectorExecutable == "" || ticket.InjectorExecutableIdentity == "" {
