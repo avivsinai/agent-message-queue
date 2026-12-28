@@ -201,6 +201,9 @@ func TestRunGivesTheOutputSideTheTargetInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(executable, "relay-answer-outer")
+	// Three nested processes: a race build sleeps 1 s at each exit unless
+	// told not to.
+	cmd.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	if err := cmd.Start(); err != nil {
