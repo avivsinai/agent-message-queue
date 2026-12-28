@@ -461,18 +461,18 @@ func TestCoopExecProcessExitInvalidatesLiveTeam(t *testing.T) {
 // A team started with amq coop exec declares no role. Its page said "No
 // messages yet" while its seats had sent each other messages, and its
 // header said "waits for you" for a question the conversation left out.
-func TestCoopExecTeamShowsTheMessagesOfItsSeats(t *testing.T) {
+// coopExecTeamAt is when the coop exec team fixtures send their first message.
+var coopExecTeamAt = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+// coopExecTeamPage is the Team view of the team plain, admitted by a live
+// coop exec process. Its seats codex, pi and agy declare no role, and the
+// messages are written as amq send writes them.
+func coopExecTeamPage(t *testing.T, messages ...format.Message) (Model, ViewSpec) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	entries := teamSentEntries(t,
-		teamSent(t, "codex", "pi", "p2p/codex__pi", at, "", "", "The parser tests pass."),
-		teamSent(t, "pi", "codex", "p2p/codex__pi", at.Add(time.Minute), "", "", "Reviewed. One change is needed."),
-		teamSent(t, "codex", reservedHuman, "p2p/codex__user", at.Add(2*time.Minute), format.KindQuestion, "Ship the parser today?", "The change is in."),
-		teamSent(t, "ghost", "codex", "p2p/codex__ghost", at.Add(3*time.Minute), "", "", "A mailbox that is not a seat of this team."),
-	)
-	state := teamEvidenceFixture(t, "plain", entries...)
+	state := teamEvidenceFixture(t, "plain", teamSentEntries(t, messages...)...)
 	publishCoopExecProcess(t, state.BaseRoot, "plain", "codex", startCoopExecProcess(t))
-	model := state.Project(DefaultConfig(), at.Add(time.Hour), "test")
+	model := state.Project(DefaultConfig(), coopExecTeamAt.Add(time.Hour), "test")
 	model.Roster = []RosterSession{{Session: "plain", Agents: []RosterAgent{
 		{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}},
 		{RosterEntry: RosterEntry{Session: "plain", Handle: "pi", Harness: "pi"}},
@@ -485,6 +485,17 @@ func TestCoopExecTeamShowsTheMessagesOfItsSeats(t *testing.T) {
 	if len(model.TeamPage.Sessions) != 1 || model.TeamPage.Sessions[0].Session != "plain" {
 		t.Fatalf("coop teams = %+v", model.TeamPage.Sessions)
 	}
+	return model, spec
+}
+
+func TestCoopExecTeamShowsTheMessagesOfItsSeats(t *testing.T) {
+	at := coopExecTeamAt
+	model, spec := coopExecTeamPage(t,
+		teamSent(t, "codex", "pi", "p2p/codex__pi", at, "", "", "The parser tests pass."),
+		teamSent(t, "pi", "codex", "p2p/codex__pi", at.Add(time.Minute), "", "", "Reviewed. One change is needed."),
+		teamSent(t, "codex", reservedHuman, "p2p/codex__user", at.Add(2*time.Minute), format.KindQuestion, "Ship the parser today?", "The change is in."),
+		teamSent(t, "ghost", "codex", "p2p/codex__ghost", at.Add(3*time.Minute), "", "", "A mailbox that is not a seat of this team."),
+	)
 	conversation := model.TeamPage.Sessions[0].Conversation
 	if conversation.LeadCount != 0 || len(conversation.Threads) != 1 || conversation.Threads[0].ID != "p2p/codex__pi" || len(conversation.Messages) != 2 {
 		t.Fatalf("conversation of a team with no declared role = %+v", conversation)
@@ -517,5 +528,38 @@ func TestCoopExecTeamShowsTheMessagesOfItsSeats(t *testing.T) {
 	}
 	if !strings.Contains(string(machine), `"threads":[{"id":"p2p/codex__pi"`) || !strings.Contains(string(machine), `"waiting_for_owner":true`) {
 		t.Errorf("team JSON lacks the seats' thread or the waiting question: %s", machine)
+	}
+}
+
+// The Inbox said the team had 2 questions for the owner and the team header
+// said "waits for you", but the team chat showed none of them. The three
+// now agree on the same questions.
+func TestCoopExecTeamHeaderChatAndInboxAgreeOnWaits(t *testing.T) {
+	at := coopExecTeamAt
+	model, _ := coopExecTeamPage(t,
+		teamSent(t, "codex", "pi", "p2p/codex__pi", at, "", "", "The parser tests pass."),
+		teamSent(t, "codex", reservedHuman, "p2p/codex__user", at.Add(time.Minute), format.KindQuestion, "Ship the parser today?", "The change is in."),
+		teamSent(t, "pi", reservedHuman, "p2p/pi__user", at.Add(2*time.Minute), format.KindQuestion, "Use the new cache?", "It halves the reads."),
+	)
+	var out strings.Builder
+	if err := WriteHTML(&out, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	page := withoutEmbeddedAssets(out.String())
+	// One team shows no team filter row, so count the cards the filter counts.
+	if waiting := strings.Count(sourceBlock(t, page, `id="inbox"`, `data-inbox-panel="answered"`), `data-inbox-team="plain"`); waiting != 2 {
+		t.Errorf("the Inbox holds %d waiting items of plain, want 2", waiting)
+	}
+	team := sourceBlock(t, page, `<article class="team-session" id="`+teamSessionID("plain")+`"`, "\n  </article>")
+	if header := sourceBlock(t, team, `<div class="team-title">`, "</div>"); !strings.Contains(header, "waits for you") {
+		t.Errorf("the team header does not say the team waits for you: %s", header)
+	}
+	if waits := strings.Count(team, `<article class="team-question waits">`); waits != 2 {
+		t.Errorf("the team chat shows %d waiting questions, want 2", waits)
+	}
+	for _, title := range []string{"Ship the parser today?", "Use the new cache?"} {
+		if !strings.Contains(team, title) {
+			t.Errorf("the team chat lacks the question %q", title)
+		}
 	}
 }
