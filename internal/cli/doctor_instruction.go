@@ -31,7 +31,7 @@ func checkInstructionStagedCaptures(root string) doctorCheck {
 	}
 	if count > 0 {
 		check.Status = "warn"
-		check.Message = fmt.Sprintf("%d staged capture(s) need ingestion; run amq cleanup", count)
+		check.Message = fmt.Sprintf("%d staged owner message(s) wait to be taken in; AMQ does this when it records the next owner message; when the count stays after the next owner message, the staged file is damaged or conflicts and is kept", count)
 		return check
 	}
 	check.Status = "ok"
@@ -62,7 +62,7 @@ func checkInstructionPruneConflicts(root string) doctorCheck {
 	}
 	if count > 0 {
 		check.Status = "warn"
-		check.Message = fmt.Sprintf("%d retained prune conflict(s); run amq cleanup", count)
+		check.Message = fmt.Sprintf("%d owner message(s) kept in two copies because they differ; AMQ keeps both and nothing is lost; see docs/owner-instructions.md#observe-an-owner-terminal", count)
 		return check
 	}
 	check.Status = "ok"
