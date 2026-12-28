@@ -849,6 +849,20 @@ and `rex`.
   launch opened.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
+- When `amq launch` finds a running tmux team and the run has no terminal for
+  a person (an agent, a script, or `--json`), it prints the
+  `tmux attach-session` command. With `--iterm-tab`, a run inside an iTerm
+  pane asks iTerm instead for a new tab in that pane's window. The tab runs
+  the absolute tmux executable with `-S <socket> attach-session -t $<id>`: the
+  session ID and server socket that `amq launch` inspected, rechecked just
+  before the request. AMQ prints the command instead when the run is not in
+  an iTerm pane, when the session ID or socket no longer matches or holds a
+  byte outside letters, digits and `/._-`, when iTerm is not running (AMQ
+  never starts iTerm), or when `osascript` fails or macOS refuses Automation.
+  A success reads `requested attach`: AMQ does not check that the client
+  attached. When iTerm does not answer within the command timeout, a tab may
+  still open. AMQ says so and does not retry. `--dry-run` and the public
+  intent modes refuse `--iterm-tab`.
 - New tmux windows and Ghostty terminals receive a static
   `<session>/<handle>` title, or `<session>/<role>-<handle>` for a role seat.
   A tmux layout window containing several seats uses `<session>` instead.

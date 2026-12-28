@@ -172,6 +172,16 @@ func TestLaunchDryRunRefusesPublicIntentMode(t *testing.T) {
 	}
 }
 
+func TestLaunchITermTabRefusesPreviews(t *testing.T) {
+	launchCLIFixture(t, "collab")
+	for _, args := range [][]string{{"--iterm-tab", "--dry-run"}, {"--iterm-tab", "--prepare", "--plan", "intent.json", "--json"}} {
+		err := runLaunch(args)
+		if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "--iterm-tab does not take --dry-run, --plan, --prepare") {
+			t.Fatalf("%v: error = %v", args, err)
+		}
+	}
+}
+
 func snapshotLaunchTree(t *testing.T, root string) map[string]string {
 	t.Helper()
 	contents := make(map[string]string)

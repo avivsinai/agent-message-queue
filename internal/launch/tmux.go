@@ -44,6 +44,7 @@ type TmuxBackend struct {
 	socketName       string
 	run              func(context.Context, ...string) (string, error)
 	focus            func(context.Context, string) error
+	openITermTab     func(context.Context, ...string) (string, error)
 	hostname         func() (string, error)
 	getenv           func(string) string
 	uid              func() string
@@ -66,6 +67,7 @@ func NewTmuxBackend(binary string) *TmuxBackend {
 	}
 	b.run = b.runCommand
 	b.focus = b.focusResource
+	b.openITermTab = runITermTabScript
 	return b
 }
 
@@ -360,7 +362,11 @@ func (b *TmuxBackend) Focus(req FocusRequest) (FocusResult, error) {
 		}
 	}
 	if strings.TrimSpace(b.getenv("TMUX")) == "" && !req.Interactive {
-		return FocusResult{Outcome: OutcomeAttached, Evidence: "this run has no terminal for a person; from a terminal outside tmux, run tmux " + commandLine("", nil, b.args("attach-session", "-t", "="+name))}, nil
+		printed := "this run has no terminal for a person; from a terminal outside tmux, run tmux " + commandLine("", nil, b.args("attach-session", "-t", "="+name))
+		if req.ITermTab {
+			return FocusResult{Outcome: OutcomeAttached, Evidence: b.requestITermTab(ctx, sessionID, printed)}, nil
+		}
+		return FocusResult{Outcome: OutcomeAttached, Evidence: printed}, nil
 	}
 	if err := b.focus(ctx, sessionID); err != nil {
 		return FocusResult{}, err
