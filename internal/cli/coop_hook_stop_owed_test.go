@@ -47,16 +47,21 @@ func newOwedSeat(t *testing.T) *owedSeat {
 // stop runs claude's Stop hook with input and returns its output.
 func (s *owedSeat) stop(input string) string {
 	s.t.Helper()
-	s.t.Setenv(envMe, "claude")
-	s.t.Setenv(envRoot, s.root)
-	s.t.Setenv(envBaseRoot, s.base)
-	s.t.Setenv(envSession, "collab")
+	s.seatEnv()
 	defer clearSendMailboxTestEnv(s.t)
 	var out bytes.Buffer
 	if err := writeCoopStop(strings.NewReader(input), &out); err != nil {
 		s.t.Fatal(err)
 	}
 	return out.String()
+}
+
+// seatEnv sets the environment of claude's seat.
+func (s *owedSeat) seatEnv() {
+	s.t.Setenv(envMe, "claude")
+	s.t.Setenv(envRoot, s.root)
+	s.t.Setenv(envBaseRoot, s.base)
+	s.t.Setenv(envSession, "collab")
 }
 
 // run runs one amq command and drops its output.
@@ -101,13 +106,38 @@ func TestCoopStopRemindsOnceOfAReadRequestLeftUnanswered(t *testing.T) {
 	seat := newOwedSeat(t)
 	id, thread := seat.askAndRead("plan")
 	requireOwedBlock(t, seat.stop(`{}`), "you read request "+id+" from codex@collab on thread "+thread,
-		"Reply with amq reply --id "+id+", or send one line with --kind status if you still work on it or will not do it")
+		"Answer with amq reply --id "+id+". If you still work on it or will not do it, send one status line: amq reply --id "+id+" --kind status --notify passive")
 	// Once per request: the next turn end and a new chain stay quiet.
 	if got := seat.stop(`{"stop_hook_active":true}`); got != "" {
 		t.Fatalf("turn end after the reminder = %q, want none", got)
 	}
 	if got := seat.stop(`{}`); got != "" {
 		t.Fatalf("later turn end = %q, want none", got)
+	}
+}
+
+// The status command that the reminder names runs as written in the seat:
+// it sends the requester one line, and the next turn end stays quiet.
+func TestCoopStopOwedReminderStatusCommandRuns(t *testing.T) {
+	seat := newOwedSeat(t)
+	id, _ := seat.askAndRead("plan")
+	reason := requireOwedBlock(t, seat.stop(`{}`))
+	start := strings.Index(reason, "amq reply --id "+id+" --kind status")
+	end := strings.Index(reason, `"<one line>"`)
+	if start < 0 || end < start {
+		t.Fatalf("reason = %q, want a status command for %s", reason, id)
+	}
+	args := strings.Fields(reason[start:end] + "still-on-it")
+	seat.seatEnv()
+	if _, err := captureStdout(t, func() error { return runReply(args[2:]) }); err != nil {
+		t.Fatalf("%v: %v", args, err)
+	}
+	clearSendMailboxTestEnv(t)
+	if sent, err := os.ReadDir(fsq.AgentInboxNew(seat.root, "codex")); err != nil || len(sent) != 1 {
+		t.Fatalf("codex inbox = %d messages, %v; want the status", len(sent), err)
+	}
+	if got := seat.stop(`{"stop_hook_active":true}`); got != "" {
+		t.Fatalf("turn end after the status = %q, want none", got)
 	}
 }
 
@@ -176,7 +206,7 @@ func TestCoopStopOwedListsThreeAndTheListingCommand(t *testing.T) {
 		ids = append(ids, id)
 	}
 	seat.run(runDrain, "--me", "claude")
-	reason := requireOwedBlock(t, seat.stop(`{}`), "you read 4 requests", ids[0], ids[1], ids[2], "and 1 more (amq thread open --owed-by claude)", "amq reply --id <id>,")
+	reason := requireOwedBlock(t, seat.stop(`{}`), "you read 4 requests", ids[0], ids[1], ids[2], "and 1 more (amq thread open --owed-by claude)", "amq reply --id <id>. ")
 	if strings.Contains(reason, ids[3]) {
 		t.Fatalf("reason = %q, want only 3 requests named", reason)
 	}

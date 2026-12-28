@@ -425,7 +425,7 @@ func coopStopOwedReason(due []*thread.Obligation, me string) string {
 	if more := len(due) - len(named); more > 0 {
 		text += fmt.Sprintf("; and %d more (amq thread open --owed-by %s)", more, me)
 	}
-	return text + ". Reply with amq reply --id " + id + ", or send one line with --kind status if you still work on it or will not do it. This reminder comes once per request."
+	return text + ". Answer with amq reply --id " + id + ". If you still work on it or will not do it, send one status line: amq reply --id " + id + ` --kind status --notify passive --body "<one line>". This reminder comes once per request.`
 }
 
 // coopIDSet is ids as a set, for a caller that tests many ids against it.
