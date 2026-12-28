@@ -99,15 +99,18 @@ func (q AnswerRequest) SignoffProof() (digest, credential string) {
 	return q.signoffDigest, q.signoffCredential
 }
 
-// SetSignoffDeadline carries the verified record's expiry into final dispatch.
+// SetSignoffDeadline carries the signature's expiry into final dispatch.
 func (q *AnswerRequest) SetSignoffDeadline(deadline time.Time) {
 	q.signoffDeadline = deadline
 }
 
-// CheckSignoffDeadline refuses dispatch at or after the verified expiry.
+// ErrSignoffDeadline identifies a signed answer whose challenge expired.
+var ErrSignoffDeadline = errors.New("passkey challenge expired")
+
+// CheckSignoffDeadline refuses dispatch at or after that expiry.
 func (q AnswerRequest) CheckSignoffDeadline(now time.Time) error {
 	if !q.signoffDeadline.IsZero() && !now.Before(q.signoffDeadline) {
-		return errors.New("passkey challenge expired")
+		return ErrSignoffDeadline
 	}
 	return nil
 }
@@ -125,7 +128,7 @@ func (q AnswerRequest) CheckSignoffGuard(ctx context.Context) error {
 	return q.signoffGuard(ctx)
 }
 
-// SetBoardApproval attaches verified approval proof after the Undo hold.
+// SetBoardApproval attaches verified approval proof.
 func (q *AnswerRequest) SetBoardApproval(proof passkey.BoardSignoff) {
 	q.boardApproval = &proof
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -110,7 +111,7 @@ const (
 
 // BeginAutoAllow records write intent before settings can change. Ownership
 // is recorded only by FinishAutoAllow after exact verification.
-func BeginAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added bool) error {
+func BeginAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added bool, authorize ...func() (time.Time, error)) error {
 	return changeAutoAllow(root, key, rule, func(decision *Decision) error {
 		if decision.AutoAllowForgotten {
 			return ErrDecisionExists
@@ -121,12 +122,12 @@ func BeginAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added b
 		decision.RuleWritePending = true
 		decision.RuleAddIntent = decision.RuleAddIntent || added
 		return nil
-	})
+	}, authorize...)
 }
 
 // FinishAutoAllow marks a rule applied only after the caller verified that the
 // written settings contain its exact text.
-func FinishAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added bool, identity *AutoAllowFileIdentity) error {
+func FinishAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added bool, identity *AutoAllowFileIdentity, authorize ...func() (time.Time, error)) error {
 	return changeAutoAllow(root, key, rule, func(decision *Decision) error {
 		if decision.AutoAllowForgotten {
 			return ErrDecisionExists
@@ -140,7 +141,7 @@ func FinishAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added 
 		decision.RuleWritePending = false
 		decision.RuleAddIntent = false
 		return nil
-	})
+	}, authorize...)
 }
 
 // ForgetAutoAllow clears verification after the settings writer removed an
@@ -155,8 +156,13 @@ func (s *Store) ForgetAutoAllow(key PatternKey, rule string) error {
 	})
 }
 
-func changeAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, change func(*Decision) error) error {
+func changeAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, change func(*Decision) error, authorize ...func() (time.Time, error)) error {
 	evicted, err := updateRecordedState(root, key, func(state *recordedState) (bool, error) {
+		if len(authorize) > 0 && authorize[0] != nil {
+			if _, err := authorize[0](); err != nil {
+				return false, err
+			}
+		}
 		record, ok := state.Records[string(key)]
 		if !ok || record.Decision == nil {
 			return false, fs.ErrNotExist

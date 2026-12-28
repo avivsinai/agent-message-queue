@@ -136,6 +136,63 @@ func TestRecordBoardApprovalPrivateBeforeStateAndExactReplay(t *testing.T) {
 	}
 }
 
+// Bead agent-message-queue-e4lw.1 review finding: approval evidence must use a fresh post-lock clock.
+func TestRecordBoardApprovalPostLockClockSetsEvidence(t *testing.T) {
+	store, call, id, dir := pendingBoardRequest(t, false)
+	proof := boardApprovalProof(t, store, id, call, "board-approval-receipt", strings.Repeat("1", 64))
+	fresh := testTime.Add(4 * time.Second)
+	auth, err := store.RecordBoardApproval(id, call.ToolCallID, proof, testTime.Add(2*time.Second), func() (time.Time, error) {
+		return fresh, nil
+	})
+	if err != nil || auth.Decision != gate.Allow {
+		t.Fatalf("post-lock approval = %+v, %v", auth, err)
+	}
+	request, err := store.View(id, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, answer, visible, err := dialog.Lookup(dir, request.DialogID)
+	if err != nil || answer == nil || visible == nil || !answer.At.Equal(fresh) || !visible.At.Equal(fresh) {
+		t.Fatalf("post-lock evidence time = %+v %+v, want %s (%v)", answer, visible, fresh, err)
+	}
+	private, found, err := dialog.ReadOwnerDecision(dir, request.DialogID)
+	if err != nil || !found || !private.At.Equal(fresh) {
+		t.Fatalf("post-lock private time = %+v, %t, %v", private, found, err)
+	}
+}
+
+// Bead agent-message-queue-e4lw.1 review finding: expiry during the actiongate lock wait must not write approval evidence.
+func TestRecordBoardApprovalPostLockClockExpiresRequest(t *testing.T) {
+	store, call, id, dir := pendingBoardRequest(t, false)
+	proof := boardApprovalProof(t, store, id, call, "board-approval-receipt", strings.Repeat("1", 64))
+	request, err := store.View(id, testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeDialog := actionGateTreeDigest(t, dir)
+	auth, err := store.RecordBoardApproval(id, call.ToolCallID, proof, testTime.Add(2*time.Second), func() (time.Time, error) {
+		return request.ExpiresAt, nil
+	})
+	if !errors.Is(err, ErrBoardDecisionConflict) || auth.Decision != gate.Deny {
+		t.Fatalf("expired post-lock approval = %+v, %v", auth, err)
+	}
+	expired, viewErr := store.View(id, request.ExpiresAt)
+	if viewErr != nil || expired.Status != Expired {
+		t.Fatalf("post-lock request expiry = %+v, %v", expired, viewErr)
+	}
+	_, _, answer, visible, lookupErr := dialog.Lookup(dir, request.DialogID)
+	if lookupErr != nil || answer != nil || visible != nil {
+		t.Fatalf("expired post-lock approval wrote evidence: %+v %+v, %v", answer, visible, lookupErr)
+	}
+	_, found, privateErr := dialog.ReadOwnerDecision(dir, request.DialogID)
+	if privateErr != nil || found {
+		t.Fatalf("expired post-lock approval wrote private proof: %t, %v", found, privateErr)
+	}
+	if actionGateTreeDigest(t, dir) != beforeDialog {
+		t.Fatal("expired post-lock approval changed dialog evidence")
+	}
+}
+
 func TestBoardApprovalOwnerKeyStateCannotRewriteProof(t *testing.T) {
 	store, call, id, _ := pendingBoardRequest(t, false)
 	proof := boardApprovalProof(t, store, id, call, "board-approval-receipt", strings.Repeat("1", 64))
