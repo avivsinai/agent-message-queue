@@ -2,6 +2,12 @@ version: 2
 
 project_name: amq
 
+before:
+  hooks:
+    # Writes LICENSE-THIRD-PARTY.txt, which the LICENSE* pattern of each archive
+    # takes. AMQ_LICENSES_SCRIPT has the purpose of AMQ_CODESIGN_SCRIPT below.
+    - '{{ envOrDefault "AMQ_LICENSES_SCRIPT" "./scripts/third-party-licenses.py" }}'
+
 builds:
   - id: amq
     main: ./cmd/amq

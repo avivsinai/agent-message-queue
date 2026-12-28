@@ -52,6 +52,10 @@ Write `~/.amq/door/config.json` as the account of the door. The directory
 | `path` | The `PATH` of that program. Include the directory of `amq-bridge` when a mailbox writes to another machine. The default is `/usr/local/bin:/usr/bin:/bin`. |
 | `requests_per_minute` | The limit for one mailbox. The default is 120. |
 
+On Linux, an ordinary account may not open port 443 by default: let the service
+manager grant it, for example with `AmbientCapabilities=CAP_NET_BIND_SERVICE` in
+a systemd unit.
+
 ## Commands
 
 ```sh

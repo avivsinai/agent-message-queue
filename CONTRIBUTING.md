@@ -66,10 +66,15 @@ make fmt
 go test ./internal/format  # Example: check the package you changed.
 ```
 
+`cmd/amq-link` is a Go module of its own, which `go test ./...` does not reach:
+test it with `go -C cmd/amq-link test ./...`, also after a change in a package
+that it imports, such as `internal/bridge/linkipc`.
+
 Run the tests for the packages you changed. `make ci` runs static checks, the
 package suite, smoke, contract and hook-environment checks. Hosted CI runs a
-separate race check for `./internal/remote/activity/`. Run installation and
-shared-home tests in an isolated environment.
+separate race check for `./internal/remote/activity/`, `./cmd/amq-door`,
+`./internal/bridge/link`, `./internal/bridge/linkipc` and `cmd/amq-link`. Run
+installation and shared-home tests in an isolated environment.
 
 When command help changes, run `make docs-cli` and include the regenerated
 [CLI reference](docs/cli.md). Edit canonical agent skills under `skills/` and
