@@ -268,6 +268,17 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	return printTeamNewResult(stdout, result)
 }
 
+// teamNewLostBoardError is a missing board folder on a queue with a sign of
+// an earlier board. It is the recovery error without its sync --init hint,
+// because --init would make an empty board in place of the lost one.
+type teamNewLostBoardError struct{ sign string }
+
+func (e teamNewLostBoardError) Error() string {
+	return "board directory missing; recovery required; this queue had a board: " + e.sign
+}
+
+func (teamNewLostBoardError) Unwrap() error { return board.ErrBoardDirectoryMissing }
+
 // teamNewUpdateBoard brings the board of an owner run up to date before the
 // preview reads it. missing is the error of a board or host identity that is
 // missing, else nil. The board is made only for a queue with no sign of an
@@ -286,6 +297,9 @@ func teamNewUpdateBoard(env board.Env, missing error, hooks teamNewHooks, stdout
 		return err
 	}
 	if trace := board.BoardTrace(queue.BaseRoot); trace != "" {
+		if errors.Is(missing, board.ErrBoardDirectoryMissing) {
+			return teamNewLostBoardError{sign: trace}
+		}
 		return fmt.Errorf("%w; this queue had a board: %s", missing, trace)
 	}
 	if hooks.init(ctx) != 0 {

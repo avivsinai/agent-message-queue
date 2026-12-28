@@ -1220,3 +1220,52 @@ func TestBoardPublicationWritesTheBoardMarker(t *testing.T) {
 		t.Fatalf("marker after a publication: %v", err)
 	}
 }
+
+// A marker that cannot be written does not stop a publication. The first
+// failure for the path is logged with the file and the error, later ones are
+// not, and each publication tries the write again.
+func TestBoardMarkerFailureIsLoggedOnceAndRetried(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only folder does not stop root")
+	}
+	store := newLockTestStore(t)
+	extensions := filepath.Join(store.BaseRoot, "extensions")
+	marker := filepath.Join(extensions, "board.created")
+	if err := os.RemoveAll(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(extensions, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(extensions, 0o700) })
+	var logs bytes.Buffer
+	previousLog, previousFlags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previousLog); log.SetFlags(previousFlags) })
+	publish := func() {
+		t.Helper()
+		before, err := store.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Commit(context.Background(), Acquisition{ProjectID: before.ProjectID, Input: Input{Dir: store.BaseRoot}}); err != nil {
+			t.Fatalf("publication with a read-only marker folder: %v", err)
+		}
+		if after, err := store.Read(); err != nil || after.Generation <= before.Generation {
+			t.Fatalf("no publication: generation %d, then %d, err %v", before.Generation, after.Generation, err)
+		}
+	}
+	publish()
+	publish()
+	if got := strings.Count(logs.String(), "amq-board: board marker "+marker+": "); got != 1 || !strings.Contains(logs.String(), "permission denied") {
+		t.Fatalf("marker warnings = %d, want 1 with the error:\n%s", got, logs.String())
+	}
+	if err := os.Chmod(extensions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	publish()
+	if info, err := os.Lstat(marker); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("marker after the folder is writable again: %v", err)
+	}
+}

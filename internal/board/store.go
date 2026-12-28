@@ -438,9 +438,12 @@ const BoardMarkerFile = "board.created"
 // read error counts as a sign. Only a queue with no sign ("") may get a new
 // board, so a lost board is never replaced by an empty one.
 //
-// SHORTCUT: a board that never published with this release leaves no sign
-// when the whole extensions folder of a queue with no team is removed. Upgrade
-// path: amq-board sync --init also refuses a queue with a sign.
+// SHORTCUT: on a queue with no team session and no Team records, two losses
+// still look like a new queue: the whole extensions folder, marker included,
+// even after a publication with this release; or only the board folder of a
+// board that never published with this release. Upgrade path: keep the
+// marker outside the extensions folder, for example in the queue meta folder,
+// and make amq-board sync --init refuse a queue with a sign.
 func BoardTrace(base string) string {
 	extensions := filepath.Join(base, "extensions")
 	signs := []string{filepath.Join(extensions, "board"), filepath.Join(extensions, BoardMarkerFile), filepath.Join(extensions, "amq-team")}
@@ -463,12 +466,25 @@ func BoardTrace(base string) string {
 	return ""
 }
 
-// markBoard writes the board marker when it is missing. A marker that cannot
-// be written now is written by a later publication.
+// boardMarkerWarned holds the marker paths whose failure this process has
+// reported, so a watch prints one line per path.
+var boardMarkerWarned sync.Map
+
+// markBoard writes the board marker when it is missing. A failure does not
+// stop the publication: the first one for a path is logged, and every later
+// publication tries the write again.
 func (s Store) markBoard() {
 	extensions := filepath.Dir(s.Dir)
-	if _, err := os.Lstat(filepath.Join(extensions, BoardMarkerFile)); errors.Is(err, os.ErrNotExist) {
-		_, _ = fsq.WriteStateFile(extensions, BoardMarkerFile, []byte("amq-board publishes a board for this queue\n"), 0o600)
+	marker := filepath.Join(extensions, BoardMarkerFile)
+	_, err := os.Lstat(marker)
+	if errors.Is(err, os.ErrNotExist) {
+		_, err = fsq.WriteStateFile(extensions, BoardMarkerFile, []byte("amq-board publishes a board for this queue\n"), 0o600)
+	}
+	if err == nil {
+		return
+	}
+	if _, warned := boardMarkerWarned.LoadOrStore(marker, true); !warned {
+		log.Printf("amq-board: board marker %s: %v", marker, err)
 	}
 }
 

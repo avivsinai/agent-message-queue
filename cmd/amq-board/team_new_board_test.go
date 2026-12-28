@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -33,7 +34,7 @@ func TestTeamNewOwnerRunMakesTheBoardOfANewQueue(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !test.marker {
-				if err := os.Remove(marker); err != nil {
+				if err := os.RemoveAll(marker); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -67,7 +68,10 @@ func TestTeamNewOwnerRunMakesTheBoardOfANewQueue(t *testing.T) {
 			options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
 			err := runTeamNewWithHooks(options, strings.NewReader(""), &stdout, resolveTeamNewPreviewContext(false), hooks)
 			if test.marker {
-				if want := board.ErrBoardDirectoryMissing.Error() + "; this queue had a board: " + marker; err == nil || err.Error() != want || inits != 0 || stdout.Len() != 0 {
+				// The error names the sign, and has no sync --init hint: --init
+				// would make an empty board in place of the lost one.
+				if want := "board directory missing; recovery required; this queue had a board: " + marker; err == nil || err.Error() != want ||
+					!errors.Is(err, board.ErrBoardDirectoryMissing) || inits != 0 || stdout.Len() != 0 {
 					t.Fatalf("team new = %v, want %q; inits = %d, stdout %q", err, want, inits, stdout.String())
 				}
 				return
@@ -111,9 +115,9 @@ func TestTeamNewOwnerRunStopsOnALostBoard(t *testing.T) {
 		name, sign string // sign is a folder below the hub queue
 		want       string
 	}{
-		{"board marker", "extensions/board.created", board.ErrBoardDirectoryMissing.Error()},
-		{"Team records", "extensions/amq-team", board.ErrBoardDirectoryMissing.Error()},
-		{"team session", "alpha/extensions/teams", board.ErrBoardDirectoryMissing.Error()},
+		{"board marker", "extensions/board.created", "board directory missing; recovery required"},
+		{"Team records", "extensions/amq-team", "board directory missing; recovery required"},
+		{"team session", "alpha/extensions/teams", "board directory missing; recovery required"},
 		{"unsafe board folder", "extensions/board", "board directory missing or unsafe; recovery required"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -148,16 +152,17 @@ func TestTeamNewOwnerRunStopsOnALostBoard(t *testing.T) {
 
 // A preview writes no board: --dry-run, --plan and an agent preview on a
 // queue that never had a board, on a computer with no board host identity,
-// leave no board folder, no board marker and no host identity.
+// run no board creation and no board sync, and leave no board folder, no
+// board marker and no host identity.
 func TestTeamNewPreviewsWriteNoBoard(t *testing.T) {
+	notice := "Agent preview: no trust token."
 	for _, test := range []struct {
-		name  string
-		agent bool
-		args  []string
+		name    string
+		options teamNewOptions
 	}{
-		{"dry run", false, []string{"new", "--dry-run", "--repo", "alpha"}},
-		{"plan", false, []string{"new", "--plan", "--repo", "alpha"}},
-		{"agent preview", true, []string{"new", "--dry-run", "--repo", "alpha"}},
+		{"dry run", teamNewOptions{dryRun: true}},
+		{"plan", teamNewOptions{plan: true}},
+		{"agent preview", teamNewOptions{dryRun: true, agentNotice: notice}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			newTeamNewCommandFixture(t, "claude", "claude")
@@ -169,16 +174,24 @@ func TestTeamNewPreviewsWriteNoBoard(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if test.agent {
+			agent := test.options.agentNotice != ""
+			if agent {
 				t.Setenv("AM_ME", "coder")
 			}
-			code, stdout, stderr := runTeamCaptured(t, test.args...)
-			if code == 0 {
-				t.Fatalf("preview on a queue with no board passed:\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+			hooks := quietTeamNewHooks(t)
+			inits, refreshes := 0, 0
+			hooks.init = func(context.Context) int { inits++; return 0 }
+			hooks.refresh = func(context.Context) int { refreshes++; return 0 }
+			options := test.options
+			options.repo, options.coders, options.mission = "alpha", -1, teamNewDefaultMission
+			var stdout bytes.Buffer
+			err := runTeamNewWithHooks(options, strings.NewReader(""), &stdout, resolveTeamNewPreviewContext(agent), hooks)
+			if err == nil || inits != 0 || refreshes != 0 {
+				t.Fatalf("preview on a queue with no board = %v; board creations %d, syncs %d\nstdout:\n%s", err, inits, refreshes, stdout.String())
 			}
 			for _, path := range []string{hub.Dir, marker, hostID} {
 				if _, err := os.Lstat(path); !os.IsNotExist(err) {
-					t.Fatalf("the preview wrote %s (%v)\nstderr:\n%s", path, err, stderr)
+					t.Fatalf("the preview wrote %s (%v)", path, err)
 				}
 			}
 		})

@@ -3,6 +3,7 @@ package board
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -41,5 +42,21 @@ func TestBoardTraceFindsEverySignOfAnEarlierBoard(t *testing.T) {
 	// A queue that cannot be read counts as one with a sign.
 	if got := BoardTrace(filepath.Join(t.TempDir(), "missing")); got == "" {
 		t.Fatal("BoardTrace of an unreadable queue is empty")
+	}
+	// So does a session folder whose team records cannot be checked.
+	if os.Geteuid() == 0 {
+		t.Skip("a folder with no permissions does not stop root")
+	}
+	base := t.TempDir()
+	if err := fsq.EnsureRootDirs(base); err != nil {
+		t.Fatal(err)
+	}
+	session := filepath.Join(base, "alpha")
+	if err := os.Mkdir(session, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(session, 0o700) })
+	if got := BoardTrace(base); !strings.Contains(got, "permission denied") {
+		t.Fatalf("BoardTrace with an unreadable session folder = %q", got)
 	}
 }
