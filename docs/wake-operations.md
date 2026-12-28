@@ -1090,10 +1090,11 @@ written and the doorbell stays plain. The startup line still says
 - **Open.** `blocked` with kind `permission`, `question` or `auth` (sign-in)
   opens the marker. Grok's `working` does not: a Grok turn keeps the plain
   doorbell, as it has without the status.
-- **Close.** `working` (the prompt was answered), `done` and `idle` close it,
-  and so does Grok's exit. The doorbell rings within 2 seconds of the close.
+- **Close.** `working` (the prompt was answered), `done`, `idle`, `error`
+  and `clear` close it, and so does Grok's exit. The doorbell rings within
+  2 seconds of the close.
 - **Not covered.** A record with an `id` is a child's, such as a
-  subagent's, and changes nothing. Another `blocked` kind changes nothing
+  subagent's, and changes nothing, a `clear` with an `id` included. Another `blocked` kind changes nothing
   and is logged once. After 10 minutes the marker proves nothing and reads
   as closed. A managed launch and `amq coop exec --no-wake` run no relay.
 

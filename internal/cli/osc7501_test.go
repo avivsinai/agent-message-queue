@@ -167,9 +167,9 @@ func grokRelayWake(t *testing.T) (*wakeHoldHarness, *osc7501Parser) {
 
 // Grok reports an open permission, question or sign-in prompt only as an
 // OSC 7501 blocked status. The doorbell waits while one is open and rings
-// once Grok reports working, done or idle. A child's record (with an id)
-// does not close the prompt, and the fields may come in any order. Grok's
-// output passes through unchanged.
+// once Grok reports working, done, idle, error or clear. A child's record
+// (with an id), a clear of it included, does not close the prompt, and the
+// fields may come in any order. Grok's output passes through unchanged.
 func TestGrokStatusHoldsTheDoorbellUntilThePromptCloses(t *testing.T) {
 	h, parser := grokRelayWake(t)
 	b64 := base64.StdEncoding.EncodeToString
@@ -183,6 +183,11 @@ func TestGrokStatusHoldsTheDoorbellUntilThePromptCloses(t *testing.T) {
 		{"a child finishes", "\x1b]7501;state=done:id=task-1:app=grok-build\x07", true},
 		{"done", "\x1b]7501;state=done:app=grok-build\x07", false},
 		{"sign-in opens", "\x1b]7501;state=blocked:kind=auth:app=grok-build\x07", true},
+		{"a child is cleared", "\x1b]7501;state=clear:id=task-1\x07", true},
+		{"clear", "\x1b]7501;state=clear\x07", false},
+		{"permission opens again", "\x1b]7501;state=blocked:kind=permission:app=grok-build\x07", true},
+		{"error", "\x1b]7501;state=error:app=grok-build\x07", false},
+		{"sign-in opens again", "\x1b]7501;state=blocked:kind=auth:app=grok-build\x07", true},
 		{"idle", "\x1b]7501;state=idle:app=grok-build\x07", false},
 	}
 	waiting := false

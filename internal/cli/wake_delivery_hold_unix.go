@@ -489,7 +489,7 @@ func deliveryHoldCause(m wakeDialogMarker) (kind, cause, release string) {
 	case m.Harness == harness.Agy && (m.Kind == "permission" || m.Kind == "auth"):
 		return m.Kind, "an Antigravity " + m.Kind + " prompt", "The harness reporting done or idle, or exiting, releases this hold."
 	case m.Harness == harness.Grok && m.Event == osc7501DialogEvent && slices.Contains(grokStatus.holds, m.Kind):
-		return m.Kind, "a Grok " + m.Kind + " prompt", "The harness reporting working, done or idle, or exiting, releases this hold."
+		return m.Kind, "a Grok " + m.Kind + " prompt", "The harness reporting that the prompt closed (working, done, idle, error or clear), or exiting, releases this hold."
 	case m.Harness == harness.Pi && m.Event == "project_trust":
 		return "project_trust", "a pi project trust prompt", "The pi session starting or shutting down releases this hold."
 	case m.Harness == harness.Pi && m.Event == "ui_prompt":

@@ -29,15 +29,20 @@ type osc7501Harness struct {
 	holds []string
 	// turnHold holds the doorbell for a whole working turn too.
 	turnHold bool
+	// releases are the states that remove the marker.
+	releases []string
 }
 
 var (
 	// agy queues a doorbell typed during a turn and ignores the Enter-only
 	// reminders, so its working turn holds too.
-	agyStatus = osc7501Harness{name: harness.Agy, holds: []string{"permission", "auth"}, turnHold: true}
+	agyStatus = osc7501Harness{name: harness.Agy, holds: []string{"permission", "auth"}, turnHold: true,
+		releases: []string{"idle", "done"}}
 	// Grok names all three blocked kinds. Without the status a Grok turn
-	// gets the plain doorbell, so only an open prompt holds.
-	grokStatus = osc7501Harness{name: harness.Grok, holds: []string{"permission", "question", "auth"}}
+	// gets the plain doorbell, so only an open prompt holds. Each report
+	// replaces Grok's record, so any other state means no prompt is open.
+	grokStatus = osc7501Harness{name: harness.Grok, holds: []string{"permission", "question", "auth"},
+		releases: []string{"working", "idle", "done", "error", "clear"}}
 )
 
 // osc7501RelayPlan returns the harness whose terminal coop exec relays, or
@@ -90,9 +95,11 @@ func lookupEnv(env []string, key string) (string, bool) {
 // status. A blocked report of one of its hold kinds writes the marker with
 // that kind. agy's working writes it too, with kind "working", so the
 // doorbell waits for the end of the turn, as it does for Cursor; agy reports
-// working once when a turn starts and again after a prompt is answered. A
-// Grok working report means the prompt was answered and removes the marker.
-// done and idle remove it. Another blocked kind changes nothing and is logged
+// working once when a turn starts and again after a prompt is answered.
+// The harness's release states remove it: done and idle for agy, and for
+// Grok also working (the prompt was answered), error and clear. Only the
+// program's own record counts: the parser drops a child's record, a clear
+// with an id included. Another blocked kind changes nothing and is logged
 // once, so a new kind is seen, never guessed. The sink removes only the
 // exact marker it wrote: a marker another writer put in its place stays.
 // coop exec creates a sink only when this launch's wake owns the agent's
@@ -137,8 +144,8 @@ func agyTurnMarker(marker wakeDialogMarker) bool {
 }
 
 func (s *osc7501Sink) onState(state, kind string) {
-	switch state {
-	case "blocked":
+	switch {
+	case state == "blocked":
 		if !slices.Contains(s.harness.holds, kind) {
 			if !s.logged[kind] && s.log != nil {
 				s.logged[kind] = true
@@ -150,15 +157,11 @@ func (s *osc7501Sink) onState(state, kind string) {
 			return
 		}
 		s.write(kind)
-	case "working":
-		if !s.harness.turnHold {
-			s.clear()
-			return
-		}
+	case state == "working" && s.harness.turnHold:
 		// Written each time, so the marker's age is the time since agy last
 		// reported the turn.
 		s.write(agyWorkingKind)
-	case "idle", "done":
+	case slices.Contains(s.harness.releases, state):
 		s.clear()
 	}
 }
