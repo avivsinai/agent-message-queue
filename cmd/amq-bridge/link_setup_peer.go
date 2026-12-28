@@ -26,7 +26,7 @@ type setupChoices struct {
 }
 
 func (c setupChoices) offer(l setupLocal) linkOffer {
-	o := linkOffer{Bridge: l.line, Transport: l.transport, Project: c.project, Session: l.root.Scope.Session(), Direct: c.public}
+	o := linkOffer{Bridge: l.line, TransportID: l.transport, Project: c.project, Session: l.root.Scope.Session(), Direct: c.public}
 	if c.routes.Relay != nil {
 		o.Relay = &c.routes.Relay.PublicRelay
 	}
@@ -49,12 +49,12 @@ func (c setupChoices) routeChange(l setupLocal, peer linkOffer) ([]byte, error) 
 		if proposed.Direct == nil {
 			proposed.Direct = make(map[string][]string)
 		}
-		if old, exists := proposed.Direct[peer.Transport]; exists {
+		if old, exists := proposed.Direct[peer.TransportID]; exists {
 			if !slices.Equal(old, peer.Direct) {
 				return nil, fmt.Errorf("direct addresses differ from the existing route. Run amq-bridge link setup again on both computers. On the other computer, share the addresses already saved here: %s", strings.Join(old, ","))
 			}
 		} else {
-			proposed.Direct[peer.Transport] = peer.Direct
+			proposed.Direct[peer.TransportID] = peer.Direct
 			changed = true
 		}
 	}
@@ -129,7 +129,7 @@ func (c setupChoices) pair(l setupLocal, text string) (setupPeer, error) {
 	if err != nil {
 		return p, err
 	}
-	if remote.Transport == mine.Transport || own.X25519 == line.X25519 || bytes.Equal(localKey, key) {
+	if remote.TransportID == mine.TransportID || own.X25519 == line.X25519 || bytes.Equal(localKey, key) {
 		return p, fmt.Errorf("both computers need distinct keys: %w", errInvalidOffer)
 	}
 	if line.Host == own.Host {
@@ -148,7 +148,7 @@ func (c setupChoices) pair(l setupLocal, text string) (setupPeer, error) {
 		return p, err
 	}
 	digest := line.Digest()
-	binding := linkipc.Binding{Host: line.Host.String(), Peer: remote.Transport, Pairing: hex.EncodeToString(digest[:]), Root: l.root.Path, RootID: l.root.ID, Scope: scope}
+	binding := linkipc.Binding{Host: line.Host.String(), TransportID: remote.TransportID, Pairing: hex.EncodeToString(digest[:]), Root: l.root.Path, RootID: l.root.ID, Scope: scope}
 	ours, err := mine.encode()
 	if err != nil {
 		return p, err
@@ -174,7 +174,7 @@ func (p setupPeer) existing() (setupRecords, error) {
 	}
 	if state != nil {
 		if !state.matchesIdentity(p.line) {
-			return records, fmt.Errorf("incomplete or different pairing for %s; check both identities, use amq-bridge dial unlink and amq-bridge peer add --replace with the verified peer line, then run setup again", p.line.Host)
+			return records, fmt.Errorf("incomplete or different pairing for %s; check both identities, use amq-bridge link remove and amq-bridge peer add --replace with the verified peer line, then run setup again", p.line.Host)
 		}
 		records.paired = true
 		records.recipients = recipientSet(state.recipients())
@@ -184,7 +184,7 @@ func (p setupPeer) existing() (setupRecords, error) {
 		return records, err
 	}
 	if state == nil && body == nil {
-		return records, errors.New("binding has no pairing; verify the keys and run amq-bridge dial unlink before setup")
+		return records, errors.New("binding has no pairing; verify the keys and run amq-bridge link remove before setup")
 	}
 	records.bound = body == nil
 	return records, nil

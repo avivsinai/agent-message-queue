@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// Bindings lists the locally authorized routes for service in peer order.
+// Bindings lists the locally authorized routes for service in transport ID order.
 // The returned values do not grant a live stream. Use Outbound for that.
 func (t *Table) Bindings(service Service) []Binding {
 	var result []Binding
@@ -19,10 +19,10 @@ func (t *Table) Bindings(service Service) []Binding {
 		}
 	}
 	slices.SortFunc(result, func(a, b Binding) int {
-		if a.Peer == b.Peer {
+		if a.TransportID == b.TransportID {
 			return strings.Compare(a.Root, b.Root)
 		}
-		return strings.Compare(a.Peer, b.Peer)
+		return strings.Compare(a.TransportID, b.TransportID)
 	})
 	return result
 }
@@ -31,12 +31,12 @@ func (t *Table) Bindings(service Service) []Binding {
 // identity or scope can replace an entry at this path.
 var ErrBindingConflict = errors.New("different root identity, key, pairing or scope")
 
-// PeerConflict names the host already using a proposed transport key.
+// TransportIDConflict names the host already using a proposed transport ID.
 // Malformed saved entries are still reported by their file position.
-type PeerConflict struct{ Host string }
+type TransportIDConflict struct{ Host string }
 
-func (e *PeerConflict) Error() string {
-	return fmt.Sprintf("the transport key is already linked to %s", e.Host)
+func (e *TransportIDConflict) Error() string {
+	return fmt.Sprintf("the transport ID is already linked to %s", e.Host)
 }
 
 // EditServices reads the private map and returns the validated replacement
@@ -61,8 +61,8 @@ func EditServices(b Binding, enable bool) (name string, body []byte, err error) 
 	}
 	if enable {
 		for _, p := range file.Pairs {
-			if p.Root == b.Root && p.Peer == b.Peer && p.Host != b.Host {
-				return "", nil, &PeerConflict{Host: p.Host}
+			if p.Root == b.Root && p.TransportID == b.TransportID && p.Host != b.Host {
+				return "", nil, &TransportIDConflict{Host: p.Host}
 			}
 		}
 	}
@@ -76,7 +76,7 @@ func EditServices(b Binding, enable bool) (name string, body []byte, err error) 
 		if !enable {
 			return "", nil, nil
 		}
-		file.Pairs = append(file.Pairs, pairEntry{Host: b.Host, Peer: b.Peer, Root: b.Root, RootID: b.RootID, Pairing: b.Pairing, Scope: b.Scope})
+		file.Pairs = append(file.Pairs, pairEntry{Host: b.Host, TransportID: b.TransportID, Root: b.Root, RootID: b.RootID, Pairing: b.Pairing, Scope: b.Scope})
 		pos = len(file.Pairs) - 1
 	}
 	p := &file.Pairs[pos]
@@ -95,7 +95,7 @@ func EditServices(b Binding, enable bool) (name string, body []byte, err error) 
 	}
 	// Recreating a queue cannot silently transfer trust to its new
 	// identity. Explicit removal at the same path must still work.
-	if enable && (p.RootID != b.RootID || p.Peer != b.Peer || p.Pairing != b.Pairing || p.Scope != b.Scope) {
+	if enable && (p.RootID != b.RootID || p.TransportID != b.TransportID || p.Pairing != b.Pairing || p.Scope != b.Scope) {
 		return "", nil, ErrBindingConflict
 	}
 	before := len(p.Services)

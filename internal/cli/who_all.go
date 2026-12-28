@@ -59,7 +59,7 @@ type whoRow struct {
 	Host        string     `json:"host"`
 	Local       bool       `json:"local"`
 	Person      *string    `json:"person"`
-	Project     string     `json:"project"`
+	Project     *string    `json:"project"`
 	Session     *string    `json:"session"`
 	Handle      *string    `json:"handle"`
 	Harness     string     `json:"harness"`
@@ -110,7 +110,7 @@ func writeWhoAll(ctx context.Context, req whoAllRequest) error {
 		}
 	}
 	slices.SortStableFunc(rows, func(a, b whoRow) int {
-		return cmp.Or(strings.Compare(a.Host, b.Host), strings.Compare(a.Project, b.Project),
+		return cmp.Or(strings.Compare(a.Host, b.Host), strings.Compare(whoText(a.Project, ""), whoText(b.Project, "")),
 			strings.Compare(whoText(a.Session, ""), whoText(b.Session, "")), strings.Compare(whoText(a.Handle, ""), whoText(b.Handle, "")))
 	})
 	if req.JSON {
@@ -155,13 +155,18 @@ func (p whoPeer) list(budget, command context.Context, now func() time.Time) who
 	var result whoResult
 	if errors.Is(miss, link.ErrUnavailable) {
 		result.note = miss.Error()
+	} else if errors.Is(miss, xferv3.ErrWho) {
+		result.note = "refused the agent list because it failed verification"
 	}
 	commit, stop := context.WithTimeout(budget, whoCommitBudget)
 	defer stop()
 	if err := p.WhileCurrent(commit, func() {
 		var err error
 		if result.record, err = p.keep(commit, attempt, now); err != nil {
-			result.note = "this list was not saved, so it cannot be shown when the host is silent"
+			if result.note != "" {
+				result.note += ". "
+			}
+			result.note += "this list was not saved, so it cannot be shown when the host is silent"
 		}
 	}); err != nil {
 		return whoResult{note: "the pairing changed or could not be checked; run the command again"}
@@ -175,7 +180,7 @@ func whoRows(binding xferv3.WhoBinding, card xferv3.WhoCard, silent time.Time) [
 	host := whoRow{
 		Host:        binding.Issuer.String(),
 		Person:      whoOptional(card.Person),
-		Project:     binding.Project,
+		Project:     whoOptional(binding.Project),
 		Session:     whoOptional(binding.Scope.Session()),
 		Harness:     "unknown",
 		State:       xferv3.WhoUnknown.String(),
@@ -217,8 +222,12 @@ func writeWhoTable(out io.Writer, rows []whoRow) error {
 		if session == "" {
 			session = "(base)"
 		}
+		project := "unknown"
+		if row.Local {
+			project = "local"
+		}
 		_, _ = fmt.Fprintln(table, strings.Join([]string{
-			row.Host, whoText(row.Person, "unknown"), row.Project, session, whoText(row.Handle, missing),
+			row.Host, whoText(row.Person, "unknown"), whoText(row.Project, project), session, whoText(row.Handle, missing),
 			row.Harness, row.State, whoClock(row.Since, "unknown"), whoClock(row.AsOf, "unknown"),
 			whoClock(row.SilentSince, "-"), cmp.Or(row.Task, "-"),
 		}, "\t"))

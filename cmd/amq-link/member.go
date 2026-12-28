@@ -209,11 +209,11 @@ func bounds(conns, streams int, memory int64) rcmgr.ResourceLimits {
 // difference can be missed.
 func (c *companion) apply(settings *member) {
 	next := &rules{member: *settings, peers: map[peer.ID]bool{}}
-	for _, text := range c.registry.Table().Peers() {
+	for _, text := range c.registry.Table().TransportIDs() {
 		id, err := peer.Decode(text)
 		if err != nil || next.relay != nil && id == next.relay.id {
 			// The relay carries circuits only. It never reaches a service.
-			c.once("peer", fmt.Errorf("bound peer %.16s is the relay or not a key; it is not served", text))
+			c.once("transport_id", fmt.Errorf("transport ID %.16s is invalid or belongs to the relay", text))
 			continue
 		}
 		next.peers[id] = true
@@ -420,7 +420,7 @@ func (c *companion) outbound(parent context.Context, caller *linkipc.Pending, op
 		}
 		finish = grant.Release
 		line += " to " + grant.Binding.Host
-		id, err := peer.Decode(grant.Binding.Peer)
+		id, err := peer.Decode(grant.Binding.TransportID)
 		if err != nil {
 			return err
 		}

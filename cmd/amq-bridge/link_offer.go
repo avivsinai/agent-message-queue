@@ -24,13 +24,12 @@ const (
 // No part of this record can name a local file, listener or recipient.
 // The scope is an assertion to compare with our own, never a selector.
 type linkOffer struct {
-	Bridge    string               `json:"bridge"`
-	Transport string               `json:"transport"`
-	Project   string               `json:"project"`
-	Session   string               `json:"session,omitempty"`
-	Direct    []string             `json:"direct,omitempty"`
-	Relay     *linkipc.PublicRelay `json:"relay,omitempty"`
-	LoginHint string               `json:"login_hint,omitempty"`
+	Bridge      string               `json:"bridge"`
+	TransportID string               `json:"transport_id"`
+	Project     string               `json:"project"`
+	Session     string               `json:"session,omitempty"`
+	Direct      []string             `json:"direct,omitempty"`
+	Relay       *linkipc.PublicRelay `json:"relay,omitempty"`
 }
 
 func (o linkOffer) encode() (string, error) {
@@ -52,7 +51,15 @@ var errInvalidOffer = errors.New("invalid or incomplete public offer; paste one 
 func parseOffer(text string) (linkOffer, xferv3.Line, error) {
 	var o linkOffer
 	raw, ok := strings.CutPrefix(text, offerPrefix)
-	if !ok || len(text) > maxOfferLine {
+	if len(text) > maxOfferLine {
+		return o, xferv3.Line{}, errInvalidOffer
+	}
+	if !ok {
+		prefix, _, dot := strings.Cut(text, ".")
+		version, link := strings.CutPrefix(prefix, "amq-link")
+		if link && dot && version != "" && strings.Trim(version, "0123456789") == "" {
+			return o, xferv3.Line{}, errors.New("the other computer uses a different setup format. Install the same AMQ release on both computers and run setup again")
+		}
 		return o, xferv3.Line{}, errInvalidOffer
 	}
 	data, err := base64.RawURLEncoding.Strict().DecodeString(raw)
@@ -64,7 +71,7 @@ func parseOffer(text string) (linkOffer, xferv3.Line, error) {
 		return o, xferv3.Line{}, errInvalidOffer
 	}
 	canonical, err := o.encode()
-	if err != nil || canonical != text || linkipc.CheckPeerID(o.Transport) != nil || o.LoginHint != "" {
+	if err != nil || canonical != text || linkipc.CheckTransportID(o.TransportID) != nil {
 		return o, xferv3.Line{}, errInvalidOffer
 	}
 	line, err := xferv3.ParseLine(o.Bridge)
@@ -107,7 +114,7 @@ func (o linkOffer) checkRoute() error {
 		seen[text] = true
 	}
 	if o.Relay != nil {
-		if strings.ContainsAny(o.Relay.URL, "?#%") || o.Relay.Peer == o.Transport {
+		if strings.ContainsAny(o.Relay.URL, "?#%") || o.Relay.TransportID == o.TransportID {
 			return errors.New("invalid public relay route")
 		}
 		if _, _, err := o.Relay.Endpoint(); err != nil {

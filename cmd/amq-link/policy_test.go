@@ -78,7 +78,7 @@ func TestLostTrustRootWithdrawsTheRelay(t *testing.T) {
 	dir, _ := bindPeers(t, far)
 	ca, _ := certificate(t)
 	settings, root := filepath.Join(dir, settingsName), filepath.Join(dir, "ca.pem")
-	good := fmt.Appendf(nil, `{"version":1,"direct":{%q:["127.0.0.1:4710"]},"relay":{"url":"wss://relay.test","tls_name":"relay.test","peer":%q,"ca_file":"ca.pem"}}`, far, relay)
+	good := fmt.Appendf(nil, `{"version":1,"direct":{%q:["127.0.0.1:4710"]},"relay":{"url":"wss://relay.test","tls_name":"relay.test","transport_id":%q,"ca_file":"ca.pem"}}`, far, relay)
 	writeFile(t, settings, good)
 	writeFile(t, root, ca)
 	first, err := loadMember()

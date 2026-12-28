@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -13,6 +15,49 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
+
+// checkLinkCommands names each trusted host that has a saved command but no
+// link, so that a change to --link does not silently stop its mail. It only
+// warns: the same start follows an unattended upgrade, and the linked hosts
+// must stay served. It returns the hosts already named, and reports new ones.
+func checkLinkCommands(root string, bindings []linkipc.Binding, previous map[string]bool) (map[string]bool, error) {
+	saved, err := bridge.SavedDials(root)
+	if err != nil {
+		return previous, fmt.Errorf("cannot list saved commands: %w", err)
+	}
+	linked := make(map[string]bool, len(bindings))
+	for _, b := range bindings {
+		linked[b.Host] = true
+	}
+	current := make(map[string]bool)
+	var added []error
+	for _, dial := range saved {
+		if linked[dial.Peer] {
+			continue
+		}
+		host, err := xferv3.ParseHost(dial.Peer)
+		if err != nil {
+			return previous, err
+		}
+		_, err = xferv3.LoadPeer(root, host)
+		if errors.Is(err, xferv3.ErrNoPeer) {
+			continue // A removed peer can leave a saved command behind.
+		}
+		if err != nil {
+			if previous[dial.Peer] {
+				current[dial.Peer] = true
+			}
+			added = append(added, fmt.Errorf("check saved command for %s: %w", dial.Peer, err))
+			continue
+		}
+		current[dial.Peer] = true
+		if !previous[dial.Peer] {
+			added = append(added, fmt.Errorf("mail to %s waits: it has a saved command but no link, and up --link does not run saved commands. Add the link with amq-bridge link add, use amq-bridge up without --link, or remove a retired command: amq-bridge dial clear --root %s --peer %s",
+				dial.Peer, shellQuoteDialArg(dial.Root), dial.Peer))
+		}
+	}
+	return current, errors.Join(added...)
+}
 
 func newLinkDialer(p *link.Provider) *upDialScheduler {
 	// Only the timing and root fields feed the existing scheduler. A link
@@ -43,6 +88,8 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 	s.retryDelay = rand.N[time.Duration]
 	s.mailWaiting = func(name string) bool { return linkMailWaiting(p.Path, name) }
 	empty := false
+	var warned map[string]bool
+	var lastCommandError string
 	s.scan = func(report func(string, error)) error {
 		if err := p.VerifyRoot(); err != nil {
 			return err
@@ -53,6 +100,13 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 			// instruction to create another link.
 			empty = false
 			return nil
+		}
+		warned, err = checkLinkCommands(p.Path, bindings, warned)
+		if err == nil {
+			lastCommandError = ""
+		} else if err.Error() != lastCommandError {
+			s.logf("%v", err)
+			lastCommandError = err.Error()
 		}
 		if len(bindings) == 0 && !empty {
 			s.logf("%v", missingLink(p.Path, "HOST"))
