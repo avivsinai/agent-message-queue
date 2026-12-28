@@ -91,9 +91,7 @@ type setupState struct {
 	localData     []byte
 	amqrcData     []byte
 	gitignoreData []byte
-	// roleData is the coordinator role file that setup writes, nil when it
-	// writes none.
-	roleData []byte
+	roleData      []byte // the coordinator role file that setup writes, or nil
 	// declarationAtStart is .amq/launch.json as setup first read it, nil when
 	// there was none, and canonicalAtStart is its canonical form.
 	declarationAtStart []byte
@@ -220,7 +218,12 @@ func runSetup(args []string) (returnErr error) {
 	if coordinatorExplicit && (fleetExplicit || flagWasVisited(fs, "agents")) {
 		return UsageError("--coordinator, --agents and --fleet are mutually exclusive; --coordinator declares the coordinator seat")
 	}
-	if coordinatorExplicit && (*coordinatorFlag == "" || strings.ContainsAny(*coordinatorFlag, ",= \t\n")) {
+	for name, value := range map[string]string{"--coordinator": *coordinatorFlag, "--model": *modelFlag} {
+		if strings.ContainsFunc(value, format.IsControl) {
+			return UsageError("%s must not hold control characters", name)
+		}
+	}
+	if coordinatorExplicit && (*coordinatorFlag == "" || strings.ContainsAny(*coordinatorFlag, ", =")) {
 		return UsageError("--coordinator names one harness, for example claude")
 	}
 	if flagWasVisited(fs, "model") && !coordinatorExplicit {
@@ -494,6 +497,10 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		// setup writes the project's: the harness command and --model.
 		agents[0].Role = setupCoordinator
 		if !slices.ContainsFunc(roles, func(role launch.RoleSource) bool { return role.Name == setupCoordinator }) {
+			// A role path that the role list skips, like a folder, is not replaced.
+			if _, err := os.Lstat(setupCoordinatorRolePath); !errors.Is(err, os.ErrNotExist) {
+				return setupState{}, ActionRequiredError("%s is not a role file that setup can read; setup does not replace it: remove it, then run setup again", filepath.Join(options.projectRoot, setupCoordinatorRolePath))
+			}
 			command := agents[0].Command[:1]
 			if options.model != "" {
 				command = append(slices.Clone(command), "--model", options.model)
@@ -1782,6 +1789,10 @@ func openSetupProjectLock(projectRoot string) (*os.File, error) {
 func commitSetupLocked(state setupState) ([]string, error) {
 	if err := setupAmqrcAtCommit(state); err != nil {
 		return []string{}, err
+	}
+	// A role path taken after the preview is refused before the first write.
+	if _, err := os.Lstat(setupCoordinatorRolePath); state.roleData != nil && !errors.Is(err, os.ErrNotExist) {
+		return []string{}, setupChangedRefusal(setupCoordinatorRolePath, "the file was created")
 	}
 	written := make([]string, 0, len(state.changes))
 	step := func(name string) error {

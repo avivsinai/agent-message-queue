@@ -71,11 +71,14 @@ func TestSetupCoordinatorRefusals(t *testing.T) {
 		name string
 		args []string
 		// role, when set, is a coordinator role file in the project, or with
-		// user set, in the user's roles. The refusal names that file.
-		role string
-		user bool
-		want []string
+		// user set, in the user's roles. folder puts a folder at the project's
+		// role file path. The refusal names that path.
+		role         string
+		user, folder bool
+		want         []string
 	}{
+		{name: "a control character in --coordinator", args: []string{"--coordinator", "claude\r"}, want: []string{"--coordinator must not hold control characters"}},
+		{name: "a control character in --model", args: []string{"--model", "claude\nopus"}, want: []string{"--model must not hold control characters"}},
 		{name: "with --agents", args: []string{"--agents", "claude"}, want: []string{"--coordinator, --agents and --fleet are mutually exclusive"}},
 		{name: "with --fleet", args: []string{"--fleet", "fleet.json"}, want: []string{"--coordinator, --agents and --fleet are mutually exclusive"}},
 		{
@@ -88,19 +91,28 @@ func TestSetupCoordinatorRefusals(t *testing.T) {
 			role: `{"schema":1,"command":["claude","--model","claude-sonnet-4-5"]}`, user: true,
 			want: []string{`runs ["claude" "--model" "claude-sonnet-4-5"]`, "does not change a role file"},
 		},
+		// The role list skips a folder, so setup planned to write the role file
+		// and found the folder only after it had made the queue folder.
+		{name: "a folder at the project's role file path", folder: true, want: []string{"is not a role file that setup can read; setup does not replace it"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			project := setupCoordinatorFixture(t)
-			if test.role != "" {
-				dir := project
-				if test.user {
-					home, err := amqhome.Dir()
-					if err != nil {
-						t.Fatal(err)
-					}
-					dir = filepath.Dir(home)
+			dir := project
+			if test.user {
+				home, err := amqhome.Dir()
+				if err != nil {
+					t.Fatal(err)
 				}
-				path := filepath.Join(dir, ".amq", "roles", "coordinator.json")
+				dir = filepath.Dir(home)
+			}
+			path := filepath.Join(dir, ".amq", "roles", "coordinator.json")
+			switch {
+			case test.folder:
+				if err := os.MkdirAll(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				test.want = append(test.want, path)
+			case test.role != "":
 				writeSetupFile(t, path, test.role)
 				test.want = append(test.want, path)
 			}
@@ -119,5 +131,22 @@ func TestSetupCoordinatorRefusals(t *testing.T) {
 				t.Fatal("the refused setup changed the project")
 			}
 		})
+	}
+}
+
+// A role file made between the preview and the answer was found only at its
+// write, after a first setup had made the queue folder.
+func TestSetupCoordinatorRefusesARoleFileMadeAfterThePreview(t *testing.T) {
+	project := setupCoordinatorFixture(t)
+	var before [32]byte
+	err := runSetupAnswering(t, []string{"--coordinator", "claude", "--model", "claude-opus-4-1", "--launcher-preference", "commands"}, "", func() {
+		writeSetupFile(t, filepath.Join(project, ".amq", "roles", "coordinator.json"), `{"schema":1,"command":["claude"]}`)
+		before = setupTreeDigest(t, project)
+	})
+	if GetExitCode(err) != ExitActionRequired || err == nil || !strings.Contains(err.Error(), ".amq/roles/coordinator.json changed while setup ran: the file was created; nothing was written") {
+		t.Fatalf("setup error = %v, want a refusal of the new role file", err)
+	}
+	if before != setupTreeDigest(t, project) {
+		t.Fatal("the refused setup changed the project")
 	}
 }
