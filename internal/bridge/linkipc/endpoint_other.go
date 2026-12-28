@@ -24,6 +24,9 @@ func (*Listener) Close() error              { return nil }
 // Dir reports that this system has no link directory.
 func Dir() (string, error) { return "", errSystem }
 
+// CheckServicePaths reports that this system has no local sockets.
+func CheckServicePaths() error { return errSystem }
+
 // ReadPrivate reports that this system has no link files.
 func ReadPrivate(string, int) ([]byte, error) { return nil, errSystem }
 

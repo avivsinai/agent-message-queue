@@ -58,6 +58,7 @@ has mode `0600` and is not a symlink. Anything else is refused.
    | Field | Meaning |
    | --- | --- |
    | `listen` | Up to 4 IP addresses with a port for direct connections. Empty means none. |
+   | `share` | Up to 4 public addresses that setup proposes for the next project. These do not change the listener. |
    | `direct` | Up to 4 `host:port` addresses for each peer ID. |
    | `relay` | The one relay. Its certificate must carry `tls_name`, and its transport key must be `peer`. `ca_file` is a file in the same directory and replaces the system's certificate authorities. |
    | `relay_only` | No listener and no direct dial. Needs a relay, and refuses `listen` and `direct`. |
@@ -216,6 +217,14 @@ On the network the protocol is `/amq/<service>/1`. The caller sends version
 link ID against the current map. It answers with one byte, 0 after the
 local adapter accepts or a `linkipc.Refusal` code. Only 0 opens the caller's
 stream for application data. All steps share the opening deadline.
+
+Every nonzero byte is a refusal. Codes are 1 for an unsupported version,
+2 for a malformed or truncated request, 3 for an unsupported service,
+4 for an unknown binding, 5 for an expired request, 6 for an unavailable
+service and 7 for a busy peer. The courier retries a busy peer without
+counting a failure. For any other code, log its number, pass the byte to
+the caller as `refused, unknown code N` and retry as for an unavailable
+service.
 
 The companions compute the link ID in memory. Hash these UTF-8 fields with
 SHA-256, each preceded by its byte count as a four-byte big-endian integer.

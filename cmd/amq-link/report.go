@@ -40,8 +40,6 @@ func (r *reporter) linef(format string, args ...any) {
 	_, _ = fmt.Fprintf(r.out, "%s amq-link: %s\n", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), fmt.Sprintf(format, args...))
 }
 
-var errBusy = errors.New("too many exchanges are open")
-
 // reason names a failure without any text that a remote side chose. It reports
 // only what the library tells: a refused WebSocket upgrade has no status here.
 func reason(err error) string {
@@ -58,7 +56,7 @@ func reason(err error) string {
 		return code.Error()
 	}
 	for _, known := range []error{
-		linkipc.ErrRevoked, errBusy, linkipc.ErrNoListener, errRoute, errStopping,
+		linkipc.ErrRevoked, linkipc.ErrNoListener, errRoute, errStopping,
 		errUnconfirmed, linkipc.ErrReset,
 	} {
 		if errors.Is(err, known) {

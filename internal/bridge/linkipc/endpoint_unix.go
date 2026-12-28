@@ -118,6 +118,30 @@ func socketPath(name string, create bool) (string, error) {
 	if _, err := linkPath(); err != nil {
 		return "", err
 	}
+	return socketFile(dir, name)
+}
+
+// CheckServicePaths checks the fixed-length socket names before setup
+// creates the queue or any keys. The directory need not exist yet.
+func CheckServicePaths() error {
+	dir, err := Dir()
+	if err != nil {
+		return err
+	}
+	for _, service := range Services() {
+		// The queue identity changes only the value of the fixed-size tag.
+		name, err := serviceSocket(service, "pending")
+		if err != nil {
+			return err
+		}
+		if _, err := socketFile(dir, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func socketFile(dir, name string) (string, error) {
 	path := filepath.Join(dir, name)
 	if limit := len(unix.RawSockaddrUnix{}.Path); len(path) >= limit {
 		return "", fmt.Errorf("link socket path %s has %d bytes; the system allows %d", path, len(path), limit-1)
@@ -238,7 +262,7 @@ func listen(name string) (_ *Listener, err error) {
 		return nil, fmt.Errorf("lock link socket: %w", err)
 	}
 	if !held {
-		return nil, fmt.Errorf("%s already has a listener", path)
+		return nil, fmt.Errorf("%s already has a listener: %w", path, syscall.EADDRINUSE)
 	}
 	switch _, err := ownSocket(path); {
 	case errors.Is(err, os.ErrNotExist):
@@ -252,7 +276,7 @@ func listen(name string) (_ *Listener, err error) {
 		probe, err := net.DialTimeout("unix", path, time.Second)
 		if err == nil {
 			_ = probe.Close()
-			return nil, fmt.Errorf("%s already has a listener", path)
+			return nil, fmt.Errorf("%s already has a listener: %w", path, syscall.EADDRINUSE)
 		}
 		if !errors.Is(err, syscall.ECONNREFUSED) {
 			return nil, fmt.Errorf("cannot tell whether %s is in use: %w", path, err)

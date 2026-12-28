@@ -201,3 +201,22 @@ func TestCommandLine(t *testing.T) {
 		t.Errorf("up --help: exit %d, %q", code, &out)
 	}
 }
+
+// Review found that a truncated opening looked like an unavailable service
+// and an unfamiliar refusal looked like a lost connection.
+func TestLinkOpeningRefusals(t *testing.T) {
+	_, short := readLink(bytes.NewReader([]byte{1, 0, 0, 32, 1, 2}))
+	unknown := requestLink(bytes.NewBuffer([]byte{219}), linkipc.LinkID{})
+	for _, tc := range []struct {
+		err  error
+		code linkipc.Refusal
+		want string
+	}{
+		{short, linkipc.RefusalMalformed, "link refused: malformed open request"},
+		{unknown, 219, "link refused, unknown code 219"},
+	} {
+		if code, text := linkipc.RefusalCode(tc.err), reason(tc.err); code != tc.code || text != tc.want {
+			t.Errorf("refusal %d: got code %d, %q", tc.code, code, text)
+		}
+	}
+}

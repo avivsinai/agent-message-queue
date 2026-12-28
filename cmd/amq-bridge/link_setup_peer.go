@@ -38,7 +38,8 @@ func (c setupChoices) offer(l setupLocal) linkOffer {
 func (c setupChoices) routeChange(l setupLocal, peer linkOffer) ([]byte, error) {
 	proposed := c.routes
 	proposed.Direct = maps.Clone(proposed.Direct)
-	changed := l.routes == ""
+	changed := l.routes == "" || !slices.Equal(proposed.Share, c.public)
+	proposed.Share = c.public
 	if len(peer.Direct) > 0 {
 		if proposed.Direct == nil {
 			proposed.Direct = make(map[string][]string)
@@ -173,7 +174,7 @@ func (p setupPeer) existing() (setupRecords, error) {
 		records.paired = true
 		records.recipients = recipientSet(state.recipients())
 	}
-	_, body, err := linkipc.EditServices(p.binding, true)
+	_, body, err := link.PlanServices(p.binding, true)
 	if err != nil {
 		if table, readErr := linkipc.ReadBindings(); readErr == nil {
 			for _, b := range table.Bindings(linkipc.Mail) {

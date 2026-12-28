@@ -36,6 +36,14 @@ type Slot struct {
 	Incarnation string `json:"incarnation"`
 }
 
+// ScopeConflict identifies an existing service with the same wire address.
+type ScopeConflict struct{ Existing Binding }
+
+func (e *ScopeConflict) Error() string {
+	b := e.Existing
+	return fmt.Sprintf("%s for this peer and scope %q is already linked to %s in queue %q; choose a different project or session on both hosts", b.Service, b.Scope, b.Host, b.Root)
+}
+
 // Binding is one local answer to who may use which service for what. It is
 // selected locally by ID and service. Only LinkID crosses the network.
 type Binding struct {
@@ -146,7 +154,7 @@ func parseBindings(data []byte, localPeer string) (*Table, error) {
 		for _, b := range bindings {
 			key := inboundKey{b.Service, b.Peer, link}
 			if old, ok := t.inbound[key]; ok {
-				return nil, fmt.Errorf("pair %d: %s for this peer and scope %q is already linked to %s in queue %q; choose a different project or session on both hosts", i+1, b.Service, b.Scope, old.Host, old.Root)
+				return nil, &ScopeConflict{Existing: old}
 			}
 			if localPeer != "" {
 				b.LinkID = link

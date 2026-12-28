@@ -117,7 +117,8 @@ func (s *upDialScheduler) tick(now time.Time) {
 		if peer.running || now.Before(peer.retryAt) {
 			continue
 		}
-		txDue := !peer.txAt.IsZero() && !now.Before(peer.txAt)
+		pending := !peer.txAt.IsZero()
+		txDue := pending && !now.Before(peer.txAt)
 		retryDue := !peer.retryAt.IsZero() && !now.Before(peer.retryAt)
 		pullDue := !now.Before(peer.pullAt)
 		if !txDue && !retryDue && !pullDue {
@@ -158,7 +159,7 @@ func (s *upDialScheduler) tick(now time.Time) {
 		ctx, cancel := context.WithCancel(context.Background())
 		peer.cancel = cancel
 		s.wg.Add(1)
-		go s.run(ctx, name, peer, cfg)
+		go s.run(ctx, name, peer, cfg, pending)
 	}
 	if setChanged {
 		s.notifyPeersChanged()
@@ -172,7 +173,7 @@ func (s *upDialScheduler) nextRetry(now time.Time, delay time.Duration) time.Tim
 	return now.Add(delay)
 }
 
-func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer, cfg bridge.DialConfig) {
+func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer, cfg bridge.DialConfig, pending bool) {
 	defer s.wg.Done()
 	err := s.dial(ctx, cfg.Root, name, cfg)
 	// Check the queue outside the scheduler lock. A transfer can predate
@@ -190,6 +191,11 @@ func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer
 		// the per-peer lock. That is not a failure: re-check after one
 		// debounce and keep the backoff and the log quiet.
 		peer.retryAt = s.nextRetry(now, s.debounce)
+		// The lock prevented the send. An incoming round can clear
+		// retryAt, so keep the send scheduled independently.
+		if (pending || waiting) && peer.txAt.IsZero() {
+			peer.txAt = peer.retryAt
+		}
 		s.mu.Unlock()
 		return
 	}

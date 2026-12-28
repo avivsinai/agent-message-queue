@@ -376,7 +376,7 @@ func (c *companion) begin(id peer.ID, cancel context.CancelCauseFunc) (*exchange
 		}
 	}
 	if len(c.exchanges) >= maxExchanges || same >= maxPerPeer {
-		return nil, errBusy
+		return nil, linkipc.RefusalBusy
 	}
 	x := &exchange{peer: id, cancel: cancel}
 	c.exchanges[x] = struct{}{}

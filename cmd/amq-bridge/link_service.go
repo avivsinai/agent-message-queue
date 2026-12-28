@@ -14,7 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/inventory"
 )
 
-// The socket is per user and service. The request carries only an opaque
+// Each physical queue has one socket per service. The request carries only an opaque
 // local binding and can never choose a path, session or command.
 type linkServices struct {
 	p         *link.Provider
@@ -114,11 +114,14 @@ func (s *linkServices) receive(service linkipc.Service, pending *linkipc.Pending
 		if service != linkipc.Mail {
 			return nil
 		}
-		if err := s.p.VerifyRoot(); err != nil {
+		if err := checkLinkRoot(s.p); err != nil {
 			return err
 		}
 		var err error
 		release, err = admitMail(opening, b.Root, b.Host)
+		if errors.Is(err, errExchangeBusy) {
+			return fmt.Errorf("%w: %w", linkipc.RefusalBusy, err)
+		}
 		return err
 	})
 	if release != nil {

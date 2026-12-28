@@ -46,30 +46,32 @@ func runDialLink(action string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if enable {
-		if err := link.CheckInstalled(version); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), link.Opening)
+	defer cancel()
+	if !enable {
+		message, err := link.Unlink(ctx, *root, host)
+		if err != nil {
 			return err
 		}
+		fmt.Println(message)
+		return nil
+	}
+	if err := link.CheckInstalled(version); err != nil {
+		return err
 	}
 	local, err := link.Resolve(*root)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), link.Opening)
-	defer cancel()
-	if err := local.Configure(ctx, host, project, key, enable); err != nil {
+	if err := local.Configure(ctx, host, project, key, true); err != nil {
 		return err
 	}
-	if enable {
-		scope := "base and valid child sessions"
-		if name := local.Scope.Session(); name != "" {
-			scope = "only session " + name
-		}
-		fmt.Printf("linked peer=%s project=%s services=mail,who; agent list covers %s\n", host, project, scope)
-		fmt.Printf("run amq-link up and amq-bridge up --link --root %s\n", shellQuoteDialArg(local.Path))
-	} else {
-		fmt.Printf("unlinked peer=%s services=mail,who; the bridge pairing and dial record are unchanged\n", host)
+	scope := "base and valid child sessions"
+	if name := local.Scope.Session(); name != "" {
+		scope = "only session " + name
 	}
+	fmt.Printf("linked peer=%s project=%s services=mail,who; agent list covers %s\n", host, project, scope)
+	fmt.Printf("run amq-link up if it is not running yet. In a separate terminal run amq-bridge up --link --root %s\n", shellQuoteDialArg(local.Path))
 	return nil
 }
 
@@ -151,7 +153,7 @@ func sendLinkMail(ctx context.Context, p *link.Provider, peer string, started ti
 	if err != nil {
 		return err
 	}
-	if err := p.VerifyRoot(); err != nil {
+	if err := checkLinkRoot(p); err != nil {
 		return err
 	}
 	release, err := admitMail(opening, p.Path, peer)

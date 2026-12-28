@@ -27,11 +27,7 @@ func requestLink(s io.ReadWriter, id linkipc.LinkID) error {
 		return err
 	}
 	if answer[0] != 0 {
-		code := linkipc.Refusal(answer[0])
-		if !code.Valid() {
-			return linkipc.ErrProtocol
-		}
-		return code
+		return linkipc.Refusal(answer[0])
 	}
 	return nil
 }
@@ -39,7 +35,7 @@ func requestLink(s io.ReadWriter, id linkipc.LinkID) error {
 func readLink(s io.Reader) (linkipc.LinkID, error) {
 	var id linkipc.LinkID
 	var header [4]byte
-	if _, err := io.ReadFull(s, header[:]); err != nil {
+	if err := readOpening(s, header[:]); err != nil {
 		return id, err
 	}
 	if header[0] != linkVersion {
@@ -48,8 +44,16 @@ func readLink(s io.Reader) (linkipc.LinkID, error) {
 	if header[1] != 0 || int(binary.BigEndian.Uint16(header[2:])) != len(id) {
 		return id, linkipc.RefusalMalformed
 	}
-	_, err := io.ReadFull(s, id[:])
+	err := readOpening(s, id[:])
 	return id, err
+}
+
+func readOpening(s io.Reader, data []byte) error {
+	_, err := io.ReadFull(s, data)
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		return linkipc.RefusalMalformed
+	}
+	return err
 }
 
 func writeOpening(w io.Writer, data []byte) error {

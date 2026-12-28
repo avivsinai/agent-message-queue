@@ -87,7 +87,7 @@ func Resolve(raw string) (Root, error) {
 func (r Root) VerifyRoot() error {
 	actual, err := Resolve(r.Path)
 	if err != nil {
-		return err
+		return fmt.Errorf("link root %q is unavailable: %w", r.Path, err)
 	}
 	if actual != r {
 		return fmt.Errorf("link root or session at %q changed; verify the queue and restart amq-bridge up", r.Path)
@@ -134,7 +134,63 @@ func (r Root) unlinkError(host string, cause error) error {
 	if _, err := xferv3.ParseHost(host); err != nil {
 		return err
 	}
-	return fmt.Errorf("link to %s: %w; run amq-bridge dial unlink --root %s --peer %s", host, cause, hookfile.ShellQuote(r.Path), host)
+	return unlinkAt(r.Path, host, cause)
+}
+
+func unlinkAt(path, host string, cause error) error {
+	return fmt.Errorf("link to %s: %w; run amq-bridge dial unlink --root %s --peer %s", host, cause, hookfile.ShellQuote(path), host)
+}
+
+// Unlink can retire a deleted queue by its exact recorded path. Never
+// follow a dangling symlink or infer another queue's physical identity.
+func Unlink(ctx context.Context, raw string, host xferv3.Host) (string, error) {
+	path, err := filepath.Abs(raw)
+	if err != nil {
+		return "", err
+	}
+	b := linkipc.Binding{Host: host.String(), Root: path}
+	verify := func() error {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("cannot confirm that queue %q is still absent; check the path and retry", path)
+		}
+		return nil
+	}
+	if info, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
+		root, err := Resolve(path)
+		if err != nil {
+			if statErr == nil && (info.Mode().IsRegular() || info.IsDir() && errors.Is(err, os.ErrNotExist)) {
+				if table, readErr := linkipc.ReadBindings(); readErr == nil {
+					if _, ok := table.Find(linkipc.Mail, path, b.Host); ok {
+						return "", fmt.Errorf("%q is not an initialized queue; move the file or directory aside first, then repeat the unlink command: %w", path, err)
+					}
+				}
+			}
+			return "", err
+		}
+		b.Root, b.RootID, verify = root.Path, root.ID, root.VerifyRoot
+	}
+	changed, err := edit(ctx, b, false, verify, nil)
+	if err != nil {
+		return "", err
+	}
+	if changed {
+		return fmt.Sprintf("unlinked peer=%s services=mail,who; the bridge pairing and dial record are unchanged", host), nil
+	}
+	message := fmt.Sprintf("no link to %s was recorded for this queue; nothing changed", host)
+	table, err := linkipc.ReadBindings()
+	if err != nil {
+		return "", err
+	}
+	var peers []string
+	for _, peer := range table.Bindings(linkipc.Mail) {
+		if peer.Root == b.Root || peer.RootID == b.RootID {
+			peers = append(peers, peer.Host)
+		}
+	}
+	if len(peers) != 0 {
+		message += ". Recorded peers: " + strings.Join(peers, ", ")
+	}
+	return message, nil
 }
 
 // Configure changes only the lookup and mail services. The lock order is
@@ -143,7 +199,8 @@ func (r Root) unlinkError(host string, cause error) error {
 func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer string, enable bool) error {
 	b := linkipc.Binding{Host: host.String(), Root: r.Path, RootID: r.ID, Peer: peer}
 	if !enable {
-		return r.edit(ctx, b, false, nil)
+		_, err := edit(ctx, b, false, r.VerifyRoot, nil)
+		return err
 	}
 	if err := linkipc.CheckPeerID(peer); err != nil {
 		return err
@@ -182,7 +239,8 @@ func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer str
 	}
 	err = xferv3.WithPairingContext(ctx, r.Path, host, func(p xferv3.Pairing) error {
 		b.Pairing = hex.EncodeToString(p.Digest[:])
-		return r.edit(ctx, b, true, nil)
+		_, err := edit(ctx, b, true, r.VerifyRoot, nil)
+		return err
 	})
 	if missingPeer(err) {
 		return fmt.Errorf("pair with %s first: run amq-bridge peer add --root %s --from-line LINE --confirm-fingerprint FINGERPRINT --allow-in HANDLES: %w", host, hookfile.ShellQuote(r.Path), err)
@@ -207,31 +265,48 @@ func (r Root) Enroll(ctx context.Context, b linkipc.Binding, prepare func() ([]b
 	if b.Root != r.Path || b.RootID != r.ID || prepare == nil {
 		return errors.New("invalid link enrollment")
 	}
-	return r.edit(ctx, b, true, prepare)
+	_, err := edit(ctx, b, true, r.VerifyRoot, prepare)
+	return err
 }
 
-func (r Root) edit(ctx context.Context, b linkipc.Binding, enable bool, prepare func() ([]byte, error)) error {
+// PlanServices adds a repair command to a collision with a deleted queue.
+// Never suggest unlinking another live project to reuse its scope.
+func PlanServices(b linkipc.Binding, enable bool) (string, []byte, error) {
+	name, body, err := linkipc.EditServices(b, enable)
+	if conflict, ok := errors.AsType[*linkipc.ScopeConflict](err); ok && enable {
+		old := conflict.Existing
+		if _, statErr := os.Lstat(old.Root); errors.Is(statErr, os.ErrNotExist) {
+			if host, parseErr := xferv3.ParseHost(old.Host); parseErr == nil {
+				err = unlinkAt(old.Root, host.String(), err)
+			}
+		}
+	}
+	return name, body, err
+}
+
+func edit(ctx context.Context, b linkipc.Binding, enable bool, verify func() error, prepare func() ([]byte, error)) (bool, error) {
 	dir, err := linkipc.Dir()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if enable {
 		if _, err := amqhome.EnsureDir(); err != nil {
-			return err
+			return false, err
 		}
 		if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-			return err
+			return false, err
 		}
 	}
 	file, err := linkipc.OpenBindingsLock()
 	if !enable && errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	return r.withBindings(ctx, file, func() error {
-		name, body, err := linkipc.EditServices(b, enable)
+	var changed bool
+	err = withBindings(ctx, file, verify, func() error {
+		name, body, err := PlanServices(b, enable)
 		if err != nil {
 			return err
 		}
@@ -246,10 +321,12 @@ func (r Root) edit(ctx context.Context, b linkipc.Binding, enable bool, prepare 
 			}
 		}
 		if body != nil {
+			changed = true
 			files = append(files, fsq.StateFile{Name: name, Data: body, Perm: 0600})
 		}
 		return fsq.WriteStateFiles(dir, files)
 	})
+	return changed && err == nil, err
 }
 
 // RenameUnpaired serializes a reviewed name change with enrollment. The
@@ -263,7 +340,7 @@ func (r Root) RenameUnpaired(ctx context.Context, host xferv3.Host, recheck func
 	if err != nil {
 		return err
 	}
-	return r.withBindings(ctx, file, func() error {
+	return withBindings(ctx, file, r.VerifyRoot, func() error {
 		if err := recheck(); err != nil {
 			return err
 		}
@@ -272,13 +349,13 @@ func (r Root) RenameUnpaired(ctx context.Context, host xferv3.Host, recheck func
 	})
 }
 
-func (r Root) withBindings(ctx context.Context, file *os.File, run func() error) error {
+func withBindings(ctx context.Context, file *os.File, verify, run func() error) error {
 	defer func() { _ = file.Close() }()
 	return lock.WithExclusiveFileLockUntilFile(file, func() bool { return ctx.Err() != nil }, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := r.VerifyRoot(); err != nil {
+		if err := verify(); err != nil {
 			return err
 		}
 		return run()

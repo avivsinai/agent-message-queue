@@ -48,7 +48,7 @@ type Request struct {
 	Budget time.Duration
 }
 
-// Refusal is the closed set of codes that can answer an open request.
+// Refusal carries a nonzero answer byte, including codes from newer peers.
 type Refusal byte
 
 const (
@@ -58,12 +58,13 @@ const (
 	RefusalBinding     Refusal = 4
 	RefusalExpired     Refusal = 5
 	RefusalUnavailable Refusal = 6
+	RefusalBusy        Refusal = 7
 )
 
-// Valid reports whether this is a defined refusal on the wire.
-func (r Refusal) Valid() bool { return r >= RefusalVersion && r <= RefusalUnavailable }
+// Valid reports whether this byte is a refusal. Zero means success.
+func (r Refusal) Valid() bool { return r != 0 }
 
-// RefusalCode returns only a defined refusal, never a local error string.
+// RefusalCode returns only the refusal byte, never a local error string.
 func RefusalCode(err error) Refusal {
 	if code, ok := errors.AsType[Refusal](err); ok && code.Valid() {
 		return code
@@ -85,8 +86,10 @@ func (r Refusal) Error() string {
 		return "link refused: open request expired"
 	case RefusalUnavailable:
 		return "link refused: service unavailable"
+	case RefusalBusy:
+		return "link refused: busy, try again"
 	default:
-		return fmt.Sprintf("link refused: code %d", byte(r))
+		return fmt.Sprintf("link refused, unknown code %d", byte(r))
 	}
 }
 
@@ -138,7 +141,7 @@ func (s *Stream) open(ctx context.Context, req Request) error {
 			return err
 		}
 		if !Refusal(code[0]).Valid() {
-			return fmt.Errorf("%w: unknown refusal code %d", ErrProtocol, code[0])
+			return fmt.Errorf("%w: refusal code is zero", ErrProtocol)
 		}
 		return Refusal(code[0])
 	default:
