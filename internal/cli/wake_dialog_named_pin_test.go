@@ -155,12 +155,12 @@ func TestWakeDialogRefusalSaysWhyOnStderr(t *testing.T) {
 
 // Regression test for the field report in #3080: a seat started with a
 // session root has a pin with a session name. When that pin names this exact
-// root, it outranks the queue of the folder, named
-// by the folder's .amqrc or found from its Git repository. So an open
-// permission dialog gets its hold, and the prompt of the launch releases the
-// Codex Startup hold. The installed hook commands run here as Codex, Claude
-// Code and Cursor run them, under the user's shell; the test binary stands
-// in for amq. Only Cursor's own reply is on stdout.
+// root, it outranks the queue of the folder, named by the folder's .amqrc or
+// found from its Git repository. So an open permission dialog gets its hold,
+// and the prompt of the launch releases the Codex Startup hold. The installed
+// hook commands run here as Codex, Claude Code and Cursor run them, under the
+// user's shell; the test binary stands in for amq. Only Cursor's own reply is
+// on stdout.
 func TestInstalledDialogHooksUseTheSeatPinInAFolderOfAnotherQueue(t *testing.T) {
 	bin, err := os.Executable()
 	if err != nil {
