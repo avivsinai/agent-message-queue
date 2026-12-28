@@ -288,20 +288,25 @@ type pinState struct {
 // localPinMatches reports whether the stored pin equals the remote line and
 // the allow list this run would store.
 func localPinMatches(state *pinState, remoteParsed xferv3.Line, allow string) bool {
+	return state.matchesIdentity(remoteParsed) && state.recipients() == allow
+}
+
+func (state *pinState) recipients() string {
+	handles := state.peer.AllowIn()
+	names := make([]string, len(handles))
+	for i, handle := range handles {
+		names[i] = handle.String()
+	}
+	return strings.Join(names, ",")
+}
+
+func (state *pinState) matchesIdentity(remoteParsed xferv3.Line) bool {
 	if state.partial {
 		return false
 	}
 	_, generation, recordPub, err := bridge.ParsePublicIdentity([]byte(remoteParsed.Record))
-	if err != nil {
-		return false
-	}
-	storedAllow := make([]string, 0, len(state.peer.AllowIn()))
-	for _, handle := range state.peer.AllowIn() {
-		storedAllow = append(storedAllow, handle.String())
-	}
-	return state.generation == generation &&
-		hex.EncodeToString(state.trusted) == hex.EncodeToString(recordPub) &&
-		strings.Join(storedAllow, ",") == allow &&
+	return err == nil && state.generation == generation &&
+		bytes.Equal(state.trusted, recordPub) &&
 		state.peer.X25519Public() == remoteParsed.X25519
 }
 
@@ -429,8 +434,10 @@ type boundedOutput struct {
 }
 
 func (w *boundedOutput) Write(p []byte) (int, error) {
-	if w.buf.Len()+len(p) > xferv3.MaxRecordBytes*4 {
-		return 0, fmt.Errorf("remote command output exceeds %d bytes", xferv3.MaxRecordBytes*4)
+	const limit = xferv3.MaxRecordBytes * 4
+	if remaining := limit - w.buf.Len(); len(p) > remaining {
+		n, _ := w.buf.Write(p[:remaining])
+		return n, fmt.Errorf("command output exceeds %d bytes", limit)
 	}
 	return w.buf.Write(p)
 }

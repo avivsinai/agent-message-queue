@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/bridge"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
@@ -33,6 +35,40 @@ type Report struct {
 	Unhealthy   bool
 }
 
+// CheckPairingLedger reports whether a first pairing can start with an
+// empty ledger. Either half of any previous pairing requires the normal
+// courier check. A failed directory read must never look like a new queue.
+func CheckPairingLedger(root string) (first bool, err error) {
+	for _, dir := range []string{bridge.TrustedDirName, peersDirName} {
+		entries, err := os.ReadDir(filepath.Join(root, "bridge", dir))
+		if err != nil && !os.IsNotExist(err) {
+			return false, err
+		}
+		if len(entries) != 0 {
+			return false, CheckEmptyLedger(root, false)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(root, emptyLedgerAckFile())); err == nil {
+		return false, nil
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+	present, err := ledgerPresent(root)
+	return err == nil && !present, err
+}
+
+// AcknowledgeEmptyLedger records the owner's choice at courier startup
+// or the checked first pairing. Local mail can arrive before the first up.
+func AcknowledgeEmptyLedger(root string) error {
+	release, err := zapfence.Guard(root)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = fsq.WriteStateFile(root, emptyLedgerAckFile(), []byte("acknowledged\n"), 0600)
+	return err
+}
+
 func CheckEmptyLedger(root string, acknowledge bool) error {
 	mail, err := mailPresent(root)
 	if err != nil {
@@ -45,20 +81,10 @@ func CheckEmptyLedger(root string, acknowledge bool) error {
 	if !mail || ledger {
 		return nil
 	}
-	ackPath := emptyLedgerAckPath(root)
 	if acknowledge {
-		release, err := zapfence.Guard(root)
-		if err != nil {
-			return err
-		}
-		defer release()
-
-		if err := os.MkdirAll(filepath.Dir(ackPath), 0o700); err != nil {
-			return err
-		}
-		return os.WriteFile(ackPath, []byte("acknowledged\n"), 0o600)
+		return AcknowledgeEmptyLedger(root)
 	}
-	if _, err := os.Lstat(ackPath); err == nil {
+	if _, err := os.Lstat(filepath.Join(root, emptyLedgerAckFile())); err == nil {
 		return nil
 	}
 	return ErrEmptyLedger
@@ -196,8 +222,8 @@ func pidPath(root string) string {
 	return filepath.Join(root, "bridge", "up.pid")
 }
 
-func emptyLedgerAckPath(root string) string {
-	return filepath.Join(root, "bridge", "empty-ledger.ack")
+func emptyLedgerAckFile() string {
+	return filepath.Join("bridge", "empty-ledger.ack")
 }
 
 func backoffPath(root string, peer Host, id ID) string {

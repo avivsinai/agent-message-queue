@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,11 +15,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// The same two offers give each operator one comparison value. Approving
-// them installs the peer's route and pins both services to the full pairing.
-func TestLinkSetupConfirmsBothOffers(t *testing.T) {
+func setupOffers(t *testing.T) (setupPeer, setupPeer) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	side := func(host, handle, id, address string) (setupChoices, setupLocal, string) {
 		t.Helper()
@@ -68,11 +69,26 @@ func TestLinkSetupConfirmsBothOffers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return toEast, toWest
+}
+
+// In review the printed courier refused to start on a queue with local
+// mail. Pairing both services must also make that first start possible.
+func TestLinkSetupConfirmsBothOffers(t *testing.T) {
+	toEast, toWest := setupOffers(t)
+	w, e := toEast.local, toWest.local
+	west, east := toEast.choices, toWest.choices
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(w.root.Path, "asker"), "local.md"), []byte("hello\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if len(toEast.fingerprint) != xferv3.FingerprintLen || toEast.fingerprint != toWest.fingerprint {
 		t.Fatal("comparison differs across the two terminals")
 	}
 	if err := toEast.apply(); err != nil {
 		t.Fatal(err)
+	}
+	if err := xferv3.CheckEmptyLedger(w.root.Path, false); err != nil {
+		t.Fatalf("first courier start after setup: %v", err)
 	}
 	pinned, err := xferv3.LoadPairing(w.root.Path, toEast.line.Host)
 	if err != nil {
@@ -101,5 +117,61 @@ func TestLinkSetupConfirmsBothOffers(t *testing.T) {
 	}
 	if !slices.Equal(routes.Listen, west.routes.Listen) || !slices.Equal(routes.Direct[e.transport], east.public) {
 		t.Fatal("wrong local listener or remote route")
+	}
+}
+
+// Review found that a recipient edit looked like a changed identity.
+// Only the approved set may change, even if a competing save wins first.
+func TestLinkSetupRechecksRecipientsBeforeSaving(t *testing.T) {
+	toEast, toWest := setupOffers(t)
+	if err := toEast.apply(); err != nil {
+		t.Fatal(err)
+	}
+	w := toEast.local
+	if err := fsq.EnsureAgentDirs(w.root.Path, "other"); err != nil {
+		t.Fatal(err)
+	}
+	state, err := inspectSetupState(w.root.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.setupState = state
+	c := toEast.choices
+	if err := linkipc.DecodeStrict([]byte(w.routes), &c.routes); err != nil {
+		t.Fatal(err)
+	}
+	text, err := toWest.choices.offer(toWest.local).encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.allow = "asker,other"
+	plan, err := c.pair(w, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.apply(); err != nil {
+		t.Fatal(err)
+	}
+	c.allow = "other,asker"
+	same, err := c.pair(w, text)
+	if err != nil || same.changes() != "none, all records match" {
+		t.Fatalf("reordering recipients requires a write: %v", err)
+	}
+	// Another approved plan changes the recipients before this one
+	// acquires the pairing and binding locks.
+	c.allow = "other"
+	other, err := c.pair(w, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.apply(); err != nil {
+		t.Fatal(err)
+	}
+	if err := same.apply(); !errors.Is(err, errSetupChanged) {
+		t.Fatalf("stale plan returned %v, want a changed-input refusal", err)
+	}
+	pair, err := xferv3.LoadPairing(w.root.Path, toEast.line.Host)
+	if err != nil || len(pair.AllowIn) != 1 || pair.AllowIn[0].String() != "other" || pair.Digest != toEast.line.Digest() {
+		t.Fatalf("lost the newer recipient or changed the identity: %v", err)
 	}
 }

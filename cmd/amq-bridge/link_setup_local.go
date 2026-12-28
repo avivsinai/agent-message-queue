@@ -36,11 +36,20 @@ func setupCommand(name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Env = append(os.Environ(), "AMQ_NO_UPDATE_CHECK=1")
 	cmd.WaitDelay = time.Second
-	var output boundedOutput
-	cmd.Stdout = &output
+	var output, diagnostic boundedOutput
+	cmd.Stdout, cmd.Stderr = &output, &diagnostic
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()
+		}
+		detail := strings.Map(func(r rune) rune {
+			if !unicode.IsPrint(r) {
+				return ' '
+			}
+			return r
+		}, diagnostic.buf.String())
+		if detail = strings.TrimSpace(detail); detail != "" {
+			return "", fmt.Errorf("%s %s failed: %w: %s", name, args[0], err, detail)
 		}
 		return "", fmt.Errorf("%s %s failed: %w; check the local installation and permissions, then rerun setup", name, args[0], err)
 	}
@@ -78,6 +87,7 @@ type setupState struct {
 	stamp               transportStamp
 	root                link.Root
 	fresh               bool
+	firstPair           bool
 	anchor              string
 	host, line          string
 	visible, recipients string
@@ -87,6 +97,32 @@ type setupState struct {
 type setupLocal struct {
 	setupState
 	transport string
+}
+
+// A completed pairing fixes the public host name. An interrupted setup
+// may propose its previous name again without replacing either key.
+func (l setupLocal) canNameHost() bool {
+	return l.host == "" || l.firstPair && l.line != "" && l.transport != ""
+}
+
+// Rebuild a renamed offer from the approved public values. Reading new
+// keys from disk here could accept a replacement during preparation.
+func (l setupLocal) lineForHost(host xferv3.Host) (string, error) {
+	if l.line == "" || host.String() == l.host {
+		return l.line, nil
+	}
+	if !l.canNameHost() {
+		return "", errSetupChanged
+	}
+	old, err := xferv3.ParseLine(l.line)
+	if err != nil {
+		return "", err
+	}
+	_, generation, public, err := bridge.ParsePublicIdentity([]byte(old.Record))
+	if err != nil {
+		return "", err
+	}
+	return xferv3.FormatLine(host, bridge.PublicRecord(host.String(), generation, public), "", old.X25519)
 }
 
 func setupPath(raw string) (string, error) {
@@ -161,8 +197,16 @@ func inspectSetupState(path string) (setupState, error) {
 	if err := checkSetupDirs(path); err != nil {
 		return l, err
 	}
-	entries, err := os.ReadDir(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	entries, readErr := os.ReadDir(path)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return l, readErr
+	}
+	var err error
+	l.firstPair, err = xferv3.CheckPairingLedger(path)
+	if errors.Is(err, xferv3.ErrEmptyLedger) {
+		return l, fmt.Errorf("the transfer record of an existing pairing is missing; restore the ledger or run amq-bridge up --root %s --link --acknowledge-empty-ledger only if you accept that an old message can arrive a second time", shellQuoteDialArg(path))
+	}
+	if err != nil {
 		return l, err
 	}
 	l.fresh = len(entries) == 0
@@ -171,7 +215,7 @@ func inspectSetupState(path string) (setupState, error) {
 		// existing directory, or to its parent when creating the leaf.
 		parent := filepath.Dir(path)
 		anchor := path
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(readErr, os.ErrNotExist) {
 			anchor = parent
 		}
 		var walker route.Walker
@@ -221,19 +265,29 @@ func inspectSetupState(path string) (setupState, error) {
 	if err != nil {
 		return l, err
 	}
-	for _, b := range table.Bindings(linkipc.Mail) {
-		if b.Root != path {
-			continue
-		}
-		project, err := l.root.Project(b)
-		if err != nil {
-			return l, err
-		}
-		if l.project == "" {
-			l.project = project
-		}
-		if l.line == "" {
-			return l, errors.New("this linked queue lost its bridge identity; restore it before pairing")
+	for _, service := range linkipc.Services() {
+		for _, b := range table.Bindings(service) {
+			if b.Root != path {
+				continue
+			}
+			if l.line == "" {
+				return l, errors.New("this linked queue lost its bridge identity; restore it before pairing")
+			}
+			// An old binding without either half of a pairing is not a
+			// new queue. Preserve its host name and missing-ledger guard.
+			if l.firstPair {
+				return l, fmt.Errorf("binding for %s has no pairing; restore the pairing or unlink it before setup", b.Host)
+			}
+			if service != linkipc.Mail {
+				continue
+			}
+			project, err := l.root.Project(b)
+			if err != nil {
+				return l, err
+			}
+			if l.project == "" {
+				l.project = project
+			}
 		}
 	}
 	l.stamp, err = inspectTransport()
@@ -307,6 +361,7 @@ func (c setupChoices) prepare(l setupLocal) (setupLocal, error) {
 	if err := c.recheck(l.setupState); err != nil {
 		return l, err
 	}
+	expected := l.line
 	path := l.root.Path
 	if l.fresh {
 		if _, err := setupCommand("amq", "init", "--root", path, "--agents", allow); err != nil {
@@ -320,7 +375,7 @@ func (c setupChoices) prepare(l setupLocal) (setupLocal, error) {
 	if root.Path != path || root.Base != l.root.Base || root.Scope != l.root.Scope || (!l.fresh && root != l.root) {
 		return l, errSetupChanged
 	}
-	if l.host == "" || l.line == "" {
+	if l.host != host || l.line == "" {
 		admission, err := zapgate.Admit(path)
 		if err != nil {
 			return l, err
@@ -331,6 +386,20 @@ func (c setupChoices) prepare(l setupLocal) (setupLocal, error) {
 		}
 		if l.host == "" {
 			if err := bridge.WriteHostID(path, host); err != nil {
+				return l, err
+			}
+		} else if l.host != host {
+			next, err := xferv3.ParseHost(host)
+			if err != nil {
+				return l, err
+			}
+			expected, err = l.lineForHost(next)
+			if err != nil {
+				return l, err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), link.Opening)
+			defer cancel()
+			if err := root.RenameUnpaired(ctx, next, func() error { return c.recheck(l.setupState) }); err != nil {
 				return l, err
 			}
 		}
@@ -349,7 +418,7 @@ func (c setupChoices) prepare(l setupLocal) (setupLocal, error) {
 	if err != nil {
 		return l, err
 	}
-	if ready.fresh || ready.root != root || ready.host != host || ready.line == "" || ready.transport == "" || ready.routes != l.routes || (l.line != "" && ready.line != l.line) || (l.transport != "" && ready.transport != l.transport) {
+	if ready.fresh || ready.root != root || ready.host != host || ready.line == "" || ready.transport == "" || ready.routes != l.routes || (expected != "" && ready.line != expected) || (l.transport != "" && ready.transport != l.transport) {
 		return l, errSetupChanged
 	}
 	return ready, nil

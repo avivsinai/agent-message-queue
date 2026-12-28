@@ -225,14 +225,7 @@ func (r Root) edit(ctx context.Context, b linkipc.Binding, enable bool, prepare 
 	if err != nil {
 		return err
 	}
-	defer func() { _ = file.Close() }()
-	return lock.WithExclusiveFileLockUntilFile(file, func() bool { return ctx.Err() != nil }, func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := r.VerifyRoot(); err != nil {
-			return err
-		}
+	return r.withBindings(ctx, file, func() error {
 		name, body, err := linkipc.EditServices(b, enable)
 		if err != nil {
 			return err
@@ -251,5 +244,38 @@ func (r Root) edit(ctx context.Context, b linkipc.Binding, enable bool, prepare 
 			files = append(files, fsq.StateFile{Name: name, Data: body, Perm: 0600})
 		}
 		return fsq.WriteStateFiles(dir, files)
+	})
+}
+
+// RenameUnpaired serializes a reviewed name change with enrollment. The
+// caller holds write admission. Recheck the approved queue, keys and lack
+// of pairings under the same map lock that protects the first enrollment.
+func (r Root) RenameUnpaired(ctx context.Context, host xferv3.Host, recheck func() error) error {
+	if host.String() == "" || recheck == nil {
+		return errors.New("invalid link host change")
+	}
+	file, err := linkipc.OpenBindingsLock()
+	if err != nil {
+		return err
+	}
+	return r.withBindings(ctx, file, func() error {
+		if err := recheck(); err != nil {
+			return err
+		}
+		_, err := fsq.WriteStateFile(r.Path, filepath.Join("bridge", bridge.HostIDFileName), []byte(host.String()+"\n"), 0600)
+		return err
+	})
+}
+
+func (r Root) withBindings(ctx context.Context, file *os.File, run func() error) error {
+	defer func() { _ = file.Close() }()
+	return lock.WithExclusiveFileLockUntilFile(file, func() bool { return ctx.Err() != nil }, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := r.VerifyRoot(); err != nil {
+			return err
+		}
+		return run()
 	})
 }

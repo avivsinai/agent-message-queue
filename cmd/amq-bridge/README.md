@@ -11,11 +11,12 @@ the Homebrew `amq` formula. See [INSTALL.md](../../INSTALL.md).
 
 ## Pair two computers
 
-Use the same release of `amq`, `amq-bridge` and `amq-link` on Linux or macOS.
-Put all three on PATH. Choose a direct route each side can reach or use a
-private relay already supplied by the operator. Have a separate trusted
-channel open with the other operator. Start from an owner terminal outside
-any managed agent session.
+On Linux or macOS put `amq`, `amq-bridge` and `amq-link` on PATH. Use the
+matching `amq` and `amq-bridge` release and `amq-link` 0.304.0 or newer.
+Choose a direct route each side can reach or a private relay supplied by
+the operator. Have a separate trusted channel open with the other operator.
+Use an owner terminal outside any managed agent session. If it has queue
+variables set, run `unset AM_ROOT AM_BASE_ROOT` before setup.
 
 From installed programs to the first answered message takes **four commands
 on west and five on east**. Run row 1 on both computers. Complete its prompts
@@ -38,7 +39,8 @@ command confirms local queuing.
 ### What each operator enters
 
 1. For this example enter `~/q`, a new queue on each computer. Give the
-   public host names `west` and `east`. Both use the project `example`.
+   public host names `west` and `east` in place of the random proposals.
+   Both use the project `example`.
    Enter `asker` on west and `hosted` on east as the local recipient.
    For an existing queue, review the saved host and select local recipients
    from its mailboxes. The recipients control delivery. The agent list
@@ -52,16 +54,25 @@ command confirms local queuing.
    file already supplied in the local link directory. It stays local.
    The relay operator must admit both transport IDs. Existing settings retain
    their listener and relay policy. Setup never probes an address.
+   If one computer has listeners and the other uses only a relay, use
+   the [manual link reference](#manual-link-reference).
 3. Read the file list, keys and agents that will be visible. Enter `yes`
    to prepare the local queue and keys. Setup calls `amq init` for a new
    queue and `amq-link identity --new` for a missing transport identity.
-   It keeps existing identities. There is no separate script or file edit.
+   It keeps existing keys. For a first pairing, setup lists
+   `bridge/empty-ledger.ack` and writes it after both local approvals.
+   The courier can then start even if the queue already holds local mail
+   or receives mail before its first start.
 4. Exchange **one public line each** over the trusted channel. Paste only
    the other operator's complete `amq-link1.` line. It carries the bridge
    public record, transport ID, public route, project and session scope.
+   Setup ignores surrounding spaces and asks again after a bad paste.
+   If the two names match, run `amq-bridge link setup` again. Change the
+   public name on one unpaired queue and exchange the new lines.
    Check the peer and route. Compare the **same 26 characters** on both
    displays over the trusted channel. Each operator must enter `yes`
-   locally to install the pairing, route and service bindings.
+   locally to save the pairing, route and service bindings. If you changed
+   recipients, check the old and new lists before you approve.
 5. On a mismatch stop. A refusal at the first question leaves everything
    unchanged. A stop after local preparation leaves the queue and keys.
    Repeat setup with the same answers to reproduce the same line. Repeating
@@ -69,6 +80,12 @@ command confirms local queuing.
    verify the reason independently before using `amq-bridge dial unlink`
    and, for a changed bridge identity, `amq-bridge peer add --replace`
    with the verified line and fingerprint. Then run setup to bind again.
+
+If a previously paired queue has mail but no transfer record or
+acknowledgement, setup stops without changing the queue. Restore the
+ledger if possible. Only if you accept that an old message can arrive a
+second time, use `amq-bridge up --root "$HOME/q" --link --acknowledge-empty-ledger`
+with your queue path.
 
 For manual administration see the [manual link reference](#manual-link-reference).
 

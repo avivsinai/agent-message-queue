@@ -69,26 +69,44 @@ func (c setupChoices) routeChange(l setupLocal, peer linkOffer) ([]byte, error) 
 }
 
 type setupPeer struct {
-	choices       setupChoices
-	local         setupLocal
-	pin           peerPin
-	line          xferv3.Line
-	binding       linkipc.Binding
-	routes        []byte
-	fingerprint   string
-	direct        []string
+	choices     setupChoices
+	local       setupLocal
+	pin         peerPin
+	line        xferv3.Line
+	binding     linkipc.Binding
+	routes      []byte
+	fingerprint string
+	direct      []string
+	before      setupRecords
+}
+
+// setupRecords captures the mutable peer state the owner saw. Recipient
+// order is immaterial, but a change in membership needs fresh approval.
+type setupRecords struct {
 	paired, bound bool
+	recipients    string
+}
+
+func recipientSet(raw string) string {
+	names := strings.Split(raw, ",")
+	slices.Sort(names)
+	return strings.Join(names, ",")
+}
+
+func (p setupPeer) changeRecipients() bool {
+	return p.before.paired && p.before.recipients != recipientSet(p.pin.allowIn)
 }
 
 func (c setupChoices) pair(l setupLocal, text string) (setupPeer, error) {
 	var p setupPeer
+	text = strings.TrimSpace(text)
 	remote, line, err := parseOffer(text)
 	if err != nil {
 		return p, err
 	}
 	mine := c.offer(l)
 	if remote.Project != mine.Project || remote.Session != mine.Session {
-		return p, errors.New("different project or session; check both local queues and project names")
+		return p, fmt.Errorf("different project or session: %w", errInvalidOffer)
 	}
 	if (remote.Relay == nil) != (mine.Relay == nil) || mine.Relay != nil && *remote.Relay != *mine.Relay || (len(remote.Direct) == 0) != (len(mine.Direct) == 0) {
 		return p, errors.New("the route types or pinned relays differ; check both operators' network settings")
@@ -105,8 +123,11 @@ func (c setupChoices) pair(l setupLocal, text string) (setupPeer, error) {
 	if err != nil {
 		return p, err
 	}
-	if line.Host == own.Host || remote.Transport == mine.Transport || own.X25519 == line.X25519 || bytes.Equal(localKey, key) {
-		return p, errors.New("paste the other computer's offer; both hosts and both sets of keys must be distinct")
+	if remote.Transport == mine.Transport || own.X25519 == line.X25519 || bytes.Equal(localKey, key) {
+		return p, fmt.Errorf("both computers need distinct keys: %w", errInvalidOffer)
+	}
+	if line.Host == own.Host {
+		return p, fmt.Errorf("both computers use the public host name %q; on one computer run amq-bridge link setup again and change Public host name in the unpaired queue, or choose a new queue if already paired; exchange the new lines", own.Host)
 	}
 	scope, err := l.root.ScopeName(c.project)
 	if err != nil {
@@ -131,7 +152,7 @@ func (c setupChoices) pair(l setupLocal, text string) (setupPeer, error) {
 	defer cancel()
 	err = xferv3.WithPairingReadContext(ctx, p.pin.root, line.Host, func() error {
 		var err error
-		p.paired, p.bound, err = p.existing()
+		p.before, err = p.existing()
 		return err
 	})
 	return p, err
@@ -139,22 +160,28 @@ func (c setupChoices) pair(l setupLocal, text string) (setupPeer, error) {
 
 // existing runs once for the display and again with the pairing and map
 // locked for commit. An incomplete pin requires explicit operator repair.
-func (p setupPeer) existing() (paired, bound bool, err error) {
+func (p setupPeer) existing() (setupRecords, error) {
+	var records setupRecords
 	state, err := readPinState(p.pin.root, p.line.Host)
 	if err != nil {
-		return false, false, err
+		return records, err
 	}
-	if state != nil && !localPinMatches(state, p.line, p.pin.allowIn) {
-		return false, false, fmt.Errorf("incomplete or different pairing for %s; check both identities, use amq-bridge dial unlink and amq-bridge peer add --replace with the verified peer line, then run setup again", p.line.Host)
+	if state != nil {
+		if !state.matchesIdentity(p.line) {
+			return records, fmt.Errorf("incomplete or different pairing for %s; check both identities, use amq-bridge dial unlink and amq-bridge peer add --replace with the verified peer line, then run setup again", p.line.Host)
+		}
+		records.paired = true
+		records.recipients = recipientSet(state.recipients())
 	}
 	_, body, err := linkipc.EditServices(p.binding, true)
 	if err != nil {
-		return false, false, fmt.Errorf("check the existing binding before using amq-bridge dial unlink: %w", err)
+		return records, fmt.Errorf("check the existing binding before using amq-bridge dial unlink: %w", err)
 	}
 	if state == nil && body == nil {
-		return false, false, errors.New("binding has no pairing; verify the keys and run amq-bridge dial unlink before setup")
+		return records, errors.New("binding has no pairing; verify the keys and run amq-bridge dial unlink before setup")
 	}
-	return state != nil, body == nil, nil
+	records.bound = body == nil
+	return records, nil
 }
 
 // apply commits the reviewed plan. Keep the helper processes outside these
@@ -179,18 +206,27 @@ func (p setupPeer) apply() error {
 			if err := p.choices.recheck(p.local.setupState); err != nil {
 				return nil, err
 			}
-			paired, bound, err := p.existing()
+			current, err := p.existing()
 			if err != nil {
 				return nil, err
 			}
-			if paired != p.paired || bound != p.bound {
+			if current != p.before {
 				return nil, errSetupChanged
 			}
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			if !paired {
+			if !current.paired {
 				if err := p.pin.store(); err != nil {
+					return nil, err
+				}
+				if p.local.firstPair {
+					if err := xferv3.AcknowledgeEmptyLedger(root.Path); err != nil {
+						return nil, err
+					}
+				}
+			} else if p.changeRecipients() {
+				if err := xferv3.StorePeer(root.Path, p.pin.peer); err != nil {
 					return nil, err
 				}
 			}
@@ -201,13 +237,19 @@ func (p setupPeer) apply() error {
 
 func (p setupPeer) changes() string {
 	var changed []string
-	if !p.paired {
-		changed = append(changed, "bridge/trusted/"+p.binding.Host, "bridge/peers/"+p.binding.Host+".json")
+	if !p.before.paired {
+		changed = append(changed, "bridge/trusted/"+p.binding.Host)
+		if p.local.firstPair {
+			changed = append(changed, "bridge/empty-ledger.ack")
+		}
+	}
+	if !p.before.paired || p.changeRecipients() {
+		changed = append(changed, "bridge/peers/"+p.binding.Host+".json")
 	}
 	if p.routes != nil {
 		changed = append(changed, linkipc.SettingsName)
 	}
-	if !p.bound {
+	if !p.before.bound {
 		changed = append(changed, "bindings.json")
 	}
 	if len(changed) == 0 {

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -73,11 +74,7 @@ func runLink(args []string) error {
 	if _, err := fmt.Printf("\nExchange only this public line over a separate trusted channel.\n%s\n", text); err != nil {
 		return err
 	}
-	other, err := askSetup("Paste the other computer's public line", "")
-	if err != nil {
-		return err
-	}
-	peer, err := choices.pair(ready, other)
+	peer, err := choices.askPeer(ready)
 	if err != nil {
 		return err
 	}
@@ -91,10 +88,36 @@ func runLink(args []string) error {
 	return nil
 }
 
+func (c setupChoices) askPeer(l setupLocal) (setupPeer, error) {
+	for {
+		other, err := askSetup("Paste the other computer's public line", "")
+		if errors.Is(err, errLongSetupLine) {
+			if err := flushStdinInput(); err != nil {
+				return setupPeer{}, err
+			}
+			fmt.Println(err)
+			continue
+		}
+		if err != nil {
+			return setupPeer{}, err
+		}
+		peer, err := c.pair(l, other)
+		if !errors.Is(err, errInvalidOffer) {
+			return peer, err
+		}
+		fmt.Println(err)
+	}
+}
+
 func setupTerminal() error {
 	_, pinned := os.LookupEnv(sessionpin.EnvMe)
 	if pinned || sessionguard.InAgentSession() {
 		return errors.New("run link setup in an unpinned owner terminal outside an agent session")
+	}
+	_, root := os.LookupEnv(sessionpin.EnvRoot)
+	_, base := os.LookupEnv(sessionpin.EnvBaseRoot)
+	if root || base {
+		return errors.New("link setup needs an unpinned owner terminal; run unset AM_ROOT AM_BASE_ROOT before amq-bridge link setup")
 	}
 	in, err := os.Stdin.Stat()
 	if err != nil {
@@ -109,6 +132,8 @@ func setupTerminal() error {
 	return nil
 }
 
+var errLongSetupLine = fmt.Errorf("expected one complete line of at most %d bytes", maxOfferLine)
+
 func askSetup(prompt, def string) (string, error) {
 	if def != "" {
 		prompt += " [" + def + "]"
@@ -116,12 +141,17 @@ func askSetup(prompt, def string) (string, error) {
 	if _, err := fmt.Print(prompt + ": "); err != nil {
 		return "", err
 	}
-	line, err := bufio.NewReaderSize(os.Stdin, maxOfferLine+2).ReadSlice('\n')
+	// Allow some whitespace around a pasted offer, still with a bounded
+	// read. Leave other answers (especially consent) exactly as typed.
+	line, err := bufio.NewReader(os.Stdin).ReadSlice('\n')
 	if errors.Is(err, io.EOF) {
 		return "", errors.New("setup stopped before confirmation")
 	}
-	if err != nil || len(line) > maxOfferLine+1 {
-		return "", errors.New("expected one complete line of at most 1000 bytes")
+	if errors.Is(err, bufio.ErrBufferFull) || len(strings.TrimSpace(string(line))) > maxOfferLine {
+		return "", errLongSetupLine
+	}
+	if err != nil {
+		return "", err
 	}
 	value := string(line[:len(line)-1])
 	if value == "" {
@@ -150,8 +180,13 @@ func confirmSetup(question string) error {
 func askChoices(l setupLocal) (setupChoices, error) {
 	c := setupChoices{host: l.host}
 	var err error
-	if c.host == "" {
-		c.host, err = askSetup("Public host name", "")
+	if l.canNameHost() {
+		proposal := l.host
+		if proposal == "" {
+			// A public label must not disclose the private machine name.
+			proposal = "host-" + strings.ToLower(rand.Text()[:8])
+		}
+		c.host, err = askSetup("Public host name", proposal)
 		if err != nil {
 			return c, err
 		}
@@ -259,6 +294,10 @@ func (c setupChoices) validate(l setupLocal) error {
 		return err
 	}
 	// Check the exact paste length before creating either fixed-size key.
+	offer.Bridge, err = l.lineForHost(host)
+	if err != nil {
+		return err
+	}
 	if offer.Bridge == "" {
 		record := bridge.PublicRecord(c.host, defaultKeyGeneration, make(ed25519.PublicKey, ed25519.PublicKeySize))
 		offer.Bridge, err = xferv3.FormatLine(host, record, "", [32]byte{})
@@ -299,7 +338,12 @@ func (c setupChoices) review(l setupLocal) error {
 		}
 		return "Create"
 	}
-	show("%s bridge/host-id. %s bridge/identity (bridge key).", action(l.host), action(l.line))
+	if l.host != "" && l.host != c.host {
+		show("Change bridge/host-id from %s to %s in this unpaired queue under bindings.lock.", l.host, c.host)
+	} else {
+		show("%s bridge/host-id.", action(l.host))
+	}
+	show("%s bridge/identity (bridge key).", action(l.line))
 	show("%s %s (transport key). Parent folders are created if missing.", action(l.transport), filepath.Join(dir, linkipc.IdentityName))
 	if len(c.public) > 0 {
 		show("Listen on %s. Share %s.", strings.Join(c.routes.Listen, ","), strings.Join(c.public, ","))
@@ -311,7 +355,11 @@ func (c setupChoices) review(l setupLocal) error {
 		}
 	}
 	show("Only after fingerprint approval: bridge/trusted/PEER, bridge/peers/PEER.json,")
-	show("bridge/pairing/PEER.lock, %s, and link.json, bindings.json and bindings.lock in %s.", filepath.Join(l.root.Base, "meta", zapgate.WritersLockName), dir)
+	show("bridge/pairing/PEER.lock, link.json and bindings.json. Use bindings.lock in %s.", dir)
+	show("Use %s and %s for queue write admission.", filepath.Join(l.root.Base, "meta", zapgate.WritersLockName), filepath.Join(l.root.Base, "meta", zapgate.RegisterLockName))
+	if l.firstPair {
+		show("Create bridge/empty-ledger.ack for this first pairing. The courier can start with existing local mail.")
+	}
 	if _, err := fmt.Print(b.String()); err != nil {
 		return err
 	}
@@ -327,6 +375,11 @@ func (p setupPeer) review() error {
 	if _, err := fmt.Printf("\nPeer %s. Transport ID %s.\nPeer route: %s.\nFiles to change: %s.\nUse bridge/pairing/%s.lock and bindings.lock.\nCompare this fingerprint with the other operator over your trusted channel.\n%s\n",
 		p.binding.Host, p.binding.Peer, network, p.changes(), p.binding.Host, p.fingerprint); err != nil {
 		return err
+	}
+	if p.changeRecipients() {
+		if _, err := fmt.Printf("Change local recipients for %s from [%s] to [%s].\n", p.binding.Host, p.before.recipients, recipientSet(p.pin.allowIn)); err != nil {
+			return err
+		}
 	}
 	return confirmSetup("Do the fingerprints match and do you approve this pairing?")
 }

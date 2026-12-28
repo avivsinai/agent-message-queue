@@ -9,8 +9,8 @@ import (
 )
 
 // flushStdinInput discards type-ahead terminal input so the y/N prompt reads
-// only an answer typed after the fingerprints were shown. Best effort: a
-// non-terminal stdin is left untouched.
+// only an answer typed after the fingerprints were shown. A terminal
+// flush failure stops confirmation. Non-terminal input is left untouched.
 func flushStdinInput() error {
 	if !pairStdinIsTerminal() {
 		return nil

@@ -47,39 +47,40 @@ func (o linkOffer) encode() (string, error) {
 	return text, nil
 }
 
+var errInvalidOffer = errors.New("invalid or incomplete public offer; paste one complete " + offerPrefix + " line")
+
 func parseOffer(text string) (linkOffer, xferv3.Line, error) {
-	bad := errors.New("invalid or incomplete public offer; paste one complete " + offerPrefix + " line")
 	var o linkOffer
 	raw, ok := strings.CutPrefix(text, offerPrefix)
 	if !ok || len(text) > maxOfferLine {
-		return o, xferv3.Line{}, bad
+		return o, xferv3.Line{}, errInvalidOffer
 	}
 	data, err := base64.RawURLEncoding.Strict().DecodeString(raw)
 	if err != nil || len(data) <= sha256.Size {
-		return o, xferv3.Line{}, bad
+		return o, xferv3.Line{}, errInvalidOffer
 	}
 	sum := sha256.Sum256(data[sha256.Size:])
 	if !bytes.Equal(data[:sha256.Size], sum[:]) || linkipc.DecodeStrict(data[sha256.Size:], &o) != nil {
-		return o, xferv3.Line{}, bad
+		return o, xferv3.Line{}, errInvalidOffer
 	}
 	canonical, err := o.encode()
 	if err != nil || canonical != text || linkipc.CheckPeerID(o.Transport) != nil || o.LoginHint != "" {
-		return o, xferv3.Line{}, bad
+		return o, xferv3.Line{}, errInvalidOffer
 	}
 	line, err := xferv3.ParseLine(o.Bridge)
 	if err != nil || line.X25519 == ([32]byte{}) {
-		return o, xferv3.Line{}, bad
+		return o, xferv3.Line{}, errInvalidOffer
 	}
 	host, generation, pub, err := bridge.ParsePublicIdentity([]byte(line.Record))
 	if err != nil || host != line.Host.String() {
-		return o, xferv3.Line{}, bad
+		return o, xferv3.Line{}, errInvalidOffer
 	}
 	expected, err := xferv3.FormatLine(line.Host, bridge.PublicRecord(host, generation, pub), "", line.X25519)
 	if err != nil || expected != o.Bridge {
-		return o, xferv3.Line{}, bad
+		return o, xferv3.Line{}, errInvalidOffer
 	}
 	if err := o.checkRoute(); err != nil {
-		return o, xferv3.Line{}, bad
+		return o, xferv3.Line{}, errInvalidOffer
 	}
 	return o, line, nil
 }
