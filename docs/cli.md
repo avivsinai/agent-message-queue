@@ -261,6 +261,8 @@ Options:
         Comma-separated agents: an adapter (claude) or handle=adapter (reviewer=claude)
   -apply string
         Apply only when the recomputed preview matches this digest
+  -coordinator string
+        Harness of the one coordinator seat: --agents coordinator=<harness> --default-session office, with the role coordinator
   -default-session string
         Default session name
   -external string
@@ -273,6 +275,8 @@ Options:
         Comma-separated launcher preference
   -layout string
         Advisory layout intent (columns or main) (default "columns")
+  -model string
+        Full model id for the --coordinator role file
   -no-gitignore
         Do not modify .gitignore
   -preview
@@ -2329,7 +2333,7 @@ $ amq gate status --help
 Usage:
   amq gate status [--json] [--harness <name>]
 
-Claude has a PreToolUse adapter; pi has a tool_call adapter. Codex and agy currently have no pre-tool gate hook.
+Claude has a PreToolUse adapter; pi has a tool_call adapter. AMQ installs no gate hook for Codex or agy. Codex has a PreToolUse hook, but it does not support ask and continues the call.
 
 Options:
   -harness string

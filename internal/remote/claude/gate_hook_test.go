@@ -532,3 +532,37 @@ func TestGateHookInstallAndUninstallRoundTrip(t *testing.T) {
 		t.Fatalf("removed opt-in = %+v, %v", record, err)
 	}
 }
+
+// A Claude auto session sends a hook's ask to the permission prompt. The gate
+// review found that AMQ refused there and said that no prompt exists
+// (agent-message-queue-e4lw.5).
+func TestGateAutoModeAsksTheOwner(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	policy := `{"enabled":true,"rules":[{"tool":"SubagentHandback","effect":"ask"}]}`
+	if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), []byte(policy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	auto := func(callID, event string) string {
+		return strings.Replace(gateCallPayload(cwd, callID, event, "gh pr merge 42"),
+			`"permission_mode":"default"`, `"permission_mode":"auto"`, 1)
+	}
+	handback := strings.Replace(auto("toolu_handback", gateHookType), `"tool_name":"Bash"`, `"tool_name":"SubagentHandback"`, 1)
+	for _, step := range []struct{ name, payload, want, reason string }{
+		{name: "merge", payload: auto("toolu_first", gateHookType), want: "ask"},
+		{name: "classifier denial", payload: auto("toolu_first", gateDeniedHookType)},
+		{name: "same call after the denial", payload: auto("toolu_second", gateHookType), want: "ask"},
+		{name: "tool that shows no prompt", payload: handback, want: "deny", reason: "runs SubagentHandback without a permission prompt"},
+	} {
+		var output bytes.Buffer
+		if code := RunGateHook(home, strings.NewReader(step.payload), &output); code != 0 {
+			t.Fatalf("%s exit = %d", step.name, code)
+		}
+		if step.want == "" {
+			continue
+		}
+		if _, decision, reason := gateResponse(t, output.String()); decision != step.want || !strings.Contains(reason, step.reason) {
+			t.Fatalf("%s = %q with reason %q, want %s", step.name, decision, reason, step.want)
+		}
+	}
+}
