@@ -4,8 +4,10 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 )
@@ -13,30 +15,34 @@ import (
 // checkTmuxNotices reads, inside tmux, the options that decide how a wake
 // reaches its terminal: allow-passthrough as it applies to this pane (its own
 // value, else its window's, else the global one) and the server's
-// focus-events. It runs show-options only and changes nothing. Outside tmux,
-// or when tmux does not answer, it has nothing to report.
+// focus-events. It runs show-options only and changes nothing. Outside tmux
+// it has nothing to report.
 func checkTmuxNotices(root string, handles []string) (doctorCheck, bool) {
 	pane := strings.TrimSpace(os.Getenv("TMUX_PANE"))
 	if strings.TrimSpace(os.Getenv("TMUX")) == "" || !validTmuxPaneID(pane) {
 		return doctorCheck{}, false
 	}
-	// -q prints nothing for an option this tmux does not have.
-	passthrough, err := readTmuxOption("-pqAv", "-t", pane, "allow-passthrough")
-	if err != nil {
-		return doctorCheck{}, false
+	unreadable := func(err error) (doctorCheck, bool) {
+		return doctorCheck{Name: "tmux", Status: "warn", Message: "could not read the tmux options for this pane: " + tmuxErrorText(err)}, true
+	}
+	passthrough, err := readTmuxOption("-pAv", "-t", pane, "allow-passthrough")
+	// A tmux before 3.3 has no such option; any other error, such as a pane
+	// that is gone, leaves the value unknown.
+	missing := err != nil && strings.HasPrefix(tmuxErrorText(err), "invalid option")
+	if err != nil && !missing {
+		return unreadable(err)
 	}
 	focusEvents, err := readTmuxOption("-sv", "focus-events")
 	if err != nil {
-		return doctorCheck{}, false
+		return unreadable(err)
 	}
 	var warnings []string
-	switch passthrough {
-	case "all":
-	case "on":
-		warnings = append(warnings, "allow-passthrough is on in this pane: tmux passes a wake notice only from a visible pane; a hidden pane needs all (tmux 3.4 or later)")
-	case "":
+	switch {
+	case missing:
 		warnings = append(warnings, "this tmux has no allow-passthrough option (added in tmux 3.3): it passes a wake notice only from a visible pane; a hidden pane needs tmux 3.4 or later with all")
-	default:
+	case passthrough == "on":
+		warnings = append(warnings, "allow-passthrough is on in this pane: tmux passes a wake notice only from a visible pane; a hidden pane needs all (tmux 3.4 or later)")
+	case passthrough != "all":
 		warnings = append(warnings, fmt.Sprintf("allow-passthrough is %s in this pane: tmux passes no wake notice; set it to all (tmux 3.4 or later; tmux 3.3 has only on, for a visible pane)", passthrough))
 	}
 	guarded := func(handle string) bool { return !strings.HasPrefix(startupInputGuard(root, handle), inputGuardOff) }
@@ -54,4 +60,13 @@ func readTmuxOption(args ...string) (string, error) {
 	defer cancel()
 	out, err := runTmuxCommand(ctx, append([]string{"show-options"}, args...)...)
 	return strings.TrimSpace(string(out)), err
+}
+
+// tmuxErrorText is the message tmux printed for a failed command, else err.
+func tmuxErrorText(err error) string {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && strings.TrimSpace(string(exit.Stderr)) != "" {
+		return strings.TrimSpace(string(exit.Stderr))
+	}
+	return err.Error()
 }

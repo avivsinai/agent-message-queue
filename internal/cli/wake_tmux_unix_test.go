@@ -31,12 +31,17 @@ case "$1 $last" in
 "display-message #{?session_attached,#{client_termtype},}") printf '%s\n' "$FAKE_TMUX_TERMTYPE" ;;
 "show-options allow-passthrough")
   value=$FAKE_TMUX_PASSTHROUGH
-  case "$2 $3 $4" in *p*A*" -t $TMUX_PANE") value=${FAKE_TMUX_PANE_PASSTHROUGH:-$value} ;; esac
-  if [ -z "$value" ]; then
-    case "$2" in *q*) exit 0 ;; esac
-    echo "invalid option: allow-passthrough" >&2; exit 1
-  fi
-  printf '%s\n' "$value"
+  case "$2 $3 $4" in *p*" -t $TMUX_PANE")
+    [ -z "$FAKE_TMUX_PANE_GONE" ] || value=gone
+    case "$2" in *A*) value=${FAKE_TMUX_PANE_PASSTHROUGH:-$value} ;; esac ;;
+  esac
+  case "$value" in
+  gone) error="no such pane: $TMUX_PANE" ;;
+  "") error="invalid option: allow-passthrough" ;;
+  *) printf '%s\n' "$value"; exit 0 ;;
+  esac
+  case "$2" in *q*) exit 0 ;; esac
+  echo "$error" >&2; exit 1
   ;;
 "show-options focus-events") printf '%s\n' "$FAKE_TMUX_FOCUS_EVENTS" ;;
 *) exit 1 ;;
