@@ -267,9 +267,9 @@ writers:
 the person installed it (for Codex, also trusted it); a guarded coop exec
 writes a `Startup` marker only while that harness's hook is installed; the
 agy relay runs only when the person set `AGY_CLI_OSC7501=on`; the Grok
-relay writes only while Grok reports a prompt, which it does only when its
-terminal answers its status query or the person turned the status on; the pi
-extension only when the person installed it. An unguarded managed Codex or
+relay runs for every `amq coop exec grok` in a terminal and answers Grok's
+status query, but writes only while Grok reports a prompt; the pi extension
+only when the person installed it. An unguarded managed Codex or
 Pi launch writes a `Startup` marker only with launch-owned rollout or
 launch-local session-signal evidence. Without an evidence path no marker
 holds, and the wake rings a plain doorbell. Guarded Startup holds never

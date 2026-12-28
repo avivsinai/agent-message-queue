@@ -3,11 +3,15 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -142,9 +146,11 @@ func TestOSC7501RelayIsForAgyAndGrokOnly(t *testing.T) {
 }
 
 // grokRelayWake is a wake whose doorbell the relay of a Grok seat guards.
-func grokRelayWake(t *testing.T) (*wakeHoldHarness, *osc7501Parser) {
+// feed passes Grok's output through the relay's output side and returns what
+// the relay shows.
+func grokRelayWake(t *testing.T) (h *wakeHoldHarness, feed func(string) string) {
 	t.Helper()
-	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h = newWakeHoldHarness(t, wakeHoldPolicy{})
 	// The relay dates its marker with the real clock.
 	h.now = time.Now()
 	agentDir, err := openWakeAgentDir(h.root, "codex")
@@ -162,7 +168,15 @@ func grokRelayWake(t *testing.T) (*wakeHoldHarness, *osc7501Parser) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sink.Close() })
-	return h, &osc7501Parser{onState: sink.onState}
+	var shown bytes.Buffer
+	out := osc7501RelayOutput(sink, new(sync.Mutex), &shown)(io.Discard)
+	return h, func(data string) string {
+		shown.Reset()
+		if _, err := out.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+		return shown.String()
+	}
 }
 
 // Grok reports an open permission, question or sign-in prompt only as an
@@ -171,7 +185,7 @@ func grokRelayWake(t *testing.T) (*wakeHoldHarness, *osc7501Parser) {
 // (with an id), a clear of it included, does not close the prompt, and the
 // fields may come in any order. Grok's output passes through unchanged.
 func TestGrokStatusHoldsTheDoorbellUntilThePromptCloses(t *testing.T) {
-	h, parser := grokRelayWake(t)
+	h, feed := grokRelayWake(t)
 	b64 := base64.StdEncoding.EncodeToString
 	steps := []struct {
 		name, out string
@@ -192,7 +206,7 @@ func TestGrokStatusHoldsTheDoorbellUntilThePromptCloses(t *testing.T) {
 	}
 	waiting := false
 	for i, step := range steps {
-		if shown := string(parser.feed([]byte(step.out))); shown != step.out {
+		if shown := feed(step.out); shown != step.out {
 			t.Fatalf("%s: shown %q, want Grok's output %q", step.name, shown, step.out)
 		}
 		if !waiting {
@@ -209,13 +223,13 @@ func TestGrokStatusHoldsTheDoorbellUntilThePromptCloses(t *testing.T) {
 	}
 }
 
-// A Grok seat whose terminal never answers the status query gets no status
-// and keeps the plain doorbell: the query and Grok's other output pass
-// through, no marker is written, and mail rings at once.
+// A Grok that sends no status, even after the relay answers its status
+// query, keeps the plain doorbell: its other output passes through, no
+// marker is written, and mail rings at once.
 func TestGrokWithoutTheStatusKeepsThePlainDoorbell(t *testing.T) {
-	h, parser := grokRelayWake(t)
-	out := "\x1b]7501;?\x1b\\\x1b]0;grok\x07Grok ready\r\n> "
-	if shown := string(parser.feed([]byte(out))); shown != out {
+	h, feed := grokRelayWake(t)
+	out := "\x1b]0;grok\x07Grok ready\r\n> "
+	if shown := feed("\x1b]7501;?\x1b\\" + out); shown != out {
 		t.Fatalf("shown %q, want %q", shown, out)
 	}
 	marker := filepath.Join(fsq.AgentBase(h.root, "codex"), wakeDialogFileName)
@@ -226,5 +240,78 @@ func TestGrokWithoutTheStatusKeepsThePlainDoorbell(t *testing.T) {
 	h.scan(h.cfg)
 	if got := h.rings(); got != 1 {
 		t.Fatalf("doorbells = %d, want 1", got)
+	}
+}
+
+// relayOutputFor is the relay's output side for the harness coop exec plans
+// for binary, with what it shows, what it writes to the harness's input, and
+// its log.
+func relayOutputFor(t *testing.T, binary string, env []string) (w func([]byte), shown, input, log *bytes.Buffer) {
+	t.Helper()
+	relay := osc7501RelayPlan(binary, env, true)
+	if relay == nil {
+		t.Fatalf("no relay for %s", binary)
+	}
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, relay.name); err != nil {
+		t.Fatal(err)
+	}
+	shown, input, log = new(bytes.Buffer), new(bytes.Buffer), new(bytes.Buffer)
+	sink, err := newOSC7501Sink(root, relay.name, *relay, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sink.Close() })
+	out := osc7501RelayOutput(sink, new(sync.Mutex), shown)(input)
+	return func(data []byte) {
+		if n, err := out.Write(data); err != nil || n != len(data) {
+			t.Fatalf("write = %d, %v", n, err)
+		}
+	}, shown, input, log
+}
+
+// Grok sends its status only after its terminal answers the status query
+// (OSC 7501 ; ?), and tmux and most terminals do not answer it. The relay
+// answers as Grok's terminal, once per query and with the query's own
+// terminator, and does not pass the query on, so an outer terminal cannot
+// answer a second time.
+func TestGrokRelayAnswersTheStatusQuery(t *testing.T) {
+	const reply = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth"
+	for _, tc := range []struct {
+		name   string
+		chunks []string
+		want   string
+	}{
+		{"ESC \\ query", []string{"a\x1b]7501;?\x1b\\b"}, reply + "\x1b\\"},
+		{"query split across two writes", []string{"a\x1b]7501;", "?\x1b\\b"}, reply + "\x1b\\"},
+		{"BEL query", []string{"a\x1b]7501;?\x07b"}, reply + "\x07"},
+		{"two queries", []string{"a\x1b]7501;?\x07", "\x1b]7501;?\x07b"}, reply + "\x07" + reply + "\x07"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write, shown, input, log := relayOutputFor(t, "/opt/bin/grok", nil)
+			for i, chunk := range tc.chunks {
+				write([]byte(chunk))
+				if i == 0 && len(tc.chunks) == 2 && tc.name != "two queries" && (input.Len() != 0 || shown.String() != "a") {
+					t.Fatalf("after half a query: reply %q, shown %q", input, shown)
+				}
+			}
+			if shown.String() != "ab" || input.String() != tc.want {
+				t.Fatalf("shown %q, reply %q; want shown \"ab\", reply %q", shown, input, tc.want)
+			}
+			if got := strings.Count(log.String(), "answered grok's status query"); got != 1 {
+				t.Fatalf("log %q, want one answer line", log)
+			}
+		})
+	}
+}
+
+// agy's status is turned on by AGY_CLI_OSC7501=on, so its relay does not
+// answer the query: the query reaches the outer terminal byte for byte.
+func TestAgyRelayPassesTheStatusQueryOn(t *testing.T) {
+	write, shown, input, _ := relayOutputFor(t, "/opt/bin/agy", []string{"AGY_CLI_OSC7501=on"})
+	out := "a\x1b]7501;?\x1b\\b\x1b]7501;?\x07"
+	write([]byte(out))
+	if shown.String() != out || input.Len() != 0 {
+		t.Fatalf("shown %q, reply %q; want agy's output unchanged and no reply", shown, input)
 	}
 }

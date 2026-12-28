@@ -29,6 +29,10 @@ const (
 // matching the prefix, so they are never held back.
 type osc7501Parser struct {
 	onState func(state, kind string)
+	// onQuery, when set, answers the status query (7501;?) as the
+	// program's terminal. It gets the query's terminator, BEL or ESC \, and
+	// the query is not passed on.
+	onQuery func(terminator string)
 	state   osc7501State
 	pending []byte // ESC ] and the body bytes seen so far
 }
@@ -106,6 +110,11 @@ func (p *osc7501Parser) finish(out []byte, bel byte) []byte {
 	rest, ok := strings.CutPrefix(body, osc7501Prefix)
 	if !ok {
 		return p.flush(out)
+	}
+	if strings.TrimSpace(rest) == "?" && p.onQuery != nil {
+		p.onQuery(string(p.pending[end:]))
+		p.pending, p.state = p.pending[:0], osc7501Text
+		return out
 	}
 	// The fields are key=value pairs in any order. A record with an id is a
 	// child's, such as a subagent's: only the program's own record says

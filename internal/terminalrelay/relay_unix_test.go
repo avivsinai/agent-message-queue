@@ -3,6 +3,7 @@
 package terminalrelay
 
 import (
+	"bufio"
 	"io"
 	"os"
 	"os/exec"
@@ -34,8 +35,25 @@ func TestMain(m *testing.M) {
 			}
 			_, _ = os.Stdout.WriteString("raw byte " + string(data[:]) + "\n")
 			os.Exit(23)
+		case "relay-echo-target":
+			line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+			if err != nil {
+				os.Exit(1)
+			}
+			_, _ = os.Stdout.WriteString("got " + line)
+			os.Exit(0)
+		case "relay-answer-outer":
+			code, err := Run(os.Args[0], []string{os.Args[0], "relay-echo-target"}, os.Environ(), func(input io.Writer) io.Writer {
+				_, _ = io.WriteString(input, "answer\r")
+				return os.Stdout
+			})
+			if err != nil {
+				_, _ = os.Stderr.WriteString(err.Error())
+				os.Exit(1)
+			}
+			os.Exit(code)
 		case "relay-outer":
-			code, err := Run(os.Args[0], []string{os.Args[0], "relay-target"}, os.Environ(), os.Stdout)
+			code, err := Run(os.Args[0], []string{os.Args[0], "relay-target"}, os.Environ(), func(io.Writer) io.Writer { return os.Stdout })
 			if err != nil {
 				_, _ = os.Stderr.WriteString(err.Error())
 				os.Exit(1)
@@ -166,6 +184,52 @@ func TestTargetStopRestoresTerminalAndResumes(t *testing.T) {
 			t.Fatalf("missing resumed raw byte echo: %q", data)
 		}
 	case <-time.After(100 * time.Millisecond):
+		t.Fatal("relay output stayed open")
+	}
+}
+
+// The output side gets the target's input, so it can answer a terminal
+// query the target writes: what it writes there reaches the target's stdin.
+func TestRunGivesTheOutputSideTheTargetInput(t *testing.T) {
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = master.Close() }()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(executable, "relay-answer-outer")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = slave.Close()
+	output := make(chan string, 1)
+	go func() {
+		data, _ := io.ReadAll(master)
+		output <- string(data)
+	}()
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- cmd.Wait() }()
+	select {
+	case err := <-waitDone:
+		if err != nil {
+			t.Fatalf("relay: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		_ = cmd.Process.Kill()
+		<-waitDone
+		t.Fatal("the target never read the output side's answer")
+	}
+	select {
+	case data := <-output:
+		if !strings.Contains(data, "got answer") {
+			t.Fatalf("output %q, want the target to echo the answer", data)
+		}
+	case <-time.After(time.Second):
 		t.Fatal("relay output stayed open")
 	}
 }

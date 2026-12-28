@@ -1079,13 +1079,17 @@ and gets the plain doorbell.
 ## Dialog guard (Grok prompts)
 
 AMQ has no Grok dialog hook. Grok reports its prompts in the same terminal
-status (OSC 7501) when its terminal answers Grok's status query, or when the
-person turns the status on in Grok. When stdin is a terminal,
-`amq coop exec grok` always runs Grok on a pseudo-terminal, passes its output
-through unchanged and keeps the marker in step with the status. AMQ does not
-answer the query itself. Without the status nothing changes: no marker is
-written and the doorbell stays plain. The startup line still says
-`dialog guard: plain`, because it cannot know whether Grok will report.
+status (OSC 7501), but only after its terminal answers Grok's status query
+(`OSC 7501 ; ?`). tmux and most terminals do not answer it. So when stdin is a
+terminal, `amq coop exec grok` always runs Grok on a pseudo-terminal and
+acts as Grok's terminal for this query: it answers with the states and kinds
+it reads, using the query's own terminator, and does not pass the query on,
+so the outer terminal cannot answer a second time. The first answer is
+logged in `.wake.log`. The relay passes the rest of Grok's output through
+unchanged and keeps the marker in step with the status. A Grok that sends no
+status changes nothing: no marker is written and the doorbell stays plain.
+The startup line still says `dialog guard: plain`, because it cannot know
+whether Grok will report.
 
 - **Open.** `blocked` with kind `permission`, `question` or `auth` (sign-in)
   opens the marker. Grok's `working` does not: a Grok turn keeps the plain

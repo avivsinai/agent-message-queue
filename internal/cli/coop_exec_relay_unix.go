@@ -31,6 +31,9 @@ type osc7501Harness struct {
 	turnHold bool
 	// releases are the states that remove the marker.
 	releases []string
+	// answersQuery makes the relay answer the harness's status query as its
+	// terminal, instead of passing it to the outer terminal.
+	answersQuery bool
 }
 
 var (
@@ -41,9 +44,15 @@ var (
 	// Grok names all three blocked kinds. Without the status a Grok turn
 	// gets the plain doorbell, so only an open prompt holds. Each report
 	// replaces Grok's record, so any other state means no prompt is open.
+	// Grok sends its status only after its terminal answers the status
+	// query, and tmux and most terminals do not, so the relay answers.
 	grokStatus = osc7501Harness{name: harness.Grok, holds: []string{"permission", "question", "auth"},
-		releases: []string{"working", "idle", "done", "error", "clear"}}
+		releases: []string{"working", "idle", "done", "error", "clear"}, answersQuery: true}
 )
+
+// osc7501QueryReply, followed by the query's terminator, answers the status
+// query: the states and kinds the relay reads.
+const osc7501QueryReply = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth"
 
 // osc7501RelayPlan returns the harness whose terminal coop exec relays, or
 // nil to run binaryPath directly with the plain doorbell. No agy or Grok
@@ -52,10 +61,10 @@ var (
 // on a pty whose output the relay reads, and the wake holds the doorbell
 // while a prompt is open. The relay needs stdin to be a terminal. agy writes
 // the status only when the person set AGY_CLI_OSC7501=on, so only then is it
-// relayed. Grok writes it when its terminal answers the status query or the
-// person turns it on, so it is always relayed: with no status the relay
-// writes no marker and the doorbell stays plain. Claude Code and Codex keep
-// their dialog hooks.
+// relayed. Grok writes it once its terminal answers its status query, which
+// the relay does, so Grok is always relayed: with no status the relay writes
+// no marker and the doorbell stays plain. Claude Code and Codex keep their
+// dialog hooks.
 func osc7501RelayPlan(binaryPath string, env []string, stdinIsTerminal bool) *osc7501Harness {
 	if !stdinIsTerminal {
 		return nil
@@ -210,12 +219,7 @@ func (s *osc7501Sink) Close() error {
 // harness cannot start.
 func runOSC7501Relay(binaryPath string, argv, env []string, sink *osc7501Sink) error {
 	var mu sync.Mutex
-	parser := &osc7501Parser{onState: func(state, kind string) {
-		mu.Lock()
-		defer mu.Unlock()
-		sink.onState(state, kind)
-	}}
-	code, err := terminalrelay.Run(binaryPath, argv, env, osc7501RelayWriter{parser: parser})
+	code, err := terminalrelay.Run(binaryPath, argv, env, osc7501RelayOutput(sink, &mu, os.Stdout))
 	mu.Lock()
 	_ = sink.Close()
 	mu.Unlock()
@@ -226,10 +230,42 @@ func runOSC7501Relay(binaryPath string, argv, env []string, sink *osc7501Sink) e
 	return nil
 }
 
-type osc7501RelayWriter struct{ parser *osc7501Parser }
+// osc7501RelayOutput is the relay's output side: it shows the harness's
+// output on out and keeps sink in step with its status. For a harness that
+// answers the status query it writes the reply to the harness's input,
+// before the rest of that output goes out, and logs the first one.
+func osc7501RelayOutput(sink *osc7501Sink, mu *sync.Mutex, out io.Writer) func(input io.Writer) io.Writer {
+	return func(input io.Writer) io.Writer {
+		parser := &osc7501Parser{onState: func(state, kind string) {
+			mu.Lock()
+			defer mu.Unlock()
+			sink.onState(state, kind)
+		}}
+		if sink.harness.answersQuery {
+			answered := false
+			parser.onQuery = func(terminator string) {
+				_, err := io.WriteString(input, osc7501QueryReply+terminator)
+				switch {
+				case sink.log == nil:
+				case err != nil:
+					_, _ = fmt.Fprintf(sink.log, "amq coop exec: cannot answer %s's status query: %v\n", sink.harness.name, err)
+				case !answered:
+					answered = true
+					_, _ = fmt.Fprintf(sink.log, "amq coop exec: answered %s's status query\n", sink.harness.name)
+				}
+			}
+		}
+		return osc7501RelayWriter{parser: parser, out: out}
+	}
+}
+
+type osc7501RelayWriter struct {
+	parser *osc7501Parser
+	out    io.Writer
+}
 
 func (w osc7501RelayWriter) Write(data []byte) (int, error) {
-	_, err := os.Stdout.Write(w.parser.feed(data))
+	_, err := w.out.Write(w.parser.feed(data))
 	if err != nil {
 		return 0, err
 	}
