@@ -2370,11 +2370,13 @@ harness home for a harness that writes no record; for example
 
 ## The page
 
-The live server binds 127.0.0.1 and [::1] on the same free port, publishes it as
-`http://localhost:<port>`, and uses a random token on every route except the
+The live server binds 127.0.0.1 and [::1] on the same port, which is a free port
+unless `--port` fixes it. It publishes the page as `http://localhost:<port>`
+and uses a random token on every route except the
 tokenless `/loopback-proof` nonce challenge and a static help page at the bare
-`/`. Host checks refuse DNS rebinding
-except for the same-port localhost and 127.0.0.1 aliases. Existing
+`/`. Host checks refuse DNS rebinding: they accept only the same-port localhost
+and 127.0.0.1 aliases and the exact `--proxy-origin` host (see
+[Private HTTPS proxy](#private-https-proxy)). Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
 and Origin; signoff routes require localhost. The page opens on
 Inbox. Its HTML routes are Inbox, Teams, Rules, Health,
@@ -2608,6 +2610,10 @@ reverse proxy in front of it and name its exact origin:
 amq-board serve --port 8765 --proxy-origin https://my-mac.example.ts.net
 tailscale serve --bg 8765
 ```
+
+On the other device open `https://my-mac.example.ts.net/<token>/`, with the
+token from the localhost link that `amq-board serve` prints in a terminal or
+`amq-board service status` prints for the login service.
 
 The board still listens on localhost only, and AMQ does not run or configure
 the proxy. The proxy must keep the original `Host` header. `--proxy-origin`
