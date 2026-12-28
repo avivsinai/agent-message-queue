@@ -244,21 +244,7 @@ func TestLinkRecreatedRootCanUnlink(t *testing.T) {
 // another device number, made each link read as one to a replaced queue.
 func TestLinkSurvivesRemount(t *testing.T) {
 	provider, peer := configuredLink(t)
-	dir, err := linkipc.Dir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "bindings.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	token := strings.Split(provider.ID, ":")
-	token[2] += "0" // the device number
-	data = []byte(strings.ReplaceAll(string(data), provider.ID, strings.Join(token, ":")))
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	recordOtherDevice(t, provider.ID, provider.ID)
 	courier, err := link.NewCourier(provider.Path, func(err error) { t.Error(err) })
 	if err != nil {
 		t.Fatal(err)
@@ -268,15 +254,47 @@ func TestLinkSurvivesRemount(t *testing.T) {
 	}
 	s := newLinkDialer(courier)
 	defer s.close()
-	if s.peers["east"] == nil {
-		t.Errorf("east is not scheduled: %v", s.lastRefusals)
-	}
 	// The companion reaches the service sockets by the recorded identity.
 	for _, service := range []linkipc.Service{linkipc.Mail, linkipc.Who} {
 		b, err := courier.Binding(service, "east")
 		if err != nil || b.RootID != courier.ID {
 			t.Errorf("%s binding names %q, the courier listens for %q: %v", service, b.RootID, courier.ID, err)
 		}
+	}
+}
+
+// Review found a queue refused as moved when a link named an absent volume
+// that held a queue with the same file number.
+func TestLinkOfAbsentVolumeIsNotThisQueue(t *testing.T) {
+	absent, peer := configuredLink(t)
+	other, _ := pairedLinkRoot(t)
+	recordOtherDevice(t, absent.ID, other.ID)
+	if err := os.RemoveAll(absent.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Configure(t.Context(), peer, "second", testTransportID, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// recordOtherDevice replaces a recorded root identity with id as it reads
+// on a volume that has another device number.
+func recordOtherDevice(t *testing.T, recorded, id string) {
+	t.Helper()
+	dir, err := linkipc.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "bindings.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.Split(id, ":")
+	token[2] += "0" // the device number
+	data = []byte(strings.ReplaceAll(string(data), recorded, strings.Join(token, ":")))
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

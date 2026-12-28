@@ -127,14 +127,15 @@ func (r Root) explainChange(cause error) error {
 
 // recorded reports whether a link names this queue: at its own path, or at
 // the path that it moved from. A mount can change the device number of the
-// volume. A file number can repeat on another volume, so a queue that is
-// still at its recorded path is not this one.
+// volume, but across paths a file number alone names no queue. Two volumes
+// can also swap device numbers, so a queue that is still at its recorded
+// path is not this one.
 func (r Root) recorded(path, id string) bool {
-	if !fsq.SamePersistedTreeIdentity(id, r.ID) {
-		return false
-	}
 	if path == r.Path {
-		return true
+		return fsq.SamePersistedTreeIdentity(id, r.ID)
+	}
+	if id != r.ID {
+		return false
 	}
 	current, err := fsq.StableTreeIdentity(path)
 	return err != nil || current == r.ID || !fsq.SamePersistedTreeIdentity(id, current)
@@ -145,7 +146,7 @@ func (r Root) recorded(path, id string) bool {
 func (r Root) CheckBindings(table *linkipc.Table) error {
 	var problems []error
 	// A queue with a link at its own path did not move there. Another link
-	// can name an unmounted volume with the same file number.
+	// can name an absent volume whose old identity this queue has now.
 	bindings := table.Bindings(linkipc.Mail)
 	atHome := slices.ContainsFunc(bindings, func(b linkipc.Binding) bool {
 		return b.Root == r.Path && r.recorded(b.Root, b.RootID)

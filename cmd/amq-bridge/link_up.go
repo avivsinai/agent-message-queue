@@ -102,7 +102,7 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 			return nil
 		}
 		// Another writer may hold the map. The next scan retries.
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		err = p.RefreshBindings(ctx)
 		cancel()
 		if err == nil {
