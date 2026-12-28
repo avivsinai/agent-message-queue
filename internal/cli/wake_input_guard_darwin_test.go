@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/wakecmd"
 	"github.com/creack/pty"
 	"golang.org/x/term"
 )
@@ -412,6 +414,133 @@ func TestDialogHoldKeepsItsScheduleAfterAReadHold(t *testing.T) {
 				t.Fatalf("next attempt after the dialog hold at %v, want %v", h.deadline().Sub(at), test.want)
 			}
 		})
+	}
+}
+
+// ownWritesRead makes the reader take each wake write at once: the
+// terminal's read time becomes the write's time, and own holds its offset
+// since t0.
+func ownWritesRead(h *wakeHoldHarness, t0 *time.Time, own *time.Duration) {
+	h.cfg.terminalWrite = checkedTerminalWriter(func(text string) error {
+		h.injected = append(h.injected, text)
+		*own = h.now.Sub(*t0)
+		return nil
+	})
+}
+
+// noBareEnter fails when an Enter is written with no doorbell text since
+// the Enter before it.
+func noBareEnter(t *testing.T, writes []string) {
+	t.Helper()
+	text := false
+	for _, write := range writes {
+		switch {
+		case write == "\r" && !text:
+			t.Fatalf("a bare Enter was written: %q", writes)
+		case write == "\r":
+			text = false
+		case strings.Contains(write, coopWakeDoorbell):
+			text = true
+		}
+	}
+}
+
+// The guard never releases a held bare Enter on a timer, also when a held
+// doorbell retries at the time a read turns stale. Here the doorbell was
+// typed, the mail stays unread, and an owner read comes 25 s later. The
+// reminder that retries when that read turns stale is the full doorbell:
+// its text and the Enter, never the Enter alone.
+func TestReminderAtTheStaleTimeIsTheFullDoorbell(t *testing.T) {
+	var t0 time.Time
+	own, ownerRead := -time.Minute, 25*time.Second
+	h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration {
+		if since >= ownerRead {
+			return max(own, ownerRead)
+		}
+		return own
+	})
+	ownWritesRead(h, &t0, &own)
+	h.send("pending", "normal")
+	h.scan(h.cfg)
+	noBareEnter(t, h.injected)
+	if h.rings() != 1 {
+		t.Fatal("the first doorbell was not typed")
+	}
+	var attempts []time.Duration
+	for len(h.injected) == 0 && h.now.Sub(t0) < 5*time.Minute {
+		h.now = h.deadline()
+		attempts = append(attempts, h.now.Sub(t0))
+		h.scan(h.cfg)
+	}
+	noBareEnter(t, h.injected)
+	stale := ownerRead + h.cfg.settings.inputStaleFor
+	if attempts[len(attempts)-1] != stale || h.rings() != 1 {
+		t.Fatalf("reminder attempts at %v; want the full doorbell at %v, when the owner read turns stale", attempts, stale)
+	}
+}
+
+// The owed Enter of an owner command is never sent once input was read
+// after its text, also when the read has turned stale. A dialog holds the
+// Enter after the command text, the owner reads 1 s later, and the dialog
+// closes only after that read is stale. Neither the doorbell retries nor
+// the command queue send the Enter; the command is refused.
+func TestHeldCommandEnterIsNotSentAfterTheReadTurnsStale(t *testing.T) {
+	var t0 time.Time
+	own, ownerRead := -time.Minute, time.Duration(-1)
+	h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration {
+		if ownerRead >= 0 && since >= ownerRead {
+			return max(own, ownerRead)
+		}
+		return own
+	})
+	owner, target := commandSeat(t, h)
+	ownWritesRead(h, &t0, &own)
+	open := false
+	h.cfg.dialogSource = func(time.Time) (wakeDialogState, error) {
+		if open {
+			return wakeDialogOpen, nil
+		}
+		return wakeDialogClosed, nil
+	}
+	writes := 0
+	h.cfg.beforeTerminalWrite = func() error {
+		writes++
+		if writes == 2 {
+			open = true // a dialog opens between the command text and its Enter
+		}
+		return nil
+	}
+	agentDir := fsq.AgentBase(h.root, "codex")
+	id := queueCommand(t, h, owner, target, "/compact", h.now)
+	serveWakeCommands(h.cfg)
+	if !slices.Equal(h.injected, []string{"/compact"}) {
+		t.Fatalf("command typed %q, want its text with the Enter held", h.injected)
+	}
+	ownerRead = time.Second
+	h.advance(2 * time.Second)
+	h.send("pending", "normal")
+	step := func() bool {
+		next, ok := h.cfg.doorbell.nextDeadline()
+		if !ok {
+			return false
+		}
+		h.now = next
+		h.scan(h.cfg)
+		serveWakeCommands(h.cfg)
+		return true
+	}
+	h.scan(h.cfg)
+	for h.now.Sub(t0) < ownerRead+h.cfg.settings.inputStaleFor+time.Second && step() {
+	}
+	open = false
+	for h.now.Sub(t0) < 5*time.Minute && step() {
+	}
+	if len(h.injected) < 2 || h.injected[1] == "\r" {
+		t.Fatalf("writes %q: the command's held Enter was sent", h.injected)
+	}
+	noBareEnter(t, h.injected[1:])
+	if state, _, _ := wakecmd.Outcome(agentDir, id); state != wakecmd.Refused {
+		t.Fatalf("command outcome = %q, want refused", state)
 	}
 }
 
