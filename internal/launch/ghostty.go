@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -40,6 +41,12 @@ type GhosttyBackend struct {
 	getenv      func(string) string
 	mu          sync.Mutex
 	generations map[string]string
+	// seenRunning is set once this backend sees Ghostty run. Reads after that
+	// skip the process check, so one command runs it at most once.
+	// SHORTCUT: if Ghostty quits during one command, a later read can start it
+	// again. Upgrade path: put the running check inside the read scripts, once
+	// that is proven against a real Ghostty.
+	seenRunning atomic.Bool
 }
 
 func NewGhosttyBackend() *GhosttyBackend {
@@ -65,18 +72,15 @@ func (b *GhosttyBackend) Detect() DetectResult {
 	result := DetectResult{Profile: profile}
 	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 	defer cancel()
-	running, err := b.ghosttyRunning(ctx)
+	// Asking the app would start it. The app bundle holds the version that the
+	// app reports.
+	raw, err := b.run(ctx, "app-version")
 	if err != nil {
 		return result
 	}
-	op := "version"
-	if !running {
-		// Asking the app would start it; its bundle holds the same version.
-		op = "bundle-version"
-	}
-	raw, err := b.run(ctx, op)
-	if err != nil {
-		return result
+	running, raw, _ := strings.Cut(raw, " ")
+	if running == "true" {
+		b.seenRunning.Store(true)
 	}
 	host, err := b.hostname()
 	if err != nil || strings.TrimSpace(host) == "" {
@@ -204,10 +208,17 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("ghostty %s is unavailable", ghosttyProfileVersionRange)}
 	}
 	// Detect starts no app, and the generation check needs a running Ghostty.
-	// An Apple event addressed to Ghostty by name starts it and returns once
-	// the app answers.
-	if _, err := b.run(context.Background(), "version"); err != nil {
-		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("start Ghostty: %w", err)}
+	// An Apple event addressed to Ghostty by name starts it and returns the
+	// version of the copy that it started.
+	if !b.seenRunning.Load() {
+		raw, err := b.run(context.Background(), "version")
+		if err == nil && !supportedGhosttyVersion(raw) {
+			err = fmt.Errorf("version %q is outside %s", strings.TrimSpace(raw), ghosttyProfileVersionRange)
+		}
+		if err != nil {
+			return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("start Ghostty: %w", err)}
+		}
+		b.seenRunning.Store(true)
 	}
 	generation, err := b.run(context.Background(), "app-generation")
 	if err != nil {
@@ -811,11 +822,18 @@ func (b *GhosttyBackend) waitHealthy(parent context.Context, terminalIDs []strin
 // AppleScript addressed to it by name, so each read below checks this first:
 // with no Ghostty there are no windows or terminals to read.
 func (b *GhosttyBackend) ghosttyRunning(ctx context.Context) (bool, error) {
+	if b.seenRunning.Load() {
+		return true, nil
+	}
 	raw, err := b.run(ctx, "app-running")
 	if err != nil {
 		return false, fmt.Errorf("check that Ghostty runs: %w", err)
 	}
-	return strconv.ParseBool(raw)
+	running, err := strconv.ParseBool(raw)
+	if running {
+		b.seenRunning.Store(true)
+	}
+	return running, err
 }
 
 func (b *GhosttyBackend) listWindowIDs(ctx context.Context) ([]string, error) {
@@ -904,7 +922,7 @@ func (b *GhosttyBackend) runCommand(ctx context.Context, args ...string) (string
 		}
 		return strings.TrimSpace(string(output)), nil
 	}
-	if slices.Contains([]string{"app-running", "bundle-version", "app-generation", "close-terminal"}, args[0]) {
+	if slices.Contains([]string{"app-running", "app-version", "app-generation", "close-terminal"}, args[0]) {
 		output, err := exec.CommandContext(ctx, "osascript", append([]string{"-l", "JavaScript", "-e", ghosttyCloseScript}, args...)...).CombinedOutput()
 		if err != nil {
 			return "", fmt.Errorf("ghostty %s: %w: %s", args[0], err, strings.TrimSpace(string(output)))
@@ -1361,12 +1379,14 @@ function byID(kind, id, parent) {
   return spec.coerceToDescriptorType(four('obj '));
 }
 function run(argv) {
-  const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.mitchellh.ghostty');
-  if (argv[0] === 'app-running') return String(Number(apps.count) > 0);
-  if (argv[0] === 'bundle-version') {
-    const url = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier('com.mitchellh.ghostty');
+  const bundleID = 'com.mitchellh.ghostty';
+  const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(bundleID);
+  const running = Number(apps.count) > 0;
+  if (argv[0] === 'app-running') return String(running);
+  if (argv[0] === 'app-version') {
+    const url = running ? apps.objectAtIndex(0).bundleURL : $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(bundleID);
     if (url.isNil()) throw Error('Ghostty is not installed');
-    return ObjC.unwrap($.NSBundle.bundleWithURL(url).objectForInfoDictionaryKey('CFBundleShortVersionString'));
+    return running + ' ' + ObjC.unwrap($.NSBundle.bundleWithURL(url).objectForInfoDictionaryKey('CFBundleShortVersionString'));
   }
   if (Number(apps.count) !== 1) throw Error('Ghostty process is missing or ambiguous');
   const app = apps.objectAtIndex(0);

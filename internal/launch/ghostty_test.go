@@ -33,6 +33,9 @@ type fakeGhostty struct {
 	// and records that it did.
 	stopped bool
 	started bool
+	// namedVersion is the version of the copy that a script addressed to the
+	// app by name reaches, when it is not the copy whose bundle Detect reads.
+	namedVersion string
 }
 
 type fakeGhosttyWindow struct {
@@ -58,14 +61,17 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 	switch op {
 	case "app-running":
 		return strconv.FormatBool(!f.stopped), nil
-	case "bundle-version":
-		return f.version, nil
+	case "app-version":
+		return strconv.FormatBool(!f.stopped) + " " + f.version, nil
 	case "app-generation":
 		if f.stopped {
 			return "", errors.New("Ghostty process is missing or ambiguous")
 		}
 		return f.generation, nil
 	case "version":
+		if f.namedVersion != "" {
+			return f.namedVersion, nil
+		}
 		return f.version, nil
 	case "new-window":
 		f.seq++

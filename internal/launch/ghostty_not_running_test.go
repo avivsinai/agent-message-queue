@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -17,26 +18,35 @@ import (
 // the dry run, the reconcile before the trust check and the launch preview must
 // read no window and start no app, and a real launch must still start it.
 
-// seedStoppedGhostty launches a two-seat session while Ghostty does not run,
-// writes its binding, then quits Ghostty, which takes its windows with it.
+// seedStoppedGhostty writes a two-seat Ghostty session, then quits Ghostty,
+// which takes its windows with it. The request holds the backend that the next
+// amq command builds, which has not seen Ghostty run.
 func seedStoppedGhostty(t *testing.T) (*GhosttyBackend, *fakeGhostty, ReconcileRequest) {
 	t.Helper()
-	backend, fake := newFakeGhosttyBackend(t)
-	fake.stopped = true
-	request := reconcileFixture(t, backend)
-	request.Root = tmuxTestRoot(t, "claude", "codex")
-	request.AMQPath = writeGhosttySleepAMQ(t)
-	request.HostIdentity = backend.Detect().HostIdentity
+	_, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
+	writeGhosttyMissingSeatBinding(t, request, binding)
 	request.Config.RecoverExitedSeats = true
 	request.Config.Agents = append(request.Config.Agents, ProjectAgentConfig{Handle: "codex", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
-	plan := ghosttyTestPlan(request.ProjectRoot, "019c5a10-75d8-7eef-8db7-5ee77f70a200")
-	created, err := backend.Create(CreateRequest{ProjectRoot: request.ProjectRoot, Session: request.Session, Plan: plan, AMQPath: request.AMQPath, Root: request.Root})
-	if err != nil || !fake.started {
-		t.Fatalf("a real launch must start Ghostty: started=%v err=%v", fake.started, err)
-	}
-	writeGhosttyMissingSeatBinding(t, request, created.Binding)
-	fake.windows, fake.stopped, fake.started = nil, true, false
+	fake.windows, fake.stopped = nil, true
+	backend := nextCommandBackend(t, fake)
+	request.Backends[LauncherGhostty] = backend
 	return backend, fake, request
+}
+
+// nextCommandBackend is the backend that a new amq command builds around the
+// same Ghostty.
+func nextCommandBackend(t *testing.T, fake *fakeGhostty) *GhosttyBackend {
+	backend, _ := newFakeGhosttyBackend(t)
+	backend.run = fake.run
+	return backend
+}
+
+func ghosttyOpNames(ops [][]string) []string {
+	names := make([]string, 0, len(ops))
+	for _, op := range ops {
+		names = append(names, op[0])
+	}
+	return names
 }
 
 func TestGhosttyDryRunStartsNoGhostty(t *testing.T) {
@@ -44,21 +54,17 @@ func TestGhosttyDryRunStartsNoGhostty(t *testing.T) {
 	request.Launcher = LauncherTMux
 	request.Backends[LauncherTMux] = &reconcileBackend{name: LauncherTMux}
 	request.ConfirmTrust = nil
-	request.DryRun = true
 	// The reported run: the digest is not trusted, so the dry run stops at the
 	// trust check, after the seat-recovery read of the saved layout.
-	untrusted, err := Reconcile(request)
-	if err != nil || untrusted.Reason != "untrusted_config_digest" || fake.started {
-		t.Fatalf("untrusted dry run = %#v, %v; started Ghostty %v, ops %v", untrusted, err, fake.started, fake.ops())
+	trustDryRunPlan(t, &request)
+	if fake.started {
+		t.Fatalf("the untrusted dry run started Ghostty: ops %v", fake.ops())
 	}
 	// A trusted dry run also detects and inspects the saved layout.
-	if err := request.TrustStore.Replace(TrustRecord{SemanticDigest: untrusted.SemanticDigest}); err != nil {
-		t.Fatal(err)
-	}
 	before := len(fake.ops())
-	trusted, err := Reconcile(request)
-	if err != nil || trusted.Reason == "untrusted_config_digest" || fake.started {
-		t.Fatalf("trusted dry run = %#v, %v; started Ghostty %v, ops %v", trusted, err, fake.started, fake.ops()[before:])
+	result, err := Reconcile(request)
+	if err != nil || result.Reason == "untrusted_config_digest" || fake.started {
+		t.Fatalf("trusted dry run = %#v, %v; started Ghostty %v, ops %v", result, err, fake.started, fake.ops()[before:])
 	}
 }
 
@@ -66,24 +72,16 @@ func TestGhosttyDryRunStartsNoGhostty(t *testing.T) {
 // which detects and inspects the session's saved layout.
 func TestGhosttyLaunchPreviewStartsNoGhostty(t *testing.T) {
 	backend, fake, request := seedStoppedGhostty(t)
-	// Prepare reads a session root named after the session.
 	binding, err := LoadBinding(request.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Prepare reads a session root named after the session.
 	sessionRoot := filepath.Join(t.TempDir(), request.Session)
 	if err := fsq.EnsureRootDirs(sessionRoot); err != nil {
 		t.Fatal(err)
 	}
-	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if request.Root, err = fsq.OpenDeliveryRoot(sessionRoot, identity); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = request.Root.Close() })
-	writeGhosttyMissingSeatBinding(t, request, binding)
+	writePrepareBinding(t, sessionRoot, binding)
 	before := len(fake.ops())
 	_, err = Prepare(context.Background(), PrepareRequest{
 		Target:        PrepareTarget{ProjectRoot: request.ProjectRoot, SessionRoot: sessionRoot, Session: request.Session},
@@ -122,6 +120,7 @@ func TestGhosttyDryRunWithLaunchJournalStartsNoGhostty(t *testing.T) {
 		t.Fatalf("launch journal: %v", err)
 	}
 	fake.windows, fake.stopped = nil, true
+	request.Backends[LauncherGhostty] = nextCommandBackend(t, fake)
 	request.CrashHook, request.ConfirmTrust, request.DryRun = nil, nil, true
 	before := len(fake.ops())
 	if _, err := Reconcile(request); err != nil {
@@ -129,5 +128,59 @@ func TestGhosttyDryRunWithLaunchJournalStartsNoGhostty(t *testing.T) {
 	}
 	if fake.started {
 		t.Fatalf("the dry run started Ghostty: ops %v", fake.ops()[before:])
+	}
+}
+
+// A real launch starts a Ghostty that does not run, once, before its first
+// window. It does not start a running Ghostty again, and it refuses when the
+// copy it started is too old.
+func TestGhosttyCreateStartsGhosttyOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		stopped      bool
+		namedVersion string
+		starts       int
+		refused      bool
+	}{
+		{name: "not running", stopped: true, starts: 1},
+		{name: "running", starts: 0},
+		{name: "started copy too old", stopped: true, namedVersion: "1.2.0", starts: 1, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, fake := newFakeGhosttyBackend(t)
+			request := reconcileFixture(t, backend)
+			backend = nextCommandBackend(t, fake)
+			fake.stopped, fake.namedVersion = tc.stopped, tc.namedVersion
+			before := len(fake.ops())
+			plan := ghosttyTestPlan(request.ProjectRoot, "019c5a10-75d8-7eef-8db7-5ee77f70a300")
+			_, err := backend.Create(CreateRequest{ProjectRoot: request.ProjectRoot, Session: request.Session, Plan: plan, AMQPath: writeGhosttySleepAMQ(t), Root: request.Root})
+			var refused *DefinitePreCreateError
+			if (err != nil) != tc.refused || (err != nil && !errors.As(err, &refused)) {
+				t.Fatalf("Create err = %v", err)
+			}
+			ops := ghosttyOpNames(fake.ops()[before:])
+			starts := 0
+			for _, op := range ops {
+				if op == "version" {
+					starts++
+				}
+			}
+			start, window := slices.Index(ops, "version"), slices.Index(ops, "new-window")
+			if starts != tc.starts || (tc.refused && window != -1) || (!tc.refused && start > window) {
+				t.Fatalf("Create ran %d starts, ops %v", starts, ops)
+			}
+		})
+	}
+}
+
+// Once a command has seen Ghostty run, its reads skip the process check, so an
+// Inspect runs the same four scripts as before that check existed.
+func TestGhosttyInspectChecksProcessOnce(t *testing.T) {
+	_, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
+	before := len(fake.ops())
+	inspected, err := nextCommandBackend(t, fake).Inspect(InspectRequest{Root: request.Root, Binding: binding})
+	ops := ghosttyOpNames(fake.ops()[before:])
+	if err != nil || inspected.Status != InspectPresent || !slices.Equal(ops, []string{"app-version", "list-windows", "app-generation", "window-terminals"}) {
+		t.Fatalf("Inspect = %#v, %v; ops %v", inspected, err, ops)
 	}
 }
