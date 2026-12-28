@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 type launchFixtureAdapter struct {
@@ -285,6 +286,26 @@ func TestLaunchTrustPromptRefusesAgentSession(t *testing.T) {
 	}
 	if snapshotTreeDigest(t, stateDir) != before {
 		t.Fatal("refused answer saved trust")
+	}
+}
+
+// Review finding on #3079: the refusal says that saving launch trust is what
+// it refused. It names the first agent-session marker that this shell sets,
+// never the marker's value, and says to open a new terminal.
+func TestLaunchTrustRefusalNamesTheAgentSessionMarker(t *testing.T) {
+	launchCLIFixture(t, "collab")
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	for _, marker := range sessionguard.AgentSessionMarkers() {
+		setOptionalEnv(t, marker, "", false)
+	}
+	// CODEX_THREAD_ID comes before AMQ_PI_SESSION_ID in the marker list.
+	t.Setenv(sessionguard.CodexThreadEnv, "thread-value")
+	t.Setenv(sessionguard.PiSessionEnv, "pi-value")
+	stdout, _, err := captureEnvOutput(t, func() error { return runLaunch(nil) })
+	want := "saving launch trust: owner-proof writes require an unpinned owner terminal outside an agent session: this shell sets CODEX_THREAD_ID, which marks an agent session; open a new terminal"
+	if GetExitCode(err) != ExitContextMismatch || err.Error() != want {
+		t.Fatalf("refusal = exit %d, %v; want %q\n%s", GetExitCode(err), err, want, stdout)
 	}
 }
 

@@ -185,6 +185,8 @@ type AgentReconcileResult struct {
 
 const launchTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal"
 
+const seatReplaceTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch seat replace from an owner terminal outside an agent session and confirm it"
+
 type ReconcileResult struct {
 	External      []string `json:"external,omitempty"`
 	Session       string   `json:"session"`

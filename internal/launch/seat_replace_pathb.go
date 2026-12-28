@@ -451,7 +451,7 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		return r
 	}
 	if !trusted {
-		r.refuse("untrusted_config_digest", "the launch plan requires local trust confirmation: run amq launch seat replace from a terminal and confirm it")
+		r.refuse("untrusted_config_digest", seatReplaceTrustRemedy)
 		return r
 	}
 

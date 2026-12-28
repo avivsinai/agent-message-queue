@@ -82,7 +82,7 @@ func runPublicLaunch(common *commonFlags, session, launcher, planSource string, 
 		if slices.ContainsFunc(request.Decisions, func(decision launchapi.DecisionV1) bool {
 			return decision.Choice == launchapi.DecisionTrustExactSubject
 		}) {
-			if err := guardOwnerProofWrite(request.Prepare.Target.SessionRoot, reservedHumanHandle); err != nil {
+			if err := guardLaunchTrustOwner(request.Prepare.Target.SessionRoot); err != nil {
 				return err
 			}
 		}

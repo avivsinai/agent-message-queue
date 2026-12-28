@@ -125,9 +125,11 @@ and setup refuses, read the preview again before you repeat the setup.
 amq launch
 ```
 
-The first launch asks you to trust the launch plan; that interactive trust
-prompt requires a terminal (non-interactive or `--json` `amq launch` reconcile
-runs exit `6` with reason `untrusted_config_digest` until trusted). With
+The first launch asks you to trust the launch plan. That trust question needs
+your own terminal, outside an agent session and without an `AM_ME` seat pin;
+in an agent session or a seat it exits `5`. Non-interactive or `--json`
+`amq launch` reconcile runs exit `6` with reason `untrusted_config_digest`
+until the plan is trusted. With
 `tmux`, `cmux`, `ghostty`, or `rex` (preview), AMQ starts the agents in that
 terminal app. With the `commands` backend, once the plan is trusted it prints
 one command per agent and exits with code `6` (action required); before the

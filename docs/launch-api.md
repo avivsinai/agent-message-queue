@@ -866,7 +866,18 @@ and `rex`.
   Both routes save trust only from an owner terminal outside an agent
   session: from an agent session or a seat pin, the trust question and a
   `trust_exact_subject` decision exit `5` with the owner-proof message, before
-  the plan is shown and before any write.
+  the plan is shown and before any write. Every route that asks for or
+  accepts a new trust confirmation runs the owner check first; a model-only
+  seat replacement keeps the trust that the owner already gave. That is
+  `amq launch seat replace --model ID` on a declaration that is already
+  trusted: it asks no new question.
+  The message starts with `saving launch trust:`. In an agent session it
+  names the first agent-session marker variable that the shell sets, such as
+  `CLAUDECODE` (the name, not its value), and says to open a new terminal: a
+  shell in a terminal server that an agent started keeps those variables.
+  Two owner shells also exit `5`. In a shell whose `AM_ROOT` names another
+  session, run `unset AM_ROOT`. In a shell that loaded `amq env` without
+  `--me user`, load it again with `--me user`, or unset the `AM_*` variables.
   If a terminal is present but reading its confirmation fails or reaches EOF,
   the agent reason is `trust_confirmation_unavailable` and the remedy names
   the same two confirmation routes. An unreadable trust store instead keeps

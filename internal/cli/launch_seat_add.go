@@ -323,7 +323,7 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		reader := launchInput()
 		request.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
 			// Only the owner answers the trust question.
-			if ownerErr = guardOwnerProofWrite(pinned.Base(), reservedHumanHandle); ownerErr != nil {
+			if ownerErr = guardLaunchTrustOwner(pinned.Base()); ownerErr != nil {
 				return false, ownerErr
 			}
 			planJSON, marshalErr := json.MarshalIndent(trustPlanWithRoles(plan, updated), "", "  ")

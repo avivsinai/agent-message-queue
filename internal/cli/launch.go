@@ -229,7 +229,7 @@ func runLaunchEngine(args []string) error {
 		}
 		request.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
 			// Only the owner answers the trust question.
-			if ownerErr = guardOwnerProofWrite(root, reservedHumanHandle); ownerErr != nil {
+			if ownerErr = guardLaunchTrustOwner(root); ownerErr != nil {
 				return false, ownerErr
 			}
 			if err := printLaunchPlan(plan, cfg, digest, false); err != nil {
