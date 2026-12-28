@@ -137,13 +137,18 @@ func emitWakeAttention(cfg *wakeConfig, payload wakePayload) error {
 		}
 		fmt.Fprintf(&output, "\x1b]0;%s\a\a", sanitizeForTTY(terminalTitle))
 
-		switch supportedWakeAttentionNotification(cfg) {
+		notification, viaTmux := supportedWakeAttentionNotification(cfg)
+		switch notification {
 		case wakeAttentionEffectOSC9:
 			oscBody := strings.ReplaceAll(safeText, ";", ",")
 			if humanTitle != "" {
 				oscBody = strings.ReplaceAll(sanitizeForTTY(humanTitle+" - "+humanBody), ";", ",")
 			}
-			fmt.Fprintf(&output, "\x1b]9;%s\a", oscBody)
+			osc := "\x1b]9;" + oscBody + "\a"
+			if viaTmux {
+				osc = tmuxPassthrough(osc)
+			}
+			output.WriteString(osc)
 			effects = append(effects, wakeAttentionEffectOSC9)
 		case wakeAttentionEffectOSC777:
 			oscTitle, oscBody := "AMQ", strings.ReplaceAll(safeText, ";", ",")
@@ -241,7 +246,9 @@ func wakeAttentionIsTerminal(cfg *wakeConfig) bool {
 	return term.IsTerminal(int(os.Stderr.Fd()))
 }
 
-func supportedWakeAttentionNotification(cfg *wakeConfig) string {
+// supportedWakeAttentionNotification names the notification sequence the
+// terminal shows, and whether it must pass through tmux to reach it.
+func supportedWakeAttentionNotification(cfg *wakeConfig) (string, bool) {
 	lookup := os.Getenv
 	if cfg != nil && cfg.attentionEnv != nil {
 		lookup = cfg.attentionEnv
@@ -250,12 +257,21 @@ func supportedWakeAttentionNotification(cfg *wakeConfig) string {
 	// portable bell/title floor plus plain output when it is safe for the target.
 	switch lookup("TERM_PROGRAM") {
 	case "iTerm.app", "ghostty":
-		return wakeAttentionEffectOSC9
+		return wakeAttentionEffectOSC9, false
+	case "tmux":
+		// tmux names itself here; ask it which terminal is attached.
+		termType, err := tmuxOuterTerminalType(lookup)
+		if err != nil && cfg != nil && cfg.debug {
+			_ = writeWakeDiagnostic(cfg, "amq wake [debug]: tmux outer terminal unknown: %v\n", err)
+		}
+		if err == nil && tmuxOuterShowsOSC9(termType) {
+			return wakeAttentionEffectOSC9, true
+		}
 	}
 	if isPositiveDecimal(lookup("VTE_VERSION")) {
-		return wakeAttentionEffectOSC777
+		return wakeAttentionEffectOSC777, false
 	}
-	return ""
+	return "", false
 }
 
 func isPositiveDecimal(value string) bool {
