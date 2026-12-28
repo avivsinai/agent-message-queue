@@ -17,6 +17,7 @@
 //	amq-zap resume --root R
 //	amq-zap status --root R [--tx TX]
 //	amq-zap pull ENV --from HOST
+//	amq-zap demo USER@HOST
 //	amq-zap push ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]
 //	amq-zap abort --root R TX [--settle-local]
 //	amq-zap recover --root R TX
@@ -94,6 +95,8 @@ func run(args []string) int {
 		return zapRunServe(args[1:])
 	case "worktree":
 		return runWorktree(args[1:])
+	case "demo":
+		return runDemo(args[1:])
 	case "plan", "slot", "push", "pull", "pause", "resume", "status", "abort", "recover", "seat":
 		return runSlot(args)
 	default:
@@ -202,6 +205,7 @@ func zapUsageText() string {
   amq-zap slot list [--json]
   amq-zap slot remove ENV [--json]
   amq-zap pull ENV --from HOST
+  amq-zap demo USER@HOST
   amq-zap push ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]
   amq-zap pause --root R
   amq-zap resume --root R

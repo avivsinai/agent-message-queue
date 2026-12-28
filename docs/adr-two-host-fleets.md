@@ -31,8 +31,8 @@ kill-list. It does not specify wake adapters or the `amq-bridge` wire protocol.
 Each host runs AMQ locally and owns its agents, mailbox layout, receipts, and
 queue roots.
 
-AMQ Core remains local and daemon-free on each host. The `amq` binary does
-not listen on sockets and does not grow AMQ Core listeners.
+AMQ Core remains local and daemon-free on each host. The `amq` binary
+opens no network listener.
 
 ### Cross-host mail is `amq-bridge`
 
@@ -51,9 +51,12 @@ Bidirectional exchange means all of:
 3. **Reply on the same opaque thread ID** — the reply uses that thread ID
    as an opaque correlation key, not as routing authority.
 
-The operator connects an initiating and responding peer over a duplex pipe. Use
-the exact [peer exchange commands](../cmd/amq-bridge/README.md#peer-exchange) on
-the two hosts. Mail and signed outcomes travel in both directions. The initiator
+Two paired hosts exchange mail over a [link](adr-bridge-protocol.md#link),
+directly or through a private relay, or over a duplex pipe that the operator
+provides. See [pair two computers](../cmd/amq-bridge/README.md#pair-two-computers)
+for the link and the
+[peer exchange commands](../cmd/amq-bridge/README.md#peer-exchange) for the pipe.
+Mail and signed outcomes travel in both directions. The initiator
 needs no inbound network login. The signed envelope and local apply path are
 frozen in [the companion bridge protocol ADR](adr-bridge-protocol.md).
 A configured `sync --dial` runs one operator-selected transport command per
@@ -132,7 +135,7 @@ v1 does not:
 
 - sync Maildirs across hosts
 - remotely drain a foreign mailbox
-- put sockets or listeners in the `amq` binary
+- put network listeners in the `amq` binary
 - put one host's mailbox files on another host
 - use git as the relay by fiat (git is not the default cross-host transport)
 - collapse receipt states
@@ -162,8 +165,8 @@ v1 does not:
   receipt or the signed v3 `STORED` receipt.
 - Adapters continue to emit local messages. They do not become a remote
   workflow engine or a foreign-host drain.
-- Inbound SSH to the initiator, git-by-default, and sockets in Core stay out
-  of the companion exchange design.
+- Inbound SSH to the initiator, git-by-default, and network listeners in Core
+  stay out of the companion exchange design.
 - Wake adapters, when specified elsewhere, advertise real capability. They
   do not substitute a weaker path and do not drive GUI automation from prompt
   text.
