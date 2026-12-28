@@ -29,6 +29,7 @@ type door struct {
 	project string
 	amq     *amqCLI
 	log     *log.Logger
+	bearers bearers
 }
 
 type (

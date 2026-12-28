@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -27,7 +28,7 @@ const (
 	accessLife    = time.Hour
 	refreshLife   = 90 * 24 * time.Hour
 	// refreshGrace lets a client that lost the answer to a refresh, or that
-	// refreshed twice at once, use the same refresh token again.
+	// refreshed twice at once, get the same successor again.
 	refreshGrace = time.Minute
 	maxTokens    = 8
 )
@@ -55,27 +56,67 @@ type authCode struct {
 	Challenge string `json:"challenge"`
 }
 
-// refreshToken stays in the record after its use, so a stolen copy shows.
-type refreshToken struct {
-	expiring
-	Used time.Time `json:"used,omitzero"`
-}
-
-// grant is the one OAuth login of a mailbox.
+// grant is the one OAuth login of a mailbox. Its refresh tokens are one chain:
+// each token has one successor, and only the last token is current.
 type grant struct {
-	Client  string         `json:"client"`
-	Access  []expiring     `json:"access"`
-	Refresh []refreshToken `json:"refresh"`
+	Client string     `json:"client"`
+	Access []expiring `json:"access"`
+	// Login is the hash of the random id that each refresh token of this login
+	// holds. A token that names another login does not touch this one.
+	Login string `json:"login"`
+	// Key derives the successor of a refresh token from the token itself.
+	Key     []byte   `json:"key"`
+	Refresh expiring `json:"refresh"`
+	// Previous is the token before Refresh, which replaced it at Rotated.
+	Previous string    `json:"previous,omitempty"`
+	Rotated  time.Time `json:"rotated,omitzero"`
 }
 
-// issue adds one access token and one refresh token to the grant.
-func (g *grant) issue(name string, now time.Time) (access, refresh string) {
-	access, refresh = newSecret(name), newSecret(name)
+// newGrant starts the login of one client and returns its first refresh token.
+func newGrant(name, client string, now time.Time) (*grant, string) {
+	id, key := rand.Text(), make([]byte, 32)
+	_, _ = rand.Read(key)
+	first := newSecret(name + "." + id)
+	return &grant{
+		Client: client, Login: hashSecret(id), Key: key,
+		Refresh: expiring{Hash: hashSecret(first), Expires: now.Add(refreshLife)},
+	}, first
+}
+
+// addAccess adds one access token to the login.
+func (g *grant) addAccess(name string, now time.Time) string {
+	access := newSecret(name)
 	g.Access = append(g.Access, expiring{Hash: hashSecret(access), Expires: now.Add(accessLife)})
-	g.Refresh = append(g.Refresh, refreshToken{expiring: expiring{Hash: hashSecret(refresh), Expires: now.Add(refreshLife)}})
 	g.Access = g.Access[max(0, len(g.Access)-maxTokens):]
-	g.Refresh = g.Refresh[max(0, len(g.Refresh)-maxTokens):]
-	return access, refresh
+	return access
+}
+
+// refresh returns the successor of the refresh token that client presents. A
+// token that names the live login and is neither the current one nor, for
+// refreshGrace, the one before it has a second holder: it ends the login.
+func (s *seat) refresh(presented, client string, now time.Time) (successor string, ended bool, err error) {
+	g, name := s.Grant, s.Name
+	id, _, _ := strings.Cut(strings.TrimPrefix(presented, name+"."), ".")
+	if g == nil || !equalHash(g.Login, hashSecret(id)) || !now.Before(g.Refresh.Expires) {
+		return "", false, errRevoked
+	}
+	hash := hashSecret(presented)
+	current := equalHash(g.Refresh.Hash, hash)
+	if !current && (!equalHash(g.Previous, hash) || now.Sub(g.Rotated) >= refreshGrace) {
+		s.Grant = nil
+		return "", true, nil
+	}
+	if g.Client != client {
+		return "", false, errRevoked
+	}
+	mac := hmac.New(sha256.New, g.Key)
+	mac.Write([]byte(presented))
+	successor = name + "." + id + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if current {
+		g.Previous, g.Rotated = hash, now
+		g.Refresh = expiring{Hash: hashSecret(successor), Expires: now.Add(refreshLife)}
+	}
+	return successor, false, nil
 }
 
 // seat is the door's record of one mailbox. It holds every credential of the

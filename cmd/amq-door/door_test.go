@@ -2,17 +2,23 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -215,5 +221,220 @@ func TestReadReportsADamagedMessage(t *testing.T) {
 	stderr = "warning: skipping corrupt message m1.md: missing frontmatter start\n"
 	if out, err := d.read(t.Context(), login{name: "writer"}, readInput{}); err == nil {
 		t.Fatalf("read = %+v, want a refusal", out)
+	}
+}
+
+// oauthDoor is a door whose one mailbox writer logs in with OAuth.
+type oauthDoor struct {
+	*door
+	handler http.Handler
+	client  string
+}
+
+const testRedirect = "https://client.example.com/back"
+
+func newOAuthDoor(t *testing.T) *oauthDoor {
+	t.Helper()
+	d := &door{state: testState(t), log: log.New(io.Discard, "", 0)}
+	d.config.Store(&config{Origin: "https://door.example.com", Root: "/queue", RequestsPerMinute: 100})
+	o := &oauthDoor{door: d, handler: d.handler([]byte("key"))}
+	status, answer := o.post(registerPath, `{"redirect_uris":["`+testRedirect+`"]}`)
+	if status != http.StatusCreated {
+		t.Fatalf("register = %d %v", status, answer)
+	}
+	o.client = answer["client_id"].(string)
+	return o
+}
+
+func (o *oauthDoor) request(method, path, body, bearer string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, o.config.Load().Origin+path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if bearer != "" {
+		r.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	w := httptest.NewRecorder()
+	o.handler.ServeHTTP(w, r)
+	return w
+}
+
+func (o *oauthDoor) post(path, body string) (int, map[string]any) {
+	w := o.request(http.MethodPost, path, body, "")
+	var answer map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &answer)
+	return w.Code, answer
+}
+
+// login gives writer a new login code, types it, and returns the token request
+// without its verifier.
+func (o *oauthDoor) login(t *testing.T, verifier string) url.Values {
+	t.Helper()
+	cfg, code := o.config.Load(), newLoginCode("writer")
+	if err := o.state.writeSeat(seat{Name: "writer", Root: cfg.Root, Resource: cfg.resource(), Active: true,
+		LoginCode: &expiring{Hash: hashSecret(code), Expires: time.Now().Add(loginCodeLife)}}); err != nil {
+		t.Fatal(err)
+	}
+	challenge := sha256.Sum256([]byte(verifier))
+	query := url.Values{"client_id": {o.client}, "redirect_uri": {testRedirect}, "resource": {cfg.resource()}, "response_type": {"code"},
+		"code_challenge_method": {"S256"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}}
+	w := o.request(http.MethodPost, authorizePath+"?"+query.Encode(), url.Values{"code": {code}}.Encode(), "")
+	back, err := url.Parse(w.Header().Get("Location"))
+	if err != nil || back.Query().Get("code") == "" {
+		t.Fatalf("authorize = %d %v", w.Code, err)
+	}
+	return url.Values{"grant_type": {"authorization_code"}, "client_id": {o.client}, "redirect_uri": {testRedirect}, "code": {back.Query().Get("code")}}
+}
+
+func (o *oauthDoor) tokens(t *testing.T) (access, refresh string) {
+	t.Helper()
+	verifier := strings.Repeat("v", 43)
+	form := o.login(t, verifier)
+	form.Set("code_verifier", verifier)
+	status, answer := o.post(tokenPath, form.Encode())
+	if status != http.StatusOK {
+		t.Fatalf("token = %d %v", status, answer)
+	}
+	return answer["access_token"].(string), answer["refresh_token"].(string)
+}
+
+// Review finding: two refreshes of one token made two chains that both renewed,
+// so a copied token lived beside the real one.
+func TestCopiedRefreshTokenEndsTheLogin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOAuthDoor(t)
+		access, first := o.tokens(t)
+		refresh := func(token string) (int, map[string]any) {
+			return o.post(tokenPath, url.Values{"grant_type": {"refresh_token"}, "client_id": {o.client}, "refresh_token": {token}}.Encode())
+		}
+		var next [2]any
+		var wg sync.WaitGroup
+		for i := range next {
+			wg.Go(func() {
+				_, answer := refresh(first)
+				next[i] = answer["refresh_token"]
+			})
+		}
+		wg.Wait()
+		if next[0] == nil || next[0] != next[1] {
+			t.Fatal("two refreshes at the same time did not give one successor")
+		}
+		if err := o.state.check(login{"writer", hashSecret(access)}, o.config.Load()); err != nil {
+			t.Fatalf("the login does not work before the reuse: %v", err)
+		}
+		time.Sleep(refreshGrace)
+		if status, _ := refresh(first); status != http.StatusBadRequest {
+			t.Fatalf("the old token after its minute = %d", status)
+		}
+		if status, _ := refresh(next[0].(string)); status != http.StatusBadRequest {
+			t.Fatalf("the current token after the reuse = %d", status)
+		}
+		if err := o.state.check(login{"writer", hashSecret(access)}, o.config.Load()); !errors.Is(err, errRevoked) {
+			t.Fatalf("the access token after the reuse: %v", err)
+		}
+	})
+}
+
+// Review finding: a token request without a verifier worked for a login that
+// used the challenge of an empty one.
+func TestTokenRequestNeedsAValidVerifier(t *testing.T) {
+	o := newOAuthDoor(t)
+	if status, answer := o.post(tokenPath, o.login(t, "").Encode()); answer["error"] != "invalid_request" {
+		t.Fatalf("no verifier = %d %v", status, answer["error"])
+	}
+	good := strings.Repeat("v", 43)
+	form := o.login(t, good)
+	for _, bad := range [][]string{{good[1:]}, {good + "+"}, {strings.Repeat("v", 129)}, {good, good}} {
+		form["code_verifier"] = bad
+		if status, answer := o.post(tokenPath, form.Encode()); answer["error"] != "invalid_request" {
+			t.Fatalf("verifier %q = %d %v", bad, status, answer["error"])
+		}
+	}
+	form["code_verifier"] = []string{good}
+	if status, answer := o.post(tokenPath, form.Encode()); status != http.StatusOK {
+		t.Fatalf("the code after refused requests = %d %v", status, answer["error"])
+	}
+}
+
+// Review finding: refused bearers read the record of a mailbox without a limit.
+func TestRefusedBearersDoNotShutOutAnAgent(t *testing.T) {
+	o := newOAuthDoor(t)
+	access, refresh := o.tokens(t)
+	mcp := func(bearer string) int { return o.request(http.MethodGet, mcpPath, "", bearer).Code }
+	works := mcp(access)
+	for range 30 {
+		if status := mcp("writer.wrong"); status != http.StatusUnauthorized {
+			t.Fatalf("a wrong bearer = %d", status)
+		}
+	}
+	if status := mcp("writer.wrong"); status != http.StatusTooManyRequests {
+		t.Fatalf("a wrong bearer after the limit = %d", status)
+	}
+	_, answer := o.post(tokenPath, url.Values{"grant_type": {"refresh_token"}, "client_id": {o.client}, "refresh_token": {refresh}}.Encode())
+	for _, bearer := range []string{access, answer["access_token"].(string)} {
+		if status := mcp(bearer); status != works || status == http.StatusUnauthorized {
+			t.Fatalf("a real bearer after the limit = %d, want %d", status, works)
+		}
+	}
+}
+
+// Review finding: when the door could not store a result, the call said
+// delivered, and a repeat sent the message again.
+func TestUnstoredResultIsNotASafeRepeat(t *testing.T) {
+	for _, tc := range []struct {
+		name, effect string
+		call         func(*door, login) error
+	}{
+		{"progress", "reply", func(d *door, l login) error {
+			_, err := d.reply(t.Context(), l, replyInput{ID: "m1", Text: "x", Progress: true})
+			return err
+		}},
+		{"final", "reply", func(d *door, l login) error {
+			_, err := d.reply(t.Context(), l, replyInput{ID: "m1", Text: "x"})
+			return err
+		}},
+		{"done", "read", func(d *door, l login) error {
+			_, err := d.done(t.Context(), l, doneInput{ID: "m1"})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, cfg := testState(t), &config{Origin: "https://door.example.com", Root: "/queue"}
+			l := login{"writer", hashSecret("x")}
+			if err := st.writeSeat(seat{Name: l.name, Root: cfg.Root, Resource: cfg.resource(), Active: true, Token: l.hash}); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(st.dir, "results", l.name)
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			mode := func(m os.FileMode) {
+				if err := os.Chmod(dir, m); err != nil {
+					t.Error(err)
+				}
+			}
+			var ran []string
+			d := &door{state: st, log: log.New(io.Discard, "", 0)}
+			d.config.Store(cfg)
+			d.amq = &amqCLI{config: d.config.Load, run: func(_ context.Context, _ string, _ int, args ...string) (output, error) {
+				ran = append(ran, args[0])
+				if args[0] == tc.effect {
+					mode(0o755)
+				}
+				return output{stdout: []byte(map[string]string{
+					"list": `[{"id":"m1","kind":"status"}]`, "reply": `{"id":"r1","in_reply_to":"m1"}`, "read": `{"header":{"id":"m1"}}`, "thread": `{}`,
+				}[args[0]])}, nil
+			}}
+
+			mode(0o755)
+			if err := tc.call(d, l); err == nil || slices.Contains(ran, tc.effect) {
+				t.Fatalf("a folder that is not private: error %v, commands %v", err, ran)
+			}
+			mode(0o700)
+			if err := tc.call(d, l); err == nil || !strings.Contains(err.Error(), "Do not repeat") {
+				t.Fatalf("a result that was not stored: error %v", err)
+			}
+			if closed := slices.Contains(ran, "read"); closed != (tc.name != "progress") {
+				t.Fatalf("closed = %t, commands %v", closed, ran)
+			}
+		})
 	}
 }

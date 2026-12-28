@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -285,6 +286,9 @@ func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// validVerifier matches a PKCE verifier: 43 to 128 unreserved characters.
+var validVerifier = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
+
 // token changes an authorization code or a refresh token into new tokens.
 func (o *oauthServer) token(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
@@ -303,40 +307,32 @@ func (o *oauthServer) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := hashSecret(form.Get("client_id"))
-	var presented string
-	var redeem func(s *seat, hash string, now time.Time) error
-	reused := false
+	var presented, access, refresh string
+	var redeem func(s *seat, now time.Time) error
+	ended := false
 	switch form.Get("grant_type") {
 	case "authorization_code":
+		if verifier := form["code_verifier"]; len(verifier) != 1 || !validVerifier.MatchString(verifier[0]) {
+			oauthError(w, "invalid_request", "give one code_verifier of 43 to 128 unreserved characters")
+			return
+		}
 		presented = form.Get("code")
 		verifier := sha256.Sum256([]byte(form.Get("code_verifier")))
 		challenge := base64.RawURLEncoding.EncodeToString(verifier[:])
-		redeem = func(s *seat, hash string, now time.Time) error {
+		redeem = func(s *seat, now time.Time) error {
 			a := s.AuthCode
-			if a == nil || !a.matches(hash, now) || a.Client != client || a.Redirect != form.Get("redirect_uri") || !equalHash(a.Challenge, challenge) {
+			if a == nil || !a.matches(hashSecret(presented), now) || a.Client != client || a.Redirect != form.Get("redirect_uri") || !equalHash(a.Challenge, challenge) {
 				return errRevoked
 			}
-			s.AuthCode, s.Grant = nil, &grant{Client: client}
+			s.AuthCode = nil
+			s.Grant, refresh = newGrant(s.Name, client, now)
 			return nil
 		}
 	case "refresh_token":
 		presented = form.Get("refresh_token")
-		redeem = func(s *seat, hash string, now time.Time) error {
-			if s.Grant == nil || s.Grant.Client != client {
-				return errRevoked
-			}
-			i := slices.IndexFunc(s.Grant.Refresh, func(t refreshToken) bool { return t.matches(hash, now) })
-			if i < 0 {
-				return errRevoked
-			}
-			used := &s.Grant.Refresh[i].Used
-			if used.IsZero() {
-				*used = now
-			} else if now.Sub(*used) > refreshGrace {
-				// Two holders have this token. End the login of both.
-				s.Grant, reused = nil, true
-			}
-			return nil
+		redeem = func(s *seat, now time.Time) (err error) {
+			refresh, ended, err = s.refresh(presented, client, now)
+			return err
 		}
 	default:
 		oauthError(w, "unsupported_grant_type", "use authorization_code or refresh_token")
@@ -347,27 +343,27 @@ func (o *oauthServer) token(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, "invalid_grant", "the grant is not valid")
 		return
 	}
-	var access, refresh string
 	err := o.door.state.updateSeat(r.Context(), name, cfg, func(s *seat) error {
 		now := time.Now()
-		if err := redeem(s, hashSecret(presented), now); err != nil {
+		if err := redeem(s, now); err != nil {
 			return err
 		}
-		if !reused {
-			access, refresh = s.Grant.issue(name, now)
+		if !ended {
+			access = s.Grant.addAccess(name, now)
 		}
 		return nil
 	})
 	switch {
-	case errors.Is(err, errRevoked) || err == nil && reused:
-		if reused {
-			o.door.log.Printf("a used refresh token of %s came back; its login ended", name)
+	case errors.Is(err, errRevoked) || err == nil && ended:
+		if ended {
+			o.door.log.Printf("a refresh token of %s that is not the current one came back; its login ended", name)
 		}
 		oauthError(w, "invalid_grant", "the grant is not valid")
 	case err != nil:
 		o.door.log.Printf("token for %s: %v", name, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
 	default:
+		o.door.bearers.accept(login{name: name, hash: hashSecret(access)})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"access_token": access, "token_type": "Bearer", "expires_in": int(accessLife.Seconds()), "refresh_token": refresh,
 		})

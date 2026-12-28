@@ -108,6 +108,12 @@ func (d *door) answer(ctx context.Context, l login, tool, id, text string, progr
 			if err := d.amq.requireNoOpenRequest(ctx, l.name, id); err != nil {
 				return err
 			}
+		}
+		// Writing the record unchanged proves that the result can be stored.
+		if err := d.state.writeResults(l.name, id, stored); err != nil {
+			return fmt.Errorf("%w (%w)", refusal("The door cannot store the result of this call, so it did nothing. The operator must look at the door."), err)
+		}
+		if tool == "done" {
 			if err := d.amq.claim(ctx, l.name, id); err != nil {
 				return err
 			}
@@ -124,22 +130,21 @@ func (d *door) answer(ctx context.Context, l login, tool, id, text string, progr
 		} else {
 			stored.Final = &r
 		}
-		// The effect exists, so an unsaved result does not fail the call. The
-		// claim below still stops a repeated final call from sending again.
-		saved := d.state.writeResults(l.name, id, stored)
-		if saved != nil {
-			d.log.Printf("save the result of %s for %s: %v", tool, l.name, saved)
+		if err := d.state.writeResults(l.name, id, stored); err != nil {
+			effect := "The message is closed"
+			if tool != "done" {
+				effect = "The message was sent"
+			}
+			if !progress && !r.Claimed {
+				// A closed message cannot get a second final reply.
+				err = errors.Join(err, d.amq.claim(ctx, l.name, id))
+			}
+			return fmt.Errorf("%w (%w)", refusal(effect+", but the door could not store the result, so it cannot recognise a repeat of this call. Do not repeat it."), err)
 		}
 		if progress {
 			return nil
 		}
-		if err := d.finishClaim(ctx, l.name, id, stored); err != nil {
-			if saved != nil {
-				return fmt.Errorf("%w (%w)", uncertainDelivery, err)
-			}
-			return err
-		}
-		return nil
+		return d.finishClaim(ctx, l.name, id, stored)
 	})
 	return public, err
 }

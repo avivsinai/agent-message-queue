@@ -12,6 +12,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,10 +30,12 @@ const (
 	maxRequests        = 256
 	maxMailboxRequests = 8
 	maxLoginsPerMinute = 30
-	maxClients         = 10000
-	pollInterval       = 5 * time.Second
-	upgradeInterval    = 3 * time.Minute
-	sweepInterval      = time.Hour
+	// maxRefusedPerMinute bounds the refused bearers of the whole door.
+	maxRefusedPerMinute = 30
+	maxClients          = 10000
+	pollInterval        = 5 * time.Second
+	upgradeInterval     = 3 * time.Minute
+	sweepInterval       = time.Hour
 )
 
 const loginExtra = "amq-door"
@@ -45,20 +49,31 @@ func loginOf(extra *mcp.RequestExtra) (login, bool) {
 	return l, ok
 }
 
-func (d *door) verify(_ context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
+// bearerLogin is the login that a bearer token claims.
+func bearerLogin(token string) (login, bool) {
 	name, ok := secretName(token)
+	return login{name: name, hash: hashSecret(token)}, ok
+}
+
+func (d *door) verify(_ context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
+	l, ok := bearerLogin(token)
 	if !ok {
+		d.bearers.refuse()
 		return nil, auth.ErrInvalidToken
 	}
-	l := login{name: name, hash: hashSecret(token)}
+	name := l.name
 	err := d.state.check(l, d.config.Load())
 	if errors.Is(err, errRevoked) {
+		d.bearers.refuse()
+		d.bearers.forget(l)
 		return nil, auth.ErrInvalidToken
 	}
 	if err != nil {
+		d.bearers.refuse()
 		d.log.Printf("check the login of %s: %v", name, err)
 		return nil, errors.New("the door could not check the login")
 	}
+	d.bearers.accept(l)
 	return &auth.TokenInfo{UserID: name, Extra: map[string]any{loginExtra: l}}, nil
 }
 
@@ -80,6 +95,66 @@ func (l *limiter) allow(key string, limit int) bool {
 	}
 	l.counts[key]++
 	return l.counts[key] <= limit
+}
+
+// bearers bounds the file checks that refused bearers cause. When the count of
+// one minute is used up, only a bearer that the door knows gets a file check,
+// so a stranger cannot shut out an agent that works.
+type bearers struct {
+	mu      sync.Mutex
+	window  time.Time
+	refused int
+	// known holds the last hashes that the door accepted or issued, at most
+	// maxTokens for each mailbox.
+	known map[string][]string
+}
+
+// admit reports whether the bearer in the header may get a file check. A
+// request without a bearer needs none.
+func (b *bearers) admit(header string) bool {
+	// The bearer check reads the header in the same way.
+	fields := strings.Fields(header)
+	if len(fields) != 2 || !strings.EqualFold(fields[0], "bearer") {
+		return true
+	}
+	l, _ := bearerLogin(fields[1])
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.refused < maxRefusedPerMinute || time.Since(b.window) >= time.Minute || slices.Contains(b.known[l.name], l.hash)
+}
+
+func (b *bearers) refuse() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if now := time.Now(); now.Sub(b.window) >= time.Minute {
+		b.window, b.refused = now, 0
+	}
+	b.refused++
+}
+
+func (b *bearers) accept(l login) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	hashes := b.known[l.name]
+	if slices.Contains(hashes, l.hash) {
+		return
+	}
+	if b.known == nil {
+		b.known = map[string][]string{}
+	}
+	hashes = append(hashes, l.hash)
+	b.known[l.name] = hashes[max(0, len(hashes)-maxTokens):]
+}
+
+func (b *bearers) forget(l login) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	hashes := slices.DeleteFunc(b.known[l.name], func(hash string) bool { return hash == l.hash })
+	if len(hashes) > 0 {
+		b.known[l.name] = hashes
+	} else {
+		delete(b.known, l.name)
+	}
 }
 
 // clientKeyOf groups the addresses that one IPv6 client normally controls.
@@ -161,9 +236,16 @@ func (d *door) handler(clientKey []byte) http.Handler {
 		})
 	}
 	mux := http.NewServeMux()
-	mux.Handle(mcpPath, auth.RequireBearerToken(d.verify, &auth.RequireBearerTokenOptions{
+	checked := auth.RequireBearerToken(d.verify, &auth.RequireBearerTokenOptions{
 		ResourceMetadataURL: cfg.Origin + metadataPath + mcpPath, AllowMissingExpiration: true,
-	})(limited))
+	})(limited)
+	mux.HandleFunc(mcpPath, func(w http.ResponseWriter, r *http.Request) {
+		if !d.bearers.admit(r.Header.Get("Authorization")) {
+			tooMany(w)
+			return
+		}
+		checked.ServeHTTP(w, r)
+	})
 	metadata := auth.ProtectedResourceMetadataHandler(login.resourceMetadata())
 	mux.Handle(metadataPath, metadata)
 	mux.Handle(metadataPath+mcpPath, metadata)

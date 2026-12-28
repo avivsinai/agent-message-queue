@@ -411,13 +411,13 @@ func (a *amqCLI) send(ctx context.Context, me string, in sendInput) (delivery, e
 	if !errors.Is(err, uncertainDelivery) || strings.ContainsAny(in.To, "/@") {
 		return sent, err
 	}
-	// amq gives an unknown name the same exit code as a failed delivery. With
-	// --strict it never delivers to a name that who does not list.
+	// amq gives an unknown name the same exit code as a failed delivery. A name
+	// that only the roster declares is not in who either, but amq delivers to it.
 	agents, whoErr := a.who(ctx, me, "")
 	if whoErr != nil || slices.ContainsFunc(agents, func(row agent) bool { return row.Agent == in.To }) {
 		return sent, err
 	}
-	return delivery{}, refusal("No agent has this name, and nothing was sent. Use who to see the names.")
+	return delivery{}, fmt.Errorf("%w (%v)", refusal("who lists no agent with this name, and amq did not accept the message. Use who to see the names."), err)
 }
 
 func (a *amqCLI) reply(ctx context.Context, me string, to item, text string, progress bool) (delivery, error) {

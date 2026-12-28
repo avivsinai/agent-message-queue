@@ -79,7 +79,7 @@ record is damaged, or when `add` stops after `amq` made the mailbox, a later
 | Tool | Input | Effect |
 | --- | --- | --- |
 | `who` | none | Lists the agents of the local project with agent, project and state. A mailbox that no roster names and no agent ran under is not an agent. |
-| `send` | `to`, `kind`, `notify`, `text`, optional `subject` | Sends one new message to one agent. `HOST/AGENT` names an agent on a paired machine. A local name that `who` does not list is refused, and nothing is sent. |
+| `send` | `to`, `kind`, `notify`, `text`, optional `subject` | Sends one new message to one agent. `HOST/AGENT` names an agent on a paired machine; the door cannot check that name, so a wrong one also gives `queued_for_exchange`. A local name that no roster has and no agent ran under is refused, and nothing is sent. |
 | `read` | optional `offset` | Shows up to 20 waiting messages with their text. It changes nothing. `next_offset` is present when more can wait. Start at 0 again after `reply` or `done`. When nothing can be shown but `amq` left out a message that it cannot read, the tool says so, and the log names the message. |
 | `reply` | `id`, `text`, optional `progress` | Sends the final answer and closes the message. With `progress: true` it sends an update and the message stays. |
 | `done` | `id` | Closes one message that needs no answer. It refuses an open request, and a message that `amq thread open` reports as ambiguous, unresolved or skipped. `reply` closes those. |
@@ -98,6 +98,11 @@ message.
 
 If the server stops after sending a reply and before saving the result, a retry can send a second reply on the same thread for the same incoming ID.
 
+When the door cannot store a result, it refuses `reply` and `done` before they
+do anything. If the storage fails after that, the tool says that the message was
+sent or closed, and that the call must not be repeated: the door cannot
+recognise the repeat, and it can send the message a second time.
+
 When `amq` fails or does not finish, the tool can say that the delivery is not
 certain. The door then saves no result and does not send the message again by
 itself. If the agent repeats the call, the message can arrive a second time.
@@ -109,6 +114,11 @@ The door refuses a send at 1,000 waiting messages in that mailbox, but trusted l
 One request holds at most 1 MiB. One mailbox runs at most 8 requests at a
 time, and calls that change it run one after the other. The door runs at most
 four `amq` programs at a time, each for at most 30 seconds.
+
+After 30 refused bearer tokens in one minute, the door answers 429 to each token
+that it does not know, without a look at its files. It knows the last tokens
+that it issued or accepted since its start, so an agent that works continues. An
+agent whose token the door has not seen since its start can wait in that time.
 
 ## Webhook
 
@@ -140,5 +150,7 @@ Login follows the MCP authorization standard: protected resource metadata,
 authorization server metadata, dynamic client registration, and the
 authorization code flow with PKCE S256. Client ID metadata documents are not
 supported. An access token is valid for one hour. A refresh token is valid for
-90 days, and each use gives a new one; a used refresh token that comes back
-later than one minute ends the login.
+90 days, and each use gives a new one. For one minute, the token that was used
+last gives the same new one again, for a client that lost the answer or
+refreshed twice. Any other old token of the login ends the login: two programs
+hold it. Remove and add the mailbox then.
