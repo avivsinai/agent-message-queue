@@ -70,6 +70,10 @@ func createIdentity(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+	// A directory that cannot hold an identity gets no key.
+	if _, err := linkipc.ReadOwned(filepath.Dir(path), filepath.Base(path), maxIdentity, 0o600); err != nil {
+		return fmt.Errorf("create transport identity: %w", err)
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("create transport identity: %w", err)

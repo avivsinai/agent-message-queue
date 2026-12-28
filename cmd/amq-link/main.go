@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -47,6 +48,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	err := command(ctx, args, stdout, stderr)
 	switch {
 	case err == nil:
+		return exitcode.ExitSuccess
+	case errors.Is(err, flag.ErrHelp):
+		_, _ = fmt.Fprint(stdout, usage)
 		return exitcode.ExitSuccess
 	case errors.Is(err, errUsage):
 		_, _ = fmt.Fprintf(stderr, "amq-link: %v\n%s", err, usage)

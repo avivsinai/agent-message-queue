@@ -31,12 +31,12 @@ const (
 // good settings stay in force.
 var errMalformed = errors.New("malformed")
 
-// member is one valid reading of link.json.
+// member is one valid reading of link.json. Its zero value allows nothing.
 type member struct {
-	listen    []ma.Multiaddr
-	relay     *relayRoute
-	relayOnly bool
-	direct    map[peer.ID][]string
+	listen      []ma.Multiaddr
+	relay       *relayRoute
+	allowDirect bool // false for relay_only
+	direct      map[peer.ID][]string
 	// raw is the text of every file read, to tell an edit from no edit.
 	raw string
 }
@@ -46,6 +46,7 @@ type relayRoute struct {
 	id    peer.ID
 	addr  ma.Multiaddr
 	name  string // the TLS name that the certificate must carry
+	ca    string // the file of roots, or "" for the system's
 	roots *x509.CertPool
 	// raw is the text of the setting and the certificate file, to tell a
 	// changed relay from an unchanged one.
@@ -65,13 +66,16 @@ type memberFile struct {
 	Direct    map[string][]string `json:"direct,omitempty"`
 }
 
+// loadMember reads the settings of this moment. An error that is not
+// errMalformed comes with what it leaves allowed: nothing without link.json,
+// and no relay without the file that proves the relay.
 func loadMember() (*member, error) {
 	data, err := linkipc.ReadPrivate(settingsName, maxSettings)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", settingsName, err)
+		return &member{}, fmt.Errorf("%s: %w", settingsName, err)
 	}
 	if data == nil {
-		return nil, fmt.Errorf("%s is missing in the link directory", settingsName)
+		return &member{}, fmt.Errorf("%s is missing in the link directory", settingsName)
 	}
 	var file memberFile
 	if err := linkipc.DecodeStrict(data, &file); err != nil {
@@ -82,17 +86,55 @@ func loadMember() (*member, error) {
 		return nil, fmt.Errorf("%s: %w: %w", settingsName, errMalformed, err)
 	}
 	m.raw = string(data)
-	if m.relay != nil {
-		m.raw += m.relay.raw
+	if m.relay == nil {
+		return m, nil
 	}
+	if err := m.relay.loadRoots(); err != nil {
+		m.relay = nil
+		return m, fmt.Errorf("%s: %w", settingsName, err)
+	}
+	m.raw += m.relay.raw
 	return m, nil
+}
+
+// loadRoots reads the file that replaces the system's certificate authorities.
+func (r *relayRoute) loadRoots() error {
+	if r.ca == "" {
+		return nil
+	}
+	data, err := linkipc.ReadPrivate(r.ca, maxSettings)
+	if err != nil {
+		return fmt.Errorf("relay ca_file: %w", err)
+	}
+	if data == nil {
+		return fmt.Errorf("relay ca_file %s is missing in the link directory", r.ca)
+	}
+	r.roots = x509.NewCertPool()
+	if !r.roots.AppendCertsFromPEM(data) {
+		return fmt.Errorf("relay ca_file: %w: it has no certificate", errMalformed)
+	}
+	r.raw += string(data)
+	return nil
+}
+
+// recheck returns m without a relay whose ca_file is missing or untrusted now.
+func (m member) recheck() (*member, error) {
+	if m.relay == nil {
+		return &m, nil
+	}
+	err := (&relayRoute{ca: m.relay.ca}).loadRoots()
+	if err == nil || errors.Is(err, errMalformed) {
+		return &m, nil
+	}
+	m.relay, m.raw = nil, ""
+	return &m, err
 }
 
 func (f memberFile) member() (*member, error) {
 	if f.Version != 1 {
 		return nil, fmt.Errorf("version is %d, want 1", f.Version)
 	}
-	m := &member{relayOnly: f.RelayOnly, direct: map[peer.ID][]string{}}
+	m := &member{allowDirect: !f.RelayOnly, direct: map[peer.ID][]string{}}
 	if f.RelayOnly && (f.Relay == nil || len(f.Listen) > 0 || len(f.Direct) > 0) {
 		return nil, errors.New("relay_only needs a relay and no listen or direct addresses")
 	}
@@ -154,20 +196,9 @@ func (f memberFile) member() (*member, error) {
 	if err != nil {
 		return nil, fmt.Errorf("relay url: %w", err)
 	}
-	m.relay = &relayRoute{id: id, addr: addr, name: f.Relay.TLSName, raw: fmt.Sprintf("%q", *f.Relay)}
-	if ca := f.Relay.CAFile; ca != "" {
-		if ca != filepath.Base(ca) {
-			return nil, errors.New("relay ca_file must be a file name in the link directory")
-		}
-		data, err := linkipc.ReadPrivate(ca, maxSettings)
-		if err != nil {
-			return nil, fmt.Errorf("relay ca_file: %w", err)
-		}
-		m.relay.roots = x509.NewCertPool()
-		if !m.relay.roots.AppendCertsFromPEM(data) {
-			return nil, errors.New("relay ca_file has no certificate")
-		}
-		m.relay.raw += string(data)
+	m.relay = &relayRoute{id: id, addr: addr, name: f.Relay.TLSName, ca: f.Relay.CAFile, raw: fmt.Sprintf("%q", *f.Relay)}
+	if ca := f.Relay.CAFile; ca != "" && ca != filepath.Base(ca) {
+		return nil, errors.New("relay ca_file must be a file name in the link directory")
 	}
 	return m, nil
 }

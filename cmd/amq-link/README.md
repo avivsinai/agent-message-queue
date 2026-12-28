@@ -87,9 +87,11 @@ has mode `0600` and is not a symlink. Anything else is refused.
    its end, and no payload.
 
 Replace a file by writing a new one and renaming it. The companion follows
-`link.json`, `bindings.json` and `ca_file` within a second. A malformed edit
-keeps the last good value. A missing or untrusted file allows nothing. An
-exchange whose binding or path is no longer allowed ends at once. The identity
+`link.json`, `bindings.json` and `ca_file` within a second. A malformed edit of a
+trusted file keeps the last good value. A missing file, or one that others can
+use, withdraws what depends on it until it is good again: without `link.json` or
+`bindings.json` nothing is allowed, and without `ca_file` the relay is not used.
+An exchange whose binding or path is no longer allowed ends at once. The identity
 applies at the next start.
 
 ## How an exchange finds its path
@@ -111,7 +113,11 @@ never tells a peer or the relay an address. A relay sees the address that a
 member connects from. A relay-only member shows a peer nothing but the relay.
 
 The connection to the relay honours `HTTPS_PROXY` and `NO_PROXY` from the
-environment of the companion.
+environment of the companion. The log names the proxy's refusal.
+
+A companion that loses its relay tries again after 1 s, and then in longer steps
+of up to 60 s, or at once when it opens an exchange itself. Until its next try no
+other member can reach it through the relay.
 
 | Limit of one companion | Value |
 | --- | --- |
@@ -156,7 +162,7 @@ tokens of another service on that server.
 | --- | --- | --- |
 | `reservation_seconds` | 3600 | Life of a member's reservation; the member renews it at half time. |
 | `reservations`, `reservations_per_ip` | 128, 32 | Members that can be reachable at one time. |
-| `circuits`, `circuits_per_member` | 64, 16 | Open circuits. Both ends count. |
+| `circuits`, `circuits_per_member` | 64, 16 | Open circuits of all members, and of one member as the caller or the called one. |
 | `circuit_seconds` | 3600 | Longest life of one circuit. |
 | `circuit_bytes` | 4 GiB | Most bytes in each direction of one circuit, encryption included. |
 | `memory_bytes` | 512 MiB | Memory for all buffers. |
@@ -165,8 +171,16 @@ A circuit that reaches a limit is cut without a warning, and both adapters see
 a lost connection, never a clean end. Set `circuit_bytes` and `circuit_seconds`
 above your largest transfer.
 
+A circuit counts for the called member before that member accepts it. Listed
+members can therefore use up each other's circuits, even without a binding
+between them. List only members that you trust to share the relay.
+
 The relay follows its configuration and its certificate within a second. A
-removed member loses its connection and its circuits. A changed listen address
+removed member loses its connection and its circuits. A malformed edit of a
+trusted file keeps the last good value. While the configuration, the certificate
+or its key is missing or untrusted, the relay serves nobody and cuts every
+circuit. So renew a certificate by writing the new files under other names in the
+same directory and renaming them over the old ones. A changed listen address
 or limit restarts the server inside the process, which cuts every circuit. The
 identity applies at the next start.
 

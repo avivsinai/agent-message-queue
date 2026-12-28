@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"time"
@@ -22,12 +23,16 @@ import (
 )
 
 // relayMembers is the relay's list of transport keys. It can reserve and
-// connect for them, and for nobody else.
+// connect for them, and for nobody else. Without a certificate it serves
+// nobody.
 type relayMembers struct {
 	current atomic.Pointer[relayConfig]
+	cert    atomic.Pointer[tls.Certificate]
 }
 
-func (m *relayMembers) has(id peer.ID) bool { return m.current.Load().members[id] }
+func (m *relayMembers) has(id peer.ID) bool {
+	return m.cert.Load() != nil && m.current.Load().members[id]
+}
 
 func (m *relayMembers) AllowReserve(id peer.ID, _ ma.Multiaddr) bool { return m.has(id) }
 func (m *relayMembers) AllowConnect(from peer.ID, _ ma.Multiaddr, to peer.ID) bool {
@@ -58,7 +63,11 @@ func runRelay(ctx context.Context, path string, say *reporter) error {
 		next, err := loadRelay(path)
 		if err == nil {
 			err = server.reload(next)
-		} else if !errors.Is(err, errMalformed) {
+		} else if errors.Is(err, errMalformed) {
+			if lost := server.reload(server.members.current.Load()); lost != nil {
+				err = fmt.Errorf("%w; %w", err, lost)
+			}
+		} else {
 			// Without a list that can be trusted, nobody is a member.
 			closed := *server.members.current.Load()
 			closed.members = nil
@@ -98,7 +107,6 @@ type relayServer struct {
 	gate    *gate
 	relay   *relay.Relay
 	members *relayMembers
-	cert    atomic.Pointer[tls.Certificate]
 }
 
 // outdated reports an edit of the listen address or the limits, which need a
@@ -141,7 +149,7 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 		websocket.WithHandshakeTimeout(openLimit),
 		websocket.WithTLSConfig(&tls.Config{
 			MinVersion:     tls.VersionTLS12,
-			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return s.cert.Load(), nil },
+			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return s.members.cert.Load(), nil },
 		}))
 	if err != nil {
 		return nil, err
@@ -157,7 +165,7 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 	resources.MaxReservationsPerASN = int(l.Reservations)
 	resources.MaxCircuits = int(l.CircuitsPerMember)
 	resources.BufferSize = copyBuffer
-	s.relay, err = relay.New(s.node.host, relay.WithResources(resources), relay.WithACL(s.members),
+	s.relay, err = relay.New(stopHost{s.node.host, openLimit}, relay.WithResources(resources), relay.WithACL(s.members),
 		// A member knows the relay's address from its own settings.
 		relay.WithReservationAddressFilter(func(ma.Multiaddr) bool { return false }))
 	if err != nil {
@@ -171,14 +179,20 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 }
 
 // resources gives the library's resource manager finite totals. A circuit has
-// two streams at the relay. The 16 streams on top carry requests.
+// one inbound and one outbound stream at the relay. The 16 inbound streams on
+// top carry requests.
 func (l relayLimits) resources() rcmgr.PartialLimitConfig {
 	conns, members := int(2*l.Reservations+64), int(l.CircuitsPerMember)
 	streams := int(2*l.Circuits + 16)
+	service := bounds(conns, streams, l.MemoryBytes)
+	service.StreamsInbound, service.StreamsOutbound = rcmgr.LimitVal(l.Circuits+16), rcmgr.LimitVal(l.Circuits)
+	// One address cannot use up the places for connections that are not
+	// authenticated yet.
+	early := int(4*l.ReservationsPerIP + 64)
 	return rcmgr.PartialLimitConfig{
 		System:              bounds(conns, streams+conns, l.MemoryBytes),
-		Transient:           bounds(64, 128, l.MemoryBytes/8),
-		Service:             map[string]rcmgr.ResourceLimits{relay.ServiceName: bounds(conns, streams, l.MemoryBytes)},
+		Transient:           bounds(early, 2*early, l.MemoryBytes/8),
+		Service:             map[string]rcmgr.ResourceLimits{relay.ServiceName: service},
 		ServicePeerDefault:  bounds(8, 2*members+16, l.MemoryBytes/4),
 		ProtocolDefault:     bounds(conns, streams, l.MemoryBytes),
 		ProtocolPeerDefault: bounds(8, 2*members+16, l.MemoryBytes/4),
@@ -186,35 +200,48 @@ func (l relayLimits) resources() rcmgr.PartialLimitConfig {
 	}
 }
 
+// loadCertificate puts the certificate of config in force. A malformed one
+// leaves the present state. A missing or untrusted file withdraws it.
 func (s *relayServer) loadCertificate(config *relayConfig) error {
-	chain, err := linkipc.ReadOwned(config.dir, config.cert, maxSettings, 0)
-	if err != nil {
-		return fmt.Errorf("relay certificate: %w", err)
+	read := func(what, name string, mode os.FileMode) ([]byte, error) {
+		data, err := linkipc.ReadOwned(config.dir, name, maxSettings, mode)
+		if err == nil && data == nil {
+			err = fmt.Errorf("%s is missing", name)
+		}
+		if err != nil {
+			s.members.cert.Store(nil)
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		return data, nil
 	}
-	key, err := linkipc.ReadOwned(config.dir, config.key, maxSettings, 0o600)
+	chain, err := read("relay certificate", config.cert, 0)
 	if err != nil {
-		return fmt.Errorf("relay certificate key: %w", err)
+		return err
+	}
+	key, err := read("relay certificate key", config.key, 0o600)
+	if err != nil {
+		return err
 	}
 	cert, err := tls.X509KeyPair(chain, key)
 	if err != nil {
-		return errors.New("relay certificate and key are missing or do not belong together")
+		return fmt.Errorf("relay certificate: %w: it is not a PEM certificate with its key", errMalformed)
 	}
-	s.cert.Store(&cert)
+	s.members.cert.Store(&cert)
 	return nil
 }
 
-// reload puts the members and the certificate of next in force. A certificate
-// that cannot be used leaves the present one in place.
+// reload puts the members and the certificate of next in force.
 func (s *relayServer) reload(next *relayConfig) error {
+	err := s.loadCertificate(next)
 	s.use(next)
-	if next.identity != s.config.identity {
-		return errors.New("a changed identity file name needs a restart")
+	if err == nil && next.identity != s.config.identity {
+		err = errors.New("a changed identity file name needs a restart")
 	}
-	return s.loadCertificate(next)
+	return err
 }
 
-// use replaces the members and closes every connection of a removed one, which
-// ends its reservation and its circuits.
+// use replaces the members and closes every connection that is no longer
+// allowed, which ends its reservation and its circuits.
 func (s *relayServer) use(config *relayConfig) {
 	s.members.current.Store(config)
 	s.node.sweep(s.gate)

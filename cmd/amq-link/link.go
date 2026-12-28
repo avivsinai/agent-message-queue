@@ -8,17 +8,21 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/libp2p/go-libp2p/core/transport"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/client"
-	"github.com/libp2p/go-libp2p/p2p/transport/websocket"
+	libp2pws "github.com/libp2p/go-libp2p/p2p/transport/websocket"
 	ma "github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 )
 
 const (
@@ -33,7 +37,7 @@ var errRoute = errors.New("no route to the peer is configured")
 // relayDialer is the member's only WebSocket dialer. It serves the one relay
 // of the settings in force.
 type relayDialer struct {
-	current atomic.Pointer[websocket.WebsocketTransport]
+	current atomic.Pointer[libp2pws.WebsocketTransport]
 }
 
 var (
@@ -50,9 +54,9 @@ func (d *relayDialer) Proxy() bool      { return false }
 
 // use points the dialer at another relay, with its TLS name and its roots.
 func (d *relayDialer) use(n *node, route *relayRoute) error {
-	ws, err := websocket.New(n.upgrader, n.limits, nil,
-		websocket.WithHandshakeTimeout(openLimit),
-		websocket.WithTLSClientConfig(&tls.Config{
+	ws, err := libp2pws.New(n.upgrader, n.limits, nil,
+		libp2pws.WithHandshakeTimeout(openLimit),
+		libp2pws.WithTLSClientConfig(&tls.Config{
 			MinVersion: tls.VersionTLS12, ServerName: route.name, RootCAs: route.roots,
 		}))
 	if err != nil {
@@ -71,10 +75,43 @@ func (d *relayDialer) Dial(ctx context.Context, addr ma.Multiaddr, id peer.ID) (
 		// The library indexes the phrase of a proxy's answer without looking
 		// whether there is one.
 		if recover() != nil {
-			err = errors.New("the proxy sent an answer without a reason")
+			err = errors.New("")
+		}
+		if err != nil && throughProxy(addr) {
+			err = proxyError{err}
 		}
 	}()
 	return d.current.Load().Dial(ctx, addr, id)
+}
+
+// throughProxy asks what the library asks before it dials addr.
+func throughProxy(addr ma.Multiaddr) bool {
+	_, host, err := manet.DialArgs(addr)
+	if err != nil || websocket.DefaultDialer.Proxy == nil {
+		return false
+	}
+	proxy, err := websocket.DefaultDialer.Proxy(&http.Request{URL: &url.URL{Scheme: "https", Host: host}})
+	return err == nil && proxy != nil
+}
+
+// proxyError is a failure on the way to the relay through the configured proxy.
+type proxyError struct{ error }
+
+func (e proxyError) Unwrap() error { return e.error }
+
+// reason tells what the proxy did. The library returns only the phrase of a
+// proxy's answer. The phrase shown is the standard one, never the text that
+// arrived.
+func (e proxyError) reason() string {
+	if e.Error() == "" {
+		return "the proxy sent an answer without a reason"
+	}
+	for code := 300; code < 600; code++ {
+		if e.Error() == http.StatusText(code) {
+			return "the proxy answered " + e.Error()
+		}
+	}
+	return "connection lost at the configured proxy or behind it"
 }
 
 func (d *relayDialer) Listen(ma.Multiaddr) (transport.Listener, error) {

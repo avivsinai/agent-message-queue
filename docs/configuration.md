@@ -288,8 +288,9 @@ alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](../cmd/amq-chatwatch/README.md).
 `amq-link up` follows `link.json`, `bindings.json` and the relay's CA file, and
 `amq-link relay` follows its configuration and its certificate, each within a
-second. A malformed edit keeps the last good value, a missing or untrusted file
-allows nothing, and the transport identity applies at the next start. See
+second. A malformed edit of a trusted file keeps the last good value. A missing or
+untrusted file withdraws what depends on it: the CA file only the relay, and each
+other file everything. The transport identity applies at the next start. See
 [amq-link](../cmd/amq-link/README.md).
 For owner-terminal capture, `amq-remote serve` reads the seat directory and
 `extensions/instructions/capture.json` on each native prompt report. More than
