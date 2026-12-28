@@ -552,9 +552,16 @@ func decideCodexLaunch(binaryPath string, args, env []string, wd string, named c
 }
 
 // codexPinnedChoice is the resume mode of pinned, which is args with the
-// resume pin for choice, if any: the pin makes it "current".
+// resume pin for choice, if any, or nil when it must be read again. The pin
+// makes the mode "current" unless a later -c sets the whole tui table:
+// Codex applies -c values in order, and that table replaces the pin.
 func codexPinnedChoice(args, pinned []string, choice string) *string {
 	if len(pinned) > len(args) {
+		for _, v := range codexConfigOverrides(args) {
+			if key, _, _ := strings.Cut(v, "="); strings.TrimSpace(key) == "tui" {
+				return nil // the table replaces the pin: read the mode again
+			}
+		}
 		choice = "current"
 	}
 	return &choice

@@ -23,9 +23,9 @@ const (
 
 // fakeResumeCodexForTest is a fake codex with no daemon socket. Its
 // features list prints features, or fails when features is "", and its
-// login status fails. Its app-server reads tui.resume_cwd as unset, and as
-// "current" when its arguments carry that override, as Codex's config/read
-// does.
+// login status fails. Its app-server applies the -c values in order, as
+// Codex does: tui.resume_cwd="current" makes the mode current, and a later
+// tui table replaces the whole table, so the mode is unset again.
 func fakeResumeCodexForTest(t *testing.T, config, launchDir, features string) string {
 	t.Helper()
 	writeCodexConfigForTest(t, config, fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n", launchDir))
@@ -43,8 +43,9 @@ func fakeResumeCodexForTest(t *testing.T, config, launchDir, features string) st
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = features ]; then " + list + "; fi\n" +
 		"if [ \"$1\" = login ]; then exit 1; fi\n" +
-		"for a in \"$@\"; do if [ \"$a\" = 'tui.resume_cwd=\"current\"' ]; then exec '" + current + "' \"$@\"; fi; done\n" +
-		"exec '" + unset + "' \"$@\"\n"
+		"server='" + unset + "'\n" +
+		"for a in \"$@\"; do case \"$a\" in 'tui.resume_cwd=\"current\"') server='" + current + "' ;; tui=*) server='" + unset + "' ;; esac; done\n" +
+		"exec \"$server\" \"$@\"\n"
 	bin := filepath.Join(t.TempDir(), "codex")
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -223,6 +224,32 @@ func TestCodexResumeWithOptionsAMQCannotReadKeepsTheHold(t *testing.T) {
 			}
 			if !strings.Contains(stderr, "codex resume: tui.resume_cwd from no backend (none could be asked) is unknown; no pin") {
 				t.Fatalf("stderr = %q", stderr)
+			}
+		})
+	}
+}
+
+// Review finding: PR 3027 review found a lost hold. Codex applies -c
+// values in order, and a user's -c 'tui={...}' replaces the whole tui
+// table, the current-mode pin included. The mode was unset again, so Codex
+// could ask which directory to use, but the pin had cleared the resume
+// directory hold. A tui table before or after the resume keeps the hold.
+func TestCodexResumeWithATuiTableKeepsTheHold(t *testing.T) {
+	table := []string{"-c", `tui={theme="x"}`}
+	for _, tc := range []struct {
+		name, features string
+		args           []string
+	}{
+		{"table before the resume", codexDaemonOnFeatures, append(slices.Clone(table), "resume", resumePinThread)},
+		{"table after the resume", codexDaemonOnFeatures, append([]string{"resume", resumePinThread}, table...)},
+		{"daemon feature off", codexDaemonOffFeatures, append([]string{"resume", resumePinThread}, table...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, config, launchDir, _ := newCodexProperModeHarness(t)
+			bin := fakeResumeCodexForTest(t, config, launchDir, tc.features)
+			decision, final, _ := resumeLaunchForTest(t, bin, tc.args, launchDir)
+			if !decision.hold || decision.marker.Kind != wakeStartupKindResumeDir {
+				t.Fatalf("decision = %+v, args %q; want the resume directory hold", decision, final)
 			}
 		})
 	}
