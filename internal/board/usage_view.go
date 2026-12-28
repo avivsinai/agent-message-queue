@@ -672,7 +672,7 @@ func attachUsage(m *Model) {
 				l.Past = newest.After(l.AsOf)
 			}
 		}
-		limit := reachedLimit(a.Limits)
+		limit := reachedLimit(a.Limits, m.GeneratedAt)
 		for _, w := range a.Workers {
 			key := usage.RosterKey{Session: w.Session, Handle: w.Handle}
 			perWorker[key] = sumUsage(perWorker[key], w.Usage)
@@ -700,15 +700,21 @@ func attachUsage(m *Model) {
 	}
 }
 
-// reachedLimit is the account's reached limit, if it reports one.
-func reachedLimit(ls []usage.Limit) *usage.Limit {
+// reachedLimit is the account's reached limit that remains in force at now.
+func reachedLimit(ls []usage.Limit, now time.Time) *usage.Limit {
 	for i := range ls {
-		if ls[i].Kind == "reached" {
+		if reachedLimitInForce(ls[i], now) {
 			l := ls[i]
 			return &l
 		}
 	}
 	return nil
+}
+
+// reachedLimitInForce says whether a reported limit still holds at the
+// display time. A known reset ends it even before a newer account reading.
+func reachedLimitInForce(l usage.Limit, now time.Time) bool {
+	return l.Kind == "reached" && !l.Past && (l.ResetsAt == nil || l.ResetsAt.After(now))
 }
 
 type window struct {

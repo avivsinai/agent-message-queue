@@ -313,7 +313,7 @@ func buildPage(m Model, regenerate string) pageData {
 			}
 			p.Limits = append(p.Limits, pageLimit{
 				Account: accountName(a.Key), Limits: clean(limitsLine(a.Limits, now, a.Harness)),
-				Other: clean(other), Reached: reachedLimit(a.Limits) != nil,
+				Other: clean(other), Reached: reachedLimit(a.Limits, now) != nil,
 			})
 		}
 	}

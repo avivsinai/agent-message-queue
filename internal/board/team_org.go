@@ -767,7 +767,7 @@ func teamOrgSeatOwes(seat RosterAgent) string {
 // teamOrgSeatLimit names a reached account limit while its reset is ahead.
 func teamOrgSeatLimit(seat RosterAgent, now time.Time) string {
 	l := seat.LimitReached
-	if l == nil || l.Past || l.ResetsAt != nil && !l.ResetsAt.After(now) {
+	if l == nil || !reachedLimitInForce(*l, now) {
 		return ""
 	}
 	return "reached: " + limitWhy(*l, now)

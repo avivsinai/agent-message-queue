@@ -373,7 +373,7 @@ func TestProjectAttachesAccountLimitToWorker(t *testing.T) {
 	}}}
 	s.Usage = &UsageView{Accounts: []AccountUsage{{
 		Key: "claude:~/.claude", Harness: usage.Claude,
-		Limits:  []usage.Limit{{Kind: "reached", Name: "seven_day", ResetsAt: &resets, AsOf: now.Add(-48 * time.Hour)}},
+		Limits:  []usage.Limit{{Kind: "reached", Name: "seven_day", ResetsAt: &resets, AsOf: now}},
 		Workers: []WorkerUsage{{Session: "session1", Handle: "claude", Usage: []Usage{{Window: usage.Window5h, Fresh: 10, AsOf: now}}}},
 	}}}
 
@@ -824,7 +824,7 @@ func TestDoorbellDeliveryRendersOnFloorAndPreservesStatePrecedence(t *testing.T)
 	}
 	withLimit := base
 	reset := now.Add(time.Hour)
-	withLimit.LimitReached = &usage.Limit{AsOf: now.Add(-time.Minute), ResetsAt: &reset}
+	withLimit.LimitReached = &usage.Limit{Kind: "reached", AsOf: now.Add(-time.Minute), ResetsAt: &reset}
 	if got := newStation(&Model{}, withLimit, false, now, cfg, now); got.State != StationLimit || got.DoorbellDelivery == nil {
 		t.Fatalf("limit precedence broken: state=%q doorbell=%+v", got.State, got.DoorbellDelivery)
 	}
