@@ -95,20 +95,43 @@ func runOwnerList(args []string) error {
 		cutoff = time.Now().UTC().Add(-maxAge)
 	}
 	owed, skipped, read := ownerask.Open(roots, cutoff)
-	// A folder whose agents folder cannot be opened may be a session that
-	// the list above left out: it is a root not read.
+	unread := unreadSessionFolders(base)
+	skipped = append(skipped, unread...)
+	result := ownerRequestsResult{Schema: ownerRequestsSchema, Open: len(owed), Requests: ownerRequestRows(owed, roots), Coverage: ownerCoverage{
+		Roots: len(roots) + len(unread), Read: read, Complete: len(skipped) == 0, MaxAgeSeconds: int64(maxAge / time.Second), Skipped: skipped,
+	}}
+	for _, row := range result.Requests {
+		if row.Blocking {
+			result.Blocking++
+		}
+		if row.Older {
+			result.Older++
+		}
+	}
+	if common.JSON {
+		return writeJSON(os.Stdout, result)
+	}
+	return writeStdout("%s", ownerRequestsText(result))
+}
+
+// unreadSessionFolders lists each folder under base whose agents folder
+// cannot be opened. The session list leaves such a folder out, but it may be
+// a session, so it is a root not read.
+func unreadSessionFolders(base string) []thread.Skipped {
+	unread := []thread.Skipped{}
 	children, _ := os.ReadDir(base)
-	unread := 0
 	for _, child := range children {
 		path := filepath.Join(base, child.Name())
 		if _, err := os.Lstat(filepath.Join(path, "agents")); child.IsDir() && err != nil && !errors.Is(err, os.ErrNotExist) {
-			skipped = append(skipped, thread.Skipped{Path: path, Error: err.Error()})
-			unread++
+			unread = append(unread, thread.Skipped{Path: path, Error: err.Error()})
 		}
 	}
-	result := ownerRequestsResult{Schema: ownerRequestsSchema, Open: len(owed), Requests: []ownerRequestRow{}, Coverage: ownerCoverage{
-		Roots: len(roots) + unread, Read: read, Complete: len(skipped) == 0, MaxAgeSeconds: int64(maxAge / time.Second), Skipped: skipped,
-	}}
+	return unread
+}
+
+// ownerRequestRows maps each owed request to its row, in the board's order.
+func ownerRequestRows(owed []*thread.Obligation, roots []thread.ScanRoot) []ownerRequestRow {
+	rows := []ownerRequestRow{}
 	rootOf, rootIDs := map[string]string{}, map[string]string{}
 	for _, root := range roots {
 		rootOf[root.Session] = root.Root
@@ -133,15 +156,15 @@ func runOwnerList(args []string) error {
 		} else if why != "" {
 			row.NotValid = format.DecisionNotValidSentence(format.DecisionKey, why)
 		}
-		result.Requests = append(result.Requests, row)
-		if row.Blocking {
-			result.Blocking++
-		}
-		if row.Older {
-			result.Older++
-		}
+		rows = append(rows, row)
 	}
-	// The board's order: open blocking, then open, then older; oldest first.
+	sortOwnerRequests(rows)
+	return rows
+}
+
+// sortOwnerRequests puts rows in the board's order: open blocking, then
+// open, then older; oldest first in each group.
+func sortOwnerRequests(rows []ownerRequestRow) {
 	rank := func(row ownerRequestRow) int {
 		if row.Older {
 			return 2
@@ -150,13 +173,9 @@ func runOwnerList(args []string) error {
 		}
 		return 1
 	}
-	slices.SortStableFunc(result.Requests, func(a, b ownerRequestRow) int {
+	slices.SortStableFunc(rows, func(a, b ownerRequestRow) int {
 		return cmp.Or(cmp.Compare(rank(a), rank(b)), a.Since.Compare(b.Since), cmp.Compare(a.ID, b.ID))
 	})
-	if common.JSON {
-		return writeJSON(os.Stdout, result)
-	}
-	return writeStdout("%s", ownerRequestsText(result))
 }
 
 func ownerRequestsText(result ownerRequestsResult) string {
