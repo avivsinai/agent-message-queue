@@ -3,8 +3,8 @@
 `amq-remote` attaches to a harness session that is already running. Run
 `inspect` on the target and use only the operations and evidence it
 advertises. A declared harness does not imply `submit` or `cancel`. It is a
-separate binary on purpose: `amq` itself gains no socket. Design invariants live in
-[the remote-control ADR](../../docs/adr-remote-control.md). Pinned harness
+separate binary on purpose: `amq` itself gains no network listener. Design
+invariants live in [the remote-control ADR](../../docs/adr-remote-control.md). Pinned harness
 seams live in [the compatibility manifest](../../docs/remote-compat.md). This
 page is the operator reference for the binary.
 

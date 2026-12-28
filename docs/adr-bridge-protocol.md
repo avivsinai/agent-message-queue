@@ -19,7 +19,7 @@ inbound SSH, or process supervision into transport.
 ### Companion, not Core
 
 `amq-bridge` is a separate binary, like `amq-keepalive`. The `amq` binary
-does not listen or interpret remote transport URLs. Local apply reuses
+opens no network listener and interprets no remote transport URLs. Local apply reuses
 existing Maildir `publishTmpNoReplace` on a stable transfer filename.
 
 ### Transport
@@ -54,7 +54,7 @@ recovery and file-based exchange. It verifies one complete envelope file
 under `bridge/drop/` and uses the same local apply and receipt rules; it is not a remote drain or a Maildir synchronizer.
 
 Not v1: git, Maildir sync, reverse tunnels, inbound SSH to the initiator, remote drain,
-or transport sockets inside `amq`.
+or network listeners inside `amq`.
 
 #### Link
 
