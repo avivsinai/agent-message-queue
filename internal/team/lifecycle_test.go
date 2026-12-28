@@ -46,7 +46,12 @@ func TestCloseDeclaredRecordKeepsHistoryAndBlocksLaunch(t *testing.T) {
 	}
 	changed = listing.Teams[0]
 
-	want := "session alpha has a declared team record; close it with " + boardcontract.Quote([]string{"amq", "team", "close", "--root", root, "alpha"}) + " or launch into a new session"
+	// CI run 52307524780: the session symlink check prints the canonical root.
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "session alpha has a declared team record; close it with " + boardcontract.Quote([]string{"amq", "team", "close", "--root", canonicalRoot, "alpha"}) + " or launch into a new session"
 	if err := CheckLaunchAllowed(root, "alpha"); err == nil || err.Error() != want {
 		t.Fatalf("open declaration launch refusal = %v, want %q", err, want)
 	}
