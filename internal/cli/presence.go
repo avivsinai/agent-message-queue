@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/inventory"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 )
@@ -232,20 +233,6 @@ func runPresenceList(args []string) error {
 	return nil
 }
 
-// currentHookActivity hides activity from a displaced generation. Records
-// without a source generation have no owner authority to compare and remain
-// compatible with Claude and existing presence records.
-func currentHookActivity(root, handle string, activity *presence.HookActivity) *presence.HookActivity {
-	if activity == nil || activity.SourceGeneration == "" {
-		return activity
-	}
-	live := inspectWakePiBridgeLiveness(root, handle, time.Now())
-	if (live.State != piBridgeLivenessLive && live.State != piBridgeLivenessNotReady && live.State != piBridgeLivenessStale) || live.Generation != activity.SourceGeneration {
-		return nil
-	}
-	return activity
-}
-
 func presenceListItemFromPresence(root string, p presence.Presence, kind string, presenceApplicable bool) presenceListItem {
 	status := p.Status
 	if status == "" {
@@ -261,7 +248,7 @@ func presenceListItemFromPresence(root string, p presence.Presence, kind string,
 		LastSeen:           p.LastSeen,
 		Note:               p.Note,
 		NoteAt:             p.NoteAt,
-		HookActivity:       currentHookActivity(root, p.Handle, p.HookActivity),
+		HookActivity:       inventory.CurrentHookActivity(root, p.Handle, p.HookActivity),
 		Kind:               kind,
 		PresenceApplicable: presenceApplicable,
 	}

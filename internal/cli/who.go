@@ -10,12 +10,15 @@ import (
 func runWho(args []string) error {
 	fs := flag.NewFlagSet("who", flag.ContinueOnError)
 	common := addCommonFlags(fs)
+	all := fs.Bool("all", false, "include signed agent lists from paired link hosts")
 	session := fs.String("session", "", "Show only the named session")
 
-	usage := usageWithFlags(fs, "amq who [--session <name>] [options]",
+	usage := usageWithFlags(fs, "amq who [--session <name>] [--all] [options]",
 		"List sessions and agents in the current project.",
 		"Shows active/stale status and whether activity comes from a verified notifier or recent commands.",
-		"In a session project, duplicated base compatibility mailboxes are labeled mailbox only.")
+		"In a session project, duplicated base compatibility mailboxes are labeled mailbox only.",
+		"With --all, ask paired amq-link hosts for signed lists within five seconds.",
+		"A silent host shows its last signed list with both times, or unknown. The list grants no access.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -27,6 +30,9 @@ func runWho(args []string) error {
 		}
 	}
 	root := resolveRoot(common.Root)
+	if *all {
+		return runWhoAll(root, *session, common.JSON)
+	}
 
 	// Determine base root using the centralized classifier.
 	// Falls back to checking if root itself contains session subdirs.

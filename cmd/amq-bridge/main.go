@@ -62,6 +62,7 @@ func runBridge(args []string) error {
 		return exitError{code: 2}
 	case "help", "-h", "--help":
 		fmt.Println(commandsList())
+		fmt.Println("Use dial link or dial unlink to configure a peer. Use up --link or sync --link to select the link companion.")
 		return nil
 	case "-v", "-V", "--version", "version":
 		fmt.Println(version)

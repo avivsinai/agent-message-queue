@@ -105,7 +105,7 @@ func TestUpIdleRefreshRetriesSettleWithoutAnotherStatusTick(t *testing.T) {
 		return &upWatcher{events: make(chan fsnotify.Event), errors: make(chan error), add: func(string) error { return nil }, close: func() error { return nil }}, nil
 	}
 	t.Cleanup(func() { newUpWatcher = previousWatcher })
-	_, err := watchUpPass(ctx, root, time.Hour, driver, time.Millisecond)
+	_, err := watchUpPass(ctx, root, time.Hour, driver, time.Millisecond, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

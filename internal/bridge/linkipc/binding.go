@@ -283,36 +283,48 @@ type Grant struct {
 }
 
 // OpenRegistry reads the bindings file of this user. A missing file binds
-// nothing. warn receives each later problem once, a file that disappears too.
+// nothing. warn receives each later problem once, including a deletion.
 func OpenRegistry(warn func(error)) (*Registry, error) {
-	r := &Registry{warn: warn, table: &Table{}, grants: map[*Grant]struct{}{}}
-	table, err := readBindings()
-	if errors.Is(err, errMissing) {
-		table, r.last = &Table{}, err.Error()
-	} else if err != nil {
+	r := NewRegistry(nil)
+	if _, err := r.Snapshot(); err != nil {
 		return nil, err
 	}
-	r.replace(table)
+	r.warn = warn
 	return r, nil
+}
+
+// NewRegistry starts with no grants. A long-running service can call
+// Reload even if the initial file is unreadable.
+func NewRegistry(warn func(error)) *Registry {
+	// Absence on the first read is normal. A later loss is a change.
+	return &Registry{warn: warn, last: bindingsError(errMissing).Error(), table: &Table{}, grants: map[*Grant]struct{}{}}
 }
 
 // errMalformed marks a trusted file with invalid content. The last good
 // bindings stay in force for it. Any other failure binds nothing.
 var errMalformed = errors.New("malformed")
 
-var errMissing = errors.New(bindingsName + " is missing in the link directory")
+var errMissing = errors.New("file is missing")
+
+func bindingsError(err error) error {
+	dir, dirErr := Dir()
+	if dirErr != nil {
+		return fmt.Errorf("%s: %w", bindingsName, err)
+	}
+	return fmt.Errorf("%s: %w", filepath.Join(dir, bindingsName), err)
+}
 
 func readBindings() (*Table, error) {
 	data, err := ReadPrivate(bindingsName, maxBindings)
 	if err != nil {
-		return nil, fmt.Errorf("link bindings: %w", err)
+		return nil, bindingsError(err)
 	}
 	if data == nil {
-		return nil, fmt.Errorf("link bindings: %w", errMissing)
+		return nil, bindingsError(errMissing)
 	}
 	table, err := ParseBindings(data)
 	if err != nil {
-		return nil, fmt.Errorf("link bindings: %w: %w", errMalformed, err)
+		return nil, bindingsError(fmt.Errorf("%w: %w", errMalformed, err))
 	}
 	return table, nil
 }
@@ -320,6 +332,12 @@ func readBindings() (*Table, error) {
 // Reload publishes the current file. It keeps the last good bindings for a
 // malformed file and drops all of them for one that is missing or untrusted.
 func (r *Registry) Reload() {
+	_, _ = r.Snapshot()
+}
+
+// Snapshot reloads the registry and returns the table now in force and
+// the read error, if any. A refused edit can leave a usable table.
+func (r *Registry) Snapshot() (*Table, error) {
 	r.loading.Lock()
 	defer r.loading.Unlock()
 	table, err := readBindings()
@@ -334,11 +352,15 @@ func (r *Registry) Reload() {
 	}
 	if err != nil {
 		if errors.Is(err, errMalformed) {
-			return
+			return r.Table(), err
 		}
 		table = &Table{}
+		if errors.Is(err, errMissing) {
+			err = nil // no bindings configured
+		}
 	}
 	r.replace(table)
+	return table, err
 }
 
 func (r *Registry) replace(table *Table) {

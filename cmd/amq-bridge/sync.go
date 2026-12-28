@@ -1,17 +1,16 @@
 package main
 
 import (
-	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"io"
 	"os"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -22,8 +21,9 @@ func runSync(args []string) error {
 	peerName := fs.String("peer", "", "peer host")
 	all := fs.Bool("all", false, "sync every pinned peer")
 	stdio := fs.Bool("stdio", false, "use stdin/stdout as the pipe")
+	useLink := fs.Bool("link", false, "open one exchange through the paired link companion")
 	dial := fs.Bool("dial", false, "dial the configured transport command")
-	timeout := fs.Duration("timeout", 0, "dial exchange timeout override (default: configured value)")
+	timeout := fs.Duration("timeout", 0, "exchange timeout for --dial (configured value) or --link (1m)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -32,6 +32,12 @@ func runSync(args []string) error {
 	}
 	if strings.TrimSpace(*root) == "" {
 		return fmt.Errorf("bridge root is required")
+	}
+	if *useLink {
+		if *dial || *stdio {
+			return usageError("--link cannot be used with --dial or --stdio")
+		}
+		return syncLink(*root, *peerName, *all, *timeout)
 	}
 	lease, err := zapgate.AcquireWriterLease(*root)
 	if err != nil {
@@ -46,7 +52,7 @@ func runSync(args []string) error {
 		return usageError("--peer or --all is required")
 	}
 	if *stdio == *dial {
-		return usageError("sync needs exactly one of --stdio or --dial")
+		return usageError("sync needs exactly one of --stdio, --dial or --link")
 	}
 	if *all {
 		peers, err := xferv3.ListPeers(*root)
@@ -73,7 +79,7 @@ func runSync(args []string) error {
 	if *dial {
 		cfg, err := bridge.LoadDialConfig(*root, *peerName)
 		if errors.Is(err, bridge.ErrDialNotConfigured) {
-			return commandError{code: 3, err: err}
+			return commandError{code: 3, err: fmt.Errorf("%w for %s; use amq-bridge dial set --help to configure the command", err, *peerName)}
 		}
 		if err != nil {
 			return err
@@ -157,12 +163,7 @@ func syncStdio(root, peerName string, initiator bool, in io.Reader, out io.Write
 		io.Reader
 		io.Writer
 	}{in, out}
-	var sess *xferv3.Session
-	if initiator {
-		sess, err = xferv3.Dial(rw, state.Static, state.Snap.X25519, rand.Reader)
-	} else {
-		sess, err = xferv3.Accept(rw, state.Static, state.Snap.X25519, rand.Reader)
-	}
+	sess, err := state.Handshake(rw, initiator)
 	if err != nil {
 		return err
 	}
@@ -178,14 +179,6 @@ func requirePairing(root string, host xferv3.Host) error {
 }
 
 func loadHostState(root, peerName string) (xferv3.HostState, error) {
-	hostID, err := bridge.LoadHostID(root)
-	if err != nil {
-		return xferv3.HostState{}, err
-	}
-	local, err := xferv3.ParseHost(hostID)
-	if err != nil {
-		return xferv3.HostState{}, err
-	}
 	peerHost, err := xferv3.ParseHost(peerName)
 	if err != nil {
 		return xferv3.HostState{}, err
@@ -194,25 +187,5 @@ func loadHostState(root, peerName string) (xferv3.HostState, error) {
 	if err != nil {
 		return xferv3.HostState{}, err
 	}
-	key, err := bridge.LoadIdentity(root)
-	if err != nil {
-		return xferv3.HostState{}, err
-	}
-	static, err := xferv3.StaticFromSeed(key.Private.Seed())
-	if err != nil {
-		return xferv3.HostState{}, err
-	}
-	return xferv3.HostState{
-		Root:     root,
-		Local:    local,
-		LocalKey: key.Private,
-		Static:   static,
-		Snap: xferv3.Snapshot{
-			Local:   local,
-			Peer:    pairing.Host,
-			PeerKey: pairing.SigningKey,
-			AllowIn: pairing.AllowIn,
-			X25519:  pairing.X25519,
-		},
-	}, nil
+	return xferv3.StateForPairing(root, pairing)
 }

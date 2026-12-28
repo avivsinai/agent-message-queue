@@ -1386,13 +1386,17 @@ Use "amq session <subcommand> --help" for details.
 ```text
 $ amq who --help
 Usage:
-  amq who [--session <name>] [options]
+  amq who [--session <name>] [--all] [options]
 
 List sessions and agents in the current project.
 Shows active/stale status and whether activity comes from a verified notifier or recent commands.
 In a session project, duplicated base compatibility mailboxes are labeled mailbox only.
+With --all, ask paired amq-link hosts for signed lists within five seconds.
+A silent host shows its last signed list with both times, or unknown. The list grants no access.
 
 Options:
+  -all
+        include signed agent lists from paired link hosts
   -json
         Emit JSON output
   -me string
