@@ -695,6 +695,11 @@ The Inbox is what waits on the owner, by one rule:
    bead with a human assignee, or work whose blocker needs a human;
 3. a seat whose terminal holds a prompt marker past `dialog_wait`.
 
+`amq owner list [--json]` lists the first kind from a terminal, without the
+board: the same decision facts and order, requests older than the window
+marked `older`, and every root or file it could not read. A dismissal on the
+board does not hide a request there.
+
 The text header, the Flow strip, the pane's `waiting_total` and the
 Requests headline all count these items. Items are listed blocking first,
 then oldest first. The live browser tab shows the same count and updates it

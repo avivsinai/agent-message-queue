@@ -1,0 +1,284 @@
+package cli
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+// One project, written with the production writers, read by amq owner list
+// and by the board's inbox: both show the same requests, with the same facts,
+// in the same order.
+func TestOwnerListMatchesTheBoard(t *testing.T) {
+	clearOwnerListEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	payments, ops := filepath.Join(base, "payments"), filepath.Join(base, "ops")
+	configureSendTestRoot(t, base)
+	for _, root := range []string{payments, ops} {
+		ensureSendSessionAgent(t, root, "builder")
+		ensureSendSessionAgent(t, root, "user")
+	}
+	answer := func(root, id string) {
+		runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "builder", "--kind", "answer", "--refs", id, "--body", "Keep it.", "--json")
+	}
+	old := time.Now().UTC().Add(-20 * 24 * time.Hour)
+	// An open request older than the window stays listed, once, as older.
+	writeOwnerListQuestion(t, payments, "Old question nobody answered", old)
+	// An old request answered after the window began is closed: the window
+	// limits the reduction only, so every file is read.
+	answer(payments, writeOwnerListQuestion(t, payments, "Old question answered late", old.Add(time.Minute)))
+	// A permission-learning question shows only the options the owner may
+	// pick here; the others are answered on the phone.
+	publishOwnerListPermission(t, payments)
+	// The owner's answer from another session closes the question: the
+	// project is reduced once, not each root on its own.
+	asked := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "question", "--subject", "Question answered from ops", "--body", "Pick one.", "--json")
+	answer(ops, asked["id"].(string))
+	decision := `{"decision":{"options":[{"label":"Keep"},{"label":"Drop"}],"recommended":"Keep","blocking":true,"door":"two-way","why":"The old table still serves reads."}}`
+	runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "question", "--subject", "Keep the old retry table or drop it?", "--body", "Pick one.", "--follow-up", "1h", "--context", decision, "--json")
+	model := ownerListBoardModel(t, base, []thread.ScanRoot{{Root: base}, {Session: "ops", Root: ops}, {Session: "payments", Root: payments}})
+	// A session that cannot be read is reported, and the others still count.
+	breakOwnerListSession(t, filepath.Join(base, "broken"))
+
+	result := runOwnerListJSON(t, base)
+	var boardFacts, cliFacts []string
+	for _, item := range model.Inbox.Items {
+		boardFacts = append(boardFacts, ownerListBoardFact(item, false))
+	}
+	if model.Inbox.Older != nil {
+		for _, item := range model.Inbox.Older.Owner {
+			boardFacts = append(boardFacts, ownerListBoardFact(item, true))
+		}
+	}
+	var subjects []string
+	for _, row := range result.Requests {
+		cliFacts = append(cliFacts, ownerListCLIFact(row))
+		subjects = append(subjects, row.Subject)
+	}
+	if !slices.Equal(cliFacts, boardFacts) {
+		t.Fatalf("amq owner list and the board differ:\ncli:\n%s\nboard:\n%s", strings.Join(cliFacts, "\n"), strings.Join(boardFacts, "\n"))
+	}
+	want := []string{"Keep the old retry table or drop it?", "Permission learning: other", "Old question nobody answered"}
+	if !slices.Equal(subjects, want) {
+		t.Fatalf("requests = %q, want %q (blocking first, then oldest, older last)", subjects, want)
+	}
+	first, permission := result.Requests[0], result.Requests[1]
+	if !first.Blocking || first.ReplyBy == "" || first.Recommended != "Keep" || len(first.Options) != 2 || first.Older {
+		t.Fatalf("blocking question = %+v", first)
+	}
+	if len(permission.Options) == 0 || slices.ContainsFunc(permission.Options, func(o format.DecisionOption) bool { return o.Label == permlearn.RememberOnlyDecisionLabel() }) {
+		t.Fatalf("permission options = %+v, want the phone-only option hidden", permission.Options)
+	}
+	if !result.Requests[2].Older || result.Open != 3 || result.Blocking != 1 || result.Older != 1 {
+		t.Fatalf("counts open=%d blocking=%d older=%d, older row %+v", result.Open, result.Blocking, result.Older, result.Requests[2])
+	}
+	if rootID, err := resolveTreeIdentityToken(payments); err == nil && first.RootID != rootID {
+		t.Fatalf("root_id = %q, want amq env's %q", first.RootID, rootID)
+	}
+	cov := result.Coverage
+	if result.Schema != ownerRequestsSchema || cov.Roots != 4 || cov.Read != 3 || cov.Complete || len(cov.Failed) != 1 || cov.Failed[0].Session != "broken" {
+		t.Fatalf("schema %q coverage = %+v", result.Schema, cov)
+	}
+	text, _ := captureOutput(t, func() error { return runOwner([]string{"list", "--root", base}) })
+	for _, line := range []string{"3 requests wait on you (1 blocking, 1 older). Coverage: 3 of 4 roots read, incomplete.", "    A) Keep (recommended)", "  Not read: broken: "} {
+		if !strings.Contains(text, line) {
+			t.Fatalf("text lacks %q:\n%s", line, text)
+		}
+	}
+}
+
+// With nothing listed, a root that could not be read still makes the
+// coverage incomplete: zero is not proof that nothing waits.
+func TestOwnerListReportsAnUnreadRootWithNoRequest(t *testing.T) {
+	clearOwnerListEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	configureSendTestRoot(t, base)
+	breakOwnerListSession(t, filepath.Join(base, "broken"))
+	result := runOwnerListJSON(t, base)
+	if result.Open != 0 || result.Coverage.Complete || result.Coverage.Roots != 2 || result.Coverage.Read != 1 {
+		t.Fatalf("result = %+v", result)
+	}
+	text, _ := captureOutput(t, func() error { return runOwner([]string{"list", "--root", base}) })
+	if !strings.Contains(text, "No request waits on you. Coverage: 1 of 2 roots read, incomplete.") || !strings.Contains(text, "Not read: broken: ") {
+		t.Fatalf("text = %q", text)
+	}
+}
+
+func clearOwnerListEnv(t *testing.T) {
+	for _, key := range []string{envRoot, envBaseRoot, envSession, envRootID, envBaseRootID, envMe} {
+		setOptionalEnv(t, key, "", false)
+	}
+}
+
+func runOwnerListJSON(t *testing.T, base string) ownerRequestsResult {
+	t.Helper()
+	stdout, stderr := captureOutput(t, func() error { return runOwner([]string{"list", "--json", "--root", base}) })
+	var result ownerRequestsResult
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("unmarshal: %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
+	}
+	return result
+}
+
+// writeOwnerListQuestion delivers a question from builder to user created at
+// created, as amq send writes it: the inbox copy, then the outbox copy.
+func writeOwnerListQuestion(t *testing.T, root, subject string, created time.Time) string {
+	t.Helper()
+	id, err := format.NewMessageID(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := format.Message{Header: format.Header{
+		Schema: format.CurrentSchema, ID: id, From: "builder", To: []string{"user"}, Thread: "p2p/builder__user",
+		Subject: subject, Created: created.Format(time.RFC3339Nano), Kind: format.KindQuestion, Priority: format.PriorityNormal,
+	}, Body: "Pick one.\n"}.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery := openDeliveryRootForCLITest(t, root)
+	if _, err := fsq.DeliverToInbox(delivery, "user", id+".md", data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := delivery.WriteFileAtomic(fsq.MailboxRootRelativePath("builder", fsq.MailboxOutboxSent), id+".md", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func publishOwnerListPermission(t *testing.T, root string) {
+	t.Helper()
+	now := time.Now().UTC()
+	event, err := permlearn.ParseAtRoot([]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Bash","cwd":"/work/project","tool_input":{"command":"go test"}}`), now, "/work/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery := openDeliveryRootForCLITest(t, root)
+	if _, err := permlearn.RecordEvent(delivery, event); err != nil {
+		t.Fatal(err)
+	}
+	if err := permlearn.Publish(delivery, "builder", event, now, filepath.Join(t.TempDir(), "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// breakOwnerListSession makes a session whose inbox cannot be listed: its
+// folder is a file.
+func breakOwnerListSession(t *testing.T, root string) {
+	t.Helper()
+	ensureSendSessionAgent(t, root, "builder")
+	inbox := fsq.AgentInboxNew(root, "builder")
+	if err := os.RemoveAll(inbox); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inbox, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ownerListBoardModel commits the messages under roots to a board store, one
+// message per id with one copy per session that holds it, and projects the
+// board.
+func ownerListBoardModel(t *testing.T, base string, roots []thread.ScanRoot) board.Model {
+	t.Helper()
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.ReadView(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	acquisition := board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Dir: store.BaseRoot, Now: now, Config: board.DefaultConfig()}}
+	scan, err := thread.CollectAll(roots, time.Time{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootOf := map[string]string{}
+	for _, root := range roots {
+		rootOf[root.Session] = root.Root
+	}
+	for _, entry := range scan.Entries {
+		var copies []board.MessageCopy
+		for _, occurrence := range entry.Occurrences {
+			at := slices.IndexFunc(copies, func(c board.MessageCopy) bool { return c.Session == occurrence.Session })
+			if at < 0 {
+				copies = append(copies, board.MessageCopy{Root: rootOf[occurrence.Session], Session: occurrence.Session})
+				at = len(copies) - 1
+			}
+			if !slices.Contains(copies[at].Agents, occurrence.Agent) {
+				copies[at].Agents = append(copies[at].Agents, occurrence.Agent)
+			}
+		}
+		evidence, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(evidence)
+		message := board.MessageFromEntry(store.BaseRoot, copies[0].Root, copies[0].Session, entry, hex.EncodeToString(digest[:]))
+		message.Copies = copies
+		acquisition.Evidence = append(acquisition.Evidence, evidence)
+		acquisition.Messages = append(acquisition.Messages, message)
+	}
+	if _, err := store.CommitState(t.Context(), acquisition); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.ReadView(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state.Project(board.DefaultConfig(), now, "test")
+}
+
+func ownerListBoardFact(item board.OwnerItem, older bool) string {
+	replyBy := ""
+	if item.ReplyBy != nil {
+		replyBy = item.ReplyBy.UTC().Format(time.RFC3339)
+	}
+	var labels []string
+	for _, option := range item.Options {
+		labels = append(labels, option.Label)
+	}
+	notValid := ""
+	if strings.HasPrefix(item.NoAnswer, "Its decision block is not valid") {
+		notValid = item.NoAnswer
+	}
+	return ownerListFact(item.Title, item.Kind, item.From, item.Since, replyBy, item.Blocking, item.Door, labels, item.Recommended, notValid, older)
+}
+
+func ownerListCLIFact(row ownerRequestRow) string {
+	var labels []string
+	for _, option := range row.Options {
+		labels = append(labels, option.Label)
+	}
+	notValid := ""
+	if row.NotValid != "" {
+		notValid = format.DecisionNotValidSentence(format.DecisionKey, row.NotValid)
+	}
+	return ownerListFact(row.Subject, row.Kind, row.From.Handle+" in "+row.From.Session, row.Since, row.ReplyBy, row.Blocking, row.Door, labels, row.Recommended, notValid, row.Older)
+}
+
+func ownerListFact(subject, kind, from string, since time.Time, replyBy string, blocking bool, door string, options []string, recommended, notValid string, older bool) string {
+	return fmt.Sprintf("%s | %s | from %s | since %s | reply by %s | blocking %t | door %s | options %s | recommended %s | not valid %s | older %t",
+		subject, kind, from, since.UTC().Format(time.RFC3339Nano), replyBy, blocking, door, strings.Join(options, "/"), recommended, notValid, older)
+}
