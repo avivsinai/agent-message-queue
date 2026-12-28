@@ -6,10 +6,12 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -44,6 +46,9 @@ type outgoingMessage struct {
 	context    map[string]any
 	body       string
 	pictures   []picture.Picture
+	// decisionOpener is the exact decision question a direct owner answer
+	// must revalidate under the source-root obligation lock.
+	decisionOpener *format.Header
 
 	// sourceSession is the sender's session, empty at a base root. It decides
 	// whether reply_to names handle@session or the bare handle.
@@ -254,18 +259,149 @@ func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 		err := deliverWithOwnerReferenceLock(m, func(outgoingMessage) error { return send() })
 		return out, err
 	}
-	err := withOwnerSendEvidenceLocks(m, send)
-	if err == nil && out.OutboxWritten {
-		if aliasErr := allocateOutgoingDisplayAlias(m, out.ID); aliasErr != nil && !displayid.Deferred(aliasErr) {
-			_ = writeStderr("warning: display alias deferred for %s: %v\n", out.ID, aliasErr)
+	deliver := func() error {
+		err := withOwnerSendEvidenceLocks(m, send)
+		if err == nil && out.OutboxWritten {
+			if aliasErr := allocateOutgoingDisplayAlias(m, out.ID); aliasErr != nil && !displayid.Deferred(aliasErr) {
+				_ = writeStderr("warning: display alias deferred for %s: %v\n", out.ID, aliasErr)
+			}
+		}
+		return err
+	}
+	if m.decisionOpener != nil {
+		err := thread.WithObligationReplyLock(m.sourceFS, m.decisionOpener.ID, func() error {
+			if err := revalidateDecisionAnswer(m); err != nil {
+				return err
+			}
+			return deliver()
+		})
+		return out, err
+	}
+	return out, deliver()
+}
+
+type ownerDecisionClosedError struct{ openerID string }
+
+func (e *ownerDecisionClosedError) Error() string {
+	return fmt.Sprintf("decision question %s was already answered", e.openerID)
+}
+
+// revalidateDecisionAnswer compares the opener and route under the same lock
+// the phone answer uses. Closed is a typed refusal; every other discrepancy
+// leaves the outcome unverified and refuses before delivery.
+func revalidateDecisionAnswer(m outgoingMessage) error {
+	scanRoot := threadOpenScanRoot(m.sourceRoot)
+	scan, reduced, err := thread.ScanObligations([]thread.ScanRoot{scanRoot}, time.Time{}, func(_ string, readErr error) error { return readErr })
+	if err != nil {
+		return fmt.Errorf("could not revalidate decision question %s: %w", m.decisionOpener.ID, err)
+	}
+	if decisionReductionUncertain(scan, reduced, scanRoot.Session, m.decisionOpener, m.me) {
+		return fmt.Errorf("could not revalidate decision question %s: ambiguous obligation reduction", m.decisionOpener.ID)
+	}
+	requesterSession := m.targetSession
+	if m.targetProject == "" && requesterSession == "" {
+		requesterSession = scanRoot.Session
+	}
+	expectedOwner := thread.Participant{Session: scanRoot.Session, Handle: m.me}
+	expectedRequester := thread.Participant{Project: m.targetProject, Session: requesterSession, Handle: m.recipients[0]}
+	var obligation *thread.Obligation
+	for _, current := range reduced.Obligations {
+		if current.Opener == nil || current.Opener.ID != m.decisionOpener.ID || current.Owner != expectedOwner || current.Requester != expectedRequester {
+			continue
+		}
+		if obligation != nil {
+			return fmt.Errorf("could not revalidate decision question %s: duplicate obligations", m.decisionOpener.ID)
+		}
+		obligation = current
+	}
+	if obligation == nil {
+		return fmt.Errorf("could not revalidate decision question %s: no obligation", m.decisionOpener.ID)
+	}
+	got := *obligation.Opener
+	got.Occurrences = nil
+	want := thread.EntryFromHeader(*m.decisionOpener)
+	if !reflect.DeepEqual(got, want) {
+		return fmt.Errorf("could not revalidate decision question %s: opener or route changed", m.decisionOpener.ID)
+	}
+	if !obligation.Open() {
+		return UsageError("%w", &ownerDecisionClosedError{openerID: m.decisionOpener.ID})
+	}
+	return nil
+}
+
+// decisionReductionUncertain ignores diagnostics confined to unrelated
+// threads. A diagnostic with no readable lineage, or one whose lineage can
+// reach the selected opener, refuses: its effect on this answer is unknowable.
+func decisionReductionUncertain(scan thread.ScanResult, reduced *thread.Reduction, session string, opener *format.Header, owner string) bool {
+	openerTime := thread.EntryFromHeader(*opener).RawTime
+	entriesByID := make(map[string]thread.Entry, len(scan.Entries))
+	entriesByPath := make(map[string]thread.Entry, len(scan.Entries))
+	for _, entry := range scan.Entries {
+		entriesByID[entry.ID] = entry
+		for _, occurrence := range entry.Occurrences {
+			entriesByPath[occurrence.Path] = entry
 		}
 	}
-	return out, err
+	var couldAffect func(thread.Entry, map[string]bool) bool
+	couldAffect = func(entry thread.Entry, seen map[string]bool) bool {
+		if entry.Thread == opener.Thread {
+			return true
+		}
+		if len(entry.Refs) == 0 {
+			return false
+		}
+		parentID := entry.Refs[len(entry.Refs)-1]
+		if parentID == opener.ID {
+			return true
+		}
+		if seen[parentID] {
+			return true
+		}
+		seen[parentID] = true
+		parent, ok := entriesByID[parentID]
+		if ok {
+			// Always follow known ancestry: an older intermediate record may
+			// still reach the selected opener when message clocks are skewed.
+			return couldAffect(parent, seen)
+		}
+		// Ignore only a missing lineage boundary with a valid timestamp older
+		// than the opener. RawTime's zero value means an invalid timestamp and
+		// must remain uncertain; missing lineage never gains an inferred age.
+		return entry.RawTime.IsZero() || openerTime.IsZero() || !entry.RawTime.Before(openerTime)
+	}
+	for _, skipped := range reduced.Skipped {
+		entry, ok := entriesByPath[skipped.Path]
+		if !ok || couldAffect(entry, map[string]bool{entry.ID: true}) {
+			return true
+		}
+	}
+	keySession := session
+	if keySession == "" {
+		keySession = "."
+	}
+	selectedKey := keySession + "/" + opener.ID + "/" + owner
+	for _, ambiguous := range reduced.Ambiguous {
+		entry, ok := entriesByID[ambiguous.ID]
+		if slices.Contains(ambiguous.Candidates, selectedKey) || !ok || couldAffect(entry, map[string]bool{entry.ID: true}) {
+			return true
+		}
+	}
+	for _, unresolved := range reduced.Unresolved {
+		entry, ok := entriesByID[unresolved.ID]
+		if unresolved.MissingRef == opener.ID || !ok || couldAffect(entry, map[string]bool{entry.ID: true}) {
+			return true
+		}
+	}
+	return false
 }
 
 func reportOutgoing(m outgoingMessage, o outgoingOutcome, err error) error {
 	if err != nil {
 		if m.json && !m.silent {
+			var closed *ownerDecisionClosedError
+			if errors.As(err, &closed) {
+				return joinOutcomeErr(err, printOwnerDecisionClosed(m))
+			}
 			return joinOutcomeErr(err, printIndeterminateDelivery(m, o, err))
 		}
 		return err
@@ -518,6 +654,18 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 	}
 	o.ClockErr = joinOutcomeErr(followUpErr, newsErr)
 	return o, resultErr
+}
+
+func printOwnerDecisionClosed(m outgoingMessage) error {
+	out := outgoingJSONResult(m, "")
+	out["source_root"] = m.sourceRoot
+	out["refusal"] = map[string]any{
+		"code":  boardcontract.OwnerDecisionClosedCode,
+		"stage": boardcontract.OwnerDecisionPrewriteStage,
+	}
+	out["outbox"] = map[string]any{"written": false}
+	out["delivery"] = map[string]any{"delivered": []string{}, "pending": []string{}}
+	return writeJSON(os.Stdout, out)
 }
 
 // printIndeterminateDelivery reports inbox state after a delivery error.

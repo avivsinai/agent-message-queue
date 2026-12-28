@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
@@ -429,6 +430,11 @@ func deliverOwnerMessages(ctx context.Context, dir string, deliveries []ownerMes
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerTimeout)
 	defer cancel()
 	raw, err := runners[0].WithInput(strings.NewReader(delivery.body)).Run(sendCtx, dir, delivery.argv)
+	if err != nil {
+		if result, ok := prewriteClosedDecision(raw, delivery); ok {
+			return result
+		}
+	}
 	var report struct {
 		ID, Thread string
 		To         []string
@@ -487,6 +493,42 @@ func deliverOwnerMessages(ctx context.Context, dir string, deliveries []ownerMes
 		result.Reason = "not delivered to " + strings.Join(failedNotices, ", ")
 	}
 	return result
+}
+
+func prewriteClosedDecision(raw []byte, delivery ownerMessage) (board.AnswerResult, bool) {
+	var report struct {
+		ID         string   `json:"id"`
+		To         []string `json:"to"`
+		Thread     string   `json:"thread"`
+		InReplyTo  string   `json:"in_reply_to"`
+		SourceRoot string   `json:"source_root"`
+		Refusal    *struct {
+			Code  string `json:"code"`
+			Stage string `json:"stage"`
+		} `json:"refusal"`
+		Outbox *struct {
+			Written bool `json:"written"`
+		} `json:"outbox"`
+		Delivery *struct {
+			Delivered     []string `json:"delivered"`
+			Pending       []string `json:"pending"`
+			Indeterminate string   `json:"indeterminate"`
+		} `json:"delivery"`
+	}
+	closed := len(delivery.argv) >= 2 && delivery.argv[0] == "amq" && delivery.argv[1] == "reply" &&
+		!delivery.question.IsReview() && json.Unmarshal(raw, &report) == nil && report.ID == "" &&
+		report.Thread == delivery.thread && report.InReplyTo == delivery.opener &&
+		report.SourceRoot == delivery.root &&
+		slices.Equal(report.To, []string{delivery.recipient}) &&
+		report.Refusal != nil && report.Refusal.Code == boardcontract.OwnerDecisionClosedCode &&
+		report.Refusal.Stage == boardcontract.OwnerDecisionPrewriteStage &&
+		report.Outbox != nil && !report.Outbox.Written &&
+		report.Delivery != nil && len(report.Delivery.Delivered) == 0 &&
+		len(report.Delivery.Pending) == 0 && report.Delivery.Indeterminate == ""
+	if !closed {
+		return board.AnswerResult{}, false
+	}
+	return board.AnswerResult{Reason: "this question was already answered", Outcome: "closed"}, true
 }
 
 // The browser selects an action and, for withdrawal or change, a published item. The
