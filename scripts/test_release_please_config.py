@@ -8,7 +8,7 @@ import pathlib
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-APP_PIN = "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
+APP_PIN = "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e"
 
 
 def test_release_please_config() -> None:
