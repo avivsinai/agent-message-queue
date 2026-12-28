@@ -88,6 +88,7 @@ type setupState struct {
 	root                link.Root
 	fresh               bool
 	unpaired, needsAck  bool
+	owed                bool
 	anchor              string
 	host, line          string
 	visible, recipients string
@@ -99,10 +100,9 @@ type setupLocal struct {
 	transport string
 }
 
-// A completed pairing fixes the public host name. An interrupted setup
-// may propose its previous name again without replacing either key.
+// Both a pairing and a queued transfer bind the public host name.
 func (l setupLocal) canNameHost() bool {
-	return l.host == "" || l.unpaired && l.line != "" && l.transport != ""
+	return l.host == "" || l.unpaired && !l.owed && l.line != "" && l.transport != ""
 }
 
 // Rebuild a renamed offer from the approved public values. Reading new
@@ -151,7 +151,7 @@ func setupPath(raw string) (string, error) {
 }
 
 func checkSetupDirs(root string) error {
-	for _, rel := range []string{".", "meta", "agents", "bridge", "bridge/trusted", "bridge/peers", "bridge/pairing"} {
+	for _, rel := range []string{".", "meta", "agents", "bridge", "bridge/trusted", "bridge/peers", "bridge/pairing", "bridge/tx"} {
 		path := filepath.Join(root, rel)
 		st, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -251,6 +251,15 @@ func inspectSetupState(path string) (setupState, error) {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return l, err
 		}
+		if l.unpaired {
+			l.owed, err = xferv3.HasPendingTransfers(path)
+			if err != nil {
+				return l, fmt.Errorf("check outgoing mail before setup: %w", err)
+			}
+			if l.owed && l.host == "" {
+				return l, errors.New("outgoing mail is waiting; restore the original bridge/host-id before setup")
+			}
+		}
 		if _, err := os.Lstat(bridge.IdentityPath(path)); err == nil {
 			_, _, _, line, err := localPairingLine(path)
 			if err != nil {
@@ -273,13 +282,19 @@ func inspectSetupState(path string) (setupState, error) {
 			if b.Root != path {
 				continue
 			}
-			if l.line == "" {
-				return l, errors.New("this linked queue lost its bridge identity; restore it before pairing")
-			}
-			// An old binding without either half of a pairing is not a
-			// new queue. Preserve its host name and missing-ledger guard.
-			if l.unpaired {
-				return l, fmt.Errorf("binding for %s has no pairing; restore the pairing or unlink it before setup", b.Host)
+			if l.line == "" || l.unpaired {
+				host, err := xferv3.ParseHost(b.Host)
+				if err != nil {
+					return l, err
+				}
+				unlink := fmt.Sprintf("amq-bridge dial unlink --root %s --peer %s", shellQuoteDialArg(path), host)
+				if l.line == "" {
+					if l.fresh && readErr == nil {
+						return l, fmt.Errorf("this linked queue lost its bridge identity; restore the queue or move the empty directory aside, then run %s", unlink)
+					}
+					return l, fmt.Errorf("this linked queue lost its bridge identity; restore it or start over with %s", unlink)
+				}
+				return l, fmt.Errorf("binding for %s has no pairing; restore the pairing or run %s before setup", host, unlink)
 			}
 			if service != linkipc.Mail {
 				continue

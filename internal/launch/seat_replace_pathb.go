@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,55 @@ func (b *TmuxBackend) paneInspection(ctx context.Context, pane string) (tmuxSeat
 		return v, err
 	}
 	return parseTmuxPaneInspectionLine(strings.TrimSuffix(out, "\n"), pane)
+}
+
+// recordedServerEnded reports proof that the tmux server in the binding does not
+// answer and ended. A pane does not outlive its server.
+func (b *TmuxBackend) recordedServerEnded(ctx context.Context, binding BindingRecord) bool {
+	ctx, cancel := context.WithTimeout(ctx, backendCommandTimeout)
+	defer cancel()
+	out, err := b.run(ctx, b.args("list-panes", "-a", "-F", tmuxFormat("pid", "start_time", "pane_id"))...)
+	gone, err := b.ownedPanesGone(binding, out, err)
+	return err == nil && gone && tmuxServerEnded(binding)
+}
+
+// recordedPane reads a pane of the tmux server in the binding. Pane numbers
+// restart with each server, so after the end of that server the same number is
+// the pane of someone else.
+func (b *TmuxBackend) recordedPane(ctx context.Context, binding BindingRecord, pane string) (tmuxSeatView, error) {
+	v, err := b.paneInspection(ctx, pane)
+	if err == nil && (strconv.Itoa(v.serverPID) != parseTmuxEpoch(binding) || v.epoch != tmuxServerStart(binding)) && b.recordedServerEnded(ctx, binding) {
+		return tmuxSeatView{}, fmt.Errorf("pane %s ended with its tmux server", pane)
+	}
+	return v, err
+}
+
+// replacementPane is recordedPane with the session of the binding for a pane
+// that is in that session.
+func (b *TmuxBackend) replacementPane(ctx context.Context, binding BindingRecord, pane string) (tmuxSeatView, error) {
+	v, err := b.recordedPane(ctx, binding, pane)
+	if err != nil {
+		return v, err
+	}
+	return b.inBoundSession(ctx, binding, v), nil
+}
+
+// inBoundSession names the session of the binding in v when the pane is in it.
+// A pane is in each session of a group (tmux new-session -t), and tmux answers
+// for the session that was used last. Commands that let tmux compare the session
+// of a pane need the unchanged view.
+func (b *TmuxBackend) inBoundSession(ctx context.Context, binding BindingRecord, v tmuxSeatView) tmuxSeatView {
+	sessionID, _, err := parseTmuxSessionResource(binding)
+	if err != nil || v.session == sessionID {
+		return v
+	}
+	ctx, cancel := context.WithTimeout(ctx, backendCommandTimeout)
+	defer cancel()
+	out, err := b.run(ctx, b.args("list-panes", "-s", "-t", sessionID, "-F", tmuxFormat("pid", "start_time", "pane_id"))...)
+	if err == nil && slices.Contains(strings.Split(strings.TrimSpace(out), "\n"), strings.Join([]string{strconv.Itoa(v.serverPID), v.epoch, v.pane}, tmuxFieldSeparator)) {
+		v.session = sessionID
+	}
+	return v
 }
 
 func parseTmuxPaneInspectionLine(line, wantPane string) (tmuxSeatView, error) {
@@ -110,10 +160,12 @@ func formatMovedPanes(moved []tmuxSeatView) string {
 
 // inspectServerPanesForIntent positively inspects the bound tmux server
 // during Phase: "intent" recovery. Zero backend effect is established ONLY
-// when validateJoinSession and a server-wide list-panes succeed, every pane
-// parses cleanly for the bound server identity, no pane anywhere on the server
-// matches the replacement nonce or target seat layout, and every pane in the
-// bound session belongs strictly to a surviving baseline sibling.
+// when that server is proved ended, or when a server-wide list-panes succeeds,
+// every pane parses cleanly for the bound server identity, no pane anywhere on
+// the server matches the replacement nonce or target seat layout, and every
+// pane in the bound session belongs strictly to another agent of the team. The
+// session of the team can be gone. tmux lists a pane once for each session of a
+// group; it is one pane, and it is in the bound session when one line says so.
 //
 // The start command of a replacement pane carries the replacement nonce. tmux
 // sets it when it creates the pane and keeps it through every move, so it finds
@@ -128,9 +180,17 @@ func (b *TmuxBackend) inspectServerPanesForIntent(ctx context.Context, binding B
 	if !positiveTmuxNumber(wantEpoch) || !positiveTmuxNumber(wantStarted) {
 		return inv, errOwnedPaneIdentityUnavailable
 	}
+	if b.recordedServerEnded(ctx, binding) {
+		return inv, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, backendCommandTimeout)
 	defer cancel()
-	if err := b.validateJoinSession(ctx, binding, sessionID, sessionName); err != nil {
+	if err := b.checkBindingEpoch(ctx, binding); errors.Is(err, errTmuxServerEpochMismatch) {
+		return inv, otherTmuxServer(binding)
+	} else if err != nil {
+		return inv, fmt.Errorf("cannot verify the tmux server for intent recovery: %w", err)
+	}
+	if _, err := b.hasSession(ctx, sessionName); err != nil {
 		return inv, fmt.Errorf("cannot verify tmux session %s for intent recovery: %w", sessionName, err)
 	}
 	out, err := b.run(ctx, b.args("list-panes", "-a", "-F",
@@ -138,8 +198,11 @@ func (b *TmuxBackend) inspectServerPanesForIntent(ctx context.Context, binding B
 	if err != nil {
 		return inv, fmt.Errorf("cannot read tmux server pane inventory: %w", err)
 	}
-	siblings := baselineSiblingPaneHandles(binding, handle)
-	seenSiblings := make(map[string]bool, len(siblings))
+	type listedPane struct {
+		tmuxSeatView
+		started bool // the start command has the replacement nonce
+	}
+	var panes []listedPane
 	for _, raw := range strings.Split(strings.TrimSpace(out), "\n") {
 		if strings.TrimSpace(raw) == "" {
 			continue
@@ -155,15 +218,26 @@ func (b *TmuxBackend) inspectServerPanesForIntent(ctx context.Context, binding B
 		if strconv.Itoa(v.serverPID) != wantEpoch || v.epoch != wantStarted {
 			return inv, fmt.Errorf("tmux server identity mismatch during intent recovery")
 		}
+		listed := listedPane{v, raw[cut+1:] == "1"}
+		if i := slices.IndexFunc(panes, func(p listedPane) bool { return p.pane == v.pane }); i < 0 {
+			panes = append(panes, listed)
+		} else if v.session == sessionID {
+			panes[i] = listed
+		}
+	}
+	siblings := baselineSiblingPaneHandles(binding, handle)
+	seenSiblings := make(map[string]bool, len(siblings))
+	for _, p := range panes {
+		v := p.tmuxSeatView
 		if sibHandle, isSib := siblings[v.pane]; isSib {
-			if v.session == sessionID && v.handle == sibHandle && v.layout == binding.LaunchNonce {
+			if v.handle == sibHandle && v.layout == binding.LaunchNonce {
 				seenSiblings[v.pane] = true
 				continue
 			}
 			inv.unexpected = append(inv.unexpected, v.pane)
 			continue
 		}
-		if raw[cut+1:] == "1" && (v.handle != handle || v.layout != binding.LaunchNonce || v.generation != seatNonce) {
+		if p.started && (v.handle != handle || v.layout != binding.LaunchNonce || v.generation != seatNonce) {
 			inv.unmarked = append(inv.unmarked, v)
 			continue
 		}
@@ -183,7 +257,7 @@ func (b *TmuxBackend) inspectServerPanesForIntent(ctx context.Context, binding B
 			inv.unexpected = append(inv.unexpected, v.pane)
 			continue
 		}
-		if v.session == sessionID {
+		if v.session == sessionID && (v.handle == "" || v.layout != binding.LaunchNonce) {
 			inv.unexpected = append(inv.unexpected, v.pane)
 		}
 	}
@@ -633,7 +707,7 @@ func finishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend
 	exitedAfterAck := false
 	for {
 		ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
-		pv, pErr := tmuxBackend.paneInspection(ctx, newPaneID)
+		pv, pErr := tmuxBackend.replacementPane(ctx, op.Baseline, newPaneID)
 		if tErr == nil && ticket.LaunchNonce == op.SeatNonce {
 			dead := pErr == nil && pv.dead
 			if pErr != nil {
@@ -749,7 +823,7 @@ func publishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBacken
 	}
 	// Validate pane session ownership, markers, and sibling layout BEFORE writing
 	// ticket metadata, conversation, or binding; preserve journal on any drift.
-	pv, pErr := tmuxBackend.paneInspection(req.Context, newPaneID)
+	pv, pErr := tmuxBackend.replacementPane(req.Context, op.Baseline, newPaneID)
 	if pErr == nil {
 		if pv.session != sessionID {
 			r.refuse("seat_leaf_moved", fmt.Sprintf("replacement pane %s moved outside bound tmux session %s (now in %s)", newPaneID, sessionName, pv.session))
@@ -940,7 +1014,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 			return r
 		}
 		exitedAfterAck := false
-		if pv, pErr := tmuxBackend.paneInspection(req.Context, newPaneID); pErr == nil {
+		if pv, pErr := tmuxBackend.replacementPane(req.Context, op.Baseline, newPaneID); pErr == nil {
 			if pv.session != sessionID {
 				r.refuse("seat_leaf_moved", fmt.Sprintf("published replacement pane %s moved outside bound tmux session %s (now in %s)", newPaneID, sessionName, pv.session))
 				return r
@@ -987,9 +1061,15 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 	newPaneID := ""
 	discoveredFromIntent := false
 	if op.Phase == SeatOpPhaseIntent {
+		held := launchLeaseHeld(req)
 		inv, fErr := tmuxBackend.inspectServerPanesForIntent(req.Context, op.Baseline, sessionID, sessionName, op.Handle, op.SeatNonce)
 		if fErr != nil {
 			r.refuse("seat_replace_unfinished", fErr.Error())
+			return r
+		}
+		if !inv.found && held != "" {
+			// The holder can still be about to open or mark the pane.
+			r.refuse("lease_unavailable", held)
 			return r
 		}
 		if len(inv.unmarked) > 0 {
@@ -1028,7 +1108,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 			} else if req.AbandonFailed {
 				return settleFailedPathBSeat(req, tmuxBackend, journal, "", nil, ticket, hasTicket, SeatSettlementAbandon, r)
 			} else {
-				r.refuse("seat_replace_unfinished", fmt.Sprintf("the replacement pane for %s ended before AMQ marked it; run %s to settle target only (siblings stay untouched)", op.Handle, seatAbandonCommand(req.Session, op.Handle)))
+				r.refuse("seat_replace_unfinished", fmt.Sprintf("the replacement for %s has no pane; run %s to settle target only (siblings stay untouched)", op.Handle, seatAbandonCommand(req.Session, op.Handle)))
 				return r
 			}
 		}
@@ -1067,7 +1147,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 	}
 
 	// Inspect the replacement pane (live, dead retained, or globally absent).
-	pv, pErr := tmuxBackend.paneInspection(req.Context, newPaneID)
+	pv, pErr := tmuxBackend.replacementPane(req.Context, op.Baseline, newPaneID)
 	if pErr == nil && pv.session != sessionID {
 		r.refuse("seat_leaf_moved", fmt.Sprintf("replacement pane %s moved outside bound tmux session %s (now in %s)", newPaneID, sessionName, pv.session))
 		return r
@@ -1184,6 +1264,20 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 		disposition = SeatSettlementAbandon
 	}
 	return settleFailedPathBSeat(req, tmuxBackend, journal, newPaneID, deadView, ticket, hasTicket, disposition, r)
+}
+
+// launchLeaseHeld says what to do while another command holds the launch lease
+// of the session, or its holder cannot be verified. It is empty for a free lease.
+func launchLeaseHeld(req SeatReplaceRequest) string {
+	lease, err := inspectLeaseLocked(req.Root)
+	switch {
+	case err == nil && (lease.State == LeaseStale || lease.State == LeaseMissing):
+		return ""
+	case err == nil && lease.State == LeaseValid:
+		return fmt.Sprintf("another amq command (process %d) holds the launch lease of session %s; wait until it ends, then run this command again", lease.Holder.PID, req.Session)
+	default:
+		return "inspect the current launch lease before retrying"
+	}
 }
 
 func verifyPathBIntentRollbackAdmissible(root *fsq.DeliveryRoot, op *SeatOpIntent) error {

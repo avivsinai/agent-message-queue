@@ -190,6 +190,8 @@ func askChoices(l setupLocal) (setupChoices, error) {
 		if err != nil {
 			return c, err
 		}
+	} else if l.owed {
+		fmt.Printf("Keeping host %s because outgoing mail still uses this name. Deliver that mail before changing the name.\n", c.host)
 	} else {
 		fmt.Printf("Using host %s.\n", c.host)
 	}

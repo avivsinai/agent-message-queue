@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -207,5 +208,87 @@ func TestLinkSetupRechecksRouteAfterLockWait(t *testing.T) {
 	})
 	if pin, err := readPinState(toEast.pin.root, toEast.line.Host); err != nil || pin != nil {
 		t.Fatalf("pin after route change: present=%t, err=%v", pin != nil, err)
+	}
+}
+
+// Review found setup refusals that left a stale link with no usable repair.
+func TestLinkSetupShowsHowToRemoveAStaleLink(t *testing.T) {
+	for _, change := range []string{"recreated queue", "empty directory", "removed pairing"} {
+		t.Run(change, func(t *testing.T) {
+			p, _ := configuredLink(t)
+			if change == "removed pairing" {
+				if err := runPeerRemove([]string{"--root", p.Path, "--host", "east", "--confirm-host", "east"}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Rename(p.Path, filepath.Join(t.TempDir(), "old")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(p.Path, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if change == "recreated queue" {
+					if err := fsq.EnsureAgentDirs(p.Path, "asker"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			_, err := inspectSetupState(p.Path)
+			if err == nil || !strings.Contains(err.Error(), "amq-bridge dial unlink --root "+shellQuoteDialArg(p.Path)+" --peer east") {
+				t.Errorf("setup repair: %v", err)
+			}
+			if change == "empty directory" {
+				if err == nil || !strings.Contains(err.Error(), "move the empty directory") {
+					t.Fatalf("repair omitted the step before unlink: %v", err)
+				}
+				if err := os.Rename(p.Path, filepath.Join(t.TempDir(), "empty")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := runDial([]string{"unlink", "--root", p.Path, "--peer", "east"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := inspectSetupState(p.Path); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// In review setup offered to change the sender while the last removed
+// peer still had a transfer signed under the old host name.
+func TestLinkSetupKeepsHostWhileMailIsOwed(t *testing.T) {
+	p, peer := configuredLink(t)
+	dest, _ := xferv3.ParseDest("east/claude")
+	cfg := bridge.EnqueueConfig{Root: p.Path, SourceHost: "west", SourceHandle: "asker"}
+	if err := putPinned(cfg, dest, testMessage(t, "question", "p2p/asker__claude", "asker", "Ready?")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runDial([]string{"unlink", "--root", p.Path, "--peer", "east"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runPeerRemove([]string{"--root", p.Path, "--host", "east", "--confirm-host", "east"}); err != nil {
+		t.Fatal(err)
+	}
+	canRename := func() bool {
+		t.Helper()
+		state, err := inspectSetupState(p.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return (setupLocal{setupState: state, transport: testTransportID}).canNameHost()
+	}
+	if canRename() {
+		t.Error("setup offered a new host name with an outstanding transfer")
+	}
+	pending, err := xferv3.ListTxMetadataForInspection(p.Path, peer)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending transfer count = %d, err = %v", len(pending), err)
+	}
+	if err := xferv3.Discard(p.Path, peer, pending[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if !canRename() {
+		t.Fatal("settled mail still blocked renaming the unpaired host")
 	}
 }

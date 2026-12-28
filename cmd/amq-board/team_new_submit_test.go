@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -738,7 +739,7 @@ func TestTeamNewScriptedTrustRefusesChangedBinary(t *testing.T) {
 	}
 }
 
-func reserveTeamNewAction(t *testing.T, fixture teamNewCommandFixture, mission string) board.AnswerRequest {
+func reserveTeamNewAction(t *testing.T, fixture teamNewCommandFixture, mission string, edits ...func(*teamCreatePlan)) board.AnswerRequest {
 	t.Helper()
 	defaultsPath, err := teamDefaultsPath()
 	if err != nil {
@@ -757,6 +758,9 @@ func reserveTeamNewAction(t *testing.T, fixture teamNewCommandFixture, mission s
 		t.Fatal(err)
 	}
 	plan.Launcher = "tmux"
+	for _, edit := range edits {
+		edit(&plan)
+	}
 	payload, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal(err)
@@ -996,6 +1000,335 @@ func TestTeamNewActionIDRefusesAnOlderBoardSetup(t *testing.T) {
 	_, err := previewSavedTeamCreate(t.Context(), fixture.store, fixture.env, q.ActionID, fixture.request.Mission, prepare)
 	if err == nil || err.Error() != "This setup was started by an older board. Start it again with amq team new." || prepareCalls != 0 {
 		t.Fatalf("schema-1 resume error = %v, prepare calls = %d", err, prepareCalls)
+	}
+}
+
+// replaceTeamTestFolder moves a folder aside and copies it back, so the same
+// path names a new folder with the same files and the same Git commit.
+func replaceTeamTestFolder(t *testing.T, path string) {
+	t.Helper()
+	moved := path + ".replaced"
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(path, os.DirFS(moved)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A token from an earlier preview named only the repository path, so a new
+// folder at the same path with the same commit was accepted.
+func TestTeamNewTrustTokenRefusesAReplacedRepositoryFolder(t *testing.T) {
+	fixture := newTeamNewCommandFixture(t, "pi", "agy")
+	t.Chdir(t.TempDir())
+	hooks := quietTeamNewHooks(t)
+	var dryRun bytes.Buffer
+	if err := runTeamNewWithHooks(teamNewOptions{dryRun: true, plan: true, repo: "alpha", coders: -1, mission: teamNewDefaultMission}, strings.NewReader(""), &dryRun, fixture.resolve, hooks); err != nil {
+		t.Fatal(err)
+	}
+	var preview teamNewPreview
+	if err := json.Unmarshal(dryRun.Bytes(), &preview); err != nil {
+		t.Fatal(err)
+	}
+	replaceTeamTestFolder(t, fixture.project)
+	submits := 0
+	hooks.submit = func(context.Context, board.Store, board.Env, teamNewPreview, board.AnswerRequest) board.AnswerResult {
+		submits++
+		return board.AnswerResult{}
+	}
+	err := runTeamNewWithHooks(teamNewOptions{yes: true, trust: preview.TrustToken, repo: "alpha", coders: -1, mission: teamNewDefaultMission}, strings.NewReader(""), &bytes.Buffer{}, fixture.resolve, hooks)
+	if exitcode.GetExitCode(err) != 6 || !strings.Contains(err.Error(), "plan or trust facts changed") || submits != 0 {
+		t.Fatalf("replaced folder error = %v, submit calls = %d", err, submits)
+	}
+}
+
+// Submit built its plan again from the repository path alone, so a folder
+// replaced after the preview was set up and launched.
+func TestTeamNewSubmitRefusesARepositoryFolderReplacedAfterPreview(t *testing.T) {
+	fixture := newTeamNewCommandFixture(t, "claude", "codex")
+	t.Chdir(t.TempDir())
+	if err := fixture.store.Commit(t.Context(), board.Acquisition{ProjectID: fixture.state.ProjectID, Input: fixture.state.Input}); err != nil {
+		t.Fatal(err)
+	}
+	hooks := quietTeamNewHooks(t)
+	var dryRun bytes.Buffer
+	if err := runTeamNewWithHooks(teamNewOptions{dryRun: true, plan: true, repo: "alpha", coders: -1, mission: teamNewDefaultMission}, strings.NewReader(""), &dryRun, fixture.resolve, hooks); err != nil {
+		t.Fatal(err)
+	}
+	var preview teamNewPreview
+	if err := json.Unmarshal(dryRun.Bytes(), &preview); err != nil {
+		t.Fatal(err)
+	}
+	hooks.refresh = func(context.Context) int {
+		replaceTeamTestFolder(t, fixture.project)
+		return 0
+	}
+	applyCalls := 0
+	var submitted board.AnswerRequest
+	hooks.submit = func(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
+		submitted = q
+		return submitTeamNewActionWithApply(ctx, store, env, preview, q, fakeTeamNewCommittedApply(preview.Plan, &applyCalls))
+	}
+	err := runTeamNewWithHooks(teamNewOptions{yes: true, trust: preview.TrustToken, repo: "alpha", coders: -1, mission: teamNewDefaultMission}, strings.NewReader(""), &bytes.Buffer{}, fixture.resolve, hooks)
+	if err == nil || !strings.Contains(err.Error(), "repository folder changed") || applyCalls != 0 {
+		t.Fatalf("replaced folder error = %v, apply calls = %d", err, applyCalls)
+	}
+	if _, found, err := fixture.store.ReadOwnerAction(submitted.ActionID); err != nil || found {
+		t.Fatalf("replaced folder reserved the action: found=%t err=%v", found, err)
+	}
+}
+
+// resumeTeamNewAction resumes q with amq team new --action-id and a fake
+// submit, and returns the submit calls.
+func resumeTeamNewAction(t *testing.T, fixture teamNewCommandFixture, q board.AnswerRequest) (int, error) {
+	t.Helper()
+	hooks := quietTeamNewHooks(t)
+	hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) { return true, nil }
+	submits := 0
+	hooks.submit = func(_ context.Context, _ board.Store, _ board.Env, preview teamNewPreview, _ board.AnswerRequest) board.AnswerResult {
+		submits++
+		return completeTeamNewResult(preview)
+	}
+	err := runTeamNewWithHooks(teamNewOptions{actionID: q.ActionID, coders: -1, mission: teamNewDefaultMission}, strings.NewReader("\n"), &bytes.Buffer{}, fixture.resolve, hooks)
+	return submits, err
+}
+
+// Resume read the saved plan without looking at the folder, so a saved
+// action continued in a new folder at the same path. The refusal names the
+// way back: the original folder at its path resumes again.
+func TestTeamNewResumeRefusesARepositoryFolderReplacedAfterSave(t *testing.T) {
+	for _, row := range []struct {
+		name            string
+		change, restore func(t *testing.T, project string)
+	}{
+		{name: "replaced", change: replaceTeamTestFolder, restore: func(t *testing.T, project string) {
+			if err := os.RemoveAll(project); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(project+".replaced", project); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "missing", change: func(t *testing.T, project string) {
+			if err := os.Rename(project, project+".moved"); err != nil {
+				t.Fatal(err)
+			}
+		}, restore: func(t *testing.T, project string) {
+			if err := os.Rename(project+".moved", project); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fixture := newTeamNewCommandFixture(t, "claude", "codex")
+			t.Chdir(t.TempDir())
+			q := reserveTeamNewAction(t, fixture, teamNewDefaultMission)
+			row.change(t, fixture.project)
+			submits, err := resumeTeamNewAction(t, fixture, q)
+			if err == nil || !strings.Contains(err.Error(), fixture.project+" is missing or is another folder now; put the original folder back there") || submits != 0 {
+				t.Fatalf("%s folder resume error = %v, submit calls = %d", row.name, err, submits)
+			}
+			row.restore(t, fixture.project)
+			if submits, err := resumeTeamNewAction(t, fixture, q); err != nil || submits != 1 {
+				t.Fatalf("resume with the original folder back: error = %v, submit calls = %d", err, submits)
+			}
+		})
+	}
+}
+
+// The same folder resumes: after a restart that gave its disk another device
+// number, from a plan saved before the folder identity, and after new work in
+// the folder.
+func TestTeamNewResumeAcceptsTheSameRepositoryFolder(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		edit   func(t *testing.T, plan *teamCreatePlan)
+		change func(t *testing.T, project string)
+	}{
+		{name: "renumbered device", edit: func(t *testing.T, plan *teamCreatePlan) {
+			parts := strings.Split(plan.RepositoryID, ":")
+			if len(parts) != 4 {
+				t.Fatalf("folder identity = %q", plan.RepositoryID)
+			}
+			device, err := strconv.ParseUint(parts[2], 16, 64)
+			if err != nil {
+				t.Fatalf("folder identity = %q: %v", plan.RepositoryID, err)
+			}
+			parts[2] = strconv.FormatUint(device+1, 16)
+			plan.RepositoryID = strings.Join(parts, ":")
+		}},
+		{name: "no saved identity", edit: func(_ *testing.T, plan *teamCreatePlan) { plan.RepositoryID = "" }},
+		{name: "new file and commit", change: func(t *testing.T, project string) {
+			if err := os.WriteFile(filepath.Join(project, "notes.txt"), []byte("work\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"-C", project, "-c", "user.email=a@b", "-c", "user.name=a", "-c", "maintenance.auto=false", "commit", "-q", "--allow-empty", "-m", "work"}
+			if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+				t.Fatalf("git commit: %v: %s", err, output)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fixture := newTeamNewCommandFixture(t, "claude", "codex")
+			t.Chdir(t.TempDir())
+			var edits []func(*teamCreatePlan)
+			if row.edit != nil {
+				edits = append(edits, func(plan *teamCreatePlan) { row.edit(t, plan) })
+			}
+			q := reserveTeamNewAction(t, fixture, teamNewDefaultMission, edits...)
+			if row.change != nil {
+				row.change(t, fixture.project)
+			}
+			if submits, err := resumeTeamNewAction(t, fixture, q); err != nil || submits != 1 {
+				t.Fatalf("%s resume error = %v, submit calls = %d", row.name, err, submits)
+			}
+		})
+	}
+}
+
+// savedTeamNewAction previews a team with the real launch Prepare, saves its
+// action, and returns operations that check the previewed trust facts and
+// count the launch applies.
+func savedTeamNewAction(t *testing.T) (teamNewCommandFixture, teamNewPreview, board.AnswerRequest, teamCreateOperations, *int) {
+	t.Helper()
+	fixture := newTeamNewCommandFixture(t, "claude", "codex")
+	defaultsPath, err := teamDefaultsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults, found, err := readTeamDefaults(defaultsPath)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	request, err := teamNewRequest(teamNewOptions{coders: -1, mission: teamNewDefaultMission}, defaults, true, fixture.repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := loadConfig(fixture.project)
+	preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, fixture.repository, fixture.answer.ActionID, launchapi.PrepareDetailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(preview.Request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: preview.ActionID, Payload: string(payload)}
+	if _, found, err := fixture.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || found {
+		t.Fatalf("reserve found=%t err=%v", found, err)
+	}
+	applyCalls := new(int)
+	operations := newTeamTestOperations(t, fixture.base, false, applyCalls)
+	operations.expectedTrust = &preview.Expected
+	operations.confirmedTrust = true
+	operations.prepareDetailed = launchapi.PrepareDetailed
+	operations.apply = fakeTeamNewCommittedApply(preview.Plan, applyCalls)
+	return fixture, preview, q, operations, applyCalls
+}
+
+// A folder that took the repository path after submit got the setup files
+// and was launched.
+func TestTeamNewSetupRefusesARepositoryFolderReplacedAfterTheActionIsSaved(t *testing.T) {
+	fixture, preview, q, operations, applyCalls := savedTeamNewAction(t)
+	operations.afterSessionCreate = func() { replaceTeamTestFolder(t, fixture.project) }
+	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
+	if !strings.Contains(result.Reason, "repository folder changed") || !strings.Contains(result.Reason, "put the original folder back") || !strings.Contains(result.Reason, q.ActionID) || *applyCalls != 0 {
+		t.Fatalf("replaced folder setup result = %+v, apply calls = %d", result, *applyCalls)
+	}
+	// The check before setup keeps the action at session-created, so a resume
+	// with the original folder back sets up that folder and launches.
+	record, found, err := fixture.store.ReadOwnerAction(q.ActionID)
+	if err != nil || !found || record.State != teamSessionCreated {
+		t.Fatalf("saved action state = %q (found=%t, err=%v), want %q: setup ran in the replaced folder", record.State, found, err, teamSessionCreated)
+	}
+	if err := os.RemoveAll(fixture.project); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(fixture.project+".replaced", fixture.project); err != nil {
+		t.Fatal(err)
+	}
+	operations.afterSessionCreate = nil
+	if resumed := submitTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, q, operations, func(context.Context) bool { return true }); *applyCalls != 1 {
+		t.Fatalf("resume with the original folder = %+v, apply calls = %d", resumed, *applyCalls)
+	}
+}
+
+// Setup wrote its files into a folder that took the repository path while
+// setup ran, and a resume with the original folder back skipped setup.
+func TestTeamNewSetupStopsWhenTheRepositoryFolderIsReplacedWhileItRuns(t *testing.T) {
+	fixture, preview, q, operations, applyCalls := savedTeamNewAction(t)
+	operations.beforeSetupApply = func() { replaceTeamTestFolder(t, fixture.project) }
+	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
+	name := preview.Plan.Request.Name
+	want := "the repository folder changed while setup ran; inspect both folders; " + teamStartAgain(teamSetupApplying, name)
+	if !result.Indeterminate || !strings.HasPrefix(result.Reason, want) || !strings.Contains(result.Reason, "amq session remove "+name) || *applyCalls != 0 {
+		t.Fatalf("folder replaced during setup = %+v, apply calls = %d", result, *applyCalls)
+	}
+	record, found, err := fixture.store.ReadOwnerAction(q.ActionID)
+	if err != nil || !found || record.State != teamSetupApplying {
+		t.Fatalf("saved action state = %q (found=%t, err=%v), want %q", record.State, found, err, teamSetupApplying)
+	}
+}
+
+// The launch compared the trust facts without the repository folder, so a
+// folder replaced after setup was launched.
+func TestTeamNewLaunchRefusesARepositoryFolderReplacedAfterTheActionIsSaved(t *testing.T) {
+	fixture, preview, q, operations, applyCalls := savedTeamNewAction(t)
+	operations.prepareDetailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+		replaceTeamTestFolder(t, fixture.project)
+		return launchapi.PrepareDetailed(ctx, request)
+	}
+	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
+	want := "the repository folder changed after the preview; put the original folder back at its path, then resume with amq team new --action-id " + q.ActionID
+	if !strings.HasPrefix(result.Reason, want) || *applyCalls != 0 {
+		t.Fatalf("replaced folder launch result = %+v, apply calls = %d", result, *applyCalls)
+	}
+}
+
+// The launch compares the repository path too: a symlink to the same folder
+// has the same folder ID and plan digest, so only the path shows the change.
+func TestTeamNewTrustRefusesASymlinkPathToTheSameFolder(t *testing.T) {
+	fixture := newTeamNewCommandFixture(t, "claude", "codex")
+	defaultsPath, err := teamDefaultsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults, found, err := readTeamDefaults(defaultsPath)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	request, err := teamNewRequest(teamNewOptions{coders: -1, mission: teamNewDefaultMission}, defaults, true, fixture.repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := loadConfig(fixture.project)
+	preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, fixture.repository, fixture.answer.ActionID, launchapi.PrepareDetailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(fixture.project, alias); err != nil {
+		t.Fatal(err)
+	}
+	plan := preview.Plan
+	plan.Repository.ProjectRoot = alias
+	prepareRequest, err := teamPrepareRequest(plan, fixture.store, fixture.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, detailed, err := launchapi.PrepareDetailed(t.Context(), prepareRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, _, err := teamNewTrustFacts(plan, plan.Request, prepared, detailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.RepositoryID != preview.Expected.RepositoryID || fresh.PlanDigest != preview.Expected.PlanDigest || fresh.TrustProjectRoot == preview.Expected.TrustProjectRoot {
+		t.Fatalf("the symlink must differ from the preview only in its path: preview %+v, symlink %+v", preview.Expected, fresh)
+	}
+	if err := checkTeamNewTrust(preview.Expected, plan, prepared, detailed); !errors.Is(err, errTeamRepositoryFolderChanged) {
+		t.Fatalf("symlink path trust error = %v", err)
 	}
 }
 

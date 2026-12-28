@@ -71,7 +71,8 @@ command confirms local queuing.
    If the paste exceeds the terminal line buffer, press Ctrl-U before trying again.
    If the projects or sessions differ, check both choices and restart setup.
    If the two names match, run `amq-bridge link setup` again. Change the
-   public name on one unpaired queue and exchange the new lines.
+   public name on one unpaired queue and exchange the new lines. Deliver
+   outgoing mail first. Each queued message still uses the original host name.
    Check the peer and route. Compare the **same 26 characters** on both
    displays over the trusted channel. Each operator must enter `yes`
    locally to save the pairing, route and service bindings. If you changed
@@ -304,6 +305,9 @@ their own hosts. Choose the same public project name on both sides. For a
 named session use that session's own root and pairing on both sides, with
 the same session name.
 
+If a deleted queue still holds the link, use its old absolute path with
+`amq-bridge dial unlink`. The `dial link` refusal prints the command.
+
 Run commands 6–8. Keep an existing pairing and route if already configured.
 `$ROUTE` names the local member file. The directory must be private
 (mode 0700), and the file must have mode 0600.
@@ -387,8 +391,9 @@ or changing trust cancels affected streams. To change a transport key,
 remove the old choice, verify the new ID with the other operator and repeat
 the link command. Unlink leaves the bridge pairing and any saved command
 transport in place. If a Zap slot shares the binding, remove the slot binding
-first. After moving a queue, use its new root to unlink, then link again.
-The old path must be absent and the physical queue identity must match.
+first. After deleting a queue, use its recorded absolute path to unlink.
+After a move, you can also unlink at the new path if the old path is
+absent and the physical queue identity matches. Then link again.
 Restart the courier if a different queue has replaced the one it opened.
 
 ```sh

@@ -107,7 +107,7 @@ func runUp(args []string) error {
 			fmt.Fprintln(os.Stderr, "amq-bridge: keeps running from the installed image:", err)
 		}
 	}
-	return xferv3.HoldPID(*root, version, func() error {
+	err = xferv3.HoldPID(*root, version, func() error {
 		if *once {
 			_, err := printStatus(*root)
 			return err
@@ -135,6 +135,10 @@ func runUp(args []string) error {
 		}
 		return startUpWatch(context.Background(), *root, *interval, driver)
 	})
+	if native != nil && (errors.Is(err, xferv3.ErrUpRunning) || errors.Is(err, syscall.EADDRINUSE)) {
+		return fmt.Errorf("another courier is running; stop it before starting the courier for queue %q: %w", *root, err)
+	}
+	return err
 }
 
 func runStatus(args []string) error {
