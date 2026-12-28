@@ -51,9 +51,12 @@ Bidirectional exchange means all of:
 3. **Reply on the same opaque thread ID** — the reply uses that thread ID
    as an opaque correlation key, not as routing authority.
 
-The operator connects an initiating and responding peer over a duplex pipe. Use
-the exact [peer exchange commands](../cmd/amq-bridge/README.md#peer-exchange) on
-the two hosts. Mail and signed outcomes travel in both directions. The initiator
+Two paired hosts exchange mail over a [link](adr-bridge-protocol.md#link),
+directly or through a private relay, or over a duplex pipe that the operator
+provides. See [pair two computers](../cmd/amq-bridge/README.md#pair-two-computers)
+for the link and the
+[peer exchange commands](../cmd/amq-bridge/README.md#peer-exchange) for the pipe.
+Mail and signed outcomes travel in both directions. The initiator
 needs no inbound network login. The signed envelope and local apply path are
 frozen in [the companion bridge protocol ADR](adr-bridge-protocol.md).
 A configured `sync --dial` runs one operator-selected transport command per
