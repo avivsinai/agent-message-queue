@@ -448,9 +448,9 @@ on both the base and the new session root before any lookup, reservation, or
 write. A marked agent session or conflicting root pin is refused before
 mutation.
 
-The team request leaves the placement target to the launcher, as the team
-declaration does, so every managed launcher can start a team with the `main`
-layout. tmux starts a detached session. Ghostty and Rex open one new window
+The team request asks for the `main` layout and leaves the placement target
+to the launcher, as the team declaration does, so every managed launcher can
+start a team. tmux starts a detached session. Ghostty and Rex open one new window
 with the lead on top and the consultant and coders below, because the team
 request carries the consultant as an ordinary participant. Rex works only
 inside a Rex pane, and only a later `amq launch` of the team declaration opens
