@@ -397,7 +397,9 @@ native Windows terminal supervision is not a contract; see
 defaults in `~/.amq/team-defaults.json`. `amq team new` resolves the current
 configured Git worktree, prints one schema-2 launch preview, and asks for Enter
 once before creation. `--dry-run` stops without writes and `--plan` prints the
-preview as JSON. Scripted creation uses `--yes --trust sha256:<TrustToken>`.
+preview as JSON. An agent session may run only this plain preview, with every
+value as `--NAME=VALUE`: it has no trust token and names the folder and the
+command that the owner runs there. Scripted creation uses `--yes --trust sha256:<TrustToken>`.
 The token covers the versioned trust question, plan, executable, wrapper,
 reviewer, terminal-only trust facts, and the coordinator route. When the route
 changes after the preview, creation stops with `coordinator route changed`
@@ -411,7 +413,7 @@ until the stated deadline while Mission delivery finishes. `--action-id`
 resumes a saved action and `--choice ITEM=OPTION` answers a launch choice.
 Resume fills the default mission; a custom mission must be given again with
 `--mission` before any write. Both commands use the matching `amq-board`
-sibling and owner proof.
+sibling and owner proof, except the plain preview from an agent session.
 
 A schema-2 `consultant` row declares an advice seat through the existing launch
 `consultants` field. `amq team new --consultant harness:full-model-id` adds

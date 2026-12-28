@@ -67,43 +67,54 @@ func TestTeamNewAgentSessionPassesOnlyAPlainPreview(t *testing.T) {
 	}
 	t.Setenv(envMe, "coder")
 	refusal := ContextMismatchError("team new: %v", guardOwnerProofWrite("", reservedHumanHandle)).Error()
+	const (
+		pass = iota
+		refuse
+		hint
+	)
 	for _, test := range []struct {
-		args   []string
-		passes bool
+		args    []string
+		outcome int
 	}{
-		{[]string{"--dry-run"}, true},
-		{[]string{"-plan"}, true},
-		{[]string{"--dry-run", "--repo=alpha", "--name=beta", "--mission=Read the code."}, true},
-		{[]string{"-plan", "-dry-run", "-consultant=codex", "--launcher=tmux"}, true},
-		{[]string{}, false},
-		{[]string{"--repo=alpha"}, false},
-		{[]string{"--dry-run", "--repo", "alpha"}, false},
-		{[]string{"--dry-run", "stray"}, false},
-		{[]string{"--dry-run", "a=b"}, false},
-		{[]string{"--dry-run", "--mission", "--plan"}, false},
-		{[]string{"--dry-run", "--", "--yes"}, false},
-		{[]string{"--dry-run", "-"}, false},
-		{[]string{"--dry-run", "---repo=alpha"}, false},
-		{[]string{"--dry-run", "--=alpha"}, false},
-		{[]string{"--dry-run", "--mission=-"}, false},
-		{[]string{"--dry-run", "-mission=-"}, false},
-		{[]string{"--dry-run=true"}, false},
-		{[]string{"--dry-run=false"}, false},
-		{[]string{"--plan=1"}, false},
-		{[]string{"--dry-run", "--yes"}, false},
-		{[]string{"--dry-run", "--yes=true"}, false},
-		{[]string{"--dry-run", "--trust=sha256:1"}, false},
-		{[]string{"--dry-run", "--action-id=A-1"}, false},
-		{[]string{"--dry-run", "-choice=a=b"}, false},
-		{[]string{"--dry-run", "--help"}, false},
-		{[]string{"--dry-run", "--help=1"}, false},
-		{[]string{"--dry-run", "-h=1"}, false},
+		{[]string{"--dry-run"}, pass},
+		{[]string{"-plan"}, pass},
+		{[]string{"--dry-run", "--repo=alpha", "--name=beta", "--mission=Read the code."}, pass},
+		{[]string{"-plan", "-dry-run", "-consultant=codex", "--launcher=tmux"}, pass},
+		{[]string{}, refuse},
+		{[]string{"--repo=alpha"}, refuse},
+		{[]string{"--dry-run", "--repo", "alpha"}, hint},
+		{[]string{"--dry-run", "stray"}, hint},
+		{[]string{"--dry-run", "a=b"}, hint},
+		{[]string{"--dry-run", "--mission", "--plan"}, hint},
+		{[]string{"--dry-run", "--", "--yes"}, hint},
+		{[]string{"--dry-run", "-"}, hint},
+		{[]string{"--dry-run", "---repo=alpha"}, hint},
+		{[]string{"--dry-run", "--=alpha"}, hint},
+		{[]string{"--dry-run", "--mission=-"}, hint},
+		{[]string{"--dry-run", "-mission=-"}, hint},
+		{[]string{"--dry-run=true"}, hint},
+		{[]string{"--dry-run=false"}, hint},
+		{[]string{"--plan=1"}, hint},
+		{[]string{"--dry-run", "--yes"}, hint},
+		{[]string{"--dry-run", "--yes=true"}, hint},
+		{[]string{"--dry-run", "--trust=sha256:1"}, hint},
+		{[]string{"--dry-run", "--action-id=A-1"}, hint},
+		{[]string{"--dry-run", "-choice=a=b"}, hint},
+		{[]string{"--dry-run", "--help"}, hint},
+		{[]string{"--dry-run", "--help=1"}, hint},
+		{[]string{"--dry-run", "-h=1"}, hint},
 	} {
 		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
 			err := runTeamBoardCompanion("new", test.args)
 			want := refusal
-			if test.passes {
+			switch test.outcome {
+			case pass:
 				want = "amq-board must be installed next to amq for team new; PATH fallback is not accepted"
+			case hint:
+				// Review finding: PR 3046 review found that a preview with a
+				// separate value got only the owner refusal, so the agent
+				// learned that no preview was possible.
+				want += "; an agent session may run a plain preview with every value as --NAME=VALUE"
 			}
 			if err == nil || err.Error() != want {
 				t.Fatalf("err = %v, want %q", err, want)

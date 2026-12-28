@@ -34,14 +34,16 @@ greater than 0 when there are no saved coder defaults, saved defaults are
 lead-only, or --coders 0 would remove every coder.
 --dry-run and --plan stop after the preview, and --plan prints it as JSON.
 They change no team, board or project; like every board read, they can create
-an empty writer.lock in the board folder and ~/.amq/board-label-key when these
-are missing.
+an empty writer.lock in the board folder, ~/.amq/board-label-key and
+~/.amq/board-label-key.lock when these are missing.
 An agent session may run a plain preview: --dry-run or --plan, with every value
 in --NAME=VALUE form, for example:
   amq team new --dry-run --repo=alpha --name=beta
-Its preview has no trust token. The text names the command the owner runs, and
-the JSON has "preview_context": "agent_session" and no trust_token. Any other
-call from an agent session is refused as before.
+Its preview has no trust token. The text names the folder and the command the
+owner runs there, with the resolved repository name, and the JSON has
+"preview_context": "agent_session" and no trust_token. A value with a control
+character other than newline and tab is refused. Any other call from an agent
+session is refused as before.
 One run lists every missing setup step that it finds before the preview, each
 with its fix: a worktree that is not configured, no lead or coder model, or no
 board for this project on a computer that has a board. An error that stops the
@@ -80,6 +82,9 @@ func runTeamBoardCompanion(command string, args []string) error {
 	}
 	// An agent session may run a plain team new preview; amq-board decides again.
 	if err := guardOwnerProofWrite(os.Getenv(envRoot), reservedHumanHandle); err != nil && (command != "new" || !teamNewPlainPreview(args)) {
+		if command == "new" && teamNewAsksPreview(args) {
+			return ContextMismatchError("team %s: %v; an agent session may run a plain preview with every value as --NAME=VALUE", command, err)
+		}
 		return ContextMismatchError("team %s: %v", command, err)
 	}
 	path, err := findTeamBoardCompanion()
@@ -115,6 +120,15 @@ func teamNewPlainPreview(args []string) bool {
 		}
 	}
 	return preview
+}
+
+// teamNewAsksPreview reports whether args name --dry-run or --plan, in any
+// form, so a refusal can say how a preview from an agent session works.
+func teamNewAsksPreview(args []string) bool {
+	return slices.ContainsFunc(args, func(arg string) bool {
+		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		return strings.HasPrefix(arg, "-") && (name == "dry-run" || name == "plan")
+	})
 }
 
 func findTeamBoardCompanion() (string, error) {

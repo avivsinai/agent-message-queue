@@ -23,13 +23,18 @@ Some steps run only in the owner's own terminal, outside every agent session:
 | `amq setup` without `-y` | It asks its questions in a terminal. |
 | The first `amq launch` in the hub folder | It asks the owner to trust the launch. Without a terminal it exits with code 6. |
 | `amq-board team roots add` | It writes owner configuration and needs owner proof. |
-| `amq team new`, also with `--dry-run` | It needs owner proof, then Enter or `--yes --trust sha256:<TrustToken>`. |
+| `amq team new` | It needs owner proof, then Enter or `--yes --trust sha256:<TrustToken>`. Only a plain preview works without it (see below). |
 | `amq send --me user` | Only the owner sends as the owner handle `user`. |
 | `amq session remove` | It needs owner proof. |
 
 In an agent session or a launched seat, such as the coordinator, the
 owner-proof commands refuse, and the refusal names an `unpinned owner
 terminal`. So the coordinator can pass work only to teams that exist.
+
+One exception: the coordinator may preview a team with `amq team new
+--dry-run` or `--plan`, with every value as `--NAME=VALUE`. The preview has
+no trust token. It names the folder and the command that the owner runs
+there to create the team.
 
 ## Layout
 
