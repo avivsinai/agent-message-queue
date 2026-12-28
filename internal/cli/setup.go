@@ -92,6 +92,7 @@ type setupState struct {
 	amqrcData     []byte
 	gitignoreData []byte
 	roleData      []byte // the coordinator role file that setup writes, or nil
+	coordinator   bool   // the first seat is the --coordinator seat
 	// declarationAtStart is .amq/launch.json as setup first read it, nil when
 	// there was none, and canonicalAtStart is its canonical form.
 	declarationAtStart []byte
@@ -626,7 +627,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	state := setupState{
 		projectRoot: options.projectRoot, queueRoot: root, projectConfig: projectConfig, roles: roles,
 		localConfig: localConfig, projectData: projectData, localData: localData,
-		amqrcData: amqrcData, gitignoreData: gitignoreData, roleData: roleData,
+		amqrcData: amqrcData, gitignoreData: gitignoreData, roleData: roleData, coordinator: options.coordinator != "",
 		declarationAtStart: existingProjectData, canonicalAtStart: existingCanonical,
 		amqrcAtStart:  amqrcAtStart,
 		rosterAtStart: rosterAtStart, baseConfig: baseConfig,
@@ -1790,9 +1791,17 @@ func commitSetupLocked(state setupState) ([]string, error) {
 	if err := setupAmqrcAtCommit(state); err != nil {
 		return []string{}, err
 	}
-	// A role path taken after the preview is refused before the first write.
+	// A role path taken after the preview is refused before the first write,
+	// and so is a coordinator role that no longer resolves to the seat that
+	// the preview showed: another file, harness, model or other field.
 	if _, err := os.Lstat(setupCoordinatorRolePath); state.roleData != nil && !errors.Is(err, os.ErrNotExist) {
 		return []string{}, setupChangedRefusal(setupCoordinatorRolePath, "the file was created")
+	}
+	if state.coordinator {
+		cfg, err := launch.ParseProjectConfigWithRole(filepath.Join(state.projectRoot, setupConfigPath), state.projectData, setupCoordinator, state.roleData)
+		if err != nil || !reflect.DeepEqual(cfg.Agents[0], state.projectConfig.Agents[0]) {
+			return []string{}, setupChangedRefusal("role "+setupCoordinator, "it no longer resolves to the role file and the command that the preview showed")
+		}
 	}
 	written := make([]string, 0, len(state.changes))
 	step := func(name string) error {

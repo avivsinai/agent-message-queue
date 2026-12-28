@@ -134,19 +134,56 @@ func TestSetupCoordinatorRefusals(t *testing.T) {
 	}
 }
 
-// A role file made between the preview and the answer was found only at its
-// write, after a first setup had made the queue folder.
-func TestSetupCoordinatorRefusesARoleFileMadeAfterThePreview(t *testing.T) {
-	project := setupCoordinatorFixture(t)
-	var before [32]byte
-	err := runSetupAnswering(t, []string{"--coordinator", "claude", "--model", "claude-opus-4-1", "--launcher-preference", "commands"}, "", func() {
-		writeSetupFile(t, filepath.Join(project, ".amq", "roles", "coordinator.json"), `{"schema":1,"command":["claude"]}`)
-		before = setupTreeDigest(t, project)
-	})
-	if GetExitCode(err) != ExitActionRequired || err == nil || !strings.Contains(err.Error(), ".amq/roles/coordinator.json changed while setup ran: the file was created; nothing was written") {
-		t.Fatalf("setup error = %v, want a refusal of the new role file", err)
-	}
-	if before != setupTreeDigest(t, project) {
-		t.Fatal("the refused setup changed the project")
+func TestSetupCoordinatorRefusesARoleChangedAtTheQuestion(t *testing.T) {
+	const opus = `{"schema":1,"command":["claude","--model","claude-opus-4-1"]}`
+	for _, tc := range []struct {
+		name string
+		// before is the coordinator role file in the project, or with user set
+		// in the user's roles, when setup starts. atQuestion is the project role
+		// file written while setup asks its question.
+		before, atQuestion string
+		user               bool
+		want               string
+	}{
+		// A role file made between the preview and the answer was found only at
+		// its write, after a first setup had made the queue folder.
+		{name: "a role file made at the question", atQuestion: `{"schema":1,"command":["claude"]}`,
+			want: ".amq/roles/coordinator.json changed while setup ran: the file was created; nothing was written"},
+		// Review finding: PR 3053 review found that setup committed after the
+		// model of a matching project role changed at the question, because only
+		// the preview checked an existing role.
+		{name: "the model of the project role changed", before: opus, atQuestion: `{"schema":1,"command":["claude","--model","claude-sonnet-4-5"]}`,
+			want: "role coordinator changed while setup ran: it no longer resolves to the role file and the command that the preview showed; nothing was written"},
+		// Review finding: PR 3053 review found that a project role made at the
+		// question, which wins over the user role that the preview showed, was
+		// not checked either.
+		{name: "a project role made over the user role", before: opus, user: true, atQuestion: `{"schema":1,"command":["claude","--model","claude-sonnet-4-5"]}`,
+			want: "role coordinator changed while setup ran: it no longer resolves to the role file and the command that the preview showed; nothing was written"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := setupCoordinatorFixture(t)
+			if tc.before != "" {
+				dir := project
+				if tc.user {
+					home, err := amqhome.Dir()
+					if err != nil {
+						t.Fatal(err)
+					}
+					dir = filepath.Dir(home)
+				}
+				writeSetupFile(t, filepath.Join(dir, ".amq", "roles", "coordinator.json"), tc.before)
+			}
+			var before [32]byte
+			err := runSetupAnswering(t, []string{"--coordinator", "claude", "--model", "claude-opus-4-1", "--launcher-preference", "commands"}, "", func() {
+				writeSetupFile(t, filepath.Join(project, ".amq", "roles", "coordinator.json"), tc.atQuestion)
+				before = setupTreeDigest(t, project)
+			})
+			if GetExitCode(err) != ExitActionRequired || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("setup error = %v, want %q", err, tc.want)
+			}
+			if before != setupTreeDigest(t, project) {
+				t.Fatal("the refused setup changed the project")
+			}
+		})
 	}
 }
