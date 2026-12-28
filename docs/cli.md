@@ -345,6 +345,9 @@ Subcommands:
 $ amq team --help
 amq team - Record existing and managed teams
 
+Teams in several repositories can share one coordinator: run amq team new --repo NAME from one hub folder.
+Guide: https://github.com/avivsinai/agent-message-queue/blob/main/docs/coordinator-home.md
+
 Subcommands:
   new       Preview and create a team with per-seat harnesses
   defaults  Save or reset owner team defaults
@@ -458,11 +461,21 @@ $ amq list --help
 Usage:
   amq list --me <agent> [--session <name>] [--new | --cur] [options]
 
+List messages without claiming them.
+
+--include-body reads the full text of the messages that remain after the filters, --offset
+and --limit. JSON items get a "body" string; text output shows the body under its row.
+The messages stay where they are and no receipt is written; use amq read or amq drain to
+claim them. A message that another reader claims during the listing is left out. A message
+whose body cannot be read is left out with a warning.
+
 Options:
   -cur
         List messages in inbox/cur
   -from string
         Filter by sender handle
+  -include-body
+        Show the message bodies of the listed page (read-only: claims nothing, writes no receipt)
   -json
         Emit JSON output
   -kind string
@@ -1627,6 +1640,7 @@ run, such as no queue root, follows the list.
 facts. Repeat --consultant to replace saved consultant rows in flag order;
 --consultant none clears them. --mission - requires --yes --trust.
 Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
+For one coordinator over many repositories, see the guide in amq team --help.
 Resume fills the default mission; a custom mission must be given again.
 ```
 
@@ -1753,6 +1767,13 @@ Per-record errors use error_code and do not hide other records. No inbox message
 Display aliases come from the base-root index; canonical records remain visible without it.
 The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.
 
+amq instruction list --mine --json runs in a pinned agent seat. It lists only the captures of this
+seat in its own queue, with their lifecycle and alias, so the seat can promote them. It takes no
+--me, --root, --session, --ignore-session-pin, --state, --include-deviations or --strict. It prints
+{"records": [...], "unattributed": N, "permission_to_execute": "not_granted"}. Each row adds
+verification, the source check that promote applies. N counts owner records that name no valid seat,
+with no ID or words. The owner terminal sees them with amq instruction list --json.
+
 Options:
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION pin
@@ -1762,6 +1783,8 @@ Options:
         Emit JSON output
   -me string
         Agent handle (or AM_ME)
+  -mine
+        From a pinned agent seat: list only the owner words captured in this seat
   -root string
         Root directory for the queue (default ".agent-mail")
   -session string

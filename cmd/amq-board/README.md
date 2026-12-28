@@ -337,6 +337,7 @@ Canvas and List. Desktop List is a flat server-rendered table of the
 coordinator, team agents, and non-team stations, with state, current owned
 work, last recorded activity, and filters. Team rows open the original article;
 non-team rows say Not on a team. A non-team row shows its unread messages.
+Rows that share an agent name also show the AMQ session of each agent.
 Its panel gives a wake check and one way to message the seat: the message
 form for a base-root seat on the live page, else the command with a Copy
 button. Such a seat has no second Not on a team card. With no team chart,
@@ -360,6 +361,8 @@ or one provider alias mapped to different models stay separate choices. A
 root joins the first compatible choice in file order. When a folder has
 several separate choices, `amq team new` requires `--repo <name>`; a saved
 action resumes its original repository.
+[Coordinator home](../../docs/coordinator-home.md) sets up one coordinator
+for teams in many repositories.
 
 It is available from `amq team new` when user-owned
 `~/.amq/board.json` configures `team.roots`. A project-file `team.roots` is
@@ -396,7 +399,10 @@ configured Git worktree, prints one schema-2 launch preview, and asks for Enter
 once before creation. `--dry-run` stops without writes and `--plan` prints the
 preview as JSON. Scripted creation uses `--yes --trust sha256:<TrustToken>`.
 The token covers the versioned trust question, plan, executable, wrapper,
-reviewer, and terminal-only trust facts. The question binds the session,
+reviewer, terminal-only trust facts, and the coordinator route. When the route
+changes after the preview, creation stops with `coordinator route changed`
+before it reserves the action or writes anything; run `amq team new` again.
+The question binds the session,
 project, and required-action choices, not the internal subject digest whose
 session identity exists only after session create. `--mission -` requires that
 form because interactive confirmation owns stdin. After confirmation, Ctrl-C
@@ -500,7 +506,9 @@ Only a direct owner instruction, decision, approval, or standing order is
 relayed, with the owner's exact words. Questions, status checks, and chat are
 not forwarded. When unsure, forward. Keep passive delivery unless the owner
 requires immediate action. With no published coordinator, the brief contains
-no relay command. More than one published coordinator
+no relay command. Before Enter, the `amq team new` preview prints this route
+as its `Coordinator:` line, or says that no coordinator is published. More
+than one published coordinator
 refuses Start before action reservation. A coordinator without a named session
 also refuses instead of emitting an unproven route. The brief includes all seven
 points of the engineering quality bar and the complete optional

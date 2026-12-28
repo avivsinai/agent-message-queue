@@ -301,12 +301,13 @@ Restart the agent after installing a skill.
 
 Homebrew installs `amq-acp`, `amq-remote`, `amq-owner-sign`, `amq-bridge`,
 `amq-board`, `amq-chatwatch`, and `amq-zap` with `amq`. Each is also a release asset for `linux` and `darwin` on `amd64`
-and `arm64`. `amq-keepalive` is only a release asset.
+and `arm64`. `amq-keepalive` and `amq-link` are only release assets.
 
 | Companion | Purpose |
 | --- | --- |
 | `amq-keepalive` | On macOS, attaches and supervises registered wake targets. On native Windows (`amq-keepalive_*_windows_*.zip`), only the direct `inject` adapters; `attach`, `reattach`, and `supervise` are not supported. See [amq-keepalive](docs/amq-keepalive.md). |
 | `amq-bridge` | Signed cross-host courier. See [amq-bridge](cmd/amq-bridge/README.md). |
+| `amq-link` | Optional. Carries exchanges between two paired hosts, directly or through a private relay that you run. Nothing needs it or starts it. See [amq-link](cmd/amq-link/README.md). |
 | `amq-acp` | ACP v2 companion: `amq-acp host`, and the ACP v2 stdio server for the mailbox and remote modes. See [amq-acp](cmd/amq-acp/README.md). |
 | `amq-remote` | Remote-session companion. See [amq-remote](cmd/amq-remote/README.md). |
 | `amq-board` | Shows a published fleet snapshot. Sync and explicit operator commands write project-local board state. The board reads its upstream sources. Also queried by `amq thread settle --stale-resolved` and pool `amq handoff` (when `dispatch.reviewers` selects a reviewer); those paths refuse with exit `6` when `amq-board` is absent (install it with `amq`) or incompatible (upgrade with `amq upgrade --all` or your package manager). See [the board guide](cmd/amq-board/README.md). |
@@ -364,7 +365,7 @@ is not run there; the broader suite has known failures
 Windows contracts. Direct submitted injection via `amq-keepalive.exe` is the supported
 injection path. Use WSL with a Linux asset for the complete co-op workflow.
 `amq-bridge`, `amq-acp`, `amq-remote`, `amq-owner-sign`, `amq-board`,
-`amq-chatwatch`, and `amq-zap` ship only for Linux and macOS.
+`amq-chatwatch`, `amq-link`, and `amq-zap` ship only for Linux and macOS.
 On macOS and Linux, `amq-board service install` writes a per-store login
 service (a launchd user agent or a systemd user unit) that publishes the
 board with `sync --watch` at each login; see [the board guide](cmd/amq-board/README.md).
@@ -383,7 +384,8 @@ amq upgrade        # direct installs
 are unambiguous and match the release build identity. A running `amq-remote`
 keeps its old image until restarted. Package-managed installs are delegated
 to their package manager. On Windows, `--all` upgrades only
-`amq-keepalive.exe`.
+`amq-keepalive.exe`. `--all` does not replace `amq-link`: install its new release
+asset and restart it.
 
 After an upgrade or upgrade check, AMQ sends one passive status to each live
 seat per rules version. The notice names the role skill to re-read and the

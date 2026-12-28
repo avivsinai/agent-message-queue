@@ -595,6 +595,19 @@ func refuseEndedSeats(request ReconcileRequest, planned []plannedAgent, ended []
 	}
 	markUnconfirmedExecutions(result, ended)
 	refuseSeatRows(result, ended)
+	if len(request.keptHandles()) == 0 {
+		// A seat without a terminal does not run, and this launch does not open it.
+		for i := range result.Agents {
+			row := &result.Agents[i]
+			_, bound := findBoundResource(binding, row.Handle)
+			switch row.ConversationDisposition {
+			case DispositionResumed, DispositionFresh, DispositionFreshAfterStale:
+				if bound == 0 {
+					row.ConversationDisposition = DispositionNotAttempted
+				}
+			}
+		}
+	}
 	result.Backend, result.Outcome, result.AggregateCode = binding.Backend, OutcomeActionRequired, 6
 	restart := restartEndedSeats(request, binding, ended, recoversInPlace(request, binding, planned, ended))
 	result.Restart, result.Remedy = &restart, restart.remedy()

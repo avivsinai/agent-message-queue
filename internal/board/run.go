@@ -30,7 +30,8 @@ func Acquire(ctx context.Context, env Env, sources []Source, cfg Config, version
 			continue
 		}
 		if ok, why := s.Discover(env); !ok {
-			results[i].Result = Result{Status: StatusUnavailable, Detail: why}
+			why.Status = StatusUnavailable
+			results[i].Result = why
 			continue
 		}
 		wg.Add(1)
@@ -90,7 +91,7 @@ func Acquire(ctx context.Context, env Env, sources []Source, cfg Config, version
 type Disabled struct{ SourceName string }
 
 func (d Disabled) Name() string                   { return d.SourceName }
-func (Disabled) Discover(Env) (bool, string)      { return false, "disabled in configuration" }
+func (Disabled) Discover(Env) (bool, Result)      { return false, Result{} }
 func (Disabled) Read(context.Context, Env) Result { return Result{Status: StatusDisabled} }
 
 func readIsolated(ctx context.Context, env Env, s Source) (res Result) {

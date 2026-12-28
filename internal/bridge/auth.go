@@ -496,6 +496,12 @@ func writePrivateFile(path string, data []byte) error {
 	return nil
 }
 
+// PublicRecord is the one-line public identity that `amq-bridge identity
+// public` prints and a pairing line carries.
+func PublicRecord(host, generation string, pub ed25519.PublicKey) string {
+	return fmt.Sprintf("host=%s generation=%s public=%x", host, generation, pub)
+}
+
 // ParsePublicIdentity decodes a bridge identity's public half from the two
 // shapes an operator actually has in hand: the one line `amq-bridge identity
 // public` prints ("host=<h>

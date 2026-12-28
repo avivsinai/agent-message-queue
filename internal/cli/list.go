@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -14,19 +16,42 @@ import (
 )
 
 type listItem struct {
-	ID       string    `json:"id"`
-	From     string    `json:"from"`
-	Subject  string    `json:"subject"`
-	Thread   string    `json:"thread"`
-	Created  string    `json:"created"`
-	ReplyBy  string    `json:"reply_by,omitempty"`
-	Box      string    `json:"box"`
-	Path     string    `json:"path"`
-	Notify   string    `json:"notify,omitempty"`
-	Priority string    `json:"priority,omitempty"`
-	Kind     string    `json:"kind,omitempty"`
-	Labels   []string  `json:"labels,omitempty"`
-	SortKey  time.Time `json:"-"`
+	ID       string   `json:"id"`
+	From     string   `json:"from"`
+	Subject  string   `json:"subject"`
+	Thread   string   `json:"thread"`
+	Created  string   `json:"created"`
+	ReplyBy  string   `json:"reply_by,omitempty"`
+	Box      string   `json:"box"`
+	Path     string   `json:"path"`
+	Notify   string   `json:"notify,omitempty"`
+	Priority string   `json:"priority,omitempty"`
+	Kind     string   `json:"kind,omitempty"`
+	Labels   []string `json:"labels,omitempty"`
+	// Body is set only by --include-body; an empty body is an empty string.
+	Body    *string   `json:"body,omitempty"`
+	SortKey time.Time `json:"-"`
+}
+
+func newListItem(header format.Header, box, path string) listItem {
+	item := listItem{
+		ID:       header.ID,
+		From:     header.From,
+		Subject:  header.Subject,
+		Thread:   header.Thread,
+		Created:  header.Created,
+		ReplyBy:  header.ReplyBy,
+		Box:      box,
+		Path:     path,
+		Notify:   header.Notify,
+		Priority: header.Priority,
+		Kind:     header.Kind,
+		Labels:   header.Labels,
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, header.Created); err == nil {
+		item.SortKey = ts
+	}
+	return item
 }
 
 func (l listItem) GetCreated() string {
@@ -39,6 +64,39 @@ func (l listItem) GetID() string {
 
 func (l listItem) GetRawTime() time.Time {
 	return l.SortKey
+}
+
+// loadListBodies adds the body to each selected item. It reads the stored file
+// again, and a body is kept only when the header read with it still gives the
+// same item. A file that another reader claimed since the scan is left out.
+func loadListBodies(root *fsq.DeliveryRoot, mailboxDir string, validator *headerValidator, items []listItem) ([]listItem, error) {
+	loaded := make([]listItem, 0, len(items))
+	for _, item := range items {
+		name := filepath.Base(item.Path)
+		msg, err := format.ReadMessageFileRoot(root, filepath.Join(mailboxDir, name))
+		// A replaced root also reports not-exist, so test for it first.
+		if errors.Is(err, fsq.ErrDeliveryRootChanged) {
+			return nil, err
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = validator.validate(msg.Header)
+		}
+		if err == nil && !reflect.DeepEqual(newListItem(msg.Header, item.Box, item.Path), item) {
+			err = errors.New("header changed while listing")
+		}
+		if err != nil {
+			if err := writeStderr("warning: skipping message %s: cannot read its body: %v\n", name, err); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		item.Body = &msg.Body
+		loaded = append(loaded, item)
+	}
+	return loaded, nil
 }
 
 func warnListSessionMismatch(allowOwnBase bool, root string) error {
@@ -129,6 +187,7 @@ func runList(args []string) error {
 	curFlag := fs.Bool("cur", false, "List messages in inbox/cur")
 	limitFlag := fs.Int("limit", 0, "Limit number of messages (0 = no limit)")
 	offsetFlag := fs.Int("offset", 0, "Offset into sorted results (0 = start)")
+	includeBodyFlag := fs.Bool("include-body", false, "Show the message bodies of the listed page (read-only: claims nothing, writes no receipt)")
 	sessionFlag := fs.String("session", "", "Target session under the resolved base root")
 
 	// Filter flags
@@ -138,7 +197,15 @@ func runList(args []string) error {
 	var labelFlags multiStringFlag
 	fs.Var(&labelFlags, "label", "Filter by label (can be repeated)")
 
-	usage := usageWithFlags(fs, "amq list --me <agent> [--session <name>] [--new | --cur] [options]")
+	usage := usageWithFlags(fs, "amq list --me <agent> [--session <name>] [--new | --cur] [options]",
+		"List messages without claiming them.",
+		"",
+		"--include-body reads the full text of the messages that remain after the filters, --offset",
+		"and --limit. JSON items get a \"body\" string; text output shows the body under its row.",
+		"The messages stay where they are and no receipt is written; use amq read or amq drain to",
+		"claim them. A message that another reader claims during the listing is left out. A message",
+		"whose body cannot be read is left out with a warning.",
+	)
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -261,10 +328,26 @@ func runList(args []string) error {
 	}
 
 	var dir string
+	leaf := fsq.MailboxInboxNew
 	if box == "new" {
 		dir = fsq.AgentInboxNew(root, common.Me)
 	} else {
 		dir = fsq.AgentInboxCur(root, common.Me)
+		leaf = fsq.MailboxInboxCur
+	}
+	// With bodies, headers and bodies come from one opened root.
+	var bodyRoot *fsq.DeliveryRoot
+	mailboxDir := fsq.MailboxRootRelativePath(common.Me, leaf)
+	if *includeBodyFlag {
+		identity, err := fsq.SnapshotDeliveryRoot(root)
+		if err != nil {
+			return err
+		}
+		bodyRoot, err = fsq.OpenDeliveryRoot(root, identity)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = bodyRoot.Close() }()
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -284,7 +367,18 @@ func runList(args []string) error {
 			continue
 		}
 		path := filepath.Join(dir, name)
-		header, err := format.ReadHeaderFile(path)
+		var header format.Header
+		if bodyRoot == nil {
+			header, err = format.ReadHeaderFile(path)
+		} else {
+			header, err = format.ReadHeaderFileRoot(bodyRoot, filepath.Join(mailboxDir, name))
+			if errors.Is(err, fsq.ErrDeliveryRootChanged) {
+				return err
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+		}
 		if err != nil {
 			if err := writeStderr("warning: skipping corrupt message %s: %v\n", entry.Name(), err); err != nil {
 				return err
@@ -297,24 +391,7 @@ func runList(args []string) error {
 			}
 			continue
 		}
-		item := listItem{
-			ID:       header.ID,
-			From:     header.From,
-			Subject:  header.Subject,
-			Thread:   header.Thread,
-			Created:  header.Created,
-			ReplyBy:  header.ReplyBy,
-			Box:      box,
-			Path:     path,
-			Notify:   header.Notify,
-			Priority: header.Priority,
-			Kind:     header.Kind,
-			Labels:   header.Labels,
-		}
-		if ts, err := time.Parse(time.RFC3339Nano, header.Created); err == nil {
-			item.SortKey = ts
-		}
-		items = append(items, item)
+		items = append(items, newListItem(header, box, path))
 	}
 
 	// Apply filters
@@ -337,6 +414,12 @@ func runList(args []string) error {
 	}
 	if *limitFlag > 0 && len(items) > *limitFlag {
 		items = items[:*limitFlag]
+	}
+	if bodyRoot != nil {
+		items, err = loadListBodies(bodyRoot, mailboxDir, validator, items)
+		if err != nil {
+			return err
+		}
 	}
 
 	if len(items) == 0 && box == "new" {
@@ -362,6 +445,16 @@ func runList(args []string) error {
 			priority = "-"
 		}
 		if err := writeStdout("%s  %-6s  %s  %s  %s\n", item.Created, priority, item.From, item.ID, strings.TrimSpace(subject)); err != nil {
+			return err
+		}
+		if item.Body == nil || *item.Body == "" {
+			continue
+		}
+		body := *item.Body
+		if !strings.HasSuffix(body, "\n") {
+			body += "\n"
+		}
+		if err := writeStdout("%s", body); err != nil {
 			return err
 		}
 	}

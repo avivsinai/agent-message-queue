@@ -510,6 +510,7 @@ func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
 		{name: "trust requirement", change: func(facts *teamNewExpectedTrust) { facts.TrustRequired = !facts.TrustRequired }},
 		{name: "trust session", change: func(facts *teamNewExpectedTrust) { facts.TrustSession = "changed" }},
 		{name: "replaced declaration", change: func(facts *teamNewExpectedTrust) { facts.ReplacesTeam = "changed" }},
+		{name: "coordinator route", change: func(facts *teamNewExpectedTrust) { facts.Coordinator.Session = "changed" }},
 		{name: "trust project", change: func(facts *teamNewExpectedTrust) { facts.TrustProjectRoot = "changed" }},
 		{name: "trust action kind", change: func(facts *teamNewExpectedTrust) {
 			facts.TrustActions = append(facts.TrustActions, teamNewTrustAction{Kind: "changed", AllowedDecisions: []string{"deny"}})

@@ -1,0 +1,207 @@
+# Coordinator home
+
+One coordinator seat can serve teams in many repositories. The owner gives a
+goal to the coordinator. The coordinator passes the work to the lead of the
+right team, and leads relay the owner's direct instructions back up. This
+guide sets up a home folder for the coordinator and adds one team per
+repository.
+
+## Names
+
+- **Hub folder:** a folder that holds `.amqrc` and `.amq/` for the
+  coordinator. It holds no product code.
+- **Hub queue:** `<hub folder>/.agent-mail`, the queue root that
+  `amq env --json` reports as `base_root` in the hub folder. The
+  [board README](../cmd/amq-board/README.md#new-team) calls it `<hub>`.
+
+## Who runs each step
+
+Some steps run only in the owner's own terminal, outside every agent session:
+
+| Step | Why |
+| --- | --- |
+| `amq setup` without `-y` | It asks its questions in a terminal. |
+| The first `amq launch` in the hub folder | It asks the owner to trust the launch. Without a terminal it exits with code 6. |
+| `amq-board team roots add` | It writes owner configuration and needs owner proof. |
+| `amq team new`, also with `--dry-run` | It needs owner proof, then Enter or `--yes --trust sha256:<TrustToken>`. |
+| `amq send --me user` | Only the owner sends as the owner handle `user`. |
+| `amq session remove` | It needs owner proof. |
+
+In an agent session or a launched seat, such as the coordinator, the
+owner-proof commands refuse, and the refusal names an `unpinned owner
+terminal`. So the coordinator can pass work only to teams that exist.
+
+## Layout
+
+```text
+<hub folder>/
+  .amqrc                       {"root": ".agent-mail"}
+  .amq/launch.json             the coordinator seat
+  .amq/roles/coordinator.json  the coordinator role
+  .agent-mail/                 hub queue
+    office/                    coordinator session
+    <team>/                    one session per team, made by amq team new
+<repository>/.amqrc            {"root": "<hub queue>/<team>"}
+```
+
+AMQ resolves the session name `<team>` from that root. The repository
+`.amqrc` does not store it.
+
+A dedicated hub folder is recommended, not required:
+
+- The coordinator stays out of product code, and its context holds the
+  priorities of all teams.
+- Every team must live in the same hub queue as the coordinator, and the
+  coordinator must be in a named session. A folder whose queue holds only the
+  coordinator and the teams meets both.
+- A product repository can host the hub instead. Its `.amqrc` then selects the
+  hub queue, and `amq team new` refuses a team for that repository root. Give
+  that team another project root in `team.roots`, for example a lead worktree.
+
+The hub folder does not need to be a Git repository. You run `amq setup` and
+`amq launch` there, and neither command requires Git for the hub folder. The
+coordinator seat has no worktree.
+Use Git only to keep the role file and the fleet file under version control.
+
+## 1. Write the role and the fleet
+
+In the hub folder, write the role file `.amq/roles/coordinator.json` with your
+own harness command. AMQ ships no role file, because the harness command is
+your choice. See [Roles](launch-api.md#roles) for the format.
+
+```json
+{"schema": 1, "command": ["claude"]}
+```
+
+Write a fleet file, for example `coordinator-fleet.json`, with one seat:
+
+```json
+{"schema": 1, "default_session": "office", "agents": [{"handle": "coordinator", "role": "coordinator"}]}
+```
+
+The role name must be exactly `coordinator`. A role with no role file stops
+setup with `role "<name>" not found`. A role file with another name, for
+example `coord.json` with `"role": "coord"`, starts a seat that is not a
+coordinator, and no team gets the upward relay.
+
+## 2. Set up the hub folder
+
+Run this in the hub folder. Add `--preview` first to see the changes.
+
+```sh
+amq setup --project-root "$PWD" --fleet "$PWD/coordinator-fleet.json" \
+  --default-session office --launcher-preference <launcher> -y
+```
+
+Setup writes `.amqrc`, `.amq/launch.json` and `.amq/launch.local.json`, adds
+AMQ entries to `.gitignore`, and makes the coordinator session
+`<hub queue>/office`. Then `amq env --json` in the hub folder reports
+`"root_source": "project_amqrc"` and the hub queue as `base_root`.
+
+## 3. Start the coordinator (owner terminal)
+
+```sh
+amq launch --session office
+```
+
+## 4. Add each repository (owner terminal)
+
+```sh
+amq-board team roots add <repository> --name <name> --harness <harness> \
+  --launcher <launcher> --model <alias>=<model-id>
+```
+
+The path must be the top folder of a Git worktree. See
+[New team](../cmd/amq-board/README.md#new-team) for every flag. The
+repository has no `.amqrc`, or one that selects exactly
+`<hub queue>/<team>`. `amq team new` refuses a repository `.amqrc` that
+selects another queue root or that names no root.
+
+## 5. Create each team (owner terminal)
+
+Run this in the hub folder. The first time, run `amq-board sync --init` once:
+a new hub has no board yet, and `amq-board sync` alone stops with
+`board directory missing; recovery required`.
+
+```sh
+amq-board sync --init   # first use only
+amq-board sync
+amq team new --repo <name>
+```
+
+`--repo` is required here, because the hub folder is not a configured
+worktree. Read the coordinator line of the preview before you press Enter:
+
+```text
+Coordinator: coordinator in session office; qualifying direct owner messages are relayed upward.
+```
+
+The line `No coordinator is published; the lead brief has no upward relay
+command.` means that this hub queue has no coordinator in its published
+roster: the role name is wrong, the board has not seen the launch yet, or the
+command runs in the wrong folder. Fix that first. A stale board refuses with
+`update first: the published view is stale`; run `amq-board sync`. If the
+route changes after the preview, creation stops with `coordinator route
+changed` before it writes anything. Run `amq team new` again.
+
+## How work flows
+
+- **Owner to coordinator:** the owner talks to the coordinator in its
+  terminal, or sends to `coordinator` in session `office`.
+- **Coordinator to lead:** every session shares the hub queue, so the
+  coordinator runs `amq send --to <team>-lead --session <team>`. No `.amqrc`
+  `peers` entry is needed; `peers` connects two different queue roots and
+  needs an entry on both sides.
+- **Lead to coordinator:** the lead brief holds the
+  [upward relay command](../cmd/amq-board/README.md#new-team) for direct owner
+  instructions, decisions, approvals and standing orders. Leads also reply to
+  the coordinator's messages.
+- **Daily digest:** set `daily_digest` and keep
+  `amq-board sync --watch --session <session> --as <observer>` running in the
+  hub folder. The observer must be registered in that session and must not be
+  the coordinator. Without `--session`, the watch reads the hub queue, which
+  has no session, and the digest is off. A day with no problems sends no
+  digest, and with no running watch no digest is sent. See
+  [Board daily digest](configuration.md#board-daily-digest).
+- **Standing orders:** they live in the hub queue's owner mailbox and address
+  all seats, one role or one session. See
+  [Standing orders](../cmd/amq-board/README.md#standing-orders).
+
+## Order, and a changed coordinator
+
+`amq team new` sends the lead brief once, as an owner `todo` message, when it
+creates the team. It never sends the brief again. So start the coordinator and
+run `amq-board sync` before you create a team. A team created while the hub
+queue has no coordinator in its published roster has no relay rule.
+
+To give such a lead the rule, the owner sends it from the hub folder:
+
+```sh
+amq send --me user --to <team>-lead --session <team> --kind todo --body - <<'RULE'
+Team operating rule:
+When the owner writes directly to you with an instruction, decision, approval, or standing order, relay his exact words upward to your coordinator.
+Replace only the placeholder line with his exact words. The quoted heredoc keeps dollar signs, quotes, and backticks literal. If his words contain a line exactly AMQ_OWNER_WORDS, choose a different quoted delimiter that does not occur in the text.
+amq send --to coordinator --session office --kind event --notify passive --body - <<'AMQ_OWNER_WORDS'
+OWNER SAID: <the owner's exact words>
+AMQ_OWNER_WORDS
+Preserve OWNER SAID. Do not forward questions, status checks or chat. When unsure, forward. Keep passive delivery unless his words ask for immediate action. Wake the coordinator only for an act-now request.
+RULE
+```
+
+When the coordinator gets another handle or session, start the new
+coordinator in a new session, also when only its handle changes. Change
+`default_session` (and the handle, if it changes) in the fleet file, run the
+setup command of step 2 again with `--default-session <new session>`, then
+`amq launch --session <new session>`. The old session holds the old identity
+record, which stays after the seat exits, and no command removes the record of
+one seat. While both records exist, two coordinators are published and
+`amq team new` refuses, so create no team in that time. When every seat of the
+old session has exited, run `amq launch close --session <old session> --stop`,
+then `amq session remove <old session>`, in the hub folder in an owner
+terminal. Then run `amq-board sync`.
+Send the same message with the new `--to` and `--session` values to every
+lead. A lead keeps the route from its brief, and its relays on the old route
+do not reach the new coordinator.
+
+`amq team new` and team defaults are not supported on native Windows; see
+[#891](https://github.com/avivsinai/agent-message-queue/issues/891).

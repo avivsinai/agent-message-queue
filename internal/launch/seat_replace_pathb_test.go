@@ -30,6 +30,7 @@ type pathBSeatFixture struct {
 	siblingPID    int
 	binding       BindingRecord
 	panes         map[string]*tmuxSeatView
+	commands      map[string]string // start command of each created pane
 	retain        map[string]bool
 	sessionUp     bool
 	nextPaneNum   int
@@ -54,6 +55,7 @@ func newPathBSeatFixture(t *testing.T, recoverExited bool) *pathBSeatFixture {
 		siblingPID:  base.panes["%10"].panePID,
 		binding:     base.binding,
 		panes:       make(map[string]*tmuxSeatView, len(base.panes)),
+		commands:    map[string]string{},
 		retain:      map[string]bool{},
 		sessionUp:   true,
 		nextPaneNum: 30,
@@ -262,10 +264,19 @@ func (f *pathBSeatFixture) runTmux(_ context.Context, args ...string) (string, e
 					dead = "1"
 				}
 				if strings.Contains(format, tmuxSeatGenerationOption) {
-					lines = append(lines, strings.Join([]string{
+					fields := []string{
 						v.session, v.window, v.pane, v.handle, v.layout, v.generation,
 						strconv.Itoa(v.serverPID), strconv.Itoa(v.panePID), dead, v.deadTime, v.epoch,
-					}, tmuxFieldSeparator))
+					}
+					_, match, _ := strings.Cut(format, "#{m:*")
+					if nonce, _, ok := strings.Cut(match, "*,#{pane_start_command}}"); ok {
+						started := "0"
+						if strings.Contains(f.commands[v.pane], nonce) {
+							started = "1"
+						}
+						fields = append(fields, started)
+					}
+					lines = append(lines, strings.Join(fields, tmuxFieldSeparator))
 				} else if strings.Contains(format, "session_name") {
 					lines = append(lines, strings.Join([]string{v.session, "trial", v.pane, v.handle}, tmuxFieldSeparator))
 				} else if strings.Contains(format, "pane_dead_status") {
@@ -284,6 +295,7 @@ func (f *pathBSeatFixture) runTmux(_ context.Context, args ...string) (string, e
 				session: "$1", window: winID, pane: paneID, handle: handle,
 				serverPID: f.holder.PID, panePID: f.siblingPID, epoch: "1",
 			}
+			f.commands[paneID] = args[len(args)-1]
 			f.created = append(f.created, paneID)
 			f.createdTitles = append(f.createdTitles, handle)
 			return winID + tmuxFieldSeparator + paneID + "\n", nil
@@ -968,6 +980,46 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 		}
 	})
 
+	// Review finding on #2997: the rerun only said to inspect the ticket when the
+	// pane of an acknowledged replacement was gone, and no command ended the state.
+	// The same state had no command when AMQ stopped before it recorded the pane.
+	t.Run("acknowledged_replacement_without_its_pane_is_finished_and_replaced", func(t *testing.T) {
+		for _, stopped := range []string{"seat_pathb_mutated", "seat_pathb_window_created"} {
+			f := newPathBSeatFixture(t, false)
+			crashReq := f.req
+			crashReq.CrashHook = func(stage string) error {
+				if stage == stopped {
+					return errors.New("crash before the replacement is published")
+				}
+				return nil
+			}
+			if res := ReplaceSeat(crashReq); res.ExitCode != 6 {
+				t.Fatalf("%s crash = %+v, want exit 6", stopped, res)
+			}
+			f.ackWG.Wait()
+			delete(f.panes, f.created[0])
+			ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dead := HolderIdentity{PID: 2147483647, ProcessStart: "dead-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+			ticket.ProviderProcess, ticket.TmuxPane.PaneProcess, ticket.TmuxPane.Exec = &dead, dead, dead
+			if stopped == "seat_pathb_mutated" {
+				ticket.TmuxPane = nil
+			}
+			if err := writeExecutionTicketForTest(f.req.Root, ticket, false); err != nil {
+				t.Fatal(err)
+			}
+			res := ReplaceSeat(f.req)
+			if res.ExitCode != 6 || res.Reason != "seat_replace_exited_after_ack" || !strings.Contains(seatRemedy(res), "amq launch seat replace --session collab --handle coder") || journalPresent(f.req.Root) {
+				t.Fatalf("%s: rerun = %+v remedy=%s, want the finished replacement and its command", stopped, res, seatRemedy(res))
+			}
+			if res := ReplaceSeat(f.req); res.ExitCode != 0 || res.Outcome != "replaced" {
+				t.Fatalf("%s: named command = %+v remedy=%s, want replaced", stopped, res, seatRemedy(res))
+			}
+		}
+	})
+
 	t.Run("post_publish_retry_allows_active_replacement_wake_and_enforces_cas", func(t *testing.T) {
 		f := newPathBSeatFixture(t, false)
 		crashReq := f.req
@@ -1350,6 +1402,31 @@ func TestReplaceSeatPathBDispatchedUnmarkedWindowMovedToAnotherSessionRefusesRol
 	}
 	if _, hasJ, err := loadOptionalJournal(f.req.Root); err != nil || !hasJ {
 		t.Fatalf("expected dispatched intent journal preserved, has=%v err=%v", hasJ, err)
+	}
+
+	// Review finding on #3029: no command ended this state. The living pane is
+	// never settled away; its refusal closes it, and the settlement then works.
+	const settle = "amq launch seat replace --session collab --handle coder --abandon-failed"
+	abandon := f.req
+	abandon.AbandonFailed = true
+	if got := ReplaceSeat(abandon); got.Reason != "seat_replace_unfinished" || !strings.Contains(seatRemedy(got), " kill-pane -t "+movedPane+" && "+settle) || !journalPresent(f.req.Root) {
+		t.Fatalf("--abandon-failed with a living pane = %+v remedy=%s, want the command that closes it", got, seatRemedy(got))
+	}
+	delete(f.panes, movedPane)
+	if got := ReplaceSeat(f.req); got.Reason != "seat_replace_unfinished" || !strings.Contains(seatRemedy(got), "run "+settle) {
+		t.Fatalf("rerun without the pane = %+v remedy=%s, want --abandon-failed", got, seatRemedy(got))
+	}
+	abandon.CrashHook = func(stage string) error {
+		if stage == "seat_settling_journal_written" {
+			return errors.New("crash during the settlement")
+		}
+		return nil
+	}
+	if got := ReplaceSeat(abandon); got.Reason != "crash_injected" {
+		t.Fatalf("interrupted settlement = %+v remedy=%s", got, seatRemedy(got))
+	}
+	if got := ReplaceSeat(f.req); got.ExitCode != 0 || got.Outcome != "abandoned_failed" || journalPresent(f.req.Root) {
+		t.Fatalf("settlement = %+v remedy=%s, want abandoned_failed", got, seatRemedy(got))
 	}
 }
 

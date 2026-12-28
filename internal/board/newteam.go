@@ -321,6 +321,19 @@ func TeamCoordinatorFromRoster(roster []RosterSession) (TeamCoordinator, int) {
 	return coordinator, count
 }
 
+// Routed reports whether a lead brief carries an upward relay command to c.
+func (c TeamCoordinator) Routed() bool {
+	return c.Handle != "" && c.Session != ""
+}
+
+// CoordinatorLine names the upward relay route that a lead brief carries.
+func CoordinatorLine(coordinator TeamCoordinator) string {
+	if !coordinator.Routed() {
+		return "No coordinator is published; the lead brief has no upward relay command."
+	}
+	return fmt.Sprintf("Coordinator: %s in session %s; qualifying direct owner messages are relayed upward.", coordinator.Handle, coordinator.Session)
+}
+
 // PublishedCoordinator reads the same fresh roster as New Team. Zero
 // coordinators remains valid for New Team; callers inferring a route require
 // exactly one. No role or route is read from queue configuration.
@@ -647,10 +660,10 @@ func writeNewTeam(b *strings.Builder, m Model) {
 			fmt.Fprintf(b, "  Default coders: %s.\n", strings.Join(repo.DefaultCoders, ", "))
 		}
 	}
+	var coordinator TeamCoordinator
 	if view.Coordinator != nil {
-		fmt.Fprintf(b, "Coordinator: %s in session %s; qualifying direct owner messages are relayed upward.\n", view.Coordinator.Handle, view.Coordinator.Session)
-	} else if view.CoordinatorCount == 0 {
-		b.WriteString("No coordinator is published; the lead brief has no upward relay command.\n")
+		coordinator = *view.Coordinator
 	}
+	b.WriteString(CoordinatorLine(coordinator) + "\n")
 	b.WriteString("amq team new in the repository previews the team, then starts it. Worktrees are per coder.\n")
 }

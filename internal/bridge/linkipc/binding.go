@@ -1,0 +1,404 @@
+package linkipc
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/avivsinai/agent-message-queue/internal/jsonkeys"
+)
+
+const (
+	bindingsName  = "bindings.json"
+	maxBindings   = 256 << 10
+	maxPairs      = 256
+	bindingFormat = 1
+)
+
+// ErrRevoked is the cause given to an exchange whose binding was removed or
+// changed.
+var ErrRevoked = errors.New("link binding was removed or changed")
+
+// Slot names the one registered environment that a pair may move.
+type Slot struct {
+	Name        string `json:"name"`
+	Incarnation string `json:"incarnation"`
+}
+
+// Binding is one local answer to who may use which service for what. It is
+// private to this user: only ID and Service ever cross the local socket, and
+// nothing of it crosses the network.
+type Binding struct {
+	// ID names the complete tuple below. A changed tuple has another ID.
+	ID      string
+	Service Service
+	// Peer is the authenticated transport key, as a libp2p peer ID.
+	Peer string
+	// Host is the paired AMQ host.
+	Host string
+	// Root is the canonical local root, and RootID is the physical identity
+	// token of that directory. The adapter checks both on each use.
+	Root   string
+	RootID string
+	// Pairing is the full SHA-256 of the pairing record, in lowercase hex.
+	Pairing string
+	Scope   string
+	// Slot is set for Zap only.
+	Slot Slot
+}
+
+type outboundKey struct {
+	service Service
+	id      string
+}
+
+type inboundKey struct {
+	service Service
+	peer    string
+}
+
+// Table is one valid, immutable set of bindings.
+type Table struct {
+	outbound map[outboundKey]Binding
+	inbound  map[inboundKey]Binding
+	peers    []string
+}
+
+// Peers returns every bound transport key in order.
+func (t *Table) Peers() []string { return slices.Clone(t.peers) }
+
+// Find returns the binding of a paired host for one service, which is how a
+// local adapter learns the ID that it asks the companion for.
+func (t *Table) Find(service Service, host string) (Binding, bool) {
+	for _, b := range t.outbound {
+		if b.Service == service && b.Host == host {
+			return b, true
+		}
+	}
+	return Binding{}, false
+}
+
+type pairEntry struct {
+	Peer     string   `json:"peer"`
+	Host     string   `json:"host"`
+	Root     string   `json:"root"`
+	RootID   string   `json:"root_id"`
+	Pairing  string   `json:"pairing"`
+	Scope    string   `json:"scope"`
+	Services []string `json:"services"`
+	Slot     *Slot    `json:"slot,omitempty"`
+}
+
+// ParseBindings validates one complete bindings file. Each transport key, host
+// and pairing may appear once, so a peer and a service name one entry at most.
+func ParseBindings(data []byte) (*Table, error) {
+	var file struct {
+		Version int         `json:"version"`
+		Pairs   []pairEntry `json:"pairs"`
+	}
+	if err := DecodeStrict(data, &file); err != nil {
+		return nil, err
+	}
+	if file.Version != bindingFormat {
+		return nil, fmt.Errorf("version is %d, want %d", file.Version, bindingFormat)
+	}
+	if len(file.Pairs) > maxPairs {
+		return nil, fmt.Errorf("%d pairs, at most %d", len(file.Pairs), maxPairs)
+	}
+	t := &Table{outbound: map[outboundKey]Binding{}, inbound: map[inboundKey]Binding{}}
+	seen := map[string]bool{}
+	for i, pair := range file.Pairs {
+		bindings, err := pair.bindings()
+		if err != nil {
+			return nil, fmt.Errorf("pair %d: %w", i+1, err)
+		}
+		for _, unique := range []string{"peer " + pair.Peer, "host " + pair.Host, "pairing " + pair.Pairing} {
+			if seen[unique] {
+				return nil, fmt.Errorf("pair %d: %s is used twice", i+1, unique)
+			}
+			seen[unique] = true
+		}
+		for _, b := range bindings {
+			t.outbound[outboundKey{b.Service, b.ID}] = b
+			t.inbound[inboundKey{b.Service, b.Peer}] = b
+		}
+		t.peers = append(t.peers, pair.Peer)
+	}
+	slices.Sort(t.peers)
+	return t, nil
+}
+
+func (p pairEntry) bindings() ([]Binding, error) {
+	if err := CheckPeerID(p.Peer); err != nil {
+		return nil, err
+	}
+	for _, field := range []struct {
+		name, value string
+	}{{"host", p.Host}, {"root_id", p.RootID}, {"scope", p.Scope}} {
+		if !plainWord(field.value) {
+			return nil, fmt.Errorf("%s must be 1 to 128 printable characters without spaces", field.name)
+		}
+	}
+	if len(p.Root) > 4096 || !filepath.IsAbs(p.Root) || filepath.Clean(p.Root) != p.Root || strings.ContainsRune(p.Root, 0) {
+		return nil, errors.New("root must be a clean absolute path")
+	}
+	if raw, err := hex.DecodeString(p.Pairing); err != nil || len(raw) != sha256.Size || hex.EncodeToString(raw) != p.Pairing {
+		return nil, errors.New("pairing must be the full SHA-256 in lowercase hex")
+	}
+	if len(p.Services) == 0 {
+		return nil, errors.New("services is empty")
+	}
+	var bindings []Binding
+	for _, name := range p.Services {
+		b := Binding{Peer: p.Peer, Host: p.Host, Root: p.Root, RootID: p.RootID, Pairing: p.Pairing, Scope: p.Scope}
+		for _, service := range Services() {
+			if service.String() == name {
+				b.Service = service
+			}
+		}
+		if b.Service == 0 {
+			return nil, fmt.Errorf("unknown service %q", name)
+		}
+		if slices.ContainsFunc(bindings, func(o Binding) bool { return o.Service == b.Service }) {
+			return nil, fmt.Errorf("service %q is listed twice", name)
+		}
+		if b.Service == Zap {
+			if p.Slot == nil {
+				return nil, errors.New("service \"zap\" needs a slot")
+			}
+			b.Slot = *p.Slot
+		}
+		b.ID = b.digest()
+		bindings = append(bindings, b)
+	}
+	if p.Slot != nil {
+		if !slices.Contains(p.Services, Zap.String()) {
+			return nil, errors.New("slot needs the service \"zap\"")
+		}
+		if !plainWord(p.Slot.Name) || !plainWord(p.Slot.Incarnation) {
+			return nil, errors.New("slot needs a name and an incarnation")
+		}
+	}
+	return bindings, nil
+}
+
+// digest covers every field with its length, so two different tuples never
+// share an ID and an ID survives a restart.
+func (b Binding) digest() string {
+	h := sha256.New()
+	for _, field := range []string{
+		"amq link binding 1", b.Service.String(), b.Peer, b.Host, b.Root, b.RootID,
+		b.Pairing, b.Scope, b.Slot.Name, b.Slot.Incarnation,
+	} {
+		var size [4]byte
+		binary.BigEndian.PutUint32(size[:], uint32(len(field)))
+		h.Write(size[:])
+		h.Write([]byte(field))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func plainWord(s string) bool {
+	return len(s) >= 1 && len(s) <= 128 && !strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' })
+}
+
+const base58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+// ed25519PeerID is the fixed start of an Ed25519 libp2p peer ID without its
+// leading zero byte: identity multihash, 36 bytes, key type 1, 32 bytes of key.
+var ed25519PeerID = []byte{0x24, 0x08, 0x01, 0x12, 0x20}
+
+// CheckPeerID accepts the one text form of an Ed25519 libp2p peer ID. It keeps
+// the transport library out of the programs that only read the bindings.
+func CheckPeerID(id string) error {
+	n := new(big.Int)
+	if len(id) != 52 || id[0] != '1' {
+		return errors.New("peer is not an Ed25519 transport peer ID")
+	}
+	for i := 1; i < len(id); i++ {
+		digit := strings.IndexByte(base58, id[i])
+		if digit < 0 {
+			return errors.New("peer is not an Ed25519 transport peer ID")
+		}
+		n.Add(n.Mul(n, big.NewInt(58)), big.NewInt(int64(digit)))
+	}
+	if raw := n.Bytes(); len(raw) != len(ed25519PeerID)+32 || !bytes.HasPrefix(raw, ed25519PeerID) {
+		return errors.New("peer is not an Ed25519 transport peer ID")
+	}
+	return nil
+}
+
+// DecodeStrict decodes one JSON object and refuses unknown fields, duplicate
+// keys and trailing data.
+func DecodeStrict(data []byte, into any) error {
+	policy := jsonkeys.JSONKeyPolicy{
+		Path: "$", ObjectOnly: true, FoldKey: strings.ToLower,
+		DuplicateKey: func(path *jsonkeys.JSONKeyPath, key string) error {
+			return fmt.Errorf("duplicate key %s.%s", path, key)
+		},
+	}
+	if err := jsonkeys.WalkJSONKeys(json.NewDecoder(bytes.NewReader(data)), policy); err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(into); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("data after the JSON object")
+	}
+	return nil
+}
+
+// Registry holds the current bindings and the exchanges that depend on them.
+type Registry struct {
+	warn func(error)
+	// loading keeps two reads of the file from publishing out of order.
+	loading sync.Mutex
+	last    string
+
+	// mu guards the table and the grants. No callback and no I/O runs under it.
+	mu     sync.Mutex
+	table  *Table
+	grants map[*Grant]struct{}
+}
+
+// Grant is one exchange's hold on one binding.
+type Grant struct {
+	Binding  Binding
+	revoke   context.CancelCauseFunc
+	registry *Registry
+}
+
+// OpenRegistry reads the bindings file of this user. A missing file binds
+// nothing. warn receives each later problem once, a file that disappears too.
+func OpenRegistry(warn func(error)) (*Registry, error) {
+	r := &Registry{warn: warn, table: &Table{}, grants: map[*Grant]struct{}{}}
+	table, err := readBindings()
+	if errors.Is(err, errMissing) {
+		table, r.last = &Table{}, err.Error()
+	} else if err != nil {
+		return nil, err
+	}
+	r.replace(table)
+	return r, nil
+}
+
+// errMalformed marks a trusted file with invalid content. The last good
+// bindings stay in force for it. Any other failure binds nothing.
+var errMalformed = errors.New("malformed")
+
+var errMissing = errors.New(bindingsName + " is missing in the link directory")
+
+func readBindings() (*Table, error) {
+	data, err := ReadPrivate(bindingsName, maxBindings)
+	if err != nil {
+		return nil, fmt.Errorf("link bindings: %w", err)
+	}
+	if data == nil {
+		return nil, fmt.Errorf("link bindings: %w", errMissing)
+	}
+	table, err := ParseBindings(data)
+	if err != nil {
+		return nil, fmt.Errorf("link bindings: %w: %w", errMalformed, err)
+	}
+	return table, nil
+}
+
+// Reload publishes the current file. It keeps the last good bindings for a
+// malformed file and drops all of them for one that is missing or untrusted.
+func (r *Registry) Reload() {
+	r.loading.Lock()
+	defer r.loading.Unlock()
+	table, err := readBindings()
+	problem := ""
+	if err != nil {
+		problem = err.Error()
+	}
+	changed := problem != r.last
+	r.last = problem
+	if changed && err != nil && r.warn != nil {
+		r.warn(err)
+	}
+	if err != nil {
+		if errors.Is(err, errMalformed) {
+			return
+		}
+		table = &Table{}
+	}
+	r.replace(table)
+}
+
+func (r *Registry) replace(table *Table) {
+	var lost []*Grant
+	r.mu.Lock()
+	r.table = table
+	for g := range r.grants {
+		// The ID covers the whole tuple, so an equal ID is an equal binding.
+		if _, ok := table.outbound[outboundKey{g.Binding.Service, g.Binding.ID}]; !ok {
+			lost = append(lost, g)
+			delete(r.grants, g)
+		}
+	}
+	r.mu.Unlock()
+	for _, g := range lost {
+		g.revoke(ErrRevoked)
+	}
+}
+
+// Table returns the bindings in force.
+func (r *Registry) Table() *Table {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.table
+}
+
+// Outbound finds the binding that a local adapter names. In the same step it
+// registers revoke, which is called with ErrRevoked if the binding is later
+// removed or changed. It returns RefusalBinding for an unknown one. The caller
+// must Release the grant.
+func (r *Registry) Outbound(service Service, id string, revoke context.CancelCauseFunc) (*Grant, error) {
+	r.Reload()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b, ok := r.table.outbound[outboundKey{service, id}]
+	return r.grant(b, ok, revoke)
+}
+
+// Inbound finds the binding of an authenticated transport peer and otherwise
+// works as Outbound does.
+func (r *Registry) Inbound(service Service, peer string, revoke context.CancelCauseFunc) (*Grant, error) {
+	r.Reload()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b, ok := r.table.inbound[inboundKey{service, peer}]
+	return r.grant(b, ok, revoke)
+}
+
+func (r *Registry) grant(b Binding, ok bool, revoke context.CancelCauseFunc) (*Grant, error) {
+	if !ok {
+		return nil, RefusalBinding
+	}
+	g := &Grant{Binding: b, revoke: revoke, registry: r}
+	r.grants[g] = struct{}{}
+	return g, nil
+}
+
+// Release ends the hold. It may be called more than once.
+func (g *Grant) Release() {
+	g.registry.mu.Lock()
+	defer g.registry.mu.Unlock()
+	delete(g.registry.grants, g)
+}
