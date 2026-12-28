@@ -85,16 +85,18 @@ func (cfg *wakeConfig) beginInputAttempt() {
 // retryWhenInputStale moves the next attempt of a doorbell that a read held
 // up to the time when that read turns stale. The guard cannot tell keys from
 // other reads, such as the focus report of a tab switch, so such a read then
-// holds the doorbell for input_stale_for, not until the next, doubled step
-// of the retry ladder. A later read holds it again.
+// holds the doorbell for the release time, not until the next, doubled step
+// of the retry ladder. A later read holds it again. The attempt comes no
+// sooner than the ladder's first step, so a short release time does not
+// make the wake try many times a minute while the owner types.
 func (cfg *wakeConfig) retryWhenInputStale(now time.Time) {
 	g := cfg.inputGuard
 	if g == nil || g.staleAt.IsZero() || cfg.doorbell.phase != wakeDoorbellRetrying {
 		return
 	}
 	at := g.staleAt
-	if at.Before(now) {
-		at = now
+	if floor := now.Add(wakeDoorbellRetryBase); at.Before(floor) {
+		at = floor
 	}
 	if at.Before(cfg.doorbell.nextAttempt) {
 		cfg.doorbell.nextAttempt = at

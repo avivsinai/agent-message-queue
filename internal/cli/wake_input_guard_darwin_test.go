@@ -375,18 +375,73 @@ func TestHeldDoorbellRetriesWhenTheReadTurnsStale(t *testing.T) {
 // Real typing still defers the doorbell: the terminal is read every second
 // for three minutes, then not at all. Through the real input decision and
 // retry schedule, no try types while the reads come, and the doorbell is
-// typed only when the reads have stopped for the stale time (30 s).
+// typed only when the reads have stopped for the stale time (30 s), at most
+// one first retry step (5 s) later.
 func TestRealTypingDefersTheDoorbellUntilReadsStopForTheStaleTime(t *testing.T) {
 	stop := 3 * time.Minute
 	h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration { return min(since-time.Second, stop) })
 	h.send("pending", "normal")
 	attempts, rang := followDoorbell(h, t0, 10*time.Minute)
-	typed := stop + h.cfg.settings.inputStaleFor
-	if !rang || attempts[len(attempts)-1] != typed {
-		t.Fatalf("attempts at %v, rang %t; want the doorbell typed at %v, when the reads have stopped for the stale time", attempts, rang, typed)
+	stale := stop + h.cfg.settings.inputStaleFor
+	if typed := attempts[len(attempts)-1]; !rang || typed < stale || typed > stale+wakeDoorbellRetryBase {
+		t.Fatalf("attempts at %v, rang %t; want the doorbell typed from %v, when the reads have stopped for the stale time, to 5 s later", attempts, rang, stale)
 	}
-	if held := attempts[:len(attempts)-1]; len(held) < 5 || held[len(held)-1] >= typed {
-		t.Fatalf("held attempts at %v; want several while the reads come and none typed before %v", held, typed)
+	if held := attempts[:len(attempts)-1]; len(held) < 5 || held[len(held)-1] >= stale {
+		t.Fatalf("held attempts at %v; want several while the reads come and none at or after %v", held, stale)
+	}
+}
+
+// A hook-doorbell seat releases a held doorbell after 5 minutes, also when
+// input_stale_for is shorter. The early retry uses that release time: one
+// read at 0 s keeps the retry ladder, and the doorbell is typed at 5 min,
+// not at the ladder step after it (6 min 35 s).
+func TestHookSeatRetriesAtItsFiveMinuteReleaseTime(t *testing.T) {
+	h, t0 := heldByReadsHarness(t, func(time.Duration) time.Duration { return 0 })
+	h.cfg.publishedChannel = wakeChannelHook
+	h.send("pending", "normal")
+	attempts, rang := followDoorbell(h, t0, 10*time.Minute)
+	want := []time.Duration{0, 5 * time.Second, 15 * time.Second, 35 * time.Second, 75 * time.Second, 155 * time.Second, 275 * time.Second, hookStaleReleaseTime}
+	if !rang || !slices.Equal(attempts, want) {
+		t.Fatalf("attempts at %v, rang %t; want %v and the doorbell typed at the last", attempts, rang, want)
+	}
+}
+
+// A try held by queued unread bytes is not held by a read, so it keeps the
+// retry ladder. The stale time of the read that held the try before must
+// not carry over: in the past by then, it would make every try due at once.
+func TestQueuedBytesAfterAReadHoldKeepTheRetryLadder(t *testing.T) {
+	h, t0 := heldByReadsHarness(t, func(time.Duration) time.Duration { return 0 })
+	sample := h.cfg.inputGuard.sample
+	h.cfg.inputGuard.sample = func() (ttyInputState, error) {
+		state, err := sample()
+		if h.now.Sub(t0) >= 30*time.Second {
+			state.pendingBytes = 3 // unread bytes wait in the terminal
+		}
+		return state, err
+	}
+	h.send("pending", "normal")
+	attempts, rang := followDoorbell(h, t0, 3*time.Minute)
+	if want := []time.Duration{0, 5 * time.Second, 15 * time.Second, 30 * time.Second, 70 * time.Second, 150 * time.Second}; rang || !slices.Equal(attempts, want) {
+		t.Fatalf("attempts at %v, rang %t; want %v and nothing typed", attempts, rang, want)
+	}
+}
+
+// With a short release time, the early retry still waits at least the
+// first retry step: a read every half second for a minute, with
+// input_stale_for 2 s, gives one held try every 5 s, not one per read.
+// Each try writes an attempt record.
+func TestShortStaleTimeRetriesAtMostEveryFiveSeconds(t *testing.T) {
+	h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration { return since.Truncate(500 * time.Millisecond) })
+	h.cfg.settings.inputStaleFor = 2 * time.Second
+	h.send("pending", "normal")
+	attempts, rang := followDoorbell(h, t0, time.Minute)
+	if rang || len(attempts) != 13 {
+		t.Fatalf("a minute of typing: %d tries at %v, rang %t; want 13, one every 5 s, and nothing typed", len(attempts), attempts, rang)
+	}
+	for i := 1; i < len(attempts); i++ {
+		if attempts[i]-attempts[i-1] < wakeDoorbellRetryBase {
+			t.Fatalf("tries at %v: two come less than 5 s apart", attempts)
+		}
 	}
 }
 
@@ -445,12 +500,13 @@ func noBareEnter(t *testing.T, writes []string) {
 	}
 }
 
-// The guard never releases a held bare Enter on a timer, also when a held
-// doorbell retries at the time a read turns stale. Here the doorbell was
-// typed, the mail stays unread, and an owner read comes 25 s later. The
-// reminder that retries when that read turns stale is the full doorbell:
-// its text and the Enter, never the Enter alone.
-func TestReminderAtTheStaleTimeIsTheFullDoorbell(t *testing.T) {
+// With a usable terminal sample, the guard never releases a held bare
+// Enter on a timer, also when a held doorbell retries at the time a read
+// turns stale. Here the doorbell was typed, the mail stays unread, and an
+// owner read comes 25 s later. The reminder that retries when that read
+// turns stale is the full doorbell: its text and the Enter, never the Enter
+// alone. (A seat whose sample fails keeps the plain wake's Enter.)
+func TestReminderAtTheStaleTimeIsTheFullDoorbellWithAUsableSample(t *testing.T) {
 	var t0 time.Time
 	own, ownerRead := -time.Minute, 25*time.Second
 	h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration {
@@ -479,12 +535,13 @@ func TestReminderAtTheStaleTimeIsTheFullDoorbell(t *testing.T) {
 	}
 }
 
-// The owed Enter of an owner command is never sent once input was read
-// after its text, also when the read has turned stale. A dialog holds the
-// Enter after the command text, the owner reads 1 s later, and the dialog
-// closes only after that read is stale. Neither the doorbell retries nor
-// the command queue send the Enter; the command is refused.
-func TestHeldCommandEnterIsNotSentAfterTheReadTurnsStale(t *testing.T) {
+// With a usable terminal sample, the owed Enter of an owner command is
+// never sent once input was read after its text, also when the read has
+// turned stale. A dialog holds the Enter after the command text, the owner
+// reads 1 s later, and the dialog closes only after that read is stale.
+// Neither the doorbell retries nor the command queue send the Enter; the
+// command is refused.
+func TestHeldCommandEnterIsNotSentAfterTheReadTurnsStaleWithAUsableSample(t *testing.T) {
 	var t0 time.Time
 	own, ownerRead := -time.Minute, time.Duration(-1)
 	h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration {

@@ -515,10 +515,12 @@ waits for new mail. An agent in a long turn takes each line as one more
 message. If input is read before that Enter, the wake drops the key; the
 stale interval never releases it. An unread cohort retries with the full
 doorbell once input is stale. After later input, the wake types nothing, emits its usual
-out-of-band notice and retries on the existing schedule, or when that input
-turns stale if that comes first. The guard cannot tell keys from other reads,
-such as the focus report a terminal sends on a tab or window switch, so such
-a read holds the doorbell for the release time. When input remains
+out-of-band notice and retries on the existing schedule. While the cohort is
+still retrying, the next try comes when that input turns stale if that is
+sooner, but at least 5 seconds after the try before; a parked cohort keeps its
+schedule. The guard cannot tell keys from other reads, such as the focus
+report a terminal sends on a tab or window switch, so such a read holds the
+doorbell for the release time. When input remains
 unknown past the release time, it sends the full doorbell; a draft left
 untouched that long can be typed into and submitted. Set `amq wake config
 --input-stale-for 0` to keep holding while input is unknown. With the guard
