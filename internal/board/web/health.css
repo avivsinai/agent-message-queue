@@ -40,6 +40,7 @@
 .health-sources-h { margin-top: 28px; }
 .health-state { white-space: nowrap; }
 .health-state.bad { color: var(--danger); font-weight: 600; }
+.health-state.muted { color: var(--muted); }
 .health-sources td > * { margin: 0; }
 .health-sources td > * + * { margin-top: 4px; }
 .health-sources td:last-child { overflow-wrap: anywhere; }
