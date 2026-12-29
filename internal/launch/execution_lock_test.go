@@ -538,6 +538,57 @@ func TestForeignRebindHandlesAnUnprovenSeat(t *testing.T) {
 		}
 	})
 
+	// Review of #3117: the owner picked another launcher and left a present
+	// layout whose team still ran, which started a second team. The first
+	// container shared its terminal server and host identity with the second,
+	// or the team ran in this pid namespace.
+	for _, row := range []struct {
+		name      string
+		container bool
+	}{
+		{"leave_old_layout_with_a_held_seat_of_another_container", true},
+		{"leave_old_layout_with_a_local_live_seat", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			live := newExecutionFixture(t)
+			held := startLockedSeat(t, live)
+			if row.container {
+				recordSeatProcess(t, live, true)
+			} else {
+				ticket, err := LoadExecutionTicket(live.root, "claude")
+				if err != nil {
+					t.Fatal(err)
+				}
+				holder, err := currentHolder()
+				if err != nil {
+					t.Fatal(err)
+				}
+				ticket.ExecutionLock = ""
+				ticket.ProviderProcess, ticket.ExecutionProcess = nil, &holder
+				ticket.State, ticket.Reason = ExecutionAcknowledged, "acknowledged"
+				writeSeatTicket(t, live, ticket)
+				if err := held.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old := binding
+			old.HostIdentity, old.Profile = "host:test", (&reconcileBackend{name: "test"}).Detect().Profile.Identity()
+			moved := ReconcileRequest{
+				Root: live.root, Session: "session", Launcher: "new", Rebind: true, ConfirmRebind: confirm,
+				Backends: map[string]Backend{"test": &reconcileBackend{name: "test", inspect: InspectPresent}, "new": &reconcileBackend{name: "new"}},
+			}
+			confirmed = false
+			result := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
+			_, _, _, create, err := chooseReconcileBackend(&moved, nil, planned, old, true, false, true, &result, new(bool))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if create || !confirmed || result.Reason != "seat_live_or_unverified" {
+				t.Fatalf("leave a live layout = create %v, confirmed %v, %+v; want a refusal", create, confirmed, result)
+			}
+		})
+	}
+
 	// Review of #3117: a live process in this pid namespace is not lock
 	// evidence and must not jump ahead of terminal rebind confirmation.
 	t.Run("local_process_is_not_lock_evidence", func(t *testing.T) {

@@ -123,7 +123,8 @@ A targeted resume refuses a binding or unfinished launch that belongs to
 another host and prints its recovery command. After the old team has ended,
 run that command from a terminal in the session's project. When the launch
 asks for the old resource disposition, answer `leave`; this is not an answer
-to the configuration-trust question.
+to the configuration-trust question. Leaving an old layout needs an ended team:
+AMQ refuses `leave` while it can see that one of its seats still runs.
 
 `--resume-only` requires a ready saved conversation for every seat that
 resumes. A seat declared `fresh` or `disabled` starts a new conversation

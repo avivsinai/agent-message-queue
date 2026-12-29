@@ -2462,12 +2462,16 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 			return selected, backend, detect, false, nil
 		}
 		request.Placement = placement
-		disposition, confirmed, err := request.ConfirmRebind(binding, false, "")
+		disposition, confirmed, err := request.ConfirmRebind(binding, false, unprovenRebindEvidence(request.Root, &binding, planned, false))
 		if err != nil {
 			return selected, backend, detect, false, err
 		}
 		if !confirmed || (disposition != RebindClose && disposition != RebindLeave) {
 			result.Outcome, result.Reason = OutcomeActionRequired, "rebind_not_confirmed"
+			return selected, backend, detect, false, nil
+		}
+		// Leaving keeps the old team, so a live one refuses. Closing ends it.
+		if disposition == RebindLeave && refuseLeavingLiveTeam(request.Root, &binding, planned, result) {
 			return selected, backend, detect, false, nil
 		}
 		if disposition == RebindClose {

@@ -125,6 +125,9 @@ func (s seatEnd) refusal() string {
 	if s.starting {
 		return fmt.Sprintf("Seat %s is still starting here or in another container (its execution lock is held). No seats were changed. Run the same command again after that start ends.", s.handle)
 	}
+	if s.state == LeaseValid && !s.held {
+		return fmt.Sprintf("Seat %s still runs on this computer (%s). No seats were changed. Exit it, or choose close for the old layout, then run the same command again.", s.handle, s.reason)
+	}
 	if s.state == LeaseValid {
 		return fmt.Sprintf("Seat %s still runs in another container or host (%s). No seats were changed. AMQ can continue by itself after that seat ends.", s.handle, s.reason)
 	}
@@ -183,6 +186,9 @@ type teamEnd struct {
 	elsewhere bool
 	// live is the first seat whose held lock proves it live, here or elsewhere.
 	live *seatEnd
+	// local is the first seat whose recorded process is live in this pid
+	// namespace. No lock is read for it.
+	local *seatEnd
 	// unproven is the first seat not proven ended, for a team elsewhere.
 	unproven *seatEnd
 }
@@ -222,6 +228,9 @@ func inspectTeamEnd(root *fsq.DeliveryRoot, binding *BindingRecord, foreign bool
 		team.elsewhere = team.elsewhere || seat.container
 		if seat.held && team.live == nil {
 			team.live = &seat
+		}
+		if seat.state == LeaseValid && !seat.held && team.local == nil {
+			team.local = &seat
 		}
 		if seat.state == LeaseMissing && unrecorded == nil {
 			unrecorded = &seat
@@ -276,11 +285,27 @@ func refuseSecondTeam(root *fsq.DeliveryRoot, binding *BindingRecord, planned []
 	if refused == nil && needProof {
 		refused = team.unproven
 	}
-	if refused == nil {
+	return refuseForSeat(refused, planned, result)
+}
+
+// refuseLeavingLiveTeam refuses a rebind that leaves the old layout while one
+// of its seats runs, in this pid namespace or with a held lock.
+func refuseLeavingLiveTeam(root *fsq.DeliveryRoot, binding *BindingRecord, planned []plannedAgent, result *ReconcileResult) bool {
+	team := inspectPlannedTeam(root, binding, planned, false)
+	live := team.live
+	if live == nil {
+		live = team.local
+	}
+	return refuseForSeat(live, planned, result)
+}
+
+// refuseForSeat writes the refusal that names seat, when there is one.
+func refuseForSeat(seat *seatEnd, planned []plannedAgent, result *ReconcileResult) bool {
+	if seat == nil {
 		return false
 	}
 	result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "seat_live_or_unverified"
-	result.Detail = refused.refusal()
+	result.Detail = seat.refusal()
 	markPlannedAgents(result, planned, 6, result.Reason)
 	return true
 }
