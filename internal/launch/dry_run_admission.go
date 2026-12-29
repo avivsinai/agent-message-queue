@@ -177,6 +177,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 	}
 	if binding.InstanceIdentity != "" && boundDetect.InstanceIdentity != binding.InstanceIdentity {
 		refuse("backend_identity_changed")
+		result.Remedy = foreignBindingRemedy(request.Session, binding, boundDetect.hostIdentityOr(request.HostIdentity), boundDetect.InstanceIdentity, selected, false)
 		return
 	}
 	layout, err := boundBackend.Inspect(InspectRequest{Binding: binding, Root: request.Root})

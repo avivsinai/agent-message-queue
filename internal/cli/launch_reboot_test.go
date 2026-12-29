@@ -677,7 +677,7 @@ func TestLaunchResumeAllNamesTheWayBackFromAnotherHost(t *testing.T) {
 		t.Fatalf("resume started a session of another host: %d creates", backend.created-created)
 	}
 
-	// The printed command starts the team here with the answers it names.
+	// The printed command starts the team here; leave answers the old resource disposition.
 	launchIsTerminal = func() bool { return true }
 	answers := bufio.NewReader(strings.NewReader("leave\ny\n"))
 	launchInput = func() *bufio.Reader { return answers }

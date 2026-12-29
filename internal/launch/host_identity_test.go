@@ -113,8 +113,9 @@ func TestRexForeignMachineBindingRefuses(t *testing.T) {
 	}
 	// agent-message-queue-cxgm.4: the refusal had no remedy.
 	const command = "amq launch --session collab --launcher rex --rebind --resume-only"
-	if !strings.Contains(got.Remedy, "belongs to another host") || !strings.Contains(got.Remedy, "only when the team no longer runs there") || !strings.HasSuffix(got.Remedy, command) {
-		t.Fatalf("remedy = %q, want the other host, the condition and %q", got.Remedy, command)
+	if !strings.Contains(got.Remedy, "belongs to another host") || !strings.Contains(got.Remedy, "only when the team no longer runs there") ||
+		!strings.Contains(got.Remedy, "when it asks for the old resource disposition, answer leave") || strings.Contains(got.Remedy, "answer leave, then y") || !strings.HasSuffix(got.Remedy, command) {
+		t.Fatalf("remedy = %q, want the other host, the condition, the disposition answer and %q", got.Remedy, command)
 	}
 	preview := f.request
 	preview.DryRun = true

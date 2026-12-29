@@ -1058,9 +1058,15 @@ func TestReconcileForeignBindingReportsBothResumableSeatsNotAttempted(t *testing
 		}
 	}
 	// agent-message-queue-cxgm.4: only the terminal server differs here.
-	if !strings.Contains(result.Remedy, `another old server on this host (recorded as "instance:foreign", now `) || strings.Contains(result.Remedy, "another host") ||
+	if !strings.Contains(result.Remedy, `the old server of this session was restarted or replaced on this host (recorded as "instance:foreign", now `) || strings.Contains(result.Remedy, "another host") ||
 		!strings.HasSuffix(result.Remedy, "amq launch --session collab --launcher new --rebind --resume-only") {
-		t.Fatalf("foreign remedy = %q, want the other server and the way back", result.Remedy)
+		t.Fatalf("foreign remedy = %q, want the restarted or replaced server and the way back", result.Remedy)
+	}
+	preview := req
+	preview.DryRun = true
+	dry, err := Reconcile(preview)
+	if err != nil || dry.Reason != "backend_identity_changed" || dry.Remedy != result.Remedy {
+		t.Fatalf("dry run = %s, remedy %q, err %v; apply remedy %q", dry.Reason, dry.Remedy, err, result.Remedy)
 	}
 	if old.creates != 0 || newBackend.creates != 0 || old.closes != 0 {
 		t.Fatalf("foreign refusal mutated backend: old creates=%d new creates=%d closes=%d", old.creates, newBackend.creates, old.closes)

@@ -154,13 +154,13 @@ func foreignBindingRemedy(session string, binding BindingRecord, host hostIdenti
 		case "":
 			owner = binding.Backend + ", which holds this session, does not answer on this host"
 		default:
-			owner = fmt.Sprintf("this session belongs to another %s server on this host (recorded as %q, now %q)", binding.Backend, binding.InstanceIdentity, instance)
+			owner = fmt.Sprintf("the %s server of this session was restarted or replaced on this host (recorded as %q, now %q)", binding.Backend, binding.InstanceIdentity, instance)
 		}
 	}
 	if rebind {
 		return owner + "; --rebind asks for a confirmation and needs a terminal: only when the team no longer runs there, run the same command in a terminal, without --json"
 	}
-	return owner + "; only when the team no longer runs there, start it here from a terminal in its project (answer leave, then y): " +
+	return owner + "; only when the team no longer runs there, start it here from a terminal in its project (when it asks for the old resource disposition, answer leave): " +
 		commandLine("", nil, []string{"amq", "launch", "--session", session, "--launcher", launcher, "--rebind", "--resume-only"})
 }
 
