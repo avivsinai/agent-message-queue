@@ -178,7 +178,7 @@ func submitPermlearnWriteForTest(t *testing.T, f *answerFixture, apply func(*fsq
 	}
 	var result board.AnswerResult
 	err := f.store.WithAnswerSnapshot(t.Context(), func(state board.Snapshot) {
-		digest, err := boardPermlearnWriteDigest(state, q, "test-credential")
+		digest, err := boardPermlearnWriteDigest(state, q)
 		if err != nil {
 			result = board.AnswerResult{Reason: err.Error()}
 			return
@@ -404,15 +404,15 @@ func signPermlearnWriteHTTP(t *testing.T, f *answerFixture, apply func(*fsq.Deli
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := passkey.Key{CredentialID: "permission-credential", SPKI: base64.RawURLEncoding.EncodeToString(der), Alg: -8, RPID: "localhost"}
+	key := passkey.Registered{Name: "laptop", Host: "localhost", CredentialID: "permission-credential", PublicKey: base64.RawURLEncoding.EncodeToString(der), Algorithm: -8}
 	live := &board.Live{WriteToken: "fixture-write-authority", Now: f.env.Now, Ctx: t.Context()}
-	live.SetSignoffKey(&key, func(context.Context) *passkey.Key { return &key })
-	live.PermlearnDigest = func(ctx context.Context, q board.AnswerRequest, credentialID string) (string, error) {
+	live.SetSignoffKeys(func(string) ([]passkey.Registered, error) { return []passkey.Registered{key}, nil })
+	live.PermlearnDigest = func(ctx context.Context, q board.AnswerRequest) (string, error) {
 		state, err := f.store.ReadContext(ctx)
 		if err != nil {
 			return "", err
 		}
-		return boardPermlearnWriteDigest(state, q, credentialID)
+		return boardPermlearnWriteDigest(state, q)
 	}
 	live.Submit = func(ctx context.Context, q board.AnswerRequest) (result board.AnswerResult) {
 		if err := f.store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {
@@ -652,5 +652,35 @@ func TestPermlearnBoardBlockRetriesCloseAfterDecision(t *testing.T) {
 	}
 	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 1 {
 		t.Fatalf("close markers after retry = %d, want 1", closed)
+	}
+}
+
+// Review finding on the passkey design: a permission-write signature names the
+// queue in which the question lies.
+func TestPermlearnWriteDigestNamesTheQueue(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
+	q := board.AnswerRequest{Action: board.ActionPermlearnWrite, Item: f.key, Option: permlearn.WriteDecisionLabel()}
+	for _, item := range f.model.Inbox.Items {
+		if strings.HasSuffix(item.ID, "#"+f.opener) {
+			q.Item = item.ID
+		}
+	}
+	err := f.store.WithAnswerSnapshot(t.Context(), func(state board.Snapshot) {
+		message, record, learningStore, err := boardLearningRecord(state, q.Item)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = learningStore.Close() }()
+		own, err := boardPermlearnWriteDigestForRecord(learningStore, message.Root, record, q)
+		if err != nil {
+			t.Error(err)
+		}
+		if other, err := boardPermlearnWriteDigestForRecord(learningStore, t.TempDir(), record, q); err != nil || other == own {
+			t.Errorf("two queues share a permission-write digest: %v", err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

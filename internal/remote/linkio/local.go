@@ -65,7 +65,14 @@ func HasLocalKey(stateDir, name string) bool {
 // user, at this machine, created it on the endpoint's page. The key keeps
 // that origin, and every confirmation must come from it.
 func VerifyLocalRegistration(challenge []byte, origin string, clientDataJSON, attestationObject []byte) (ConsentKey, error) {
-	return passkey.VerifyRegistration(challenge, LocalRPID, origin, clientDataJSON, attestationObject)
+	key, err := passkey.VerifyRegistration(challenge, LocalRPID, origin, clientDataJSON, attestationObject)
+	if err == nil {
+		err = consentAlgorithm(key)
+	}
+	if err != nil {
+		return ConsentKey{}, err
+	}
+	return key, nil
 }
 
 // VerifyLocalConfirm checks the local passkey's assertion over the confirm

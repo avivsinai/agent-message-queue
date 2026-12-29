@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
-	"github.com/avivsinai/agent-message-queue/internal/passkey"
 )
 
 // Only the page template, the views and the style and script files are
@@ -174,9 +173,8 @@ type pageOwnerNotice struct {
 }
 
 // passkeyText is the footer's passkey line in plain words, so the owner
-// knows before a one-way answer whether sign-off can work. The fingerprint
-// and the registration stamp stay in the JSON faces. A state the board does
-// not know shows nothing.
+// knows before a one-way answer whether sign-off can work. A state the board
+// does not know shows nothing.
 func passkeyText(m Model) string {
 	if m.Passkey == nil {
 		return ""
@@ -187,9 +185,6 @@ func passkeyText(m Model) string {
 	case "unregistered":
 		return "Passkey not set up"
 	case "unavailable":
-		if m.Passkey.Detail == passkey.DetailUnsupported {
-			return "Passkey not available on this computer"
-		}
 		return "Passkey could not be read"
 	}
 	return ""
