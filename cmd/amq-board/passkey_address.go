@@ -38,8 +38,9 @@ const (
 
 // passkeyForward lets one running board forward one exact path to a waiting
 // `passkey add`. It holds no board token and no key. It counts only while the
-// board, the command and the time limit are all live, so the port cannot
-// belong to a later program.
+// board, the command and the time limit are all live. Where processStart is
+// empty, a later program that got the pid of the command counts as the command
+// until the time limit.
 type passkeyForward struct {
 	BoardPID     int       `json:"board_pid"`
 	BoardStart   string    `json:"board_start,omitempty"`
@@ -142,12 +143,21 @@ func passkeyAddress(raw string) (string, error) {
 	return "", exitcode.ActionRequiredError("no running board has the address %s; %s", address, next)
 }
 
-// freeServePort is a port that `serve --port` accepts now.
+// freeServePort is a port that `serve --port` accepts now: serve holds it on
+// both localhost addresses.
 func freeServePort() int {
 	const first = 8765
 	for port := first; port < first+100; port++ {
-		if listener, err := listenServe(port); err == nil {
-			_ = listener.Close()
+		v4, err := listenServe(port)
+		if err != nil {
+			continue
+		}
+		v6, err := listenLocalhostIPv6(v4.Addr().String())
+		_ = v4.Close()
+		if v6 != nil {
+			_ = v6.Close()
+		}
+		if err == nil {
 			return port
 		}
 	}

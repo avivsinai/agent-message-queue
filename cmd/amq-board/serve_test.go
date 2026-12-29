@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -268,4 +269,15 @@ func TestServeHoldsLocalhostIPv6Port(t *testing.T) {
 		t.Fatalf("free IPv6 port: listener=%v err=%v", v6, err)
 	}
 	_ = v6.Close()
+
+	// Review finding: `passkey add --address` named a port that serve refuses.
+	free := freeServePort()
+	squat, err = net.Listen("tcp6", net.JoinHostPort("::1", strconv.Itoa(free)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = squat.Close() }()
+	if got := freeServePort(); got == free {
+		t.Fatalf("port %d is held on [::1], but freeServePort names it", got)
+	}
 }
