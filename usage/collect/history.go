@@ -585,14 +585,14 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 	}
 
 	pass.beforeWrite = func() error {
+		// A record can reach disk even if the following stat fails.
+		// Invalidate the old revision before attempting the write.
+		index.Revision++
 		if index.Pending {
 			return nil
 		}
 		index.Pending = true
-		if err := saveIndex(); err != nil && !errors.Is(err, errHistoryFull) {
-			return err
-		}
-		return nil
+		return saveIndex()
 	}
 	for index.RetryRecovery && !index.Full && !pass.spent() {
 		before := pass.bytes
@@ -688,7 +688,9 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			if updated != nil {
 				recordPrior(file.path)
 				index.Files[file.path] = *updated.record
-				index.Revision++
+				if mode == 0 { // Metadata-only updates skip beforeWrite.
+					index.Revision++
+				}
 				indexChanged = true
 				stats.unknown += updated.unknown
 				stats.skipped += updated.skipped - beforeSkipped
