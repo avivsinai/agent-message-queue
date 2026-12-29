@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.313.0](https://github.com/avivsinai/agent-message-queue/compare/v0.312.0...v0.313.0) (2026-12-29)
+
+
+### Features
+
+* **cli:** the Stop hook reminds a seat once of a request it read and left unanswered ([#3097](https://github.com/avivsinai/agent-message-queue/issues/3097)) ([ca33811](https://github.com/avivsinai/agent-message-queue/commit/ca3381142d1bb1140693aaf49565db33ddacad93))
+* **team:** give each coder its own harness and model with --coder ([#3139](https://github.com/avivsinai/agent-message-queue/issues/3139)) ([ae1fdef](https://github.com/avivsinai/agent-message-queue/commit/ae1fdef9a6a0504c0574290f5aaab0475f9a148a))
+
+
+### Bug Fixes
+
+* **launch:** say in team new and on the board why a launcher is not available ([#3135](https://github.com/avivsinai/agent-message-queue/issues/3135)) ([44b414b](https://github.com/avivsinai/agent-message-queue/commit/44b414b121a855721fce5aa7d7c68e4aba7a777a))
+* **upgrade:** finish the download on a slow connection ([#3137](https://github.com/avivsinai/agent-message-queue/issues/3137)) ([9790856](https://github.com/avivsinai/agent-message-queue/commit/97908567c8b22f2660b4085801b58afa8eb503b3))
+* **wake:** dialog hooks keep the seat's queue in a folder of another queue ([#3080](https://github.com/avivsinai/agent-message-queue/issues/3080)) ([752b60c](https://github.com/avivsinai/agent-message-queue/commit/752b60cf99c19e22786a08318ce589a30b286128))
+
 ## [0.312.0](https://github.com/avivsinai/agent-message-queue/compare/v0.311.0...v0.312.0) (2026-12-29)
 
 
