@@ -196,7 +196,7 @@ type taskActivityPlan struct {
 // list only.
 func (s Snapshot) planTaskActivity(cfg Config, fresh Freshness, now, observed time.Time, opts TaskActivityOptions) (*taskActivityPlan, error) {
 	p := &taskActivityPlan{
-		model: s.ProjectFresh(cfg, now, "", fresh), observed: observed.UTC(), since: observed.Add(-opts.Since).UTC(),
+		model: s.ProjectSummary(cfg, now, "", fresh), observed: observed.UTC(), since: observed.Add(-opts.Since).UTC(),
 		mapping: UsageMapping(s.nativeConversations()), attribution: s.publishedAttribution(),
 		index: newModelCostEventIndex(s.Messages), intervals: modelCostIntervalCache{},
 		open: map[modelCostSeatKey]map[string]taskcost.OpenInterval{}, eventKeys: map[usage.RosterKey][]modelCostSeatKey{},
