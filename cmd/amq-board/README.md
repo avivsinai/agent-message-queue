@@ -191,7 +191,8 @@ per computer account, on any operating system: every board of the account, in
 every project, uses the same keys.
 
 ```bash
-amq-board passkey add [--name NAME]   # create a key in the browser
+amq-board passkey add [--name NAME]   # create a key in the browser on this computer
+amq-board passkey add --address https://my-mac.example.ts.net   # a key for the phone
 amq-board passkey list                # name, host, short fingerprint, creation time
 amq-board passkey remove NAME
 amq-board passkey status [--json]
@@ -222,7 +223,8 @@ protects against accidents and confused agents, not against a program that runs
 as you.
 
 The accepted algorithms are ES256, Ed25519 and RS256 with 2048 to 8192 bits. A
-key belongs to the page host that created it, and `localhost` is the only host.
+key signs only on the page host that created it: `localhost`, or the host of a
+private HTTPS address. `list` and `status` show the host of each key.
 A passkey in the macOS Keychain from an earlier release is not used: register
 once again. AMQ does not read or delete that item.
 
@@ -234,6 +236,16 @@ listener on a computer with IPv6, the board continues and refuses signed
 answers until you restart it: one-way cards show the reason and keep their
 terminal answer commands, and a gated permission dialog hides its signed Allow
 control and keeps a working Deny.
+
+`--address` takes the exact `--proxy-origin` address of a running board of this
+account (see [Private HTTPS proxy](#private-https-proxy)); it refuses another
+address and names the command to run. The terminal prints the one-time link and
+its QR code. The board forwards only that link, and only from its own address,
+to the waiting command; it does not store the key. The code, the time limits
+and the owner terminal are the same as on this computer. After `add` without
+`--address`, the terminal names the command for the phone when a running board
+has an address. When a page opens inside another app that has no passkeys, open
+the link in Safari or Chrome.
 
 A named option on a one-way-door question needs a passkey assertion. The
 passkey prompt is the confirmation: there is no Undo hold after it. One request
@@ -2502,7 +2514,9 @@ tokenless `/loopback-proof` nonce challenge and a static help page at the bare
 and 127.0.0.1 aliases and the exact `--proxy-origin` host (see
 [Private HTTPS proxy](#private-https-proxy)). Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
-and Origin; signoff routes require localhost. The page opens on
+and Origin; signoff routes require localhost or the exact proxy address. A
+one-time `/passkey/` link is the only other tokenless route, and only while
+`amq-board passkey add --address` waits. The page opens on
 Inbox. Its HTML routes are Inbox, Teams, Rules, Health,
 and Usage. Work is the CLI flow view only. Rules contains
 standing rules and owner instructions. Usage contains
@@ -2733,12 +2747,15 @@ reverse proxy in front of it and name its exact origin:
 
 ```sh
 amq-board serve --port 8765 --proxy-origin https://my-mac.example.ts.net
-tailscale serve --bg 8765
+tailscale serve --bg 8765                                       # second terminal
+amq-board passkey add --address https://my-mac.example.ts.net   # prints a QR code
 ```
 
-On the other device open `https://my-mac.example.ts.net/<token>/`, with the
-token from the localhost link that `amq-board serve` prints in a terminal or
-`amq-board service status` prints for the login service.
+1. Scan the code with the phone, tap **Create passkey**, and confirm with Face ID.
+2. Type the 6-digit code of the phone in the terminal.
+3. On the phone, open `https://my-mac.example.ts.net/<token>/`, with the token of the
+   localhost link from `amq-board serve` or `amq-board service status`.
+4. Tap the answer of a one-way question and confirm with Face ID.
 
 The board still listens on localhost only, and AMQ does not run or configure
 the proxy. The proxy must keep the original `Host` header. `--proxy-origin`
@@ -2747,9 +2764,9 @@ is still refused against DNS rebinding. `--port` refuses a port in use.
 
 Everyone who can reach the proxy and has the token URL has the authority of
 the page, which includes ordinary answers and owner messages. Keep the proxy
-private: do not publish it with `tailscale funnel`. Answers signed with a
-passkey are refused there and need the page opened on localhost. The token
-changes at each start, so a saved link stops working after a restart.
+private: do not publish it with `tailscale funnel`. A one-way answer there
+needs a passkey of that address. The token changes at each start, so a saved
+link stops working after a restart; the passkey stays.
 
 ### Login service
 

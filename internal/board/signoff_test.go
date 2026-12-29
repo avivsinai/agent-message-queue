@@ -97,9 +97,9 @@ func signoffPOST(live *Live, path string, wire signoffWire, host, origin, token 
 	req.Header.Set("X-AMQ-Write-Token", token)
 	response := httptest.NewRecorder()
 	if path == "signoff/challenge" {
-		live.handleSignoffChallenge(response, req, host)
+		live.handleSignoffChallenge(response, req, "http://"+host)
 	} else {
-		live.handleSignoffAnswer(response, req, host)
+		live.handleSignoffAnswer(response, req, "http://"+host)
 	}
 	return response
 }
@@ -279,7 +279,7 @@ func TestSignoffAnswerSurvivesClosedPage(t *testing.T) {
 		return AnswerResult{ID: "receipt", OK: true}
 	}
 	response := httptest.NewRecorder()
-	f.live.handleSignoffAnswer(response, req, "localhost:1234")
+	f.live.handleSignoffAnswer(response, req, "http://localhost:1234")
 	if response.Code != http.StatusOK || dispatchErr != nil {
 		t.Fatalf("closed page HTTP %d dispatch context: %v", response.Code, dispatchErr)
 	}
