@@ -133,6 +133,7 @@ func TestUpDialerBackoffDoublesAndCaps(t *testing.T) {
 		logf: func(string, ...any) {},
 	})
 	defer scheduler.close()
+	scheduler.retryDelay = func(delay time.Duration) time.Duration { return delay }
 	for i, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 64 * time.Second, 128 * time.Second, 256 * time.Second, 5 * time.Minute, 5 * time.Minute} {
 		scheduler.tick(now)
 		waitUpDialIdle(t, scheduler, "linux")
@@ -140,6 +141,65 @@ func TestUpDialerBackoffDoublesAndCaps(t *testing.T) {
 			t.Fatalf("iteration %d backoff = %s, want %s; now=%s next=%s recorded=%s", i, got, want, now, scheduler.peers["linux"].retryAt, scheduler.peers["linux"].backoff)
 		}
 		now = scheduler.peers["linux"].retryAt
+	}
+}
+
+// Regression for agent-message-queue-et4l: saved-command couriers with
+// waiting mail must leave a simultaneous failure at different retry times.
+func TestUpDialerSavedCommandsWithWaitingMailRetryOutOfStep(t *testing.T) {
+	root := t.TempDir()
+	txDir := filepath.Join(root, "bridge", "tx", "linux")
+	if err := os.MkdirAll(txDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("waiting"))
+	id := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))
+	if err := os.WriteFile(filepath.Join(txDir, id), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	schedulers := make([]*upDialScheduler, 2)
+	for i := range schedulers {
+		s := newUpDialScheduler(upDialSchedulerConfig{
+			root: root, peers: []string{"linux"}, now: func() time.Time { return now },
+			load: func(string, string) (bridge.DialConfig, error) {
+				return bridge.DialConfig{Interval: time.Hour, Timeout: time.Second}, nil
+			},
+			dial: func(context.Context, string, string, bridge.DialConfig) error {
+				return context.DeadlineExceeded
+			},
+			logf: func(string, ...any) {},
+		})
+		s.peers["linux"].backoff = upDialMaxBackoff
+		defer s.close()
+		schedulers[i] = s
+	}
+
+	separated := false
+	for range 4 {
+		delays := make([]time.Duration, len(schedulers))
+		next := now
+		for i, s := range schedulers {
+			s.tick(now)
+			waitUpDialIdle(t, s, "linux")
+			peer := s.peers["linux"]
+			delays[i] = peer.retryAt.Sub(now)
+			if delays[i] < 0 || delays[i] > 15*time.Second {
+				t.Errorf("scheduler %d retry delay = %s, want at most 15s", i, delays[i])
+			}
+			if peer.retryAt.After(next) {
+				next = peer.retryAt
+			}
+		}
+		if delays[0] != delays[1] {
+			separated = true
+			break
+		}
+		now = next
+	}
+	if !separated {
+		t.Fatal("saved-command schedulers stayed in step for four failures")
 	}
 }
 
@@ -319,6 +379,7 @@ func TestUpDialerRetryTriggersBeforePullInterval(t *testing.T) {
 		logf: func(string, ...any) {},
 	})
 	defer scheduler.close()
+	scheduler.retryDelay = func(delay time.Duration) time.Duration { return delay }
 	scheduler.tick(now)
 	<-dialed
 	waitUpDialIdle(t, scheduler, "linux")
@@ -529,6 +590,7 @@ func TestUpDialerBusyExchangeKeepsBackoffQuiet(t *testing.T) {
 		logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
 	})
 	defer scheduler.close()
+	scheduler.retryDelay = func(delay time.Duration) time.Duration { return delay }
 	scheduler.tick(now)
 	waitUpDialIdle(t, scheduler, "linux")
 	if got := scheduler.peers["linux"].backoff; got != 0 {
@@ -561,6 +623,7 @@ func TestUpDialerFailureLogsOncePerStateChange(t *testing.T) {
 		logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
 	})
 	defer scheduler.close()
+	scheduler.retryDelay = func(delay time.Duration) time.Duration { return delay }
 	for i := range 5 {
 		scheduler.tick(now)
 		waitUpDialIdle(t, scheduler, "linux")

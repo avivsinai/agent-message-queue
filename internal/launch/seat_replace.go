@@ -376,7 +376,7 @@ func applyAlreadyRunningModelDeclaration(req SeatReplaceRequest, tmuxBackend *Tm
 		return r
 	}
 	if !trusted {
-		r.refuse("untrusted_config_digest", "the launch plan requires local trust confirmation: run amq launch seat replace from a terminal and confirm it")
+		r.refuse("untrusted_config_digest", seatReplaceTrustRemedy)
 		return r
 	}
 	lease, err := acquireLeaseWithPreflight(req.Root, priorTicket.LaunchNonce, req.Preflight, req.admission())
@@ -885,7 +885,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 	if !trusted {
-		r.refuse("untrusted_config_digest", "the launch plan requires local trust confirmation: run amq launch seat replace from a terminal and confirm it")
+		r.refuse("untrusted_config_digest", seatReplaceTrustRemedy)
 		return r
 	}
 	// Plan --stop (leftover wake retirement/recovery) or verify wake absent/stale.

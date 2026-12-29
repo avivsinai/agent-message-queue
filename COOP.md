@@ -304,7 +304,8 @@ Provider arguments follow `--`. The command comes first:
 `amq coop exec [options] <command> [-- <command-flags>]`. An exact
 adapter-listed permission-bypass flag in committed `.amq/launch.json` is
 admitted only through trust confirmation of the exact launch subject: an
-interactive terminal answer or a `trust_exact_subject` Apply decision. Any
+interactive terminal answer or a `trust_exact_subject` Apply decision, both
+from the owner's terminal outside an agent session. Any
 change to the bypass set changes the trust digest and asks again. Resume and
 seat replacement never confirm trust on their own. Unknown or suffixed bypass
 forms fail the adapter grammar. Use the committed safe provider settings or
