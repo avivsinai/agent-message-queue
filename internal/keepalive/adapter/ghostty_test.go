@@ -35,7 +35,10 @@ func (f *fakeCommandRunner) Run(ctx context.Context, name string, args ...string
 
 func TestGhosttyDiscoverReturnsTerminalTarget(t *testing.T) {
 	skipNonDarwin(t)
-	runner := &fakeCommandRunner{output: []byte("BEDE3893-CE56-4309-8AEC-3D930F11225D\n")}
+	runner := &fakeCommandRunner{results: []fakeCommandResult{
+		{output: []byte("true\n")},
+		{output: []byte("BEDE3893-CE56-4309-8AEC-3D930F11225D\n")},
+	}}
 	target, err := (Ghostty{Runner: runner}).Discover(context.Background())
 	if err != nil {
 		t.Fatalf("Discover() error = %v", err)
@@ -43,22 +46,89 @@ func TestGhosttyDiscoverReturnsTerminalTarget(t *testing.T) {
 	if target != "ghostty:terminal:BEDE3893-CE56-4309-8AEC-3D930F11225D" {
 		t.Fatalf("target = %q, want terminal id target", target)
 	}
-	if len(runner.calls) != 1 || runner.calls[0].name != "osascript" {
-		t.Fatalf("calls = %#v, want one osascript call", runner.calls)
+	if len(runner.calls) != 2 || runner.calls[1].name != "osascript" {
+		t.Fatalf("calls = %#v, want process check then discovery", runner.calls)
 	}
 }
 
 func TestGhosttyProbePassesTerminalIDAsArgument(t *testing.T) {
 	skipNonDarwin(t)
-	runner := &fakeCommandRunner{output: []byte("ok\n")}
+	runner := &fakeCommandRunner{results: []fakeCommandResult{
+		{output: []byte("true\n")},
+		{output: []byte("ok\n")},
+	}}
 	err := (Ghostty{Runner: runner}).Probe(context.Background(), "ghostty:terminal:terminal-1")
 	if err != nil {
 		t.Fatalf("Probe() error = %v", err)
 	}
-	call := runner.calls[0]
+	if len(runner.calls) != 2 {
+		t.Fatalf("calls = %#v, want process check then probe", runner.calls)
+	}
+	call := runner.calls[1]
 	if got := call.args[len(call.args)-1]; got != "TERMINAL-1" {
 		t.Fatalf("last osascript arg = %q, want terminal id", got)
 	}
+}
+
+// Regression for agent-message-queue-8k6x: discovery, a health check,
+// reattach, or cleanup must not start a stopped Ghostty. A process-list
+// failure is unknown, not proof that a saved target is detached.
+func TestGhosttyReadChecksProcessWithoutStartingApp(t *testing.T) {
+	skipNonDarwin(t)
+	for _, tc := range []struct {
+		name     string
+		discover bool
+		output   []byte
+		runErr   error
+		detached bool
+		want     string
+	}{
+		{name: "probe stopped", output: []byte("false\n"), detached: true, want: "Ghostty is not running"},
+		{name: "probe process list unreadable", output: []byte("permission denied"), runErr: errors.New("exit status 1"), want: "permission denied"},
+		{name: "discover stopped", discover: true, output: []byte("false\n"), want: "Ghostty is not running"},
+		{name: "discover process list unreadable", discover: true, output: []byte("permission denied"), runErr: errors.New("exit status 1"), want: "permission denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &ghosttyProcessRunner{output: tc.output, err: tc.runErr}
+			adapter := Ghostty{Runner: runner}
+			var err error
+			if tc.discover {
+				_, err = adapter.Discover(context.Background())
+			} else {
+				err = adapter.Probe(context.Background(), "ghostty:terminal:terminal-1")
+			}
+			if runner.started {
+				t.Fatalf("read started Ghostty: calls %#v", runner.calls)
+			}
+			if got := errors.Is(err, ErrTargetNotFound); got != tc.detached {
+				t.Fatalf("read error = %v, ErrTargetNotFound = %t, want %t", err, got, tc.detached)
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("read error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+type ghosttyProcessRunner struct {
+	output  []byte
+	err     error
+	started bool
+	calls   []commandCall
+}
+
+func (f *ghosttyProcessRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	f.calls = append(f.calls, commandCall{name: name, args: append([]string{}, args...)})
+	script := strings.Join(args, "\n")
+	if strings.Contains(script, "NSRunningApplication") {
+		return f.output, f.err
+	}
+	// macOS starts a stopped app for AppleScript by name, except a version
+	// read, which AppleScript answers from the app bundle.
+	if strings.Contains(script, `tell application "Ghostty"`) && !strings.Contains(script, "get version") {
+		f.started = true
+	}
+	return []byte("ok\n"), nil
 }
 
 func TestGhosttyInjectPassesTerminalIDAndPayloadAsArguments(t *testing.T) {

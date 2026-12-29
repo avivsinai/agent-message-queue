@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -56,6 +57,13 @@ func (g Ghostty) Discover(ctx context.Context) (string, error) {
 	if err := requireDarwin(); err != nil {
 		return "", err
 	}
+	running, err := g.running(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !running {
+		return "", errors.New("discover Ghostty terminal: Ghostty is not running")
+	}
 	out, err := g.runner().Run(ctx, "osascript", "-e", ghosttyDiscoverScript)
 	if err != nil {
 		return "", fmt.Errorf("discover Ghostty terminal: %w: %s", err, strings.TrimSpace(string(out)))
@@ -75,6 +83,13 @@ func (g Ghostty) Probe(ctx context.Context, target string) error {
 	if err != nil {
 		return err
 	}
+	running, err := g.running(ctx)
+	if err != nil {
+		return err
+	}
+	if !running {
+		return fmt.Errorf("%w: Ghostty is not running", ErrTargetNotFound)
+	}
 	out, err := g.runner().Run(ctx, "osascript", "-e", ghosttyProbeScript, id)
 	if err != nil {
 		if strings.Contains(string(out), "no Ghostty terminal with id:") {
@@ -84,6 +99,29 @@ func (g Ghostty) Probe(ctx context.Context, target string) error {
 	}
 	return nil
 }
+
+// running reads the process list instead of addressing Ghostty by name:
+// AppleScript by name starts a stopped app. A read failure stays unknown so a
+// caller cannot classify the saved target as detached.
+func (g Ghostty) running(ctx context.Context) (bool, error) {
+	out, err := g.runner().Run(ctx, "osascript", "-l", "JavaScript", "-e", ghosttyRunningScript)
+	if err != nil {
+		return false, fmt.Errorf("check Ghostty process: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	running, err := strconv.ParseBool(strings.TrimSpace(string(out)))
+	if err != nil {
+		return false, fmt.Errorf("check Ghostty process: parse %q: %w", strings.TrimSpace(string(out)), err)
+	}
+	return running, nil
+}
+
+const ghosttyRunningScript = `
+ObjC.import('AppKit');
+function run() {
+  const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.mitchellh.ghostty');
+  return String(Number(apps.count) > 0);
+}
+`
 
 func (g Ghostty) Inject(ctx context.Context, target string, payload string) error {
 	if err := requireDarwin(); err != nil {
