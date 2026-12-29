@@ -65,6 +65,7 @@ type ReconcileRequest struct {
 	// Only the terminal CLI sets it; API and JSON callers leave it false so a
 	// backend does not inherit this process's stdio for an interactive attach.
 	Interactive bool
+	ITermTab    bool // the caller's explicit opt-in for FocusRequest.ITermTab
 	Root        *fsq.DeliveryRoot
 	Admission   *zapgate.Handle
 	// AdmissionSource returns the replacement after a confirmation callback
@@ -183,7 +184,9 @@ type AgentReconcileResult struct {
 	Terminal *AgentTerminal `json:"terminal,omitempty"`
 }
 
-const launchTrustRemedy = "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply"
+const launchTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal"
+
+const seatReplaceTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch seat replace from an owner terminal outside an agent session and confirm it"
 
 type ReconcileResult struct {
 	External      []string `json:"external,omitempty"`
@@ -208,6 +211,9 @@ type ReconcileResult struct {
 	ExecutionReport *ExecutionReport `json:"-"`
 	// Restart is set when the backend proved that the program of a seat ended.
 	Restart *SeatRestart `json:"-"`
+	// Joined is set when the launch added seats to a layout that was already
+	// open, also on the retry of such a join after a crash.
+	Joined bool `json:"-"`
 	// Remedy carries an operator command on an action-required outcome.
 	// Reason stays the stable machine code.
 	Remedy string `json:"remedy,omitempty"`
@@ -763,7 +769,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				if err := commitRecoveredJournal(request, lease, journal); err != nil {
 					return result, err
 				}
-				result.Backend, result.Outcome = journal.Backend, OutcomeCreated
+				result.Backend, result.Outcome, result.Joined = journal.Backend, OutcomeCreated, true
 				setAgentTerminals(&result, binding)
 				result.AggregateCode = aggregateReconcileCode(result.Agents)
 				return result, nil
@@ -1145,6 +1151,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.Placement = resolvedPlacement
 	}
 	result.Outcome, result.Commands = create.Outcome, create.Commands
+	result.Joined = joinBinding != nil
 	if create.Outcome == OutcomeUnsupported {
 		reason := create.Reason
 		if reason == "" {
@@ -2396,7 +2403,7 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 				return selected, backend, detect, false, nil
 			}
 			*outcomeReported = true
-			focused, err := focuser.Focus(FocusRequest{Binding: binding, Root: request.Root, Interactive: request.Interactive})
+			focused, err := focuser.Focus(FocusRequest{Binding: binding, Root: request.Root, Interactive: request.Interactive, ITermTab: request.ITermTab})
 			if err != nil {
 				markPlannedAgents(result, planned, 6, "backend_reconciliation_failed")
 				result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, err.Error()

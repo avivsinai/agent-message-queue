@@ -185,9 +185,7 @@ func TestLinkRetriesInsideBackoffWindow(t *testing.T) {
 	s := newLinkDialer(provider)
 	defer s.close()
 	rng := rand.New(rand.NewPCG(1, 2))
-	if s.retryDelay != nil {
-		s.retryDelay = func(limit time.Duration) time.Duration { return time.Duration(rng.Int64N(int64(limit))) }
-	}
+	s.retryDelay = func(limit time.Duration) time.Duration { return time.Duration(rng.Int64N(int64(limit))) }
 	now := time.Unix(100, 0)
 	s.now = func() time.Time { return now }
 	s.dial = func(context.Context, string, string, bridge.DialConfig) error { return linkipc.RefusalUnavailable }

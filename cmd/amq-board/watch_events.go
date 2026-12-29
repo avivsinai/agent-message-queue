@@ -712,7 +712,8 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			if s.popups != nil && s.run.loader != nil {
 				s.popups.pass(ctx, state, err, s.run.loader.ReloadConfig().Board)
 			}
-			if event {
+			if event || afterGap {
+				// After a gap, a file that a waking seat writes waits the event gap too.
 				s.timing.lastEventPass = now
 			}
 			s.timing.pending = false

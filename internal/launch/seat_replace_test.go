@@ -503,10 +503,13 @@ func TestReplaceSeatRetainedTmuxPaneAndRotatesRevision(t *testing.T) {
 	}
 
 	// Dry-run before trust confirmation refuses untrusted_config_digest and writes nothing.
+	// Review finding on #3079: the remedy sends the person to an owner terminal
+	// outside an agent session, where the trust question can be answered.
 	dryUntrusted := f.req
 	dryUntrusted.DryRun = true
-	if res := ReplaceSeat(dryUntrusted); res.ExitCode != 6 || res.Reason != "untrusted_config_digest" {
-		t.Fatalf("untrusted dry-run = %+v, want untrusted_config_digest", res)
+	if res := ReplaceSeat(dryUntrusted); res.ExitCode != 6 || res.Reason != "untrusted_config_digest" ||
+		res.Remedy == nil || !strings.Contains(*res.Remedy, "run amq launch seat replace from an owner terminal outside an agent session") {
+		t.Fatalf("untrusted dry-run = %+v, want untrusted_config_digest with the owner terminal remedy", res)
 	}
 
 	// Pre-trust the fresh plan so dry-run succeeds cleanly without mutation.
