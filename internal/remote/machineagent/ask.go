@@ -87,7 +87,7 @@ type askState struct {
 	mu              sync.Mutex
 	edits           map[string]mirrorBackoff
 	projects        map[string]askRead
-	reads           int               // full reads of the mail, so a test can hold the cost rule
+	reads, opened   int               // full reads of the mail, and the files they opened: the cost rules
 	bases           map[string]string // binding root -> project base, worked out again each minute
 	basesAt         time.Time
 	pruneAt         time.Time
@@ -106,6 +106,7 @@ type askRead struct {
 	mail    map[string]fsq.FileVersion // mail folders before the last read; nil when one was not still
 	records map[string]fsq.FileVersion // record folders before the last step that finished every post
 	owner   []*thread.Obligation       // the connected seats' requests to the owner in the last read
+	roots   []thread.ScanRoot          // what the last read covered, so a pick reads the same with the cache
 	retry   time.Time                  // after a read that skipped a root or a file: when to read again
 	waiting time.Time                  // when a step first found a changed mail folder that was not still
 	cache   *ownerask.Cache
@@ -135,6 +136,8 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 			live[t.name] = true
 		}
 	}
+	// A pick reads projects under asks.mu, while this step runs without it.
+	s.asks.mu.Lock()
 	if s.asks.projects == nil {
 		s.asks.projects = map[string]askRead{}
 	}
@@ -143,6 +146,7 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 			delete(s.asks.projects, base)
 		}
 	}
+	s.asks.mu.Unlock()
 	p.watch = s.sessionWatch()
 	for base, group := range projects {
 		roots, seats, err := askRoots(base, group)
@@ -160,7 +164,9 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 		}
 		p.watch = append(append(p.watch, mailDirs...), recordDirs...)
 		mail, records := askVersions(mailDirs, now), askVersions(recordDirs, now)
+		s.asks.mu.Lock()
 		q, seen := s.asks.projects[base]
+		s.asks.mu.Unlock()
 		read := !seen || !maps.Equal(mail, q.mail) || mail == nil || !q.retry.IsZero() && !now.Before(q.retry)
 		if mail != nil {
 			q.waiting = time.Time{}
@@ -177,8 +183,8 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 				q.cache = &ownerask.Cache{}
 			}
 			result := ownerask.Open(roots, now.Add(-thread.DefaultObligationMaxAge), q.cache)
-			s.asks.reads++
-			q = askRead{mail: mail, owner: askOwned(result.Owner, seats), cache: q.cache}
+			s.asks.reads, s.asks.opened = s.asks.reads+1, s.asks.opened+result.HeaderReads
+			q = askRead{mail: mail, owner: askOwned(result.Owner, seats), roots: roots, cache: q.cache}
 			if len(result.Skipped) > 0 {
 				q.retry = now.Add(sessionViewReconcile)
 			}
@@ -189,7 +195,9 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 				q.records = records
 			}
 		}
+		s.asks.mu.Lock()
 		s.asks.projects[base] = q
+		s.asks.mu.Unlock()
 		switch {
 		case !q.waiting.IsZero():
 			p.due(now.Add(fsq.FileVersionSettle))
@@ -266,13 +274,13 @@ func askRoots(base string, group []dialogTarget) ([]thread.ScanRoot, map[string]
 		return nil, nil, err
 	}
 	for i := range roots {
-		roots[i].Agents = []string{thread.HumanHandle}
+		roots[i].Agents, roots[i].CountReads = []string{thread.HumanHandle}, true
 	}
 	seats := map[string]thread.Participant{}
 	for _, t := range group {
 		i := slices.IndexFunc(roots, func(root thread.ScanRoot) bool { return binding.SameRoot(root.Root, t.binding.Root) })
 		if i < 0 {
-			roots = append(roots, thread.ScanRoot{Session: filepath.Base(t.binding.Root), Root: t.binding.Root, Agents: []string{thread.HumanHandle}})
+			roots = append(roots, thread.ScanRoot{Session: filepath.Base(t.binding.Root), Root: t.binding.Root, Agents: []string{thread.HumanHandle}, CountReads: true})
 			i = len(roots) - 1
 		}
 		if !slices.Contains(roots[i].Agents, t.binding.Handle) {
@@ -933,7 +941,7 @@ func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 	if a.post.QuestionDigest == "" || askQuestionDigest(a.post.Text) != a.post.QuestionDigest {
 		return "Answer not sent: the question record changed. Answer in the terminal.", nil
 	}
-	opener, open, err := openAskOpener(a.post, a.id, time.Now())
+	opener, open, err := s.openAskOpener(a.post, a.id, time.Now())
 	if err != nil {
 		return "Answer not sent: the live question state is unreadable. Answer in the terminal.", err
 	}
@@ -1008,13 +1016,23 @@ func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 
 // openAskOpener reads the request by the read that posts it: every session
 // of the project, and open until a message closes it, also after the cutoff.
-func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, bool, error) {
-	// The caller holds the root reply lock across this check and publication.
-	roots, _, err := askRoots(askBase(record.Root), []dialogTarget{{binding: binding.Binding{Root: record.Root, Handle: record.From}}})
-	if err != nil {
-		return nil, false, err
+// It uses the project's cache when the last read covered the seat. The
+// caller holds asks.mu, and the root reply lock across this check and
+// publication.
+func (s *Agent) openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, bool, error) {
+	base := askBase(record.Root)
+	q := s.asks.projects[base]
+	roots, cache := q.roots, q.cache
+	if !slices.ContainsFunc(roots, func(r thread.ScanRoot) bool {
+		return binding.SameRoot(r.Root, record.Root) && slices.Contains(r.Agents, record.From)
+	}) {
+		var err error
+		if roots, _, err = askRoots(base, []dialogTarget{{binding: binding.Binding{Root: record.Root, Handle: record.From}}}); err != nil {
+			return nil, false, err
+		}
+		cache = nil
 	}
-	result := ownerask.Open(roots, now.Add(-thread.DefaultObligationMaxAge), nil)
+	result := ownerask.Open(roots, now.Add(-thread.DefaultObligationMaxAge), cache)
 	if len(result.Skipped) != 0 || len(result.Ambiguous) != 0 {
 		return nil, false, errors.New("question obligation is ambiguous")
 	}

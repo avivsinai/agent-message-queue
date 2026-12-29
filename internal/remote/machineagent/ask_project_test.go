@@ -147,6 +147,17 @@ func TestAskDecisionPickFollowsThePost(t *testing.T) {
 		f.s.askTick(time.Now())
 		askPickDelivered(t, f, b.Root)
 	})
+	t.Run("a pick on a follow-up whose earlier message is missing is delivered", func(t *testing.T) {
+		f, root, h := sessionDecisionQuestion(t)
+		missing, err := format.NewMessageID(time.Now().Add(-time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Refs = []string{missing}
+		rewriteDecisionOpener(t, root, h)
+		f.s.askTick(time.Now())
+		askPickDelivered(t, f, root)
+	})
 	t.Run("a pick on a request older than 14 days is delivered", func(t *testing.T) {
 		f, root, h := sessionDecisionQuestion(t)
 		if err := os.Remove(filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), h.ID+".md")); err != nil {
@@ -247,6 +258,18 @@ func TestAskReadsMailOnlyAfterAFolderChangeOrASkip(t *testing.T) {
 		f.s.askTick(askStill().Add(machineScanInterval))
 		if posts := f.agentMessages(machineChanA); len(posts) != 2 || f.s.asks.reads != reads+1 {
 			t.Fatalf("posts = %d after %d reads once the folder is still, want the second request from one read", len(posts), f.s.asks.reads-reads)
+		}
+	})
+	t.Run("a second read opens only the new file", func(t *testing.T) {
+		f, root, h := sessionQuestion(t)
+		// The first read keeps the header of each file that is still.
+		time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+		f.s.askTick(time.Now())
+		opened := f.s.asks.opened
+		askSecondQuestion(t, root, h)
+		f.s.askTick(askStill())
+		if posts := f.agentMessages(machineChanA); len(posts) != 2 || f.s.asks.opened != opened+1 {
+			t.Fatalf("posts = %d after %d files opened, want the second request from the new file only", len(posts), f.s.asks.opened-opened)
 		}
 	})
 	t.Run("a folder that keeps changing is read every 2 s", func(t *testing.T) {
