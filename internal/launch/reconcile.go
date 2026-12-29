@@ -2384,9 +2384,7 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 			}
 			result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, RebootReasonSeatRecoveryUnavailable
 			if result.Remedy == "" {
-				// One-seat recovery has no safe candidate here. Name the whole-team
-				// route without guessing which recovery precondition failed.
-				result.Remedy = fmt.Sprintf("AMQ cannot bring back only the ended seat here; from a terminal outside the team run amq launch close --session %s, then amq launch --session %s --resume-only to bring the whole team back", shellQuote(request.Session), shellQuote(request.Session))
+				result.Remedy = SeatRecoveryUnavailableRemedy(request.Session)
 			}
 			return selected, backend, detect, false, nil
 		}
