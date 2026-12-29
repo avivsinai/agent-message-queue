@@ -123,7 +123,10 @@ A targeted resume refuses a binding or unfinished launch that belongs to
 another host and prints its recovery command. After the old team has ended,
 run that command from a terminal in the session's project. When the launch
 asks for the old resource disposition, answer `leave`; this is not an answer
-to the configuration-trust question.
+to the configuration-trust question. When the old layout is still
+present, AMQ refuses `leave` while one of its seats runs. For a layout of another
+host or terminal server, a held seat lock refuses, and the owner answers for the
+rest.
 
 `--resume-only` requires a ready saved conversation for every seat that
 resumes. A seat declared `fresh` or `disabled` starts a new conversation
@@ -512,6 +515,33 @@ generation back to pending with reason `spawn_failed`. A process kill in the
 small interval after ready promotion and before the kernel replaces the AMQ
 image can leave a ready record. The normal stale-conversation policy absorbs
 this case; AMQ does not infer a second successful spawn.
+
+On Unix, the program of a managed seat also holds a lifetime lock,
+`meta/launch/executions/<handle>.lock`, that the kernel frees when the last
+process of the seat ends. The ticket records the identity of the lock file, and
+AMQ keeps the file for the life of the session. A launch or resume asks for
+every recorded seat whether it ended:
+
+- For a recorded process of this pid namespace and boot, only the process check
+  decides. AMQ does not read the lock, so a child that outlives its program does
+  not block a relaunch.
+- In another container, after a reboot, or for a ticket that records no process,
+  the lock decides. A held lock proves that the seat is live. In another
+  container or after a reboot, a missing, replaced or unreadable lock does not
+  prove that the seat ended.
+- A start that fails before it records a process drops its lock record. A ticket
+  with no process and no lock that is pending or `spawn_failed` never started.
+- Any other seat without a recorded lock is unproven in another container or across a
+  foreign binding. Only a proven reboot of the same machine, with no container,
+  lets the process check decide for a bound seat without a ticket.
+
+One seat without proof refuses the whole team with `seat_live_or_unverified`,
+names that seat and changes nothing. Claude, Codex, Pi and agy seats record a
+lock because their inherited file lifetime was measured. Every other provider
+records none: an unmeasured provider's free lock is not proof. A platform
+without `flock` records none either and keeps its process checks. The lock
+protects computers or containers that share one file system; it does not replace
+one-pod-per-volume in a cluster.
 
 ## Codex daemon capture
 

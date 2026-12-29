@@ -775,7 +775,12 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 	}
 	if choice := decisions[ActionRebindConfirmation]; choice != "" {
 		request.Rebind = true
-		request.ConfirmRebind = func(_ BindingRecord, _ bool) (RebindDisposition, bool, error) {
+		request.ConfirmRebind = func(_ BindingRecord, _ bool, evidence string) (RebindDisposition, bool, error) {
+			// An API decision cannot supply the owner's knowledge that an
+			// unproven seat is gone. Only the terminal warning can confirm that.
+			if evidence != "" {
+				return "", false, nil
+			}
 			switch choice {
 			case "close_old":
 				return RebindClose, true, nil

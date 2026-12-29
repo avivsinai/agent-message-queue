@@ -49,10 +49,10 @@ func wakeOwnerAsked(root, session, me string, now time.Time) (map[string]bool, [
 	for _, entry := range scan.Entries {
 		held[entry.ID] = true
 	}
-	owed, _ := ownerask.Owed(scan.Entries, cutoff)
+	owner, _ := ownerask.Requests(scan.Entries, cutoff)
 	var open []string
-	for _, ob := range owed {
-		if ob.Requester == (thread.Participant{Session: session, Handle: me}) {
+	for _, ob := range owner {
+		if !ob.Closed && ob.Requester == (thread.Participant{Session: session, Handle: me}) {
 			open = append(open, ob.Opener.ID)
 		}
 	}

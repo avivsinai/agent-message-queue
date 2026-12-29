@@ -79,7 +79,10 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	if backend == nil {
 		return refuse("backend_unavailable")
 	}
-	if boot == BootIDMismatch {
+	// A team recorded in another container is resumed under the same limits as
+	// one recorded before a reboot.
+	team := inspectTeamEnd(root, &b, false)
+	if team.elsewhere {
 		switch backend.(type) {
 		case *RexBackend:
 			return refuse("rex_restored_panes_require_inspection")
@@ -136,7 +139,7 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 		state.Remedy = err.Error() + ". " + state.Remedy
 		return state
 	}
-	if boot != BootIDMismatch {
+	if !team.elsewhere {
 		return refuse("layout_absent_same_boot")
 	}
 	if b.Backend == LauncherGhostty {
@@ -152,6 +155,15 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 			}
 			return state
 		}
+	}
+	refused := team.live
+	if refused == nil {
+		refused = team.unproven
+	}
+	if refused != nil {
+		state := refuse("seat_live_or_unverified")
+		state.Remedy = refused.refusal()
+		return state
 	}
 	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration(), Remedy: rebootResumeRemedy}
 }

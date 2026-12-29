@@ -144,8 +144,11 @@ type ExecutionTicket struct {
 	// ExecutionProcess and LauncherExecutableIdentity identify the wrapper
 	// that acknowledged immediately before Unix exec. The outcome reporter
 	// accepts that acknowledgement only after this process changes image.
-	ExecutionProcess           *HolderIdentity `json:"execution_process,omitempty"`
-	LauncherExecutableIdentity string          `json:"launcher_executable_identity,omitempty"`
+	ExecutionProcess *HolderIdentity `json:"execution_process,omitempty"`
+	// ExecutionLock is the identity of the lifetime lock file that the seat's
+	// program inherited, or empty when it inherited none.
+	ExecutionLock              string `json:"execution_lock,omitempty"`
+	LauncherExecutableIdentity string `json:"launcher_executable_identity,omitempty"`
 }
 
 type ExecutionTicketRequest struct {
@@ -176,6 +179,7 @@ type ExecutionEnvelope struct {
 	Cwd, AMQExecutable, ProviderExecutable string
 	TargetArgv, Environment                []string
 	Execution                              *PrepareExecutionOptions
+	ExecutionLock                          *ExecutionLock
 	// AcquireIdentity supplies the provider protocol at the execution boundary.
 	// Nil retains the built-in command-based acquisition.
 	AcquireIdentity func(ExecutionTicket) (CaptureEvidence, error)
@@ -760,7 +764,7 @@ func writeExecutionTicketMode(root *fsq.DeliveryRoot, lease *Lease, ticket Execu
 		if preserveProgress && current.LaunchNonce == ticket.LaunchNonce && current.State != ExecutionPending && ticket.State == ExecutionPending {
 			template := current
 			template.State, template.Reason = ExecutionPending, ""
-			template.ExecutionProcess, template.LauncherExecutableIdentity = nil, ""
+			template.ExecutionProcess, template.LauncherExecutableIdentity, template.ExecutionLock = nil, "", ""
 			template.TargetEnv = cloneExecutionEnv(template.TargetEnv)
 			template.EvidenceRefs = nil
 			if seat := template.seatExecution(); seat != nil {
@@ -973,6 +977,9 @@ func compareAndSwapExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, handle 
 	ticket.State, ticket.Reason = next, reason
 	if update != nil {
 		update(&ticket)
+	}
+	if reason == "spawn_failed" {
+		forgetLockWithoutProcess(&ticket)
 	}
 	if err := ticket.Validate(); err != nil {
 		return ticket, err
@@ -1199,6 +1206,25 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 		}
 		return ticket, err
 	}
+	// Record the lifetime lock before the first state change, so no started
+	// program runs with a ticket that does not name its lock.
+	if held := envelope.ExecutionLock; held != nil && ticket.ExecutionLock != held.identity {
+		ticket.ExecutionLock = held.identity
+		if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+			return ticket, err
+		}
+	}
+	if held := envelope.ExecutionLock; held != nil {
+		defer func() {
+			if returnErr == nil {
+				return
+			}
+			if err := forgetLockOfFailedStart(root, lease, handle, held.identity); err != nil {
+				// A record failure is not argv-typed; see recordPrepareArgvFailure.
+				returnErr = errors.Join(append(nonArgvErrors(returnErr), err)...)
+			}
+		}()
+	}
 	resolveStartup := ticket.State != ExecutionPending
 	var resolveErr error
 	if ticket.State == ExecutionPending {
@@ -1314,10 +1340,39 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 	}
 }
 
+// forgetLockWithoutProcess drops the lock record of a ticket that names no
+// process, and reports whether it did. It is for a start that failed: a wrapper
+// that returns an error never becomes the seat's program, so its lock proves
+// nothing.
+func forgetLockWithoutProcess(ticket *ExecutionTicket) bool {
+	if len(ticket.seatProcesses()) != 0 {
+		return false
+	}
+	ticket.ExecutionLock = ""
+	return true
+}
+
+// forgetLockOfFailedStart applies that rule to a failure that left the ticket
+// pending. The caller holds the launch lease and the handle lock.
+func forgetLockOfFailedStart(root *fsq.DeliveryRoot, lease *Lease, handle, identity string) error {
+	ticket, err := LoadExecutionTicket(root, handle)
+	if err != nil {
+		return fmt.Errorf("forget execution lock of failed start: %w", err)
+	}
+	if ticket.LaunchNonce != lease.LaunchNonce() || ticket.State != ExecutionPending || ticket.ExecutionLock != identity || !forgetLockWithoutProcess(&ticket) {
+		return nil
+	}
+	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+		return fmt.Errorf("forget execution lock of failed start: %w", err)
+	}
+	return nil
+}
+
 // acceptExecAcknowledgement adds only the fields the wrapper writes at its
 // final acknowledgement. Embedded Codex instead proves its spawn through the
 // provider and backend holder. Replacement proof compares every other field.
 func acceptExecAcknowledgement(sent, acknowledged ExecutionTicket, holder HolderIdentity) (ExecutionTicket, bool) {
+	sent.ExecutionLock = acknowledged.ExecutionLock
 	if embeddedCodexExecutionProven(acknowledged) && acknowledged.ExecutionProcess == nil && acknowledged.LauncherExecutableIdentity == "" {
 		return sent, sameProcessHolder(*acknowledged.ProviderProcess, holder)
 	}

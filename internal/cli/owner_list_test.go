@@ -350,6 +350,26 @@ func TestOwnerListCountsASessionFolderItCannotOpen(t *testing.T) {
 	}
 }
 
+// A base folder whose sessions cannot be listed fails the list: the base
+// alone is never reported as complete coverage.
+func TestOwnerListFailsWhenTheBaseCannotBeListed(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs Unix permissions that apply to this user")
+	}
+	payments := ownerListSession(t)
+	base := filepath.Dir(payments)
+	runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "question", "--body", "Pick one.", "--json")
+	// The base's own mailboxes can still be read; its list of sessions cannot.
+	if err := os.Chmod(base, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(base, 0o700) })
+	stdout, _, err := captureEnvOutput(t, func() error { return runOwner([]string{"list", "--json", "--root", base}) })
+	if err == nil || !strings.Contains(err.Error(), base) || strings.Contains(stdout, `"complete": true`) {
+		t.Fatalf("owner list with a base that cannot be listed = %v\n%s", err, stdout)
+	}
+}
+
 // ownerListProjects makes this project and a peer project that each name the
 // other, and returns this project's base root.
 func ownerListProjects(t *testing.T) string {

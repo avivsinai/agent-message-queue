@@ -1,14 +1,22 @@
 // Package ownerask holds the owner's side of open requests: the facts of one
 // opener that the board and amq both show, and the project query that finds
-// the requests the owner still owes.
+// the requests the owner still owes. DecisionLabel is the one rule by which
+// the phone and amq owner answer turn the owner's typed text into an option.
 package ownerask
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"time"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+	"github.com/avivsinai/agent-message-queue/internal/remote/buzzevent"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -56,6 +64,55 @@ func Options(labels []string, options []format.DecisionOption) []format.Decision
 	})
 }
 
+// DecisionLabel returns the label of the option that the owner's typed answer
+// names, by one rule for the phone and the terminal. The text as typed names
+// the option whose label folds to it, with case and Unicode form folded.
+// Else, after leading chat mentions, it is an option number (1 is the first
+// option) or such a label. A text that two labels fold to names no option.
+func DecisionLabel(options []format.DecisionOption, answer string) (string, bool) {
+	raw := strings.TrimSpace(answer)
+	if label, matched, ambiguous := matchLabel(options, raw); matched || ambiguous {
+		return label, matched
+	}
+	words := buzzevent.DropMentions(raw)
+	if number, ok := dialog.OptionNumber(words); ok {
+		if number < 1 || number > len(options) {
+			return "", false
+		}
+		return options[number-1].Label, true
+	}
+	label, matched, _ := matchLabel(options, words)
+	return label, matched
+}
+
+func matchLabel(options []format.DecisionOption, text string) (label string, matched, ambiguous bool) {
+	folded := foldLabel(text)
+	for _, option := range options {
+		if foldLabel(option.Label) != folded {
+			continue
+		}
+		if label != "" {
+			return "", false, true
+		}
+		label = option.Label
+	}
+	return label, label != "", false
+}
+
+func foldLabel(text string) string {
+	return cases.Fold().String(norm.NFC.String(text))
+}
+
+// OptionChoices names each option by its number and label, as in
+// "1 (Ship) or 2 (Wait)".
+func OptionChoices(options []format.DecisionOption) string {
+	choices := make([]string, 0, len(options))
+	for i, option := range options {
+		choices = append(choices, fmt.Sprintf("%d (%s)", i+1, option.Label))
+	}
+	return strings.Join(choices, " or ")
+}
+
 // Open reads each root on its own, so a root that cannot be read is reported
 // and the others still count. It joins the copies of each message across the
 // roots and reduces the whole project once, so a reply or settlement in any
@@ -87,15 +144,16 @@ func Open(roots []thread.ScanRoot, cutoff time.Time) Result {
 		}
 	}
 	// The unresolved messages come from a reduction without the settled
-	// rule of Owed, so the coverage still names each gap.
+	// rule of Requests, so the coverage still names each gap.
 	red := thread.ReduceObligations(nil, entries, cutoff, nil)
-	owed, ambiguous := Owed(entries, cutoff)
+	owner, ambiguous := Requests(entries, cutoff)
 	// Only a message to or from the owner can open or close an owner request.
 	apart := func(id, from string) bool {
 		return from != thread.HumanHandle && !slices.Contains(entries[at[id]].To, thread.HumanHandle)
 	}
 	return Result{
-		Owed:       owed,
+		Owner:      owner,
+		Owed:       slices.DeleteFunc(slices.Clone(owner), func(ob *thread.Obligation) bool { return ob.Closed }),
 		Skipped:    append(skipped, red.Skipped...),
 		Unresolved: slices.DeleteFunc(red.Unresolved, func(u thread.Unresolved) bool { return apart(u.ID, u.From) }),
 		Ambiguous:  slices.DeleteFunc(ambiguous, func(a thread.Ambiguous) bool { return apart(a.ID, a.From) }),
@@ -103,28 +161,30 @@ func Open(roots []thread.ScanRoot, cutoff time.Time) Result {
 	}
 }
 
-// Owed returns the requests in entries that the owner still owes, and the
-// ambiguous messages of the same reduction. It counts a missing earlier message as settled,
-// as the board counts what it pruned: a request whose earlier message is gone
-// still waits unless a later message closed it. A follow-up whose first
-// request is gone is listed until a message closes the follow-up itself.
-func Owed(entries []thread.Entry, cutoff time.Time) ([]*thread.Obligation, []thread.Ambiguous) {
+// Requests returns the obligations of the owner handle in entries, open and
+// closed, and the ambiguous messages of the same reduction. It counts a
+// missing earlier message as settled, as the board counts what it pruned: a
+// request whose earlier message is gone still waits unless a later message
+// closed it. A follow-up whose first request is gone is listed until a
+// message closes the follow-up itself.
+func Requests(entries []thread.Entry, cutoff time.Time) ([]*thread.Obligation, []thread.Ambiguous) {
 	held := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		held[entry.ID] = true
 	}
 	red := thread.ReduceObligations(nil, entries, cutoff, func(id string) bool { return !held[id] })
 	return slices.DeleteFunc(red.Obligations, func(ob *thread.Obligation) bool {
-		return ob.Closed || ob.Owner.Handle != thread.HumanHandle
+		return ob.Owner.Handle != thread.HumanHandle
 	}), red.Ambiguous
 }
 
-// Result is what Open found. Owed holds the obligations of the owner handle
-// that are not closed. Skipped names what could not be read or dated: a whole
-// root by its directory, or one file. Unresolved and Ambiguous name each
-// message to or from the owner whose earlier message is missing, or whose
-// effect cannot be decided. Read counts the roots read.
+// Result is what Open found. Owner holds every obligation of the owner
+// handle, and Owed the ones that are not closed. Skipped names what could not
+// be read or dated: a whole root by its directory, or one file. Unresolved and Ambiguous name each message to or from the owner
+// whose earlier message is missing, or whose effect cannot be decided. Read
+// counts the roots read.
 type Result struct {
+	Owner      []*thread.Obligation
 	Owed       []*thread.Obligation
 	Skipped    []thread.Skipped
 	Unresolved []thread.Unresolved

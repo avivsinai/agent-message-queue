@@ -98,7 +98,7 @@ func preparedGateSeats(participants []PrepareParticipant) []gateSeat {
 
 func resolveGateSeat(handle, provider string, command []string) gateSeat {
 	harness := HarnessForProvider(provider)
-	if provider == ACPProvider && len(command) > 0 {
+	if IsACPHostProvider(provider) && len(command) > 0 {
 		if facts, ok := harnessfacts.ForExecutable(command[0]); ok {
 			harness = facts.Name
 		}

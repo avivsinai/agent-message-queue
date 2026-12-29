@@ -275,7 +275,7 @@ func TestReconcileDryRunDoesNotRequestRebindConfirmation(t *testing.T) {
 	writeReconcileBinding(t, req, second, second.Detect().Profile.Identity())
 	requested := false
 	req.Rebind = true
-	req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) {
+	req.ConfirmRebind = func(BindingRecord, bool, string) (RebindDisposition, bool, error) {
 		requested = true
 		return RebindLeave, true, nil
 	}

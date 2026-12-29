@@ -19,11 +19,11 @@ import (
 	"unicode/utf8"
 
 	"fiatjaf.com/nostr"
-	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/ownerask"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
@@ -1015,43 +1015,9 @@ func (s *Agent) writeAskPostState(dir, id string, record askPost) error {
 }
 
 func askDecisionLabel(decision format.Decision, reply string) (string, bool) {
-	raw := strings.TrimSpace(reply)
-	if label, matched, ambiguous := matchAskDecisionLabel(decision, raw); matched || ambiguous {
-		return label, matched
-	}
-	words := dropMentions(raw)
-	if number, ok := dialog.OptionNumber(words); ok {
-		if number < 1 || number > len(decision.Options) {
-			return "", false
-		}
-		return decision.Options[number-1].Label, true
-	}
-	label, matched, _ := matchAskDecisionLabel(decision, words)
-	return label, matched
-}
-
-func matchAskDecisionLabel(decision format.Decision, reply string) (label string, matched, ambiguous bool) {
-	folded := foldAskDecisionLabel(reply)
-	for _, option := range decision.Options {
-		if foldAskDecisionLabel(option.Label) != folded {
-			continue
-		}
-		if label != "" {
-			return "", false, true
-		}
-		label = option.Label
-	}
-	return label, label != "", false
-}
-
-func foldAskDecisionLabel(text string) string {
-	return cases.Fold().String(norm.NFC.String(text))
+	return ownerask.DecisionLabel(decision.Options, reply)
 }
 
 func askDecisionRefusal(decision format.Decision) string {
-	choices := make([]string, 0, len(decision.Options))
-	for i, option := range decision.Options {
-		choices = append(choices, fmt.Sprintf("%d (%s)", i+1, option.Label))
-	}
-	return "Answer not sent. Reply with " + strings.Join(choices, " or ") + "."
+	return "Answer not sent. Reply with " + ownerask.OptionChoices(decision.Options) + "."
 }

@@ -32,6 +32,8 @@ func setGhosttyRebootHolderForSeat(t *testing.T, f *ghosttyRecoveryFixture, hand
 		ticket.GhosttySeat.Holder.BootID = *holderBoot
 		ticket.GhosttySeat.Holder.ProcessStart = processStart
 	}
+	// A seat's wrapper is the process that its seat holder names.
+	ticket.ExecutionProcess = ticket.GhosttySeat.Holder
 	lease, err := AcquireLease(f.request.Root, ticket.LaunchNonce)
 	if err != nil {
 		t.Fatal(err)
@@ -302,6 +304,7 @@ func TestAbsentLayoutCurrentBootEvidence(t *testing.T) {
 			case "older":
 				ticket.GhosttySeat.Holder.BootID = "11111111-1111-1111-1111-111111111111"
 				ticket.GhosttySeat.Holder.ProcessStart = "stale on the intermediate boot"
+				ticket.ExecutionProcess = ticket.GhosttySeat.Holder
 			}
 			raw, err := json.Marshal(ticket)
 			if err != nil {
@@ -882,5 +885,31 @@ func TestInspectRebootRefusesMixedBootStaleSeats(t *testing.T) {
 	state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
 	if state.Status != "action_required" || state.Reason != RebootReasonMixedBootStaleSeats || !strings.Contains(state.Remedy, "second") || !strings.Contains(state.Remedy, "amq launch --session") {
 		t.Fatalf("InspectReboot() = %+v; want mixed-boot refusal with named remedy", state)
+	}
+}
+
+// A second container must not resume a team whose seat was recorded in another
+// pid namespace without proof that it ended: its process check there answers
+// for unrelated processes.
+func TestInspectRebootRefusesUnprovenSeatOfAnotherContainer(t *testing.T) {
+	previous := previousRebootBootID
+	f := newGhosttyRecoveryFixture(t, "first")
+	setGhosttyRebootHolder(t, f, &previous, "previous process start")
+	ticket, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.GhosttySeat.Holder.PIDNamespace = "another-container"
+	raw, err := json.Marshal(ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.request.Root.WriteFileAtomic(executionDirectory, "first.json", raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.closeSeatTerminal(t, "first")
+	state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
+	if state.Status != "action_required" || state.Reason != "seat_live_or_unverified" {
+		t.Fatalf("InspectReboot() = %+v, want seat_live_or_unverified", state)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -232,6 +233,10 @@ func CheckDeclarationRecovery(root *fsq.DeliveryRoot, lease *Lease, session stri
 	if err != nil {
 		return declarationExecutionWithoutCleanup(session, "", "")
 	}
+	// A seat's lock file stays for the life of the session and is no launch.
+	entries = slices.DeleteFunc(entries, func(entry fs.DirEntry) bool {
+		return strings.HasSuffix(entry.Name(), executionLockSuffix)
+	})
 	if len(entries) > 0 {
 		entry := entries[0]
 		handle, ok := strings.CutSuffix(entry.Name(), ".json")

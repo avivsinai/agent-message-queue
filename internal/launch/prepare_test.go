@@ -109,8 +109,8 @@ func TestPrepareForeignBindingRestrictsRebindDecision(t *testing.T) {
 			rebind = &result.RequiredActions[i]
 		}
 	}
-	if rebind == nil || rebind.ReasonCode != "foreign_binding" || !slices.Equal(rebind.AllowedDecisions, []string{"leave_old", "abort"}) {
-		t.Fatalf("foreign rebind action = %#v", rebind)
+	if rebind == nil || rebind.ReasonCode != "foreign_binding" || !slices.Equal(rebind.AllowedDecisions, []string{"abort"}) {
+		t.Fatalf("foreign rebind action with an unproven seat = %#v", rebind)
 	}
 	if backend.closes != 0 || backend.focuses != 0 || backend.creates != 0 {
 		t.Fatalf("Prepare mutated foreign backend: %#v", backend)

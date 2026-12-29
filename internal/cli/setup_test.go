@@ -25,13 +25,17 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
-func TestSetupHarnessAdaptersIncludesAgy(t *testing.T) {
-	for _, adapter := range defaultSetupHarnessAdapters() {
-		if adapter.Name() == launch.AgyProvider {
-			return
-		}
+func TestDefaultSetupHarnessAdapters(t *testing.T) {
+	for _, name := range []string{launch.AgyProvider, launch.OpenCodeProvider} {
+		t.Run(name, func(t *testing.T) {
+			for _, adapter := range defaultSetupHarnessAdapters() {
+				if adapter.Name() == name {
+					return
+				}
+			}
+			t.Fatalf("setup has no %s adapter", name)
+		})
 	}
-	t.Fatal("setup has no agy adapter")
 }
 
 type setupFixtureAdapter struct{ name string }
