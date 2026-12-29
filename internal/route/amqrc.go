@@ -18,6 +18,9 @@ import (
 type Amqrc struct {
 	Dispatch *struct {
 		Lead string `json:"lead"`
+		// WIPLimit stays raw, so a wrong value stops only DispatchWIPLimit
+		// and no other command in the project.
+		WIPLimit json.RawMessage `json:"wip_limit,omitempty"`
 	} `json:"dispatch,omitempty"`
 	Root    string            `json:"root"`
 	Project string            `json:"project,omitempty"` // explicit project name (defaults to directory basename)
@@ -227,6 +230,19 @@ func (f AmqrcFile) DispatchLead() (string, error) {
 		return "", exitcode.ActionRequiredError("set dispatch.lead to a local lead handle in the project .amqrc")
 	}
 	return f.Config.Dispatch.Lead, nil
+}
+
+// DispatchWIPLimit returns the largest number of tasks in progress for one
+// agent of the project, or 0 when the project sets no limit.
+func (f AmqrcFile) DispatchWIPLimit() (int, error) {
+	if f.Dir == "" || IsHomeDir(f.Dir) || f.Config.Dispatch == nil || f.Config.Dispatch.WIPLimit == nil {
+		return 0, nil
+	}
+	var limit int
+	if err := json.Unmarshal(f.Config.Dispatch.WIPLimit, &limit); err != nil || limit < 1 {
+		return 0, exitcode.ActionRequiredError("dispatch.wip_limit in %s must be a whole number of at least 1", f.Path)
+	}
+	return limit, nil
 }
 
 // QueueRoot is the queue root that f selects, or "" when it selects none. A

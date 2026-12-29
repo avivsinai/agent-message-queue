@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
@@ -77,6 +78,42 @@ func (b Beads) ActiveFor(seat string) ([]Card, error) {
 		}
 	}
 	return rows, nil
+}
+
+// CountedFor lists the work of seat that counts toward dispatch.wip_limit.
+func (b Beads) CountedFor(seat string) ([]Card, error) {
+	held, err := b.ActiveFor(seat)
+	if err != nil {
+		return nil, err
+	}
+	var blockers []string
+	for _, c := range held {
+		blockers = append(blockers, c.blockers()...)
+	}
+	open := map[string]bool{}
+	if len(blockers) > 0 {
+		rows, err := b.cards("bd", "--readonly", "--sandbox", "list", "--all", "--id", strings.Join(blockers, ","), "--limit", "0", "--json")
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range rows {
+			open[c.ID] = c.Status != "closed"
+		}
+	}
+	return slices.DeleteFunc(held, func(c Card) bool {
+		blocked := slices.ContainsFunc(c.blockers(), func(id string) bool { return open[id] })
+		return !boardcontract.DispatchCardCounts(c.IssueType, blocked)
+	}), nil
+}
+
+func (c Card) blockers() []string {
+	var ids []string
+	for _, d := range c.Dependencies {
+		if d.Type == "blocks" && d.DependsOnID != c.ID && boardcontract.IsBeadID(d.DependsOnID) {
+			ids = append(ids, d.DependsOnID)
+		}
+	}
+	return ids
 }
 
 func (b Beads) cards(argv ...string) ([]Card, error) {

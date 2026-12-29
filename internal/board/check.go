@@ -76,6 +76,9 @@ const (
 	// one per seat; the remedy names amq wake check, never an automatic
 	// restart (restart_capability stays the wake command's own contract).
 	ProblemSeatWakeDead ProblemKind = "seat_wake_dead"
+	// ProblemSeatOverWIP: an agent holds more tasks in progress than the
+	// project's dispatch.wip_limit.
+	ProblemSeatOverWIP ProblemKind = "seat_over_wip"
 )
 
 // Incident identifies one delivered observation. Changing rendered prose,
@@ -85,7 +88,7 @@ func (p Problem) Incident() string {
 	switch p.Kind {
 	case ProblemSeatModelError:
 		parts = append(parts, p.Session, p.Handle, p.modelStop.Model, modelErrorNoticeClass(p.modelStop))
-	case ProblemSeatStalled, ProblemSeatAtLimit:
+	case ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatOverWIP:
 		parts = append(parts, p.Session, p.Handle)
 	case ProblemSeatSilentOnWork:
 		if p.Request != "" {
@@ -349,6 +352,11 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 		if p, ok := st.waitingDialogProblem(now); ok && (st.Dialog.OpenedAt.IsZero() || now.Sub(st.Dialog.OpenedAt) > cfg.DialogWait) {
 			problems = append(problems, p)
 		}
+		if cfg.WIPLimit > 0 {
+			if held := countedTasks(cards, st.Handle); held > cfg.WIPLimit {
+				add(st, ProblemSeatOverWIP, "", fmt.Sprintf("%s holds %d tasks in progress; dispatch.wip_limit is %d", seat, held, cfg.WIPLimit))
+			}
+		}
 		switch st.State {
 		case StationModelError:
 			stopLine := dialogSeat + " stopped: model error: " + st.StateWhy
@@ -604,7 +612,7 @@ func problemSeverity(k ProblemKind) int {
 		return 8
 	case ProblemDecisionWithoutOptions:
 		return 9
-	case ProblemNotWorked:
+	case ProblemNotWorked, ProblemSeatOverWIP:
 		return 10
 	case ProblemReadyNotBegun:
 		return 11

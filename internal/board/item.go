@@ -107,6 +107,20 @@ func TrackerItemHeld(item Item, seat string) bool {
 	return DispatchCardHeld(status, item.Owner.Handle, seat)
 }
 
+// countedTasks counts the tasks of seat toward dispatch.wip_limit, by the rule
+// that dispatch assign and move use.
+func countedTasks(cards map[string]*Card, seat string) int {
+	n := 0
+	for _, card := range cards {
+		for _, item := range card.Items {
+			if TrackerItemHeld(item, seat) && boardcontract.DispatchCardCounts(evidenceValue(item, "issue_type"), item.State == StateBlocked) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // Ref is a canonical identity; build it only with the constructors in ref.go.
 type Ref struct {
 	Kind string `json:"kind"`

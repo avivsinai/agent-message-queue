@@ -52,6 +52,7 @@ var noticeRoutes = map[ProblemKind]noticeRoute{
 	ProblemSeatModelError:         routeLocalFloor,
 	ProblemSeatSilentOnWork:       routeSilentSeat,
 	ProblemSeatWakeDead:           routeFloorAndOwner,
+	ProblemSeatOverWIP:            routeLocalFloor,
 }
 
 // Apply seat scope before registering the incident. Transition notices and

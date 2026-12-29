@@ -272,8 +272,8 @@ the enrolled machine agent credential (see
 [Machine agent credential](#machine-agent-credential)), and reads
 `~/.amq/acp.settings` at the start of each machine-agent turn, `amq-acp` reads
 `~/.amq/acp.settings` at the start of each turn, and `amq-board serve` and
-`amq-board sync --watch` reload `~/.amq/board.json` and `.amq/board.json` on
-each refresh. The watch gives its usage settings to each transcript child, so
+`amq-board sync --watch` reload `~/.amq/board.json`, `.amq/board.json` and
+`dispatch.wip_limit` from the project's `.amqrc` on each refresh. The watch gives its usage settings to each transcript child, so
 a changed setting reaches the usage figures with the next child, within five
 minutes on a busy board. A running watcher reads its metrics path
 (`--metrics-out`) only at its start, and `amq-board serve` reads `--port` and

@@ -82,6 +82,13 @@ func DispatchCardHeld(status, assignee, seat string) bool {
 	return status == "in_progress" && assignee == seat && seat != ""
 }
 
+// DispatchCardCounts reports whether a card in progress counts toward the
+// project's dispatch.wip_limit. An epic holds other tasks, and the seat cannot
+// finish a blocked task now: a task it depends on by "blocks" is not closed.
+func DispatchCardCounts(issueType string, blocked bool) bool {
+	return issueType != "epic" && !blocked
+}
+
 // Quote formats argv as a single copy-pasteable shell command line.
 func Quote(argv []string) string {
 	parts := make([]string, len(argv))

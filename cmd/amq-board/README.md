@@ -1720,6 +1720,13 @@ The board never edits the template.
   `amq thread settle --me user ...` remedy.
 - `seat_at_limit`: a seat is at its plan limit and owns current work. The
   notice gives the reset time when the harness reports one.
+- `seat_over_wip`: an agent holds more Beads tasks in progress than
+  `dispatch.wip_limit` in the project's `.amqrc`. Tasks that were claimed
+  directly in Beads count too. Epics and blocked tasks do not count. Each
+  listed recipient gets one notice for each agent until the agent is back at
+  the limit, also when the count changes. Without the setting there is no
+  check. A wrong value is a configuration warning that names the field; a
+  running board keeps the last good limit.
 - `account_near_cap`: an active harness account's freshest cap or
   weekly-or-longer current window shows 90 percent or more used. The newest
   fact for each cap/window decides before the threshold: an older 95-percent

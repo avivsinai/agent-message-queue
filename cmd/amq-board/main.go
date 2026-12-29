@@ -26,6 +26,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 	usagefacts "github.com/avivsinai/agent-message-queue/usage"
 )
@@ -172,6 +173,9 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitcode.GetExitCode(err)
 	}
+	if cfg.Board.WIPLimit, err = projectWIPLimit(store.BaseRoot); err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board: config:", err)
+	}
 	readCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	state, err := store.ReadView(readCtx)
@@ -267,6 +271,33 @@ func printDeprecations(cfg board.FileConfig) {
 func loadConfig(dir string) (board.FileConfig, []string) {
 	home, _ := os.UserHomeDir()
 	return loadConfigFiles(dir, home)
+}
+
+// loadProjectConfig is loadConfig with the dispatch.wip_limit of the project
+// that owns the queue at baseRoot. A refused limit is a warning, so a live
+// loader keeps the last good one.
+func loadProjectConfig(dir, baseRoot string) (board.FileConfig, []string) {
+	cfg, warnings := loadConfig(dir)
+	limit, err := projectWIPLimit(baseRoot)
+	if err != nil {
+		warnings = append(warnings, err.Error())
+	}
+	cfg.Board.WIPLimit = limit
+	return cfg, warnings
+}
+
+func projectWIPLimit(baseRoot string) (int, error) {
+	if baseRoot == "" {
+		return 0, nil
+	}
+	rc, err := (route.Walker{}).FindAmqrcForRoot(baseRoot)
+	if errors.Is(err, route.ErrAmqrcNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return rc.DispatchWIPLimit()
 }
 
 // loadConfigFiles reads the board configuration under home and dir, with

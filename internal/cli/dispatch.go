@@ -88,6 +88,7 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 	tracker := fs.String("tracker", "auto", "auto, beads, or none")
 	help := usageWithFlags(fs, "amq dispatch "+action+" <work-item> [options]",
 		"Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.",
+		"When the project .amqrc sets dispatch.wip_limit, assign and move refuse an agent that already holds that many other Beads tasks in progress. Epics and blocked tasks do not count.",
 		"Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.")
 	args = args[1:]
 	if len(args) == 0 {
@@ -197,8 +198,18 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 	}
 	return runSendStep(authorization, nil, func(auth outgoingMessage) error {
 		r.Root = threadOpenScanRoot(absPath(auth.deliveryRoot))
-		if err := checkAssignmentProject(auth.deliveryRoot); err != nil {
+		rc, err := findAmqrcForRoot(auth.deliveryRoot)
+		if err != nil && !errors.Is(err, errAmqrcNotFound) {
 			return err
+		}
+		if err := checkAssignmentProjectConfig(rc); err != nil {
+			return err
+		}
+		if action == "assign" || action == "move" {
+			r.WIPLimit, err = rc.DispatchWIPLimit()
+			if err != nil {
+				return err
+			}
 		}
 		if action == "land" {
 			pin, err := loadSessionPin()
@@ -258,17 +269,6 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 
 // A managed queue can be pinned while the seat changes directory. Bind the
 // tracker and GitHub origin selected by cwd to the queue's configured project.
-func checkAssignmentProject(root string) error {
-	rc, err := findAmqrcForRoot(root)
-	if errors.Is(err, errAmqrcNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return checkAssignmentProjectConfig(rc)
-}
-
 func checkAssignmentProjectConfig(rc amqrcResult) error {
 	if rc.Dir == "" {
 		return nil

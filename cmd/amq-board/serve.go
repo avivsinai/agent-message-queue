@@ -149,7 +149,7 @@ func runServe(args []string) int {
 	host := ""
 	build := serveBuilder(cache, time.Now, logf, stop)
 	live := &board.Live{
-		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
+		Load: func() (board.FileConfig, []string) { return loadProjectConfig(dir, store.BaseRoot) }, Now: time.Now, Logf: logf, Ctx: ctx,
 		Build: func(ctx context.Context, cfg board.FileConfig) board.Model {
 			model := build(ctx, cfg)
 			status := passkey.StatusOf(passkeys.HostKeys(localhostName))

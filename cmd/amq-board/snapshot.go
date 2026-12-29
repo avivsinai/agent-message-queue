@@ -38,6 +38,9 @@ func readPublishedSnapshot(runCtx context.Context) (board.Snapshot, board.Store,
 	if err != nil {
 		return board.Snapshot{}, board.Store{}, cfg, board.Freshness{}, err
 	}
+	if cfg.Board.WIPLimit, err = projectWIPLimit(store.BaseRoot); err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board: config:", err)
+	}
 	state, err := store.ReadView(runCtx)
 	return state, store, cfg, store.Freshness(), err
 }
@@ -57,6 +60,9 @@ func checkNotifyContext(ctx context.Context) (board.Store, board.Env, board.File
 	store, env, err := resolveBoardContext(ctx, newEnv(dir, execRunner{}))
 	if err != nil {
 		return board.Store{}, board.Env{}, cfg, "", err
+	}
+	if cfg.Board.WIPLimit, err = projectWIPLimit(store.BaseRoot); err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board: config:", err)
 	}
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
 		return board.Store{}, board.Env{}, cfg, "", err
@@ -243,7 +249,7 @@ func runSyncWithContext(parent context.Context, args []string) int {
 	}
 	store.ProjectID = initial.ProjectID
 	// Reuse the view's last-good configuration rule, without running a view.
-	loader := &board.Live{Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: func(f string, a ...any) { _, _ = fmt.Fprintf(log, f+"\n", a...) }}
+	loader := &board.Live{Load: func() (board.FileConfig, []string) { return loadProjectConfig(dir, store.BaseRoot) }, Now: time.Now, Logf: func(f string, a ...any) { _, _ = fmt.Fprintf(log, f+"\n", a...) }}
 	if err := validateDailyDigestRecipients(loader.ReloadConfig().Board, recipients, *as, bc.Session); *watch && err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board sync: daily digest is off:", err)
 	}

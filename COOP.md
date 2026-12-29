@@ -419,6 +419,19 @@ it changes the assignment, tracker card, or pull request.
 
 Set `dispatch.lead` in the project's `.amqrc` and label ready Beads items `fleet` so idle builders can claim them with `amq dispatch next` and notify the lead.
 
+Set `dispatch.wip_limit` in the same file to limit the tasks in progress for
+one agent:
+
+```json
+{"root": ".agent-mail", "dispatch": {"lead": "lead", "wip_limit": 2}}
+```
+
+`amq dispatch assign` and `move` then refuse an agent that already holds that
+many other Beads tasks in progress, and `amq-board check` reports an agent that
+holds more as `seat_over_wip`. Epics and blocked tasks do not count. Work with
+no Beads card does not count. The limit is a whole number of at least 1.
+Without it there is no limit.
+
 The requester runs `amq dispatch assign <item> --to <builder> --body @brief.md`.
 The assignment opens a local `work/<key>` thread. The tracker card follows the
 thread when a tracker is configured. The builder works in its own worktree

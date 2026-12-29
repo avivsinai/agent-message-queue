@@ -71,6 +71,9 @@ type Config struct {
 	// OwnerQuestionReminder is how long an owner question without an explicit
 	// deadline waits before reply_overdue. Zero disables the default deadline.
 	OwnerQuestionReminder time.Duration
+	// WIPLimit is the project's dispatch.wip_limit from .amqrc, never a
+	// board.json key. Zero sets no limit.
+	WIPLimit int `json:"-"`
 	// AnswerHold is how long the page waits before it sends an answer.
 	// Zero sends at once.
 	AnswerHold time.Duration

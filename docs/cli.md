@@ -2497,6 +2497,7 @@ Usage:
   amq dispatch assign <work-item> [options]
 
 Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+When the project .amqrc sets dispatch.wip_limit, assign and move refuse an agent that already holds that many other Beads tasks in progress. Epics and blocked tasks do not count.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
@@ -2532,6 +2533,7 @@ Usage:
   amq dispatch move <work-item> [options]
 
 Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+When the project .amqrc sets dispatch.wip_limit, assign and move refuse an agent that already holds that many other Beads tasks in progress. Epics and blocked tasks do not count.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
@@ -2567,6 +2569,7 @@ Usage:
   amq dispatch land <work-item> [options]
 
 Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+When the project .amqrc sets dispatch.wip_limit, assign and move refuse an agent that already holds that many other Beads tasks in progress. Epics and blocked tasks do not count.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
@@ -2594,6 +2597,7 @@ Usage:
   amq dispatch finish <work-item> [options]
 
 Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+When the project .amqrc sets dispatch.wip_limit, assign and move refuse an agent that already holds that many other Beads tasks in progress. Epics and blocked tasks do not count.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:

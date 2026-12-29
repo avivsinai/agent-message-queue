@@ -25,7 +25,9 @@ type Request struct {
 	Expect                    string
 	Reopen                    bool
 	PR                        int
-	Root                      thread.ScanRoot
+	// WIPLimit is the project's dispatch.wip_limit; 0 sets no limit.
+	WIPLimit int
+	Root     thread.ScanRoot
 }
 
 type Message struct {
@@ -56,9 +58,15 @@ type Card struct {
 	Status, Assignee       string
 	Labels                 []string `json:"labels,omitempty"`
 	ExternalRef            string   `json:"external_ref"`
+	IssueType              string   `json:"issue_type"`
+	Dependencies           []struct {
+		DependsOnID string `json:"depends_on_id"`
+		Type        string `json:"type"`
+	} `json:"dependencies"`
 }
 type Tracker interface {
 	Resolve(item string) (*Card, error)
+	CountedFor(seat string) ([]Card, error)
 	Assign(id, status, assignee, seat string) error
 	Move(id, status, assignee, to string) error
 	Close(id, reason string) error
@@ -306,6 +314,34 @@ func (o *operation) todo(predecessor string) error {
 	}, &o.Result.Opener)
 }
 
+// checkWIPLimit refuses new work for an agent that holds the project's limit
+// of other tasks. It runs only before a new assignment, so a retry can finish a
+// delivery that already started. Work with no card, or an epic, adds no counted task.
+func (o *operation) checkWIPLimit() error {
+	if o.WIPLimit == 0 || o.To == thread.HumanHandle || o.card == nil || !boardcontract.DispatchCardCounts(o.card.IssueType, false) {
+		return nil
+	}
+	cards, err := o.Tracker.CountedFor(o.To)
+	if err != nil {
+		return err
+	}
+	var others []string
+	for _, c := range cards {
+		if c.ID != o.Item {
+			others = append(others, c.ID)
+		}
+	}
+	if len(others) < o.WIPLimit {
+		return nil
+	}
+	const maxNamed = 8
+	named := strings.Join(others[:min(maxNamed, len(others))], ", ")
+	if more := len(others) - maxNamed; more > 0 {
+		named += fmt.Sprintf(", +%d more", more)
+	}
+	return exitcode.ActionRequiredError("%s already holds %d task(s) in progress and dispatch.wip_limit is %d: %s; finish or move one first", o.To, len(others), o.WIPLimit, named)
+}
+
 func (o *operation) assign() error {
 	var existing *thread.Obligation
 	for _, ob := range o.h.requests {
@@ -340,6 +376,9 @@ func (o *operation) assign() error {
 		if o.Subject == "" {
 			o.Subject = o.card.Title
 		}
+	}
+	if err := o.checkWIPLimit(); err != nil {
+		return err
 	}
 	return o.todo("")
 }
@@ -379,6 +418,11 @@ func (o *operation) move() error {
 	}
 	if next == nil && !old.Open() {
 		return exitcode.UsageError("move requires an existing assignment to a different seat")
+	}
+	if next == nil {
+		if err := o.checkWIPLimit(); err != nil {
+			return err
+		}
 	}
 	if next != nil {
 		o.Result.Opener, o.Result.BusCommitted = next.Opener.ID, true
