@@ -666,7 +666,7 @@ func TestLearningQuestionCloseRetriesWithoutOwnerNotice(t *testing.T) {
 	}
 	os.Stderr = writer
 	defer func() { os.Stderr = oldStderr }()
-	f.s.askTick(time.Now())
+	f.s.askTick(askStill())
 	first := learningClaimState(t, f, claim.TaskRef)
 	if first.LearningAttempts != 1 || first.LearningFailed || first.LearningNotice {
 		t.Fatalf("first close failure = %+v", first)
@@ -849,7 +849,7 @@ func TestLearningQuestionExpirySuppressesForSevenDays(t *testing.T) {
 	if err := os.Remove(filepath.Join(fsq.AgentInboxNew(claim.Root, "user"), record.Question.ID+".md")); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC()
+	now := askStill().UTC()
 	f.s.askTick(now)
 	record = learningRecord(t, root, event)
 	if record.Published || !record.SuppressUntil.Equal(now.Add(7*24*time.Hour)) {

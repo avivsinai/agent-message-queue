@@ -98,7 +98,7 @@ func runOwnerList(args []string) error {
 	if maxAge > 0 {
 		cutoff = time.Now().UTC().Add(-maxAge)
 	}
-	found := ownerask.Open(roots, cutoff)
+	found := ownerask.Open(roots, cutoff, nil)
 	unread := unreadSessionFolders(base)
 	skipped := append(found.Skipped, unread...)
 	result := ownerRequestsResult{Schema: ownerRequestsSchema, Open: len(found.Owed), Requests: ownerRequestRows(found.Owed, roots), Coverage: ownerCoverage{

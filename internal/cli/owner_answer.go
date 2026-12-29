@@ -45,7 +45,7 @@ func runOwnerAnswer(args []string) error {
 	if err != nil {
 		return err
 	}
-	found := ownerask.Open(roots, time.Time{})
+	found := ownerask.Open(roots, time.Time{}, nil)
 	i := slices.IndexFunc(found.Owner, func(ob *thread.Obligation) bool { return ob.Opener.ID == id })
 	if i < 0 {
 		return NotFoundError("no request to the owner has id %s; amq owner list shows the open requests", id)

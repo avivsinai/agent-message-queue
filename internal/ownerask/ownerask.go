@@ -118,14 +118,21 @@ func OptionChoices(options []format.DecisionOption) string {
 // roots and reduces the whole project once, so a reply or settlement in any
 // session closes the request. The cutoff goes only to the reduction: every
 // file is read, an opener created before a nonzero cutoff stays listed as
-// Expired, and a late reply still closes it.
-func Open(roots []thread.ScanRoot, cutoff time.Time) Result {
+// Expired, and a late reply still closes it. A non-nil cache supplies the
+// headers of the files that did not change since its last Open, and keeps
+// the headers of this one.
+func Open(roots []thread.ScanRoot, cutoff time.Time, cache *Cache) Result {
 	var entries []thread.Entry
 	skipped := []thread.Skipped{}
 	read := 0
 	at := map[string]int{}
+	kept := map[string]thread.CachedHeader{}
 	for _, root := range roots {
-		scan, err := thread.CollectAll([]thread.ScanRoot{root}, time.Time{}, nil, func(path string, err error) error {
+		var headers thread.HeaderCache
+		if cache != nil {
+			headers = rootHeaders{headers: cache.headers, root: root.Root}
+		}
+		scan, err := thread.CollectAllCached([]thread.ScanRoot{root}, time.Time{}, headers, func(path string, err error) error {
 			skipped = append(skipped, thread.Skipped{Path: path, Error: err.Error()})
 			return nil
 		})
@@ -134,6 +141,9 @@ func Open(roots []thread.ScanRoot, cutoff time.Time) Result {
 			continue
 		}
 		read++
+		if cache != nil {
+			keep(kept, scan)
+		}
 		for _, entry := range scan.Entries {
 			if i, ok := at[entry.ID]; ok {
 				entries[i].Occurrences = append(entries[i].Occurrences, entry.Occurrences...)
@@ -142,6 +152,9 @@ func Open(roots []thread.ScanRoot, cutoff time.Time) Result {
 			at[entry.ID] = len(entries)
 			entries = append(entries, entry)
 		}
+	}
+	if cache != nil {
+		cache.headers = kept
 	}
 	// The list counts a missing earlier message as settled, as the board
 	// counts what it pruned: a request whose earlier message is gone still

@@ -73,7 +73,7 @@ func expireAskRecord(t *testing.T, f *standaloneFixture, askID string) {
 func pruneAskForOrphan(t *testing.T, f *standaloneFixture, askID string) {
 	t.Helper()
 	expireAskRecord(t, f, askID)
-	f.s.pruneAsks(time.Now())
+	f.s.pruneAsks(time.Now(), nil)
 	path := filepath.Join(f.s.askDir("alpha"), askID+".json")
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("ask was not pruned: %v", err)
@@ -176,7 +176,7 @@ func TestExpiredOrphanTombstoneKeepsMainPath(t *testing.T) {
 	if queued := queuedCommands(t, fsq.AgentBase(root, "agent")); len(queued) != 1 {
 		t.Fatalf("expired-tombstone command queue = %+v", queued)
 	}
-	f.s.pruneAsks(time.Now())
+	f.s.pruneAsks(time.Now(), nil)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("expired tombstone was not deleted: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestFailedAskTombstoneWriteKeepsRecord(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logs := captureStderr(t, func() { f.s.pruneAsks(time.Now()) })
+	logs := captureStderr(t, func() { f.s.pruneAsks(time.Now(), nil) })
 	path := filepath.Join(f.s.askDir("alpha"), askID+".json")
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("ask record was deleted before its tombstone: %v", err)

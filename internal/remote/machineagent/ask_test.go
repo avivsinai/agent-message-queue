@@ -478,6 +478,7 @@ func testAskDecisionPhonePickDuringCloseEdit(t *testing.T, rejectFirst bool) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	now = askStill()
 	if rejectFirst {
 		f.relay.RejectKind.Store(40003)
 	}
@@ -687,7 +688,7 @@ func TestAskRootsReadOnlyOwnerAndBoundHandles(t *testing.T) {
 		t.Fatalf("roots = %+v, want the root read for user and claude", roots)
 	}
 	var found []string
-	for _, ob := range ownerask.Open(roots, time.Time{}).Owner {
+	for _, ob := range ownerask.Open(roots, time.Time{}, nil).Owner {
 		found = append(found, ob.Requester.Handle)
 	}
 	if !slices.Equal(found, []string{"claude"}) || seats["a"] != (thread.Participant{Handle: "claude"}) {
@@ -703,7 +704,7 @@ func TestAskShowsSettledInChat(t *testing.T) {
 		t.Fatalf("got %d posts, want one question", len(posts))
 	}
 	settleSessionQuestionInChat(t, root, h)
-	f.s.askTick(time.Now())
+	f.s.askTick(askStill())
 	edits := f.agentEdits(machineChanA, posts[0].ID)
 	if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ settled in chat") {
 		t.Fatalf("edited question = %+v", edits)
@@ -759,7 +760,7 @@ func TestLateReplyToSettledAskUsesClosingReply(t *testing.T) {
 		t.Fatalf("got %d posts, want one question", len(posts))
 	}
 	settleSessionQuestionInChat(t, root, h)
-	f.s.askTick(time.Now())
+	f.s.askTick(askStill())
 	before := inboxPrompts(t, root)
 	quit := make(chan struct{})
 	f.s.owners.start(quit)
@@ -867,7 +868,7 @@ func TestAskDeliveryUnreadableTargetRefuses(t *testing.T) {
 		t.Fatalf("got %d posts, want one question", len(posts))
 	}
 	settleSessionQuestionInChat(t, root, h)
-	f.s.askTick(time.Now())
+	f.s.askTick(askStill())
 	if _, err := os.Stat(filepath.Join(f.s.askDir("alpha"), "done", h.ID+".json")); err != nil {
 		t.Fatalf("settled post did not move to done: %v", err)
 	}
@@ -989,7 +990,7 @@ func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
 	if got := f.lastAgentPost(machineChanA); got != "Answered." {
 		t.Fatalf("acknowledgement = %q", got)
 	}
-	f.s.askTick(time.Now())
+	f.s.askTick(askStill())
 	if edits := f.agentEdits(machineChanA, posts[0].ID); len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Answered (Buzz)") {
 		t.Fatalf("edited question = %+v", edits)
 	}
@@ -1161,7 +1162,7 @@ func TestUnreadableAskRecordDoesNotBlockDialogReply(t *testing.T) {
 	if err := os.Chtimes(validPath, old, old); err != nil {
 		t.Fatal(err)
 	}
-	f.s.pruneAsks(time.Now())
+	f.s.pruneAsks(time.Now(), nil)
 	_, pruneErr := os.Stat(path)
 	if !ok || d.kind != decidedDialog {
 		t.Fatalf("dialog reply with unrelated corrupt ask = %+v, %t", d, ok)
