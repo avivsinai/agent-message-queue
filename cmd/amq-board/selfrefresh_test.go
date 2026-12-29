@@ -130,6 +130,18 @@ func TestServeAdoptsRecordAndTokensWhenHandOverIsSealed(t *testing.T) {
 	}
 }
 
+// A restrictive umask can turn the deliberately public mode into 0600.
+// Set the exact starting permissions before testing the server's behavior.
+func writeServeModeFixture(t *testing.T, path string, data []byte, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestServeRefusesAnUnsealedHandOverAndStartsFresh satisfies the fourth
 // acceptance criterion: "Given the hand-over record fails a check, the
 // server starts fresh and prints one reason line." Each guard gets its
@@ -180,9 +192,7 @@ func TestServeRefusesAnUnsealedHandOverAndStartsFresh(t *testing.T) {
 			if mode == 0 {
 				mode = 0o600
 			}
-			if err := os.WriteFile(path, append(append(data, '\n'), tc.suffix...), mode); err != nil {
-				t.Fatal(err)
-			}
+			writeServeModeFixture(t, path, append(append(data, '\n'), tc.suffix...), mode)
 			address := host
 			if tc.missingAddr {
 				address = ""
