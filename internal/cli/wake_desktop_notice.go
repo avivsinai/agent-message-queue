@@ -70,3 +70,13 @@ func wakeHumanHeldNotice(address string, pending int, reason string) (title, bod
 	}
 	return "AMQ: " + address, fmt.Sprintf("%d %s %s", pending, noun, reason)
 }
+
+// wakeHumanOwnerWaitNotice is the notice a person reads when a seat waits on
+// them: the number of new requests the seat asked them.
+func wakeHumanOwnerWaitNotice(address string, requests int) (title, body string) {
+	noun := "requests wait"
+	if requests == 1 {
+		noun = "request waits"
+	}
+	return "AMQ: " + address, fmt.Sprintf("%d %s on you.", requests, noun)
+}

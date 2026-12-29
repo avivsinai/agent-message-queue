@@ -164,6 +164,24 @@ urgent` when only some are urgent), whether or not the harness is
 interrupted. Operator input (`--inject-cmd`, `--interrupt-notice`) changes
 only the harness input, not the person's notice.
 
+The same title and one notice also mark a tab whose seat waits on the owner:
+`AMQ: <address>` with "1 request waits on you." or "N requests wait on you.".
+They go through the same attention output, so a wake that writes to a log
+writes the line there. Wake finds the open requests that the seat asked
+`user` by the rule of `amq owner list`, from the headers in the seat's own
+`inbox/new`, `inbox/cur` and `outbox/sent` only, in files named in the last
+14 days. It looks at wake start and at each 30-second maintenance tick, after
+that tick's doorbell work, and reads the headers only when one of those
+folders changed. It reads the folder state before the headers, so a file that
+arrives during the read is seen at the next tick. After a read error or a
+failed mark, it keeps the old folder state and tries again at the next tick.
+Each request marks once: `.wake-owner-marks.json` in the seat folder keeps a
+marked id while the request is in the seat's mail of the last 14 days, also
+after the owner answers, and across a wake restart. If that file cannot be
+written, the wake logs it once and marks those requests no more while it
+runs. Wake never clears the title: the harness's next title write replaces
+it. A request to `buzz` or `amq-remote` does not mark, as in `amq owner list`.
+
 ## Doorbell retry after parking
 
 Fifteen minutes after a cohort parks, its first parked offer becomes one full
