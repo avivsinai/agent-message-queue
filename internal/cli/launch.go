@@ -449,6 +449,10 @@ func defaultLaunchAdapters(cfg launch.ProjectConfig) (map[string]launch.HarnessA
 			adapters[agent.Adapter] = launch.NewACPAdapter(launchAMQPath())
 			continue
 		}
+		if agent.Adapter == launch.OpenCodeProvider {
+			adapters[agent.Adapter] = launch.NewOpenCodeAdapter(launchAMQPath(), agent.Command...)
+			continue
+		}
 		provider, err := launch.ManagedProvider(agent.Adapter)
 		if err != nil {
 			return nil, err

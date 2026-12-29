@@ -12,7 +12,7 @@ func launchFactsForDeclaration(decl ProjectAgentConfig) *agentidentity.LaunchFac
 		role = decl.Role
 	}
 	facts := &agentidentity.LaunchFacts{Role: role}
-	if decl.Wrapper == nil && decl.Adapter != ACPProvider {
+	if decl.Wrapper == nil && !IsACPHostProvider(decl.Adapter) {
 		facts.Model = declaredModelValue(decl.Command)
 	}
 	// Omitting empty facts keeps an ordinary ticket readable by older AMQ.
