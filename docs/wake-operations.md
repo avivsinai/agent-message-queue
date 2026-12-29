@@ -1102,21 +1102,23 @@ whether Grok will report.
   since Grok last reported a prompt.
 - **Close.** Each record closes on its own: `working` (the prompt was
   answered), `done`, `idle` or `error` for that record, or a `clear` of it
-  or of its parent. Grok's own `idle`, `done` or `clear` (no `id`) closes
-  all records: its turn ended, also for a subagent whose record Grok never
-  closed. So does Grok's exit. The marker stays while any record holds. The
+  or of its parent. Grok's own `idle`, `done`, `error` or `clear` (no
+  `id`) closes all records: its turn ended, also for a subagent whose record
+  Grok never closed. So does Grok's exit. The marker stays while any record holds. The
   doorbell rings within 2 seconds of the last close.
 - **Not covered.** Another `blocked` kind changes nothing and is logged
   once. A marker Grok has not renewed for 10 minutes reads as closed, also
   while the prompt is still open: the doorbell can then answer it. A
   status or query inside a DCS, SOS, PM or APC string, such as tmux's
   passthrough wrapper, is the outer terminal's and is not read; CAN or SUB
-  ends such a string, as in a terminal. A string that never ends hides
+  ends such a string, as in a terminal, even inside tmux's wrapper, where
+  tmux may keep it as data. A string that never ends hides
   later statuses until an `ESC \`. A Grok that wraps its query for tmux
   gets no answer, so its seat keeps the plain doorbell. Only the plain query
   (`OSC 7501 ; ?`) is answered, not a form with parameters. While one
   prompt closes and another stays open, the held notice can name the kind
-  of the closed one. Output Grok
+  of the closed one. A subagent prompt still open after Grok's own turn
+  ended would get the doorbell. Output Grok
   shows as it is, such as a file's raw bytes, can carry a false status. A
   managed launch and `amq coop exec --no-wake` run no relay, and such a
   launch does not remove a marker a crashed relay left: it reads as closed

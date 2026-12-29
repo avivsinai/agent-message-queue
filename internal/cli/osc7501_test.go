@@ -385,9 +385,9 @@ func TestAgyRelayPassesTheStatusQueryOn(t *testing.T) {
 // A subagent's prompt shows in Grok's own terminal, so its blocked record
 // (one with an id) holds the doorbell too, also while Grok's own record
 // says working. A later record of that id, or a clear of it or of a
-// parent, releases it, and so does the end of Grok's own turn (idle or
-// done), for a subagent whose record Grok never closed. The doorbell waits
-// while any record holds.
+// parent, releases it, and so does the end of Grok's own turn (idle, done
+// or error), for a subagent whose record Grok never closed. The doorbell
+// waits while any record holds.
 func TestGrokSubagentPromptHoldsTheDoorbell(t *testing.T) {
 	h, feed := grokRelayWake(t)
 	runRelaySteps(t, h, feed, []relayStep{
@@ -407,6 +407,8 @@ func TestGrokSubagentPromptHoldsTheDoorbell(t *testing.T) {
 		{"Grok is done and never closed it", "\x1b]7501;state=done\x07", false},
 		{"another subagent asks", "\x1b]7501;state=blocked:kind=question:id=task-5/a\x07", true},
 		{"Grok is idle and never closed it", "\x1b]7501;state=idle\x07", false},
+		{"a subagent asks after that", "\x1b]7501;state=blocked:kind=auth:id=task-7\x07", true},
+		{"Grok fails with an error and never closed it", "\x1b]7501;state=error\x07", false},
 		{"a subagent asks once more", "\x1b]7501;state=blocked:kind=permission:id=task-6\x07", true},
 		{"clear", "\x1b]7501;state=clear\x07", false},
 	})
