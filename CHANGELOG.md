@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.307.0](https://github.com/avivsinai/agent-message-queue/compare/v0.306.2...v0.307.0) (2026-12-29)
+
+
+### Features
+
+* **launch:** amq launch --iterm-tab requests a tmux attach in a new iTerm tab ([#3078](https://github.com/avivsinai/agent-message-queue/issues/3078)) ([a1e8e2c](https://github.com/avivsinai/agent-message-queue/commit/a1e8e2c858cfeec7e0d3530ed02304a06712b76a))
+
+
+### Bug Fixes
+
+* **board:** hold stall notices for one pass after a service gap ([d6e7be6](https://github.com/avivsinai/agent-message-queue/commit/d6e7be672cf9f23edd11122692026ad8471ebfa9))
+* **board:** show the messages of a team with no declared lead ([d37f5b1](https://github.com/avivsinai/agent-message-queue/commit/d37f5b12719ce22c2c8b2b17831a99aa261ef70c))
+* **cli:** refuse a second answer to a decision question ([#3098](https://github.com/avivsinai/agent-message-queue/issues/3098)) ([5c4b26e](https://github.com/avivsinai/agent-message-queue/commit/5c4b26ed0083f2aae8ca3e47eabbf1cff1cb1acc))
+* **skills:** amq-spec closes its approval gate after an answer in chat ([#3091](https://github.com/avivsinai/agent-message-queue/issues/3091)) ([d75f7a4](https://github.com/avivsinai/agent-message-queue/commit/d75f7a431a249cc22f33cbbee0c61edd1ee76c86))
+
 ## [0.306.2](https://github.com/avivsinai/agent-message-queue/compare/v0.306.1...v0.306.2) (2026-12-28)
 
 
