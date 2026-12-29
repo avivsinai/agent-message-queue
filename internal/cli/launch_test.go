@@ -249,6 +249,34 @@ func TestOutputLaunchResult(t *testing.T) {
 	}
 }
 
+// launcher_not_available kept the automatic probes and the explicit-launcher
+// JSON reason invisible. Evidence carries both without repeating Detail.
+func TestOutputLaunchResultShowsLauncherEvidence(t *testing.T) {
+	for _, detail := range []string{"", "tmux probe refused"} {
+		result := launch.ReconcileResult{Session: "demo", Reason: "launcher_not_available", AggregateCode: ExitActionRequired,
+			Outcome: launch.OutcomeActionRequired, Evidence: "tried tmux: tmux probe refused", Detail: detail,
+			Remedy: "Start one of the tried launchers and retry amq launch."}
+		stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, result, nil) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "Observed: tried tmux: tmux probe refused\n"; stdout != want {
+			t.Fatalf("output = %q, want %q", stdout, want)
+		}
+		stdout, _, err = captureEnvOutput(t, func() error { return outputLaunchResult(true, result, nil) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded launch.ReconcileResult
+		if err := json.Unmarshal([]byte(stdout), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.Evidence != result.Evidence || decoded.Remedy != result.Remedy {
+			t.Fatalf("JSON result = %+v", decoded)
+		}
+	}
+}
+
 // amq launch opened a new window, tab or tmux session without saying so
 // (issue #3093). The result line now names where a new layout opens. The
 // placement of each row is the one the backend resolves.

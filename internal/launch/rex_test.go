@@ -1259,7 +1259,7 @@ func TestReconcileNamesWhyExplicitRexIsUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Reason != "launcher_not_available" || result.Detail != "rex CLI not found" || !reflect.DeepEqual(f.calls, []string{"whoami"}) {
+	if result.Reason != "launcher_not_available" || result.Detail != "rex CLI not found" || result.Evidence != "tried rex: rex CLI not found" || !reflect.DeepEqual(f.calls, []string{"whoami"}) {
 		t.Fatalf("result=%#v calls=%v", result, f.calls)
 	}
 }
