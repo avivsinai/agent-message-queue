@@ -249,7 +249,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	model := state.ProjectFresh(cfg.Board, now, version, fresh)
 	if q.Action == "answer" {
 		signedDigest, signedCredential := q.SignoffProof()
-		digest, oneWay, err := board.OneWayAnswerDigest(q, model.Inbox, signedCredential)
+		digest, oneWay, err := board.OneWayAnswerDigest(q, model.Inbox, store.BaseRootID)
 		if err != nil {
 			return refuse(err.Error())
 		}

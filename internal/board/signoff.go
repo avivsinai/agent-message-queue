@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -30,14 +31,15 @@ const (
 	signoffLifetime = 60 * time.Second
 	signoffMaxLive  = 16
 
-	// SignoffIPv4OnlyReason is the shared card, route, and registration refusal
-	// for a serve that has no proven localhost listener.
-	SignoffIPv4OnlyReason = "signed answers are not available on this IPv4-only board; restart the board service, or answer in the terminal or on the phone"
+	// SignoffIPv4OnlyReason is the shared card and route refusal of a serve
+	// that could not prove that it holds every localhost address of its port.
+	SignoffIPv4OnlyReason = "signed answers are not available: the board could not take the IPv6 localhost address of its port; restart the board service, or answer in the terminal or on the phone"
 )
 
 // SignoffChallenge returns the WebAuthn bytes that bind one answer and nonce.
 // Length prefixes keep every field unambiguous. The action digest also binds
-// the credential, current question, route, options, and one-way mark.
+// the queue, current question, route, options, and one-way mark. No signed
+// byte names a credential: the browser chooses the key.
 func SignoffChallenge(item, option, bodyDigest, nonce string) []byte {
 	hash := sha256.New()
 	_, _ = hash.Write([]byte("amq-board/signoff-v1\x00"))
@@ -50,11 +52,10 @@ func SignoffChallenge(item, option, bodyDigest, nonce string) []byte {
 
 // signoffDigestDocument is internal hashing input, never a public face.
 type signoffDigestDocument struct {
-	Request      AnswerRequest
-	Question     QuestionPlan
-	Door         string
-	Options      []OwnerOption
-	CredentialID string
+	Request  AnswerRequest
+	Question QuestionPlan
+	Door     string
+	Options  []OwnerOption
 }
 
 type signoffDisplayedDocument struct {
@@ -110,7 +111,7 @@ func bindDisplayedQuestionDigests(items []OwnerItem) []OwnerItem {
 
 // OneWayAnswerDigest binds the current question snapshot to the requested
 // answer. oneWay is false for every ordinary two-way answer.
-func OneWayAnswerDigest(q AnswerRequest, inbox Inbox, credentialID string) (digest string, oneWay bool, err error) {
+func OneWayAnswerDigest(q AnswerRequest, inbox Inbox, rootID string) (digest string, oneWay bool, err error) {
 	if q.Action != "answer" {
 		return "", false, nil
 	}
@@ -136,6 +137,9 @@ func OneWayAnswerDigest(q AnswerRequest, inbox Inbox, credentialID string) (dige
 	if (q.Option == "") == (q.Text == "") {
 		return "", true, errors.New("one-way answers require one named option or exact free text")
 	}
+	if rootID == "" {
+		return "", true, errors.New("the board does not know its queue; restart the board")
+	}
 	plan, selected, err := q.Select(inbox)
 	if err == nil && q.Option != "" && selected != q.Option {
 		err = errors.New("answer does not match the current options")
@@ -152,11 +156,19 @@ func OneWayAnswerDigest(q AnswerRequest, inbox Inbox, credentialID string) (dige
 	if q.Expect != "" && subtle.ConstantTimeCompare([]byte(q.Expect), []byte(displayedQuestionDigest(*match, plan))) != 1 {
 		return "", true, errors.New("the question changed after it was displayed; reload the page")
 	}
-	raw, err := json.Marshal(signoffDigestDocument{Request: q, Question: plan, Door: match.Door, Options: match.Options, CredentialID: credentialID})
+	raw, err := json.Marshal(signoffDigestDocument{Request: q, Question: plan, Door: match.Door, Options: match.Options})
 	if err != nil {
 		return "", true, errors.New("one-way answer could not be encoded")
 	}
-	return hex.EncodeToString(sum256(raw)), true, nil
+	return signoffRootDigest(rootID, raw), true, nil
+}
+
+// signoffRootDigest binds an action to its queue, so a signature made for one
+// project is refused in another.
+func signoffRootDigest(rootID string, action []byte) string {
+	bound := binary.BigEndian.AppendUint32(nil, uint32(len(rootID)))
+	bound = append(append(bound, rootID...), action...)
+	return hex.EncodeToString(sum256(bound))
 }
 
 func sum256(raw []byte) []byte {
@@ -171,16 +183,15 @@ type DialogSignoffBinding struct {
 }
 
 // DialogSignoffBinder derives one signed dialog binding from server state.
-type DialogSignoffBinder func(model Model, q AnswerRequest, credentialID string) (DialogSignoffBinding, error)
+type DialogSignoffBinder func(model Model, q AnswerRequest) (DialogSignoffBinding, error)
 
 type dialogSignoffDigestDocument struct {
-	Request      AnswerRequest
-	Binding      DialogSignoffBinding
-	CredentialID string
+	Request AnswerRequest
+	Binding DialogSignoffBinding
 }
 
 // DialogAnswerBinding binds the exact gate request, dialog, option and route.
-func DialogAnswerBinding(q AnswerRequest, selected InboxDialog, toolDigest, credentialID string) (DialogSignoffBinding, error) {
+func DialogAnswerBinding(q AnswerRequest, selected InboxDialog, toolDigest string) (DialogSignoffBinding, error) {
 	binding := DialogSignoffBinding{RequestID: selected.ApprovalRequest, ToolCallID: selected.ToolCallID,
 		DialogID: selected.ID, OptionLabel: selected.ApprovalLabel, ToolDigest: toolDigest}
 	if selected.ApprovalRoute != nil {
@@ -194,7 +205,7 @@ func DialogAnswerBinding(q AnswerRequest, selected InboxDialog, toolDigest, cred
 	if decoded, err := hex.DecodeString(toolDigest); err != nil || len(decoded) != 32 || toolDigest != strings.ToLower(toolDigest) {
 		return DialogSignoffBinding{}, errors.New("dialog approval identity changed; refresh the board")
 	}
-	raw, err := json.Marshal(dialogSignoffDigestDocument{Request: q, Binding: binding, CredentialID: credentialID})
+	raw, err := json.Marshal(dialogSignoffDigestDocument{Request: q, Binding: binding})
 	if err != nil {
 		return DialogSignoffBinding{}, errors.New("dialog approval could not be encoded")
 	}
@@ -206,36 +217,59 @@ type signoffEntry struct {
 	digest    string
 	challenge []byte
 	issuedAt  time.Time
-	key       passkey.Key
 }
 
+// SignoffKeys reads the registered passkeys of one page host.
+type SignoffKeys func(host string) ([]passkey.Registered, error)
+
 type signoffState struct {
-	key     *passkey.Key
-	current func(context.Context) *passkey.Key
+	keys    SignoffKeys
 	entries map[string]signoffEntry
 }
 
-// SetSignoffKey installs only the registered public key that serve read at
-// startup, and current, which reads the registered key again. The
-// authenticator retains the private key. A removed or replaced key refuses
-// sign-offs until the board restarts.
-func (l *Live) SetSignoffKey(key *passkey.Key, current func(context.Context) *passkey.Key) {
-	l.signoff.key, l.signoff.current = key, current
+// SetSignoffKeys installs the key reader. Every challenge and every signature
+// reads the keys again, so a new key works and a removed key stops at once.
+func (l *Live) SetSignoffKeys(read SignoffKeys) { l.signoff.keys = read }
+
+// signoffKeys returns the keys that can sign on host, or one next step.
+func (l *Live) signoffKeys(host string) ([]passkey.Registered, string) {
+	if l.signoff.keys == nil {
+		return nil, "passkey unavailable; update the board"
+	}
+	keys, err := l.signoff.keys(host)
+	if err != nil {
+		if l.Logf != nil {
+			l.Logf("%v", err)
+		}
+		return nil, "the passkey file could not be read; run `amq-board passkey status` in your terminal"
+	}
+	if len(keys) == 0 {
+		return nil, "no passkey is registered for " + host + "; run `amq-board passkey add` in your terminal, then answer again"
+	}
+	return keys, ""
 }
 
-// signoffKey returns the pinned key only while the store still holds it.
-func (l *Live) signoffKey(ctx context.Context) (passkey.Key, string) {
-	if l.signoff.key == nil || l.signoff.current == nil {
-		return passkey.Key{}, "passkey unavailable; restart the board to use the registered passkey, or use the terminal or phone answer path"
+// signoffKey returns the registered key that the browser chose.
+func (l *Live) signoffKey(host, credentialID string) (passkey.Registered, string) {
+	keys, refused := l.signoffKeys(host)
+	if refused != "" {
+		return passkey.Registered{}, refused
 	}
-	current := l.signoff.current(ctx)
-	if current == nil {
-		return passkey.Key{}, "passkey unavailable; restart the board to use the registered passkey, or use the terminal or phone answer path"
+	for _, key := range keys {
+		if key.CredentialID == credentialID {
+			return key, ""
+		}
 	}
-	if *current != *l.signoff.key {
-		return passkey.Key{}, "the registered passkey changed; restart the board, or use the terminal or phone answer path"
+	return passkey.Registered{}, "this passkey is not registered for " + host + "; run `amq-board passkey list` in your terminal"
+}
+
+// signoffHost is the relying party of a page: its host name without the port.
+func signoffHost(host string) string {
+	name, _, err := net.SplitHostPort(host)
+	if err != nil {
+		return host
 	}
-	return *l.signoff.key, ""
+	return name
 }
 
 // signoffWire carries public action identifiers and request-only WebAuthn
@@ -398,10 +432,6 @@ func (l *Live) signoffAuthorized(w http.ResponseWriter, r *http.Request, host st
 		writeSignoffError(w, http.StatusForbidden, SignoffIPv4OnlyReason)
 		return false
 	}
-	if err == nil && parsed.Hostname() == "localhost" && loopbackHostAlias(host, r.Host) && r.Header.Get("Origin") == "http://"+r.Host {
-		writeSignoffError(w, http.StatusForbidden, "signed answers need the page opened on localhost; change 127.0.0.1 to localhost in the address bar and answer again")
-		return false
-	}
 	if err != nil || parsed.Hostname() != "localhost" || parsed.Port() == "" || r.Host != host ||
 		len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "http://"+host ||
 		len(r.Header.Values("X-AMQ-Write-Token")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-AMQ-Write-Token")), []byte(l.WriteToken)) != 1 {
@@ -421,12 +451,12 @@ func writeSignoffResult(w http.ResponseWriter, status int, result AnswerResult) 
 	_ = json.NewEncoder(w).Encode(result)
 }
 
-func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest, credentialID string) (DialogSignoffBinding, error) {
+func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest) (DialogSignoffBinding, error) {
 	if q.Action == ActionPermlearnWrite {
 		if l.PermlearnDigest == nil {
 			return DialogSignoffBinding{}, errors.New("permission write signoff is unavailable")
 		}
-		digest, err := l.PermlearnDigest(ctx, q, credentialID)
+		digest, err := l.PermlearnDigest(ctx, q)
 		return DialogSignoffBinding{Digest: digest}, err
 	}
 	l.mu.Lock()
@@ -436,9 +466,9 @@ func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest, credentialID 
 		if l.DialogSignoff == nil {
 			return DialogSignoffBinding{}, errors.New("dialog approval state is unavailable; update the board")
 		}
-		return l.DialogSignoff(model, q, credentialID)
+		return l.DialogSignoff(model, q)
 	}
-	digest, oneWay, err := OneWayAnswerDigest(q, model.Inbox, credentialID)
+	digest, oneWay, err := OneWayAnswerDigest(q, model.Inbox, l.RootID)
 	if err != nil {
 		return DialogSignoffBinding{}, err
 	}
@@ -466,12 +496,13 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, ho
 		writeSignoffError(w, http.StatusBadRequest, refused)
 		return
 	}
-	key, refused := l.signoffKey(r.Context())
+	rpID := signoffHost(host)
+	keys, refused := l.signoffKeys(rpID)
 	if refused != "" {
 		writeSignoffError(w, http.StatusForbidden, refused)
 		return
 	}
-	binding, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
+	binding, err := l.signoffDigest(r.Context(), wire.request())
 	if err != nil {
 		writeSignoffError(w, http.StatusConflict, err.Error())
 		return
@@ -494,12 +525,16 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, ho
 	if l.signoff.entries == nil {
 		l.signoff.entries = map[string]signoffEntry{}
 	}
-	l.signoff.entries[nonce] = signoffEntry{digest: binding.Digest, challenge: challenge, issuedAt: now, key: key}
+	l.signoff.entries[nonce] = signoffEntry{digest: binding.Digest, challenge: challenge, issuedAt: now}
 	// Public, non-secret WebAuthn inputs. Assertions and signatures never
 	// enter the journal, model, or challenge response.
-	_ = json.NewEncoder(w).Encode(map[string]string{
+	ids := make([]string, len(keys))
+	for index, key := range keys {
+		ids[index] = key.CredentialID
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
 		"nonce": nonce, "challenge": base64.RawURLEncoding.EncodeToString(challenge),
-		"credential_id": key.CredentialID, "rp_id": key.RPID,
+		"credential_ids": ids, "rp_id": rpID,
 	})
 }
 
@@ -520,28 +555,25 @@ func (l *Live) takeSignoff(nonce string) (signoffEntry, bool) {
 	return entry, ok
 }
 
-// verifySignoff checks the assertion of a consumed challenge. A dialog answer
-// also returns its approval proof.
-func verifySignoff(wire signoffWire, entry signoffEntry, binding DialogSignoffBinding, originOK func(string) bool, now time.Time) (*passkey.BoardSignoff, error) {
+// verifySignoff checks the assertion of a consumed challenge against the key
+// that the browser chose. A dialog answer also returns its approval proof.
+func verifySignoff(wire signoffWire, entry signoffEntry, key passkey.Key, binding DialogSignoffBinding, originOK func(string) bool, now time.Time) (*passkey.BoardSignoff, error) {
 	if !now.Before(entry.issuedAt.Add(signoffLifetime)) {
 		return nil, errors.New("passkey challenge expired")
 	}
 	if subtle.ConstantTimeCompare([]byte(entry.digest), []byte(binding.Digest)) != 1 {
 		return nil, errors.New("the one-way answer changed after the challenge")
 	}
-	if wire.CredentialID != entry.key.CredentialID {
-		return nil, errors.New("the assertion used a different credential")
-	}
 	failed := errors.New("passkey verification failed; use the terminal or phone answer path")
 	if wire.Action == ActionDialogAnswer {
-		proof, err := passkey.VerifyBoardSignoff(entry.key, entry.challenge, originOK, wire.Authenticator, wire.ClientData, wire.Signature,
+		proof, err := passkey.VerifyBoardSignoff(key, entry.challenge, originOK, wire.Authenticator, wire.ClientData, wire.Signature,
 			binding.RequestID, binding.ToolCallID, binding.Digest, binding.Digest, binding.ToolDigest)
 		if err != nil {
 			return nil, failed
 		}
 		return &proof, nil
 	}
-	if err := passkey.VerifyAssertion(entry.key, entry.challenge, originOK, wire.Authenticator, wire.ClientData, wire.Signature); err != nil {
+	if err := passkey.VerifyAssertion(key, entry.challenge, originOK, wire.Authenticator, wire.ClientData, wire.Signature); err != nil {
 		return nil, failed
 	}
 	return nil, nil
@@ -564,11 +596,10 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		writeSignoffError(w, http.StatusBadRequest, refused)
 		return
 	}
-	key, refused := l.signoffKey(r.Context())
-	if refused == "" && wire.Action == ActionDialogAnswer && (l.Dialog == nil || l.DialogSignoff == nil) {
+	if wire.Action == ActionDialogAnswer && (l.Dialog == nil || l.DialogSignoff == nil) {
 		refused = "dialog approval state is unavailable; update the board"
 	}
-	if refused == "" && wire.Action != ActionDialogAnswer && l.Submit == nil {
+	if wire.Action != ActionDialogAnswer && l.Submit == nil {
 		refused = "passkey unavailable; use the terminal or phone answer path"
 	}
 	if refused != "" {
@@ -582,7 +613,13 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		writeSignoffResult(w, http.StatusBadGateway, AnswerResult{Indeterminate: true, Reason: "passkey challenge is unknown or already used; this request sent nothing"})
 		return
 	}
-	binding, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
+	rpID := signoffHost(host)
+	key, refused := l.signoffKey(rpID, wire.CredentialID)
+	if refused != "" {
+		writeSignoffError(w, http.StatusForbidden, refused)
+		return
+	}
+	binding, err := l.signoffDigest(r.Context(), wire.request())
 	if err != nil {
 		result := AnswerResult{Reason: err.Error()}
 		// The page offers no terminal answer for a closed question: that
@@ -594,20 +631,25 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		return
 	}
 	now := l.Now()
-	approval, err := verifySignoff(wire, entry, binding, func(origin string) bool { return origin == "http://"+host }, now)
+	approval, err := verifySignoff(wire, entry, key.Key(), binding, func(origin string) bool { return origin == "http://"+host }, now)
 	if err != nil {
 		writeSignoffError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	q := wire.request()
-	q.SetSignoffProof(binding.Digest, entry.key.CredentialID)
+	q.SetSignoffProof(binding.Digest, key.CredentialID)
+	q.SetSignoffKey(key)
 	// The wait for the owner answer lock can outlast the signature's lifetime.
 	q.SetSignoffDeadline(entry.issuedAt.Add(signoffLifetime))
 	if approval != nil {
 		q.SetBoardApproval(*approval)
 	}
-	q.SetSignoffGuard(func(ctx context.Context) error {
-		if _, refused := l.signoffKey(ctx); refused != "" {
+	q.SetSignoffGuard(func(context.Context) error {
+		current, refused := l.signoffKey(rpID, key.CredentialID)
+		if refused == "" && current.Key() != key.Key() {
+			refused = "the registered passkey changed; answer again"
+		}
+		if refused != "" {
 			return errors.New(refused)
 		}
 		return nil
@@ -621,8 +663,8 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		result = l.Submit(ctx, q)
 	}
 	if result.ID != "" && !result.Indeterminate && l.Logf != nil {
-		fingerprint, _ := passkey.Fingerprint(entry.key)
-		l.Logf("board signoff receipt=%s item_digest=%s option=%s credential=%s spki=%s at=%s", result.ID, binding.Digest, q.Option, entry.key.CredentialID, fingerprint, l.Now().UTC().Format(time.RFC3339))
+		name, fingerprint := q.SignoffKey()
+		l.Logf("board signoff receipt=%s item_digest=%s option=%s key=%q fingerprint=%s at=%s", result.ID, binding.Digest, q.Option, name, fingerprint, l.Now().UTC().Format(time.RFC3339))
 	}
 	status := http.StatusOK
 	// An unknown result comes first: the page reads each 4xx as "not sent".

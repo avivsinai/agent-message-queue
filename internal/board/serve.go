@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -74,12 +75,14 @@ type Live struct {
 	// Dialogs attaches fleet-filtered ordinary agent dialogs to every fresh
 	// read face. Dialog resolves writes through the same fresh projection.
 	Dialogs func(context.Context, *Model, time.Time) error
+	// RootID is the identity of the queue that a signed answer names.
+	RootID string
 	// SignoffReason withholds signed page answers after every read overlay.
 	SignoffReason string
 	Dialog        SubmitDialogAnswer
 	DialogSignoff DialogSignoffBinder
 	// PermlearnDigest binds a permission write to typed, fresh learning state.
-	PermlearnDigest func(context.Context, AnswerRequest, string) (string, error)
+	PermlearnDigest func(context.Context, AnswerRequest) (string, error)
 	// Load reads the configuration, as LoadConfig does.
 	Load func() (FileConfig, []string)
 	// Build builds the model under the configuration. serve reloads the
@@ -529,6 +532,12 @@ func (l *Live) Handler(token, host string) http.Handler {
 		if r.Method != http.MethodGet {
 			h.Set("Allow", http.MethodGet)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if slash && rest == "" && r.Host != host && strings.HasPrefix(host, "localhost:") && loopbackHostAlias(host, r.Host) {
+			// A passkey works only on the host name that it was made for.
+			target := url.URL{Scheme: "http", Host: host, Path: r.URL.Path, RawQuery: r.URL.RawQuery}
+			http.Redirect(w, r, target.String(), http.StatusFound)
 			return
 		}
 		window := historyWindowInput(r.URL.Query().Get("history_window"))

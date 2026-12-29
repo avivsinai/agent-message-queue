@@ -37,7 +37,7 @@ func signoffIssueDisplayed(t *testing.T, f *signoffFixture, option string) signo
 	if response.Code != http.StatusOK {
 		t.Fatalf("displayed question challenge: HTTP %d %s", response.Code, response.Body.String())
 	}
-	var fields map[string]string
+	var fields signoffFields
 	if err := json.NewDecoder(response.Body).Decode(&fields); err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -231,6 +232,22 @@ func TestChooseServeIPv6(t *testing.T) {
 				t.Fatalf("chooseServeIPv6 = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// Review finding on the passkey design: signed answers must work on a computer
+// without IPv6, and an uncertain bind error must still refuse them.
+func TestOnlyProvenAbsenceMeansNoIPv6(t *testing.T) {
+	for err, want := range map[error]bool{
+		&net.OpError{Op: "listen", Err: os.NewSyscallError("bind", syscall.EADDRNOTAVAIL)}:  true,
+		&net.OpError{Op: "listen", Err: os.NewSyscallError("socket", syscall.EAFNOSUPPORT)}: true,
+		&net.OpError{Op: "listen", Err: os.NewSyscallError("bind", syscall.EADDRINUSE)}:     false,
+		&net.OpError{Op: "listen", Err: os.NewSyscallError("bind", syscall.EACCES)}:         false,
+		nil: false,
+	} {
+		if got := noIPv6(err); got != want {
+			t.Fatalf("noIPv6(%v) = %t", err, got)
+		}
 	}
 }
 

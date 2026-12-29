@@ -268,5 +268,17 @@ func decodeJCS(doc []byte, v any) error {
 // whose challenge must be challenge, made on an origin originOK
 // accepts. There is no counter check: synced passkeys report 0.
 func verifyWebAuthnGet(key ConsentKey, challenge []byte, originOK func(string) bool, authDataB64, clientDataB64, sigB64 string) error {
+	if err := consentAlgorithm(key); err != nil {
+		return err
+	}
 	return passkey.VerifyAssertion(key, challenge, originOK, authDataB64, clientDataB64, sigB64)
+}
+
+// consentAlgorithm keeps the link to the two algorithms that its protocol
+// names.
+func consentAlgorithm(key ConsentKey) error {
+	if key.Alg != passkey.AlgES256 && key.Alg != passkey.AlgEdDSA {
+		return fmt.Errorf("algorithm %d is not accepted", key.Alg)
+	}
+	return nil
 }
