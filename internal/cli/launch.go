@@ -299,7 +299,7 @@ func runLaunchEngine(args []string) error {
 	if reason == "" {
 		reason = "launch did not complete"
 	}
-	if result.Detail != "" && !(result.Reason == "launcher_not_available" && result.Evidence != "") {
+	if result.Detail != "" && (result.Reason != "launcher_not_available" || result.Evidence == "") {
 		reason += ": " + result.Detail
 	}
 	if result.Remedy != "" {
