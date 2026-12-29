@@ -311,29 +311,24 @@ func teamNewHostIDMissing(env board.Env) error {
 // is made only when ask is set, stdin and stdout are terminals, and the owner
 // presses Enter on the question.
 func teamNewUpdateBoard(env board.Env, missing error, ask bool, input *teamNewInput, hooks teamNewHooks, stdout io.Writer) error {
-	ctx, cancel := context.WithTimeout(context.Background(), teamNewCreationTimeout)
-	defer cancel()
 	if missing == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), teamNewCreationTimeout)
+		defer cancel()
 		if hooks.refresh(ctx) != 0 {
 			return exitcode.ActionRequiredError("board sync failed; update the board before team new")
 		}
 		return nil
 	}
-	queue, err := readBoardContext(ctx, env)
-	if err != nil {
-		return err
-	}
-	folder := boardStoreStateDir(queue.BaseRoot)
-	if _, err := os.Lstat(folder); err == nil {
-		// sync --init refuses a queue that has a board folder.
-		return missing
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
 	if !ask || !hooks.tty(input, stdout) {
 		return missing
 	}
-	if _, err := fmt.Fprintf(stdout, "No board in %s. If this queue had a board, stop and restore %s. Press Enter to make a new board. ", queue.BaseRoot, folder); err != nil {
+	readCtx, cancelRead := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancelRead()
+	queue, err := readBoardContext(readCtx, env)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(stdout, "No board in %s. If this queue had a board, stop and restore %s. Press Enter to make a new board. ", queue.BaseRoot, boardStoreStateDir(queue.BaseRoot)); err != nil {
 		return err
 	}
 	if yes, err := readTeamNewEnter(input); err != nil && !errors.Is(err, io.EOF) {
@@ -341,6 +336,10 @@ func teamNewUpdateBoard(env board.Env, missing error, ask bool, input *teamNewIn
 	} else if !yes {
 		return missing
 	}
+	// The time limit of the board creation starts after the answer, so the
+	// owner can take any time to look for a backup first.
+	ctx, cancel := context.WithTimeout(context.Background(), teamNewCreationTimeout)
+	defer cancel()
 	if hooks.init(ctx) != 0 {
 		return exitcode.ActionRequiredError("board creation failed; fix the amq-board sync --init error above, then run team new again")
 	}

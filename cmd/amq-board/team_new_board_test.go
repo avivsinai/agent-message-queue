@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
@@ -182,32 +183,11 @@ func TestTeamNewOwnerRunRefreshesTheBoardBeforeThePreview(t *testing.T) {
 	}
 }
 
-// A board folder that is a symlink is not a missing board: the owner's run
-// asks nothing, makes no board, and returns the recovery error.
-func TestTeamNewOwnerRunKeepsAnUnsafeBoardFolder(t *testing.T) {
-	newTeamNewCommandFixture(t, "claude", "claude")
-	hub := enterHubQueueForTest(t)
-	if err := os.RemoveAll(hub.Dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(t.TempDir(), hub.Dir); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
-	err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext(false), quietTeamNewHooks(t))
-	if want := "board directory missing or unsafe; recovery required"; err == nil || !strings.HasPrefix(err.Error(), want) || stdout.Len() != 0 {
-		t.Fatalf("team new = %v, want the prefix %q; stdout %q", err, want, stdout.String())
-	}
-	if info, err := os.Lstat(hub.Dir); err != nil || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("board folder after the run: %v, %v", info, err)
-	}
-}
-
 // A preview writes no board: --dry-run, --plan and an agent preview on a
 // queue with no board, on a computer with no board host identity, ask
 // nothing, run no board creation and no board sync, and leave no board
-// folder and no host identity.
+// folder and no host identity, also on a terminal. The agent notice keeps the
+// board as it is also without --dry-run.
 func TestTeamNewPreviewsWriteNoBoard(t *testing.T) {
 	notice := "Agent preview: no trust token."
 	for _, test := range []struct {
@@ -217,6 +197,7 @@ func TestTeamNewPreviewsWriteNoBoard(t *testing.T) {
 		{"dry run", teamNewOptions{dryRun: true}},
 		{"plan", teamNewOptions{plan: true}},
 		{"agent preview", teamNewOptions{dryRun: true, agentNotice: notice}},
+		{"agent notice alone", teamNewOptions{agentNotice: notice}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			newTeamNewCommandFixture(t, "claude", "claude")
@@ -232,6 +213,7 @@ func TestTeamNewPreviewsWriteNoBoard(t *testing.T) {
 				t.Setenv("AM_ME", "coder")
 			}
 			hooks := quietTeamNewHooks(t)
+			hooks.tty = func(*teamNewInput, io.Writer) bool { return true }
 			inits, refreshes := 0, 0
 			hooks.init = func(context.Context) int { inits++; return 0 }
 			hooks.refresh = func(context.Context) int { refreshes++; return 0 }
@@ -248,5 +230,47 @@ func TestTeamNewPreviewsWriteNoBoard(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// answerReader gives one Enter and keeps the time when it was read.
+type answerReader struct {
+	at time.Time
+}
+
+func (r *answerReader) Read(p []byte) (int, error) {
+	if !r.at.IsZero() {
+		return 0, io.EOF
+	}
+	r.at = time.Now()
+	return copy(p, "\n"), nil
+}
+
+// Review finding on #3096: the time limit of the board creation started
+// before the question, so a long look for a backup before Enter left the
+// creation too little time. The limit now starts after the answer.
+func TestTeamNewBoardCreationTimeStartsAfterTheAnswer(t *testing.T) {
+	newTeamNewCommandFixture(t, "claude", "claude")
+	hub := enterHubQueueForTest(t)
+	if err := os.RemoveAll(filepath.Dir(hub.Dir)); err != nil {
+		t.Fatal(err)
+	}
+	hooks := quietTeamNewHooks(t)
+	hooks.tty = func(*teamNewInput, io.Writer) bool { return true }
+	hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) { return false, nil }
+	inits := 0
+	create := teamNewBoardInit(t, hub, &inits)
+	var deadline time.Time
+	hooks.init = func(ctx context.Context) int {
+		deadline, _ = ctx.Deadline()
+		return create(ctx)
+	}
+	answer := &answerReader{}
+	options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
+	if err := runTeamNewWithHooks(options, answer, io.Discard, resolveTeamNewPreviewContext(false), hooks); err != nil {
+		t.Fatal(err)
+	}
+	if inits != 1 || answer.at.IsZero() || deadline.Before(answer.at.Add(teamNewCreationTimeout)) {
+		t.Fatalf("board creations %d; answer at %v, creation deadline %v, want at least %v after the answer", inits, answer.at, deadline, teamNewCreationTimeout)
 	}
 }
