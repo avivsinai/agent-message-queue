@@ -149,7 +149,11 @@ func checkIdleRequests(r Request, excluded map[string]bool) error {
 		if !ob.Open() || ob.Owner != owner || (ob.Opener.Kind != format.KindTodo && ob.Opener.Kind != format.KindReviewRequest) {
 			continue
 		}
-		if boardcontract.ExcludedDispatchTodo(ob.Opener.Kind, ob.Opener.Context, ob.Opener.Thread, excluded) {
+		item, _, parseErr := format.ParseTaskRef(ob.Opener.Context)
+		if parseErr != nil {
+			item = ""
+		}
+		if boardcontract.ExcludedDispatchTodo(ob.Opener.Kind, item, ob.Opener.Thread, excluded) {
 			continue
 		}
 		// The actor can close only its own requests under a pinned AM_ME.

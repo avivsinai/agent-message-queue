@@ -98,12 +98,8 @@ func DispatchCardCounts(status, assignee, seat, issueType string, openBlockers [
 // ExcludedDispatchTodo reports whether an open todo belongs only to a card
 // that does not count against its seat. A matching task reference without the
 // dispatch work thread, or any review request, remains open work.
-func ExcludedDispatchTodo(kind string, context map[string]any, threadID string, excluded map[string]bool) bool {
-	if kind != format.KindTodo {
-		return false
-	}
-	item, present, err := format.ParseTaskRef(context)
-	return err == nil && present && excluded[item] && threadID == format.DispatchThreadID(item)
+func ExcludedDispatchTodo(kind, item, threadID string, excluded map[string]bool) bool {
+	return kind == format.KindTodo && item != "" && excluded[item] && threadID == format.DispatchThreadID(item)
 }
 
 // Quote formats argv as a single copy-pasteable shell command line.

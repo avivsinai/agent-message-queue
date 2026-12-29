@@ -848,7 +848,7 @@ func openWorkForSeat(m Model, st Station) []openWorkAsk {
 			}
 			seen[ask.Key] = true
 		}
-		if boardcontract.ExcludedDispatchTodo(ask.Kind, ask.context, ask.Thread, excluded) {
+		if boardcontract.ExcludedDispatchTodo(ask.Kind, ask.taskRef, ask.Thread, excluded) {
 			continue
 		}
 		out = append(out, ask)

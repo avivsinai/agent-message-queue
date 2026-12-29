@@ -1836,6 +1836,7 @@ func (o *ObligationState) emit(s Snapshot, cfg Config, now, cutoff time.Time) (m
 			} else if !co.human && !closedBead && (co.kind == "todo" || co.kind == "review_request") {
 				openWork = append(openWork, openWorkAsk{
 					root:          co.ownerRoot,
+					taskRef:       taskRefFromContext(co.taskRefContext),
 					progressKey:   co.progressKey,
 					progressKnown: true,
 					blocked:       co.blocked,
