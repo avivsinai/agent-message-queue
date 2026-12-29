@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -439,6 +444,146 @@ func TestUnstoredResultIsNotASafeRepeat(t *testing.T) {
 				t.Fatalf("closed = %t, commands %v", closed, ran)
 			}
 		})
+	}
+}
+
+// TestProxyReachesTheDoor covers a door without a certificate: a proxy on this
+// computer calls it over plain HTTP with the public host name.
+func TestProxyReachesTheDoor(t *testing.T) {
+	o := newOAuthDoor(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := o.config.Load()
+	server := &http.Server{Handler: o.handler}
+	go func() { _ = cfg.serve(server, listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	login := url.Values{"client_id": {o.client}, "redirect_uri": {testRedirect}, "resource": {cfg.resource()}, "response_type": {"code"},
+		"code_challenge_method": {"S256"}, "code_challenge": {strings.Repeat("c", 43)}}
+	for path, want := range map[string]string{
+		"/.well-known/oauth-protected-resource": `"resource":"` + cfg.resource() + `"`,
+		authorizePath + "?" + login.Encode():    "<form",
+	} {
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+listener.Addr().String()+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Host = cfg.host()
+		response, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.StatusCode != http.StatusOK || !strings.Contains(string(body), want) {
+			t.Fatalf("%s = %d %s, %v", path, response.StatusCode, body, err)
+		}
+	}
+}
+
+// settings is a valid config without a certificate.
+func settings(t *testing.T) config {
+	t.Helper()
+	program := filepath.Join(t.TempDir(), "amq")
+	if err := os.WriteFile(program, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return config{Origin: "https://example.com", Listen: "127.0.0.1:8765", Root: t.TempDir(), AMQ: program, Path: defaultPath, RequestsPerMinute: 1}
+}
+
+func TestListenWithoutCertificateIsLoopback(t *testing.T) {
+	const loopback = "listen must be a loopback address"
+	for _, tc := range []struct{ listen, cert, key, want string }{
+		{"127.0.0.1:8765", "", "", ""},
+		{"[::1]:8765", "", "", ""},
+		{":443", "", "", loopback},
+		{"localhost:8765", "", "", loopback},
+		{"0.0.0.0:8765", "", "", loopback},
+		{":443", "/cert.pem", "", "tls_key is required"},
+		{":443", "", "/key.pem", "tls_cert is required"},
+	} {
+		c := settings(t)
+		c.Listen, c.TLSCert, c.TLSKey = tc.listen, tc.cert, tc.key
+		if err := c.validate(); (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("listen %q, tls_cert %q, tls_key %q: error = %v, want %q", tc.listen, tc.cert, tc.key, err, tc.want)
+		}
+	}
+}
+
+// Only a proxy on this computer can say which client it serves.
+func TestLoginLimitCountsTheClientsOfAProxy(t *testing.T) {
+	for _, tc := range []struct {
+		name, cert string
+		other      int
+	}{
+		{"proxy", "", http.StatusBadRequest},
+		{"TLS in the door", "/cert.pem", http.StatusTooManyRequests},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &door{state: testState(t), log: log.New(io.Discard, "", 0)}
+			d.config.Store(&config{Origin: "https://door.example.com", TLSCert: tc.cert, TLSKey: tc.cert})
+			handler := d.handler([]byte("key"))
+			login := func(forwarded ...string) int {
+				r := httptest.NewRequest(http.MethodPost, d.config.Load().Origin+tokenPath, nil)
+				r.RemoteAddr = "127.0.0.1:50000"
+				r.Header["X-Forwarded-For"] = forwarded
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				return w.Code
+			}
+			for range maxLoginsPerMinute {
+				login("198.51.100.2", "198.51.100.2, 203.0.113.1")
+			}
+			if status := login("203.0.113.1"); status != http.StatusTooManyRequests {
+				t.Fatalf("the client after its limit = %d", status)
+			}
+			if status := login("203.0.113.1", "203.0.113.1, 198.51.100.2"); status != tc.other {
+				t.Fatalf("another client = %d, want %d", status, tc.other)
+			}
+		})
+	}
+}
+
+// TestReloadKeepsTheSideThatEndsTLS covers a move to a proxy before the restart.
+func TestReloadKeepsTheSideThatEndsTLS(t *testing.T) {
+	source := httptest.NewTLSServer(nil)
+	source.Close()
+	pair := source.TLS.Certificates[0]
+	key, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &door{state: testState(t)}
+	write := func(name string, data []byte) string {
+		path := filepath.Join(d.state.dir, name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	next := settings(t)
+	next.RequestsPerMinute = 7
+	data, err := json.Marshal(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(configName, data)
+	running := next
+	running.Listen, running.RequestsPerMinute = ":443", 1
+	running.TLSCert = write("cert.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pair.Certificate[0]}))
+	running.TLSKey = write("key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))
+	d.config.Store(&running)
+
+	var certificate atomic.Pointer[tls.Certificate]
+	if err := d.reload(&certificate); err == nil || !strings.Contains(err.Error(), "after a restart") {
+		t.Fatalf("reload = %v", err)
+	}
+	want := running
+	want.RequestsPerMinute = 7
+	if got := *d.config.Load(); got != want || certificate.Load() == nil {
+		t.Fatalf("settings = %+v, want %+v; certificate %t", got, want, certificate.Load() != nil)
 	}
 }
 
