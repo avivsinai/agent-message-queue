@@ -83,7 +83,7 @@ func TestProjectTaskActivityActiveAndHistoryWithTokensAndExclusivity(t *testing.
 						Roster: []RosterEntry{
 							{Session: "s1", Handle: "worker-a", ValidHandle: true, Counted: true, StartedAt: now.Add(-4 * time.Hour)},
 							{Session: "s1", Handle: "worker-b", ValidHandle: true, Counted: true, StartedAt: now.Add(-4 * time.Hour)},
-							{Session: "s1", Handle: "worker-c", ValidHandle: true, Counted: true, StartedAt: now.Add(-4 * time.Hour)},
+							{Session: "s1", Handle: "worker-c", ValidHandle: true, Counted: true, Model: "gpt-5.4", StartedAt: now.Add(-4 * time.Hour)},
 						},
 					},
 				},
@@ -298,4 +298,203 @@ func TestProjectTaskActivityNonBeadsStaleAndLimit(t *testing.T) {
 	if len(history.Report.Models) != 1 || history.Report.Models[0].CostPerAccepted.USD == nil || math.Abs(*history.Report.Models[0].CostPerAccepted.USD-0.80) > 1e-9 {
 		t.Fatalf("in-flight open span polluted CostPerAccepted: %+v", history.Report.Models)
 	}
+}
+
+// taskActivityFixture is a published board with one mapped seat, s1/worker,
+// whose present launch started 10 minutes before now. The base root declares the
+// same handle, as a default setup does.
+type taskActivityFixture struct {
+	*modelTaskCostFixture
+	now   time.Time
+	acq   Acquisition
+	store Store
+}
+
+func newTaskActivityFixture(t *testing.T, beads ...Item) *taskActivityFixture {
+	t.Helper()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	baseRoot := t.TempDir()
+	f := &taskActivityFixture{now: now, modelTaskCostFixture: &modelTaskCostFixture{t: t, at: now, rows: map[usage.SessionRef][]edge.HistoryLine{}}}
+	f.acq = Acquisition{Input: Input{Now: now, Known: map[string]string{}, Results: []NamedResult{
+		{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{
+			BaseRoot: baseRoot, Sessions: []SessionInfo{{Name: "s1"}},
+			Conversations: []Conversation{{Session: "s1", Handle: "worker", Provider: usage.Claude, ID: "native-worker-private", State: "ready"}},
+		}, Roster: []RosterEntry{{Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, Model: "gpt-5.4", StartedAt: now.Add(-10 * time.Minute)},
+			{Handle: "worker", ValidHandle: true, Counted: true}}}},
+		{Name: "amq-history", Result: Result{Status: StatusOK, ObservedAt: now}},
+		{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: filepath.Join(baseRoot, ".beads")}},
+	}}}
+	for i := range beads {
+		beads[i].Namespace = filepath.Join(baseRoot, ".beads")
+		f.acq.Input.Known[beads[i].Ref.ID] = beads[i].Evidence[0].Value
+	}
+	f.acq.Input.Results[2].Result.Items = beads
+	f.state, f.store = commitTestSnapshot(t, baseRoot, f.acq)
+	f.state.HistoryBaseline = now.Add(-24 * time.Hour)
+	f.state.Messages = map[string]Message{}
+	return f
+}
+
+// taskActivityBead is a bead of s1/worker; start and changed are minutes
+// relative to now.
+func taskActivityBead(id string, state State, status string, start, changed int) Item {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	at := now.Add(time.Duration(changed) * time.Minute)
+	bead := Item{
+		Source: "beads", Ref: Ref{Kind: RefBead, ID: id}, Title: "Task " + id, State: state, Structural: true,
+		Owner: Owner{Kind: OwnerAgent, Handle: "worker"}, Reason: Reason{Field: "status", Text: "bead " + status, Since: at}, UpdatedAt: at,
+		Evidence: []Evidence{{Field: "status", Value: status, At: at}, {Field: "started_at", At: now.Add(time.Duration(start) * time.Minute)}},
+	}
+	if state == StateDone {
+		bead.Evidence = append(bead.Evidence, Evidence{Field: "closed_at", At: at})
+	}
+	return bead
+}
+
+func (f *taskActivityFixture) usage(minute, tokens int) {
+	ref := usage.SessionRef{Harness: usage.Claude, ID: "native-worker-private"}
+	f.rows[ref] = append(f.rows[ref], edge.HistoryLine{Session: ref.ID, At: f.at.Add(time.Duration(minute) * time.Minute), Counts: edge.HistoryCounts{In: int64(tokens)}})
+}
+
+// report attaches only the usage that the history filter asks for, as the
+// command does.
+func (f *taskActivityFixture) report() TaskActivityReport {
+	f.t.Helper()
+	f.state.PublishedAt = f.now
+	fresh, opts := Freshness{Generation: f.state.Generation, At: f.now}, TaskActivityOptions{Since: 24 * time.Hour}
+	filter, err := TaskActivityHistoryFilter(f.state, DefaultConfig(), fresh, f.now, opts)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	rows := map[usage.SessionRef][]edge.HistoryLine{}
+	for ref, windows := range filter.Windows {
+		for _, line := range f.rows[ref] {
+			for _, window := range windows {
+				if !line.At.Before(window.Since) && (window.Until.IsZero() || line.At.Before(window.Until)) {
+					rows[ref] = append(rows[ref], line)
+					break
+				}
+			}
+		}
+	}
+	report, err := f.state.WithModelCostHistory(rows, false).ProjectTaskActivity(DefaultConfig(), fresh, f.now, opts)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return report
+}
+
+// Each case is a fault of the first task export that its two reviews
+// reproduced (agent-message-queue-pocb).
+func TestProjectTaskActivityReportsTrueFigures(t *testing.T) {
+	t.Run("a bead that is no longer reported did not finish", func(t *testing.T) {
+		f := newTaskActivityFixture(t, taskActivityBead("demo-gone", StateActive, "in_progress", -60, -30))
+		f.acq.Input.Now = f.now.Add(time.Second)
+		for i := range f.acq.Input.Results {
+			f.acq.Input.Results[i].Result.ObservedAt = f.acq.Input.Now
+		}
+		f.acq.Input.Known = map[string]string{}
+		f.acq.Input.Results[2].Result.Items = nil
+		f.acq.ProjectID = f.state.ProjectID
+		var err error
+		if f.state, err = f.store.CommitState(t.Context(), f.acq); err != nil {
+			t.Fatal(err)
+		}
+		f.now = f.acq.Input.Now
+		historical := f.state.ProjectFresh(DefaultConfig(), f.now, "", Freshness{Generation: f.state.Generation, At: f.now}).Historical
+		if len(historical) != 1 || historical[0].HistoryStatus != "not reported" {
+			t.Fatalf("fixture cards = %+v", historical)
+		}
+		if report := f.report(); len(report.Active) != 0 || len(report.History) != 0 {
+			t.Fatalf("report = %+v", report)
+		}
+	})
+	t.Run("an open bead with a passed delivery is one task", func(t *testing.T) {
+		f := newTaskActivityFixture(t, taskActivityBead("demo-open", StateActive, "in_progress", -60, -60))
+		f.task("demo-open", "s1", "worker", "lead", -60, -40, -38)
+		f.usage(-50, 6500)
+		report := f.report()
+		if len(report.Active) != 1 || len(report.History) != 0 || report.Active[0].Tokens == nil || report.Active[0].Tokens.Total != 6500 {
+			t.Fatalf("active = %+v, history = %+v", report.Active, report.History)
+		}
+	})
+	t.Run("a blocked bead shared its seat until it was blocked", func(t *testing.T) {
+		f := newTaskActivityFixture(t,
+			taskActivityBead("demo-blocked", StateBlocked, "blocked", -60, -30),
+			taskActivityBead("demo-shared", StateDone, "closed", -45, -20),
+			taskActivityBead("demo-alone", StateDone, "closed", -15, -5))
+		f.usage(-40, 6500)
+		f.usage(-10, 100)
+		got := map[string]HistoryTaskActivity{}
+		for _, row := range f.report().History {
+			got[row.BeadID] = row
+		}
+		if row := got["demo-shared"]; row.Exclusive || row.Tokens != nil || row.Reason != taskcost.ReasonNotExclusive {
+			t.Fatalf("shared span = %+v", row)
+		}
+		if row := got["demo-alone"]; !row.Exclusive || row.Tokens == nil || row.Tokens.Total != 100 {
+			t.Fatalf("span after the block = %+v", row)
+		}
+	})
+	t.Run("one task ID in two sessions is two tasks", func(t *testing.T) {
+		f := newModelTaskCostFixture(t)
+		f.task("same-id", "alpha", "alpha-1", "alpha-lead", 5, 15, 18)
+		f.task("same-id", "beta", "beta-1", "beta-lead", 25, 35, 38)
+		now := f.at.Add(time.Hour)
+		f.state.PublishedAt, f.state.Input.Now = now, now
+		report, err := f.state.WithModelCostHistory(f.rows, false).ProjectTaskActivity(DefaultConfig(), Freshness{}, now, TaskActivityOptions{Since: 24 * time.Hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sessions []string
+		for _, row := range report.History {
+			sessions = append(sessions, row.Owners[0].Session)
+		}
+		if strings.Join(sessions, ",") != "beta,alpha" {
+			t.Fatalf("history = %+v", report.History)
+		}
+	})
+	t.Run("a finished task keeps only the model of its own time", func(t *testing.T) {
+		f := newTaskActivityFixture(t,
+			taskActivityBead("demo-before", StateDone, "closed", -80, -70),
+			taskActivityBead("demo-after", StateDone, "closed", -8, -5))
+		report := f.report()
+		if len(report.History) != 2 || report.History[0].Model != "gpt-5.4" || report.History[1].Model != "" {
+			t.Fatalf("history = %+v", report.History)
+		}
+	})
+	t.Run("a card ID opens the card on the board", func(t *testing.T) {
+		f := newTaskActivityFixture(t,
+			taskActivityBead("demo-live", StateActive, "in_progress", -30, -30),
+			taskActivityBead("demo-done", StateDone, "closed", -80, -70))
+		model := f.state.ProjectFresh(DefaultConfig(), f.now, "", Freshness{Generation: f.state.Generation, At: f.now})
+		cards := map[string]string{}
+		for _, column := range model.Columns {
+			for _, card := range column.Cards {
+				cards[card.ID] = card.Refs[0].ID
+			}
+		}
+		for _, card := range model.Historical {
+			cards[card.ID] = card.Refs[0].ID
+		}
+		report := f.report()
+		if len(report.Active) != 1 || len(report.History) != 1 || cards[report.Active[0].CardID] != "demo-live" || cards[report.History[0].CardID] != "demo-done" {
+			t.Fatalf("board cards = %v, report = %+v", cards, report)
+		}
+	})
+	t.Run("a closed bead with an unreviewed delivery keeps its usage", func(t *testing.T) {
+		f := newTaskActivityFixture(t, taskActivityBead("demo-closed", StateDone, "closed", -60, -30))
+		f.event("closed-assign", "s1", "lead", "status", -60, map[string]any{"event": "assigned", "task": "demo-closed"}, "worker")
+		f.event("closed-delivery", "s1", "worker", "handoff", -40, modelHistoryDelivery("demo-closed", strings.Repeat("a", 40), "S"), "lead")
+		f.usage(-50, 6500)
+		report := f.report()
+		if len(report.History) != 1 {
+			t.Fatalf("history = %+v", report.History)
+		}
+		row := report.History[0]
+		if row.Outcome != "closed" || !row.CompletedAt.Equal(f.now.Add(-30*time.Minute)) || row.ActiveSeconds == nil || *row.ActiveSeconds != 1200 ||
+			row.Tokens == nil || row.Tokens.Total != 6500 || row.CostStatus != taskcost.StatusUnavailable || row.Reason != taskcost.ReasonUnpricedRows {
+			t.Fatalf("closed bead = %+v", row)
+		}
+	})
 }

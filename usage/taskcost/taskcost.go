@@ -76,15 +76,16 @@ func SortedTaskCost(rows []edge.HistoryLine, conversationID string, start, end t
 // InFlight and capped at partial lower-bound status so it is never conflated
 // with settled task totals.
 func OpenTaskCost(rows []edge.HistoryLine, conversationID string, start, now time.Time) TaskCostResult {
-	return markInFlight(TaskCost(rows, conversationID, start, now))
+	return MarkInFlight(TaskCost(rows, conversationID, start, now))
 }
 
 // SortedOpenTaskCost is OpenTaskCost for rows already sorted by At.
 func SortedOpenTaskCost(rows []edge.HistoryLine, conversationID string, start, now time.Time) TaskCostResult {
-	return markInFlight(SortedTaskCost(rows, conversationID, start, now))
+	return MarkInFlight(SortedTaskCost(rows, conversationID, start, now))
 }
 
-func markInFlight(result TaskCostResult) TaskCostResult {
+// MarkInFlight caps a measured result of an open span at a lower bound.
+func MarkInFlight(result TaskCostResult) TaskCostResult {
 	result.InFlight = true
 	if result.Status == StatusOK {
 		result.Status = StatusPartial
