@@ -146,13 +146,30 @@ func (f threadOpenFilter) match(ob *thread.Obligation) bool {
 		(len(f.owedTo) == 0 || slices.Contains(f.owedTo, ob.Requester.Handle))
 }
 
+// parseParticipants reads an --owed-by or --owed-to list. A value is a local
+// handle, or the host/handle form that send --to takes for a bridged agent.
+func parseParticipants(raw string) ([]string, error) {
+	var out []string
+	for _, part := range splitHandleList(raw) {
+		value, isHost, err := parseBridgeRecipient(part)
+		if err == nil && !isHost {
+			value, err = normalizeHandle(part)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w (use handle or host/handle)", err)
+		}
+		out = append(out, value)
+	}
+	return out, nil
+}
+
 func runThreadOpen(args []string) error {
 	fs := flag.NewFlagSet("thread open", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	allSessions := fs.Bool("all-sessions", false, "Scan every canonical session under the base root")
 	includeBase := fs.Bool("include-base", false, "Include base-root mailboxes with --all-sessions")
-	owedByFlag := fs.String("owed-by", "", "Comma-separated handles that owe a reply")
-	owedToFlag := fs.String("owed-to", "", "Comma-separated handles that are owed a reply")
+	owedByFlag := fs.String("owed-by", "", "Comma-separated handles that owe a reply (host/handle for an agent on a bridged host)")
+	owedToFlag := fs.String("owed-to", "", "Comma-separated handles that are owed a reply (host/handle for an agent on a bridged host)")
 	kindFlag := fs.String("kind", "", "Comma-separated opener kinds: review_request, question, todo")
 	maxAgeFlag := fs.String("max-age", fmt.Sprintf("%dd", thread.DefaultObligationMaxAge/(24*time.Hour)), "Ignore openers older than this (e.g. 14d, 36h; 0 = read every file)")
 	limitFlag := fs.Int("limit", 0, "List at most N obligations, oldest first, after the whole window is reduced (0 = no limit)")
@@ -197,10 +214,10 @@ func runThreadOpen(args []string) error {
 		return UsageError("--max-age: %v", err)
 	}
 	var filter threadOpenFilter
-	if filter.owedBy, err = parseHandles(*owedByFlag); err != nil {
+	if filter.owedBy, err = parseParticipants(*owedByFlag); err != nil {
 		return UsageError("--owed-by: %v", err)
 	}
-	if filter.owedTo, err = parseHandles(*owedToFlag); err != nil {
+	if filter.owedTo, err = parseParticipants(*owedToFlag); err != nil {
 		return UsageError("--owed-to: %v", err)
 	}
 	for _, kind := range splitList(*kindFlag) {

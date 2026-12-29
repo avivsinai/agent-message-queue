@@ -2242,9 +2242,9 @@ Options:
   -me string
         Agent handle (or AM_ME)
   -owed-by string
-        Comma-separated handles that owe a reply
+        Comma-separated handles that owe a reply (host/handle for an agent on a bridged host)
   -owed-to string
-        Comma-separated handles that are owed a reply
+        Comma-separated handles that are owed a reply (host/handle for an agent on a bridged host)
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict
@@ -2308,7 +2308,7 @@ Options:
   -older-than string
 
   -owed-by string
-        Restrict to these owner handles
+        Restrict to these owner handles (host/handle for an agent on a bridged host)
   -reason string
         Reason for a withdrawal or replacement
   -requester string
