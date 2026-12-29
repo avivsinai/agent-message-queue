@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.318.0](https://github.com/avivsinai/agent-message-queue/compare/v0.317.0...v0.318.0) (2026-12-29)
+
+
+### Features
+
+* **coop:** hold the doorbell while Grok reports an open prompt ([#3103](https://github.com/avivsinai/agent-message-queue/issues/3103)) ([f5dc0f1](https://github.com/avivsinai/agent-message-queue/commit/f5dc0f1db91b204ef7d5adda8d20408b43e4523f))
+
 ## [0.317.0](https://github.com/avivsinai/agent-message-queue/compare/v0.316.0...v0.317.0) (2026-12-29)
 
 
