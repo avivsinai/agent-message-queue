@@ -257,9 +257,11 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 		if err != nil {
 			panic(err)
 		}
+		// As amq setup does, the preview returns the launcher preference that
+		// it is given. Only tmux is available.
 		preview := teamSetupPreviewResult{Digest: "sha256:" + strings.Repeat("a", 64), ProjectRoot: project, QueueRoot: child,
 			DefaultSession: "alpha", Agents: fleet.Agents, Layout: fleet.Layout, Named: fleet.Named, RecoverExitedSeats: fleet.RecoverExitedSeats,
-			LauncherPreference: []string{"tmux", "commands"}, AvailableLaunchers: []string{"tmux"}}
+			LauncherPreference: strings.Split(teamTestFlag(argv, "--launcher-preference"), ","), AvailableLaunchers: []string{"tmux"}}
 		declared, _ := os.ReadFile(filepath.Join(project, ".amq", "launch.json"))
 		if !bytes.Contains(declared, []byte(`"default_session": "alpha"`)) {
 			preview.Changes = append(preview.Changes, struct{ Path, Action string }{".amq/launch.json", "write project declaration"})

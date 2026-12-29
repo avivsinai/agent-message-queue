@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -63,6 +64,8 @@ func sessionDecisionQuestion(t *testing.T) (*standaloneFixture, string, format.H
 		},
 		"recommended": "Ship",
 		"why":         "The checks passed",
+		"blocking":    true,
+		"door":        format.DoorOneWay,
 	}}
 	data, err := (format.Message{Header: h, Body: "Tomorrow?"}).Marshal()
 	if err != nil {
@@ -93,6 +96,7 @@ func TestAskDecisionPostShowsOptions(t *testing.T) {
 		t.Fatalf("posts = %d, want one", len(posts))
 	}
 	for _, want := range []string{
+		"asks:\nOne-way door\n",
 		"Options:\n1. Ship: Publish the candidate\n2. Wait: Keep it local",
 		"Recommended: Ship", "Why: The checks passed", "number or option label",
 	} {
@@ -161,6 +165,9 @@ func TestAskDecisionAnswersUseCanonicalLabelAndDigest(t *testing.T) {
 	}
 	if answer.Body != "Ship\n" || answer.Header.Context["question_digest"] != record.QuestionDigest {
 		t.Fatalf("answer body/context = %q / %#v", answer.Body, answer.Header.Context)
+	}
+	if got := fmt.Sprint(answer.Header.Context["owner_proof"]); got != "map[proof:signature surface:chat]" {
+		t.Fatalf("owner_proof = %s", got)
 	}
 }
 

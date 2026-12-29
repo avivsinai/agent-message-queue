@@ -118,7 +118,7 @@ func (q *AnswerRequest) SetSignoffDeadline(deadline time.Time) {
 }
 
 // ErrSignoffDeadline identifies a signed answer whose challenge expired.
-var ErrSignoffDeadline = errors.New("passkey challenge expired")
+var ErrSignoffDeadline = errors.New("passkey challenge expired; answer again and confirm within 60 seconds")
 
 // CheckSignoffDeadline refuses dispatch at or after that expiry.
 func (q AnswerRequest) CheckSignoffDeadline(now time.Time) error {

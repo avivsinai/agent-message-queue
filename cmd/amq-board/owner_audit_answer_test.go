@@ -60,6 +60,10 @@ func TestOwnerAuditBrowserAnswerIsOneTypedDecision(t *testing.T) {
 		if !slices.Contains(entry.Labels, "done") || decision.Dispositions[0].Disposition != reviewaudit.Agree || decision.Dispositions[1].Disposition != reviewaudit.FalseAlarm {
 			t.Fatalf("decision dispositions = %#v, labels=%v", decision.Dispositions, entry.Labels)
 		}
+		if proof, ok, err := format.ParseOwnerProof(entry.Context); err != nil || !ok || proof.Surface != format.OwnerSurfaceBoard {
+			t.Fatalf("owner proof = %+v, %t, %v", proof, ok, err)
+		}
+		delete(entry.Context, format.OwnerProofKey)
 		want, _ := json.Marshal(f.ownerAuditDecisionContext())
 		got, _ := json.Marshal(entry.Context)
 		if string(got) != string(want) {
@@ -89,6 +93,8 @@ func TestOwnerAuditBrowserDropsUnknownDecisionFields(t *testing.T) {
 			continue
 		}
 		matches++
+		// The board adds its own proof; the browser's extra fields stay out.
+		delete(entry.Context, format.OwnerProofKey)
 		got, _ := json.Marshal(entry.Context)
 		if string(got) != string(want) {
 			t.Fatalf("owner decision was not canonical: %s; want %s", got, want)
