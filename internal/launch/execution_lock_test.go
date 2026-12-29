@@ -560,7 +560,7 @@ func TestForeignRebindHandlesAnUnprovenSeat(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				holder, err := currentHolder()
+				holder, err := HolderOf(os.Getpid())
 				if err != nil {
 					t.Fatal(err)
 				}
