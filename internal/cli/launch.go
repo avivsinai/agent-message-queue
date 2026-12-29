@@ -60,7 +60,7 @@ func runLaunchEngine(args []string) error {
 	launcherFlag := fs.String("launcher", launch.LauncherAuto, "Launcher backend ("+strings.Join(append([]string{launch.LauncherAuto}, launch.KnownLaunchers()...), ", ")+")")
 	freshFlag := fs.Bool("fresh", false, "Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.")
 	allowFreshFlag := fs.Bool("allow-fresh-fallback", false, "Allow fresh conversations when saved identities are stale")
-	resumeOnlyFlag := fs.Bool("resume-only", false, "Require a ready saved conversation for every seat; refuse instead of starting fresh")
+	resumeOnlyFlag := fs.Bool("resume-only", false, "Resume each seat that has a ready saved conversation; a seat declared fresh or disabled starts a new conversation")
 	approvePiFlag := fs.Bool("approve-pi", false, "Pass pi --approve for this launch after checking the saved project trust decision")
 	rebindFlag := fs.Bool("rebind", false, "Confirm a deliberate launcher binding change")
 	onLiveFlag := fs.String("on-live", launch.OnLiveRefuse, "Live seats of a running layout: refuse, or keep them and open the declared seats that it lacks (refuse, keep)")

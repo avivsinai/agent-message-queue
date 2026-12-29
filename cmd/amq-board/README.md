@@ -2621,10 +2621,11 @@ the stored close-request wait before the next team generation.
 
 Resume uses `amq launch --session NAME --resume-only --json` for a closed session only after
 every configured non-human seat has a ready saved launch conversation, and
-requires every returned conversation disposition to be `resumed`. An eligible
+requires every returned conversation disposition to be `resumed`, or `fresh`
+or `disabled` for a seat declared with that resume policy. An eligible
 previous-boot launch instead uses `amq launch resume --session NAME
 --if-generation GENERATION --json`. Both paths execute only for the selected
-session and never silently start fresh conversations. Stale or unavailable
+session; the board never asks for a fresh start of a seat that resumes. Stale or unavailable
 previews disable the action. A failed reboot-resume preview is a refusal even
 when its decoded row says `eligible`; a typed ineligible row supplies its
 reason. Before dispatch, a fresh preview checks the

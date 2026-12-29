@@ -1953,7 +1953,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			continue
 		}
 		forceFresh := request.Fresh || policy == ResumeFresh || policy == ResumeDisabled
-		if request.ResumeOnly || !forceFresh {
+		if !forceFresh {
 			if err := checkLegacyClaudeConversation(request.Root, conversation); err != nil {
 				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, err.Error()
 				result.Agents = append(result.Agents, item)
@@ -2000,14 +2000,14 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 					disposition, adopted = DispositionResumed, true
 				}
 			}
-		} else if request.ResumeOnly && !hasConversation {
+		} else if request.ResumeOnly && !forceFresh && !hasConversation {
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, ReasonNoSavedConversation
 			result.Agents = append(result.Agents, item)
 			continue
 		} else if !forceFresh && hasConversation && conversation.PiSession != nil {
 			capabilityRefusal = conversation.piSessionRemedy("--fresh")
 			err = errors.New(capabilityRefusal)
-		} else if request.ResumeOnly {
+		} else if request.ResumeOnly && !forceFresh {
 			if conversation.State == CaptureReady {
 				if !capabilities.Resume {
 					err, capabilityRefusal = errors.New(resumeReason), resumeReason
@@ -2383,6 +2383,9 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 				result.Agents[agent.index].ConversationDisposition = DispositionActionRequired
 			}
 			result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, RebootReasonSeatRecoveryUnavailable
+			if result.Remedy == "" {
+				result.Remedy = SeatRecoveryUnavailableRemedy(request.Session)
+			}
 			return selected, backend, detect, false, nil
 		}
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
