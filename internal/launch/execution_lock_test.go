@@ -70,6 +70,11 @@ func recordSeatProcess(t *testing.T, f executionFixture, container bool) {
 		t.Fatal(err)
 	}
 	ticket.ExecutionProcess = &holder
+	writeSeatTicket(t, f, ticket)
+}
+
+func writeSeatTicket(t *testing.T, f executionFixture, ticket ExecutionTicket) {
+	t.Helper()
 	raw, err := json.Marshal(ticket)
 	if err != nil {
 		t.Fatal(err)
@@ -164,6 +169,9 @@ func TestRebootOfThisMachineEndsASeatWithoutARecordedProcess(t *testing.T) {
 		t.Skip("needs the machine's own pid namespace")
 	}
 	f := newExecutionFixture(t)
+	ticket := mustExecutionTicket(t, f, executionLockNonce)
+	ticket.State = ExecutionAcknowledged
+	writeSeatTicket(t, f, ticket)
 	if state := inspectLockedTeam(t, f, previousRebootBootID, "claude"); state.Status != "eligible" {
 		t.Fatalf("seat without a recorded process = %+v, want eligible", state)
 	}
@@ -206,14 +214,24 @@ func TestLaunchWithoutBindingRefusesALiveSeatElsewhere(t *testing.T) {
 	f := newExecutionFixture(t)
 	held := startLockedSeat(t, f)
 	recordSeatProcess(t, f, true)
-	planned := []plannedAgent{{plan: AgentPlan{Handle: "claude"}}}
-	result := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
-	if !refuseSecondTeam(f.root, nil, planned, false, &result) || result.Reason != "seat_live_or_unverified" {
-		t.Fatalf("live seat = %+v, want a refusal", result)
+	request := ReconcileRequest{Root: f.root, Launcher: "test", Backends: map[string]Backend{"test": &reconcileBackend{name: "test"}}}
+	launch := func() (bool, ReconcileResult) {
+		t.Helper()
+		result := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
+		planned := []plannedAgent{{plan: AgentPlan{Handle: "claude"}}}
+		var reported bool
+		_, _, _, create, err := chooseReconcileBackend(&request, nil, planned, BindingRecord{}, false, false, true, &result, &reported)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return create, result
+	}
+	if create, result := launch(); create || result.Reason != "seat_live_or_unverified" {
+		t.Fatalf("live seat = create %v, %+v; want a refusal", create, result)
 	}
 	_ = held.Close()
-	if refuseSecondTeam(f.root, nil, planned, false, &result) {
-		t.Fatalf("ended seat = %+v, want no refusal", result)
+	if create, result := launch(); !create {
+		t.Fatalf("ended seat = %+v, want a create", result)
 	}
 }
 
