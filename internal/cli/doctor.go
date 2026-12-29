@@ -81,6 +81,7 @@ func runDoctor(args []string) error {
 		"  - Skill installation (Claude Code / Codex / Grok Build / agy)",
 		"  - Claude Code and Codex co-op hooks (missing, incomplete or old)",
 		"  - Installed Claude gate hook: six canned read-only self-test calls",
+		"  - Inside tmux: the terminals that show the pane, allow-passthrough and focus-events (read only)",
 		"",
 		"With --ops, also checks runtime health:",
 		"  - Queue depth and oldest unread per agent",
@@ -275,6 +276,9 @@ func runDoctor(args []string) error {
 		result.Checks = append(result.Checks, check)
 	}
 	if check, ok := checkLegacyCoopHooks(); ok {
+		result.Checks = append(result.Checks, check)
+	}
+	if check, ok := checkTmuxNotices(root, result.Mailboxes); ok {
 		result.Checks = append(result.Checks, check)
 	}
 
