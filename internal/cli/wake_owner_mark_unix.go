@@ -126,7 +126,10 @@ func (m *wakeOwnerMarks) look(cfg *wakeConfig, agentDir *wakeAgentDir, now time.
 		m.seen = &versions
 	}
 	before := len(m.marked)
-	maps.DeleteFunc(m.marked, func(id string, _ bool) bool { return !held[id] })
+	// A file that could not be read is not gone, so only a clean look drops ids.
+	if len(skipped) == 0 {
+		maps.DeleteFunc(m.marked, func(id string, _ bool) bool { return !held[id] })
+	}
 	if len(fresh) == 0 && len(m.marked) == before {
 		return nil
 	}

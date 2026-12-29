@@ -86,6 +86,20 @@ func (s *ownerMarkSeat) requireNoMark(when string) {
 	}
 }
 
+// chmod sets the mode of message id's file in the seat's mail, and sets it
+// back at the end of the test.
+func (s *ownerMarkSeat) chmod(id string, mode os.FileMode) {
+	s.t.Helper()
+	for _, dir := range historyMessageDirs(s.root, s.me) {
+		path := filepath.Join(dir, id+".md")
+		if err := os.Chmod(path, mode); err == nil {
+			s.t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+			return
+		}
+	}
+	s.t.Fatalf("no file for %s", id)
+}
+
 func (s *ownerMarkSeat) record() []string {
 	var rec wakeOwnerMarkRecord
 	readCoopHookRecord(filepath.Join(fsq.AgentBase(s.root, s.me), wakeOwnerMarkFile), &rec)
@@ -144,24 +158,36 @@ func TestWakeOwnerMarkReadErrorRetries(t *testing.T) {
 	seat := newOwnerMarkSeat(t)
 	other := runSendJSONForTest(t, "--root", seat.root, "--me", "codex", "--to", "claude", "--kind", format.KindStatus, "--notify", "passive", "--body", "fyi", "--json")
 	q1 := seat.askOwner("task/q1")
-	chmod := func(id string, mode os.FileMode) {
-		t.Helper()
-		for _, dir := range historyMessageDirs(seat.root, seat.me) {
-			if err := os.Chmod(filepath.Join(dir, id+".md"), mode); err == nil {
-				t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, id+".md"), 0o600) })
-				return
-			}
-		}
-		t.Fatalf("no file for %s", id)
-	}
-	chmod(q1, 0)
+	seat.chmod(q1, 0)
 	if writes, err := seat.look(); err == nil || len(writes) != 0 {
 		t.Fatalf("look with an unreadable file = %q, %v; want an error and no write", writes, err)
 	}
-	chmod(q1, 0o600)
+	seat.chmod(q1, 0o600)
 	seat.requireMark("1 request waits on you.")
-	chmod(other["id"].(string), 0)
+	seat.chmod(other["id"].(string), 0)
 	seat.requireNoMark("with no folder change")
+}
+
+// A marked request whose file cannot be read for one look is not gone: its
+// id stays in the record, so it does not mark again when the file reads.
+func TestWakeOwnerMarkKeepsAnUnreadableRequest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores filesystem permission denials")
+	}
+	seat := newOwnerMarkSeat(t)
+	q1 := seat.askOwner("task/q1")
+	seat.requireMark("1 request waits on you.")
+	seat.chmod(q1, 0)
+	// New mail changes a folder, so the next look reads the headers.
+	seat.run(runSend, "--me", "codex", "--to", "claude", "--kind", format.KindStatus, "--notify", "passive", "--body", "fyi")
+	if writes, err := seat.look(); err == nil || len(writes) != 0 {
+		t.Fatalf("look with an unreadable question = %q, %v; want the skip logged and no mark", writes, err)
+	}
+	seat.chmod(q1, 0o600)
+	seat.requireNoMark("when the question reads again")
+	if got := seat.record(); !slices.Equal(got, []string{q1}) {
+		t.Fatalf("record = %v, want %s", got, q1)
+	}
 }
 
 // A mark whose record cannot be written is logged once. The same wake keeps
