@@ -2700,18 +2700,15 @@ reverse proxy in front of it and name its exact origin:
 
 ```sh
 amq-board serve --port 8765 --proxy-origin https://my-mac.example.ts.net
-tailscale serve --bg 8765
+tailscale serve --bg 8765                                       # second terminal
+amq-board passkey add --address https://my-mac.example.ts.net   # prints a QR code
 ```
 
-On the phone, on the same private network, sign the first answer like this:
-
-1. In a second terminal, run
-   `amq-board passkey add --address https://my-mac.example.ts.net`.
-2. Scan the QR code, tap **Create passkey**, and confirm with Face ID.
-3. Type the 6-digit code of the phone in the terminal.
-4. Open `https://my-mac.example.ts.net/<token>/`, with the token from the
-   localhost link of `amq-board serve` or `amq-board service status`.
-5. Tap the answer of a one-way question and confirm with Face ID.
+1. Scan the code with the phone, tap **Create passkey**, and confirm with Face ID.
+2. Type the 6-digit code of the phone in the terminal.
+3. On the phone, open `https://my-mac.example.ts.net/<token>/`, with the token of the
+   localhost link from `amq-board serve` or `amq-board service status`.
+4. Tap the answer of a one-way question and confirm with Face ID.
 
 The board still listens on localhost only, and AMQ does not run or configure
 the proxy. The proxy must keep the original `Host` header. `--proxy-origin`
