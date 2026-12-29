@@ -110,14 +110,20 @@ func (c setupChoices) askPeer(l setupLocal) (setupPeer, error) {
 }
 
 func setupTerminal() error {
+	return linkOwnerTerminal("setup")
+}
+
+func linkOwnerTerminal(action string) error {
 	_, pinned := os.LookupEnv(sessionpin.EnvMe)
 	if pinned || sessionguard.InAgentSession() {
-		return errors.New("run link setup in an unpinned owner terminal outside an agent session")
+		return fmt.Errorf("run link %s in an unpinned owner terminal outside an agent session", action)
 	}
-	_, root := os.LookupEnv(sessionpin.EnvRoot)
-	_, base := os.LookupEnv(sessionpin.EnvBaseRoot)
-	if root || base {
-		return errors.New("link setup needs an unpinned owner terminal; run unset AM_ROOT AM_BASE_ROOT before amq-bridge link setup")
+	if action == "setup" {
+		_, root := os.LookupEnv(sessionpin.EnvRoot)
+		_, base := os.LookupEnv(sessionpin.EnvBaseRoot)
+		if root || base {
+			return errors.New("link setup needs an unpinned owner terminal; run unset AM_ROOT AM_BASE_ROOT before amq-bridge link setup")
+		}
 	}
 	in, err := os.Stdin.Stat()
 	if err != nil {
@@ -126,7 +132,7 @@ func setupTerminal() error {
 	for _, f := range []*os.File{os.Stdin, os.Stdout, os.Stderr} {
 		st, err := f.Stat()
 		if err != nil || !term.IsTerminal(int(f.Fd())) || !os.SameFile(in, st) {
-			return errors.New("link setup requires one owner terminal with no redirection")
+			return fmt.Errorf("link %s requires one owner terminal with no redirection", action)
 		}
 	}
 	return nil
@@ -282,6 +288,16 @@ func (c *setupChoices) askNetwork(l setupLocal) error {
 	return nil
 }
 
+func (l setupState) validateRecipients(handles []string) error {
+	recipients := strings.Split(l.recipients, ",")
+	for _, handle := range handles {
+		if fsq.ValidateHandle(handle) != nil || handle == thread.HumanHandle || (!l.fresh && !slices.Contains(recipients, handle)) {
+			return fmt.Errorf("choose a local agent with a complete mailbox, got %q", handle)
+		}
+	}
+	return nil
+}
+
 func (c setupChoices) validate(l setupLocal) error {
 	host, err := xferv3.ParseHost(c.host)
 	if err != nil {
@@ -290,10 +306,8 @@ func (c setupChoices) validate(l setupLocal) error {
 	if _, err := l.root.ScopeName(c.project); err != nil {
 		return err
 	}
-	for _, handle := range strings.Split(c.allow, ",") {
-		if fsq.ValidateHandle(handle) != nil || handle == thread.HumanHandle || (!l.fresh && !slices.Contains(strings.Split(l.recipients, ","), handle)) {
-			return fmt.Errorf("choose a local agent with a complete mailbox, got %q", handle)
-		}
+	if err := l.validateRecipients(strings.Split(c.allow, ",")); err != nil {
+		return err
 	}
 	offer := c.offer(l)
 	if err := offer.checkRoute(); err != nil {
