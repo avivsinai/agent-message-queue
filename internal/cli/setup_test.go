@@ -1232,3 +1232,89 @@ func TestSetupHelpSendsTheCoordinatorToItsOwnHubFolder(t *testing.T) {
 		t.Fatalf("setup help does not send the coordinator to a hub folder:\n%s", output)
 	}
 }
+
+type setupCursorCapabilityAdapter struct {
+	setupFixtureAdapter
+	capability launch.AdapterCapabilities
+	probes     int
+}
+
+func newSetupCursorCapabilityAdapter(available bool) *setupCursorCapabilityAdapter {
+	capability := launch.AdapterCapabilities{Provider: launch.CursorProvider, Mode: launch.AdapterModeMint}
+	if available {
+		capability.Available, capability.Fresh = true, true
+	} else {
+		capability.Reason = "identity_contract_unsupported"
+	}
+	return &setupCursorCapabilityAdapter{setupFixtureAdapter: setupFixtureAdapter{name: launch.CursorProvider}, capability: capability}
+}
+
+func (adapter *setupCursorCapabilityAdapter) Capabilities(context.Context) launch.AdapterCapabilities {
+	adapter.probes++
+	return adapter.capability
+}
+
+// Issue #3115: a foreign agent earlier on PATH must not hide cursor-agent.
+func TestSetupCursorCommandPrefersCursorAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		selection string
+		path      map[string]bool
+		want      string
+	}{
+		{name: "cursor-agent selection with foreign agent", selection: "cursor=cursor-agent", path: map[string]bool{"agent": true, "cursor-agent": true}, want: "cursor-agent"},
+		{name: "cursor harness selection with foreign agent", selection: "cursor=cursor", path: map[string]bool{"agent": true, "cursor-agent": true}, want: "cursor-agent"},
+		{name: "only Cursor agent", selection: "cursor=agent", path: map[string]bool{"agent": true}, want: "agent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupProjectFixture(t)
+			adapter := newSetupCursorCapabilityAdapter(true)
+			setupHarnessAdapters = func() []launch.HarnessAdapter { return []launch.HarnessAdapter{adapter} }
+			setupLookPath = func(name string) (string, error) {
+				if tc.path[name] {
+					return "/fake/" + name, nil
+				}
+				return "", fs.ErrNotExist
+			}
+			output, err := captureEnvStdout(t, func() error {
+				return runSetup([]string{"--preview", "--agents", tc.selection, "--default-session", "collab", "--launcher-preference", "commands", "--json"})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result setupResult
+			if err := json.Unmarshal([]byte(output), &result); err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Preview.Agents) != 1 || !slices.Equal(result.Preview.Agents[0].Command, []string{tc.want}) {
+				t.Fatalf("agents = %#v, want command %q", result.Preview.Agents, tc.want)
+			}
+			if result.Preview.Agents[0].Adapter != launch.CursorProvider || adapter.probes != 1 {
+				t.Fatalf("agents = %#v, probes = %d", result.Preview.Agents, adapter.probes)
+			}
+			if strings.Contains(output, "explanations") {
+				t.Fatalf("obsolete explanations in preview: %s", output)
+			}
+		})
+	}
+}
+
+// Issue #3115: the refusal keeps the reason from the one adapter probe.
+func TestSetupCursorRefusalReportsTheSingleProbeReason(t *testing.T) {
+	setupProjectFixture(t)
+	adapter := newSetupCursorCapabilityAdapter(false)
+	setupHarnessAdapters = func() []launch.HarnessAdapter { return []launch.HarnessAdapter{adapter} }
+	setupLookPath = func(name string) (string, error) {
+		if name == "agent" {
+			return "/fake/agent", nil
+		}
+		return "", fs.ErrNotExist
+	}
+	_, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"--preview", "--agents", "cursor=cursor-agent", "--default-session", "collab", "--launcher-preference", "commands", "--json"})
+	})
+	want := `agent "cursor-agent" is not available: identity_contract_unsupported (probed agent)`
+	if err == nil || err.Error() != want || adapter.probes != 1 {
+		t.Fatalf("error = %v, probes = %d; want %q after one probe", err, adapter.probes, want)
+	}
+}

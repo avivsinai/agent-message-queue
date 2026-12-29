@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -305,7 +306,13 @@ func (agent ProjectAgentConfig) validateExecution() error {
 		return fmt.Errorf("agent %q has no adapter", agent.Handle)
 	}
 	if len(agent.Command) == 0 || (agent.Adapter != ACPProvider && !adapterExecutableMatches(agent.Adapter, agent.Command[0])) {
-		return fmt.Errorf("agent %q command must select its adapter-known executable; declare the program in the user alias file and use its name as the adapter", agent.Handle)
+		if agent.Adapter == harness.Cursor || cursorExecutableAlias(agent.Adapter) {
+			return fmt.Errorf("agent %q command must select a Cursor executable; accepted adapter names: cursor-agent, agent", agent.Handle)
+		}
+		if agent.Adapter == PiProvider {
+			return fmt.Errorf("agent %q command must select its adapter-known executable; declare the program in the user alias file and use its name as the adapter", agent.Handle)
+		}
+		return fmt.Errorf("agent %q command must select its adapter-known executable", agent.Handle)
 	}
 	for _, arg := range agent.Command {
 		if arg == "" || strings.ContainsRune(arg, 0) {
