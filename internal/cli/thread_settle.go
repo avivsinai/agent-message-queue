@@ -66,7 +66,7 @@ func runThreadSettleWithOptions(args []string, options threadSettleOptions) erro
 	common := addCommonFlags(fs)
 	staleResolvedFlag := fs.Bool("stale-resolved", false, "Close requests whose bound tracker work is already done or merged")
 	olderThanFlag := fs.String("older-than", "", "")
-	owedByFlag := fs.String("owed-by", "", "Restrict to these owner handles")
+	owedByFlag := fs.String("owed-by", "", "Restrict to these owner handles (host/handle for an agent on a bridged host)")
 	threadFlag := fs.String("thread", "", "Restrict to one thread id")
 	dryRunFlag := fs.Bool("dry-run", false, "Report but do not send markers")
 	requesterFlag := fs.String("requester", "", "Withdraw this requester's asks; requires --me user")
@@ -143,7 +143,7 @@ func runThreadSettleWithOptions(args []string, options threadSettleOptions) erro
 	}
 	allowedOwners := map[string]bool{}
 	if *owedByFlag != "" {
-		parsed, err := parseHandles(*owedByFlag)
+		parsed, err := parseParticipants(*owedByFlag)
 		if err != nil {
 			return UsageError("--owed-by: %v", err)
 		}
@@ -346,7 +346,10 @@ func runThreadSettleWithOptions(args []string, options threadSettleOptions) erro
 	queue := endpointQueue{root: deliveryFS, decls: roster.For(root, classifyRoot(root))}
 	owners := make([]string, 0, len(sortingKeys))
 	for _, key := range sortingKeys {
-		owners = append(owners, groups[key].OwnerHandle)
+		// As in send, roster peer rules cover local recipients only.
+		if _, bridged, _ := parseBridgeRecipient(groups[key].OwnerHandle); !bridged {
+			owners = append(owners, groups[key].OwnerHandle)
+		}
 	}
 	if err := checkEndpointSendPeers(queue, me, defaultMe(), queue, false, owners...); err != nil {
 		return err
@@ -414,12 +417,18 @@ func runThreadSettleWithOptions(args []string, options threadSettleOptions) erro
 			result.Settled = append(result.Settled, entry)
 			continue
 		}
+		targetHost, bridged, err := parseBridgeRecipient(anc.Owner.Handle)
+		if !bridged || err != nil {
+			targetHost = ""
+		}
 		msgID := ""
 		publish := func() error {
 			message := outgoingMessage{
 				deliveryFS:   deliveryFS,
 				sourceFS:     deliveryFS,
 				deliveryRoot: root,
+				sourceRoot:   root,
+				targetHost:   targetHost,
 				verb:         "settled",
 				me:           me,
 				recipients:   []string{anc.Owner.Handle},
