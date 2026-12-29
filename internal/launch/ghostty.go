@@ -81,7 +81,7 @@ func (b *GhosttyBackend) Detect() DetectResult {
 	// app reports.
 	raw, err := b.run(ctx, "app-version")
 	if err != nil {
-		launcherUnsupported(&result, "ghostty app-version: "+err.Error())
+		launcherUnsupported(&result, err.Error())
 		return result
 	}
 	running, raw, _ := strings.Cut(raw, " ")

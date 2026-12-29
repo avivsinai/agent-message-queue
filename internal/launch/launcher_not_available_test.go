@@ -146,10 +146,12 @@ func TestLauncherDetectionExplainsEarlyRefusals(t *testing.T) {
 			name: "ghostty app version",
 			backend: func() Backend {
 				b := NewGhosttyBackend()
-				b.run = func(context.Context, ...string) (string, error) { return "", errors.New("AppleScript refused") }
+				b.run = func(context.Context, ...string) (string, error) {
+					return "", errors.New("osascript app-version: exit status 1: AppleScript refused")
+				}
 				return b
 			}(),
-			want: "ghostty app-version: AppleScript refused",
+			want: "osascript app-version: exit status 1: AppleScript refused",
 		},
 		{
 			name: "ghostty host identity",
@@ -165,10 +167,45 @@ func TestLauncherDetectionExplainsEarlyRefusals(t *testing.T) {
 			name: "cmux ping",
 			backend: func() Backend {
 				b := NewCmuxBackend("cmux")
-				b.run = func(context.Context, ...string) (string, error) { return "", errors.New("socket refused") }
+				b.run = func(context.Context, ...string) (string, error) {
+					return "", errors.New("cmux ping: exit status 1: socket refused")
+				}
 				return b
 			}(),
-			want: "cmux ping: socket refused",
+			want: "cmux ping: exit status 1: socket refused",
+		},
+		{
+			name: "cmux capabilities",
+			backend: func() Backend {
+				b := NewCmuxBackend("cmux")
+				b.run = func(_ context.Context, args ...string) (string, error) {
+					if len(args) == 2 && args[0] == "--json" && args[1] == "capabilities" {
+						return "", errors.New("cmux --json capabilities: exit status 1: socket refused")
+					}
+					return `{"pong":true}`, nil
+				}
+				return b
+			}(),
+			want: "cmux --json capabilities: exit status 1: socket refused",
+		},
+		{
+			name: "cmux version",
+			backend: func() Backend {
+				b := NewCmuxBackend("cmux")
+				b.hostname = func() (string, error) { return "host:test", nil }
+				b.run = func(_ context.Context, args ...string) (string, error) {
+					switch args[0] {
+					case "ping":
+						return `{"pong":true}`, nil
+					case "--json":
+						return `{"socket_path":"/tmp/cmux-test.sock","version":2}`, nil
+					default:
+						return "", errors.New("cmux version: exit status 1: socket refused")
+					}
+				}
+				return b
+			}(),
+			want: "cmux version: exit status 1: socket refused",
 		},
 	}
 	for _, test := range tests {

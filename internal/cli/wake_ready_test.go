@@ -116,6 +116,7 @@ func TestResumeReconcileOutcome(t *testing.T) {
 		result     launch.ReconcileResult
 		wantStatus string
 		wantReason string
+		wantRemedy string
 		wantSeats  []string
 	}{
 		{name: "attached", result: launch.ReconcileResult{Outcome: launch.OutcomeAttached, Agents: []launch.AgentReconcileResult{{Handle: "first"}}}, wantStatus: "action_required", wantReason: "seat_recovery_unavailable", wantSeats: []string{"failed"}},
@@ -124,6 +125,7 @@ func TestResumeReconcileOutcome(t *testing.T) {
 			{Handle: "second", Code: 6, ConversationDisposition: launch.DispositionActionRequired, Reason: "inspect_unknown"},
 			{Handle: "third", ConversationDisposition: launch.DispositionNotAttempted},
 		}}, wantStatus: "action_required", wantReason: "inspect_unknown", wantSeats: []string{"ready", "failed", "not_attempted"}},
+		{name: "launcher refusal", result: launch.ReconcileResult{Outcome: launch.OutcomeActionRequired, AggregateCode: 6, Reason: "launcher_not_available", Evidence: "tmux: tmux binary missing", Remedy: "Correct the reason shown for tmux and run the command again."}, wantStatus: "action_required", wantReason: "launcher_not_available", wantRemedy: "tmux: tmux binary missing. Correct the reason shown for tmux and run the command again."},
 		{name: "recovered", result: launch.ReconcileResult{Outcome: launch.OutcomeRecovered, Agents: []launch.AgentReconcileResult{{Handle: "first", ConversationDisposition: launch.DispositionResumed}}}, wantStatus: "started", wantReason: launch.RebootReasonPresentLayoutSeatRecovery, wantSeats: []string{"ready"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -131,6 +133,9 @@ func TestResumeReconcileOutcome(t *testing.T) {
 			rows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(time.Second), func(_ context.Context, _, _ string, _ time.Time) (bool, string) { return true, "" })
 			if state.Status != tc.wantStatus || state.Reason != tc.wantReason {
 				t.Fatalf("state = %+v, want %s/%s", state, tc.wantStatus, tc.wantReason)
+			}
+			if tc.wantRemedy != "" && state.Remedy != tc.wantRemedy {
+				t.Fatalf("remedy = %q, want %q", state.Remedy, tc.wantRemedy)
 			}
 			if len(rows) != len(tc.wantSeats) {
 				t.Fatalf("rows = %+v", rows)

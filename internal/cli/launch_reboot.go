@@ -586,6 +586,9 @@ func resumeReconcileOutcome(state launch.RebootState, root string, delegated, dr
 			state.Reason = launch.RebootReasonSeatRecoveryUnavailable
 		}
 		state.Remedy = result.Remedy
+		if result.Reason == "launcher_not_available" && result.Evidence != "" {
+			state.Remedy = result.Evidence + ". " + result.Remedy
+		}
 		return state, targets
 	}
 	if !dry {

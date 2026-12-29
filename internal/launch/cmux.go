@@ -64,12 +64,12 @@ func (b *CmuxBackend) Detect() DetectResult {
 		return b.run(ctx, args...)
 	}
 	if _, err := probe("ping"); err != nil {
-		launcherUnsupported(&result, "cmux ping: "+err.Error())
+		launcherUnsupported(&result, err.Error())
 		return result
 	}
 	raw, err := probe("--json", "capabilities")
 	if err != nil {
-		launcherUnsupported(&result, "cmux capabilities: "+err.Error())
+		launcherUnsupported(&result, err.Error())
 		return result
 	}
 	caps, err := parseCmuxCapabilities(raw)
@@ -101,7 +101,7 @@ func (b *CmuxBackend) Detect() DetectResult {
 	}
 	verRaw, err := probe("version")
 	if err != nil {
-		launcherUnsupported(&result, "cmux version: "+err.Error())
+		launcherUnsupported(&result, err.Error())
 		return result
 	}
 	appVersion, err := parseCmuxCLIVersion(verRaw)
