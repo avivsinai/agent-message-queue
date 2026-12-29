@@ -81,11 +81,9 @@ func runThreadList(args []string) error {
 		if err != nil {
 			return err
 		}
-		sessions, err := canonicalSessionRoots(baseRoot)
-		if err != nil {
+		if scanRoots, err = projectScanRoots(baseRoot); err != nil {
 			return err
 		}
-		scanRoots = append([]thread.ScanRoot{{Root: baseRoot}}, sessions...)
 	}
 
 	now := time.Now().UTC()

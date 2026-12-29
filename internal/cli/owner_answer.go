@@ -2,31 +2,27 @@ package cli
 
 import (
 	"flag"
-	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/ownerask"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-// runOwnerAnswer turns an option number or label into the option's label and
-// sends it with amq reply --me user, which runs every check of an owner
-// answer, so a decision question still takes one answer.
+// runOwnerAnswer finds the request by id, in any state, to read its options.
+// It turns the owner's option into a label by the phone's rule and sends it
+// with amq reply --me user, which runs every check of an owner answer.
 func runOwnerAnswer(args []string) error {
 	fs := flag.NewFlagSet("owner answer", flag.ContinueOnError)
 	var rootFlag string
 	registerImplicitRootFlag(fs, &rootFlag, "Root directory for the queue")
 	jsonFlag := fs.Bool("json", false, "Emit the JSON of amq reply")
 	usage := usageWithFlags(fs, "amq owner answer <request-id> <option> [--json] [options]",
-		"Answer a question that waits on the owner (handle user), by the id that amq owner list prints.",
-		"<option> is an option number (1 is option A of amq owner list) or an option label, with case folded. It must name one option.",
-		"For a question without options, <option> is the answer text, read as amq reply --body reads it.",
-		"The answer is sent by amq reply --me user, with all its checks: a decision question takes one answer from the owner.",
-		"A request that someone other than the owner closed is refused.",
+		"Answer a request to the owner (handle user), by the id that amq owner list prints.",
+		"<option> names an option as on the phone: its label with case folded, else its number (1 is option A of amq owner list). A label that two options fold to names none.",
+		"For a request without options, <option> is the answer text, read as amq reply --body reads it.",
+		"The answer is sent by amq reply --me user from the root that holds the request, and amq reply decides: it refuses a second answer to a decision question.",
 		"Owner answers require an unpinned owner terminal outside an agent session.")
 	flagArgs, positionals := splitInstructionArgs(fs, args)
 	if handled, err := parseFlagsAllowPositionals(fs, flagArgs, usage); err != nil || handled {
@@ -43,62 +39,41 @@ func runOwnerAnswer(args []string) error {
 	if err := guardOwnerProofWrite(base, thread.HumanHandle); err != nil {
 		return err
 	}
-	sessions, err := canonicalSessionRoots(base)
+	roots, err := projectScanRoots(base)
 	if err != nil {
 		return err
 	}
-	roots := append([]thread.ScanRoot{{Root: base}}, sessions...)
 	found := ownerask.Open(roots, time.Time{})
-	requests := slices.Concat(found.Owed, found.Closed)
-	i := slices.IndexFunc(requests, func(ob *thread.Obligation) bool { return ob.Opener.ID == id })
+	i := slices.IndexFunc(found.Owner, func(ob *thread.Obligation) bool { return ob.Opener.ID == id })
 	if i < 0 {
-		return NotFoundError("no request %s waits on the owner; amq owner list shows the open requests", id)
+		return NotFoundError("no request to the owner has id %s; amq owner list shows the open requests", id)
 	}
-	ob := requests[i]
-	// After the owner's own answer, amq reply decides whether another may
-	// follow: it refuses a second answer to a decision question. A request
-	// that someone else closed no longer waits on the owner.
-	if ob.Closed && (ob.ClosedBy == nil || ob.ClosedBy.From != thread.HumanHandle) {
-		return UsageError("request %s is closed: it no longer waits on the owner", id)
+	ob := found.Owner[i]
+	rootOf := map[string]string{}
+	for _, root := range roots {
+		rootOf[root.Session] = root.Root
 	}
-	if ob.Opener.Kind != format.KindQuestion {
-		return UsageError("request %s is a %s; amq owner answer answers questions: use amq reply --me user --id %s", id, ob.Opener.Kind, id)
+	// amq reply answers from one root, so a request with a copy in the
+	// owner's mailbox of two roots is refused with both.
+	var copies []string
+	for _, o := range ob.Opener.Occurrences {
+		if o.Agent == thread.HumanHandle && !slices.Contains(copies, rootOf[o.Session]) {
+			copies = append(copies, rootOf[o.Session])
+		}
+	}
+	if len(copies) > 1 {
+		return UsageError("request %s has a copy in more than one root, %s; answer it with amq reply --me user --root <root> --id %s", id, strings.Join(copies, " and "), id)
 	}
 	body := choice
 	if d, ok, _ := ownerask.Decision(*ob.Opener); ok {
-		if body, err = ownerAnswerOption(ownerask.Options(ob.Opener.Labels, d.Options), choice); err != nil {
-			return UsageError("request %s: %v", id, err)
+		options := ownerask.Options(ob.Opener.Labels, d.Options)
+		if body, ok = ownerask.DecisionLabel(options, choice); !ok {
+			return UsageError("request %s: %q names no single option; answer with %s", id, choice, ownerask.OptionChoices(options))
 		}
 	}
-	held := slices.IndexFunc(roots, func(r thread.ScanRoot) bool { return r.Session == ownerRequestSession(ob) })
-	reply := []string{"--root", roots[held].Root, "--me", thread.HumanHandle, "--id", id, "--body", body}
+	reply := []string{"--root", rootOf[ownerRequestSession(ob)], "--me", thread.HumanHandle, "--id", id, "--body", body}
 	if *jsonFlag {
 		reply = append(reply, "--json")
 	}
 	return runReply(reply)
-}
-
-// ownerAnswerOption returns the label of the one option that choice names: by
-// its number, 1-based in the order amq owner list shows, or by its label with
-// case folded. A choice that names two options is refused.
-func ownerAnswerOption(options []format.DecisionOption, choice string) (string, error) {
-	var named []string
-	n, numErr := strconv.Atoi(choice)
-	if numErr == nil && n >= 1 && n <= len(options) {
-		named = append(named, options[n-1].Label)
-	}
-	for _, option := range options {
-		if strings.EqualFold(option.Label, choice) && !slices.Contains(named, option.Label) {
-			named = append(named, option.Label)
-		}
-	}
-	switch {
-	case len(named) == 1:
-		return named[0], nil
-	case len(named) > 1:
-		return "", fmt.Errorf("option %q names more than one option: %q", choice, named)
-	case numErr == nil:
-		return "", fmt.Errorf("option %d is out of range: the question has %d options", n, len(options))
-	}
-	return "", fmt.Errorf("option %q matches no option label", choice)
 }

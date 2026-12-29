@@ -90,11 +90,10 @@ func runOwnerList(args []string) error {
 	if err != nil {
 		return err
 	}
-	sessions, err := canonicalSessionRoots(base)
+	roots, err := projectScanRoots(base)
 	if err != nil {
 		return err
 	}
-	roots := append([]thread.ScanRoot{{Root: base}}, sessions...)
 	var cutoff time.Time
 	if maxAge > 0 {
 		cutoff = time.Now().UTC().Add(-maxAge)

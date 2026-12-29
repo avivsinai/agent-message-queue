@@ -820,7 +820,8 @@ board: the same decision facts and order, and every root or file it could not
 read. Its window is not `obligation_max_age`: it is `--max-age`, 14 d by
 default, and a request older than it is marked `older`. A dismissal on the
 board does not hide a request there. `amq owner answer <id> <option>` answers
-a listed question by option number or label through `amq reply --me user`.
+a listed request by option number or label, as on the phone, through
+`amq reply --me user`.
 
 The text header, the Flow strip, the pane's `waiting_total` and the
 Requests headline all count these items. Items are listed blocking first,

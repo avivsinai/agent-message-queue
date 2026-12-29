@@ -2,6 +2,7 @@ package cli
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,76 +36,99 @@ func runOwnerAnswerForTest(t *testing.T, base string, args ...string) (string, e
 	return stdout, err
 }
 
-// ownerAnswersReceived maps each answer the builder received from the owner
-// to its body, by the id of the question it answers.
-func ownerAnswersReceived(t *testing.T, payments string) map[string]string {
+// ownerAnswersReceived maps the id of each question that the builder got an
+// owner answer to, to the bodies of those answers in the order sent.
+func ownerAnswersReceived(t *testing.T, payments string) map[string][]string {
 	t.Helper()
-	answers := map[string]string{}
-	dir := fsq.AgentInboxNew(payments, "builder")
-	for _, entry := range mustReadDir(t, dir) {
-		msg, err := format.ReadMessageFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
+	answers := map[string][]string{}
+	for _, msg := range inboxMessages(t, payments, "builder") {
 		if msg.Header.From != thread.HumanHandle || msg.Header.Kind != format.KindAnswer || len(msg.Header.Refs) == 0 {
 			t.Fatalf("builder received %+v, want an owner answer", msg.Header)
 		}
 		if _, ok := msg.Header.Context[format.OwnerProofKey]; !ok {
 			t.Fatalf("answer %s has no owner proof", msg.Header.ID)
 		}
-		answers[msg.Header.Refs[len(msg.Header.Refs)-1]] = strings.TrimSpace(msg.Body)
+		question := msg.Header.Refs[len(msg.Header.Refs)-1]
+		answers[question] = append(answers[question], strings.TrimSpace(msg.Body))
 	}
 	return answers
 }
 
-// The owner answers a question in a session from the base root: by the
-// option's number in the order amq owner list shows, by its label with case
-// folded, or with text when the question has no options.
+// The owner answers a request in a session from the base root, by the rule
+// of the phone: a label with case folded wins, else an option number in the
+// order amq owner list shows. A request without options takes text. A
+// request in any state reaches amq reply, which takes a follow-up answer to
+// a plain question and an answer to a request that its requester withdrew.
 func TestOwnerAnswerSendsTheNamedOption(t *testing.T) {
-	payments := ownerListSession(t)
-	base := filepath.Dir(payments)
+	clearSendMailboxTestEnv(t)
+	// The base has a project file, so a session can name another session.
+	base := ownerListProjects(t)
+	payments, ops := filepath.Join(base, "payments"), filepath.Join(base, "ops")
+	ensureSendSessionAgent(t, payments, "builder")
+	ensureSendSessionAgent(t, payments, "user")
+	ensureSendSessionAgent(t, ops, "builder")
+	withdrawn := ownerAnswerQuestion(t, payments, ownerAnswerKeepOrDrop)
+	if _, _, err := captureEnvOutput(t, func() error {
+		return runThreadSettle([]string{"--root", payments, "--me", "builder", "--owed-by", "user", "--older-than", "0"})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	byNumber := ownerAnswerQuestion(t, payments, ownerAnswerKeepOrDrop)
+	byPhoneNumber := ownerAnswerQuestion(t, payments, ownerAnswerKeepOrDrop)
 	byLabel := ownerAnswerQuestion(t, payments, ownerAnswerKeepOrDrop)
+	// The text 1 is the label of option B and the number of option A.
+	labelFirst := ownerAnswerQuestion(t, payments, `{"decision":{"options":[{"label":"2"},{"label":"1"}],"blocking":true}}`)
 	plain := ownerAnswerQuestion(t, payments, "")
+	// A question from another session has a copy in two roots, one of them
+	// in the owner's mailbox.
+	fromOps := runSendJSONForTest(t, "--root", ops, "--me", "builder", "--to", "user", "--session", "payments", "--kind", "question",
+		"--context", ownerAnswerKeepOrDrop, "--body", "Pick one.", "--json")["id"].(string)
 	// A permission-learning question shows only some of its options here:
 	// number 2 is the second option that amq owner list shows.
 	publishOwnerListPermission(t, payments)
 	listed := runOwnerListJSON(t, base).Requests
-	permission := listed[slices.IndexFunc(listed, func(r ownerRequestRow) bool { return strings.HasPrefix(r.Subject, "Permission learning") })]
-	if len(permission.Options) != 2 || permission.Options[1].Label != permlearn.DenyDecisionLabel() {
-		t.Fatalf("permission options = %+v", permission.Options)
+	i := slices.IndexFunc(listed, func(r ownerRequestRow) bool { return strings.HasPrefix(r.Subject, "Permission learning") })
+	if len(listed) != 7 || slices.ContainsFunc(listed, func(r ownerRequestRow) bool { return r.ID == withdrawn }) ||
+		len(listed[i].Options) != 2 || listed[i].Options[1].Label != permlearn.DenyDecisionLabel() {
+		t.Fatalf("open requests = %+v, want all but the withdrawn one", listed)
 	}
-	for _, answer := range [][2]string{{byNumber, "2"}, {byLabel, "kEEP"}, {plain, "Ship it on Monday."}, {permission.ID, "2"}} {
+	permission := listed[i].ID
+	for _, answer := range [][2]string{
+		{byNumber, "2"}, {byPhoneNumber, "2."}, {byLabel, "kEEP"}, {labelFirst, "1"}, {permission, "2"},
+		{plain, "Ship it on Monday."}, {plain, "Tell me when it is out."}, {withdrawn, "keep"}, {fromOps, "Drop"},
+	} {
 		if stdout, err := runOwnerAnswerForTest(t, base, answer[0], answer[1]); err != nil {
 			t.Fatalf("answer %s %q: %v\n%s", answer[0], answer[1], err, stdout)
 		}
 	}
 	got := ownerAnswersReceived(t, payments)
-	want := map[string]string{byNumber: "Drop", byLabel: "Keep", plain: "Ship it on Monday.", permission.ID: permlearn.DenyDecisionLabel()}
-	if !maps.Equal(got, want) {
+	want := map[string][]string{
+		byNumber: {"Drop"}, byPhoneNumber: {"Drop"}, byLabel: {"Keep"}, labelFirst: {"1"}, permission: {permlearn.DenyDecisionLabel()},
+		plain: {"Ship it on Monday.", "Tell me when it is out."}, withdrawn: {"Keep"},
+	}
+	if !maps.EqualFunc(got, want, slices.Equal) {
 		t.Fatalf("answers = %q, want %q", got, want)
 	}
-	if result := runOwnerListJSON(t, base); result.Open != 0 {
-		t.Fatalf("owner list after the answers = %+v, want no open request", result.Requests)
+	if got := ownerAnswersReceived(t, ops); len(got) != 1 || !slices.Equal(got[fromOps], []string{"Drop"}) {
+		t.Fatalf("answers in the other session = %q", got)
 	}
 }
 
-// An option that names two options, a number out of range and a label that
-// matches no option are refused, and nothing is sent.
+// A label that two options fold to, a number out of range, a signed number
+// and a label that matches no option name no option: each is refused with
+// the choices, and nothing is sent.
 func TestOwnerAnswerRefusesAnOptionItCannotResolve(t *testing.T) {
 	payments := ownerListSession(t)
 	base := filepath.Dir(payments)
-	// The number 1 names the option "2" and the label names the option "1".
-	numbers := ownerAnswerQuestion(t, payments, `{"decision":{"options":[{"label":"2"},{"label":"1"}],"blocking":true}}`)
 	// The long s folds to s, as S does.
 	folded := ownerAnswerQuestion(t, payments, `{"decision":{"options":[{"label":"s"},{"label":"ſ"}],"blocking":true}}`)
 	keepOrDrop := ownerAnswerQuestion(t, payments, ownerAnswerKeepOrDrop)
 	for _, c := range []struct{ id, option, err string }{
-		{numbers, "1", `request ` + numbers + `: option "1" names more than one option: ["2" "1"]`},
-		{folded, "S", `request ` + folded + `: option "S" names more than one option: ["s" "ſ"]`},
-		{keepOrDrop, "3", "request " + keepOrDrop + ": option 3 is out of range: the question has 2 options"},
-		{keepOrDrop, "0", "request " + keepOrDrop + ": option 0 is out of range: the question has 2 options"},
-		{keepOrDrop, "Kee", "request " + keepOrDrop + `: option "Kee" matches no option label`},
+		{folded, "S", `request ` + folded + `: "S" names no single option; answer with 1 (s) or 2 (ſ)`},
+		{keepOrDrop, "3", `request ` + keepOrDrop + `: "3" names no single option; answer with 1 (Keep) or 2 (Drop)`},
+		{keepOrDrop, "0", `request ` + keepOrDrop + `: "0" names no single option; answer with 1 (Keep) or 2 (Drop)`},
+		{keepOrDrop, "+2", `request ` + keepOrDrop + `: "+2" names no single option; answer with 1 (Keep) or 2 (Drop)`},
+		{keepOrDrop, "Kee", `request ` + keepOrDrop + `: "Kee" names no single option; answer with 1 (Keep) or 2 (Drop)`},
 	} {
 		_, err := runOwnerAnswerForTest(t, base, c.id, c.option)
 		if GetExitCode(err) != ExitUsage || err.Error() != c.err {
@@ -114,8 +138,8 @@ func TestOwnerAnswerRefusesAnOptionItCannotResolve(t *testing.T) {
 	if got := ownerAnswersReceived(t, payments); len(got) != 0 {
 		t.Fatalf("refused answers were sent: %q", got)
 	}
-	if result := runOwnerListJSON(t, base); result.Open != 3 {
-		t.Fatalf("owner list = %d open, want 3", result.Open)
+	if result := runOwnerListJSON(t, base); result.Open != 2 {
+		t.Fatalf("owner list = %d open, want 2", result.Open)
 	}
 }
 
@@ -142,30 +166,33 @@ func TestOwnerAnswerRefusesASecondDecisionAnswer(t *testing.T) {
 	}
 }
 
-// A request its requester closed, a message to the owner that is not a
-// request, and an unknown id are refused before anything is sent.
-func TestOwnerAnswerRefusesAClosedOrUnknownRequest(t *testing.T) {
+// Without the request there are no options to read: a message to the owner
+// that is not a request and an unknown id are refused. A request with a copy
+// in the owner's mailbox of two roots is refused with both roots, since the
+// answer comes from one root. Nothing is sent.
+func TestOwnerAnswerRefusesAnUnknownOrDoubledRequest(t *testing.T) {
 	payments := ownerListSession(t)
 	base := filepath.Dir(payments)
-	settled := ownerAnswerQuestion(t, payments, ownerAnswerKeepOrDrop)
-	if _, _, err := captureEnvOutput(t, func() error {
-		return runThreadSettle([]string{"--root", payments, "--me", "builder", "--owed-by", "user", "--older-than", "0"})
-	}); err != nil {
+	status := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "status", "--notify", "passive", "--body", "Noted.", "--json")["id"].(string)
+	for _, id := range []string{status, "2026-01-01T00-00-00.000Z_pid1_00000000"} {
+		_, err := runOwnerAnswerForTest(t, base, id, "1")
+		if want := "no request to the owner has id " + id + "; amq owner list shows the open requests"; GetExitCode(err) != ExitNotFound || err.Error() != want {
+			t.Errorf("answer %s = %v (exit %d), want %q", id, err, GetExitCode(err), want)
+		}
+	}
+	doubled := ownerAnswerQuestion(t, payments, ownerAnswerKeepOrDrop)
+	ensureSendSessionAgent(t, base, "user")
+	data, err := os.ReadFile(filepath.Join(fsq.AgentInboxNew(payments, "user"), doubled+".md"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	status := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "status", "--notify", "passive", "--body", "Noted.", "--json")["id"].(string)
-	for _, c := range []struct {
-		id, err string
-		code    int
-	}{
-		{settled, "request " + settled + " is closed: it no longer waits on the owner", ExitUsage},
-		{status, "no request " + status + " waits on the owner; amq owner list shows the open requests", ExitNotFound},
-		{"2026-01-01T00-00-00.000Z_pid1_00000000", "no request 2026-01-01T00-00-00.000Z_pid1_00000000 waits on the owner; amq owner list shows the open requests", ExitNotFound},
-	} {
-		_, err := runOwnerAnswerForTest(t, base, c.id, "1")
-		if GetExitCode(err) != c.code || err.Error() != c.err {
-			t.Errorf("answer %s = %v (exit %d), want %q", c.id, err, GetExitCode(err), c.err)
-		}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(base, "user"), doubled+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = runOwnerAnswerForTest(t, base, doubled, "1")
+	if GetExitCode(err) != ExitUsage || !strings.HasPrefix(err.Error(), "request "+doubled+" has a copy in more than one root, ") ||
+		!strings.Contains(err.Error(), base+" and ") || !strings.Contains(err.Error(), payments+";") {
+		t.Fatalf("answer to a request in two roots = %v (exit %d)", err, GetExitCode(err))
 	}
 	if got := ownerAnswersReceived(t, payments); len(got) != 0 {
 		t.Fatalf("refused answers were sent: %q", got)
@@ -191,18 +218,5 @@ func TestOwnerAnswerRefusesAnAgentSession(t *testing.T) {
 	}
 	if got := ownerAnswersReceived(t, payments); len(got) != 0 {
 		t.Fatalf("an agent session sent %q", got)
-	}
-}
-
-// A request that is not a question names the command that answers it.
-func TestOwnerAnswerSendsOnlyQuestions(t *testing.T) {
-	payments := ownerListSession(t)
-	todo := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "todo", "--body", "Rotate the key.", "--json")["id"].(string)
-	_, err := runOwnerAnswerForTest(t, filepath.Dir(payments), todo, "done")
-	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "use amq reply --me user --id "+todo) {
-		t.Fatalf("answer to a todo = %v", err)
-	}
-	if got := mustReadDir(t, fsq.AgentInboxNew(payments, "builder")); len(got) != 0 {
-		t.Fatalf("answer to a todo sent %d messages", len(got))
 	}
 }

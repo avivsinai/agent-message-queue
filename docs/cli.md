@@ -607,7 +607,7 @@ amq owner - List and answer what waits on the owner
 
 Subcommands:
   list    List open requests owed by the owner in every session
-  answer  Answer an open question by option number, label or text
+  answer  Answer a request by option number, label or text
 
 Use "amq owner <subcommand> --help" for details.
 ```
@@ -2360,11 +2360,10 @@ $ amq owner answer --help
 Usage:
   amq owner answer <request-id> <option> [--json] [options]
 
-Answer a question that waits on the owner (handle user), by the id that amq owner list prints.
-<option> is an option number (1 is option A of amq owner list) or an option label, with case folded. It must name one option.
-For a question without options, <option> is the answer text, read as amq reply --body reads it.
-The answer is sent by amq reply --me user, with all its checks: a decision question takes one answer from the owner.
-A request that someone other than the owner closed is refused.
+Answer a request to the owner (handle user), by the id that amq owner list prints.
+<option> names an option as on the phone: its label with case folded, else its number (1 is option A of amq owner list). A label that two options fold to names none.
+For a request without options, <option> is the answer text, read as amq reply --body reads it.
+The answer is sent by amq reply --me user from the root that holds the request, and amq reply decides: it refuses a second answer to a decision question.
 Owner answers require an unpinned owner terminal outside an agent session.
 
 Options:
