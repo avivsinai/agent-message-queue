@@ -1,9 +1,9 @@
-# Coordinator home
+# Hub folder for a coordinator
 
 One coordinator seat can serve teams in many repositories. The owner gives a
 goal to the coordinator. The coordinator passes the work to the lead of the
 right team, and leads relay the owner's direct instructions back up. This
-guide sets up a home folder for the coordinator and adds one team per
+guide sets up a hub folder for the coordinator and adds one team per
 repository.
 
 ## Names
@@ -21,7 +21,7 @@ Some steps run only in the owner's own terminal, outside every agent session:
 | Step | Why |
 | --- | --- |
 | `amq setup` without `-y` | It asks its questions in a terminal. |
-| The first `amq launch` in the hub folder | It asks the owner to trust the launch. Without a terminal it exits with code 6. |
+| The first `amq launch` in the hub folder | It asks the owner to trust the launch, which needs owner proof. In an agent session on a terminal it exits with code 5. Without a terminal it exits with code 6. |
 | `amq-board team roots add` | It writes owner configuration and needs owner proof. |
 | `amq team new` | It needs owner proof, then Enter or `--yes --trust sha256:<TrustToken>`. Only a plain preview works without it (see below). |
 | `amq send --me user` | Only the owner sends as the owner handle `user`. |

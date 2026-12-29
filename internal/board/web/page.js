@@ -29,7 +29,7 @@
 
   function say(text) { if (announce) { announce.textContent = text; } }
   var signoff = null;
-  if (typeof amqSignoffFlow === "function") { signoff = amqSignoffFlow({fetch: fetch.bind(window), credentials: navigator.credentials, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window)}); }
+  if (typeof amqSignoffFlow === "function") { signoff = amqSignoffFlow({fetch: fetch.bind(window), credentials: navigator.credentials}); }
   // The page scripts after this one share this board's storage key and
   // whether the published board is fresh enough for a write, on static and
   // live pages.
@@ -1316,9 +1316,6 @@
   });
   document.addEventListener("focusout", scheduleSnapshotResume, true);
   document.addEventListener("visibilitychange", function () { if (!document.hidden) { resumeSnapshotUpdate(); } });
-  window.addEventListener("pagehide", function () {
-    if (typeof amqSignoffCancelAll === "function") { amqSignoffCancelAll(); }
-  });
   window.setInterval(function () { return check(true); }, 15000);
   window.addEventListener("amq-hold-end", function () { return check(true); });
 })();

@@ -35,11 +35,35 @@ amq-board recover                   # inspect an interrupted publication
 amq-board recover --yes             # complete a verified interrupted publication
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
+amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json]  # live and completed task activity (schema amq/board-tasks/v1)
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
 amq-board query <reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
 ```
+
+## Export tasks
+
+`amq-board tasks` projects live active tasks and recent completed or delivered
+tasks from the published snapshot (and bounded read-only local usage history
+when usage is enabled). It works across Beads and non-Beads projects without
+scanning transcripts or writing source state. The JSON schema is
+`amq/board-tasks/v1`.
+
+```sh
+amq-board tasks
+amq-board tasks --since 14d --limit 100 --json
+amq-board tasks --since 14d --limit 100 --json --out tasks.json
+```
+
+- `active` lists live tasks (`in_progress`, `in_review`, `blocked`, or waiting)
+  with `started_at`, `elapsed_seconds`, `exclusive`, `in_flight`, and
+  lower-bound `tokens`/`usd` when the seat's work interval is exclusive.
+- `history` lists completed or delivered tasks sorted newest-first with
+  `active_seconds`, `wall_seconds`, `tokens`, `usd`, `token_status`, and
+  `cost_status`. Unpriced rows retain exact token counts while leaving `usd`
+  omitted. Non-exclusive or unmeasured tasks omit `tokens` and `usd` rather
+  than inventing zeros.
 
 ## Export metrics
 
@@ -172,17 +196,20 @@ save is read back with a fresh five-second context, even after cancellation.
 Keychain and decode errors use fixed sanitized classes. Registration and normal
 removal refuse off macOS.
 
-A named option on a one-way-door question needs a passkey assertion and a
-15-second Undo hold. The server verifies the assertion, consumes the challenge,
-and starts the hold after successful verification. The browser sends no answer
-during the hold; Undo cancels the verified record on the server and sends no
-answer. Verified records expire after 60 seconds. Live refresh keeps an active
-signoff row visible; a removed row or page hide cancels it. The final dispatch checks the current
+A named option on a one-way-door question needs a passkey assertion. The
+passkey prompt is the confirmation: there is no Undo hold after it. One request
+carries the signed answer; the server consumes the challenge, verifies the
+assertion, and delivers the answer at once, also when the page closes or the
+phone locks after the request. Live refresh keeps the row visible while the
+prompt is open. The final dispatch checks the current
 question, options, route, one-way mark, and credential. It checks the pinned
-key at owner-lock entry, then rechecks the key, verified-record expiry, and
-request cancellation immediately before delivery while still holding that lock.
-Wrong origins, relying parties, assertions, digests, replays, and expired or
-concurrent challenges write nothing. One-way free text is signed as exact bytes.
+key at owner-lock entry, then rechecks the key immediately before delivery
+while still holding that lock. An answer is refused when 60 seconds have passed
+since the challenge was issued: the passkey prompt and the wait for the lock
+both count. Wrong origins, relying parties, assertions, digests, replays, and
+expired or concurrent challenges write nothing. A repeated request and a lost
+connection show as unconfirmed, because the first request can be delivered.
+One-way free text is signed as exact bytes.
 Ordinary two-way answers, Deny, terminal, and phone paths do not change. This
 protects against accidents and page mistakes, not against a hostile process
 that runs as you.
@@ -246,7 +273,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference, a PR/issue number (`#1664` or `1664`), or a printed admission anchor. Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
 
-The HTML Inbox combines Kind and Team chip filters. Each count covers every waiting item, including rows beyond the default display limit. The `kind` and `team` URL query parameters restore the selection; a present empty `team=` selects the base queue, while an absent parameter selects all teams. A team chip uses its valid AMQ team record name, or the session label when no readable record exists.
+The HTML Inbox combines Kind and Team chip filters. Each count covers every waiting item, including rows beyond the default display limit. The `kind` and `team` URL query parameters restore the selection; a present empty `team=` selects the base queue, while an absent parameter selects all teams. A team chip uses its valid AMQ team record name, or the session label when no readable record exists. The team with the most waiting items comes first; equal counts keep name order.
 
 Permission-learning items keep `kind: "question"`. Their optional `permission` object carries the learned-question metadata. Decided learned records and filter counts are in top-level `tool_permissions`. CLI views read the admitted permission-learning stores to attach these optional fields; unavailable data does not change an item's question kind.
 
@@ -647,7 +674,7 @@ before one exclusive answer create.
 Permission Deny takes two clicks. Permission Allow and every one-way answer
 are refused without a file until signed owner approval is available. A
 terminal-channel gated permission can use `Allow once` with the passkey
-challenge and Undo hold. Its proof binds the exact request, tool call, dialog,
+challenge. Its proof binds the exact request, tool call, dialog,
 request body and selected option before `RecordBoardApproval` writes owner
 evidence. The write-token page shows the tool name and full unredacted
 request text before the passkey prompt. Signed Allow requires complete,
@@ -745,9 +772,8 @@ With live answer controls, the focused Inbox card supports these keys:
 | `?` | Show the key summary. Keys never act inside a text field. |
 
 Ordinary answers wait for `answer_hold` (default 15 s) before the page posts
-them. A signed one-way answer always has a 15-second Undo hold after
-successful passkey verification; `answer_hold` does not change it. `z`, `Esc`,
-or Undo cancels either hold without posting an answer.
+them. `z`, `Esc`, or Undo cancels the hold without posting an answer. A signed
+one-way answer has no hold: the board sends it after the passkey prompt.
 The ordinary hold names the answer, including a denial. Until it expires,
 nothing is sent, and Undo needs no retract message. Snapshot replacement waits so the
 hold stays visible; owner-instruction overlays still clear on the next poll. Live updates preserve an unchanged armed option; a changed
@@ -762,8 +788,7 @@ Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
 Permission-learning cards keep the generic answer action refused. `Keep
 blocked` takes two clicks on the same live card, records board proof, and
 closes the question. `Remember and write user rule` uses passkey signoff with
-a separate action-specific digest and the same fixed 15-second server Undo
-hold; it does not use `answer_hold` or pagehide delivery. The digest binds the
+a separate action-specific digest and has no hold. The digest binds the
 question, exact rule, settings path, link route, and file identity. An apply
 failure leaves the question open; fix settings and confirm again to retry.
 If a settings replacement blocks that retry, `Keep blocked` replaces the
@@ -1032,14 +1057,21 @@ Conversation contains only canonical p2p messages with one recipient, between
 the declared team members and the general lead, with evidence observed in the
 current session. Seat facts and usage match both session and handle.
 Custom threads, broadcasts, unrelated sessions and inferred roles are excluded.
+A team with no declared lead, such as one started with `amq coop exec`, also
+shows the threads with messages between any two of its seats or a seat and the
+general lead, most recent first, and the owner questions of its seats without
+a role. Those seats keep no role label.
 At most six connections and the newest 50 messages per connection are read.
+When a team with no declared lead has more threads with messages, the page and
+text say that only the six with the newest messages are shown.
 Each displayed message is bounded to 4,096 Unicode code points. Secret-shaped
 text is masked and full hexadecimal commit hashes keep nine characters. A
 closed long message keeps a visible eight-line preview outside its disclosure.
 Native `Show all` / `Show less` expands the bounded text without another read.
 Unreadable evidence leaves metadata visible but withholds its text explicitly.
 Existing owner-question asks also join the timeline by time. Their sender's
-session and handle must match a declared team lead or coder. They show the
+session and handle must match a declared team lead, consultant or coder, or,
+in a team with no declared lead, a seat without a role. They show the
 question id, subject (bounded to 200 characters), state, and creation time,
 without another history read. `owner_replied` displays Answered, a ruling
 without a reply displays Accepted by default. A latest direct owner reply
@@ -1596,7 +1628,8 @@ The board never edits the template.
   open and other notices continue. Later direct non-blocked status re-arms
   them. Each open request has its own incident and owner-only
   `amq thread settle --me user ...` remedy.
-- `seat_at_limit`: a seat is at its plan limit and owns current work.
+- `seat_at_limit`: a seat is at its plan limit and owns current work. The
+  notice gives the reset time when the harness reports one.
 - `account_near_cap`: an active harness account's freshest cap or
   weekly-or-longer current window shows 90 percent or more used. The newest
   fact for each cap/window decides before the threshold: an older 95-percent
@@ -1738,6 +1771,15 @@ The configured `dialog_wait` still controls notices to the listed recipients.
     completed a turn after that failure; its own problems are then reported.
   - The next outage sends a new notice after no seat is left in the list and a
     seat completed a turn after the last notice.
+
+When the watch resumes after a pause of three passes or more, for example after
+the computer slept, its first pass sends no `seat_stalled`,
+`seat_silent_on_work`, `in_progress_not_worked`, `ready_not_started`,
+`seat_wake_dead` or `source_failed` notice, and no `fleet_stalled` notice for
+quiet seats. The seats get one pass to resume their work, and the sources get
+one more read. A problem that still holds on the next pass, about a minute
+later, is sent then. A `fleet_stalled` notice for a shared model error is sent
+at once.
 
 A `seat_wake_dead` incident goes to the listed recipients with the owner
 mailbox (`user`) always included: the dark seats cannot read mail with their
@@ -2584,7 +2626,8 @@ poll reads a source or retries a failed provider.
 start when another watcher already holds it, naming the other pid when
 available. It reacts to queue directories and explicit refresh requests. Its
 worker acquires sources serially, combines ordinary bursts with five-second
-debounce, and spaces event-driven passes at least 60 seconds apart. A change
+debounce, and spaces event-driven passes at least 60 seconds apart. It also
+waits those 60 seconds after the first pass that follows a service gap. A change
 in a validated human inbox's `new` or `cur` directory keeps the five-second
 debounce but skips that 60-second gap, so owner mail appears in the next one
 or two debounce passes. Other directories retain the gap.

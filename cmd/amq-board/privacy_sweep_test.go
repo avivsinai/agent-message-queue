@@ -847,6 +847,8 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "requests", true, "requests", false
 	case "metrics":
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "amq_board_snapshot_stale", true, metricsSchema, false
+	case "tasks":
+		common.expected, common.json, common.jsonOutput, common.allowEmpty = "Tasks", true, board.TasksSchema, false
 	case "models":
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "Window:", true, "window", false
 	case "team":
@@ -1128,10 +1130,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				case "signoff/challenge":
 					method, status = http.MethodPost, http.StatusForbidden
 					body = strings.NewReader(`{"action":"answer","item":"one-way","option":"go"}`)
-				case "signoff/cancel":
-					method, status = http.MethodPost, http.StatusOK
-					body = strings.NewReader(`{"nonce":"nonce"}`)
-				case "signoff/verify", "signoff/answer":
+				case "signoff/answer":
 					method, status = http.MethodPost, http.StatusForbidden
 					body = strings.NewReader(`{"action":"answer","item":"one-way","option":"go","nonce":"nonce","credential_id":"credential"}`)
 				}

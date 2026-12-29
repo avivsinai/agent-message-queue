@@ -1650,6 +1650,7 @@ func recordWakeAttempt(
 		// Input deferral emitted attention but made no synthetic-input attempt,
 		// so it advances cadence without consuming the finite injection budget.
 		cfg.doorbell.recordDeferredInputAttempt(now)
+		cfg.retryWhenInputStale(now)
 	} else if cfg.lastAttemptAttention || errors.As(deliveryErr, &attentionErr) {
 		cfg.doorbell.recordAttentionAttempt(now)
 	} else {

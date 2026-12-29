@@ -849,6 +849,30 @@ and `rex`.
   launch opened.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
+- When `amq launch` finds a running tmux team and the run has no terminal for
+  a person (an agent, a script, or `--json`), it prints the
+  `tmux attach-session` command. With `--iterm-tab`, a run inside an iTerm
+  pane asks iTerm instead for a new tab in that pane's window. The tab runs
+  the absolute tmux executable with `-S <socket> attach-session -t $<id>`: the
+  session ID, server and socket that `amq launch` inspected. Just before the
+  request, AMQ reads them again, with the server pid, and compares the pid
+  with the one the launch recorded. AMQ prints the command instead when the
+  run is not in an iTerm pane, when the session ID, server pid or socket no
+  longer matches, when the session ID is not `$<digits>` or the tmux path or
+  socket holds a byte outside letters, digits and `/._-`, when iTerm is not
+  running, when no iTerm window holds the run's pane, or when `osascript`
+  fails or macOS refuses Automation. The script checks that iTerm runs before
+  it addresses iTerm, so it does not start iTerm, except when iTerm quits
+  between that check and the request. A success reads `requested attach`:
+  AMQ does not check that the client attached. When iTerm does not answer
+  within the command timeout, for example while a first macOS Automation
+  prompt waits, a tab may still open. AMQ says so and does not retry.
+  `amq launch` refuses `--iterm-tab` with `--dry-run`, `--plan`, `--prepare`,
+  `--apply`, `--placement` or `--request`, with an explicit `--launcher`
+  other than tmux, inside tmux, and in a terminal for a person. When no team
+  runs yet, when `--launcher auto` picks another launcher, or when the team
+  runs in panes of an existing tmux window, `amq launch` works as it does
+  without the flag.
 - New tmux windows and Ghostty terminals receive a static
   `<session>/<handle>` title, or `<session>/<role>-<handle>` for a role seat.
   A tmux layout window containing several seats uses `<session>` instead.
@@ -859,10 +883,28 @@ and `rex`.
   deadline; failures only log warnings. A persistent Ghostty name override
   takes precedence over later OSC title changes.
 - On ordinary `amq launch` reconcile runs, interactive trust confirmation
-  requires a terminal; non-interactive or `--json` reconcile runs exit `6`
-  (`untrusted_config_digest`) until the plan is trusted (structured
+  requires the owner at a terminal; non-interactive or `--json` reconcile runs
+  exit `6` (`untrusted_config_digest`) until the plan is trusted (structured
   `--apply ... --json` callers can instead pass an explicit
-  `trust_exact_subject` decision for the prepared subject without a terminal).
+  `trust_exact_subject` decision for the prepared subject without a prompt).
+  Both routes save trust only from an owner terminal outside an agent
+  session: from an agent session or a seat pin, the trust question and a
+  `trust_exact_subject` decision exit `5` with the owner-proof message, before
+  the plan is shown and before any write. Every route that asks for or
+  accepts a new trust confirmation runs the owner check first; a model-only
+  seat replacement keeps the trust that the owner already gave. That is
+  `amq launch seat replace --model ID` on a declaration that is already
+  trusted: it asks no new question.
+  The message starts with `saving launch trust:` (`amq launch seat replace`
+  prints its reason code `context_mismatch: ` before it). In an agent session
+  without a seat pin, it names the first agent-session marker variable that
+  the shell sets, such as `CLAUDECODE` (the name, not its value), and says to
+  open a new terminal: a shell in a terminal server that an agent started
+  keeps those variables.
+  Two owner shells also exit `5`: a shell whose `AM_ROOT` names another
+  session, and a shell that loaded `amq env` without `--me user`. In both,
+  run `unset AM_ROOT AM_ROOT_ID AM_BASE_ROOT AM_BASE_ROOT_ID AM_SESSION AM_ME`,
+  or load the session that you launch with `amq env --session NAME --me user`.
   If a terminal is present but reading its confirmation fails or reaches EOF,
   the agent reason is `trust_confirmation_unavailable` and the remedy names
   the same two confirmation routes. An unreadable trust store instead keeps
@@ -1293,9 +1335,11 @@ arguments are never written into the declaration.
 Dry-run prints the new session declaration digest and writes no declaration,
 mailbox, trust record, ticket, journal, or terminal. Applying a changed
 declaration requires the same terminal trust prompt as `amq launch`. Seat add
-needs a person to approve the changed declaration; scripted adds use the
-launch API `trust_exact_subject` decision. Non-interactive or JSON application
-of an untrusted digest refuses before writing and names that API. Dry-run
+needs the owner to approve the changed declaration from a terminal outside an
+agent session; scripted adds use the launch API `trust_exact_subject` decision
+from that terminal. Non-interactive or JSON application of an untrusted digest
+refuses before writing and names that API. An agent session that reaches the
+trust prompt exits `5` before writing. Dry-run
 never changes trust; a new seat's untrusted digest prevents join-admission
 preview. Application revalidates admission before writing. An already
 trusted digest can be applied with `--json`. Trust is scoped to the project
@@ -1449,6 +1493,10 @@ All three commands accept `-` for standard input.
   It is mutually exclusive with `--plan`, `--apply`, and `--placement`.
 - `--prepare` pairs with `--plan` or `--request` to run Prepare only, with no
   mutation, so a consumer can read the subject digest before Apply.
+- An `--apply` document with a `trust_exact_subject` decision saves trust, so
+  the CLI first checks for the owner: from an agent session or a seat pin it
+  exits `5` with the owner-proof message and writes nothing. Go callers of the
+  package check the owner themselves.
 
 Exit code `6` means the JSON result requires an operator action. JSON on
 stdout is the machine contract; stderr is for people and is not parseable.

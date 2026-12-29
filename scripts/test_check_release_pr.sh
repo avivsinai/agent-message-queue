@@ -158,6 +158,25 @@ if git -C "$work" cat-file -e "${head_sha}^{commit}" 2>/dev/null; then
   exit 1
 fi
 
+# Regression (v0.306.1): the release PR was merged behind main and its notes
+# missed two changes.
+later="$scratch/later"
+git clone -b main --quiet "$origin" "$later"
+git -C "$later" config user.name "Test"
+git -C "$later" config user.email "test@example.com"
+git -C "$later" commit --quiet --allow-empty -m "feat: later change"
+git -C "$later" push --quiet origin HEAD:refs/heads/main
+if err="$(PATH="$scratch/bin:$PATH" FIXTURE_BASE="$base_sha" FIXTURE_HEAD="$head_sha" \
+  FIXTURE_CHANGED_FILES=4 FIXTURE_RUNS="$scratch/runs.json" FIXTURE_FILES="$scratch/files-ok.json" \
+  bash "$work/scripts/check-release-pr.sh" 42 1.1.0 2>&1)"; then
+  echo "expected a release PR behind main to fail" >&2
+  exit 1
+fi
+case "$err" in
+  *"feat: later change"*"run scripts/release.sh 1.1.0 again"*) ;;
+  *) echo "unexpected behind-main error: $err" >&2; exit 1 ;;
+esac
+
 # Extra file must fail closed and direct to ordinary review.
 cat > "$scratch/files-extra.json" <<'JSON'
 [[{"filename":"CHANGELOG.md","status":"modified"},{"filename":"cmd/amq/main.go","status":"modified"}]]

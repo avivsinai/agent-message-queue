@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
@@ -261,6 +262,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 				return refuse("the question or its options changed after the passkey challenge")
 			}
 		} else if signedDigest != "" || signedCredential != "" {
+			if _, _, err := q.Select(model.Inbox); errors.Is(err, board.ErrQuestionClosed) {
+				return refuseErr(err)
+			}
 			return refuse("passkey proof does not match an ordinary answer")
 		}
 	}
@@ -434,6 +438,11 @@ func deliverOwnerMessages(ctx context.Context, dir string, deliveries []ownerMes
 		To         []string
 		InReplyTo  string `json:"in_reply_to"`
 		Outbox     struct{ Written bool }
+		Refusal    struct{ Code string }
+	}
+	if err != nil && json.Unmarshal(raw, &report) == nil &&
+		report.Refusal.Code == boardcontract.DecisionAnsweredCode && report.InReplyTo == delivery.opener {
+		return board.AnswerResult{Reason: "the question is already answered", Outcome: "closed"}
 	}
 	decoded := err == nil && json.Unmarshal(raw, &report) == nil
 	lineage := report.InReplyTo == delivery.opener

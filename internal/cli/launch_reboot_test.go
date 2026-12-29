@@ -27,6 +27,7 @@ type rebootFixtureBackend struct {
 	inspect         launch.InspectStatus
 	missing         []launch.GhosttySeatEvidence
 	focused         int
+	focusITermTab   bool
 	afterCreate     func(launch.CreateRequest)
 	// joinLost returns the layout of a join without the joined seats.
 	joinLost bool
@@ -43,8 +44,9 @@ func (b *rebootFixtureBackend) Inspect(launch.InspectRequest) (launch.InspectRes
 	}
 	return launch.InspectResult{Status: status, MissingSeats: b.missing}, nil
 }
-func (b *rebootFixtureBackend) Focus(launch.FocusRequest) (launch.FocusResult, error) {
+func (b *rebootFixtureBackend) Focus(req launch.FocusRequest) (launch.FocusResult, error) {
 	b.focused++
+	b.focusITermTab = req.ITermTab
 	return launch.FocusResult{Outcome: launch.OutcomeAttached}, nil
 }
 func (*rebootFixtureBackend) VerifyTerminalsAbsent(context.Context, launch.BindingRecord) error {

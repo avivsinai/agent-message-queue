@@ -67,6 +67,14 @@ type signoffIssued struct {
 	Challenge    string
 	CredentialID string
 	RPID         string
+	Expect       string
+}
+
+func (f *signoffFixture) displayedExpect() string {
+	f.live.mu.Lock()
+	defer f.live.mu.Unlock()
+	item := f.live.model.Inbox.Items[0]
+	return displayedQuestionDigest(item, *item.question)
 }
 
 // signoffBody writes the browser's lowercase JSON fields.
@@ -83,23 +91,14 @@ func signoffBody(wire signoffWire) []byte {
 }
 
 func signoffPOST(live *Live, path string, wire signoffWire, host, origin, token string) *httptest.ResponseRecorder {
-	raw := signoffBody(wire)
-	if path == "signoff/cancel" {
-		raw, _ = json.Marshal(map[string]string{"nonce": wire.Nonce})
-	}
-	req := httptest.NewRequest(http.MethodPost, "http://"+host+"/token/"+path, bytes.NewReader(raw))
+	req := httptest.NewRequest(http.MethodPost, "http://"+host+"/token/"+path, bytes.NewReader(signoffBody(wire)))
 	req.Host = host
 	req.Header.Set("Origin", origin)
 	req.Header.Set("X-AMQ-Write-Token", token)
 	response := httptest.NewRecorder()
-	switch path {
-	case "signoff/challenge":
+	if path == "signoff/challenge" {
 		live.handleSignoffChallenge(response, req, host)
-	case "signoff/verify":
-		live.handleSignoffVerify(response, req, host)
-	case "signoff/cancel":
-		live.handleSignoffCancel(response, req, host)
-	default:
+	} else {
 		live.handleSignoffAnswer(response, req, host)
 	}
 	return response
@@ -107,7 +106,8 @@ func signoffPOST(live *Live, path string, wire signoffWire, host, origin, token 
 
 func (f *signoffFixture) issue(t *testing.T, option string) signoffIssued {
 	t.Helper()
-	response := signoffPOST(f.live, "signoff/challenge", signoffWire{Action: "answer", Item: "item", Option: option}, "localhost:1234", "http://localhost:1234", "write-token")
+	expect := f.displayedExpect()
+	response := signoffPOST(f.live, "signoff/challenge", signoffWire{Action: "answer", Item: "item", Option: option, Expect: expect}, "localhost:1234", "http://localhost:1234", "write-token")
 	if response.Code != http.StatusOK {
 		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
 	}
@@ -115,7 +115,7 @@ func (f *signoffFixture) issue(t *testing.T, option string) signoffIssued {
 	if err := json.NewDecoder(response.Body).Decode(&fields); err != nil {
 		t.Fatal(err)
 	}
-	return signoffIssued{Nonce: fields["nonce"], Challenge: fields["challenge"], CredentialID: fields["credential_id"], RPID: fields["rp_id"]}
+	return signoffIssued{Nonce: fields["nonce"], Challenge: fields["challenge"], CredentialID: fields["credential_id"], RPID: fields["rp_id"], Expect: expect}
 }
 
 func signoffAssertion(private ed25519.PrivateKey, challenge []byte, origin, rpid string, flags byte) (clientData, authData, signature string) {
@@ -127,31 +127,18 @@ func signoffAssertion(private ed25519.PrivateKey, challenge []byte, origin, rpid
 	return base64.RawURLEncoding.EncodeToString(client), base64.RawURLEncoding.EncodeToString(authenticator), base64.RawURLEncoding.EncodeToString(ed25519.Sign(private, signed))
 }
 
-func (f *signoffFixture) verify(issued signoffIssued, option, credential string, private ed25519.PrivateKey, origin, rpid string, flags byte) *httptest.ResponseRecorder {
+func (f *signoffFixture) answer(issued signoffIssued, option, credential string, private ed25519.PrivateKey, origin, rpid string, flags byte) *httptest.ResponseRecorder {
 	challenge, _ := base64.RawURLEncoding.DecodeString(issued.Challenge)
 	clientData, authData, signature := signoffAssertion(private, challenge, origin, rpid, flags)
-	wire := signoffWire{Action: "answer", Item: "item", Option: option, Nonce: issued.Nonce, CredentialID: credential,
+	wire := signoffWire{Action: "answer", Item: "item", Option: option, Expect: issued.Expect, Nonce: issued.Nonce, CredentialID: credential,
 		ClientData: clientData, Authenticator: authData, Signature: signature}
-	return signoffPOST(f.live, "signoff/verify", wire, "localhost:1234", "http://localhost:1234", "write-token")
-}
-
-func (f *signoffFixture) commit(issued signoffIssued, option string) *httptest.ResponseRecorder {
-	wire := signoffWire{Action: "answer", Item: "item", Option: option, Nonce: issued.Nonce}
 	return signoffPOST(f.live, "signoff/answer", wire, "localhost:1234", "http://localhost:1234", "write-token")
-}
-
-func (f *signoffFixture) answer(issued signoffIssued, option, credential string, private ed25519.PrivateKey, origin, rpid string, flags byte) *httptest.ResponseRecorder {
-	response := f.verify(issued, option, credential, private, origin, rpid, flags)
-	if response.Code != http.StatusOK {
-		return response
-	}
-	f.now = f.now.Add(signoffUndoHold)
-	return f.commit(issued, option)
 }
 
 func (f *signoffFixture) issueText(t *testing.T, text string) signoffIssued {
 	t.Helper()
-	response := signoffPOST(f.live, "signoff/challenge", signoffWire{Action: "answer", Item: "item", Text: text}, "localhost:1234", "http://localhost:1234", "write-token")
+	expect := f.displayedExpect()
+	response := signoffPOST(f.live, "signoff/challenge", signoffWire{Action: "answer", Item: "item", Text: text, Expect: expect}, "localhost:1234", "http://localhost:1234", "write-token")
 	if response.Code != http.StatusOK {
 		t.Fatalf("text challenge HTTP %d: %s", response.Code, response.Body.String())
 	}
@@ -159,31 +146,20 @@ func (f *signoffFixture) issueText(t *testing.T, text string) signoffIssued {
 	if err := json.NewDecoder(response.Body).Decode(&fields); err != nil {
 		t.Fatal(err)
 	}
-	return signoffIssued{Nonce: fields["nonce"], Challenge: fields["challenge"], CredentialID: fields["credential_id"], RPID: fields["rp_id"]}
-}
-
-func (f *signoffFixture) verifyText(issued signoffIssued, text string) *httptest.ResponseRecorder {
-	challenge, _ := base64.RawURLEncoding.DecodeString(issued.Challenge)
-	clientData, authData, signature := signoffAssertion(f.private, challenge, "http://localhost:1234", "localhost", 0x05)
-	wire := signoffWire{Action: "answer", Item: "item", Text: text, Nonce: issued.Nonce, CredentialID: f.key.CredentialID,
-		ClientData: clientData, Authenticator: authData, Signature: signature}
-	return signoffPOST(f.live, "signoff/verify", wire, "localhost:1234", "http://localhost:1234", "write-token")
+	return signoffIssued{Nonce: fields["nonce"], Challenge: fields["challenge"], CredentialID: fields["credential_id"], RPID: fields["rp_id"], Expect: expect}
 }
 
 func (f *signoffFixture) answerText(issued signoffIssued, text string) *httptest.ResponseRecorder {
-	response := f.verifyText(issued, text)
-	if response.Code != http.StatusOK {
-		return response
-	}
-	f.now = f.now.Add(signoffUndoHold)
-	wire := signoffWire{Action: "answer", Item: "item", Text: text, Nonce: issued.Nonce}
+	challenge, _ := base64.RawURLEncoding.DecodeString(issued.Challenge)
+	clientData, authData, signature := signoffAssertion(f.private, challenge, "http://localhost:1234", "localhost", 0x05)
+	wire := signoffWire{Action: "answer", Item: "item", Text: text, Expect: issued.Expect, Nonce: issued.Nonce, CredentialID: f.key.CredentialID,
+		ClientData: clientData, Authenticator: authData, Signature: signature}
 	return signoffPOST(f.live, "signoff/answer", wire, "localhost:1234", "http://localhost:1234", "write-token")
 }
 
 func TestSignoffFreeTextBindsExactBytes(t *testing.T) {
 	f := newSignoffFixture(t)
 	issued := f.issueText(t, "Ship it")
-	f.now = f.now.Add(15 * time.Second)
 	if response := f.answerText(issued, "Ship it"); response.Code != http.StatusOK || f.count() != 1 {
 		t.Fatalf("exact text HTTP %d submissions=%d", response.Code, f.count())
 	}
@@ -192,7 +168,6 @@ func TestSignoffFreeTextBindsExactBytes(t *testing.T) {
 	}
 	changed := newSignoffFixture(t)
 	issued = changed.issueText(t, "Ship it")
-	changed.now = changed.now.Add(15 * time.Second)
 	if response := changed.answerText(issued, "ship it"); response.Code != http.StatusForbidden || changed.count() != 0 {
 		t.Fatalf("changed text HTTP %d submissions=%d", response.Code, changed.count())
 	}
@@ -213,7 +188,6 @@ func TestSignoffAssertionFailureMatrixWritesNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newSignoffFixture(t)
 			issued := f.issue(t, "go")
-			f.now = f.now.Add(15 * time.Second)
 			if response := f.answer(issued, "go", f.key.CredentialID, f.private, tc.origin, tc.rpid, tc.flags); response.Code != http.StatusForbidden || f.count() != 0 {
 				t.Fatalf("HTTP %d submissions=%d", response.Code, f.count())
 			}
@@ -224,31 +198,42 @@ func TestSignoffAssertionFailureMatrixWritesNothing(t *testing.T) {
 func TestSignoffFailedVerificationConsumesChallenge(t *testing.T) {
 	f := newSignoffFixture(t)
 	issued := f.issue(t, "go")
-	f.now = f.now.Add(15 * time.Second)
 	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://attacker.test", "localhost", 0x05); response.Code != http.StatusForbidden || f.count() != 0 {
 		t.Fatalf("bad assertion HTTP %d submissions=%d", response.Code, f.count())
 	}
-	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "already used") || f.count() != 0 {
+	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code == http.StatusOK || !strings.Contains(response.Body.String(), "already used") || f.count() != 0 {
 		t.Fatalf("consumed retry HTTP %d body=%q submissions=%d", response.Code, response.Body.String(), f.count())
 	}
 }
 
-func TestSignoffHoldExpiryReplayAndConcurrentConsume(t *testing.T) {
+// Bead agent-message-queue-e4lw.1: one signed POST delivers at once. A repeat of
+// its nonce delivers nothing and does not claim that the answer was not sent.
+func TestSignoffAnswerDeliversAtOnceAndOnlyOnce(t *testing.T) {
 	f := newSignoffFixture(t)
 	issued := f.issue(t, "go")
-	if response := f.verify(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK {
-		t.Fatalf("verify HTTP %d body=%q", response.Code, response.Body.String())
+	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK || f.count() != 1 {
+		t.Fatalf("signed answer HTTP %d body=%q submissions=%d", response.Code, response.Body.String(), f.count())
 	}
-	f.now = f.now.Add(14900 * time.Millisecond)
-	if response := f.commit(issued, "go"); response.Code != http.StatusForbidden || f.count() != 0 {
-		t.Fatalf("early answer HTTP %d submissions=%d", response.Code, f.count())
+	// Dispatch must not start a minute after the signature: the lock wait can last longer.
+	if q := f.submissions[0]; q.CheckSignoffDeadline(f.now.Add(59*time.Second)) != nil || q.CheckSignoffDeadline(f.now.Add(60*time.Second)) == nil {
+		t.Fatal("dispatch lost the signature's deadline")
 	}
-	f.now = f.now.Add(100 * time.Millisecond)
-	if response := f.commit(issued, "go"); response.Code != http.StatusOK || f.count() != 1 {
-		t.Fatalf("answer at hold boundary HTTP %d submissions=%d", response.Code, f.count())
+	// Verification time must not extend the one-minute challenge lifetime.
+	delayed := newSignoffFixture(t)
+	issuedAt := delayed.now
+	delayedIssued := delayed.issue(t, "go")
+	delayed.now = delayed.now.Add(59 * time.Second)
+	if response := delayed.answer(delayedIssued, "go", delayed.key.CredentialID, delayed.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK || delayed.count() != 1 {
+		t.Fatalf("delayed signed answer HTTP %d submissions=%d", response.Code, delayed.count())
 	}
-	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusForbidden || f.count() != 1 {
-		t.Fatalf("replay HTTP %d submissions=%d", response.Code, f.count())
+	if q := delayed.submissions[0]; q.CheckSignoffDeadline(issuedAt.Add(59*time.Second)) != nil || q.CheckSignoffDeadline(issuedAt.Add(60*time.Second)) == nil {
+		t.Fatal("verification reset the challenge deadline")
+	}
+
+	// The delivered answer closes the question.
+	f.live.model.Inbox.Items = nil
+	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusBadGateway || !strings.Contains(response.Body.String(), "already used") || f.count() != 1 {
+		t.Fatalf("replay HTTP %d body=%q submissions=%d", response.Code, response.Body.String(), f.count())
 	}
 
 	expired := newSignoffFixture(t)
@@ -260,97 +245,49 @@ func TestSignoffHoldExpiryReplayAndConcurrentConsume(t *testing.T) {
 
 	concurrent := newSignoffFixture(t)
 	issued = concurrent.issue(t, "go")
-	if response := concurrent.verify(issued, "go", concurrent.key.CredentialID, concurrent.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK {
-		t.Fatalf("concurrent verify HTTP %d", response.Code)
-	}
-	concurrent.now = concurrent.now.Add(15 * time.Second)
 	start := make(chan struct{})
 	responses := make(chan int, 2)
 	for range 2 {
 		go func() {
 			<-start
-			responses <- concurrent.commit(issued, "go").Code
+			responses <- concurrent.answer(issued, "go", concurrent.key.CredentialID, concurrent.private, "http://localhost:1234", "localhost", 0x05).Code
 		}()
 	}
 	close(start)
-	ok, refused := 0, 0
-	for range 2 {
-		switch <-responses {
-		case http.StatusOK:
-			ok++
-		case http.StatusForbidden:
-			refused++
-		}
-	}
-	if ok != 1 || refused != 1 || concurrent.count() != 1 {
-		t.Fatalf("concurrent answers: ok=%d refused=%d submissions=%d", ok, refused, concurrent.count())
+	first, second := <-responses, <-responses
+	if first+second != http.StatusOK+http.StatusBadGateway || concurrent.count() != 1 {
+		t.Fatalf("concurrent answers: HTTP %d and %d submissions=%d", first, second, concurrent.count())
 	}
 }
 
-func TestSignoffDelayedConfirmationGetsFullServerHold(t *testing.T) {
+// Bead agent-message-queue-e4lw.1: a page that closed after the signature lost the answer.
+func TestSignoffAnswerSurvivesClosedPage(t *testing.T) {
 	f := newSignoffFixture(t)
 	issued := f.issue(t, "go")
-	// Maintainer #2549: a slow authenticator gets a full post-verification hold.
-	f.now = f.now.Add(50 * time.Second)
-	if response := f.verify(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK {
-		t.Fatalf("delayed verify HTTP %d body=%q", response.Code, response.Body.String())
+	challenge, _ := base64.RawURLEncoding.DecodeString(issued.Challenge)
+	clientData, authData, signature := signoffAssertion(f.private, challenge, "http://localhost:1234", "localhost", 0x05)
+	closed, closePage := context.WithCancel(t.Context())
+	closePage()
+	req := httptest.NewRequestWithContext(closed, http.MethodPost, "http://localhost:1234/token/signoff/answer", bytes.NewReader(signoffBody(signoffWire{
+		Action: "answer", Item: "item", Option: "go", Expect: issued.Expect, Nonce: issued.Nonce, CredentialID: f.key.CredentialID,
+		ClientData: clientData, Authenticator: authData, Signature: signature})))
+	req.Header.Set("Origin", "http://localhost:1234")
+	req.Header.Set("X-AMQ-Write-Token", "write-token")
+	var dispatchErr error
+	f.live.Submit = func(ctx context.Context, _ AnswerRequest) AnswerResult {
+		dispatchErr = ctx.Err()
+		return AnswerResult{ID: "receipt", OK: true}
 	}
-	f.now = f.now.Add(14900 * time.Millisecond)
-	if response := f.commit(issued, "go"); response.Code != http.StatusForbidden || f.count() != 0 {
-		t.Fatalf("delayed early answer HTTP %d submissions=%d", response.Code, f.count())
-	}
-	f.now = f.now.Add(100 * time.Millisecond)
-	if response := f.commit(issued, "go"); response.Code != http.StatusOK || f.count() != 1 {
-		t.Fatalf("delayed answer at boundary HTTP %d submissions=%d", response.Code, f.count())
-	}
-	// Maintainer #2549 12:07 UTC: final dispatch carries the verified deadline.
-	q := f.submissions[0]
-	if q.CheckSignoffDeadline(time.Date(2026, 12, 15, 1, 1, 49, 0, time.UTC)) != nil || q.CheckSignoffDeadline(time.Date(2026, 12, 15, 1, 1, 50, 0, time.UTC)) == nil {
-		t.Fatal("final dispatch lost the verified deadline")
-	}
-}
-
-func TestSignoffVerifiedChallengeExpires(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		age  time.Duration
-	}{{name: "after verified lifetime", age: 61 * time.Second}} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newSignoffFixture(t)
-			issued := f.issue(t, "go")
-			if response := f.verify(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK {
-				t.Fatalf("verify HTTP %d", response.Code)
-			}
-			f.now = f.now.Add(tc.age)
-			if response := f.commit(issued, "go"); response.Code != http.StatusForbidden || f.count() != 0 {
-				t.Fatalf("expired verified answer HTTP %d submissions=%d", response.Code, f.count())
-			}
-		})
-	}
-}
-
-func TestSignoffCancelMakesVerifiedChallengeUnusable(t *testing.T) {
-	f := newSignoffFixture(t)
-	issued := f.issue(t, "go")
-	if response := f.verify(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK {
-		t.Fatalf("verify HTTP %d", response.Code)
-	}
-	if response := signoffPOST(f.live, "signoff/cancel", signoffWire{Action: "answer", Item: "item", Option: "go", Nonce: issued.Nonce}, "localhost:1234", "http://localhost:1234", "write-token"); response.Code != http.StatusOK {
-		t.Fatalf("cancel HTTP %d body=%q", response.Code, response.Body.String())
-	}
-	f.now = f.now.Add(30 * time.Second)
-	if response := f.commit(issued, "go"); response.Code != http.StatusForbidden || f.count() != 0 {
-		t.Fatalf("answer after Undo HTTP %d submissions=%d", response.Code, f.count())
+	response := httptest.NewRecorder()
+	f.live.handleSignoffAnswer(response, req, "localhost:1234")
+	if response.Code != http.StatusOK || dispatchErr != nil {
+		t.Fatalf("closed page HTTP %d dispatch context: %v", response.Code, dispatchErr)
 	}
 }
 
 func TestSignoffFinalDispatchRechecksKey(t *testing.T) {
 	f := newSignoffFixture(t)
 	issued := f.issue(t, "go")
-	if response := f.verify(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK {
-		t.Fatalf("verify HTTP %d", response.Code)
-	}
-	f.now = f.now.Add(signoffUndoHold)
 	reads := 0
 	f.live.SetSignoffKey(&f.key, func(context.Context) *passkey.Key {
 		reads++
@@ -359,7 +296,7 @@ func TestSignoffFinalDispatchRechecksKey(t *testing.T) {
 		}
 		return nil
 	})
-	if response := f.commit(issued, "go"); response.Code != http.StatusForbidden || f.count() != 0 {
+	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusForbidden || f.count() != 0 {
 		t.Fatalf("revoked final dispatch HTTP %d submissions=%d", response.Code, f.count())
 	}
 }
@@ -367,10 +304,6 @@ func TestSignoffFinalDispatchRechecksKey(t *testing.T) {
 func TestSignoffFinalRouteRequiresAuthority(t *testing.T) {
 	f := newSignoffFixture(t)
 	issued := f.issue(t, "go")
-	if response := f.verify(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK {
-		t.Fatalf("verify HTTP %d", response.Code)
-	}
-	f.now = f.now.Add(signoffUndoHold)
 	for _, tc := range []struct {
 		name   string
 		origin string
@@ -380,12 +313,12 @@ func TestSignoffFinalRouteRequiresAuthority(t *testing.T) {
 		{name: "wrong token", origin: "http://localhost:1234", token: "wrong-token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if response := signoffPOST(f.live, "signoff/answer", signoffWire{Action: "answer", Item: "item", Option: "go", Nonce: issued.Nonce}, "localhost:1234", tc.origin, tc.token); response.Code != http.StatusForbidden || f.count() != 0 {
+			if response := signoffPOST(f.live, "signoff/answer", signoffWire{Action: "answer", Item: "item", Option: "go", Nonce: issued.Nonce, CredentialID: f.key.CredentialID}, "localhost:1234", tc.origin, tc.token); response.Code != http.StatusForbidden || f.count() != 0 {
 				t.Fatalf("HTTP %d submissions=%d", response.Code, f.count())
 			}
 		})
 	}
-	if response := f.commit(issued, "go"); response.Code != http.StatusOK || f.count() != 1 {
+	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK || f.count() != 1 {
 		t.Fatalf("correct authority HTTP %d submissions=%d", response.Code, f.count())
 	}
 }
@@ -393,7 +326,6 @@ func TestSignoffFinalRouteRequiresAuthority(t *testing.T) {
 func TestSignoffChangedDigestAndCredentialWriteNothing(t *testing.T) {
 	f := newSignoffFixture(t)
 	issued := f.issue(t, "go")
-	f.now = f.now.Add(15 * time.Second)
 	if response := f.answer(issued, "stop", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusForbidden || f.count() != 0 {
 		t.Fatalf("changed digest HTTP %d submissions=%d", response.Code, f.count())
 	}
@@ -409,7 +341,6 @@ func TestSignoffChangedDigestAndCredentialWriteNothing(t *testing.T) {
 	other.key.SPKI = base64.RawURLEncoding.EncodeToString(otherDER)
 	other.live.SetSignoffKey(&f.key, func(context.Context) *passkey.Key { return &f.key })
 	issued = other.issue(t, "go")
-	other.now = other.now.Add(15 * time.Second)
 	if response := other.answer(issued, "go", other.key.CredentialID, other.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusForbidden || other.count() != 0 {
 		t.Fatalf("different credential HTTP %d submissions=%d", response.Code, other.count())
 	}
@@ -417,16 +348,24 @@ func TestSignoffChangedDigestAndCredentialWriteNothing(t *testing.T) {
 	changed := newSignoffFixture(t)
 	issued = changed.issue(t, "go")
 	changed.live.model.Inbox.Items[0].Options[1].Label = "wait"
-	changed.now = changed.now.Add(15 * time.Second)
-	if response := changed.answer(issued, "go", changed.key.CredentialID, changed.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusForbidden || changed.count() != 0 {
+	if response := changed.answer(issued, "go", changed.key.CredentialID, changed.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusConflict || changed.count() != 0 {
 		t.Fatalf("changed options HTTP %d submissions=%d", response.Code, changed.count())
+	}
+
+	// PR 3063 review finding: a question answered elsewhere during the prompt
+	// must read as closed, or the page offers a command that answers it twice.
+	closed := newSignoffFixture(t)
+	issued = closed.issue(t, "go")
+	closed.live.model.Inbox.Items = nil
+	if response := closed.answer(issued, "go", closed.key.CredentialID, closed.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"outcome":"closed"`) || closed.count() != 0 {
+		t.Fatalf("closed question HTTP %d body=%q submissions=%d", response.Code, response.Body.String(), closed.count())
 	}
 }
 
 func TestSignoffRouteUsesExactLocalhost(t *testing.T) {
 	f := newSignoffFixture(t)
 	handler := f.live.Handler("token", "localhost:1234")
-	raw := signoffBody(signoffWire{Action: "answer", Item: "item", Option: "go"})
+	raw := signoffBody(signoffWire{Action: "answer", Item: "item", Option: "go", Expect: f.displayedExpect()})
 	req := httptest.NewRequest(http.MethodPost, "http://localhost:1234/token/signoff/challenge", bytes.NewReader(raw))
 	req.Host = "localhost:1234"
 	req.Header.Set("Origin", "http://localhost:1234")
@@ -516,7 +455,7 @@ func TestSignoffBoundsAndAuthority(t *testing.T) {
 	for range signoffMaxLive {
 		_ = f.issue(t, "go")
 	}
-	if response := signoffPOST(f.live, "signoff/challenge", signoffWire{Action: "answer", Item: "item", Option: "go"}, "localhost:1234", "http://localhost:1234", "write-token"); response.Code != http.StatusTooManyRequests || len(f.live.signoff.entries) != signoffMaxLive {
+	if response := signoffPOST(f.live, "signoff/challenge", signoffWire{Action: "answer", Item: "item", Option: "go", Expect: f.displayedExpect()}, "localhost:1234", "http://localhost:1234", "write-token"); response.Code != http.StatusTooManyRequests || len(f.live.signoff.entries) != signoffMaxLive {
 		t.Fatalf("full map HTTP %d entries=%d", response.Code, len(f.live.signoff.entries))
 	}
 	f.now = f.now.Add(signoffLifetime)
@@ -545,7 +484,6 @@ func TestOneWayAnswerDigestLeavesSharedItemsUnchanged(t *testing.T) {
 func TestSignoffRefusesRemovedOrReplacedKey(t *testing.T) {
 	f := newSignoffFixture(t)
 	issued := f.issue(t, "go")
-	f.now = f.now.Add(15 * time.Second)
 	f.live.SetSignoffKey(&f.key, func(context.Context) *passkey.Key { return nil })
 	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusForbidden || f.count() != 0 {
 		t.Fatalf("removed key: HTTP %d submissions=%d", response.Code, f.count())
@@ -561,13 +499,12 @@ func TestSignoffRefusesRemovedOrReplacedKey(t *testing.T) {
 func TestSignoffAssertionCoversTheActionDigest(t *testing.T) {
 	f := newSignoffFixture(t)
 	issued := f.issue(t, "go")
-	f.now = f.now.Add(15 * time.Second)
 	// Same nonce, item and option; only the action digest differs.
 	other := SignoffChallenge("item", "go", strings.Repeat("0", 64), issued.Nonce)
 	clientData, authData, signature := signoffAssertion(f.private, other, "http://localhost:1234", "localhost", 0x05)
-	wire := signoffWire{Action: "answer", Item: "item", Option: "go", Nonce: issued.Nonce, CredentialID: f.key.CredentialID,
+	wire := signoffWire{Action: "answer", Item: "item", Option: "go", Expect: issued.Expect, Nonce: issued.Nonce, CredentialID: f.key.CredentialID,
 		ClientData: clientData, Authenticator: authData, Signature: signature}
-	if response := signoffPOST(f.live, "signoff/verify", wire, "localhost:1234", "http://localhost:1234", "write-token"); response.Code != http.StatusForbidden || f.count() != 0 {
+	if response := signoffPOST(f.live, "signoff/answer", wire, "localhost:1234", "http://localhost:1234", "write-token"); response.Code != http.StatusForbidden || f.count() != 0 {
 		t.Fatalf("assertion for another digest: HTTP %d submissions=%d", response.Code, f.count())
 	}
 }
@@ -576,7 +513,6 @@ func TestSignoffFreeTextUsesTheAnswerLimit(t *testing.T) {
 	f := newSignoffFixture(t)
 	text := strings.Repeat("a", answerTextMaxBytes-400)
 	issued := f.issueText(t, text)
-	f.now = f.now.Add(15 * time.Second)
 	if response := f.answerText(issued, text); response.Code != http.StatusOK || f.count() != 1 {
 		t.Fatalf("text under the page limit: HTTP %d body=%q submissions=%d", response.Code, response.Body.String(), f.count())
 	}

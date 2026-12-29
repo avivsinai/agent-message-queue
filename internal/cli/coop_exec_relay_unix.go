@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/terminalrelay"
 )
 
@@ -153,6 +154,7 @@ type osc7501Sink struct {
 	holds   map[string]string
 	written []byte
 	logged  map[string]bool
+	host    *launch.HolderIdentity // this relay: the wake ends a killed relay's marker
 }
 
 func newOSC7501Sink(root, handle string, h osc7501Harness, log io.Writer) (*osc7501Sink, error) {
@@ -161,6 +163,9 @@ func newOSC7501Sink(root, handle string, h osc7501Harness, log io.Writer) (*osc7
 		return nil, err
 	}
 	sink := &osc7501Sink{harness: h, agentDir: agentDir, log: log, holds: map[string]string{}, logged: map[string]bool{}}
+	if self, err := launch.HolderOf(os.Getpid()); err == nil {
+		sink.host = &self
+	}
 	// A marker left by an earlier relay of this seat (a crash) would hold
 	// this session; this launch owns the agent's wake, so no other relay of
 	// it runs. Any other marker stays.
@@ -231,7 +236,7 @@ func (s *osc7501Sink) onState(state, kind, id string) {
 func (s *osc7501Sink) write(kind string) {
 	raw, err := json.Marshal(wakeDialogMarker{
 		Schema: 1, Event: osc7501DialogEvent, Harness: s.harness.name, Kind: kind,
-		OpenedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		OpenedAt: time.Now().UTC().Format(time.RFC3339Nano), Host: s.host,
 	})
 	if err != nil {
 		return

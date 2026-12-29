@@ -377,7 +377,7 @@ func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []st
 	}
 	facts, _ := harness.ForExecutable(binaryPath)
 	if facts.Name == harness.Agy {
-		if err := removeHarnessDialogMarker(root, handle, harness.Agy); err != nil {
+		if err := removeHarnessDialogMarker(root, handle, harness.Agy, ""); err != nil {
 			return err
 		}
 	}
@@ -398,8 +398,9 @@ func startupBypassMayShowScreen(binaryPath string, args []string) bool {
 }
 
 // removeHarnessDialogMarker removes the agent's marker when the harness
-// name wrote it, under the marker lock.
-func removeHarnessDialogMarker(root, handle, name string) error {
+// name wrote it, and with event set only a marker opened at that event,
+// under the marker lock.
+func removeHarnessDialogMarker(root, handle, name, event string) error {
 	agentDir, err := openExistingWakeAgentDir(root, handle)
 	if err != nil {
 		return err
@@ -408,7 +409,7 @@ func removeHarnessDialogMarker(root, handle, name string) error {
 	return agentDir.withFD(func(dirfd int) error {
 		return removeWakeDialogMarkerIf(dirfd, agentDir, func(current []byte) bool {
 			var marker wakeDialogMarker
-			return json.Unmarshal(current, &marker) == nil && marker.Harness == name
+			return json.Unmarshal(current, &marker) == nil && marker.Harness == name && (event == "" || marker.Event == event)
 		})
 	})
 }
@@ -895,6 +896,39 @@ func codexResumeOrFork(args []string) (at int, known bool) {
 func codexResumeOrForkAt(args []string) int {
 	at, _ := codexResumeOrFork(args)
 	return at
+}
+
+// codexForkOptionsUnread reports a fork with an option after fork that AMQ
+// cannot read. Such an option, like an attached -C or -p, or an option AMQ
+// does not know such as --worktree, may change where Codex opens, so no
+// probe can answer for the launch. The fork options AMQ reads are its
+// --last and --all (codex fork --help at codex-cli 0.179, which has no
+// --include-non-interactive), the options Codex takes before a subcommand,
+// -i/--image with its files, and the attached values of -c, -m, -a, -s and
+// -i. After "--" comes the prompt.
+func codexForkOptionsUnread(args []string) bool {
+	at := codexResumeOrForkAt(args)
+	if at < 0 || args[at] != "fork" {
+		return false
+	}
+	for i := at + 1; i < len(args) && args[i] != "--"; i++ {
+		flag, _, inline := strings.Cut(args[i], "=")
+		switch {
+		case !strings.HasPrefix(args[i], "-"), args[i] == "--last", args[i] == "--all":
+		case flag == "-i" || flag == "--image":
+			// Takes files only; the words after it do not start with "-".
+		case len(args[i]) > 2 && strings.IndexByte("cmasi", args[i][1]) >= 0:
+			// An attached value of -c, -m, -a, -s or -i.
+		case codexFlagOptions[flag] || codexEmbeddedFlags[flag]:
+		case codexValueOptions[flag] && (inline || i+1 < len(args)):
+			if !inline {
+				i++
+			}
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // codexTerminalDumbIn reports whether Codex reads the terminal of the

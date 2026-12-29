@@ -126,10 +126,6 @@ func submitDialogAnswer(ctx context.Context, store board.Store, env board.Env, s
 			result.MarkForbidden()
 			return refuse("passkey verification expired; answer again")
 		}
-		if err := q.CheckSignoffDeadline(now); err != nil {
-			result.MarkForbidden()
-			return refuse(err.Error())
-		}
 		_, _, _, credential, _ := proof.Values()
 		fresh, err := bindDialogSignoff(model, q, credential, open)
 		if err != nil {
@@ -146,7 +142,22 @@ func submitDialogAnswer(ctx context.Context, store board.Store, env board.Env, s
 			return refuse(err.Error())
 		}
 		defer func() { _ = handle.close() }()
-		auth, err := handle.store.RecordBoardApproval(fresh.RequestID, fresh.ToolCallID, proof, now)
+		commitNow := env.Now()
+		if err := q.CheckSignoffDeadline(commitNow); err != nil {
+			result.MarkForbidden()
+			return refuse(err.Error())
+		}
+		auth, err := handle.store.RecordBoardApproval(fresh.RequestID, fresh.ToolCallID, proof, commitNow, func() (time.Time, error) {
+			now := env.Now()
+			if err := q.CheckSignoffDeadline(now); err != nil {
+				return time.Time{}, err
+			}
+			return now, nil
+		})
+		if errors.Is(err, board.ErrSignoffDeadline) {
+			result.MarkForbidden()
+			return refuse(board.ErrSignoffDeadline.Error())
+		}
 		if errors.Is(err, actiongate.ErrBoardDecisionConflict) {
 			return refuse("the dialog changed or was already answered; refresh the board")
 		}

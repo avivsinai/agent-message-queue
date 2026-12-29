@@ -309,9 +309,9 @@ than 10 minutes, dated in the future, unreadable, or behind an agent
 directory that is no longer canonical) holds input only while the AMQ dialog hook of the harness that
 wrote it is installed: Claude Code, Codex (trusted) or Cursor. A Claude
 Code hook marker names no harness; a marker that cannot be read falls back
-to the wake's `--harness`. The wake cannot see the agy or Grok relay or the
-pi extension, so an agy, Grok or pi marker holds only while it proves an open
-prompt or turn. Otherwise the wake reads the marker as closed and rings, so no
+to the wake's `--harness`. No dialog hook is installed for agy, Grok or
+pi, so an agy, Grok or pi marker holds only while it proves an open prompt
+or turn. Otherwise the wake reads the marker as closed and rings, so no
 non-Startup hold outlasts 10 minutes without an installed hook. A plain agy launch, which
 runs no relay, removes an agy marker an earlier relay left. An open marker
 holds as described below. The wake checks the hook without starting a
@@ -514,9 +514,15 @@ parked cohort may receive one final full reminder at its first 15-minute
 bound, also after the stale interval and inside the lifetime cap, before it
 waits for new mail. An agent in a long turn takes each line as one more
 message. If input is read before that Enter, the wake drops the key; the
-stale interval never releases it. An unread cohort retries with the full
+stale interval never releases it, and the next try follows the normal retry
+steps, not the time that read turns stale. An unread cohort retries with the full
 doorbell once input is stale. After later input, the wake types nothing, emits its usual
-out-of-band notice and retries on the existing schedule. When input remains
+out-of-band notice and retries on the existing schedule. While the cohort is
+still retrying, the next try comes when that input turns stale if that is
+sooner, but at least 5 seconds after the try before; a parked cohort keeps its
+schedule. The guard cannot tell keys from other reads, such as the focus
+report a terminal sends on a tab or window switch, so such a read holds the
+doorbell for the release time. When input remains
 unknown past the release time, it sends the full doorbell; a draft left
 untouched that long can be typed into and submitted. Set `amq wake config
 --input-stale-for 0` to keep holding while input is unknown. With the guard
@@ -658,7 +664,10 @@ event as missing only when that release supports it.
   pi, `amq coop exec`) keep the single file `.wake.dialog`. When a Claude
   Code dialog opens over that file, the file becomes the entry
   `legacy.json` in one atomic exchange, so the path is never absent, and
-  it keeps the single-file rules below. A marker the Claude Code dialog hook
+  it keeps the single-file rules below. A Claude Code hook does not remove a
+  single file that Codex, agy or pi wrote, except by a close with empty
+  input or when it is a Codex approval marker that records no host. A
+  marker the Claude Code dialog hook
   wrote closes by the rules above whether it is an entry or a single file.
   The directory goes with its last entry. The receiver exits 0 once its
   arguments parse and prints nothing, so it never decides a tool call or a
@@ -962,6 +971,38 @@ and enabled, the guard is off and the seat gets the plain doorbell.
   `SessionEnd`. A tool call's `PostToolUse` does not: Codex gives a prompt
   no call token, and a parallel call that Codex allowed without asking can
   finish with the same tool and input as the call whose prompt still shows.
+  Each event closes only a marker of its own `session_id`. Subagents carry
+  the root thread's `session_id`, so the main thread's `Stop` also closes a
+  subagent's approval. A `SessionStart` from `startup` or `resume` closes the
+  marker of any session, so a new Codex in the seat ends an approval that a
+  crashed one left open. A second Codex started with the seat's `AM_ROOT`
+  and `AM_ME` therefore also closes an open approval of the first one. A
+  `clear` reaches the hook and closes only its own session's marker.
+  `compact` and `fork` do not reach it. Codex runs no `Stop` hook for a turn
+  that ends in an error. After such a turn, the next prompt of the same
+  session closes the marker. After `/clear`, the `SessionEnd` of the old
+  session closes it when Codex unloads that thread, about one minute later
+  by default (`thread_unload_delay_secs`). With empty
+  input, `amq wake dialog --harness codex close` closes an approval marker
+  of any session, and `amq wake dialog close` also closes a Startup marker.
+  The approval marker records its host, the Codex process that ran the
+  hook: Codex starts each hook as `$SHELL -c`, so the host is the parent of
+  the hook's shell. While the doorbell is held, the wake removes the marker
+  once that process is gone, so an approval that a crashed Codex left open
+  ends even when the seat next runs another harness. A marker that records
+  no host, as when the hook cannot read its process chain, closes by any
+  `Stop`, prompt or session event of any session, and by a Claude Code or
+  Cursor hook too. A seat on the Codex daemon has the daemon as its host, so its marker
+  ends when the daemon exits. A launch of another harness that owns the
+  seat's wake, through `amq coop exec` or `amq launch`, removes a Codex
+  approval marker. An approval that the daemon opens after that launch
+  holds the doorbell until the daemon exits, the same Codex session has its
+  next event, or a hand release. A Codex launch, also under a name from
+  `~/.amq/harnesses.json`, keeps the marker, because a resume can show the
+  same prompt again. So does a launch of a program that AMQ does not know,
+  which may run Codex. To
+  release it sooner, run `amq wake dialog close </dev/null` with the seat's
+  `AM_ROOT` and `AM_ME`.
   A doorbell due mid-turn after an approval waits for the turn's end.
   `Interrupt` and `SessionEnd` have a 1 second timeout, the rest 5 seconds.
 - **Identity.** Codex hooks run in the Codex process environment under the
@@ -1067,7 +1108,9 @@ and gets the plain doorbell.
   repeated `blocked` report of the same prompt changes only its file time,
   so its age is the time since agy last reported.
 - **Close.** `done` and `idle` close it, and so does agy's exit. Esc reports
-  `idle`. The doorbell rings once, within 2 seconds of the close. A held
+  `idle`. The marker records the relay process (`amq coop exec`) as its
+  host, so the wake removes a marker that a killed relay left once that
+  process is gone. A Claude Code hook does not remove it. The doorbell rings once, within 2 seconds of the close. A held
   attempt is not an attempt, so the turn spends no budget. A turn hold is
   quiet: it shows no desktop notice and no terminal attention, and the
   `.wake.log` hold line says the harness is busy. A permission or sign-in
@@ -1112,7 +1155,9 @@ whether Grok will report.
   or of its parent. Grok's own `idle`, `done`, `error` or `clear` (no
   `id`) closes all records: its turn ended, also for a subagent whose record
   Grok never closed. So does Grok's exit. The marker stays while any record holds. The
-  doorbell rings within 2 seconds of the last close.
+  marker records the relay process (`amq coop exec`) as its host, so the
+  wake removes a marker that a killed relay left once that process is gone.
+  The doorbell rings within 2 seconds of the last close.
 - **Not covered.** Another `blocked` kind changes nothing and is logged
   once. A marker Grok has not renewed for 10 minutes reads as closed, also
   while the prompt is still open: the doorbell can then answer it. A
@@ -1127,9 +1172,7 @@ whether Grok will report.
   of the closed one. A subagent prompt still open after Grok's own turn
   ended would get the doorbell. Output Grok
   shows as it is, such as a file's raw bytes, can carry a false status. A
-  managed launch and `amq coop exec --no-wake` run no relay, and such a
-  launch does not remove a marker a crashed relay left: it reads as closed
-  after 10 minutes, and the next relayed launch removes it.
+  managed launch and `amq coop exec --no-wake` run no relay.
 
 ## pi bridge doorbell
 

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
 // codex-lead was at its plan limit holding two reviews. Its lead needs their
@@ -74,5 +76,18 @@ func TestCheckSeatAtLimitWithoutCardsListsOpenWork(t *testing.T) {
 	problems, err := Check(m, DefaultConfig(), now)
 	if err != nil || len(problems) != 1 || problems[0].Kind != ProblemSeatAtLimit || problems[0].Text != "s1/reviewer is at its plan limit and owes 1 open request(s)" {
 		t.Fatalf("problems=%+v err=%v", problems, err)
+	}
+}
+
+// Seen live: the lead got the limit notice but had to read the seat's terminal
+// to learn when it could continue.
+func TestSeatAtLimitNoticeGivesTheKnownReset(t *testing.T) {
+	now := time.Date(2026, time.December, 28, 17, 40, 0, 0, time.UTC)
+	resets := now.Add(4 * time.Hour)
+	m := Model{PublishedAt: now, GeneratedAt: now, Stations: []Station{{Session: "s1", Handle: "builder", State: StationLimit, Now: []string{"one"}, Limit: &usage.Limit{Kind: "reached", ResetsAt: &resets}}}}
+	problems, err := Check(m, DefaultConfig(), now)
+	want := "s1/builder is at its plan limit (resets " + resets.Local().Format("15:04") + ") and owns 1 current card(s), first: one"
+	if err != nil || len(problems) != 1 || problems[0].Text != want {
+		t.Fatalf("problems=%+v err=%v, want %q", problems, err, want)
 	}
 }
