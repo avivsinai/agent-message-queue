@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -34,6 +35,9 @@ func (p openCodeCheckProbe) Output(_ context.Context, name string, args ...strin
 	if p.response != "" {
 		return []byte(p.response), nil
 	}
+	if slices.Equal(args, []string{"--version"}) {
+		return []byte("amq-acp 0.313.0\n"), nil
+	}
 	out, _ := json.Marshal(map[string]any{
 		"protocol_version": 1,
 		"agent_info":       map[string]string{"name": "OpenCode", "version": "2.6.7"},
@@ -42,22 +46,23 @@ func (p openCodeCheckProbe) Output(_ context.Context, name string, args ...strin
 	return out, nil
 }
 
-func TestNormalizeOpenCodeCommand(t *testing.T) {
-	cases := []struct {
-		in   []string
-		want []string
-	}{
-		{nil, []string{"opencode", "acp"}},
-		{[]string{"opencode"}, []string{"opencode", "acp"}},
-		{[]string{"opencode", "acp"}, []string{"opencode", "acp"}},
-		{[]string{"fury-opencode"}, []string{"fury-opencode", "acp"}},
-		{[]string{"fury-agent", "opencode"}, []string{"fury-agent", "opencode", "acp"}},
-		{[]string{"fury-agent", "opencode", "acp"}, []string{"fury-agent", "opencode", "acp"}},
-		{[]string{"/opt/bin/fury-opencode", "acp", "--log-level", "info"}, []string{"/opt/bin/fury-opencode", "acp", "--log-level", "info"}},
+func TestOpenCodeCommandValidation(t *testing.T) {
+	if got := DefaultOpenCodeCommand(); !slices.Equal(got, []string{"opencode", "acp"}) {
+		t.Fatalf("default command = %q", got)
 	}
-	for _, tc := range cases {
-		if got := NormalizeOpenCodeCommand(tc.in); !slices.Equal(got, tc.want) {
-			t.Fatalf("NormalizeOpenCodeCommand(%q) = %q; want %q", tc.in, got, tc.want)
+	for _, command := range [][]string{
+		nil,
+		{"opencode"},
+		{"wrapper", "--profile", "acp", "opencode"},
+		{"opencode", "acp", "--verbose"},
+	} {
+		if err := validateOpenCodeCommand(command); err == nil || !strings.Contains(err.Error(), "missing the acp subcommand") {
+			t.Fatalf("validateOpenCodeCommand(%q) = %v; want missing acp refusal", command, err)
+		}
+	}
+	for _, command := range [][]string{{"opencode", "acp"}, {"wrapper", "--profile", "other", "opencode", "acp"}} {
+		if err := validateOpenCodeCommand(command); err != nil {
+			t.Fatalf("validateOpenCodeCommand(%q): %v", command, err)
 		}
 	}
 }
@@ -74,11 +79,11 @@ func TestLaunchPlansOpenCodeSeatAsACPHostWithWakeDisabled(t *testing.T) {
 	req.Config.Agents = []ProjectAgentConfig{{
 		Handle:       "coder",
 		Adapter:      OpenCodeProvider,
-		Command:      []string{opencodeBin},
+		Command:      []string{opencodeBin, "acp"},
 		ResumePolicy: ResumeFresh,
 	}}
 	var ran [][]string
-	adapter := NewOpenCodeAdapter(filepath.Join(bin, "amq"), opencodeBin)
+	adapter := NewOpenCodeAdapter(filepath.Join(bin, "amq"), opencodeBin, "acp")
 	adapter.probe = openCodeCheckProbe{ran: &ran}
 	req.Adapters = map[string]HarnessAdapter{OpenCodeProvider: adapter}
 	req.AMQPath = filepath.Join(bin, "amq")
@@ -102,8 +107,8 @@ func TestLaunchPlansOpenCodeSeatAsACPHostWithWakeDisabled(t *testing.T) {
 	if plan.AdapterMode != AdapterModeUnsupported || plan.Execution == nil || plan.Execution.WakeMode != "disabled" || plan.Execution.AuditReason != acpNoWakeReason {
 		t.Fatalf("plan=%#v execution=%#v", plan, plan.Execution)
 	}
-	if len(ran) == 0 || !slices.Equal(ran[0], []string{filepath.Join(resolvedBin, "amq-acp"), "host", "--check", "--", filepath.Join(resolvedBin, "opencode"), "acp"}) {
-		t.Fatalf("probe calls=%q; want --check matching planned invocation", ran)
+	if len(ran) != 1 || !slices.Equal(ran[0], []string{filepath.Join(resolvedBin, "amq-acp"), "--version"}) {
+		t.Fatalf("probe calls=%q; want only amq-acp --version before trust", ran)
 	}
 
 	ticket, err := LoadExecutionTicket(req.Root, "coder")
@@ -145,10 +150,14 @@ func TestOpenCodeWrapperOnlyExecutableDetectionAndLaunchAgree(t *testing.T) {
 		},
 	}
 
-	// Standalone detection (as in setup) succeeds through the wrapper alone.
+	// Detection resolves the wrapper without requiring or executing a standalone
+	// opencode binary. The companion is validated before its version probe.
+	if err := adapter.prepareCompanion(t.TempDir(), filepath.Join(bin, "amq")); err != nil {
+		t.Fatal(err)
+	}
 	caps := adapter.Capabilities(context.Background())
-	if !caps.Available || !caps.Fresh || caps.Provider != OpenCodeProvider || caps.ProviderVersion != "2.6.7" {
-		t.Fatalf("Capabilities() = %#v; want Available=true Fresh=true Version=2.6.7", caps)
+	if !caps.Available || !caps.Fresh || caps.Provider != OpenCodeProvider || caps.ProviderVersion != "0.313.0" {
+		t.Fatalf("Capabilities() = %#v; want Available=true Fresh=true companion version", caps)
 	}
 
 	// Full reconcile / launch preserves the exact same wrapper prefix.
@@ -177,8 +186,8 @@ func TestOpenCodeWrapperOnlyExecutableDetectionAndLaunchAgree(t *testing.T) {
 	if got := result.Plan.Agents[0].Argv; !slices.Equal(got, want) {
 		t.Fatalf("planned argv = %q; want %q", got, want)
 	}
-	wantCheck := []string{filepath.Join(resolvedBin, "amq-acp"), "host", "--check", "--", filepath.Join(resolvedBin, "fury-agent"), "opencode", "acp"}
-	if !slices.Equal(ran[len(ran)-1], wantCheck) {
+	wantCheck := []string{filepath.Join(resolvedBin, "amq-acp"), "--version"}
+	if len(ran) == 0 || !slices.Equal(ran[len(ran)-1], wantCheck) {
 		t.Fatalf("reconcile probe = %q; want %q", ran[len(ran)-1], wantCheck)
 	}
 }
@@ -194,7 +203,7 @@ func TestOpenCodeMultipleSeatsWithDistinctWrappersProbeAndPlanEach(t *testing.T)
 	wrapperA := filepath.Join(bin, "wrapper-a")
 	wrapperB := filepath.Join(bin, "wrapper-b")
 	req.Config.Agents = []ProjectAgentConfig{
-		{Handle: "seat-a", Adapter: OpenCodeProvider, Command: []string{wrapperA, "opencode"}, ResumePolicy: ResumeFresh},
+		{Handle: "seat-a", Adapter: OpenCodeProvider, Command: []string{wrapperA, "opencode", "acp"}, ResumePolicy: ResumeFresh},
 		{Handle: "seat-b", Adapter: OpenCodeProvider, Command: []string{wrapperB, "acp"}, ResumePolicy: ResumeFresh},
 	}
 	var ran [][]string
@@ -222,8 +231,9 @@ func TestOpenCodeMultipleSeatsWithDistinctWrappersProbeAndPlanEach(t *testing.T)
 	if !slices.Equal(result.Plan.Agents[1].Argv, wantB) {
 		t.Fatalf("seat-b argv = %q; want %q", result.Plan.Agents[1].Argv, wantB)
 	}
-	if len(ran) != 2 || !slices.Contains(ran[0], filepath.Join(resolvedBin, "wrapper-a")) || !slices.Contains(ran[1], filepath.Join(resolvedBin, "wrapper-b")) {
-		t.Fatalf("expected distinct probes per seat, got %q", ran)
+	wantProbe := []string{filepath.Join(resolvedBin, "amq-acp"), "--version"}
+	if len(ran) != 2 || !slices.Equal(ran[0], wantProbe) || !slices.Equal(ran[1], wantProbe) {
+		t.Fatalf("expected one companion version probe per seat, got %q", ran)
 	}
 }
 
@@ -244,7 +254,7 @@ func TestOpenCodeNeverProbesProjectContainedCompanionOrWrapper(t *testing.T) {
 			t.Fatal(err)
 		}
 		var ran [][]string
-		adapter := NewOpenCodeAdapter(filepath.Join(bin, "amq"), filepath.Join(bin, "opencode"))
+		adapter := NewOpenCodeAdapter(filepath.Join(bin, "amq"), filepath.Join(bin, "opencode"), "acp")
 		adapter.probe = openCodeCheckProbe{
 			ran:      &ran,
 			lookPath: func(string) (string, error) { return contained, nil },
@@ -298,6 +308,31 @@ func TestOpenCodeNeverProbesProjectContainedCompanionOrWrapper(t *testing.T) {
 			t.Fatalf("planned seat with project-contained wrapper: %#v", result.Plan)
 		}
 	})
+
+	t.Run("setup project-contained default executable", func(t *testing.T) {
+		bin := t.TempDir()
+		for _, name := range []string{"amq", "amq-acp"} {
+			if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		project := t.TempDir()
+		contained := filepath.Join(project, "bin", "opencode")
+		if err := os.MkdirAll(filepath.Dir(contained), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(contained, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var ran [][]string
+		t.Setenv("PATH", filepath.Dir(contained))
+		adapter := NewOpenCodeAdapter(filepath.Join(bin, "amq"))
+		adapter.probe = openCodeCheckProbe{ran: &ran}
+		caps := adapter.SetupCapabilities(context.Background(), project)
+		if caps.Available || caps.Reason == "" || len(ran) != 0 {
+			t.Fatalf("SetupCapabilities() = %#v, probes=%q; want contained refusal without execution", caps, ran)
+		}
+	})
 }
 
 func TestOpenCodeRefusesUnsupportedProtocolResumeEnabledAndExtraWrapper(t *testing.T) {
@@ -308,9 +343,10 @@ func TestOpenCodeRefusesUnsupportedProtocolResumeEnabledAndExtraWrapper(t *testi
 				t.Fatal(err)
 			}
 		}
-		adapter := NewOpenCodeAdapter(filepath.Join(bin, "amq"), filepath.Join(bin, "opencode"))
+		t.Setenv("PATH", bin)
+		adapter := NewOpenCodeAdapter(filepath.Join(bin, "amq"))
 		adapter.probe = openCodeCheckProbe{response: `{"protocol_version":2,"agent_info":{"name":"OpenCode","version":"2.6.7"}}`}
-		caps := adapter.Capabilities(context.Background())
+		caps := adapter.SetupCapabilities(context.Background(), t.TempDir())
 		if caps.Available || caps.Reason != "acp_protocol_unsupported" {
 			t.Fatalf("Capabilities() = %#v; want unavailable acp_protocol_unsupported", caps)
 		}

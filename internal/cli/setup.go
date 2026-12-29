@@ -456,7 +456,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 			return setupState{}, fmt.Errorf("fleet file %s: %w", options.fleet, err)
 		}
 	}
-	capabilities, err := detectSetupAgents(adapters)
+	capabilities, err := detectSetupAgents(adapters, options.projectRoot)
 	if err != nil {
 		return setupState{}, err
 	}
@@ -849,11 +849,20 @@ func setupSeatFields(agent launch.ProjectAgentConfig) []string {
 	return fields
 }
 
-func detectSetupAgents(adapters []launch.HarnessAdapter) ([]launch.AdapterCapabilities, error) {
+type setupCapabilityProber interface {
+	SetupCapabilities(context.Context, string) launch.AdapterCapabilities
+}
+
+func detectSetupAgents(adapters []launch.HarnessAdapter, projectRoot string) ([]launch.AdapterCapabilities, error) {
 	capabilities := make([]launch.AdapterCapabilities, 0, len(adapters))
 	for _, adapter := range adapters {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		capability := adapter.Capabilities(ctx)
+		var capability launch.AdapterCapabilities
+		if prober, ok := adapter.(setupCapabilityProber); ok {
+			capability = prober.SetupCapabilities(ctx, projectRoot)
+		} else {
+			capability = adapter.Capabilities(ctx)
+		}
 		cancel()
 		if err := launch.ValidateAdapterCapabilities(adapter, capability); err != nil {
 			return nil, err
@@ -1002,7 +1011,7 @@ func chooseSetupAgents(options setupOptions, detected []launch.AdapterCapabiliti
 		case launch.CursorProvider:
 			command = []string{setupCursorCommand()}
 		case launch.OpenCodeProvider:
-			command = launch.NormalizeOpenCodeCommand(nil)
+			command = launch.DefaultOpenCodeCommand()
 			resumePolicy = launch.ResumeFresh
 		}
 		agents = append(agents, launch.ProjectAgentConfig{

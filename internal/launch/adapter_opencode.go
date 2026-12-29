@@ -15,45 +15,45 @@ const OpenCodeProvider = "opencode"
 // openCodeACPSubcommand is the OpenCode subcommand that speaks ACP over stdio.
 const openCodeACPSubcommand = "acp"
 
-// OpenCodeAdapter plans `amq-acp host -- <invocation>` for OpenCode,
-// preserving any configured wrapper argv prefix (for example
-// `fury-agent opencode acp` or `fury-opencode acp`) identically during both
-// capability detection and launch planning.
+// OpenCodeAdapter plans `amq-acp host -- <invocation>` for OpenCode. A
+// configured wrapper argv prefix is bound by the plan trust digest and is never
+// executed by a capability probe before that trust decision.
 type OpenCodeAdapter struct {
 	amq     string
 	command []string
 	probe   commandProbe
 	// host and projectRoot are set by prepareCompanion before any probe runs
 	// in launch reconciliation; nothing executes or plans another companion.
-	host              string
-	projectRoot       string
-	companionPrepared bool
+	host        string
+	projectRoot string
+}
+
+// DefaultOpenCodeCommand returns the invocation AMQ writes for a new OpenCode
+// seat. A command read from a user declaration is never normalized or rewritten.
+func DefaultOpenCodeCommand() []string {
+	return []string{OpenCodeProvider, openCodeACPSubcommand}
 }
 
 // NewOpenCodeAdapter builds an OpenCode launch adapter. amqExecutable is the
 // running amq binary (the sibling amq-acp is preferred over PATH). Optional
 // command args preserve a configured wrapper/invocation prefix; omitting them
-// defaults to `opencode acp`.
+// uses AMQ's default invocation.
 func NewOpenCodeAdapter(amqExecutable string, command ...string) *OpenCodeAdapter {
+	if len(command) == 0 {
+		command = DefaultOpenCodeCommand()
+	}
 	return &OpenCodeAdapter{
 		amq:     amqExecutable,
-		command: NormalizeOpenCodeCommand(command),
+		command: slices.Clone(command),
 		probe:   systemCommandProbe{},
 	}
 }
 
-// NormalizeOpenCodeCommand preserves a configured OpenCode invocation
-// (including any wrapper argv prefix) and appends the `acp` subcommand only
-// when no `acp` argument is already present after the executable.
-func NormalizeOpenCodeCommand(command []string) []string {
-	if len(command) == 0 {
-		return []string{OpenCodeProvider, openCodeACPSubcommand}
+func validateOpenCodeCommand(command []string) error {
+	if len(command) == 0 || command[len(command)-1] != openCodeACPSubcommand {
+		return fmt.Errorf("opencode command is missing the acp subcommand; command must end with %q", openCodeACPSubcommand)
 	}
-	normalized := slices.Clone(command)
-	if !slices.Contains(normalized[1:], openCodeACPSubcommand) {
-		normalized = append(normalized, openCodeACPSubcommand)
-	}
-	return normalized
+	return nil
 }
 
 func (adapter *OpenCodeAdapter) Name() string      { return OpenCodeProvider }
@@ -66,6 +66,9 @@ func (adapter *OpenCodeAdapter) ValidateCommittedConfig(request CommittedConfigR
 	if err := validateSeatStatusProvider(request.EnvOverlay, OpenCodeProvider); err != nil {
 		return err
 	}
+	if err := validateOpenCodeCommand(request.Args); err != nil {
+		return err
+	}
 	return validateCommittedConfig(CommittedConfigRequest{ProjectRoot: request.ProjectRoot, Cwd: request.Cwd, EnvOverlay: request.EnvOverlay}, commonCommittedEnvRules(), nil, nil)
 }
 
@@ -74,7 +77,6 @@ func (adapter *OpenCodeAdapter) ValidateCommittedConfig(request CommittedConfigR
 func (adapter *OpenCodeAdapter) prepareCompanion(projectRoot, amqExecutable string) error {
 	adapter.host = ""
 	adapter.projectRoot = projectRoot
-	adapter.companionPrepared = true
 	if strings.TrimSpace(amqExecutable) == "" {
 		amqExecutable = adapter.amq
 	}
@@ -91,53 +93,68 @@ func (adapter *OpenCodeAdapter) prepareCompanion(projectRoot, amqExecutable stri
 }
 
 // prepareSeatCommand binds the current seat's declared command before
-// Capabilities runs so detection and launch always probe the exact same
-// invocation (including per-seat wrapper prefixes).
+// Capabilities looks it up. The declaration is cloned without normalization.
 func (adapter *OpenCodeAdapter) prepareSeatCommand(command []string) {
-	if len(command) > 0 {
-		adapter.command = NormalizeOpenCodeCommand(command)
-	}
+	adapter.command = slices.Clone(command)
 }
 
-type openCodeACPCheckResult struct {
-	ProtocolVersion int `json:"protocol_version"`
-	AgentInfo       struct {
-		Name    string `json:"name"`
-		Version string `json:"version"`
-	} `json:"agent_info"`
-	LoadSession bool `json:"load_session"`
-}
-
+// Capabilities validates only AMQ's companion and the declared executable's
+// presence. The ACP handshake belongs to amq-acp host after launch trust.
 func (adapter *OpenCodeAdapter) Capabilities(ctx context.Context) AdapterCapabilities {
 	result := AdapterCapabilities{Provider: OpenCodeProvider, Mode: adapter.Mode()}
-	host := adapter.host
-	if host == "" {
-		if adapter.companionPrepared {
-			result.Reason = "companion_unvalidated"
-			return result
-		}
-		path, err := acpHostPath(adapter.amq, adapter.probe)
-		if err != nil {
-			result.Reason = "companion_not_found"
-			return result
-		}
-		host = path
+	if adapter.host == "" {
+		result.Reason = "companion_unvalidated"
+		return result
 	}
-
-	cmd := NormalizeOpenCodeCommand(adapter.command)
-	executable, err := adapter.resolveCommandExecutable(cmd[0])
+	if err := validateOpenCodeCommand(adapter.command); err != nil {
+		result.Reason = err.Error()
+		return result
+	}
+	executable, err := adapter.resolveCommandExecutable(adapter.command[0])
 	if err != nil {
 		result.Reason = "executable_not_found"
 		return result
 	}
+	version, err := adapter.probe.Output(ctx, adapter.host, "--version")
+	if err != nil || strings.TrimSpace(string(version)) == "" {
+		result.Reason = "version_probe_failed"
+		return result
+	}
+	result.Available = true
+	result.Executable = executable
+	result.ProviderVersion = strings.TrimSpace(string(version))
+	result.Fresh = true
+	return result
+}
 
-	checkArgs := append([]string{"host", "--check", "--", executable}, cmd[1:]...)
-	raw, err := adapter.probe.Output(ctx, host, checkArgs...)
+// SetupCapabilities may handshake AMQ's own default OpenCode invocation after
+// validating both executables against the project. A configured command never
+// takes this path: launch.json is not setup's command authority.
+func (adapter *OpenCodeAdapter) SetupCapabilities(ctx context.Context, projectRoot string) AdapterCapabilities {
+	result := AdapterCapabilities{Provider: OpenCodeProvider, Mode: adapter.Mode()}
+	if err := adapter.prepareCompanion(projectRoot, adapter.amq); err != nil {
+		result.Reason = err.Error()
+		return result
+	}
+	if !slices.Equal(adapter.command, DefaultOpenCodeCommand()) {
+		return adapter.Capabilities(ctx)
+	}
+	executable, err := adapter.resolveCommandExecutable(adapter.command[0])
+	if err != nil {
+		result.Reason = err.Error()
+		return result
+	}
+	raw, err := adapter.probe.Output(ctx, adapter.host, "host", "--check", "--", executable, openCodeACPSubcommand)
 	if err != nil {
 		result.Reason = "acp_check_failed"
 		return result
 	}
-	var check openCodeACPCheckResult
+	var check struct {
+		ProtocolVersion int `json:"protocol_version"`
+		AgentInfo       struct {
+			Version string `json:"version"`
+		} `json:"agent_info"`
+	}
 	if err := json.Unmarshal(raw, &check); err != nil || check.ProtocolVersion != 1 {
 		result.Reason = "acp_protocol_unsupported"
 		return result
@@ -179,7 +196,9 @@ func (adapter *OpenCodeAdapter) PlanFresh(request PlanRequest) (AgentPlan, error
 	if len(cmd) == 0 {
 		cmd = adapter.command
 	}
-	cmd = NormalizeOpenCodeCommand(cmd)
+	if err := validateOpenCodeCommand(cmd); err != nil {
+		return AgentPlan{}, err
+	}
 	agent, err := resolveExternalExecutable(cmd[0], request.ProjectRoot, OpenCodeProvider, false)
 	if err != nil {
 		return AgentPlan{}, err

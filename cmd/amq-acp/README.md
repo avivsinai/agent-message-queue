@@ -124,14 +124,17 @@ only, prints the result as JSON, and exits 0 or 6.
 `amq-acp host -- <command>` while keeping wake disabled (the host consumes
 its own inbox).
 
-- **Default command**: `["opencode", "acp"]` (a bare `["opencode"]` is
-  normalized to `["opencode", "acp"]`).
+- **Default command**: `amq setup` and `amq launch seat add` write
+  `["opencode", "acp"]`. A configured command must end with `acp`; AMQ refuses
+  a missing subcommand and never rewrites the user's argv.
 - **Wrapper preservation**: when OpenCode runs behind a host wrapper
   (for example `["fury-opencode", "acp"]` or `["fury-agent", "opencode", "acp"]`),
-  configure the wrapper argv prefix directly in `command`. Both capability
-  detection (`amq-acp host --check -- <command>`) and launch preserve the
-  wrapper prefix byte-for-byte without requiring standalone `opencode` on
-  `PATH`.
+  configure the wrapper argv prefix directly in `command`. Launch preserves it
+  byte-for-byte without requiring standalone `opencode` on `PATH`.
+- **Pre-trust boundary**: launch validates both executables against the project
+  and runs only `amq-acp --version`; the ACP handshake runs inside `amq-acp
+  host` after trust. `amq setup` may handshake AMQ's default `opencode acp`
+  invocation after containment validation, but never a configured wrapper.
 - **Worktree & permission isolation**: each seat stores its own ACP session
   record under `<root>/agents/<me>/extensions/acp-host/session.json` bound
   to `(agent, cwd)`, and routes `session/request_permission` dialogs through

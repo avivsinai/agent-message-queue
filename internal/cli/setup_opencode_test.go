@@ -11,15 +11,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-func TestSetupHarnessAdaptersIncludesOpenCode(t *testing.T) {
-	for _, adapter := range defaultSetupHarnessAdapters() {
-		if adapter.Name() == launch.OpenCodeProvider {
-			return
-		}
-	}
-	t.Fatal("setup has no opencode adapter")
-}
-
 type setupOpenCodeFixtureAdapter struct{}
 
 func (setupOpenCodeFixtureAdapter) Name() string             { return launch.OpenCodeProvider }
