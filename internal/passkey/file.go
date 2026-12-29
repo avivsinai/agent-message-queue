@@ -299,14 +299,14 @@ func Fingerprint(key Key) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// Status is the passkey state that the board publishes. It names no key, no
-// path and no operating-system error text.
+// Status is the passkey state of one host.
 type Status struct {
 	State  string `json:"state"`
 	Detail string `json:"detail,omitempty"`
 }
 
-// StatusOf maps the read result of the keys of one host to its state.
+// StatusOf maps the read result of the keys of one host to its state. The board
+// publishes it, so it names no key, no path and no operating-system error text.
 func StatusOf(keys []Registered, err error) Status {
 	switch {
 	case err != nil:

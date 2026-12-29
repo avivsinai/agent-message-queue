@@ -201,7 +201,8 @@ func TestPasskeyAddListStatusRemove(t *testing.T) {
 	if err := passkeyStatus(file, false, true, &out); err != nil || !strings.Contains(out.String(), "amq-board passkey add") || !strings.Contains(out.String(), "register once again") {
 		t.Fatalf("status without a key = %q, %v", out.String(), err)
 	}
-	output, err := passkeyCeremony(t, file, "laptop", func(code string) string { return "\n" + code + "\n" })
+	// Review finding of e4lw.2: a space inside the typed code does not count.
+	output, err := passkeyCeremony(t, file, "laptop", func(code string) string { return "\n" + code[:3] + " " + code[3:] + "\n" })
 	if err != nil || !strings.Contains(output, `Registered passkey "laptop" for localhost`) {
 		t.Fatalf("add = %q, %v", output, err)
 	}
@@ -229,6 +230,23 @@ func TestPasskeyAddListStatusRemove(t *testing.T) {
 	}
 	if keys := passkeyTestKeys(t, file); len(keys) != 0 {
 		t.Fatalf("keys after remove = %+v", keys)
+	}
+}
+
+// Review finding of e4lw.2: status --json printed nothing for a damaged file.
+func TestPasskeyStatusJSONNamesADamagedFile(t *testing.T) {
+	file := passkeyTestFile(t)
+	if err := os.Mkdir(filepath.Dir(file.Path()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file.Path(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	code := runPasskey([]string{"status", "--json"}, strings.NewReader(""), &out)
+	var status passkey.Status
+	if err := json.Unmarshal(out.Bytes(), &status); err != nil || code != 1 || status.State != "unavailable" || !strings.Contains(status.Detail, file.Path()) {
+		t.Fatalf("status = %d %q, %v", code, out.String(), err)
 	}
 }
 

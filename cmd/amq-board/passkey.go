@@ -139,16 +139,20 @@ func listPasskeys(file passkey.File, stdout io.Writer) error {
 }
 
 // passkeyStatus prints the state of the localhost keys. A damaged file is an
-// error with its path. A keychainHost can still hold a key of a release that
-// did not have the file.
+// error with its path, and the JSON names that reason too: unlike the board
+// page, this output stays in the terminal. A keychainHost can still hold a key
+// of a release that did not have the file.
 func passkeyStatus(file passkey.File, asJSON, keychainHost bool, stdout io.Writer) error {
 	keys, err := file.HostKeys(localhostName)
+	status := passkey.StatusOf(keys, err)
+	if asJSON {
+		if err != nil {
+			status.Detail = err.Error()
+		}
+		return errors.Join(err, json.NewEncoder(stdout).Encode(status))
+	}
 	if err != nil {
 		return err
-	}
-	status := passkey.StatusOf(keys, nil)
-	if asJSON {
-		return json.NewEncoder(stdout).Encode(status)
 	}
 	if len(keys) != 0 {
 		_, err = fmt.Fprintf(stdout, "Passkey: %s (%d registered for %s)\n", status.State, len(keys), localhostName)
@@ -219,6 +223,8 @@ func addPasskey(ctx context.Context, file passkey.File, name string, stdin io.Re
 	if err != nil {
 		return fmt.Errorf("no code was typed; nothing was stored: %w", err)
 	}
+	// Spaces only group the digits; every other difference ends the ceremony.
+	typed = strings.Join(strings.Fields(typed), "")
 	if subtle.ConstantTimeCompare([]byte(typed), []byte(code)) != 1 {
 		return errors.New("the code does not match the page; nothing was stored. Run 'amq-board passkey add' again")
 	}

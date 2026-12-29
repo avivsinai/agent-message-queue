@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 )
@@ -62,6 +63,20 @@ func TestSignoffAcceptsEveryKeyOfTheHost(t *testing.T) {
 	}
 }
 
+// Review finding of e4lw.2: a page that was open before a board update reads
+// only credential_id, and its passkey prompt failed without that field.
+func TestSignoffChallengeServesThePageOfTheEarlierRelease(t *testing.T) {
+	f := newSignoffFixture(t)
+	wire := signoffWire{Action: "answer", Item: "item", Option: "go", Expect: f.displayedExpect()}
+	response := signoffPOST(f.live, "signoff/challenge", wire, "localhost:1234", "http://localhost:1234", "write-token")
+	var reply struct {
+		CredentialID string `json:"credential_id"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &reply); err != nil || reply.CredentialID != f.key.CredentialID {
+		t.Fatalf("challenge HTTP %d offers %q, %v", response.Code, reply.CredentialID, err)
+	}
+}
+
 // Review finding on the passkey design: a key belongs to one page host, and
 // a signature belongs to the queue of the page that asked for it.
 func TestSignoffBindsHostAndQueue(t *testing.T) {
@@ -80,12 +95,23 @@ func TestSignoffBindsHostAndQueue(t *testing.T) {
 	}
 }
 
-func TestServeRedirectsLoopbackAddressToLocalhost(t *testing.T) {
-	live := &Live{}
-	request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:1234/token/?view=inbox", nil)
-	response := httptest.NewRecorder()
-	live.Handler("token", "localhost:1234").ServeHTTP(response, request)
-	if got := response.Header().Get("Location"); response.Code != http.StatusFound || got != "http://localhost:1234/token/?view=inbox" {
-		t.Fatalf("HTTP %d Location %q", response.Code, got)
+// Review finding of e4lw.2: the redirect also caught the background fetch of
+// an open page, and connect-src 'self' then blocked its new data.
+func TestServeRedirectsLoopbackPageLoadToLocalhost(t *testing.T) {
+	live := &Live{Now: time.Now, page: []byte("page")}
+	for mode, want := range map[string]int{"": http.StatusFound, "navigate": http.StatusFound, "cors": http.StatusOK} {
+		request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:1234/token/?view=inbox", nil)
+		if mode != "" {
+			request.Header.Set("Sec-Fetch-Mode", mode)
+		}
+		response := httptest.NewRecorder()
+		live.Handler("token", "localhost:1234").ServeHTTP(response, request)
+		location := ""
+		if want == http.StatusFound {
+			location = "http://localhost:1234/token/?view=inbox"
+		}
+		if got := response.Header().Get("Location"); response.Code != want || got != location {
+			t.Errorf("mode %q HTTP %d Location %q", mode, response.Code, got)
+		}
 	}
 }
