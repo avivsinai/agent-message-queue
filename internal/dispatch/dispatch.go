@@ -56,6 +56,13 @@ type Card struct {
 	Status, Assignee       string
 	Labels                 []string `json:"labels,omitempty"`
 	ExternalRef            string   `json:"external_ref"`
+	IssueType              string   `json:"issue_type"`
+	Dependencies           []struct {
+		DependsOnID string `json:"depends_on_id"`
+		Type        string `json:"type"`
+	} `json:"dependencies"`
+	OpenBlockers   []string `json:"-"`
+	excludedReason string
 }
 type Tracker interface {
 	Resolve(item string) (*Card, error)

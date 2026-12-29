@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
@@ -71,10 +72,35 @@ func (b Beads) ActiveFor(seat string) ([]Card, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, c := range rows {
-		if !boardcontract.DispatchCardHeld(c.Status, c.Assignee, seat) {
+	var blockers []string
+	for i := range rows {
+		c := &rows[i]
+		for _, d := range c.Dependencies {
+			if d.Type == "blocks" && d.DependsOnID != c.ID && boardcontract.IsBeadID(d.DependsOnID) {
+				c.OpenBlockers = append(c.OpenBlockers, d.DependsOnID)
+				blockers = append(blockers, d.DependsOnID)
+			}
+		}
+	}
+	open := map[string]bool{}
+	if len(blockers) > 0 {
+		slices.Sort(blockers)
+		// Only a confirmed open blocker can exempt a task from the count.
+		deps, err := b.cards("bd", "--readonly", "--sandbox", "list", "--all", "--id", strings.Join(slices.Compact(blockers), ","), "--limit", "0", "--json")
+		if err == nil {
+			for _, dep := range deps {
+				open[dep.ID] = dep.Status != "closed"
+			}
+		}
+	}
+	for i := range rows {
+		c := &rows[i]
+		c.OpenBlockers = slices.DeleteFunc(c.OpenBlockers, func(id string) bool { return !open[id] })
+		counts, reason := boardcontract.DispatchCardCounts(c.Status, c.Assignee, seat, c.IssueType, c.OpenBlockers)
+		if !counts && reason == "" {
 			return nil, fmt.Errorf("Beads returned card %s outside the active work for %s", c.ID, seat)
 		}
+		c.excludedReason = reason
 	}
 	return rows, nil
 }

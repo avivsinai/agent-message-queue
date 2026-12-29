@@ -77,9 +77,22 @@ func CanonicalRepoSlug(repository string) (string, bool) {
 	return strings.ToLower(repository), true
 }
 
-// DispatchCardHeld reports whether a beads tracker card is actively held by seat.
-func DispatchCardHeld(status, assignee, seat string) bool {
-	return status == "in_progress" && assignee == seat && seat != ""
+// DispatchCardCounts reports whether a card prevents a seat from taking work.
+// Only assigned work in progress can have an exclusion reason. Without
+// evidence of an open blocker, an ordinary task still counts.
+func DispatchCardCounts(status, assignee, seat, issueType string, openBlockers []string) (bool, string) {
+	switch {
+	case seat == "" || assignee != seat || status != "in_progress":
+		return false, ""
+	case issueType == "epic":
+		return false, "epic"
+	case len(openBlockers) > 0:
+		ids := slices.Clone(openBlockers)
+		slices.Sort(ids)
+		return false, "blocked by " + strings.Join(slices.Compact(ids), ", ")
+	default:
+		return true, ""
+	}
 }
 
 // Quote formats argv as a single copy-pasteable shell command line.

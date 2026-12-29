@@ -418,6 +418,10 @@ worktree of that repository. Dispatch refuses a different repository before
 it changes the assignment, tracker card, or pull request.
 
 Set `dispatch.lead` in the project's `.amqrc` and label ready Beads items `fleet` so idle builders can claim them with `amq dispatch next` and notify the lead.
+A seat can take another task when its only Beads items in progress are epics
+or tasks with open blockers. If Beads cannot confirm a blocker, the task
+counts. A refusal lists the tasks that count, then the excluded items and
+their reasons.
 
 The requester runs `amq dispatch assign <item> --to <builder> --body @brief.md`.
 The assignment opens a local `work/<key>` thread. The tracker card follows the

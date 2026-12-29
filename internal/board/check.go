@@ -254,7 +254,7 @@ func (st Station) waitingDialogProblem(now time.Time) (Problem, bool) {
 func seatHoldsTrackerCard(cards map[string]*Card, seat string) bool {
 	for _, card := range cards {
 		for _, item := range card.Items {
-			if TrackerItemHeld(item, seat) {
+			if counts, _ := trackerItemCounts(item, seat); counts {
 				return true
 			}
 		}

@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -948,6 +949,29 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	if len(problems) != 0 {
 		t.Fatalf("seat holding a blocked in-progress tracker card was told to pull: %+v", problems)
 	}
+
+	// Regression #3144: neither an epic nor work behind an open blocker
+	// should prevent a builder from pulling a ready task.
+	t.Run("excluded tracker cards", func(t *testing.T) {
+		task := blockedSnap.Tasks["bead:demo-blocked"]
+		task.Fact.Evidence = append(task.Fact.Evidence, Evidence{Field: "open_blocker", Value: "demo-dep"})
+		blockedSnap.Tasks[task.ID] = task
+		epic := heldFact
+		epic.Ref.ID = "demo-epic"
+		epic.Evidence = []Evidence{{Field: "issue_type", Value: "epic"}}
+		blockedSnap.Input.Known[epic.Ref.ID] = "in_progress"
+		blockedSnap.Tasks["bead:demo-epic"] = Task{ID: "bead:demo-epic", Title: epic.Title, Authority: "beads:demo-epic", Aliases: []string{"beads:demo-epic"}, Fact: epic, ObservedAt: now}
+
+		model := blockedSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
+		problems, err := checkDispatch(model, DefaultConfig(), now, true)
+		if err != nil || len(problems) != 1 || problems[0].Kind != ProblemIdleSeatReadyWork || problems[0].Handle != "builder" {
+			t.Fatalf("want idle builder, got %+v, err=%v", problems, err)
+		}
+		data, err := json.Marshal(model.Stations)
+		if err != nil || !strings.Contains(string(data), `"not_counted":["demo-blocked (blocked by demo-dep)","demo-epic (epic)"]`) {
+			t.Fatalf("missing excluded tracker cards in %s, err=%v", data, err)
+		}
+	})
 
 	// An idle seat with an open todo is not free.
 	checkModel.openWork = []openWorkAsk{{Key: "k-todo", Kind: "todo", Subject: "Active task", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-10 * time.Minute)}}

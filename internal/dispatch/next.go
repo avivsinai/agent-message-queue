@@ -76,8 +76,22 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 		if err != nil {
 			return err
 		}
-		if len(active) > 0 {
-			return exitcode.ActionRequiredError("%s already holds %s", r.Actor, active[0].ID)
+		var counted, excluded []string
+		for _, card := range active {
+			if card.excludedReason == "" {
+				counted = append(counted, card.ID)
+			} else {
+				excluded = append(excluded, fmt.Sprintf("%s (%s)", card.ID, card.excludedReason))
+			}
+		}
+		if len(counted) > 0 {
+			slices.Sort(counted)
+			held := strings.Join(counted, ", ")
+			if len(excluded) > 0 {
+				slices.Sort(excluded)
+				held += "; not counted: " + strings.Join(excluded, ", ")
+			}
+			return exitcode.ActionRequiredError("%s already holds %s", r.Actor, held)
 		}
 		if err := checkIdleRequests(r); err != nil {
 			return err

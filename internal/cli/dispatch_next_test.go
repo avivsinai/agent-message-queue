@@ -188,3 +188,34 @@ func TestDispatchNextBlocksOnlyCurrentWorkAndReviews(t *testing.T) {
 		t.Fatalf("pull %+v, card %+v", result, cards[0])
 	}
 }
+
+// Issue #3144: an epic and a blocked task prevented a seat from pulling work.
+func TestDispatchNextExcludesEpicsAndBlockedTasks(t *testing.T) {
+	root := pullTestQueue(t)
+	cards := pullTestCards{{ID: "work-123", Title: "Parser", Status: "open", Labels: []string{"fleet"}}}
+	run := func(argv []string) ([]byte, error) {
+		switch {
+		case slices.Contains(argv, "--assignee"):
+			held := `[{"id":"work-200","status":"in_progress","assignee":"seat","issue_type":"epic"},
+				{"id":"work-300","status":"in_progress","assignee":"seat","dependencies":[{"type":"blocks","depends_on_id":"work-400"}]}`
+			if cards[0].Assignee == "seat" {
+				held += `,{"id":"work-123","status":"in_progress","assignee":"seat"}`
+			}
+			return []byte(held + "]"), nil
+		case slices.Contains(argv, "work-400"):
+			return []byte(`[{"id":"work-400","status":"open"}]`), nil
+		}
+		return cards.run(argv)
+	}
+	result := dispatchResult(t, root, run, "next", "--me", "seat")
+	if result.Item != cards[0].ID || cards[0].Assignee != "seat" {
+		t.Fatalf("pull %+v, card %+v", result, cards[0])
+	}
+	_, _, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"next", "--root", root, "--me", "seat"}, run, syncSharedPR)
+	})
+	const want = "seat already holds work-123; not counted: work-200 (epic), work-300 (blocked by work-400)"
+	if GetExitCode(err) != ExitActionRequired || err.Error() != want {
+		t.Fatalf("second pull: got %v, want exit 6 and %q", err, want)
+	}
+}

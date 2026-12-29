@@ -112,6 +112,9 @@ type Station struct {
 	// Now names the current cards the handle owns, most advanced stage
 	// first.
 	Now []string `json:"now"`
+	// NotCounted names assigned tracker items excluded from the seat's
+	// current workload and explains each exclusion.
+	NotCounted []string `json:"not_counted,omitempty"`
 	// HandleSessions is set when a card names the handle without a session
 	// and the handle has a mailbox in that many sessions: the card is listed
 	// under each of them, and the board does not guess which one works on it.
@@ -289,14 +292,23 @@ func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time, notifie
 	}
 	bySeat := map[[2]string][]owned{}
 	byHandle := map[string][]owned{}
+	excluded := map[string][]string{}
 	for _, col := range m.Columns {
 		for _, c := range col.Cards {
+			var excludedHandles []string
+			for _, item := range c.Items {
+				if _, reason := trackerItemCounts(item, item.Owner.Handle); reason != "" {
+					handle := item.Owner.Handle
+					excludedHandles = append(excludedHandles, handle)
+					excluded[handle] = append(excluded[handle], item.Ref.ID+" ("+reason+")")
+				}
+			}
 			rank, ok := nowStages[c.Stage]
 			if !ok {
 				continue
 			}
 			for _, o := range c.Owners {
-				if o.Kind != OwnerAgent || o.Handle == "" {
+				if o.Kind != OwnerAgent || o.Handle == "" || slices.Contains(excludedHandles, o.Handle) {
 					continue
 				}
 				w := owned{c.ID, rank, c.StageSince}
@@ -361,6 +373,8 @@ func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time, notifie
 				dormant++
 				continue
 			}
+			st.NotCounted = excluded[a.Handle]
+			slices.Sort(st.NotCounted)
 			for _, w := range work {
 				st.Now = append(st.Now, w.id)
 			}
