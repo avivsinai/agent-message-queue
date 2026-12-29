@@ -804,6 +804,31 @@ func TestTeamCreateRefusesAmbiguousCoordinatorBeforeReservation(t *testing.T) {
 	}
 }
 
+// agent-message-queue-pa6d: the board showed only "inspect the board log"
+// even when Prepare supplied the launcher's real detection failure.
+func TestRunTeamLaunchPrepareRefusals(t *testing.T) {
+	for _, test := range []struct {
+		name, reason, evidence, want string
+	}{
+		{name: "without evidence", reason: "placement_unsupported", want: "launch preparation refused before mutation; inspect the board log"},
+		{name: "launcher detection", reason: "launcher_not_available", evidence: `tmux: cannot open "/home/John Smith/tmux socket": permission denied`,
+			want: "launch preparation refused before mutation: tmux: cannot open <path>: permission denied"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newTeamCreateTestEnvWithMode(t, "")
+			ops := newTeamTestOperationsForRecovery(t, f.base, false, &f.applyCall, true)
+			ops.prepare = func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+				return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
+					Outcome: launchapi.PrepareOutcomeUnsupported, Reason: test.reason, Evidence: test.evidence}, nil
+			}
+			result := runTeamLaunch(t.Context(), f.store, f.env, board.OwnerActionRecord{State: teamSetupApplied}, f.answer, f.plan, ops)
+			if result.Reason != test.want || strings.Contains(result.Reason, "John Smith") || strings.Contains(result.LogCause, "John Smith") || f.applyCall != 0 {
+				t.Fatalf("Prepare refusal = %+v, applies = %d", result, f.applyCall)
+			}
+		})
+	}
+}
+
 // The page and staged controller run through Live.Submit. The test replaces
 // only external commands and launch operations; production dispatch is unchanged.
 func TestTeamCreateChoiceAndAbort(t *testing.T) {

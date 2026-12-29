@@ -221,7 +221,7 @@ func toInternalExecutionOptions(options ExecutionOptionsV1) internallaunch.Prepa
 
 func fromInternalPrepareResult(result internallaunch.PrepareResult) PrepareResultV1 {
 	public := PrepareResultV1{
-		ResultVersion: ResultVersionV1, SubjectSchema: result.SubjectSchema, Outcome: result.Outcome, Reason: result.Reason,
+		ResultVersion: ResultVersionV1, SubjectSchema: result.SubjectSchema, Outcome: result.Outcome, Reason: result.Reason, Evidence: result.Evidence,
 		SubjectDigest: result.SubjectDigest, PlanDigest: result.PlanDigest, TrustDigest: result.TrustDigest,
 		PlannedWrites:   make([]PlannedWriteV1, 0, len(result.PlannedWrites)),
 		RequiredActions: make([]RequiredActionV1, 0, len(result.RequiredActions)),

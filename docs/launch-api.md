@@ -1136,6 +1136,8 @@ by `AcquireLease` keeps `session_declared` and the same fixed FailureDetail;
 other lease failures retain `launch_lease_unavailable`. Direct Prepare returns
 `unsupported` with reason `session_declared` for the same reservation, with or
 without the child, before provider execution or filesystem mutation.
+When Prepare returns `unsupported` with reason `launcher_not_available`, the
+optional `evidence` field names the selected launcher and why it cannot run.
 
 `launchapi.PrepareDetailed` returns the V1 result and launchapi-owned trust
 facts derived from the same internal result. The board's owner terminal compares
