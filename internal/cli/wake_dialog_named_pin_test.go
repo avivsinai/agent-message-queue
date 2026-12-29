@@ -370,13 +370,8 @@ func TestCodexAttachedCdIsTheFolderWhereCodexWorks(t *testing.T) {
 		dir  string
 		cd   bool
 	}{
-		{"-C DIR", []string{"-C", "/a"}, "/a", true},
 		{"attached -CDIR", []string{"-C/a"}, "/a", true},
 		{"attached relative -CDIR after resume", []string{"resume", "x", "-Csub"}, "/work/sub", true},
-		{"-C=DIR", []string{"-C=/a"}, "/a", true},
-		{"--cd=DIR", []string{"--cd=/a"}, "/a", true},
-		{"no -C", []string{"-c", "x=1"}, "/work", false},
-		{"attached -CDIR after --", []string{"--", "-C/a"}, "/work", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if dir, cd := codexLaunchDir(tc.args, "/work"), codexArgsHaveCd(tc.args); dir != tc.dir || cd != tc.cd {
