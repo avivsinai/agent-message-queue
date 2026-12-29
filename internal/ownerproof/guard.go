@@ -32,7 +32,7 @@ func GuardWrite(root, me string) error {
 		}
 		if actorErr != nil || actor != seat {
 			if me == thread.HumanHandle {
-				return exitcode.ContextMismatchError("refusing to act as reserved owner handle %q from seat %q (AM_ME); use an unpinned owner terminal: open a new terminal window that runs no agent, and run the command there", me, seat)
+				return exitcode.ContextMismatchError("refusing to act as reserved owner handle %q from seat %q (AM_ME); use an unpinned owner terminal: ask the owner to run this command in a terminal that runs no agent", me, seat)
 			}
 			return exitcode.ContextMismatchError("instruction owner evidence actor %q does not match AM_ME pin %q; use an unpinned owner terminal", me, seat)
 		}
@@ -42,7 +42,7 @@ func GuardWrite(root, me string) error {
 		return exitcode.ContextMismatchError("owner-proof writes with managed session pins require AM_ME; use an unpinned owner terminal")
 	}
 	if sessionguard.InAgentSession() && (!pinned || actor == thread.HumanHandle) {
-		return exitcode.ContextMismatchError("owner-proof writes require an unpinned owner terminal outside an agent session; open a new terminal window that runs no agent, and run the command there")
+		return exitcode.ContextMismatchError("owner-proof writes require an unpinned owner terminal outside an agent session; ask the owner to run this command in a terminal that runs no agent")
 	}
 	if rawRoot, rootPinned := os.LookupEnv(sessionpin.EnvRoot); rootPinned {
 		if strings.TrimSpace(rawRoot) == "" || strings.TrimSpace(root) == "" {

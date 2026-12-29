@@ -19,6 +19,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -256,7 +257,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		}
 		if oneWay {
 			if signedDigest == "" {
-				return refuse("one-way answers require a passkey; if you have none, run `amq-board passkey register` in your terminal, then restart the board")
+				return refuse("one-way answers require a passkey; " + passkey.NoKeyStep())
 			}
 			if subtle.ConstantTimeCompare([]byte(digest), []byte(signedDigest)) != 1 {
 				return refuse("the question or its options changed after the passkey challenge; read the card again, then answer")

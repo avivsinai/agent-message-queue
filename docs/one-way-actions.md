@@ -216,6 +216,7 @@ value and fail closed on the action-gate state. Restore this or a newer
 release after a downgrade. Discarding the action-gate state file also
 discards approval history and needs explicit owner acceptance; no automatic
 downgrade rewrite exists.
+
 ## How the owner proved an answer
 
 The message that carries an owner answer has `context.owner_proof`. An agent

@@ -464,7 +464,7 @@ func TestSignoffBoundsAndAuthority(t *testing.T) {
 		t.Fatalf("expired entries were not swept: %d", len(f.live.signoff.entries))
 	}
 	f.live.SetSignoffKey(nil, nil)
-	if response := signoffPOST(f.live, "signoff/challenge", signoffWire{Action: "answer", Item: "item", Option: "go"}, "localhost:1234", "http://localhost:1234", "write-token"); response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "amq-board passkey register") {
+	if response := signoffPOST(f.live, "signoff/challenge", signoffWire{Action: "answer", Item: "item", Option: "go"}, "localhost:1234", "http://localhost:1234", "write-token"); response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), passkey.NoKeyStep()) {
 		t.Fatalf("missing key HTTP %d body=%q", response.Code, response.Body.String())
 	}
 }

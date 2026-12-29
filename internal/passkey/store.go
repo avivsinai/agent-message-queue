@@ -40,6 +40,17 @@ type Store interface {
 // KeychainStore returns the metadata store for one owner profile.
 func KeychainStore(profileID string) Store { return platformStore(profileID) }
 
+// NoKeyStep is the owner's next step for a one-way answer when the board has
+// no passkey. A computer that cannot keep one never gets the register command.
+func NoKeyStep() string { return noKeyStep(platformStore("")) }
+
+func noKeyStep(store Store) string {
+	if _, unsupported := store.(unsupportedStore); unsupported {
+		return "this computer cannot keep one: answer in your terminal or on your phone"
+	}
+	return "if you have none, run `amq-board passkey register` in your terminal, then restart the board"
+}
+
 type unsupportedStore struct{}
 
 func (unsupportedStore) Load(context.Context) (Metadata, error) { return Metadata{}, ErrUnsupported }

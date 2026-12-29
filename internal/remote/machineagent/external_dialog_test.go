@@ -11,6 +11,7 @@ import (
 
 	"fiatjaf.com/nostr"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
@@ -60,6 +61,22 @@ func TestExternalDialogStoresSignedProofAndSendsRetryNudge(t *testing.T) {
 	prompts := inboxPrompts(t, bound.Root)
 	if len(prompts) != 1 || prompts[0] != "gate-answer-"+req.ApprovalRequest {
 		t.Fatalf("retry notices = %v", prompts)
+	}
+	notice, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(bound.Root, "agent"), prompts[0]+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proof, ok, err := format.ParseOwnerProof(notice.Header.Context); err != nil || !ok || proof != chatProof {
+		t.Fatalf("notice owner proof = %+v, %t, %v", proof, ok, err)
+	}
+}
+
+// Review finding: the notice must name the proof that the owner gave.
+func TestExternalAnswerProofNamesWhatTheBoardChecked(t *testing.T) {
+	for approved, want := range map[bool]string{true: format.OwnerProofPasskey, false: format.OwnerProofClick} {
+		if proof := externalAnswerProof(dialog.ByBoard, approved)[format.OwnerProofKey]; proof != (format.OwnerProof{Surface: format.OwnerSurfaceBoard, Proof: want}) {
+			t.Fatalf("approved=%t: owner proof = %+v, want %s", approved, proof, want)
+		}
 	}
 }
 

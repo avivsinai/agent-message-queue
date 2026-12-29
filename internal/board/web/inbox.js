@@ -600,7 +600,11 @@
               rememberDelivery(target);
               return;
             }
-            var signed = await page.signoff(target, payload, function (message, error) { result(target, message, "", error); });
+            var signed = await page.signoff(target, payload, function (message, error, unavailable) {
+              // No answer can be signed here: the terminal is the way left.
+              if (unavailable) { notSent(target, message, "Copy the answer and run it in your terminal."); }
+              else { result(target, message, "", error); }
+            });
             if (!signed) {
               delete target.dataset.delivery;
               disable(target, false);

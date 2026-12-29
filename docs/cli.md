@@ -2165,8 +2165,10 @@ Read-only: it never moves a message, writes a receipt, or reads a body.
 With --json, a question to the owner has an owner_question object: one_way, state (waiting,
 answered, refused, expired) and answer_on, the surfaces known to accept an answer now:
 terminal, and chat when amq-remote connects the asking seat. The board is never listed,
-because only the running board knows whether it can accept one. A question that is closed or
-older than --max-age has its owner_question under coverage.action_outcomes, without answer_on.
+because only the running board knows whether it can accept one. A closed or expired
+question that was read has its owner_question under coverage.action_outcomes, without
+answer_on. A file pruned by --max-age is not read, so its question has no row. Use
+--max-age 0 to read every file.
 
 --follow adds, for each listed request and each request sent to a root outside
 the scan (outbound_routed_openers), where it was delivered and drained and whether

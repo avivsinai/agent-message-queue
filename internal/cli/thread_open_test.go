@@ -542,7 +542,11 @@ func TestThreadOpenShowsOwnerQuestionState(t *testing.T) {
 		{name: "refused", from: "beta@s1", to: "user@s1", kind: format.KindQuestion, thread: "r"},
 		{name: "refusal", from: "user@s1", to: "beta@s1", kind: format.KindDecision, thread: "r", labels: []string{"owner-audit-declined", "done"}, refs: []string{"refused"}},
 		{name: "peer", from: "alpha@s1", to: "beta@s1", kind: format.KindQuestion},
-	}, func(i int, _ threadOpenMessage) time.Time { return now.Add(time.Duration(i-60) * time.Second) })
+		{name: "old", from: "alpha@s1", to: "user@s1", kind: format.KindQuestion, thread: "o", age: 20 * 24 * time.Hour},
+		{name: "reminder", from: "alpha@s1", to: "user@s1", kind: format.KindStatus, thread: "o", refs: []string{"old"}},
+	}, func(i int, m threadOpenMessage) time.Time {
+		return now.Add(time.Duration(i-60)*time.Second - m.age)
+	})
 	t.Setenv(binding.EnvPath, filepath.Join(secureTempDirForTest(t), "binding.json"))
 	if err := binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: filepath.Join(base, "s1"), Handle: "alpha", Name: "alpha"}); err != nil {
 		t.Fatal(err)
@@ -564,9 +568,16 @@ func TestThreadOpenShowsOwnerQuestionState(t *testing.T) {
 		ids["no chat"]:  "waiting one_way=false [terminal]",
 		ids["answered"]: "answered",
 		ids["refused"]:  "refused",
+		ids["old"]:      "expired",
 	}
 	if !maps.Equal(got, want) {
 		t.Fatalf("owner questions = %v, want %v", got, want)
+	}
+	// Chat refuses an answer to a question that is older than its limit.
+	for _, row := range runThreadOpenJSON(t, base, "--max-age", "0").Obligations {
+		if row.Opener.ID == ids["old"] && !slices.Equal(row.OwnerQuestion.AnswerOn, []string{format.OwnerSurfaceTerminal}) {
+			t.Fatalf("old question answer_on = %v, want the terminal only", row.OwnerQuestion.AnswerOn)
+		}
 	}
 }
 

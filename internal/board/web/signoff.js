@@ -46,7 +46,7 @@ function amqSignoffFlow(deps) {
       }
       var challenge = await challengeResponse.json().catch(function () { return null; });
       if (!challengeResponse.ok || !challenge) {
-        report("Not sent: " + ((challenge && challenge.reason) || "the board refused the passkey challenge") + ".", true);
+        report("Not sent: " + ((challenge && challenge.reason) || "the board refused the passkey challenge") + ".", true, challengeResponse.status === 403);
         return null;
       }
       report("Confirm this answer with your passkey. It is sent at once.", false);

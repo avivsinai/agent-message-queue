@@ -14,7 +14,7 @@ func TestOneWayAnswerClickUsesSignoffWithoutClientHold(t *testing.T) {
 	block := pageScriptBlock(t, `content.addEventListener("click", async function (event) {
       var button = event.target.closest("[data-option],`, "\n    content.addEventListener(\"click\", async function (event) {\n      var button = event.target.closest(\"[data-overrule-option]\")")
 	harness := `const assert = require("assert");
-var click, signoffCalls = 0, holds = 0, fetches = 0;
+var click, signoffCalls = 0, holds = 0, fetches = 0, terminalAnswers = 0;
 var row = {dataset:{question:"q-1", oneWay:"true", questionDigest:"sha256:displayed"}, querySelector(){return null;}};
 var button = {dataset:{option:"Go"}, disabled:false, textContent:"Choose Go",
   hasAttribute(name){return name === "data-option";},
@@ -27,17 +27,20 @@ var document = {body:{dataset:{answerHoldMs:"15000"}}};
 function disable() {}
 function stale() { return false; }
 function result() {}
+function notSent() { terminalAnswers++; }
 function rememberDelivery() {}
 function markChosen() {}
 function labelNode(button) { return button; }
 function fetch() { fetches++; throw new Error("ordinary answer POST reached"); }
-var page = {token(){return "token";}, async signoff(target, payload) { signoffCalls++; assert.strictEqual(target, row); assert.strictEqual(payload.option, "Go"); assert.strictEqual(payload.expect, "sha256:displayed"); return null; }};
+var page = {token(){return "token";}, async signoff(target, payload, report) { signoffCalls++; report("Not sent: no passkey.", true, true); assert.strictEqual(target, row); assert.strictEqual(payload.option, "Go"); assert.strictEqual(payload.expect, "sha256:displayed"); return null; }};
 ` + block + `
 (async function () {
   await click({target:button});
   assert.strictEqual(signoffCalls, 1);
   assert.strictEqual(holds, 0);
   assert.strictEqual(fetches, 0);
+  // Review finding: a computer without a passkey store hid the terminal answer.
+  assert.strictEqual(terminalAnswers, 1);
   console.log("one-way click uses signoff without a client hold");
 })().catch(function (err) { console.error(err); process.exit(1); });
 `
@@ -111,6 +114,11 @@ function refresh() {
   lost.sign();
   assert.deepStrictEqual(await pending, {response: null, reply: null});
   assert.strictEqual(lost.posts[1].keepalive, false);
+  // The page shows the terminal answer when the board can sign nothing.
+  var unavailable = [];
+  var refused = amqSignoffFlow({credentials: {get() {}}, fetch: async function () { return {ok: false, status: 403, json: async function () { return {reason: "no passkey"}; }}; }});
+  assert.strictEqual(await refused(row, {action: "answer"}, function (message, error, flag) { unavailable.push(message, error, flag); }), null);
+  assert.deepStrictEqual(unavailable, ["Not sent: no passkey.", true, true]);
   assert(!lost.reports.some(function (message) { return message.includes("Not sent"); }), lost.reports.join("|"));
 })().catch(function (err) { console.error(err); process.exit(1); });
 `

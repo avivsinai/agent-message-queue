@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -81,5 +82,16 @@ func TestUnsupportedStoreRefusesAllOperations(t *testing.T) {
 	}
 	if err := store.Delete(t.Context()); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("Delete error = %v", err)
+	}
+}
+
+// Review finding: on Linux the refusal sent the owner to a command that can
+// only succeed with a macOS Keychain.
+func TestNoKeyStepNamesRegistrationOnlyWhereItWorks(t *testing.T) {
+	if step := noKeyStep(unsupportedStore{}); strings.Contains(step, "register") || !strings.Contains(step, "terminal") {
+		t.Fatalf("step without a key store = %q", step)
+	}
+	if step := noKeyStep(&statusMetadataStore{}); !strings.Contains(step, "`amq-board passkey register` in your terminal") {
+		t.Fatalf("step with a key store = %q", step)
 	}
 }

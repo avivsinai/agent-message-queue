@@ -167,8 +167,10 @@ func runThreadOpen(args []string) error {
 		"With --json, a question to the owner has an owner_question object: one_way, state (waiting,",
 		"answered, refused, expired) and answer_on, the surfaces known to accept an answer now:",
 		"terminal, and chat when amq-remote connects the asking seat. The board is never listed,",
-		"because only the running board knows whether it can accept one. A question that is closed or",
-		"older than --max-age has its owner_question under coverage.action_outcomes, without answer_on.",
+		"because only the running board knows whether it can accept one. A closed or expired",
+		"question that was read has its owner_question under coverage.action_outcomes, without",
+		"answer_on. A file pruned by --max-age is not read, so its question has no row. Use",
+		"--max-age 0 to read every file.",
 		"",
 		"--follow adds, for each listed request and each request sent to a root outside",
 		"the scan (outbound_routed_openers), where it was delivered and drained and whether",
@@ -305,7 +307,9 @@ func runThreadOpen(args []string) error {
 			if row.ReplyDestination != nil && !row.RequesterUnreachable {
 				row.OwnerQuestion.AnswerOn = append(row.OwnerQuestion.AnswerOn, format.OwnerSurfaceTerminal)
 			}
-			if ob.Requester.Session == ob.Owner.Session && chatSeats[ob.Requester] {
+			// amq-remote refuses a chat answer to an older question.
+			recent := !ob.Opener.RawTime.Before(now.Add(-thread.DefaultObligationMaxAge))
+			if recent && ob.Requester.Session == ob.Owner.Session && chatSeats[ob.Requester] {
 				row.OwnerQuestion.AnswerOn = append(row.OwnerQuestion.AnswerOn, format.OwnerSurfaceChat)
 			}
 		}
