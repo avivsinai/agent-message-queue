@@ -1,10 +1,12 @@
 package launch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -40,13 +43,22 @@ type GhosttyBackend struct {
 	getenv      func(string) string
 	mu          sync.Mutex
 	generations map[string]string
+	// seenRunning records that this backend saw Ghostty run. Reads skip the
+	// process check while it is set, and each Detect sets it again.
+	// SHORTCUT: if Ghostty quits during one command, a later read can start it
+	// again. Upgrade path: put the running check inside the read scripts, once
+	// that is proven against a real Ghostty.
+	seenRunning atomic.Bool
+	// processStart is the kernel start token of a pid ("" when none runs).
+	processStart func(int) string
 }
 
 func NewGhosttyBackend() *GhosttyBackend {
 	b := &GhosttyBackend{
 		ttyColumns: readGhosttyTTYColumns, logf: log.Printf,
 		hostname: os.Hostname, getenv: os.Getenv,
-		generations: make(map[string]string),
+		processStart: func(pid int) string { return inspectProcess(pid).StartToken },
+		generations:  make(map[string]string),
 	}
 	b.run = b.runCommand
 	return b
@@ -65,10 +77,14 @@ func (b *GhosttyBackend) Detect() DetectResult {
 	result := DetectResult{Profile: profile}
 	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 	defer cancel()
-	raw, err := b.run(ctx, "version")
+	// Asking the app would start it. The app bundle holds the version that the
+	// app reports.
+	raw, err := b.run(ctx, "app-version")
 	if err != nil {
 		return result
 	}
+	running, raw, _ := strings.Cut(raw, " ")
+	b.seenRunning.Store(running == "true")
 	host, err := b.hostname()
 	if err != nil || strings.TrimSpace(host) == "" {
 		return result
@@ -193,6 +209,12 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	detect := b.Detect()
 	if !detect.Available {
 		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("ghostty %s is unavailable", ghosttyProfileVersionRange)}
+	}
+	// Detect starts no app, and the generation check needs a running Ghostty.
+	if !b.seenRunning.Load() {
+		if err := b.startGhostty(); err != nil {
+			return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("start Ghostty: %w", err)}
+		}
 	}
 	generation, err := b.run(context.Background(), "app-generation")
 	if err != nil {
@@ -544,6 +566,9 @@ func (b *GhosttyBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 		return ReclaimResult{Status: ReclaimUnknown, Evidence: err.Error()}, nil
 	}
 	if windowID != "" && !slices.Contains(listed, windowID) {
+		if saved := cmp.Or(req.Journal.Binding, req.Journal.CandidateBinding); saved != nil && b.savedGhosttyHidden(closeGeneration(*saved)) {
+			return ReclaimResult{Status: ReclaimUnknown, Evidence: ghosttyHiddenEvidence}, nil
+		}
 		live, liveErr := b.countLiveTerminals(ctx, want)
 		if liveErr != nil {
 			return ReclaimResult{Status: ReclaimUnknown, Evidence: liveErr.Error()}, nil
@@ -612,11 +637,14 @@ func (b *GhosttyBackend) inspect(ctx context.Context, binding BindingRecord) (In
 	if err != nil {
 		return InspectResult{}, err
 	}
+	generation := closeGeneration(binding)
 	if !slices.Contains(listed, windowID) {
+		if b.savedGhosttyHidden(generation) {
+			return InspectResult{Status: InspectUnknown, Evidence: ghosttyHiddenEvidence, ActionRequired: true}, nil
+		}
 		return InspectResult{Status: InspectAbsent, Evidence: "ghostty window is absent"}, nil
 	}
 	liveGeneration, err := b.run(ctx, "app-generation")
-	generation := closeGeneration(binding)
 	if generation == "" || err != nil || liveGeneration == "" {
 		return InspectResult{Status: InspectUnknown, Evidence: "ghostty application generation could not be verified", ActionRequired: true}, nil
 	}
@@ -791,7 +819,86 @@ func (b *GhosttyBackend) waitHealthy(parent context.Context, terminalIDs []strin
 	}
 }
 
+// ghosttyRunning reports whether Ghostty runs. It reads the process list, so
+// it never starts Ghostty. macOS starts a Ghostty that does not run for any
+// AppleScript addressed to it by name, so each read below checks this first:
+// with no Ghostty there are no windows or terminals to read.
+func (b *GhosttyBackend) ghosttyRunning(ctx context.Context) (bool, error) {
+	if b.seenRunning.Load() {
+		return true, nil
+	}
+	raw, err := b.run(ctx, "app-running")
+	if err != nil {
+		return false, fmt.Errorf("check that Ghostty runs: %w", err)
+	}
+	running, err := strconv.ParseBool(raw)
+	if running {
+		b.seenRunning.Store(true)
+	}
+	return running, err
+}
+
+const (
+	ghosttyHiddenEvidence = "ghostty process list is empty, but the saved ghostty process still runs"
+	// ghosttyStartTolerance, in seconds, covers the gap between the app's
+	// launch date in a saved generation and the kernel's start time.
+	ghosttyStartTolerance = 1.0
+	ghosttyHiddenRemedy   = "AMQ cannot see Ghostty in the list of running apps, but the saved Ghostty process still runs; run the launch from a terminal in the desktop session"
+)
+
+// savedGhosttyHidden reports that the process check saw no Ghostty while the
+// process of the saved generation still runs: the same pid, started at the
+// same time. The process lookup can return an empty list when macOS blocks
+// it, so a live window can look absent. A live pid alone does not prove the
+// same process, because macOS reuses pids, most often after a reboot.
+func (b *GhosttyBackend) savedGhosttyHidden(generation string) bool {
+	pid, start, _ := strings.Cut(generation, ":")
+	n, err := strconv.Atoi(pid)
+	if err != nil || b.seenRunning.Load() {
+		return false
+	}
+	saved, savedErr := strconv.ParseFloat(start, 64)
+	live, liveErr := strconv.ParseFloat(b.processStart(n), 64)
+	return savedErr == nil && liveErr == nil && math.Abs(live-saved) < ghosttyStartTolerance
+}
+
+// startGhostty starts a stopped Ghostty and waits until its process runs and
+// it answers a script by name, then checks the version of the copy that runs.
+// AppleScript answers `get version` itself and starts no app, so the start is
+// an explicit launch. A cold start can take longer than one command's limit,
+// so the launch and the wait share the create limit (backendCreateTimeout, 30 s).
+func (b *GhosttyBackend) startGhostty() error {
+	ctx, cancel := b.createCallContext()
+	defer cancel()
+	if _, err := b.run(ctx, "launch"); err != nil {
+		return err
+	}
+	_, poll := b.healthBudget()
+	for {
+		raw, err := b.run(ctx, "app-version")
+		if err != nil {
+			return err
+		}
+		if running, version, _ := strings.Cut(raw, " "); running == "true" {
+			if !supportedGhosttyVersion(version) {
+				return fmt.Errorf("version %q is outside %s", strings.TrimSpace(version), ghosttyProfileVersionRange)
+			}
+			// The process shows before the app answers a script by name.
+			if _, err = b.run(ctx, "list-windows"); err == nil {
+				b.seenRunning.Store(true)
+				return nil
+			}
+		}
+		if sleepErr := b.doSleep(ctx, poll); sleepErr != nil {
+			return fmt.Errorf("ghostty did not start: %w", cmp.Or(err, sleepErr))
+		}
+	}
+}
+
 func (b *GhosttyBackend) listWindowIDs(ctx context.Context) ([]string, error) {
+	if running, err := b.ghosttyRunning(ctx); err != nil || !running {
+		return nil, err
+	}
 	raw, err := b.run(ctx, "list-windows")
 	if err != nil {
 		return nil, fmt.Errorf("list ghostty windows: %w", err)
@@ -800,6 +907,9 @@ func (b *GhosttyBackend) listWindowIDs(ctx context.Context) ([]string, error) {
 }
 
 func (b *GhosttyBackend) windowTerminals(ctx context.Context, windowID string) ([]string, error) {
+	if running, err := b.ghosttyRunning(ctx); err != nil || !running {
+		return nil, err
+	}
 	raw, err := b.run(ctx, "window-terminals", windowID)
 	if err != nil {
 		return nil, fmt.Errorf("list ghostty window terminals: %w", err)
@@ -816,6 +926,9 @@ func (b *GhosttyBackend) windowTerminals(ctx context.Context, windowID string) (
 }
 
 func (b *GhosttyBackend) countLiveTerminals(ctx context.Context, ids []string) (int, error) {
+	if running, err := b.ghosttyRunning(ctx); err != nil || !running {
+		return 0, err
+	}
 	live := 0
 	for _, id := range ids {
 		raw, err := b.run(ctx, "terminal-count", id)
@@ -868,7 +981,7 @@ func (b *GhosttyBackend) runCommand(ctx context.Context, args ...string) (string
 		}
 		return strings.TrimSpace(string(output)), nil
 	}
-	if args[0] == "app-generation" || args[0] == "close-terminal" {
+	if slices.Contains(ghosttyProcessOps, args[0]) {
 		output, err := exec.CommandContext(ctx, "osascript", append([]string{"-l", "JavaScript", "-e", ghosttyCloseScript}, args...)...).CombinedOutput()
 		if err != nil {
 			return "", fmt.Errorf("ghostty %s: %w: %s", args[0], err, strings.TrimSpace(string(output)))
@@ -890,8 +1003,8 @@ func (b *GhosttyBackend) runCommand(ctx context.Context, args ...string) (string
 
 func ghosttyScript(op string) (string, error) {
 	switch op {
-	case "version":
-		return `tell application "Ghostty" to get version`, nil
+	case "launch":
+		return `tell application "Ghostty" to launch`, nil
 	case "new-window":
 		return `
 on run argv
@@ -1306,8 +1419,15 @@ func (b *GhosttyBackend) generationWindow(ctx context.Context, nonce string) (st
 	return "", nil
 }
 
+// ghosttyProcessOps run ghosttyCloseScript, which finds Ghostty by its bundle id
+// in the process list. Unlike the ghosttyScript ops, which address the app by
+// name, they never start Ghostty.
+var ghosttyProcessOps = []string{"app-running", "app-version", "app-generation", "close-terminal"}
+
 // Address the Apple event to the verified process, with the terminal specified
 // inside its original window. A bundle-targeted close could relaunch the app.
+// The script also reads the process list and the app bundle, which never
+// start Ghostty.
 const ghosttyCloseScript = `
 ObjC.import('AppKit');
 function four(code) {
@@ -1323,7 +1443,15 @@ function byID(kind, id, parent) {
   return spec.coerceToDescriptorType(four('obj '));
 }
 function run(argv) {
-  const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.mitchellh.ghostty');
+  const bundleID = 'com.mitchellh.ghostty';
+  const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(bundleID);
+  const running = Number(apps.count) > 0;
+  if (argv[0] === 'app-running') return String(running);
+  if (argv[0] === 'app-version') {
+    const url = running ? apps.objectAtIndex(0).bundleURL : $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(bundleID);
+    if (url.isNil()) throw Error('Ghostty is not installed');
+    return running + ' ' + ObjC.unwrap($.NSBundle.bundleWithURL(url).objectForInfoDictionaryKey('CFBundleShortVersionString'));
+  }
   if (Number(apps.count) !== 1) throw Error('Ghostty process is missing or ambiguous');
   const app = apps.objectAtIndex(0);
   const pid = app.processIdentifier;
