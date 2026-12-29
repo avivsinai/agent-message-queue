@@ -440,6 +440,9 @@ func TestCoopStopOwedFailsOpenOnState(t *testing.T) {
 			return `{}`, func() {}
 		}},
 		{"state write fails", func(t *testing.T, seat *owedSeat) (string, func()) {
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores filesystem permission denials")
+			}
 			dir := filepath.Dir(owedStatePath(seat))
 			if err := os.Chmod(dir, 0o500); err != nil {
 				t.Fatal(err)
