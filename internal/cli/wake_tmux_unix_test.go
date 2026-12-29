@@ -192,13 +192,15 @@ func TestWakeAttentionInRealTmuxFindsTheTerminalOfAGroupedSession(t *testing.T) 
 		}
 		return strings.TrimSpace(string(out))
 	}
-	tmux("new-session", "-d", "-s", "wake", "-x", "80", "-y", "24")
+	// Each pane runs sleep, not an interactive shell: on kill-server a shell
+	// writes its history into the test home while the test removes it.
+	tmux("new-session", "-d", "-s", "wake", "-x", "80", "-y", "24", "sleep 60")
 	t.Cleanup(func() { _ = exec.Command("tmux", "-L", socket, "kill-server").Run() })
-	tmux("new-window", "-d", "-t", "wake")
+	tmux("new-window", "-d", "-t", "wake", "sleep 60")
 	tmux("new-session", "-d", "-t", "wake", "-s", "iterm")
 	tmux("select-window", "-t", "iterm:1")
 	tmux("new-session", "-d", "-t", "wake", "-s", "wezterm")
-	tmux("new-session", "-d", "-s", "other", "-x", "80", "-y", "24")
+	tmux("new-session", "-d", "-s", "other", "-x", "80", "-y", "24", "sleep 60")
 	for _, client := range [][2]string{{"other", "ghostty 1.2.3"}, {"iterm", "iTerm2 3.7.11"}, {"wezterm", "WezTerm 20240203-110809-5046fc22"}} {
 		attachTestTerminal(t, socket, client[0], client[1])
 		for deadline := time.Now().Add(3 * time.Second); !strings.Contains(tmux("list-clients", "-F", "#{client_termtype}"), client[1]); time.Sleep(20 * time.Millisecond) {
