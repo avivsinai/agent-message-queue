@@ -304,3 +304,95 @@ func TestTeamNewReadsTheHubLauncherFileOnlyWhenItIsUsed(t *testing.T) {
 		}
 	})
 }
+
+// writeTeamNewRoots writes the team.roots entries of the user board file.
+func writeTeamNewRoots(t *testing.T, roots ...board.TeamRepository) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"team": map[string]any{"roots": roots}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".amq", "board.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Review finding on #3095: on a path, --harness alone kept the coder model
+// of another harness, and the preview showed codex with a claude model. Both
+// the default coder and a saved coder need --coder-model then.
+func TestTeamNewHarnessOnAPathNeedsACoderModel(t *testing.T) {
+	project := newUnlistedTeamNewHub(t)
+	want := "amq-board: --harness codex needs --coder-model: the coder model claude-opus-5-5 is for claude\n"
+	code, stdout, stderr := runTeamCaptured(t, "new", project, "--harness", "codex", "--dry-run")
+	if code != exitUsage || stdout != "" || stderr != want {
+		t.Fatalf("default coder: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	code, stdout, stderr = runTeamCaptured(t, "new", project, "--harness", "codex", "--coder-model", "gpt-5.5", "--dry-run")
+	if code != 0 || !strings.Contains(stdout, "\nSeat coder alpha-1: codex gpt-5.5\n") {
+		t.Fatalf("with --coder-model: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	var saved bytes.Buffer
+	if err := runTeamDefaults([]string{"--lead", "claude:claude-opus-5-5", "--coders", "1:claude:claude-opus-5-5", "--launcher", "tmux"}, &saved); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = runTeamCaptured(t, "new", project, "--harness", "codex", "--dry-run")
+	if code != exitUsage || stdout != "" || stderr != want {
+		t.Fatalf("saved coder: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+}
+
+// Review finding on #3095: a path kept only the first launcher of the hub
+// folder, so an unavailable first launcher stopped the run. The team keeps
+// the order of the hub: the first one, then the rest.
+func TestTeamNewPathKeepsTheHubLauncherOrder(t *testing.T) {
+	project := newUnlistedTeamNewHub(t)
+	writeTeamNewHub(t, "rex", "tmux", "commands")
+	code, stdout, stderr := runTeamCaptured(t, "new", project, "--dry-run")
+	if code != 0 || !strings.Contains(stdout, "\nLauncher: tmux\n") {
+		t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+}
+
+// teamNewRootsEntry is a team.roots entry for the folder root.
+func teamNewRootsEntry(name, root string) board.TeamRepository {
+	return board.TeamRepository{Name: name, ProjectRoot: root, Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}, LauncherPreference: []string{"tmux", "commands"}}
+}
+
+// Review finding on #3095: a team.roots entry that was ignored left the path
+// unlisted without a word. The run prints the team.roots warnings.
+func TestTeamNewPrintsTheTeamRootsWarnings(t *testing.T) {
+	project := newUnlistedTeamNewHub(t)
+	writeTeamNewRoots(t, teamNewRootsEntry("beta", t.TempDir()), teamNewRootsEntry("beta", project))
+	code, stdout, stderr := runTeamCaptured(t, "new", project, "--dry-run")
+	if code != 0 || !strings.Contains(stdout, "not in team.roots") || !strings.Contains(stderr, `team.roots entry "beta" is listed twice; the first entry wins`) {
+		t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+}
+
+// Review finding on #3095: a team.roots entry that named the folder through a
+// symlink left the path unlisted without a word. Team new refuses the run
+// and names the entry.
+func TestTeamNewRefusesAnEntryThatNamesThePathOtherwise(t *testing.T) {
+	project := newUnlistedTeamNewHub(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(project, link); err != nil {
+		t.Fatal(err)
+	}
+	writeTeamNewRoots(t, teamNewRootsEntry("beta", link))
+	code, stdout, stderr := runTeamCaptured(t, "new", project, "--dry-run")
+	want := `amq-board: team.roots entry "beta" names this repository as ` + link + "; change its project_root to " + project + "\n"
+	if code != exitUsage || stdout != "" || stderr != want {
+		t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+}
+
+// Review finding on #3095: the --plan JSON did not say that the path is not
+// in team.roots.
+func TestTeamNewPlanSaysThePathIsUnlisted(t *testing.T) {
+	project := newUnlistedTeamNewHub(t)
+	code, stdout, stderr := runTeamCaptured(t, "new", project, "--plan")
+	var plan map[string]any
+	if code != 0 || json.Unmarshal([]byte(stdout), &plan) != nil || plan["repository_unlisted"] != true {
+		t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+}
