@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -673,9 +674,9 @@ func replaceWakeDialogMarkerUnlessDurableAt(dirfd int, agentDir *wakeAgentDir, d
 }
 
 // touchWakeDialogMarkerIf sets the marker's modification time to now, and
-// changes nothing else, when same accepts its current bytes; the read and
-// the change share the marker lock. It reports whether it did.
-func touchWakeDialogMarkerIf(dirfd int, agentDir *wakeAgentDir, same func(current []byte) bool) (bool, error) {
+// changes nothing else, when its bytes equal want; the read and the change
+// share the marker lock. It reports whether it did.
+func touchWakeDialogMarkerIf(dirfd int, agentDir *wakeAgentDir, want []byte) (bool, error) {
 	const label = "wake dialog marker"
 	touched := false
 	err := withWakeDialogMarkerLock(dirfd, func() error {
@@ -690,7 +691,7 @@ func touchWakeDialogMarkerIf(dirfd int, agentDir *wakeAgentDir, same func(curren
 		}
 		current, _, exists, err := readWakeRepairMetadataAt(slotFD, slot, label,
 			filepath.Join(agentDir.path, slot), maxWakeMetadataFileBytes)
-		if err != nil || !exists || !same(current) {
+		if err != nil || !exists || !bytes.Equal(current, want) {
 			return err
 		}
 		now := unix.NsecToTimespec(time.Now().UnixNano())

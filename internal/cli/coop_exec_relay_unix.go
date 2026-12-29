@@ -250,12 +250,10 @@ func (s *osc7501Sink) renew() bool {
 	if s.written == nil {
 		return false
 	}
-	written, touched := s.written, false
+	touched := false
 	_ = s.agentDir.withFD(func(dirfd int) error {
 		var err error
-		touched, err = touchWakeDialogMarkerIf(dirfd, s.agentDir, func(current []byte) bool {
-			return bytes.Equal(current, written)
-		})
+		touched, err = touchWakeDialogMarkerIf(dirfd, s.agentDir, s.written)
 		return err
 	})
 	return touched
