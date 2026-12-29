@@ -399,6 +399,14 @@ func openObligationIDs(root string) (scan thread.ScanResult, ids map[string]bool
 	if err != nil {
 		return thread.ScanResult{}, nil, nil, err
 	}
+	// As in amq owner list, a missing earlier message counts as settled: a
+	// request whose earlier message was removed is still open, and the message
+	// that closed it still closes it.
+	held := map[string]bool{}
+	for _, e := range scan.Entries {
+		held[e.ID] = true
+	}
+	red = thread.ReduceObligations(nil, scan.Entries, time.Time{}, func(id string) bool { return !held[id] })
 	parent := map[string]string{}
 	for _, entry := range scan.Entries {
 		if n := len(entry.Refs); n > 0 {

@@ -714,3 +714,64 @@ func TestCleanupHistoryKeepsThePathToAClosingAnswer(t *testing.T) {
 		})
 	}
 }
+
+// A request whose earlier message one cleanup removed stays as it was at the
+// next cleanup: an open request is kept, and the answer that closed one is
+// kept while the request has a copy, so amq owner list does not show it again.
+func TestCleanupHistoryKeepsARequestWhoseEarlierMessageItRemoved(t *testing.T) {
+	for _, answered := range []bool{true, false} {
+		name := "open question"
+		if answered {
+			name = "answered question"
+		}
+		t.Run(name, func(t *testing.T) {
+			for _, key := range []string{envRoot, envBaseRoot, envSession, envRootID, envBaseRootID, envMe} {
+				t.Setenv(key, "")
+			}
+			base := filepath.Join(t.TempDir(), defaultCoopRoot)
+			start := time.Now().UTC().Add(-3 * 24 * time.Hour)
+			messages := []threadOpenMessage{
+				{name: "m", from: "user@s1", to: "builder@s1", kind: format.KindStatus},
+				{name: "q", from: "builder@s1", to: "user@s1", kind: format.KindQuestion, refs: []string{"m"}},
+			}
+			if answered {
+				messages = append(messages, threadOpenMessage{name: "a", from: "user@s1", to: "builder@s1", kind: format.KindAnswer, refs: []string{"m", "q"}})
+			}
+			ids, _ := writeThreadOpenMessages(t, base, messages, func(i int, _ threadOpenMessage) time.Time { return start.Add(time.Duration(i) * 24 * time.Hour) })
+			s1 := filepath.Join(base, "s1")
+			// The unanswered question is read. The answered one is not, so
+			// its only copy that cleanup removes is the one in the outbox.
+			moves := [][2]string{{"builder", "m"}, {"user", "q"}}
+			if answered {
+				moves = [][2]string{{"builder", "m"}, {"builder", "a"}}
+			}
+			for _, move := range moves {
+				if err := os.Rename(filepath.Join(fsq.AgentInboxNew(s1, move[0]), ids[move[1]]+".md"), filepath.Join(fsq.AgentInboxCur(s1, move[0]), ids[move[1]]+".md")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, age := range []string{"60h", "1h"} {
+				if _, _, err := captureEnvOutput(t, func() error {
+					return runCleanup([]string{"--history-older-than", age, "--root", s1, "--yes"})
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if age == "60h" {
+					if _, err := os.Stat(filepath.Join(fsq.AgentInboxCur(s1, "builder"), ids["m"]+".md")); !os.IsNotExist(err) {
+						t.Fatalf("first message after the first cleanup: %v, want removed", err)
+					}
+				}
+			}
+			want := 1
+			if answered {
+				want = 0
+				if _, err := os.Stat(filepath.Join(fsq.AgentInboxCur(s1, "builder"), ids["a"]+".md")); err != nil {
+					t.Fatalf("answer after the second cleanup: %v, want kept", err)
+				}
+			}
+			if got := runOwnerListJSON(t, base); got.Open != want {
+				t.Fatalf("owner list after cleanup = %+v, want %d open", got, want)
+			}
+		})
+	}
+}
