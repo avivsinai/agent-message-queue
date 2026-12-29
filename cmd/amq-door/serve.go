@@ -158,12 +158,21 @@ func (b *bearers) forget(l login) {
 }
 
 // clientKeyOf groups the addresses that one IPv6 client normally controls.
-func clientKeyOf(r *http.Request) string {
+// Behind a proxy, the client is the last entry of X-Forwarded-For: the proxy
+// wrote it, and a client can write only the entries before it.
+func clientKeyOf(r *http.Request, proxied bool) string {
 	remote, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
 		return ""
 	}
-	ip := remote.Addr().Unmap()
+	ip := remote.Addr()
+	if proxied {
+		entries := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+		if client, err := netip.ParseAddr(strings.TrimSpace(entries[len(entries)-1])); err == nil {
+			ip = client
+		}
+	}
+	ip = ip.Unmap()
 	if ip.Is6() {
 		prefix, _ := ip.WithZone("").Prefix(64)
 		return prefix.String()
@@ -228,7 +237,7 @@ func (d *door) handler(clientKey []byte) http.Handler {
 	const metadataPath = "/.well-known/oauth-protected-resource"
 	public := func(next http.HandlerFunc) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !logins.allow(clientKeyOf(r), maxLoginsPerMinute) {
+			if !logins.allow(clientKeyOf(r, !cfg.endsTLS()), maxLoginsPerMinute) {
 				tooMany(w)
 				return
 			}
@@ -289,33 +298,41 @@ func (c *changes) report(subject string, err error) {
 }
 
 // reload applies a valid edit of the settings and keeps the last good ones
-// after a refused edit. The queue root, origin and listen address stay.
+// after a refused edit. The queue root, origin and listen address stay, and so
+// does the side that ends TLS.
 func (d *door) reload(certificate *atomic.Pointer[tls.Certificate]) error {
 	next, err := loadConfig(d.state.dir)
 	if err != nil {
 		return err
 	}
 	running := d.config.Load()
-	pair, err := loadCertificate(next, running.Origin)
+	var later error
+	if next.endsTLS() != running.endsTLS() {
+		later = errors.New("a change between TLS in the door and TLS in a proxy applies after a restart")
+		next.TLSCert, next.TLSKey = running.TLSCert, running.TLSKey
+	} else if next.Origin != running.Origin || next.Listen != running.Listen || next.Root != running.Root {
+		later = errors.New("a changed origin, listen or root applies after a restart")
+	}
+	next.Origin, next.Listen, next.Root = running.Origin, running.Listen, running.Root
+	pair, err := loadCertificate(next)
 	if err != nil {
 		return err
 	}
-	if next.Origin != running.Origin || next.Listen != running.Listen || next.Root != running.Root {
-		err = errors.New("a changed origin, listen or root applies after a restart")
-		next.Origin, next.Listen, next.Root = running.Origin, running.Listen, running.Root
-	}
 	certificate.Store(pair)
 	d.config.Store(next)
-	return err
+	return later
 }
 
-func loadCertificate(cfg *config, origin string) (*tls.Certificate, error) {
+// loadCertificate returns no certificate when a proxy ends TLS.
+func loadCertificate(cfg *config) (*tls.Certificate, error) {
+	if !cfg.endsTLS() {
+		return nil, nil
+	}
 	pair, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
 	if err != nil {
 		return nil, err
 	}
-	named := config{Origin: origin}
-	host := named.host()
+	host := cfg.host()
 	if name, _, err := net.SplitHostPort(host); err == nil {
 		host = name
 	}
@@ -323,6 +340,14 @@ func loadCertificate(cfg *config, origin string) (*tls.Certificate, error) {
 		return nil, err
 	}
 	return &pair, nil
+}
+
+// serve answers on the listener until the server stops.
+func (c *config) serve(server *http.Server, listener net.Listener) error {
+	if c.endsTLS() {
+		return server.ServeTLS(listener, "", "")
+	}
+	return server.Serve(listener)
 }
 
 func runUp(ctx context.Context, stderr io.Writer, noUpgrade bool) error {
@@ -346,7 +371,7 @@ func runUp(ctx context.Context, stderr io.Writer, noUpgrade bool) error {
 	if err != nil {
 		return err
 	}
-	pair, err := loadCertificate(cfg, cfg.Origin)
+	pair, err := loadCertificate(cfg)
 	if err != nil {
 		return err
 	}
@@ -383,7 +408,7 @@ func runUp(ctx context.Context, stderr io.Writer, noUpgrade bool) error {
 			return err
 		}
 		failed := make(chan error, 1)
-		go func() { failed <- server.ServeTLS(listener, "", "") }()
+		go func() { failed <- cfg.serve(server, listener) }()
 		logger.Printf("serving %s on %s", cfg.resource(), listener.Addr())
 		candidate, err := d.serveUntilUpgrade(ctx, failed, func(now time.Time) *selfupgrade.ImageEvidence {
 			if !settled {
