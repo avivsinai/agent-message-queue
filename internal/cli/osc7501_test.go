@@ -827,6 +827,16 @@ func TestGrokRelayShowsTheTextAfterACancelledStatus(t *testing.T) {
 		{"CAN right after the ESC of a terminator", "\x1b]7501;state=blocked:kind=permission\x1b\x18Password: ", false},
 	} {
 		t.Run(step.name, func(t *testing.T) {
+			// The cancelled sequence is neither a status nor a query, so
+			// nothing is answered.
+			states, queries := 0, 0
+			parser := &osc7501Parser{
+				onState: func(string, string, string) { states++ },
+				onQuery: func(string) { queries++ },
+			}
+			if shown := string(parser.feed([]byte(step.out))); shown != step.out || states+queries != 0 {
+				t.Fatalf("shown %q with %d statuses and %d answers; want it all unread", shown, states, queries)
+			}
 			h, feed, _ := relayWake(t, "/opt/bin/grok", nil)
 			runRelaySteps(t, h, feed, []relayStep{step})
 		})
@@ -857,11 +867,47 @@ func TestGrokRelayShowsHeldBytesWhenTheOutputEnds(t *testing.T) {
 	if shown.String() != "bye" {
 		t.Fatalf("shown %q before the end, want \"bye\"", shown.String())
 	}
-	closer, ok := out.(io.Closer)
+	ender, ok := out.(interface{ EndOutput() error })
 	if !ok {
 		t.Fatal("the relay's output side cannot show what it holds when the output ends")
 	}
-	if err := closer.Close(); err != nil || shown.String() != data {
+	if err := ender.EndOutput(); err != nil || shown.String() != data {
 		t.Fatalf("shown %q, %v at the end; want %q", shown.String(), err, data)
+	}
+}
+
+// hungUp is an outer terminal that hung up: every write fails.
+type hungUp struct{ writes int }
+
+func (h *hungUp) Write([]byte) (int, error) {
+	h.writes++
+	return 0, syscall.EIO
+}
+
+// When the outer terminal hangs up and Grok then exits with nothing held,
+// the end of the output writes nothing and reports no error, so the seat
+// exits with Grok's own code. A write there fails with EIO, and the relay
+// would report that instead.
+func TestGrokRelayEndsQuietlyOnAHungUpTerminal(t *testing.T) {
+	relay := osc7501RelayPlan("/opt/bin/grok", nil, true, true)
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "grok"); err != nil {
+		t.Fatal(err)
+	}
+	sink, err := newOSC7501Sink(root, "grok", *relay, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sink.Close() })
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	outer := &hungUp{}
+	out := osc7501RelayOutput(sink, new(sync.Mutex), outer, done)(io.Discard)
+	ender, ok := out.(interface{ EndOutput() error })
+	if !ok {
+		t.Fatal("the relay's output side has no end")
+	}
+	if err := ender.EndOutput(); err != nil || outer.writes != 0 {
+		t.Fatalf("end of output = %v after %d writes; want no error and no write", err, outer.writes)
 	}
 }

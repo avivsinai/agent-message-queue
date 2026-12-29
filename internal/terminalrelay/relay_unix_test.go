@@ -188,18 +188,25 @@ func TestTargetStopRestoresTerminalAndResumes(t *testing.T) {
 	}
 }
 
-// endNote is an output side that writes a note when Run closes it.
+// endNote is an output side that writes a note when Run ends its output,
+// and another if Run closes it.
 type endNote struct{ io.Writer }
 
-func (e endNote) Close() error {
+func (e endNote) EndOutput() error {
 	_, err := io.WriteString(e.Writer, "output ended\n")
+	return err
+}
+
+func (e endNote) Close() error {
+	_, err := io.WriteString(e.Writer, "output closed\n")
 	return err
 }
 
 // The output side gets the target's input, so it can answer a terminal
 // query the target writes: what it writes there reaches the target's stdin.
-// When the target's output ends, Run closes the output side, so a writer
-// that holds bytes back can show them.
+// When the target's output ends, Run ends the output side, so a writer that
+// holds bytes back can show them. Run never closes the writer, which may be
+// the caller's own stdout.
 func TestRunGivesTheOutputSideTheTargetInput(t *testing.T) {
 	master, slave, err := pty.Open()
 	if err != nil {
@@ -242,8 +249,8 @@ func TestRunGivesTheOutputSideTheTargetInput(t *testing.T) {
 		if !strings.Contains(data, "got answer") {
 			t.Fatalf("output %q, want the target to echo the answer", data)
 		}
-		if at := strings.Index(data, "output ended"); at < strings.Index(data, "got answer") {
-			t.Fatalf("output %q, want the output side closed after the target's output", data)
+		if at := strings.Index(data, "output ended"); at < strings.Index(data, "got answer") || strings.Contains(data, "output closed") {
+			t.Fatalf("output %q, want the output side ended after the target's output, and not closed", data)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("relay output stayed open")

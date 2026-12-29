@@ -397,10 +397,16 @@ func (w osc7501RelayWriter) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-// Close shows the bytes the parser still holds once the harness's output
-// ends, such as a sequence it never finished.
-func (w osc7501RelayWriter) Close() error {
-	_, err := w.out.Write(w.parser.end())
+// EndOutput shows the bytes the parser still holds once the harness's
+// output ends, such as a sequence it never finished. With none held it
+// writes nothing: a write to a terminal that hung up fails, and the seat
+// must still exit with the harness's code.
+func (w osc7501RelayWriter) EndOutput() error {
+	held := w.parser.end()
+	if len(held) == 0 {
+		return nil
+	}
+	_, err := w.out.Write(held)
 	return err
 }
 
