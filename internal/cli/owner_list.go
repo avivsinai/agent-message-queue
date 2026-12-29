@@ -233,7 +233,7 @@ func ownerRequestsText(result ownerRequestsResult) string {
 		if row.ReplyBy != "" {
 			b.WriteString(" · reply by " + sanitizeForTTY(row.ReplyBy))
 		}
-		b.WriteString(" · id " + row.ID)
+		b.WriteString(" · id " + sanitizeForTTY(row.ID))
 		b.WriteString("\n")
 		for i, option := range row.Options {
 			fmt.Fprintf(&b, "    %c) %s", 'A'+i, option.Label)

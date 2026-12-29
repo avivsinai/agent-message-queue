@@ -155,6 +155,19 @@ func TestOwnerListReportsWhatItCannotJudge(t *testing.T) {
 		{"question to the owner with earlier message missing", func(payments string) {
 			writeOwnerListQuestion(t, payments, "Still waits", now, func(h *format.Header) { h.Refs = []string{missing} })
 		}, 1, 0, 1, 0, false},
+		// A later message still closes a request whose earlier message is gone.
+		{"same question answered by the owner", func(payments string) {
+			asked := writeOwnerListQuestion(t, payments, "Answered", now, func(h *format.Header) { h.Refs = []string{missing} })
+			writeOwnerListQuestion(t, payments, "Answer", now.Add(time.Minute), func(h *format.Header) {
+				h.From, h.To, h.Kind, h.Refs = "user", []string{"builder"}, format.KindAnswer, []string{missing, asked}
+			})
+		}, 0, 0, 2, 0, false},
+		{"same question withdrawn by its requester", func(payments string) {
+			asked := writeOwnerListQuestion(t, payments, "Withdrawn", now, func(h *format.Header) { h.Refs = []string{missing} })
+			writeOwnerListQuestion(t, payments, "Withdrawn", now.Add(time.Minute), func(h *format.Header) {
+				h.Kind, h.Labels, h.Refs = format.KindStatus, []string{"withdrawn"}, []string{missing, asked}
+			})
+		}, 0, 0, 2, 0, false},
 		{"owner reply with earlier message missing", func(payments string) {
 			writeOwnerListQuestion(t, payments, "Owner reply", now, func(h *format.Header) {
 				h.From, h.To, h.Kind, h.Refs = "user", []string{"builder"}, format.KindAnswer, []string{missing}
@@ -200,6 +213,8 @@ func TestOwnerListTextView(t *testing.T) {
 	payments := ownerListSession(t)
 	runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "question", "--subject", "Retry\x1b]0;owned\x07\x1b[2J table", "--body", "Pick one.", "--json")
 	writeOwnerListQuestion(t, payments, "", time.Now().UTC(), nil)
+	// The file name is a valid id; the header id is not checked against it.
+	writeOwnerListQuestion(t, payments, "Odd id", time.Now().UTC(), func(h *format.Header) { h.ID = "odd\x1b]0;owned\x07id" })
 	text, _ := captureOutput(t, func() error { return runOwner([]string{"list", "--root", filepath.Dir(payments)}) })
 	if strings.ContainsFunc(text, func(r rune) bool { return r != '\n' && format.IsControl(r) }) || !strings.Contains(text, "Retry") || !strings.Contains(text, "] (no subject) · from ") {
 		t.Fatalf("text = %q", text)

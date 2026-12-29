@@ -91,8 +91,13 @@ func Open(roots []thread.ScanRoot, cutoff time.Time) Result {
 	apart := func(id, from string) bool {
 		return from != thread.HumanHandle && !slices.Contains(entries[at[id]].To, thread.HumanHandle)
 	}
-	result := Result{
-		Owed: slices.DeleteFunc(red.Obligations, func(ob *thread.Obligation) bool {
+	// For the list, a missing earlier message counts as settled, as the board
+	// counts what it pruned: a request whose earlier message is gone still
+	// waits unless a later message closed it. The coverage keeps the gaps of
+	// the first reduction.
+	gone := func(id string) bool { _, ok := at[id]; return !ok }
+	return Result{
+		Owed: slices.DeleteFunc(thread.ReduceObligationsOnly(entries, cutoff, gone), func(ob *thread.Obligation) bool {
 			return ob.Closed || ob.Owner.Handle != thread.HumanHandle
 		}),
 		Skipped:    append(skipped, red.Skipped...),
@@ -100,21 +105,6 @@ func Open(roots []thread.ScanRoot, cutoff time.Time) Result {
 		Ambiguous:  slices.DeleteFunc(append([]thread.Ambiguous{}, red.Ambiguous...), func(a thread.Ambiguous) bool { return apart(a.ID, a.From) }),
 		Read:       read,
 	}
-	// The reduction never opens work from a message whose earlier message is
-	// missing, but a request to the owner still waits: list it as open.
-	for _, un := range result.Unresolved {
-		opener := &entries[at[un.ID]]
-		if !thread.OpensObligation(opener.Kind, opener.Labels) {
-			continue
-		}
-		thread.VisitEntryDirectParties(opener, func(requester, owner thread.Participant) {
-			if owner.Handle == thread.HumanHandle && owner != requester {
-				expired := !cutoff.IsZero() && opener.RawTime.Before(cutoff)
-				result.Owed = append(result.Owed, &thread.Obligation{Opener: opener, Owner: owner, Requester: requester, Expired: expired})
-			}
-		})
-	}
-	return result
 }
 
 // Result is what Open found. Owed holds the obligations of the owner handle
