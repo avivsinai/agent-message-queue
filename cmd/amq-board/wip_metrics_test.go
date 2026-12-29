@@ -162,10 +162,100 @@ func TestResolveBoardWIPProfile(t *testing.T) {
 	}
 
 	// Invalid profile warns and falls back to aggressive.
-	if err := os.WriteFile(rcPath, []byte(`{"root":".agent-mail","dispatch":{"lead":"lead","aggressiveness":"bogus"}}`), 0o600); err != nil {
+	if err := os.WriteFile(rcPath, []byte(`{"root":".agent-mail","dispatch":{"lead":"lead","aggressiveness":"bogus","pressure_file":"custom/wip-pressure.json"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if prof, warn := resolveBoardWIPProfile(queueRoot); prof != wip.ProfileAggressive || !strings.Contains(warn, "bogus") {
+	prof, pressureFile, warn := resolveBoardWIPConfig(queueRoot)
+	if prof != wip.ProfileAggressive || !strings.Contains(warn, "bogus") {
 		t.Fatalf("invalid .amqrc = (%q, %q), want (aggressive, warning mentioning bogus)", prof, warn)
+	}
+	if !strings.HasSuffix(filepath.ToSlash(pressureFile), "/custom/wip-pressure.json") {
+		t.Fatalf("pressure_file = %q, want suffix /custom/wip-pressure.json", pressureFile)
+	}
+}
+
+func TestBoardMetricsExportsPhase3ExternalQuotaAndRework(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 29, 19, 0, 30, 0, time.UTC)
+	projectID := "project-" + strings.Repeat("b", 32)
+
+	dec := wip.Decision{
+		Version: wip.StateVersion,
+		At:      now,
+		Profile: wip.ProfileAggressive,
+		Alpha:   0.75,
+		Board: wip.Scope{
+			Active:         2,
+			Target:         2,
+			W:              2.0,
+			X:              0.60,
+			Phase:          wip.PhaseCongested,
+			Live:           true,
+			CountedTaskIDs: []string{"private-task-99"},
+			Bottleneck: wip.SignalReading{
+				Signal:    wip.SignalExternal,
+				SubSignal: "compute_queue",
+				Active:    true,
+				Pressure:  0.60,
+				Util:      0.90,
+				Detail:    "external:compute_queue: p=0.90 > alpha=0.75 (queue=4 ratio=2.10)",
+			},
+			Signals: []wip.SignalReading{
+				{
+					Signal:    wip.SignalExternal,
+					SubSignal: "compute_queue",
+					Active:    true,
+					Pressure:  0.60,
+					Util:      0.90,
+				},
+			},
+		},
+		Seats: map[string]wip.Scope{
+			"codex": {
+				Active: 1, Target: 1, W: 1.0, X: 0.70, Phase: wip.PhaseCongested, Live: true,
+				Bottleneck: wip.SignalReading{Signal: wip.SignalQuota, Active: true, Pressure: 0.70},
+				Signals: []wip.SignalReading{
+					{Signal: wip.SignalQuota, Active: true, Pressure: 0.70},
+					{Signal: wip.SignalRework, Active: true, Pressure: 0.35},
+				},
+			},
+		},
+	}
+
+	snap := board.Snapshot{
+		Generation:  1,
+		ProjectID:   projectID,
+		PublishedAt: now,
+		WIP:         &dec,
+		Input: board.Input{
+			Results: []board.NamedResult{
+				{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: now}},
+			},
+		},
+	}
+
+	report, err := buildMetricsReport(snap, board.DefaultConfig(), board.Freshness{Generation: 1, At: now}, now, "24h")
+	if err != nil {
+		t.Fatalf("buildMetricsReport: %v", err)
+	}
+	prom := renderPrometheusMetrics(report)
+
+	for _, want := range []string{
+		`amq_board_wip_external_pressure{project="` + projectID + `",signal="compute_queue"} 0.9`,
+		`amq_board_wip_pressure{project="` + projectID + `",scope="board",signal="external"} 0.6`,
+		`amq_board_wip_bottleneck{project="` + projectID + `",scope="board",signal="external"} 1`,
+		`amq_board_wip_pressure{project="` + projectID + `",scope="seat",seat="codex",signal="quota"} 0.7`,
+		`amq_board_wip_pressure{project="` + projectID + `",scope="seat",seat="codex",signal="rework"} 0.35`,
+		`amq_board_wip_bottleneck{project="` + projectID + `",scope="seat",seat="codex",signal="quota"} 1`,
+	} {
+		if !strings.Contains(prom, want) {
+			t.Errorf("missing %q in Prometheus output:\n%s", want, prom)
+		}
+	}
+	if strings.Contains(prom, "private-task-99") {
+		t.Errorf("task ID leaked into Prometheus output:\n%s", prom)
+	}
+	if got := safeWIPExternalLabel("../unsafe/path"); got != "" {
+		t.Fatalf("unsafe external label must be rejected, got %q", got)
 	}
 }

@@ -669,3 +669,120 @@ func TestAtomicPublishConcurrentReadRace(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+func TestParseExternalPressureAndOverlay(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 29, 19, 0, 30, 0, time.UTC)
+
+	// Valid multi-signal payload chooses max/argmax and clamps to [0, 1].
+	validJSON := []byte(`{
+		"version": 1,
+		"updated_at": "2026-12-29T19:00:00Z",
+		"ttl_s": 60,
+		"signals": [
+			{"name": "memory_headroom", "pressure": 0.42, "detail": "free=48GB"},
+			{"name": "compute_queue", "pressure": 1.25, "detail": "queue=5 ratio=2.40"}
+		]
+	}`)
+	ext, ok := ParseExternalPressure(validJSON, now)
+	if !ok || ext == nil {
+		t.Fatalf("ParseExternalPressure valid payload returned ok=%v ext=%+v", ok, ext)
+	}
+	if ext.Label != "compute_queue" || ext.Value != 1.0 || ext.Detail != "queue=5 ratio=2.40" {
+		t.Fatalf("unexpected parsed external pressure: %+v", ext)
+	}
+
+	// Strict fail-open negative cases: invalid JSON, bad version, expired TTL, bad TTL, empty signals.
+	failCases := []struct {
+		name string
+		raw  string
+	}{
+		{"invalid_json", `{not-json`},
+		{"unsupported_version", `{"version":2,"updated_at":"2026-12-29T19:00:00Z","ttl_s":60,"signals":[{"name":"q","pressure":0.9}]}`},
+		{"expired_ttl", `{"version":1,"updated_at":"2026-12-29T18:58:00Z","ttl_s":60,"signals":[{"name":"q","pressure":0.9}]}`},
+		{"non_positive_ttl", `{"version":1,"updated_at":"2026-12-29T19:00:00Z","ttl_s":0,"signals":[{"name":"q","pressure":0.9}]}`},
+		{"missing_timestamp", `{"version":1,"ttl_s":60,"signals":[{"name":"q","pressure":0.9}]}`},
+		{"empty_signals", `{"version":1,"updated_at":"2026-12-29T19:00:00Z","ttl_s":60,"signals":[]}`},
+	}
+	for _, tc := range failCases {
+		if got, ok := ParseExternalPressure([]byte(tc.raw), now); ok || got != nil {
+			t.Errorf("%s: expected strict fail-open (nil, false), got (%+v, %v)", tc.name, got, ok)
+		}
+	}
+
+	// ApplyExternalOverlay reduces board target and surfaces bottleneck=external:<name>.
+	dec := Decision{
+		Version: StateVersion,
+		At:      now.Add(-45 * time.Second),
+		Profile: ProfileAggressive,
+		Alpha:   0.75,
+		Board:   Scope{Active: 3, Target: 4, Headroom: 1, X: -1, Live: true},
+		Seats:   map[string]Scope{"claude": {Active: 1, Target: 3, Headroom: 2, X: -1, Live: true}},
+	}
+	ApplyExternalOverlay(&dec, ext, now)
+	if dec.Board.Bottleneck.Signal != SignalExternal || dec.Board.Bottleneck.SubSignal != "compute_queue" {
+		t.Fatalf("expected external:compute_queue bottleneck, got %+v", dec.Board.Bottleneck)
+	}
+	if !strings.Contains(dec.Board.Bottleneck.Detail, "external:compute_queue") || !strings.Contains(dec.Board.Bottleneck.Detail, "queue=5 ratio=2.40") {
+		t.Fatalf("unexpected external bottleneck detail: %q", dec.Board.Bottleneck.Detail)
+	}
+	if dec.Board.Target != 3 {
+		t.Fatalf("expected board target 4 -> 3 under p=1.0 alpha=0.75, got %d", dec.Board.Target)
+	}
+	v := Admit(dec, AdmissionRequest{Seat: "claude", Kind: WorkBuild, Now: now})
+	if v.Allowed || !strings.Contains(v.Reason, "bottleneck=external:compute_queue") {
+		t.Fatalf("expected refusal naming external:compute_queue, got %+v", v)
+	}
+
+	// Cold-start decision (At zero) must never be modified by overlay.
+	cold := Decision{}
+	ApplyExternalOverlay(&cold, ext, now)
+	if cold.Board.Target != 0 || cold.Board.Bottleneck.Signal != SignalNone {
+		t.Fatalf("overlay must not alter cold-start decision: %+v", cold)
+	}
+}
+
+func TestReworkSingleSeatAndSingleBounceImmunity(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+
+	// 1 bounce out of 5 completed tasks must NEVER trigger a false cut.
+	st := NewState()
+	oneBounce := []ReworkEvent{
+		{ID: "r1", Seat: "codex", Bounced: true, At: t0},
+		{ID: "r2", Seat: "codex", Bounced: false, At: t0.Add(time.Minute)},
+		{ID: "r3", Seat: "codex", Bounced: false, At: t0.Add(2 * time.Minute)},
+		{ID: "r4", Seat: "codex", Bounced: false, At: t0.Add(3 * time.Minute)},
+		{ID: "r5", Seat: "codex", Bounced: false, At: t0.Add(4 * time.Minute)},
+	}
+	st, dec1 := Step(st, Observation{
+		At:     t0.Add(5 * time.Minute),
+		Seats:  map[string]SeatObservation{"codex": {Live: true, ConfirmedWorkers: 4, Active: 3}},
+		Rework: oneBounce,
+	}, ProfileAggressive)
+	if dec1.Seats["codex"].X > 0 || dec1.Seats["codex"].Target < 4 {
+		t.Fatalf("single bounce triggered false rework cut: %+v", dec1.Seats["codex"])
+	}
+
+	// Sustained rework spiral (4/6 bounced on a 1-seat fleet) MUST trigger SignalRework and cut W_s.
+	spiral := []ReworkEvent{
+		{ID: "s1", Seat: "codex", Bounced: true, At: t0.Add(6 * time.Minute)},
+		{ID: "s2", Seat: "codex", Bounced: true, At: t0.Add(7 * time.Minute)},
+		{ID: "s3", Seat: "codex", Bounced: true, At: t0.Add(8 * time.Minute)},
+		{ID: "s4", Seat: "codex", Bounced: true, At: t0.Add(9 * time.Minute)},
+		{ID: "s5", Seat: "codex", Bounced: false, At: t0.Add(10 * time.Minute)},
+		{ID: "s6", Seat: "codex", Bounced: true, At: t0.Add(11 * time.Minute)},
+	}
+	_, dec2 := Step(st, Observation{
+		At:     t0.Add(12 * time.Minute),
+		Seats:  map[string]SeatObservation{"codex": {Live: true, ConfirmedWorkers: 4, Active: 3}},
+		Rework: spiral,
+	}, ProfileAggressive)
+	sc := dec2.Seats["codex"]
+	if sc.Bottleneck.Signal != SignalRework || sc.X <= 0 {
+		t.Fatalf("expected rework bottleneck on single-seat spiral, got bottleneck=%+v X=%.2f", sc.Bottleneck, sc.X)
+	}
+	if sc.Target >= 4 {
+		t.Fatalf("expected W_s cut below 4 under rework spiral, got target=%d (W=%.2f)", sc.Target, sc.W)
+	}
+}

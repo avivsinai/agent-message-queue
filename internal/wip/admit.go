@@ -208,6 +208,11 @@ func suggestBoardDrain(b Scope) string {
 			return fmt.Sprintf("land green PRs first (oldest waiting: %s, %s)", b.OldestWaitID, FormatDuration(b.OldestWaitAge))
 		}
 		return "land green PRs first"
+	case SignalExternal:
+		if b.OldestWaitID != "" {
+			return fmt.Sprintf("wait for external compute pressure to ease or drain %s (%s, %s)", b.OldestWaitKind, b.OldestWaitID, FormatDuration(b.OldestWaitAge))
+		}
+		return "wait for external compute pressure to ease before starting new work"
 	default:
 		if b.OldestWaitID != "" {
 			return fmt.Sprintf("drain waiting work (%s: %s, %s)", b.OldestWaitKind, b.OldestWaitID, FormatDuration(b.OldestWaitAge))

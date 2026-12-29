@@ -96,7 +96,11 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 			return err
 		}
 		if hasFreshWIP {
-			if _, err := checkWIPAdmission(dec, r.Actor, false, r.ForceWIP, now, maxAge, active); err != nil {
+			ext := r.WIPExternal
+			if ext == nil {
+				ext = LoadExternalPressure(fs, r.WIPBaseRoot, r.WIPPressureFile, now)
+			}
+			if _, err := checkWIPAdmission(dec, ext, r.Actor, false, r.ForceWIP, now, maxAge, active); err != nil {
 				return err
 			}
 		} else if len(active) > 0 {

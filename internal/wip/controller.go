@@ -835,19 +835,28 @@ func evalReworkSignal(seatRing BoolRing, fleetBounces, fleetTotal int) SignalRea
 	}
 	bounces := seatRing.TrueCount()
 	rs := WilsonLowerBound(bounces, total, WilsonZ80)
-	r0 := 0.0
-	if fleetTotal > 0 {
-		r0 = float64(fleetBounces) / float64(fleetTotal)
+
+	// Exclude this seat's own recent window from the fleet reference so a
+	// single-seat fleet or fleet-wide rework spiral cannot mask itself in r_0.
+	peerTotal := max(0, fleetTotal-total)
+	peerBounces := max(0, fleetBounces-bounces)
+	r0 := 0.25
+	refLabel := "floor"
+	if peerTotal >= MinReworkSamples {
+		r0 = float64(peerBounces) / float64(peerTotal)
+		refLabel = "fleet"
 	}
 	if r0 >= 1.0 {
 		r0 = 0.999
 	}
+
 	x := -1.0
-	if rs > r0 {
+	// Require at least 2 bounces so a single unlucky review never triggers a cut.
+	if bounces >= 2 && rs > r0 {
 		x = clampFloat((rs-r0)/(1.0-r0), 0, 1)
 	}
-	detail := fmt.Sprintf("%s: %d/%d bounced (wilson80=%.2f vs fleet %.2f)",
-		SignalRework, bounces, total, rs, r0)
+	detail := fmt.Sprintf("%s: %d/%d bounced (wilson80=%.2f vs %s %.2f)",
+		SignalRework, bounces, total, rs, refLabel, r0)
 	return SignalReading{
 		Signal:   SignalRework,
 		Active:   true,
@@ -866,21 +875,25 @@ func evalExternalSignal(ext *ExternalPressure, now time.Time, alpha float64) Sig
 	}
 	p := clampFloat(ext.Value, 0, 1)
 	x := PressureFromUtil(p, alpha)
-	label := ""
+	name := string(SignalExternal)
 	if ext.Label != "" {
-		label = " [" + ext.Label + "]"
+		name += ":" + ext.Label
 	}
 	cmp := "<="
 	if p > alpha {
 		cmp = ">"
 	}
-	detail := fmt.Sprintf("%s%s: p=%.2f %s alpha=%.2f", SignalExternal, label, p, cmp, alpha)
+	detail := fmt.Sprintf("%s: p=%.2f %s alpha=%.2f", name, p, cmp, alpha)
+	if ext.Detail != "" {
+		detail += " (" + ext.Detail + ")"
+	}
 	return SignalReading{
-		Signal:   SignalExternal,
-		Active:   true,
-		Pressure: x,
-		Util:     p,
-		Detail:   detail,
+		Signal:    SignalExternal,
+		SubSignal: ext.Label,
+		Active:    true,
+		Pressure:  x,
+		Util:      p,
+		Detail:    detail,
 	}
 }
 

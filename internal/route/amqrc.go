@@ -19,6 +19,7 @@ type Amqrc struct {
 	Dispatch *struct {
 		Lead           string `json:"lead"`
 		Aggressiveness string `json:"aggressiveness,omitempty"`
+		PressureFile   string `json:"pressure_file,omitempty"`
 	} `json:"dispatch,omitempty"`
 	Root    string            `json:"root"`
 	Project string            `json:"project,omitempty"` // explicit project name (defaults to directory basename)
@@ -249,6 +250,23 @@ func (f AmqrcFile) DispatchAggressiveness() (profile string, warning string) {
 	default:
 		return "aggressive", fmt.Sprintf("invalid dispatch.aggressiveness %q in %s (want steady, aggressive, or max); defaulting to aggressive", raw, f.Path)
 	}
+}
+
+// DispatchPressureFile returns the optional configured external pressure JSON
+// path resolved relative to f.Dir, or "" when unset (callers default to
+// extensions/board/wip-pressure.json).
+func (f AmqrcFile) DispatchPressureFile() string {
+	if f.Config.Dispatch == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(f.Config.Dispatch.PressureFile)
+	if raw == "" {
+		return ""
+	}
+	if filepath.IsAbs(raw) || f.Dir == "" {
+		return filepath.Clean(raw)
+	}
+	return filepath.Join(f.Dir, raw)
 }
 
 // QueueRoot is the queue root that f selects, or "" when it selects none. A

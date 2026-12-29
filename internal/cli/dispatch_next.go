@@ -51,12 +51,13 @@ func dispatchNext(args []string, run func([]string) ([]byte, error)) error {
 		// Check the lead's registration before making a tracker claim.
 		return runAdmittedSendStep(append(append([]string{}, step...), "--to", lead), nil, &auth, func(_ outgoingMessage) error {
 			r := dispatch.Request{
-				Action:      "next",
-				Actor:       actor,
-				To:          actor,
-				PullLead:    lead,
-				Root:        threadOpenScanRoot(absPath(auth.deliveryRoot)),
-				WIPBaseRoot: dispatchWIPBaseRoot(auth.deliveryRoot),
+				Action:          "next",
+				Actor:           actor,
+				To:              actor,
+				PullLead:        lead,
+				Root:            threadOpenScanRoot(absPath(auth.deliveryRoot)),
+				WIPBaseRoot:     dispatchWIPBaseRoot(auth.deliveryRoot),
+				WIPPressureFile: rc.DispatchPressureFile(),
 			}
 			beads := dispatch.Beads{Run: run, Required: true}
 			send := func(threadID string, m dispatch.Message) (string, error) {

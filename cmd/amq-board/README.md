@@ -159,9 +159,13 @@ are gauges. Even totals can decrease as requests leave the window.
   `reason=epic|blocked|owner|merged_open|paused|stale`. When dynamic WIP state
   has been published, `amq_board_wip_target`, `amq_board_wip_pressure`,
   `amq_board_wip_bottleneck`, `amq_board_wip_idle_slots`,
-  `amq_board_wip_wait_seconds`, and `amq_board_wip_baseline_seconds` export the
-  learned targets, normalized pressures, active bottlenecks, idle capacity, and
-  queue wait vs baseline durations.
+  `amq_board_wip_wait_seconds`, `amq_board_wip_baseline_seconds`, and
+  `amq_board_wip_external_pressure` export the learned targets, normalized
+  pressures (including seat quota pacing, Wilson rework friction, and external
+  compute signals), active bottlenecks, idle capacity, queue wait vs baseline
+  durations, and raw external pressure from `extensions/board/wip-pressure.json`
+  (overridable via `.amqrc` `dispatch.pressure_file`; missing, invalid, or
+  expired files fail open).
 - `amq_seat_requests`, `amq_seat_open_requests`, `amq_seat_rework_rounds_total`,
   `amq_seat_rework_rounds_max`, `amq_seat_followups_total`,
   `amq_seat_first_reply_median_seconds` and `amq_seat_done_median_seconds`

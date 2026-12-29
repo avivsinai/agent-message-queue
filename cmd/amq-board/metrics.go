@@ -86,11 +86,13 @@ type metricsActiveWork struct {
 
 // metricsWIPSignal captures one dynamic WIP signal reading without task IDs.
 type metricsWIPSignal struct {
-	Signal          string   `json:"signal"`
-	Pressure        float64  `json:"pressure"`
-	Bottleneck      bool     `json:"bottleneck"`
-	WaitSeconds     *float64 `json:"wait_seconds,omitempty"`
-	BaselineSeconds *float64 `json:"baseline_seconds,omitempty"`
+	Signal           string   `json:"signal"`
+	SubSignal        string   `json:"sub_signal,omitempty"`
+	Pressure         float64  `json:"pressure"`
+	ExternalPressure *float64 `json:"external_pressure,omitempty"`
+	Bottleneck       bool     `json:"bottleneck"`
+	WaitSeconds      *float64 `json:"wait_seconds,omitempty"`
+	BaselineSeconds  *float64 `json:"baseline_seconds,omitempty"`
 }
 
 // metricsWIPSeat captures one seat's learned dynamic WIP target and signals.
@@ -405,8 +407,13 @@ func metricsWIPSignals(sc wip.Scope) []metricsWIPSignal {
 		}
 		row := metricsWIPSignal{
 			Signal:     string(sig.Signal),
+			SubSignal:  safeWIPExternalLabel(sig.SubSignal),
 			Pressure:   sig.Pressure,
 			Bottleneck: sc.Bottleneck.Signal == sig.Signal && sig.Signal != wip.SignalNone,
+		}
+		if sig.Signal == wip.SignalExternal {
+			raw := sig.Util
+			row.ExternalPressure = knownMetric(&raw)
 		}
 		if sig.Observed > 0 || sig.Baseline > 0 {
 			obsSec := sig.Observed.Seconds()
@@ -440,6 +447,22 @@ func knownMetric(rate *float64) *float64 {
 	}
 	known := *rate
 	return &known
+}
+
+// safeWIPExternalLabel enforces the 64-character public ASCII identifier policy
+// on external pressure signal names so arbitrary strings never enter Prometheus labels.
+func safeWIPExternalLabel(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 64 {
+		return ""
+	}
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == ':' {
+			continue
+		}
+		return ""
+	}
+	return s
 }
 
 func renderMetrics(report metricsReport, format string) ([]byte, error) {
@@ -505,6 +528,7 @@ func renderPrometheusMetrics(report metricsReport) string {
 	wipIdleSlots := newPromFamily("amq_board_wip_idle_slots", "Open dynamic WIP slots while the ready queue is empty.")
 	wipWaitSeconds := newPromFamily("amq_board_wip_wait_seconds", "Observed Kaplan-Meier median queue wait in seconds per wait signal.")
 	wipBaselineSeconds := newPromFamily("amq_board_wip_baseline_seconds", "Learned rolling block-min baseline wait in seconds per wait signal.")
+	wipExternalPressure := newPromFamily("amq_board_wip_external_pressure", "Raw external compute pressure in [0, 1] reported by wip-pressure.json.")
 	if w := report.Board.WIP; w != nil {
 		boardScopeLabels := append(append([]promLabel{}, boardLabels...), promLabel{Name: "scope", Value: "board"})
 		wipTarget.add(boardScopeLabels, float64(w.Target))
@@ -516,6 +540,14 @@ func renderPrometheusMetrics(report metricsReport) string {
 				wipBottleneck.add(sigLabels, 1)
 			} else {
 				wipBottleneck.add(sigLabels, 0)
+			}
+			if sig.ExternalPressure != nil {
+				extName := sig.SubSignal
+				if extName == "" {
+					extName = "external"
+				}
+				extLabels := append(append([]promLabel{}, boardLabels...), promLabel{Name: "signal", Value: extName})
+				wipExternalPressure.add(extLabels, *sig.ExternalPressure)
 			}
 			waitLabels := append(append([]promLabel{}, boardLabels...), promLabel{Name: "signal", Value: sig.Signal})
 			if sig.WaitSeconds != nil {

@@ -203,9 +203,11 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 	return runSendStep(authorization, nil, func(auth outgoingMessage) error {
 		r.Root = threadOpenScanRoot(absPath(auth.deliveryRoot))
 		r.WIPBaseRoot = dispatchWIPBaseRoot(auth.deliveryRoot)
-		if err := checkAssignmentProject(auth.deliveryRoot); err != nil {
+		pressureFile, err := checkAssignmentProject(auth.deliveryRoot)
+		if err != nil {
 			return err
 		}
+		r.WIPPressureFile = pressureFile
 		if action == "land" {
 			pin, err := loadSessionPin()
 			if err != nil {
@@ -264,16 +266,19 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 
 // A managed queue can be pinned while the seat changes directory. Bind the
 // tracker and GitHub origin selected by cwd to the queue's configured project.
-func checkAssignmentProject(root string) error {
+func checkAssignmentProject(root string) (string, error) {
 	rc, err := findAmqrcForRoot(root)
 	if errors.Is(err, errAmqrcNotFound) {
-		return nil
+		return "", nil
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	warnDispatchAggressiveness(rc)
-	return checkAssignmentProjectConfig(rc)
+	if err := checkAssignmentProjectConfig(rc); err != nil {
+		return "", err
+	}
+	return rc.DispatchPressureFile(), nil
 }
 
 func warnDispatchAggressiveness(rc amqrcResult) {

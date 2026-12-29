@@ -47,3 +47,47 @@ func TestAmqrcDispatchAggressiveness(t *testing.T) {
 		})
 	}
 }
+
+func TestAmqrcDispatchPressureFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".amqrc")
+
+	// Omitted returns empty string (use default extensions/board/wip-pressure.json).
+	if err := os.WriteFile(path, []byte(`{"root":".agent-mail","dispatch":{"lead":"lead"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rc, err := (Walker{}).FindAmqrc(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rc.DispatchPressureFile(); got != "" {
+		t.Fatalf("omitted pressure_file = %q, want empty", got)
+	}
+
+	// Relative path resolves against .amqrc directory.
+	if err := os.WriteFile(path, []byte(`{"root":".agent-mail","dispatch":{"lead":"lead","pressure_file":"state/wip-pressure.json"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rc, err = (Walker{}).FindAmqrc(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRel := filepath.Join(rc.Dir, "state", "wip-pressure.json")
+	if got := rc.DispatchPressureFile(); got != wantRel {
+		t.Fatalf("relative pressure_file = %q, want %q", got, wantRel)
+	}
+
+	// Absolute path is preserved cleanly.
+	absTarget := filepath.Join(dir, "custom-pressure.json")
+	if err := os.WriteFile(path, []byte(`{"root":".agent-mail","dispatch":{"lead":"lead","pressure_file":"`+filepath.ToSlash(absTarget)+`"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rc, err = (Walker{}).FindAmqrc(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rc.DispatchPressureFile(); got != filepath.Clean(absTarget) {
+		t.Fatalf("absolute pressure_file = %q, want %q", got, filepath.Clean(absTarget))
+	}
+}

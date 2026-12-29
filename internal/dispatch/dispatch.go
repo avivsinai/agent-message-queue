@@ -29,7 +29,9 @@ type Request struct {
 	PR                        int
 	Root                      thread.ScanRoot
 	WIPBaseRoot               string
+	WIPPressureFile           string
 	WIPDecision               *wip.Decision
+	WIPExternal               *wip.ExternalPressure
 	WIPMaxAge                 time.Duration
 	Now                       time.Time
 }
@@ -367,11 +369,16 @@ func (o *operation) assign() error {
 }
 
 func (o *operation) enforceWIP(isMove bool) error {
+	now := resolveWIPNow(o.Request)
 	dec := o.WIPDecision
 	if dec == nil {
 		dec, _ = LoadWIPDecision(o.fs, o.WIPBaseRoot)
 	}
-	_, err := checkWIPAdmission(dec, o.To, isMove, o.ForceWIP, resolveWIPNow(o.Request), resolveWIPMaxAge(o.Request), nil)
+	ext := o.WIPExternal
+	if ext == nil && !isMove {
+		ext = LoadExternalPressure(o.fs, o.WIPBaseRoot, o.WIPPressureFile, now)
+	}
+	_, err := checkWIPAdmission(dec, ext, o.To, isMove, o.ForceWIP, now, resolveWIPMaxAge(o.Request), nil)
 	return err
 }
 

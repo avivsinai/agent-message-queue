@@ -43,6 +43,42 @@ func LoadWIPDecision(fs *fsq.DeliveryRoot, baseRoot string) (*wip.Decision, bool
 	return nil, false
 }
 
+// LoadExternalPressure reads the optional producer-agnostic external compute
+// pressure feed (default extensions/board/wip-pressure.json, or explicitPath
+// when configured via .amqrc dispatch.pressure_file). Missing, unreadable,
+// symlinked, corrupt, unsupported-version, or expired files return nil
+// (strict fail-open).
+func LoadExternalPressure(fs *fsq.DeliveryRoot, baseRoot, explicitPath string, now time.Time) *wip.ExternalPressure {
+	if path := strings.TrimSpace(explicitPath); path != "" {
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+			if raw, err := os.ReadFile(path); err == nil {
+				if ext, ok := wip.ParseExternalPressure(raw, now); ok {
+					return ext
+				}
+			}
+		}
+		return nil
+	}
+	if fs != nil {
+		if raw, err := fs.ReadRegularNoFollow(wip.ExternalPressureRelPath); err == nil {
+			if ext, ok := wip.ParseExternalPressure(raw, now); ok {
+				return ext
+			}
+		}
+	}
+	if strings.TrimSpace(baseRoot) != "" && (fs == nil || filepath.Clean(baseRoot) != filepath.Clean(fs.Base())) {
+		path := filepath.Join(baseRoot, filepath.FromSlash(wip.ExternalPressureRelPath))
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+			if raw, err := os.ReadFile(path); err == nil {
+				if ext, ok := wip.ParseExternalPressure(raw, now); ok {
+					return ext
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func resolveWIPNow(r Request) time.Time {
 	if !r.Now.IsZero() {
 		return r.Now
@@ -73,6 +109,7 @@ func isFreshWIPDecision(dec *wip.Decision, now time.Time, maxAge time.Duration) 
 // seat headroom is checked.
 func checkWIPAdmission(
 	dec *wip.Decision,
+	ext *wip.ExternalPressure,
 	seat string,
 	isMove bool,
 	forceReason string,
@@ -107,6 +144,9 @@ func checkWIPAdmission(
 		}
 		d.Board.CountedTaskIDs = mergeIDs(d.Board.CountedTaskIDs, localActive)
 	}
+	if !isMove && ext != nil && isFreshWIPDecision(&d, now, maxAge) {
+		wip.ApplyExternalOverlay(&d, ext, now)
+	}
 	if isMove {
 		// Moving an already-in-flight item changes destination seat load (+1)
 		// with zero net board delivery inventory delta (+0).
@@ -124,9 +164,11 @@ func checkWIPAdmission(
 func cloneDecisionForDispatch(d wip.Decision) wip.Decision {
 	out := d
 	out.Board.CountedTaskIDs = slices.Clone(d.Board.CountedTaskIDs)
+	out.Board.Signals = slices.Clone(d.Board.Signals)
 	out.Seats = make(map[string]wip.Scope, len(d.Seats))
 	for name, sc := range d.Seats {
 		sc.CountedTaskIDs = slices.Clone(sc.CountedTaskIDs)
+		sc.Signals = slices.Clone(sc.Signals)
 		out.Seats[name] = sc
 	}
 	return out

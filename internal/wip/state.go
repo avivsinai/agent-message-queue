@@ -415,6 +415,7 @@ type ExternalPressure struct {
 	AsOf       time.Time `json:"as_of,omitempty"`
 	ValidUntil time.Time `json:"valid_until,omitempty"`
 	Label      string    `json:"label,omitempty"`
+	Detail     string    `json:"detail,omitempty"`
 }
 
 // SeatObservation captures the snapshot facts for one seat.
@@ -486,13 +487,14 @@ type Observation struct {
 
 // SignalReading holds one evaluated pressure signal with raw verifiable evidence.
 type SignalReading struct {
-	Signal   SignalKind    `json:"signal"`
-	Active   bool          `json:"active"`
-	Pressure float64       `json:"pressure"` // x ∈ [-1, 1]
-	Observed time.Duration `json:"observed,omitempty"`
-	Baseline time.Duration `json:"baseline,omitempty"`
-	Util     float64       `json:"util,omitempty"`
-	Detail   string        `json:"detail,omitempty"`
+	Signal    SignalKind    `json:"signal"`
+	SubSignal string        `json:"sub_signal,omitempty"`
+	Active    bool          `json:"active"`
+	Pressure  float64       `json:"pressure"` // x ∈ [-1, 1]
+	Observed  time.Duration `json:"observed,omitempty"`
+	Baseline  time.Duration `json:"baseline,omitempty"`
+	Util      float64       `json:"util,omitempty"`
+	Detail    string        `json:"detail,omitempty"`
 }
 
 // Scope summarizes the current state, learned target, and bottleneck of one scope.

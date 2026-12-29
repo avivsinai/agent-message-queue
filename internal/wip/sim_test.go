@@ -24,6 +24,8 @@ type simSeatConfig struct {
 	BuildDuration          func(rng *rand.Rand) time.Duration
 	FirstEvidenceLag       time.Duration
 	QuotaFn                func(now time.Time) *QuotaObservation
+	ReworkBounceProb       float64 // probability a reviewed PR bounces back for rework
+	EmitRework             bool    // emit ReworkEvent on every review completion
 	EmitFirstEvidence      bool
 }
 
@@ -42,6 +44,7 @@ type simConfig struct {
 	WorkUnitsPerJob float64 // 1.0 normally, 0.1 for 10x bead splitting
 	ReadyQueueEmpty bool
 	ExtraItems      []ItemObservation
+	ExternalBoardFn func(now time.Time) *ExternalPressure
 	OnTick          func(now time.Time, cfg *simRuntime)
 }
 
@@ -152,6 +155,7 @@ func (rt *simRuntime) run(start time.Time) {
 
 		var acks []AckEvent
 		var waitComps []WaitCompletion
+		var reworkEvents []ReworkEvent
 
 		// 1. Progress builders: first-evidence touches, completions, and internal wake pickup.
 		for _, name := range rt.seatOrder {
@@ -231,6 +235,15 @@ func (rt *simRuntime) run(start time.Time) {
 				if !now.Before(rt.measureStart) {
 					rt.reviewWaits = append(rt.reviewWaits, waitDur)
 				}
+				if sc := rt.seats[job.Seat]; sc != nil && (sc.EmitRework || sc.ReworkBounceProb > 0) {
+					bounced := sc.ReworkBounceProb > 0 && rt.rng.Float64() < sc.ReworkBounceProb
+					reworkEvents = append(reworkEvents, ReworkEvent{
+						ID:      "rw-" + job.ID,
+						Seat:    job.Seat,
+						Bounced: bounced,
+						At:      now,
+					})
+				}
 				job.MergeQueuedAt = now
 				rt.mergeQueue = append(rt.mergeQueue, job)
 			} else {
@@ -293,7 +306,7 @@ func (rt *simRuntime) run(start time.Time) {
 		}
 
 		// 6. Build Observation and advance the WIP controller.
-		obs := rt.buildObservation(now, acks, waitComps)
+		obs := rt.buildObservation(now, acks, waitComps, reworkEvents)
 		rt.state, rt.decision = Step(rt.state, obs, rt.cfg.Profile)
 
 		if !now.Before(rt.measureStart) {
@@ -321,7 +334,7 @@ func (rt *simRuntime) run(start time.Time) {
 	}
 }
 
-func (rt *simRuntime) buildObservation(now time.Time, acks []AckEvent, waitComps []WaitCompletion) Observation {
+func (rt *simRuntime) buildObservation(now time.Time, acks []AckEvent, waitComps []WaitCompletion, rework []ReworkEvent) Observation {
 	seatObs := make(map[string]SeatObservation, len(rt.seatOrder))
 	var activeWaits []ActiveWait
 	var items []ItemObservation
@@ -409,6 +422,10 @@ func (rt *simRuntime) buildObservation(now time.Time, acks []AckEvent, waitComps
 		items = append(items, rt.cfg.ExtraItems...)
 	}
 
+	var extBoard *ExternalPressure
+	if rt.cfg.ExternalBoardFn != nil {
+		extBoard = rt.cfg.ExternalBoardFn(now)
+	}
 	obs := Observation{
 		At:              now,
 		Cadence:         rt.cfg.Tick,
@@ -418,6 +435,8 @@ func (rt *simRuntime) buildObservation(now time.Time, acks []AckEvent, waitComps
 		WaitCompletions: waitComps,
 		ActiveWaits:     activeWaits,
 		Acks:            acks,
+		Rework:          rework,
+		ExternalBoard:   extBoard,
 		ReadyQueueKnown: true,
 	}
 	if rt.readyQueueEmpty {
@@ -1297,5 +1316,155 @@ func TestSweep64Seeds(t *testing.T) {
 	}
 	if results[ProfileMax].totalCut == 0 {
 		t.Fatalf("expected cuts to still fire at max across 64 seeds")
+	}
+}
+
+// Scenario 11 (PR 3 motivating case): Rework spiral prevention.
+// A seat producing high-bounce diffs (75% rework) gets cut by 80% Wilson lower
+// bound (bottleneck=rework) before flooding review, while clean peers stay at
+// full capacity with 0 seat cuts.
+func TestSimReworkSpiralPrevention(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+	spiralAt := t0.Add(4 * time.Hour)
+	buildDur := func(rng *rand.Rand) time.Duration {
+		return time.Duration(25+rng.IntN(11)) * time.Minute
+	}
+
+	reworkBottleneckSeen := false
+	rt := newSimRuntime(simConfig{
+		Seed:           11,
+		Profile:        ProfileAggressive,
+		Tick:           5 * time.Minute,
+		Warmup:         4 * time.Hour,
+		Measure:        20 * time.Hour,
+		ReviewerCount:  6,
+		ReviewDuration: 5 * time.Minute,
+		Seats: []simSeatConfig{
+			{Name: "noisy", TrueCapacity: 4, ConfirmedWorkers: 4, Live: true, PullOnlyWhenWorkerFree: true, BuildDuration: buildDur, ReworkBounceProb: 0.05, EmitRework: true},
+			{Name: "clean-a", TrueCapacity: 4, ConfirmedWorkers: 4, Live: true, PullOnlyWhenWorkerFree: true, BuildDuration: buildDur, ReworkBounceProb: 0.05, EmitRework: true},
+			{Name: "clean-b", TrueCapacity: 4, ConfirmedWorkers: 4, Live: true, PullOnlyWhenWorkerFree: true, BuildDuration: buildDur, ReworkBounceProb: 0.05, EmitRework: true},
+		},
+		OnTick: func(now time.Time, r *simRuntime) {
+			if now.Equal(spiralAt) {
+				r.seats["noisy"].ReworkBounceProb = 0.75
+			}
+			if sc, ok := r.decision.Seats["noisy"]; ok && sc.Bottleneck.Signal == SignalRework && sc.X > 0 {
+				reworkBottleneckSeen = true
+			}
+		},
+	})
+	rt.run(t0)
+
+	if !reworkBottleneckSeen {
+		t.Fatal("expected noisy seat to surface SignalRework bottleneck")
+	}
+	if rt.seatCuts["seat:noisy"] == 0 {
+		t.Fatalf("expected rework spiral cuts on noisy seat, got 0 (target=%d)", rt.state.Seats["noisy"].Limiter.Target())
+	}
+	if rt.state.Seats["noisy"].Limiter.Target() >= 4 {
+		t.Fatalf("expected noisy seat target < 4 under 75%% rework, got %d", rt.state.Seats["noisy"].Limiter.Target())
+	}
+	if rt.seatCuts["seat:clean-a"] != 0 || rt.seatCuts["seat:clean-b"] != 0 {
+		t.Fatalf("clean peer seats should have 0 rework cuts, got %v", rt.seatCuts)
+	}
+}
+
+// Scenario 12 (PR 3 motivating case): External compute saturation & fail-open.
+// A fresh compute_queue pressure spike (0.92) cuts board WIP and surfaces
+// bottleneck=external:compute_queue; after pressure eases, board recovers;
+// an expired feed (ValidUntil < now) fails open with 0 cuts.
+func TestSimExternalComputeSaturationAndFailOpen(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+	spikeStart := t0.Add(6 * time.Hour)
+	spikeEnd := t0.Add(14 * time.Hour)
+
+	buildDur := func(rng *rand.Rand) time.Duration {
+		return time.Duration(30+rng.IntN(11)) * time.Minute
+	}
+	makeSeats := func() []simSeatConfig {
+		return []simSeatConfig{
+			{Name: "b1", TrueCapacity: 3, ConfirmedWorkers: 3, Live: true, PullOnlyWhenWorkerFree: true, BuildDuration: buildDur},
+			{Name: "b2", TrueCapacity: 3, ConfirmedWorkers: 3, Live: true, PullOnlyWhenWorkerFree: true, BuildDuration: buildDur},
+			{Name: "b3", TrueCapacity: 3, ConfirmedWorkers: 3, Live: true, PullOnlyWhenWorkerFree: true, BuildDuration: buildDur},
+		}
+	}
+
+	var (
+		extBottleneckSeen bool
+		targetDuringSpike int
+	)
+	rtLive := newSimRuntime(simConfig{
+		Seed:           12,
+		Profile:        ProfileAggressive,
+		Tick:           5 * time.Minute,
+		Warmup:         4 * time.Hour,
+		Measure:        24 * time.Hour,
+		ReviewerCount:  8,
+		ReviewDuration: 5 * time.Minute,
+		Seats:          makeSeats(),
+		ExternalBoardFn: func(now time.Time) *ExternalPressure {
+			if !now.Before(spikeStart) && now.Before(spikeEnd) {
+				return &ExternalPressure{
+					Value:      0.92,
+					AsOf:       now,
+					ValidUntil: now.Add(time.Minute),
+					Label:      "compute_queue",
+					Detail:     "queue=6 ratio=2.10",
+				}
+			}
+			return &ExternalPressure{
+				Value:      0.15,
+				AsOf:       now,
+				ValidUntil: now.Add(time.Minute),
+				Label:      "compute_queue",
+				Detail:     "queue=0 ratio=1.00",
+			}
+		},
+		OnTick: func(now time.Time, r *simRuntime) {
+			if r.decision.Board.Bottleneck.Signal == SignalExternal && r.decision.Board.Bottleneck.SubSignal == "compute_queue" {
+				extBottleneckSeen = true
+			}
+			if now.Equal(spikeEnd.Add(-5 * time.Minute)) {
+				targetDuringSpike = r.decision.Board.Target
+			}
+		},
+	})
+	rtLive.run(t0)
+	targetAfterRecovery := rtLive.decision.Board.Target
+
+	if !extBottleneckSeen || rtLive.boardCuts == 0 {
+		t.Fatalf("expected external compute saturation cuts and external:compute_queue bottleneck (seen=%v cuts=%d)", extBottleneckSeen, rtLive.boardCuts)
+	}
+	if targetDuringSpike >= 9 {
+		t.Fatalf("expected board target to shrink below 9 during external saturation, got %d", targetDuringSpike)
+	}
+	if targetAfterRecovery <= targetDuringSpike {
+		t.Fatalf("expected board target to recover after external spike ended: during=%d after=%d", targetDuringSpike, targetAfterRecovery)
+	}
+
+	// Control run with expired ValidUntil: MUST fail open with 0 cuts!
+	rtExpired := newSimRuntime(simConfig{
+		Seed:           12,
+		Profile:        ProfileAggressive,
+		Tick:           5 * time.Minute,
+		Warmup:         4 * time.Hour,
+		Measure:        24 * time.Hour,
+		ReviewerCount:  8,
+		ReviewDuration: 5 * time.Minute,
+		Seats:          makeSeats(),
+		ExternalBoardFn: func(now time.Time) *ExternalPressure {
+			return &ExternalPressure{
+				Value:      0.99,
+				AsOf:       now.Add(-5 * time.Minute),
+				ValidUntil: now.Add(-time.Minute), // expired!
+				Label:      "compute_queue",
+			}
+		},
+	})
+	rtExpired.run(t0)
+	if rtExpired.boardCuts != 0 {
+		t.Fatalf("expired external pressure feed must fail open with 0 cuts, got %d", rtExpired.boardCuts)
 	}
 }

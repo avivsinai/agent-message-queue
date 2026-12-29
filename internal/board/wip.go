@@ -1,27 +1,46 @@
 package board
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/wip"
 )
 
-const wipStateFile = "wip-state.json"
+const (
+	wipStateFile    = "wip-state.json"
+	wipPressureFile = "wip-pressure.json"
+)
 
-// ObserveWIP projects a board Model into a wip.Observation using only the
-// PR 2 signal set (review_wait + stale_work) and the shared boardcontract
-// active-work classifier so counted WIP stays identical across board and dispatch.
-//
-// Quota, rework, and external pressure remain intentionally unset (neutral)
-// until their motivating cases are wired in a follow-up change.
+// WIPStepOptions configures one board-side dynamic WIP controller step.
+type WIPStepOptions struct {
+	Profile      wip.Profile
+	PressureFile string // optional override for extensions/board/wip-pressure.json
+}
+
+// ObserveWIP projects a board Model into a wip.Observation using the shared
+// boardcontract active-work classifier and any fresh account quota telemetry
+// attached to m.Usage.
 func ObserveWIP(m Model, cfg Config, now time.Time) wip.Observation {
+	return ObserveWIPWithSnapshot(m, Snapshot{}, cfg, nil, now)
+}
+
+// ObserveWIPWithSnapshot projects a board Model and its backing Snapshot into a
+// wip.Observation, wiring review wait, stale work, per-seat quota pacing (5h
+// and 7d rolling windows), per-seat rework outcomes, and optional external
+// compute pressure.
+func ObserveWIPWithSnapshot(m Model, snap Snapshot, cfg Config, ext *wip.ExternalPressure, now time.Time) wip.Observation {
 	if now.IsZero() {
 		now = m.GeneratedAt
 	}
@@ -136,6 +155,16 @@ func ObserveWIP(m Model, cfg Config, now time.Time) wip.Observation {
 		}
 	}
 
+	// Attach per-seat quota pacing from raw 5h / 7d / cap account usage limits.
+	for handle, q := range extractSeatQuotas(m, now) {
+		so, ok := seats[handle]
+		if !ok {
+			continue
+		}
+		so.Quota = q
+		seats[handle] = so
+	}
+
 	readyCount := 0
 	for _, stage := range m.Flow {
 		if stage.ID == StageReady {
@@ -158,9 +187,324 @@ func ObserveWIP(m Model, cfg Config, now time.Time) wip.Observation {
 		WaitCompletions: reviewCompletions,
 		ActiveWaits:     reviewActiveWaits,
 		Acks:            acks,
+		Rework:          extractReworkEvents(snap),
+		ExternalBoard:   ext,
 		ReadyQueueKnown: true,
 		ReadyQueueLen:   readyCount,
 	}
+}
+
+// extractSeatQuotas converts fresh account-level 5h, 7d, cap, and reached
+// limits from m.Usage into per-seat wip.QuotaObservation pacing inputs.
+// Missing, unlimited, or stale limits are ignored (neutral).
+func extractSeatQuotas(m Model, now time.Time) map[string]*wip.QuotaObservation {
+	if m.Usage == nil || len(m.Usage.Accounts) == 0 || now.IsZero() {
+		return nil
+	}
+	out := make(map[string]*wip.QuotaObservation)
+	harnessAccounts := make(map[string][]*wip.QuotaObservation)
+
+	merge := func(handle string, cand *wip.QuotaObservation) {
+		if handle == "" || handle == boardcontract.HumanOwnerHandle || cand == nil {
+			return
+		}
+		if cur, ok := out[handle]; !ok || quotaTighter(cand, cur) {
+			cp := *cand
+			out[handle] = &cp
+		}
+	}
+
+	for _, a := range m.Usage.Accounts {
+		active := activeAccount(a)
+		legacy := a.Kind == "" && a.RemoteKey == "" && !a.Unattributed && !a.Unlisted
+		if !active && !legacy {
+			continue
+		}
+		q := tightestAccountQuota(a.Limits, now)
+		if q == nil {
+			continue
+		}
+		if h := strings.ToLower(strings.TrimSpace(a.Harness)); h != "" {
+			harnessAccounts[h] = append(harnessAccounts[h], q)
+		}
+		for _, w := range a.Workers {
+			merge(w.Handle, q)
+		}
+	}
+
+	// If a seat has no explicit worker-usage row yet, fall back only when there
+	// is a single unambiguous active account for its harness.
+	for _, st := range m.Stations {
+		if st.Handle == "" || st.Handle == boardcontract.HumanOwnerHandle {
+			continue
+		}
+		if _, already := out[st.Handle]; already {
+			continue
+		}
+		h := strings.ToLower(strings.TrimSpace(st.Harness))
+		if qs := harnessAccounts[h]; len(qs) == 1 {
+			merge(st.Handle, qs[0])
+		}
+	}
+	return out
+}
+
+func tightestAccountQuota(ls []usage.Limit, now time.Time) *wip.QuotaObservation {
+	if len(ls) == 0 {
+		return nil
+	}
+	// Keep the freshest fresh fact for each (name, bucket) limit.
+	freshest := make(map[string]*usage.Limit, len(ls))
+	for i := range ls {
+		l := &ls[i]
+		if l.Unlimited || !capFresh(l, now) {
+			continue
+		}
+		key := l.Name + "\x00" + l.Bucket
+		if cur, ok := freshest[key]; !ok || l.AsOf.After(cur.AsOf) {
+			freshest[key] = l
+		}
+	}
+
+	var best *wip.QuotaObservation
+	for i := range ls {
+		l := &ls[i]
+		if freshest[l.Name+"\x00"+l.Bucket] != l {
+			continue
+		}
+		cand := quotaFromLimit(l, now)
+		if cand == nil {
+			continue
+		}
+		if best == nil || quotaTighter(cand, best) {
+			best = cand
+		}
+	}
+	return best
+}
+
+func quotaFromLimit(l *usage.Limit, now time.Time) *wip.QuotaObservation {
+	label := quotaWindowLabel(l)
+	switch l.Kind {
+	case "reached":
+		if l.Past {
+			return nil
+		}
+		resetIn := time.Hour
+		if l.ResetsAt != nil && l.ResetsAt.After(now) {
+			resetIn = l.ResetsAt.Sub(now)
+		}
+		return &wip.QuotaObservation{
+			Used:       100,
+			Cap:        100,
+			BurnPerSec: 1,
+			ResetIn:    resetIn,
+			WindowName: label,
+		}
+	case "window":
+		if l.ResetsAt == nil || !l.ResetsAt.After(now) {
+			return nil
+		}
+		usedPct, ok := nearCapUsedPercent(l)
+		if !ok || math.IsNaN(usedPct) || math.IsInf(usedPct, 0) {
+			return nil
+		}
+		resetsIn := l.ResetsAt.Sub(now)
+		leftPct := nearCapLeftPercent(l, usedPct)
+		if leftPct <= 0 {
+			return &wip.QuotaObservation{
+				Used:       100,
+				Cap:        100,
+				BurnPerSec: 1,
+				ResetIn:    resetsIn,
+				WindowName: label,
+			}
+		}
+		var winDur time.Duration
+		if l.WindowMinutes > 0 {
+			winDur = time.Duration(l.WindowMinutes) * time.Minute
+		} else if resetsIn <= 5*time.Hour {
+			winDur = 5 * time.Hour
+		} else {
+			winDur = 7 * 24 * time.Hour
+		}
+		if winDur < resetsIn {
+			winDur = resetsIn
+		}
+		minElapsed := max(5*time.Minute, winDur/20)
+		elapsed := max(winDur-resetsIn, minElapsed)
+		used := max(0.0, usedPct)
+		return &wip.QuotaObservation{
+			Used:       used,
+			Cap:        100,
+			BurnPerSec: used / elapsed.Seconds(),
+			ResetIn:    resetsIn,
+			WindowName: label,
+		}
+	case "cap":
+		usedPct, ok := nearCapUsedPercent(l)
+		if !ok || math.IsNaN(usedPct) || math.IsInf(usedPct, 0) {
+			return nil
+		}
+		leftPct := nearCapLeftPercent(l, usedPct)
+		if leftPct <= 0 {
+			resetIn := time.Hour
+			if l.ResetsAt != nil && l.ResetsAt.After(now) {
+				resetIn = l.ResetsAt.Sub(now)
+			}
+			return &wip.QuotaObservation{
+				Used:       100,
+				Cap:        100,
+				BurnPerSec: 1,
+				ResetIn:    resetIn,
+				WindowName: label,
+			}
+		}
+		if l.ResetsAt == nil || !l.ResetsAt.After(now) {
+			return nil
+		}
+		resetsIn := l.ResetsAt.Sub(now)
+		winDur := 30 * 24 * time.Hour
+		if l.WindowMinutes > 0 {
+			winDur = time.Duration(l.WindowMinutes) * time.Minute
+		}
+		if winDur < resetsIn {
+			winDur = resetsIn
+		}
+		minElapsed := max(5*time.Minute, winDur/20)
+		elapsed := max(winDur-resetsIn, minElapsed)
+		used := max(0.0, usedPct)
+		return &wip.QuotaObservation{
+			Used:       used,
+			Cap:        100,
+			BurnPerSec: used / elapsed.Seconds(),
+			ResetIn:    resetsIn,
+			WindowName: label,
+		}
+	default:
+		return nil
+	}
+}
+
+func quotaWindowLabel(l *usage.Limit) string {
+	if l.WindowMinutes > 0 {
+		switch {
+		case l.WindowMinutes == 300:
+			return "5h"
+		case l.WindowMinutes == 7*24*60:
+			return "7d"
+		case l.WindowMinutes%(24*60) == 0:
+			return fmt.Sprintf("%dd", l.WindowMinutes/(24*60))
+		case l.WindowMinutes%60 == 0:
+			return fmt.Sprintf("%dh", l.WindowMinutes/60)
+		default:
+			return fmt.Sprintf("%dm", l.WindowMinutes)
+		}
+	}
+	if name := strings.TrimSpace(l.Name); name != "" {
+		return name
+	}
+	if bucket := strings.TrimSpace(l.Bucket); bucket != "" {
+		return bucket
+	}
+	return l.Kind
+}
+
+func quotaPaceRatio(q *wip.QuotaObservation) float64 {
+	if q == nil || q.Cap <= 0 || q.ResetIn <= 0 {
+		return -1
+	}
+	rem := q.Cap - q.Used
+	if rem <= 0 {
+		return math.Inf(1)
+	}
+	return max(0.0, q.BurnPerSec) * q.ResetIn.Seconds() / rem
+}
+
+func quotaTighter(a, b *wip.QuotaObservation) bool {
+	pa, pb := quotaPaceRatio(a), quotaPaceRatio(b)
+	if pa != pb {
+		return pa > pb
+	}
+	return a.WindowName < b.WindowName
+}
+
+// extractReworkEvents reads closed agent obligations from snap and emits
+// deterministic per-seat rework outcomes (bounced when requester sent >= 1
+// non-follow-up round before settlement).
+func extractReworkEvents(snap Snapshot) []wip.ReworkEvent {
+	if len(snap.Messages) == 0 && len(snap.Input.Results) == 0 {
+		return nil
+	}
+	view := snap.publicPictureView()
+	var events []wip.ReworkEvent
+	for _, ns := range view.requestNamespaces() {
+		conversations := make(map[string][]*thread.Entry)
+		for i := range ns.entries {
+			msg := &ns.entries[i]
+			for _, ref := range msg.Refs {
+				messages := conversations[ref]
+				if len(messages) == 0 || messages[len(messages)-1] != msg {
+					conversations[ref] = append(messages, msg)
+				}
+			}
+		}
+		for _, ob := range ns.obligations(view, time.Time{}) {
+			if !ob.Closed || ob.ClosedBy == nil {
+				continue
+			}
+			if ob.Owner.Handle == "" || ob.Owner.Handle == thread.HumanHandle {
+				continue
+			}
+			if slices.Contains(ob.Opener.Labels, RetroFixEvent) {
+				continue
+			}
+			rounds := 0
+			for _, m := range conversations[ob.Opener.ID] {
+				if slices.Contains(m.Labels, "follow-up") {
+					continue
+				}
+				if m.From == ob.Requester.Handle && m.ID != ob.ClosedBy.ID {
+					rounds++
+				}
+			}
+			events = append(events, wip.ReworkEvent{
+				ID:      "ob:" + ob.Opener.ID,
+				Seat:    ob.Owner.Handle,
+				Bounced: rounds > 0,
+				At:      ob.ClosedBy.RawTime,
+			})
+		}
+	}
+	slices.SortFunc(events, func(a, b wip.ReworkEvent) int {
+		if c := a.At.Compare(b.At); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return events
+}
+
+// ReadExternalPressure reads and parses a producer-agnostic wip-pressure.json
+// file at path. Missing, symlinked, unreadable, invalid, unsupported-version,
+// or expired files return nil (strict fail-open).
+func ReadExternalPressure(path string, now time.Time) *wip.ExternalPressure {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	ext, ok := wip.ParseExternalPressure(raw, now)
+	if !ok {
+		return nil
+	}
+	return ext
 }
 
 func reviewWaitStart(c Card) time.Time {
@@ -244,11 +588,17 @@ func attachUncountedSummary(dec *wip.Decision, summary boardcontract.ActiveWorkS
 	dec.Uncounted = out
 }
 
-// StepAndSaveWIP advances the dynamic WIP controller from snap using the PR 2
-// signals (review wait + stale work), persists wip-state.json atomically under
-// s.Dir, and returns the updated Decision. Missing or corrupt prior state starts
-// cleanly from wip.NewState().
+// StepAndSaveWIP advances the dynamic WIP controller from snap, persists
+// wip-state.json atomically under s.Dir, and returns the updated Decision.
+// Missing or corrupt prior state starts cleanly from wip.NewState().
 func (s Store) StepAndSaveWIP(snap Snapshot, cfg Config, profile wip.Profile, now time.Time) (wip.Decision, error) {
+	return s.StepAndSaveWIPWithOptions(snap, cfg, WIPStepOptions{Profile: profile}, now)
+}
+
+// StepAndSaveWIPWithOptions advances the dynamic WIP controller from snap with
+// explicit profile and optional external pressure file path, persists
+// wip-state.json atomically under s.Dir, and returns the updated Decision.
+func (s Store) StepAndSaveWIPWithOptions(snap Snapshot, cfg Config, opt WIPStepOptions, now time.Time) (wip.Decision, error) {
 	if strings.TrimSpace(s.Dir) == "" {
 		return wip.Decision{}, nil
 	}
@@ -256,9 +606,14 @@ func (s Store) StepAndSaveWIP(snap Snapshot, cfg Config, profile wip.Profile, no
 	if cp, ok := s.readWIPCheckpoint(); ok {
 		prev = cp.State
 	}
+	pressurePath := strings.TrimSpace(opt.PressureFile)
+	if pressurePath == "" {
+		pressurePath = filepath.Join(s.Dir, wipPressureFile)
+	}
+	ext := ReadExternalPressure(pressurePath, now)
 	model := snap.ProjectCheck(cfg, now, s.Freshness())
-	obs := ObserveWIP(model, cfg, now)
-	nextState, dec := wip.Step(prev, obs, profile)
+	obs := ObserveWIPWithSnapshot(model, snap, cfg, ext, now)
+	nextState, dec := wip.Step(prev, obs, opt.Profile)
 	attachUncountedSummary(&dec, model.ActiveWork)
 
 	data, err := wip.MarshalCheckpoint(wip.Checkpoint{

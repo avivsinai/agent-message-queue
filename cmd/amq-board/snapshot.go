@@ -559,11 +559,14 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	if err != nil {
 		return board.Snapshot{}, fmt.Errorf("amq-board sync: %w", err)
 	}
-	wipProfile, wipWarn := resolveBoardWIPProfile(store.BaseRoot)
+	wipProfile, wipPressureFile, wipWarn := resolveBoardWIPConfig(store.BaseRoot)
 	if wipWarn != "" {
 		r.loader.Logf("amq-board sync: %s", wipWarn)
 	}
-	if dec, wipErr := store.StepAndSaveWIP(state, cfg.Board, wipProfile, now); wipErr != nil {
+	if dec, wipErr := store.StepAndSaveWIPWithOptions(state, cfg.Board, board.WIPStepOptions{
+		Profile:      wipProfile,
+		PressureFile: wipPressureFile,
+	}, now); wipErr != nil {
 		r.loader.Logf("amq-board sync: wip state update failed: %v", wipErr)
 	} else if !dec.At.IsZero() {
 		state.WIP = &dec
@@ -611,13 +614,20 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 // resolveBoardWIPProfile reads dispatch.aggressiveness from the project .amqrc
 // for baseRoot. Missing or invalid configs default to aggressive without failing.
 func resolveBoardWIPProfile(baseRoot string) (wip.Profile, string) {
+	prof, _, warn := resolveBoardWIPConfig(baseRoot)
+	return prof, warn
+}
+
+// resolveBoardWIPConfig reads dispatch.aggressiveness and dispatch.pressure_file
+// from the project .amqrc for baseRoot. Missing or invalid configs default cleanly.
+func resolveBoardWIPConfig(baseRoot string) (wip.Profile, string, string) {
 	rc, err := (route.Walker{}).FindAmqrcForRoot(baseRoot)
 	if err != nil {
-		return wip.ProfileAggressive, ""
+		return wip.ProfileAggressive, "", ""
 	}
 	raw, warn := rc.DispatchAggressiveness()
 	prof, _ := wip.ParseProfile(raw)
-	return prof, warn
+	return prof, rc.DispatchPressureFile(), warn
 }
 
 // historyReadOK reports whether this pass read the history that the
