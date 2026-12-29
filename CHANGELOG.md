@@ -8,6 +8,22 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.309.0](https://github.com/avivsinai/agent-message-queue/compare/v0.308.0...v0.309.0) (2026-12-29)
+
+
+### Features
+
+* **board:** register a passkey once per computer on every system ([#3102](https://github.com/avivsinai/agent-message-queue/issues/3102)) ([ec3b840](https://github.com/avivsinai/agent-message-queue/commit/ec3b840987908dbbdb4aefc32bebe9740fc758be))
+* **board:** show the agent how the owner proved an answer ([#3113](https://github.com/avivsinai/agent-message-queue/issues/3113)) ([2a93af0](https://github.com/avivsinai/agent-message-queue/commit/2a93af0043a155f092fcd719c62c9de991430c6b))
+* **team:** create a team for a repository path in one step ([#3095](https://github.com/avivsinai/agent-message-queue/issues/3095)) ([6e96afc](https://github.com/avivsinai/agent-message-queue/commit/6e96afcb0f306a5cd5ea4b14366d3731a691f59d))
+
+
+### Bug Fixes
+
+* **board:** list only finished work as history and count each token once ([#3112](https://github.com/avivsinai/agent-message-queue/issues/3112)) ([e8e2040](https://github.com/avivsinai/agent-message-queue/commit/e8e2040f70fc21963b350403754a9df1dc9db9fb))
+* **launch:** a dry run or read-only check no longer starts a stopped Ghostty ([#3069](https://github.com/avivsinai/agent-message-queue/issues/3069)) ([30b388c](https://github.com/avivsinai/agent-message-queue/commit/30b388c8a35e7b26b71208cbad50265a492d0bde))
+* **launch:** name the way back when a session belongs to another host ([#3111](https://github.com/avivsinai/agent-message-queue/issues/3111)) ([da9530d](https://github.com/avivsinai/agent-message-queue/commit/da9530db82b7572ab496a1792c376bbe6984484d))
+
 ## [0.308.0](https://github.com/avivsinai/agent-message-queue/compare/v0.307.1...v0.308.0) (2026-12-29)
 
 
