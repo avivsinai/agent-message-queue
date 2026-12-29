@@ -99,21 +99,6 @@ func runTasks(args []string) int {
 	return 0
 }
 
-func exportTasks(state board.Snapshot, cfg board.Config, fresh board.Freshness, now time.Time, opts tasksOptions) error {
-	period, err := board.ParseDuration(opts.since)
-	if err != nil || period <= 0 {
-		return errors.New("invalid tasks window")
-	}
-	report, err := state.ProjectTaskActivity(cfg, fresh, now, board.TaskActivityOptions{
-		Since: period,
-		Limit: opts.limit,
-	})
-	if err != nil {
-		return err
-	}
-	return writeTasksReport(report, opts)
-}
-
 func writeTasksReport(report board.TaskActivityReport, opts tasksOptions) error {
 	data, err := renderTasks(report, opts.json)
 	if err != nil {

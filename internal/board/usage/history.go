@@ -70,18 +70,6 @@ func (f *HistoryResponseFilter) includes(ref SessionRef, at time.Time) bool {
 	return false
 }
 
-// selectsRecord uses the collector's session attribution. A response and its
-// duplicates stay in that cohort; Claude subagent rows use their owning session.
-func (f *HistoryResponseFilter) selectsRecord(path string, file edge.HistoryFile) bool {
-	session := file.Session
-	if file.Harness == "claude" {
-		if owner := edge.ClaudeSubagentSession(path); owner != "" {
-			session = owner
-		}
-	}
-	return len(f.Windows[SessionRef{Harness: file.Harness, ID: session}]) > 0
-}
-
 func historyResponseFilterHash(filter *HistoryResponseFilter) string {
 	if filter == nil {
 		return ""
@@ -246,11 +234,14 @@ func HistoryPriceHash(prices Prices) (string, error) {
 }
 
 const (
-	historyMinBloomBits     = 1 << 16 // 8 KiB per bitset
-	historyMaxBloomBits     = 1 << 24 // 2 MiB per bitset (4 MiB peak across seen+maybeDup)
-	historyMaxDupCandidates = 32768   // ~5 MiB ceiling before hash-partitioned fallback
-	historyMaxBareBuffer    = 16384   // ~2.5 MiB ceiling before bare-alias rescan
-	historyMaxPartitionMod  = 1024
+	historyMinBloomBits         = 1 << 16 // 8 KiB per bitset
+	historyMaxBloomBits         = 1 << 24 // 2 MiB per bitset (4 MiB peak across seen+maybeDup)
+	historyMaxDupCandidates     = 32768   // ~5 MiB ceiling before hash-partitioned fallback
+	historyMaxBareBuffer        = 16384   // ~2.5 MiB ceiling before bare-alias rescan
+	historyMaxResponseReuse     = 16384   // bounded selected-session rows retained for response-only reuse
+	historyMaxResponseReuseRows = 2000000 // bounded compact rows retained for response-only reuse
+	historyResponseBloomBits    = 1 << 26 // bounds false duplicate candidates for the compact path
+	historyMaxPartitionMod      = 1024
 )
 
 // historyMergeBloomProbes is the probe count of the short-lived bitsets of one
@@ -329,6 +320,14 @@ type historyPassSig struct {
 	hashXOR uint64
 	hashSum uint64
 	timeSum uint64
+}
+
+func (s *historyPassSig) add(other historyPassSig) {
+	s.files += other.files
+	s.rows += other.rows
+	s.hashXOR ^= other.hashXOR
+	s.hashSum += other.hashSum
+	s.timeSum += other.timeSum
 }
 
 func mixString(acc uint64, s string) uint64 {
@@ -420,6 +419,24 @@ type historyPathEntry struct {
 	missing bool
 }
 
+// historyResponseRow keeps global duplicate evidence without the record body.
+// Selection is a one-based index into the file's selected-session rows.
+type historyResponseRow struct {
+	hash      uint64
+	at        int64
+	selection int32
+}
+
+type historyResponseReuse struct {
+	signature  historyPassSig
+	version    edge.HistoryRecordVersion
+	selections []historySelection
+	compact    []historyResponseRow
+	rowCount   int
+	complete   bool
+	reused     bool
+}
+
 type historyIndexMetaLoader interface {
 	LoadIndexMeta() (edge.HistoryIndex, error)
 }
@@ -435,7 +452,16 @@ func loadHistoryIndexMeta(store edge.HistoryPersistence) (edge.HistoryIndex, err
 // ordinary merge limits is retried as a full merge, so callers never see
 // errHistoryIncrementalLimit.
 func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
-	merged, err := m.mergeOnce(prices, listPrices, responseFilter)
+	store := m.store
+	if rooter, ok := store.(edge.HistoryRecordRooter); ok {
+		rooted, release, err := rooter.OpenRecordRoot()
+		if err != nil {
+			return HistoryMerge{}, fmt.Errorf("history record root: %w", err)
+		}
+		defer release()
+		store = rooted
+	}
+	merged, err := m.mergeOnce(store, prices, listPrices, responseFilter)
 	if !errors.Is(err, errHistoryIncrementalLimit) {
 		return merged, err
 	}
@@ -444,21 +470,21 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 	// result when the new index revision happens to be unchanged.
 	m.cacheValid = false
 	m.buckets, m.responses = nil, nil
-	return m.mergeOnce(prices, listPrices, responseFilter)
+	return m.mergeOnce(store, prices, listPrices, responseFilter)
 }
 
 // loadMergeIndex reads the index for one merge. A merge that runs an armed
 // selection needs only the index metadata; a merge after a declined
 // preparation reuses that preparation's index. Both compare the revision
 // with a fresh metadata read. Every other merge reads the full index.
-func (m *HistoryMerger) loadMergeIndex(priceHash string, listPrices bool, responseFilter *HistoryResponseFilter) (edge.HistoryIndex, error) {
+func (m *HistoryMerger) loadMergeIndex(store edge.HistoryPersistence, priceHash string, listPrices bool, responseFilter *HistoryResponseFilter) (edge.HistoryIndex, error) {
 	prepared := m.preparedIndex
 	m.preparedIndex = nil
 	armed := m.pendingIncremental != nil && listPrices && responseFilter == nil && m.pendingIncremental.priceHash == priceHash
 	if prepared == nil && !armed {
-		return m.store.LoadIndex()
+		return store.LoadIndex()
 	}
-	meta, err := loadHistoryIndexMeta(m.store)
+	meta, err := loadHistoryIndexMeta(store)
 	if err != nil {
 		return meta, err
 	}
@@ -468,13 +494,13 @@ func (m *HistoryMerger) loadMergeIndex(priceHash string, listPrices bool, respon
 	if prepared != nil && prepared.Revision == meta.Revision {
 		return *prepared, nil
 	}
-	return m.store.LoadIndex()
+	return store.LoadIndex()
 }
 
-func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
+func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
 	filterHash := historyResponseFilterHash(responseFilter)
 	priceHash, priceErr := historyPriceHash(prices)
-	index, err := m.loadMergeIndex(priceHash, listPrices, responseFilter)
+	index, err := m.loadMergeIndex(store, priceHash, listPrices, responseFilter)
 	if errors.Is(err, edge.ErrHistoryPending) {
 		cached := m.cacheValid && m.listPrices == listPrices && m.responseFilterHash == filterHash
 		out := HistoryMerge{Stats: HistoryMergeStats{Pending: true, Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}
@@ -517,9 +543,6 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 	}
 	paths := make([]historyPathEntry, 0, len(index.Files))
 	for path, file := range index.Files {
-		if responseFilter != nil && !responseFilter.selectsRecord(path, file) {
-			continue
-		}
 		paths = append(paths, historyPathEntry{path: path, missing: file.Missing})
 		if retained != nil {
 			retained.files[path] = historyFileFacts(file)
@@ -532,7 +555,7 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 	sort.Slice(paths, func(i, j int) bool { return paths[i].path < paths[j].path })
 
 	loadRecord := func(entry historyPathEntry) (edge.HistoryRecord, bool, error) {
-		record, found, err := m.store.LoadRecord(entry.path)
+		record, found, err := store.LoadRecord(entry.path)
 		if err != nil {
 			return edge.HistoryRecord{}, false, fmt.Errorf("history record: %w", err)
 		}
@@ -545,15 +568,63 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 		return record, true, nil
 	}
 
+	versioner, versioned := store.(edge.HistoryRecordVersioner)
+	versionLoader, openVersioned := store.(edge.HistoryRecordVersionLoader)
+	var responseReuse []historyResponseReuse
+	var responseCompact []historyResponseRow
+	responseReuseBudget := historyMaxResponseReuse
+	responseReuseRowBudget := historyMaxResponseReuseRows
+	if responseFilter != nil {
+		responseReuse = make([]historyResponseReuse, len(paths))
+		responseCompact = make([]historyResponseRow, 0, min(historyMaxResponseReuseRows, len(paths)*64))
+		if versioned && !openVersioned {
+			for i, entry := range paths {
+				version, err := versioner.VersionRecord(entry.path)
+				if err != nil {
+					return HistoryMerge{}, err
+				}
+				responseReuse[i].version = version
+			}
+		}
+	}
+
+	loadRecordVersion := func(entry historyPathEntry) (edge.HistoryRecord, bool, edge.HistoryRecordVersion, error) {
+		record, found, version, err := versionLoader.LoadRecordVersion(entry.path)
+		if err != nil {
+			return edge.HistoryRecord{}, false, edge.HistoryRecordVersion{}, fmt.Errorf("history record: %w", err)
+		}
+		if !found {
+			if entry.missing {
+				return edge.HistoryRecord{}, false, edge.HistoryRecordVersion{}, nil
+			}
+			return edge.HistoryRecord{}, false, edge.HistoryRecordVersion{}, fmt.Errorf("history record missing")
+		}
+		return record, true, version, nil
+	}
+
 	// Pass 1: stream all records once through two compact Bloom bitsets to
-	// identify every repeated row hash with zero false negatives.
+	// identify every repeated row hash with zero false negatives. A response-only
+	// merge also retains bounded compact row metadata plus full selected-session
+	// rows for stable files. Pass 2 resolves global duplicates from that metadata;
+	// incomplete caches and changed versions take the original reread path.
 	bloomBits := historyBloomBits(len(paths))
+	if responseFilter != nil && bloomBits < historyResponseBloomBits {
+		bloomBits = historyResponseBloomBits
+	}
 	seen := newHistoryBloom(bloomBits, historyMergeBloomProbes)
 	maybeDup := newHistoryBloom(bloomBits, historyMergeBloomProbes)
 	var pass1Sig historyPassSig
 	anyMaybeDup := false
-	for _, entry := range paths {
-		record, found, err := loadRecord(entry)
+	for fileIndex, entry := range paths {
+		var record edge.HistoryRecord
+		var found bool
+		var err error
+		var openedVersion edge.HistoryRecordVersion
+		if responseFilter != nil && openVersioned {
+			record, found, openedVersion, err = loadRecordVersion(entry)
+		} else {
+			record, found, err = loadRecord(entry)
+		}
 		if err != nil {
 			return HistoryMerge{}, err
 		}
@@ -564,13 +635,56 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 			retained.files[entry.path] = historyRecordFacts(indexFiles[entry.path], record)
 			totalRows += len(record.Rows)
 		}
-		pass1Sig.noteRecord(entry.path, record)
-		for _, row := range record.Rows {
+		var reuse *historyResponseReuse
+		if responseReuse != nil {
+			reuse = &responseReuse[fileIndex]
+			if openVersioned {
+				reuse.version = openedVersion
+			}
+			reuse.rowCount = len(record.Rows)
+			reuse.complete = responseReuseRowBudget >= len(record.Rows)
+			if reuse.complete {
+				start := len(responseCompact)
+				needed := start + len(record.Rows)
+				if needed > cap(responseCompact) {
+					capacity := min(historyMaxResponseReuseRows, max(needed, cap(responseCompact)*2))
+					grown := make([]historyResponseRow, len(responseCompact), capacity)
+					copy(grown, responseCompact)
+					responseCompact = grown
+				}
+				responseCompact = responseCompact[:needed]
+				reuse.compact = responseCompact[start:needed]
+				responseReuseRowBudget -= len(record.Rows)
+			}
+			reuse.signature.noteRecord(entry.path, record)
+			pass1Sig.add(reuse.signature)
+		} else {
+			pass1Sig.noteRecord(entry.path, record)
+		}
+		for rowIndex, row := range record.Rows {
 			if seen.has(row.Hash) {
 				maybeDup.add(row.Hash)
 				anyMaybeDup = true
 			} else {
 				seen.add(row.Hash)
+			}
+			if reuse != nil && reuse.complete {
+				selected := int32(0)
+				ref := SessionRef{Harness: record.File.Harness, ID: resolveString(record.Strings, row.Refs[0])}
+				if len(responseFilter.Windows[ref]) > 0 {
+					if responseReuseBudget == 0 {
+						reuse.complete = false
+						reuse.compact = nil
+						reuse.selections = nil
+					} else {
+						reuse.selections = append(reuse.selections, rowToSelection(entry.path, record.File.Harness, record.Strings, row))
+						selected = int32(len(reuse.selections))
+						responseReuseBudget--
+					}
+				}
+				if reuse.complete {
+					reuse.compact[rowIndex] = historyResponseRow{hash: row.Hash, at: row.At, selection: selected}
+				}
 			}
 		}
 	}
@@ -760,16 +874,21 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 	// maybeDup candidates collect into a bounded map (falling back to bounded
 	// hash partitions if candidates exceed historyMaxDupCandidates).
 	var dupSelected map[uint64]historySelection
+	// An omitted response-only winner is outside the requested sessions: it
+	// contributes to Stats.Rows but has no selected body to price.
+	var dupOmit map[uint64]bool
 	if anyMaybeDup {
 		dupSelected = map[uint64]historySelection{}
+		if responseOnly {
+			dupOmit = map[uint64]bool{}
+		}
 	}
 	dupOverflow := false
 	dupMasks := make([]uint64, len(paths))
 	pass2Sigs := make([]historyPassSig, len(paths))
 	pass2Versions := make([]edge.HistoryRecordVersion, len(paths))
 	pass2Present := make([]bool, len(paths))
-	versioner, versioned := m.store.(edge.HistoryRecordVersioner)
-	if versioned {
+	if versioned && responseFilter == nil {
 		for i, entry := range paths {
 			version, err := versioner.VersionRecord(entry.path)
 			if err != nil {
@@ -780,6 +899,60 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 	}
 	var pass2Sig historyPassSig
 	for fileIndex, entry := range paths {
+		if responseReuse != nil {
+			reuse := &responseReuse[fileIndex]
+			if reuse.complete && len(reuse.compact) == reuse.rowCount && reuse.version.Present && reuse.version.Versioned {
+				pass2Versions[fileIndex] = reuse.version
+				reuse.reused = true
+				pass2Present[fileIndex] = true
+				pass2Sigs[fileIndex] = reuse.signature
+				pass2Sig.add(reuse.signature)
+				for _, row := range reuse.compact {
+					selected := row.selection > 0
+					selection := historySelection{path: entry.path, at: row.at}
+					if selected {
+						selection = reuse.selections[row.selection-1]
+					}
+					if anyMaybeDup && maybeDup.has(row.hash) {
+						dupMasks[fileIndex] |= uint64(1) << (splitmix64(row.hash) % 64)
+						if dupOverflow {
+							continue
+						}
+						previous, ok := dupSelected[row.hash]
+						if ok {
+							confirm(row.hash, previous.path, entry.path)
+							if row.at > previous.at || row.at == previous.at && entry.path > previous.path {
+								dupSelected[row.hash] = selection
+								dupOmit[row.hash] = !selected
+							}
+							continue
+						}
+						if len(dupSelected) < historyMaxDupCandidates {
+							dupSelected[row.hash] = selection
+							dupOmit[row.hash] = !selected
+						} else {
+							dupOverflow = true
+							dupSelected = nil
+							dupOmit = nil
+						}
+						continue
+					}
+					if selected {
+						consumeWinner(selection)
+					} else {
+						uniqueRows++
+					}
+				}
+				continue
+			}
+		}
+		if versioned && responseFilter != nil {
+			version, err := versioner.VersionRecord(entry.path)
+			if err != nil {
+				return HistoryMerge{}, err
+			}
+			pass2Versions[fileIndex] = version
+		}
 		record, found, err := loadRecord(entry)
 		if err != nil {
 			return HistoryMerge{}, err
@@ -810,14 +983,17 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 					confirm(row.Hash, previous.path, path)
 					if row.At > previous.at || row.At == previous.at && path > previous.path {
 						dupSelected[row.Hash] = rowToSelection(path, record.File.Harness, record.Strings, row)
+						delete(dupOmit, row.Hash)
 					}
 					continue
 				}
 				if len(dupSelected) < historyMaxDupCandidates {
 					dupSelected[row.Hash] = rowToSelection(path, record.File.Harness, record.Strings, row)
+					delete(dupOmit, row.Hash)
 				} else {
 					dupOverflow = true
 					dupSelected = nil
+					dupOmit = nil
 				}
 				continue
 			}
@@ -961,7 +1137,11 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 			return HistoryMerge{}, err
 		}
 	} else {
-		for _, sel := range dupSelected {
+		for hash, sel := range dupSelected {
+			if dupOmit[hash] {
+				uniqueRows++
+				continue
+			}
 			consumeWinner(sel)
 		}
 	}
@@ -998,7 +1178,10 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 				return HistoryMerge{}, err
 			}
 		} else {
-			for _, sel := range dupSelected {
+			for hash, sel := range dupSelected {
+				if dupOmit[hash] {
+					continue
+				}
 				baseModel := baseModelID(sel.strings[2], sel.harness == "pi")
 				if _, bare := prices.Families[baseModel]; bare {
 					accumulate(sel, true)
@@ -1015,7 +1198,6 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 	latestFamily = nil
 	familyNameCache = nil
 	groupIndex = nil
-	paths = nil
 
 	if costCount > 0 {
 		costPool := make([]float64, costCount)
@@ -1034,9 +1216,22 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 	if incremental != nil && (bareOverflow || dupOverflow || confirmedOverflow) {
 		return HistoryMerge{}, errHistoryIncrementalLimit
 	}
+	for i, reuse := range responseReuse {
+		if !reuse.reused {
+			continue
+		}
+		version, err := versioner.VersionRecord(paths[i].path)
+		if err != nil {
+			return HistoryMerge{}, err
+		}
+		if version != pass2Versions[i] {
+			return HistoryMerge{}, fmt.Errorf("history records changed during merge")
+		}
+	}
+	paths = nil
 	// Re-check index revision after all passes so concurrent un-locked mutations
 	// cannot publish a torn merge.
-	afterIndex, err := loadHistoryIndexMeta(m.store)
+	afterIndex, err := loadHistoryIndexMeta(store)
 	if err != nil || afterIndex.Revision != revision {
 		return HistoryMerge{}, fmt.Errorf("history index changed during merge")
 	}

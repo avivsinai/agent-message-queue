@@ -11,13 +11,36 @@ import (
 type historyCountingStore struct {
 	edge.HistoryPersistence
 	loads         int
+	roots         int
 	stableVersion bool
+}
+
+func (s *historyCountingStore) OpenRecordRoot() (edge.HistoryPersistence, func(), error) {
+	s.roots++
+	return s, func() {}, nil
 }
 
 func (s *historyCountingStore) VersionRecord(path string) (edge.HistoryRecordVersion, error) {
 	v, err := s.HistoryPersistence.(edge.HistoryRecordVersioner).VersionRecord(path)
 	v.Versioned = s.stableVersion
 	return v, err
+}
+
+func (s *historyCountingStore) LoadRecordVersion(path string) (edge.HistoryRecord, bool, edge.HistoryRecordVersion, error) {
+	s.loads++
+	if loader, ok := s.HistoryPersistence.(interface {
+		LoadRecordVersion(string) (edge.HistoryRecord, bool, edge.HistoryRecordVersion, error)
+	}); ok {
+		record, found, version, err := loader.LoadRecordVersion(path)
+		version.Versioned = s.stableVersion
+		return record, found, version, err
+	}
+	record, found, err := s.HistoryPersistence.LoadRecord(path)
+	version, versionErr := s.VersionRecord(path)
+	if err == nil {
+		err = versionErr
+	}
+	return record, found, version, err
 }
 
 func (s *historyCountingStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {

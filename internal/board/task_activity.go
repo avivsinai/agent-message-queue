@@ -812,10 +812,6 @@ type TaskActivityProjection struct {
 // PrepareTaskActivity builds the board projection and the exact task cohort
 // that a following history read and Project call use.
 func PrepareTaskActivity(s Snapshot, cfg Config, fresh Freshness, now time.Time, opts TaskActivityOptions) (*TaskActivityProjection, error) {
-	return prepareTaskActivity(s, cfg, fresh, now, opts, true)
-}
-
-func prepareTaskActivity(s Snapshot, cfg Config, fresh Freshness, now time.Time, opts TaskActivityOptions, checkEvidence bool) (*TaskActivityProjection, error) {
 	opts, err := normalizeTaskActivityOptions(opts)
 	if err != nil {
 		return nil, err
@@ -824,10 +820,8 @@ func prepareTaskActivity(s Snapshot, cfg Config, fresh Freshness, now time.Time,
 	if observed.IsZero() {
 		return nil, errors.New("no published snapshot")
 	}
-	if checkEvidence {
-		if err := s.EvidenceError(); err != nil {
-			return nil, err
-		}
+	if err := s.EvidenceError(); err != nil {
+		return nil, err
 	}
 	s = s.publicPictureView()
 	plan, err := s.planTaskActivity(cfg, fresh, now, observed, opts)
@@ -854,21 +848,6 @@ func (p *TaskActivityProjection) HistoryFilter() usage.HistoryResponseFilter {
 	}
 	mergeHistoryWindows(filter.Windows)
 	return filter
-}
-
-// TaskActivityHistoryFilter returns the bounded response-row filter needed to
-// attribute tokens and USD for ProjectTaskActivity without reading unrelated
-// conversations or unbounded transcript history.
-func TaskActivityHistoryFilter(s Snapshot, cfg Config, fresh Freshness, now time.Time, opts TaskActivityOptions) (usage.HistoryResponseFilter, error) {
-	filter := usage.HistoryResponseFilter{Windows: map[usage.SessionRef][]usage.HistoryWindow{}}
-	if s.SourceObservedAt(fresh).IsZero() {
-		return filter, nil
-	}
-	projection, err := prepareTaskActivity(s, cfg, fresh, now, opts, false)
-	if err != nil {
-		return filter, err
-	}
-	return projection.HistoryFilter(), nil
 }
 
 // taskActivityCosts measures planned rows against the attached usage history.
