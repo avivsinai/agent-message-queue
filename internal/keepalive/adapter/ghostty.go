@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -64,7 +65,7 @@ func (g Ghostty) Discover(ctx context.Context) (string, error) {
 	}
 	id := strings.TrimSpace(string(out))
 	if id == "false" {
-		return "", errors.New("discover Ghostty terminal: Ghostty is not running")
+		return "", errors.New("discover Ghostty terminal: AMQ cannot see Ghostty in the list of running apps")
 	}
 	if id == "" {
 		return "", errors.New("discover Ghostty terminal: empty terminal id")
@@ -88,7 +89,10 @@ func (g Ghostty) Probe(ctx context.Context, target string) error {
 		return fmt.Errorf("probe Ghostty target %q: %w: %s", target, err, strings.TrimSpace(string(out)))
 	}
 	if strings.TrimSpace(string(out)) == "false" {
-		return fmt.Errorf("%w: Ghostty is not running", ErrTargetNotFound)
+		if g.absenceProven(ctx) {
+			return fmt.Errorf("%w: Ghostty is not running", ErrTargetNotFound)
+		}
+		return fmt.Errorf("probe Ghostty target %q: AMQ cannot see Ghostty in the list of running apps, so the terminal state is unknown", target)
 	}
 	return nil
 }
@@ -101,6 +105,11 @@ func (g Ghostty) Inject(ctx context.Context, target string, payload string) erro
 	if err != nil {
 		return err
 	}
+	// A script that asks for Ghostty by name starts it. Refuse only on proof,
+	// so delivery is no stricter when the state is unknown.
+	if g.absenceProven(ctx) {
+		return fmt.Errorf("%w: inject into Ghostty target %q: Ghostty is not running", ErrTargetNotFound, target)
+	}
 	payload = sanitizePayloadForSubmit(payload)
 	out, err := g.runner().Run(ctx, "osascript", "-e", ghosttyInjectTextScript, id, payload)
 	if err != nil {
@@ -111,6 +120,23 @@ func (g Ghostty) Inject(ctx context.Context, target string, payload string) erro
 		return fmt.Errorf("%w: submit Ghostty target %q: %v: %s", ErrInjectUncertain, target, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// absenceProven reports whether the kernel process table shows that no Ghostty
+// process runs. The list of running apps cannot prove it: macOS can return an
+// empty list without an error when it blocks the lookup. A failed or blank
+// process listing is not proof.
+func (g Ghostty) absenceProven(ctx context.Context) bool {
+	out, err := g.runner().Run(ctx, "/bin/ps", "-xo", "comm=")
+	if err != nil || strings.TrimSpace(string(out)) == "" {
+		return false
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.EqualFold(filepath.Base(strings.TrimSpace(line)), "ghostty") {
+			return false
+		}
+	}
+	return true
 }
 
 func (g Ghostty) runner() CommandRunner {

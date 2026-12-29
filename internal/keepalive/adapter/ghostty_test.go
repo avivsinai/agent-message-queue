@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -13,6 +14,9 @@ type fakeCommandRunner struct {
 	err     error
 	calls   []commandCall
 	results []fakeCommandResult
+	// The process listing is answered apart from the ordered results. The
+	// zero value is a blank listing, which proves nothing about Ghostty.
+	psOutput []byte
 }
 
 type fakeCommandResult struct {
@@ -26,6 +30,9 @@ type commandCall struct {
 }
 
 func (f *fakeCommandRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if name == "/bin/ps" {
+		return f.psOutput, nil
+	}
 	f.calls = append(f.calls, commandCall{name: name, args: append([]string{}, args...)})
 	if index := len(f.calls) - 1; index < len(f.results) {
 		return f.results[index].output, f.results[index].err
@@ -69,9 +76,16 @@ func TestGhosttyProbePassesTerminalIDAsArgument(t *testing.T) {
 // the process lookup. Process, generation, and incomplete reads are not detach proof.
 func TestGhosttyReadChecksProcessWithoutStartingApp(t *testing.T) {
 	skipNonDarwin(t)
+	const (
+		psWithGhostty    = "/usr/bin/login\n/Applications/Ghostty.app/Contents/MacOS/ghostty\n"
+		psWithoutGhostty = "/usr/bin/login\n-zsh\n"
+	)
 	for _, tc := range []struct {
 		name        string
 		discover    bool
+		inject      bool
+		ps          string
+		psErr       error
 		output      []byte
 		runErr      error
 		quit        bool
@@ -80,25 +94,46 @@ func TestGhosttyReadChecksProcessWithoutStartingApp(t *testing.T) {
 		detached    bool
 		want        string
 	}{
-		{name: "probe stopped", output: []byte("false\n"), detached: true, want: "Ghostty is not running"},
+		{name: "probe stopped", ps: psWithoutGhostty, output: []byte("false\n"), detached: true, want: "Ghostty is not running"},
+		{name: "probe app list hides Ghostty", ps: psWithGhostty, output: []byte("false\n"), want: "cannot see Ghostty"},
+		{name: "probe process table unreadable", psErr: errors.New("operation not permitted"), output: []byte("false\n"), want: "cannot see Ghostty"},
+		{name: "inject stopped", inject: true, ps: psWithoutGhostty, detached: true, want: "Ghostty is not running"},
+		{name: "inject process table unreadable", inject: true, psErr: errors.New("operation not permitted"), wantOK: true},
 		{name: "probe missing terminal", output: []byte("no Ghostty terminal with id: TERMINAL-1"), runErr: errors.New("exit status 1"), detached: true, want: "no Ghostty terminal with id:"},
 		{name: "probe process list unreadable", output: []byte("permission denied"), runErr: errors.New("exit status 1"), want: "permission denied"},
 		{name: "probe quits before dispatch", output: []byte("true\n"), quit: true, want: "generation changed"},
 		{name: "probe terminal list changes", output: []byte("ok\n"), listChanged: true, wantOK: true},
-		{name: "discover stopped", discover: true, output: []byte("false\n"), want: "Ghostty is not running"},
+		{name: "discover stopped", discover: true, output: []byte("false\n"), want: "cannot see Ghostty"},
 		{name: "discover process list unreadable", discover: true, output: []byte("permission denied"), runErr: errors.New("exit status 1"), want: "permission denied"},
 		{name: "discover quits before dispatch", discover: true, output: []byte("true\n"), quit: true, want: "generation changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runner := &ghosttyProcessRunner{output: tc.output, err: tc.runErr, quit: tc.quit, listChanged: tc.listChanged}
+			runner := &ghosttyProcessRunner{output: tc.output, err: tc.runErr, quit: tc.quit, listChanged: tc.listChanged, ps: tc.ps, psErr: tc.psErr}
 			adapter := Ghostty{Runner: runner}
 			var err error
-			if tc.discover {
+			switch {
+			case tc.discover:
 				_, err = adapter.Discover(context.Background())
-			} else {
+			case tc.inject:
+				err = adapter.Inject(context.Background(), "ghostty:terminal:terminal-1", "payload")
+			default:
 				err = adapter.Probe(context.Background(), "ghostty:terminal:terminal-1")
 			}
-			if runner.started {
+			if tc.inject {
+				var scripts []string
+				for _, call := range runner.calls {
+					if call.name == "osascript" {
+						scripts = append(scripts, call.args[1])
+					}
+				}
+				want := []string(nil)
+				if tc.wantOK {
+					want = []string{ghosttyInjectTextScript, ghosttyInjectSubmitScript}
+				}
+				if !slices.Equal(scripts, want) {
+					t.Fatalf("inject ran %d scripts, want %d: error %v", len(scripts), len(want), err)
+				}
+			} else if runner.started {
 				t.Fatalf("read started Ghostty: calls %#v", runner.calls)
 			}
 			if runner.incomplete {
@@ -128,10 +163,15 @@ type ghosttyProcessRunner struct {
 	incomplete  bool
 	started     bool
 	calls       []commandCall
+	ps          string
+	psErr       error
 }
 
 func (f *ghosttyProcessRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, commandCall{name: name, args: append([]string{}, args...)})
+	if name == "/bin/ps" {
+		return []byte(f.ps), f.psErr
+	}
 	script := strings.Join(args, "\n")
 	// macOS starts a stopped app for AppleScript by name, except a version
 	// read, which AppleScript answers from the app bundle.
