@@ -27,8 +27,9 @@ func checkTmuxNotices(root string, mailboxes []fsq.MailboxInspection) (doctorChe
 	}
 	passthrough, err := readTmuxOption("-pAv", "-t", pane, "allow-passthrough")
 	// Only a tmux before 3.3 answers "invalid option"; a pane that is gone does not.
-	missing := err != nil && strings.HasPrefix(tmuxErrorText(err), "invalid option")
-	if err != nil && !missing {
+	if err != nil && strings.HasPrefix(tmuxErrorText(err), "invalid option") {
+		passthrough = "not available"
+	} else if err != nil {
 		return unreadable(err)
 	}
 	focusEvents, err := readTmuxOption("-sv", "focus-events")
@@ -37,21 +38,10 @@ func checkTmuxNotices(root string, mailboxes []fsq.MailboxInspection) (doctorChe
 	}
 	// Passthrough helps only iTerm2 and Ghostty; other terminals get the title and bell.
 	terminals, _ := tmuxPaneTerminals(os.Getenv)
-	osc9 := slices.ContainsFunc(terminals, tmuxOuterShowsOSC9)
-	titleOnly := !osc9 && len(terminals) > 0
-	forTerminal := ""
-	if !osc9 {
-		forTerminal = " for a notice in iTerm2 or Ghostty"
-	}
+	titleOnly := len(terminals) > 0 && !slices.ContainsFunc(terminals, tmuxOuterShowsOSC9)
 	var warnings []string
-	switch {
-	case titleOnly:
-	case missing:
-		warnings = append(warnings, "this tmux has no allow-passthrough option (added in tmux 3.3): it passes a wake notice only from a visible pane; a hidden pane needs tmux 3.4 or later with all"+forTerminal)
-	case passthrough == "on":
-		warnings = append(warnings, "allow-passthrough is on in this pane: tmux passes a wake notice only from a visible pane; a hidden pane needs all"+forTerminal+" (tmux 3.4 or later)")
-	case passthrough != "all":
-		warnings = append(warnings, fmt.Sprintf("allow-passthrough is %s in this pane: tmux passes no wake notice; set it to all%s (tmux 3.4 or later; tmux 3.3 has only on, for a visible pane)", passthrough, forTerminal))
+	if passthrough != "all" && !titleOnly {
+		warnings = append(warnings, fmt.Sprintf("allow-passthrough is %s in this pane: for a wake notice in iTerm2 or Ghostty set it to all (tmux 3.4 or later); with on, or before tmux 3.3, tmux passes a notice only from a visible pane, and with off it passes none", passthrough))
 	}
 	guarded := func(m fsq.MailboxInspection) bool {
 		return !strings.HasPrefix(startupInputGuard(root, m.Handle), inputGuardOff)
