@@ -396,9 +396,10 @@ one step, with no `team.roots` entry. A folder inside a worktree is refused,
 and the error names the top folder to pass. The preview names the path and says that it is not in
 `team.roots`. Enter, or `--yes` with the exact Trust token, approves the path
 and the folder on disk that the token covers. Such a team uses `claude`, its
-lead runs `claude-opus-5-5`, and one coder runs like the lead. Its launcher
-is the first managed launcher in `.amq/launch.local.json` of the hub folder,
-which `amq setup --launcher-preference` writes. Its name is the folder name.
+lead runs `claude-opus-5-5`, and one coder runs like the lead. It uses the
+launchers in `.amq/launch.local.json` of the hub folder, which
+`amq setup --launcher-preference` writes, in their order: the first available
+one starts the team. Its name is the folder name.
 
 A `team.roots` entry in user-owned `~/.amq/board.json` keeps other choices for
 a repository: providers, model aliases, launchers and a base. Without exact
@@ -420,11 +421,10 @@ order without duplicates and prints `Updated team repository`. Equal existing
 values are no-ops. Conflicting model aliases, `--base`, or `--default-coder`
 are refused without changing the file. The helper preserves unknown fields and
 other roots, refuses invalid JSON and different duplicate names or roots, and
-atomically updates only the user file. With no roots, `amq team new` prints
-the single-provider command form. The `--view newteam --json` schema adds an
-`aliases` list to each repository so saved drafts can resolve older root names.
-Its `repositories` array combines compatible same-folder roots; roots with
-different bases or conflicting provider aliases stay separate choices.
+atomically updates only the user file. The `--view newteam --json` schema adds
+an `aliases` list to each repository so saved drafts can resolve older root
+names. Its `repositories` array combines compatible same-folder roots; roots
+with different bases or conflicting provider aliases stay separate choices.
 
 `amq team new` and `amq team defaults` are not supported on Windows because
 native Windows terminal supervision is not a contract; see

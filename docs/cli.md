@@ -349,7 +349,7 @@ Subcommands:
 $ amq team --help
 amq team - Record existing and managed teams
 
-Teams in several repositories can share one coordinator: run amq team new --repo NAME from one hub folder.
+Teams in several repositories can share one coordinator: run amq team new <path> from one hub folder.
 Guide: https://github.com/avivsinai/agent-message-queue/blob/main/docs/coordinator-home.md
 
 Subcommands:
@@ -1633,11 +1633,12 @@ approves the path. It must be the top folder of a Git worktree, and its name
 is the folder name.
 Flags come first, then saved team defaults. Without both, the lead runs the
 lead model of the first harness of the repository (claude-opus-5-5 on
-claude), and there is one coder: the first default coder of the team.roots
-entry, or else a coder like the lead. A path that no entry names uses
-claude. The launcher is the first managed launcher of the team.roots entry;
-a path that no entry names uses the first one in .amq/launch.local.json of
-the hub folder.
+claude, or else the first model in sorted alias order), and there is one
+coder: the first default coder of the team.roots entry, or else a coder like
+the lead. A path that no entry names uses claude. The team uses the managed
+launchers of the team.roots entry in their order, and the first available
+one starts it; a path that no entry names uses the order in
+.amq/launch.local.json of the hub folder.
 In the owner's run, team new brings the board up to date before the preview.
 On a queue that never had a board, it makes the board and prints
 "Board: created for <queue>". A queue with a sign of an earlier board, such as

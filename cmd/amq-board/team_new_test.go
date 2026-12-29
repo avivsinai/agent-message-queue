@@ -222,7 +222,8 @@ func TestTeamNewRequestLeadWithoutSavedDefaults(t *testing.T) {
 	}
 	// A team.roots entry with default coders gives one coder: the first
 	// default coder, on the harness of the entry. --coders N repeats it, and
-	// coder flags change it.
+	// coder flags change it. --harness alone is kept: the model list of the
+	// entry checks it later.
 	registered := board.TeamRepository{Name: "demo", Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5"},
 		DefaultCoders: []string{"sonnet", "opus"}, LauncherPreference: []string{"tmux", "commands"}}
 	sonnet := board.TeamCreateSeat{Type: "coder", Harness: "claude", Model: "claude-sonnet-5-5"}
@@ -233,6 +234,7 @@ func TestTeamNewRequestLeadWithoutSavedDefaults(t *testing.T) {
 		{teamNewOptions{coders: -1}, []board.TeamCreateSeat{sonnet}},
 		{teamNewOptions{coders: 2}, []board.TeamCreateSeat{sonnet, sonnet}},
 		{teamNewOptions{coders: -1, coderModel: "model-coder"}, []board.TeamCreateSeat{{Type: "coder", Harness: "claude", Model: "model-coder"}}},
+		{teamNewOptions{coders: -1, harness: "codex"}, []board.TeamCreateSeat{{Type: "coder", Harness: "codex", Model: "claude-sonnet-5-5"}}},
 	} {
 		test.options.name, test.options.lead = "demo", "codex:gpt-5.5"
 		request, err := teamNewRequest(test.options, teamDefaults{}, false, registered)
@@ -240,23 +242,29 @@ func TestTeamNewRequestLeadWithoutSavedDefaults(t *testing.T) {
 			t.Fatalf("default coder request %+v = %+v, err = %v", test.options, request.Seats, err)
 		}
 	}
+	// Review finding on #3095: a path with no launcher named only --launcher;
+	// the hub folder setup is the other way out.
 	_, err = teamNewRequest(teamNewOptions{name: "demo", lead: "claude:claude-opus-5-5", coders: -1}, teamDefaults{}, false,
 		board.TeamRepository{Name: "demo", Harness: "claude", LauncherPreference: []string{"commands"}})
-	if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "no managed launcher") {
-		t.Fatalf("no managed launcher error = %v", err)
+	if want := "repository demo has no managed launcher: run team new in the hub folder, where amq setup --launcher-preference saved one, or pass --launcher"; exitcode.GetExitCode(err) != 2 || err.Error() != want {
+		t.Fatalf("no managed launcher error = %v, want %q", err, want)
 	}
 	// Post-merge audit of #2748: coder flags without saved coder defaults had
 	// no seat to configure and were silently discarded. The coder like the
 	// lead now takes them, and --coders 0 still refuses them.
+	// Review finding on #3095: on a repository with no model list, --harness
+	// alone kept the model of another harness, and nothing later checked it.
 	for _, test := range []struct {
 		options teamNewOptions
 		coder   board.TeamCreateSeat
+		err     string
 	}{
-		{teamNewOptions{lead: "claude:claude-opus-5-5", coders: -1, harness: "pi"}, board.TeamCreateSeat{Type: "coder", Harness: "pi", Model: "claude-opus-5-5"}},
-		{teamNewOptions{lead: "claude:claude-opus-5-5", coders: -1, coderModel: "model-coder"}, board.TeamCreateSeat{Type: "coder", Harness: "claude", Model: "model-coder"}},
+		{options: teamNewOptions{lead: "claude:claude-opus-5-5", coders: -1, harness: "pi"}, err: "--harness pi needs --coder-model: the coder model claude-opus-5-5 is for claude"},
+		{options: teamNewOptions{lead: "claude:claude-opus-5-5", coders: -1, coderModel: "model-coder"}, coder: board.TeamCreateSeat{Type: "coder", Harness: "claude", Model: "model-coder"}},
 	} {
 		request, err := teamNewRequest(test.options, teamDefaults{}, false, board.TeamRepository{Name: "demo", LauncherPreference: []string{"tmux"}})
-		if err != nil || len(request.Seats) != 2 || request.Seats[1] != test.coder {
+		if test.err != "" && (exitcode.GetExitCode(err) != 2 || err.Error() != test.err) ||
+			test.err == "" && (err != nil || len(request.Seats) != 2 || request.Seats[1] != test.coder) {
 			t.Fatalf("coder override request = %+v, err = %v", request, err)
 		}
 		test.options.coders = 0
@@ -744,8 +752,12 @@ func TestTeamNewDefaultsUseOriginalMergedLead(t *testing.T) {
 		seats[1].Harness != want.Harness || seats[1].Model != want.Model {
 		t.Fatalf("merged defaults = %+v", seats)
 	}
-	configured = []board.TeamRepository{{Name: "single", ProjectRoot: "/srv/single", Harness: "claude", Models: map[string]string{"sonnet": "claude-sonnet-5"}, LauncherPreference: []string{"tmux"}}}
-	if seats := request(configured, configured[0]); seats[0].Harness != "claude" || seats[0].Model != "claude-opus-5-5" {
+	// Review finding on #3095: a claude entry without claude-opus-5-5 got that
+	// model as the lead, and the plan refused it. The lead takes the first
+	// model of the entry in sorted alias order.
+	configured = []board.TeamRepository{{Name: "single", ProjectRoot: "/srv/single", Harness: "claude",
+		Models: map[string]string{"sonnet": "claude-sonnet-5", "haiku": "claude-haiku-5"}, LauncherPreference: []string{"tmux"}}}
+	if seats := request(configured, configured[0]); seats[0].Harness != "claude" || seats[0].Model != "claude-haiku-5" {
 		t.Fatalf("single-root fallback = %+v", seats)
 	}
 }

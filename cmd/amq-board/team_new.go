@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,6 +110,9 @@ type teamNewPreview struct {
 	// PreviewContext "agent_session" marks a preview the owner must repeat:
 	// it has no trust token, even when the outcome is ready.
 	PreviewContext string `json:"preview_context,omitempty"`
+	// Unlisted marks a repository path that no team.roots entry names: this
+	// preview approves the path.
+	Unlisted bool `json:"repository_unlisted,omitempty"`
 
 	trustConfirmation bool
 	confirmedTrust    bool
@@ -117,10 +121,8 @@ type teamNewPreview struct {
 	afterCommit       func()
 	afterUndo         func()
 
-	// repository is the repository that this preview approves; unlisted
-	// marks one that no team.roots entry names.
+	// repository is the repository that this preview approves.
 	repository *board.TeamRepository
-	unlisted   bool
 }
 
 type teamNewSeatPreview struct {
@@ -165,15 +167,27 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 	if err != nil {
 		return board.TeamRepository{}, false, fmt.Errorf("team new requires a Git worktree, and %s is not in one; pass the path of the repository", canonical)
 	}
+	topInfo, err := os.Stat(top)
+	if err != nil {
+		return board.TeamRepository{}, false, err
+	}
 	matches := []board.TeamRepository{}
+	var other *board.TeamRepository
 	for _, root := range merged {
 		resolvedRoot, err := launch.ResolveProjectRoot(root.ProjectRoot, cwd)
 		if err == nil && resolvedRoot == filepath.Clean(top) {
 			matches = append(matches, root)
+		} else if info, err := os.Stat(root.ProjectRoot); err == nil && os.SameFile(info, topInfo) && other == nil {
+			other = &root
 		}
 	}
 	if len(matches) == 1 {
 		return matches[0], true, nil
+	}
+	// An entry that names this folder by another path would leave it
+	// unlisted, and the preview would replace the settings of the entry.
+	if other != nil {
+		return board.TeamRepository{}, false, exitcode.UsageError("team.roots entry %q names this repository as %s; change its project_root to %s", other.Name, other.ProjectRoot, top)
 	}
 	if len(matches) > 1 {
 		names := make([]string, len(matches))
@@ -217,6 +231,25 @@ func teamNewHubLaunchers(cwd string) ([]string, error) {
 	return config.LauncherPreference, nil
 }
 
+// teamNewUnlisted reports whether the repository is a path that no team.roots
+// entry names. An entry always lists models. A path lists none: it takes its
+// models from the request, so no later check compares a model with its
+// harness.
+func teamNewUnlisted(repository board.TeamRepository) bool {
+	return len(repository.Models) == 0
+}
+
+// teamNewLeadModel is the lead model of a run without --lead and saved
+// defaults: the lead model of the repository when the repository lists it or
+// lists no models, else its first model in sorted alias order.
+func teamNewLeadModel(repository board.TeamRepository) string {
+	model := repository.LeadModel()
+	if teamNewUnlisted(repository) || slices.Contains(slices.Collect(maps.Values(repository.Models)), model) {
+		return model
+	}
+	return repository.Models[slices.Sorted(maps.Keys(repository.Models))[0]]
+}
+
 // teamNewUnlistedCatalog gives an unlisted repository the models and the
 // launcher of the request, as a team.roots entry lists them. The harness of
 // the lead is the primary harness. A model ID can hold ":" or "/", which an
@@ -224,7 +257,14 @@ func teamNewHubLaunchers(cwd string) ([]string, error) {
 func teamNewUnlistedCatalog(repository board.TeamRepository, request board.TeamCreateRequest) board.TeamRepository {
 	repository.Name, repository.Harness = request.Repository, request.Seats[0].Harness
 	repository.Models, repository.HarnessModels = map[string]string{}, map[string]map[string]string{}
-	repository.LauncherPreference = []string{request.Launcher, launch.LauncherCommands}
+	// The chosen launcher comes first, then the rest of the hub preference.
+	preference := []string{request.Launcher}
+	for _, launcher := range append(repository.LauncherPreference, launch.LauncherCommands) {
+		if !slices.Contains(preference, launcher) {
+			preference = append(preference, launcher)
+		}
+	}
+	repository.LauncherPreference = preference
 	for i, seat := range request.Seats {
 		catalog := repository.Models
 		if seat.Harness != repository.Harness {
@@ -249,7 +289,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	if lead == "" && haveDefaults {
 		lead = defaults.Seats[0].Harness + ":" + defaults.Seats[0].Model
 	}
-	if model := cmp.Or(options.leadModel, repository.LeadModel()); lead == "" && model != "" {
+	if model := cmp.Or(options.leadModel, teamNewLeadModel(repository)); lead == "" && model != "" {
 		lead = repository.Harness + ":" + model
 	}
 	if lead == "" {
@@ -315,6 +355,9 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	}
 	for i := range coderSeats {
 		if options.harness != "" {
+			if seat := coderSeats[i]; options.coderModel == "" && seat.Harness != options.harness && teamNewUnlisted(repository) {
+				return board.TeamCreateRequest{}, exitcode.UsageError("--harness %s needs --coder-model: the coder model %s is for %s", options.harness, seat.Model, seat.Harness)
+			}
 			coderSeats[i].Harness = options.harness
 		}
 		if options.coderModel != "" {
@@ -333,6 +376,9 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 				launcher = candidate
 				break
 			}
+		}
+		if launcher == "" && teamNewUnlisted(repository) {
+			return board.TeamCreateRequest{}, exitcode.UsageError("repository %s has no managed launcher: run team new in the hub folder, where amq setup --launcher-preference saved one, or pass --launcher", repository.Name)
 		}
 		if launcher == "" {
 			return board.TeamCreateRequest{}, exitcode.UsageError("repository %s has no managed launcher; pass --launcher", repository.Name)
@@ -571,7 +617,7 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 
 func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 	repository := preview.Request.Repository + " (" + preview.ProjectRoot + ")"
-	if preview.unlisted {
+	if preview.Unlisted {
 		repository += ", not in team.roots; this preview approves the path"
 	}
 	if _, err := fmt.Fprintf(writer, "Action: %s\nTeam: %s\nRepository: %s\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n%s\n",

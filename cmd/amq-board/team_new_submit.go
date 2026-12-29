@@ -111,6 +111,13 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		return err
 	}
 	cfg, warnings := loadConfig(cwd)
+	// An ignored team.roots entry can leave the repository unlisted, so the
+	// run shows why.
+	for _, warning := range warnings {
+		if strings.Contains(warning, "team.roots") {
+			fmt.Fprintln(os.Stderr, "amq-board: config:", warning)
+		}
+	}
 	if slices.Contains(cfg.RejectedKeys, "team") {
 		return exitcode.ActionRequiredError("board team configuration is invalid; fix team.roots before team new")
 	}
@@ -181,7 +188,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		if err != nil {
 			return err
 		}
-		preview.unlisted = !listed
+		preview.Unlisted = !listed
 	} else {
 		preview, err = previewSavedTeamCreate(ctx, store, env, options.actionID, options.mission, launchapi.PrepareDetailed)
 		if err != nil {
