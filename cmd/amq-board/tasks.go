@@ -71,16 +71,28 @@ func runTasks(args []string) int {
 	now := time.Now()
 	period, _ := board.ParseDuration(opts.since)
 	taskOpts := board.TaskActivityOptions{Since: period, Limit: opts.limit}
+	projection, err := board.PrepareTaskActivity(state, cfg.Board, fresh, now, taskOpts)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board tasks:", err)
+		return exitGeneral
+	}
+	history := modelCostHistory{}
 	if cfg.Usage.Enabled {
 		store, historyErr := readHistoryViewStore()
 		if historyErr == nil {
-			state, historyErr = attachTaskActivityHistory(state, store, cfg.Usage.Config.Prices, cfg.Board, fresh, now, taskOpts)
+			history, historyErr = readModelCostHistory(store, cfg.Usage.Config.Prices, nil, projection.HistoryFilter())
 		}
 		if historyErr != nil {
-			state = state.WithModelCostHistory(nil, true)
+			history.rows = nil
+			history.partial = true
 		}
 	}
-	if err := exportTasks(state, cfg.Board, fresh, now, opts); err != nil {
+	report, err := projection.Project(history.rows, history.partial)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board tasks:", err)
+		return exitGeneral
+	}
+	if err := writeTasksReport(report, opts); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board tasks:", err)
 		return exitGeneral
 	}
@@ -99,6 +111,10 @@ func exportTasks(state board.Snapshot, cfg board.Config, fresh board.Freshness, 
 	if err != nil {
 		return err
 	}
+	return writeTasksReport(report, opts)
+}
+
+func writeTasksReport(report board.TaskActivityReport, opts tasksOptions) error {
 	data, err := renderTasks(report, opts.json)
 	if err != nil {
 		return err

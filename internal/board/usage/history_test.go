@@ -118,8 +118,10 @@ func TestHistoryMergePricesEachResponse(t *testing.T) {
 	}
 }
 
+// Regression for agent-message-queue-0lzh: a response-only merge must not
+// read records for sessions outside its filter.
 func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
-	store := historyTestStore(t)
+	store := &historyCountingStore{HistoryPersistence: historyTestStore(t)}
 	at := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano()
 	a := mergeRecord("/work/a.jsonl", "claude", "session-a", "claude-sonnet-4-6", 42, at, 20)
 	b := mergeRecord("/work/b.jsonl", "claude", "session-b", "claude-sonnet-4-6", 43, at, 20)
@@ -155,6 +157,9 @@ func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
 	if len(first.Responses) != 1 || len(first.Responses[refA]) != 1 || first.Buckets != nil {
 		t.Fatalf("filtered responses = %#v, buckets = %d", first.Responses, len(first.Buckets))
 	}
+	if store.loads != 2 {
+		t.Fatalf("filtered response merge loaded %d records, want 2 passes over one selected record", store.loads)
+	}
 	data, err := json.Marshal(first)
 	if err != nil || strings.Contains(string(data), "Responses") {
 		t.Fatalf("exact responses entered merge JSON: %s, %v", data, err)
@@ -166,14 +171,23 @@ func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
 	if second.Stats.CacheHit || len(second.Responses) != 1 || len(second.Responses[refB]) != 1 || second.Buckets != nil {
 		t.Fatalf("changed filter reused the wrong response cache: %#v", second)
 	}
+	if store.loads != 4 {
+		t.Fatalf("changed response filter loaded %d records, want 4", store.loads)
+	}
 	cached, err := merger.MergeResponsesReadOnly(shipped, HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{refB: window}})
 	if err != nil || !cached.Stats.CacheHit || len(cached.Responses[refB]) != 1 || cached.Buckets != nil {
 		t.Fatalf("same filter did not reuse its own cache: %#v, %v", cached, err)
+	}
+	if store.loads != 4 {
+		t.Fatalf("cached response filter loaded %d records, want 4", store.loads)
 	}
 	emptyFilter := HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{}}
 	empty, err := merger.MergeResponsesReadOnly(shipped, emptyFilter)
 	if err != nil || empty.Stats.CacheHit || len(empty.Responses) != 0 || empty.Buckets != nil {
 		t.Fatalf("empty response merge = %#v, %v", empty, err)
+	}
+	if store.loads != 4 {
+		t.Fatalf("empty response filter loaded %d records, want 4", store.loads)
 	}
 	cachedEmpty, err := merger.MergeResponsesReadOnly(shipped, emptyFilter)
 	if err != nil || !cachedEmpty.Stats.CacheHit || len(cachedEmpty.Responses) != 0 || cachedEmpty.Buckets != nil {

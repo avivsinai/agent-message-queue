@@ -70,6 +70,18 @@ func (f *HistoryResponseFilter) includes(ref SessionRef, at time.Time) bool {
 	return false
 }
 
+// selectsRecord uses the collector's session attribution. A response and its
+// duplicates stay in that cohort; Claude subagent rows use their owning session.
+func (f *HistoryResponseFilter) selectsRecord(path string, file edge.HistoryFile) bool {
+	session := file.Session
+	if file.Harness == "claude" {
+		if owner := edge.ClaudeSubagentSession(path); owner != "" {
+			session = owner
+		}
+	}
+	return len(f.Windows[SessionRef{Harness: file.Harness, ID: session}]) > 0
+}
+
 func historyResponseFilterHash(filter *HistoryResponseFilter) string {
 	if filter == nil {
 		return ""
@@ -505,6 +517,9 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 	}
 	paths := make([]historyPathEntry, 0, len(index.Files))
 	for path, file := range index.Files {
+		if responseFilter != nil && !responseFilter.selectsRecord(path, file) {
+			continue
+		}
 		paths = append(paths, historyPathEntry{path: path, missing: file.Missing})
 		if retained != nil {
 			retained.files[path] = historyFileFacts(file)
