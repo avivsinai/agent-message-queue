@@ -58,7 +58,20 @@ func sessionQuestion(t *testing.T) (*standaloneFixture, string, format.Header) {
 func sessionDecisionQuestion(t *testing.T) (*standaloneFixture, string, format.Header) {
 	t.Helper()
 	f, root, h := sessionQuestion(t)
-	h.Context = map[string]any{"decision": map[string]any{
+	h.Context = decisionContext()
+	data, err := (format.Message{Header: h, Body: "Tomorrow?"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "user"), h.ID+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return f, root, h
+}
+
+// decisionContext is a valid one-way decision with the options Ship and Wait.
+func decisionContext() map[string]any {
+	return map[string]any{"decision": map[string]any{
 		"options": []any{
 			map[string]any{"label": "Ship", "summary": "Publish the candidate"},
 			map[string]any{"label": "Wait", "summary": "Keep it local"},
@@ -68,14 +81,6 @@ func sessionDecisionQuestion(t *testing.T) (*standaloneFixture, string, format.H
 		"blocking":    true,
 		"door":        format.DoorOneWay,
 	}}
-	data, err := (format.Message{Header: h, Body: "Tomorrow?"}).Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "user"), h.ID+".md"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return f, root, h
 }
 
 func rewriteDecisionOpener(t *testing.T, root string, h format.Header) {

@@ -27,7 +27,7 @@ func TestAskPostFollowsTheOwnerList(t *testing.T) {
 		activeChannel(t, f.s, b, machineChanA)
 		f.groupState(t, machineChanA)
 		other := filepath.Join(base, "s2")
-		h := askQuestionTo(t, b, other)
+		h := askQuestionTo(t, b, other, nil)
 		f.s.askTick(time.Now())
 		posts := f.agentMessages(machineChanA)
 		if len(posts) != 1 || !strings.Contains(posts[0].Content, h.Subject) {
@@ -134,6 +134,57 @@ func TestAskPostFollowsTheOwnerList(t *testing.T) {
 	})
 }
 
+// A pick on the phone is delivered for every request whose post the phone
+// keeps open: it reads the request as the post does.
+func TestAskDecisionPickFollowsThePost(t *testing.T) {
+	t.Run("a pick on a request in another session is delivered", func(t *testing.T) {
+		f := standalone(t)
+		base := filepath.Join(canonicalTempDir(t), ".agent-mail")
+		b := liveSessionAt(t, "alpha", filepath.Join(base, "s1"))
+		activeChannel(t, f.s, b, machineChanA)
+		f.groupState(t, machineChanA)
+		askQuestionTo(t, b, filepath.Join(base, "s2"), decisionContext())
+		f.s.askTick(time.Now())
+		askPickDelivered(t, f, b.Root)
+	})
+	t.Run("a pick on a request older than 14 days is delivered", func(t *testing.T) {
+		f, root, h := sessionDecisionQuestion(t)
+		if err := os.Remove(filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), h.ID+".md")); err != nil {
+			t.Fatal(err)
+		}
+		asked := time.Now().Add(-thread.DefaultObligationMaxAge - 24*time.Hour)
+		id, err := format.NewMessageID(asked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.ID, h.Created, h.ReplyBy = id, asked.UTC().Format(time.RFC3339Nano), asked.Add(time.Hour).Format(time.RFC3339)
+		rewriteDecisionOpener(t, root, h)
+		// The phone posted it when it was new.
+		f.s.askTick(asked.Add(time.Minute))
+		askPickDelivered(t, f, root)
+	})
+}
+
+// askPickDelivered picks Ship on the one post and fails unless the answer
+// reached the seat's inbox in root.
+func askPickDelivered(t *testing.T, f *standaloneFixture, root string) {
+	t.Helper()
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("posts = %d, want one", len(posts))
+	}
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, posts[0], "ship", time.Now())
+	ids := inboxPrompts(t, root)
+	if len(ids) != 1 {
+		t.Fatalf("answers = %v, want one; acks = %+v", ids, f.agentMessages(machineChanA)[1:])
+	}
+	answer, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "agent"), ids[0]+".md"))
+	if err != nil || answer.Body != "Ship\n" {
+		t.Fatalf("answer = %q, %v; want Ship", answer.Body, err)
+	}
+}
+
 // The mail is read again only once a changed mail folder is still, at most
 // every 2 s while it keeps changing, or a minute after a read that skipped a
 // file. A step between those uses the last read. AMQ never rewrites a
@@ -150,12 +201,13 @@ func TestAskReadsMailOnlyAfterAFolderChangeOrASkip(t *testing.T) {
 		if posts := f.agentMessages(machineChanA); len(posts) != 0 {
 			t.Fatalf("posts = %d while offline, want none", len(posts))
 		}
+		reads := f.s.asks.reads
 		h.To = []string{"other"}
 		rewriteDecisionOpener(t, root, h)
 		down.Store(false)
 		f.s.askTick(time.Now())
-		if posts := f.agentMessages(machineChanA); len(posts) != 1 {
-			t.Fatalf("posts = %d, want the post from the last read", len(posts))
+		if posts := f.agentMessages(machineChanA); len(posts) != 1 || f.s.asks.reads != reads {
+			t.Fatalf("posts = %d after %d more reads, want the post from the last read", len(posts), f.s.asks.reads-reads)
 		}
 	})
 	t.Run("a read that skipped a file is read again a minute later", func(t *testing.T) {
@@ -185,14 +237,16 @@ func TestAskReadsMailOnlyAfterAFolderChangeOrASkip(t *testing.T) {
 	t.Run("a change is read once its folder is still", func(t *testing.T) {
 		f, root, h := sessionQuestion(t)
 		f.s.askTick(time.Now())
+		reads := f.s.asks.reads
 		askSecondQuestion(t, root, h)
 		f.s.askTick(time.Now())
-		if posts := f.agentMessages(machineChanA); len(posts) != 1 {
-			t.Fatalf("posts = %d while the folder changes, want no read yet", len(posts))
+		if posts := f.agentMessages(machineChanA); len(posts) != 1 || f.s.asks.reads != reads {
+			t.Fatalf("posts = %d after %d reads while the folder changes, want no read yet", len(posts), f.s.asks.reads-reads)
 		}
 		f.s.askTick(askStill())
-		if posts := f.agentMessages(machineChanA); len(posts) != 2 {
-			t.Fatalf("posts = %d once the folder is still, want the second request", len(posts))
+		f.s.askTick(askStill().Add(machineScanInterval))
+		if posts := f.agentMessages(machineChanA); len(posts) != 2 || f.s.asks.reads != reads+1 {
+			t.Fatalf("posts = %d after %d reads once the folder is still, want the second request from one read", len(posts), f.s.asks.reads-reads)
 		}
 	})
 	t.Run("a folder that keeps changing is read every 2 s", func(t *testing.T) {
@@ -206,15 +260,16 @@ func TestAskReadsMailOnlyAfterAFolderChangeOrASkip(t *testing.T) {
 		if err := os.Chtimes(fsq.AgentInboxNew(root, thread.HumanHandle), ahead, ahead); err != nil {
 			t.Fatal(err)
 		}
+		reads := f.s.asks.reads
 		for _, at := range []time.Duration{0, machineScanInterval - 100*time.Millisecond} {
 			f.s.askTick(start.Add(at))
-			if posts := f.agentMessages(machineChanA); len(posts) != 1 {
-				t.Fatalf("posts = %d %s into the change, want no read yet", len(posts), at)
+			if posts := f.agentMessages(machineChanA); len(posts) != 1 || f.s.asks.reads != reads {
+				t.Fatalf("posts = %d after %d reads %s into the change, want no read yet", len(posts), f.s.asks.reads-reads, at)
 			}
 		}
 		f.s.askTick(start.Add(machineScanInterval))
-		if posts := f.agentMessages(machineChanA); len(posts) != 2 {
-			t.Fatalf("posts = %d after 2 s of change, want one read", len(posts))
+		if posts := f.agentMessages(machineChanA); len(posts) != 2 || f.s.asks.reads != reads+1 {
+			t.Fatalf("posts = %d after %d reads in 2 s of change, want one read", len(posts), f.s.asks.reads-reads)
 		}
 	})
 }
@@ -236,7 +291,7 @@ func askSecondQuestion(t *testing.T, root string, h format.Header) {
 // askQuestionTo writes a question from b's handle to the owner in the
 // session at other, as amq send --session does: the owner's copy lands in
 // other, and the sender's copy stays in b's root.
-func askQuestionTo(t *testing.T, b binding.Binding, other string) format.Header {
+func askQuestionTo(t *testing.T, b binding.Binding, other string, context map[string]any) format.Header {
 	t.Helper()
 	now := time.Now()
 	id, err := format.NewMessageID(now)
@@ -244,7 +299,7 @@ func askQuestionTo(t *testing.T, b binding.Binding, other string) format.Header 
 		t.Fatal(err)
 	}
 	h := format.Header{Schema: format.CurrentSchema, ID: id, From: b.Handle, To: []string{thread.HumanHandle},
-		Thread: "p2p/agent__user", Kind: format.KindQuestion, Subject: "When do we ship?",
+		Thread: "p2p/agent__user", Kind: format.KindQuestion, Subject: "When do we ship?", Context: context,
 		ReplyTo: b.Handle + "@" + filepath.Base(b.Root), Created: now.UTC().Format(time.RFC3339Nano)}
 	writeAskMsg(t, other, thread.HumanHandle, id, h)
 	raw, err := (format.Message{Header: h, Body: "x"}).Marshal()

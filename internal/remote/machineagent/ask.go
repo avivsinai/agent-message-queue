@@ -87,6 +87,7 @@ type askState struct {
 	mu              sync.Mutex
 	edits           map[string]mirrorBackoff
 	projects        map[string]askRead
+	reads           int               // full reads of the mail, so a test can hold the cost rule
 	bases           map[string]string // binding root -> project base, worked out again each minute
 	basesAt         time.Time
 	pruneAt         time.Time
@@ -176,6 +177,7 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 				q.cache = &ownerask.Cache{}
 			}
 			result := ownerask.Open(roots, now.Add(-thread.DefaultObligationMaxAge), q.cache)
+			s.asks.reads++
 			q = askRead{mail: mail, owner: askOwned(result.Owner, seats), cache: q.cache}
 			if len(result.Skipped) > 0 {
 				q.retry = now.Add(sessionViewReconcile)
@@ -1004,19 +1006,21 @@ func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 	return ack, nil
 }
 
+// openAskOpener reads the request by the read that posts it: every session
+// of the project, and open until a message closes it, also after the cutoff.
 func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, bool, error) {
 	// The caller holds the root reply lock across this check and publication.
-	roots := []thread.ScanRoot{{Root: record.Root, Agents: []string{thread.HumanHandle, record.From}}}
-	_, reduction, err := thread.ScanObligations(roots, now.Add(-thread.DefaultObligationMaxAge), func(_ string, err error) error { return err })
+	roots, _, err := askRoots(askBase(record.Root), []dialogTarget{{binding: binding.Binding{Root: record.Root, Handle: record.From}}})
 	if err != nil {
 		return nil, false, err
 	}
-	if len(reduction.Skipped) != 0 || len(reduction.Ambiguous) != 0 {
+	result := ownerask.Open(roots, now.Add(-thread.DefaultObligationMaxAge), nil)
+	if len(result.Skipped) != 0 || len(result.Ambiguous) != 0 {
 		return nil, false, errors.New("question obligation is ambiguous")
 	}
 	var found *thread.Obligation
-	for _, ob := range reduction.Obligations {
-		if ob.Opener.ID != id || ob.Owner != (thread.Participant{Handle: thread.HumanHandle}) {
+	for _, ob := range result.Owner {
+		if ob.Opener.ID != id {
 			continue
 		}
 		if found != nil {
@@ -1024,7 +1028,7 @@ func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, boo
 		}
 		found = ob
 	}
-	if found == nil || !found.Open() {
+	if found == nil || found.Closed {
 		return nil, false, nil
 	}
 	return found.Opener, true, nil
