@@ -10,14 +10,14 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// checkTmuxNotices reads, inside tmux, what decides how a wake reaches its
-// terminal: the terminals that show this pane, allow-passthrough as it
-// applies to this pane (its own value, else its window's, else the global
-// one) and the server's focus-events. It runs list-clients and show-options
-// only and changes nothing. Outside tmux it has nothing to report.
-func checkTmuxNotices(root string, handles []string) (doctorCheck, bool) {
+// checkTmuxNotices reads, inside tmux and with list-clients and show-options
+// only, the terminals that show this pane, allow-passthrough as it applies to
+// this pane and the server's focus-events. It changes nothing.
+func checkTmuxNotices(root string, mailboxes []fsq.MailboxInspection) (doctorCheck, bool) {
 	pane := strings.TrimSpace(os.Getenv("TMUX_PANE"))
 	if strings.TrimSpace(os.Getenv("TMUX")) == "" || !validTmuxPaneID(pane) {
 		return doctorCheck{}, false
@@ -26,8 +26,7 @@ func checkTmuxNotices(root string, handles []string) (doctorCheck, bool) {
 		return doctorCheck{Name: "tmux", Status: "warn", Message: "could not read the tmux options for this pane: " + tmuxErrorText(err)}, true
 	}
 	passthrough, err := readTmuxOption("-pAv", "-t", pane, "allow-passthrough")
-	// A tmux before 3.3 has no such option; any other error, such as a pane
-	// that is gone, leaves the value unknown.
+	// Only a tmux before 3.3 answers "invalid option"; a pane that is gone does not.
 	missing := err != nil && strings.HasPrefix(tmuxErrorText(err), "invalid option")
 	if err != nil && !missing {
 		return unreadable(err)
@@ -36,8 +35,7 @@ func checkTmuxNotices(root string, handles []string) (doctorCheck, bool) {
 	if err != nil {
 		return unreadable(err)
 	}
-	// The wake sends a notice only to iTerm2 and Ghostty; any other named
-	// terminal gets the title and bell, so passthrough does not matter there.
+	// Passthrough helps only iTerm2 and Ghostty; other terminals get the title and bell.
 	terminals, _ := tmuxPaneTerminals(os.Getenv)
 	osc9 := slices.ContainsFunc(terminals, tmuxOuterShowsOSC9)
 	titleOnly := !osc9 && len(terminals) > 0
@@ -55,8 +53,10 @@ func checkTmuxNotices(root string, handles []string) (doctorCheck, bool) {
 	case passthrough != "all":
 		warnings = append(warnings, fmt.Sprintf("allow-passthrough is %s in this pane: tmux passes no wake notice; set it to all%s (tmux 3.4 or later; tmux 3.3 has only on, for a visible pane)", passthrough, forTerminal))
 	}
-	guarded := func(handle string) bool { return !strings.HasPrefix(startupInputGuard(root, handle), inputGuardOff) }
-	if focusEvents == "on" && slices.ContainsFunc(handles, guarded) {
+	guarded := func(m fsq.MailboxInspection) bool {
+		return !strings.HasPrefix(startupInputGuard(root, m.Handle), inputGuardOff)
+	}
+	if focusEvents == "on" && slices.ContainsFunc(mailboxes, guarded) {
 		warnings = append(warnings, "focus-events is on and seats run with the input guard on: when a program in a pane turns focus reports on, the guard reads each report as typing and holds the doorbell up to input_stale_for; set focus-events off")
 	}
 	if len(warnings) > 0 {

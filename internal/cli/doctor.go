@@ -278,11 +278,7 @@ func runDoctor(args []string) error {
 	if check, ok := checkLegacyCoopHooks(); ok {
 		result.Checks = append(result.Checks, check)
 	}
-	handles := make([]string, 0, len(result.Mailboxes))
-	for _, mailbox := range result.Mailboxes {
-		handles = append(handles, mailbox.Handle)
-	}
-	if check, ok := checkTmuxNotices(root, handles); ok {
+	if check, ok := checkTmuxNotices(root, result.Mailboxes); ok {
 		result.Checks = append(result.Checks, check)
 	}
 
