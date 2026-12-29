@@ -416,6 +416,10 @@ func permissionHookEntry(home, bin, _ string) []byte {
 	return hookfile.CommandEntry(hookfile.CommandHook{Command: permissionHookCommand(home, bin), Timeout: permissionHookTimeout})
 }
 
+// gateHookTimeout is the installed timeout of the gate hook, in seconds. The
+// harness blocks the call when the hook does not answer within it.
+const gateHookTimeout = 10
+
 // gateHookEntry forces no transport: Claude owns the prompt after an ask.
 // The receiver allows three seconds for policy and local Git discovery; the
 // configured ten-second timeout leaves room for that receiver to answer.
@@ -434,7 +438,7 @@ func gateHookEntry(home, bin, event string) []byte {
 	// the executable it is not safe to infer that policy is absent.
 	policyTest := `[ -n "${AM_ROOT:-}" ] || [ -e ` + policy + ` ] || [ -L ` + policy + ` ]`
 	command := gateHookMarker + `:; if [ ! -e ` + hookfile.ShellQuote(bin) + ` ]; then if ` + policyTest + `; then ` + failure + ` fi; else ` + gateHookMarker + `exec ` + hookfile.ShellQuote(bin) + ` claude gate-hook; fi`
-	return hookfile.CommandEntry(hookfile.CommandHook{Command: command, Timeout: 10, OnFailure: "block"})
+	return hookfile.CommandEntry(hookfile.CommandHook{Command: command, Timeout: gateHookTimeout, OnFailure: "block"})
 }
 
 // stopHookEntry renders one Stop matcher group in Claude Code's settings
