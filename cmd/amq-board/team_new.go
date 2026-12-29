@@ -41,7 +41,7 @@ type teamNewOptions struct {
 	actionID, trust                                          string
 	coders                                                   int
 	dryRun, plan, yes                                        bool
-	choices, consultants                                     teamNewChoiceList
+	choices, consultants, coderValues                        teamNewChoiceList
 	explicit                                                 map[string]bool
 	// agentNotice is set for a plain preview from an agent session. It names
 	// the folder and the command the owner runs, in place of the token.
@@ -330,19 +330,33 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 				return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: none cannot be combined with another consultant")
 			}
 			var err error
-			consultantSeats, err = parseTeamConsultants(options.consultants)
+			consultantSeats, err = parseTeamSeats("consultant", options.consultants)
 			if err != nil {
 				return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: %v", err)
 			}
 		}
 	}
+	// Each --coder gives one coder, in flag order, in place of the saved ones.
+	if len(options.coderValues) != 0 {
+		for _, name := range []string{"coders", "harness", "coder-model"} {
+			if options.explicit[name] {
+				return board.TeamCreateRequest{}, exitcode.UsageError("--coder cannot be combined with --%s", name)
+			}
+		}
+		var err error
+		if coderSeats, err = parseTeamSeats("coder", options.coderValues); err != nil {
+			return board.TeamCreateRequest{}, exitcode.UsageError("invalid --coder: %v", err)
+		}
+	}
+	// --coders N repeats one saved coder, so mixed saved coders change only
+	// to 0 coders, or with --harness and --coder-model.
 	if options.coders >= 0 && options.coders != len(coderSeats) {
 		template := coder
 		if len(coderSeats) > 0 {
 			template = coderSeats[0]
 			for _, seat := range coderSeats[1:] {
-				if seat != template && (options.harness == "" || options.coderModel == "") {
-					return board.TeamCreateRequest{}, exitcode.UsageError("mixed coder defaults; pass --harness and --coder-model, or save new defaults with amq team defaults")
+				if seat != template && options.coders > 0 && (options.harness == "" || options.coderModel == "") {
+					return board.TeamCreateRequest{}, exitcode.UsageError("mixed coder defaults; pass --harness and --coder-model, one --coder harness:model per coder, or save new defaults with amq team defaults")
 				}
 			}
 		}
@@ -716,6 +730,7 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	flags.IntVar(&options.coders, "coders", -1, "number of coders")
 	flags.StringVar(&options.harness, "harness", "", "coder harness")
 	flags.StringVar(&options.coderModel, "coder-model", "", "full model ID for every coder")
+	flags.Var(&options.coderValues, "coder", "coder as harness:full-model-id; repeat for each coder, in flag order")
 	flags.Var(&options.consultants, "consultant", "consultant as harness:full-model-id; repeat or use none")
 	flags.StringVar(&options.launcher, "launcher", "", "managed launcher from the repository preference")
 	flags.StringVar(&options.mission, "mission", teamNewDefaultMission, "initial mission")

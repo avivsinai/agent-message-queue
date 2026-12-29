@@ -1624,6 +1624,7 @@ $ amq team new --help
 Usage:
   amq team new [PATH | --repo NAME|PATH] [--lead [harness:]model] [--coders N]
                [--harness HARNESS] [--coder-model MODEL]
+               [--coder harness:model ...]
                [--consultant harness:model] [--launcher LAUNCHER]
                [--name NAME] [--mission TEXT] [--dry-run|--plan]
   amq team new --yes --trust sha256:TRUST_TOKEN [options]
@@ -1660,6 +1661,13 @@ Team name. An explicit --name is never rewritten.
 --harness and --coder-model require at least one coder seat: pass --coders
 greater than 0 when saved defaults are lead-only, or when --coders 0 would
 remove every coder.
+Repeat --coder harness:model to give each coder its own harness and model,
+in flag order, for example:
+  amq team new ~/src/repo-a --coder codex:gpt-5.5 --coder claude:claude-sonnet-5
+--coder replaces saved coder rows and cannot be combined with --coders,
+--harness or --coder-model. When saved coders are mixed, --coders N keeps them
+only for their own count or 0; for another count, pass --harness and
+--coder-model, or one --coder per coder.
 --dry-run and --plan stop after the preview, and --plan prints it as JSON.
 They change no team, board or project. A board that is missing or stale
 stops them, and a missing board also stops --yes.
@@ -1689,11 +1697,13 @@ folder is at its path.
 ```text
 $ amq team defaults --help
 Usage:
-  amq team defaults --lead [harness:]model --coders N:harness:model [--consultant harness:model] --launcher LAUNCHER
+  amq team defaults --lead [harness:]model (--coders N:harness:model | --coder harness:model ...) [--consultant harness:model] --launcher LAUNCHER
   amq team defaults --reset
 
 Save or remove owner defaults in ~/.amq/team-defaults.json. Repeat --consultant
-for multiple saved consultant rows.
+for multiple saved consultant rows. Repeat --coder, in place of --coders, to
+save coders with different harnesses or models; team new uses them in that
+order.
 ```
 
 ## amq team declare
