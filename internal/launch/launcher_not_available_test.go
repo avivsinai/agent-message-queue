@@ -147,11 +147,11 @@ func TestLauncherDetectionExplainsEarlyRefusals(t *testing.T) {
 			backend: func() Backend {
 				b := NewGhosttyBackend()
 				b.run = func(context.Context, ...string) (string, error) {
-					return "", errors.New("osascript app-version: exit status 1: AppleScript refused")
+					return "", errors.New("ghostty app-version: exit status 1: AppleScript refused")
 				}
 				return b
 			}(),
-			want: "osascript app-version: exit status 1: AppleScript refused",
+			want: "ghostty app-version: exit status 1: AppleScript refused",
 		},
 		{
 			name: "ghostty host identity",

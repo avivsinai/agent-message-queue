@@ -165,7 +165,7 @@ func runLaunchResumeAll(args []string) error {
 		return writeStdoutLine("No launch sessions found.")
 	} else {
 		for _, r := range rows {
-			if err := writeStdout("%s  %s  %s  %s\n", r.Root, r.Status, r.Reason, r.Remedy); err != nil {
+			if err := writeStdout("%s  %s  %s  %s\n", r.Root, r.Status, r.Reason, sanitizeForTTY(r.Remedy)); err != nil {
 				return err
 			}
 			for _, seat := range r.Seats {

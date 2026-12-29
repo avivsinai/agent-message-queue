@@ -26,6 +26,7 @@ type rebootFixtureBackend struct {
 	created         int
 	conversationIDs []string
 	inspect         launch.InspectStatus
+	verifyErr       string
 	missing         []launch.GhosttySeatEvidence
 	focused         int
 	focusITermTab   bool
@@ -50,7 +51,10 @@ func (b *rebootFixtureBackend) Focus(req launch.FocusRequest) (launch.FocusResul
 	b.focusITermTab = req.ITermTab
 	return launch.FocusResult{Outcome: launch.OutcomeAttached}, nil
 }
-func (*rebootFixtureBackend) VerifyTerminalsAbsent(context.Context, launch.BindingRecord) error {
+func (b *rebootFixtureBackend) VerifyTerminalsAbsent(context.Context, launch.BindingRecord) error {
+	if b.verifyErr != "" {
+		return fmt.Errorf("%s", b.verifyErr)
+	}
 	return nil
 }
 func (b *rebootFixtureBackend) Create(r launch.CreateRequest) (launch.CreateResult, error) {
@@ -584,11 +588,13 @@ func TestLaunchResumeSessionRefusesSkippedStates(t *testing.T) {
 		name, reason string
 		prepare      bool
 		remedy       string
+		verifyErr    string
 	}{
 		{name: "layout already present", reason: "layout_present", prepare: true},
 		// agent-message-queue-cxgm.4: the row did not name the way back.
 		{name: "session of another host", reason: "foreign_host", prepare: true, remedy: "amq launch --session collab --launcher tmux --rebind --resume-only"},
 		{name: "closed session", reason: "no_binding"},
+		{name: "multiline remedy", reason: "terminal_absence_unverified", prepare: true, remedy: "second line", verifyErr: "tmux: first line\nsecond line"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			project, _ := launchCLIFixture(t, "collab")
@@ -600,12 +606,14 @@ func TestLaunchResumeSessionRefusesSkippedStates(t *testing.T) {
 			launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
 				return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
 			}
-			backend := &rebootFixtureBackend{}
+			backend := &rebootFixtureBackend{verifyErr: test.verifyErr}
 			launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
 			generation := "generation"
 			if test.prepare {
 				generation, _ = prepareRebootSession(t, project, "collab", "f1421125-ef57-4914-b4e9-4bf2d1d08950")
-				backend.inspect = launch.InspectPresent
+				if test.verifyErr == "" {
+					backend.inspect = launch.InspectPresent
+				}
 			}
 			if test.reason == "foreign_host" {
 				moveBindingToAnotherHost(t, filepath.Join(project, defaultCoopRoot, "collab"))
@@ -621,6 +629,14 @@ func TestLaunchResumeSessionRefusesSkippedStates(t *testing.T) {
 			row := report.Sessions[0]
 			if GetExitCode(err) != ExitActionRequired || row.Status != "action_required" || row.Reason != test.reason || row.Remedy == "" || !strings.Contains(row.Remedy, test.remedy) || backend.created != created {
 				t.Fatalf("targeted skip = %+v, creates = %d, error = %v", row, backend.created, err)
+			}
+			if test.verifyErr != "" {
+				text, _, textErr := captureEnvOutput(t, func() error {
+					return runLaunch([]string{"resume", "--session", "collab", "--if-generation", generation})
+				})
+				if GetExitCode(textErr) != ExitActionRequired || !strings.Contains(text, "tmux: first line second line") || strings.Contains(text, "tmux: first line\nsecond line") {
+					t.Fatalf("text remedy = %q, error = %v; want one sanitized line", text, textErr)
+				}
 			}
 		})
 	}
