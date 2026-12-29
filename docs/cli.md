@@ -2360,10 +2360,10 @@ $ amq owner answer --help
 Usage:
   amq owner answer <request-id> <option> [--json] [options]
 
-Answer a request to the owner (handle user), by the id that amq owner list prints.
+Answer a question to the owner (handle user), by the id that amq owner list prints. A todo or a review request is answered with amq reply.
 <option> names an option as on the phone: its label with case folded, else its number (1 is option A of amq owner list). A label that two options fold to names none.
-For a request without options, <option> is the answer text, read as amq reply --body reads it.
-The answer is sent by amq reply --me user from the root that holds the request, and amq reply decides: it refuses a second answer to a decision question.
+For a question without options, <option> is the answer text, read as amq reply --body reads it.
+The answer is sent by amq reply --me user from the root that holds the question, and amq reply decides: it refuses a second answer to a decision question.
 Owner answers require an unpinned owner terminal outside an agent session.
 
 Options:

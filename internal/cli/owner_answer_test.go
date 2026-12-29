@@ -220,3 +220,17 @@ func TestOwnerAnswerRefusesAnAgentSession(t *testing.T) {
 		t.Fatalf("an agent session sent %q", got)
 	}
 }
+
+// A request that is not a question names the command that answers it, and
+// nothing is sent.
+func TestOwnerAnswerSendsOnlyQuestions(t *testing.T) {
+	payments := ownerListSession(t)
+	todo := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "todo", "--body", "Rotate the key.", "--json")["id"].(string)
+	_, err := runOwnerAnswerForTest(t, filepath.Dir(payments), todo, "done")
+	if want := "request " + todo + " is a todo; amq owner answer answers questions: use amq reply --me user --id " + todo; GetExitCode(err) != ExitUsage || err.Error() != want {
+		t.Fatalf("answer to a todo = %v (exit %d), want %q", err, GetExitCode(err), want)
+	}
+	if got := inboxMessages(t, payments, "builder"); len(got) != 0 {
+		t.Fatalf("answer to a todo sent %d messages", len(got))
+	}
+}

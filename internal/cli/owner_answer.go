@@ -6,11 +6,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/ownerask"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-// runOwnerAnswer finds the request by id, in any state, to read its options.
+// runOwnerAnswer finds the question by id, in any state, to read its options.
 // It turns the owner's option into a label by the phone's rule and sends it
 // with amq reply --me user, which runs every check of an owner answer.
 func runOwnerAnswer(args []string) error {
@@ -19,10 +20,10 @@ func runOwnerAnswer(args []string) error {
 	registerImplicitRootFlag(fs, &rootFlag, "Root directory for the queue")
 	jsonFlag := fs.Bool("json", false, "Emit the JSON of amq reply")
 	usage := usageWithFlags(fs, "amq owner answer <request-id> <option> [--json] [options]",
-		"Answer a request to the owner (handle user), by the id that amq owner list prints.",
+		"Answer a question to the owner (handle user), by the id that amq owner list prints. A todo or a review request is answered with amq reply.",
 		"<option> names an option as on the phone: its label with case folded, else its number (1 is option A of amq owner list). A label that two options fold to names none.",
-		"For a request without options, <option> is the answer text, read as amq reply --body reads it.",
-		"The answer is sent by amq reply --me user from the root that holds the request, and amq reply decides: it refuses a second answer to a decision question.",
+		"For a question without options, <option> is the answer text, read as amq reply --body reads it.",
+		"The answer is sent by amq reply --me user from the root that holds the question, and amq reply decides: it refuses a second answer to a decision question.",
 		"Owner answers require an unpinned owner terminal outside an agent session.")
 	flagArgs, positionals := splitInstructionArgs(fs, args)
 	if handled, err := parseFlagsAllowPositionals(fs, flagArgs, usage); err != nil || handled {
@@ -49,6 +50,9 @@ func runOwnerAnswer(args []string) error {
 		return NotFoundError("no request to the owner has id %s; amq owner list shows the open requests", id)
 	}
 	ob := found.Owner[i]
+	if ob.Opener.Kind != format.KindQuestion {
+		return UsageError("request %s is a %s; amq owner answer answers questions: use amq reply --me user --id %s", id, ob.Opener.Kind, id)
+	}
 	rootOf := map[string]string{}
 	for _, root := range roots {
 		rootOf[root.Session] = root.Root
