@@ -209,7 +209,6 @@ func (s Snapshot) planTaskActivity(cfg Config, fresh Freshness, now, observed ti
 	}
 	h := &p.history
 	h.Tasks, h.Findings, h.reviewCycles = s.projectAttributedEvents(h.events, h.Report.Window, h.Report.Window.Covered, p.attribution)
-	h.attachModelTaskCosts(s)
 	for i := range h.Tasks {
 		task := &h.Tasks[i]
 		p.tasks[task.Task] = append(p.tasks[task.Task], task)
@@ -800,25 +799,43 @@ func (row taskActivityRow) outcome() string {
 	}
 }
 
-// TaskActivityHistoryFilter returns the bounded response-row filter needed to
-// attribute tokens and USD for ProjectTaskActivity without reading unrelated
-// conversations or unbounded transcript history.
-func TaskActivityHistoryFilter(s Snapshot, cfg Config, fresh Freshness, now time.Time, opts TaskActivityOptions) (usage.HistoryResponseFilter, error) {
-	filter := usage.HistoryResponseFilter{Windows: map[usage.SessionRef][]usage.HistoryWindow{}}
+// TaskActivityProjection retains one activity plan for its bounded history
+// read and final report. The plan and its event index are read-only after
+// preparation; only task costs are updated when history is attached.
+type TaskActivityProjection struct {
+	state Snapshot
+	plan  *taskActivityPlan
+	now   time.Time
+	opts  TaskActivityOptions
+}
+
+// PrepareTaskActivity builds the board projection and the exact task cohort
+// that a following history read and Project call use.
+func PrepareTaskActivity(s Snapshot, cfg Config, fresh Freshness, now time.Time, opts TaskActivityOptions) (*TaskActivityProjection, error) {
 	opts, err := normalizeTaskActivityOptions(opts)
 	if err != nil {
-		return filter, err
+		return nil, err
 	}
 	observed := s.SourceObservedAt(fresh)
 	if observed.IsZero() {
-		return filter, nil
+		return nil, errors.New("no published snapshot")
 	}
-	plan, err := s.publicPictureView().planTaskActivity(cfg, fresh, now, observed, opts)
+	if err := s.EvidenceError(); err != nil {
+		return nil, err
+	}
+	s = s.publicPictureView()
+	plan, err := s.planTaskActivity(cfg, fresh, now, observed, opts)
 	if err != nil {
-		return filter, err
+		return nil, err
 	}
-	// The cost of a settled task also reads the usage of its lead.
-	filter = modelCostHistoryFilter(plan.mapping, plan.index, plan.history.Tasks, plan.history.Report.Window, plan.intervals)
+	return &TaskActivityProjection{state: s, plan: plan, now: now, opts: opts}, nil
+}
+
+// HistoryFilter returns the bounded response rows needed by Project. The cost
+// of a settled task also reads the usage of its lead.
+func (p *TaskActivityProjection) HistoryFilter() usage.HistoryResponseFilter {
+	plan := p.plan
+	filter := modelCostHistoryFilter(plan.mapping, plan.index, plan.history.Tasks, plan.history.Report.Window, plan.intervals)
 	for _, row := range slices.Concat(plan.active, plan.finished) {
 		for ref, seat := range plan.mapping {
 			if seat != row.seat || ref.Harness == "" || ref.ID == "" {
@@ -830,7 +847,7 @@ func TaskActivityHistoryFilter(s Snapshot, cfg Config, fresh Freshness, now time
 		}
 	}
 	mergeHistoryWindows(filter.Windows)
-	return filter, nil
+	return filter
 }
 
 // taskActivityCosts measures planned rows against the attached usage history.
@@ -901,22 +918,27 @@ func (c taskActivityCosts) of(row taskActivityRow) ModelCost {
 // tasks and recent finished tasks with attributed tokens, USD, and duration.
 // A task is in one list, and each usage row is charged at most once.
 func (s Snapshot) ProjectTaskActivity(cfg Config, fresh Freshness, now time.Time, opts TaskActivityOptions) (TaskActivityReport, error) {
-	opts, err := normalizeTaskActivityOptions(opts)
+	projection, err := PrepareTaskActivity(s, cfg, fresh, now, opts)
 	if err != nil {
 		return TaskActivityReport{}, err
 	}
-	observed := s.SourceObservedAt(fresh)
-	if observed.IsZero() {
-		return TaskActivityReport{}, errors.New("no published snapshot")
-	}
+	return projection.Project(s.modelCostHistory, s.modelCostHistoryPartial)
+}
+
+// Project attaches the history selected by HistoryFilter and renders the
+// prepared cohort without projecting the board or indexing its messages again.
+func (p *TaskActivityProjection) Project(rows map[usage.SessionRef][]edge.HistoryLine, partial bool) (TaskActivityReport, error) {
+	s := p.state.WithModelCostHistory(rows, partial)
 	if err := s.EvidenceError(); err != nil {
 		return TaskActivityReport{}, err
 	}
-	s = s.publicPictureView()
-	plan, err := s.planTaskActivity(cfg, fresh, now, observed, opts)
-	if err != nil {
-		return TaskActivityReport{}, err
-	}
+	p.plan.history.attachModelTaskCostsWithIndex(s, p.plan.mapping, p.plan.index, p.plan.intervals)
+	return p.project(s), nil
+}
+
+func (p *TaskActivityProjection) project(s Snapshot) TaskActivityReport {
+	plan, opts, now := p.plan, p.opts, p.now
+	observed := plan.observed
 	report := TaskActivityReport{
 		Schema:             TasksSchema,
 		GeneratedAt:        now.UTC(),
@@ -998,7 +1020,7 @@ func (s Snapshot) ProjectTaskActivity(cfg Config, fresh Freshness, now time.Time
 		report.History = report.History[:opts.Limit]
 		report.Coverage.HistoryTruncated = true
 	}
-	return report, nil
+	return report
 }
 
 // taskDuration returns a known start and the seconds from it to end.
