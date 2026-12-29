@@ -332,7 +332,8 @@ func codexLaunchBackend(ctx context.Context, cmdName string, args []string, wd, 
 }
 
 // codexLaunchDir is the directory a Codex TUI started with args in wd runs
-// in: the last -C/--cd value resolved against wd, or wd.
+// in: the last -C/--cd value resolved against wd, or wd. It reads -C DIR,
+// the attached -CDIR, -C=DIR, --cd DIR and --cd=DIR.
 func codexLaunchDir(args []string, wd string) string {
 	dir := wd
 	for i, arg := range args {
@@ -340,6 +341,9 @@ func codexLaunchDir(args []string, wd string) string {
 			break
 		}
 		flag, value, inline := strings.Cut(arg, "=")
+		if len(arg) > 2 && strings.HasPrefix(arg, "-C") && arg[2] != '=' {
+			flag, value, inline = "-C", arg[2:], true
+		}
 		if flag != "-C" && flag != "--cd" {
 			continue
 		}

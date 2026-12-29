@@ -153,10 +153,6 @@ are gauges. Even totals can decrease as requests leave the window.
   writer. `amq_board_floor_problems` counts snapshot-only problems when fresh.
   `amq_board_owner_waiting` and `amq_board_owner_oldest_wait_seconds` use
   measured owner waits. The oldest wait is absent when nobody is waiting.
-  `amq_board_wip_in_progress` reports the current number of distinct cards in
-  progress; `amq_board_wip_limit_per_seat` and `amq_board_wip_limit_board`
-  report configured `wip` limits when set above 0 and are omitted when
-  disabled.
 - `amq_seat_requests`, `amq_seat_open_requests`, `amq_seat_rework_rounds_total`,
   `amq_seat_rework_rounds_max`, `amq_seat_followups_total`,
   `amq_seat_first_reply_median_seconds` and `amq_seat_done_median_seconds`
@@ -528,6 +524,18 @@ Resume needs the original repository folder at its path. Resume fills the
 default mission; a custom mission must be given again with `--mission` before
 any write. Both commands use the matching `amq-board` sibling and owner proof,
 except the plain preview from an agent session.
+
+`amq team new --coder harness:full-model-id` adds one coder; repeat the flag
+for more. The coders come in flag order, each with its own harness and model,
+so one team can mix them, and they replace saved coder rows. `--coder` cannot
+be combined with `--coders`, `--harness` or `--coder-model`. `amq team
+defaults --coder harness:full-model-id`, repeated in place of `--coders
+N:harness:model`, saves such a mix, and `amq team new` without coder flags
+uses it. `--coders N` accepts a saved mix only for its own count, or 0 for no
+coders. For another count, pass `--harness` and `--coder-model`, or one
+`--coder` per coder. Zero coders keeps the saved consultants, and `--coders 0
+--consultant none` gives the lead alone. A team has at most 6 followers,
+consultants included.
 
 A schema-2 `consultant` row declares an advice seat through the existing launch
 `consultants` field. `amq team new --consultant harness:full-model-id` adds
@@ -1743,17 +1751,9 @@ The board never edits the template.
 - `idle_seat_ready_work`: a live seat is idle (`Quiet` or `Not measured`,
   no unread wake-eligible mail, no in-progress or ready card, and no open
   `todo` or `review_request`) while an unassigned ready bead waits to be claimed.
-  Suppressed when `wip.board > 0` and total in-progress cards are at or above
-  the board cap.
 - `ready_queue_low`: zero unassigned ready beads remain (with a healthy
   `beads` source) while at least one live seat sits idle with no active card
-  or open `todo` or `review_request`. Suppressed when `wip.board > 0` and total
-  in-progress cards are at or above the board cap.
-- `seat_over_wip`: `wip.per_seat > 0` and a seat owns more distinct
-  `in_progress` cards than `wip.per_seat`. The incident key is `(kind, session,
-  handle)` so count churn does not send duplicate notices.
-- `board_over_wip`: `wip.board > 0` and total distinct `in_progress` cards
-  across the board exceed `wip.board`. Multi-owner cards count once.
+  or open `todo` or `review_request`.
 - `merged_pr_open_bead` alerts the configured lead when a bead is still in
   progress more than ten minutes after a linked default-branch merge and has
   no open linked PR. The notice lists the candidate PRs so the lead can verify
@@ -2477,9 +2477,7 @@ include `sources`, `humans`, `forges`, `providers`, `liveness_window`,
 `owner_question_reminder` (default
 unset), `answer_hold` (default `15s`,
 `0s` sends at once), `obligation_max_age` (default 14 d),
-`decided_window` (default 24 h), `wip` (`{"per_seat": N, "board": M}`, default
-`0` / disabled; project settings override user settings per field, and negative
-values are warned and ignored), and user-only
+`decided_window` (default 24 h), and user-only
 `usage`. Sync and serve reload configuration; a refused edit keeps
 the last good value. Source identity is restart-only. Usage
 collection can be disabled with `{"usage":{"enabled":false}}`.

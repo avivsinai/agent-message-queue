@@ -26,7 +26,7 @@ func TestProcessWorkingDirectoryIsIsolatedFromRepoLocalQueue(t *testing.T) {
 	if got != want {
 		t.Fatalf("test cwd = %s, want the secure temp root %s", got, want)
 	}
-	local, ok, err := cwdLocalMailboxRootForSession("")
+	local, _, ok, err := cwdLocalMailboxRootForSession("")
 	if err != nil {
 		t.Fatalf("cwd-local probe: %v", err)
 	}
