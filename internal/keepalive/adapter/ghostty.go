@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 type CommandRunner interface {
@@ -145,100 +147,8 @@ func sanitizePayloadForSubmit(payload string) string {
 	return strings.TrimRight(payload, "\r\n")
 }
 
-// ghosttyReadScript addresses Apple events to one verified running process.
-// AppleScript by name can start Ghostty after a separate process-list check if
-// the app quits between the check and dispatch. The generation check also
-// rejects a response from a replacement process that reused the same PID.
-// Probe uses one filtered Count event: a partial index walk cannot prove
-// that a terminal is absent while the terminal list changes.
-const ghosttyReadScript = `
-ObjC.import('AppKit');
-function four(code) {
-  return Array.from(code).reduce((value, ch) => value * 256 + ch.charCodeAt(0), 0);
-}
-function specifier(want, form, selected, parent) {
-  const desc = $.NSAppleEventDescriptor;
-  const spec = desc.recordDescriptor;
-  spec.setDescriptorForKeyword(desc.descriptorWithTypeCode(four(want)), four('want'));
-  spec.setDescriptorForKeyword(desc.descriptorWithEnumCode(four(form)), four('form'));
-  spec.setDescriptorForKeyword(selected, four('seld'));
-  spec.setDescriptorForKeyword(parent, four('from'));
-  return spec.coerceToDescriptorType(four('obj '));
-}
-function property(code, parent) {
-  return specifier('prop', 'prop', $.NSAppleEventDescriptor.descriptorWithTypeCode(four(code)), parent);
-}
-function idEquals(value) {
-  const desc = $.NSAppleEventDescriptor;
-  const examined = desc.descriptorWithDescriptorTypeBytesLength(four('exmn'), null, 0);
-  const test = desc.recordDescriptor;
-  test.setDescriptorForKeyword(desc.descriptorWithEnumCode(four('=   ')), four('relo'));
-  test.setDescriptorForKeyword(property('ID  ', examined), four('obj1'));
-  test.setDescriptorForKeyword(desc.descriptorWithString(value), four('obj2'));
-  return test.coerceToDescriptorType(four('cmpd'));
-}
-function identity() {
-  const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.mitchellh.ghostty');
-  if (Number(apps.count) === 0) return null;
-  if (Number(apps.count) !== 1) throw Error('Ghostty process is ambiguous');
-  const app = apps.objectAtIndex(0);
-  const pid = Number(app.processIdentifier);
-  const started = Number(app.launchDate.timeIntervalSince1970);
-  if (!(pid > 0 && started > 0)) throw Error('Ghostty process generation unavailable');
-  return {pid: pid, started: started};
-}
-function requireSameIdentity(before) {
-  const after = identity();
-  if (!after || after.pid !== before.pid || after.started !== before.started)
-    throw Error('Ghostty process generation changed');
-}
-function read(target, spec, operation) {
-  const desc = $.NSAppleEventDescriptor;
-  const event = desc.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
-    four('core'), four(operation || 'getd'), target, -1, 0);
-  if (operation === 'cnte') {
-    event.setParamDescriptorForKeyword(desc.descriptorWithTypeCode(four(spec.kind)), four('kocl'));
-    event.setParamDescriptorForKeyword(spec.filter || desc.nullDescriptor, four('----'));
-  } else {
-    event.setParamDescriptorForKeyword(spec, four('----'));
-  }
-  const error = Ref();
-  const reply = event.sendEventWithOptionsTimeoutError(3, 4, error);
-  if (!reply || reply.isNil()) throw Error('Ghostty read failed');
-  const errn = reply.paramDescriptorForKeyword(four('errn'));
-  if (errn && !errn.isNil() && Number(errn.int32Value) !== 0)
-    throw Error('Ghostty read failed with Apple event error ' + Number(errn.int32Value));
-  const value = reply.paramDescriptorForKeyword(four('----'));
-  if (!value || value.isNil()) throw Error('Ghostty read returned no value');
-  return value;
-}
-function run(argv) {
-  const before = identity();
-  if (!before) return 'false';
-  const desc = $.NSAppleEventDescriptor;
-  const target = desc.descriptorWithProcessIdentifier(before.pid);
-  if (argv[0] === 'discover') {
-    const root = desc.nullDescriptor;
-    const window = property('GFWn', root);
-    const tab = property('GWsT', window);
-    const terminal = property('GTfT', tab);
-    const value = read(target, property('ID  ', terminal));
-    requireSameIdentity(before);
-    return ObjC.unwrap(value.stringValue);
-  }
-  if (argv[0] === 'probe') {
-    const wanted = String(argv[1]).toUpperCase();
-    const filter = specifier('Gtrm', 'test', idEquals(wanted), desc.nullDescriptor);
-    const countValue = read(target, {kind: 'cobj', filter: filter}, 'cnte');
-    requireSameIdentity(before);
-    const matches = Number(countValue.int32Value);
-    if (matches === 1) return 'ok';
-    if (matches === 0) throw Error('no Ghostty terminal with id: ' + wanted);
-    throw Error('ambiguous Ghostty terminal id: ' + wanted);
-  }
-  throw Error('unknown Ghostty read operation');
-}
-`
+// Launch owns the process lookup and generation rule for all Ghostty reads.
+const ghosttyReadScript = launch.GhosttyProcessScript
 
 const ghosttyInjectTextScript = `
 on run argv

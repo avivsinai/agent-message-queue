@@ -982,7 +982,7 @@ func (b *GhosttyBackend) runCommand(ctx context.Context, args ...string) (string
 		return strings.TrimSpace(string(output)), nil
 	}
 	if slices.Contains(ghosttyProcessOps, args[0]) {
-		output, err := exec.CommandContext(ctx, "osascript", append([]string{"-l", "JavaScript", "-e", ghosttyCloseScript}, args...)...).CombinedOutput()
+		output, err := exec.CommandContext(ctx, "osascript", append([]string{"-l", "JavaScript", "-e", GhosttyProcessScript}, args...)...).CombinedOutput()
 		if err != nil {
 			return "", fmt.Errorf("ghostty %s: %w: %s", args[0], err, strings.TrimSpace(string(output)))
 		}
@@ -1419,28 +1419,78 @@ func (b *GhosttyBackend) generationWindow(ctx context.Context, nonce string) (st
 	return "", nil
 }
 
-// ghosttyProcessOps run ghosttyCloseScript, which finds Ghostty by its bundle id
+// ghosttyProcessOps run GhosttyProcessScript, which finds Ghostty by its bundle id
 // in the process list. Unlike the ghosttyScript ops, which address the app by
 // name, they never start Ghostty.
 var ghosttyProcessOps = []string{"app-running", "app-version", "app-generation", "close-terminal"}
 
-// Address the Apple event to the verified process, with the terminal specified
-// inside its original window. A bundle-targeted close could relaunch the app.
-// The script also reads the process list and the app bundle, which never
-// start Ghostty.
-const ghosttyCloseScript = `
+// GhosttyProcessScript addresses Apple events to one verified running process.
+// Launch and keepalive share this process lookup and generation rule. A read
+// verifies the generation after the event; close verifies the saved generation
+// before dispatch. Process-list and bundle reads never start Ghostty.
+const GhosttyProcessScript = `
 ObjC.import('AppKit');
 function four(code) {
   return Array.from(code).reduce((value, ch) => value * 256 + ch.charCodeAt(0), 0);
 }
-function byID(kind, id, parent) {
+function specifier(want, form, selected, parent) {
   const desc = $.NSAppleEventDescriptor;
   const spec = desc.recordDescriptor;
-  spec.setDescriptorForKeyword(desc.descriptorWithTypeCode(four(kind)), four('want'));
-  spec.setDescriptorForKeyword(desc.descriptorWithEnumCode(four('ID  ')), four('form'));
-  spec.setDescriptorForKeyword(desc.descriptorWithString(id), four('seld'));
+  spec.setDescriptorForKeyword(desc.descriptorWithTypeCode(four(want)), four('want'));
+  spec.setDescriptorForKeyword(desc.descriptorWithEnumCode(four(form)), four('form'));
+  spec.setDescriptorForKeyword(selected, four('seld'));
   spec.setDescriptorForKeyword(parent, four('from'));
   return spec.coerceToDescriptorType(four('obj '));
+}
+function property(code, parent) {
+  return specifier('prop', 'prop', $.NSAppleEventDescriptor.descriptorWithTypeCode(four(code)), parent);
+}
+function byID(kind, id, parent) {
+  return specifier(kind, 'ID  ', $.NSAppleEventDescriptor.descriptorWithString(id), parent);
+}
+function idEquals(value) {
+  const desc = $.NSAppleEventDescriptor;
+  const examined = desc.descriptorWithDescriptorTypeBytesLength(four('exmn'), null, 0);
+  const test = desc.recordDescriptor;
+  test.setDescriptorForKeyword(desc.descriptorWithEnumCode(four('=   ')), four('relo'));
+  test.setDescriptorForKeyword(property('ID  ', examined), four('obj1'));
+  test.setDescriptorForKeyword(desc.descriptorWithString(value), four('obj2'));
+  return test.coerceToDescriptorType(four('cmpd'));
+}
+function identity() {
+  const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.mitchellh.ghostty');
+  if (Number(apps.count) === 0) return null;
+  if (Number(apps.count) !== 1) throw Error('Ghostty process is ambiguous');
+  const app = apps.objectAtIndex(0);
+  const pid = Number(app.processIdentifier);
+  const started = Number(app.launchDate.timeIntervalSince1970);
+  if (!(pid > 0 && started > 0)) throw Error('Ghostty process generation unavailable');
+  return {pid: pid, started: started};
+}
+function requireSameIdentity(before) {
+  const after = identity();
+  if (!after || after.pid !== before.pid || after.started !== before.started)
+    throw Error('Ghostty process generation changed');
+}
+function read(target, spec, operation) {
+  const desc = $.NSAppleEventDescriptor;
+  const event = desc.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
+    four('core'), four(operation || 'getd'), target, -1, 0);
+  if (operation === 'cnte') {
+    event.setParamDescriptorForKeyword(desc.descriptorWithTypeCode(four(spec.kind)), four('kocl'));
+    event.setParamDescriptorForKeyword(spec.filter || desc.nullDescriptor, four('----'));
+  } else {
+    event.setParamDescriptorForKeyword(spec, four('----'));
+  }
+  const error = Ref();
+  const reply = event.sendEventWithOptionsTimeoutError(3, 4, error);
+  if (!reply || reply.isNil()) throw Error('Ghostty read failed');
+  const errn = reply.paramDescriptorForKeyword(four('errn'));
+  if (errn && !errn.isNil() && Number(errn.int32Value) !== 0)
+    throw Error('Ghostty read failed with Apple event error ' + Number(errn.int32Value));
+  const value = reply.paramDescriptorForKeyword(four('----'));
+  if (!value || value.isNil()) throw Error('Ghostty read returned no value');
+  return value;
 }
 function run(argv) {
   const bundleID = 'com.mitchellh.ghostty';
@@ -1452,16 +1502,34 @@ function run(argv) {
     if (url.isNil()) throw Error('Ghostty is not installed');
     return running + ' ' + ObjC.unwrap($.NSBundle.bundleWithURL(url).objectForInfoDictionaryKey('CFBundleShortVersionString'));
   }
-  if (Number(apps.count) !== 1) throw Error('Ghostty process is missing or ambiguous');
-  const app = apps.objectAtIndex(0);
-  const pid = app.processIdentifier;
-  const started = app.launchDate.timeIntervalSince1970;
-  if (!(pid > 0 && started > 0)) throw Error('Ghostty process generation unavailable');
-  const generation = pid + ':' + started;
+  const before = identity();
+  const desc = $.NSAppleEventDescriptor;
+  if (argv[0] === 'discover' || argv[0] === 'probe') {
+    if (!before) return 'false';
+    const target = desc.descriptorWithProcessIdentifier(before.pid);
+    if (argv[0] === 'discover') {
+      const root = desc.nullDescriptor;
+      const window = property('GFWn', root);
+      const tab = property('GWsT', window);
+      const terminal = property('GTfT', tab);
+      const value = read(target, property('ID  ', terminal));
+      requireSameIdentity(before);
+      return ObjC.unwrap(value.stringValue);
+    }
+    const wanted = String(argv[1]).toUpperCase();
+    const filter = specifier('Gtrm', 'test', idEquals(wanted), desc.nullDescriptor);
+    const countValue = read(target, {kind: 'cobj', filter: filter}, 'cnte');
+    requireSameIdentity(before);
+    const matches = Number(countValue.int32Value);
+    if (matches === 1) return 'ok';
+    if (matches === 0) throw Error('no Ghostty terminal with id: ' + wanted);
+    throw Error('ambiguous Ghostty terminal id: ' + wanted);
+  }
+  if (!before) throw Error('Ghostty process is missing or ambiguous');
+  const generation = before.pid + ':' + before.started;
   if (argv[0] === 'app-generation') return generation;
   if (argv[3] !== generation) throw Error('Ghostty process generation changed');
-  const desc = $.NSAppleEventDescriptor;
-  const target = desc.descriptorWithProcessIdentifier(pid);
+  const target = desc.descriptorWithProcessIdentifier(before.pid);
   const event = desc.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
     four('Ghst'), four('Clos'), target, -1, 0);
   const window = byID('Gwnd', argv[2], desc.nullDescriptor);
