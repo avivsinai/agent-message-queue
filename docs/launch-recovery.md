@@ -383,6 +383,11 @@ amq launch close --session demo --dry-run --json
 amq launch close --session demo --if-generation "$generation" --json
 ```
 
+A queue outside every project directory, as in a container, is named only
+by the managed session. From a directory with no project queue, close uses
+the pinned base when the pin carries its root identities, and still requires
+the selected session to be the pinned one.
+
 Supply either the session name or its existing queue directory with
 `--root`. Apply takes the session lease and the bound handle locks. An
 active wake, a live harness, a pending recovery journal, a changed
