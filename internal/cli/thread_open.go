@@ -720,6 +720,15 @@ func countsBySession(sessions []string, counts map[string]int) []threadOpenCount
 	return out
 }
 
+// projectScanRoots returns the base root first, then every session root.
+func projectScanRoots(base string) ([]thread.ScanRoot, error) {
+	sessions, err := canonicalSessionRoots(base)
+	if err != nil {
+		return nil, err
+	}
+	return append([]thread.ScanRoot{{Root: base}}, sessions...), nil
+}
+
 // canonicalSessionRoots lists the canonical sessions under base, sorted by
 // name, as amq session list reports them.
 func canonicalSessionRoots(base string) ([]thread.ScanRoot, error) {

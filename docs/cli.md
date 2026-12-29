@@ -67,6 +67,7 @@ options not repeated here.
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
 - [amq owner list](#amq-owner-list)
+- [amq owner answer](#amq-owner-answer)
 - [amq gate check](#amq-gate-check)
 - [amq gate status](#amq-gate-status)
 - [amq permissions status](#amq-permissions-status)
@@ -142,7 +143,7 @@ Commands:
   read         Read a message by id
   instruction  Read owner instructions and terminal evidence
   thread       View a thread
-  owner        List what waits on the owner
+  owner        List and answer what waits on the owner
   trace        Join current evidence for a message
   gate         Classify one-way tool calls
   permissions  Inspect and decide permission-learning patterns
@@ -602,10 +603,11 @@ Options:
 
 ```text
 $ amq owner --help
-amq owner - List what waits on the owner
+amq owner - List and answer what waits on the owner
 
 Subcommands:
-  list  List open requests owed by the owner in every session
+  list    List open requests owed by the owner in every session
+  answer  Answer a question or review request by option number, label or text
 
 Use "amq owner <subcommand> --help" for details.
 ```
@@ -2349,6 +2351,26 @@ Options:
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
+```
+
+## amq owner answer
+
+```text
+$ amq owner answer --help
+Usage:
+  amq owner answer <request-id> <option> [--json] [options]
+
+Answer a question or a review request to the owner (handle user), by the id that amq owner list prints. A todo is answered with amq reply.
+<option> names an option as on the phone: its label with case folded, else its number (1 is option A of amq owner list). A label that two options fold to names none.
+For a request without options, <option> is the answer text, read as amq reply --body reads it.
+The answer is sent by amq reply --me user from the root that holds the request, and amq reply decides: it refuses a second answer to a decision question.
+Owner answers require an unpinned owner terminal outside an agent session.
+
+Options:
+  -json
+        Emit the JSON of amq reply
+  -root string
+        Root directory for the queue (default ".agent-mail")
 ```
 
 ## amq gate check
