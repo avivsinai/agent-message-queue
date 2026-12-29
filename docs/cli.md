@@ -252,7 +252,7 @@ Usage:
   amq setup [options]
 
 Configure this project after previewing every change.
-Detects Claude, Codex, Cursor, Grok, agy, and pi through their adapter capability probes.
+Detects Claude, Codex, Cursor, Grok, agy, pi, and OpenCode through their adapter capability probes.
 Launcher detection is probe-only; setup never calls a launcher backend.
 When --root names a session root whose parent is .agent-mail or is named by an .amqrc ancestor, setup provisions it without appending the default session again.
 

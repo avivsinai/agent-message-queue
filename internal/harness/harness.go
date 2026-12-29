@@ -17,12 +17,13 @@ import (
 // Stable harness names: the discovery identity of a harness, independent of
 // the provider names launch.json and launch records store.
 const (
-	Claude = "claude"
-	Codex  = "codex"
-	Cursor = "cursor"
-	Grok   = "grok"
-	Pi     = "pi"
-	Agy    = "agy"
+	Claude   = "claude"
+	Codex    = "codex"
+	Cursor   = "cursor"
+	Grok     = "grok"
+	Pi       = "pi"
+	Agy      = "agy"
+	OpenCode = "opencode"
 	// Owner is a turn-opening prompt a person typed. Every turn-starting
 	// row that is neither a wake's line nor a row the harness wrote
 	// itself is one, slash commands included.
@@ -321,12 +322,13 @@ type Facts struct {
 }
 
 var known = map[string]Facts{
-	Claude: {Name: Claude, Naming: NamingArgv, Resume: ResumeSyntaxFlags, WakeInjectMode: WakeInjectRaw, AlternateScreen: true},
-	Codex:  {Name: Codex, Naming: NamingTUI, Resume: ResumeSyntaxCodex, WakeInjectMode: WakeInjectRaw, AlternateScreen: true, SubmitPrelude: "\n"},
-	Cursor: {Name: Cursor, Naming: NamingTUI, Resume: ResumeSyntaxCursor, WakeInjectMode: WakeInjectPaste, PasteSubmitDelay: 500 * time.Millisecond},
-	Grok:   {Name: Grok, Naming: NamingUnknown, Resume: ResumeSyntaxFlags, WakeInjectMode: WakeInjectPaste},
-	Pi:     {Name: Pi, Naming: NamingArgv, Resume: ResumeSyntaxFlags, WakeInjectMode: WakeInjectPaste},
-	Agy:    {Name: Agy, Naming: NamingUnknown, Resume: ResumeSyntaxFlags, WakeInjectMode: WakeInjectPaste},
+	Claude:   {Name: Claude, Naming: NamingArgv, Resume: ResumeSyntaxFlags, WakeInjectMode: WakeInjectRaw, AlternateScreen: true},
+	Codex:    {Name: Codex, Naming: NamingTUI, Resume: ResumeSyntaxCodex, WakeInjectMode: WakeInjectRaw, AlternateScreen: true, SubmitPrelude: "\n"},
+	Cursor:   {Name: Cursor, Naming: NamingTUI, Resume: ResumeSyntaxCursor, WakeInjectMode: WakeInjectPaste, PasteSubmitDelay: 500 * time.Millisecond},
+	Grok:     {Name: Grok, Naming: NamingUnknown, Resume: ResumeSyntaxFlags, WakeInjectMode: WakeInjectPaste},
+	Pi:       {Name: Pi, Naming: NamingArgv, Resume: ResumeSyntaxFlags, WakeInjectMode: WakeInjectPaste},
+	Agy:      {Name: Agy, Naming: NamingUnknown, Resume: ResumeSyntaxFlags, WakeInjectMode: WakeInjectPaste},
+	OpenCode: {Name: OpenCode, Naming: NamingUnknown, Resume: ResumeSyntaxFlags, WakeInjectMode: WakeInjectPaste},
 }
 
 // generic is the behavior for Other: paste typing, plain output, no prelude.
@@ -344,6 +346,7 @@ var executables = map[string]string{
 	"grok":         Grok,
 	"pi":           Pi,
 	"agy":          Agy,
+	"opencode":     OpenCode,
 }
 
 // ForExecutable returns the facts for an executable path or basename, with

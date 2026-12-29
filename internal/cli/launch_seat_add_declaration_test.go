@@ -32,7 +32,7 @@ func seatAddDeclarationFixture(t *testing.T) (string, []byte, launch.ProjectConf
 }
 
 func TestBuildSeatAddDeclarationUsesReleasedEntryShapes(t *testing.T) {
-	for _, adapter := range []string{"claude", "codex", "cursor-agent", "agy", "pi", "grok", "acp"} {
+	for _, adapter := range []string{"claude", "codex", "cursor-agent", "agy", "pi", "grok", "acp", "opencode"} {
 		t.Run("direct_"+adapter, func(t *testing.T) {
 			path, original, current := seatAddDeclarationFixture(t)
 			data, updated, already, err := buildSeatAddDeclaration(path, original, current, launchSeatAddOptions{handle: "worker", adapter: adapter})
@@ -57,10 +57,14 @@ func TestBuildSeatAddDeclarationUsesReleasedEntryShapes(t *testing.T) {
 			}
 			seat := updated.Agents[len(updated.Agents)-1]
 			wantPolicy := launch.ResumeEnabled
-			if adapter == launch.ACPProvider {
+			wantCommand := []string{adapter}
+			if adapter == launch.ACPProvider || adapter == launch.OpenCodeProvider {
 				wantPolicy = launch.ResumeFresh
 			}
-			if seat.Adapter != adapter || seat.ResumePolicy != wantPolicy || !reflect.DeepEqual(seat.Command, []string{adapter}) {
+			if adapter == launch.OpenCodeProvider {
+				wantCommand = launch.DefaultOpenCodeCommand()
+			}
+			if seat.Adapter != adapter || seat.ResumePolicy != wantPolicy || !reflect.DeepEqual(seat.Command, wantCommand) {
 				t.Fatalf("seat = %+v", seat)
 			}
 		})
@@ -127,6 +131,7 @@ func TestSeatAddMinimumReader(t *testing.T) {
 		{options: launchSeatAddOptions{role: "reviewer"}, want: "v0.209.0"},
 		{options: launchSeatAddOptions{adapter: "grok"}, want: "v0.66.0"},
 		{options: launchSeatAddOptions{adapter: "acp"}, want: "v0.105.0"},
+		{options: launchSeatAddOptions{adapter: "opencode"}, want: "v0.314.0"},
 		{options: launchSeatAddOptions{adapter: "pi"}, want: "v0.108.0"},
 		{options: launchSeatAddOptions{adapter: "agy"}, want: "v0.188.0"},
 		{options: launchSeatAddOptions{adapter: "cursor-agent"}, want: "v0.63.0"},

@@ -116,3 +116,30 @@ agy-stream` for `agy` stream-json mode) and reloads `turn_timeout`
 before each turn. The agent starts in the launch directory by default;
 `--cwd` selects its working directory, and `--check` runs the handshake
 only, prints the result as JSON, and exits 0 or 6.
+
+### OpenCode seats (`adapter: "opencode"`)
+
+`amq setup` and `amq launch` support OpenCode as a first-class ACP adapter
+(`adapter: "opencode"`, `resume_policy: "fresh"`), planning
+`amq-acp host -- <command>` while keeping wake disabled (the host consumes
+its own inbox).
+
+- **Default command**: `amq setup` and `amq launch seat add` write
+  `["opencode", "acp"]`. A configured command must include `acp` after the
+  executable; AMQ refuses a missing subcommand and never rewrites the user's argv.
+- **Wrapper preservation**: when OpenCode runs behind a host wrapper
+  (for example `["opencode-wrapper", "acp"]` or `["agent-wrapper", "opencode", "acp"]`),
+  configure the wrapper argv prefix directly in `command`. Launch preserves it
+  byte-for-byte without requiring standalone `opencode` on `PATH`.
+- **Pre-trust boundary**: launch validates both executables against the project
+  and runs only `amq-acp --version`; the ACP handshake runs inside `amq-acp
+  host` after trust. `amq setup` runs `<opencode> --version` for its default
+  invocation after containment validation, with no ACP handshake.
+- **Worktree & permission isolation**: each seat stores its own ACP session
+  record under `<root>/agents/<me>/extensions/acp-host/session.json` bound
+  to `(agent, cwd)`, and routes `session/request_permission` dialogs through
+  its own mailbox binding. For autonomous isolated-worktree runs where no
+  Buzz operator approves each tool call, configure OpenCode's own local
+  permission policy outside committed launch declarations (for example via
+  the host wrapper's `OPENCODE_CONFIG_CONTENT`); committed repo config
+  never carries `--always-approve`.

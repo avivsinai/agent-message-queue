@@ -44,12 +44,13 @@ func mintSessionID(provider, nonce, handle string) string {
 
 // providerHarness maps each built-in adapter's provider name to its harness.
 var providerHarness = map[string]string{
-	ClaudeProvider: harness.Claude,
-	CodexProvider:  harness.Codex,
-	CursorProvider: harness.Cursor,
-	GrokProvider:   harness.Grok,
-	PiProvider:     harness.Pi,
-	AgyProvider:    harness.Agy,
+	ClaudeProvider:   harness.Claude,
+	CodexProvider:    harness.Codex,
+	CursorProvider:   harness.Cursor,
+	GrokProvider:     harness.Grok,
+	PiProvider:       harness.Pi,
+	AgyProvider:      harness.Agy,
+	OpenCodeProvider: harness.OpenCode,
 }
 
 // ProviderForExecutable maps a configured executable to the stable
@@ -344,13 +345,14 @@ type committedProviderGrammar struct {
 }
 
 var committedProviderGrammars = map[string]committedProviderGrammar{
-	ClaudeProvider: {envRules: seatStatusEnvRules, argRules: claudeArgRules, bypassArgs: claudeBypassArgs},
-	CodexProvider:  {envRules: seatStatusEnvRules, argRules: codexArgRules, bypassArgs: codexBypassArgs},
-	CursorProvider: {envRules: commonCommittedEnvRules, argRules: cursorArgRules, bypassArgs: cursorBypassArgs},
-	GrokProvider:   {envRules: commonCommittedEnvRules, argRules: grokArgRules, bypassArgs: grokBypassArgs},
-	PiProvider:     {envRules: seatStatusEnvRules, argRules: piArgRules, bypassArgs: piBypassArgs},
-	AgyProvider:    {envRules: commonCommittedEnvRules, argRules: agyArgRules, bypassArgs: agyBypassArgs},
-	ACPProvider:    {envRules: commonCommittedEnvRules},
+	ClaudeProvider:   {envRules: seatStatusEnvRules, argRules: claudeArgRules, bypassArgs: claudeBypassArgs},
+	CodexProvider:    {envRules: seatStatusEnvRules, argRules: codexArgRules, bypassArgs: codexBypassArgs},
+	CursorProvider:   {envRules: commonCommittedEnvRules, argRules: cursorArgRules, bypassArgs: cursorBypassArgs},
+	GrokProvider:     {envRules: commonCommittedEnvRules, argRules: grokArgRules, bypassArgs: grokBypassArgs},
+	PiProvider:       {envRules: seatStatusEnvRules, argRules: piArgRules, bypassArgs: piBypassArgs},
+	AgyProvider:      {envRules: commonCommittedEnvRules, argRules: agyArgRules, bypassArgs: agyBypassArgs},
+	ACPProvider:      {envRules: commonCommittedEnvRules},
+	OpenCodeProvider: {envRules: commonCommittedEnvRules},
 }
 
 // ValidateStaticProviderInput validates caller-owned provider argv and
@@ -421,7 +423,7 @@ func validateSingleStaticArgument(args []string, name string) error {
 // exact adapter bypass form. It does not reject other arguments: managed
 // plans append AMQ-owned arguments after the operator's static input.
 func ProviderArgsContainBypass(provider string, args []string) (bool, error) {
-	if provider == ACPProvider {
+	if IsACPHostProvider(provider) {
 		return false, nil
 	}
 	grammar, ok := committedProviderGrammars[provider]
@@ -441,7 +443,7 @@ func ProviderArgsContainBypass(provider string, args []string) (bool, error) {
 // adapter's explicit operator-bypass arguments. Callers must first validate the
 // complete input with ValidateStaticProviderInput.
 func PartitionStaticProviderArgs(provider string, args []string) (committed, bypass []string, err error) {
-	if provider == ACPProvider {
+	if IsACPHostProvider(provider) {
 		// The agent argv has no AMQ grammar; the trust digest binds it.
 		return append([]string(nil), args...), nil, nil
 	}

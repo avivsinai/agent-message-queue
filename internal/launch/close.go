@@ -464,7 +464,7 @@ func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget, pl
 
 // StopLiveSeatReason classifies a live seat refusal under --stop.
 func StopLiveSeatReason(provider string) string {
-	if provider == ACPProvider || HarnessForProvider(provider) == harness.Other {
+	if IsACPHostProvider(provider) || HarnessForProvider(provider) == harness.Other {
 		return "stop_unsupported_provider"
 	}
 	return "stop_preconditions_unproven"
