@@ -2319,7 +2319,15 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 			return selected, backend, detect, false, err
 		}
 		if !confirmed || disposition != RebindLeave {
-			result.Outcome, result.Reason = OutcomeActionRequired, "foreign_rebind_requires_leave"
+			result.Outcome = OutcomeActionRequired
+			if unprovenEvidence != "" {
+				result.AggregateCode, result.Reason = 6, "seat_live_or_unverified"
+				result.Evidence = withAdditionalEvidence(result.Evidence, unprovenEvidence)
+				result.Remedy = foreignBindingRemedy(request.Session, binding, boundDetect.hostIdentityOr(request.HostIdentity), boundDetect.InstanceIdentity, selected, request.Rebind)
+				markPlannedAgents(result, planned, 6, result.Reason)
+			} else {
+				result.Reason = "foreign_rebind_requires_leave"
+			}
 			return selected, backend, detect, false, nil
 		}
 		return selected, backend, detect, true, nil

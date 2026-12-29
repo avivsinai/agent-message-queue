@@ -177,16 +177,20 @@ func TestRebootOfThisMachineEndsASeatWithoutARecordedProcess(t *testing.T) {
 	}
 }
 
-// Review of the design: Grok is not known to keep the inherited file open, so
-// its free lock would prove nothing.
-func TestGrokSeatRecordsNoLock(t *testing.T) {
-	f := newExecutionFixture(t)
-	ticket := mustExecutionTicket(t, f, executionLockNonce)
-	ticket.Provider = GrokProvider
-	writeSeatTicket(t, f, ticket)
-	if held, err := AcquireExecutionLock(f.root, "claude"); held != nil || err != nil {
-		_ = held.Close()
-		t.Fatalf("Grok lock = %v, %v; want none", held, err)
+// Review of #3117: a free lock proves nothing for a provider whose inherited
+// file lifetime was not measured. Only Claude, Codex, Pi and agy have that proof.
+func TestProviderWithoutMeasuredLockInheritanceRecordsNoLock(t *testing.T) {
+	for _, provider := range []string{GrokProvider, CursorProvider} {
+		t.Run(provider, func(t *testing.T) {
+			f := newExecutionFixture(t)
+			ticket := mustExecutionTicket(t, f, executionLockNonce)
+			ticket.Provider = provider
+			writeSeatTicket(t, f, ticket)
+			if held, err := AcquireExecutionLock(f.root, "claude"); held != nil || err != nil {
+				_ = held.Close()
+				t.Fatalf("%s lock = %v, %v; want none", provider, held, err)
+			}
+		})
 	}
 }
 
@@ -365,6 +369,121 @@ func TestForeignRebindHandlesAnUnprovenSeat(t *testing.T) {
 		}
 		if preview.Reason != "seat_live_or_unverified" || confirmed {
 			t.Fatalf("held-lock preview = %+v, confirmed %v; want refusal before confirmation", preview, confirmed)
+		}
+	})
+}
+
+// Review of #3117: a foreign binding is enough to make a bound seat without a
+// ticket unproven, even on a host without containers. A same-machine reboot is
+// still proof that such a seat ended.
+func TestForeignBindingWithoutTicketNeedsTerminalOnHost(t *testing.T) {
+	if containerNamespace(pidNamespace()) {
+		t.Skip("needs the machine's own pid namespace")
+	}
+	f := newExecutionFixture(t)
+	binding := validBinding()
+	binding.Backend, binding.HostIdentity = "test", "host:other"
+	binding.InstanceIdentity, binding.Profile = "instance:test", "test/test/v1"
+	binding.LaunchNonce = executionLockNonce
+	binding.Resources.Resources = []ResourceIdentity{{OpaqueID: "pane:claude", Agent: "claude"}}
+	confirmed := false
+	confirmationEvidence := ""
+	request := ReconcileRequest{
+		Root: f.root, Session: "session", Launcher: "test", HostIdentity: "host:test", Rebind: true,
+		Backends: map[string]Backend{"test": &reconcileBackend{name: "test"}},
+		ConfirmRebind: func(_ BindingRecord, _ bool, evidence string) (RebindDisposition, bool, error) {
+			confirmed, confirmationEvidence = true, evidence
+			return RebindLeave, true, nil
+		},
+	}
+	planned := []plannedAgent{{plan: AgentPlan{Handle: "claude"}}}
+	rebind := func(foreignJournal bool) (bool, ReconcileResult) {
+		t.Helper()
+		result := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
+		_, _, _, create, err := chooseReconcileBackend(&request, nil, planned, binding, true, foreignJournal, true, &result, new(bool))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return create, result
+	}
+	if create, result := rebind(true); create || confirmed || result.Reason != "seat_live_or_unverified" {
+		t.Fatalf("automatic foreign create = create %v, confirmed %v, %+v; want a refusal", create, confirmed, result)
+	}
+	if create, result := rebind(false); !create || !confirmed || !strings.Contains(confirmationEvidence, "Seat claude") || !strings.Contains(confirmationEvidence, "no execution ticket") {
+		t.Fatalf("terminal rebind = create %v, confirmed %v, evidence %q, result %+v", create, confirmed, confirmationEvidence, result)
+	}
+	if state := inspectLockedTeam(t, f, previousRebootBootID, "claude"); state.Status != "eligible" {
+		t.Fatalf("same-machine reboot = %+v, want eligible", state)
+	}
+}
+
+// Review of #3117: the API's leave_old decision is not terminal confirmation.
+// The callback built by Apply must refuse an unproven seat and preserve the
+// terminal remedy; a proven ended seat keeps the existing leave_old behavior.
+func TestApplyRebindCallbackRefusesAnUnprovenSeat(t *testing.T) {
+	if containerNamespace(pidNamespace()) {
+		t.Skip("needs the machine's own pid namespace")
+	}
+	f := newExecutionFixture(t)
+	participant := PrepareParticipant{
+		Handle: "claude", Runnable: true, Provider: ClaudeProvider, Executable: ClaudeProvider,
+		Cwd: f.cwd, ResumePolicy: ResumeEnabled,
+	}
+	prepared := PrepareRequest{
+		Target: PrepareTarget{ProjectRoot: f.project, Session: "session"}, Launcher: "test",
+		Participants: []PrepareParticipant{participant},
+	}
+	dependencies := ApplyDependencies{PrepareDependencies: PrepareDependencies{
+		Backends: map[string]Backend{"test": &reconcileBackend{name: "test"}}, HostIdentity: "host:test",
+		AdapterFor: func(provider, _ string) HarnessAdapter {
+			return reconcileAdapter{name: provider, mode: AdapterModeMint, available: true}
+		},
+	}}
+	snapshot := PrepareResult{Participants: []PreparedParticipant{{Handle: "claude", Runnable: true, Provider: ClaudeProvider}}}
+	request, err := buildApplyReconcileRequest(
+		context.Background(), prepared, []PrepareParticipant{participant}, dependencies, f.root, nil,
+		map[RequiredActionKind]string{ActionRebindConfirmation: "leave_old"}, snapshot, "",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := validBinding()
+	binding.Backend, binding.HostIdentity = "test", "host:other"
+	binding.InstanceIdentity, binding.Profile = "instance:test", "test/test/v1"
+	binding.LaunchNonce = executionLockNonce
+	binding.Resources.Resources = []ResourceIdentity{{OpaqueID: "pane:claude", Agent: "claude"}}
+	planned := []plannedAgent{{plan: AgentPlan{Handle: "claude"}}}
+	apply := func() (bool, ReconcileResult) {
+		t.Helper()
+		result := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
+		_, _, _, create, err := chooseReconcileBackend(&request, nil, planned, binding, true, false, true, &result, new(bool))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return create, result
+	}
+	t.Run("unproven", func(t *testing.T) {
+		if create, result := apply(); create || result.Reason != "seat_live_or_unverified" ||
+			!strings.Contains(result.Evidence, "Seat claude") || !strings.Contains(result.Evidence, "no execution ticket") ||
+			!strings.Contains(result.Remedy, "needs a terminal") {
+			t.Fatalf("API leave_old = create %v, %+v; want terminal-only refusal", create, result)
+		}
+	})
+	t.Run("proven ended", func(t *testing.T) {
+		held := startLockedSeat(t, f)
+		recordSeatProcess(t, f, true)
+		if err := held.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if create, result := apply(); !create {
+			t.Fatalf("proven API leave_old = %+v, want create", result)
+		}
+		actions := prepareRebindActions(f.root, &binding, planned, prepareBindingObservation{}, DetectResult{
+			HostIdentity: "host:test", InstanceIdentity: "instance:test",
+		}, "test", "test/test/v1", "host:test")
+		if len(actions) != 1 || len(actions[0].AllowedDecisions) != 2 ||
+			actions[0].AllowedDecisions[0] != "leave_old" || actions[0].AllowedDecisions[1] != "abort" {
+			t.Fatalf("proven Prepare rebind actions = %#v, want leave_old and abort", actions)
 		}
 	})
 }

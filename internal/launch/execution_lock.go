@@ -31,7 +31,10 @@ func AcquireExecutionLock(root *fsq.DeliveryRoot, handle string) (*ExecutionLock
 	if err != nil {
 		return nil, fmt.Errorf("load execution ticket for lock: %w", err)
 	}
-	if ticket.Provider == GrokProvider {
+	switch ticket.Provider {
+	case ClaudeProvider, CodexProvider, PiProvider, AgyProvider:
+		// These providers were measured to keep the inherited descriptor open.
+	default:
 		return nil, nil
 	}
 	file, err := openAdvisoryLock(root, filepath.Join(executionDirectory, handle+executionLockSuffix))
@@ -217,7 +220,7 @@ func inspectTeamEnd(root *fsq.DeliveryRoot, binding *BindingRecord, foreign bool
 			unproven = &seat
 		}
 	}
-	if unproven == nil && container {
+	if unproven == nil && (foreign || container) {
 		unproven = unrecorded
 	}
 	if team.elsewhere {

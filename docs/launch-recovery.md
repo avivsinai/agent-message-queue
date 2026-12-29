@@ -517,15 +517,17 @@ every recorded seat whether it ended:
   block a relaunch.
 - In another container, or after a reboot, the lock decides. A held, missing,
   replaced or unreadable lock does not prove that the seat ended.
-- A seat without a recorded lock is unproven in another container. After a
-  reboot of the same machine, the process check still decides.
+- A seat without a recorded lock is unproven in another container or across a
+  foreign binding. Only a proven reboot of the same machine, with no container,
+  lets the process check decide for a bound seat without a ticket.
 
 One seat without proof refuses the whole team with `seat_live_or_unverified`,
-names that seat and changes nothing. Grok seats record no lock, because Grok is
-not known to keep the inherited file open. A platform without `flock` records
-none either and keeps its process checks. The lock protects computers or
-containers that share one file system; it does not replace one-pod-per-volume in
-a cluster.
+names that seat and changes nothing. Claude, Codex, Pi and agy seats record a
+lock because their inherited file lifetime was measured. Every other provider
+records none: an unmeasured provider's free lock is not proof. A platform
+without `flock` records none either and keeps its process checks. The lock
+protects computers or containers that share one file system; it does not replace
+one-pod-per-volume in a cluster.
 
 ## Codex daemon capture
 
