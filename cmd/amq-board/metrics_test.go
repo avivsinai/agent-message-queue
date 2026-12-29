@@ -367,4 +367,19 @@ func TestMetricsSyncAndRead(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &report) != nil || report.Schema != metricsSchema || report.Project == "" || !strings.Contains(prom, report.Project) {
 		t.Fatalf("json output %s %v", data, err)
 	}
+
+	taskFile := filepath.Join(bin, "tasks.json")
+	if code := runTasks([]string{"--json", "--out", taskFile, "--metrics-out", out}); code != 0 {
+		t.Fatalf("paired tasks exit %d", code)
+	}
+	data, err = os.ReadFile(taskFile)
+	var tasks board.TaskActivityReport
+	if err != nil || json.Unmarshal(data, &tasks) != nil || tasks.Schema != board.TasksSchema || tasks.Project != report.Project {
+		t.Fatalf("tasks output %s %v", data, err)
+	}
+	data, err = os.ReadFile(out)
+	age := fmt.Sprintf("amq_board_snapshot_age_seconds{project=%q} %s\n", tasks.Project, promFloat(tasks.SnapshotAgeSeconds))
+	if err != nil || !strings.Contains(string(data), age) {
+		t.Fatalf("paired metrics missing %q: %s %v", age, data, err)
+	}
 }

@@ -152,7 +152,9 @@ func runTestHelperProcess(m *testing.M) {
 // would look like a refused cross-tree send (#144).
 func clearRoutingEnv() {
 	testenv.ClearSessionRouting()
-	for _, k := range append([]string{envWakeOwner, "AMQ_WAKE_PRIVATE_STOP_FD"}, sessionguard.AgentSessionMarkers()...) {
+	// The caller's tmux server must not answer: doctor and wake notices
+	// read tmux when TMUX is set. Tests that need tmux install a fake.
+	for _, k := range append([]string{envWakeOwner, "AMQ_WAKE_PRIVATE_STOP_FD", "TMUX", "TMUX_PANE"}, sessionguard.AgentSessionMarkers()...) {
 		_ = os.Unsetenv(k)
 	}
 }

@@ -175,16 +175,18 @@ func TestProjectTaskActivityActiveAndHistoryWithTokensAndExclusivity(t *testing.
 	}
 	s = s.WithModelCostHistory(rows, false)
 
-	// Verify TaskActivityHistoryFilter covers the active + historical windows.
-	filter, err := TaskActivityHistoryFilter(s, DefaultConfig(), fresh, now, TaskActivityOptions{Since: 24 * time.Hour, Limit: 50})
+	// Verify the prepared filter covers the active + historical windows.
+	opts := TaskActivityOptions{Since: 24 * time.Hour, Limit: 50}
+	projection, err := PrepareTaskActivity(s, DefaultConfig(), fresh, now, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
+	filter := projection.HistoryFilter()
 	if len(filter.Windows) != 3 {
 		t.Fatalf("filter windows = %d, want 3 mapped sessions", len(filter.Windows))
 	}
 
-	report, err := s.ProjectTaskActivity(DefaultConfig(), fresh, now, TaskActivityOptions{Since: 24 * time.Hour, Limit: 50})
+	report, err := projection.Project(rows, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,10 +387,11 @@ func (f *taskActivityFixture) report() TaskActivityReport {
 	f.t.Helper()
 	f.state.PublishedAt = f.now
 	fresh, opts := Freshness{Generation: f.state.Generation, At: f.now}, TaskActivityOptions{Since: 24 * time.Hour}
-	filter, err := TaskActivityHistoryFilter(f.state, DefaultConfig(), fresh, f.now, opts)
+	projection, err := PrepareTaskActivity(f.state, DefaultConfig(), fresh, f.now, opts)
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	filter := projection.HistoryFilter()
 	rows := map[usage.SessionRef][]edge.HistoryLine{}
 	for ref, windows := range filter.Windows {
 		for _, line := range f.rows[ref] {
@@ -400,7 +403,7 @@ func (f *taskActivityFixture) report() TaskActivityReport {
 			}
 		}
 	}
-	report, err := f.state.WithModelCostHistory(rows, false).ProjectTaskActivity(DefaultConfig(), fresh, f.now, opts)
+	report, err := projection.Project(rows, false)
 	if err != nil {
 		f.t.Fatal(err)
 	}

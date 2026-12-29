@@ -18,6 +18,7 @@ options not repeated here.
 - [amq read](#amq-read)
 - [amq instruction](#amq-instruction)
 - [amq thread](#amq-thread)
+- [amq owner](#amq-owner)
 - [amq trace](#amq-trace)
 - [amq gate](#amq-gate)
 - [amq permissions](#amq-permissions)
@@ -65,6 +66,7 @@ options not repeated here.
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
+- [amq owner list](#amq-owner-list)
 - [amq gate check](#amq-gate-check)
 - [amq gate status](#amq-gate-status)
 - [amq permissions status](#amq-permissions-status)
@@ -140,6 +142,7 @@ Commands:
   read         Read a message by id
   instruction  Read owner instructions and terminal evidence
   thread       View a thread
+  owner        List what waits on the owner
   trace        Join current evidence for a message
   gate         Classify one-way tool calls
   permissions  Inspect and decide permission-learning patterns
@@ -331,7 +334,7 @@ Options:
   -require-agent
         Require at least one agent to launch or attach
   -resume-only
-        Require a ready saved conversation for every seat; refuse instead of starting fresh
+        Resume each seat that has a ready saved conversation; a seat declared fresh or disabled starts a new conversation
   -root string
         Root directory for the queue (default ".agent-mail")
   -session string
@@ -588,11 +591,23 @@ Options:
   -me string
         Agent handle (or AM_ME)
   -message-ids string
-        Comma-separated exact message IDs; read only these files
+        Comma-separated exact message IDs; read only these messages
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
+```
+
+## amq owner
+
+```text
+$ amq owner --help
+amq owner - List what waits on the owner
+
+Subcommands:
+  list  List open requests owed by the owner in every session
+
+Use "amq owner <subcommand> --help" for details.
 ```
 
 ## amq trace
@@ -698,7 +713,8 @@ messages labeled 'pinned', 'standing-order' or 'standing-order-withdrawn',
 their receipts and referrers, all messages on work/* threads and their receipts,
 extension data,
 every copy of a message that 'amq thread open --max-age 0'
-lists as open, with the replies that ref it, the messages that closed an
+lists as open, or of an open request whose earlier message was removed,
+with the replies that ref it, the messages that closed an
 obligation whose opener keeps a copy, and a remote file that
 unread mail or such a message names as
 [image: <path>] are never removed, and nothing is removed unless you run
@@ -1456,6 +1472,7 @@ Checks:
   - Skill installation (Claude Code / Codex / Grok Build / agy)
   - Claude Code and Codex co-op hooks (missing, incomplete or old)
   - Installed Claude gate hook: six canned read-only self-test calls
+  - Inside tmux: the terminals that show the pane, allow-passthrough and focus-events (read only)
 
 With --ops, also checks runtime health:
   - Queue depth and oldest unread per agent
@@ -1643,6 +1660,15 @@ the lead. A path that no entry names uses claude. The team uses the managed
 launchers of the team.roots entry in their order, and the first available
 one starts it; a path that no entry names uses the order in
 .amq/launch.local.json of the hub folder.
+In the owner's run, team new brings the board up to date before the preview.
+When the queue has no board, it asks once on a terminal; Enter makes the
+board and prints "Board: created for <queue>", and end of input or any other
+answer makes nothing. Without a terminal on stdin and stdout, it asks nothing
+and makes no board. If the queue had a board, stop and restore
+<queue>/extensions/board instead. amq-board sync --init also makes a board.
+A board folder on a computer with no board host identity stops every run:
+use the board on the computer that made it, or restore board-host-id in the
+AMQ home.
 Without --name, the repository name is lowercased, characters
 outside [a-z0-9-] become dashes, repeated dashes collapse, edge dashes are
 trimmed, and the result is limited to 40 bytes. The preview shows the derived
@@ -1651,7 +1677,8 @@ Team name. An explicit --name is never rewritten.
 greater than 0 when saved defaults are lead-only, or when --coders 0 would
 remove every coder.
 --dry-run and --plan stop after the preview, and --plan prints it as JSON.
-They change no team, board or project.
+They change no team, board or project. A board that is missing or stale
+stops them, and a missing board also stops --yes.
 An agent session may run a plain preview, for example:
   amq team new --dry-run ~/src/repo-a
 Its preview has no trust token. The text names the folder and the command the
@@ -2287,6 +2314,30 @@ Options:
         Restrict to one thread id
   -yes
         Write the withdrawals selected by --all-requesters; otherwise preview only
+```
+
+## amq owner list
+
+```text
+$ amq owner list --help
+Usage:
+  amq owner list [--max-age <dur>] [options]
+
+List the open requests that wait on the owner (handle user) in the base root and every session.
+A reply or settlement in any session closes a request. An older request stays listed.
+Read-only: it never moves a message, writes a receipt, or reads a body.
+
+Options:
+  -json
+        Emit JSON output
+  -max-age string
+        Mark requests older than this as older (e.g. 14d, 36h; 0 = none) (default "14d")
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
 ```
 
 ## amq gate check

@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -88,7 +89,7 @@ func passkeyTestRegistrationSeed(t *testing.T, name string, challenge []byte, or
 	seed := sha256.Sum256([]byte(name))
 	priv = ed25519.NewKeyFromSeed(seed[:])
 	clientData = []byte(`{"type":"webauthn.create","challenge":"` + base64.RawURLEncoding.EncodeToString(challenge) + `","origin":"` + origin + `","crossOrigin":false}`)
-	rp := sha256.Sum256([]byte("localhost"))
+	rp := sha256.Sum256([]byte(addressHost(origin)))
 	auth := append(rp[:], 0x01|0x04|0x40)
 	auth = binary.BigEndian.AppendUint32(auth, 0)
 	auth = append(auth, make([]byte, 16)...)
@@ -134,6 +135,12 @@ func passkeyPageRequest(p *passkeyPage, method, path, origin, host string, body 
 // creates a key; type gives the terminal line from the code of the page.
 func passkeyCeremony(t *testing.T, file passkey.File, name string, typed func(code string) string) (string, error) {
 	t.Helper()
+	return passkeyCeremonyAt(t, file, name, "", http.DefaultClient, typed)
+}
+
+func passkeyCeremonyAt(t *testing.T, file passkey.File, name, address string, browser *http.Client, typed func(code string) string) (string, error) {
+	t.Helper()
+	before := len(passkeyTestKeys(t, file))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	terminal, keyboard := io.Pipe()
@@ -141,7 +148,7 @@ func passkeyCeremony(t *testing.T, file passkey.File, name string, typed func(co
 	defer func() { _ = keyboard.Close(); _ = screen.Close() }()
 	result := make(chan error, 1)
 	go func() {
-		err := addPasskey(ctx, file, name, terminal, output)
+		err := addPasskey(ctx, file, name, address, terminal, output)
 		_ = output.Close()
 		result <- err
 	}()
@@ -151,7 +158,7 @@ func passkeyCeremony(t *testing.T, file passkey.File, name string, typed func(co
 		t.Fatal(<-result)
 	}
 	link := strings.Fields(first)[1]
-	response, err := http.Get(link)
+	response, err := browser.Get(link)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,15 +172,18 @@ func passkeyCeremony(t *testing.T, file passkey.File, name string, typed func(co
 	if match == nil || json.Unmarshal(match[1], &config) != nil || len(config.Challenge) != 32 {
 		t.Fatalf("the page has no challenge: %s", page)
 	}
-	origin := strings.TrimSuffix(link, "/")
-	origin = origin[:strings.LastIndex(origin, "/")]
+	parsed, err := url.Parse(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := parsed.Scheme + "://" + parsed.Host
 	clientData, attestation, _ := passkeyTestRegistrationSeed(t, name, config.Challenge, origin)
-	req, err := http.NewRequest(http.MethodPost, link+"done", strings.NewReader(passkeyTestBody(clientData, attestation)))
+	req, err := http.NewRequest(http.MethodPost, link, strings.NewReader(passkeyTestBody(clientData, attestation)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Origin", origin)
-	response, err = http.DefaultClient.Do(req)
+	response, err = browser.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +193,7 @@ func passkeyCeremony(t *testing.T, file passkey.File, name string, typed func(co
 	if err != nil || !regexp.MustCompile(`^\d{6}$`).MatchString(reply.Code) {
 		t.Fatalf("page answer %q, %v", reply.Code, err)
 	}
-	if keys := passkeyTestKeys(t, file); len(keys) != 0 {
+	if keys := passkeyTestKeys(t, file); len(keys) != before {
 		t.Fatalf("the key was stored before the terminal code: %+v", keys)
 	}
 	go func() { _, _ = io.WriteString(keyboard, typed(reply.Code)); _ = keyboard.Close() }()
@@ -198,7 +208,7 @@ func TestPasskeyAddListStatusRemove(t *testing.T) {
 	clearPasskeyOwnerEnv(t)
 	file := passkeyTestFile(t)
 	var out bytes.Buffer
-	if err := passkeyStatus(file, false, true, &out); err != nil || !strings.Contains(out.String(), "amq-board passkey add") || !strings.Contains(out.String(), "register once again") {
+	if err := passkeyStatus(file, nil, false, true, &out); err != nil || !strings.Contains(out.String(), "amq-board passkey add") || !strings.Contains(out.String(), "register once again") {
 		t.Fatalf("status without a key = %q, %v", out.String(), err)
 	}
 	// Review finding of e4lw.2: a space inside the typed code does not count.
@@ -215,10 +225,10 @@ func TestPasskeyAddListStatusRemove(t *testing.T) {
 		t.Fatalf("list = %d %q", code, out.String())
 	}
 	out.Reset()
-	if code := runPasskey([]string{"status", "--json"}, strings.NewReader(""), &out); code != 0 || strings.TrimSpace(out.String()) != `{"state":"ready"}` {
+	if code := runPasskey([]string{"status", "--json"}, strings.NewReader(""), &out); code != 0 || strings.TrimSpace(out.String()) != `{"state":"ready","hosts":[{"host":"localhost","state":"ready","keys":["laptop"]}]}` {
 		t.Fatalf("status = %d %q", code, out.String())
 	}
-	if err := addPasskey(t.Context(), file, "LAPTOP", strings.NewReader(""), io.Discard); err == nil || !strings.Contains(err.Error(), "in use") {
+	if err := addPasskey(t.Context(), file, "LAPTOP", "", strings.NewReader(""), io.Discard); err == nil || !strings.Contains(err.Error(), "in use") {
 		t.Fatalf("a used name was accepted: %v", err)
 	}
 	if err := passkeyCommand(t.Context(), []string{"remove", "laptop"}, strings.NewReader(""), io.Discard); err == nil || !strings.Contains(err.Error(), "owner terminal") {
@@ -284,7 +294,7 @@ func TestPasskeyPageKeepsTheFirstValidKey(t *testing.T) {
 	clientData, attestation, _ := passkeyTestRegistrationSeed(t, "first", challenge, origin)
 	first := passkeyTestBody(clientData, attestation)
 	post := func(origin, host, body string) *httptest.ResponseRecorder {
-		return passkeyPageRequest(p, http.MethodPost, "/token/done", origin, host, strings.NewReader(body))
+		return passkeyPageRequest(p, http.MethodPost, "/token/", origin, host, strings.NewReader(body))
 	}
 	if response := passkeyPageRequest(p, http.MethodGet, "/token/", "", "127.0.0.1:43777", nil); response.Code != http.StatusFound || response.Header().Get("Location") != origin+"/token/" {
 		t.Fatalf("127.0.0.1 page HTTP %d Location %q", response.Code, response.Header().Get("Location"))
@@ -368,7 +378,7 @@ func passkeyStalledRequest(t *testing.T, readTimeout time.Duration) (*http.Serve
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(); _ = srv.Close(); _ = listener.Close() })
-	if _, err := fmt.Fprintf(conn, "POST /token/done HTTP/1.1\r\nHost: %s\r\nOrigin: %s\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n{", p.host, p.origin()); err != nil {
+	if _, err := fmt.Fprintf(conn, "POST /token/ HTTP/1.1\r\nHost: %s\r\nOrigin: %s\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n{", p.host, p.origin()); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -421,7 +431,7 @@ func TestPasskeyPageRechecksExpiryAfterBodyRead(t *testing.T) {
 	clientData, attestation, _ := passkeyTestRegistrationSeed(t, "late", challenge, origin)
 	p := passkeyTestPage(challenge)
 	p.deadline, p.now = start.Add(2*time.Minute), func() time.Time { return now }
-	response := passkeyPageRequest(p, http.MethodPost, "/token/done", origin, passkeyTestHost,
+	response := passkeyPageRequest(p, http.MethodPost, "/token/", origin, passkeyTestHost,
 		&passkeyExpiringBody{body: strings.NewReader(passkeyTestBody(clientData, attestation)), advance: func() { now = start.Add(120 * time.Second) }})
 	if _, code := p.result(); response.Code != http.StatusForbidden || code != "" {
 		t.Fatalf("expired body = HTTP %d body=%q", response.Code, response.Body.String())

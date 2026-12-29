@@ -178,7 +178,7 @@ func TestLaunchResumeAllNoDeclarationAndNoBindingSkips(t *testing.T) {
 	}
 }
 
-func prepareDelegatedResumeCLI(t *testing.T) (string, *rebootFixtureBackend, string) {
+func prepareDelegatedResumeCLI(t *testing.T, policies ...launch.ResumePolicy) (string, *rebootFixtureBackend, string) {
 	project, _ := launchCLIFixture(t, "collab")
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
@@ -191,6 +191,20 @@ func prepareDelegatedResumeCLI(t *testing.T) (string, *rebootFixtureBackend, str
 	backend := &rebootFixtureBackend{inspect: launch.InspectPresent}
 	launchBackends = func() map[string]launch.Backend {
 		return map[string]launch.Backend{launch.LauncherTMux: backend, launch.LauncherGhostty: backend}
+	}
+	if len(policies) > 0 {
+		cfg, _, err := loadProjectLaunchConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Agents[0].ResumePolicy = policies[0]
+		data, err := launch.MarshalProjectConfig(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(project, setupConfigPath), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	const oldBoot = "f1421125-ef57-4914-b4e9-4bf2d1d08950"
 	generation, _ := prepareRebootSession(t, project, "collab", oldBoot)
@@ -261,6 +275,22 @@ func TestLaunchResumeAllPreviewsPreviousBootSeatRecoveryWithoutClaimingAttach(t 
 		if row.Status != "eligible" || row.Reason != "recovery_not_previewed" || backend.focused != 0 {
 			t.Fatalf("targeted=%t dry-run row = %+v, focuses = %d", targeted, row, backend.focused)
 		}
+	}
+}
+
+// Regression (cxgm.5 review): the delegated dry run previewed a fresh seat as
+// eligible even though the real one-seat recovery refuses it.
+func TestLaunchResumeAllDryRunRefusesFreshSeatRecovery(t *testing.T) {
+	_, _, _ = prepareDelegatedResumeCLI(t, launch.ResumeFresh)
+	out, _, err := captureEnvOutput(t, func() error { return runLaunchResumeAll([]string{"--all", "--dry-run", "--json"}) })
+	var report struct{ Sessions []resumeRow }
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+		t.Fatalf("fresh delegated dry-run = %s, %v", out, err)
+	}
+	row := report.Sessions[0]
+	if row.Status != "action_required" || row.Reason != launch.RebootReasonSeatRecoveryUnavailable ||
+		!strings.Contains(row.Remedy, "exit the other seats") || !strings.Contains(row.Remedy, "amq launch close --session collab") {
+		t.Fatalf("fresh delegated dry-run row = %+v", row)
 	}
 }
 

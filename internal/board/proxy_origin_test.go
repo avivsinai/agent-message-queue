@@ -32,7 +32,6 @@ func TestProxyOriginServesAndAnswersOnlyOnItsExactHost(t *testing.T) {
 		{"plain origin on proxy host", "POST", "mac.example.ts.net", "/read/actions", "http://mac.example.ts.net", 403, "authority"},
 		{"proxy origin on loopback host", "POST", host, "/read/actions", proxy, 403, "authority"},
 		{"loopback answer", "POST", host, "/read/actions", "http://" + host, 200, "receipt"},
-		{"signed answer", "POST", "mac.example.ts.net", "/read/signoff/challenge", proxy, 403, SignoffProxyReason},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, "http://"+tc.host+tc.path, strings.NewReader(answer))

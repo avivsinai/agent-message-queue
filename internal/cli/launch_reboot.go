@@ -436,6 +436,14 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 			out.state.Remedy = result.Remedy
 			return out, nil
 		}
+		for _, agent := range result.Agents {
+			if agent.ConversationDisposition != launch.DispositionResumed {
+				out.state.Status = "action_required"
+				out.state.Reason = launch.RebootReasonSeatRecoveryUnavailable
+				out.state.Remedy = launch.SeatRecoveryUnavailableRemedy(name)
+				return out, nil
+			}
+		}
 		out.state = launch.RebootState{Status: "eligible", Reason: "recovery_not_previewed", Generation: out.state.Generation}
 		return out, nil
 	}

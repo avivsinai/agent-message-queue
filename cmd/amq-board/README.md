@@ -35,7 +35,7 @@ amq-board recover                   # inspect an interrupted publication
 amq-board recover --yes             # complete a verified interrupted publication
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
-amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json]  # active and finished tasks (schema amq/board-tasks/v1)
+amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json] [--metrics-out FILE]  # active and finished tasks (schema amq/board-tasks/v1)
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
@@ -53,7 +53,19 @@ transcripts or writing source state. The JSON schema is `amq/board-tasks/v1`.
 amq-board tasks
 amq-board tasks --since 14d --limit 100 --json
 amq-board tasks --since 14d --limit 100 --json --out tasks.json
+amq-board tasks --json --out tasks.json --metrics-out board.prom
 ```
+
+Use `--metrics-out` to collect [Prometheus metrics](#export-metrics) and tasks
+from one published snapshot. Both reports share the same clock and `--since`
+window. Only tasks use the local usage history, `--limit` and `--json`.
+
+In one directory, choose names that differ by more than letter case or
+Unicode normalization. The command replaces the metrics file first, then
+writes the tasks. Each file is atomic on its own.
+If the second write fails, the command exits nonzero and the new metrics file
+remains. Collectors that need both reports together can write to an empty
+private directory and use the files only after the command succeeds.
 
 - `active` holds the board cards that are `in_progress`, `in_review`,
   `blocked`, or waiting. A delivered task that waits for its verdict or has the
@@ -191,7 +203,8 @@ per computer account, on any operating system: every board of the account, in
 every project, uses the same keys.
 
 ```bash
-amq-board passkey add [--name NAME]   # create a key in the browser
+amq-board passkey add [--name NAME]   # create a key in the browser on this computer
+amq-board passkey add --address https://my-mac.example.ts.net   # a key for the phone
 amq-board passkey list                # name, host, short fingerprint, creation time
 amq-board passkey remove NAME
 amq-board passkey status [--json]
@@ -222,7 +235,8 @@ protects against accidents and confused agents, not against a program that runs
 as you.
 
 The accepted algorithms are ES256, Ed25519 and RS256 with 2048 to 8192 bits. A
-key belongs to the page host that created it, and `localhost` is the only host.
+key signs only on the page host that created it: `localhost`, or the host of a
+private HTTPS address. `list` and `status` show the host of each key.
 A passkey in the macOS Keychain from an earlier release is not used: register
 once again. AMQ does not read or delete that item.
 
@@ -234,6 +248,16 @@ listener on a computer with IPv6, the board continues and refuses signed
 answers until you restart it: one-way cards show the reason and keep their
 terminal answer commands, and a gated permission dialog hides its signed Allow
 control and keeps a working Deny.
+
+`--address` takes the exact `--proxy-origin` address of a running board of this
+account (see [Private HTTPS proxy](#private-https-proxy)); it refuses another
+address and names the command to run. The terminal prints the one-time link and
+its QR code. The board forwards only that link, and only from its own address,
+to the waiting command; it does not store the key. The code, the time limits
+and the owner terminal are the same as on this computer. After `add` without
+`--address`, the terminal names the command for the phone when a running board
+has an address. When a page opens inside another app that has no passkeys, open
+the link in Safari or Chrome.
 
 A named option on a one-way-door question needs a passkey assertion. The
 passkey prompt is the confirmation: there is no Undo hold after it. One request
@@ -469,7 +493,19 @@ coder like the lead.
 `amq team new` resolves the repository of the path, or of the current
 folder, prints one schema-2 launch preview, and asks for Enter once before
 creation. The path is one word, before or after the flags, or `--repo`.
-`--dry-run` stops without writes and `--plan` prints the preview as JSON. An agent session may run only this plain preview: it has no
+In the owner's run, `amq team new` brings the board up to date before the
+preview. When the hub queue has no board, it asks once on a terminal: `No board
+in <hub>. If this queue had a board, stop and restore <hub>/extensions/board.
+Press Enter to make a new board.` Enter makes the board and prints `Board:
+created for <hub>`. End of input or any other answer makes nothing. Without a
+terminal on stdin and stdout, the run asks nothing and makes no board. A board
+folder on a computer with no board host identity stops every run, the previews
+too: use the board on the computer that made it, or restore `board-host-id` in
+the AMQ home.
+`--dry-run` stops without writes and `--plan` prints the preview as JSON.
+`--yes`, `--dry-run` and `--plan` never make a board: a missing board stops
+them with the `amq-board sync --init` hint, and a stale board stops the
+previews. An agent session may run only this plain preview: it has no
 trust token and names the folder and the command that the owner runs there.
 Scripted creation uses `--yes --trust sha256:<TrustToken>`.
 The token covers the versioned trust question, plan, executable, wrapper,
@@ -766,6 +802,12 @@ The Inbox is what waits on the owner, by one rule:
 2. a card under Needs you: an open bead of type `decision`, an in-progress
    bead with a human assignee, or work whose blocker needs a human;
 3. a seat whose terminal holds a prompt marker past `dialog_wait`.
+
+`amq owner list [--json]` lists the first kind from a terminal, without the
+board: the same decision facts and order, and every root or file it could not
+read. Its window is not `obligation_max_age`: it is `--max-age`, 14 d by
+default, and a request older than it is marked `older`. A dismissal on the
+board does not hide a request there.
 
 The text header, the Flow strip, the pane's `waiting_total` and the
 Requests headline all count these items. Items are listed blocking first,
@@ -2502,7 +2544,9 @@ tokenless `/loopback-proof` nonce challenge and a static help page at the bare
 and 127.0.0.1 aliases and the exact `--proxy-origin` host (see
 [Private HTTPS proxy](#private-https-proxy)). Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
-and Origin; signoff routes require localhost. The page opens on
+and Origin; signoff routes require localhost or the exact proxy address. A
+one-time `/passkey/` link is the only other tokenless route, and only while
+`amq-board passkey add --address` waits. The page opens on
 Inbox. Its HTML routes are Inbox, Teams, Rules, Health,
 and Usage. Work is the CLI flow view only. Rules contains
 standing rules and owner instructions. Usage contains
@@ -2607,10 +2651,11 @@ the stored close-request wait before the next team generation.
 
 Resume uses `amq launch --session NAME --resume-only --json` for a closed session only after
 every configured non-human seat has a ready saved launch conversation, and
-requires every returned conversation disposition to be `resumed`. An eligible
+requires every returned conversation disposition to be `resumed`, or `fresh`
+or `disabled` for a seat declared with that resume policy. An eligible
 previous-boot launch instead uses `amq launch resume --session NAME
 --if-generation GENERATION --json`. Both paths execute only for the selected
-session and never silently start fresh conversations. Stale or unavailable
+session; the board never asks for a fresh start of a seat that resumes. Stale or unavailable
 previews disable the action. A failed reboot-resume preview is a refusal even
 when its decoded row says `eligible`; a typed ineligible row supplies its
 reason. Before dispatch, a fresh preview checks the
@@ -2733,12 +2778,15 @@ reverse proxy in front of it and name its exact origin:
 
 ```sh
 amq-board serve --port 8765 --proxy-origin https://my-mac.example.ts.net
-tailscale serve --bg 8765
+tailscale serve --bg 8765                                       # second terminal
+amq-board passkey add --address https://my-mac.example.ts.net   # prints a QR code
 ```
 
-On the other device open `https://my-mac.example.ts.net/<token>/`, with the
-token from the localhost link that `amq-board serve` prints in a terminal or
-`amq-board service status` prints for the login service.
+1. Scan the code with the phone, tap **Create passkey**, and confirm with Face ID.
+2. Type the 6-digit code of the phone in the terminal.
+3. On the phone, open `https://my-mac.example.ts.net/<token>/`, with the token of the
+   localhost link from `amq-board serve` or `amq-board service status`.
+4. Tap the answer of a one-way question and confirm with Face ID.
 
 The board still listens on localhost only, and AMQ does not run or configure
 the proxy. The proxy must keep the original `Host` header. `--proxy-origin`
@@ -2747,9 +2795,9 @@ is still refused against DNS rebinding. `--port` refuses a port in use.
 
 Everyone who can reach the proxy and has the token URL has the authority of
 the page, which includes ordinary answers and owner messages. Keep the proxy
-private: do not publish it with `tailscale funnel`. Answers signed with a
-passkey are refused there and need the page opened on localhost. The token
-changes at each start, so a saved link stops working after a restart.
+private: do not publish it with `tailscale funnel`. A one-way answer there
+needs a passkey of that address. The token changes at each start, so a saved
+link stops working after a restart; the passkey stays.
 
 ### Login service
 
@@ -2874,8 +2922,10 @@ projects. A host mismatch requires recovery. Back up the whole extension and
 keep it on one host's local filesystem.
 
 Initialization is explicit. A read of a project with no board directory
-names `amq-board sync --init` in its error. An existing directory, missing initialized state,
-invalid identity, or interrupted publication requires recovery. The board never
+names `amq-board sync --init` in its error. `amq-board sync --init` makes a
+board, and the owner's run of `amq team new` makes one after a question. An
+existing directory, missing initialized state, invalid identity, or
+interrupted publication requires recovery. The board never
 allocates replacement IDs from a cache miss or automatically restores a backup.
 Restore a known complete extension only after reconciling acknowledged owner
 corrections; an older backup can lack cancellations.

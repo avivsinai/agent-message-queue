@@ -9,10 +9,6 @@ import (
 	"strings"
 )
 
-// SignoffProxyReason refuses signed answers on the proxy origin: the passkey
-// is bound to the localhost origin.
-const SignoffProxyReason = "signed answers need the page opened on localhost on the board's machine"
-
 var proxyHostname = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 // ParseProxyOrigin validates the one extra origin that a local HTTPS reverse

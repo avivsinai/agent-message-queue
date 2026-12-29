@@ -16,10 +16,12 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
@@ -37,7 +39,7 @@ const (
 	passkeyPageLimit = 2 * time.Minute
 	passkeyCodeLimit = 2 * time.Minute
 
-	passkeyUsage = `Usage: amq-board passkey add [--name <name>]
+	passkeyUsage = `Usage: amq-board passkey add [--address <https origin>] [--name <name>]
        amq-board passkey list
        amq-board passkey remove <name>
        amq-board passkey status [--json]
@@ -47,6 +49,9 @@ Manage the passkeys that sign board Allow and one-way answers. They are kept in
 add opens a one-time page that creates the key and shows a 6-digit code. Type
 the code in the terminal to register the key. add and remove require an owner
 terminal. A running board uses the change at the next signature.
+A key signs only on the host that made it: localhost, or with --address the
+private HTTPS address of a running board (amq-board serve --proxy-origin). For
+an address, add prints the link and its QR code for the phone.
 `
 )
 
@@ -69,10 +74,11 @@ func runPasskey(args []string, stdin io.Reader, stdout io.Writer) int {
 func passkeyCommand(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
 	flags := flag.NewFlagSet("amq-board passkey "+args[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	name, asJSON, operands := "", false, 0
+	name, address, asJSON, operands := "", "", false, 0
 	switch args[0] {
 	case "add":
 		flags.StringVar(&name, "name", "", "name of the new key")
+		flags.StringVar(&address, "address", "", "private https://host[:port] address of a running board that the key signs on")
 	case "status":
 		flags.BoolVar(&asJSON, "json", false, "print the status as JSON")
 	case "remove":
@@ -100,7 +106,14 @@ func passkeyCommand(ctx context.Context, args []string, stdin io.Reader, stdout 
 		if err := requireOwnerTerminal(stdin, stdout); err != nil {
 			return err
 		}
-		return addPasskey(ctx, file, name, stdin, stdout)
+		address, err := passkeyAddress(address)
+		if err != nil {
+			return err
+		}
+		// A closed or interrupted terminal withdraws the link.
+		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		defer stop()
+		return addPasskey(ctx, file, name, address, stdin, stdout)
 	case "remove":
 		if err := requireOwnerTerminal(stdin, stdout); err != nil {
 			return err
@@ -115,21 +128,24 @@ func passkeyCommand(ctx context.Context, args []string, stdin io.Reader, stdout 
 		_, err = fmt.Fprintf(stdout, "Removed passkey %q. Fingerprint: %s\n", removed.Name, removed.ShortFingerprint())
 		return err
 	case "list":
-		return listPasskeys(file, stdout)
+		keys, err := file.Keys()
+		if err == nil && len(keys) == 0 {
+			_, err = fmt.Fprintf(stdout, "No passkey is registered. Run '%s'.\n", passkeyAddCommand)
+		}
+		if err != nil {
+			return err
+		}
+		return listPasskeys(keys, stdout)
 	default:
-		return passkeyStatus(file, asJSON, runtime.GOOS == "darwin", stdout)
+		addresses, err := proxyAddresses()
+		if err != nil {
+			return err
+		}
+		return passkeyStatus(file, addresses, asJSON, runtime.GOOS == "darwin", stdout)
 	}
 }
 
-func listPasskeys(file passkey.File, stdout io.Writer) error {
-	keys, err := file.Keys()
-	if err != nil {
-		return err
-	}
-	if len(keys) == 0 {
-		_, err = fmt.Fprintln(stdout, "No passkey is registered. Run 'amq-board passkey add'.")
-		return err
-	}
+func listPasskeys(keys []passkey.Registered, stdout io.Writer) error {
 	for _, key := range keys {
 		if _, err := fmt.Fprintf(stdout, "%s  host=%s  fingerprint=%s  created=%s\n", key.Name, key.Host, key.ShortFingerprint(), key.Created.Format(time.RFC3339)); err != nil {
 			return err
@@ -138,28 +154,74 @@ func listPasskeys(file passkey.File, stdout io.Writer) error {
 	return nil
 }
 
-// passkeyStatus prints the state of the localhost keys. A damaged file is an
+// passkeyHostStatus is the state of the keys of one page host.
+type passkeyHostStatus struct {
+	Host  string   `json:"host"`
+	State string   `json:"state"`
+	Keys  []string `json:"keys"`
+}
+
+// passkeyStatus prints the state of localhost, of the private addresses of the
+// running boards and of every other host with a key. A damaged file is an
 // error with its path, and the JSON names that reason too: unlike the board
 // page, this output stays in the terminal. A keychainHost can still hold a key
 // of a release that did not have the file.
-func passkeyStatus(file passkey.File, asJSON, keychainHost bool, stdout io.Writer) error {
-	keys, err := file.HostKeys(localhostName)
-	status := passkey.StatusOf(keys, err)
-	if asJSON {
-		if err != nil {
-			status.Detail = err.Error()
-		}
-		return errors.Join(err, json.NewEncoder(stdout).Encode(status))
+func passkeyStatus(file passkey.File, addresses []string, asJSON, keychainHost bool, stdout io.Writer) error {
+	type report struct {
+		passkey.Status
+		Hosts []passkeyHostStatus `json:"hosts,omitempty"`
 	}
+	keys, err := file.Keys()
 	if err != nil {
-		return err
+		if !asJSON {
+			return err
+		}
+		status := passkey.StatusOf(nil, err)
+		status.Detail = err.Error()
+		return errors.Join(err, json.NewEncoder(stdout).Encode(report{Status: status}))
 	}
-	if len(keys) != 0 {
-		_, err = fmt.Fprintf(stdout, "Passkey: %s (%d registered for %s)\n", status.State, len(keys), localhostName)
-		return err
+	hosts, add := []string{localhostName}, map[string]string{localhostName: passkeyAddCommand}
+	for _, address := range addresses {
+		hosts = append(hosts, addressHost(address))
+		add[addressHost(address)] = passkeyAddCommand + " --address " + address
 	}
-	if _, err := fmt.Fprintf(stdout, "Passkey: %s\nRun 'amq-board passkey add'.\n", status.State); err != nil || !keychainHost {
-		return err
+	for _, key := range keys {
+		hosts = append(hosts, key.Host)
+	}
+	var status passkey.Status
+	var states []passkeyHostStatus
+	for _, host := range hosts {
+		if slices.ContainsFunc(states, func(state passkeyHostStatus) bool { return state.Host == host }) {
+			continue
+		}
+		names, own := []string{}, []passkey.Registered{}
+		for _, key := range keys {
+			if key.Host == host {
+				names, own = append(names, key.Name), append(own, key)
+			}
+		}
+		current := passkey.StatusOf(own, nil)
+		if host == localhostName {
+			status = current
+		}
+		states = append(states, passkeyHostStatus{Host: host, State: current.State, Keys: names})
+	}
+	if asJSON {
+		return json.NewEncoder(stdout).Encode(report{status, states})
+	}
+	for _, state := range states {
+		line := fmt.Sprintf("Passkey for %s: %s", state.Host, state.State)
+		if len(state.Keys) != 0 {
+			line += " (" + strings.Join(state.Keys, ", ") + ")"
+		} else {
+			line += ". Run '" + add[state.Host] + "'."
+		}
+		if _, err := fmt.Fprintln(stdout, line); err != nil {
+			return err
+		}
+	}
+	if len(states[0].Keys) != 0 || !keychainHost {
+		return nil
 	}
 	_, err = fmt.Fprintln(stdout, "A passkey that an older release kept in the macOS Keychain is not used: register once again.")
 	return err
@@ -182,8 +244,9 @@ func requireOwnerTerminal(stdin io.Reader, stdout io.Writer) error {
 
 // addPasskey runs one ceremony: the page creates a key, and the owner proves
 // with the page's code that the key is the one of this terminal's page. The
-// key is stored only after the code matches.
-func addPasskey(ctx context.Context, file passkey.File, name string, stdin io.Reader, stdout io.Writer) error {
+// key is stored only after the code matches. With an address, the running board
+// of that address shows the page to the phone.
+func addPasskey(ctx context.Context, file passkey.File, name, address string, stdin io.Reader, stdout io.Writer) error {
 	keys, err := file.Keys()
 	if err != nil {
 		return err
@@ -194,7 +257,7 @@ func addPasskey(ctx context.Context, file passkey.File, name string, stdin io.Re
 	if err := errors.Join(passkey.ValidateName(name), passkey.NameFree(keys, name)); err != nil {
 		return exitcode.UsageError("%v", err)
 	}
-	page, listeners, err := newPasskeyPage(name, keys)
+	page, listeners, err := newPasskeyPage(name, address, keys)
 	if err != nil {
 		return err
 	}
@@ -203,7 +266,22 @@ func addPasskey(ctx context.Context, file passkey.File, name string, stdin io.Re
 		go func() { _ = srv.Serve(listener) }()
 	}
 	defer shutdownPasskeyHTTPServer(srv, 5*time.Second)
-	if _, err := fmt.Fprintf(stdout, "Open %s in a browser on this computer and create the passkey %q.\n", page.url(), name); err != nil {
+	if address == "" {
+		_, err = fmt.Fprintf(stdout, "Open %s in a browser on this computer and create the passkey %q.\n", page.url(), name)
+	} else {
+		var withdraw func()
+		withdraw, err = publishPasskeyCeremony(page, listeners[0].Addr().(*net.TCPAddr).Port, page.deadline.Add(passkeyCodeLimit))
+		if err != nil {
+			return err
+		}
+		defer withdraw()
+		var code string
+		if code, err = qrText(page.url()); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(stdout, "Open %s on the phone, or scan the code, and create the passkey %q.\n%s", page.url(), name, code)
+	}
+	if err != nil {
 		return err
 	}
 	pageCtx, cancelPage := context.WithDeadline(ctx, page.deadline)
@@ -211,6 +289,9 @@ func addPasskey(ctx context.Context, file passkey.File, name string, stdin io.Re
 	select {
 	case <-page.created:
 	case <-pageCtx.Done():
+		if ctx.Err() != nil {
+			return errors.New("the command was stopped; nothing was stored")
+		}
 		return errors.New("no passkey was created in time; nothing was stored")
 	}
 	key, code := page.result()
@@ -226,14 +307,23 @@ func addPasskey(ctx context.Context, file passkey.File, name string, stdin io.Re
 	// Spaces only group the digits; every other difference ends the ceremony.
 	typed = strings.Join(strings.Fields(typed), "")
 	if subtle.ConstantTimeCompare([]byte(typed), []byte(code)) != 1 {
-		return errors.New("the code does not match the page; nothing was stored. Run 'amq-board passkey add' again")
+		return fmt.Errorf("the code does not match the page; nothing was stored. Run '%s' again", page.command())
 	}
 	registered := passkey.Register(name, key, time.Now())
 	if err := file.Add(registered); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(stdout, "Registered passkey %q for %s. Fingerprint: %s\n", name, registered.Host, registered.ShortFingerprint())
-	return err
+	if _, err := fmt.Fprintf(stdout, "Registered passkey %q for %s. Fingerprint: %s\n", name, registered.Host, registered.ShortFingerprint()); err != nil || address != "" {
+		return err
+	}
+	// The key is stored: a failed search for running boards only drops the hint.
+	addresses, _ := proxyAddresses()
+	for _, address := range addresses {
+		if _, err := fmt.Fprintf(stdout, "To sign on the phone, run: %s --address %s\n", passkeyAddCommand, address); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func freePasskeyName(keys []passkey.Registered) string {
@@ -285,9 +375,10 @@ func passkeyCode(challenge []byte, key passkey.Key) (string, error) {
 }
 
 // passkeyPage serves one registration. The first valid key is frozen and the
-// link takes no other.
+// link takes no other. The address is empty for a page on localhost.
 type passkeyPage struct {
 	name      string
+	address   string
 	exclude   []string
 	challenge []byte
 	userID    []byte
@@ -303,7 +394,7 @@ type passkeyPage struct {
 	code string
 }
 
-func newPasskeyPage(name string, keys []passkey.Registered) (*passkeyPage, []net.Listener, error) {
+func newPasskeyPage(name, address string, keys []passkey.Registered) (*passkeyPage, []net.Listener, error) {
 	random := make([]byte, 64)
 	if _, err := rand.Read(random); err != nil {
 		return nil, nil, err
@@ -316,24 +407,61 @@ func newPasskeyPage(name string, keys []passkey.Registered) (*passkeyPage, []net
 	if err != nil {
 		return nil, nil, err
 	}
-	listeners, host, err := listenPasskeyPage()
+	var listeners []net.Listener
+	host := strings.TrimPrefix(address, "https://")
+	if address == "" {
+		listeners, host, err = listenPasskeyPage()
+	} else {
+		// Only the board connects here, and it uses this address.
+		var listener net.Listener
+		listener, err = listenServe(0)
+		listeners = []net.Listener{listener}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	// A fresh user handle keeps an older key of the password manager.
-	page := &passkeyPage{name: name, exclude: []string{}, challenge: random[:32], userID: random[32:], host: host, token: token, nonce: nonce,
+	page := &passkeyPage{name: name, address: address, exclude: []string{}, challenge: random[:32], userID: random[32:], host: host, token: token, nonce: nonce,
 		deadline: time.Now().Add(passkeyPageLimit), now: time.Now, created: make(chan struct{})}
 	for _, key := range keys {
-		if key.Host == localhostName {
+		if key.Host == page.rpID() {
 			page.exclude = append(page.exclude, key.CredentialID)
 		}
 	}
 	return page, listeners, nil
 }
 
-func (p *passkeyPage) origin() string { return "http://" + p.host }
+func (p *passkeyPage) origin() string {
+	if p.address != "" {
+		return p.address
+	}
+	return "http://" + p.host
+}
 
-func (p *passkeyPage) url() string { return p.origin() + "/" + p.token + "/" }
+// rpID is the page host that the key belongs to.
+func (p *passkeyPage) rpID() string {
+	if p.address != "" {
+		return addressHost(p.address)
+	}
+	return localhostName
+}
+
+// path is the one path of the ceremony, for GET and POST.
+func (p *passkeyPage) path() string {
+	if p.address != "" {
+		return passkeyAddressPath + p.token
+	}
+	return "/" + p.token + "/"
+}
+
+func (p *passkeyPage) url() string { return p.origin() + p.path() }
+
+func (p *passkeyPage) command() string {
+	if p.address != "" {
+		return passkeyAddCommand + " --address " + p.address
+	}
+	return passkeyAddCommand
+}
 
 func (p *passkeyPage) result() (passkey.Key, string) {
 	p.mu.Lock()
@@ -381,8 +509,8 @@ func (p *passkeyPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header.Set("Cache-Control", "no-store")
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Referrer-Policy", "no-referrer")
-	page := r.Method == http.MethodGet && r.URL.Path == "/"+p.token+"/"
-	if page && loopbackLiteral(p.host, r.Host) {
+	page := r.Method == http.MethodGet && r.URL.Path == p.path()
+	if page && p.address == "" && loopbackLiteral(p.host, r.Host) {
 		// The key works only on the host name that the page has.
 		http.Redirect(w, r, p.url(), http.StatusFound)
 		return
@@ -392,13 +520,13 @@ func (p *passkeyPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "wrong host", http.StatusForbidden)
 	case page:
 		if _, code := p.result(); code != "" {
-			http.Error(w, "This link was used. Run 'amq-board passkey add' again for a new one.", http.StatusGone)
+			http.Error(w, "This link was used. Run '"+p.command()+"' again for a new one.", http.StatusGone)
 			return
 		}
 		header.Set("Content-Type", "text/html; charset=utf-8")
 		header.Set("Content-Security-Policy", fmt.Sprintf("default-src 'none'; script-src 'nonce-%s'; style-src 'nonce-%s'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'", p.nonce, p.nonce))
 		_, _ = io.WriteString(w, p.html())
-	case r.Method == http.MethodPost && r.URL.Path == "/"+p.token+"/done":
+	case r.Method == http.MethodPost && r.URL.Path == p.path():
 		p.finish(w, r)
 	default:
 		http.NotFound(w, r)
@@ -437,7 +565,7 @@ func (p *passkeyPage) finish(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the time limit of this link is over", http.StatusForbidden)
 		return
 	}
-	key, err := passkey.VerifyRegistration(p.challenge, localhostName, p.origin(), wire.ClientData, wire.Attestation)
+	key, err := passkey.VerifyRegistration(p.challenge, p.rpID(), p.origin(), wire.ClientData, wire.Attestation)
 	if err != nil {
 		http.Error(w, "the passkey was refused: "+err.Error(), http.StatusForbidden)
 		return
@@ -455,7 +583,7 @@ func (p *passkeyPage) finish(w http.ResponseWriter, r *http.Request) {
 
 const passkeyPageHTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>AMQ Board passkey</title>
 <style nonce="NONCE">body{font:1rem/1.5 system-ui,sans-serif;max-width:36rem;margin:3rem auto;padding:0 1rem}button{font:inherit;padding:.5rem 1rem}#code{font:600 2.5rem/1.2 ui-monospace,monospace;letter-spacing:.15em;margin:.5rem 0}</style></head>
-<body><main><h1>Create the board passkey</h1><p>The passkey signs one-way answers on the AMQ boards of this computer.</p>
+<body><main><h1>Create the board passkey</h1><p>The passkey signs one-way answers on the AMQ board.</p>
 <button id="create">Create passkey</button><p id="status" role="status"></p><p id="code"></p></main>
 <script nonce="NONCE">
 const config = CONFIG;
@@ -476,11 +604,12 @@ button.onclick = async () => {
       attestation: "none", timeout: 120000}});
   } catch (error) {
     button.disabled = false;
-    report.textContent = error.name === "InvalidStateError" ? "This device already has a registered passkey. Use another device or security key." : "Not created: " + error.message;
+    report.textContent = error.name === "InvalidStateError" ? "This device already has a registered passkey. Use another device or security key." :
+      "Not created: " + error.message + " If the page is open inside another app, open the link in Safari or Chrome.";
     return;
   }
   try {
-    const response = await fetch("done", {method: "POST", body: JSON.stringify({client_data_json: base64(created.response.clientDataJSON), attestation_object: base64(created.response.attestationObject)})});
+    const response = await fetch(location.pathname, {method: "POST", body: JSON.stringify({client_data_json: base64(created.response.clientDataJSON), attestation_object: base64(created.response.attestationObject)})});
     if (!response.ok) { button.disabled = false; report.textContent = "Not registered: " + await response.text(); return; }
     const result = await response.json();
     button.hidden = true;
@@ -500,7 +629,7 @@ func (p *passkeyPage) html() string {
 		}
 	}
 	// JSON escapes <, > and &, so the values cannot end the script.
-	config, _ := json.Marshal(map[string]any{"challenge": p.challenge, "user": p.userID, "host": localhostName, "name": p.name,
+	config, _ := json.Marshal(map[string]any{"challenge": p.challenge, "user": p.userID, "host": p.rpID(), "name": p.name,
 		"exclude": exclude, "algorithms": []int{passkey.AlgES256, passkey.AlgEdDSA, passkey.AlgRS256}})
 	return strings.NewReplacer("NONCE", p.nonce, "CONFIG", string(config)).Replace(passkeyPageHTML)
 }

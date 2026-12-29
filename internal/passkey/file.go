@@ -303,6 +303,9 @@ func Fingerprint(key Key) (string, error) {
 type Status struct {
 	State  string `json:"state"`
 	Detail string `json:"detail,omitempty"`
+	// Proxy is the state for the private HTTPS address of the board, and
+	// empty when the board has none.
+	Proxy string `json:"proxy,omitempty"`
 }
 
 // StatusOf maps the read result of the keys of one host to its state. The board

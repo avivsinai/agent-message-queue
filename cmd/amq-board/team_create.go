@@ -1008,7 +1008,6 @@ type teamSetupPreviewResult struct {
 	RecoverExitedSeats bool     `json:"recover_exited_seats"`
 	LauncherPreference []string `json:"launcher_preference"`
 	AvailableLaunchers []string `json:"available_launchers"`
-	Explanations       []string `json:"explanations,omitempty"`
 	Changes            []struct{ Path, Action string }
 }
 

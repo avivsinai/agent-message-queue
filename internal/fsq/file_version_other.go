@@ -18,6 +18,11 @@ func StatVersion(string, time.Time) (FileVersion, bool, error) {
 	return FileVersion{}, false, nil
 }
 
+// VersionAt is never stable on this platform, like LstatVersion.
+func VersionAt(int, string, time.Time) (FileVersion, bool, error) {
+	return FileVersion{}, false, nil
+}
+
 // OpenVersion is never stable on this platform, like LstatVersion.
 func OpenVersion(*os.File, time.Time) (FileVersion, bool, error) {
 	return FileVersion{}, false, nil

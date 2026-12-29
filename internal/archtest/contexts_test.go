@@ -102,7 +102,7 @@ var boundedContexts = []boundedContext{
 	{
 		name:      "Owner instructions",
 		programs:  `internal/cli`,
-		published: `internal/displayid internal/instruction internal/ownerproof internal/picture`,
+		published: `internal/displayid internal/instruction internal/ownerask internal/ownerproof internal/picture`,
 	},
 	{
 		name:      "Usage",

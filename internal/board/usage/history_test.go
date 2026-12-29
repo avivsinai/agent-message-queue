@@ -118,8 +118,55 @@ func TestHistoryMergePricesEachResponse(t *testing.T) {
 	}
 }
 
+// Regression for the 0lzh review: response filtering must retain row-level
+// Claude attribution and resolve duplicates before selecting a session.
+func TestHistoryMergeResponsesPreservesGlobalAttribution(t *testing.T) {
+	at := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano()
+	for _, test := range []struct {
+		name    string
+		records []edge.HistoryRecord
+		ref     SessionRef
+		want    int
+	}{
+		{name: "row session differs from file header", ref: SessionRef{Harness: "claude", ID: "file-id"}, want: 1, records: []edge.HistoryRecord{
+			func() edge.HistoryRecord {
+				record := mergeRecord("/work/file-id.jsonl", "claude", "from-header", "claude-sonnet-4-6", 41, at, 20)
+				record.Strings[0] = "file-id"
+				return record
+			}(),
+		}},
+		{name: "newer duplicate outside selected session", ref: SessionRef{Harness: "claude", ID: "session-a"}, want: 0, records: []edge.HistoryRecord{
+			mergeRecord("/work/a.jsonl", "claude", "session-a", "claude-sonnet-4-6", 42, at, 20),
+			mergeRecord("/work/b.jsonl", "claude", "session-b", "claude-sonnet-4-6", 42, at+1, 30),
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := historyTestStore(t)
+			files := map[string]usagecache.HistoryFile{}
+			for _, record := range test.records {
+				if err := store.SaveRecord(record); err != nil {
+					t.Fatal(err)
+				}
+				files[record.Path] = record.File
+			}
+			if err := store.SaveIndex(usagecache.HistoryIndex{Revision: 1, Files: files}); err != nil {
+				t.Fatal(err)
+			}
+			merged, err := NewHistoryMerger(store).MergeResponsesReadOnly(shipped, HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{test.ref: {{}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(merged.Responses[test.ref]); got != test.want {
+				t.Fatalf("selected responses = %d, want %d: %#v", got, test.want, merged.Responses)
+			}
+		})
+	}
+}
+
+// Regression for agent-message-queue-0lzh: compact global deduplication avoids
+// second-pass loads, one merge shares one record root, and cache hits load none.
 func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
-	store := historyTestStore(t)
+	store := &historyCountingStore{HistoryPersistence: historyTestStore(t), stableVersion: true}
 	at := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano()
 	a := mergeRecord("/work/a.jsonl", "claude", "session-a", "claude-sonnet-4-6", 42, at, 20)
 	b := mergeRecord("/work/b.jsonl", "claude", "session-b", "claude-sonnet-4-6", 43, at, 20)
@@ -128,7 +175,8 @@ func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
 		row.Hash, row.At = uint64(44+i), at+offset
 		a.Rows = append(a.Rows, row)
 	}
-	records := []edge.HistoryRecord{a, b}
+	duplicate := mergeRecord("/work/b-copy.jsonl", "claude", "session-copy", "claude-sonnet-4-6", 100, at+1, 30)
+	records := []edge.HistoryRecord{a, b, duplicate}
 	for i := 0; i < 20; i++ {
 		suffix := string(rune('a' + i))
 		records = append(records, mergeRecord("/work/extra-"+suffix+".jsonl", "claude", "session-extra-"+suffix, "claude-sonnet-4-6", uint64(100+i), at, 20))
@@ -140,6 +188,10 @@ func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
 		}
 		files[record.Path] = record.File
 	}
+	// A stale missing marker must not hide a repaired record from either pass.
+	repaired := files[a.Path]
+	repaired.Missing = true
+	files[a.Path] = repaired
 	index := usagecache.HistoryIndex{Revision: 1, Files: files}
 	if err := store.SaveIndex(index); err != nil {
 		t.Fatal(err)
@@ -155,6 +207,12 @@ func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
 	if len(first.Responses) != 1 || len(first.Responses[refA]) != 1 || first.Buckets != nil {
 		t.Fatalf("filtered responses = %#v, buckets = %d", first.Responses, len(first.Buckets))
 	}
+	if first.Stats.Rows != 24 {
+		t.Fatalf("compact global dedup rows = %d, want 24", first.Stats.Rows)
+	}
+	if store.loads != 23 || store.roots != 1 {
+		t.Fatalf("filtered response merge loads=%d roots=%d, want one full pass under one root", store.loads, store.roots)
+	}
 	data, err := json.Marshal(first)
 	if err != nil || strings.Contains(string(data), "Responses") {
 		t.Fatalf("exact responses entered merge JSON: %s, %v", data, err)
@@ -166,18 +224,30 @@ func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
 	if second.Stats.CacheHit || len(second.Responses) != 1 || len(second.Responses[refB]) != 1 || second.Buckets != nil {
 		t.Fatalf("changed filter reused the wrong response cache: %#v", second)
 	}
+	if store.loads != 46 || store.roots != 2 {
+		t.Fatalf("changed response filter loads=%d roots=%d, want 46 loads under two roots", store.loads, store.roots)
+	}
 	cached, err := merger.MergeResponsesReadOnly(shipped, HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{refB: window}})
 	if err != nil || !cached.Stats.CacheHit || len(cached.Responses[refB]) != 1 || cached.Buckets != nil {
 		t.Fatalf("same filter did not reuse its own cache: %#v, %v", cached, err)
+	}
+	if store.loads != 46 || store.roots != 3 {
+		t.Fatalf("cached response filter loads=%d roots=%d, want no new loads and one root", store.loads, store.roots)
 	}
 	emptyFilter := HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{}}
 	empty, err := merger.MergeResponsesReadOnly(shipped, emptyFilter)
 	if err != nil || empty.Stats.CacheHit || len(empty.Responses) != 0 || empty.Buckets != nil {
 		t.Fatalf("empty response merge = %#v, %v", empty, err)
 	}
+	if store.loads != 69 || store.roots != 4 {
+		t.Fatalf("empty response filter loads=%d roots=%d, want 69 loads under four roots", store.loads, store.roots)
+	}
 	cachedEmpty, err := merger.MergeResponsesReadOnly(shipped, emptyFilter)
 	if err != nil || !cachedEmpty.Stats.CacheHit || len(cachedEmpty.Responses) != 0 || cachedEmpty.Buckets != nil {
 		t.Fatalf("empty response cache = %#v, %v", cachedEmpty, err)
+	}
+	if store.loads != 69 || store.roots != 5 {
+		t.Fatalf("cached empty filter loads=%d roots=%d, want no new loads and one root", store.loads, store.roots)
 	}
 	full, err := merger.Merge(shipped)
 	if err != nil {
