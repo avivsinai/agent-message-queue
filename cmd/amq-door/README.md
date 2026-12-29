@@ -76,11 +76,17 @@ and type the login code on the page that opens. A client that cannot log in
 with a browser sends the fixed token as `Authorization: Bearer TOKEN`. The
 door shows each secret once and stores only a hash.
 
-On a server that is already paired with other computers, `add` does not open
-the new mailbox to the paired computers. Their mail waits with `reason=acl`
-until you run `amq-bridge link setup` again for each paired computer. The
-recipients that you enter replace the saved list, so enter all of them, old and
-new.
+On a paired server, `add` prints a command for each paired computer it
+can identify. Only run the commands for computers that should be able to
+write to the new mailbox. For example, to let `west` write to `writer`,
+run this in your own terminal on the server, outside an agent session.
+
+```sh
+amq-bridge link allow --root "$HOME/q" --peer west writer
+```
+
+`add` leaves access unchanged. `link allow` keeps existing recipients.
+Mail waiting with `reason=acl` arrives on the next successful retry.
 
 `remove` ends the login code, the tokens and the webhook before it returns.
 The mail stays. A later `add` of the same name gives a new login to the same

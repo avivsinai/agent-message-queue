@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,10 +26,12 @@ const (
 )
 
 const linkUsage = `amq-bridge link setup
+amq-bridge link allow --root ROOT --peer HOST HANDLE...
 amq-bridge link add --root ROOT --peer HOST --transport-id ID --project PROJECT
 amq-bridge link remove --root ROOT --peer HOST
 
-Use setup to pair both computers. Use add or remove to change the mail and
+Use setup to pair both computers. Use allow in your own terminal to add
+local recipients. Use add or remove to change the mail and
 agent lookup services for an existing pairing. HOST is the paired bridge
 host name. ID is the other computer's verified transport ID.`
 
@@ -39,10 +43,10 @@ func runLink(args []string) error {
 	switch args[0] {
 	case "setup":
 		return runLinkSetup(args[1:])
-	case "add", "remove":
+	case "add", "remove", "allow":
 		return editLink(args[0], args[1:])
 	default:
-		return usageError("link needs setup, add or remove")
+		return usageError("link needs setup, allow, add or remove")
 	}
 }
 
@@ -58,6 +62,20 @@ func editLink(action string, args []string) error {
 	}
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if action == "allow" {
+		if *root == "" || *peer == "" || flags.NArg() == 0 {
+			return usageError("usage: amq-bridge link allow --root ROOT --peer HOST HANDLE...")
+		}
+		if err := linkOwnerTerminal(action); err != nil {
+			return err
+		}
+		recipients, err := allowLinkRecipients(*root, *peer, flags.Args())
+		if err != nil {
+			return err
+		}
+		fmt.Printf("peer=%s allow_in=%s\n", *peer, recipients)
+		return nil
 	}
 	if flags.NArg() != 0 || *peer == "" || *root == "" {
 		return usageError("link %s needs --root and --peer and no extra arguments", action)
@@ -99,6 +117,72 @@ func editLink(action string, args []string) error {
 	fmt.Printf("linked peer=%s project=%s services=mail,who; agent list covers %s\n", host, project, scope)
 	fmt.Printf("run amq-link up if it is not running yet. In a separate terminal run amq-bridge up --link --root %s\n", shellQuoteDialArg(local.Path))
 	return nil
+}
+
+func allowLinkRecipients(path, name string, handles []string) (string, error) {
+	root, err := link.Resolve(path)
+	if err != nil {
+		return "", err
+	}
+	host, err := xferv3.ParseHost(name)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), link.Opening)
+	defer cancel()
+	lease, err := zapgate.AcquireWriterLeaseContext(ctx, root.Path)
+	if err != nil {
+		return "", err
+	}
+	defer lease.Release()
+	var recipients string
+	err = xferv3.WithPairingContext(ctx, root.Path, host, func(pair xferv3.Pairing) error {
+		if err := root.VerifyRoot(); err != nil {
+			return err
+		}
+		local := setupState{root: root}
+		if err := local.listAgents(); err != nil {
+			return err
+		}
+		if err := local.validateRecipients(handles); err != nil {
+			return err
+		}
+		allowed := pair.AllowIn
+		for _, name := range handles {
+			handle, err := xferv3.ParseHandle(name)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(allowed, handle) {
+				allowed = append(allowed, handle)
+			}
+		}
+		recipients = recipientNames(allowed)
+		if len(allowed) == len(pair.AllowIn) {
+			return nil
+		}
+		peer, err := xferv3.NewPeer(host, allowed, pair.X25519)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return xferv3.StorePeer(root.Path, peer)
+	})
+	// A half pairing can wrap ErrNoPeer. Preserve its repair instructions.
+	var half *xferv3.HalfPairingError
+	if errors.Is(err, xferv3.ErrNoPeer) && !errors.As(err, &half) {
+		hosts, err := xferv3.PairedHosts(ctx, root.Path)
+		if err != nil {
+			return "", err
+		}
+		if len(hosts) == 0 {
+			return "", fmt.Errorf("unknown host %q; no paired hosts", name)
+		}
+		return "", fmt.Errorf("unknown host %q; paired hosts: %s", name, strings.Join(hosts, ", "))
+	}
+	return recipients, err
 }
 
 func openProvider(root string) (*link.Provider, error) {

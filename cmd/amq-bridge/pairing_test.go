@@ -13,10 +13,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/zapwire"
 )
@@ -104,16 +106,7 @@ func TestOnePairingServesTheMailExchangeAndAmqZap(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	left, right := net.Pipe()
-	listened := make(chan error, 1)
-	go func() { listened <- syncStdio(box, "mac", false, right, right) }()
-	if err := syncStdio(mac, "box", true, left, left); err != nil {
-		t.Fatalf("mail exchange: %v", err)
-	}
-	_ = left.Close()
-	if err := <-listened; err != nil {
-		t.Fatalf("mail exchange, other host: %v", err)
-	}
+	exchangeTestMail(t, mac, box)
 	if err := acceptZap(t, mac, "box", box); err != nil {
 		t.Fatalf("amq-zap: %v", err)
 	}
@@ -164,4 +157,57 @@ func TestHalfPairingIsRefusedWithARepairThatWorks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func exchangeTestMail(t *testing.T, mac, box string) {
+	t.Helper()
+	left, right := net.Pipe()
+	listened := make(chan error, 1)
+	go func() { listened <- syncStdio(box, "mac", false, right, right) }()
+	if err := syncStdio(mac, "box", true, left, left); err != nil {
+		t.Fatalf("mail exchange: %v", err)
+	}
+	_ = left.Close()
+	if err := <-listened; err != nil {
+		t.Fatalf("mail exchange, other host: %v", err)
+	}
+}
+
+func TestLinkAllowDeliversWaitingMail(t *testing.T) {
+	mac, box, _ := pairedTestRoots(t)
+	if err := fsq.EnsureAgentDirs(box, "writer"); err != nil {
+		t.Fatal(err)
+	}
+	// Review of aqpf: an incomplete pairing hid every healthy peer.
+	storeTestPeer(t, box, "broken", testHostKey("broken", "1"))
+	if _, err := allowLinkRecipients(box, "unknown", []string{"writer"}); err == nil || !strings.Contains(err.Error(), "paired hosts: mac") {
+		t.Fatalf("unknown host: %v", err)
+	}
+	dest, err := xferv3.ParseDest("box/writer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := bridge.EnqueueConfig{Root: mac, SourceHost: "mac", SourceHandle: "codex"}
+	if err := putPinned(cfg, dest, testPutMessage(t, "waiting", "codex", dest.Alias())); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		exchangeTestMail(t, mac, box)
+		status, err := xferv3.CollectStatus(mac)
+		if err != nil || len(status.Owed) != 1 || status.Owed[0].Reason != xferv3.ReasonACL {
+			t.Fatalf("mail should wait for access: %+v, %v", status.Owed, err)
+		}
+		for range 2 {
+			got, err := allowLinkRecipients(box, "mac", []string{"writer"})
+			if err != nil || got != "codex,writer" {
+				t.Fatalf("allow: %q, %v", got, err)
+			}
+		}
+		time.Sleep(time.Until(status.Owed[0].Next))
+		exchangeTestMail(t, mac, box)
+		files, err := os.ReadDir(fsq.AgentInboxNew(box, "writer"))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("mail after retry: %v, %v", files, err)
+		}
+	})
 }

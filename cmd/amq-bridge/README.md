@@ -106,6 +106,28 @@ with your queue path.
 
 For manual administration see the [manual link reference](#manual-link-reference).
 
+### Let a paired computer write to another mailbox
+
+On the receiving computer, run this command in your own terminal outside
+an agent session, with no redirection. Use the public name of the sending
+computer from pairing. For example, to let `west` write to two existing
+mailboxes on this queue, run
+
+```sh
+amq-bridge link allow --root "$HOME/q" --peer west writer reviewer
+```
+
+The command adds the named recipients and prints the complete list for
+`west`. It keeps all previous recipients. Repeating it makes no further
+change. The queue defaults to `AM_ROOT` when set. Each name must be a local
+agent with a complete mailbox in that queue. An unknown peer name lists
+the paired hosts.
+
+The change is local. It needs no new keys, network connection or restart.
+The courier delivers mail waiting with `reason=acl` on its next successful
+retry. To remove recipients, run `amq-bridge link setup` again and enter
+the complete list to keep.
+
 ## Identity initialization
 
 Initialize one Ed25519 bridge identity for each host before applying or

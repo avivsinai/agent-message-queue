@@ -21,6 +21,9 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/avivsinai/agent-message-queue/internal/bridge"
+	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 )
 
 // inProcess answers the requests of an MCP client without a network.
@@ -436,5 +439,34 @@ func TestUnstoredResultIsNotASafeRepeat(t *testing.T) {
 				t.Fatalf("closed = %t, commands %v", closed, ran)
 			}
 		})
+	}
+}
+
+func TestDoorLinkAllowHint(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "owner's queue")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	host, err := xferv3.ParseHost("west")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := bridge.GenerateHostKey("1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.WriteTrusted(root, "west", key.Public(), "1"); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := xferv3.NewPeer(host, nil, [32]byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := xferv3.StorePeer(root, peer); err != nil {
+		t.Fatal(err)
+	}
+	want := "To let west write to writer, run in your own terminal: amq-bridge link allow --root '" + filepath.Dir(root) + string(os.PathSeparator) + `owner'\''s queue' --peer west writer` + "\n"
+	if got := linkAllowHints(t.Context(), root, "writer"); got != want {
+		t.Fatalf("hint = %q, want %q", got, want)
 	}
 }

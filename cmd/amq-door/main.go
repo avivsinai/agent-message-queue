@@ -14,10 +14,13 @@ import (
 	"os/signal"
 	"runtime"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -163,8 +166,25 @@ func runAdd(ctx context.Context, stdout io.Writer, name, webhook string, token b
 	if err != nil {
 		return err
 	}
-	_, err = io.WriteString(stdout, shown)
+	_, err = io.WriteString(stdout, shown+linkAllowHints(ctx, cfg.Root, name))
 	return err
+}
+
+func linkAllowHints(ctx context.Context, root, name string) string {
+	if _, err := xferv3.ParseHandle(name); err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	hosts, err := xferv3.PairedHosts(ctx, root)
+	if err != nil {
+		return ""
+	}
+	var hints strings.Builder
+	for _, host := range hosts {
+		fmt.Fprintf(&hints, "To let %s write to %s, run in your own terminal: amq-bridge link allow --root %s --peer %s %s\n", host, name, hookfile.ShellQuote(root), host, name)
+	}
+	return hints.String()
 }
 
 // add makes the mailbox and its login, and returns the text for the operator.
