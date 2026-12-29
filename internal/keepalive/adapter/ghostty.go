@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
-	"strconv"
 	"strings"
 )
 
@@ -57,18 +56,14 @@ func (g Ghostty) Discover(ctx context.Context) (string, error) {
 	if err := requireDarwin(); err != nil {
 		return "", err
 	}
-	running, err := g.running(ctx)
-	if err != nil {
-		return "", err
-	}
-	if !running {
-		return "", errors.New("discover Ghostty terminal: Ghostty is not running")
-	}
-	out, err := g.runner().Run(ctx, "osascript", "-e", ghosttyDiscoverScript)
+	out, err := g.runner().Run(ctx, "osascript", "-l", "JavaScript", "-e", ghosttyReadScript, "discover")
 	if err != nil {
 		return "", fmt.Errorf("discover Ghostty terminal: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	id := strings.TrimSpace(string(out))
+	if id == "false" {
+		return "", errors.New("discover Ghostty terminal: Ghostty is not running")
+	}
 	if id == "" {
 		return "", errors.New("discover Ghostty terminal: empty terminal id")
 	}
@@ -83,45 +78,18 @@ func (g Ghostty) Probe(ctx context.Context, target string) error {
 	if err != nil {
 		return err
 	}
-	running, err := g.running(ctx)
-	if err != nil {
-		return err
-	}
-	if !running {
-		return fmt.Errorf("%w: Ghostty is not running", ErrTargetNotFound)
-	}
-	out, err := g.runner().Run(ctx, "osascript", "-e", ghosttyProbeScript, id)
+	out, err := g.runner().Run(ctx, "osascript", "-l", "JavaScript", "-e", ghosttyReadScript, "probe", id)
 	if err != nil {
 		if strings.Contains(string(out), "no Ghostty terminal with id:") {
 			return fmt.Errorf("%w: probe Ghostty target %q: %v: %s", ErrTargetNotFound, target, err, strings.TrimSpace(string(out)))
 		}
 		return fmt.Errorf("probe Ghostty target %q: %w: %s", target, err, strings.TrimSpace(string(out)))
 	}
+	if strings.TrimSpace(string(out)) == "false" {
+		return fmt.Errorf("%w: Ghostty is not running", ErrTargetNotFound)
+	}
 	return nil
 }
-
-// running reads the process list instead of addressing Ghostty by name:
-// AppleScript by name starts a stopped app. A read failure stays unknown so a
-// caller cannot classify the saved target as detached.
-func (g Ghostty) running(ctx context.Context) (bool, error) {
-	out, err := g.runner().Run(ctx, "osascript", "-l", "JavaScript", "-e", ghosttyRunningScript)
-	if err != nil {
-		return false, fmt.Errorf("check Ghostty process: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	running, err := strconv.ParseBool(strings.TrimSpace(string(out)))
-	if err != nil {
-		return false, fmt.Errorf("check Ghostty process: parse %q: %w", strings.TrimSpace(string(out)), err)
-	}
-	return running, nil
-}
-
-const ghosttyRunningScript = `
-ObjC.import('AppKit');
-function run() {
-  const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.mitchellh.ghostty');
-  return String(Number(apps.count) > 0);
-}
-`
 
 func (g Ghostty) Inject(ctx context.Context, target string, payload string) error {
 	if err := requireDarwin(); err != nil {
@@ -177,24 +145,96 @@ func sanitizePayloadForSubmit(payload string) string {
 	return strings.TrimRight(payload, "\r\n")
 }
 
-const ghosttyDiscoverScript = `
-tell application "Ghostty"
-	if (count of terminals) is 0 then error "Ghostty has no terminals"
-	return id of focused terminal of selected tab of front window
-end tell
-`
-
-const ghosttyProbeScript = `
-on run argv
-	set targetID to item 1 of argv
-	tell application "Ghostty"
-		set matches to terminals whose id is targetID
-		set matchCount to count of matches
-		if matchCount is 1 then return "ok"
-		if matchCount is 0 then error "no Ghostty terminal with id: " & targetID
-		error "ambiguous Ghostty terminal id: " & targetID
-	end tell
-end run
+// ghosttyReadScript addresses Apple events to one verified running process.
+// AppleScript by name can start Ghostty after a separate process-list check if
+// the app quits between the check and dispatch. The generation check also
+// rejects a response from a replacement process that reused the same PID.
+const ghosttyReadScript = `
+ObjC.import('AppKit');
+function four(code) {
+  return Array.from(code).reduce((value, ch) => value * 256 + ch.charCodeAt(0), 0);
+}
+function specifier(want, form, selected, parent) {
+  const desc = $.NSAppleEventDescriptor;
+  const spec = desc.recordDescriptor;
+  spec.setDescriptorForKeyword(desc.descriptorWithTypeCode(four(want)), four('want'));
+  spec.setDescriptorForKeyword(desc.descriptorWithEnumCode(four(form)), four('form'));
+  spec.setDescriptorForKeyword(selected, four('seld'));
+  spec.setDescriptorForKeyword(parent, four('from'));
+  return spec.coerceToDescriptorType(four('obj '));
+}
+function property(code, parent) {
+  return specifier('prop', 'prop', $.NSAppleEventDescriptor.descriptorWithTypeCode(four(code)), parent);
+}
+function index(want, value, parent) {
+  return specifier(want, 'indx', $.NSAppleEventDescriptor.descriptorWithInt32(value), parent);
+}
+function identity() {
+  const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.mitchellh.ghostty');
+  if (Number(apps.count) === 0) return null;
+  if (Number(apps.count) !== 1) throw Error('Ghostty process is ambiguous');
+  const app = apps.objectAtIndex(0);
+  const pid = Number(app.processIdentifier);
+  const started = Number(app.launchDate.timeIntervalSince1970);
+  if (!(pid > 0 && started > 0)) throw Error('Ghostty process generation unavailable');
+  return {pid: pid, started: started};
+}
+function requireSameIdentity(before) {
+  const after = identity();
+  if (!after || after.pid !== before.pid || after.started !== before.started)
+    throw Error('Ghostty process generation changed');
+}
+function read(target, spec, operation) {
+  const desc = $.NSAppleEventDescriptor;
+  const event = desc.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
+    four('core'), four(operation || 'getd'), target, -1, 0);
+  if (operation === 'cnte') {
+    event.setParamDescriptorForKeyword(desc.descriptorWithTypeCode(four(spec)), four('kocl'));
+    event.setParamDescriptorForKeyword(desc.nullDescriptor, four('----'));
+  } else {
+    event.setParamDescriptorForKeyword(spec, four('----'));
+  }
+  const error = Ref();
+  const reply = event.sendEventWithOptionsTimeoutError(3, 4, error);
+  if (!reply || reply.isNil()) throw Error('Ghostty read failed');
+  const errn = reply.paramDescriptorForKeyword(four('errn'));
+  if (errn && !errn.isNil() && Number(errn.int32Value) !== 0)
+    throw Error('Ghostty read failed with Apple event error ' + Number(errn.int32Value));
+  const value = reply.paramDescriptorForKeyword(four('----'));
+  if (!value || value.isNil()) throw Error('Ghostty read returned no value');
+  return value;
+}
+function run(argv) {
+  const before = identity();
+  if (!before) return 'false';
+  const desc = $.NSAppleEventDescriptor;
+  const target = desc.descriptorWithProcessIdentifier(before.pid);
+  if (argv[0] === 'discover') {
+    const root = desc.nullDescriptor;
+    const window = property('GFWn', root);
+    const tab = property('GWsT', window);
+    const terminal = property('GTfT', tab);
+    const value = read(target, property('ID  ', terminal));
+    requireSameIdentity(before);
+    return ObjC.unwrap(value.stringValue);
+  }
+  if (argv[0] === 'probe') {
+    const countValue = read(target, 'Gtrm', 'cnte');
+    const wanted = String(argv[1]).toUpperCase();
+    let matches = 0;
+    const count = Number(countValue.int32Value);
+    for (let i = 1; i <= count; i++) {
+      const terminal = index('Gtrm', i, desc.nullDescriptor);
+      const value = read(target, property('ID  ', terminal));
+      if (ObjC.unwrap(value.stringValue).toUpperCase() === wanted) matches++;
+    }
+    requireSameIdentity(before);
+    if (matches === 1) return 'ok';
+    if (matches === 0) throw Error('no Ghostty terminal with id: ' + wanted);
+    throw Error('ambiguous Ghostty terminal id: ' + wanted);
+  }
+  throw Error('unknown Ghostty read operation');
+}
 `
 
 const ghosttyInjectTextScript = `

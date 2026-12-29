@@ -35,10 +35,7 @@ func (f *fakeCommandRunner) Run(ctx context.Context, name string, args ...string
 
 func TestGhosttyDiscoverReturnsTerminalTarget(t *testing.T) {
 	skipNonDarwin(t)
-	runner := &fakeCommandRunner{results: []fakeCommandResult{
-		{output: []byte("true\n")},
-		{output: []byte("BEDE3893-CE56-4309-8AEC-3D930F11225D\n")},
-	}}
+	runner := &fakeCommandRunner{output: []byte("BEDE3893-CE56-4309-8AEC-3D930F11225D\n")}
 	target, err := (Ghostty{Runner: runner}).Discover(context.Background())
 	if err != nil {
 		t.Fatalf("Discover() error = %v", err)
@@ -46,33 +43,30 @@ func TestGhosttyDiscoverReturnsTerminalTarget(t *testing.T) {
 	if target != "ghostty:terminal:BEDE3893-CE56-4309-8AEC-3D930F11225D" {
 		t.Fatalf("target = %q, want terminal id target", target)
 	}
-	if len(runner.calls) != 2 || runner.calls[1].name != "osascript" {
-		t.Fatalf("calls = %#v, want process check then discovery", runner.calls)
+	if len(runner.calls) != 1 || runner.calls[0].name != "osascript" {
+		t.Fatalf("calls = %#v, want one process-targeted read", runner.calls)
 	}
 }
 
 func TestGhosttyProbePassesTerminalIDAsArgument(t *testing.T) {
 	skipNonDarwin(t)
-	runner := &fakeCommandRunner{results: []fakeCommandResult{
-		{output: []byte("true\n")},
-		{output: []byte("ok\n")},
-	}}
+	runner := &fakeCommandRunner{output: []byte("ok\n")}
 	err := (Ghostty{Runner: runner}).Probe(context.Background(), "ghostty:terminal:terminal-1")
 	if err != nil {
 		t.Fatalf("Probe() error = %v", err)
 	}
-	if len(runner.calls) != 2 {
-		t.Fatalf("calls = %#v, want process check then probe", runner.calls)
+	if len(runner.calls) != 1 {
+		t.Fatalf("calls = %#v, want one process-targeted probe", runner.calls)
 	}
-	call := runner.calls[1]
+	call := runner.calls[0]
 	if got := call.args[len(call.args)-1]; got != "TERMINAL-1" {
 		t.Fatalf("last osascript arg = %q, want terminal id", got)
 	}
 }
 
 // Regression for agent-message-queue-8k6x: discovery, a health check,
-// reattach, or cleanup must not start a stopped Ghostty. A process-list
-// failure is unknown, not proof that a saved target is detached.
+// reattach, or cleanup must not start Ghostty, including when it quits after
+// the process lookup. Process and generation failures are not detach proof.
 func TestGhosttyReadChecksProcessWithoutStartingApp(t *testing.T) {
 	skipNonDarwin(t)
 	for _, tc := range []struct {
@@ -80,16 +74,20 @@ func TestGhosttyReadChecksProcessWithoutStartingApp(t *testing.T) {
 		discover bool
 		output   []byte
 		runErr   error
+		quit     bool
 		detached bool
 		want     string
 	}{
 		{name: "probe stopped", output: []byte("false\n"), detached: true, want: "Ghostty is not running"},
+		{name: "probe missing terminal", output: []byte("no Ghostty terminal with id: TERMINAL-1"), runErr: errors.New("exit status 1"), detached: true, want: "no Ghostty terminal with id:"},
 		{name: "probe process list unreadable", output: []byte("permission denied"), runErr: errors.New("exit status 1"), want: "permission denied"},
+		{name: "probe quits before dispatch", output: []byte("true\n"), quit: true, want: "generation changed"},
 		{name: "discover stopped", discover: true, output: []byte("false\n"), want: "Ghostty is not running"},
 		{name: "discover process list unreadable", discover: true, output: []byte("permission denied"), runErr: errors.New("exit status 1"), want: "permission denied"},
+		{name: "discover quits before dispatch", discover: true, output: []byte("true\n"), quit: true, want: "generation changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runner := &ghosttyProcessRunner{output: tc.output, err: tc.runErr}
+			runner := &ghosttyProcessRunner{output: tc.output, err: tc.runErr, quit: tc.quit}
 			adapter := Ghostty{Runner: runner}
 			var err error
 			if tc.discover {
@@ -113,6 +111,7 @@ func TestGhosttyReadChecksProcessWithoutStartingApp(t *testing.T) {
 type ghosttyProcessRunner struct {
 	output  []byte
 	err     error
+	quit    bool
 	started bool
 	calls   []commandCall
 }
@@ -120,13 +119,16 @@ type ghosttyProcessRunner struct {
 func (f *ghosttyProcessRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, commandCall{name: name, args: append([]string{}, args...)})
 	script := strings.Join(args, "\n")
-	if strings.Contains(script, "NSRunningApplication") {
-		return f.output, f.err
-	}
 	// macOS starts a stopped app for AppleScript by name, except a version
 	// read, which AppleScript answers from the app bundle.
 	if strings.Contains(script, `tell application "Ghostty"`) && !strings.Contains(script, "get version") {
 		f.started = true
+	}
+	if f.quit && strings.Contains(script, "descriptorWithProcessIdentifier") {
+		return []byte("Ghostty process generation changed"), errors.New("exit status 1")
+	}
+	if strings.Contains(script, "NSRunningApplication") || strings.Contains(script, "descriptorWithProcessIdentifier") {
+		return f.output, f.err
 	}
 	return []byte("ok\n"), nil
 }
