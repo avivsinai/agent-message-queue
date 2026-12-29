@@ -104,7 +104,7 @@ var errRollback = errors.New("approval state change rolled back")
 
 // The transaction expiry and retention clocks are the caller's transaction
 // clock. This also ensures a board view and a live hook see the same TTL.
-func (s *Store) transaction(now time.Time, apply func(*State) error) error {
+func (s *Store) transaction(now time.Time, apply func(*State) error, authorize ...func() (time.Time, error)) error {
 	if s == nil || s.root == nil {
 		return fmt.Errorf("approval root is unavailable")
 	}
@@ -117,6 +117,13 @@ func (s *Store) transaction(now time.Time, apply func(*State) error) error {
 	}
 	defer admission.Release()
 	return s.root.WithConfigLock(func(root *fsq.DeliveryRoot) error {
+		if len(authorize) > 0 && authorize[0] != nil {
+			var err error
+			now, err = authorize[0]()
+			if err != nil {
+				return err
+			}
+		}
 		state, err := load(s.root)
 		if err != nil {
 			return err

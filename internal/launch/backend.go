@@ -316,6 +316,9 @@ type FocusRequest struct {
 	Binding     BindingRecord
 	Root        *fsq.DeliveryRoot
 	Interactive bool
+	// ITermTab asks tmux, when no person's terminal can attach, to request
+	// the attach in a new tab of the caller's iTerm window.
+	ITermTab bool
 }
 
 type FocusResult struct {

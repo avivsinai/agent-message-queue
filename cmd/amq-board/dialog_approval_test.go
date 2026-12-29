@@ -147,11 +147,9 @@ func signedDialogHTTPPost(handler http.Handler, path string, fields map[string]s
 	return response
 }
 
-func (f *signedDialogFixture) signedAllowHTTP(t *testing.T) board.AnswerResult {
+// signedHTTPPost answers through the challenge and the signed answer routes.
+func signedHTTPPost(t *testing.T, handler http.Handler, private ed25519.PrivateKey, fields map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	q := f.request("1")
-	handler := f.dialogLive.Handler("fixture-write-authority", "localhost:1234")
-	fields := map[string]string{"action": q.Action, "item": q.Item, "option": q.Option, "expect": q.Expect}
 	response := signedDialogHTTPPost(handler, "signoff/challenge", fields)
 	if response.Code != http.StatusOK {
 		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body)
@@ -164,17 +162,19 @@ func (f *signedDialogFixture) signedAllowHTTP(t *testing.T) board.AnswerResult {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clientData, authData, signature := passkeyTestAssertion(f.private, challenge, "http://localhost:1234")
+	clientData, authData, signature := passkeyTestAssertion(private, challenge, "http://localhost:1234")
 	fields["nonce"], fields["credential_id"] = issued["nonce"], issued["credential_id"]
 	fields["client_data_json"] = base64.RawURLEncoding.EncodeToString(clientData)
 	fields["authenticator_data"] = base64.RawURLEncoding.EncodeToString(authData)
 	fields["signature"] = base64.RawURLEncoding.EncodeToString(signature)
-	if response := signedDialogHTTPPost(handler, "signoff/verify", fields); response.Code != http.StatusOK {
-		t.Fatalf("verify HTTP %d: %s", response.Code, response.Body)
-	}
-	f.now = f.now.Add(16 * time.Second)
-	fields = map[string]string{"action": q.Action, "item": q.Item, "option": q.Option, "expect": q.Expect, "nonce": issued["nonce"]}
-	response = signedDialogHTTPPost(handler, "signoff/answer", fields)
+	return signedDialogHTTPPost(handler, "signoff/answer", fields)
+}
+
+func (f *signedDialogFixture) signedAllowHTTP(t *testing.T) board.AnswerResult {
+	t.Helper()
+	q := f.request("1")
+	handler := f.dialogLive.Handler("fixture-write-authority", "localhost:1234")
+	response := signedHTTPPost(t, handler, f.private, map[string]string{"action": q.Action, "item": q.Item, "option": q.Option, "expect": q.Expect})
 	if response.Code != http.StatusOK {
 		t.Fatalf("answer HTTP %d: %s", response.Code, response.Body)
 	}
@@ -199,8 +199,12 @@ func requireDialogRefusedWithoutAnswer(t *testing.T, f *signedDialogFixture, ter
 		t.Fatalf("resolved = %+v found=%t err=%v", resolved, found, err)
 	}
 	record, err := f.store.View(f.id, f.now)
-	if err != nil || record.Status != actiongate.Pending {
-		t.Fatalf("request status = %s, %v", record.Status, err)
+	wantStatus := actiongate.Pending
+	if !f.now.Before(record.ExpiresAt) {
+		wantStatus = actiongate.Expired
+	}
+	if err != nil || record.Status != wantStatus {
+		t.Fatalf("request status = %s, want %s, %v", record.Status, wantStatus, err)
 	}
 }
 
@@ -240,8 +244,9 @@ func TestDialogSignedAllowAndExactReplay(t *testing.T) {
 	}
 }
 
+// Bead agent-message-queue-e4lw.1 review finding: the final-key-wait rows reproduce expiry after verification.
 func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
-	for _, kind := range []string{"missing proof", "owner verified record", "changed request", "binding relaunch", "non-deny choice", "expired at commit"} {
+	for _, kind := range []string{"missing proof", "owner verified record", "changed request", "binding relaunch", "non-deny choice", "expired at commit", "expired during final key wait", "request expires during final key wait"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newSignedDialogFixture(t)
 			q := f.request("1")
@@ -262,7 +267,7 @@ func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "binding relaunch":
-				// The proof and final write stay inside the hold; only the binding incarnation changes.
+				// Only the binding incarnation changes.
 				if err := binding.WriteNamed(binding.Binding{Name: f.bindingName, Root: f.route.Path, Target: "claude:signed-dialog", Harness: "claude", NativeSession: "relaunched-session", BoundAt: "2026-12-15T00:00:01Z"}); err != nil {
 					t.Fatal(err)
 				}
@@ -270,6 +275,22 @@ func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
 				q = f.request("2")
 			case "expired at commit":
 				q.SetSignoffDeadline(f.now)
+			case "expired during final key wait":
+				q.SetSignoffDeadline(f.now.Add(time.Second))
+				q.SetSignoffGuard(func(context.Context) error {
+					f.now = f.now.Add(2 * time.Second)
+					return nil
+				})
+			case "request expires during final key wait":
+				record, err := f.store.View(f.id, f.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				q.SetSignoffDeadline(record.ExpiresAt.Add(time.Minute))
+				q.SetSignoffGuard(func(context.Context) error {
+					f.now = record.ExpiresAt
+					return nil
+				})
 			}
 			if result := f.dialogLive.Dialog(t.Context(), q); result.OK {
 				t.Fatalf("refusal succeeded: %+v", result)

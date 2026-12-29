@@ -43,9 +43,10 @@ func TestGateHookMissingExecutableAsksWithPresentPolicy(t *testing.T) {
 }
 
 func TestGateHookDiscoveryDeadlineLeavesTimeForHarness(t *testing.T) {
-	// This is an execution-boundary regression: the old five-second receiver
-	// deadline raced the five-second configured hook timeout. Late directory
-	// evidence must not create a reusable approval identity.
+	// Discovery (3 s) and the approval write must fit in the installed hook
+	// limit. The write can take seconds on a slow disk (CI job 161773250884
+	// needed 5.5 s in total). Late directory evidence must not create a
+	// reusable approval identity.
 	for _, test := range []struct {
 		name, command string
 		incomplete    bool
@@ -67,7 +68,7 @@ func TestGateHookDiscoveryDeadlineLeavesTimeForHarness(t *testing.T) {
 			if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, test.command)), &output); code != 0 {
 				t.Fatalf("exit = %d", code)
 			}
-			if elapsed := time.Since(started); elapsed > 4*time.Second {
+			if elapsed := time.Since(started); elapsed > gateHookTimeout*time.Second {
 				t.Fatalf("discovery consumed the harness deadline: %v", elapsed)
 			}
 			_, decision, _ := gateResponse(t, output.String())

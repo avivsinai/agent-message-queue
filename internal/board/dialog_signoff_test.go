@@ -58,37 +58,19 @@ func (f *dialogSignoffFixture) issueDialog(t *testing.T) signoffIssued {
 	return signoffIssued{Nonce: fields["nonce"], Challenge: fields["challenge"], CredentialID: fields["credential_id"], RPID: fields["rp_id"]}
 }
 
-func (f *dialogSignoffFixture) verifyDialog(issued signoffIssued, expect, credential string) *httptest.ResponseRecorder {
+func (f *dialogSignoffFixture) answerDialog(issued signoffIssued, expect, credential string) *httptest.ResponseRecorder {
 	challenge, _ := base64.RawURLEncoding.DecodeString(issued.Challenge)
 	clientData, authData, signature := signoffAssertion(f.private, challenge, "http://localhost:1234", "localhost", 0x05)
 	wire := signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: expect, Nonce: issued.Nonce,
 		CredentialID: credential, ClientData: clientData, Authenticator: authData, Signature: signature}
-	return signoffPOST(f.live, "signoff/verify", wire, "localhost:1234", "http://localhost:1234", "write-token")
-}
-
-func (f *dialogSignoffFixture) commitDialog(issued signoffIssued, expect string) *httptest.ResponseRecorder {
-	wire := signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: expect, Nonce: issued.Nonce}
 	return signoffPOST(f.live, "signoff/answer", wire, "localhost:1234", "http://localhost:1234", "write-token")
 }
 
-func TestDialogSignoffSuccessHoldsProofUntilCommit(t *testing.T) {
+func TestDialogSignoffDeliversProofAtOnce(t *testing.T) {
 	f := newDialogSignoffFixture(t)
 	issued := f.issueDialog(t)
-	if response := f.verifyDialog(issued, dialogSignoffDigest, f.key.CredentialID); response.Code != http.StatusOK {
-		t.Fatalf("verify HTTP %d", response.Code)
-	}
-	f.live.signoffMu.Lock()
-	entry := f.live.signoff.entries[issued.Nonce]
-	f.live.signoffMu.Unlock()
-	if entry.approval == nil {
-		t.Fatal("verified proof is not held in the server entry")
-	}
-	if response := f.commitDialog(issued, dialogSignoffDigest); response.Code != http.StatusForbidden || f.count() != 0 {
-		t.Fatalf("early commit HTTP %d submissions=%d", response.Code, f.count())
-	}
-	f.now = f.now.Add(signoffUndoHold)
-	if response := f.commitDialog(issued, dialogSignoffDigest); response.Code != http.StatusOK || f.count() != 1 {
-		t.Fatalf("commit HTTP %d submissions=%d: %s", response.Code, f.count(), response.Body.String())
+	if response := f.answerDialog(issued, dialogSignoffDigest, f.key.CredentialID); response.Code != http.StatusOK || f.count() != 1 {
+		t.Fatalf("answer HTTP %d submissions=%d: %s", response.Code, f.count(), response.Body.String())
 	}
 	proof, ok := f.submissions[0].BoardApproval()
 	requestID, toolCallID := proof.Request()
@@ -96,7 +78,7 @@ func TestDialogSignoffSuccessHoldsProofUntilCommit(t *testing.T) {
 	if !ok || requestID != dialogSignoffRequest || toolCallID != "tool-call-one" || toolDigest != dialogSignoffTool {
 		t.Fatalf("released proof = %t %q %q %q", ok, requestID, toolCallID, toolDigest)
 	}
-	if response := f.commitDialog(issued, dialogSignoffDigest); response.Code != http.StatusForbidden || f.count() != 1 {
+	if response := f.answerDialog(issued, dialogSignoffDigest, f.key.CredentialID); response.Code != http.StatusBadGateway || f.count() != 1 {
 		t.Fatalf("replay HTTP %d submissions=%d", response.Code, f.count())
 	}
 }
@@ -130,9 +112,9 @@ func TestDialogSignoffRejectsCrossDomainReplay(t *testing.T) {
 			} else {
 				wire.Action, wire.Option, wire.Expect = ActionPermlearnWrite, "Remember and write user rule", ""
 			}
-			response = signoffPOST(f.live, "signoff/verify", wire, "localhost:1234", "http://localhost:1234", "write-token")
+			response = signoffPOST(f.live, "signoff/answer", wire, "localhost:1234", "http://localhost:1234", "write-token")
 			if response.Code == http.StatusOK || f.count() != 0 {
-				t.Fatalf("cross-domain verify HTTP %d submissions=%d", response.Code, f.count())
+				t.Fatalf("cross-domain answer HTTP %d submissions=%d", response.Code, f.count())
 			}
 		})
 	}
@@ -147,7 +129,7 @@ func TestDialogSignoffBindsAssertionToNonce(t *testing.T) {
 		t.Fatal(err)
 	}
 	clientData, authData, signature := signoffAssertion(f.private, challenge, "http://localhost:1234", "localhost", 0x05)
-	response := signoffPOST(f.live, "signoff/verify", signoffWire{
+	response := signoffPOST(f.live, "signoff/answer", signoffWire{
 		Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: dialogSignoffDigest,
 		Nonce: second.Nonce, CredentialID: first.CredentialID, ClientData: clientData, Authenticator: authData, Signature: signature,
 	}, "localhost:1234", "http://localhost:1234", "write-token")
@@ -155,12 +137,12 @@ func TestDialogSignoffBindsAssertionToNonce(t *testing.T) {
 		t.Fatalf("old assertion with new nonce = %d: %s", response.Code, response.Body)
 	}
 	if len(f.submissions) != 0 {
-		t.Fatal("old assertion entered the commit window")
+		t.Fatal("old assertion was delivered")
 	}
 }
 
 func TestDialogSignoffRefusalTableWritesNothing(t *testing.T) {
-	for _, change := range []string{"tool", "request", "route", "expired", "cancelled", "non-once"} {
+	for _, change := range []string{"tool", "request", "route", "expired", "non-once"} {
 		t.Run(change, func(t *testing.T) {
 			f := newDialogSignoffFixture(t)
 			if change == "non-once" {
@@ -172,10 +154,6 @@ func TestDialogSignoffRefusalTableWritesNothing(t *testing.T) {
 				return
 			}
 			issued := f.issueDialog(t)
-			response := f.verifyDialog(issued, dialogSignoffDigest, f.key.CredentialID)
-			if response.Code != http.StatusOK {
-				t.Fatalf("verify HTTP %d: %s", response.Code, response.Body.String())
-			}
 			switch change {
 			case "tool":
 				f.toolDigest = strings.Repeat("b", 64)
@@ -183,23 +161,11 @@ func TestDialogSignoffRefusalTableWritesNothing(t *testing.T) {
 				f.current.ApprovalRequest = "g-33333333333333333333333333333333"
 			case "route":
 				f.current.ApprovalRoute = &ToolApprovalRoute{RootID: "root-two"}
-			case "cancelled":
-				signoffPOST(f.live, "signoff/cancel", signoffWire{Nonce: issued.Nonce}, "localhost:1234", "http://localhost:1234", "write-token")
-			}
-			f.now = f.now.Add(signoffUndoHold)
-			if change == "expired" {
+			case "expired":
 				f.now = f.now.Add(signoffLifetime)
 			}
-			if response := f.commitDialog(issued, dialogSignoffDigest); response.Code == http.StatusOK || f.count() != 0 {
-				t.Fatalf("commit HTTP %d submissions=%d", response.Code, f.count())
-			}
-			if change == "expired" || change == "cancelled" {
-				f.live.signoffMu.Lock()
-				_, found := f.live.signoff.entries[issued.Nonce]
-				f.live.signoffMu.Unlock()
-				if found {
-					t.Fatal("proof survived expiry or cancellation")
-				}
+			if response := f.answerDialog(issued, dialogSignoffDigest, f.key.CredentialID); response.Code == http.StatusOK || f.count() != 0 {
+				t.Fatalf("answer HTTP %d submissions=%d", response.Code, f.count())
 			}
 		})
 	}

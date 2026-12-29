@@ -31,8 +31,8 @@ kill-list. It does not specify wake adapters or the `amq-bridge` wire protocol.
 Each host runs AMQ locally and owns its agents, mailbox layout, receipts, and
 queue roots.
 
-AMQ Core remains local and daemon-free on each host. The `amq` binary does
-not listen on sockets and does not grow AMQ Core listeners.
+AMQ Core remains local and daemon-free on each host. The `amq` binary
+opens no network listener.
 
 ### Cross-host mail is `amq-bridge`
 
@@ -135,7 +135,7 @@ v1 does not:
 
 - sync Maildirs across hosts
 - remotely drain a foreign mailbox
-- put sockets or listeners in the `amq` binary
+- put network listeners in the `amq` binary
 - put one host's mailbox files on another host
 - use git as the relay by fiat (git is not the default cross-host transport)
 - collapse receipt states
@@ -165,8 +165,8 @@ v1 does not:
   receipt or the signed v3 `STORED` receipt.
 - Adapters continue to emit local messages. They do not become a remote
   workflow engine or a foreign-host drain.
-- Inbound SSH to the initiator, git-by-default, and sockets in Core stay out
-  of the companion exchange design.
+- Inbound SSH to the initiator, git-by-default, and network listeners in Core
+  stay out of the companion exchange design.
 - Wake adapters, when specified elsewhere, advertise real capability. They
   do not substitute a weaker path and do not drive GUI automation from prompt
   text.

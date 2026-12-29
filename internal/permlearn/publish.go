@@ -386,7 +386,7 @@ func closeQuestionID(questionID string) (string, error) {
 // CloseQuestion withdraws one published learning ask through the ordinary
 // settled-through decision marker. One deterministic close ID makes retries
 // and concurrent publishers idempotent. It grants no permission by itself.
-func CloseQuestion(root *fsq.DeliveryRoot, question Question, reason string) error {
+func CloseQuestion(root *fsq.DeliveryRoot, question Question, reason string, authorize ...func() (time.Time, error)) error {
 	id, err := closeQuestionID(question.ID)
 	if err != nil {
 		return err
@@ -406,7 +406,7 @@ func CloseQuestion(root *fsq.DeliveryRoot, question Question, reason string) err
 	if err != nil {
 		return err
 	}
-	_, err = instruction.DeliverToInboxes(root, []string{thread.HumanHandle}, id+".md", data)
+	_, err = instruction.DeliverToInboxes(root, []string{thread.HumanHandle}, id+".md", data, authorize...)
 	if !errors.Is(err, os.ErrExist) {
 		return err
 	}

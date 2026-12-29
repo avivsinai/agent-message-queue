@@ -78,7 +78,7 @@ func TestServeReloadErrorUsesFixedPublicReason(t *testing.T) {
 	if err := board.WriteHTML(&page, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	row := `<th scope="row" class="status-team">Board snapshot</th><td><span class="health-state bad">failed</span>`
+	row := `<th scope="row" class="status-team">Board snapshot</th><td><span class="health-state bad">Failed</span>`
 	// Review finding: Health lost the reason a failed source gave.
 	if !strings.Contains(page.String(), "<p>Reason: "+want) || !strings.Contains(page.String(), row) || strings.Contains(page.String(), private) {
 		t.Errorf("Health does not show the board snapshot as failed with its fixed reason, or shows the private path")

@@ -223,14 +223,37 @@ func TestTeamMessageBoxStartsAt220Pixels(t *testing.T) {
 	}
 }
 
+// The team chip sat above the centre of the team name: the shared chip
+// rule's align-self: flex-start won over the title's centring. In an agent
+// row it put the chip at the left of a side column that aligns its items to
+// the right.
+func TestTeamChipsFollowTheirRowAlignment(t *testing.T) {
+	css := assetText(t, "team.css")
+	if got := cssRuleDeclarations(css, ".team-title .org-chip"); got["align-self"] != "center" {
+		t.Errorf("the team title chip sets %v, want align-self center", got)
+	}
+	if got := cssRuleDeclarations(css, ".team-agent-side .org-chip"); got["align-self"] != "flex-end" {
+		t.Errorf("the agent row chip sets %v, want align-self flex-end", got)
+	}
+}
+
 func TestTeamConversationUsesReferenceEmptyText(t *testing.T) {
-	model := Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{{ID: "team/alpha", Name: "alpha", Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}}}}}}
+	model := Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{{ID: "team/alpha", Name: "alpha", Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}, LeadCount: 1}}}}}
 	var out strings.Builder
 	if err := WriteHTML(&out, model, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "No messages yet between the coordinator, the team lead and the coders.") {
 		t.Error("the reference empty conversation text is missing")
+	}
+	// A team with no declared lead has no team lead to name.
+	model.TeamPage.Sessions[0].Conversation.LeadCount = 0
+	var noLead strings.Builder
+	if err := WriteHTML(&noLead, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(noLead.String(), "No messages yet between the agents of this team.") || strings.Contains(noLead.String(), "the team lead and the coders") {
+		t.Error("a team with no declared lead names a team lead in its empty conversation text")
 	}
 	for _, unwanted := range []string{"No direct messages recorded for these declared team connections.", "No declared seats."} {
 		if strings.Contains(out.String(), unwanted) {

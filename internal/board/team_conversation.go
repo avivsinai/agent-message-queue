@@ -92,7 +92,8 @@ type TeamTimelineEntry struct {
 
 // TeamConversation holds bounded direct messages and exactly attributed
 // owner questions. Coordinator states distinguish missing and ambiguous
-// declared general-lead identities.
+// declared general-lead identities. ThreadsCut says a team with no declared
+// lead has more threads with messages than the thread limit.
 type TeamConversation struct {
 	Messages          []TeamChatMessage   `json:"messages"`
 	Threads           []TeamThread        `json:"threads"`
@@ -109,6 +110,7 @@ type TeamConversation struct {
 	WaitingForOwner   bool                `json:"waiting_for_owner,omitempty"`
 	Questions         []TeamOwnerQuestion `json:"questions"`
 	QuestionsCut      bool                `json:"questions_cut"`
+	ThreadsCut        bool                `json:"threads_cut,omitempty"`
 	waiting           []TeamOwnerQuestion
 	// reviews are the review requests that wait for the owner. Only the page
 	// counts them; the JSON and text keep waiting to questions.
@@ -180,6 +182,24 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 		}
 		return teamMemberRef{}
 	}
+	// seatMessage is a direct message between two seats of this team. AMQ
+	// stamps reply_to (handle@session) on a send from another session and
+	// reply_project on a send from another project. Such a sender can have
+	// the handle of a seat here, so its seat is looked up in its own session.
+	seatMessage := func(message Message) bool {
+		if !teamMessageInSession(message, session) || len(message.To) != 1 || message.FromProject != "" || message.ReplyProject != "" {
+			return false
+		}
+		from := message.Session
+		_, routed, isRouted := strings.Cut(message.ReplyTo, "@")
+		if isRouted {
+			from = routed
+		}
+		// memberFor finds the general lead by its handle in any session. A
+		// routed sender is the general lead only from the lead's own session.
+		sender := memberFor(from, message.From)
+		return sender.Handle != "" && (!isRouted || sender.Session == from) && memberFor(message.Session, message.To[0]).Handle != ""
+	}
 	var lead string
 	var coders []string
 	for _, member := range members {
@@ -217,6 +237,11 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 		}
 	}
 	pairs = teamUniquePairs(pairs)
+	if out.LeadCount == 0 {
+		active := s.teamSeatPairs(coordinator, members, seatMessage)
+		out.ThreadsCut = len(active) > teamThreadLimit
+		pairs = teamUniquePairs(append(active, pairs...))
+	}
 	if len(pairs) > teamThreadLimit {
 		pairs = pairs[:teamThreadLimit]
 	}
@@ -231,7 +256,7 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 			continue
 		}
 		ownerMission := lead != "" && message.From == reservedHuman && message.To[0] == lead && message.Thread == teamDirectThread(message.From, lead)
-		if !ownerMission && (memberFor(message.Session, message.From).Handle == "" || !wanted[message.Thread] || memberFor(message.Session, message.To[0]).Handle == "") {
+		if !ownerMission && (!wanted[message.Thread] || !seatMessage(message)) {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339Nano, message.Created)
@@ -241,7 +266,10 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 	ownerReplies := ownerReplyIndex(s.Messages)
 	for _, ask := range asks {
 		member := memberFor(ask.From.Session, ask.From.Handle)
-		timelineMember := member.Role == "lead" || member.Role == "consultant" || teamCoder(member.Role)
+		// In a team with no declared lead, a seat with no declared role shows
+		// its questions too. No role is inferred for it.
+		roleless := out.LeadCount == 0 && member.Handle != "" && member.Role == ""
+		timelineMember := member.Role == "lead" || member.Role == "consultant" || teamCoder(member.Role) || roleless
 		if member.Session != ask.From.Session || (!timelineMember && member.Role != "coordinator") {
 			continue
 		}
@@ -524,6 +552,39 @@ func teamUniquePairs(input [][2]string) [][2]string {
 		}
 	}
 	return output
+}
+
+// teamSeatPairs gives a team with no declared lead the direct threads
+// between any two of its seats and the general lead. Only pairs with a
+// message between seats are kept, most recent first. No role is inferred.
+func (s Snapshot) teamSeatPairs(coordinator string, members []teamMemberRef, seatMessage func(Message) bool) [][2]string {
+	latest := make(map[string]time.Time)
+	for _, message := range s.Messages {
+		if !seatMessage(message) {
+			continue
+		}
+		at, _ := time.Parse(time.RFC3339Nano, message.Created)
+		if last, seen := latest[message.Thread]; !seen || at.After(last) {
+			latest[message.Thread] = at
+		}
+	}
+	handles := []string{coordinator}
+	for _, member := range members {
+		handles = append(handles, member.Handle)
+	}
+	var pairs [][2]string
+	for i, a := range handles {
+		for _, b := range handles[i+1:] {
+			if _, seen := latest[teamDirectThread(a, b)]; seen {
+				pairs = append(pairs, [2]string{a, b})
+			}
+		}
+	}
+	pairs = teamUniquePairs(pairs)
+	slices.SortStableFunc(pairs, func(a, b [2]string) int {
+		return latest[teamDirectThread(b[0], b[1])].Compare(latest[teamDirectThread(a[0], a[1])])
+	})
+	return pairs
 }
 
 func teamDirectThread(a, b string) string {

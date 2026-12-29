@@ -8,6 +8,82 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.307.1](https://github.com/avivsinai/agent-message-queue/compare/v0.307.0...v0.307.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **board:** stop showing a usage limit as reached after its reset time ([#3101](https://github.com/avivsinai/agent-message-queue/issues/3101)) ([12fe600](https://github.com/avivsinai/agent-message-queue/commit/12fe600d18db932104125e85338794eaa7486187))
+* **coop:** a Codex fork with options AMQ cannot read keeps the startup hold ([#3082](https://github.com/avivsinai/agent-message-queue/issues/3082)) ([2c456f5](https://github.com/avivsinai/agent-message-queue/commit/2c456f5b7d58307f3dc2e431f501192f4a73d28a))
+
+## [0.307.0](https://github.com/avivsinai/agent-message-queue/compare/v0.306.2...v0.307.0) (2026-12-29)
+
+
+### Features
+
+* **launch:** amq launch --iterm-tab requests a tmux attach in a new iTerm tab ([#3078](https://github.com/avivsinai/agent-message-queue/issues/3078)) ([a1e8e2c](https://github.com/avivsinai/agent-message-queue/commit/a1e8e2c858cfeec7e0d3530ed02304a06712b76a))
+
+
+### Bug Fixes
+
+* **board:** hold stall notices for one pass after a service gap ([d6e7be6](https://github.com/avivsinai/agent-message-queue/commit/d6e7be672cf9f23edd11122692026ad8471ebfa9))
+* **board:** show the messages of a team with no declared lead ([d37f5b1](https://github.com/avivsinai/agent-message-queue/commit/d37f5b12719ce22c2c8b2b17831a99aa261ef70c))
+* **cli:** refuse a second answer to a decision question ([#3098](https://github.com/avivsinai/agent-message-queue/issues/3098)) ([5c4b26e](https://github.com/avivsinai/agent-message-queue/commit/5c4b26ed0083f2aae8ca3e47eabbf1cff1cb1acc))
+* **skills:** amq-spec closes its approval gate after an answer in chat ([#3091](https://github.com/avivsinai/agent-message-queue/issues/3091)) ([d75f7a4](https://github.com/avivsinai/agent-message-queue/commit/d75f7a431a249cc22f33cbbee0c61edd1ee76c86))
+
+## [0.306.2](https://github.com/avivsinai/agent-message-queue/compare/v0.306.1...v0.306.2) (2026-12-28)
+
+
+### Features
+
+* **board:** export live and historical per-task activity with tokens and duration (shipped in 0.306.1) ([#3087](https://github.com/avivsinai/agent-message-queue/issues/3087)) ([14b787e](https://github.com/avivsinai/agent-message-queue/commit/14b787e7fe48cb58f114a543cbc846b54c69ac97))
+
+
+### Bug Fixes
+
+* **doctor:** say how held owner messages are taken in ([#3090](https://github.com/avivsinai/agent-message-queue/issues/3090)) ([3e18347](https://github.com/avivsinai/agent-message-queue/commit/3e1834766628cf81f7649a9609ec186a4bdb5509))
+* **link:** recognize a queue after its volume is mounted again (shipped in 0.306.1) ([#3086](https://github.com/avivsinai/agent-message-queue/issues/3086)) ([b54d2e6](https://github.com/avivsinai/agent-message-queue/commit/b54d2e62da08577251b33efc314ee685adfcb792))
+
+## [0.306.1](https://github.com/avivsinai/agent-message-queue/compare/v0.306.0...v0.306.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **wake:** retry a held doorbell when the read that held it turns stale ([#3067](https://github.com/avivsinai/agent-message-queue/issues/3067)) ([30c5a66](https://github.com/avivsinai/agent-message-queue/commit/30c5a66b810e2ddbf4317d86f75ba5e9fb911c3d))
+
+## [0.306.0](https://github.com/avivsinai/agent-message-queue/compare/v0.305.0...v0.306.0) (2026-12-28)
+
+
+### Features
+
+* **board:** order the Inbox team filters by waiting count ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** send a signed answer at once ([#3063](https://github.com/avivsinai/agent-message-queue/issues/3063)) ([4b7acb8](https://github.com/avivsinai/agent-message-queue/commit/4b7acb81abd1da91b48879cd4254d5cbb6b443b1))
+
+
+### Bug Fixes
+
+* **board:** centre the state chip next to the team name ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** one style for the Sources state words, grey when turned off ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** refuse a signature on a question that changed after display ([#3070](https://github.com/avivsinai/agent-message-queue/issues/3070)) ([6724283](https://github.com/avivsinai/agent-message-queue/commit/67242838dca4ba4d14e5667c84552d7b4943aa61))
+
+## [0.305.0](https://github.com/avivsinai/agent-message-queue/compare/v0.304.0...v0.305.0) (2026-12-28)
+
+
+### Features
+
+* **board:** serve the page on one private HTTPS proxy origin ([#3025](https://github.com/avivsinai/agent-message-queue/issues/3025)) ([55d67cd](https://github.com/avivsinai/agent-message-queue/commit/55d67cd90915cd966a4030a8ade87c4f265306c0))
+* **setup:** amq setup --coordinator declares the coordinator seat and its role ([#3053](https://github.com/avivsinai/agent-message-queue/issues/3053)) ([af29a1d](https://github.com/avivsinai/agent-message-queue/commit/af29a1dabcc5797fffce29ce3b9a0209b1e870fc))
+* **zap:** add disposable two-computer move demo ([#3060](https://github.com/avivsinai/agent-message-queue/issues/3060)) ([dbc8f6e](https://github.com/avivsinai/agent-message-queue/commit/dbc8f6eeb87b0708eb2681bc6e52691a62744dfc))
+
+
+### Bug Fixes
+
+* **cli:** deliver an owner's answer when the thread holds unrelated messages ([#3068](https://github.com/avivsinai/agent-message-queue/issues/3068)) ([94eb8ad](https://github.com/avivsinai/agent-message-queue/commit/94eb8ad0dd57867faf47a9dcf3da4ef9d3a05c7e))
+* **cli:** make printed recovery commands pasteable ([#3057](https://github.com/avivsinai/agent-message-queue/issues/3057)) ([f6358cc](https://github.com/avivsinai/agent-message-queue/commit/f6358cc009bab5eb299a78f2940ecafb3ee1a4e9))
+* **cli:** prevent duplicate owner decision replies ([#3061](https://github.com/avivsinai/agent-message-queue/issues/3061)) ([bb1a3d5](https://github.com/avivsinai/agent-message-queue/commit/bb1a3d5dddb00dbdaff99c3180700c0212292716))
+* **gate:** say true things about auto mode, Codex and a second run ([#3054](https://github.com/avivsinai/agent-message-queue/issues/3054)) ([351e3e7](https://github.com/avivsinai/agent-message-queue/commit/351e3e76017a255170c11f85bf4dd2ed38f054bd))
+* **setup:** resolve declared Pi executable alias in preview authority ([#3056](https://github.com/avivsinai/agent-message-queue/issues/3056)) ([be04290](https://github.com/avivsinai/agent-message-queue/commit/be04290d762e01396c07a64027df71e0dfc56ea0))
+
 ## [0.304.0](https://github.com/avivsinai/agent-message-queue/compare/v0.303.0...v0.304.0) (2026-12-28)
 
 
