@@ -1435,7 +1435,11 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		return teamCreateFailure(result, teamLaunchPrepared, "launch preparation could not be validated; inspect the board log", err)
 	}
 	if prepared.Outcome == launchapi.PrepareOutcomeUnsupported {
-		return teamCreateFailure(result, teamLaunchPrepared, "launch preparation refused before mutation; inspect the board log", errors.New(prepareRefusalReason(prepared)))
+		reason := "launch preparation refused before mutation; inspect the board log"
+		if prepared.Evidence != "" {
+			reason = "launch preparation refused before mutation: " + teamCreateLogCause(nil, prepared.Evidence)
+		}
+		return teamCreateFailure(result, teamLaunchPrepared, reason, errors.New(prepareRefusalReason(prepared)))
 	}
 	if prepared.Outcome != launchapi.PrepareOutcomeReady && prepared.Outcome != launchapi.PrepareOutcomeActionRequired || prepared.Preview.Target != request.Target || prepared.Preview.Backend != plan.Launcher {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "launch preparation returned an unexpected identity", nil)

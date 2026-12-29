@@ -109,6 +109,7 @@ func TestPrepareLauncherRefusalIncludesDetectionEvidence(t *testing.T) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatal(err)
 	}
+	validateLaunchAPISchema(t, "PrepareResultV1", result)
 	if result.Outcome != PrepareOutcomeUnsupported || result.Reason != "launcher_not_available" ||
 		!strings.HasPrefix(payload.Evidence, "tmux: ") || !strings.Contains(payload.Evidence, "not on PATH") {
 		t.Fatalf("launcher refusal = %s", raw)
