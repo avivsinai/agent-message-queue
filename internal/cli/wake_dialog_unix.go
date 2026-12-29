@@ -672,6 +672,37 @@ func replaceWakeDialogMarkerUnlessDurableAt(dirfd int, agentDir *wakeAgentDir, d
 	return nil
 }
 
+// touchWakeDialogMarkerIf sets the marker's modification time to now, and
+// changes nothing else, when same accepts its current bytes; the read and
+// the change share the marker lock. It reports whether it did.
+func touchWakeDialogMarkerIf(dirfd int, agentDir *wakeAgentDir, same func(current []byte) bool) (bool, error) {
+	const label = "wake dialog marker"
+	touched := false
+	err := withWakeDialogMarkerLock(dirfd, func() error {
+		slotFD, slot := dirfd, wakeDialogFileName
+		dir, entries, err := openWakeDialogEntriesAt(dirfd, agentDir.path)
+		if err != nil {
+			return err
+		}
+		if entries {
+			defer func() { _ = dir.Close() }()
+			slotFD, slot = int(dir.Fd()), wakeDialogLegacyEntry
+		}
+		current, _, exists, err := readWakeRepairMetadataAt(slotFD, slot, label,
+			filepath.Join(agentDir.path, slot), maxWakeMetadataFileBytes)
+		if err != nil || !exists || !same(current) {
+			return err
+		}
+		now := unix.NsecToTimespec(time.Now().UnixNano())
+		if err := unix.UtimesNanoAt(slotFD, slot, []unix.Timespec{now, now}, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return fmt.Errorf("touch %s: %w", label, err)
+		}
+		touched = true
+		return nil
+	})
+	return touched, err
+}
+
 // wakeDialogLockFileName serializes every change of the dialog marker.
 const wakeDialogLockFileName = ".wake.dialog.lock"
 

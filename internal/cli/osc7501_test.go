@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -123,23 +124,27 @@ func TestAgyRelayKeepsMarkersItDidNotWrite(t *testing.T) {
 // the relay's answer.
 func TestOSC7501RelayIsForAgyAndGrokOnly(t *testing.T) {
 	on := []string{"AGY_CLI_OSC7501=on"}
+	brief := append(slices.Clone(on), "AGY_CLI_OSC7501_MESSAGES=brief")
 	for _, tc := range []struct {
-		name, binary string
-		env          []string
-		terminal     bool
-		want, guard  string
-		wantEnv      []string
+		name, binary     string
+		env              []string
+		stdin, outputTTY bool
+		want, guard      string
+		wantEnv          []string
 	}{
-		{"grok", "/opt/bin/grok", nil, true, harness.Grok, "", nil},
-		{"grok without a terminal", "/opt/bin/grok", nil, false, "", "", nil},
-		{"agy with its status on", "/opt/bin/agy", on, true, harness.Agy, harness.Agy, append(on, "AGY_CLI_OSC7501_MESSAGES=brief")},
-		{"agy without it", "/opt/bin/agy", nil, true, "", "", nil},
-		{"codex", "/opt/bin/codex", on, true, "", "", nil},
-		{"claude", "/opt/bin/claude", on, true, "", "", nil},
-		{"cursor", "/opt/bin/agent", on, true, "", "", nil},
-		{"pi", "/opt/bin/pi", on, true, "", "", nil},
+		{"grok", "/opt/bin/grok", nil, true, true, harness.Grok, "", nil},
+		{"grok without a terminal", "/opt/bin/grok", nil, false, true, "", "", nil},
+		// grok -p hello > out.txt: Grok's output stays its own.
+		{"grok with its output redirected", "/opt/bin/grok", nil, true, false, "", "", nil},
+		{"agy with its status on", "/opt/bin/agy", on, true, true, harness.Agy, harness.Agy, brief},
+		{"agy with its output redirected", "/opt/bin/agy", on, true, false, harness.Agy, harness.Agy, brief},
+		{"agy without it", "/opt/bin/agy", nil, true, true, "", "", nil},
+		{"codex", "/opt/bin/codex", on, true, true, "", "", nil},
+		{"claude", "/opt/bin/claude", on, true, true, "", "", nil},
+		{"cursor", "/opt/bin/agent", on, true, true, "", "", nil},
+		{"pi", "/opt/bin/pi", on, true, true, "", "", nil},
 	} {
-		relay := osc7501RelayPlan(tc.binary, tc.env, tc.terminal)
+		relay := osc7501RelayPlan(tc.binary, tc.env, tc.stdin, tc.outputTTY)
 		got, guard, env := "", "", tc.env
 		if relay != nil {
 			got, guard = relay.name, relay.startupGuard
@@ -197,12 +202,12 @@ func TestRelayStartRemovesALeftoverMarkerOfItsHarness(t *testing.T) {
 // coop exec plans it. feed passes the harness's output through the relay's
 // output side and returns what the relay shows. replies is what the relay
 // wrote to the harness's input.
-func relayWake(t *testing.T, binary string, env []string) (h *wakeHoldHarness, feed func(string) string, replies *bytes.Buffer) {
+func relayWake(t *testing.T, binary string, env []string) (h *wakeHoldHarness, feed func(string) string, replies *syncBuffer) {
 	t.Helper()
 	h = newWakeHoldHarness(t, wakeHoldPolicy{})
 	// The relay dates its marker with the real clock.
 	h.now = time.Now()
-	relay := osc7501RelayPlan(binary, env, true)
+	relay := osc7501RelayPlan(binary, env, true, true)
 	if relay == nil {
 		t.Fatalf("no relay for %s", binary)
 	}
@@ -212,14 +217,17 @@ func relayWake(t *testing.T, binary string, env []string) (h *wakeHoldHarness, f
 	}
 	t.Cleanup(func() { _ = agentDir.Close() })
 	h.cfg.dialogSource = wakeDialogSourceInDir(agentDir, relay.name)
+	h.cfg.dialogHoldReason = wakeDialogHoldReasonInDir(agentDir)
 	sink, err := newOSC7501Sink(h.root, "codex", *relay, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sink.Close() })
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
 	var shown bytes.Buffer
-	replies = new(bytes.Buffer)
-	out := osc7501RelayOutput(sink, new(sync.Mutex), &shown)(replies)
+	replies = new(syncBuffer)
+	out := osc7501RelayOutput(sink, new(sync.Mutex), &shown, done)(replies)
 	return h, func(data string) string {
 		shown.Reset()
 		if _, err := out.Write([]byte(data)); err != nil {
@@ -310,9 +318,9 @@ func TestGrokWithoutTheStatusKeepsThePlainDoorbell(t *testing.T) {
 // relayOutputFor is the relay's output side for the harness coop exec plans
 // for binary, with what it shows, what it writes to the harness's input, and
 // its log.
-func relayOutputFor(t *testing.T, binary string, env []string) (w func([]byte), shown, input, log *bytes.Buffer) {
+func relayOutputFor(t *testing.T, binary string, env []string) (w func([]byte), shown *bytes.Buffer, input, log *syncBuffer) {
 	t.Helper()
-	relay := osc7501RelayPlan(binary, env, true)
+	relay := osc7501RelayPlan(binary, env, true, true)
 	if relay == nil {
 		t.Fatalf("no relay for %s", binary)
 	}
@@ -320,13 +328,15 @@ func relayOutputFor(t *testing.T, binary string, env []string) (w func([]byte), 
 	if err := fsq.EnsureAgentDirs(root, relay.name); err != nil {
 		t.Fatal(err)
 	}
-	shown, input, log = new(bytes.Buffer), new(bytes.Buffer), new(bytes.Buffer)
+	shown, input, log = new(bytes.Buffer), new(syncBuffer), new(syncBuffer)
 	sink, err := newOSC7501Sink(root, relay.name, *relay, log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sink.Close() })
-	out := osc7501RelayOutput(sink, new(sync.Mutex), shown)(input)
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	out := osc7501RelayOutput(sink, new(sync.Mutex), shown, done)(input)
 	return func(data []byte) {
 		if n, err := out.Write(data); err != nil || n != len(data) {
 			t.Fatalf("write = %d, %v", n, err)
@@ -344,29 +354,25 @@ func TestGrokRelayAnswersTheStatusQuery(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		chunks []string
-		want   string
-		// split: the first write ends inside the query.
-		split bool
+		// want is what the relay has written to Grok's input after each
+		// chunk.
+		want []string
 	}{
-		{"ESC \\ query", []string{"a\x1b]7501;?\x1b\\b"}, reply + "\x1b\\", false},
-		{"query split across two writes", []string{"a\x1b]7501;", "?\x1b\\b"}, reply + "\x1b\\", true},
-		{"BEL query", []string{"a\x1b]7501;?\x07b"}, reply + "\x07", false},
-		{"two queries", []string{"a\x1b]7501;?\x07", "\x1b]7501;?\x07b"}, reply + "\x07" + reply + "\x07", false},
+		{"ESC \\ query", []string{"a\x1b]7501;?\x1b\\b"}, []string{reply + "\x1b\\"}},
+		{"query split across two writes", []string{"a\x1b]7501;", "?\x1b\\b"}, []string{"", reply + "\x1b\\"}},
+		{"BEL query", []string{"a\x1b]7501;?\x07b"}, []string{reply + "\x07"}},
+		{"two queries", []string{"a\x1b]7501;?\x07", "\x1b]7501;?\x07b"}, []string{reply + "\x07", reply + "\x07" + reply + "\x07"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write, shown, input, log := relayOutputFor(t, "/opt/bin/grok", nil)
 			for i, chunk := range tc.chunks {
 				write([]byte(chunk))
-				if i == 0 && tc.split && (input.Len() != 0 || shown.String() != "a") {
-					t.Fatalf("after half a query: reply %q, shown %q", input, shown)
-				}
+				eventually(t, "the answers so far", func() bool { return input.String() == tc.want[i] })
 			}
-			if shown.String() != "ab" || input.String() != tc.want {
-				t.Fatalf("shown %q, reply %q; want shown \"ab\", reply %q", shown, input, tc.want)
+			if shown.String() != "ab" {
+				t.Fatalf("shown %q, want \"ab\"", shown)
 			}
-			if got := strings.Count(log.String(), "answered grok's status query"); got != 1 {
-				t.Fatalf("log %q, want one answer line", log)
-			}
+			eventually(t, "one answer line", func() bool { return strings.Count(log.String(), "answered grok's status query") == 1 })
 		})
 	}
 }
@@ -501,9 +507,10 @@ func TestGrokRelayPassesStringSequencesUnread(t *testing.T) {
 				if h.rings() != 1 {
 					t.Fatal("a status inside the string held the doorbell")
 				}
-				if shown := feed(query); shown != "" || replies.String() != reply {
-					t.Fatalf("after the string: shown %q, replies %q; want Grok's query answered", shown, replies)
+				if shown := feed(query); shown != "" {
+					t.Fatalf("after the string: shown %q, want Grok's query taken", shown)
 				}
+				eventually(t, "Grok's query answered", func() bool { return replies.String() == reply })
 			})
 		}
 	}
@@ -519,14 +526,197 @@ func TestGrokRelayReadsAgainAfterACancelledString(t *testing.T) {
 		if shown := feed("\x1bPq#0" + cancel + "\x1b]7501;?\x07" + status); shown != "\x1bPq#0"+cancel+status {
 			t.Fatalf("shown %q, want all but the query", shown)
 		}
-		if replies.String() != reply {
-			t.Fatalf("replies %q, want the query after the cancel answered", replies)
-		}
+		eventually(t, "the query after the cancel answered", func() bool { return replies.String() == reply })
 		h.send("a", format.PriorityNormal)
 		h.advance(wakeDialogRecheck)
 		h.scan(h.cfg)
 		if h.rings() != 0 {
 			t.Fatal("the prompt after the cancel did not hold the doorbell")
 		}
+	}
+}
+
+// syncBuffer is a buffer the relay's answer goroutine and the test share.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func (s *syncBuffer) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Len()
+}
+
+// eventually fails the test when cond does not hold within 2 seconds.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Second); !cond(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+// A harness may report one open prompt again and again. The marker's bytes,
+// and so its opened_at, stay the same, and the wake shows one held notice:
+// only the file time moves, so the 10-minute age counts from the last
+// report. Before, each report wrote a new opened_at, and the wake read a new
+// prompt each time.
+func TestARepeatedReportOfOnePromptKeepsItsMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name, binary string
+		env          []string
+	}{
+		{"grok", "/opt/bin/grok", nil},
+		{"agy", "/opt/bin/agy", []string{"AGY_CLI_OSC7501=on"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, feed, _ := relayWake(t, tc.binary, tc.env)
+			notices := 0
+			h.cfg.settings.heldNotice = true
+			h.cfg.desktopNotify = func(string, string) error { notices++; return nil }
+			marker := filepath.Join(fsq.AgentBase(h.root, "codex"), wakeDialogFileName)
+			openedAt := func() string {
+				t.Helper()
+				raw, err := os.ReadFile(marker)
+				var m wakeDialogMarker
+				if err != nil || json.Unmarshal(raw, &m) != nil {
+					t.Fatalf("marker %q, %v", raw, err)
+				}
+				return m.OpenedAt
+			}
+			blocked := "\x1b]7501;state=blocked:kind=permission\x07"
+			feed(blocked)
+			first := openedAt()
+			h.send("a", format.PriorityNormal)
+			for i := range 10 {
+				if i > 0 {
+					feed(blocked)
+				}
+				h.advance(wakeDialogRecheck)
+				h.scan(h.cfg)
+			}
+			if h.rings() != 0 || notices != 1 || openedAt() != first {
+				t.Fatalf("doorbells %d, held notices %d, opened_at %q; want 0, 1 and %q", h.rings(), notices, openedAt(), first)
+			}
+		})
+	}
+}
+
+// blockedInput is a harness input that takes nothing until release closes,
+// like a pseudo-terminal whose program does not read its input.
+type blockedInput struct {
+	writing chan struct{}
+	release chan struct{}
+}
+
+func (b *blockedInput) Write(p []byte) (int, error) {
+	select {
+	case b.writing <- struct{}{}:
+	default:
+	}
+	<-b.release
+	return 0, io.ErrClosedPipe
+}
+
+// The relay answers on its own goroutine, so a harness that does not read
+// its input cannot stop its own output: a second query and more text still
+// reach the outer terminal while the first answer waits, and answers beyond
+// one waiting are dropped and logged once. When the relay ends, the
+// goroutine stops, also while it waits on a write.
+func TestGrokRelayOutputDoesNotWaitForItsAnswers(t *testing.T) {
+	relay := osc7501RelayPlan("/opt/bin/grok", nil, true, true)
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "grok"); err != nil {
+		t.Fatal(err)
+	}
+	log := new(syncBuffer)
+	sink, err := newOSC7501Sink(root, "grok", *relay, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sink.Close() })
+	input := &blockedInput{writing: make(chan struct{}, 1), release: make(chan struct{})}
+	done := make(chan struct{})
+	var shown syncBuffer
+	out := osc7501RelayOutput(sink, new(sync.Mutex), &shown, done)(input)
+	query := "\x1b]7501;?\x07"
+	wrote := make(chan struct{})
+	go func() {
+		defer close(wrote)
+		_, _ = out.Write([]byte("a" + query))
+		<-input.writing
+		for _, chunk := range []string{query + "more text", query + query + " end"} {
+			_, _ = out.Write([]byte(chunk))
+		}
+	}()
+	select {
+	case <-wrote:
+	case <-time.After(2 * time.Second):
+		close(input.release)
+		t.Fatal("the relay's output waited for an answer Grok does not read")
+	}
+	if shown.String() != "amore text end" {
+		t.Fatalf("shown %q, want all text without the queries", shown.String())
+	}
+	eventually(t, "one dropped-answer log line", func() bool {
+		return strings.Count(log.String(), "dropped an answer to grok's status query") == 1
+	})
+	close(done)
+	close(input.release)
+	time.Sleep(50 * time.Millisecond)
+	if strings.Contains(log.String(), "cannot answer") {
+		t.Fatalf("log %q: a write that failed after the relay ended was logged", log.String())
+	}
+}
+
+// A record's id and kind are bounded, so a long or endless stream of
+// records cannot grow the relay's memory or its log: an id or kind over 128
+// bytes is ignored, at most 256 records hold at once, and at most 4 unknown
+// blocked kinds are logged per launch.
+func TestOSC7501SinkBoundsItsRecords(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "grok"); err != nil {
+		t.Fatal(err)
+	}
+	log := new(syncBuffer)
+	sink, err := newOSC7501Sink(root, "grok", grokStatus, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sink.Close() })
+	sink.onState("blocked", "permission", strings.Repeat("a", 129))
+	sink.onState("blocked", strings.Repeat("k", 129), "")
+	if len(sink.holds) != 0 || log.Len() != 0 {
+		t.Fatalf("holds %d, log %q after over-long fields; want none", len(sink.holds), log.String())
+	}
+	// Each new record writes the marker, so the first 254 are set directly.
+	for i := range 254 {
+		sink.holds[fmt.Sprintf("task-%d", i)] = "permission"
+	}
+	for i := 254; i < 260; i++ {
+		sink.onState("blocked", "permission", fmt.Sprintf("task-%d", i))
+	}
+	if len(sink.holds) != 256 {
+		t.Fatalf("holds = %d, want 256", len(sink.holds))
+	}
+	for i := range 10 {
+		sink.onState("blocked", fmt.Sprintf("new-kind-%d", i), "")
+	}
+	if got := strings.Count(log.String(), "reports blocked kind"); got != 4 {
+		t.Fatalf("logged %d unknown kinds, want 4", got)
 	}
 }

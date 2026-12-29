@@ -66,6 +66,18 @@ var (
 // query: the states and kinds the relay reads.
 const osc7501QueryReply = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth"
 
+const (
+	// osc7501MaxField bounds a record's id and kind: a record with a longer
+	// one is ignored.
+	osc7501MaxField = 128
+	// osc7501MaxHolds bounds the records that hold at once. With that many
+	// the doorbell already waits, so a further record changes nothing.
+	osc7501MaxHolds = 256
+	// osc7501MaxLoggedKinds bounds the unknown blocked kinds logged per
+	// launch.
+	osc7501MaxLoggedKinds = 4
+)
+
 // osc7501RelayPlan returns the harness whose terminal coop exec relays, or
 // nil to run binaryPath directly with the plain doorbell. No agy or Grok
 // hook reports an open permission or sign-in prompt: the only signal is the
@@ -74,10 +86,12 @@ const osc7501QueryReply = "\x1b]7501;?:states=idle,working,done,blocked,error:ki
 // while a prompt is open. The relay needs stdin to be a terminal. agy writes
 // the status only when the person set AGY_CLI_OSC7501=on, so only then is it
 // relayed. Grok writes it once its terminal answers its status query, which
-// the relay does, so Grok is always relayed: with no status the relay writes
-// no marker and the doorbell stays plain. Claude Code and Codex keep their
-// dialog hooks.
-func osc7501RelayPlan(binaryPath string, env []string, stdinIsTerminal bool) *osc7501Harness {
+// the relay does, so Grok is relayed whenever stdout and stderr are
+// terminals too: with no status the relay writes no marker and the doorbell
+// stays plain. A Grok whose output goes to a file or a pipe starts directly,
+// so that output stays Grok's own. Claude Code and Codex keep their dialog
+// hooks.
+func osc7501RelayPlan(binaryPath string, env []string, stdinIsTerminal, outputIsTerminal bool) *osc7501Harness {
 	if !stdinIsTerminal {
 		return nil
 	}
@@ -88,7 +102,9 @@ func osc7501RelayPlan(binaryPath string, env []string, stdinIsTerminal bool) *os
 			return &agyStatus
 		}
 	case harness.Grok:
-		return &grokStatus
+		if outputIsTerminal {
+			return &grokStatus
+		}
 	}
 	return nil
 }
@@ -170,16 +186,24 @@ func agyTurnMarker(marker wakeDialogMarker) bool {
 }
 
 func (s *osc7501Sink) onState(state, kind, id string) {
-	if id != "" && !s.harness.children {
+	if id != "" && !s.harness.children || len(id) > osc7501MaxField || len(kind) > osc7501MaxField {
 		return
 	}
 	switch {
 	case state == "blocked":
 		if !slices.Contains(s.harness.holds, kind) {
-			if !s.logged[kind] && s.log != nil {
+			if !s.logged[kind] && len(s.logged) < osc7501MaxLoggedKinds && s.log != nil {
 				s.logged[kind] = true
 				_, _ = fmt.Fprintf(s.log, "amq coop exec: %s reports blocked kind %q; the doorbell hold does not change for it\n", s.harness.name, kind)
 			}
+			return
+		}
+		// The same prompt reported again renews the marker's time only, so
+		// the wake does not read it as a new prompt.
+		if s.holds[id] == kind && s.renew() {
+			return
+		}
+		if _, open := s.holds[id]; !open && len(s.holds) >= osc7501MaxHolds {
 			return
 		}
 		s.holds[id] = kind
@@ -220,6 +244,23 @@ func (s *osc7501Sink) write(kind string) {
 	}
 }
 
+// renew sets the marker's time to now while it is still the one this sink
+// wrote, and reports whether it did. The marker's bytes stay the same.
+func (s *osc7501Sink) renew() bool {
+	if s.written == nil {
+		return false
+	}
+	written, touched := s.written, false
+	_ = s.agentDir.withFD(func(dirfd int) error {
+		var err error
+		touched, err = touchWakeDialogMarkerIf(dirfd, s.agentDir, func(current []byte) bool {
+			return bytes.Equal(current, written)
+		})
+		return err
+	})
+	return touched
+}
+
 // clear removes the marker only while it is still the one this sink wrote.
 func (s *osc7501Sink) clear() {
 	if s.written == nil {
@@ -247,7 +288,9 @@ func (s *osc7501Sink) Close() error {
 // harness cannot start.
 func runOSC7501Relay(binaryPath string, argv, env []string, sink *osc7501Sink) error {
 	var mu sync.Mutex
-	code, err := terminalrelay.Run(binaryPath, argv, env, osc7501RelayOutput(sink, &mu, os.Stdout))
+	done := make(chan struct{})
+	code, err := terminalrelay.Run(binaryPath, argv, env, osc7501RelayOutput(sink, &mu, os.Stdout, done))
+	close(done)
 	mu.Lock()
 	_ = sink.Close()
 	mu.Unlock()
@@ -260,9 +303,11 @@ func runOSC7501Relay(binaryPath string, argv, env []string, sink *osc7501Sink) e
 
 // osc7501RelayOutput is the relay's output side: it shows the harness's
 // output on out and keeps sink in step with its status. For a harness that
-// answers the status query it writes the reply to the harness's input,
-// before the rest of that output goes out, and logs the first one.
-func osc7501RelayOutput(sink *osc7501Sink, mu *sync.Mutex, out io.Writer) func(input io.Writer) io.Writer {
+// answers the status query, one goroutine writes the answers to the
+// harness's input, so a harness that does not read its input cannot stop
+// its own output. One answer waits while another is written; a further one
+// is dropped. The goroutine ends when done closes.
+func osc7501RelayOutput(sink *osc7501Sink, mu *sync.Mutex, out io.Writer, done <-chan struct{}) func(input io.Writer) io.Writer {
 	return func(input io.Writer) io.Writer {
 		parser := &osc7501Parser{onState: func(state, kind, id string) {
 			mu.Lock()
@@ -270,20 +315,57 @@ func osc7501RelayOutput(sink *osc7501Sink, mu *sync.Mutex, out io.Writer) func(i
 			sink.onState(state, kind, id)
 		}}
 		if sink.harness.answersQuery {
-			answered := false
+			answers := make(chan string, 1)
+			go writeOSC7501Answers(sink, mu, input, answers, done)
+			dropped := false
 			parser.onQuery = func(terminator string) {
-				_, err := io.WriteString(input, osc7501QueryReply+terminator)
-				switch {
-				case sink.log == nil:
-				case err != nil:
-					_, _ = fmt.Fprintf(sink.log, "amq coop exec: cannot answer %s's status query: %v\n", sink.harness.name, err)
-				case !answered:
-					answered = true
-					_, _ = fmt.Fprintf(sink.log, "amq coop exec: answered %s's status query\n", sink.harness.name)
+				select {
+				case answers <- osc7501QueryReply + terminator:
+				default:
+					if !dropped {
+						dropped = true
+						sink.logf(mu, "amq coop exec: dropped an answer to %s's status query; an earlier answer is not read yet\n", sink.harness.name)
+					}
 				}
 			}
 		}
 		return osc7501RelayWriter{parser: parser, out: out}
+	}
+}
+
+// writeOSC7501Answers writes each answer to the harness's input until done
+// closes. It logs the first answer and the first failure.
+func writeOSC7501Answers(sink *osc7501Sink, mu *sync.Mutex, input io.Writer, answers <-chan string, done <-chan struct{}) {
+	answered, failed := false, false
+	for {
+		select {
+		case <-done:
+			return
+		case answer := <-answers:
+			_, err := io.WriteString(input, answer)
+			select {
+			case <-done:
+				return
+			default:
+			}
+			switch {
+			case err != nil && !failed:
+				failed = true
+				sink.logf(mu, "amq coop exec: cannot answer %s's status query: %v\n", sink.harness.name, err)
+			case err == nil && !answered:
+				answered = true
+				sink.logf(mu, "amq coop exec: answered %s's status query\n", sink.harness.name)
+			}
+		}
+	}
+}
+
+// logf writes one line to the wake log, under mu.
+func (s *osc7501Sink) logf(mu *sync.Mutex, format string, args ...any) {
+	mu.Lock()
+	defer mu.Unlock()
+	if s.log != nil {
+		_, _ = fmt.Fprintf(s.log, format, args...)
 	}
 }
 

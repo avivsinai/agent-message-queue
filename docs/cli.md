@@ -3023,7 +3023,8 @@ When stdin is a terminal and this launch owns the agent's wake (not
 with --no-wake or a managed launch), Grok, and agy with
 AGY_CLI_OSC7501=on, run behind a terminal relay instead: coop exec
 stays as their terminal and reads their prompt status, so the
-doorbell waits while a prompt is open.
+doorbell waits while a prompt is open. Grok needs stdout and stderr
+to be terminals too; otherwise it starts directly.
 
 If neither --session nor --root is given, defaults to the declared
 default_session from .amq/launch.json, or collab when none is declared.

@@ -1063,8 +1063,9 @@ and gets the plain doorbell.
   and ignores the Enter-only reminders, so without the turn hold the
   attempt budget ends while agy is busy and nothing rings when it is
   idle. agy reports `working` once when a turn starts and again after a
-  prompt is answered. Each `blocked` or `working` report writes the marker
-  again, so its age is the time since agy last reported.
+  prompt is answered. Each `working` report writes the marker again, and a
+  repeated `blocked` report of the same prompt changes only its file time,
+  so its age is the time since agy last reported.
 - **Close.** `done` and `idle` close it, and so does agy's exit. Esc reports
   `idle`. The doorbell rings once, within 2 seconds of the close. A held
   attempt is not an attempt, so the turn spends no budget. A turn hold is
@@ -1083,11 +1084,16 @@ and gets the plain doorbell.
 AMQ has no Grok dialog hook. Grok reports its prompts in the same terminal
 status (OSC 7501), but only after its terminal answers Grok's status query
 (`OSC 7501 ; ?`). tmux and most terminals do not answer it. So when stdin is a
-terminal, `amq coop exec grok` always runs Grok on a pseudo-terminal and
-acts as Grok's terminal for this query: it answers with the states and kinds
-it reads, using the query's own terminator, and does not pass the query on,
-so the outer terminal cannot answer a second time. The first answer is
-logged in `.wake.log`. The relay passes the rest of Grok's output through
+terminal, and stdout and stderr are terminals too, `amq coop exec grok` runs
+Grok on a pseudo-terminal and acts as Grok's terminal for this query: it
+answers with the states and kinds it reads, using the query's own
+terminator, and does not pass the query on, so the outer terminal cannot
+answer a second time. The answers go out on
+their own, so a Grok that does not read its input cannot stop its own
+output: one answer waits, and further ones are dropped. The first answer,
+and the first drop or failure, are logged in `.wake.log`. A Grok whose
+output goes to a file or a pipe starts directly, as before, and keeps the
+plain doorbell. The relay passes the rest of Grok's output through
 unchanged and keeps the marker in step with the status. A Grok that sends no
 status changes nothing: no marker is written and the doorbell stays plain.
 The startup line still says `dialog guard: plain`, because it cannot know
@@ -1098,8 +1104,9 @@ whether Grok will report.
   doorbell, as it has without the status. A record with an `id` is a
   child's, such as a subagent's. Its prompt shows in the same terminal, so
   its `blocked` holds too, also while Grok's own record says `working`.
-  Each `blocked` report writes the marker again, so its age is the time
-  since Grok last reported a prompt.
+  A repeated `blocked` report of a prompt already held changes only the
+  marker's file time, so its age is the time since Grok last reported the
+  prompt, and the wake does not read a new prompt.
 - **Close.** Each record closes on its own: `working` (the prompt was
   answered), `done`, `idle` or `error` for that record, or a `clear` of it
   or of its parent. Grok's own `idle`, `done`, `error` or `clear` (no

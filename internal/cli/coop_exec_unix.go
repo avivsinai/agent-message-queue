@@ -393,7 +393,8 @@ func (c *coopExecRun) defineFlags(args []string) ([]string, func()) {
 		"with --no-wake or a managed launch), Grok, and agy with",
 		"AGY_CLI_OSC7501=on, run behind a terminal relay instead: coop exec",
 		"stays as their terminal and reads their prompt status, so the",
-		"doorbell waits while a prompt is open.",
+		"doorbell waits while a prompt is open. Grok needs stdout and stderr",
+		"to be terminals too; otherwise it starts directly.",
 		"",
 		"If neither --session nor --root is given, defaults to the declared",
 		"default_session from .amq/launch.json, or collab when none is declared.",
@@ -1071,7 +1072,8 @@ func (c *coopExecRun) execAgent() error {
 	// beside another owner's wake, the marker is not this launch's to change.
 	var relay *osc7501Harness
 	if c.wakeOwned && c.managedLaunchNonce == "" {
-		relay = osc7501RelayPlan(c.binaryPath, env, term.IsTerminal(int(os.Stdin.Fd())))
+		relay = osc7501RelayPlan(c.binaryPath, env, term.IsTerminal(int(os.Stdin.Fd())),
+			term.IsTerminal(int(os.Stdout.Fd())) && term.IsTerminal(int(os.Stderr.Fd())))
 	}
 	// The marker follows the final arguments, which determine the harness
 	// working directory. It changes only once this launch's wake holds the agent's wake
