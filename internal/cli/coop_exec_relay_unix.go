@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/terminalrelay"
 )
 
@@ -69,6 +70,7 @@ type agyDialogSink struct {
 	open     string
 	written  []byte
 	logged   map[string]bool
+	host     *launch.HolderIdentity // this relay: the wake ends a killed relay's marker
 }
 
 func newAgyDialogSink(root, handle string, log io.Writer) (*agyDialogSink, error) {
@@ -77,6 +79,9 @@ func newAgyDialogSink(root, handle string, log io.Writer) (*agyDialogSink, error
 		return nil, err
 	}
 	sink := &agyDialogSink{agentDir: agentDir, log: log, logged: map[string]bool{}}
+	if self, err := launch.HolderOf(os.Getpid()); err == nil {
+		sink.host = &self
+	}
 	// An agy marker left by an earlier relay of this seat (a crash) would
 	// hold this session; this launch owns the agent's wake, so no other
 	// relay of it runs. Any other marker stays.
@@ -128,7 +133,7 @@ func (s *agyDialogSink) onState(state, kind string) {
 func (s *agyDialogSink) write(kind string) {
 	raw, err := json.Marshal(wakeDialogMarker{
 		Schema: 1, Event: agyDialogEvent, Harness: "agy", Kind: kind,
-		OpenedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		OpenedAt: time.Now().UTC().Format(time.RFC3339Nano), Host: s.host,
 	})
 	if err != nil {
 		return

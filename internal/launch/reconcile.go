@@ -184,7 +184,9 @@ type AgentReconcileResult struct {
 	Terminal *AgentTerminal `json:"terminal,omitempty"`
 }
 
-const launchTrustRemedy = "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply"
+const launchTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal"
+
+const seatReplaceTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch seat replace from an owner terminal outside an agent session and confirm it"
 
 type ReconcileResult struct {
 	External      []string `json:"external,omitempty"`
@@ -1489,6 +1491,9 @@ func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, bi
 		result.Outcome = OutcomeActionRequired
 		if journal.Backend == LauncherGhostty {
 			result.Reason = "ghostty_orphan_unclassified"
+			if reclaim.Evidence == ghosttyHiddenEvidence {
+				result.Remedy = ghosttyHiddenRemedy
+			}
 		} else {
 			result.Reason = "launch_recovery_unknown"
 		}
@@ -2344,6 +2349,9 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		}
 		if binding.Backend == LauncherTMux {
 			result.Remedy = unknownTmuxRemedy(binding, inspection.Evidence)
+		}
+		if inspection.Evidence == ghosttyHiddenEvidence {
+			result.Remedy = ghosttyHiddenRemedy
 		}
 		if boundBackend.Detect().Profile.Backend == LauncherGhostty && len(inspection.MissingSeats) > 0 {
 			result.Remedy = ghosttyMissingSeatRemedy(inspection.MissingSeats, request.ProjectRoot, request.Session)

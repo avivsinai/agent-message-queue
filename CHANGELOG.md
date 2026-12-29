@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.308.0](https://github.com/avivsinai/agent-message-queue/compare/v0.307.1...v0.308.0) (2026-12-29)
+
+
+### Features
+
+* **cli:** say where amq launch opens a new layout ([e044e79](https://github.com/avivsinai/agent-message-queue/commit/e044e7914fc668e3252cb7baa17f49cb1355386a))
+
+
+### Bug Fixes
+
+* **board:** name the next steps for a project of another queue ([e044e79](https://github.com/avivsinai/agent-message-queue/commit/e044e7914fc668e3252cb7baa17f49cb1355386a))
+* **bridge:** couriers with saved dial commands no longer miss each other after an outage ([#3105](https://github.com/avivsinai/agent-message-queue/issues/3105)) ([4b125aa](https://github.com/avivsinai/agent-message-queue/commit/4b125aa1f8072f5dfb07fd72686796e34e91131d))
+* **launch:** only the owner's terminal saves launch trust ([#3079](https://github.com/avivsinai/agent-message-queue/issues/3079)) ([24cad8a](https://github.com/avivsinai/agent-message-queue/commit/24cad8a163e9a7aa43c3826452b25b02492b7d96))
+* **wake:** a dialog hook closes only its own session's or harness's marker ([#3081](https://github.com/avivsinai/agent-message-queue/issues/3081)) ([1cede75](https://github.com/avivsinai/agent-message-queue/commit/1cede758049e0b4caaa2ce2d793eb488cb110a66))
+
 ## [0.307.1](https://github.com/avivsinai/agent-message-queue/compare/v0.307.0...v0.307.1) (2026-12-29)
 
 

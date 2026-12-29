@@ -534,7 +534,7 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		return r
 	}
 	if !trusted {
-		r.refuse("untrusted_config_digest", "the launch plan requires local trust confirmation: run amq launch seat replace from a terminal and confirm it")
+		r.refuse("untrusted_config_digest", seatReplaceTrustRemedy)
 		return r
 	}
 

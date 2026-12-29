@@ -345,6 +345,15 @@ func guardOwnerProofWrite(root, me string) error {
 	return ownerproof.GuardWrite(root, me)
 }
 
+// guardLaunchTrustOwner runs the owner check before a launch saves trust,
+// and says that saving trust is what it refused.
+func guardLaunchTrustOwner(root string) error {
+	if err := ownerproof.GuardWrite(root, reservedHumanHandle); err != nil {
+		return fmt.Errorf("saving launch trust: %w", err)
+	}
+	return nil
+}
+
 func requireMe(handle string) error {
 	if strings.TrimSpace(handle) != "" {
 		return nil
