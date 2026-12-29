@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,28 +135,32 @@ func TestWakeOwnerMarkEmitErrorRecordsNothing(t *testing.T) {
 }
 
 // A read error keeps the old folder versions, so the next tick reads again
-// with no new mail. After a good read, unchanged folders are not read.
+// with no new mail. After a good read, unchanged folders are not read: a file
+// that turns unreadable then is not seen.
 func TestWakeOwnerMarkReadErrorRetries(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores filesystem permission denials")
 	}
 	seat := newOwnerMarkSeat(t)
+	other := runSendJSONForTest(t, "--root", seat.root, "--me", "codex", "--to", "claude", "--kind", format.KindStatus, "--notify", "passive", "--body", "fyi", "--json")
 	q1 := seat.askOwner("task/q1")
-	file := filepath.Join(fsq.AgentOutboxSent(seat.root, seat.me), q1+".md")
-	if err := os.Chmod(file, 0); err != nil {
-		t.Fatal(err)
+	chmod := func(id string, mode os.FileMode) {
+		t.Helper()
+		for _, dir := range historyMessageDirs(seat.root, seat.me) {
+			if err := os.Chmod(filepath.Join(dir, id+".md"), mode); err == nil {
+				t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, id+".md"), 0o600) })
+				return
+			}
+		}
+		t.Fatalf("no file for %s", id)
 	}
-	t.Cleanup(func() { _ = os.Chmod(file, 0o600) })
+	chmod(q1, 0)
 	if writes, err := seat.look(); err == nil || len(writes) != 0 {
 		t.Fatalf("look with an unreadable file = %q, %v; want an error and no write", writes, err)
 	}
-	if err := os.Chmod(file, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	chmod(q1, 0o600)
 	seat.requireMark("1 request waits on you.")
-	if err := os.Chmod(file, 0); err != nil {
-		t.Fatal(err)
-	}
+	chmod(other["id"].(string), 0)
 	seat.requireNoMark("with no folder change")
 }
 
@@ -189,4 +194,39 @@ func TestWakeOwnerMarkNeedsItsRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	seat.requireMark("2 requests wait on you.")
+}
+
+// A request that the owner answered before the first look never marks. A
+// later open request marks alone.
+func TestWakeOwnerMarkSkipsAnAnsweredRequest(t *testing.T) {
+	seat := newOwnerMarkSeat(t)
+	q1 := seat.askOwner("task/q1")
+	seat.run(runReply, "--me", thread.HumanHandle, "--id", q1, "--kind", format.KindAnswer, "--body", "yes")
+	seat.requireNoMark("after the answer")
+	seat.askOwner("task/q2")
+	seat.requireMark("1 request waits on you.")
+}
+
+// A message file that cannot be parsed is skipped, as amq owner list skips
+// it. The open question still marks once, and the file is logged once over 3
+// ticks, though each tick reads it again.
+func TestWakeOwnerMarkSkipsABrokenFile(t *testing.T) {
+	seat := newOwnerMarkSeat(t)
+	sent := runSendJSONForTest(t, "--root", seat.root, "--me", "codex", "--to", "claude", "--kind", format.KindStatus, "--notify", "passive", "--body", "fyi", "--json")
+	broken := filepath.Join(fsq.AgentInboxNew(seat.root, seat.me), sent["id"].(string)+".md")
+	if err := os.WriteFile(broken, []byte("not a message\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seat.askOwner("task/q1")
+	var marks, logged []string
+	for range 3 {
+		writes, err := seat.look()
+		marks = append(marks, writes...)
+		if err != nil {
+			logged = append(logged, err.Error())
+		}
+	}
+	if len(marks) != 1 || len(logged) != 1 || !strings.Contains(logged[0], broken) {
+		t.Fatalf("3 looks with a broken file = marks %q, errors %q; want 1 mark and 1 error that names %s", marks, logged, broken)
+	}
 }

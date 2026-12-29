@@ -173,15 +173,18 @@ writes the line there. Wake finds the open requests that the seat asked
 14 days. It looks at wake start and at each 30-second maintenance tick, after
 that tick's doorbell work, and reads the headers only when one of those
 folders changed. It reads the folder state before the headers, so a file that
-arrives during the read is seen at the next tick. After a read error or a
+arrives during the read is seen at the next tick. A message file that cannot
+be read is skipped, as `amq owner list` skips it: the requests that were read
+still mark, the file is logged once, and the next tick reads again. After a
 failed mark, it keeps the old folder state and tries again at the next tick.
 Each request marks once: `.wake-owner-marks.json` in the seat folder keeps a
 marked id while the request is in the seat's mail of the last 14 days, also
 after the owner answers, and across a wake restart. If that file cannot be
 read at wake start, the wake logs it once, marks nothing, and reads it again
 at each tick. If it cannot be written, the wake logs it once and marks those
-requests no more while it runs. Wake never clears the title: the harness's next title write replaces
-it. A request to `buzz` or `amq-remote` does not mark, as in `amq owner list`.
+requests no more while it runs. Wake never clears the title: the harness's
+next title write replaces it. A request to `buzz` or `amq-remote` does not
+mark, as in `amq owner list`.
 
 ## Doorbell retry after parking
 

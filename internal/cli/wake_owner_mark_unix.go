@@ -4,6 +4,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -28,24 +29,29 @@ type wakeOwnerMarkRecord struct {
 // seat asked the owner. seen holds the settled versions of the seat's mail
 // folders from before the last good look: a look with no change reads
 // nothing. marked is the record as this process knows it. Each kind of
-// record error is returned once per process; later ones are quiet.
+// record error, and each skipped message file, is returned once per process;
+// later ones are quiet.
 type wakeOwnerMarks struct {
 	seen         *[3]fsq.FileVersion
 	marked       map[string]bool
+	skipped      map[string]bool
 	readFailed   bool
 	recordFailed bool
 }
 
 // wakeOwnerAsked reads the headers in me's own mailbox from the last 14 days.
-// It returns the ids it read, and the open requests that me asked the owner
-// by the rule of amq owner list.
-func wakeOwnerAsked(root, session, me string, now time.Time) (map[string]bool, []string, error) {
+// It returns the ids it read, the open requests that me asked the owner by the
+// rule of amq owner list, and the files it skipped because they could not be
+// read, as amq owner list skips them.
+func wakeOwnerAsked(root, session, me string, now time.Time) (map[string]bool, []string, []thread.Skipped, error) {
 	cutoff := now.Add(-thread.DefaultObligationMaxAge)
+	var skipped []thread.Skipped
 	scan, err := thread.CollectAll([]thread.ScanRoot{{Session: session, Root: root, Agents: []string{me}}}, cutoff, nil, func(path string, err error) error {
-		return fmt.Errorf("read %s: %w", path, err)
+		skipped = append(skipped, thread.Skipped{Path: path, Error: err.Error()})
+		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	held := make(map[string]bool, len(scan.Entries))
 	for _, entry := range scan.Entries {
@@ -58,15 +64,15 @@ func wakeOwnerAsked(root, session, me string, now time.Time) (map[string]bool, [
 			open = append(open, ob.Opener.ID)
 		}
 	}
-	return held, open, nil
+	return held, open, skipped, nil
 }
 
 // look marks the tab, through the wake's attention output, for the open
 // requests the seat asked the owner that are not in its record. The title is
 // never cleared: the harness's next title write replaces it. The folder
-// versions move forward only after a good mark, or when no request is new, so
-// a read or mark error is tried again at the next tick.
-func (m *wakeOwnerMarks) look(cfg *wakeConfig, agentDir *wakeAgentDir, now time.Time) error {
+// versions move forward only after a good read and mark, or when no request
+// is new, so a read or mark error is tried again at the next tick.
+func (m *wakeOwnerMarks) look(cfg *wakeConfig, agentDir *wakeAgentDir, now time.Time) (retErr error) {
 	var versions [3]fsq.FileVersion
 	stable := true
 	for i, dir := range historyMessageDirs(cfg.root, cfg.me) {
@@ -75,13 +81,6 @@ func (m *wakeOwnerMarks) look(cfg *wakeConfig, agentDir *wakeAgentDir, now time.
 	}
 	if stable && m.seen != nil && *m.seen == versions {
 		return nil
-	}
-	// SHORTCUT: full 14-day header re-read per folder change; use
-	// thread.CollectAllCached with an in-memory cache if a seat's 14-day mail
-	// grows ~10x.
-	held, open, err := wakeOwnerAsked(cfg.root, cfg.session, cfg.me, now)
-	if err != nil {
-		return err
 	}
 	if m.marked == nil {
 		marked, err := readWakeOwnerMarks(agentDir)
@@ -95,6 +94,27 @@ func (m *wakeOwnerMarks) look(cfg *wakeConfig, agentDir *wakeAgentDir, now time.
 		}
 		m.marked = marked
 	}
+	// SHORTCUT: full 14-day header re-read per folder change; use
+	// thread.CollectAllCached with an in-memory cache if a seat's 14-day mail
+	// grows ~10x.
+	held, open, skipped, err := wakeOwnerAsked(cfg.root, cfg.session, cfg.me, now)
+	if err != nil {
+		return err
+	}
+	// The requests that were read still mark. A skipped file keeps the old
+	// folder versions, so the next tick reads it again.
+	stable = stable && len(skipped) == 0
+	if m.skipped == nil {
+		m.skipped = map[string]bool{}
+	}
+	var skipErr error
+	for _, skip := range skipped {
+		if !m.skipped[skip.Path] {
+			m.skipped[skip.Path] = true
+			skipErr = errors.Join(skipErr, fmt.Errorf("skip %s: %s", skip.Path, skip.Error))
+		}
+	}
+	defer func() { retErr = errors.Join(skipErr, retErr) }()
 	fresh := slices.DeleteFunc(open, func(id string) bool { return m.marked[id] })
 	if len(fresh) > 0 {
 		title, body := wakeHumanOwnerWaitNotice(cfg.humanAddress, len(fresh))
