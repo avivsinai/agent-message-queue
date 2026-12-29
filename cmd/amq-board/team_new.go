@@ -254,12 +254,16 @@ func teamNewLeadModel(repository board.TeamRepository, unlisted bool) string {
 func teamNewUnlistedCatalog(repository board.TeamRepository, request board.TeamCreateRequest) board.TeamRepository {
 	repository.Name, repository.Harness = request.Repository, request.Seats[0].Harness
 	repository.Models, repository.HarnessModels = map[string]string{}, map[string]map[string]string{}
-	// The chosen launcher comes first, then the rest of the hub preference.
+	// The chosen launcher comes first, then the other launchers of the hub
+	// preference, then commands.
 	preference := []string{request.Launcher}
-	for _, launcher := range slices.Concat(repository.LauncherPreference, []string{launch.LauncherCommands}) {
-		if !slices.Contains(preference, launcher) {
+	for _, launcher := range repository.LauncherPreference {
+		if launcher != launch.LauncherCommands && !slices.Contains(preference, launcher) {
 			preference = append(preference, launcher)
 		}
+	}
+	if !slices.Contains(preference, launch.LauncherCommands) {
+		preference = append(preference, launch.LauncherCommands)
 	}
 	repository.LauncherPreference = preference
 	for i, seat := range request.Seats {

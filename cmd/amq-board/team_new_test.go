@@ -296,6 +296,20 @@ func TestTeamNewUnlistedCatalogKeepsTheHubList(t *testing.T) {
 	}
 }
 
+// commands kept its place from the hub list, so the launch file of the team
+// listed it before tmux, and a later amq launch there could pick it first. It
+// now comes last.
+func TestTeamNewUnlistedCatalogPutsCommandsLast(t *testing.T) {
+	repository := board.TeamRepository{Name: "alpha", Harness: "claude", LauncherPreference: []string{"rex", "commands", "tmux"}}
+	request, err := teamNewRequest(teamNewOptions{name: "alpha", coders: -1, unlisted: true}, teamDefaults{}, false, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := teamNewUnlistedCatalog(repository, request).LauncherPreference, []string{"rex", "tmux", "commands"}; !slices.Equal(got, want) {
+		t.Fatalf("launchers = %q, want %q", got, want)
+	}
+}
+
 func fakeTeamNewPrepare(project string) teamNewDetailedPrepareFunc {
 	return func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
 		participants := make([]launchapi.ParticipantPreviewV1, 0, len(request.Intent.Participants))
