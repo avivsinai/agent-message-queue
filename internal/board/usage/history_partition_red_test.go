@@ -1,6 +1,8 @@
 package usage
 
 import (
+	"errors"
+	"io/fs"
 	"testing"
 	"time"
 
@@ -22,12 +24,12 @@ func (s *historyCountingStore) OpenRecordRoot() (edge.HistoryPersistence, func()
 
 func (s *historyCountingStore) VersionRecord(path string) (edge.HistoryRecordVersion, error) {
 	// Model same-open presence where the platform version stub has no identity fields.
-	_, found, err := s.HistoryPersistence.LoadRecord(path)
-	if err != nil {
-		return edge.HistoryRecordVersion{}, err
+	_, _, statErr := s.StatRecord(path)
+	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		return edge.HistoryRecordVersion{}, statErr
 	}
 	v, err := s.HistoryPersistence.(edge.HistoryRecordVersioner).VersionRecord(path)
-	v.Present = found
+	v.Present = statErr == nil
 	v.Versioned = s.stableVersion
 	return v, err
 }
