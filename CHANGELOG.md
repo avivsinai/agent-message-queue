@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.314.0](https://github.com/avivsinai/agent-message-queue/compare/v0.313.0...v0.314.0) (2026-12-29)
+
+
+### Features
+
+* **acp-host:** support operator-owned local permission_policy in settings.json ([#3108](https://github.com/avivsinai/agent-message-queue/issues/3108)) ([38ede19](https://github.com/avivsinai/agent-message-queue/commit/38ede1927c3bcaa07f8e9c9505ad00b40335b23b)), closes [#3107](https://github.com/avivsinai/agent-message-queue/issues/3107)
+* **launch:** add OpenCode seats through amq-acp ([#3109](https://github.com/avivsinai/agent-message-queue/issues/3109)) ([12c7259](https://github.com/avivsinai/agent-message-queue/commit/12c7259df33b27136d27c84909b7c1d08d276362)), closes [#3066](https://github.com/avivsinai/agent-message-queue/issues/3066)
+
 ## [0.313.0](https://github.com/avivsinai/agent-message-queue/compare/v0.312.0...v0.313.0) (2026-12-29)
 
 
