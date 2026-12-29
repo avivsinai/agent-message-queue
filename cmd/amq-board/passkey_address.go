@@ -39,8 +39,7 @@ const (
 // passkeyForward lets one running board forward one exact path to a waiting
 // `passkey add`. It holds no board token and no key. It counts only while the
 // board, the command and the time limit are all live. Where processStart is
-// empty, a later program that got the pid of the command counts as the command
-// until the time limit.
+// empty, a reused pid of the board or of the command is not detected.
 type passkeyForward struct {
 	BoardPID     int       `json:"board_pid"`
 	BoardStart   string    `json:"board_start,omitempty"`
