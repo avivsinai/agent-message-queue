@@ -108,7 +108,6 @@ type rawConfig struct {
 	DecidedWindow         *string           `json:"decided_window"`
 	OwnerAudit            *rawOwnerAudit    `json:"owner_audit"`
 	Notifications         *rawNotifications `json:"notifications"`
-	WIP                   *rawWIP           `json:"wip"`
 	Sources               *struct {
 		Beads  *bool `json:"beads"`
 		GitHub *bool `json:"github"`
@@ -130,11 +129,6 @@ type rawOwnerAudit struct {
 
 type rawNotifications struct {
 	Popup *string `json:"popup"`
-}
-
-type rawWIP struct {
-	PerSeat *int `json:"per_seat"`
-	Board   *int `json:"board"`
 }
 
 type rawGitHub struct {
@@ -534,22 +528,6 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			warn("%s: decided_window %q is not a duration of one minute or more; ignored", path, *v)
 		} else {
 			cfg.Board.DecidedWindow = d
-		}
-	}
-	if wip := raw.WIP; wip != nil {
-		if wip.PerSeat != nil {
-			if *wip.PerSeat < 0 {
-				warn("%s: wip.per_seat %d must be non-negative; ignored", path, *wip.PerSeat)
-			} else {
-				cfg.Board.WIP.PerSeat = *wip.PerSeat
-			}
-		}
-		if wip.Board != nil {
-			if *wip.Board < 0 {
-				warn("%s: wip.board %d must be non-negative; ignored", path, *wip.Board)
-			} else {
-				cfg.Board.WIP.Board = *wip.Board
-			}
 		}
 	}
 	if s := raw.Sources; s != nil {
