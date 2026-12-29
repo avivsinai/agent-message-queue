@@ -529,6 +529,18 @@ default mission; a custom mission must be given again with `--mission` before
 any write. Both commands use the matching `amq-board` sibling and owner proof,
 except the plain preview from an agent session.
 
+`amq team new --coder harness:full-model-id` adds one coder; repeat the flag
+for more. The coders come in flag order, each with its own harness and model,
+so one team can mix them, and they replace saved coder rows. `--coder` cannot
+be combined with `--coders`, `--harness` or `--coder-model`. `amq team
+defaults --coder harness:full-model-id`, repeated in place of `--coders
+N:harness:model`, saves such a mix, and `amq team new` without coder flags
+uses it. `--coders N` accepts a saved mix only for its own count, or 0 for no
+coders. For another count, pass `--harness` and `--coder-model`, or one
+`--coder` per coder. Zero coders keeps the saved consultants, and `--coders 0
+--consultant none` gives the lead alone. A team has at most 6 followers,
+consultants included.
+
 A schema-2 `consultant` row declares an advice seat through the existing launch
 `consultants` field. `amq team new --consultant harness:full-model-id` adds
 one; repeat the flag for more. Explicit flags replace saved consultant rows in
