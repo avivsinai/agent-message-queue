@@ -921,7 +921,7 @@ func TestReconcileUncertainCloseAndFocusActionRequired(t *testing.T) {
 				})
 				result, err = Reconcile(func() ReconcileRequest {
 					req.Rebind = true
-					req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+					req.ConfirmRebind = func(BindingRecord, bool, string) (RebindDisposition, bool, error) { return RebindClose, true, nil }
 					old.closeErr = failure
 					return req
 				}())
@@ -996,7 +996,7 @@ func TestReconcileForeignBindingRequiresLeaveRebind(t *testing.T) {
 		t.Fatalf("blocked foreign result=%#v", result)
 	}
 	req.Rebind = true
-	req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindLeave, true, nil }
+	req.ConfirmRebind = func(BindingRecord, bool, string) (RebindDisposition, bool, error) { return RebindLeave, true, nil }
 	result, err = Reconcile(req)
 	if err != nil {
 		t.Fatal(err)

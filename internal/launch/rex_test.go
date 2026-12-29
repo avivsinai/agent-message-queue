@@ -1336,7 +1336,7 @@ func TestReconcileCarriesRexFocusAndCloseRefusalDetail(t *testing.T) {
 		{name: "focus", reason: "bound_resource_not_focused", detail: "this call changed nothing"},
 		{name: "close", reason: "bound_resource_not_closed", detail: "no pane was closed before it", arm: func(req *ReconcileRequest) {
 			req.Launcher, req.Rebind = LauncherTMux, true
-			req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+			req.ConfirmRebind = func(BindingRecord, bool, string) (RebindDisposition, bool, error) { return RebindClose, true, nil }
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

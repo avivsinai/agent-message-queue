@@ -774,7 +774,7 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 	}
 	if choice := decisions[ActionRebindConfirmation]; choice != "" {
 		request.Rebind = true
-		request.ConfirmRebind = func(_ BindingRecord, _ bool) (RebindDisposition, bool, error) {
+		request.ConfirmRebind = func(_ BindingRecord, _ bool, _ string) (RebindDisposition, bool, error) {
 			switch choice {
 			case "close_old":
 				return RebindClose, true, nil

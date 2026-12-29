@@ -149,7 +149,7 @@ func inspectSeatEnd(root *fsq.DeliveryRoot, handle string) seatEnd {
 	switch {
 	case ticket.ExecutionLock != "" && (foreign || rebooted || len(processes) == 0):
 		seat.state, seat.reason = executionLockState(root, handle, ticket.ExecutionLock)
-		seat.held = seat.state == LeaseValid && len(processes) > 0
+		seat.held = seat.state == LeaseValid && (len(processes) > 0 || ticket.State != ExecutionPending)
 	case foreign:
 		seat.state, seat.reason = LeaseUnverified, "its launch recorded no execution lock"
 	case len(processes) == 0 && ticket.State == ExecutionPending:
@@ -164,8 +164,9 @@ func inspectSeatEnd(root *fsq.DeliveryRoot, handle string) seatEnd {
 
 // teamEnd is the answer for every seat of one session.
 type teamEnd struct {
-	// elsewhere is true when any seat was recorded in another container, or
-	// the layout before a reboot. When false, this answer changes nothing: the
+	// elsewhere is true when any seat was recorded in another container, the
+	// caller knows the binding is foreign, or the layout preceded a reboot.
+	// When false, this answer changes nothing: the
 	// checks of the layout decide.
 	elsewhere bool
 	// live is the first seat proven to run elsewhere.
@@ -179,12 +180,12 @@ type teamEnd struct {
 // whole team unproven, also when its ticket is missing. Only a reboot of the
 // machine itself, with no seat in a container, ends a bound seat that recorded
 // no process. An unbound seat without a ticket never had a run.
-func inspectTeamEnd(root *fsq.DeliveryRoot, binding *BindingRecord, handles ...string) teamEnd {
-	var team teamEnd
+func inspectTeamEnd(root *fsq.DeliveryRoot, binding *BindingRecord, foreign bool, handles ...string) teamEnd {
+	team := teamEnd{elsewhere: foreign}
 	bound := map[string]bool{}
 	container := containerNamespace(pidNamespace())
 	if binding != nil {
-		team.elsewhere = holderFromOtherBoot(HolderIdentity{BootID: binding.BootID})
+		team.elsewhere = team.elsewhere || holderFromOtherBoot(HolderIdentity{BootID: binding.BootID})
 		var seats []string
 		for _, resource := range binding.Resources.Resources {
 			if resource.Agent != "" && !bound[resource.Agent] {
@@ -225,16 +226,40 @@ func inspectTeamEnd(root *fsq.DeliveryRoot, binding *BindingRecord, handles ...s
 	return team
 }
 
-// refuseSecondTeam refuses to start seats while an earlier run of them is not
-// over in another container or host. With needProof every recorded seat must be
-// proven ended; without it only a seat proven live refuses, because the layout
-// was closed, was moved, or is left on the owner's word.
-func refuseSecondTeam(root *fsq.DeliveryRoot, binding *BindingRecord, planned []plannedAgent, needProof bool, result *ReconcileResult) bool {
+func inspectPlannedTeam(root *fsq.DeliveryRoot, binding *BindingRecord, planned []plannedAgent, foreign bool) teamEnd {
 	handles := make([]string, 0, len(planned))
 	for _, agent := range planned {
 		handles = append(handles, agent.plan.Handle)
 	}
-	team := inspectTeamEnd(root, binding, handles...)
+	return inspectTeamEnd(root, binding, foreign, handles...)
+}
+
+// unprovenRebindEvidence warns the owner without claiming that an unproven
+// seat is live. The owner's confirmation can supply the missing fact.
+func unprovenRebindEvidence(root *fsq.DeliveryRoot, binding *BindingRecord, planned []plannedAgent, foreign bool) string {
+	seat := inspectPlannedTeam(root, binding, planned, foreign).unproven
+	if seat == nil {
+		return ""
+	}
+	return fmt.Sprintf("Seat %s may still run in another container or host: AMQ cannot prove that it ended (%s).", seat.handle, seat.reason)
+}
+
+func withAdditionalEvidence(existing, detail string) string {
+	if detail == "" {
+		return existing
+	}
+	if existing == "" {
+		return detail
+	}
+	return existing + "; " + detail
+}
+
+// refuseSecondTeam refuses to start seats while an earlier run of them is not
+// over in another container or host. With needProof every recorded seat must be
+// proven ended; without it only a held lock refuses, so a terminal rebind can
+// ask the owner about the remaining uncertainty.
+func refuseSecondTeam(root *fsq.DeliveryRoot, binding *BindingRecord, planned []plannedAgent, foreign, needProof bool, result *ReconcileResult) bool {
+	team := inspectPlannedTeam(root, binding, planned, foreign)
 	refused := team.live
 	if refused == nil && needProof {
 		refused = team.unproven

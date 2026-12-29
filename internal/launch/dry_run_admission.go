@@ -97,7 +97,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		}
 		created := hasBinding && journalMatchesBinding(journal, binding)
 		recreates := journal.JoinBinding == nil && !recoveredCreate && !created
-		if recreates && refuseSecondTeam(request.Root, nil, planned, true, result) {
+		if recreates && refuseSecondTeam(request.Root, nil, planned, false, true, result) {
 			return nil
 		}
 		result.Backend = backendName
@@ -155,7 +155,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		result.Outcome = OutcomeWouldCreate
 	}
 	if !hasBinding {
-		if !refuseSecondTeam(request.Root, nil, planned, false, result) {
+		if !refuseSecondTeam(request.Root, nil, planned, false, true, result) {
 			wouldCreate()
 		}
 		return nil
@@ -174,8 +174,17 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 	bindingForeign := compareHostIdentity(binding.HostIdentity, currentHost) != identityMatch
 	requestForeign := request.HostIdentity != "" && compareHostIdentity(request.HostIdentity, currentHost) != identityMatch
 	if bindingForeign || requestForeign {
+		if refuseSecondTeam(request.Root, &binding, planned, true, false, result) {
+			return
+		}
 		refuse("foreign_binding")
 		result.Remedy = foreignBindingRemedy(request.Session, binding, boundDetect.hostIdentityOr(request.HostIdentity), boundDetect.InstanceIdentity, selected, false)
+		recorded, current := binding.HostIdentity, currentHost.identity()
+		if requestForeign && !bindingForeign {
+			recorded, current = request.HostIdentity, currentHost.identity()
+		}
+		result.Evidence = withHostIdentityEvidence(result.Evidence, recorded, current)
+		result.Evidence = withAdditionalEvidence(result.Evidence, unprovenRebindEvidence(request.Root, &binding, planned, true))
 		return
 	}
 	if !boundDetect.Available {
@@ -183,8 +192,12 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		return
 	}
 	if binding.InstanceIdentity != "" && boundDetect.InstanceIdentity != binding.InstanceIdentity {
+		if refuseSecondTeam(request.Root, &binding, planned, false, false, result) {
+			return
+		}
 		refuse("backend_identity_changed")
 		result.Remedy = foreignBindingRemedy(request.Session, binding, boundDetect.hostIdentityOr(request.HostIdentity), boundDetect.InstanceIdentity, selected, false)
+		result.Evidence = withAdditionalEvidence(result.Evidence, unprovenRebindEvidence(request.Root, &binding, planned, false))
 		return
 	}
 	layout, err := boundBackend.Inspect(InspectRequest{Binding: binding, Root: request.Root})
@@ -254,7 +267,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		refuse("present_binding_incompatible")
 		return
 	case InspectAbsent:
-		if refuseSecondTeam(request.Root, &binding, planned, true, result) {
+		if refuseSecondTeam(request.Root, &binding, planned, false, true, result) {
 			return
 		}
 		if binding.Backend != selected && !request.Rebind {

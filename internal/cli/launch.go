@@ -252,12 +252,17 @@ func runLaunchEngine(args []string) error {
 			admission.Release()
 			return confirm("Trust this declaration and its fresh and resume commands for this session?")
 		}
-		request.ConfirmRebind = func(binding launch.BindingRecord, foreign bool) (launch.RebindDisposition, bool, error) {
+		request.ConfirmRebind = func(binding launch.BindingRecord, foreign bool, evidence string) (launch.RebindDisposition, bool, error) {
 			defaultDisposition := string(launch.RebindClose)
 			if foreign {
 				defaultDisposition = string(launch.RebindLeave)
 			}
 			admission.Release()
+			if evidence != "" {
+				if err := writeStdout("%s\n", evidence); err != nil {
+					return "", false, err
+				}
+			}
 			value, err := setupPromptLine(reader, "Old resource disposition (close or leave)", defaultDisposition)
 			if err != nil {
 				return "", false, err

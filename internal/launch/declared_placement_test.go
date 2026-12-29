@@ -150,7 +150,7 @@ func TestRebindKeepsTheRunningLayoutWhenTheNewLauncherCannotPlaceTheTarget(t *te
 		t.Fatalf("launch = %+v, %v", result, err)
 	}
 	req.Launcher, req.Rebind, req.Placement = LauncherTMux, true, declaredCurrentWindow()
-	req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+	req.ConfirmRebind = func(BindingRecord, bool, string) (RebindDisposition, bool, error) { return RebindClose, true, nil }
 	result, err := Reconcile(req)
 	if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason || result.Backend != LauncherTMux || result.Close != nil || rexLaunchedTabs(fake) != 1 {
 		t.Fatalf("rebind = %+v, %v, tabs = %d", result, err, rexLaunchedTabs(fake))
@@ -215,7 +215,7 @@ func TestRexRebindRefusesBeforeClosingTheLaunchersLayout(t *testing.T) {
 			}
 			req.Backends[LauncherRex] = rebind
 			req.Rebind = true
-			req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+			req.ConfirmRebind = func(BindingRecord, bool, string) (RebindDisposition, bool, error) { return RebindClose, true, nil }
 			result, err := Reconcile(req)
 			if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason || result.Close != nil {
 				t.Fatalf("rebind = %+v, %v", result, err)
@@ -248,7 +248,7 @@ func TestRexRebindToTmuxLauncherDoesNotCheckRexMembership(t *testing.T) {
 				t.Setenv("REX_BLOCK", fake.sessions[1].Windows[0].Panes[0].ID)
 			}
 			req.Launcher, req.Rebind, req.Placement = LauncherTMux, true, declaredCurrentWindow()
-			req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+			req.ConfirmRebind = func(BindingRecord, bool, string) (RebindDisposition, bool, error) { return RebindClose, true, nil }
 			result, err := Reconcile(req)
 			if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "test stop after tmux create" || tmux.creates != 1 {
 				t.Fatalf("tmux rebind = %+v, %v, creates = %d; want one create then the test error", result, err, tmux.creates)
@@ -277,7 +277,7 @@ func TestRexRebindLeaveIsNotRefusedForTheLauncherPane(t *testing.T) {
 	req.Backends[LauncherRex] = rebindProfileBackend{Backend: b}
 	req.Rebind = true
 	asked := false
-	req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) {
+	req.ConfirmRebind = func(BindingRecord, bool, string) (RebindDisposition, bool, error) {
 		asked = true
 		return RebindLeave, true, nil
 	}

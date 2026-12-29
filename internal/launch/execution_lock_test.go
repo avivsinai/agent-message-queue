@@ -223,15 +223,17 @@ func TestReplacedLockFileProvesNothing(t *testing.T) {
 
 // Review of the first cut: a recreated layout skipped the check when its
 // binding was gone, so a live seat of another container got a second team.
+// Review of the merged candidate: the same path also admitted a foreign seat
+// whose ticket had no lock, in both apply and preview.
 func TestLaunchWithoutBindingRefusesALiveSeatElsewhere(t *testing.T) {
 	f := newExecutionFixture(t)
 	held := startLockedSeat(t, f)
 	recordSeatProcess(t, f, true)
 	request := ReconcileRequest{Root: f.root, Launcher: "test", Backends: map[string]Backend{"test": &reconcileBackend{name: "test"}}}
-	launch := func() (bool, ReconcileResult) {
+	planned := []plannedAgent{{plan: AgentPlan{Handle: "claude"}}}
+	launch := func(t *testing.T) (bool, ReconcileResult) {
 		t.Helper()
 		result := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
-		planned := []plannedAgent{{plan: AgentPlan{Handle: "claude"}}}
 		var reported bool
 		_, _, _, create, err := chooseReconcileBackend(&request, nil, planned, BindingRecord{}, false, false, true, &result, &reported)
 		if err != nil {
@@ -239,13 +241,132 @@ func TestLaunchWithoutBindingRefusesALiveSeatElsewhere(t *testing.T) {
 		}
 		return create, result
 	}
-	if create, result := launch(); create || result.Reason != "seat_live_or_unverified" {
+	if create, result := launch(t); create || result.Reason != "seat_live_or_unverified" {
 		t.Fatalf("live seat = create %v, %+v; want a refusal", create, result)
 	}
 	_ = held.Close()
-	if create, result := launch(); !create {
+	if create, result := launch(t); !create {
 		t.Fatalf("ended seat = %+v, want a create", result)
 	}
+
+	ticket, err := LoadExecutionTicket(f.root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.ExecutionLock = ""
+	writeSeatTicket(t, f, ticket)
+	t.Run("unproven apply", func(t *testing.T) {
+		if create, result := launch(t); create || result.Reason != "seat_live_or_unverified" {
+			t.Fatalf("unproven seat = create %v, %+v; want a refusal", create, result)
+		}
+	})
+	t.Run("unproven preview", func(t *testing.T) {
+		preview := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
+		if err := reconcileDryRunAdmission(request, LaunchJournal{}, false, executionLockNonce, planned, &preview); err != nil {
+			t.Fatal(err)
+		}
+		if preview.Outcome != OutcomeActionRequired || preview.Reason != "seat_live_or_unverified" {
+			t.Fatalf("unproven preview = %+v; want a refusal", preview)
+		}
+	})
+}
+
+// Review ruling: an owner who confirms leave supplies the fact that an old
+// foreign host is gone. Automatic creation still refuses an unproven seat.
+func TestForeignRebindHandlesAnUnprovenSeat(t *testing.T) {
+	f := newExecutionFixture(t)
+	held := startLockedSeat(t, f)
+	recordSeatProcess(t, f, true)
+	_ = held.Close()
+	ticket, err := LoadExecutionTicket(f.root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := ticket.ExecutionLock
+	ticket.ExecutionLock = ""
+	writeSeatTicket(t, f, ticket)
+	binding := validBinding()
+	binding.Backend, binding.HostIdentity = "test", "host:other"
+	binding.InstanceIdentity, binding.Profile = "instance:test", "test/test/v1"
+	binding.LaunchNonce = executionLockNonce
+	lease, err := AcquireLease(f.root, executionLockNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteBinding(f.root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	confirmed := false
+	confirmationEvidence := ""
+	confirm := func(_ BindingRecord, _ bool, evidence string) (RebindDisposition, bool, error) {
+		confirmed, confirmationEvidence = true, evidence
+		return RebindLeave, true, nil
+	}
+	request := ReconcileRequest{
+		Root: f.root, Session: "session", Launcher: "test", HostIdentity: "host:test", Rebind: true,
+		Backends: map[string]Backend{"test": &reconcileBackend{name: "test"}}, ConfirmRebind: confirm,
+	}
+	planned := []plannedAgent{{plan: AgentPlan{Handle: "claude"}}}
+	rebind := func(t *testing.T, foreignJournal bool) (bool, ReconcileResult) {
+		t.Helper()
+		result := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
+		_, _, _, create, err := chooseReconcileBackend(&request, nil, planned, binding, true, foreignJournal, true, &result, new(bool))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return create, result
+	}
+	if create, result := rebind(t, false); !create || !confirmed || !strings.Contains(confirmationEvidence, "Seat claude") || !strings.Contains(confirmationEvidence, "no execution lock") {
+		t.Errorf("confirmed leave = create %v, confirmed %v, evidence %q, result %+v", create, confirmed, confirmationEvidence, result)
+	}
+
+	confirmed = false
+	if create, result := rebind(t, true); create || confirmed || result.Reason != "seat_live_or_unverified" {
+		t.Errorf("automatic foreign create = create %v, confirmed %v, %+v; want a refusal", create, confirmed, result)
+	}
+
+	request.Rebind, request.ConfirmRebind = false, nil
+	if create, result := rebind(t, false); create || result.Reason != "foreign_binding" || !strings.Contains(result.Evidence, "Seat claude") {
+		t.Errorf("unconfirmed foreign create = create %v, %+v; want evidence and a refusal", create, result)
+	}
+	preview := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
+	if err := reconcileDryRunAdmission(request, LaunchJournal{}, false, executionLockNonce, planned, &preview); err != nil {
+		t.Fatal(err)
+	}
+	if preview.Reason != "foreign_binding" || !strings.Contains(preview.Evidence, "Seat claude") {
+		t.Errorf("foreign preview = %+v; want the same refusal and evidence", preview)
+	}
+
+	// Read-only rebind review: a held lock is positive kernel evidence even
+	// when the execution ticket did not retain a process record.
+	t.Run("held_lock_without_a_process", func(t *testing.T) {
+		ticket.ExecutionLock = lockPath
+		ticket.ProviderProcess, ticket.ExecutionProcess = nil, nil
+		if len(ticket.seatProcesses()) != 0 {
+			t.Fatal("held-lock regression still records a seat process")
+		}
+		writeSeatTicket(t, f, ticket)
+		held, err = AcquireExecutionLock(f.root, "claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = held.Close() }()
+		request.Rebind, request.ConfirmRebind = true, confirm
+		confirmed = false
+		if create, result := rebind(t, false); create || confirmed || result.Reason != "seat_live_or_unverified" {
+			t.Fatalf("held foreign lock = create %v, confirmed %v, %+v; want refusal before confirmation", create, confirmed, result)
+		}
+		preview = ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
+		if err := reconcileDryRunAdmission(request, LaunchJournal{}, false, executionLockNonce, planned, &preview); err != nil {
+			t.Fatal(err)
+		}
+		if preview.Reason != "seat_live_or_unverified" || confirmed {
+			t.Fatalf("held-lock preview = %+v, confirmed %v; want refusal before confirmation", preview, confirmed)
+		}
+	})
 }
 
 // Review of the first cut: the lock file that a closed session keeps made the

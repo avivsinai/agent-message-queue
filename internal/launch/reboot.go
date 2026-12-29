@@ -75,7 +75,7 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	}
 	// A team recorded in another container is resumed under the same limits as
 	// one recorded before a reboot.
-	team := inspectTeamEnd(root, &b)
+	team := inspectTeamEnd(root, &b, false)
 	if team.elsewhere {
 		switch backend.(type) {
 		case *RexBackend:
