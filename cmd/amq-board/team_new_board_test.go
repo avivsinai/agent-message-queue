@@ -37,9 +37,9 @@ func teamNewBoardInit(t *testing.T, hub board.Store, inits *int) func(context.Co
 
 // runTeamNewWithoutBoard runs the owner's team new on a hub queue whose whole
 // extensions folder is gone, as on a new queue, with input on stdin. It
-// returns the error, the output, the board creations, and the question that
-// the run prints.
-func runTeamNewWithoutBoard(t *testing.T, input string, noHost, yes bool) (err error, stdout string, inits int, question string) {
+// returns the output, the board creations, the question that the run prints,
+// and the error.
+func runTeamNewWithoutBoard(t *testing.T, input string, noHost, yes bool) (stdout string, inits int, question string, err error) {
 	t.Helper()
 	newTeamNewCommandFixture(t, "claude", "claude")
 	hub := enterHubQueueForTest(t)
@@ -64,7 +64,7 @@ func runTeamNewWithoutBoard(t *testing.T, input string, noHost, yes bool) (err e
 	if _, statErr := os.Lstat(hub.Dir); inits == 0 && !os.IsNotExist(statErr) {
 		t.Fatalf("a run that made no board left a board folder: %v", statErr)
 	}
-	return err, out.String(), inits, question
+	return out.String(), inits, question, err
 }
 
 // Review finding on #3096: when the whole extensions folder, or the board of
@@ -75,7 +75,7 @@ func runTeamNewWithoutBoard(t *testing.T, input string, noHost, yes bool) (err e
 func TestTeamNewOwnerRunAsksBeforeItMakesABoard(t *testing.T) {
 	for name, noHost := range map[string]bool{"Enter": false, "Enter on a new computer": true} {
 		t.Run(name, func(t *testing.T) {
-			err, stdout, inits, question := runTeamNewWithoutBoard(t, "\n", noHost, false)
+			stdout, inits, question, err := runTeamNewWithoutBoard(t, "\n", noHost, false)
 			if err != nil || inits != 1 || !strings.HasPrefix(stdout, question+"Board: created for ") ||
 				!strings.Contains(stdout, "\nCoordinator: coordinator in session office;") || !strings.Contains(stdout, "\nDeclined:") {
 				t.Fatalf("team new = %v, inits = %d, output:\n%s", err, inits, stdout)
@@ -97,7 +97,7 @@ func TestTeamNewOwnerRunMakesNoBoardWithoutEnter(t *testing.T) {
 		{name: "--yes", input: "\n", yes: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err, stdout, inits, question := runTeamNewWithoutBoard(t, test.input, false, test.yes)
+			stdout, inits, question, err := runTeamNewWithoutBoard(t, test.input, false, test.yes)
 			if test.yes {
 				question = ""
 			}
