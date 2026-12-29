@@ -366,16 +366,19 @@ func printAuthorityBlock(lines []string) error {
 
 // launchPlace says where a launch opened its new layout. Seats that joined
 // a layout that was already open open in that layout, so they get no place.
-// The words follow what each backend opens: Rex opens a tab, and cmux opens
-// a workspace that does not take the focus.
+// The words follow what each backend opens: Rex opens a tab, tmux a tmux
+// window, and cmux a workspace that does not take the focus.
 func launchPlace(result launch.ReconcileResult) string {
 	if result.Outcome != launch.OutcomeCreated || result.Joined {
 		return ""
 	}
 	switch result.Placement.Effective.Target {
 	case launch.PlacementTargetNewWindow:
-		if result.Backend == launch.LauncherRex {
+		switch result.Backend {
+		case launch.LauncherRex:
 			return " in a new tab"
+		case launch.LauncherTMux:
+			return " in a new tmux window"
 		}
 		return " in a new window"
 	case launch.PlacementTargetCurrentWindow:
