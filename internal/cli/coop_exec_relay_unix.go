@@ -156,6 +156,8 @@ type osc7501Sink struct {
 	written []byte
 	logged  map[string]bool
 	host    *launch.HolderIdentity // this relay: the wake ends a killed relay's marker
+	// answersEnded closes when the status answer goroutine has returned.
+	answersEnded chan struct{}
 }
 
 func newOSC7501Sink(root, handle string, h osc7501Harness, log io.Writer) (*osc7501Sink, error) {
@@ -322,6 +324,7 @@ func osc7501RelayOutput(sink *osc7501Sink, mu *sync.Mutex, out io.Writer, done <
 		}}
 		if sink.harness.answersQuery {
 			answers := make(chan string, 1)
+			sink.answersEnded = make(chan struct{})
 			go writeOSC7501Answers(sink, mu, input, answers, done)
 			dropped := false
 			parser.onQuery = func(terminator string) {
@@ -340,8 +343,10 @@ func osc7501RelayOutput(sink *osc7501Sink, mu *sync.Mutex, out io.Writer, done <
 }
 
 // writeOSC7501Answers writes each answer to the harness's input until done
-// closes. It logs the first answer and the first failure.
+// closes. It logs the first answer and the first failure, and closes
+// sink.answersEnded when it returns.
 func writeOSC7501Answers(sink *osc7501Sink, mu *sync.Mutex, input io.Writer, answers <-chan string, done <-chan struct{}) {
+	defer close(sink.answersEnded)
 	answered, failed := false, false
 	for {
 		select {
@@ -390,6 +395,13 @@ func (w osc7501RelayWriter) Write(data []byte) (int, error) {
 		return 0, err
 	}
 	return len(data), nil
+}
+
+// Close shows the bytes the parser still holds once the harness's output
+// ends, such as a sequence it never finished.
+func (w osc7501RelayWriter) Close() error {
+	_, err := w.out.Write(w.parser.end())
+	return err
 }
 
 func runTerminalRelayHelper(args []string) error {

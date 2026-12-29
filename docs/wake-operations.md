@@ -1164,7 +1164,9 @@ whether Grok will report.
   status or query inside a DCS, SOS, PM or APC string, such as tmux's
   passthrough wrapper, is the outer terminal's and is not read; CAN or SUB
   ends such a string, as in a terminal, even inside tmux's wrapper, where
-  tmux may keep it as data. A string that never ends hides
+  tmux may keep it as data. CAN or SUB inside a status or a query cancels
+  it, as in a terminal: it passes through unread, and the text after it
+  shows. A string that never ends hides
   later statuses until an `ESC \`. A Grok that wraps its query for tmux
   gets no answer, so its seat keeps the plain doorbell. Only the plain query
   (`OSC 7501 ; ?`) is answered, not a form with parameters. While one

@@ -22,7 +22,8 @@ import (
 // exit status. The calling process keeps its PID, session and controlling
 // terminal; output is consumed only by the writer that output returns. output
 // gets the target's input, so the output side can answer the target's
-// terminal queries.
+// terminal queries. When the target's output ends, Run closes that writer if
+// it is an io.Closer, so it can show bytes it held back.
 func Run(binaryPath string, argv, env []string, output func(input io.Writer) io.Writer) (code int, err error) {
 	if len(argv) == 0 {
 		return 1, fmt.Errorf("empty relay target argv")
@@ -98,7 +99,17 @@ func Run(binaryPath string, argv, env []string, output func(input io.Writer) io.
 	drained := make(chan struct{})
 	var outputErr error
 	shown := output(master)
-	go func() { defer close(drained); _, outputErr = io.Copy(shown, terminalOutput{master}) }()
+	go func() {
+		defer close(drained)
+		_, outputErr = io.Copy(shown, terminalOutput{master})
+		// The target's output ended: a writer that holds bytes back shows
+		// them now.
+		if closer, ok := shown.(io.Closer); ok {
+			if err := closer.Close(); outputErr == nil {
+				outputErr = err
+			}
+		}
+	}()
 	code, exited := 1, false
 	defer func() {
 		_ = master.Close()

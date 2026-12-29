@@ -692,7 +692,7 @@ func TestGrokRelayOutputDoesNotWaitForItsAnswers(t *testing.T) {
 	})
 	close(done)
 	close(input.release)
-	time.Sleep(50 * time.Millisecond)
+	waitAnswersEnded(t, sink)
 	if strings.Contains(log.String(), "cannot answer") {
 		t.Fatalf("log %q: a write that failed after the relay ended was logged", log.String())
 	}
@@ -794,10 +794,74 @@ func TestGrokRelayLogsAFailedAnswerUnlessItsInputClosed(t *testing.T) {
 				eventually(t, "the failure line", func() bool { return strings.Count(log.String(), line) == tc.lines })
 				return
 			}
-			time.Sleep(50 * time.Millisecond)
+			// A closed input ends the answer goroutine, with no log line.
+			waitAnswersEnded(t, sink)
 			if strings.Contains(log.String(), line) {
 				t.Fatalf("log %q: a closed input was logged as a failure", log.String())
 			}
 		})
+	}
+}
+
+// waitAnswersEnded fails the test when the relay's answer goroutine has not
+// returned within 2 seconds.
+func waitAnswersEnded(t *testing.T, sink *osc7501Sink) {
+	t.Helper()
+	select {
+	case <-sink.answersEnded:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the answer goroutine did not end")
+	}
+}
+
+// CAN and SUB cancel a status sequence, as they do in a terminal: it passes
+// through unread, and the text after it shows in the same write. A prompt
+// such as "Password: " after a cancelled sequence must show, because the
+// program waits for a key.
+func TestGrokRelayShowsTheTextAfterACancelledStatus(t *testing.T) {
+	for _, step := range []relayStep{
+		{"CAN in a query", "\x1b]7501;?\x18Password: ", false},
+		{"SUB in a query", "\x1b]7501;?\x1aPassword: ", false},
+		{"CAN in a status", "\x1b]7501;state=blocked:kind=permission\x18Password: ", false},
+		{"SUB in a status", "\x1b]7501;state=blocked:kind=permission\x1aPassword: ", false},
+		{"CAN right after the ESC of a terminator", "\x1b]7501;state=blocked:kind=permission\x1b\x18Password: ", false},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			h, feed, _ := relayWake(t, "/opt/bin/grok", nil)
+			runRelaySteps(t, h, feed, []relayStep{step})
+		})
+	}
+}
+
+// When Grok's output ends inside a sequence, the relay shows the bytes it
+// still holds, so nothing Grok wrote is lost.
+func TestGrokRelayShowsHeldBytesWhenTheOutputEnds(t *testing.T) {
+	relay := osc7501RelayPlan("/opt/bin/grok", nil, true, true)
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "grok"); err != nil {
+		t.Fatal(err)
+	}
+	sink, err := newOSC7501Sink(root, "grok", *relay, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sink.Close() })
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	var shown bytes.Buffer
+	out := osc7501RelayOutput(sink, new(sync.Mutex), &shown, done)(io.Discard)
+	data := "bye\x1b]7501;state=blo"
+	if _, err := out.Write([]byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	if shown.String() != "bye" {
+		t.Fatalf("shown %q before the end, want \"bye\"", shown.String())
+	}
+	closer, ok := out.(io.Closer)
+	if !ok {
+		t.Fatal("the relay's output side cannot show what it holds when the output ends")
+	}
+	if err := closer.Close(); err != nil || shown.String() != data {
+		t.Fatalf("shown %q, %v at the end; want %q", shown.String(), err, data)
 	}
 }

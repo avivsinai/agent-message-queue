@@ -98,6 +98,11 @@ func (p *osc7501Parser) step(out []byte, b byte) []byte {
 	case osc7501Body:
 		body := len(p.pending) - 2
 		switch {
+		case b == 0x18 || b == 0x1a:
+			// CAN and SUB cancel the sequence, as they do in a terminal: it
+			// passes through unread, and the text after it shows.
+			p.pending = append(p.pending, b)
+			out = p.flush(out)
 		case b == 0x07:
 			out = p.finish(out, b)
 		case b == 0x1b:
@@ -116,12 +121,19 @@ func (p *osc7501Parser) step(out []byte, b byte) []byte {
 		}
 		// Another byte after ESC leaves the sequence unfinished: it passes
 		// through, and that ESC starts the next sequence, such as a string.
+		// A CAN or SUB there ends it as well.
 		p.pending = p.pending[:len(p.pending)-1]
 		out = p.flush(out)
 		p.state, p.pending = osc7501Esc, append(p.pending, 0x1b)
 		return p.step(out, b)
 	}
 	return out
+}
+
+// end returns the bytes still held when the output ends, such as an
+// unfinished sequence, so they are shown.
+func (p *osc7501Parser) end() []byte {
+	return p.flush(nil)
 }
 
 // flush passes the held bytes through unchanged.
