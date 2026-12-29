@@ -36,7 +36,7 @@ var boundedContexts = []boundedContext{
 		name:     "Host services",
 		programs: `internal/cli`,
 		published: `
-			internal/backoff internal/desktopnotice internal/loginservice internal/procgroup internal/selfupgrade
+			internal/backoff internal/desktopnotice internal/dirwatch internal/loginservice internal/procgroup internal/selfupgrade
 			internal/semver internal/update`,
 	},
 	{
@@ -123,7 +123,7 @@ var boundedContexts = []boundedContext{
 	},
 	{
 		name:      "Board",
-		programs:  `cmd/amq-board cmd/amq-board/internal/dirwatch`,
+		programs:  `cmd/amq-board`,
 		published: `internal/boardcontract`,
 		private:   `internal/board internal/board/source internal/board/usage`,
 	},
