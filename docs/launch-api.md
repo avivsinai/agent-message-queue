@@ -1079,8 +1079,8 @@ Codex keeps its existing prompt-hook evidence. Pi `reload` and `fork` events
 do not release the original launch. agy's separate OSC 7501 permission
 relay is unchanged and is not a Startup hold.
 
-Managed launches, and hand-started launches outside agy's existing OSC relay,
-exec the provider in the launch process. Claude Code's native process registry
+Managed launches, and hand-started launches outside the agy and Grok OSC 7501
+relay, exec the provider in the launch process. Claude Code's native process registry
 and wake therefore keep the provider PID, and Codex keeps the PID it uses for
 conversation naming. There is no Startup provider relay. Held launches flush
 pending terminal input before exec so queued input cannot answer a startup

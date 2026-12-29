@@ -230,7 +230,8 @@ func TestKeptPiMarkerEndsAfterTenMinutes(t *testing.T) {
 	}
 }
 
-// A Claude Code close keeps an agy relay marker while agy's prompt is open.
+// A Claude Code close keeps an agy or Grok relay marker while its prompt is
+// open.
 // The marker records the relay process, so the wake releases a marker that
 // a killed relay left.
 func TestAgyRelayMarkerEndsWithItsRelay(t *testing.T) {
@@ -241,50 +242,52 @@ func TestAgyRelayMarkerEndsWithItsRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(fsq.AgentBase(root, "claude"), wakeDialogFileName)
-	for _, tc := range []struct {
-		name            string
-		relayGone, kept bool
-	}{
-		{"kept while the relay runs", false, true},
-		{"released once the relay is gone", true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sink, err := newAgyDialogSink(root, "claude", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sink.onState("blocked", "permission")
-			_ = sink.agentDir.Close() // a killed relay never clears its marker
-			runCloseTestHook(t, []string{"close"}, closeTestClaudeStop)
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("a Claude Code Stop removed the agy marker: %v", err)
-			}
-			var marker wakeDialogMarker
-			if json.Unmarshal(raw, &marker) != nil || marker.Host == nil || *marker.Host != self {
-				t.Fatalf("the marker's host is %v, want the relay process %v", marker.Host, self)
-			}
-			if tc.relayGone {
-				marker.Host.PID = 99999999 // no such process
-				if raw, err = json.Marshal(marker); err != nil {
+	for _, relay := range []osc7501Harness{agyStatus, grokStatus} {
+		for _, tc := range []struct {
+			name            string
+			relayGone, kept bool
+		}{
+			{"kept while the relay runs", false, true},
+			{"released once the relay is gone", true, false},
+		} {
+			t.Run(relay.name+" "+tc.name, func(t *testing.T) {
+				sink, err := newOSC7501Sink(root, "claude", relay, nil)
+				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
+				sink.onState("blocked", "permission", "")
+				_ = sink.agentDir.Close() // a killed relay never clears its marker
+				runCloseTestHook(t, []string{"close"}, closeTestClaudeStop)
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatalf("a Claude Code Stop removed the %s marker: %v", relay.name, err)
+				}
+				var marker wakeDialogMarker
+				if json.Unmarshal(raw, &marker) != nil || marker.Host == nil || *marker.Host != self {
+					t.Fatalf("the marker's host is %v, want the relay process %v", marker.Host, self)
+				}
+				if tc.relayGone {
+					marker.Host.PID = 99999999 // no such process
+					if raw, err = json.Marshal(marker); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				agentDir, err := openExistingWakeAgentDir(root, "claude")
+				if err != nil {
 					t.Fatal(err)
 				}
-			}
-			agentDir, err := openExistingWakeAgentDir(root, "claude")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = agentDir.Close() }()
-			if _, err := wakeDialogSourceLoggingInDir(agentDir, "claude", t.Logf)(time.Now()); err != nil {
-				t.Fatal(err)
-			}
-			if got := closeTestHeld(root, "claude"); got != tc.kept {
-				t.Fatalf("marker kept = %v, want %v", got, tc.kept)
-			}
-		})
+				defer func() { _ = agentDir.Close() }()
+				if _, err := wakeDialogSourceLoggingInDir(agentDir, "claude", t.Logf)(time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				if got := closeTestHeld(root, "claude"); got != tc.kept {
+					t.Fatalf("marker kept = %v, want %v", got, tc.kept)
+				}
+			})
+		}
 	}
 }
 

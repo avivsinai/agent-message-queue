@@ -260,14 +260,17 @@ writers:
   harness (also the `claude-native` one), removes a `Startup` marker an
   earlier launch left, on a plain agy launch removes an agy marker, and on a
   launch of another known harness removes a Codex approval marker;
-- the agy relay of `amq coop exec agy`, from agy's OSC 7501 status;
+- the status relay of `amq coop exec agy` and `amq coop exec grok`, from
+  the harness's OSC 7501 status;
 - the AMQ pi extension.
 
 **Invariant:** hook and relay writers are opt-in. A hook writes only once
 the person installed it (for Codex, also trusted it); a guarded coop exec
 writes a `Startup` marker only while that harness's hook is installed; the
-agy relay runs only when the person set `AGY_CLI_OSC7501=on`; the pi
-extension only when the person installed it. An unguarded managed Codex or
+agy relay runs only when the person set `AGY_CLI_OSC7501=on`; the Grok
+relay runs for every `amq coop exec grok` in a terminal and answers Grok's
+status query, but writes only while Grok reports a prompt; the pi extension
+only when the person installed it. An unguarded managed Codex or
 Pi launch writes a `Startup` marker only with launch-owned rollout or
 launch-local session-signal evidence. Without an evidence path no marker
 holds, and the wake rings a plain doorbell. Guarded Startup holds never
@@ -284,7 +287,7 @@ a tool call's close only the entry of that tool call, a main-thread `Stop`
 or `UserPromptSubmit` only the main-thread entries, `SessionEnd` all of
 them, and `SessionStart` all of them only from `startup` or `resume`. A
 Claude Code dialog hook's marker closes by these rules as an entry or as a
-single file. Claude Code, Codex and the agy relay record a host: the process
+single file. Claude Code, Codex and the agy and Grok relay record a host: the process
 that ran the Claude Code hook, the Codex process that ran the Codex hook, or
 the relay process. A marker whose recorded host process is proven gone
 closes; a Claude Code entry whose host is unknown holds. A Codex hook
@@ -296,7 +299,7 @@ input closes any marker. The
 directory replaces a single
 file only by an atomic exchange and is removed only when empty, so the path
 is never absent while a dialog is open. It writes no marker; it removes only
-a marker whose recorded host process (Claude Code, Codex or the agy relay) is
+a marker whose recorded host process (Claude Code, Codex, or the agy or Grok relay) is
 proven gone, or a Claude Code marker whose transcript proves its dialog gone
 (a tool call
 marker by that call's result, a permission marker by a newer non-synthetic
