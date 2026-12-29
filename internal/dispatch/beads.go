@@ -79,6 +79,25 @@ func (b Beads) ActiveFor(seat string) ([]Card, error) {
 	return rows, nil
 }
 
+// ActiveAll returns all non-epic in-progress cards across the project.
+func (b Beads) ActiveAll() ([]Card, error) {
+	rows, err := b.cards("bd", "--readonly", "--sandbox", "list", "--status", "in_progress", "--limit", "0", "--json")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Card, 0, len(rows))
+	for _, c := range rows {
+		if c.Status != "in_progress" {
+			return nil, fmt.Errorf("Beads returned card %s with status %q outside active work", c.ID, c.Status)
+		}
+		if c.IssueType == "epic" {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
 func (b Beads) cards(argv ...string) ([]Card, error) {
 	raw, err := b.Run(argv)
 	if err != nil {
