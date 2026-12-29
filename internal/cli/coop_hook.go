@@ -61,7 +61,8 @@ func runCoopHook(args []string) error {
 		"baseline, because the wake or its hook rings for later mail. On an attended",
 		"seat it never blocks: it reports each unread message once. It allows the",
 		"stop after 5 blocks in one chain, and prints a systemMessage when the",
-		"context conflicts or the mailbox cannot be read.",
+		"context conflicts or the mailbox cannot be read. It also blocks once per",
+		"owed request (thread open --owed-by) that was read and is still pending.",
 		"",
 		"prompt: on UserPromptSubmit, adds a line of context when unread mail waits;",
 		"prints nothing for the wake's own doorbell.",
@@ -161,16 +162,21 @@ func coopHookContext() (root, me, session string, err error) {
 }
 
 func coopHookOwed(root, me, session string, now time.Time) ([]owedRequest, error) {
-	id, err := fsq.SnapshotDeliveryRoot(root)
-	if err != nil {
-		return nil, err
-	}
-	r, err := fsq.OpenDeliveryRoot(root, id)
+	r, err := openCoopHookRoot(root)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = r.Close() }()
 	return turnOwed(r, me, session, now)
+}
+
+// openCoopHookRoot opens root for one read by a hook.
+func openCoopHookRoot(root string) (*fsq.DeliveryRoot, error) {
+	id, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	return fsq.OpenDeliveryRoot(root, id)
 }
 
 func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {

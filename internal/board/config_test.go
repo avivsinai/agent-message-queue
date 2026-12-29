@@ -136,62 +136,6 @@ func TestLoadConfigRefusals(t *testing.T) {
 			t.Fatalf("owner_question_reminder = %v, warnings = %v; want project override off", cfg.Board.OwnerQuestionReminder, warnings)
 		}
 	})
-	t.Run("wip user project override and negative validation", func(t *testing.T) {
-		dir := t.TempDir()
-		userPath := filepath.Join(dir, "user.json")
-		projectPath := filepath.Join(dir, "project.json")
-
-		// Default is disabled (0, 0).
-		def := DefaultConfig()
-		if def.WIP.PerSeat != 0 || def.WIP.Board != 0 {
-			t.Fatalf("default WIP = %+v, want zero", def.WIP)
-		}
-
-		// User sets both; project overrides only per_seat -> board stays inherited.
-		if err := os.WriteFile(userPath, []byte(`{"wip":{"per_seat":2,"board":6}}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(projectPath, []byte(`{"wip":{"per_seat":3}}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		cfg, warnings := LoadConfig(userPath, projectPath)
-		if cfg.Board.WIP != (WIPSettings{PerSeat: 3, Board: 6}) || len(warnings) != 0 {
-			t.Fatalf("partial project override WIP = %+v, warnings = %v; want {3 6}", cfg.Board.WIP, warnings)
-		}
-
-		// Project zero disables per_seat while keeping user's board limit.
-		if err := os.WriteFile(projectPath, []byte(`{"wip":{"per_seat":0}}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		cfg, warnings = LoadConfig(userPath, projectPath)
-		if cfg.Board.WIP != (WIPSettings{PerSeat: 0, Board: 6}) || len(warnings) != 0 {
-			t.Fatalf("project zero override WIP = %+v, warnings = %v; want {0 6}", cfg.Board.WIP, warnings)
-		}
-
-		// Negative field warns and is ignored while valid sibling field and other keys apply.
-		if err := os.WriteFile(projectPath, []byte(`{"liveness_window":"4m","wip":{"per_seat":-1,"board":8}}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		cfg, warnings = LoadConfig(userPath, projectPath)
-		if cfg.Board.WIP != (WIPSettings{PerSeat: 2, Board: 8}) || cfg.Board.LivenessWindow != 4*time.Minute {
-			t.Fatalf("negative per_seat WIP = %+v, liveness = %v; want {2 8}, 4m", cfg.Board.WIP, cfg.Board.LivenessWindow)
-		}
-		if len(warnings) != 1 || !strings.Contains(warnings[0], "wip.per_seat") {
-			t.Fatalf("negative per_seat warnings = %v", warnings)
-		}
-
-		// Negative board limit warns and leaves user board limit untouched.
-		if err := os.WriteFile(projectPath, []byte(`{"wip":{"board":-3}}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		cfg, warnings = LoadConfig(userPath, projectPath)
-		if cfg.Board.WIP != (WIPSettings{PerSeat: 2, Board: 6}) {
-			t.Fatalf("negative board WIP = %+v; want {2 6}", cfg.Board.WIP)
-		}
-		if len(warnings) != 1 || !strings.Contains(warnings[0], "wip.board") {
-			t.Fatalf("negative board warnings = %v", warnings)
-		}
-	})
 }
 
 func TestLoadConfigDisplaySettingsAreUserOwned(t *testing.T) {

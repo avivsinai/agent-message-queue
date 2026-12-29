@@ -654,7 +654,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 			}
 		}
 		return true, nil
-	case ".rules-change.json", ".wake.settings", ".wake.settings.applied", wakelock.TargetFileName, ".wake.state", "presence.json", "identity.json", ".stop-hook-state.json":
+	case ".rules-change.json", ".wake.settings", ".wake.settings.applied", wakelock.TargetFileName, ".wake.state", "presence.json", "identity.json", ".stop-hook-state.json", ".stop-owed-state.json":
 		// The injector target and the state that repeats it say how to ring a
 		// seat of this host, not that a wake runs. A wake keeps both when it ends.
 		data, err := readRecord(b, rel)
@@ -782,7 +782,7 @@ func hostStateTemp(leaf string) bool {
 		return hostStateTemp(dir) && (entry == wakelock.DialogSingleEntry || wakelock.IsDialogEntryName(entry) || hostStateTemp(wakelock.DialogFileName+"/"+entry))
 	}
 	// The co-op hooks let os.CreateTemp append digits.
-	for _, name := range []string{".rewake-hook.owner", ".rewake-hook-state.json", ".stop-hook-state.json", ".wake.compact.json"} {
+	for _, name := range []string{".rewake-hook.owner", ".rewake-hook-state.json", ".stop-hook-state.json", ".stop-owed-state.json", ".wake.compact.json"} {
 		if suffix, ok := strings.CutPrefix(leaf, name+".tmp."); ok {
 			return digits(suffix)
 		}

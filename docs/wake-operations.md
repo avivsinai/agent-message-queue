@@ -86,6 +86,25 @@ when the lock changes while the hook reads it. A live wake that is demoted
 or parked signals through its own pane attention and `doctor --ops`
 (`doorbell_parked`); the Stop hook does not duplicate that.
 
+When the Stop hook lets the main agent stop, it also reminds the agent once
+of each request it read that is still pending: owed by the same rule as
+`amq thread open --owed-by <me>`, with no answer and no acknowledgement, such
+as a status line or a handoff. The reminder names the subject and age of each
+request, says "Read its thread first.", and gives the reply that closes it, as
+`amq drain` prints it. It also says: "If you still work on it, end your turn
+again; no reply is needed. If you are blocked or will not do it, say so:
+`amq reply --id <id> --kind status --notify passive --body "<one line>"`."
+The hook names up to 3 requests, then "and N more" with the listing command,
+and records every named or counted request in `.stop-owed-state.json`, so it
+does not remind of it again while that record lasts. It never reminds the
+`user` handle. It reminds nobody on an attended seat, at a subagent stop,
+while the mailbox is in recovery, while mail that the hook announced is still
+unread, after 5 blocks in one chain, or when the scan takes over 500 ms,
+fails, or the reminder cannot be recorded. The hook reads the thread header
+cache but never writes it. On a large mailbox with no cache the scan can take
+over 500 ms, so there is no reminder until `amq drain --for-turn` or a
+session start builds the cache.
+
 At startup, a wake prepares a missing mailbox, resumes interrupted preparation,
 and publishes its complete inbox last unless a sender creates the inbox first.
 For an established mailbox the watcher retries a temporarily missing `inbox/new`,
@@ -689,8 +708,9 @@ event as missing only when that release supports it.
   marker the Claude Code dialog hook
   wrote closes by the rules above whether it is an entry or a single file.
   The directory goes with its last entry. The receiver exits 0 once its
-  arguments parse and prints nothing, so it never decides a tool call or a
-  permission. The marker is
+  arguments parse and prints nothing on stdout; a refused hook says why on
+  stderr. So the receiver never decides a tool call or a permission. The
+  marker is
   advisory and is written without fsync; a marker lost in a crash leaves the
   wake as it is without the hook. Every hook has a 5 second timeout, except
   `SessionEnd` at 1 second, so the hook never extends Claude Code's exit.

@@ -505,7 +505,10 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 	if err != nil {
 		return nil
 	}
-	if err := guardMailboxContext(fs, "wake dialog", root, false, false, *rootFlag != ""); err != nil {
+	// The hook changes only a hold marker in the seat's own mailbox, so an
+	// identity pin that names this exact root outranks the folder check.
+	if err := guardMailboxContextFor(fs, "wake dialog", root, false, false, *rootFlag != "", true); err != nil {
+		_ = writeStderr("%v\n", err)
 		return nil
 	}
 	agentDir, err := openExistingWakeAgentDir(root, me)
