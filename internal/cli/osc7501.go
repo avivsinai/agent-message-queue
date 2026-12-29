@@ -47,65 +47,79 @@ type osc7501Parser struct {
 func (p *osc7501Parser) feed(in []byte) []byte {
 	out := make([]byte, 0, len(in))
 	for _, b := range in {
-		switch p.state {
-		case osc7501Text:
-			if b == 0x1b {
-				p.state = osc7501Esc
-				p.pending = append(p.pending[:0], b)
-				continue
-			}
-			out = append(out, b)
-		case osc7501Esc:
-			if b == ']' {
-				p.state = osc7501Body
-				p.pending = append(p.pending, b)
-				continue
-			}
-			out = p.flush(out)
-			switch b {
-			case 0x1b:
-				p.state = osc7501Esc
-				p.pending = append(p.pending[:0], b)
-				continue
-			case 'P', 'X', '^', '_':
-				p.state = osc7501String
-			}
-			out = append(out, b)
-		case osc7501String:
-			out = append(out, b)
-			if b == 0x1b {
-				p.state = osc7501StringEsc
-			}
-		case osc7501StringEsc:
-			// ESC \ ends the string. tmux doubles each ESC inside its
-			// wrapper, so ESC ESC is one escaped ESC and does not end it.
-			out = append(out, b)
-			p.state = osc7501String
-			if b == '\\' {
-				p.state = osc7501Text
-			}
-		case osc7501Body:
-			body := len(p.pending) - 2
-			switch {
-			case b == 0x07:
-				out = p.finish(out, b)
-			case b == 0x1b:
-				p.state = osc7501BodyEsc
-				p.pending = append(p.pending, b)
-			case body < len(osc7501Prefix) && b != osc7501Prefix[body], body >= osc7501MaxBody:
-				p.pending = append(p.pending, b)
-				out = p.flush(out)
-			default:
-				p.pending = append(p.pending, b)
-			}
-		case osc7501BodyEsc:
-			p.pending = append(p.pending, b)
-			if b == '\\' {
-				out = p.finish(out, 0)
-				continue
-			}
-			out = p.flush(out)
+		out = p.step(out, b)
+	}
+	return out
+}
+
+// step reads one byte and returns out with the bytes to show added.
+func (p *osc7501Parser) step(out []byte, b byte) []byte {
+	switch p.state {
+	case osc7501Text:
+		if b == 0x1b {
+			p.state = osc7501Esc
+			p.pending = append(p.pending[:0], b)
+			return out
 		}
+		out = append(out, b)
+	case osc7501Esc:
+		if b == ']' {
+			p.state = osc7501Body
+			p.pending = append(p.pending, b)
+			return out
+		}
+		out = p.flush(out)
+		switch b {
+		case 0x1b:
+			p.state = osc7501Esc
+			p.pending = append(p.pending[:0], b)
+			return out
+		case 'P', 'X', '^', '_':
+			p.state = osc7501String
+		}
+		out = append(out, b)
+	case osc7501String:
+		out = append(out, b)
+		switch b {
+		case 0x1b:
+			p.state = osc7501StringEsc
+		case 0x18, 0x1a:
+			// CAN and SUB cancel the string, as they do in a terminal.
+			p.state = osc7501Text
+		}
+	case osc7501StringEsc:
+		// ESC \ ends the string. tmux doubles each ESC inside its
+		// wrapper, so ESC ESC is one escaped ESC and does not end it.
+		out = append(out, b)
+		p.state = osc7501String
+		if b == '\\' || b == 0x18 || b == 0x1a {
+			p.state = osc7501Text
+		}
+	case osc7501Body:
+		body := len(p.pending) - 2
+		switch {
+		case b == 0x07:
+			out = p.finish(out, b)
+		case b == 0x1b:
+			p.state = osc7501BodyEsc
+			p.pending = append(p.pending, b)
+		case body < len(osc7501Prefix) && b != osc7501Prefix[body], body >= osc7501MaxBody:
+			p.pending = append(p.pending, b)
+			out = p.flush(out)
+		default:
+			p.pending = append(p.pending, b)
+		}
+	case osc7501BodyEsc:
+		if b == '\\' {
+			p.pending = append(p.pending, b)
+			return p.finish(out, 0)
+		}
+		// Another byte after ESC leaves the sequence unfinished: it passes
+		// through, and that ESC starts the next sequence, such as a string.
+		p.pending = p.pending[:len(p.pending)-1]
+		out = p.flush(out)
+		p.state, p.pending = osc7501Esc, append(p.pending, 0x1b)
+		return p.step(out, b)
 	}
 	return out
 }

@@ -385,7 +385,9 @@ func TestAgyRelayPassesTheStatusQueryOn(t *testing.T) {
 // A subagent's prompt shows in Grok's own terminal, so its blocked record
 // (one with an id) holds the doorbell too, also while Grok's own record
 // says working. A later record of that id, or a clear of it or of a
-// parent, releases it. The doorbell waits while any record holds.
+// parent, releases it, and so does the end of Grok's own turn (idle or
+// done), for a subagent whose record Grok never closed. The doorbell waits
+// while any record holds.
 func TestGrokSubagentPromptHoldsTheDoorbell(t *testing.T) {
 	h, feed := grokRelayWake(t)
 	runRelaySteps(t, h, feed, []relayStep{
@@ -402,6 +404,10 @@ func TestGrokSubagentPromptHoldsTheDoorbell(t *testing.T) {
 		{"Grok's prompt is answered", "\x1b]7501;state=working\x07", true},
 		{"the subagent's prompt is answered", "\x1b]7501;state=idle:id=task-3\x07", false},
 		{"a subagent asks again", "\x1b]7501;state=blocked:kind=permission:id=task-4\x07", true},
+		{"Grok is done and never closed it", "\x1b]7501;state=done\x07", false},
+		{"another subagent asks", "\x1b]7501;state=blocked:kind=question:id=task-5/a\x07", true},
+		{"Grok is idle and never closed it", "\x1b]7501;state=idle\x07", false},
+		{"a subagent asks once more", "\x1b]7501;state=blocked:kind=permission:id=task-6\x07", true},
 		{"clear", "\x1b]7501;state=clear\x07", false},
 	})
 }
@@ -458,7 +464,8 @@ func TestARepeatedPromptReportRenewsTheHold(t *testing.T) {
 }
 
 // A DCS string, such as tmux's passthrough wrapper (ESC P tmux; ... ESC \,
-// each inner ESC doubled), and an APC string belong to the outer terminal.
+// each inner ESC doubled), and SOS, PM and APC strings belong to the outer
+// terminal, also right after an unfinished status sequence.
 // The relay passes them byte for byte, also one byte per write, answers no
 // query inside them and reads no status there. After the string ends, it
 // answers Grok's own query again.
@@ -468,6 +475,9 @@ func TestGrokRelayPassesStringSequencesUnread(t *testing.T) {
 	for _, tc := range []struct{ name, out string }{
 		{"tmux passthrough", "\x1bPtmux;\x1b\x1b]7501;?\x1b\x1b\\\x1b\x1b]7501;state=blocked:kind=permission\x07\x1b\\"},
 		{"APC string", "\x1b_Gq=2;\x1b]7501;state=blocked:kind=auth\x07\x1b\\"},
+		{"SOS string", "\x1bXa\x1b]7501;state=blocked:kind=auth\x07\x1b\\"},
+		{"PM string", "\x1b^a\x1b]7501;?\x07\x1b\\"},
+		{"tmux passthrough after an unfinished status", "\x1b]7501;state=x\x1bPtmux;\x1b\x1b]7501;?\x07\x1b\\"},
 	} {
 		for _, split := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, one byte per write %v", tc.name, split), func(t *testing.T) {
@@ -493,6 +503,28 @@ func TestGrokRelayPassesStringSequencesUnread(t *testing.T) {
 					t.Fatalf("after the string: shown %q, replies %q; want Grok's query answered", shown, replies)
 				}
 			})
+		}
+	}
+}
+
+// CAN and SUB cancel a string, as they do in a terminal, so a status or
+// query after them is Grok's own again.
+func TestGrokRelayReadsAgainAfterACancelledString(t *testing.T) {
+	const reply = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x07"
+	for _, cancel := range []string{"\x18", "\x1a"} {
+		h, feed, replies := relayWake(t, "/opt/bin/grok", nil)
+		status := "\x1b]7501;state=blocked:kind=permission\x07"
+		if shown := feed("\x1bPq#0" + cancel + "\x1b]7501;?\x07" + status); shown != "\x1bPq#0"+cancel+status {
+			t.Fatalf("shown %q, want all but the query", shown)
+		}
+		if replies.String() != reply {
+			t.Fatalf("replies %q, want the query after the cancel answered", replies)
+		}
+		h.send("a", format.PriorityNormal)
+		h.advance(wakeDialogRecheck)
+		h.scan(h.cfg)
+		if h.rings() != 0 {
+			t.Fatal("the prompt after the cancel did not hold the doorbell")
 		}
 	}
 }

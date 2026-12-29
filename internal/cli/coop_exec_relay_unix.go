@@ -121,13 +121,13 @@ func lookupEnv(env []string, key string) (string, bool) {
 // is the time since the last report. A harness's release state closes the
 // record it names: done and idle for agy, and for Grok also working (the
 // prompt was answered) and error. A clear closes the record and its
-// children; a clear with no id closes all. For Grok a child's record holds
-// and releases on its own, and the marker stays while any record holds;
-// agy's child records are ignored. Another blocked kind changes nothing and
-// is logged once, so a new kind is seen, never guessed. The sink removes
-// only the exact marker it wrote: a marker another writer put in its place
-// stays. coop exec creates a sink only when this launch's wake owns the
-// agent's wake.
+// children. The program's own idle, done or clear closes all: its turn
+// ended. For Grok a child's record holds and releases on its own, and the
+// marker stays while any record holds; agy's child records are ignored.
+// Another blocked kind changes nothing and is logged once, so a new kind is
+// seen, never guessed. The sink removes only the exact marker it wrote: a
+// marker another writer put in its place stays. coop exec creates a sink
+// only when this launch's wake owns the agent's wake.
 type osc7501Sink struct {
 	harness  osc7501Harness
 	agentDir *wakeAgentDir
@@ -189,8 +189,11 @@ func (s *osc7501Sink) onState(state, kind, id string) {
 		// reported the turn.
 		s.write(agyWorkingKind)
 	case slices.Contains(s.harness.releases, state):
+		// The program's own idle, done or clear ends its turn, and with it
+		// any child whose record was never closed.
+		all := id == "" && (state == "idle" || state == "done" || state == "clear")
 		for open := range s.holds {
-			if open == id || state == "clear" && (id == "" || strings.HasPrefix(open, id+"/")) {
+			if all || open == id || state == "clear" && strings.HasPrefix(open, id+"/") {
 				delete(s.holds, open)
 			}
 		}
