@@ -95,7 +95,8 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 			result.AggregateCode = 6
 			return nil
 		}
-		recreates := journal.JoinBinding == nil && !recoveredCreate && !(hasBinding && journalMatchesBinding(journal, binding))
+		created := hasBinding && journalMatchesBinding(journal, binding)
+		recreates := journal.JoinBinding == nil && !recoveredCreate && !created
 		if recreates && refuseSecondTeam(request.Root, nil, planned, true, result) {
 			return nil
 		}

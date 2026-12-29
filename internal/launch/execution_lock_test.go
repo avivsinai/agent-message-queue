@@ -170,7 +170,7 @@ func TestRebootOfThisMachineEndsASeatWithoutARecordedProcess(t *testing.T) {
 	}
 	f := newExecutionFixture(t)
 	ticket := mustExecutionTicket(t, f, executionLockNonce)
-	ticket.State = ExecutionAcknowledged
+	ticket.State, ticket.Reason = ExecutionAcknowledged, "provider_exec"
 	writeSeatTicket(t, f, ticket)
 	if state := inspectLockedTeam(t, f, previousRebootBootID, "claude"); state.Status != "eligible" {
 		t.Fatalf("seat without a recorded process = %+v, want eligible", state)
