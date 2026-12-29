@@ -84,7 +84,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 	}
 	if hasJournal {
 		var classification ReconcileResult
-		backendName, _, _, _, _, classifyErr := classifyJournalRecovery(request, journal, binding, hasBinding, &classification)
+		backendName, _, _, _, recoveredCreate, classifyErr := classifyJournalRecovery(request, journal, binding, hasBinding, &classification)
 		if classifyErr != nil {
 			return classifyErr
 		}
@@ -93,6 +93,10 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 			result.Recovery = classification.Recovery
 			markPlannedAgents(result, planned, 6, classification.Reason)
 			result.AggregateCode = 6
+			return nil
+		}
+		recreates := journal.JoinBinding == nil && !recoveredCreate && !(hasBinding && journalMatchesBinding(journal, binding))
+		if recreates && refuseSecondTeam(request.Root, nil, planned, true, result) {
 			return nil
 		}
 		result.Backend = backendName
@@ -150,7 +154,9 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		result.Outcome = OutcomeWouldCreate
 	}
 	if !hasBinding {
-		wouldCreate()
+		if !refuseSecondTeam(request.Root, nil, planned, false, result) {
+			wouldCreate()
+		}
 		return nil
 	}
 	boundBackend := request.Backends[binding.Backend]
@@ -242,9 +248,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		refuse("present_binding_incompatible")
 		return
 	case InspectAbsent:
-		if gone := inspectBoundSeatsGone(request.Root, binding); !gone.allGone {
-			refuse("seat_live_or_unverified")
-			result.Detail = fmt.Sprintf("seat %s is not proven gone (%s); no seats were created", gone.handle, gone.reason)
+		if refuseSecondTeam(request.Root, &binding, planned, true, result) {
 			return
 		}
 		if binding.Backend != selected && !request.Rebind {

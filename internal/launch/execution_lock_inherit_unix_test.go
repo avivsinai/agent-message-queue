@@ -8,26 +8,24 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Regression: cxgm.3 review fixed point 4; setup helpers inherited the seat
-// lock because close-on-exec was cleared before they started.
+// Review of the design: a wake or setup helper that inherits the lock would
+// keep an ended seat live.
 func TestExecutionLockInheritsOnlyAtFinalExec(t *testing.T) {
-	_, capability, _ := writeLockOnlyTicket(t, ClaudeProvider)
-	defer func() { _ = capability.Close() }()
-	flags, err := unix.FcntlInt(uintptr(capability.file.Fd()), unix.F_GETFD, 0)
-	if err != nil {
+	held := startLockedSeat(t, newExecutionFixture(t))
+	closesOnExec := func() bool {
+		flags, err := unix.FcntlInt(held.file.Fd(), unix.F_GETFD, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return flags&unix.FD_CLOEXEC != 0
+	}
+	if !closesOnExec() {
+		t.Fatal("setup helpers inherit the execution lock")
+	}
+	if err := held.AllowExec(); err != nil {
 		t.Fatal(err)
 	}
-	if flags&unix.FD_CLOEXEC == 0 {
-		t.Fatal("execution lock is inheritable during provider setup")
-	}
-	if err := inheritExecutionLock(capability.file); err != nil {
-		t.Fatal(err)
-	}
-	flags, err = unix.FcntlInt(uintptr(capability.file.Fd()), unix.F_GETFD, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if flags&unix.FD_CLOEXEC != 0 {
-		t.Fatal("execution lock is not inheritable at final provider exec")
+	if closesOnExec() {
+		t.Fatal("the provider does not inherit the execution lock")
 	}
 }

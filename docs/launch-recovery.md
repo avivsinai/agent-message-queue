@@ -493,16 +493,26 @@ small interval after ready promotion and before the kernel replaces the AMQ
 image can leave a ready record. The normal stale-conversation policy absorbs
 this case; AMQ does not infer a second successful spawn.
 
-On Unix, Claude Code, Codex, pi and agy seats also hold an exclusive execution
-file lock for their process lifetime. The ticket records the lock path, device
-and inode. Same-namespace, same-boot recovery uses only the existing process
-checks; a foreign namespace or boot is live while that exact lock is held and
-gone only when it is free. A missing, replaced, unreadable or unsupported lock
-is not proven gone. Grok records no lock because its descriptor inheritance is
-unmeasured. A platform without `flock` keeps the existing unlocked provider
-execution, and cross-namespace recovery remains unverified. The lock protects
-computers or containers that share one file system; it does not replace
-one-pod-per-volume in a cluster.
+On Unix, the program of a managed seat also holds a lifetime lock,
+`meta/launch/executions/<handle>.lock`, that the kernel frees when the last
+process of the seat ends. The ticket records the identity of the lock file, and
+AMQ keeps the file for the life of the session. A launch or resume asks for
+every recorded seat whether it ended:
+
+- In the pid namespace and boot of the seat, only the process check decides.
+  AMQ does not read the lock, so a child that outlives its program does not
+  block a relaunch.
+- In another container, or after a reboot, the lock decides. A held, missing,
+  replaced or unreadable lock does not prove that the seat ended.
+- A seat without a recorded lock is unproven in another container. After a
+  reboot of the same machine, the process check still decides.
+
+One seat without proof refuses the whole team with `seat_live_or_unverified`,
+names that seat and changes nothing. Grok seats record no lock, because Grok is
+not known to keep the inherited file open. A platform without `flock` records
+none either and keeps its process checks. The lock protects computers or
+containers that share one file system; it does not replace one-pod-per-volume in
+a cluster.
 
 ## Codex daemon capture
 

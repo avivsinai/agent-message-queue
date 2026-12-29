@@ -822,6 +822,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			if !recoveredCreate {
 				// Reclaim proved the old generation absent. Recreate the exact trusted
 				// plan under the existing resume policy and journal generation.
+				if refuseSecondTeam(request.Root, nil, planned, true, &result) {
+					return result, nil
+				}
 				if err := ClearJournal(request.Root, lease, journal); err != nil {
 					return result, err
 				}
@@ -2241,7 +2244,7 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		return selected, backend, detect, false, nil
 	}
 	if !hasBinding {
-		return selected, backend, detect, true, nil
+		return selected, backend, detect, !refuseSecondTeam(request.Root, nil, planned, false, result), nil
 	}
 	boundBackend := request.Backends[binding.Backend]
 	if boundBackend == nil {
@@ -2277,6 +2280,9 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		}
 	}
 	if foreign || boundDetect.InstanceIdentity != "" && binding.InstanceIdentity != boundDetect.InstanceIdentity {
+		if refuseSecondTeam(request.Root, &binding, planned, false, result) {
+			return selected, backend, detect, false, nil
+		}
 		if foreignJournal && bindingIdentity == identityForeign && compareHostIdentity(request.HostIdentity, currentHost) == identityMatch {
 			// The moved whole-layout record is history. Do not inspect or close
 			// resources that belong to the former host. Create a local generation.
@@ -2457,10 +2463,7 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		}
 		return selected, backend, detect, true, nil
 	case InspectAbsent:
-		if gone := inspectBoundSeatsGone(request.Root, binding); !gone.allGone {
-			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "seat_live_or_unverified"
-			result.Detail = fmt.Sprintf("seat %s is not proven gone (%s); no seats were created", gone.handle, gone.reason)
-			markPlannedAgents(result, planned, 6, result.Reason)
+		if refuseSecondTeam(request.Root, &binding, planned, true, result) {
 			return selected, backend, detect, false, nil
 		}
 		if requested == LauncherAuto {

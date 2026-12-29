@@ -600,7 +600,36 @@ func InspectHolder(h HolderIdentity) (LeaseState, string) {
 // cannot inspect it. It is the condition SeatExitRefusal uses to name the
 // container; the close --stop branches switch on it to keep their other texts.
 func HolderFromOtherNamespace(h HolderIdentity) bool {
-	return h.PID > 0 && h.PIDNamespace != pidNamespace()
+	if h.PID <= 0 {
+		return false
+	}
+	current := pidNamespace()
+	return h.PIDNamespace != current || containerNamespace(current) && holderFromOtherBoot(h)
+}
+
+// containerNamespace reports whether a pid namespace is a container's or
+// sandbox's. Linux gives the machine's own namespace the same inode in every
+// boot, but numbers containers from one small range, so an equal container
+// number of another boot names another container.
+func containerNamespace(namespace string) bool {
+	return namespace != "" && namespace != "4026531836"
+}
+
+func holderFromOtherBoot(h HolderIdentity) bool {
+	return CompareBootID(h.BootID, inspectProcess(os.Getpid()).BootID) == BootIDMismatch
+}
+
+// holderFromEndedContainer reports whether h ran in a container whose
+// namespace number this container reuses: h started before the first process
+// here. The kernel reuses a number only after the earlier namespace ended, so
+// the process check still answers correctly for h.
+func holderFromEndedContainer(h HolderIdentity) bool {
+	if !containerNamespace(pidNamespace()) || HolderFromOtherNamespace(h) {
+		return false
+	}
+	started, err := strconv.ParseUint(h.ProcessStart, 10, 64)
+	first, firstErr := strconv.ParseUint(inspectProcess(1).StartToken, 10, 64)
+	return err == nil && firstErr == nil && started < first
 }
 
 // SeatExitRefusal says what the user can do about a seat process not proven

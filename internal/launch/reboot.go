@@ -71,7 +71,10 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	if backend == nil {
 		return refuse("backend_unavailable")
 	}
-	if boot == BootIDMismatch {
+	// A team recorded in another container is resumed under the same limits as
+	// one recorded before a reboot.
+	team := inspectTeamEnd(root, &b)
+	if team.elsewhere {
 		switch backend.(type) {
 		case *RexBackend:
 			return refuse("rex_restored_panes_require_inspection")
@@ -128,11 +131,9 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 		state.Remedy = err.Error() + ". " + state.Remedy
 		return state
 	}
-	gone := inspectBoundSeatsGone(root, b)
-	if !gone.required && !gone.allLocked && boot != BootIDMismatch {
+	if !team.elsewhere {
 		return refuse("layout_absent_same_boot")
 	}
-	// Preserve the established Ghostty close and unreadable-evidence reasons.
 	if b.Backend == LauncherGhostty {
 		if handle, reason := ghosttyAbsentLayoutRefusal(root, b, holder.BootID); reason != "" {
 			state := refuse(reason)
@@ -147,13 +148,10 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 			return state
 		}
 	}
-	if !gone.allGone {
+	if team.unproven != nil {
 		state := refuse("seat_live_or_unverified")
-		state.Remedy = fmt.Sprintf("Seat %s may still run in another container or host (%s). AMQ can resume by itself after that seat ends; no seats were changed.", gone.handle, gone.reason)
+		state.Remedy = team.unproven.refusal()
 		return state
-	}
-	if !gone.allLocked && boot != BootIDMismatch {
-		return refuse("layout_absent_same_boot")
 	}
 	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration(), Remedy: rebootResumeRemedy}
 }

@@ -12,32 +12,21 @@ import (
 
 const executionLockSuffix = ".lock"
 
-// ExecutionLock records the stable lock beside a seat's execution ticket. The
-// open capability is process-local and is never serialized; the path and file
-// identity are evidence that a new ticket's provider inherited this lock.
+// ExecutionLock is the open lifetime lock of one seat. The seat's program
+// inherits it, so the kernel frees it when the last process of the seat ends,
+// in whatever container or host that process ran. The execution ticket records
+// the file's identity.
 type ExecutionLock struct {
-	Path   string `json:"path"`
-	Device uint64 `json:"device"`
-	Inode  uint64 `json:"inode"`
-
-	sessionRoot     string
-	sessionIdentity string
-	handle          string
-	file            *os.File
+	identity string
+	file     *os.File
 }
 
-// AcquireExecutionLock takes the seat's lifetime lock before provider setup.
-// The descriptor remains close-on-exec until AllowExec at the final provider
-// exec, so wakes and other setup helpers cannot inherit it. PrepareExecution
-// records it under the session lease and handle lock. An unmeasured provider or
-// a platform without flock returns no capability and retains unlocked exec.
+// AcquireExecutionLock takes the lifetime lock beside the seat's execution
+// ticket. The lock is shared: a child that outlives the seat's last program
+// keeps the lock held but never blocks the next one. It returns nil for a
+// provider that is not known to keep the file open, and on a platform without
+// file locks.
 func AcquireExecutionLock(root *fsq.DeliveryRoot, handle string) (*ExecutionLock, error) {
-	if root == nil {
-		return nil, fmt.Errorf("missing pinned session root")
-	}
-	if err := fsq.ValidateHandle(handle); err != nil {
-		return nil, err
-	}
 	ticket, err := LoadExecutionTicket(root, handle)
 	if err != nil {
 		return nil, fmt.Errorf("load execution ticket for lock: %w", err)
@@ -45,233 +34,216 @@ func AcquireExecutionLock(root *fsq.DeliveryRoot, handle string) (*ExecutionLock
 	if ticket.Provider == GrokProvider {
 		return nil, nil
 	}
-	session, identity, err := canonicalDirectory(root.Base())
-	if err != nil {
-		return nil, fmt.Errorf("execution lock session identity: %w", err)
-	}
-	file, err := root.OpenLockFile(executionDirectory, handle+executionLockSuffix, 0o600)
+	file, err := openAdvisoryLock(root, filepath.Join(executionDirectory, handle+executionLockSuffix))
 	if err != nil {
 		return nil, fmt.Errorf("open execution lock: %w", err)
 	}
-	info, err := file.Stat()
-	if err != nil || info.Mode().Perm() != 0o600 {
-		_ = file.Close()
-		if err != nil {
-			return nil, fmt.Errorf("inspect execution lock: %w", err)
-		}
-		return nil, fmt.Errorf("execution lock permissions are %04o, want 0600", info.Mode().Perm())
+	err = lock.LockShared(file)
+	if errors.Is(err, lock.ErrUnsupported) {
+		return nil, file.Close()
 	}
-	held, err := tryExecutionLock(file)
+	var identity string
+	if err == nil {
+		identity, err = openFileIdentity(file)
+	}
 	if err != nil {
-		_ = file.Close()
-		if errors.Is(err, lock.ErrUnsupported) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("acquire execution lock: %w", err)
+		return nil, errors.Join(fmt.Errorf("acquire execution lock: %w", err), file.Close())
 	}
-	if !held {
-		_ = file.Close()
-		return nil, fmt.Errorf("execution lock for seat %s is already held", handle)
-	}
-	device, inode, err := executionLockFileIdentity(info)
-	if err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	return &ExecutionLock{
-		Path: handle + executionLockSuffix, Device: device, Inode: inode,
-		sessionRoot: session, sessionIdentity: identity, handle: handle, file: file,
-	}, nil
+	return &ExecutionLock{identity: identity, file: file}, nil
 }
 
-// AllowExec makes only the final provider image inherit the lock. No helper
-// may be started after this call and before the provider exec.
-func (l *ExecutionLock) AllowExec() error {
-	if l == nil || l.file == nil {
-		return nil
-	}
-	if err := inheritExecutionLock(l.file); err != nil {
-		return fmt.Errorf("inherit execution lock: %w", err)
-	}
-	return nil
-}
-
-// Close releases a capability whose provider exec did not replace the
-// process. Closing the inherited descriptor after provider exit has the same
-// kernel effect. A ticket-decoded record has no capability and Close is a no-op.
+// Close releases the lock of a seat whose program did not start.
 func (l *ExecutionLock) Close() error {
-	if l == nil || l.file == nil {
+	if l == nil {
 		return nil
 	}
-	file := l.file
-	l.file = nil
-	return file.Close()
+	return l.file.Close()
 }
 
-func executionLockRecord(capability *ExecutionLock) *ExecutionLock {
-	if capability == nil {
-		return nil
-	}
-	return &ExecutionLock{Path: capability.Path, Device: capability.Device, Inode: capability.Inode}
-}
-
-func bindExecutionLock(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, capability *ExecutionLock) (ExecutionTicket, error) {
-	if capability == nil {
-		return ticket, nil
-	}
-	if ticket.Provider == GrokProvider {
-		return ticket, fmt.Errorf("unmeasured Grok execution cannot record an execution lock")
-	}
-	if capability.file == nil || capability.handle != ticket.Handle ||
-		capability.sessionRoot != ticket.SessionRoot || capability.sessionIdentity != ticket.SessionIdentity ||
-		capability.Path != ticket.Handle+executionLockSuffix || capability.Device == 0 || capability.Inode == 0 {
-		return ticket, fmt.Errorf("execution lock capability does not match the execution ticket")
-	}
-	if ticket.ExecutionLock != nil {
-		if *ticket.ExecutionLock != *executionLockRecord(capability) {
-			return ticket, fmt.Errorf("execution ticket lock identity changed")
-		}
-		return ticket, nil
-	}
-	ticket.ExecutionLock = executionLockRecord(capability)
-	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
-		return ticket, err
-	}
-	return ticket, nil
-}
-
-// InspectSeatExecutionGone is the shared seat-liveness answer for launch
-// admission. Local same-boot evidence retains only the process identity checks.
-// Across a PID namespace or boot boundary, only the inherited file lock can
-// prove the difference between a live seat and one whose kernel holders ended.
-func InspectSeatExecutionGone(root *fsq.DeliveryRoot, ticket ExecutionTicket) (LeaseState, string) {
-	processes := ticket.seatProcesses()
-	local := len(processes) > 0
-	if local {
-		current, err := currentHolder()
-		if err != nil {
-			local = false
-		} else {
-			for _, holder := range processes {
-				if HolderFromOtherNamespace(holder) || CompareBootID(holder.BootID, current.BootID) == BootIDMismatch {
-					local = false
-					break
-				}
-			}
-		}
-	}
-	if local {
-		return ticket.SeatProcessState()
-	}
-	if ticket.ExecutionLock == nil {
-		if len(processes) == 0 {
-			return LeaseMissing, "the launch recorded no process or execution lock for this seat"
-		}
-		return LeaseUnverified, "seat process is outside the local namespace or boot and its ticket has no execution lock"
-	}
-	held, err := executionLockHeld(root, ticket.Handle, ticket.ExecutionLock)
+func openFileIdentity(file *os.File) (string, error) {
+	info, err := file.Stat()
 	if err != nil {
-		return LeaseUnverified, err.Error()
+		return "", err
 	}
-	if held {
-		return LeaseValid, "execution lock is held"
-	}
-	return LeaseStale, "execution lock is free"
+	return fsq.StableFileIdentityInfo(info)
 }
 
-func executionLockHeld(root *fsq.DeliveryRoot, handle string, evidence *ExecutionLock) (bool, error) {
-	if root == nil {
-		return false, errors.New("missing pinned session root")
+// executionLockState reports whether any process still holds the lock that a
+// ticket recorded. Only the recorded file, taken free, proves the seat gone.
+func executionLockState(root *fsq.DeliveryRoot, handle, recorded string) (LeaseState, string) {
+	name := filepath.Join(executionDirectory, handle+executionLockSuffix)
+	// NFS grants an exclusive lock only on a writable descriptor. Opening for
+	// write also creates, so prove first that the file exists.
+	_, err := root.Lstat(name)
+	var file *os.File
+	if err == nil {
+		file, err = openAdvisoryLock(root, name)
 	}
-	if err := fsq.ValidateHandle(handle); err != nil {
-		return false, err
-	}
-	if evidence == nil || evidence.Path != handle+executionLockSuffix || evidence.Device == 0 || evidence.Inode == 0 {
-		return false, errors.New("execution lock evidence is incomplete")
-	}
-	path := filepath.Join(executionDirectory, evidence.Path)
-	file, info, err := root.OpenRegularNoFollow(path)
 	if err != nil {
-		return false, fmt.Errorf("execution lock is not readable: %w", err)
+		return LeaseUnverified, "its execution lock is not readable: " + err.Error()
 	}
 	defer func() { _ = file.Close() }()
-	if info.Mode().Perm() != 0o600 {
-		return false, fmt.Errorf("execution lock permissions are %04o, want 0600", info.Mode().Perm())
-	}
-	if !executionLockIdentityMatches(info, evidence) {
-		return false, errors.New("execution lock file identity differs from the ticket")
-	}
-	acquired, err := tryExecutionLock(file)
+	identity, err := openFileIdentity(file)
 	if err != nil {
-		return false, fmt.Errorf("execution lock state is unverified: %w", err)
+		return LeaseUnverified, "its execution lock is not readable: " + err.Error()
 	}
-	if !acquired {
-		return true, nil
+	if !fsq.SamePersistedTreeIdentity(recorded, identity) {
+		return LeaseUnverified, "its execution lock is not the file that the launch recorded"
 	}
-	// A free descriptor proves gone only while the directory entry still names
-	// the ticket's inode. Recheck after locking to catch a replaced path.
-	info, err = os.Lstat(filepath.Join(root.Base(), path))
+	free, err := lock.TryLock(file)
 	if err != nil {
-		return false, fmt.Errorf("execution lock path is unverified: %w", err)
+		return LeaseUnverified, "its execution lock state is unknown: " + err.Error()
 	}
-	if !info.Mode().IsRegular() || !executionLockIdentityMatches(info, evidence) {
-		return false, errors.New("execution lock path no longer names the ticket's file")
+	if !free {
+		return LeaseValid, "its execution lock is held"
 	}
-	return false, nil
+	return LeaseStale, "its execution lock is free"
 }
 
-type boundSeatsGone struct {
-	required  bool
-	allGone   bool
-	allLocked bool
-	handle    string
-	reason    string
+// seatEnd answers whether the last run of one seat ended.
+type seatEnd struct {
+	handle string
+	// recorded is false when the seat has no execution ticket.
+	recorded bool
+	// container is true when the run was recorded in another container.
+	container bool
+	// held is true when the lock proves the run live in another container or
+	// boot.
+	held bool
+	// state is LeaseStale only when the run is proven ended.
+	state  LeaseState
+	reason string
 }
 
-func inspectBoundSeatsGone(root *fsq.DeliveryRoot, binding BindingRecord) boundSeatsGone {
-	result := boundSeatsGone{allGone: true, allLocked: true}
+func (s seatEnd) refusal() string {
+	if s.state == LeaseValid {
+		return fmt.Sprintf("Seat %s still runs in another container or host (%s). No seats were changed. AMQ can continue by itself after that seat ends.", s.handle, s.reason)
+	}
+	return fmt.Sprintf("Seat %s may still run in another container or host: AMQ cannot prove that it ended (%s). No seats were changed. Continue in the container or host that started it; if that one no longer exists, use another session name for new work.", s.handle, s.reason)
+}
+
+// inspectSeatEnd is the one answer to "is this seat gone?". In the pid
+// namespace and boot of the seat, only the process check decides and the lock
+// is not read. Elsewhere the lock decides. Without a lock, a seat of another
+// pid namespace stays unproven, and a reboot of the machine itself keeps its
+// process check, which proves every process of an earlier boot gone.
+func inspectSeatEnd(root *fsq.DeliveryRoot, handle string) seatEnd {
+	seat := seatEnd{handle: handle}
+	ticket, err := LoadExecutionTicket(root, handle)
+	if errors.Is(err, os.ErrNotExist) {
+		seat.state, seat.reason = LeaseMissing, "it has no execution ticket"
+		return seat
+	}
+	seat.recorded = true
+	if err != nil {
+		seat.state, seat.reason = LeaseUnverified, "its execution ticket is not readable: "+err.Error()
+		return seat
+	}
+	processes := ticket.seatProcesses()
+	foreign, rebooted := false, false
+	for _, holder := range processes {
+		foreign = foreign || HolderFromOtherNamespace(holder)
+		rebooted = rebooted || holderFromOtherBoot(holder)
+		seat.container = seat.container || foreign || holderFromEndedContainer(holder)
+	}
+	switch {
+	case ticket.ExecutionLock != "" && (foreign || rebooted || len(processes) == 0):
+		seat.state, seat.reason = executionLockState(root, handle, ticket.ExecutionLock)
+		seat.held = seat.state == LeaseValid && len(processes) > 0
+	case foreign:
+		seat.state, seat.reason = LeaseUnverified, "its launch recorded no execution lock"
+	case len(processes) == 0 && ticket.State == ExecutionPending:
+		// A program starts only after its wrapper moves the ticket out of
+		// pending, and a new launch replaces the nonce that the wrapper needs.
+		seat.state, seat.reason = LeaseStale, "it never started"
+	default:
+		seat.state, seat.reason = ticket.SeatProcessState()
+	}
+	return seat
+}
+
+// teamEnd is the answer for every seat of one session.
+type teamEnd struct {
+	// elsewhere is true when any seat was recorded in another container, or
+	// the layout before a reboot. When false, this answer changes nothing: the
+	// checks of the layout decide.
+	elsewhere bool
+	// live is the first seat proven to run elsewhere.
+	live *seatEnd
+	// unproven is the first seat not proven ended, for a team elsewhere.
+	unproven *seatEnd
+}
+
+// inspectTeamEnd asks inspectSeatEnd for each seat of the binding, when there
+// is one, and for each of handles. One bound seat without proof leaves the
+// whole team unproven, also when its ticket is missing. Only a reboot of the
+// machine itself, with no seat in a container, ends a bound seat that recorded
+// no process. An unbound seat without a ticket never had a run.
+func inspectTeamEnd(root *fsq.DeliveryRoot, binding *BindingRecord, handles ...string) teamEnd {
+	var team teamEnd
+	bound := map[string]bool{}
+	container := containerNamespace(pidNamespace())
+	if binding != nil {
+		team.elsewhere = holderFromOtherBoot(HolderIdentity{BootID: binding.BootID})
+		var seats []string
+		for _, resource := range binding.Resources.Resources {
+			if resource.Agent != "" && !bound[resource.Agent] {
+				bound[resource.Agent] = true
+				seats = append(seats, resource.Agent)
+			}
+		}
+		handles = append(seats, handles...)
+	}
+	var unproven, unrecorded *seatEnd
 	seen := map[string]bool{}
-	tickets := []ExecutionTicket{}
-	current, currentErr := currentHolder()
-	for _, resource := range binding.Resources.Resources {
-		handle := resource.Agent
-		if handle == "" || seen[handle] {
+	for _, handle := range handles {
+		if seen[handle] {
 			continue
 		}
 		seen[handle] = true
-		ticket, err := LoadExecutionTicket(root, handle)
-		if errors.Is(err, os.ErrNotExist) {
-			result.allLocked = false
+		seat := inspectSeatEnd(root, handle)
+		if !seat.recorded && !bound[handle] {
 			continue
 		}
-		if err != nil {
-			return boundSeatsGone{required: true, handle: handle, reason: "execution ticket is unreadable: " + err.Error()}
+		container = container || seat.container
+		team.elsewhere = team.elsewhere || seat.container
+		if seat.held && team.live == nil {
+			team.live = &seat
 		}
-		tickets = append(tickets, ticket)
-		if ticket.ExecutionLock != nil {
-			result.required = true
-		} else {
-			result.allLocked = false
-		}
-		processes := ticket.seatProcesses()
-		if len(processes) > 0 && currentErr != nil {
-			result.required = true
-		}
-		for _, holder := range processes {
-			if HolderFromOtherNamespace(holder) || CompareBootID(holder.BootID, current.BootID) == BootIDMismatch {
-				result.required = true
-			}
+		if seat.state == LeaseMissing && unrecorded == nil {
+			unrecorded = &seat
+		} else if seat.state != LeaseStale && seat.state != LeaseMissing && unproven == nil {
+			unproven = &seat
 		}
 	}
-	if !result.required {
-		return result
+	if unproven == nil && container {
+		unproven = unrecorded
 	}
-	for _, ticket := range tickets {
-		state, reason := InspectSeatExecutionGone(root, ticket)
-		if state != LeaseStale {
-			return boundSeatsGone{required: true, handle: ticket.Handle, reason: reason}
-		}
+	if team.elsewhere {
+		team.unproven = unproven
 	}
-	result.allLocked = result.allLocked && len(tickets) > 0
-	return result
+	return team
+}
+
+// refuseSecondTeam refuses to start seats while an earlier run of them is not
+// over in another container or host. With needProof every recorded seat must be
+// proven ended; without it only a seat proven live refuses, because the layout
+// was closed, was moved, or is left on the owner's word.
+func refuseSecondTeam(root *fsq.DeliveryRoot, binding *BindingRecord, planned []plannedAgent, needProof bool, result *ReconcileResult) bool {
+	handles := make([]string, 0, len(planned))
+	for _, agent := range planned {
+		handles = append(handles, agent.plan.Handle)
+	}
+	team := inspectTeamEnd(root, binding, handles...)
+	refused := team.live
+	if refused == nil && needProof {
+		refused = team.unproven
+	}
+	if refused == nil {
+		return false
+	}
+	result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "seat_live_or_unverified"
+	result.Detail = refused.refusal()
+	markPlannedAgents(result, planned, 6, result.Reason)
+	return true
 }

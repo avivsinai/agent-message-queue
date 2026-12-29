@@ -144,9 +144,11 @@ type ExecutionTicket struct {
 	// ExecutionProcess and LauncherExecutableIdentity identify the wrapper
 	// that acknowledged immediately before Unix exec. The outcome reporter
 	// accepts that acknowledgement only after this process changes image.
-	ExecutionProcess           *HolderIdentity `json:"execution_process,omitempty"`
-	ExecutionLock              *ExecutionLock  `json:"execution_lock,omitempty"`
-	LauncherExecutableIdentity string          `json:"launcher_executable_identity,omitempty"`
+	ExecutionProcess *HolderIdentity `json:"execution_process,omitempty"`
+	// ExecutionLock is the identity of the lifetime lock file that the seat's
+	// program inherited, or empty when it inherited none.
+	ExecutionLock              string `json:"execution_lock,omitempty"`
+	LauncherExecutableIdentity string `json:"launcher_executable_identity,omitempty"`
 }
 
 type ExecutionTicketRequest struct {
@@ -416,10 +418,6 @@ func (ticket ExecutionTicket) Validate() error {
 		if strings.TrimSpace(value) == "" {
 			return fmt.Errorf("%s is required", name)
 		}
-	}
-	if ticket.ExecutionLock != nil && (ticket.ExecutionLock.Path != ticket.Handle+executionLockSuffix ||
-		ticket.ExecutionLock.Device == 0 || ticket.ExecutionLock.Inode == 0) {
-		return fmt.Errorf("execution ticket has an invalid execution lock identity")
 	}
 	if ticket.Execution != nil && ticket.Execution.InjectorVia != "" {
 		if ticket.InjectorExecutable == "" || ticket.InjectorExecutableIdentity == "" {
@@ -766,7 +764,7 @@ func writeExecutionTicketMode(root *fsq.DeliveryRoot, lease *Lease, ticket Execu
 		if preserveProgress && current.LaunchNonce == ticket.LaunchNonce && current.State != ExecutionPending && ticket.State == ExecutionPending {
 			template := current
 			template.State, template.Reason = ExecutionPending, ""
-			template.ExecutionProcess, template.LauncherExecutableIdentity = nil, ""
+			template.ExecutionProcess, template.LauncherExecutableIdentity, template.ExecutionLock = nil, "", ""
 			template.TargetEnv = cloneExecutionEnv(template.TargetEnv)
 			template.EvidenceRefs = nil
 			if seat := template.seatExecution(); seat != nil {
@@ -1205,13 +1203,13 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 		}
 		return ticket, err
 	}
-	// Record the inherited lifetime lock in the lease-held acknowledgement
-	// critical section, before any ticket state transition or provider exec.
-	// A competing wrapper therefore cannot pass acknowledgement in the gap
-	// between a state-only acknowledgement and a later lock acquisition.
-	ticket, err = bindExecutionLock(root, lease, ticket, envelope.ExecutionLock)
-	if err != nil {
-		return ticket, err
+	// Record the lifetime lock before the first state change, so no started
+	// program runs with a ticket that does not name its lock.
+	if held := envelope.ExecutionLock; held != nil && ticket.ExecutionLock != held.identity {
+		ticket.ExecutionLock = held.identity
+		if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+			return ticket, err
+		}
 	}
 	resolveStartup := ticket.State != ExecutionPending
 	var resolveErr error
@@ -1332,6 +1330,7 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 // final acknowledgement. Embedded Codex instead proves its spawn through the
 // provider and backend holder. Replacement proof compares every other field.
 func acceptExecAcknowledgement(sent, acknowledged ExecutionTicket, holder HolderIdentity) (ExecutionTicket, bool) {
+	sent.ExecutionLock = acknowledged.ExecutionLock
 	if embeddedCodexExecutionProven(acknowledged) && acknowledged.ExecutionProcess == nil && acknowledged.LauncherExecutableIdentity == "" {
 		return sent, sameProcessHolder(*acknowledged.ProviderProcess, holder)
 	}
