@@ -393,6 +393,9 @@ func renderPlanLimits(rollout []usage.Limit, f facts.Result, globalFailures []fa
 		if reached, ok := b.Value.Reached.Get(); ok {
 			l := base("reached", reached, b.Value.LimitID)
 			l.AsOf = b.Evidence.ObservedAt
+			if reached == codexRateLimitReached {
+				l.ResetsAt = exhaustedWindowsReset(out, l)
+			}
 			out = append(out, l)
 		}
 	}
@@ -436,6 +439,29 @@ func renderPlanLimits(rollout []usage.Limit, f facts.Result, globalFailures []fa
 		out = append(out, l)
 	}
 	return out
+}
+
+// codexRateLimitReached is the reached type of a bucket whose plan windows are
+// used up. The other types name credits or a spend cap, which no window resets.
+const codexRateLimitReached = "rate_limit_reached"
+
+// exhaustedWindowsReset is when the last used-up window of the reached limit's
+// bucket resets. Only windows of the same reading count, and one used-up
+// window without a reset leaves the time unknown.
+func exhaustedWindowsReset(limits []usage.Limit, reached usage.Limit) *time.Time {
+	var last *time.Time
+	for _, w := range limits {
+		if w.Kind != "window" || w.Bucket != reached.Bucket || !w.AsOf.Equal(reached.AsOf) || w.UsedPercent == nil || *w.UsedPercent < 100 {
+			continue
+		}
+		if w.ResetsAt == nil {
+			return nil
+		}
+		if last == nil || w.ResetsAt.After(*last) {
+			last = w.ResetsAt
+		}
+	}
+	return last
 }
 
 func sessionCoverageGap(s usage.Session) bool { return s.CoveragePartial }

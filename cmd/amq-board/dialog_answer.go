@@ -16,7 +16,7 @@ import (
 type dialogCardReader func(context.Context, *board.Model, time.Time) error
 type dialogApprovalOpener func(board.ToolApprovalRoute) (gateApprovalHandle, error)
 
-func bindDialogSignoff(model board.Model, q board.AnswerRequest, credentialID string, open dialogApprovalOpener) (board.DialogSignoffBinding, error) {
+func bindDialogSignoff(model board.Model, q board.AnswerRequest, open dialogApprovalOpener) (board.DialogSignoffBinding, error) {
 	selected, ok := board.SelectDialog(model, q.Item)
 	if !ok {
 		if proof, signed := q.BoardApproval(); signed {
@@ -36,7 +36,7 @@ func bindDialogSignoff(model board.Model, q board.AnswerRequest, credentialID st
 	if err != nil || !dialogRecordMatches(record, selected) {
 		return board.DialogSignoffBinding{}, errors.New("dialog approval identity changed; refresh the board")
 	}
-	return board.DialogAnswerBinding(q, selected, record.ToolDigest, credentialID)
+	return board.DialogAnswerBinding(q, selected, record.ToolDigest)
 }
 
 func openDialogApproval(selected board.InboxDialog, open dialogApprovalOpener) (gateApprovalHandle, error) {
@@ -126,12 +126,7 @@ func submitDialogAnswer(ctx context.Context, store board.Store, env board.Env, s
 			result.MarkForbidden()
 			return refuse("passkey verification expired; answer again")
 		}
-		if err := q.CheckSignoffDeadline(now); err != nil {
-			result.MarkForbidden()
-			return refuse(err.Error())
-		}
-		_, _, _, credential, _ := proof.Values()
-		fresh, err := bindDialogSignoff(model, q, credential, open)
+		fresh, err := bindDialogSignoff(model, q, open)
 		if err != nil {
 			return refuse(err.Error())
 		}
@@ -146,7 +141,22 @@ func submitDialogAnswer(ctx context.Context, store board.Store, env board.Env, s
 			return refuse(err.Error())
 		}
 		defer func() { _ = handle.close() }()
-		auth, err := handle.store.RecordBoardApproval(fresh.RequestID, fresh.ToolCallID, proof, now)
+		commitNow := env.Now()
+		if err := q.CheckSignoffDeadline(commitNow); err != nil {
+			result.MarkForbidden()
+			return refuse(err.Error())
+		}
+		auth, err := handle.store.RecordBoardApproval(fresh.RequestID, fresh.ToolCallID, proof, commitNow, func() (time.Time, error) {
+			now := env.Now()
+			if err := q.CheckSignoffDeadline(now); err != nil {
+				return time.Time{}, err
+			}
+			return now, nil
+		})
+		if errors.Is(err, board.ErrSignoffDeadline) {
+			result.MarkForbidden()
+			return refuse(board.ErrSignoffDeadline.Error())
+		}
 		if errors.Is(err, actiongate.ErrBoardDecisionConflict) {
 			return refuse("the dialog changed or was already answered; refresh the board")
 		}

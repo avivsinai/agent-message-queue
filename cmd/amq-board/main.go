@@ -46,7 +46,7 @@ const (
 var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board (--view NAME | --task ID) [--json]
        amq-board sync [--metrics-out FILE] [--init] [--watch] [--session NAME] [--as OBSERVER [--notify HANDLES]]
-       amq-board passkey register|status|remove
+       amq-board passkey add|list|remove|status
        amq-board serve
        amq-board check [--json]
        amq-board recover [--yes] [--json]
@@ -59,6 +59,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board team defaults --reset
        amq-board retro [--since DUR] [--compare] [--reviews] [--json]
        amq-board metrics [--since DUR] [--format prom|json] [--out FILE]
+       amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json]
        amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]
        amq-board team roots add <path> --name NAME --harness PROVIDER [--harness PROVIDER ...] --launcher LAUNCHER --model ALIAS=MODEL [--model HARNESS:ALIAS=MODEL ...] [--default-coder ALIAS] [--base REF]
        (the first provider is the legacy primary; later providers use harness_models)

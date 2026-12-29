@@ -8,7 +8,7 @@ lives in the narrowest scope that owns it.
 | Agent | `<root>/agents/<me>/` | `.wake.settings` |
 | Root | `<root>/meta/` | `config.json` |
 | Project | the project directory | `.amqrc`, `.amq/launch.json`, `.amq/roles/`, `.amq/launch.local.json` (`launcher_preference`, local only) |
-| User and host | `~/.amq/` | `wake.settings`, `roles/`, `remote/binding.json`, `remote/bindings/`, `remote/machine/`, `codex-threads/`, `claude-sessions/`, `launch-roots/`, `link/`, `setup-locks/`, `state/` |
+| User and host | `~/.amq/` | `wake.settings`, `roles/`, `remote/binding.json`, `remote/bindings/`, `remote/machine/`, `codex-threads/`, `claude-sessions/`, `launch-roots/`, `link/`, `setup-locks/`, `state/`, `passkeys.json` |
 
 The user scope belongs to one user on one machine. It never travels with a
 root: a root on shared storage meets each host's own user scope.
@@ -203,9 +203,8 @@ per-key overlay. See [Session routing and safety](session-routing.md).
 live Inbox holds an ordinary answer before posting it. The default is `15s`;
 `0s` sends at once. A negative, malformed, or above-`10m` value is refused and
 keeps the last good value. The ordinary hold is local: `z`, `Esc`, or Undo
-cancels before any answer request. A signed one-way answer always has a
-15-second Undo hold after successful passkey verification; `answer_hold` does
-not change it. `z`, `Esc`, or Undo cancels that hold without posting an answer. Snapshot replacement waits while a hold is pending;
+cancels before any answer request. A signed one-way answer has no hold: the
+board sends it after the passkey prompt. Snapshot replacement waits while a hold is pending;
 owner-instruction overlays still clear on the next poll. Hiding
 the page flushes a hold with a typed `allow` effect once with `keepalive`;
 one-way-door, denial, missing-effect, and unknown-effect holds cancel instead. Board sync and serve reload
@@ -278,7 +277,8 @@ each refresh. The watch gives its usage settings to each transcript child, so
 a changed setting reaches the usage figures with the next child, within five
 minutes on a busy board. A running watcher reads its metrics path
 (`--metrics-out`) only at its start, and `amq-board serve` reads `--port` and
-`--proxy-origin` only at its start. `amq-bridge up` re-reads each peer's dial record before every dial attempt
+`--proxy-origin` only at its start. It reads `~/.amq/passkeys.json` again for
+each signed answer. `amq-bridge up` re-reads each peer's dial record before every dial attempt
 (`argv`, remote root and binary, `PATH`, `interval`, `timeout`, and whether it
 still exists) and dials what it reads then: a new or changed record applies on
 the next attempt, a cleared record stops dialing, and a refused read dials

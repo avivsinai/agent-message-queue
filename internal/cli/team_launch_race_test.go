@@ -54,6 +54,9 @@ func prepareTeamLaunchRace(t *testing.T) (string, string, team.Record) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	base := filepath.Join(project, defaultCoopRoot)
 	t.Setenv(envBaseRoot, base)
+	// The owner answers the trust question; a shell with a base pin names
+	// the owner handle, as amq env --me user does.
+	t.Setenv(envMe, reservedHumanHandle)
 	if err := config.WriteConfig(filepath.Join(base, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"claude"}}, false); err != nil {
 		t.Fatal(err)
 	}

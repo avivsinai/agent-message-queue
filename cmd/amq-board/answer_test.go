@@ -278,6 +278,8 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--subject", document.Subject, "--labels", board.OwnerAuditLabel, "--body", document.QuestionText, "--thread", "publish", "--context", string(context), "--json"}
 	} else if scenario == "review_request" {
 		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "review_request", "--body", "Please review the login fix.", "--thread", "publish", "--json"}
+	} else if scenario == "ordinary" {
+		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--json"}
 	} else {
 		decisionContext := `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`
 		if scenario == "permlearn" {
@@ -1114,7 +1116,8 @@ func testOverruleFindsTheDecider(t *testing.T, selected string) {
 // agent-message-queue-x36b.22: only a receipt for the answer itself proves read.
 func TestAnswerReceiptBelongsToExactAnswer(t *testing.T) {
 	t.Parallel()
-	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	// Only a question without a decision takes a corrected answer.
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "ordinary")
 	ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
 	send := func(body string) string {
 		var result struct {
@@ -1465,7 +1468,7 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 	q := board.AnswerRequest{Action: "answer", Item: f.model.Inbox.Items[0].ID, Option: "Later"}
 	q.SetSignoffProof("", "credential")
 	_, credential := q.SignoffProof()
-	digest, oneWay, err := board.OneWayAnswerDigest(q, f.model.Inbox, credential)
+	digest, oneWay, err := board.OneWayAnswerDigest(q, f.model.Inbox, f.store.BaseRootID)
 	if err != nil || !oneWay {
 		t.Fatalf("digest = %q, %v, %v", digest, oneWay, err)
 	}
@@ -1569,13 +1572,32 @@ func TestOwnerAnswerOneWayAcceptsCurrentSignedText(t *testing.T) {
 	textAnswer := board.AnswerRequest{Action: "answer", Item: textFixture.model.Inbox.Items[0].ID, Text: "Later"}
 	const credential = "credential"
 	textAnswer.SetSignoffProof("", credential)
-	textDigest, oneWay, err := board.OneWayAnswerDigest(textAnswer, textFixture.model.Inbox, credential)
+	textDigest, oneWay, err := board.OneWayAnswerDigest(textAnswer, textFixture.model.Inbox, textFixture.store.BaseRootID)
 	if err != nil || !oneWay {
 		t.Fatalf("text digest = %q, %v, %v", textDigest, oneWay, err)
 	}
 	textAnswer.SetSignoffProof(textDigest, credential)
 	if result := ownerAnswer(t.Context(), textFixture.store, textFixture.env)(t.Context(), textAnswer); result.ID == "" || len(textFixture.answers(t)) != 1 {
 		t.Fatalf("current signed text answer: %+v", result)
+	}
+	// PR 3063 review finding: once the board published that answer, a second
+	// signed answer must read as closed, not as a mismatched passkey proof.
+	state, err := textFixture.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, messages, blobs, receipts := source.ReadHistory(t.Context(), textFixture.env, textFixture.store.BaseRoot, nil, nil)
+	for i := range state.Input.Results {
+		if state.Input.Results[i].Name == "amq-history" {
+			state.Input.Results[i].Result = history
+		}
+	}
+	state.Input.Now = time.Now()
+	if err := textFixture.store.Commit(t.Context(), board.Acquisition{ProjectID: textFixture.store.ProjectID, Input: state.Input, Messages: messages, AnswerReceipts: receipts, Evidence: blobs}); err != nil {
+		t.Fatal(err)
+	}
+	if result := ownerAnswer(t.Context(), textFixture.store, textFixture.env)(t.Context(), textAnswer); result.Outcome != "closed" || result.ID != "" || len(textFixture.answers(t)) != 1 {
+		t.Fatalf("signed answer to a closed question: %+v", result)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
@@ -124,22 +125,44 @@ func (r Root) explainChange(cause error) error {
 	return cause
 }
 
+// recorded reports whether a link names this queue: at its own path, or at
+// the path that it moved from. A mount can change the device number of the
+// volume, but across paths a file number alone names no queue. Two volumes
+// can also swap device numbers, so a queue that is still at its recorded
+// path is not this one.
+func (r Root) recorded(path, id string) bool {
+	if path == r.Path {
+		return fsq.SamePersistedTreeIdentity(id, r.ID)
+	}
+	if id != r.ID {
+		return false
+	}
+	current, err := fsq.StableTreeIdentity(path)
+	return err != nil || current == r.ID || !fsq.SamePersistedTreeIdentity(id, current)
+}
+
 // CheckBindings reports every link left behind by a queue move or
 // replacement. The same physical directory can move with all its peers.
 func (r Root) CheckBindings(table *linkipc.Table) error {
 	var problems []error
-	for _, b := range table.Bindings(linkipc.Mail) {
+	// A queue with a link at its own path did not move there. Another link
+	// can name an absent volume whose old identity this queue has now.
+	bindings := table.Bindings(linkipc.Mail)
+	atHome := slices.ContainsFunc(bindings, func(b linkipc.Binding) bool {
+		return b.Root == r.Path && r.recorded(b.Root, b.RootID)
+	})
+	for _, b := range bindings {
 		path := b.Root
 		var cause error
 		switch {
-		case b.Root == r.Path && b.RootID != r.ID:
+		case b.Root == r.Path && !r.recorded(b.Root, b.RootID):
 			cause = fmt.Errorf("the link root at %q was replaced", b.Root)
 			if r.ID == "" {
 				if info, err := os.Lstat(b.Root); err != nil || info.Mode()&os.ModeSymlink == 0 {
 					cause = fmt.Errorf("the link root at %q was moved, deleted or is no longer initialized", b.Root)
 				}
 			}
-		case b.Root != r.Path && b.RootID == r.ID:
+		case b.Root != r.Path && !atHome && r.recorded(b.Root, b.RootID):
 			cause = fmt.Errorf("the link root moved from %q to %q", b.Root, r.Path)
 			// Unlink by physical identity only if the old path is gone
 			// and the same name cannot select a different local link.
@@ -182,7 +205,7 @@ func (r Root) Project(b linkipc.Binding) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if b.Root != r.Path || b.RootID != r.ID || b.Scope != expected {
+	if b.Root != r.Path || !r.recorded(b.Root, b.RootID) || b.Scope != expected {
 		return "", r.unlinkError(b.Host, linkipc.ErrBindingConflict)
 	}
 	return project, nil
@@ -260,8 +283,9 @@ func Unlink(ctx context.Context, raw string, host xferv3.Host) (string, error) {
 		return "", err
 	}
 	var peers []string
+	queue := Root{Path: b.Root, ID: b.RootID}
 	for _, peer := range table.Bindings(linkipc.Mail) {
-		if peer.Root == b.Root || peer.RootID == b.RootID {
+		if peer.Root == b.Root || queue.recorded(peer.Root, peer.RootID) {
 			peers = append(peers, peer.Host)
 		}
 	}
@@ -347,7 +371,7 @@ func (r Root) Enroll(ctx context.Context, b linkipc.Binding, prepare func() ([]b
 // PlanServices names the conflicting link and a safe removal command.
 // Never suggest unlinking another live project to reuse its scope.
 func PlanServices(b linkipc.Binding, enable bool) (string, []byte, error) {
-	name, body, err := linkipc.EditServices(b, enable)
+	name, body, err := linkipc.EditServices(b, enable, Root{Path: b.Root, ID: b.RootID}.recorded)
 	if !enable || err == nil {
 		return name, body, err
 	}

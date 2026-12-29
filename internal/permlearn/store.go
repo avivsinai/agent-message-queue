@@ -55,11 +55,11 @@ func (s *Store) Close() error {
 }
 
 // CloseQuestion withdraws a published phone ask through this store's root.
-func (s *Store) CloseQuestion(question Question, reason string) error {
+func (s *Store) CloseQuestion(question Question, reason string, authorize ...func() (time.Time, error)) error {
 	if s == nil || s.root == nil {
 		return fmt.Errorf("permission learning store is unavailable")
 	}
-	return CloseQuestion(s.root, question, reason)
+	return CloseQuestion(s.root, question, reason, authorize...)
 }
 
 // List returns all records in stable key order without creating state or lock files.
@@ -137,7 +137,7 @@ func (s *Store) Seen(key PatternKey) (Decision, bool, error) {
 
 // Record applies the first verified owner decision. It never claims that a
 // settings fix, allow, or tool was applied.
-func (s *Store) Record(decision Decision) error {
+func (s *Store) Record(decision Decision, authorize ...func() (time.Time, error)) error {
 	if decision.Applied || decision.RuleAdded || decision.RuleWritePending || decision.RuleAddIntent || decision.AutoAllowForgotten ||
 		decision.AutoAllowRule != "" && decision.Kind != KindWrite {
 		return ErrInvalidDecision
@@ -150,6 +150,19 @@ func (s *Store) Record(decision Decision) error {
 		return err
 	}
 	evicted, err := updateRecordedState(s.root, decision.Key, func(state *recordedState) (bool, error) {
+		if len(authorize) > 0 && authorize[0] != nil {
+			now, err := authorize[0]()
+			if err != nil {
+				return false, err
+			}
+			decision.At = now.UTC().Round(0)
+			if decision.At.After(time.Now().Add(ownerDecisionClockSkew)) {
+				return false, ErrInvalidDecision
+			}
+			if err := validateDecision(decision); err != nil {
+				return false, err
+			}
+		}
 		return applyDecision(state, decision.Key, decision)
 	})
 	if err == nil {

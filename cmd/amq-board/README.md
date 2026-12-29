@@ -35,11 +35,35 @@ amq-board recover                   # inspect an interrupted publication
 amq-board recover --yes             # complete a verified interrupted publication
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
+amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json]  # live and completed task activity (schema amq/board-tasks/v1)
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
 amq-board query <reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
 ```
+
+## Export tasks
+
+`amq-board tasks` projects live active tasks and recent completed or delivered
+tasks from the published snapshot (and bounded read-only local usage history
+when usage is enabled). It works across Beads and non-Beads projects without
+scanning transcripts or writing source state. The JSON schema is
+`amq/board-tasks/v1`.
+
+```sh
+amq-board tasks
+amq-board tasks --since 14d --limit 100 --json
+amq-board tasks --since 14d --limit 100 --json --out tasks.json
+```
+
+- `active` lists live tasks (`in_progress`, `in_review`, `blocked`, or waiting)
+  with `started_at`, `elapsed_seconds`, `exclusive`, `in_flight`, and
+  lower-bound `tokens`/`usd` when the seat's work interval is exclusive.
+- `history` lists completed or delivered tasks sorted newest-first with
+  `active_seconds`, `wall_seconds`, `tokens`, `usd`, `token_status`, and
+  `cost_status`. Unpriced rows retain exact token counts while leaving `usd`
+  omitted. Non-exclusive or unmeasured tasks omit `tokens` and `usd` rather
+  than inventing zeros.
 
 ## Export metrics
 
@@ -132,69 +156,73 @@ the JSON field `omitted` name the ones that were left out. The tasks of left-out
 
 ## Passkey setup
 
-`amq-board passkey register` prepares public credential metadata for signed
-board answers. Every mutation first requires an unpinned owner terminal and a
-typed word on that terminal: `REGISTER`, `REMOVE`, or `LOST`. Standard input and
-output must both be terminals. A wrong or empty word makes no change and reads
-no Keychain item. WebAuthn user verification does not prove a specific
-authenticator type.
+A passkey signs one-way answers and signed Allow on the page. Register it once
+per computer account, on any operating system: every board of the account, in
+every project, uses the same keys.
 
-Registration is refused before consent when the recorded board of this
-project is IPv4-only: signed answers need a localhost board. Restart the board service on a host with
-IPv6 loopback, or answer in the terminal or on the phone. One-way cards show
-the same reason before signing and keep their terminal answer commands. On an
-IPv4-only board, a gated permission dialog hides its signed Allow control,
-shows the same reason, and keeps a working Deny.
+```bash
+amq-board passkey add [--name NAME]   # create a key in the browser
+amq-board passkey list                # name, host, short fingerprint, creation time
+amq-board passkey remove NAME
+amq-board passkey status [--json]
+```
 
-After consent, one kernel file lock per owner profile serializes changes. A
-second mutation fails fast with `another passkey change is running`. The lock
-covers the first read, comparison, mutation, and read-back. First registration
-is create-only. Replacement and removal compare the approved SPKI again before
-committing. The CLI-issued browser page uses a random localhost port on
-`127.0.0.1` and tries `[::1]`. A host without IPv6 continues with IPv4 only;
-another bind error refuses the page. No board HTTP route starts registration.
+`add` prints a one-time link on a random `localhost` port. The page creates the
+key and shows a 6-digit code. Type the code in the terminal: the code comes from
+the challenge and the new public key, so a key that another browser made with
+the link gives another code. One wrong code, a closed terminal, or two minutes
+without a key or a code ends the command and stores nothing. A link takes one
+valid key. An invalid attempt does not use the link up. Without `--name`, the
+key gets a free name such as `passkey-1`. Add a second key on another device or
+a security key as a spare.
 
-The Keychain account is `board-signoff-key1:<os>:<inode>:<base root path>`.
-A reboot or macOS update that renumbers the disk keeps the same account. The
-authenticator keeps private keys. Keychain stores only the
-credential ID, SPKI, algorithm, relying-party ID, origin, backup-eligibility
-flag, and registration time. Any program that runs as you can read, change or
-delete this item. This protects against accidents and confused agents, not
-against a program that runs as you and changes your Keychain. Moving or
-recreating a root gives a new account and leaves the old item orphaned. To
-remove it, search Keychain Access for `io.github.avivsinai.amq-board.passkey`
-and delete the item whose account names a root that moved or no longer exists.
+`add` and `remove` need an owner terminal: they refuse an agent session, a seat
+identity, and input or output that is not a terminal. `list` and `status` only
+read. A running board reads the keys for each signature, so a new key works and
+a removed key stops without a restart. When no key is registered, the page
+names `amq-board passkey add`. Deny and terminal answers work without a key.
 
-Replacing a registered key creates the new credential, then requires the old
-key to sign a fresh `replace` challenge bound to the CLI challenge and the new
-SPKI hash. No new metadata is saved before that assertion verifies. A committed
-save is read back with a fresh five-second context, even after cancellation.
-Keychain and decode errors use fixed sanitized classes. Registration and normal
-removal refuse off macOS.
+The keys are in `~/.amq/passkeys.json` with mode 0600. The file holds public
+data only: name, host, credential ID, public key, algorithm, backup-eligibility
+flag and creation time. The authenticator keeps the private key. A damaged
+file, a symlink, another owner or an open mode is an error that names the path
+in the terminal and the board log; it never reads as "no key", and no command
+replaces it. Any program that runs as you can change this file. The passkey
+protects against accidents and confused agents, not against a program that runs
+as you.
 
-A named option on a one-way-door question needs a passkey assertion and a
-15-second Undo hold. The server verifies the assertion, consumes the challenge,
-and starts the hold after successful verification. The browser sends no answer
-during the hold; Undo cancels the verified record on the server and sends no
-answer. Verified records expire after 60 seconds. Live refresh keeps an active
-signoff row visible; a removed row or page hide cancels it. The final dispatch checks the current
-question, options, route, one-way mark, and credential. It checks the pinned
-key at owner-lock entry, then rechecks the key, verified-record expiry, and
-request cancellation immediately before delivery while still holding that lock.
-Wrong origins, relying parties, assertions, digests, replays, and expired or
-concurrent challenges write nothing. One-way free text is signed as exact bytes.
+The accepted algorithms are ES256, Ed25519 and RS256 with 2048 to 8192 bits. A
+key belongs to the page host that created it, and `localhost` is the only host.
+A passkey in the macOS Keychain from an earlier release is not used: register
+once again. AMQ does not read or delete that item.
+
+The registration page and the board use `127.0.0.1` and `[::1]` on one port. A
+computer without IPv6 has only the first address, and signed answers work there
+too. When another program holds the `[::1]` port, `amq-board serve` and
+`amq-board passkey add` refuse to start. After a self-update that gets no IPv6
+listener on a computer with IPv6, the board continues and refuses signed
+answers until you restart it: one-way cards show the reason and keep their
+terminal answer commands, and a gated permission dialog hides its signed Allow
+control and keeps a working Deny.
+
+A named option on a one-way-door question needs a passkey assertion. The
+passkey prompt is the confirmation: there is no Undo hold after it. One request
+carries the signed answer; the server consumes the challenge, verifies the
+assertion, and delivers the answer at once, also when the page closes or the
+phone locks after the request. Live refresh keeps the row visible while the
+prompt is open. The final dispatch checks the current
+question, options, route, one-way mark, and key. The signature also covers the
+queue, so a signature for one project is refused in another. The server reads
+the key again at owner-lock entry and immediately before delivery while still
+holding that lock. The board log names the key and its short fingerprint. An
+answer is refused when 60 seconds have passed since the challenge was issued:
+the passkey prompt and the wait for the lock both count. Wrong origins, relying parties, assertions, digests, replays, and
+expired or concurrent challenges write nothing. A repeated request and a lost
+connection show as unconfirmed, because the first request can be delivered.
+One-way free text is signed as exact bytes.
 Ordinary two-way answers, Deny, terminal, and phone paths do not change. This
 protects against accidents and page mistakes, not against a hostile process
 that runs as you.
-
-`amq-board passkey status [--session NAME] [--json]` is read-only and takes no
-lock. It shows the fingerprint and registration time, or one sanitized status.
-Normal removal requires the current authenticator. `remove --lost` skips that
-check, prints and logs a loud warning, and requires typed `LOST`. Deny and
-terminal answers remain available while no key is registered. The served board
-reads Keychain once at startup. Restart it to show a change. A one-way answer
-reads Keychain again and is refused when the key was removed or replaced since
-startup. CI uses fake stores and never accesses the real Keychain.
 
 The installed `amq` must support `amq thread list --all-sessions --json`. The
 board does not scan mailboxes itself or fall back to another source.
@@ -647,7 +675,7 @@ before one exclusive answer create.
 Permission Deny takes two clicks. Permission Allow and every one-way answer
 are refused without a file until signed owner approval is available. A
 terminal-channel gated permission can use `Allow once` with the passkey
-challenge and Undo hold. Its proof binds the exact request, tool call, dialog,
+challenge. Its proof binds the exact request, tool call, dialog,
 request body and selected option before `RecordBoardApproval` writes owner
 evidence. The write-token page shows the tool name and full unredacted
 request text before the passkey prompt. Signed Allow requires complete,
@@ -745,9 +773,8 @@ With live answer controls, the focused Inbox card supports these keys:
 | `?` | Show the key summary. Keys never act inside a text field. |
 
 Ordinary answers wait for `answer_hold` (default 15 s) before the page posts
-them. A signed one-way answer always has a 15-second Undo hold after
-successful passkey verification; `answer_hold` does not change it. `z`, `Esc`,
-or Undo cancels either hold without posting an answer.
+them. `z`, `Esc`, or Undo cancels the hold without posting an answer. A signed
+one-way answer has no hold: the board sends it after the passkey prompt.
 The ordinary hold names the answer, including a denial. Until it expires,
 nothing is sent, and Undo needs no retract message. Snapshot replacement waits so the
 hold stays visible; owner-instruction overlays still clear on the next poll. Live updates preserve an unchanged armed option; a changed
@@ -762,8 +789,7 @@ Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
 Permission-learning cards keep the generic answer action refused. `Keep
 blocked` takes two clicks on the same live card, records board proof, and
 closes the question. `Remember and write user rule` uses passkey signoff with
-a separate action-specific digest and the same fixed 15-second server Undo
-hold; it does not use `answer_hold` or pagehide delivery. The digest binds the
+a separate action-specific digest and has no hold. The digest binds the
 question, exact rule, settings path, link route, and file identity. An apply
 failure leaves the question open; fix settings and confirm again to retry.
 If a settings replacement blocks that retry, `Keep blocked` replaces the
@@ -1032,14 +1058,21 @@ Conversation contains only canonical p2p messages with one recipient, between
 the declared team members and the general lead, with evidence observed in the
 current session. Seat facts and usage match both session and handle.
 Custom threads, broadcasts, unrelated sessions and inferred roles are excluded.
+A team with no declared lead, such as one started with `amq coop exec`, also
+shows the threads with messages between any two of its seats or a seat and the
+general lead, most recent first, and the owner questions of its seats without
+a role. Those seats keep no role label.
 At most six connections and the newest 50 messages per connection are read.
+When a team with no declared lead has more threads with messages, the page and
+text say that only the six with the newest messages are shown.
 Each displayed message is bounded to 4,096 Unicode code points. Secret-shaped
 text is masked and full hexadecimal commit hashes keep nine characters. A
 closed long message keeps a visible eight-line preview outside its disclosure.
 Native `Show all` / `Show less` expands the bounded text without another read.
 Unreadable evidence leaves metadata visible but withholds its text explicitly.
 Existing owner-question asks also join the timeline by time. Their sender's
-session and handle must match a declared team lead or coder. They show the
+session and handle must match a declared team lead, consultant or coder, or,
+in a team with no declared lead, a seat without a role. They show the
 question id, subject (bounded to 200 characters), state, and creation time,
 without another history read. `owner_replied` displays Answered, a ruling
 without a reply displays Accepted by default. A latest direct owner reply
@@ -1596,7 +1629,8 @@ The board never edits the template.
   open and other notices continue. Later direct non-blocked status re-arms
   them. Each open request has its own incident and owner-only
   `amq thread settle --me user ...` remedy.
-- `seat_at_limit`: a seat is at its plan limit and owns current work.
+- `seat_at_limit`: a seat is at its plan limit and owns current work. The
+  notice gives the reset time when the harness reports one.
 - `account_near_cap`: an active harness account's freshest cap or
   weekly-or-longer current window shows 90 percent or more used. The newest
   fact for each cap/window decides before the threshold: an older 95-percent
@@ -1738,6 +1772,15 @@ The configured `dialog_wait` still controls notices to the listed recipients.
     completed a turn after that failure; its own problems are then reported.
   - The next outage sends a new notice after no seat is left in the list and a
     seat completed a turn after the last notice.
+
+When the watch resumes after a pause of three passes or more, for example after
+the computer slept, its first pass sends no `seat_stalled`,
+`seat_silent_on_work`, `in_progress_not_worked`, `ready_not_started`,
+`seat_wake_dead` or `source_failed` notice, and no `fleet_stalled` notice for
+quiet seats. The seats get one pass to resume their work, and the sources get
+one more read. A problem that still holds on the next pass, about a minute
+later, is sent then. A `fleet_stalled` notice for a shared model error is sent
+at once.
 
 A `seat_wake_dead` incident goes to the listed recipients with the owner
 mailbox (`user`) always included: the dark seats cannot read mail with their
@@ -2405,7 +2448,8 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 and [::1] on the same port, which is a free port
 unless `--port` fixes it. It publishes the page as `http://localhost:<port>`
-and uses a random token on every route except the
+and redirects the page from `127.0.0.1` to that address. It
+uses a random token on every route except the
 tokenless `/loopback-proof` nonce challenge and a static help page at the bare
 `/`. Host checks refuse DNS rebinding: they accept only the same-port localhost
 and 127.0.0.1 aliases and the exact `--proxy-origin` host (see
@@ -2584,7 +2628,8 @@ poll reads a source or retries a failed provider.
 start when another watcher already holds it, naming the other pid when
 available. It reacts to queue directories and explicit refresh requests. Its
 worker acquires sources serially, combines ordinary bursts with five-second
-debounce, and spaces event-driven passes at least 60 seconds apart. A change
+debounce, and spaces event-driven passes at least 60 seconds apart. It also
+waits those 60 seconds after the first pass that follows a service gap. A change
 in a validated human inbox's `new` or `cur` directory keeps the five-second
 debounce but skips that 60-second gap, so owner mail appears in the next one
 or two debounce passes. Other directories retain the gap.
@@ -2744,7 +2789,8 @@ verifying process-start identity. The stored address is exactly
 serve), with a numeric port from 1 to 65535 and no user info,
 path, query or fragment. Status presents localhost only after a fresh 32-byte
 nonce to `/loopback-proof` returns the expected HMAC-SHA256 for the listener's
-local address. The token keys the proof but is never sent. An IPv4-only,
+local address, or when the computer has no IPv6. The token keys the proof but is
+never sent. An IPv4-only,
 foreign, relayed, or otherwise unproven listener uses the IPv4 link, including
 for a transitional localhost record.
 An unresolved store withholds the URL. Otherwise,

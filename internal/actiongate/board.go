@@ -24,7 +24,7 @@ type BoardSignoff = passkey.BoardSignoff
 
 // RecordBoardApproval records one verified board approval. The signed action
 // digest and request tool digest remain separate bindings throughout replay.
-func (s *Store) RecordBoardApproval(requestID, toolCallID string, proof BoardSignoff, now time.Time) (Authorization, error) {
+func (s *Store) RecordBoardApproval(requestID, toolCallID string, proof BoardSignoff, now time.Time, authorize ...func() (time.Time, error)) (Authorization, error) {
 	receipt, signedDigest, toolDigest, credentialID, ownerKeyDigest := proof.Values()
 	boundRequest, boundCall := proof.Request()
 	if boundRequest != requestID || boundCall != toolCallID {
@@ -108,6 +108,15 @@ func (s *Store) RecordBoardApproval(requestID, toolCallID string, proof BoardSig
 			return errors.Join(errRollback, err)
 		}
 		return nil
+	}, func() (time.Time, error) {
+		if len(authorize) > 0 && authorize[0] != nil {
+			fresh, err := authorize[0]()
+			if err != nil {
+				return time.Time{}, err
+			}
+			now = fresh
+		}
+		return now, nil
 	})
 	if err != nil {
 		reason := "board owner decision could not be recorded: " + err.Error()

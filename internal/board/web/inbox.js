@@ -528,6 +528,7 @@
       var row = button.closest("[data-question]");
       if (!row || button.disabled || row.dataset.delivery || stale(row)) { return; }
       var payload = {action: "answer", item: row.dataset.question};
+      if (row.dataset.oneWay === "true") { payload.expect = row.dataset.questionDigest || ""; }
       var permissionWrite = button.dataset.permlearnWrite === "true";
       if (row.dataset.permlearn === "true") { payload.action = permissionWrite ? "permlearn.write" : "permlearn.block"; }
       if (payload.action === "permlearn.block" && row.dataset.permlearnConfirm !== button.dataset.option) {
@@ -579,14 +580,14 @@
         button.setAttribute("aria-busy", "true");
         result(target, "Sending…", "", false);
         rememberDelivery(target);
-        function uncertain(command) {
+        function uncertain(command, reason) {
           target = currentRow();
           target.dataset.delivery = "unconfirmed";
           var check = target.querySelector(".check-thread");
           if (command) { check.querySelector("button").dataset.command = command; }
           check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
           check.hidden = false;
-          result(target, "Delivery unconfirmed. Check the thread:", "", true);
+          result(target, "Delivery unconfirmed. Check the thread:", reason || "", true);
           rememberDelivery(target);
         }
         try {
@@ -640,7 +641,7 @@
             if (reply.outcome === "closed") { result(target, "Not sent: it was already answered or closed.", "Reload the page.", true); }
             else { notSent(target, "Not sent: " + reply.reason + ".", "Copy the answer and run it in your terminal."); }
             rememberDelivery(target);
-          } else { uncertain(reply.check_thread); }
+          } else { uncertain(reply.check_thread, reply.reason); }
         } catch (_) { uncertain(); }
         finally { if (payload.disposition !== "acknowledge" || !button.disabled) { labelNode(button).textContent = label; } button.removeAttribute("aria-busy"); }
       }
@@ -750,7 +751,6 @@
       var hold = holds.get(row);
       if (key === "z" || key === "Escape") {
         if (hold) { event.preventDefault(); hold.cancel(); return; }
-        if (row.amqSignoffCancel) { event.preventDefault(); row.amqSignoffCancel(); return; }
       }
       if (key === "j" || key === "ArrowDown" || key === "k" || key === "ArrowUp") {
         event.preventDefault();
@@ -784,7 +784,7 @@
         }
       } else if (key === "?") {
         event.preventDefault();
-        status(row, row.dataset.door === "one-way" ? "1-9 pick · Enter sign · e own words · j/k move · z undo" : "1-9 pick · Enter send · e own words · j/k move · z undo");
+        status(row, row.dataset.door === "one-way" ? "1-9 pick · Enter sign · e own words · j/k move" : "1-9 pick · Enter send · e own words · j/k move · z undo");
       }
     }
     content.addEventListener("keydown", onInboxKey);

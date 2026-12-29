@@ -13,7 +13,8 @@
     "newTeamRepository.Launchers",
     "newTeamRepository.Harnesses",
     "newTeamHarness.Harness",
-    "newTeamHarness.Models"
+    "newTeamHarness.Models",
+    "TeamConversation.ThreadsCut"
   ],
   "paths": {
     "InboxTriage.Label": true,
@@ -22,6 +23,7 @@
     "ModelHistory.Report.Models[0].CostPerAccepted.CostKind": true,
     "ModelHistory.Report.Models[0].CostPerAccepted.Reason": true,
     "ModelHistory.Report.Models[0].CostPerAccepted.Status": true,
+    "ModelHistory.Report.Models[0].CostPerAccepted.TokenStatus": true,
     "ModelHistory.Report.Models[0].Model": true,
     "ModelHistory.Report.Models[0].Seat": true,
     "ModelHistory.Report.Models[0].Size": true,
@@ -38,6 +40,7 @@
     "ModelHistory.Tasks[0].Cost.CostKind": true,
     "ModelHistory.Tasks[0].Cost.Reason": true,
     "ModelHistory.Tasks[0].Cost.Status": true,
+    "ModelHistory.Tasks[0].Cost.TokenStatus": true,
     "ModelHistory.Tasks[0].Model": true,
     "ModelHistory.Tasks[0].ModelReason": true,
     "ModelHistory.Tasks[0].ModelStatus": true,
@@ -51,6 +54,7 @@
     "ModelHistory.Tasks[1].Cost.CostKind": true,
     "ModelHistory.Tasks[1].Cost.Reason": true,
     "ModelHistory.Tasks[1].Cost.Status": true,
+    "ModelHistory.Tasks[1].Cost.TokenStatus": true,
     "ModelHistory.Tasks[1].Model": true,
     "ModelHistory.Tasks[1].ModelReason": true,
     "ModelHistory.Tasks[1].ModelStatus": true,
@@ -753,8 +757,6 @@
     "Snapshot.ModelObservations[0].Session": false,
     "Snapshot.NotifierHandle": false,
     "Snapshot.Passkey.Detail": true,
-    "Snapshot.Passkey.Fingerprint": true,
-    "Snapshot.Passkey.RegisteredAt": true,
     "Snapshot.Passkey.State": true,
     "Snapshot.ProjectID": false,
     "Snapshot.RemovableWorktrees[0].Label": true,

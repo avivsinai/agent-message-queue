@@ -190,6 +190,15 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	rule := record.Question.AutoAllowRule
+	// Bead agent-message-queue-e4lw.1 review finding: begin/finish must recheck authorization inside state.lock.
+	expired := errors.New("expired after state lock wait")
+	if err := BeginAutoAllow(root, record.Key, rule, true, func() (time.Time, error) { return time.Time{}, expired }); !errors.Is(err, expired) {
+		t.Fatalf("post-lock begin = %v", err)
+	}
+	unchanged, err := AutoAllowForQuestion(root, record.Question.ID)
+	if err != nil || unchanged.Pending || unchanged.Verified {
+		t.Fatalf("post-lock refusal wrote intent: %+v, %v", unchanged, err)
+	}
 	if err := BeginAutoAllow(root, record.Key, rule, true); err != nil {
 		t.Fatal(err)
 	}
@@ -200,6 +209,13 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 	// A retry after the settings write finds the rule present. Ownership is still only pending.
 	if err := BeginAutoAllow(root, record.Key, rule, true); err != nil {
 		t.Fatal(err)
+	}
+	if err := FinishAutoAllow(root, record.Key, rule, true, record.Question.SettingsIdentity, func() (time.Time, error) { return time.Time{}, expired }); !errors.Is(err, expired) {
+		t.Fatalf("post-lock finish = %v", err)
+	}
+	stillPending, err := AutoAllowForQuestion(root, record.Question.ID)
+	if err != nil || !stillPending.Pending || stillPending.Verified {
+		t.Fatalf("post-lock finish changed recovery evidence: %+v, %v", stillPending, err)
 	}
 	if err := FinishAutoAllow(root, record.Key, rule, true, record.Question.SettingsIdentity); err != nil {
 		t.Fatal(err)

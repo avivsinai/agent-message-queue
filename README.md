@@ -35,6 +35,13 @@ amq drain --root .agent-mail/demo --me bob --include-body
   owns task decomposition, scheduling, and merges.
 - **Learn owner permission choices.** [Permission learning](docs/permission-learning.md) remembers choices without changing settings. The signed write-consent option and its `amq permissions forget` command stay gated until deployed readers accept them.
 
+## Choose a setup
+
+| You want | Run | Guide |
+| --- | --- | --- |
+| Two agents in one repository | `amq setup`, then `amq launch`, in the repository. | [Getting started](#quick-start) |
+| Teams in one or more repositories, with one coordinator | In a new, empty hub folder: `amq setup --project-root "$PWD" --coordinator <harness>`, then `amq launch --session office`. Then, in the hub folder, for each repository: `amq-board team roots add <repository> --name <team> ...`, `amq-board sync` (with `--init` the first time), then `amq team new --repo <team>`. | [Hub folder for a coordinator](docs/coordinator-home.md) |
+
 ## Run a fleet
 
 1. The lead assigns work with `amq dispatch assign <item> --to <builder> --body @brief.md`, or labels a ready, unassigned Beads item `fleet` for any idle builder.
@@ -125,9 +132,11 @@ and setup refuses, read the preview again before you repeat the setup.
 amq launch
 ```
 
-The first launch asks you to trust the launch plan; that interactive trust
-prompt requires a terminal (non-interactive or `--json` `amq launch` reconcile
-runs exit `6` with reason `untrusted_config_digest` until trusted). With
+The first launch asks you to trust the launch plan. That trust question needs
+your own terminal, outside an agent session and without an `AM_ME` seat pin;
+in an agent session or a seat it exits `5`. Non-interactive or `--json`
+`amq launch` reconcile runs exit `6` with reason `untrusted_config_digest`
+until the plan is trusted. With
 `tmux`, `cmux`, `ghostty`, or `rex` (preview), AMQ starts the agents in that
 terminal app. With the `commands` backend, once the plan is trusted it prints
 one command per agent and exits with code `6` (action required); before the

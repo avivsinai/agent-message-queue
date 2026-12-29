@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,7 +80,13 @@ func newUpDialScheduler(cfg upDialSchedulerConfig) *upDialScheduler {
 	if cfg.logf == nil {
 		cfg.logf = func(format string, args ...any) { fmt.Fprintf(os.Stderr, "amq-bridge: "+format+"\n", args...) }
 	}
-	s := &upDialScheduler{root: cfg.root, peers: map[string]*upDialPeer{}, debounce: cfg.debounce, now: cfg.now, load: cfg.load, dial: cfg.dial, logf: cfg.logf, onPeersChanged: cfg.onPeersChanged, lastRefusals: map[string]string{}}
+	s := &upDialScheduler{
+		root: cfg.root, peers: map[string]*upDialPeer{}, debounce: cfg.debounce,
+		now: cfg.now, load: cfg.load, dial: cfg.dial, logf: cfg.logf,
+		onPeersChanged: cfg.onPeersChanged, lastRefusals: map[string]string{},
+		retryDelay:  rand.N[time.Duration],
+		mailWaiting: func(name string) bool { return mailWaiting(cfg.root, name) },
+	}
 	s.scan = s.scanCommands
 	for _, peer := range cfg.peers {
 		s.peers[peer] = &upDialPeer{}
@@ -101,8 +108,8 @@ func (s *upDialScheduler) txChanged(name string) {
 	defer s.mu.Unlock()
 	if peer := s.peers[name]; peer != nil && peer.txAt.IsZero() {
 		peer.txAt = now.Add(s.debounce)
-		// A new transfer must not sit behind an idle link's long retry.
-		if s.mailWaiting != nil && peer.retryAt.After(peer.txAt) {
+		// A new transfer must not sit behind an idle peer's long retry.
+		if peer.retryAt.After(peer.txAt) {
 			peer.retryAt = peer.txAt
 		}
 	}
@@ -169,10 +176,31 @@ func (s *upDialScheduler) tick(now time.Time) {
 }
 
 func (s *upDialScheduler) nextRetry(now time.Time, delay time.Duration) time.Time {
-	if s.retryDelay != nil {
+	if delay > 0 {
 		delay = s.retryDelay(delay)
 	}
 	return now.Add(delay)
+}
+
+// A transfer name is enough to shorten a retry. The round itself
+// validates the contents. Do not read every queued payload on each failure.
+func mailWaiting(root, peer string) bool {
+	dir, err := os.Open(filepath.Join(root, "bridge", "tx", peer))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	for {
+		names, err := dir.Readdirnames(32)
+		for _, name := range names {
+			if _, err := xferv3.ParseID(name); err == nil {
+				return true
+			}
+		}
+		if err != nil {
+			return false
+		}
+	}
 }
 
 func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer, cfg bridge.DialConfig, pending bool) {
@@ -180,7 +208,7 @@ func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer
 	err := s.dial(ctx, cfg.Root, name, cfg)
 	// Check the queue outside the scheduler lock. A transfer can predate
 	// startup or survive an attempt that consumed the filesystem event.
-	waiting := err != nil && s.mailWaiting != nil && s.mailWaiting(name)
+	waiting := err != nil && s.mailWaiting(name)
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -226,7 +254,7 @@ func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer
 			peer.backoff = upDialMaxBackoff
 		}
 		delay := peer.backoff
-		if waiting || s.mailWaiting != nil && !peer.txAt.IsZero() {
+		if waiting || !peer.txAt.IsZero() {
 			delay = min(delay, 15*time.Second)
 		}
 		peer.retryAt = s.nextRetry(now, delay)
@@ -253,7 +281,7 @@ func (s *upDialScheduler) recovered(name string, peer *upDialPeer) {
 	peer.busyDelay = 0
 	peer.lastErr = ""
 	peer.retryAt = time.Time{}
-	if s.mailWaiting != nil && !peer.txAt.IsZero() {
+	if !peer.txAt.IsZero() {
 		peer.txAt = s.now()
 	}
 }

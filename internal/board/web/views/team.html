@@ -119,7 +119,8 @@
       <section class="team-thread" aria-label="Conversation">
         <div class="team-chat" aria-label="Messages" tabindex="0" data-team-chat="{{$team.ID}}">
           <div class="team-stream">
-            <p class="team-intro">{{if $team.Conversation.Messages}}{{teamMessages (len $team.Conversation.Messages)}} from {{teamThreads (len $team.Conversation.Threads)}}, oldest first.{{else}}No messages yet between the coordinator, the team lead and the coders.{{end}}</p>
+            <p class="team-intro">{{if $team.Conversation.Messages}}{{teamMessages (len $team.Conversation.Messages)}} from {{teamThreads (len $team.Conversation.Threads)}}, oldest first.{{else if eq $team.Conversation.LeadCount 0}}No messages yet between the agents of this team.{{else}}No messages yet between the coordinator, the team lead and the coders.{{end}}</p>
+            {{if $team.Conversation.ThreadsCut}}<p class="team-intro">Only the {{len $team.Conversation.Threads}} threads with the newest messages are shown.</p>{{end}}
             {{range $team.Conversation.Threads}}{{if .Cut}}<p class="team-intro">Only the newest {{.Read}} messages between {{index .Between 0}} and {{index .Between 1}} are shown.</p>{{end}}{{end}}
             {{range teamTimeline $team.Conversation}}
             {{with .Message}}<article class="team-msg">

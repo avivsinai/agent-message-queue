@@ -672,7 +672,7 @@ func attachUsage(m *Model) {
 				l.Past = newest.After(l.AsOf)
 			}
 		}
-		limit := reachedLimit(a.Limits)
+		limit := reachedLimit(a.Limits, m.GeneratedAt)
 		for _, w := range a.Workers {
 			key := usage.RosterKey{Session: w.Session, Handle: w.Handle}
 			perWorker[key] = sumUsage(perWorker[key], w.Usage)
@@ -700,15 +700,27 @@ func attachUsage(m *Model) {
 	}
 }
 
-// reachedLimit is the account's reached limit, if it reports one.
-func reachedLimit(ls []usage.Limit) *usage.Limit {
+// reachedLimit is the account's reached limit whose reset has not passed.
+// A Past limit remains attached so Floor can explain the newer activity.
+func reachedLimit(ls []usage.Limit, now time.Time) *usage.Limit {
 	for i := range ls {
-		if ls[i].Kind == "reached" {
+		if ls[i].Kind == "reached" && !limitResetPassed(ls[i], now) {
 			l := ls[i]
 			return &l
 		}
 	}
 	return nil
+}
+
+// limitResetPassed says whether the provider's known reset has arrived.
+func limitResetPassed(l usage.Limit, now time.Time) bool {
+	return l.ResetsAt != nil && !l.ResetsAt.After(now)
+}
+
+// reachedLimitInForce says whether a reported limit still holds at the
+// display time. A known reset ends it even before a newer account reading.
+func reachedLimitInForce(l usage.Limit, now time.Time) bool {
+	return l.Kind == "reached" && !l.Past && !limitResetPassed(l, now)
 }
 
 type window struct {

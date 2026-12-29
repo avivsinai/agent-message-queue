@@ -8,6 +8,79 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.308.0](https://github.com/avivsinai/agent-message-queue/compare/v0.307.1...v0.308.0) (2026-12-29)
+
+
+### Features
+
+* **cli:** say where amq launch opens a new layout ([e044e79](https://github.com/avivsinai/agent-message-queue/commit/e044e7914fc668e3252cb7baa17f49cb1355386a))
+
+
+### Bug Fixes
+
+* **board:** name the next steps for a project of another queue ([e044e79](https://github.com/avivsinai/agent-message-queue/commit/e044e7914fc668e3252cb7baa17f49cb1355386a))
+* **bridge:** couriers with saved dial commands no longer miss each other after an outage ([#3105](https://github.com/avivsinai/agent-message-queue/issues/3105)) ([4b125aa](https://github.com/avivsinai/agent-message-queue/commit/4b125aa1f8072f5dfb07fd72686796e34e91131d))
+* **launch:** only the owner's terminal saves launch trust ([#3079](https://github.com/avivsinai/agent-message-queue/issues/3079)) ([24cad8a](https://github.com/avivsinai/agent-message-queue/commit/24cad8a163e9a7aa43c3826452b25b02492b7d96))
+* **wake:** a dialog hook closes only its own session's or harness's marker ([#3081](https://github.com/avivsinai/agent-message-queue/issues/3081)) ([1cede75](https://github.com/avivsinai/agent-message-queue/commit/1cede758049e0b4caaa2ce2d793eb488cb110a66))
+
+## [0.307.1](https://github.com/avivsinai/agent-message-queue/compare/v0.307.0...v0.307.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **board:** stop showing a usage limit as reached after its reset time ([#3101](https://github.com/avivsinai/agent-message-queue/issues/3101)) ([12fe600](https://github.com/avivsinai/agent-message-queue/commit/12fe600d18db932104125e85338794eaa7486187))
+* **coop:** a Codex fork with options AMQ cannot read keeps the startup hold ([#3082](https://github.com/avivsinai/agent-message-queue/issues/3082)) ([2c456f5](https://github.com/avivsinai/agent-message-queue/commit/2c456f5b7d58307f3dc2e431f501192f4a73d28a))
+
+## [0.307.0](https://github.com/avivsinai/agent-message-queue/compare/v0.306.2...v0.307.0) (2026-12-29)
+
+
+### Features
+
+* **launch:** amq launch --iterm-tab requests a tmux attach in a new iTerm tab ([#3078](https://github.com/avivsinai/agent-message-queue/issues/3078)) ([a1e8e2c](https://github.com/avivsinai/agent-message-queue/commit/a1e8e2c858cfeec7e0d3530ed02304a06712b76a))
+
+
+### Bug Fixes
+
+* **board:** hold stall notices for one pass after a service gap ([d6e7be6](https://github.com/avivsinai/agent-message-queue/commit/d6e7be672cf9f23edd11122692026ad8471ebfa9))
+* **board:** show the messages of a team with no declared lead ([d37f5b1](https://github.com/avivsinai/agent-message-queue/commit/d37f5b12719ce22c2c8b2b17831a99aa261ef70c))
+* **cli:** refuse a second answer to a decision question ([#3098](https://github.com/avivsinai/agent-message-queue/issues/3098)) ([5c4b26e](https://github.com/avivsinai/agent-message-queue/commit/5c4b26ed0083f2aae8ca3e47eabbf1cff1cb1acc))
+* **skills:** amq-spec closes its approval gate after an answer in chat ([#3091](https://github.com/avivsinai/agent-message-queue/issues/3091)) ([d75f7a4](https://github.com/avivsinai/agent-message-queue/commit/d75f7a431a249cc22f33cbbee0c61edd1ee76c86))
+
+## [0.306.2](https://github.com/avivsinai/agent-message-queue/compare/v0.306.1...v0.306.2) (2026-12-28)
+
+
+### Features
+
+* **board:** export live and historical per-task activity with tokens and duration (shipped in 0.306.1) ([#3087](https://github.com/avivsinai/agent-message-queue/issues/3087)) ([14b787e](https://github.com/avivsinai/agent-message-queue/commit/14b787e7fe48cb58f114a543cbc846b54c69ac97))
+
+
+### Bug Fixes
+
+* **doctor:** say how held owner messages are taken in ([#3090](https://github.com/avivsinai/agent-message-queue/issues/3090)) ([3e18347](https://github.com/avivsinai/agent-message-queue/commit/3e1834766628cf81f7649a9609ec186a4bdb5509))
+* **link:** recognize a queue after its volume is mounted again (shipped in 0.306.1) ([#3086](https://github.com/avivsinai/agent-message-queue/issues/3086)) ([b54d2e6](https://github.com/avivsinai/agent-message-queue/commit/b54d2e62da08577251b33efc314ee685adfcb792))
+
+## [0.306.1](https://github.com/avivsinai/agent-message-queue/compare/v0.306.0...v0.306.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **wake:** retry a held doorbell when the read that held it turns stale ([#3067](https://github.com/avivsinai/agent-message-queue/issues/3067)) ([30c5a66](https://github.com/avivsinai/agent-message-queue/commit/30c5a66b810e2ddbf4317d86f75ba5e9fb911c3d))
+
+## [0.306.0](https://github.com/avivsinai/agent-message-queue/compare/v0.305.0...v0.306.0) (2026-12-28)
+
+
+### Features
+
+* **board:** order the Inbox team filters by waiting count ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** send a signed answer at once ([#3063](https://github.com/avivsinai/agent-message-queue/issues/3063)) ([4b7acb8](https://github.com/avivsinai/agent-message-queue/commit/4b7acb81abd1da91b48879cd4254d5cbb6b443b1))
+
+
+### Bug Fixes
+
+* **board:** centre the state chip next to the team name ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** one style for the Sources state words, grey when turned off ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** refuse a signature on a question that changed after display ([#3070](https://github.com/avivsinai/agent-message-queue/issues/3070)) ([6724283](https://github.com/avivsinai/agent-message-queue/commit/67242838dca4ba4d14e5667c84552d7b4943aa61))
+
 ## [0.305.0](https://github.com/avivsinai/agent-message-queue/compare/v0.304.0...v0.305.0) (2026-12-28)
 
 
