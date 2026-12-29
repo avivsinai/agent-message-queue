@@ -978,6 +978,9 @@ func compareAndSwapExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, handle 
 	if update != nil {
 		update(&ticket)
 	}
+	if reason == "spawn_failed" {
+		forgetLockWithoutProcess(&ticket)
+	}
 	if err := ticket.Validate(); err != nil {
 		return ticket, err
 	}
@@ -1129,7 +1132,7 @@ func failExecutionArgv(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTic
 		}
 		if ticket.Mode == AdapterModeCapture && !ticket.PreSpawnAcquire {
 			_, err := compareAndSwapExecutionTicket(root, lease, ticket.Handle, ExecutionSpawnAttempted, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
-				ticket.ProviderProcess, ticket.ExecutionLock = nil, ""
+				ticket.ProviderProcess = nil
 			})
 			if err != nil {
 				return errors.Join(argvErr, err)
@@ -1210,6 +1213,17 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 		if err := WriteExecutionTicket(root, lease, ticket); err != nil {
 			return ticket, err
 		}
+	}
+	if held := envelope.ExecutionLock; held != nil {
+		defer func() {
+			if returnErr == nil {
+				return
+			}
+			if err := forgetLockOfFailedStart(root, lease, handle, held.identity); err != nil {
+				// A record failure is not argv-typed; see recordPrepareArgvFailure.
+				returnErr = errors.Join(append(nonArgvErrors(returnErr), err)...)
+			}
+		}()
 	}
 	resolveStartup := ticket.State != ExecutionPending
 	var resolveErr error
@@ -1324,6 +1338,34 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 	default:
 		return ticket, fmt.Errorf("execution mode %q cannot acknowledge a provider process", ticket.Mode)
 	}
+}
+
+// forgetLockWithoutProcess drops the lock record of a ticket that names no
+// process, and reports whether it did. It is for a start that failed: a wrapper
+// that returns an error never becomes the seat's program, so its lock proves
+// nothing.
+func forgetLockWithoutProcess(ticket *ExecutionTicket) bool {
+	if len(ticket.seatProcesses()) != 0 {
+		return false
+	}
+	ticket.ExecutionLock = ""
+	return true
+}
+
+// forgetLockOfFailedStart applies that rule to a failure that left the ticket
+// pending. The caller holds the launch lease and the handle lock.
+func forgetLockOfFailedStart(root *fsq.DeliveryRoot, lease *Lease, handle, identity string) error {
+	ticket, err := LoadExecutionTicket(root, handle)
+	if err != nil {
+		return fmt.Errorf("forget execution lock of failed start: %w", err)
+	}
+	if ticket.LaunchNonce != lease.LaunchNonce() || ticket.State != ExecutionPending || ticket.ExecutionLock != identity || !forgetLockWithoutProcess(&ticket) {
+		return nil
+	}
+	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+		return fmt.Errorf("forget execution lock of failed start: %w", err)
+	}
+	return nil
 }
 
 // acceptExecAcknowledgement adds only the fields the wrapper writes at its
@@ -1948,7 +1990,7 @@ func revertExecutionWithProof(root *fsq.DeliveryRoot, lease *Lease, handle, nonc
 			return nil
 		}
 		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionSpawnAttempted, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
-			ticket.ProviderProcess, ticket.ExecutionLock = nil, ""
+			ticket.ProviderProcess = nil
 		})
 		return err
 	}

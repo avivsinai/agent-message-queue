@@ -526,7 +526,9 @@ every recorded seat whether it ended:
   the lock decides. A held lock proves that the seat is live. In another
   container or after a reboot, a missing, replaced or unreadable lock does not
   prove that the seat ended.
-- A seat without a recorded lock is unproven in another container or across a
+- A start that fails before it records a process drops its lock record. A ticket
+  with no process and no lock that is pending or `spawn_failed` never started.
+- Any other seat without a recorded lock is unproven in another container or across a
   foreign binding. Only a proven reboot of the same machine, with no container,
   lets the process check decide for a bound seat without a ticket.
 

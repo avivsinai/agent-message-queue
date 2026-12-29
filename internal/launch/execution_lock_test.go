@@ -3,6 +3,7 @@ package launch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,10 +195,38 @@ func TestPendingStartWithAHeldLockRefusesASecondTeam(t *testing.T) {
 }
 
 // Review of #3117: a start that never ran kept its lock record, so a child of
-// an earlier run that held the shared lock made each later launch say that the
-// seat was still starting.
-func TestFailedStartDoesNotHoldItsSeatLock(t *testing.T) {
-	f := newExecutionFixture(t)
+// an earlier run that held the shared lock made each later launch refuse.
+func TestStartThatNeverRanDoesNotHoldItsSeatLock(t *testing.T) {
+	// Each start takes its own holder, fails, and returns that holder.
+	for _, row := range []struct {
+		name, handle string
+		start        func(*testing.T, executionFixture) *ExecutionLock
+	}{
+		{"capture exec failure", "claude", failCaptureExec},
+		{"refused daemon resume", "codex", refuseDaemonResume},
+		{"acknowledged mint argv failure", "claude", failAcknowledgedMint},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newExecutionFixture(t)
+			wrapper := row.start(t, f)
+			if err := wrapper.Close(); err != nil {
+				t.Fatal(err)
+			}
+			result := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
+			if refuseSecondTeam(f.root, nil, []plannedAgent{{plan: AgentPlan{Handle: row.handle}}}, false, true, &result) {
+				t.Errorf("failed start = %+v; want no refusal", result)
+			}
+			binding := validBinding()
+			binding.Resources.Resources = []ResourceIdentity{{OpaqueID: "pane:" + row.handle, Agent: row.handle}}
+			if seat := inspectTeamEnd(f.root, &binding, true, row.handle).unproven; seat != nil {
+				t.Errorf("foreign team = %+v; want the seat proven ended", *seat)
+			}
+		})
+	}
+}
+
+func failCaptureExec(t *testing.T, f executionFixture) *ExecutionLock {
+	t.Helper()
 	lease, err := AcquireLease(f.root, executionLockNonce)
 	if err != nil {
 		t.Fatal(err)
@@ -220,17 +249,8 @@ func TestFailedStartDoesNotHoldItsSeatLock(t *testing.T) {
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
-	lock := func() *ExecutionLock {
-		t.Helper()
-		held, err := AcquireExecutionLock(f.root, "claude")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = held.Close() })
-		return held
-	}
-	_ = lock() // a child of an earlier run keeps the shared lock
-	wrapper := lock()
+	_ = openSeatLock(t, f, "claude") // a child of an earlier run keeps the shared lock
+	wrapper := openSeatLock(t, f, "claude")
 	if _, err := PrepareExecution(f.root, "claude", executionLockNonce, ExecutionEnvelope{
 		Cwd: f.cwd, AMQExecutable: f.amq, ProviderExecutable: f.provider,
 		TargetArgv: ticket.TargetArgv, Environment: []string{"LANG=C"}, ExecutionLock: wrapper,
@@ -240,17 +260,63 @@ func TestFailedStartDoesNotHoldItsSeatLock(t *testing.T) {
 	if err := RevertExecution(f.root, "claude", executionLockNonce); err != nil {
 		t.Fatal(err)
 	}
-	if err := wrapper.Close(); err != nil {
+	return wrapper
+}
+
+// A Codex daemon resume stays pending while its thread is verified.
+func refuseDaemonResume(t *testing.T, f executionFixture) *ExecutionLock {
+	t.Helper()
+	ticket, envelope := seedPendingCodexDaemonExecution(t, f, executionLockNonce)
+	ticket.TargetArgv[ticket.DynamicArgv[0].Index] = testConversationID
+	ticket.ConversationID = testConversationID
+	envelope.TargetArgv = ticket.TargetArgv
+	if !CodexDaemonResume(ticket) {
+		t.Fatalf("ticket = %+v; want a daemon resume", ticket)
+	}
+	lease, err := AcquireLease(f.root, executionLockNonce)
+	if err != nil {
 		t.Fatal(err)
 	}
-	failed, err := LoadExecutionTicket(f.root, "claude")
-	if err != nil || failed.State != ExecutionPending || failed.Reason != "spawn_failed" {
-		t.Fatalf("ticket = %+v, %v; want pending after a failed start", failed, err)
+	if err := lease.LockHandles("codex"); err != nil {
+		t.Fatal(err)
 	}
-	result := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
-	if refuseSecondTeam(f.root, nil, []plannedAgent{{plan: AgentPlan{Handle: "claude"}}}, false, true, &result) {
-		t.Fatalf("failed start = %+v; want no refusal", result)
+	if err := WriteExecutionTicket(f.root, lease, ticket); err != nil {
+		t.Fatal(err)
 	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	_ = openSeatLock(t, f, "codex") // a child of an earlier run keeps the shared lock
+	envelope.ExecutionLock = openSeatLock(t, f, "codex")
+	envelope.AcquireIdentity = func(ExecutionTicket) (CaptureEvidence, error) {
+		return CaptureEvidence{}, ErrIdentityNotRequested
+	}
+	envelope.RecordIdentity = func(ExecutionTicket) error { return nil }
+	if _, err := PrepareExecution(f.root, "codex", executionLockNonce, envelope); !errors.Is(err, ErrIdentityNotRequested) {
+		t.Fatalf("prepare = %v, want a refused verification", err)
+	}
+	return envelope.ExecutionLock
+}
+
+func failAcknowledgedMint(t *testing.T, f executionFixture) *ExecutionLock {
+	t.Helper()
+	wrapper := startLockedSeat(t, f)
+	_ = openSeatLock(t, f, "claude") // a child of an earlier run keeps the shared lock
+	if err := FailExecutionArgv(f.root, "claude", executionLockNonce, errors.New("argv")); err != nil {
+		t.Fatal(err)
+	}
+	return wrapper
+}
+
+// openSeatLock opens one more shared holder of the seat's lifetime lock.
+func openSeatLock(t *testing.T, f executionFixture, handle string) *ExecutionLock {
+	t.Helper()
+	held, err := AcquireExecutionLock(f.root, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	return held
 }
 
 // Review of the second cut: after a reboot of the same computer, a seat whose

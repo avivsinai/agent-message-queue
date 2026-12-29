@@ -163,9 +163,10 @@ func inspectSeatEnd(root *fsq.DeliveryRoot, handle string) seatEnd {
 		seat.starting = seat.held && len(processes) == 0 && ticket.State == ExecutionPending
 	case foreign:
 		seat.state, seat.reason = LeaseUnverified, "its launch recorded no execution lock"
-	case len(processes) == 0 && ticket.State == ExecutionPending:
+	case len(processes) == 0 && (ticket.State == ExecutionPending || ticket.Reason == "spawn_failed"):
 		// A program starts only after its wrapper moves the ticket out of
 		// pending, and a new launch replaces the nonce that the wrapper needs.
+		// A recorded spawn failure says that the program never ran.
 		seat.state, seat.reason = LeaseStale, "it never started"
 	default:
 		seat.state, seat.reason = ticket.SeatProcessState()
