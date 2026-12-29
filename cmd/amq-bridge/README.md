@@ -402,12 +402,14 @@ changes or is removed. Follow the printed command to repair that peer.
 A manual `sync --link` reports the problem immediately.
 
 When both ends try to send at once, they can each hold their own exchange
-lock. Link retries wait a random time from zero up to the current backoff
-so the two ends can separate. A busy local lock does not increase backoff.
+lock. Retries on links and saved commands wait a random time from zero up
+to the current backoff so the two ends can separate. Failed peers back off
+exponentially to five minutes. A busy local lock does not increase backoff.
 If the remote peer stays busy, the courier reports it once and increases
 the retry window to at most five seconds.
-When mail waits, a link retry waits at most 15 seconds. A successful mail
-exchange in either direction clears the retry delay for that peer.
+When mail waits, a retry on either transport waits at most 15 seconds. A
+successful mail exchange in either direction clears the retry delay for
+that peer.
 
 After editing a route or binding, let both programs reload it. A malformed
 edit produces a warning and keeps the last valid map. Removing a binding
@@ -487,10 +489,9 @@ idle bound after progress. Other
 platforms use close-based cancellation. Zero disables that bound. The
 configured `--interval` records the operator's cadence. `amq-bridge up` uses
 it for automatic inbound pulls and also dials one second after activity in
-`bridge/tx/<peer>/`. Dials run off the watch loop. Failed peers back off
-exponentially to five minutes, and self-refresh stops their children before
-replacement. The dial record is fully hot: before every attempt `up` re-reads
-the whole record and dials what it says then — argv, remote root, remote
+`bridge/tx/<peer>/`. Dials run off the watch loop. Self-refresh stops their
+children before replacement. The dial record is fully hot: before every
+attempt `up` re-reads the whole record and dials what it says then — argv, remote root, remote
 binary, `PATH`, `interval`, and `timeout`. A new record dials on the next
 attempt, a changed record applies on the next attempt, and a cleared record
 stops dialing (one log line each). A refused read dials nothing until the
