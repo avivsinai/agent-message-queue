@@ -54,7 +54,8 @@ func startOwnerWatch(t *testing.T, base string, maxAge, recheck, heartbeat time.
 		select {
 		case raw, ok := <-lines:
 			if !ok {
-				t.Fatalf("owner watch ended: %v", <-done)
+				// The cleanup reads and reports the error.
+				t.Fatal("owner watch ended")
 			}
 			var line ownerWatchTestLine
 			if err := json.Unmarshal([]byte(raw), &line); err != nil {
