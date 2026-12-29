@@ -30,6 +30,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -86,7 +87,6 @@ type askState struct {
 	mu              sync.Mutex
 	edits           map[string]mirrorBackoff
 	roots           map[string]askQuiet
-	headers         map[string]askHeaders
 	pruneAt         time.Time
 	tombstoneFailed map[string]bool // ask record path -> failure already logged
 	holdChecks      map[string]time.Time
@@ -95,47 +95,14 @@ type askState struct {
 	denyArms        map[string]learningDenyArm
 }
 
+// askQuiet is what the last steps saw in one project. A full read runs only
+// when a mail folder changed, or a minute after a read that skipped a root
+// or a file. A step that only retries a post uses the last result.
 type askQuiet struct {
-	dirs  map[string]fsq.FileVersion
-	until time.Time
-}
-
-type askHeaders struct {
-	headers map[string]thread.CachedHeader
-}
-
-// Header returns the last settled header read for path. collectAll validates
-// its complete file version again before reusing it; this cache is advisory.
-func (c askHeaders) Header(path string) (thread.CachedHeader, bool) {
-	header, ok := c.headers[path]
-	return header, ok
-}
-
-// remember retains successful reads for the next reconciliation of this root.
-// A busy mailbox otherwise reopens every in-window header after each change.
-func (c *askHeaders) remember(scan thread.ScanResult, root string) {
-	c.headers = make(map[string]thread.CachedHeader, len(scan.Entries))
-	for _, entry := range scan.Entries {
-		if len(entry.Occurrences) == 0 {
-			continue
-		}
-		occurrence := entry.Occurrences[0]
-		if !occurrence.Version.Fields().Exists {
-			continue
-		}
-		path, err := filepath.Rel(root, occurrence.Path)
-		if err != nil {
-			continue
-		}
-		c.headers[filepath.ToSlash(path)] = thread.CachedHeader{Header: format.Header{
-			ID: entry.ID, From: entry.From, To: entry.To,
-			Thread: entry.Thread, Subject: entry.Subject, Created: entry.Created,
-			Priority: entry.Priority, Kind: entry.Kind, Labels: entry.Labels, Refs: entry.Refs,
-			ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject,
-			ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Context: entry.Context, Notify: entry.Notify,
-			ContextError: entry.ContextError,
-		}, Version: occurrence.Version}
-	}
+	mail    map[string]fsq.FileVersion // mail folders before the last read; nil when one was not stable
+	records map[string]fsq.FileVersion // record folders before the last step that finished every post
+	owner   []*thread.Obligation       // the owner's requests that the last read found
+	retry   time.Time                  // after a read that skipped a root or a file: when to read again
 }
 
 func (s *Agent) askLead() bool { return s.workerLead("ask", &s.asks.release) }
@@ -144,51 +111,66 @@ func (s *Agent) askDir(name string) string {
 	return filepath.Join(s.stateDir, "asks", name)
 }
 
-// askTick reduces each live mailbox root once for all its connected handles.
+// askTick reads each project that has a connected seat once for all its
+// connected handles: the base root and every session.
 func (s *Agent) askTick(now time.Time) (p pace) {
-	targets := map[string][]dialogTarget{}
+	projects := map[string][]dialogTarget{}
 	for _, t := range s.dialogTargets() {
 		if t.binding.Mailbox() {
-			targets[t.binding.Root] = append(targets[t.binding.Root], t)
+			base := askBase(t.binding.Root)
+			projects[base] = append(projects[base], t)
 		}
 	}
 	if s.asks.roots == nil {
 		s.asks.roots = map[string]askQuiet{}
 	}
-	if s.asks.headers == nil {
-		s.asks.headers = map[string]askHeaders{}
-	}
-	for root := range s.asks.headers {
-		if _, ok := targets[root]; !ok {
-			delete(s.asks.roots, root)
-			delete(s.asks.headers, root)
+	for base := range s.asks.roots {
+		if _, ok := projects[base]; !ok {
+			delete(s.asks.roots, base)
 		}
 	}
 	p.watch = s.sessionWatch()
-	for root, group := range targets {
-		dirs := []string{fsq.AgentInboxNew(root, thread.HumanHandle), fsq.AgentInboxCur(root, thread.HumanHandle), fsq.AgentOutboxSent(root, thread.HumanHandle)}
-		for _, t := range group {
-			dirs = append(dirs, fsq.AgentInboxNew(root, t.binding.Handle), s.askDir(t.name))
-		}
-		p.watch = append(p.watch, dirs...)
-		before, stable := askVersions(dirs, now)
-		q := s.asks.roots[root]
-		if stable && now.Before(q.until) && maps.Equal(before, q.dirs) {
-			p.due(q.until)
+	for base, group := range projects {
+		roots, seats, err := askRoots(base, group)
+		if err != nil {
+			p.due(now.Add(machineScanInterval))
 			continue
 		}
-		delete(s.asks.roots, root)
-		cache := s.asks.headers[root]
-		settled := s.scanAsks(root, group, now, cache)
-		if settled && stable {
-			if after, ok := askVersions(dirs, time.Now()); ok && maps.Equal(before, after) {
-				until := now.Add(sessionViewReconcile)
-				s.asks.roots[root] = askQuiet{dirs: before, until: until}
-				p.due(until)
-				continue
-			}
+		var mailDirs, recordDirs []string
+		for _, root := range roots {
+			mailDirs = append(mailDirs, fsq.AgentInboxNew(root.Root, thread.HumanHandle), fsq.AgentInboxCur(root.Root, thread.HumanHandle), fsq.AgentOutboxSent(root.Root, thread.HumanHandle))
 		}
-		p.due(now.Add(machineScanInterval))
+		for _, t := range group {
+			mailDirs = append(mailDirs, fsq.AgentInboxNew(t.binding.Root, t.binding.Handle))
+			recordDirs = append(recordDirs, s.askDir(t.name))
+		}
+		p.watch = append(append(p.watch, mailDirs...), recordDirs...)
+		mail, _ := askVersions(mailDirs, now)
+		records, recordsStable := askVersions(recordDirs, now)
+		q := s.asks.roots[base]
+		read := mail == nil || !maps.Equal(mail, q.mail) || !q.retry.IsZero() && !now.Before(q.retry)
+		if read || !recordsStable || !maps.Equal(records, q.records) {
+			if read {
+				result := ownerask.Open(roots, now.Add(-thread.DefaultObligationMaxAge))
+				q = askQuiet{mail: mail, owner: result.Owner}
+				if len(result.Skipped) > 0 {
+					q.retry = now.Add(sessionViewReconcile)
+				}
+			}
+			q.records = nil
+			if s.serveAsks(group, seats, q.owner, !q.retry.IsZero(), now) && recordsStable {
+				q.records = records
+			}
+			s.asks.roots[base] = q
+		}
+		switch {
+		case q.mail == nil || q.records == nil:
+			p.due(now.Add(machineScanInterval))
+		case !q.retry.IsZero():
+			p.due(q.retry)
+		default:
+			p.due(now.Add(sessionViewReconcile))
+		}
 	}
 	if !now.Before(s.asks.pruneAt) {
 		s.asks.pruneAt = s.pruneAsks(now)
@@ -209,38 +191,52 @@ func askVersions(dirs []string, now time.Time) (map[string]fsq.FileVersion, bool
 	return versions, true
 }
 
-// collectAskHeaders scans only the mailboxes that can change a served
-// obligation: the user's and each bound handle's. scanAsks keeps obligations
-// with Owner=user and Requester=a bound handle; such an obligation changes only
-// via a message from the user or that handle, or an owner withdrawal addressed
-// to the user, and every one of those has a copy in the user's or the handle's
-// mailbox. Parents outside this scope are still read by ReadByID.
-func collectAskHeaders(root string, handles []string, now time.Time, cache thread.HeaderCache) (thread.ScanResult, error) {
-	cutoff := now.Add(-thread.DefaultObligationMaxAge)
-	agents := append([]string{thread.HumanHandle}, handles...)
-	roots := []thread.ScanRoot{{Root: root, Agents: agents, CountReads: true}}
-	return thread.CollectAllCached(roots, cutoff, cache, func(string, error) error { return nil })
+// askBase is the base root of root's project: root itself when root is a
+// base or its base is not known.
+func askBase(root string) string {
+	if base := (route.Walker{}).ClassifyRoot(root); base != "" {
+		return base
+	}
+	return root
 }
 
-func (s *Agent) scanAsks(root string, targets []dialogTarget, now time.Time, cache thread.HeaderCache) bool {
-	handles := make([]string, 0, len(targets))
-	for _, t := range targets {
-		handles = append(handles, t.binding.Handle)
-	}
-	scan, err := collectAskHeaders(root, handles, now, cache)
+// askRoots lists the roots of the project at base, each read only for the
+// owner and the connected handles in it, and the requester each target is.
+// A served request changes only by a message from the owner or its seat, and
+// each has a copy in one of those mailboxes. A target in a session that is
+// not canonical is read as a root of its own.
+func askRoots(base string, group []dialogTarget) ([]thread.ScanRoot, map[string]thread.Participant, error) {
+	roots, err := thread.ProjectRoots(base)
 	if err != nil {
-		return false
+		return nil, nil, err
 	}
-	if q, ok := cache.(askHeaders); ok {
-		q.remember(scan, root)
-		s.asks.headers[root] = q
+	for i := range roots {
+		roots[i].Agents = []string{thread.HumanHandle}
 	}
-	obligations := thread.ReduceObligations([]thread.ScanRoot{{Root: root}}, scan.Entries, now.Add(-thread.DefaultObligationMaxAge), nil).Obligations
+	seats := map[string]thread.Participant{}
+	for _, t := range group {
+		i := slices.IndexFunc(roots, func(root thread.ScanRoot) bool { return binding.SameRoot(root.Root, t.binding.Root) })
+		if i < 0 {
+			roots = append(roots, thread.ScanRoot{Session: filepath.Base(t.binding.Root), Root: t.binding.Root, Agents: []string{thread.HumanHandle}})
+			i = len(roots) - 1
+		}
+		if !slices.Contains(roots[i].Agents, t.binding.Handle) {
+			roots[i].Agents = append(roots[i].Agents, t.binding.Handle)
+		}
+		seats[t.name] = thread.Participant{Session: roots[i].Session, Handle: t.binding.Handle}
+	}
+	return roots, seats, nil
+}
+
+// serveAsks posts each open owner request of a connected seat and closes the
+// posts of the requests that closed. unread reports that the read skipped a
+// root or a file. It reports whether every post is done.
+func (s *Agent) serveAsks(targets []dialogTarget, seats map[string]thread.Participant, owner []*thread.Obligation, unread bool, now time.Time) bool {
 	settled := true
 	for _, t := range targets {
 		byID := map[string]*thread.Obligation{}
-		for _, ob := range obligations {
-			if ob.Owner != (thread.Participant{Handle: thread.HumanHandle}) || ob.Requester != (thread.Participant{Handle: t.binding.Handle}) {
+		for _, ob := range owner {
+			if ob.Requester != seats[t.name] {
 				continue
 			}
 			select {
@@ -253,7 +249,7 @@ func (s *Agent) scanAsks(root string, targets []dialogTarget, now time.Time, cac
 				settled = false
 			}
 		}
-		if !s.closeAsks(t, byID, now) {
+		if !s.closeAsks(t, byID, unread, now) {
 			settled = false
 		}
 		if !s.reconcileLearningAsks(t, now) {
@@ -350,7 +346,11 @@ func readAskPosts(dir string) (map[string]askPost, error) {
 	return posts, readErr
 }
 
-func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, now time.Time) bool {
+// closeAsks edits the post of each request that closed and moves its record
+// to done. A request older than the cutoff still waits, so its post stays.
+// So does the post of a missing request while unread is set: a root or a
+// file was not read, and it may hold the request.
+func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, unread bool, now time.Time) bool {
 	dir := s.askDir(t.name)
 	doneDir := filepath.Join(dir, "done")
 	posts, err := readAskPosts(dir)
@@ -365,8 +365,13 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, no
 		if !binding.SameRoot(rec.Root, t.binding.Root) || rec.From != t.binding.Handle {
 			continue
 		}
+		// TODO: share one rule with amq owner watch, which keeps a missing
+		// request only when a skipped root or file holds one of its copies.
+		if ob == nil && unread {
+			continue
+		}
 		path := filepath.Join(dir, id+".json")
-		if ob != nil && ob.Open() {
+		if ob != nil && !ob.Closed {
 			if rec.Closing {
 				s.asks.mu.Lock()
 				fresh, found, readErr := readAskPost(dir, id)
@@ -514,7 +519,7 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 }
 
 func askOutcome(ob *thread.Obligation) string {
-	if ob == nil || ob.Expired || ob.ClosedBy == nil {
+	if ob == nil || ob.ClosedBy == nil {
 		return "→ Expired"
 	}
 	if _, ok := thread.ChatSettlementID(ob.ClosedBy); ok {
@@ -534,8 +539,8 @@ func askDecisionText(label string, h format.Header, body string) (string, *forma
 	if h.Kind != format.KindQuestion {
 		return plain, nil
 	}
-	decision, ok, err := format.ParseDecision(h.Context)
-	if err != nil || !ok {
+	decision, ok, _ := ownerask.Decision(thread.EntryFromHeader(h))
+	if !ok {
 		return plain, nil
 	}
 	for _, option := range decision.Options {

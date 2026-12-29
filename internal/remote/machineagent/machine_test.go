@@ -129,7 +129,12 @@ func tick(s *Agent, now time.Time) { s.machineTick(context.Background(), now) }
 // under name and returns its binding.
 func liveSession(t *testing.T, name string) binding.Binding {
 	t.Helper()
-	root := canonicalTempDir(t)
+	return liveSessionAt(t, name, canonicalTempDir(t))
+}
+
+// liveSessionAt is liveSession with its root at root.
+func liveSessionAt(t *testing.T, name, root string) binding.Binding {
+	t.Helper()
 	if err := fsq.EnsureAgentDirs(root, "agent"); err != nil {
 		t.Fatal(err)
 	}
