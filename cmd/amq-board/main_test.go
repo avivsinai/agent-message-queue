@@ -90,8 +90,8 @@ var (
 	amqTestOnce sync.Once
 	amqTestExe  string
 	amqTestDir  string
-	// amqTestBuildEnv is the process environment captured before TestMain points
-	// HOME at the scratch dir, so the go build keeps the real Go caches.
+	// Capture the private tool path and shared Go caches before individual
+	// tests install fake providers or change their own environment.
 	amqTestBuildEnv []string
 )
 
@@ -404,11 +404,11 @@ func TestMain(m *testing.M) {
 	}
 	// Child modes above re-exec before this point and keep the parent's
 	// environment. Tests that need a different home set their own serially.
-	// exec.Command resolves a provider before child Env applies, so remove real
-	// providers from the test process itself. Provider tests prepend fakes.
-	isolateBoardTestPATH()
-	amqTestBuildEnv = os.Environ()
 	testenv.RunWithPrivateHomeAndSetup(m, func() {
+		// exec.Command resolves providers before child Env applies. Isolate
+		// PATH here so the tool links share the private tree's cleanup (#3140).
+		isolateBoardTestPATH()
+		amqTestBuildEnv = os.Environ()
 		// The real test runner starts without owner identity. Clear the
 		// private queue pins too; owner-action fixtures must look like a
 		// plain owner terminal, while AMQ_GLOBAL_ROOT stays isolated.
