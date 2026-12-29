@@ -1010,6 +1010,37 @@ func writeSetupFile(t *testing.T, path, body string) {
 	}
 }
 
+// agent-message-queue-cxgm.4: a repeated setup listed "update compatible
+// roster" and "finalize roster", and wrote both, when the declared agents were
+// not in alphabetical order.
+func TestSetupRerunKeepsUnsortedRoster(t *testing.T) {
+	project := setupProjectFixture(t, "claude", "codex")
+	args := []string{"--agents", "codex,claude", "--external", "bob,alice", "--default-session", "work", "--launcher-preference", "commands", "--json"}
+	if _, err := captureEnvStdout(t, func() error { return runSetup(append([]string{"-y"}, args...)) }); err != nil {
+		t.Fatal(err)
+	}
+	before := setupTreeDigest(t, project)
+	output, err := captureEnvStdout(t, func() error { return runSetup(append([]string{"--preview"}, args...)) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result setupResult
+	if err := json.Unmarshal([]byte(output), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Preview.Changes) != 0 {
+		t.Fatalf("second preview lists changes: %+v", result.Preview.Changes)
+	}
+	var writes []string
+	setupCommitStepHook = func(name string) error { writes = append(writes, name); return nil }
+	if _, err := captureEnvStdout(t, func() error { return runSetup(append([]string{"-y"}, args...)) }); err != nil {
+		t.Fatal(err)
+	}
+	if after := setupTreeDigest(t, project); len(writes) != 0 || after != before {
+		t.Fatalf("second setup wrote %v; tree changed: %t", writes, after != before)
+	}
+}
+
 func TestSetupInteractiveRerunCanChangeRosterAndSession(t *testing.T) {
 	project := setupProjectFixture(t, "claude", "codex")
 	if _, err := captureEnvStdout(t, func() error {

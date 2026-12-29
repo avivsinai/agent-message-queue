@@ -168,6 +168,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 	requestForeign := request.HostIdentity != "" && compareHostIdentity(request.HostIdentity, currentHost) != identityMatch
 	if bindingForeign || requestForeign {
 		refuse("foreign_binding")
+		result.Remedy = foreignBindingRemedy(request.Session, binding, boundDetect.hostIdentityOr(request.HostIdentity), boundDetect.InstanceIdentity, selected, false)
 		return
 	}
 	if !boundDetect.Available {
@@ -176,6 +177,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 	}
 	if binding.InstanceIdentity != "" && boundDetect.InstanceIdentity != binding.InstanceIdentity {
 		refuse("backend_identity_changed")
+		result.Remedy = foreignBindingRemedy(request.Session, binding, boundDetect.hostIdentityOr(request.HostIdentity), boundDetect.InstanceIdentity, selected, false)
 		return
 	}
 	layout, err := boundBackend.Inspect(InspectRequest{Binding: binding, Root: request.Root})
@@ -196,6 +198,9 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		refuse("inspect_unknown")
 		if binding.Backend == LauncherTMux {
 			result.Remedy = unknownTmuxRemedy(binding, layout.Evidence)
+		}
+		if layout.Evidence == ghosttyHiddenEvidence {
+			result.Remedy = ghosttyHiddenRemedy
 		}
 	case InspectPresent:
 		attachSafe := true

@@ -28,8 +28,8 @@ type tasksOptions struct {
 func parseTasksOptions(args []string) (tasksOptions, int) {
 	opts := tasksOptions{since: defaultTasksWindow, limit: board.DefaultTasksLimit}
 	flags := flag.NewFlagSet("amq-board tasks", flag.ContinueOnError)
-	flags.StringVar(&opts.since, "since", opts.since, "include completed tasks within this duration")
-	flags.IntVar(&opts.limit, "limit", opts.limit, "maximum completed tasks to emit")
+	flags.StringVar(&opts.since, "since", opts.since, "include tasks finished within this duration")
+	flags.IntVar(&opts.limit, "limit", opts.limit, "maximum finished tasks to emit")
 	flags.BoolVar(&opts.json, "json", false, "emit JSON (schema amq/board-tasks/v1)")
 	out := metricsPathFlag(flags, "out", validateMetricsOutPath)
 	if err := flags.Parse(args); err != nil {
@@ -74,7 +74,7 @@ func runTasks(args []string) int {
 	if cfg.Usage.Enabled {
 		store, historyErr := readHistoryViewStore()
 		if historyErr == nil {
-			state, _, historyErr = attachTaskActivityHistory(state, store, cfg.Usage.Config.Prices, cfg.Board, fresh, now, taskOpts, nil)
+			state, historyErr = attachTaskActivityHistory(state, store, cfg.Usage.Config.Prices, cfg.Board, fresh, now, taskOpts)
 		}
 		if historyErr != nil {
 			state = state.WithModelCostHistory(nil, true)

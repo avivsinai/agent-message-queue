@@ -4,9 +4,11 @@ package passkey
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -14,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 )
 
 var b64 = base64.RawURLEncoding
@@ -33,12 +36,22 @@ const (
 	webauthnFlagUV       = 0x04
 	webauthnFlagBE       = 0x08
 	authenticatorDataMin = 37
+
+	rsaMinBits = 2048
+	rsaMaxBits = 8192
+)
+
+// COSE algorithm numbers of the accepted keys.
+const (
+	AlgES256 = -7
+	AlgEdDSA = -8
+	AlgRS256 = -257
 )
 
 // VerifyRegistration checks a WebAuthn registration
 // (navigator.credentials.create): type webauthn.create, the challenge the
 // page was given, the exact origin, the relying party, UP and UV, and an
-// attested ES256 (P-256) or Ed25519 key. Attestation is "none".
+// attested ES256 (P-256), Ed25519 or RS256 key. Attestation is "none".
 func VerifyRegistration(challenge []byte, rpid, origin string, clientDataJSON, attestationObject []byte) (Key, error) {
 	var cd struct {
 		Type        string          `json:"type"`
@@ -135,40 +148,69 @@ func VerifyAssertion(key Key, challenge []byte, originOK func(string) bool, auth
 	}
 	clientSum := sha256.Sum256(clientData)
 	signed := append(append([]byte{}, authData...), clientSum[:]...)
-	spki, err := b64.DecodeString(key.SPKI)
+	pub, err := publicKey(key)
 	if err != nil {
-		return errors.New("the stored key is not base64url")
+		return err
 	}
-	pub, err := x509.ParsePKIXPublicKey(spki)
-	if err != nil {
-		return errors.New("the stored key does not parse")
+	sum := sha256.Sum256(signed)
+	verified := false
+	switch pub := pub.(type) {
+	case *ecdsa.PublicKey:
+		verified = ecdsa.VerifyASN1(pub, sum[:], sig)
+	case ed25519.PublicKey:
+		verified = ed25519.Verify(pub, signed, sig)
+	case *rsa.PublicKey:
+		verified = rsa.VerifyPKCS1v15(pub, crypto.SHA256, sum[:], sig) == nil
 	}
-	switch key.Alg {
-	case -7:
-		ec, ok := pub.(*ecdsa.PublicKey)
-		sum := sha256.Sum256(signed)
-		if !ok || ec.Curve != elliptic.P256() || !ecdsa.VerifyASN1(ec, sum[:], sig) {
-			return errors.New("the signature does not verify")
-		}
-	case -8:
-		ed, ok := pub.(ed25519.PublicKey)
-		if !ok || !ed25519.Verify(ed, signed, sig) {
-			return errors.New("the signature does not verify")
-		}
-	default:
-		return fmt.Errorf("algorithm %d is not accepted", key.Alg)
+	if !verified {
+		return errors.New("the signature does not verify")
 	}
 	return nil
 }
 
-// coseToSPKI converts a COSE_Key (EC2 P-256 / ES256, or OKP Ed25519) to SPKI DER.
+// publicKey parses a stored key and refuses one that does not match its
+// algorithm.
+func publicKey(key Key) (any, error) {
+	spki, err := b64.DecodeString(key.SPKI)
+	if err != nil {
+		return nil, errors.New("the stored key is not base64url")
+	}
+	pub, err := x509.ParsePKIXPublicKey(spki)
+	if err != nil {
+		return nil, errors.New("the stored key does not parse")
+	}
+	matches := false
+	switch key.Alg {
+	case AlgES256:
+		ec, ok := pub.(*ecdsa.PublicKey)
+		matches = ok && ec.Curve == elliptic.P256()
+	case AlgEdDSA:
+		_, matches = pub.(ed25519.PublicKey)
+	case AlgRS256:
+		rsaKey, ok := pub.(*rsa.PublicKey)
+		matches = ok && rsaSizeOK(rsaKey)
+	default:
+		return nil, fmt.Errorf("algorithm %d is not accepted", key.Alg)
+	}
+	if !matches {
+		return nil, errors.New("the stored key does not match its algorithm")
+	}
+	return pub, nil
+}
+
+func rsaSizeOK(key *rsa.PublicKey) bool {
+	return key.N.BitLen() >= rsaMinBits && key.N.BitLen() <= rsaMaxBits
+}
+
+// coseToSPKI converts a COSE_Key (EC2 P-256 / ES256, OKP Ed25519, or RSA /
+// RS256) to SPKI DER.
 func coseToSPKI(v any) ([]byte, int, error) {
 	m, ok := v.(map[any]any)
 	if !ok {
 		return nil, 0, errors.New("the credential public key is not a COSE map")
 	}
 	switch kty, alg := m[int64(1)], m[int64(3)]; {
-	case kty == int64(2) && alg == int64(-7) && m[int64(-1)] == int64(1):
+	case kty == int64(2) && alg == int64(AlgES256) && m[int64(-1)] == int64(1):
 		x, okx := m[int64(-2)].([]byte)
 		y, oky := m[int64(-3)].([]byte)
 		if !okx || !oky || len(x) != 32 || len(y) != 32 {
@@ -179,14 +221,29 @@ func coseToSPKI(v any) ([]byte, int, error) {
 			return nil, 0, errors.New("the P-256 point is not on the curve")
 		}
 		der, err := x509.MarshalPKIXPublicKey(pub)
-		return der, -7, err
-	case kty == int64(1) && alg == int64(-8) && m[int64(-1)] == int64(6):
+		return der, AlgES256, err
+	case kty == int64(1) && alg == int64(AlgEdDSA) && m[int64(-1)] == int64(6):
 		x, okx := m[int64(-2)].([]byte)
 		if !okx || len(x) != ed25519.PublicKeySize {
 			return nil, 0, errors.New("malformed Ed25519 key")
 		}
 		der, err := x509.MarshalPKIXPublicKey(ed25519.PublicKey(x))
-		return der, -8, err
+		return der, AlgEdDSA, err
+	case kty == int64(3) && alg == int64(AlgRS256):
+		n, okn := m[int64(-1)].([]byte)
+		e, oke := m[int64(-2)].([]byte)
+		if !okn || !oke || len(e) == 0 || len(e) > 3 {
+			return nil, 0, errors.New("malformed RSA key")
+		}
+		pub := &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(new(big.Int).SetBytes(e).Int64())}
+		if !rsaSizeOK(pub) {
+			return nil, 0, fmt.Errorf("the RSA key has %d bits; %d to %d are accepted", pub.N.BitLen(), rsaMinBits, rsaMaxBits)
+		}
+		if pub.N.Bit(0) == 0 || pub.E < 3 || pub.E%2 == 0 {
+			return nil, 0, errors.New("malformed RSA key")
+		}
+		der, err := x509.MarshalPKIXPublicKey(pub)
+		return der, AlgRS256, err
 	}
-	return nil, 0, errors.New("the passkey uses an algorithm other than ES256 or Ed25519")
+	return nil, 0, errors.New("the passkey uses an algorithm other than ES256, Ed25519 or RS256")
 }

@@ -46,7 +46,7 @@ const (
 var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board (--view NAME | --task ID) [--json]
        amq-board sync [--metrics-out FILE] [--init] [--watch] [--session NAME] [--as OBSERVER [--notify HANDLES]]
-       amq-board passkey register|status|remove
+       amq-board passkey add|list|remove|status
        amq-board serve
        amq-board check [--json]
        amq-board recover [--yes] [--json]
