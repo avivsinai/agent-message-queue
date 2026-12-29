@@ -131,7 +131,7 @@ func TestSeatAddMinimumReader(t *testing.T) {
 		{options: launchSeatAddOptions{role: "reviewer"}, want: "v0.209.0"},
 		{options: launchSeatAddOptions{adapter: "grok"}, want: "v0.66.0"},
 		{options: launchSeatAddOptions{adapter: "acp"}, want: "v0.105.0"},
-		{options: launchSeatAddOptions{adapter: "opencode"}, want: "v0.313.0"},
+		{options: launchSeatAddOptions{adapter: "opencode"}, want: "v0.314.0"},
 		{options: launchSeatAddOptions{adapter: "pi"}, want: "v0.108.0"},
 		{options: launchSeatAddOptions{adapter: "agy"}, want: "v0.188.0"},
 		{options: launchSeatAddOptions{adapter: "cursor-agent"}, want: "v0.63.0"},

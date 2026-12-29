@@ -2,7 +2,6 @@ package launch
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -50,8 +49,8 @@ func NewOpenCodeAdapter(amqExecutable string, command ...string) *OpenCodeAdapte
 }
 
 func validateOpenCodeCommand(command []string) error {
-	if len(command) == 0 || command[len(command)-1] != openCodeACPSubcommand {
-		return fmt.Errorf("opencode command is missing the acp subcommand; command must end with %q", openCodeACPSubcommand)
+	if len(command) == 0 || !slices.Contains(command[1:], openCodeACPSubcommand) {
+		return fmt.Errorf("opencode command is missing the acp subcommand; command must include %q after the executable", openCodeACPSubcommand)
 	}
 	return nil
 }
@@ -127,7 +126,7 @@ func (adapter *OpenCodeAdapter) Capabilities(ctx context.Context) AdapterCapabil
 	return result
 }
 
-// SetupCapabilities may handshake AMQ's own default OpenCode invocation after
+// SetupCapabilities versions AMQ's own default OpenCode invocation after
 // validating both executables against the project. A configured command never
 // takes this path: launch.json is not setup's command authority.
 func (adapter *OpenCodeAdapter) SetupCapabilities(ctx context.Context, projectRoot string) AdapterCapabilities {
@@ -144,24 +143,14 @@ func (adapter *OpenCodeAdapter) SetupCapabilities(ctx context.Context, projectRo
 		result.Reason = err.Error()
 		return result
 	}
-	raw, err := adapter.probe.Output(ctx, adapter.host, "host", "--check", "--", executable, openCodeACPSubcommand)
-	if err != nil {
-		result.Reason = "acp_check_failed"
-		return result
-	}
-	var check struct {
-		ProtocolVersion int `json:"protocol_version"`
-		AgentInfo       struct {
-			Version string `json:"version"`
-		} `json:"agent_info"`
-	}
-	if err := json.Unmarshal(raw, &check); err != nil || check.ProtocolVersion != 1 {
-		result.Reason = "acp_protocol_unsupported"
+	version, err := adapter.probe.Output(ctx, executable, "--version")
+	if err != nil || strings.TrimSpace(string(version)) == "" {
+		result.Reason = "version_probe_failed"
 		return result
 	}
 	result.Available = true
 	result.Executable = executable
-	result.ProviderVersion = strings.TrimSpace(check.AgentInfo.Version)
+	result.ProviderVersion = strings.TrimSpace(string(version))
 	result.Fresh = true
 	return result
 }

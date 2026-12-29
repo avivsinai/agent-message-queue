@@ -53,14 +53,13 @@ func TestOpenCodeCommandValidation(t *testing.T) {
 	for _, command := range [][]string{
 		nil,
 		{"opencode"},
-		{"wrapper", "--profile", "acp", "opencode"},
-		{"opencode", "acp", "--verbose"},
+		{"opencode", "--port", "0"},
 	} {
 		if err := validateOpenCodeCommand(command); err == nil || !strings.Contains(err.Error(), "missing the acp subcommand") {
 			t.Fatalf("validateOpenCodeCommand(%q) = %v; want missing acp refusal", command, err)
 		}
 	}
-	for _, command := range [][]string{{"opencode", "acp"}, {"wrapper", "--profile", "other", "opencode", "acp"}} {
+	for _, command := range [][]string{{"opencode", "acp"}, {"opencode", "acp", "--port", "0"}, {"wrapper", "--profile", "other", "opencode", "acp"}} {
 		if err := validateOpenCodeCommand(command); err != nil {
 			t.Fatalf("validateOpenCodeCommand(%q): %v", command, err)
 		}
@@ -335,8 +334,8 @@ func TestOpenCodeNeverProbesProjectContainedCompanionOrWrapper(t *testing.T) {
 	})
 }
 
-func TestOpenCodeRefusesUnsupportedProtocolResumeEnabledAndExtraWrapper(t *testing.T) {
-	t.Run("unsupported protocol version", func(t *testing.T) {
+func TestOpenCodeSetupVersionAndConfigRefusals(t *testing.T) {
+	t.Run("setup version probe", func(t *testing.T) {
 		bin := t.TempDir()
 		for _, name := range []string{"amq", "amq-acp", "opencode"} {
 			if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o700); err != nil {
@@ -344,11 +343,15 @@ func TestOpenCodeRefusesUnsupportedProtocolResumeEnabledAndExtraWrapper(t *testi
 			}
 		}
 		t.Setenv("PATH", bin)
+		var ran [][]string
 		adapter := NewOpenCodeAdapter(filepath.Join(bin, "amq"))
-		adapter.probe = openCodeCheckProbe{response: `{"protocol_version":2,"agent_info":{"name":"OpenCode","version":"2.6.7"}}`}
+		adapter.probe = openCodeCheckProbe{ran: &ran, response: "2.6.7\n"}
 		caps := adapter.SetupCapabilities(context.Background(), t.TempDir())
-		if caps.Available || caps.Reason != "acp_protocol_unsupported" {
-			t.Fatalf("Capabilities() = %#v; want unavailable acp_protocol_unsupported", caps)
+		if !caps.Available || caps.ProviderVersion != "2.6.7" {
+			t.Fatalf("SetupCapabilities() = %#v; want available OpenCode version", caps)
+		}
+		if len(ran) != 1 || ran[0][0] != caps.Executable || !slices.Equal(ran[0][1:], []string{"--version"}) {
+			t.Fatalf("setup probes = %q; want only <opencode> --version", ran)
 		}
 	})
 

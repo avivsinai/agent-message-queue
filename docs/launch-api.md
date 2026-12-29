@@ -467,13 +467,12 @@ keeps one written by hand. A public intent cannot select `acp`.
 An `opencode` seat uses the same host, wake, and resume rules with the declared
 provider identity `opencode`. `amq setup` and `amq launch seat add --adapter
 opencode` write the default command `["opencode", "acp"]`. A configured
-command, including a wrapper prefix, must end with the `acp` subcommand; AMQ
-never appends it or otherwise rewrites the user's argv. Before launch trust,
-AMQ validates the companion and configured executable against the project and
-runs only `amq-acp --version`; it does not execute the configured command.
-`amq setup` may run the ACP handshake for AMQ's default `opencode acp`
-invocation after project-containment validation. A configured wrapper is never
-handshaken before trust.
+command, including a wrapper prefix, must include the `acp` subcommand after
+the executable; AMQ never appends it or otherwise rewrites the user's argv.
+Before launch trust, AMQ validates the companion and configured executable
+against the project and runs only `amq-acp --version`; it does not execute the
+configured command. `amq setup` runs `<opencode> --version` for AMQ's default
+invocation after project-containment validation, with no ACP handshake.
 
 Each provider owns its conversation identity:
 
@@ -1430,7 +1429,7 @@ minimum reader, printed in text and returned as `minimum_reader`:
 | `--adapter grok` | v0.66.0 |
 | Pi user alias | v0.175.0 |
 | `--adapter acp` | v0.105.0 |
-| `--adapter opencode` | v0.313.0 |
+| `--adapter opencode` | v0.314.0 |
 | `--adapter agy` | v0.188.0 |
 | `--adapter pi` | v0.108.0 |
 

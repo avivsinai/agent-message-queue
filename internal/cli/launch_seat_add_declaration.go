@@ -64,7 +64,7 @@ func seatAddMinimumReader(options launchSeatAddOptions) string {
 		return "v0.105.0"
 	}
 	if options.adapter == launch.OpenCodeProvider {
-		return "v0.313.0"
+		return "v0.314.0"
 	}
 	provider, err := launch.ManagedProvider(options.adapter)
 	if err != nil {
@@ -95,7 +95,7 @@ func seatAddBareAdapterReader(provider, adapter string) string {
 	case launch.PiProvider:
 		return "v0.108.0"
 	case launch.OpenCodeProvider:
-		return "v0.313.0"
+		return "v0.314.0"
 	default:
 		return ""
 	}
