@@ -4,6 +4,14 @@ Managed launcher backends can create a terminal resource before AMQ commits its
 authoritative binding. AMQ records `meta/launch/journal.json` before `Create` so
 a crash cannot turn that gap into permission to spawn a duplicate layout.
 
+For `launcher_not_available`, the optional `evidence` field names the one refused
+launcher and its actual `Detect()` reason as `<launcher>: <reason>`. Human output
+prints the same fact as `Observed:`; `detail` stays empty on this path. The
+`remedy` asks for that reason to be corrected and the command retried. If the
+saved launcher differs from an explicit refusal, it also names the unflagged
+command that uses the saved launcher. With no saved launcher, it offers
+`--launcher commands` only when that backend can print the declared placement.
+
 ## Resume after a host reboot
 
 After a host reboot, run **`amq launch resume --all`** to start every eligible

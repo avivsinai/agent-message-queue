@@ -55,6 +55,7 @@ func (b *CmuxBackend) Detect() DetectResult {
 	profile := cmuxProfile()
 	result := DetectResult{Profile: profile}
 	if _, err := b.resolveExecutable(); err != nil {
+		launcherUnsupported(&result, "cmux executable: "+err.Error())
 		return result
 	}
 	probe := func(args ...string) (string, error) {
@@ -63,26 +64,27 @@ func (b *CmuxBackend) Detect() DetectResult {
 		return b.run(ctx, args...)
 	}
 	if _, err := probe("ping"); err != nil {
+		launcherUnsupported(&result, "cmux ping: "+err.Error())
 		return result
 	}
 	raw, err := probe("--json", "capabilities")
 	if err != nil {
-		cmuxUnsupported(&result, "cmux capabilities: "+err.Error())
+		launcherUnsupported(&result, "cmux capabilities: "+err.Error())
 		return result
 	}
 	caps, err := parseCmuxCapabilities(raw)
 	if err != nil {
-		cmuxUnsupported(&result, err.Error())
+		launcherUnsupported(&result, err.Error())
 		return result
 	}
 	host, err := b.hostname()
 	if err != nil || strings.TrimSpace(host) == "" {
-		cmuxUnsupported(&result, "cmux host identity is unavailable")
+		launcherUnsupported(&result, "cmux host identity is unavailable")
 		return result
 	}
 	socket, err := canonicalCmuxSocket(caps.SocketPath)
 	if err != nil {
-		cmuxUnsupported(&result, "cmux socket_path: "+err.Error())
+		launcherUnsupported(&result, "cmux socket_path: "+err.Error())
 		return result
 	}
 	hostID := currentHostIdentity(host)
@@ -90,36 +92,30 @@ func (b *CmuxBackend) Detect() DetectResult {
 	result.machine, result.hostname = hostID.machine, hostID.hostname
 	result.InstanceIdentity = cmuxInstancePrefix + socket
 	if !caps.ProtocolIsInt {
-		cmuxUnsupported(&result, "cmux capabilities.version must be protocol integer 2")
+		launcherUnsupported(&result, "cmux capabilities.version must be protocol integer 2")
 		return result
 	}
 	if caps.ProtocolVersion != cmuxProtocolVersion {
-		cmuxUnsupported(&result, fmt.Sprintf("cmux protocol version %d is unsupported (want %d)", caps.ProtocolVersion, cmuxProtocolVersion))
+		launcherUnsupported(&result, fmt.Sprintf("cmux protocol version %d is unsupported (want %d)", caps.ProtocolVersion, cmuxProtocolVersion))
 		return result
 	}
 	verRaw, err := probe("version")
 	if err != nil {
-		cmuxUnsupported(&result, "cmux version: "+err.Error())
+		launcherUnsupported(&result, "cmux version: "+err.Error())
 		return result
 	}
 	appVersion, err := parseCmuxCLIVersion(verRaw)
 	if err != nil {
-		cmuxUnsupported(&result, err.Error())
+		launcherUnsupported(&result, err.Error())
 		return result
 	}
 	if !supportedCmuxVersion(appVersion) {
-		cmuxUnsupported(&result, fmt.Sprintf("cmux version %q is outside %s", appVersion, cmuxProfileVersionRange))
+		launcherUnsupported(&result, fmt.Sprintf("cmux version %q is outside %s", appVersion, cmuxProfileVersionRange))
 		return result
 	}
 	result.Available = true
 	result.Effective = append([]Capability(nil), profile.Capabilities...)
 	return result
-}
-
-func cmuxUnsupported(result *DetectResult, reason string) {
-	for _, cap := range result.Profile.Capabilities {
-		result.Degradations = append(result.Degradations, Degradation{Capability: cap, Reason: reason})
-	}
 }
 
 func (b *CmuxBackend) Create(req CreateRequest) (CreateResult, error) {

@@ -2226,12 +2226,12 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		selected = binding.Backend
 	}
 	if selected == LauncherAuto {
-		preferred, _, _, ok, attempts, err := selectPreferredBackend(*request)
+		preferred, _, _, ok, err := selectPreferredBackend(*request)
 		if err != nil {
 			return "", nil, DetectResult{}, false, err
 		}
 		if !ok {
-			refuseLauncherNotAvailable(result, *request, attempts, false, hasBinding, binding.Backend)
+			result.Outcome, result.Reason = OutcomeActionRequired, "launcher_not_available"
 			return "", nil, DetectResult{}, false, nil
 		}
 		selected = preferred
@@ -2246,7 +2246,11 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		return selected, nil, detect, false, err
 	}
 	if !detect.Available {
-		refuseLauncherNotAvailable(result, *request, []launcherAttempt{{name: selected, detect: detect}}, requested != LauncherAuto, hasBinding, binding.Backend)
+		savedLauncher := ""
+		if hasBinding {
+			savedLauncher = binding.Backend
+		}
+		refuseLauncherNotAvailable(result, *request, selected, detect, savedLauncher)
 		return selected, backend, detect, false, nil
 	}
 	if !hasBinding {
@@ -2471,12 +2475,12 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		return selected, backend, detect, true, nil
 	case InspectAbsent:
 		if requested == LauncherAuto {
-			preferredName, preferredBackend, preferredDetect, ok, attempts, err := selectPreferredBackend(*request)
+			preferredName, preferredBackend, preferredDetect, ok, err := selectPreferredBackend(*request)
 			if err != nil {
 				return selected, backend, detect, false, err
 			}
 			if !ok {
-				refuseLauncherNotAvailable(result, *request, attempts, false, hasBinding, binding.Backend)
+				result.Outcome, result.Reason = OutcomeActionRequired, "launcher_not_available"
 				return selected, backend, detect, false, nil
 			}
 			selected, backend, detect = preferredName, preferredBackend, preferredDetect
@@ -2604,8 +2608,7 @@ func adoptRestartedLayout(request ReconcileRequest, lease *Lease, bound Backend,
 	return &adopted, "", nil
 }
 
-func selectPreferredBackend(request ReconcileRequest) (string, Backend, DetectResult, bool, []launcherAttempt, error) {
-	var attempts []launcherAttempt
+func selectPreferredBackend(request ReconcileRequest) (string, Backend, DetectResult, bool, error) {
 	for _, name := range prependInsideSurfacePreference(request.Preferences) {
 		backend := request.Backends[name]
 		if backend == nil {
@@ -2613,79 +2616,50 @@ func selectPreferredBackend(request ReconcileRequest) (string, Backend, DetectRe
 		}
 		detect := backend.Detect()
 		if err := detect.Validate(); err != nil {
-			return name, backend, detect, false, attempts, err
+			return name, backend, detect, false, err
 		}
 		if detect.Available {
-			return name, backend, detect, true, attempts, nil
+			return name, backend, detect, true, nil
 		}
-		attempts = append(attempts, launcherAttempt{name: name, detect: detect})
 	}
-	return "", nil, DetectResult{}, false, attempts, nil
+	return "", nil, DetectResult{}, false, nil
 }
 
-// launcherAttempt is one launcher that selection tried and could not use.
-type launcherAttempt struct {
-	name   string
-	detect DetectResult
-}
-
-func refuseLauncherNotAvailable(result *ReconcileResult, request ReconcileRequest, attempts []launcherAttempt, keepDetail, hasBinding bool, boundLauncher string) {
+func refuseLauncherNotAvailable(result *ReconcileResult, request ReconcileRequest, launcher string, detect DetectResult, savedLauncher string) {
 	result.Outcome, result.Reason = OutcomeActionRequired, "launcher_not_available"
-	result.Remedy = launcherNotAvailableRemedy(request.Session, attempts, hasBinding, boundLauncher)
-	result.Evidence = launcherAttemptEvidence(attempts)
-	if keepDetail {
-		// Apply, team new, and the board preview read Detail rather than
-		// Evidence. Preserve the selected-launcher reason they already show.
-		if len(attempts) > 0 && len(attempts[0].detect.Degradations) > 0 {
-			result.Detail = attempts[0].detect.Degradations[0].Reason
-		}
-	}
+	result.Evidence = launcher + ": " + launcherDetectionReason(detect)
+	result.Remedy = launcherNotAvailableRemedy(request, launcher, savedLauncher)
 }
 
-func launcherAttemptEvidence(attempts []launcherAttempt) string {
-	if len(attempts) == 0 {
-		return ""
-	}
-	parts := make([]string, 0, len(attempts))
-	for _, attempt := range attempts {
-		part := attempt.name
-		reasons := make([]string, 0, len(attempt.detect.Degradations))
-		seen := make(map[string]bool)
-		for _, degradation := range attempt.detect.Degradations {
-			if degradation.Reason == "" || seen[degradation.Reason] {
-				continue
-			}
-			seen[degradation.Reason] = true
-			reasons = append(reasons, degradation.Reason)
+func launcherDetectionReason(detect DetectResult) string {
+	reasons := make([]string, 0, len(detect.Degradations))
+	seen := make(map[string]bool)
+	for _, degradation := range detect.Degradations {
+		if degradation.Reason == "" || seen[degradation.Reason] {
+			continue
 		}
-		if len(reasons) > 0 {
-			part += ": " + strings.Join(reasons, "; ")
-		} else {
-			part += ": not available on this host"
-		}
-		parts = append(parts, part)
+		seen[degradation.Reason] = true
+		reasons = append(reasons, degradation.Reason)
 	}
-	return "tried " + strings.Join(parts, ", ")
+	if len(reasons) == 0 {
+		return "not available on this host"
+	}
+	return strings.Join(reasons, "; ")
 }
 
-func launcherNotAvailableRemedy(session string, attempts []launcherAttempt, hasBinding bool, boundLauncher string) string {
-	retry := "amq launch --session " + shellQuote(session)
-	if hasBinding {
-		if boundLauncher == "" {
-			return "Start the bound launcher and retry " + retry + "."
-		}
-		return "Start " + boundLauncher + " and retry " + retry + "."
+func launcherNotAvailableRemedy(request ReconcileRequest, launcher, savedLauncher string) string {
+	remedy := "Correct the reason shown for " + launcher + " and run the command again"
+	if savedLauncher == launcher && savedLauncher != "" {
+		return remedy + "."
 	}
-	if len(attempts) == 0 {
-		return "Configure a launcher and retry " + retry + "."
+	retry := "amq launch --session " + shellQuote(request.Session)
+	if savedLauncher != "" {
+		return remedy + ", or run " + retry + " without --launcher to use the saved launcher " + savedLauncher + "."
 	}
-	remedy := "Start one of the tried launchers and retry " + retry
-	for _, attempt := range attempts {
-		if attempt.name == LauncherCommands {
-			return remedy + "."
-		}
+	if _, err := admitCreatePlacement(request, LauncherCommands, request.Backends[LauncherCommands]); err != nil {
+		return remedy + "."
 	}
-	return remedy + ", or run " + retry + " --launcher commands for a plan that prints the commands to start the team yourself."
+	return remedy + ", or run " + retry + " --launcher commands to print the commands that start the team."
 }
 
 func loadOptionalBinding(root *fsq.DeliveryRoot) (BindingRecord, bool, error) {
