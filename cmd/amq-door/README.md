@@ -76,10 +76,11 @@ and type the login code on the page that opens. A client that cannot log in
 with a browser sends the fixed token as `Authorization: Bearer TOKEN`. The
 door shows each secret once and stores only a hash.
 
-On a paired server, `add` prints a command for each paired computer it
-can identify. Only run the commands for computers that should be able to
-write to the new mailbox. For example, to let `west` write to `writer`,
-run this in your own terminal on the server, outside an agent session.
+`add` writes the login code or token to stdout first. On a paired server,
+it then writes a command for each paired computer to stderr. Only run the
+commands for computers that should be able to write to the new mailbox.
+On the server, run in your own terminal as the account that owns the queue,
+outside an agent session. For example, to let `west` write to `writer`, run
 
 ```sh
 amq-bridge link allow --root "$HOME/q" --peer west writer

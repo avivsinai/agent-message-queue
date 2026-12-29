@@ -173,7 +173,30 @@ func exchangeTestMail(t *testing.T, mac, box string) {
 	}
 }
 
+// Review of aqpf: setup must identify an agent before suggesting a root
+// change, and allow must reject managed pins even when AM_ME is absent.
+func TestLinkOwnerPins(t *testing.T) {
+	clearPutPin(t)
+	clearAgentSession(t)
+	t.Run("setup in a seat", func(t *testing.T) {
+		t.Setenv("AM_ME", "codex")
+		t.Setenv("AM_ROOT", t.TempDir())
+		if err := setupTerminal(); err == nil || !strings.Contains(err.Error(), "outside an agent session") {
+			t.Fatalf("setup refusal: %v", err)
+		}
+	})
+	t.Run("allow with managed pins", func(t *testing.T) {
+		_, box, _ := pairedTestRoots(t)
+		t.Setenv("AM_BASE_ROOT", box)
+		if _, err := allowLinkRecipients(box, "mac", []string{"codex"}); err == nil || !strings.Contains(err.Error(), "managed session pins") {
+			t.Fatalf("allow refusal: %v", err)
+		}
+	})
+}
+
 func TestLinkAllowDeliversWaitingMail(t *testing.T) {
+	clearPutPin(t)
+	clearAgentSession(t)
 	mac, box, _ := pairedTestRoots(t)
 	if err := fsq.EnsureAgentDirs(box, "writer"); err != nil {
 		t.Fatal(err)

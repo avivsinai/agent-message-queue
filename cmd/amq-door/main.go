@@ -111,7 +111,7 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var err error
 	switch command {
 	case "add":
-		err = runAdd(ctx, stdout, positional[0], webhook, token)
+		err = runAdd(ctx, stdout, stderr, positional[0], webhook, token)
 	case "remove":
 		err = runRemove(ctx, stdout, positional[0])
 	case "up":
@@ -141,7 +141,7 @@ func validateName(name string) error {
 	return nil
 }
 
-func runAdd(ctx context.Context, stdout io.Writer, name, webhook string, token bool) error {
+func runAdd(ctx context.Context, stdout, stderr io.Writer, name, webhook string, token bool) error {
 	if err := validateName(name); err != nil {
 		return err
 	}
@@ -166,8 +166,13 @@ func runAdd(ctx context.Context, stdout io.Writer, name, webhook string, token b
 	if err != nil {
 		return err
 	}
-	_, err = io.WriteString(stdout, shown+linkAllowHints(ctx, cfg.Root, name))
-	return err
+	if _, err := io.WriteString(stdout, shown); err != nil {
+		return err
+	}
+	if hints := linkAllowHints(ctx, cfg.Root, name); hints != "" {
+		_, _ = io.WriteString(stderr, hints)
+	}
+	return nil
 }
 
 func linkAllowHints(ctx context.Context, root, name string) string {
@@ -182,7 +187,7 @@ func linkAllowHints(ctx context.Context, root, name string) string {
 	}
 	var hints strings.Builder
 	for _, host := range hosts {
-		fmt.Fprintf(&hints, "To let %s write to %s, run in your own terminal: amq-bridge link allow --root %s --peer %s %s\n", host, name, hookfile.ShellQuote(root), host, name)
+		fmt.Fprintf(&hints, "To let %s write to %s, run in your own terminal as the account that owns the queue: amq-bridge link allow --root %s --peer %s %s\n", host, name, hookfile.ShellQuote(root), host, name)
 	}
 	return hints.String()
 }

@@ -108,10 +108,10 @@ For manual administration see the [manual link reference](#manual-link-reference
 
 ### Let a paired computer write to another mailbox
 
-On the receiving computer, run this command in your own terminal outside
-an agent session, with no redirection. Use the public name of the sending
-computer from pairing. For example, to let `west` write to two existing
-mailboxes on this queue, run
+On the receiving computer, run in your own terminal as the account that owns
+the queue. Use a terminal outside an agent session, with no redirection.
+Use the public name of the sending computer from pairing. For example,
+to let `west` write to two existing mailboxes on this queue, run
 
 ```sh
 amq-bridge link allow --root "$HOME/q" --peer west writer reviewer
@@ -123,10 +123,16 @@ change. The queue defaults to `AM_ROOT` when set. Each name must be a local
 agent with a complete mailbox in that queue. An unknown peer name lists
 the paired hosts.
 
-The change is local. It needs no new keys, network connection or restart.
+The change is local. It needs no new keys or network connection. Leave
+the courier running. An active link exchange restarts after the change,
+so the log message `link binding was removed or changed` is normal.
 The courier delivers mail waiting with `reason=acl` on its next successful
-retry. To remove recipients, run `amq-bridge link setup` again and enter
-the complete list to keep.
+retry.
+
+To remove recipients, supply the complete list to keep. For a link pairing,
+run `amq-bridge link setup` again. For a saved dial command, verify the
+peer line and fingerprint and run
+`amq-bridge peer add --replace --root ROOT --from-line LINE --confirm-fingerprint FINGERPRINT --allow-in HANDLES`.
 
 ## Identity initialization
 

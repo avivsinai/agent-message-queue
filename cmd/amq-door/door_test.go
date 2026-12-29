@@ -465,7 +465,7 @@ func TestDoorLinkAllowHint(t *testing.T) {
 	if err := xferv3.StorePeer(root, peer); err != nil {
 		t.Fatal(err)
 	}
-	want := "To let west write to writer, run in your own terminal: amq-bridge link allow --root '" + filepath.Dir(root) + string(os.PathSeparator) + `owner'\''s queue' --peer west writer` + "\n"
+	want := "To let west write to writer, run in your own terminal as the account that owns the queue: amq-bridge link allow --root '" + filepath.Dir(root) + string(os.PathSeparator) + `owner'\''s queue' --peer west writer` + "\n"
 	if got := linkAllowHints(t.Context(), root, "writer"); got != want {
 		t.Fatalf("hint = %q, want %q", got, want)
 	}

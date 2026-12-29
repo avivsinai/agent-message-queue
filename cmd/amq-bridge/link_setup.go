@@ -110,11 +110,6 @@ func (c setupChoices) askPeer(l setupLocal) (setupPeer, error) {
 }
 
 func setupTerminal() error {
-	_, root := os.LookupEnv(sessionpin.EnvRoot)
-	_, base := os.LookupEnv(sessionpin.EnvBaseRoot)
-	if root || base {
-		return errors.New("link setup needs an unpinned owner terminal; run unset AM_ROOT AM_BASE_ROOT before amq-bridge link setup")
-	}
 	return linkOwnerTerminal("setup")
 }
 
@@ -122,6 +117,13 @@ func linkOwnerTerminal(action string) error {
 	_, pinned := os.LookupEnv(sessionpin.EnvMe)
 	if pinned || sessionguard.InAgentSession() {
 		return fmt.Errorf("run link %s in an unpinned owner terminal outside an agent session", action)
+	}
+	if action == "setup" {
+		_, root := os.LookupEnv(sessionpin.EnvRoot)
+		_, base := os.LookupEnv(sessionpin.EnvBaseRoot)
+		if root || base {
+			return errors.New("link setup needs an unpinned owner terminal; run unset AM_ROOT AM_BASE_ROOT before amq-bridge link setup")
+		}
 	}
 	in, err := os.Stdin.Stat()
 	if err != nil {

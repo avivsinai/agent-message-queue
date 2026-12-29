@@ -16,7 +16,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/link"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -25,10 +27,13 @@ const (
 	defaultExchangeInterval = 30 * time.Second
 )
 
-const linkUsage = `amq-bridge link setup
-amq-bridge link allow --root ROOT --peer HOST HANDLE...
-amq-bridge link add --root ROOT --peer HOST --transport-id ID --project PROJECT
-amq-bridge link remove --root ROOT --peer HOST
+const (
+	linkAllowUsage  = "amq-bridge link allow --root ROOT --peer HOST HANDLE..."
+	linkAddUsage    = "amq-bridge link add --root ROOT --peer HOST --transport-id ID --project PROJECT"
+	linkRemoveUsage = "amq-bridge link remove --root ROOT --peer HOST"
+)
+
+const linkUsage = "amq-bridge link setup\n" + linkAllowUsage + "\n" + linkAddUsage + "\n" + linkRemoveUsage + `
 
 Use setup to pair both computers. Use allow in your own terminal to add
 local recipients. Use add or remove to change the mail and
@@ -52,6 +57,11 @@ func runLink(args []string) error {
 
 func editLink(action string, args []string) error {
 	flags := flag.NewFlagSet("amq-bridge link "+action, flag.ContinueOnError)
+	flags.Usage = func() {
+		usage := map[string]string{"allow": linkAllowUsage, "add": linkAddUsage, "remove": linkRemoveUsage}
+		_, _ = fmt.Fprintln(flags.Output(), "Usage:", usage[action])
+		flags.PrintDefaults()
+	}
 	root := flags.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	peer := flags.String("peer", "", "paired bridge host")
 	enable := action == "add"
@@ -65,7 +75,7 @@ func editLink(action string, args []string) error {
 	}
 	if action == "allow" {
 		if *root == "" || *peer == "" || flags.NArg() == 0 {
-			return usageError("usage: amq-bridge link allow --root ROOT --peer HOST HANDLE...")
+			return usageError("usage: %s", linkAllowUsage)
 		}
 		if err := linkOwnerTerminal(action); err != nil {
 			return err
@@ -122,6 +132,9 @@ func editLink(action string, args []string) error {
 func allowLinkRecipients(path, name string, handles []string) (string, error) {
 	root, err := link.Resolve(path)
 	if err != nil {
+		return "", err
+	}
+	if err := ownerproof.GuardWrite(root.Path, thread.HumanHandle); err != nil {
 		return "", err
 	}
 	host, err := xferv3.ParseHost(name)
