@@ -49,6 +49,10 @@ type teamNewOptions struct {
 	// leadModel is the lead model of the selected team.roots choice, for a
 	// run with no --lead and no saved defaults.
 	leadModel string
+	// unlisted marks a repository path that no team.roots entry names. It
+	// takes its models from the request, so no later check compares a model
+	// with its harness.
+	unlisted bool
 }
 
 type teamNewDetailedPrepareFunc func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error)
@@ -177,7 +181,7 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 		resolvedRoot, err := launch.ResolveProjectRoot(root.ProjectRoot, cwd)
 		if err == nil && resolvedRoot == filepath.Clean(top) {
 			matches = append(matches, root)
-		} else if info, err := os.Stat(root.ProjectRoot); err == nil && os.SameFile(info, topInfo) && other == nil {
+		} else if info, err := os.Stat(root.ProjectRoot); other == nil && err == nil && os.SameFile(info, topInfo) {
 			other = &root
 		}
 	}
@@ -231,23 +235,16 @@ func teamNewHubLaunchers(cwd string) ([]string, error) {
 	return config.LauncherPreference, nil
 }
 
-// teamNewUnlisted reports whether the repository is a path that no team.roots
-// entry names. An entry always lists models. A path lists none: it takes its
-// models from the request, so no later check compares a model with its
-// harness.
-func teamNewUnlisted(repository board.TeamRepository) bool {
-	return len(repository.Models) == 0
-}
-
 // teamNewLeadModel is the lead model of a run without --lead and saved
-// defaults: the lead model of the repository when the repository lists it or
-// lists no models, else its first model in sorted alias order.
-func teamNewLeadModel(repository board.TeamRepository) string {
-	model := repository.LeadModel()
-	if teamNewUnlisted(repository) || slices.Contains(slices.Collect(maps.Values(repository.Models)), model) {
-		return model
+// defaults when the team.roots entry does not list its own lead model: the
+// first model of the entry in sorted alias order. A path that no entry names
+// runs the lead model of its harness.
+func teamNewLeadModel(repository board.TeamRepository, unlisted bool) string {
+	aliases := slices.Sorted(maps.Keys(repository.Models))
+	if unlisted || len(aliases) == 0 {
+		return repository.LeadModel()
 	}
-	return repository.Models[slices.Sorted(maps.Keys(repository.Models))[0]]
+	return repository.Models[aliases[0]]
 }
 
 // teamNewUnlistedCatalog gives an unlisted repository the models and the
@@ -259,7 +256,7 @@ func teamNewUnlistedCatalog(repository board.TeamRepository, request board.TeamC
 	repository.Models, repository.HarnessModels = map[string]string{}, map[string]map[string]string{}
 	// The chosen launcher comes first, then the rest of the hub preference.
 	preference := []string{request.Launcher}
-	for _, launcher := range append(repository.LauncherPreference, launch.LauncherCommands) {
+	for _, launcher := range slices.Concat(repository.LauncherPreference, []string{launch.LauncherCommands}) {
 		if !slices.Contains(preference, launcher) {
 			preference = append(preference, launcher)
 		}
@@ -289,7 +286,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	if lead == "" && haveDefaults {
 		lead = defaults.Seats[0].Harness + ":" + defaults.Seats[0].Model
 	}
-	if model := cmp.Or(options.leadModel, teamNewLeadModel(repository)); lead == "" && model != "" {
+	if model := cmp.Or(options.leadModel, teamNewLeadModel(repository, options.unlisted)); lead == "" && model != "" {
 		lead = repository.Harness + ":" + model
 	}
 	if lead == "" {
@@ -355,7 +352,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	}
 	for i := range coderSeats {
 		if options.harness != "" {
-			if seat := coderSeats[i]; options.coderModel == "" && seat.Harness != options.harness && teamNewUnlisted(repository) {
+			if seat := coderSeats[i]; options.coderModel == "" && seat.Harness != options.harness && options.unlisted {
 				return board.TeamCreateRequest{}, exitcode.UsageError("--harness %s needs --coder-model: the coder model %s is for %s", options.harness, seat.Model, seat.Harness)
 			}
 			coderSeats[i].Harness = options.harness
@@ -377,10 +374,10 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 				break
 			}
 		}
-		if launcher == "" && teamNewUnlisted(repository) {
-			return board.TeamCreateRequest{}, exitcode.UsageError("repository %s has no managed launcher: run team new in the hub folder, where amq setup --launcher-preference saved one, or pass --launcher", repository.Name)
-		}
 		if launcher == "" {
+			if options.unlisted {
+				return board.TeamCreateRequest{}, exitcode.UsageError("repository %s has no managed launcher: run team new in the hub folder, where amq setup --launcher-preference saved one, or pass --launcher", repository.Name)
+			}
 			return board.TeamCreateRequest{}, exitcode.UsageError("repository %s has no managed launcher; pass --launcher", repository.Name)
 		}
 	}

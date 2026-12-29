@@ -244,7 +244,7 @@ func TestTeamNewRequestLeadWithoutSavedDefaults(t *testing.T) {
 	}
 	// Review finding on #3095: a path with no launcher named only --launcher;
 	// the hub folder setup is the other way out.
-	_, err = teamNewRequest(teamNewOptions{name: "demo", lead: "claude:claude-opus-5-5", coders: -1}, teamDefaults{}, false,
+	_, err = teamNewRequest(teamNewOptions{name: "demo", lead: "claude:claude-opus-5-5", coders: -1, unlisted: true}, teamDefaults{}, false,
 		board.TeamRepository{Name: "demo", Harness: "claude", LauncherPreference: []string{"commands"}})
 	if want := "repository demo has no managed launcher: run team new in the hub folder, where amq setup --launcher-preference saved one, or pass --launcher"; exitcode.GetExitCode(err) != 2 || err.Error() != want {
 		t.Fatalf("no managed launcher error = %v, want %q", err, want)
@@ -252,25 +252,47 @@ func TestTeamNewRequestLeadWithoutSavedDefaults(t *testing.T) {
 	// Post-merge audit of #2748: coder flags without saved coder defaults had
 	// no seat to configure and were silently discarded. The coder like the
 	// lead now takes them, and --coders 0 still refuses them.
-	// Review finding on #3095: on a repository with no model list, --harness
-	// alone kept the model of another harness, and nothing later checked it.
+	// Review finding on #3095: on a path that no team.roots entry names,
+	// --harness alone kept the model of another harness, and nothing later
+	// checked it.
 	for _, test := range []struct {
 		options teamNewOptions
 		coder   board.TeamCreateSeat
 		err     string
 	}{
-		{options: teamNewOptions{lead: "claude:claude-opus-5-5", coders: -1, harness: "pi"}, err: "--harness pi needs --coder-model: the coder model claude-opus-5-5 is for claude"},
-		{options: teamNewOptions{lead: "claude:claude-opus-5-5", coders: -1, coderModel: "model-coder"}, coder: board.TeamCreateSeat{Type: "coder", Harness: "claude", Model: "model-coder"}},
+		{options: teamNewOptions{lead: "claude:claude-opus-5-5", coders: -1, harness: "pi", unlisted: true}, err: "--harness pi needs --coder-model: the coder model claude-opus-5-5 is for claude"},
+		{options: teamNewOptions{lead: "claude:claude-opus-5-5", coders: -1, coderModel: "model-coder", unlisted: true}, coder: board.TeamCreateSeat{Type: "coder", Harness: "claude", Model: "model-coder"}},
 	} {
 		request, err := teamNewRequest(test.options, teamDefaults{}, false, board.TeamRepository{Name: "demo", LauncherPreference: []string{"tmux"}})
-		if test.err != "" && (exitcode.GetExitCode(err) != 2 || err.Error() != test.err) ||
-			test.err == "" && (err != nil || len(request.Seats) != 2 || request.Seats[1] != test.coder) {
+		if test.err != "" {
+			if exitcode.GetExitCode(err) != 2 || err.Error() != test.err {
+				t.Fatalf("coder override error = %v, want %q", err, test.err)
+			}
+		} else if err != nil || len(request.Seats) != 2 || request.Seats[1] != test.coder {
 			t.Fatalf("coder override request = %+v, err = %v", request, err)
 		}
 		test.options.coders = 0
 		if _, err := teamNewRequest(test.options, teamDefaults{}, false, board.TeamRepository{Name: "demo", LauncherPreference: []string{"tmux"}}); exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "at least one coder seat") {
 			t.Fatalf("coder override without coders error = %v", err)
 		}
+	}
+}
+
+// The launcher list of a path is a new list: the chosen launcher, then the
+// other launchers of the hub folder, then commands. Adding commands to the hub
+// list in place could write into spare room of a list that the caller holds.
+func TestTeamNewUnlistedCatalogKeepsTheHubList(t *testing.T) {
+	hub := append(make([]string, 0, 3), "rex", "tmux")
+	spare := hub[:3]
+	spare[2] = "ghostty"
+	repository := board.TeamRepository{Name: "alpha", Harness: "claude", LauncherPreference: hub}
+	request, err := teamNewRequest(teamNewOptions{name: "alpha", coders: -1, unlisted: true}, teamDefaults{}, false, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := teamNewUnlistedCatalog(repository, request)
+	if want := []string{"rex", "tmux", "commands"}; !slices.Equal(catalog.LauncherPreference, want) || spare[2] != "ghostty" {
+		t.Fatalf("launchers = %q, want %q; the hub list holds %q", catalog.LauncherPreference, want, spare)
 	}
 }
 
