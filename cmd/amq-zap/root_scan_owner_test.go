@@ -86,6 +86,8 @@ func TestSeatLeftoversStayOnHost(t *testing.T) {
 		".presence.json.tmp-1798050114432789000":                    nil,
 		".presence.json.tmp-1798050114432789000-96982-928cd35dbf13": nil,
 		".stop-hook-state.json.tmp.2871340967":                      nil,
+		".stop-owed-state.json":                                     []byte(`{"schema":1,"last_turn_end":"2026-12-28T10:00:00Z"}` + "\n"),
+		".stop-owed-state.json.tmp.2871340967":                      nil,
 		".wake.compact.json.tmp.2871340967":                         nil,
 		".wake.submit": encoded(t, map[string]any{
 			"host": map[string]any{"pid": 65639, "process_start": "1797951886.187274000", "boot_id": "b"},
