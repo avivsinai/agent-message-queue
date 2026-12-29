@@ -171,10 +171,9 @@ func runUpgrade(args []string, currentVersion string) error {
 		return err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-
-	client := &http.Client{Timeout: 30 * time.Second}
+	// No total limit: the client ends a request that goes silent.
+	ctx := context.Background()
+	client := update.NewDownloadClient()
 
 	latestTag, err := fetchLatestTagForUpgrade(ctx, client)
 	if err != nil {
