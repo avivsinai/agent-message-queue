@@ -126,7 +126,7 @@ func (s seatEnd) refusal() string {
 		return fmt.Sprintf("Seat %s is still starting here or in another container (its execution lock is held). No seats were changed. Run the same command again after that start ends.", s.handle)
 	}
 	if s.state == LeaseValid && !s.held {
-		return fmt.Sprintf("Seat %s still runs on this computer (%s). No seats were changed. Exit it, or choose close for the old layout, then run the same command again.", s.handle, s.reason)
+		return fmt.Sprintf("Seat %s still runs on this computer (%s). No seats were changed. Exit it, then run the same command again.", s.handle, s.reason)
 	}
 	if s.state == LeaseValid {
 		return fmt.Sprintf("Seat %s still runs in another container or host (%s). No seats were changed. AMQ can continue by itself after that seat ends.", s.handle, s.reason)

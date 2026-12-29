@@ -1410,6 +1410,9 @@ func prepareRebindActions(root *fsq.DeliveryRoot, binding *BindingRecord, planne
 	if team.live != nil || team.unproven != nil {
 		// Apply has no terminal with which to confirm this uncertainty.
 		allowed = []string{"abort"}
+	} else if team.local != nil {
+		// Apply refuses to leave a layout whose team still runs here.
+		allowed = []string{"close_old", "abort"}
 	}
 	resources := make([]string, 0, len(binding.Resources.Resources))
 	for _, resource := range binding.Resources.Resources {

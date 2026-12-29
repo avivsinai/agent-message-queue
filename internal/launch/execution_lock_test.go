@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -585,6 +586,12 @@ func TestForeignRebindHandlesAnUnprovenSeat(t *testing.T) {
 			}
 			if create || !confirmed || result.Reason != "seat_live_or_unverified" {
 				t.Fatalf("leave a live layout = create %v, confirmed %v, %+v; want a refusal", create, confirmed, result)
+			}
+			actions := prepareRebindActions(live.root, &old, planned, prepareBindingObservation{}, DetectResult{
+				HostIdentity: "host:test", InstanceIdentity: old.InstanceIdentity,
+			}, "new", old.Profile, "host:test")
+			if len(actions) != 1 || slices.Contains(actions[0].AllowedDecisions, "leave_old") {
+				t.Fatalf("Prepare for a live layout = %+v; want no leave_old", actions)
 			}
 		})
 	}
