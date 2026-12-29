@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 type launchFixtureAdapter struct {
@@ -248,6 +249,52 @@ func TestOutputLaunchResult(t *testing.T) {
 	}
 }
 
+// amq launch opened a new window, tab or tmux session without saying so
+// (issue #3093). The result line now names where a new layout opens. The
+// placement of each row is the one the backend resolves.
+func TestOutputLaunchResultSaysWhereANewLayoutOpens(t *testing.T) {
+	resolved := func(backend string, requested *launch.Placement) launch.PlacementPreview {
+		t.Helper()
+		preview, err := launch.ResolvePlacement(backend, requested)
+		if err != nil || !preview.Supported {
+			t.Fatalf("placement of %s = %+v, %v", backend, preview, err)
+		}
+		return preview
+	}
+	for _, tt := range []struct {
+		name      string
+		backend   string
+		outcome   launch.Outcome
+		placement launch.PlacementPreview
+		joined    bool
+		want      string
+	}{
+		{"ghostty", launch.LauncherGhostty, launch.OutcomeCreated, resolved(launch.LauncherGhostty, nil), false, "Session office: created via ghostty in a new window\n"},
+		{"rex", launch.LauncherRex, launch.OutcomeCreated, resolved(launch.LauncherRex, nil), false, "Session office: created via rex in a new tab\n"},
+		{"rex beside the launching pane", launch.LauncherRex, launch.OutcomeCreated, resolved(launch.LauncherRex, &launch.Placement{Target: launch.PlacementTargetCurrentWindow, Layout: launch.PlacementLayoutColumns, LauncherPane: "block:01234567-89ab-cdef-0123-456789abcdef"}), false, "Session office: created via rex in the current window\n"},
+		{"cmux", launch.LauncherCMux, launch.OutcomeCreated, resolved(launch.LauncherCMux, nil), false, "Session office: created via cmux in a new cmux workspace\n"},
+		{"tmux", launch.LauncherTMux, launch.OutcomeCreated, resolved(launch.LauncherTMux, nil), false, "Session office: created via tmux in a new tmux session\n"},
+		{"tmux new window", launch.LauncherTMux, launch.OutcomeCreated, resolved(launch.LauncherTMux, &launch.Placement{Target: launch.PlacementTargetNewWindow, Layout: launch.PlacementLayoutColumns}), false, "Session office: created via tmux in a new tmux window\n"},
+		{"tmux current window", launch.LauncherTMux, launch.OutcomeCreated, resolved(launch.LauncherTMux, &launch.Placement{Target: launch.PlacementTargetCurrentWindow, Layout: launch.PlacementLayoutColumns, LauncherPane: "%1"}), false, "Session office: created via tmux in the current window\n"},
+		// The commands launcher prints commands and opens nothing itself.
+		{"commands", launch.LauncherCommands, launch.OutcomeCommandsEmitted, resolved(launch.LauncherCommands, nil), false, "Session office: commands_emitted via commands\n"},
+		// A seat that joined an open layout opens in that layout.
+		{"seat joined an open layout", launch.LauncherGhostty, launch.OutcomeCreated, resolved(launch.LauncherGhostty, nil), true, "Session office: created via ghostty\n"},
+		{"layout already open", launch.LauncherGhostty, launch.OutcomeAttached, resolved(launch.LauncherGhostty, nil), false, "Session office: attached via ghostty\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result := launch.ReconcileResult{Session: "office", Backend: tt.backend, Outcome: tt.outcome, Placement: tt.placement, Joined: tt.joined}
+			stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, result, nil) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stdout != tt.want {
+				t.Fatalf("output = %q, want %q", stdout, tt.want)
+			}
+		})
+	}
+}
+
 func TestLaunchNonInteractiveUntrustedIsExit6AndNoRuntimeWrites(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
 	root := filepath.Join(project, defaultCoopRoot, "collab")
@@ -256,11 +303,80 @@ func TestLaunchNonInteractiveUntrustedIsExit6AndNoRuntimeWrites(t *testing.T) {
 		t.Fatalf("exit=%d err=%v output=%s", GetExitCode(err), err, stdout)
 	}
 	var result launch.ReconcileResult
-	if json.Unmarshal([]byte(stdout), &result) != nil || result.AggregateCode != ExitActionRequired || result.Reason != "untrusted_config_digest" || result.Remedy != "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply" {
+	if json.Unmarshal([]byte(stdout), &result) != nil || result.AggregateCode != ExitActionRequired || result.Reason != "untrusted_config_digest" || result.Remedy != "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal" {
 		t.Fatalf("result=%s", stdout)
 	}
 	if _, err := os.Stat(filepath.Join(root, "meta", "launch", "conversations", "claude.json")); !os.IsNotExist(err) {
 		t.Fatalf("untrusted launch wrote conversation state: %v", err)
+	}
+}
+
+// Only the owner answers the trust question of amq launch: an agent session
+// in a terminal gets exit 5 before the question and saves no trust.
+func TestLaunchTrustPromptRefusesAgentSession(t *testing.T) {
+	launchCLIFixture(t, "collab")
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	stateDir, err := launchStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotTreeDigest(t, stateDir)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
+	stdout, _, err := captureEnvOutput(t, func() error { return runLaunch(nil) })
+	if GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "owner-proof writes require an unpinned owner terminal outside an agent session") {
+		t.Fatalf("agent answer = exit %d, %v\n%s", GetExitCode(err), err, stdout)
+	}
+	if strings.Contains(stdout, "Trust this declaration") {
+		t.Fatalf("the trust question was asked:\n%s", stdout)
+	}
+	if snapshotTreeDigest(t, stateDir) != before {
+		t.Fatal("refused answer saved trust")
+	}
+}
+
+// Review finding on #3079: the refusal says that saving launch trust is what
+// it refused. It names the first agent-session marker that this shell sets,
+// never the marker's value, and says to open a new terminal.
+func TestLaunchTrustRefusalNamesTheAgentSessionMarker(t *testing.T) {
+	launchCLIFixture(t, "collab")
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	for _, marker := range sessionguard.AgentSessionMarkers() {
+		setOptionalEnv(t, marker, "", false)
+	}
+	// CODEX_THREAD_ID comes before AMQ_PI_SESSION_ID in the marker list.
+	t.Setenv(sessionguard.CodexThreadEnv, "thread-value")
+	t.Setenv(sessionguard.PiSessionEnv, "pi-value")
+	stdout, _, err := captureEnvOutput(t, func() error { return runLaunch(nil) })
+	want := "saving launch trust: owner-proof writes require an unpinned owner terminal outside an agent session: this shell sets CODEX_THREAD_ID, which marks an agent session; open a new terminal"
+	if GetExitCode(err) != ExitContextMismatch || err.Error() != want {
+		t.Fatalf("refusal = exit %d, %v; want %q\n%s", GetExitCode(err), err, want, stdout)
+	}
+}
+
+// A plain owner terminal that exports only AM_ROOT, at the session root or
+// at its base, still answers the trust question and saves trust.
+func TestLaunchTrustPromptAcceptsOwnerWithOnlyAMRoot(t *testing.T) {
+	for _, row := range []struct{ name, root string }{{name: "session root", root: "collab"}, {name: "base root"}} {
+		t.Run(row.name, func(t *testing.T) {
+			project, _ := launchCLIFixture(t, "collab")
+			t.Setenv(envRoot, filepath.Join(project, defaultCoopRoot, row.root))
+			launchIsTerminal = func() bool { return true }
+			launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+			stateDir, err := launchStateDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := snapshotTreeDigest(t, stateDir)
+			stdout, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"--session", "collab"}) })
+			if GetExitCode(err) == ExitContextMismatch || !strings.Contains(stdout, "Trust this declaration") {
+				t.Fatalf("owner answer = exit %d, %v\n%s", GetExitCode(err), err, stdout)
+			}
+			if snapshotTreeDigest(t, stateDir) == before {
+				t.Fatalf("owner answer saved no trust: %v\n%s", err, stdout)
+			}
+		})
 	}
 }
 

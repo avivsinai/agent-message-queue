@@ -13,8 +13,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
-	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -183,7 +181,7 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 	defer func() { _ = pinned.Close() }()
 	// Trust is the owner's decision, so the owner check precedes every other step.
 	if trustDigest != "" {
-		if err := ownerproof.GuardWrite(pinned.Base(), thread.HumanHandle); err != nil {
+		if err := guardLaunchTrustOwner(pinned.Base()); err != nil {
 			return launch.SeatReplaceResult{}, err
 		}
 	}
@@ -319,9 +317,14 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 		},
 		GateWarningOutput: os.Stderr,
 	}
+	var ownerErr error
 	if !dry && !jsonMode && launchIsTerminal() {
 		reader := launchInput()
 		req.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
+			// Only the owner answers the trust question.
+			if ownerErr = guardLaunchTrustOwner(pinned.Base()); ownerErr != nil {
+				return false, ownerErr
+			}
 			text, err := launch.SeatReplaceTrustText(req, plan, digest)
 			if err != nil {
 				return false, err
@@ -341,7 +344,8 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 	if trustDigest != "" {
 		req.ConfirmTrust = func(_ launch.Plan, digest string) (bool, error) { return digest == trustDigest, nil }
 	}
-	return replace(req), nil
+	result := replace(req)
+	return result, ownerErr
 }
 
 func runLaunchSeatRemove(args []string) error {

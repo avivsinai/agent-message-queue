@@ -168,7 +168,7 @@ func runSetup(args []string) (returnErr error) {
 	externalFlag := fs.String("external", "", "Comma-separated mailbox handles that launch never opens")
 	agentsFlag := fs.String("agents", "", "Comma-separated agents: an adapter (claude) or handle=adapter (reviewer=claude)")
 	fleetFlag := fs.String("fleet", "", "Fleet file, in the format of .amq/launch.json, to check, preview, and write as this project's declaration")
-	coordinatorFlag := fs.String("coordinator", "", "Harness of the one coordinator seat: --agents coordinator=<harness> --default-session office, with the role coordinator")
+	coordinatorFlag := fs.String("coordinator", "", "Harness of the one coordinator seat: --agents coordinator=<harness> --default-session office, with the role coordinator. Run it in a new, empty hub folder that holds no product code")
 	modelFlag := fs.String("model", "", "Full model id for the --coordinator role file")
 	sessionFlag := fs.String("default-session", "", "Default session name")
 	launchersFlag := fs.String("launcher-preference", "", "Comma-separated launcher preference")

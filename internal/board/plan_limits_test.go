@@ -351,7 +351,7 @@ func TestCodexReachedLimitTakesTheResetOfItsUsedUpWindows(t *testing.T) {
 			got := reachedLimit(WithPlanLimits(testLabelKey, rep, facts.Result{
 				Windows: []facts.Fact[facts.Window]{window(facts.Window5h, 300, 100, fiveHour), window(facts.WindowWeekly, 10080, tc.weeklyUsed, weekly)},
 				Buckets: []facts.Fact[facts.Bucket]{{Account: acct, Evidence: ev, Value: facts.Bucket{LimitID: "codex", Reached: facts.Some(tc.reached)}}},
-			}, now).Accounts[0].Limits)
+			}, now).Accounts[0].Limits, now)
 			if got == nil {
 				t.Fatal("no reached limit")
 			}
