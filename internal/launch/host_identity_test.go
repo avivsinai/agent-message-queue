@@ -111,4 +111,21 @@ func TestRexForeignMachineBindingRefuses(t *testing.T) {
 	if strings.Contains(got.Evidence, `"machine-a" differs from current host identity "machine-a"`) {
 		t.Fatalf("refusal reports identical identities: %q", got.Evidence)
 	}
+	// agent-message-queue-cxgm.4: the refusal had no remedy.
+	const command = "amq launch --session collab --launcher rex --rebind --resume-only"
+	if !strings.Contains(got.Remedy, "belongs to another host") || !strings.Contains(got.Remedy, "only when the team no longer runs there") || !strings.HasSuffix(got.Remedy, command) {
+		t.Fatalf("remedy = %q, want the other host, the condition and %q", got.Remedy, command)
+	}
+	preview := f.request
+	preview.DryRun = true
+	if dry, err := Reconcile(preview); err != nil || dry.Reason != "foreign_binding" || dry.Remedy != got.Remedy {
+		t.Fatalf("dry run = %s, remedy %q, err %v", dry.Reason, dry.Remedy, err)
+	}
+	// With --rebind and no terminal, the same command refuses again.
+	f.request.Rebind = true
+	got, err = Reconcile(f.request)
+	if err != nil || got.AggregateCode != 6 || got.Reason != "foreign_binding" ||
+		!strings.Contains(got.Remedy, "needs a terminal") || strings.Contains(got.Remedy, "amq launch") {
+		t.Fatalf("rebind without a terminal = %d/%s, remedy %q, err %v", got.AggregateCode, got.Reason, got.Remedy, err)
+	}
 }

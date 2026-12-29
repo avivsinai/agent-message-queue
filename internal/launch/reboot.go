@@ -46,8 +46,10 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	if host == "" {
 		return refuse("host_unverified")
 	}
-	if compareHostIdentity(b.HostIdentity, currentHostIdentity(host)) != identityMatch {
-		return RebootState{Status: "skipped", Reason: "foreign_host"}
+	if here := currentHostIdentity(host); compareHostIdentity(b.HostIdentity, here) != identityMatch {
+		// The launcher is not probed: session list comes here for every session.
+		return RebootState{Status: "skipped", Reason: "foreign_host", Remedy: foreignBindingRemedy(filepath.Base(root.Base()), b, here, "", b.Backend, false) +
+			" (if " + b.Backend + " does not run on this host, name a --launcher that does)"}
 	}
 	if b.BootID == "" {
 		return refuse("binding_boot_id_missing")

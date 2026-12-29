@@ -168,6 +168,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 	requestForeign := request.HostIdentity != "" && compareHostIdentity(request.HostIdentity, currentHost) != identityMatch
 	if bindingForeign || requestForeign {
 		refuse("foreign_binding")
+		result.Remedy = foreignBindingRemedy(request.Session, binding, boundDetect.hostIdentityOr(request.HostIdentity), boundDetect.InstanceIdentity, selected, false)
 		return
 	}
 	if !boundDetect.Available {
