@@ -99,7 +99,7 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 	for _, tc := range []struct{ view, start, end, fields string }{
 		{"inbox", "\n== Inbox ==", "\n== Next ==", "inbox"},
 		{"home", "\n== Home ==", "\n== Flow ==", "home"},
-		{"flow", "\n== Flow ==", "\n== Floor ==", "flow cards"},
+		{"flow", "\n== Flow ==", "\n== Floor ==", "flow cards active_work"},
 		{"floor", "\n== Floor ==", "\n== Work (", "stations dormant_mailboxes"},
 		{"cost", "usage: fleet ", "\n== Inbox ==", "usage"},
 		{"requests", "\n== Requests (", "\n== Roster ==", "requests"},
