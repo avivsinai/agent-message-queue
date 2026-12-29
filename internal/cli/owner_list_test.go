@@ -227,6 +227,7 @@ func TestOwnerListTextView(t *testing.T) {
 func TestOwnerListNamesSessionsItDoesNotRead(t *testing.T) {
 	for _, c := range []struct{ name, folder string }{
 		{"legacy name", "Solo.A"}, {"agents is a link", "linked"}, {"agents is a file", "flat"},
+		{"session folder is a link", "mirror"}, {"name not valid", "team+a"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clearSendMailboxTestEnv(t)
@@ -251,6 +252,19 @@ func TestOwnerListNamesSessionsItDoesNotRead(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(filepath.Join(session, "agents"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "mirror":
+				if runtime.GOOS == "windows" {
+					t.Skip("a symbolic link needs extra rights on Windows")
+				}
+				target := filepath.Join(t.TempDir(), "mirror")
+				ensureSendSessionAgent(t, target, "builder")
+				if err := os.Symlink(target, session); err != nil {
+					t.Fatal(err)
+				}
+			case "team+a":
+				if err := os.MkdirAll(filepath.Join(session, "agents", "builder"), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}

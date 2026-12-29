@@ -120,23 +120,29 @@ func runOwnerList(args []string) error {
 }
 
 // unreadSessionFolders lists each folder under base, other than the base's
-// own state folders, that may be a session the session list leaves out: one
-// whose agents folder cannot be opened, is a link or is not a folder, and one
-// with a legacy name. Each is a root not read.
+// own state folders, that may be a session the session list leaves out: a
+// link, one whose agents folder cannot be opened, is a link or is not a
+// folder, and one with a legacy name or a name that is not valid. Each is a
+// root not read.
 func unreadSessionFolders(base string) []thread.Skipped {
 	unread := []thread.Skipped{}
 	children, _ := os.ReadDir(base)
 	for _, child := range children {
-		if !child.IsDir() || baseOwnsDirName(child.Name()) {
+		link := child.Type()&os.ModeSymlink != 0
+		if !child.IsDir() && !link || baseOwnsDirName(child.Name()) {
 			continue
 		}
 		path := filepath.Join(base, child.Name())
-		item, _, _ := classifySessionChild(base, child.Name())
+		item, skip, _ := classifySessionChild(base, child.Name())
 		agents, err := os.Lstat(filepath.Join(path, "agents"))
 		why := ""
 		switch {
+		case link:
+			why = "the session folder is a link"
 		case err != nil && !errors.Is(err, os.ErrNotExist):
 			why = err.Error()
+		case skip.Reason == "non_canonical_name":
+			why = "a session with a name that is not valid is not read"
 		case item.Kind == sessionKindLegacy:
 			why = "a session with a legacy name is not read"
 		case err == nil && !agents.IsDir():
