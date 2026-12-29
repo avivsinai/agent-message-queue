@@ -271,12 +271,19 @@ func TestServeHoldsLocalhostIPv6Port(t *testing.T) {
 	_ = v6.Close()
 
 	// Review finding: `passkey add --address` named a port that serve refuses.
-	free := freeServePort()
-	squat, err = net.Listen("tcp6", net.JoinHostPort("::1", strconv.Itoa(free)))
+	// Another program can take the port first, so ask again then.
+	var free int
+	var held net.Listener
+	for range 20 {
+		free = freeServePort()
+		if held, err = net.Listen("tcp6", net.JoinHostPort("::1", strconv.Itoa(free))); err == nil {
+			break
+		}
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = squat.Close() }()
+	defer func() { _ = held.Close() }()
 	if got := freeServePort(); got == free {
 		t.Fatalf("port %d is held on [::1], but freeServePort names it", got)
 	}
