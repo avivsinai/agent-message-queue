@@ -823,6 +823,8 @@ board does not hide a request there. `amq owner watch --json` prints the same
 list, then one line for each request that opens, changes or closes. It
 watches the owner's new and sent mail, so an answer from the phone, which is
 written only to the requester's inbox, shows at its next recheck (5 min).
+[Outside channels](../../docs/owner-channels.md) shows two small programs
+that read it: a menu-bar count and a push notice.
 `amq owner answer <id> <option>` answers a listed question by option number or
 label, as on the phone, through `amq reply --me user`.
 

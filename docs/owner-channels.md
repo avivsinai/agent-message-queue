@@ -1,0 +1,96 @@
+# Outside channels for owner requests
+
+`amq owner watch --json` prints the requests that wait on the owner, then one
+line for each change. An outside channel is a small program of your own that
+reads these lines and tells the owner somewhere else: a menu bar, a push
+service or a chat app. AMQ never starts a channel and never calls it.
+
+## What a channel does
+
+- **It shows the count.** By default a channel sends only the count and where
+  to answer, for example "3 wait on you. Answer on the board, the phone or the
+  terminal."
+- **It sends a subject only when the owner turns that on in the channel.**
+  The lines carry each request's subject, and a subject can name a customer,
+  code or a person. A channel that stays on the owner's machine, such as a
+  menu bar, can show it.
+- **It never answers.** An agent takes an owner answer as the owner's
+  decision. A message from a push service or a chat bot can come from anyone
+  who holds its token. So the owner answers on the board, the phone or the
+  owner's terminal, where AMQ checks that the answer comes from the owner.
+- **It only reads.** `amq owner list` and `amq owner watch` write nothing.
+
+## The lines
+
+The first line is the snapshot: what `amq owner list --json` prints, with
+`"event":"snapshot"` added. Each later line is `opened`, `changed`, `closed` or
+`heartbeat`, with the counts after it. Example lines, with made-up values:
+
+```json
+{"event":"snapshot","schema":"amq/owner-requests/v1","coverage":{"roots":1,"read":1,"complete":true,"max_age_seconds":1209600,"skipped":[],"unresolved_lineage":[],"ambiguous":[]},"open":0,"blocking":0,"older":0,"requests":[]}
+{"event":"opened","open":1,"blocking":1,"complete":true,"request":{"root_id":"v1:darwin:100000e:27732859","id":"2026-12-29T22-32-48.063Z_pid53047_de7d2ba7","kind":"question","from":{"project":"","session":"","handle":"builder"},"subject":"Keep the old retry table?","since":"2026-12-29T22:32:48.063358Z","blocking":true,"options":[{"label":"Keep it"},{"label":"Drop it"}],"recommended":"Keep it","older":false}}
+{"event":"closed","open":0,"blocking":0,"complete":true,"root_id":"v1:darwin:100000e:27732859","id":"2026-12-29T22-32-48.063Z_pid53047_de7d2ba7"}
+{"event":"heartbeat","open":0,"blocking":0,"complete":true,"at":"2026-12-29T22:33:50.053289083Z"}
+```
+
+- `open` is the number of requests that wait. `blocking` counts those that
+  block work. An older request counts in `open`, not in `blocking`.
+- The snapshot gives coverage in `coverage.complete`, each later line in
+  `complete`. When it is `false`, a root or a file was not read, so the count
+  can miss a request or still hold one that closed. A channel says so.
+- Most changes show within about 10 seconds (`--interval`). An answer from
+  the phone is written only to the requester's inbox, so its request closes at
+  the next recheck, within 5 minutes (`--recheck`).
+- A heartbeat comes every minute (`--heartbeat`), so a channel can tell a
+  quiet stream from a stopped one.
+- The watch keeps no state. A restart prints a new snapshot, so a channel that
+  must not repeat a notice keeps its own record of what it sent.
+- The watch stops when its output closes.
+
+## Example: a menu-bar count
+
+A menu-bar host such as SwiftBar runs a script on a schedule and shows the
+first line it prints. The `1m` in the file name means every minute. This
+script reads the JSON of one project with `amq owner list --json`, the same
+JSON as the snapshot line:
+
+```sh
+#!/bin/sh
+# amq-owner.1m.sh: how many requests wait on the owner in one project.
+cd "$HOME/work/project" || exit 0
+json=$(amq owner list --json) || { echo "AMQ !"; exit 0; }
+printf '%s\n' "$json" | jq -r '
+  (if .open == 0 then "AMQ" else "AMQ \(.open)" end)
+  + (if .blocking > 0 then " (\(.blocking) blocking)" else "" end)
+  + (if .coverage.complete then "" else " · incomplete" end),
+  "---",
+  "Answer on the board, the phone or the terminal",
+  "Refresh | refresh=true"'
+```
+
+The host reads `|` as the start of its options and a line break as a new
+item. If you add subjects to the menu, replace both in each subject first. If
+the host does not find `amq` or `jq`, give their full paths.
+
+## Example: a push notice
+
+This made-up notifier reads the watch and sends one push notice each time the
+count goes up. It sends only the count. The address is not a real service.
+
+```sh
+#!/bin/sh
+cd "$HOME/work/project" || exit 1
+last=0
+amq owner watch --json | while IFS= read -r line; do
+  n=$(printf '%s\n' "$line" | jq -r '.open')
+  if [ "$n" -gt "$last" ]; then
+    curl -fsS -d "AMQ: $n wait on you. Answer on the board, the phone or the terminal." \
+      https://push.example.invalid/owner
+  fi
+  last=$n
+done
+```
+
+At its start `last` is 0, so a restart sends one notice when requests already
+wait. Keep `last` in a file to avoid that. A chat app looks the same, with its
+own send call.
