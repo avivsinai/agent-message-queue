@@ -207,6 +207,14 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 			if err != nil {
 				return err
 			}
+			if !r.ForceWIP && (r.WIPPerSeat > 0 || r.WIPBoard > 0) {
+				wipFS, closeWIPFS, err := openDispatchWIPLockRoot(auth)
+				if err != nil {
+					return err
+				}
+				defer closeWIPFS()
+				svc.WIPLockFS = wipFS
+			}
 		}
 		if action == "land" {
 			pin, err := loadSessionPin()
@@ -262,6 +270,25 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 		}
 		return writeStdout("%s: assigned to %s (request %s, tracker %s)\n", sanitizeForTTY(r.Item), res.Assignee, res.Opener, res.Tracker)
 	})
+}
+
+// openDispatchWIPLockRoot resolves and opens the validated shared queue base
+// root for cross-session WIP admission locking. When deliveryRoot is already
+// the base root or standalone, it reuses auth.deliveryFS.
+func openDispatchWIPLockRoot(auth outgoingMessage) (*fsq.DeliveryRoot, func(), error) {
+	pin, err := loadSessionPin()
+	if err != nil {
+		return nil, nil, err
+	}
+	base, id := localMailboxConfigAuthority(auth.deliveryRoot, pin, false)
+	if base == "" || base == auth.deliveryFS.Base() {
+		return auth.deliveryFS, func() {}, nil
+	}
+	baseFS, err := openConfigAuthority(base, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	return baseFS, func() { _ = baseFS.Close() }, nil
 }
 
 // A managed queue can be pinned while the seat changes directory. Bind the

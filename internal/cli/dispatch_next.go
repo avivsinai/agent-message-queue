@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func dispatchNext(args []string, run func([]string) ([]byte, error)) error {
@@ -53,12 +54,21 @@ func dispatchNext(args []string, run func([]string) ([]byte, error)) error {
 		}
 		// Check the lead's registration before making a tracker claim.
 		return runAdmittedSendStep(append(append([]string{}, step...), "--to", lead), nil, &auth, func(_ outgoingMessage) error {
+			var wipFS *fsq.DeliveryRoot
+			if wipPerSeat > 0 || wipBoard > 0 {
+				var closeWIPFS func()
+				wipFS, closeWIPFS, err = openDispatchWIPLockRoot(auth)
+				if err != nil {
+					return err
+				}
+				defer closeWIPFS()
+			}
 			r := dispatch.Request{Action: "next", Actor: actor, To: actor, PullLead: lead, WIPPerSeat: wipPerSeat, WIPBoard: wipBoard, Root: threadOpenScanRoot(absPath(auth.deliveryRoot))}
 			beads := dispatch.Beads{Run: run, Required: true}
 			send := func(threadID string, m dispatch.Message) (string, error) {
 				return sendDispatchMessage(auth, step, 0, 0, threadID, m)
 			}
-			res, err := dispatch.Next(r, auth.deliveryFS, beads, send)
+			res, err := dispatch.Next(r, auth.deliveryFS, wipFS, beads, send)
 			if common.JSON {
 				return errors.Join(err, writeJSON(os.Stdout, res))
 			}

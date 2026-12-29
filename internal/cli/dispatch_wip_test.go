@@ -497,3 +497,117 @@ func TestDispatchNextPreservesLegacyEpicHoldWhenWIPDisabled(t *testing.T) {
 		t.Fatalf("assign with existing epic failed: %+v, card=%+v", res, board.cards[1])
 	}
 }
+
+// Regression (PR #3134 review): sibling sessions sharing one queue base and
+// .amqrc must serialize WIP admission on the shared base root's wip.lock
+// (including session vs direct base), while disabled wip_limit must not create
+// a base wip.lock.
+func TestDispatchConcurrentWIPLockAcrossSiblingSessionsAndBase(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		action   string
+		useBaseB bool
+	}{
+		{"sibling sessions assign+assign", "assign", false},
+		{"sibling sessions next+next", "next", false},
+		{"session vs direct base assign+assign", "assign", true},
+		{"session vs direct base next+next", "next", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			parent := t.TempDir()
+			t.Chdir(parent)
+			baseRoot := filepath.Join(parent, ".agent-mail")
+			s1 := sessionRoot(t, parent, "session1", "lead", "alice", "bob")
+			s2 := sessionRoot(t, parent, "session2", "lead", "alice", "bob")
+			configureSendTestRoot(t, baseRoot, "lead", "alice", "bob")
+			if err := os.WriteFile(filepath.Join(parent, ".amqrc"), []byte(`{"root":".agent-mail","dispatch":{"lead":"lead","wip_limit":{"board":1}}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			roots := [2]string{s1, s2}
+			if tc.useBaseB {
+				roots[1] = baseRoot
+			}
+			board := &wipTestBoard{cards: []dispatch.Card{
+				{ID: "work-1", Title: "One", Description: "One.", Status: "open", Labels: []string{"fleet"}},
+				{ID: "work-2", Title: "Two", Description: "Two.", Status: "open", Labels: []string{"fleet"}},
+			}}
+			var mu sync.Mutex
+			scans := 0
+			commits := 0
+			both := make(chan struct{})
+			tool := func(argv []string) ([]byte, error) {
+				mu.Lock()
+				out, err := board.run(argv)
+				if err == nil && len(argv) > 1 && argv[1] == "update" {
+					commits++
+				}
+				scan := slices.Contains(argv, "list") && slices.Contains(argv, "--status") && !slices.Contains(argv, "--assignee")
+				if scan {
+					scans++
+					if scans == 2 {
+						close(both)
+					}
+				}
+				mu.Unlock()
+				if scan {
+					select {
+					case <-both:
+					case <-time.After(250 * time.Millisecond):
+					}
+				}
+				return out, err
+			}
+			errs := make(chan error, 2)
+			for i, seat := range []string{"alice", "bob"} {
+				root := roots[i]
+				args := []string{"assign", []string{"work-1", "work-2"}[i], "--tracker", "beads", "--root", root, "--me", "lead", "--to", seat}
+				if tc.action == "next" {
+					args = []string{"next", "--root", root, "--me", seat}
+				}
+				go func() {
+					errs <- dispatchWithTools(args, tool, syncSharedPR)
+				}()
+			}
+			e1, e2 := <-errs, <-errs
+			succeeded, actionRequired := 0, 0
+			for _, err := range []error{e1, e2} {
+				if err == nil {
+					succeeded++
+				} else if GetExitCode(err) == ExitActionRequired {
+					actionRequired++
+				}
+			}
+			if succeeded != 1 || actionRequired != 1 || commits != 1 {
+				t.Fatalf("%s: succeeded=%d actionRequired=%d commits=%d errs=(%v, %v) cards=%+v", tc.name, succeeded, actionRequired, commits, e1, e2, board.cards)
+			}
+			if _, err := os.Stat(filepath.Join(baseRoot, "extensions", "dispatch", "wip.lock")); err != nil {
+				t.Fatalf("%s: expected shared base wip.lock: %v", tc.name, err)
+			}
+			for _, sess := range []string{s1, s2} {
+				if _, err := os.Stat(filepath.Join(sess, "extensions", "dispatch", "wip.lock")); !os.IsNotExist(err) {
+					t.Fatalf("%s: unexpected session-local wip.lock in %s: %v", tc.name, sess, err)
+				}
+			}
+		})
+	}
+
+	t.Run("disabled wip_limit creates no base wip.lock", func(t *testing.T) {
+		clearSendMailboxTestEnv(t)
+		parent := t.TempDir()
+		t.Chdir(parent)
+		baseRoot := filepath.Join(parent, ".agent-mail")
+		s1 := sessionRoot(t, parent, "session1", "lead", "alice")
+		configureSendTestRoot(t, baseRoot, "lead", "alice")
+		if err := os.WriteFile(filepath.Join(parent, ".amqrc"), []byte(`{"root":".agent-mail","dispatch":{"lead":"lead"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		board := &wipTestBoard{cards: []dispatch.Card{
+			{ID: "work-1", Title: "One", Description: "One.", Status: "open", Labels: []string{"fleet"}},
+		}}
+		dispatchResult(t, s1, board.run, "assign", "work-1", "--me", "lead", "--to", "alice", "--tracker", "beads")
+		if _, err := os.Stat(filepath.Join(baseRoot, "extensions", "dispatch", "wip.lock")); !os.IsNotExist(err) {
+			t.Fatalf("disabled wip_limit created base wip.lock: %v", err)
+		}
+	})
+}

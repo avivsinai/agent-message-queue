@@ -79,6 +79,7 @@ type Services struct {
 	claimPull    func() (bool, error)
 	resumePull   bool
 	wipLocked    bool
+	WIPLockFS    *fsq.DeliveryRoot
 	CheckLanding func(DispatchPR) error
 	Merge        func(DispatchPR) error
 	Sync         func(DispatchPR) error
@@ -190,19 +191,29 @@ func ValidateAssignmentTarget(r Request) error {
 	return exitcode.UsageError("%s", refusal)
 }
 
-// withWIPLock acquires the shared WIP admission lock before any per-puller or
-// per-item lock whenever WIP limits are active. Lock order is always
-// wip.lock -> pull/<actor>.lock -> <item>.lock.
-func withWIPLock(fs *fsq.DeliveryRoot, acquire bool, fn func() error) error {
+// withWIPLock acquires the shared WIP admission lock on the queue base root
+// (or session root when wipFS is nil) before any per-puller or per-item lock
+// whenever WIP limits are active. Lock order is always
+// base/extensions/dispatch/wip.lock -> session/extensions/dispatch/pull/<actor>.lock -> session/extensions/dispatch/<item>.lock.
+func withWIPLock(fs, wipFS *fsq.DeliveryRoot, acquire bool, fn func() error) error {
 	if !acquire {
 		return fn()
 	}
-	f, err := fs.OpenLockFile(filepath.Join("extensions", "dispatch"), "wip.lock", 0600)
+	lockFS := wipFS
+	if lockFS == nil {
+		lockFS = fs
+	}
+	f, err := lockFS.OpenLockFile(filepath.Join("extensions", "dispatch"), "wip.lock", 0600)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	return fsq.WithExclusiveFileLock(f, fn)
+	return fsq.WithExclusiveFileLock(f, func() error {
+		if err := lockFS.VerifyBase(); err != nil {
+			return err
+		}
+		return fn()
+	})
 }
 
 func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
@@ -213,7 +224,7 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 	}
 	key := strings.TrimPrefix(result.Thread, "work/")
 	needsWIPLock := !svc.wipLocked && !r.ForceWIP && (r.Action == "assign" || r.Action == "move") && (r.WIPPerSeat > 0 || r.WIPBoard > 0)
-	err := withWIPLock(fs, needsWIPLock, func() error {
+	err := withWIPLock(fs, svc.WIPLockFS, needsWIPLock, func() error {
 		f, err := fs.OpenLockFile(filepath.Join("extensions", "dispatch"), key+".lock", 0600)
 		if err != nil {
 			return err

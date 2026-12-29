@@ -966,7 +966,7 @@ Options:
 
 ```text
 $ amq dispatch --help
-amq dispatch - Manage assignments in one local queue. The current project supplies Beads and GitHub evidence.
+amq dispatch - Manage assignments in one local queue. The current project supplies Beads and GitHub evidence. Optional .amqrc dispatch.wip_limit.{per_seat,board} caps are enforced on assign, move, and next (override on assign/move with --force-wip).
 
 Subcommands:
   next    Claim the next ready fleet item for an idle seat

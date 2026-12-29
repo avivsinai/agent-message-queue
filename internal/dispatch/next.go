@@ -26,10 +26,10 @@ type pendingPull struct {
 	Lead string `json:"lead"`
 }
 
-func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Message) (string, error)) (Result, error) {
+func Next(r Request, fs, wipFS *fsq.DeliveryRoot, beads Beads, send func(string, Message) (string, error)) (Result, error) {
 	needsWIPLock := r.WIPPerSeat > 0 || r.WIPBoard > 0
 	var result Result
-	err := withWIPLock(fs, needsWIPLock, func() error {
+	err := withWIPLock(fs, wipFS, needsWIPLock, func() error {
 		dir := filepath.Join("extensions", "dispatch", "pull")
 		lock, err := fs.OpenLockFile(dir, r.Actor+".lock", 0600)
 		if err != nil {
