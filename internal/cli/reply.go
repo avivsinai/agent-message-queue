@@ -61,6 +61,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		"To follow up on a sent cross-session message, use amq send --session instead.",
 		"Direct replies to owner questions accept repeatable --picture paths below the current directory: PNG or JPEG, 4 MiB each, 6 pictures and 24 MiB total. Decoded size is capped at 32 MiB (about 8 MP for 8-bit color, 4 MP for 16-bit color; gray and palette pictures allow more). A 12 MP color photo or a 5K screenshot is refused. Windows refuses with code=platform.",
 		"Owner replies require an unpinned owner terminal outside an agent session, including replies that use an exact option label.",
+		"An owner answer records context.owner_proof: the surface and what it checked. An agent cannot set this field.",
 		"",
 		"--id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID",
 		"matches more than one stored message, the command fails with a general error (exit 1) naming both",
@@ -150,6 +151,9 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		return UsageError("context.review_verdict can only be set with amq reply --verdict")
 	}
 	if err := validateOrdinaryMessageContext(context); err != nil {
+		return err
+	}
+	if err := validateOwnerProofContext(context, me); err != nil {
 		return err
 	}
 	if err := applyDecisionRecord(context, &kind, &priority, notifyFlag, *followUpFlag, *newsWithinFlag); err != nil {
@@ -489,6 +493,10 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	}
 	if err := validateOwnerQuestionGuidance(policyFS, kind, []string{recipient}, context); err != nil {
 		return err
+	}
+
+	if me == thread.HumanHandle && thread.OwnerCloses(originalMsg.Header.Kind, kind, labels) {
+		context = stampTerminalProof(context)
 	}
 
 	sourceSession := ""
