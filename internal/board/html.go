@@ -176,7 +176,15 @@ func passkeyText(m Model) string {
 	if m.Passkey == nil {
 		return ""
 	}
-	switch m.Passkey.State {
+	text := passkeyStateText(m.Passkey.State)
+	if proxy := passkeyStateText(m.Passkey.Proxy); text != "" && proxy != "" && proxy != text {
+		return text + " on localhost. " + proxy + " on the private address"
+	}
+	return text
+}
+
+func passkeyStateText(state string) string {
+	switch state {
 	case "ready":
 		return "Passkey ready"
 	case "unregistered":

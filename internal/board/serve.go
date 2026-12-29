@@ -61,6 +61,10 @@ func (v liveView) copy() liveView {
 
 type Live struct {
 	WriteToken string
+	// PasskeyCeremony serves the one-time registration path of a waiting
+	// `passkey add` on the ProxyOrigin host, where a phone has no board token
+	// yet. It reports whether it answered the request.
+	PasskeyCeremony func(http.ResponseWriter, *http.Request) bool
 	// ProxyOrigin is the one extra origin, from ParseProxyOrigin, that a
 	// local HTTPS reverse proxy serves the page on. Empty allows none.
 	ProxyOrigin  string
@@ -480,8 +484,8 @@ const bareRootHelp = `<!doctype html>
 // retained source of a current owner-audit question), and POST /<token>/actions. A
 // path without the exact token is 404. A Host other than host or the same-port
 // localhost/127.0.0.1 alias is refused against DNS rebinding, except the exact
-// ProxyOrigin host. That host gets no loopback proof and no signed answers. An
-// authenticated
+// ProxyOrigin host. That host gets no loopback proof, and PasskeyCeremony sees
+// its requests before the token check. An authenticated
 // action rechecks its published authority. Owner messages use literal stdin
 // to checked base or team handles. Model changes also require an exact declared
 // team and append their model history through the team package.
@@ -502,6 +506,9 @@ func (l *Live) Handler(token, host string) http.Handler {
 			ServeLoopbackProof(w, r, token)
 			return
 		}
+		if proxied && l.PasskeyCeremony != nil && l.PasskeyCeremony(w, r) {
+			return
+		}
 		if r.URL.Path == "/" && r.Method == http.MethodGet {
 			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 			h.Set("Content-Type", "text/html; charset=utf-8")
@@ -513,16 +520,16 @@ func (l *Live) Handler(token, host string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if proxied && strings.HasPrefix(rest, "signoff/") {
-			writeSignoffError(w, http.StatusForbidden, SignoffProxyReason)
-			return
+		signoffOrigin := "http://" + host
+		if proxied {
+			signoffOrigin = l.ProxyOrigin
 		}
 		if rest == "signoff/challenge" && r.URL.EscapedPath() == "/"+token+"/signoff/challenge" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.DialogSignoff != nil) {
-			l.handleSignoffChallenge(w, r, host)
+			l.handleSignoffChallenge(w, r, signoffOrigin)
 			return
 		}
 		if rest == "signoff/answer" && r.URL.EscapedPath() == "/"+token+"/signoff/answer" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.DialogSignoff != nil) {
-			l.handleSignoffAnswer(w, r, host)
+			l.handleSignoffAnswer(w, r, signoffOrigin)
 			return
 		}
 		if rest == "actions" && r.URL.EscapedPath() == "/"+token+"/actions" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.Gate != nil || l.Dialog != nil) {

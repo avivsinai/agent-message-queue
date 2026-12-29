@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -231,8 +230,10 @@ type signoffState struct {
 // reads the keys again, so a new key works and a removed key stops at once.
 func (l *Live) SetSignoffKeys(read SignoffKeys) { l.signoff.keys = read }
 
-// signoffKeys returns the keys that can sign on host, or one next step.
-func (l *Live) signoffKeys(host string) ([]passkey.Registered, string) {
+// signoffKeys returns the keys that can sign on the page origin, or one next
+// step.
+func (l *Live) signoffKeys(origin string) ([]passkey.Registered, string) {
+	host := signoffHost(origin)
 	if l.signoff.keys == nil {
 		return nil, "passkey unavailable; update the board"
 	}
@@ -244,14 +245,18 @@ func (l *Live) signoffKeys(host string) ([]passkey.Registered, string) {
 		return nil, "the passkey file could not be read; run `amq-board passkey status` in your terminal"
 	}
 	if len(keys) == 0 {
-		return nil, "no passkey is registered for " + host + "; run `amq-board passkey add` in your terminal, then answer again"
+		add := "amq-board passkey add"
+		if l.ProxyOrigin != "" && origin == l.ProxyOrigin {
+			add += " --address " + origin
+		}
+		return nil, "no passkey is registered for " + host + "; run `" + add + "` in your terminal, then answer again"
 	}
 	return keys, ""
 }
 
 // signoffKey returns the registered key that the browser chose.
-func (l *Live) signoffKey(host, credentialID string) (passkey.Registered, string) {
-	keys, refused := l.signoffKeys(host)
+func (l *Live) signoffKey(origin, credentialID string) (passkey.Registered, string) {
+	keys, refused := l.signoffKeys(origin)
 	if refused != "" {
 		return passkey.Registered{}, refused
 	}
@@ -260,16 +265,17 @@ func (l *Live) signoffKey(host, credentialID string) (passkey.Registered, string
 			return key, ""
 		}
 	}
-	return passkey.Registered{}, "this passkey is not registered for " + host + "; run `amq-board passkey list` in your terminal"
+	return passkey.Registered{}, "this passkey is not registered for " + signoffHost(origin) + "; run `amq-board passkey list` in your terminal"
 }
 
-// signoffHost is the relying party of a page: its host name without the port.
-func signoffHost(host string) string {
-	name, _, err := net.SplitHostPort(host)
+// signoffHost is the relying party of a page origin: its host name without
+// the port.
+func signoffHost(origin string) string {
+	parsed, err := url.Parse(origin)
 	if err != nil {
-		return host
+		return ""
 	}
-	return name
+	return parsed.Hostname()
 }
 
 // signoffWire carries public action identifiers and request-only WebAuthn
@@ -426,14 +432,17 @@ func SetSignoffUnavailable(model *Model, reason string) {
 	}
 }
 
-func (l *Live) signoffAuthorized(w http.ResponseWriter, r *http.Request, host string) bool {
-	parsed, err := url.Parse("http://" + host)
+// signoffAuthorized accepts a signed-answer request only from a page on origin,
+// which is the localhost address of this board's listener or its ProxyOrigin.
+func (l *Live) signoffAuthorized(w http.ResponseWriter, r *http.Request, origin string) bool {
+	parsed, err := url.Parse(origin)
 	if err == nil && parsed.Hostname() == "127.0.0.1" {
 		writeSignoffError(w, http.StatusForbidden, SignoffIPv4OnlyReason)
 		return false
 	}
-	if err != nil || parsed.Hostname() != "localhost" || parsed.Port() == "" || r.Host != host ||
-		len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "http://"+host ||
+	proxied := l.ProxyOrigin != "" && origin == l.ProxyOrigin
+	if err != nil || (!proxied && (parsed.Hostname() != "localhost" || parsed.Port() == "")) || r.Host != parsed.Host ||
+		len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != origin ||
 		len(r.Header.Values("X-AMQ-Write-Token")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-AMQ-Write-Token")), []byte(l.WriteToken)) != 1 {
 		writeSignoffError(w, http.StatusForbidden, "page authority expired or invalid")
 		return false
@@ -484,8 +493,8 @@ func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest) (DialogSignof
 	return DialogSignoffBinding{Digest: digest}, nil
 }
 
-func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, host string) {
-	if r.Method != http.MethodPost || !l.signoffAuthorized(w, r, host) {
+func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, origin string) {
+	if r.Method != http.MethodPost || !l.signoffAuthorized(w, r, origin) {
 		if r.Method != http.MethodPost {
 			writeSignoffError(w, http.StatusMethodNotAllowed, "use POST")
 		}
@@ -496,8 +505,7 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, ho
 		writeSignoffError(w, http.StatusBadRequest, refused)
 		return
 	}
-	rpID := signoffHost(host)
-	keys, refused := l.signoffKeys(rpID)
+	keys, refused := l.signoffKeys(origin)
 	if refused != "" {
 		writeSignoffError(w, http.StatusForbidden, refused)
 		return
@@ -534,7 +542,7 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, ho
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"nonce": nonce, "challenge": base64.RawURLEncoding.EncodeToString(challenge),
-		"credential_ids": ids, "rp_id": rpID,
+		"credential_ids": ids, "rp_id": signoffHost(origin),
 	})
 }
 
@@ -581,8 +589,8 @@ func verifySignoff(wire signoffWire, entry signoffEntry, key passkey.Key, bindin
 
 // handleSignoffAnswer verifies one signed answer and delivers it at once: the
 // passkey prompt is the owner's confirmation.
-func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host string) {
-	if r.Method != http.MethodPost || !l.signoffAuthorized(w, r, host) {
+func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, origin string) {
+	if r.Method != http.MethodPost || !l.signoffAuthorized(w, r, origin) {
 		if r.Method != http.MethodPost {
 			writeSignoffError(w, http.StatusMethodNotAllowed, "use POST")
 		}
@@ -613,8 +621,7 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		writeSignoffResult(w, http.StatusBadGateway, AnswerResult{Indeterminate: true, Reason: "passkey challenge is unknown or already used; this request sent nothing"})
 		return
 	}
-	rpID := signoffHost(host)
-	key, refused := l.signoffKey(rpID, wire.CredentialID)
+	key, refused := l.signoffKey(origin, wire.CredentialID)
 	if refused != "" {
 		writeSignoffError(w, http.StatusForbidden, refused)
 		return
@@ -631,7 +638,7 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		return
 	}
 	now := l.Now()
-	approval, err := verifySignoff(wire, entry, key.Key(), binding, func(origin string) bool { return origin == "http://"+host }, now)
+	approval, err := verifySignoff(wire, entry, key.Key(), binding, func(signed string) bool { return signed == origin }, now)
 	if err != nil {
 		writeSignoffError(w, http.StatusForbidden, err.Error())
 		return
@@ -645,7 +652,7 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		q.SetBoardApproval(*approval)
 	}
 	q.SetSignoffGuard(func(context.Context) error {
-		current, refused := l.signoffKey(rpID, key.CredentialID)
+		current, refused := l.signoffKey(origin, key.CredentialID)
 		if refused == "" && current.Key() != key.Key() {
 			refused = "the registered passkey changed; answer again"
 		}

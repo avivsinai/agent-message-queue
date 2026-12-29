@@ -34,7 +34,7 @@ function amqSignoffFlow(deps) {
     amqSignoffActiveRows.add(row);
     try {
       if (!deps.credentials || typeof deps.credentials.get !== "function") {
-        report("Not sent: passkey support is unavailable. Use the terminal or phone answer path.", true);
+        report("Not sent: this browser has no passkey support. Open the page in Safari or Chrome, or answer in the terminal.", true);
         return null;
       }
       var challengeResponse;
@@ -60,7 +60,7 @@ function amqSignoffFlow(deps) {
           userVerification: "required"
         }});
       } catch (_) {
-        report("Not sent: passkey confirmation failed. Use the terminal or phone answer path.", true);
+        report("Not sent: passkey confirmation failed. If the page is open inside another app, open it in Safari or Chrome. You can also answer in the terminal.", true);
         return null;
       }
       if (!credential) {

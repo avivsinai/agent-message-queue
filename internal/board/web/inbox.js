@@ -485,7 +485,7 @@
           var response, reply;
           if (button.dataset.dialogSignoff === "true") {
             if (!page.signoff) {
-              failed("Not recorded: passkey support is unavailable. Use the terminal or phone answer path.");
+              failed("Not recorded: this browser has no passkey support. Open the page in Safari or Chrome, or answer in the terminal.");
               return;
             }
             var signed = await page.signoff(row, payload, function (message, error) { result(row, message, "", error); });
@@ -596,7 +596,7 @@
             if (!page.signoff) {
               delete target.dataset.delivery;
               disable(target, false);
-              notSent(target, "Not sent: passkey support is unavailable. Use the terminal or phone answer path.", "");
+              notSent(target, "Not sent: this browser has no passkey support. Open the page in Safari or Chrome, or answer in the terminal.", "");
               rememberDelivery(target);
               return;
             }

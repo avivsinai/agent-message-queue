@@ -56,6 +56,10 @@ func TestPasskeyFooterNamesEveryNotReadyState(t *testing.T) {
 			}
 		})
 	}
+	split := passkeyFooter(t, Model{Passkey: &passkey.Status{State: "ready", Proxy: "unregistered"}})
+	if !strings.Contains(split, `data-passkey-status>Passkey ready on localhost. Passkey not set up on the private address</p>`) {
+		t.Fatalf("footer with a key on localhost only = %s", split)
+	}
 	footer := passkeyFooter(t, Model{Passkey: &passkey.Status{State: "migrating", Detail: "new state"}})
 	if strings.Contains(footer, "data-passkey-status") || strings.Contains(footer, "new state") {
 		t.Fatalf("an unknown passkey state shows a line: %s", footer)

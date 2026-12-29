@@ -38,7 +38,7 @@ Configuration reloads on refresh; a refused edit keeps the last good value.
 The project identity is fixed at start. Ctrl-C or SIGTERM stops the view.
 --port keeps one localhost port across restarts. --proxy-origin also accepts
 the page on one https://host[:port] served by a local HTTPS proxy, such as
-tailscale serve; signed answers still need localhost.
+tailscale serve; amq-board passkey add --address adds a passkey for it.
 `
 
 // wireOwnerActions gives the page server every owner write it accepts:
@@ -153,6 +153,9 @@ func runServe(args []string) int {
 		Build: func(ctx context.Context, cfg board.FileConfig) board.Model {
 			model := build(ctx, cfg)
 			status := passkey.StatusOf(passkeys.HostKeys(localhostName))
+			if network.proxyOrigin != "" {
+				status.Proxy = passkey.StatusOf(passkeys.HostKeys(addressHost(network.proxyOrigin))).State
+			}
 			model.Passkey = &status
 			return model
 		},
@@ -165,6 +168,9 @@ func runServe(args []string) int {
 		logf("warning: %s", live.AnswerNotice)
 	}
 	live.SetSignoffKeys(passkeys.HostKeys)
+	if network.proxyOrigin != "" {
+		live.PasskeyCeremony = forwardPasskeyCeremony(network.proxyOrigin, time.Now)
+	}
 	live.WriteToken, err = randomToken()
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board: could not initialize action authority")
@@ -285,7 +291,7 @@ func runServe(args []string) int {
 	if ctx.Err() != nil {
 		return 0
 	}
-	record := serveRecord{URL: serveStoredURL(ln.Addr().String()), Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken, StoreDigest: storeDigest(store.Dir)}
+	record := serveRecord{URL: serveStoredURL(ln.Addr().String()), Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken, StoreDigest: storeDigest(store.Dir), ProxyOrigin: network.proxyOrigin}
 	if holder, herr := launch.HolderOf(pid); herr == nil {
 		record.ProcessStart = holder.ProcessStart
 	}
@@ -458,6 +464,8 @@ func serveRecordPath() string {
 // are the adoption secrets for self-refresh (R6). writeServeFile omits
 // them from serve.json. StoreDigest scopes a status URL to one resolved store;
 // older records without it remain readable but never supply a status URL.
+// ProxyOrigin, also only in serve.<pid>.json, tells `passkey add --address`
+// which running board has that private HTTPS address.
 type serveRecord struct {
 	URL          string    `json:"url"`
 	Token        string    `json:"token"`
@@ -466,6 +474,7 @@ type serveRecord struct {
 	ProcessStart string    `json:"process_start,omitempty"`
 	WriteToken   string    `json:"write_token,omitempty"`
 	StoreDigest  string    `json:"store_digest,omitempty"`
+	ProxyOrigin  string    `json:"proxy_origin,omitempty"`
 }
 
 // withServeLock runs fn with ~/.amq/board, holding serve.json.lock beside
@@ -491,14 +500,14 @@ func ownServeFile(pid int) string { return fmt.Sprintf("serve.%d.json", pid) }
 
 // publicServeRecord is the discovery-only view of a serveRecord: it
 // carries URL, Token (the URL secret), PID, StartedAt and StoreDigest, but never the
-// sealed adoption secrets (R6 — ProcessStart and WriteToken). Both
+// sealed adoption secrets (R6 — ProcessStart and WriteToken) or ProxyOrigin. Both
 // writers of serve.json — writeServeFile on initial publication and
 // removeServeFile when the pointer has to move to a younger live serve
 // once this one stops — MUST go through this helper before they marshal,
 // so neither leaks the hand-over material to the discovery path local
 // clients read.
 func publicServeRecord(r serveRecord) serveRecord {
-	r.ProcessStart, r.WriteToken = "", ""
+	r.ProcessStart, r.WriteToken, r.ProxyOrigin = "", "", ""
 	return r
 }
 
@@ -604,6 +613,7 @@ func removeServeFile(pid int) {
 }
 
 func removeServeUpgradeFiles(dir string, pid int) {
+	_ = os.Remove(filepath.Join(dir, passkeyCeremonyFile(pid)))
 	state, lock := boardServeStatePaths(dir, pid)
 	_ = os.Remove(state)
 	_ = os.Remove(lock)
