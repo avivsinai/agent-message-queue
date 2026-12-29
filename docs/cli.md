@@ -259,7 +259,7 @@ Options:
   -apply string
         Apply only when the recomputed preview matches this digest
   -coordinator string
-        Harness of the one coordinator seat: --agents coordinator=<harness> --default-session office, with the role coordinator
+        Harness of the one coordinator seat: --agents coordinator=<harness> --default-session office, with the role coordinator. Run it in a new, empty hub folder that holds no product code
   -default-session string
         Default session name
   -external string
@@ -308,6 +308,8 @@ Options:
         Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
   -fresh
         Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.
+  -iterm-tab
+        When a running tmux team cannot attach to this run's terminal, request the attach in a new tab of the calling iTerm window instead of printing the command
   -json
         Emit JSON output
   -launcher string
