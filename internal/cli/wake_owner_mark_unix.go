@@ -27,10 +27,12 @@ type wakeOwnerMarkRecord struct {
 // wakeOwnerMarks marks the seat's terminal tab once for each open request the
 // seat asked the owner. seen holds the settled versions of the seat's mail
 // folders from before the last good look: a look with no change reads
-// nothing. marked is the record as this process knows it.
+// nothing. marked is the record as this process knows it. Each kind of
+// record error is returned once per process; later ones are quiet.
 type wakeOwnerMarks struct {
 	seen         *[3]fsq.FileVersion
 	marked       map[string]bool
+	readFailed   bool
 	recordFailed bool
 }
 
@@ -84,6 +86,11 @@ func (m *wakeOwnerMarks) look(cfg *wakeConfig, agentDir *wakeAgentDir, now time.
 	if m.marked == nil {
 		marked, err := readWakeOwnerMarks(agentDir)
 		if err != nil {
+			// Nothing marks until the record is read, so no mark repeats.
+			if m.readFailed {
+				return nil
+			}
+			m.readFailed = true
 			return err
 		}
 		m.marked = marked

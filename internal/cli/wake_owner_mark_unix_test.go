@@ -161,8 +161,8 @@ func TestWakeOwnerMarkReadErrorRetries(t *testing.T) {
 
 // A mark whose record cannot be written is logged once. The same wake keeps
 // the id and does not mark it again. A restart that cannot read the record
-// marks nothing and tries again at the next tick, where it marks the ids that
-// were never recorded.
+// marks nothing, returns the error once and tries again at each tick. Once the
+// record reads, it marks the ids that were never recorded.
 func TestWakeOwnerMarkNeedsItsRecord(t *testing.T) {
 	seat := newOwnerMarkSeat(t)
 	seat.requireNoMark("with no request")
@@ -180,8 +180,10 @@ func TestWakeOwnerMarkNeedsItsRecord(t *testing.T) {
 	seat.askOwner("task/q2")
 	seat.requireMark("1 request waits on you.")
 	seat.marks = &wakeOwnerMarks{}
-	if writes, err := seat.look(); err == nil || len(writes) != 0 {
-		t.Fatalf("restart with an unreadable record = %q, %v; want an error and no mark", writes, err)
+	for tick := range 3 {
+		if writes, err := seat.look(); (err == nil) != (tick > 0) || len(writes) != 0 {
+			t.Fatalf("restart with an unreadable record, look %d = %q, %v; want no mark and an error at the first look only", tick+1, writes, err)
+		}
 	}
 	if err := os.Remove(record); err != nil {
 		t.Fatal(err)

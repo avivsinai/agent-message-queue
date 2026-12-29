@@ -178,8 +178,9 @@ failed mark, it keeps the old folder state and tries again at the next tick.
 Each request marks once: `.wake-owner-marks.json` in the seat folder keeps a
 marked id while the request is in the seat's mail of the last 14 days, also
 after the owner answers, and across a wake restart. If that file cannot be
-written, the wake logs it once and marks those requests no more while it
-runs. Wake never clears the title: the harness's next title write replaces
+read at wake start, the wake logs it once, marks nothing, and reads it again
+at each tick. If it cannot be written, the wake logs it once and marks those
+requests no more while it runs. Wake never clears the title: the harness's next title write replaces
 it. A request to `buzz` or `amq-remote` does not mark, as in `amq owner list`.
 
 ## Doorbell retry after parking
