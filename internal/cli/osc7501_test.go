@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -740,44 +741,63 @@ func TestOSC7501SinkBoundsItsRecords(t *testing.T) {
 	}
 }
 
-// closedInput is a harness input that is already closed, as the relay's
-// pseudo-terminal is once the harness has exited.
-type closedInput struct{ calls chan struct{} }
+// failingInput is a harness input whose every write fails with err.
+type failingInput struct {
+	err   error
+	calls chan struct{}
+}
 
-func (c closedInput) Write([]byte) (int, error) {
-	c.calls <- struct{}{}
-	return 0, &os.PathError{Op: "write", Path: "/dev/ptmx", Err: os.ErrClosed}
+func (f failingInput) Write([]byte) (int, error) {
+	f.calls <- struct{}{}
+	return 0, &os.PathError{Op: "write", Path: "/dev/ptmx", Err: f.err}
 }
 
 // When Grok exits, the relay closes its input before the relay ends. An
-// answer still waiting then fails, and that is the normal end, not a
-// failure for the log.
-func TestGrokRelayLogsNoFailureForAClosedInput(t *testing.T) {
-	relay := osc7501RelayPlan("/opt/bin/grok", nil, true, true)
-	root := secureTempDirForTest(t)
-	if err := fsq.EnsureAgentDirs(root, "grok"); err != nil {
-		t.Fatal(err)
-	}
-	log := new(syncBuffer)
-	sink, err := newOSC7501Sink(root, "grok", *relay, log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sink.Close() })
-	done := make(chan struct{})
-	t.Cleanup(func() { close(done) })
-	input := closedInput{calls: make(chan struct{}, 1)}
-	out := osc7501RelayOutput(sink, new(sync.Mutex), io.Discard, done)(input)
-	if _, err := out.Write([]byte("\x1b]7501;?\x07")); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-input.calls:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the answer was not written")
-	}
-	time.Sleep(50 * time.Millisecond)
-	if strings.Contains(log.String(), "cannot answer") {
-		t.Fatalf("log %q: a closed input was logged as a failure", log.String())
+// answer still waiting then fails with a closed file, and that is the
+// normal end, not a failure for the log. Any other write error is a real
+// failure: it is logged, once.
+func TestGrokRelayLogsAFailedAnswerUnlessItsInputClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		lines int
+	}{
+		{"input closed at exit", os.ErrClosed, 0},
+		{"input error", syscall.EIO, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			relay := osc7501RelayPlan("/opt/bin/grok", nil, true, true)
+			root := secureTempDirForTest(t)
+			if err := fsq.EnsureAgentDirs(root, "grok"); err != nil {
+				t.Fatal(err)
+			}
+			log := new(syncBuffer)
+			sink, err := newOSC7501Sink(root, "grok", *relay, log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sink.Close() })
+			done := make(chan struct{})
+			t.Cleanup(func() { close(done) })
+			input := failingInput{err: tc.err, calls: make(chan struct{}, 1)}
+			out := osc7501RelayOutput(sink, new(sync.Mutex), io.Discard, done)(input)
+			if _, err := out.Write([]byte("\x1b]7501;?\x07")); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-input.calls:
+			case <-time.After(2 * time.Second):
+				t.Fatal("the answer was not written")
+			}
+			const line = "amq coop exec: cannot answer grok's status query: write /dev/ptmx: "
+			if tc.lines > 0 {
+				eventually(t, "the failure line", func() bool { return strings.Count(log.String(), line) == tc.lines })
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+			if strings.Contains(log.String(), line) {
+				t.Fatalf("log %q: a closed input was logged as a failure", log.String())
+			}
+		})
 	}
 }
