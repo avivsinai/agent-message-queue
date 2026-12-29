@@ -129,10 +129,11 @@ coder runs like the lead, and the launcher is the first available one from
 repository, add it to `team.roots` or save team defaults; see
 [New team](../cmd/amq-board/README.md#new-team).
 
-Before the preview, the command brings the board up to date. On a new hub
-queue it also makes the board and prints `Board: created for <hub queue>`. If
-the hub queue had a board that is gone, the command stops with
-`board directory missing; recovery required` and names what it found.
+Before the preview, the command brings the board up to date. When the hub
+queue has no board, it asks once. On a new hub queue, press Enter: the
+command makes the board and prints `Board: created for <hub queue>`. If the
+hub queue had a board, stop and restore `<hub queue>/extensions/board`
+instead. `amq-board sync --init` also makes a board.
 
 Read the coordinator line of the preview before you press Enter:
 

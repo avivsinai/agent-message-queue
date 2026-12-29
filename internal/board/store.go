@@ -428,66 +428,6 @@ func readBounded(path string, limit int64) ([]byte, error) {
 // ErrBoardDirectoryMissing reports a project that has no board folder.
 var ErrBoardDirectoryMissing = errors.New("board directory missing; recovery required (if this project never had a board, run `amq-board sync --init`)")
 
-// BoardMarkerFile is next to the board folder, in the extensions folder of
-// the queue. Every publication writes it when it is missing, so it stays when
-// the board folder is lost.
-const BoardMarkerFile = "board.created"
-
-// BoardTrace names the first sign that the queue at base had a board: the
-// board folder, its marker, Team records, or a session that team new made. A
-// read error counts as a sign. Only a queue with no sign ("") may get a new
-// board, so a lost board is never replaced by an empty one.
-//
-// SHORTCUT: on a queue with no team session and no Team records, two losses
-// still look like a new queue: the whole extensions folder, marker included,
-// even after a publication with this release; or only the board folder of a
-// board that never published with this release. Upgrade path: keep the
-// marker outside the extensions folder, for example in the queue meta folder,
-// and make amq-board sync --init refuse a queue with a sign.
-func BoardTrace(base string) string {
-	extensions := filepath.Join(base, "extensions")
-	signs := []string{filepath.Join(extensions, "board"), filepath.Join(extensions, BoardMarkerFile), filepath.Join(extensions, "amq-team")}
-	entries, err := os.ReadDir(base)
-	if err != nil {
-		return err.Error()
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			signs = append(signs, filepath.Join(base, entry.Name(), "extensions", "teams"))
-		}
-	}
-	for _, sign := range signs {
-		if _, err := os.Lstat(sign); err == nil {
-			return sign
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err.Error()
-		}
-	}
-	return ""
-}
-
-// boardMarkerWarned holds the marker paths whose failure this process has
-// reported, so a watch prints one line per path.
-var boardMarkerWarned sync.Map
-
-// markBoard writes the board marker when it is missing. A failure does not
-// stop the publication: the first one for a path is logged, and every later
-// publication tries the write again.
-func (s Store) markBoard() {
-	extensions := filepath.Dir(s.Dir)
-	marker := filepath.Join(extensions, BoardMarkerFile)
-	_, err := os.Lstat(marker)
-	if errors.Is(err, os.ErrNotExist) {
-		_, err = fsq.WriteStateFile(extensions, BoardMarkerFile, []byte("amq-board publishes a board for this queue\n"), 0o600)
-	}
-	if err == nil {
-		return
-	}
-	if _, warned := boardMarkerWarned.LoadOrStore(marker, true); !warned {
-		log.Printf("amq-board: board marker %s: %v", marker, err)
-	}
-}
-
 func (s Store) safeDirectory() error {
 	for _, dir := range []string{filepath.Dir(s.Dir), s.Dir} {
 		info, err := os.Lstat(dir)
@@ -1333,7 +1273,6 @@ func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh 
 	if swapErr != nil {
 		return swapErr
 	}
-	s.markBoard()
 	size := len(data)
 	if prev.record != nil || prev.baseFile != "" {
 		size = prev.encodedSize

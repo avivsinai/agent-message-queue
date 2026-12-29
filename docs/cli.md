@@ -1640,10 +1640,9 @@ launchers of the team.roots entry in their order, and the first available
 one starts it; a path that no entry names uses the order in
 .amq/launch.local.json of the hub folder.
 In the owner's run, team new brings the board up to date before the preview.
-On a queue that never had a board, it makes the board and prints
-"Board: created for <queue>". A queue with a sign of an earlier board, such as
-the board marker, a Team record or a team session, stops with the recovery
-error and the sign that it found.
+When the queue has no board, it asks once; Enter makes the board and prints
+"Board: created for <queue>", and end of input makes nothing. If the queue
+had a board, stop and restore <queue>/extensions/board instead.
 Without --name, the repository name is lowercased, characters
 outside [a-z0-9-] become dashes, repeated dashes collapse, edge dashes are
 trimmed, and the result is limited to 40 bytes. The preview shows the derived
@@ -1653,7 +1652,7 @@ greater than 0 when saved defaults are lead-only, or when --coders 0 would
 remove every coder.
 --dry-run and --plan stop after the preview, and --plan prints it as JSON.
 They change no team, board or project. A board that is missing or stale
-stops them.
+stops them, and a missing board also stops --yes.
 An agent session may run a plain preview, for example:
   amq team new --dry-run ~/src/repo-a
 Its preview has no trust token. The text names the folder and the command the

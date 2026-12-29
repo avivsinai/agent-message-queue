@@ -13,36 +13,51 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
 
-// On a queue that never had a board, the owner's run makes the board before
-// the preview and says so: amq-board sync --init is not a separate step. A
-// computer with no board host identity gets one in the same step. A queue
-// with a sign of an earlier board stops, and the error names the sign, also
-// on a computer with no board host identity. Only a board folder that still
-// exists keeps the host identity error, because sync --init refuses it.
-func TestTeamNewOwnerRunMakesTheBoardOfANewQueue(t *testing.T) {
+// teamNewBoardInit makes the board as amq-board sync --init does: the host
+// identity, the board, then one sync pass that publishes the coordinator. It
+// counts its calls.
+func teamNewBoardInit(t *testing.T, hub board.Store, inits *int) func(context.Context) int {
+	return func(ctx context.Context) int {
+		*inits++
+		host, err := boardHostID(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := board.NewStore(hub.BaseRoot, hub.BaseRootID, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Init(ctx); err != nil {
+			t.Fatal(err)
+		}
+		publishHubCoordinatorSeat(t, store, "office", "coordinator")
+		return 0
+	}
+}
+
+// Review finding on #3096: when the whole extensions folder, or the board of
+// an older release, was gone, team new made an empty board and said "Board:
+// created". No record shows that a queue never had a board, so the owner's
+// run asks once before the preview. Enter makes the board, also on a computer
+// with no board host identity. End of input makes nothing, and --yes never
+// asks: both return the missing-board error with its sync --init hint.
+func TestTeamNewOwnerRunAsksBeforeItMakesABoard(t *testing.T) {
 	for _, test := range []struct {
-		name                      string
-		noHost, marker, keepBoard bool
+		name, input string
+		noHost, yes bool
+		made        bool
 	}{
-		{"new queue", false, false, false},
-		{"new computer", true, false, false},
-		{"lost board", false, true, false},
-		{"lost board on a new computer", true, true, false},
-		{"board on a new computer", true, true, true},
+		{name: "Enter", input: "\n", made: true},
+		{name: "Enter on a new computer", input: "\n", noHost: true, made: true},
+		{name: "end of input", input: ""},
+		{name: "--yes", input: "\n", yes: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			newTeamNewCommandFixture(t, "claude", "claude")
 			hub := enterHubQueueForTest(t)
-			marker := filepath.Join(hub.BaseRoot, "extensions", board.BoardMarkerFile)
-			if !test.keepBoard {
-				if err := os.RemoveAll(hub.Dir); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if !test.marker {
-				if err := os.RemoveAll(marker); err != nil {
-					t.Fatal(err)
-				}
+			// The whole extensions folder is gone, as on a new queue.
+			if err := os.RemoveAll(filepath.Dir(hub.Dir)); err != nil {
+				t.Fatal(err)
 			}
 			if test.noHost {
 				if err := os.Remove(filepath.Join(os.Getenv("HOME"), ".amq", "board-host-id")); err != nil {
@@ -51,48 +66,51 @@ func TestTeamNewOwnerRunMakesTheBoardOfANewQueue(t *testing.T) {
 			}
 			hooks := quietTeamNewHooks(t)
 			inits := 0
-			// As amq-board sync --init does: the host identity, the board,
-			// then one sync pass that publishes the coordinator.
-			hooks.init = func(ctx context.Context) int {
-				inits++
-				host, err := boardHostID(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				store, err := board.NewStore(hub.BaseRoot, hub.BaseRootID, host)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := store.Init(ctx); err != nil {
-					t.Fatal(err)
-				}
-				publishHubCoordinatorSeat(t, store, "office", "coordinator")
-				return 0
-			}
+			hooks.init = teamNewBoardInit(t, hub, &inits)
 			hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) { return false, nil }
-			var stdout bytes.Buffer
 			options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
-			err := runTeamNewWithHooks(options, strings.NewReader(""), &stdout, resolveTeamNewPreviewContext(false), hooks)
-			if test.keepBoard {
-				if want := errBoardHostIDMissing.Error() + "; this queue had a board: " + hub.Dir; err == nil || err.Error() != want || inits != 0 || stdout.Len() != 0 {
-					t.Fatalf("team new = %v, want %q; inits = %d, stdout %q", err, want, inits, stdout.String())
+			if test.yes {
+				options.yes, options.trust = true, "sha256:"+strings.Repeat("0", 64)
+			}
+			var stdout bytes.Buffer
+			err := runTeamNewWithHooks(options, strings.NewReader(test.input), &stdout, resolveTeamNewPreviewContext(false), hooks)
+			question := "No board in " + hub.BaseRoot + ". If this queue had a board, stop and restore " + hub.Dir + ". Press Enter to make a new board. "
+			if test.made {
+				if err != nil || inits != 1 || !strings.HasPrefix(stdout.String(), question+"Board: created for "+hub.BaseRoot+"\nAction: ") ||
+					!strings.Contains(stdout.String(), "\nCoordinator: coordinator in session office;") || !strings.Contains(stdout.String(), "\nDeclined:") {
+					t.Fatalf("team new = %v, inits = %d, output:\n%s", err, inits, stdout.String())
 				}
 				return
 			}
-			if test.marker {
-				// The error names the sign, and has no sync --init hint: --init
-				// would make an empty board in place of the lost one.
-				if want := "board directory missing; recovery required; this queue had a board: " + marker; err == nil || err.Error() != want ||
-					!errors.Is(err, board.ErrBoardDirectoryMissing) || inits != 0 || stdout.Len() != 0 {
-					t.Fatalf("team new = %v, want %q; inits = %d, stdout %q", err, want, inits, stdout.String())
-				}
-				return
+			if test.yes {
+				question = ""
 			}
-			if err != nil || inits != 1 || !strings.HasPrefix(stdout.String(), "Board: created for "+hub.BaseRoot+"\nAction: ") ||
-				!strings.Contains(stdout.String(), "\nCoordinator: coordinator in session office;") || !strings.Contains(stdout.String(), "\nDeclined:") {
-				t.Fatalf("team new = %v, inits = %d, output:\n%s", err, inits, stdout.String())
+			if !errors.Is(err, board.ErrBoardDirectoryMissing) || err.Error() != board.ErrBoardDirectoryMissing.Error() || inits != 0 || stdout.String() != question {
+				t.Fatalf("team new = %v; inits = %d, stdout %q", err, inits, stdout.String())
+			}
+			if _, err := os.Lstat(hub.Dir); !os.IsNotExist(err) {
+				t.Fatalf("board folder after the run: %v", err)
 			}
 		})
+	}
+}
+
+// Review finding on #3096: a queue with a board on a computer with no board
+// host identity got the sync --init hint, and sync --init refuses that queue.
+// The error says where the board can be used.
+func TestTeamNewBoardFromAnotherComputer(t *testing.T) {
+	newTeamNewCommandFixture(t, "claude", "claude")
+	enterHubQueueForTest(t)
+	hostID := filepath.Join(os.Getenv("HOME"), ".amq", "board-host-id")
+	if err := os.Remove(hostID); err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
+	err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext(false), quietTeamNewHooks(t))
+	want := "board host identity is unavailable; this board was made on another computer or with another AMQ home: use it there, or restore " + hostID
+	if err == nil || err.Error() != want || stdout.Len() != 0 {
+		t.Fatalf("team new = %v, want %q; stdout %q", err, want, stdout.String())
 	}
 }
 
@@ -120,52 +138,32 @@ func TestTeamNewOwnerRunRefreshesTheBoardBeforeThePreview(t *testing.T) {
 	}
 }
 
-// A queue with a sign of an earlier board keeps a lost board lost: the
-// owner's run stops with the recovery error and makes no board.
-func TestTeamNewOwnerRunStopsOnALostBoard(t *testing.T) {
-	for _, test := range []struct {
-		name, sign string // sign is a folder below the hub queue
-		want       string
-	}{
-		{"board marker", "extensions/board.created", "board directory missing; recovery required"},
-		{"Team records", "extensions/amq-team", "board directory missing; recovery required"},
-		{"team session", "alpha/extensions/teams", "board directory missing; recovery required"},
-		{"unsafe board folder", "extensions/board", "board directory missing or unsafe; recovery required"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			newTeamNewCommandFixture(t, "claude", "claude")
-			hub := enterHubQueueForTest(t)
-			if err := os.RemoveAll(hub.Dir); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Remove(filepath.Join(hub.BaseRoot, "extensions", "board.created")); err != nil && !os.IsNotExist(err) {
-				t.Fatal(err)
-			}
-			sign := filepath.Join(hub.BaseRoot, filepath.FromSlash(test.sign))
-			if test.sign == "extensions/board" {
-				if err := os.Symlink(t.TempDir(), sign); err != nil {
-					t.Fatal(err)
-				}
-			} else if err := os.MkdirAll(sign, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			var stdout bytes.Buffer
-			options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
-			err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext(false), quietTeamNewHooks(t))
-			if err == nil || !strings.HasPrefix(err.Error(), test.want) || stdout.Len() != 0 {
-				t.Fatalf("team new = %v, want the prefix %q; stdout %q", err, test.want, stdout.String())
-			}
-			if info, err := os.Lstat(hub.Dir); test.sign != "extensions/board" && !os.IsNotExist(err) || test.sign == "extensions/board" && (err != nil || info.Mode()&os.ModeSymlink == 0) {
-				t.Fatalf("board folder after the run: %v, %v", info, err)
-			}
-		})
+// A board folder that is a symlink is not a missing board: the owner's run
+// asks nothing, makes no board, and returns the recovery error.
+func TestTeamNewOwnerRunKeepsAnUnsafeBoardFolder(t *testing.T) {
+	newTeamNewCommandFixture(t, "claude", "claude")
+	hub := enterHubQueueForTest(t)
+	if err := os.RemoveAll(hub.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), hub.Dir); err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
+	err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext(false), quietTeamNewHooks(t))
+	if want := "board directory missing or unsafe; recovery required"; err == nil || !strings.HasPrefix(err.Error(), want) || stdout.Len() != 0 {
+		t.Fatalf("team new = %v, want the prefix %q; stdout %q", err, want, stdout.String())
+	}
+	if info, err := os.Lstat(hub.Dir); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("board folder after the run: %v, %v", info, err)
 	}
 }
 
 // A preview writes no board: --dry-run, --plan and an agent preview on a
-// queue that never had a board, on a computer with no board host identity,
-// run no board creation and no board sync, and leave no board folder, no
-// board marker and no host identity.
+// queue with no board, on a computer with no board host identity, ask
+// nothing, run no board creation and no board sync, and leave no board
+// folder and no host identity.
 func TestTeamNewPreviewsWriteNoBoard(t *testing.T) {
 	notice := "Agent preview: no trust token."
 	for _, test := range []struct {
@@ -180,8 +178,7 @@ func TestTeamNewPreviewsWriteNoBoard(t *testing.T) {
 			newTeamNewCommandFixture(t, "claude", "claude")
 			hub := enterHubQueueForTest(t)
 			hostID := filepath.Join(os.Getenv("HOME"), ".amq", "board-host-id")
-			marker := filepath.Join(hub.BaseRoot, "extensions", "board.created")
-			for _, path := range []string{hub.Dir, marker, hostID} {
+			for _, path := range []string{hub.Dir, hostID} {
 				if err := os.RemoveAll(path); err != nil {
 					t.Fatal(err)
 				}
@@ -198,10 +195,10 @@ func TestTeamNewPreviewsWriteNoBoard(t *testing.T) {
 			options.repo, options.coders, options.mission = "alpha", -1, teamNewDefaultMission
 			var stdout bytes.Buffer
 			err := runTeamNewWithHooks(options, strings.NewReader(""), &stdout, resolveTeamNewPreviewContext(agent), hooks)
-			if err == nil || inits != 0 || refreshes != 0 {
+			if err == nil || inits != 0 || refreshes != 0 || strings.Contains(stdout.String(), "No board in") {
 				t.Fatalf("preview on a queue with no board = %v; board creations %d, syncs %d\nstdout:\n%s", err, inits, refreshes, stdout.String())
 			}
-			for _, path := range []string{hub.Dir, marker, hostID} {
+			for _, path := range []string{hub.Dir, hostID} {
 				if _, err := os.Lstat(path); !os.IsNotExist(err) {
 					t.Fatalf("the preview wrote %s (%v)", path, err)
 				}

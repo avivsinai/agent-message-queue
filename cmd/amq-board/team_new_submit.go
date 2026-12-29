@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/launchapi"
@@ -165,11 +166,12 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		}
 	}
 	store, env, state, err := teamNewResolve(cwd, resolve)
-	// An owner run makes or refreshes the board before the preview reads it.
-	// An agent session runs only previews, and a preview writes nothing.
+	// An owner run refreshes the board before the preview reads it, or makes
+	// a missing board after a question. An agent session runs only previews,
+	// and a preview writes nothing.
 	if options.actionID == "" && !options.dryRun && !options.plan && options.agentNotice == "" &&
 		(err == nil || errors.Is(err, board.ErrBoardDirectoryMissing) || errors.Is(err, errBoardHostIDMissing)) {
-		if err = teamNewUpdateBoard(env, err, hooks, stdout); err == nil {
+		if err = teamNewUpdateBoard(env, err, !options.yes, input, hooks, stdout); err == nil {
 			store, env, state, err = teamNewResolve(cwd, resolve)
 		}
 	}
@@ -276,22 +278,11 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	return printTeamNewResult(stdout, result)
 }
 
-// teamNewLostBoardError is a missing board folder on a queue with another
-// sign of an earlier board. It is the recovery error without its sync --init
-// hint, because --init would make an empty board in place of the lost one.
-type teamNewLostBoardError struct{ sign string }
-
-func (e teamNewLostBoardError) Error() string {
-	return "board directory missing; recovery required; this queue had a board: " + e.sign
-}
-
-func (teamNewLostBoardError) Unwrap() error { return board.ErrBoardDirectoryMissing }
-
 // teamNewUpdateBoard brings the board of an owner run up to date before the
-// preview reads it. missing is the error of a board or host identity that is
-// missing, else nil. The board is made only for a queue with no sign of an
-// earlier board, so a lost board stops the run with its recovery error.
-func teamNewUpdateBoard(env board.Env, missing error, hooks teamNewHooks, stdout io.Writer) error {
+// preview reads it. missing is the error of a missing board or host identity,
+// else nil. No record shows that a queue never had a board, so a missing board
+// is made only when ask is set and the owner presses Enter on the question.
+func teamNewUpdateBoard(env board.Env, missing error, ask bool, input *teamNewInput, hooks teamNewHooks, stdout io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), teamNewCreationTimeout)
 	defer cancel()
 	if missing == nil {
@@ -304,14 +295,30 @@ func teamNewUpdateBoard(env board.Env, missing error, hooks teamNewHooks, stdout
 	if err != nil {
 		return err
 	}
-	if trace := board.BoardTrace(queue.BaseRoot); trace != "" {
-		// sync --init refuses only an existing board folder. With any other
-		// sign the board folder is lost, also when the host identity is
-		// missing too, and --init would make an empty board.
-		if trace != filepath.Join(queue.BaseRoot, "extensions", "board") {
-			return teamNewLostBoardError{sign: trace}
+	folder := filepath.Join(queue.BaseRoot, "extensions", "board")
+	if _, err := os.Lstat(folder); err == nil {
+		// sync --init refuses a queue that has a board folder.
+		if !errors.Is(missing, errBoardHostIDMissing) {
+			return missing
 		}
-		return fmt.Errorf("%w; this queue had a board: %s", missing, trace)
+		home, err := amqhome.Dir()
+		if err != nil {
+			return err
+		}
+		return exitcode.ActionRequiredError("board host identity is unavailable; this board was made on another computer or with another AMQ home: use it there, or restore %s", filepath.Join(home, "board-host-id"))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if !ask {
+		return missing
+	}
+	if _, err := fmt.Fprintf(stdout, "No board in %s. If this queue had a board, stop and restore %s. Press Enter to make a new board. ", queue.BaseRoot, folder); err != nil {
+		return err
+	}
+	if yes, err := readTeamNewEnter(input); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	} else if !yes {
+		return missing
 	}
 	if hooks.init(ctx) != 0 {
 		return exitcode.ActionRequiredError("board creation failed; fix the amq-board sync --init error above, then run team new again")
@@ -441,13 +448,21 @@ func confirmTeamNewTTY(input *teamNewInput, stdout io.Writer) (bool, error) {
 	if _, err := fmt.Fprint(stdout, teamNewConfirmationPrompt(input)); err != nil {
 		return false, err
 	}
+	return readTeamNewEnter(input)
+}
+
+// readTeamNewEnter drops the input typed before the question, then reads one
+// line. Only Enter answers yes.
+func readTeamNewEnter(input *teamNewInput) (bool, error) {
 	if input.reader.Buffered() != 0 {
 		if _, err := input.reader.Discard(input.reader.Buffered()); err != nil {
 			return false, err
 		}
 	}
-	if err := flushTeamNewTerminalInput(int(input.file.Fd())); err != nil {
-		return false, err
+	if input.file != nil && term.IsTerminal(int(input.file.Fd())) {
+		if err := flushTeamNewTerminalInput(int(input.file.Fd())); err != nil {
+			return false, err
+		}
 	}
 	line, err := input.reader.ReadString('\n')
 	if err != nil {
