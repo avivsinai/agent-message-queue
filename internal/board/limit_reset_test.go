@@ -1,6 +1,7 @@
 package board
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -43,5 +44,15 @@ func TestReachedLimitHonorsResetOnEveryPage(t *testing.T) {
 				t.Errorf("team page reached = %v, want %v", got, tc.want)
 			}
 		})
+	}
+
+	// Review of 6bb32c1d7: newer account activity makes a limit Past, but
+	// Floor must retain its explanatory note until the reset passes.
+	reset := now.Add(time.Hour)
+	limit := usage.Limit{Kind: "reached", Name: "five_hour", Past: true, ResetsAt: &reset, AsOf: now.Add(-2 * time.Hour)}
+	seat := RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live"}, LimitReached: &limit, AccountActiveAt: now.Add(-time.Hour)}
+	station := newStation(&Model{}, seat, false, now, DefaultConfig(), now)
+	if !strings.Contains(station.LimitNote, "the account was active since then") {
+		t.Errorf("Floor limit note = %q, want the newer account activity explanation", station.LimitNote)
 	}
 }

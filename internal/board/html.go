@@ -6,11 +6,13 @@ import (
 	"encoding/base64"
 	"html/template"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 )
 
@@ -313,7 +315,9 @@ func buildPage(m Model, regenerate string) pageData {
 			}
 			p.Limits = append(p.Limits, pageLimit{
 				Account: accountName(a.Key), Limits: clean(limitsLine(a.Limits, now, a.Harness)),
-				Other: clean(other), Reached: reachedLimit(a.Limits, now) != nil,
+				Other: clean(other), Reached: slices.ContainsFunc(a.Limits, func(l usage.Limit) bool {
+					return reachedLimitInForce(l, now)
+				}),
 			})
 		}
 	}

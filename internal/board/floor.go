@@ -547,7 +547,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 		return st
 	}
 
-	if l := a.LimitReached; l != nil && reachedLimitInForce(*l, now) {
+	if l := a.LimitReached; l != nil && !limitResetPassed(*l, now) {
 		st.Limit = l
 		seatActive := known && last.After(l.AsOf)
 		if !seatActive && !a.AccountActiveAt.After(l.AsOf) {
