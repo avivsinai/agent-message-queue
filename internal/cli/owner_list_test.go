@@ -236,7 +236,8 @@ func TestOwnerListTextView(t *testing.T) {
 func TestOwnerListNamesSessionsItDoesNotRead(t *testing.T) {
 	for _, c := range []struct{ name, folder string }{
 		{"legacy name", "Solo.A"}, {"agents is a link", "linked"}, {"agents is a file", "flat"},
-		{"session folder is a link", "mirror"}, {"name not valid", "team+a"},
+		{"session folder is a link", "mirror"}, {"link to a missing folder", "gone"}, {"links to no session", "notes"},
+		{"name not valid", "team+a"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clearSendMailboxTestEnv(t)
@@ -272,12 +273,39 @@ func TestOwnerListNamesSessionsItDoesNotRead(t *testing.T) {
 				if err := os.Symlink(target, session); err != nil {
 					t.Fatal(err)
 				}
+			case "notes":
+				if runtime.GOOS == "windows" {
+					t.Skip("a symbolic link needs extra rights on Windows")
+				}
+				file := filepath.Join(t.TempDir(), "notes.md")
+				if err := os.WriteFile(file, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				for link, to := range map[string]string{session: file, filepath.Join(base, "empty"): t.TempDir()} {
+					if err := os.Symlink(to, link); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "gone":
+				if runtime.GOOS == "windows" {
+					t.Skip("a symbolic link needs extra rights on Windows")
+				}
+				if err := os.Symlink(filepath.Join(t.TempDir(), "unmounted"), session); err != nil {
+					t.Fatal(err)
+				}
 			case "team+a":
 				if err := os.MkdirAll(filepath.Join(session, "agents", "builder"), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
 			cov := runOwnerListJSON(t, base).Coverage
+			if c.folder == "notes" {
+				// A link to a file or to a folder with no agents is no session.
+				if !cov.Complete || cov.Roots != 1 || len(cov.Skipped) != 0 {
+					t.Fatalf("coverage = %+v", cov)
+				}
+				return
+			}
 			if cov.Complete || cov.Roots != 2 || cov.Read != 1 || len(cov.Skipped) != 1 || cov.Skipped[0].Path != session {
 				t.Fatalf("coverage = %+v", cov)
 			}

@@ -121,9 +121,9 @@ func runOwnerList(args []string) error {
 
 // unreadSessionFolders lists each folder under base, other than the base's
 // own state folders, that may be a session the session list leaves out: a
-// link, one whose agents folder cannot be opened, is a link or is not a
-// folder, and one with a legacy name or a name that is not valid. Each is a
-// root not read.
+// link whose target is missing or holds an agents entry, one whose agents
+// folder cannot be opened, is a link or is not a folder, and one with a
+// legacy name or a name that is not valid. Each is a root not read.
 func unreadSessionFolders(base string) []thread.Skipped {
 	unread := []thread.Skipped{}
 	children, _ := os.ReadDir(base)
@@ -138,7 +138,10 @@ func unreadSessionFolders(base string) []thread.Skipped {
 		why := ""
 		switch {
 		case link:
-			why = "the session folder is a link"
+			// A missing target can be a session on a disk that is not mounted.
+			if target, statErr := os.Stat(path); statErr != nil || (target.IsDir() && !errors.Is(err, os.ErrNotExist)) {
+				why = "the session folder is a link"
+			}
 		case err != nil && !errors.Is(err, os.ErrNotExist):
 			why = err.Error()
 		case skip.Reason == "non_canonical_name":
