@@ -1,19 +1,18 @@
 # Outside channels for owner requests
 
 `amq owner watch --json` prints the requests that wait on the owner, then one
-line for each change. An outside channel is a small program of your own that
-reads these lines and tells the owner somewhere else: a menu bar, a push
-service or a chat app. AMQ never starts a channel and never calls it.
+line for each change. `amq owner list --json` prints the same list once. An
+outside channel is a small program of your own that reads one of them and tells
+the owner somewhere else: a menu bar, a push service or a chat app. AMQ never starts a channel and never calls it.
 
 ## What a channel does
 
-- **It shows the count.** By default a channel sends only the count and where
-  to answer, for example "3 wait on you. Answer on the board, the phone or the
-  terminal."
-- **It sends a subject only when the owner turns that on in the channel.**
-  The lines carry each request's subject, and a subject can name a customer,
-  code or a person. A channel that stays on the owner's machine, such as a
-  menu bar, can show it.
+- **It shows the count.** By default every channel, a local menu bar too,
+  shows only the count and where to answer, for example "3 wait on you.
+  Answer on the board, the phone or the terminal."
+- **It shows subjects only when the owner turns them on in the channel.** The
+  lines carry each request's subject, and a subject can name a customer, code
+  or a person.
 - **It never answers.** An agent takes an owner answer as the owner's
   decision. A message from a push service or a chat bot can come from anyone
   who holds its token. So the owner answers on the board, the phone or the
@@ -36,8 +35,10 @@ The first line is the snapshot: what `amq owner list --json` prints, with
 - `open` is the number of requests that wait. `blocking` counts those that
   block work. An older request counts in `open`, not in `blocking`.
 - The snapshot gives coverage in `coverage.complete`, each later line in
-  `complete`. When it is `false`, a root or a file was not read, so the count
-  can miss a request or still hold one that closed. A channel says so.
+  `complete`. When it is `false`, AMQ could not read a root or a file, or could
+  not tell which request a message belongs to. In the watch it is also `false`
+  after a list run fails: the watch then keeps its last list. So the count can
+  miss a request or still hold one that closed. A channel says so.
 - Most changes show within about 10 seconds (`--interval`). An answer from
   the phone is written only to the requester's inbox, so its request closes at
   the next recheck, within 5 minutes (`--recheck`).
@@ -69,13 +70,15 @@ printf '%s\n' "$json" | jq -r '
 ```
 
 The host reads `|` as the start of its options and a line break as a new
-item. If you add subjects to the menu, replace both in each subject first. If
+item. If the owner turns subjects on, replace both in each subject first. If
 the host does not find `amq` or `jq`, give their full paths.
 
 ## Example: a push notice
 
 This made-up notifier reads the watch and sends one push notice each time the
-count goes up. It sends only the count. The address is not a real service.
+count goes up. It sends only the count. The address is not a real service. The
+watch runs until it is stopped, so when it ends the notifier says so and exits
+with 1: a stopped notifier must not look like nothing waits.
 
 ```sh
 #!/bin/sh
@@ -89,6 +92,9 @@ amq owner watch --json | while IFS= read -r line; do
   fi
   last=$n
 done
+echo "amq owner watch stopped: no more notices" >&2
+curl -fsS -d "AMQ notices stopped. Restart the notifier." https://push.example.invalid/owner
+exit 1
 ```
 
 At its start `last` is 0, so a restart sends one notice when requests already
