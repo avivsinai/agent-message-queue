@@ -200,8 +200,10 @@ once again. AMQ does not read or delete that item.
 
 The registration page and the board use `127.0.0.1` and `[::1]` on one port. A
 computer without IPv6 has only the first address, and signed answers work there
-too. When another program holds the `[::1]` port, or its state is not certain,
-the board refuses signed answers: one-way cards show the reason and keep their
+too. When another program holds the `[::1]` port, `amq-board serve` and
+`amq-board passkey add` refuse to start. After a self-update that gets no IPv6
+listener on a computer with IPv6, the board continues and refuses signed
+answers until you restart it: one-way cards show the reason and keep their
 terminal answer commands, and a gated permission dialog hides its signed Allow
 control and keeps a working Deny.
 

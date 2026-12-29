@@ -163,12 +163,22 @@ type passkeyHostStatus struct {
 
 // passkeyStatus prints the state of localhost, of the private addresses of the
 // running boards and of every other host with a key. A damaged file is an
-// error with its path. A keychainHost can still hold a key of a release that
-// did not have the file.
+// error with its path, and the JSON names that reason too: unlike the board
+// page, this output stays in the terminal. A keychainHost can still hold a key
+// of a release that did not have the file.
 func passkeyStatus(file passkey.File, addresses []string, asJSON, keychainHost bool, stdout io.Writer) error {
+	type report struct {
+		passkey.Status
+		Hosts []passkeyHostStatus `json:"hosts,omitempty"`
+	}
 	keys, err := file.Keys()
 	if err != nil {
-		return err
+		if !asJSON {
+			return err
+		}
+		status := passkey.StatusOf(nil, err)
+		status.Detail = err.Error()
+		return errors.Join(err, json.NewEncoder(stdout).Encode(report{Status: status}))
 	}
 	hosts, add := []string{localhostName}, map[string]string{localhostName: passkeyAddCommand}
 	for _, address := range addresses {
@@ -197,10 +207,7 @@ func passkeyStatus(file passkey.File, addresses []string, asJSON, keychainHost b
 		states = append(states, passkeyHostStatus{Host: host, State: current.State, Keys: names})
 	}
 	if asJSON {
-		return json.NewEncoder(stdout).Encode(struct {
-			passkey.Status
-			Hosts []passkeyHostStatus `json:"hosts"`
-		}{status, states})
+		return json.NewEncoder(stdout).Encode(report{status, states})
 	}
 	for _, state := range states {
 		line := fmt.Sprintf("Passkey for %s: %s", state.Host, state.State)
@@ -297,6 +304,8 @@ func addPasskey(ctx context.Context, file passkey.File, name, address string, st
 	if err != nil {
 		return fmt.Errorf("no code was typed; nothing was stored: %w", err)
 	}
+	// Spaces only group the digits; every other difference ends the ceremony.
+	typed = strings.Join(strings.Fields(typed), "")
 	if subtle.ConstantTimeCompare([]byte(typed), []byte(code)) != 1 {
 		return fmt.Errorf("the code does not match the page; nothing was stored. Run '%s' again", page.command())
 	}

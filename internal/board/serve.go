@@ -464,6 +464,13 @@ func loopbackHostAlias(published, requested string) bool {
 		((publishedHost == "localhost" && requestedHost == "127.0.0.1") || (publishedHost == "127.0.0.1" && requestedHost == "localhost"))
 }
 
+// pageLoad reports whether a browser opens the page itself. A client that
+// sends no Sec-Fetch-Mode counts as one.
+func pageLoad(r *http.Request) bool {
+	mode := r.Header.Get("Sec-Fetch-Mode")
+	return mode == "" || mode == "navigate"
+}
+
 const bareRootHelp = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer"><title>AMQ Board</title>
@@ -541,8 +548,10 @@ func (l *Live) Handler(token, host string) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if slash && rest == "" && r.Host != host && strings.HasPrefix(host, "localhost:") && loopbackHostAlias(host, r.Host) {
-			// A passkey works only on the host name that it was made for.
+		if slash && rest == "" && pageLoad(r) && r.Host != host && strings.HasPrefix(host, "localhost:") && loopbackHostAlias(host, r.Host) {
+			// A passkey works only on the host name that it was made for. A
+			// fetch of an open page gets its data here: connect-src 'self'
+			// blocks a redirect to the other host name.
 			target := url.URL{Scheme: "http", Host: host, Path: r.URL.Path, RawQuery: r.URL.RawQuery}
 			http.Redirect(w, r, target.String(), http.StatusFound)
 			return

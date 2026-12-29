@@ -543,6 +543,9 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, or
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"nonce": nonce, "challenge": base64.RawURLEncoding.EncodeToString(challenge),
 		"credential_ids": ids, "rp_id": signoffHost(origin),
+		// A page that stays open across a board update runs the script of the
+		// earlier release, which reads only this field.
+		"credential_id": ids[0],
 	})
 }
 
