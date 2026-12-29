@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.307.1](https://github.com/avivsinai/agent-message-queue/compare/v0.307.0...v0.307.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **board:** stop showing a usage limit as reached after its reset time ([#3101](https://github.com/avivsinai/agent-message-queue/issues/3101)) ([12fe600](https://github.com/avivsinai/agent-message-queue/commit/12fe600d18db932104125e85338794eaa7486187))
+* **coop:** a Codex fork with options AMQ cannot read keeps the startup hold ([#3082](https://github.com/avivsinai/agent-message-queue/issues/3082)) ([2c456f5](https://github.com/avivsinai/agent-message-queue/commit/2c456f5b7d58307f3dc2e431f501192f4a73d28a))
+
 ## [0.307.0](https://github.com/avivsinai/agent-message-queue/compare/v0.306.2...v0.307.0) (2026-12-29)
 
 
