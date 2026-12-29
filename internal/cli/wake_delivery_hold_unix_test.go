@@ -102,7 +102,7 @@ func TestDialogHoldReleaseConditions(t *testing.T) {
 	for _, tc := range []struct{ harness, event, kind, tool, wantKind, wantRelease string }{
 		{"", "PermissionRequest", "", "Bash", "permission", "main session's next prompt"},
 		{"", "PreToolUse", "", "AskUserQuestion", "tool_dialog", "matching tool result"},
-		{"codex", "PermissionRequest", "", "Bash", "permission", "being interrupted"},
+		{"codex", "PermissionRequest", "", "Bash", "permission", "Codex, Claude Code or Cursor stop"},
 		{"cursor", "preToolUse", "", "Shell", "turn", "matching turn stopping"},
 		{"agy", "OSC7501", "working", "", "turn", "reporting done or idle"},
 		{"agy", "OSC7501", "permission", "", "permission", "reporting done or idle"},
@@ -116,6 +116,30 @@ func TestDialogHoldReleaseConditions(t *testing.T) {
 			h := describeDeliveryHold(m, wakeDialogOpen, now, now, "/queue", "worker")
 			if h.Kind != tc.wantKind || !strings.Contains(h.Release, tc.wantRelease) {
 				t.Fatalf("hold = %+v", h)
+			}
+		})
+	}
+}
+
+// Review finding on #3081: the release text of a Codex approval names the
+// events that close its marker, which depend on a recorded host, and the
+// hand release with the seat's root and handle.
+func TestCodexApprovalHoldNamesItsRelease(t *testing.T) {
+	host := launch.HolderIdentity{PID: 4242}
+	for _, tc := range []struct {
+		name string
+		host *launch.HolderIdentity
+		want string
+	}{
+		{"with a host", &host, "The same Codex session stopping, being interrupted, taking its next prompt or ending, a Codex start or resume in this seat, the exit of the Codex process that asked"},
+		{"with no host", nil, "Any Codex, Claude Code or Cursor stop, prompt or session event in this seat"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := wakeDialogMarker{Schema: 1, Harness: "codex", Event: "PermissionRequest", Tool: "Bash", Host: tc.host}
+			now := time.Now()
+			h := describeDeliveryHold(m, wakeDialogOpen, now, now, "/queue", "worker")
+			if !strings.HasPrefix(h.Release, tc.want) || !strings.HasSuffix(h.Release, " To release it by hand, in a terminal with no AMQ session: amq wake dialog --root /queue --me worker close </dev/null") {
+				t.Fatalf("release = %q", h.Release)
 			}
 		})
 	}
