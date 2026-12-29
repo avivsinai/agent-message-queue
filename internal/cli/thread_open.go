@@ -392,7 +392,7 @@ func historyID(path string, ids map[string]string) string {
 // openObligationIDs protects storage occurrences as well as header IDs.
 func openObligationIDs(root string) (scan thread.ScanResult, ids map[string]bool, closers map[string][]string, err error) {
 	ids, closers = map[string]bool{}, map[string][]string{}
-	scan, red, err := thread.ScanObligations([]thread.ScanRoot{threadOpenScanRoot(root)}, time.Time{}, func(path string, _ error) error {
+	scan, err = thread.CollectAll([]thread.ScanRoot{threadOpenScanRoot(root)}, time.Time{}, nil, func(path string, _ error) error {
 		ids[strings.TrimSuffix(filepath.Base(path), ".md")] = true
 		return nil
 	})
@@ -406,7 +406,7 @@ func openObligationIDs(root string) (scan thread.ScanResult, ids map[string]bool
 	for _, e := range scan.Entries {
 		held[e.ID] = true
 	}
-	red = thread.ReduceObligations(nil, scan.Entries, time.Time{}, func(id string) bool { return !held[id] })
+	red := thread.ReduceObligations(nil, scan.Entries, time.Time{}, func(id string) bool { return !held[id] })
 	parent := map[string]string{}
 	for _, entry := range scan.Entries {
 		if n := len(entry.Refs); n > 0 {
