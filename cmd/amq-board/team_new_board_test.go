@@ -36,10 +36,10 @@ func teamNewBoardInit(t *testing.T, hub board.Store, inits *int) func(context.Co
 }
 
 // runTeamNewWithoutBoard runs the owner's team new on a hub queue whose whole
-// extensions folder is gone, as on a new queue, with input on stdin. It
-// returns the output, the board creations, the question that the run prints,
-// and the error.
-func runTeamNewWithoutBoard(t *testing.T, input string, noHost, yes bool) (stdout string, inits int, question string, err error) {
+// extensions folder is gone, as on a new queue, with input on stdin. tty marks
+// stdin and stdout as terminals. It returns the output, the board creations,
+// the question that the run prints, and the error.
+func runTeamNewWithoutBoard(t *testing.T, input string, noHost, yes, tty bool) (stdout string, inits int, question string, err error) {
 	t.Helper()
 	newTeamNewCommandFixture(t, "claude", "claude")
 	hub := enterHubQueueForTest(t)
@@ -54,6 +54,9 @@ func runTeamNewWithoutBoard(t *testing.T, input string, noHost, yes bool) (stdou
 	hooks := quietTeamNewHooks(t)
 	hooks.init = teamNewBoardInit(t, hub, &inits)
 	hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) { return false, nil }
+	if tty {
+		hooks.tty = func(*teamNewInput, io.Writer) bool { return true }
+	}
 	options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
 	if yes {
 		options.yes, options.trust = true, "sha256:"+strings.Repeat("0", 64)
@@ -75,7 +78,7 @@ func runTeamNewWithoutBoard(t *testing.T, input string, noHost, yes bool) (stdou
 func TestTeamNewOwnerRunAsksBeforeItMakesABoard(t *testing.T) {
 	for name, noHost := range map[string]bool{"Enter": false, "Enter on a new computer": true} {
 		t.Run(name, func(t *testing.T) {
-			stdout, inits, question, err := runTeamNewWithoutBoard(t, "\n", noHost, false)
+			stdout, inits, question, err := runTeamNewWithoutBoard(t, "\n", noHost, false, true)
 			if err != nil || inits != 1 || !strings.HasPrefix(stdout, question+"Board: created for ") ||
 				!strings.Contains(stdout, "\nCoordinator: coordinator in session office;") || !strings.Contains(stdout, "\nDeclined:") {
 				t.Fatalf("team new = %v, inits = %d, output:\n%s", err, inits, stdout)
@@ -85,20 +88,22 @@ func TestTeamNewOwnerRunAsksBeforeItMakesABoard(t *testing.T) {
 }
 
 // Review finding on #3096: end of input or other text on the question makes
-// no board, and --yes never asks. Each returns the missing-board error with
-// its sync --init hint.
+// no board, and --yes never asks. Without a terminal on stdin and stdout, the
+// run asks nothing. Each returns the missing-board error with its sync --init
+// hint.
 func TestTeamNewOwnerRunMakesNoBoardWithoutEnter(t *testing.T) {
 	for _, test := range []struct {
 		name, input string
-		yes         bool
+		yes, pipe   bool
 	}{
 		{name: "end of input", input: ""},
 		{name: "other text", input: "no\n"},
 		{name: "--yes", input: "\n", yes: true},
+		{name: "no terminal", input: "\n", pipe: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			stdout, inits, question, err := runTeamNewWithoutBoard(t, test.input, false, test.yes)
-			if test.yes {
+			stdout, inits, question, err := runTeamNewWithoutBoard(t, test.input, false, test.yes, !test.pipe)
+			if test.yes || test.pipe {
 				question = ""
 			}
 			if !errors.Is(err, board.ErrBoardDirectoryMissing) || err.Error() != board.ErrBoardDirectoryMissing.Error() || inits != 0 || stdout != question {
@@ -110,20 +115,38 @@ func TestTeamNewOwnerRunMakesNoBoardWithoutEnter(t *testing.T) {
 
 // Review finding on #3096: a queue with a board on a computer with no board
 // host identity got the sync --init hint, and sync --init refuses that queue.
-// The error says where the board can be used.
+// The error of the owner's run and of each preview says where the board can be
+// used.
 func TestTeamNewBoardFromAnotherComputer(t *testing.T) {
-	newTeamNewCommandFixture(t, "claude", "claude")
-	enterHubQueueForTest(t)
-	hostID := filepath.Join(os.Getenv("HOME"), ".amq", "board-host-id")
-	if err := os.Remove(hostID); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
-	err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext(false), quietTeamNewHooks(t))
-	want := "board host identity is unavailable; this board was made on another computer or with another AMQ home: use it there, or restore " + hostID
-	if err == nil || err.Error() != want || stdout.Len() != 0 {
-		t.Fatalf("team new = %v, want %q; stdout %q", err, want, stdout.String())
+	for _, test := range []struct {
+		name    string
+		options teamNewOptions
+	}{
+		{"owner run", teamNewOptions{}},
+		{"dry run", teamNewOptions{dryRun: true}},
+		{"plan", teamNewOptions{plan: true}},
+		{"agent preview", teamNewOptions{dryRun: true, agentNotice: "Agent preview: no trust token."}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			newTeamNewCommandFixture(t, "claude", "claude")
+			enterHubQueueForTest(t)
+			hostID := filepath.Join(os.Getenv("HOME"), ".amq", "board-host-id")
+			if err := os.Remove(hostID); err != nil {
+				t.Fatal(err)
+			}
+			agent := test.options.agentNotice != ""
+			if agent {
+				t.Setenv("AM_ME", "coder")
+			}
+			options := test.options
+			options.repo, options.coders, options.mission = "alpha", -1, teamNewDefaultMission
+			var stdout bytes.Buffer
+			err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext(agent), quietTeamNewHooks(t))
+			want := "board host identity is unavailable; this board was made on another computer or with another AMQ home: use it there, or restore " + hostID
+			if err == nil || err.Error() != want || stdout.Len() != 0 {
+				t.Fatalf("team new = %v, want %q; stdout %q", err, want, stdout.String())
+			}
+		})
 	}
 }
 

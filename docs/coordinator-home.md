@@ -130,10 +130,11 @@ repository, add it to `team.roots` or save team defaults; see
 [New team](../cmd/amq-board/README.md#new-team).
 
 Before the preview, the command brings the board up to date. When the hub
-queue has no board, it asks once. On a new hub queue, press Enter: the
-command makes the board and prints `Board: created for <hub queue>`. If the
-hub queue had a board, stop and restore `<hub queue>/extensions/board`
-instead. `amq-board sync --init` also makes a board.
+queue has no board, it asks once on a terminal. On a new hub queue, press
+Enter: the command makes the board and prints `Board: created for <hub
+queue>`. Without a terminal, it makes no board. If the hub queue had a board,
+stop and restore `<hub queue>/extensions/board` instead. `amq-board sync
+--init` also makes a board.
 
 Read the coordinator line of the preview before you press Enter:
 

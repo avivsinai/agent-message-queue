@@ -1640,9 +1640,14 @@ launchers of the team.roots entry in their order, and the first available
 one starts it; a path that no entry names uses the order in
 .amq/launch.local.json of the hub folder.
 In the owner's run, team new brings the board up to date before the preview.
-When the queue has no board, it asks once; Enter makes the board and prints
-"Board: created for <queue>", and end of input makes nothing. If the queue
-had a board, stop and restore <queue>/extensions/board instead.
+When the queue has no board, it asks once on a terminal; Enter makes the
+board and prints "Board: created for <queue>", and end of input or any other
+answer makes nothing. Without a terminal on stdin and stdout, it asks nothing
+and makes no board. If the queue had a board, stop and restore
+<queue>/extensions/board instead. amq-board sync --init also makes a board.
+A board folder on a computer with no board host identity stops every run:
+use the board on the computer that made it, or restore board-host-id in the
+AMQ home.
 Without --name, the repository name is lowercased, characters
 outside [a-z0-9-] become dashes, repeated dashes collapse, edge dashes are
 trimmed, and the result is limited to 40 bytes. The preview shows the derived

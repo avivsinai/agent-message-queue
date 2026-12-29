@@ -46,6 +46,7 @@ func newTeamNewInput(reader io.Reader) *teamNewInput {
 
 type teamNewHooks struct {
 	confirm func(*teamNewInput, io.Writer) (bool, error)
+	tty     func(*teamNewInput, io.Writer) bool
 	init    func(context.Context) int
 	refresh func(context.Context) int
 	submit  func(context.Context, board.Store, board.Env, teamNewPreview, board.AnswerRequest) board.AnswerResult
@@ -54,7 +55,7 @@ type teamNewHooks struct {
 }
 
 func defaultTeamNewHooks() teamNewHooks {
-	return teamNewHooks{confirm: confirmTeamNewTTY,
+	return teamNewHooks{confirm: confirmTeamNewTTY, tty: teamNewTerminal,
 		init:    func(ctx context.Context) int { return runSyncWithContext(ctx, []string{"--init"}) },
 		refresh: func(ctx context.Context) int { return runSyncWithContext(ctx, nil) }, submit: submitTeamNewAction,
 		protect: protectTeamNewSignals, now: time.Now}
@@ -167,6 +168,9 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		}
 	}
 	store, env, state, err := teamNewResolve(cwd, resolve)
+	if errors.Is(err, errBoardHostIDMissing) {
+		err = teamNewHostIDMissing(env)
+	}
 	// An owner run refreshes the board before the preview reads it, or makes
 	// a missing board after a question. An agent session runs only previews,
 	// and a preview writes nothing.
@@ -279,10 +283,33 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	return printTeamNewResult(stdout, result)
 }
 
+// teamNewHostIDMissing names the way out on a computer with no board host
+// identity. sync --init makes a board for a queue with no board folder, and
+// it refuses a board folder from another computer or another AMQ home.
+func teamNewHostIDMissing(env board.Env) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	queue, err := readBoardContext(ctx, env)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(boardStoreStateDir(queue.BaseRoot)); errors.Is(err, os.ErrNotExist) {
+		return errBoardHostIDMissing
+	} else if err != nil {
+		return err
+	}
+	home, err := amqhome.Dir()
+	if err != nil {
+		return err
+	}
+	return exitcode.ActionRequiredError("board host identity is unavailable; this board was made on another computer or with another AMQ home: use it there, or restore %s", filepath.Join(home, "board-host-id"))
+}
+
 // teamNewUpdateBoard brings the board of an owner run up to date before the
 // preview reads it. missing is the error of a missing board or host identity,
 // else nil. No record shows that a queue never had a board, so a missing board
-// is made only when ask is set and the owner presses Enter on the question.
+// is made only when ask is set, stdin and stdout are terminals, and the owner
+// presses Enter on the question.
 func teamNewUpdateBoard(env board.Env, missing error, ask bool, input *teamNewInput, hooks teamNewHooks, stdout io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), teamNewCreationTimeout)
 	defer cancel()
@@ -296,21 +323,14 @@ func teamNewUpdateBoard(env board.Env, missing error, ask bool, input *teamNewIn
 	if err != nil {
 		return err
 	}
-	folder := filepath.Join(queue.BaseRoot, "extensions", "board")
+	folder := boardStoreStateDir(queue.BaseRoot)
 	if _, err := os.Lstat(folder); err == nil {
 		// sync --init refuses a queue that has a board folder.
-		if !errors.Is(missing, errBoardHostIDMissing) {
-			return missing
-		}
-		home, err := amqhome.Dir()
-		if err != nil {
-			return err
-		}
-		return exitcode.ActionRequiredError("board host identity is unavailable; this board was made on another computer or with another AMQ home: use it there, or restore %s", filepath.Join(home, "board-host-id"))
+		return missing
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if !ask {
+	if !ask || !hooks.tty(input, stdout) {
 		return missing
 	}
 	if _, err := fmt.Fprintf(stdout, "No board in %s. If this queue had a board, stop and restore %s. Press Enter to make a new board. ", queue.BaseRoot, folder); err != nil {
@@ -441,9 +461,14 @@ func printTeamNewResult(writer io.Writer, result board.AnswerResult) error {
 	return err
 }
 
-func confirmTeamNewTTY(input *teamNewInput, stdout io.Writer) (bool, error) {
+// teamNewTerminal reports whether stdin and stdout are both terminals.
+func teamNewTerminal(input *teamNewInput, stdout io.Writer) bool {
 	output, ok := stdout.(interface{ Fd() uintptr })
-	if input.file == nil || !ok || !term.IsTerminal(int(input.file.Fd())) || !term.IsTerminal(int(output.Fd())) {
+	return input.file != nil && ok && term.IsTerminal(int(input.file.Fd())) && term.IsTerminal(int(output.Fd()))
+}
+
+func confirmTeamNewTTY(input *teamNewInput, stdout io.Writer) (bool, error) {
+	if !teamNewTerminal(input, stdout) {
 		return false, exitcode.UsageError("Enter requires a real TTY on stdin and stdout; use --yes --trust with the exact trust token")
 	}
 	if _, err := fmt.Fprint(stdout, teamNewConfirmationPrompt(input)); err != nil {
