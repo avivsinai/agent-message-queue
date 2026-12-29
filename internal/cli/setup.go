@@ -123,6 +123,7 @@ func defaultSetupHarnessAdapters() []launch.HarnessAdapter {
 		launch.NewGrokAdapter(launch.GrokProvider),
 		launch.NewPiAdapter(launch.PiProvider),
 		launch.NewAgyAdapter(launch.AgyProvider),
+		launch.NewOpenCodeAdapter(launchAMQPath()),
 	}
 }
 
@@ -181,7 +182,7 @@ func runSetup(args []string) (returnErr error) {
 	projectRootFlag := fs.String("project-root", "", "Directory treated as the project root (writes .amqrc, .amq, and .gitignore there)")
 	usage := usageWithFlags(fs, "amq setup [options]",
 		"Configure this project after previewing every change.",
-		"Detects Claude, Codex, Cursor, Grok, agy, and pi through their adapter capability probes.",
+		"Detects Claude, Codex, Cursor, Grok, agy, pi, and OpenCode through their adapter capability probes.",
 		"Launcher detection is probe-only; setup never calls a launcher backend.",
 		"When --root names a session root whose parent is .agent-mail or is named by an .amqrc ancestor, setup provisions it without appending the default session again.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
@@ -693,7 +694,7 @@ func (state setupState) preview() (setupPreview, error) {
 		if authorityAgents[i].Adapter != "" {
 			authorityAgents[i].Adapter = setupAdapterIdentity(authorityAgents[i].Adapter)
 		}
-		if len(authorityAgents[i].Command) == 0 || authorityAgents[i].Adapter == launch.ACPProvider {
+		if len(authorityAgents[i].Command) == 0 || launch.IsACPHostProvider(authorityAgents[i].Adapter) {
 			continue
 		}
 		provider := authorityAgents[i].Adapter
@@ -897,6 +898,9 @@ func validateSetupCommittedConfig(cfg launch.ProjectConfig, projectRoot string, 
 	}
 	// An acp seat is written by hand, never detected; it still validates.
 	byName[launch.ACPProvider] = launch.NewACPAdapter(launchAMQPath())
+	if _, ok := byName[launch.OpenCodeProvider]; !ok {
+		byName[launch.OpenCodeProvider] = launch.NewOpenCodeAdapter(launchAMQPath())
+	}
 	for _, agent := range cfg.Agents {
 		adapter, ok := byName[agent.Adapter]
 		if !ok {
@@ -1003,12 +1007,17 @@ func chooseSetupAgents(options setupOptions, detected []launch.AdapterCapabiliti
 				return nil, UsageError("agent %q: %s", selection.Adapter, cap.Reason)
 			}
 		}
-		command := selection.Adapter
-		if adapterName == launch.CursorProvider {
-			command = setupCursorCommand()
+		command := []string{selection.Adapter}
+		resumePolicy := launch.ResumeEnabled
+		switch adapterName {
+		case launch.CursorProvider:
+			command = []string{setupCursorCommand()}
+		case launch.OpenCodeProvider:
+			command = launch.NormalizeOpenCodeCommand(nil)
+			resumePolicy = launch.ResumeFresh
 		}
 		agents = append(agents, launch.ProjectAgentConfig{
-			Handle: selection.Handle, Adapter: adapterName, Command: []string{command}, ResumePolicy: launch.ResumeEnabled,
+			Handle: selection.Handle, Adapter: adapterName, Command: command, ResumePolicy: resumePolicy,
 		})
 	}
 	sort.Slice(agents, func(i, j int) bool { return agents[i].Handle < agents[j].Handle })

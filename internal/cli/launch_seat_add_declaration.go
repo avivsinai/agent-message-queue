@@ -63,6 +63,9 @@ func seatAddMinimumReader(options launchSeatAddOptions) string {
 	if options.adapter == launch.ACPProvider {
 		return "v0.105.0"
 	}
+	if options.adapter == launch.OpenCodeProvider {
+		return "v0.308.0"
+	}
 	provider, err := launch.ManagedProvider(options.adapter)
 	if err != nil {
 		return ""
@@ -91,6 +94,8 @@ func seatAddBareAdapterReader(provider, adapter string) string {
 		return "v0.188.0"
 	case launch.PiProvider:
 		return "v0.108.0"
+	case launch.OpenCodeProvider:
+		return "v0.308.0"
 	default:
 		return ""
 	}
@@ -141,12 +146,15 @@ func buildSeatAddDeclaration(path string, original []byte, current launch.Projec
 	} else {
 		agent.Adapter = options.adapter
 		agent.Command = []string{options.adapter}
-		if options.adapter == launch.ACPProvider && options.model != "" {
-			return nil, current, false, errors.New("--model is not supported for acp declarations")
+		if launch.IsACPHostProvider(options.adapter) && options.model != "" {
+			return nil, current, false, fmt.Errorf("--model is not supported for %s declarations", options.adapter)
 		}
-		if options.adapter == launch.ACPProvider {
+		if launch.IsACPHostProvider(options.adapter) {
 			agent.ResumePolicy = launch.ResumeFresh
 			entry["resume_policy"] = launch.ResumeFresh
+		}
+		if options.adapter == launch.OpenCodeProvider {
+			agent.Command = launch.NormalizeOpenCodeCommand(nil)
 		}
 		var err error
 		agent, err = launch.ProjectAgentWithModel(agent, options.model)

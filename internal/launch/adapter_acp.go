@@ -14,6 +14,12 @@ import (
 // executable basename does, because the agent's command is the operator's.
 const ACPProvider = "acp"
 
+// IsACPHostProvider reports whether provider runs through amq-acp host,
+// which owns its own inbox and ACP session persistence.
+func IsACPHostProvider(provider string) bool {
+	return provider == ACPProvider || provider == OpenCodeProvider
+}
+
 // acpHostCommand is the companion that serves the agent as an AMQ
 // participant.
 const acpHostCommand = "amq-acp"

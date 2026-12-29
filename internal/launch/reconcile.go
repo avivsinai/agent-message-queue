@@ -1336,7 +1336,7 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 		if err := ValidateExecutableContainment(cfg.Command[0], request.ProjectRoot, adapter.Name()); err != nil {
 			return nil, fmt.Errorf("launch journal provider for %q: %w", plan.Handle, err)
 		}
-		if err := prepareCompanion(adapter, request); err != nil {
+		if err := prepareSeatCompanion(adapter, request, cfg.Command); err != nil {
 			return nil, fmt.Errorf("launch journal companion for %q: %w", plan.Handle, err)
 		}
 		capabilities := adapter.Capabilities(request.Context)
@@ -1890,7 +1890,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			result.Agents = append(result.Agents, item)
 			continue
 		}
-		if err := prepareCompanion(adapter, request); err != nil {
+		if err := prepareSeatCompanion(adapter, request, cfg.Command); err != nil {
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionDegraded, err.Error()
 			result.Agents = append(result.Agents, item)
 			continue
@@ -2144,6 +2144,22 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 // project before any capability probe executes it.
 type companionAdapter interface {
 	prepareCompanion(projectRoot, amqExecutable string) error
+}
+
+// seatCommandPreparer is an adapter whose capability probe targets the
+// configured seat invocation (for example an OpenCode wrapper prefix).
+type seatCommandPreparer interface {
+	prepareSeatCommand(command []string)
+}
+
+func prepareSeatCompanion(adapter HarnessAdapter, request ReconcileRequest, command []string) error {
+	if err := prepareCompanion(adapter, request); err != nil {
+		return err
+	}
+	if preparer, ok := adapter.(seatCommandPreparer); ok {
+		preparer.prepareSeatCommand(command)
+	}
+	return nil
 }
 
 func prepareCompanion(adapter HarnessAdapter, request ReconcileRequest) error {

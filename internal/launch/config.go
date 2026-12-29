@@ -304,7 +304,7 @@ func (agent ProjectAgentConfig) validateExecution() error {
 	if agent.Adapter == "" {
 		return fmt.Errorf("agent %q has no adapter", agent.Handle)
 	}
-	if len(agent.Command) == 0 || (agent.Adapter != ACPProvider && !adapterExecutableMatches(agent.Adapter, agent.Command[0])) {
+	if len(agent.Command) == 0 || (!IsACPHostProvider(agent.Adapter) && !adapterExecutableMatches(agent.Adapter, agent.Command[0])) {
 		return fmt.Errorf("agent %q command must select its adapter-known executable; declare the program in the user alias file and use its name as the adapter", agent.Handle)
 	}
 	for _, arg := range agent.Command {
@@ -349,11 +349,11 @@ func (agent ProjectAgentConfig) validateExecution() error {
 	if agent.ResumeInput != nil && !supportsResumeInput(provider) {
 		return fmt.Errorf("agent %q provider %q does not support resume input", agent.Handle, agent.Adapter)
 	}
-	if agent.Adapter == ACPProvider && agent.ResumePolicy == ResumeEnabled {
+	if IsACPHostProvider(agent.Adapter) && agent.ResumePolicy == ResumeEnabled {
 		return fmt.Errorf("agent %q: the ACP host resumes its own session; use resume_policy %q", agent.Handle, ResumeFresh)
 	}
-	if agent.Adapter == ACPProvider && agent.Wrapper != nil {
-		return fmt.Errorf("agent %q: an acp seat runs amq-acp as its wrapper and takes no other", agent.Handle)
+	if IsACPHostProvider(agent.Adapter) && agent.Wrapper != nil {
+		return fmt.Errorf("agent %q: an %s seat runs amq-acp as its wrapper and takes no other", agent.Handle, agent.Adapter)
 	}
 	return nil
 }
