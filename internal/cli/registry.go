@@ -50,7 +50,7 @@ func init() {
 		{
 			Name: "team", Summary: "Record existing and managed teams", Handler: runTeam,
 			LongDescription: []string{
-				"Teams in several repositories can share one coordinator: run amq team new --repo NAME from one hub folder.",
+				"Teams in several repositories can share one coordinator: run amq team new <path> from one hub folder.",
 				"Guide: https://github.com/avivsinai/agent-message-queue/blob/main/docs/coordinator-home.md",
 			},
 			Children: []CommandInfo{

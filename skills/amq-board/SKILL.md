@@ -31,14 +31,15 @@ Add `--json` to read its fields. With `--task`, use an exact task ID or alias. P
 
 ## Create a team
 
-From a configured Git worktree, run `amq team new` for the owner-terminal
-schema-2 flow. It prints one preview and asks for Enter once. Save reusable
+In the hub folder, run `amq team new <path>` for the owner-terminal schema-2
+flow; in a Git worktree, the path is optional. It prints one preview and asks
+for Enter once. A path with no `team.roots` entry needs no setup step. Save reusable
 lead, coder, and launcher choices with `amq team defaults`; scripted creation
 requires `--yes --trust` with the exact preview trust token.
 
-New team is an owner-only confirmed team/session creation flow requiring
-user-owned `team.roots` and an unpinned owner terminal (marked agent sessions
-are refused before any mutation). An agent session may run a plain preview
+New team is an owner-only confirmed team/session creation flow requiring an
+unpinned owner terminal (marked agent sessions are refused before any
+mutation). An agent session may run a plain preview
 with `--dry-run` or `--plan`. It has no trust token and names the folder and
 the command the owner runs there. A value or folder name with a control
 character other than newline and tab is refused. After launch and a fresh
