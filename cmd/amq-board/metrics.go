@@ -80,6 +80,9 @@ type metricsBoardHealth struct {
 	FloorProblems       *int     `json:"floor_problems,omitempty"`
 	OwnerWaiting        *int     `json:"owner_waiting,omitempty"`
 	OwnerOldestWaitSecs *float64 `json:"owner_oldest_wait_seconds,omitempty"`
+	WIPInProgress       int      `json:"wip_in_progress"`
+	WIPLimitPerSeat     *int     `json:"wip_limit_per_seat,omitempty"`
+	WIPLimitBoard       *int     `json:"wip_limit_board,omitempty"`
 }
 
 // metricsSeat is one seat's request history. Nil medians mean no reply or
@@ -224,7 +227,29 @@ func buildMetricsReport(state board.Snapshot, cfg board.Config, fresh board.Fres
 		report.Project = state.ProjectID
 	}
 	model := state.ProjectCheck(cfg, now, fresh)
-	report.Board = metricsBoardHealth{SnapshotAgeSeconds: max(0, now.Sub(observed).Seconds()), SnapshotStale: model.Stale}
+	seenWIP := map[string]bool{}
+	wipInProgress := 0
+	for _, col := range model.Columns {
+		for _, c := range col.Cards {
+			if c.Stage == board.StageInProgress && !seenWIP[c.ID] {
+				seenWIP[c.ID] = true
+				wipInProgress++
+			}
+		}
+	}
+	report.Board = metricsBoardHealth{
+		SnapshotAgeSeconds: max(0, now.Sub(observed).Seconds()),
+		SnapshotStale:      model.Stale,
+		WIPInProgress:      wipInProgress,
+	}
+	if cfg.WIP.PerSeat > 0 {
+		n := cfg.WIP.PerSeat
+		report.Board.WIPLimitPerSeat = &n
+	}
+	if cfg.WIP.Board > 0 {
+		n := cfg.WIP.Board
+		report.Board.WIPLimitBoard = &n
+	}
 	if problems, e := board.Check(model, cfg, now); e == nil {
 		n := len(problems)
 		report.Board.FloorProblems = &n
@@ -373,6 +398,16 @@ func renderPrometheusMetrics(report metricsReport) string {
 	oldest := newPromFamily("amq_board_owner_oldest_wait_seconds", "Seconds the oldest waiting owner request has waited; omitted when amq-history did not measure it.")
 	if report.Board.OwnerOldestWaitSecs != nil {
 		oldest.add(boardLabels, *report.Board.OwnerOldestWaitSecs)
+	}
+	wipInProgress := newPromFamily("amq_board_wip_in_progress", "Current number of distinct cards in progress on the board.")
+	wipInProgress.add(boardLabels, float64(report.Board.WIPInProgress))
+	wipLimitPerSeat := newPromFamily("amq_board_wip_limit_per_seat", "Configured per-seat WIP limit; omitted when disabled.")
+	if report.Board.WIPLimitPerSeat != nil {
+		wipLimitPerSeat.add(boardLabels, float64(*report.Board.WIPLimitPerSeat))
+	}
+	wipLimitBoard := newPromFamily("amq_board_wip_limit_board", "Configured board-wide WIP limit; omitted when disabled.")
+	if report.Board.WIPLimitBoard != nil {
+		wipLimitBoard.add(boardLabels, float64(*report.Board.WIPLimitBoard))
 	}
 	windowLabels := append(boardLabels, promLabel{"window", report.Window.Duration})
 	seatLabels := func(session, seat string) []promLabel {

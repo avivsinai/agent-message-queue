@@ -76,6 +76,10 @@ const (
 	// one per seat; the remedy names amq wake check, never an automatic
 	// restart (restart_capability stays the wake command's own contract).
 	ProblemSeatWakeDead ProblemKind = "seat_wake_dead"
+	// ProblemSeatOverWIP: a seat owns more StageInProgress cards than cfg.WIP.PerSeat.
+	ProblemSeatOverWIP ProblemKind = "seat_over_wip"
+	// ProblemBoardOverWIP: total distinct StageInProgress cards across the board exceed cfg.WIP.Board.
+	ProblemBoardOverWIP ProblemKind = "board_over_wip"
 )
 
 // Incident identifies one delivered observation. Changing rendered prose,
@@ -85,7 +89,7 @@ func (p Problem) Incident() string {
 	switch p.Kind {
 	case ProblemSeatModelError:
 		parts = append(parts, p.Session, p.Handle, p.modelStop.Model, modelErrorNoticeClass(p.modelStop))
-	case ProblemSeatStalled, ProblemSeatAtLimit:
+	case ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatOverWIP:
 		parts = append(parts, p.Session, p.Handle)
 	case ProblemSeatSilentOnWork:
 		if p.Request != "" {
@@ -123,7 +127,7 @@ func (p Problem) Incident() string {
 		// once, a seat that later dies alone notifies once, and the same
 		// dead set never re-notifies while it stays dead.
 		parts = append(parts, p.Session, p.Handle)
-	case ProblemBoardStale, ProblemReadyQueueLow:
+	case ProblemBoardStale, ProblemReadyQueueLow, ProblemBoardOverWIP:
 	default:
 		return ""
 	}
@@ -295,7 +299,19 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			cards[c.ID] = c
 		}
 	}
+	totalInProgress := 0
+	for _, c := range cards {
+		if c.Stage == StageInProgress {
+			totalInProgress++
+		}
+	}
 	problems := []Problem{}
+	if cfg.WIP.Board > 0 && totalInProgress > cfg.WIP.Board {
+		problems = append(problems, Problem{
+			Kind: ProblemBoardOverWIP,
+			Text: fmt.Sprintf("board has %d in-progress card(s), exceeding WIP limit of %d", totalInProgress, cfg.WIP.Board),
+		})
+	}
 	for _, src := range m.Sources {
 		if !src.ReadFailed {
 			// Partial coverage is a successful read with named limits;
@@ -309,7 +325,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 	seen := map[string]bool{}
 	add := func(st Station, kind ProblemKind, id string, text string) *Problem {
 		dedupID := id
-		if kind == ProblemSeatStalled || kind == ProblemSeatAtLimit || kind == ProblemSeatSilentOnWork {
+		if kind == ProblemSeatStalled || kind == ProblemSeatAtLimit || kind == ProblemSeatSilentOnWork || kind == ProblemSeatOverWIP {
 			dedupID = ""
 		}
 		key := string(kind) + "\x00" + st.Handle + "\x00" + dedupID
@@ -421,6 +437,32 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 				recordIdle(st, seat)
 			}
 		}
+		if cfg.WIP.PerSeat > 0 {
+			seenCard := map[string]bool{}
+			inProgressCount := 0
+			var firstID, firstTitle string
+			for _, id := range st.Now {
+				if seenCard[id] {
+					continue
+				}
+				card, ok := cards[id]
+				if !ok || card.Stage != StageInProgress {
+					continue
+				}
+				seenCard[id] = true
+				if inProgressCount == 0 {
+					firstID = id
+					firstTitle = cleanTitle(card.Title)
+					if firstTitle == "" {
+						firstTitle = id
+					}
+				}
+				inProgressCount++
+			}
+			if inProgressCount > cfg.WIP.PerSeat {
+				add(st, ProblemSeatOverWIP, firstID, fmt.Sprintf("%s holds %d in-progress card(s), exceeding per-seat WIP limit of %d, first: %s", seat, inProgressCount, cfg.WIP.PerSeat, firstTitle))
+			}
+		}
 		for _, silent := range checkSeatSilentOnWork(m, st, seat, dialogSeat, cards, cfg, now) {
 			if silent.Request != "" {
 				if withdrawals == nil {
@@ -438,7 +480,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			}
 		}
 	}
-	if len(idleSeats) > 0 {
+	boardAtWIPCap := cfg.WIP.Board > 0 && totalInProgress >= cfg.WIP.Board
+	if len(idleSeats) > 0 && !boardAtWIPCap {
 		if len(readyBeads) > 0 {
 			top := readyBeads[0]
 			for _, st := range idleSeats {
@@ -606,7 +649,7 @@ func problemSeverity(k ProblemKind) int {
 		return 9
 	case ProblemNotWorked:
 		return 10
-	case ProblemReadyNotBegun:
+	case ProblemReadyNotBegun, ProblemBoardOverWIP, ProblemSeatOverWIP:
 		return 11
 	case ProblemIdleSeatReadyWork:
 		return 12

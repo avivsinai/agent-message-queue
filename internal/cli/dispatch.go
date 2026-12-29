@@ -67,6 +67,7 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 		fs.StringVar(&body, "body", "", "Brief text, @file, or - for stdin")
 		fs.DurationVar(&follow, "follow-up", 0, followUpHelp)
 		fs.DurationVar(&news, "news-within", 0, newsWithinHelp)
+		fs.BoolVar(&r.ForceWIP, "force-wip", false, "Bypass configured dispatch.wip_limit checks")
 	}
 	if action == "assign" {
 		fs.StringVar(&r.Subject, "subject", "", "Assignment subject")
@@ -197,8 +198,15 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 	}
 	return runSendStep(authorization, nil, func(auth outgoingMessage) error {
 		r.Root = threadOpenScanRoot(absPath(auth.deliveryRoot))
-		if err := checkAssignmentProject(auth.deliveryRoot); err != nil {
+		rc, hasRC, err := checkAssignmentProject(auth.deliveryRoot)
+		if err != nil {
 			return err
+		}
+		if hasRC && (action == "assign" || action == "move") {
+			r.WIPPerSeat, r.WIPBoard, err = rc.DispatchWIPLimit()
+			if err != nil {
+				return err
+			}
 		}
 		if action == "land" {
 			pin, err := loadSessionPin()
@@ -258,15 +266,18 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 
 // A managed queue can be pinned while the seat changes directory. Bind the
 // tracker and GitHub origin selected by cwd to the queue's configured project.
-func checkAssignmentProject(root string) error {
+func checkAssignmentProject(root string) (amqrcResult, bool, error) {
 	rc, err := findAmqrcForRoot(root)
 	if errors.Is(err, errAmqrcNotFound) {
-		return nil
+		return amqrcResult{}, false, nil
 	}
 	if err != nil {
-		return err
+		return amqrcResult{}, false, err
 	}
-	return checkAssignmentProjectConfig(rc)
+	if err := checkAssignmentProjectConfig(rc); err != nil {
+		return amqrcResult{}, false, err
+	}
+	return rc, true, nil
 }
 
 func checkAssignmentProjectConfig(rc amqrcResult) error {

@@ -24,6 +24,9 @@ type Request struct {
 	PullLead                  string
 	Expect                    string
 	Reopen                    bool
+	ForceWIP                  bool
+	WIPPerSeat                int
+	WIPBoard                  int
 	PR                        int
 	Root                      thread.ScanRoot
 }
@@ -54,6 +57,7 @@ type Result struct {
 type Card struct {
 	ID, Title, Description string
 	Status, Assignee       string
+	IssueType              string   `json:"issue_type,omitempty"`
 	Labels                 []string `json:"labels,omitempty"`
 	ExternalRef            string   `json:"external_ref"`
 }
@@ -62,6 +66,13 @@ type Tracker interface {
 	Assign(id, status, assignee, seat string) error
 	Move(id, status, assignee, to string) error
 	Close(id, reason string) error
+}
+
+// WIPTracker is optionally implemented by trackers that can report active
+// in-progress cards for per-seat and board-wide WIP limit enforcement.
+type WIPTracker interface {
+	ActiveFor(seat string) ([]Card, error)
+	ActiveAll() ([]Card, error)
 }
 
 type Services struct {
@@ -334,6 +345,9 @@ func (o *operation) assign() error {
 		if !o.Reopen && o.card.Status == "in_progress" && o.card.Assignee != "" && o.card.Assignee != o.To {
 			return exitcode.ActionRequiredError("card %s is assigned to %s outside this queue; move it from there or pass --reopen", o.Item, o.card.Assignee)
 		}
+		if err := o.checkWIPLimits(true); err != nil {
+			return err
+		}
 		if o.Body == "" {
 			o.Body = o.card.Description
 		}
@@ -342,6 +356,67 @@ func (o *operation) assign() error {
 		}
 	}
 	return o.todo("")
+}
+
+func (o *operation) checkWIPLimits(checkBoard bool) error {
+	if o.ForceWIP || o.card == nil || (o.WIPPerSeat <= 0 && (!checkBoard || o.WIPBoard <= 0)) {
+		return nil
+	}
+	wt, ok := o.Tracker.(WIPTracker)
+	if !ok {
+		return nil
+	}
+	if o.WIPPerSeat > 0 {
+		active, err := wt.ActiveFor(o.To)
+		if err != nil {
+			return err
+		}
+		others := excludeCardID(active, o.Item)
+		if len(others) >= o.WIPPerSeat {
+			return exitcode.ActionRequiredError(
+				"%s already holds %d active item(s) (%s), reaching per-seat WIP limit of %d; finish or move existing work first, or pass --force-wip to override",
+				o.To, len(others), formatCardIDs(others), o.WIPPerSeat,
+			)
+		}
+	}
+	if checkBoard && o.WIPBoard > 0 {
+		active, err := wt.ActiveAll()
+		if err != nil {
+			return err
+		}
+		others := excludeCardID(active, o.Item)
+		if len(others) >= o.WIPBoard {
+			return exitcode.ActionRequiredError(
+				"board already has %d active item(s), reaching board WIP limit of %d; finish existing work first, or pass --force-wip to override",
+				len(others), o.WIPBoard,
+			)
+		}
+	}
+	return nil
+}
+
+func excludeCardID(cards []Card, item string) []Card {
+	out := make([]Card, 0, len(cards))
+	for _, c := range cards {
+		if c.ID == item {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func formatCardIDs(cards []Card) string {
+	const maxShown = 8
+	n := min(len(cards), maxShown)
+	ids := make([]string, n)
+	for i := range n {
+		ids[i] = cards[i].ID
+	}
+	if len(cards) > maxShown {
+		return fmt.Sprintf("%s, +%d more", strings.Join(ids, ", "), len(cards)-maxShown)
+	}
+	return strings.Join(ids, ", ")
 }
 
 func (o *operation) move() error {
@@ -403,6 +478,9 @@ func (o *operation) move() error {
 		}
 	}
 	if next == nil {
+		if err := o.checkWIPLimits(o.card != nil && o.card.Status != "in_progress"); err != nil {
+			return err
+		}
 		if o.Body == "" {
 			var err error
 			o.Body, err = originalBody(old.Opener)

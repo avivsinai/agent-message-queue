@@ -49,3 +49,42 @@ func TestBeadsMoveGuardsReadHolder(t *testing.T) {
 		t.Fatalf("move argv = %q, want %q", got, want)
 	}
 }
+
+func TestBeadsActiveForAndActiveAllExcludeEpics(t *testing.T) {
+	var calls [][]string
+	tracker := Beads{Run: func(argv []string) ([]byte, error) {
+		calls = append(calls, append([]string(nil), argv...))
+		return []byte(`[
+			{"id":"proj-epic","status":"in_progress","assignee":"alice","issue_type":"epic"},
+			{"id":"proj-task","status":"in_progress","assignee":"alice","issue_type":"task"}
+		]`), nil
+	}}
+
+	seatCards, err := tracker.ActiveFor("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seatCards) != 1 || seatCards[0].ID != "proj-task" {
+		t.Fatalf("ActiveFor(alice) = %+v, want only proj-task", seatCards)
+	}
+
+	allCards, err := tracker.ActiveAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allCards) != 1 || allCards[0].ID != "proj-task" {
+		t.Fatalf("ActiveAll() = %+v, want only proj-task", allCards)
+	}
+	wantAll := []string{"bd", "--readonly", "--sandbox", "list", "--status", "in_progress", "--limit", "0", "--json"}
+	if !reflect.DeepEqual(calls[1], wantAll) {
+		t.Fatalf("ActiveAll argv = %q, want %q", calls[1], wantAll)
+	}
+
+	// ActiveAll rejects a non-in_progress card returned by Beads.
+	bad := Beads{Run: func([]string) ([]byte, error) {
+		return []byte(`[{"id":"proj-open","status":"open"}]`), nil
+	}}
+	if _, err := bad.ActiveAll(); err == nil || !strings.Contains(err.Error(), "outside active work") {
+		t.Fatalf("ActiveAll non-in_progress err = %v, want error", err)
+	}
+}

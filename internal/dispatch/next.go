@@ -82,6 +82,18 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 		if err := checkIdleRequests(r); err != nil {
 			return err
 		}
+		if r.WIPBoard > 0 {
+			allActive, err := beads.ActiveAll()
+			if err != nil {
+				return err
+			}
+			if len(allActive) >= r.WIPBoard {
+				return exitcode.ActionRequiredError(
+					"board already has %d active item(s), reaching board WIP limit of %d; finish existing work before pulling new work",
+					len(allActive), r.WIPBoard,
+				)
+			}
+		}
 		cards, err := beads.ReadyFleet()
 		if err != nil {
 			return err

@@ -2476,7 +2476,7 @@ Usage:
 
 Claim a ready, unassigned Beads item labeled fleet. The project .amqrc must name dispatch.lead.
 Items are ordered by priority, then oldest. Exit 3 means no claimable item.
-Open todos and review requests in the default thread open window block a new claim.
+Open todos, review requests in the default thread open window, and an optional dispatch.wip_limit.board cap block a new claim.
 
 Options:
   -json
@@ -2504,6 +2504,8 @@ Options:
         Brief text, @file, or - for stdin
   -follow-up duration
         Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time
+  -force-wip
+        Bypass configured dispatch.wip_limit checks
   -json
         Emit JSON output
   -me string
@@ -2541,6 +2543,8 @@ Options:
         Opener message ID of the assignment to change
   -follow-up duration
         Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time
+  -force-wip
+        Bypass configured dispatch.wip_limit checks
   -json
         Emit JSON output
   -me string
