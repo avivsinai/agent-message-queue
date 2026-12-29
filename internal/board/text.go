@@ -754,6 +754,9 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 		} else {
 			parts = append(parts, work, "inbox "+f.Inbox, f.Wake)
 		}
+		if len(st.NotCounted) > 0 {
+			parts = append(parts, "not counted: "+clean(strings.Join(st.NotCounted, ", ")))
+		}
 		if f.Says != "" {
 			parts = append(parts, "says “"+f.Says+"”")
 		}
