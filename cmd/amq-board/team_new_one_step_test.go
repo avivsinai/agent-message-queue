@@ -396,3 +396,17 @@ func TestTeamNewPlanSaysThePathIsUnlisted(t *testing.T) {
 		t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 }
+
+// A team.roots entry runs with its own model list through team new: a claude
+// entry without claude-opus-5-5 gives its first model in sorted alias order to
+// the lead, and the preview has no unlisted line.
+func TestTeamNewListedEntryWithoutTheDefaultLeadModel(t *testing.T) {
+	project := newUnlistedTeamNewHub(t)
+	entry := teamNewRootsEntry("alpha", project)
+	entry.Models = map[string]string{"sonnet": "claude-sonnet-5", "haiku": "claude-haiku-5"}
+	writeTeamNewRoots(t, entry)
+	code, stdout, stderr := runTeamCaptured(t, "new", project, "--dry-run")
+	if code != 0 || !strings.Contains(stdout, "\nSeat lead alpha-lead: claude claude-haiku-5\n") || strings.Contains(stdout, "not in team.roots") {
+		t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+}
