@@ -172,11 +172,12 @@ func TestWakeAttentionBoundsHungTmux(t *testing.T) {
 	}
 }
 
-// On a real tmux server the wake's session has no client of its own. A
-// session grouped with it shows the pane in a terminal that names itself
-// iTerm2, then in a newer WezTerm client; an unrelated session shows a
-// Ghostty client. tmux passes the notice to both clients of the grouped
-// session, so the wake sends it although the newest client is WezTerm.
+// On a real tmux server the wake's session has no client of its own. Two
+// sessions are grouped with it: one shows the group's other window in a
+// terminal that names itself iTerm2, and one has a newer WezTerm client. An
+// unrelated session shows a Ghostty client. tmux passes the notice to both
+// group clients, so the wake sends it although the newest client is WezTerm
+// and the iTerm2 client's current window is not the pane's.
 func TestWakeAttentionInRealTmuxFindsTheTerminalOfAGroupedSession(t *testing.T) {
 	testenv.LeaveCallerTmux(t)
 	if _, err := exec.LookPath("tmux"); err != nil {
@@ -193,9 +194,12 @@ func TestWakeAttentionInRealTmuxFindsTheTerminalOfAGroupedSession(t *testing.T) 
 	}
 	tmux("new-session", "-d", "-s", "wake", "-x", "80", "-y", "24")
 	t.Cleanup(func() { _ = exec.Command("tmux", "-L", socket, "kill-server").Run() })
-	tmux("new-session", "-d", "-t", "wake", "-s", "shown")
+	tmux("new-window", "-d", "-t", "wake")
+	tmux("new-session", "-d", "-t", "wake", "-s", "iterm")
+	tmux("select-window", "-t", "iterm:1")
+	tmux("new-session", "-d", "-t", "wake", "-s", "wezterm")
 	tmux("new-session", "-d", "-s", "other", "-x", "80", "-y", "24")
-	for _, client := range [][2]string{{"other", "ghostty 1.2.3"}, {"shown", "iTerm2 3.7.11"}, {"shown", "WezTerm 20240203-110809-5046fc22"}} {
+	for _, client := range [][2]string{{"other", "ghostty 1.2.3"}, {"iterm", "iTerm2 3.7.11"}, {"wezterm", "WezTerm 20240203-110809-5046fc22"}} {
 		attachTestTerminal(t, socket, client[0], client[1])
 		for deadline := time.Now().Add(3 * time.Second); !strings.Contains(tmux("list-clients", "-F", "#{client_termtype}"), client[1]); time.Sleep(20 * time.Millisecond) {
 			if time.Now().After(deadline) {
@@ -204,7 +208,7 @@ func TestWakeAttentionInRealTmuxFindsTheTerminalOfAGroupedSession(t *testing.T) 
 		}
 	}
 	t.Setenv("TMUX", tmux("display-message", "-p", "#{socket_path}")+",1,0")
-	t.Setenv("TMUX_PANE", tmux("display-message", "-p", "-t", "wake", "#{pane_id}"))
+	t.Setenv("TMUX_PANE", tmux("display-message", "-p", "-t", "wake:0", "#{pane_id}"))
 
 	got, err := tmuxPaneTerminals(os.Getenv)
 	slices.Sort(got)
