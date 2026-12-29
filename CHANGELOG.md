@@ -8,6 +8,53 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.312.0](https://github.com/avivsinai/agent-message-queue/compare/v0.311.0...v0.312.0) (2026-12-29)
+
+
+### Features
+
+* **bridge:** let a paired computer write to additional mailboxes ([#3133](https://github.com/avivsinai/agent-message-queue/issues/3133)) ([62c2cbd](https://github.com/avivsinai/agent-message-queue/commit/62c2cbdd26648dea6a1c03c5db9322442e18ef0c)), closes [#3065](https://github.com/avivsinai/agent-message-queue/issues/3065)
+* **door:** run behind a proxy that ends HTTPS ([#3130](https://github.com/avivsinai/agent-message-queue/issues/3130)) ([e98819d](https://github.com/avivsinai/agent-message-queue/commit/e98819d58b82512703974a2c7a819f9f50121188))
+* **release:** install amq-link with the Homebrew formula ([#3132](https://github.com/avivsinai/agent-message-queue/issues/3132)) ([a1e50f8](https://github.com/avivsinai/agent-message-queue/commit/a1e50f86669d1df77d9f8a7fd86c8d2a98bb7c4a))
+
+
+### Bug Fixes
+
+* **launch:** apply a launch plan that uses the default launcher ([#3128](https://github.com/avivsinai/agent-message-queue/issues/3128)) ([a2df945](https://github.com/avivsinai/agent-message-queue/commit/a2df945c774adc6d59e0c740b96d78cfa542848b))
+* **launch:** say which launcher is not available and why ([#3131](https://github.com/avivsinai/agent-message-queue/issues/3131)) ([5950daa](https://github.com/avivsinai/agent-message-queue/commit/5950daa18d8ea46e629e81f00dc1b584d841a373))
+* **setup:** find the Cursor CLI when another agent program is first on PATH ([#3127](https://github.com/avivsinai/agent-message-queue/issues/3127)) ([d05960e](https://github.com/avivsinai/agent-message-queue/commit/d05960e07f4286c9a2665e1b184a0afe5b8f3c05))
+
+## [0.311.0](https://github.com/avivsinai/agent-message-queue/compare/v0.310.0...v0.311.0) (2026-12-29)
+
+
+### Features
+
+* **board:** export tasks and metrics from one published snapshot ([#3123](https://github.com/avivsinai/agent-message-queue/issues/3123)) ([ffa4258](https://github.com/avivsinai/agent-message-queue/commit/ffa4258bb93d16d3288a397d4f3b43903f3b212f)), closes [#3122](https://github.com/avivsinai/agent-message-queue/issues/3122)
+* **cli:** amq owner list shows what waits on the owner in every session ([#3077](https://github.com/avivsinai/agent-message-queue/issues/3077)) ([8e73c79](https://github.com/avivsinai/agent-message-queue/commit/8e73c79519b19d2f3d9f428f58729bbf8856891e))
+* **team:** make or refresh the board before the team new preview ([#3096](https://github.com/avivsinai/agent-message-queue/issues/3096)) ([816dd4f](https://github.com/avivsinai/agent-message-queue/commit/816dd4f307630f243ef854eda0d7b5b8bd6fcb9f))
+
+
+### Bug Fixes
+
+* **board:** export the tasks of a large project without a timeout ([#3126](https://github.com/avivsinai/agent-message-queue/issues/3126)) ([eb01e16](https://github.com/avivsinai/agent-message-queue/commit/eb01e1608aaa293821e0718946b58771f41ff8c5))
+* **board:** refresh usage reports after a record write even if the next read fails ([#3124](https://github.com/avivsinai/agent-message-queue/issues/3124)) ([e13bde1](https://github.com/avivsinai/agent-message-queue/commit/e13bde146e69f09082c5b6d6f04cdf00ac6c52dd))
+* **launch:** a seat declared fresh or disabled starts new under --resume-only ([#3119](https://github.com/avivsinai/agent-message-queue/issues/3119)) ([6f23bf3](https://github.com/avivsinai/agent-message-queue/commit/6f23bf3c1e616e27872c29c24620a37954f9e7f2))
+
+## [0.310.0](https://github.com/avivsinai/agent-message-queue/compare/v0.309.0...v0.310.0) (2026-12-29)
+
+
+### Features
+
+* **board:** answer one-way questions on the phone with a passkey ([#3110](https://github.com/avivsinai/agent-message-queue/issues/3110)) ([fd74498](https://github.com/avivsinai/agent-message-queue/commit/fd74498cea31e3d73103b7c9ce43784246defbe4))
+* **wake:** send the terminal notice through tmux to iTerm2 and Ghostty ([#3083](https://github.com/avivsinai/agent-message-queue/issues/3083)) ([46de641](https://github.com/avivsinai/agent-message-queue/commit/46de64152b264a473c5cc96d18bace6ead50af63))
+
+
+### Bug Fixes
+
+* **keepalive:** a check no longer starts a stopped Ghostty ([#3116](https://github.com/avivsinai/agent-message-queue/issues/3116)) ([667f444](https://github.com/avivsinai/agent-message-queue/commit/667f44466f189adffa5af77abaedbbd55b12194f))
+* **launch:** find the queue of a managed session outside a project ([#3120](https://github.com/avivsinai/agent-message-queue/issues/3120)) ([0094d57](https://github.com/avivsinai/agent-message-queue/commit/0094d57293698b076865860b33dd87ccf08c8b85))
+* **thread:** read bridged messages by ID so the board keeps thread history ([#3118](https://github.com/avivsinai/agent-message-queue/issues/3118)) ([5ac24c8](https://github.com/avivsinai/agent-message-queue/commit/5ac24c81b2e3ec9cb588ad0d8324870f49ace118))
+
 ## [0.309.0](https://github.com/avivsinai/agent-message-queue/compare/v0.308.0...v0.309.0) (2026-12-29)
 
 

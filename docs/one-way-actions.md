@@ -228,7 +228,7 @@ reads it with `amq read --id <message-id> --json` or `amq drain --json`:
 | `board` | `passkey` | confirmed the exact answer with the board passkey |
 | `board` | `click` | clicked the answer on the board |
 | `terminal` | `terminal` | ran the reply in an owner terminal |
-| `chat` | `signature` | signed the chat reply with the owner key |
+| `chat` | `signature` | signed the chat reply or reaction with the owner key |
 
 `key` names the passkey, when it has a name. The notice after an external
 approval or denial has the same field. Only the owner write paths set it:

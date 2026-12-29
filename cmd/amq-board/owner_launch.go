@@ -208,7 +208,11 @@ func checkOwnerLaunchSessionResumeResult(q board.AnswerRequest) func([]byte, err
 			return "", errors.New("launch --resume-only did not confirm saved conversations")
 		}
 		for _, agent := range report.Agents {
-			if agent.Code != 0 || agent.ConversationDisposition != "resumed" {
+			// A seat declared fresh or disabled starts a new conversation under
+			// --resume-only; only the launch knows the declared policy, so these
+			// dispositions are accepted with code 0 and every other is refused.
+			confirmed := agent.ConversationDisposition == "resumed" || agent.ConversationDisposition == "fresh" || agent.ConversationDisposition == "disabled"
+			if agent.Code != 0 || !confirmed {
 				return "", errors.New("launch --resume-only did not confirm saved conversations")
 			}
 		}

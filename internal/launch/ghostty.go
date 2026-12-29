@@ -81,12 +81,14 @@ func (b *GhosttyBackend) Detect() DetectResult {
 	// app reports.
 	raw, err := b.run(ctx, "app-version")
 	if err != nil {
+		launcherUnsupported(&result, err.Error())
 		return result
 	}
 	running, raw, _ := strings.Cut(raw, " ")
 	b.seenRunning.Store(running == "true")
 	host, err := b.hostname()
 	if err != nil || strings.TrimSpace(host) == "" {
+		launcherUnsupported(&result, "ghostty host identity is unavailable")
 		return result
 	}
 	hostID := currentHostIdentity(host)
@@ -95,9 +97,7 @@ func (b *GhosttyBackend) Detect() DetectResult {
 	result.InstanceIdentity = ghosttyInstancePrefix + ghosttyBundleID
 	if !supportedGhosttyVersion(raw) {
 		reason := fmt.Sprintf("ghostty version %q is outside %s", strings.TrimSpace(raw), ghosttyProfileVersionRange)
-		for _, cap := range profile.Capabilities {
-			result.Degradations = append(result.Degradations, Degradation{Capability: cap, Reason: reason})
-		}
+		launcherUnsupported(&result, reason)
 		return result
 	}
 	result.Available = true

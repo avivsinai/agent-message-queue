@@ -46,6 +46,30 @@ func (e *HalfPairingError) Reason() string {
 func (e *HalfPairingError) Error() string { return e.Err.Error() + "; " + e.Reason() }
 func (e *HalfPairingError) Unwrap() error { return e.Err }
 
+// PairedHosts lists complete local pairings without creating lock files.
+func PairedHosts(ctx context.Context, root string) ([]string, error) {
+	peers, err := ListPeers(root)
+	if err != nil {
+		return nil, err
+	}
+	var hosts []string
+	for _, peer := range peers {
+		err := WithPairingReadContext(ctx, root, peer.Host(), func() error {
+			_, err := readPairing(root, peer.Host())
+			return err
+		})
+		var half *HalfPairingError
+		if errors.As(err, &half) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		hosts = append(hosts, peer.Host().String())
+	}
+	return hosts, nil
+}
+
 // LoadPairing returns a copy of the complete pairing with host. A pairing
 // with no half is ErrNoPeer; one half alone is a *HalfPairingError.
 func LoadPairing(root string, host Host) (Pairing, error) {

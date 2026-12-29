@@ -37,6 +37,13 @@ type NotificationSettings struct {
 	Popup string
 }
 
+// WIPSettings controls optional work-in-progress limits for floor checks.
+// Zero disables a limit.
+type WIPSettings struct {
+	PerSeat int
+	Board   int
+}
+
 const NotificationPopupBlocking = "blocking"
 
 // Config holds the board's display settings and trusted team choices.
@@ -81,6 +88,7 @@ type Config struct {
 	RetroMail     bool `json:"-"`
 	OwnerAudit    OwnerAuditSettings
 	Notifications NotificationSettings
+	WIP           WIPSettings
 }
 
 // DialogWaitDefault is how long an open prompt marker must wait before the

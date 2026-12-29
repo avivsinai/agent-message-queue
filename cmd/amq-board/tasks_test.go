@@ -97,15 +97,27 @@ func TestExportTasksAtomicOutAndPrivacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.PublishedAt = now.Add(-2 * time.Second)
-	s = s.WithModelCostHistory(map[boardusage.SessionRef][]edge.HistoryLine{
+	historyRows := map[boardusage.SessionRef][]edge.HistoryLine{
 		{Harness: boardusage.Claude, ID: "41111111-2222-4333-8444-555555555555"}: {
 			{Session: "41111111-2222-4333-8444-555555555555", At: start.Add(5 * time.Minute), Counts: edge.HistoryCounts{In: 1000, Out: 200, Cost: &p}},
 		},
-	}, false)
+	}
 
 	outPath := filepath.Join(t.TempDir(), "tasks.json")
 	opts := tasksOptions{since: "14d", limit: 50, out: outPath, json: true}
-	if err := exportTasks(s, board.DefaultConfig(), board.Freshness{Generation: s.Generation, At: now}, now, opts); err != nil {
+	period, err := board.ParseDuration(opts.since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection, err := board.PrepareTaskActivity(s, board.DefaultConfig(), board.Freshness{Generation: s.Generation, At: now}, now, board.TaskActivityOptions{Since: period, Limit: opts.limit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := projection.Project(historyRows, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTasksReport(report, opts); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(outPath)

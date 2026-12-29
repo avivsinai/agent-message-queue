@@ -258,6 +258,7 @@ type PrepareObservation struct {
 type PrepareResult struct {
 	Outcome             string
 	Reason              string
+	Evidence            string
 	SubjectSchema       int
 	SubjectDigest       string
 	PlanDigest          string
@@ -285,6 +286,7 @@ type PrepareResult struct {
 
 type prepareTargetState struct {
 	target          PrepareTarget
+	preferences     []string // Resolved during re-Prepare for Apply to use without a second config read.
 	projectIdentity string
 	sessionIdentity string
 	projectRoot     *fsq.DeliveryRoot
@@ -501,7 +503,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 	if err != nil {
 		return PrepareResult{}, err
 	}
-	backendName, _, detect, err := selectPrepareBackend(request.Launcher, binding, dependencies, state.projectRoot)
+	backendName, _, detect, err := state.selectPrepareBackend(request.Launcher, binding, dependencies)
 	if err != nil {
 		return PrepareResult{}, err
 	}
@@ -671,6 +673,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		result.Outcome, result.Reason = PrepareOutcomeActionRequired, result.RequiredActions[0].ReasonCode
 	case !detect.Available:
 		result.Outcome, result.Reason = PrepareOutcomeUnsupported, "launcher_not_available"
+		result.Evidence = backendName + ": " + launcherDetectionReason(detect)
 	case bindingObservation.Present && (bindingObservation.Inspection == string(InspectUnknown) || bindingObservation.Inspection == "backend_unavailable"):
 		result.Outcome, result.Reason = PrepareOutcomeActionRequired, "binding_inspection_unavailable"
 	default:
@@ -938,7 +941,7 @@ func inspectBoundBackend(backend Backend, binding BindingRecord, root *fsq.Deliv
 	return observation, nil
 }
 
-func selectPrepareBackend(requested string, binding *BindingRecord, dependencies PrepareDependencies, projectRoot *fsq.DeliveryRoot) (string, Backend, DetectResult, error) {
+func (state *prepareTargetState) selectPrepareBackend(requested string, binding *BindingRecord, dependencies PrepareDependencies) (string, Backend, DetectResult, error) {
 	requested = strings.TrimSpace(requested)
 	if requested == "" {
 		requested = LauncherAuto
@@ -950,11 +953,12 @@ func selectPrepareBackend(requested string, binding *BindingRecord, dependencies
 	preferences := slices.Clone(dependencies.Preferences)
 	if selected == LauncherAuto && len(preferences) == 0 {
 		var err error
-		preferences, err = loadPreparePreferences(projectRoot)
+		preferences, err = loadPreparePreferences(state.projectRoot)
 		if err != nil {
 			return "", nil, DetectResult{}, err
 		}
 	}
+	state.preferences = preferences
 	if selected == LauncherAuto {
 		for _, name := range prependInsideSurfacePreference(preferences) {
 			backend := dependencies.Backends[name]

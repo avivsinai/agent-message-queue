@@ -24,6 +24,9 @@ type Request struct {
 	PullLead                  string
 	Expect                    string
 	Reopen                    bool
+	ForceWIP                  bool
+	WIPPerSeat                int
+	WIPBoard                  int
 	PR                        int
 	Root                      thread.ScanRoot
 }
@@ -54,6 +57,7 @@ type Result struct {
 type Card struct {
 	ID, Title, Description string
 	Status, Assignee       string
+	IssueType              string   `json:"issue_type,omitempty"`
 	Labels                 []string `json:"labels,omitempty"`
 	ExternalRef            string   `json:"external_ref"`
 }
@@ -64,9 +68,18 @@ type Tracker interface {
 	Close(id, reason string) error
 }
 
+// WIPTracker is optionally implemented by trackers that can report active
+// in-progress cards for per-seat and board-wide WIP limit enforcement.
+type WIPTracker interface {
+	ActiveFor(seat string) ([]Card, error)
+	ActiveAll() ([]Card, error)
+}
+
 type Services struct {
 	claimPull    func() (bool, error)
 	resumePull   bool
+	wipLocked    bool
+	WIPLockFS    *fsq.DeliveryRoot
 	CheckLanding func(DispatchPR) error
 	Merge        func(DispatchPR) error
 	Sync         func(DispatchPR) error
@@ -178,6 +191,31 @@ func ValidateAssignmentTarget(r Request) error {
 	return exitcode.UsageError("%s", refusal)
 }
 
+// withWIPLock acquires the shared WIP admission lock on the queue base root
+// (or session root when wipFS is nil) before any per-puller or per-item lock
+// whenever WIP limits are active. Lock order is always
+// base/extensions/dispatch/wip.lock -> session/extensions/dispatch/pull/<actor>.lock -> session/extensions/dispatch/<item>.lock.
+func withWIPLock(fs, wipFS *fsq.DeliveryRoot, acquire bool, fn func() error) error {
+	if !acquire {
+		return fn()
+	}
+	lockFS := wipFS
+	if lockFS == nil {
+		lockFS = fs
+	}
+	f, err := lockFS.OpenLockFile(filepath.Join("extensions", "dispatch"), "wip.lock", 0600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	return fsq.WithExclusiveFileLock(f, func() error {
+		if err := lockFS.VerifyBase(); err != nil {
+			return err
+		}
+		return fn()
+	})
+}
+
 func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 	result := Result{Item: r.Item, Thread: format.DispatchThreadID(r.Item), Tracker: "none"}
 	if err := ValidateAssignmentTarget(r); err != nil {
@@ -185,78 +223,81 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 		return result, err
 	}
 	key := strings.TrimPrefix(result.Thread, "work/")
-	f, err := fs.OpenLockFile(filepath.Join("extensions", "dispatch"), key+".lock", 0600)
-	if err != nil {
-		return result, err
-	}
-	defer func() { _ = f.Close() }()
-	err = fsq.WithExclusiveFileLock(f, func() error {
-		if err := fs.VerifyBase(); err != nil {
-			return err
-		}
-		h, err := loadHistory(r.Root, result.Thread, r.Item)
+	needsWIPLock := !svc.wipLocked && !r.ForceWIP && (r.Action == "assign" || r.Action == "move") && (r.WIPPerSeat > 0 || r.WIPBoard > 0)
+	err := withWIPLock(fs, svc.WIPLockFS, needsWIPLock, func() error {
+		f, err := fs.OpenLockFile(filepath.Join("extensions", "dispatch"), key+".lock", 0600)
 		if err != nil {
 			return err
 		}
-		o := operation{Request: r, Services: svc, Result: &result, h: h}
-		if svc.Tracker != nil {
-			o.card, err = svc.Tracker.Resolve(r.Item)
+		defer func() { _ = f.Close() }()
+		return fsq.WithExclusiveFileLock(f, func() error {
+			if err := fs.VerifyBase(); err != nil {
+				return err
+			}
+			h, err := loadHistory(r.Root, result.Thread, r.Item)
 			if err != nil {
 				return err
 			}
-			if o.card != nil {
-				result.Tracker = "beads"
+			o := operation{Request: r, Services: svc, Result: &result, h: h}
+			if svc.Tracker != nil {
+				o.card, err = svc.Tracker.Resolve(r.Item)
+				if err != nil {
+					return err
+				}
+				if o.card != nil {
+					result.Tracker = "beads"
+				}
 			}
-		}
-		if r.Expect != "" {
-			replayed, err := o.checkExpected()
-			if replayed || err != nil {
+			if r.Expect != "" {
+				replayed, err := o.checkExpected()
+				if replayed || err != nil {
+					return err
+				}
+			}
+			switch r.Action {
+			case "next":
+				return o.recordPull()
+			case "assign":
+				err = o.assign()
+			case "move":
+				err = o.move()
+			case "finish":
+				err = o.finish(nil)
+			case "land":
+				err = o.land()
+			default:
+				return exitcode.UsageError("unknown dispatch action %q", r.Action)
+			}
+			if err != nil || o.card == nil {
 				return err
 			}
-		}
-		switch r.Action {
-		case "next":
-			return o.recordPull()
-		case "assign":
-			err = o.assign()
-		case "move":
-			err = o.move()
-		case "finish":
-			err = o.finish(nil)
-		case "land":
-			err = o.land()
-		default:
-			return exitcode.UsageError("unknown dispatch action %q", r.Action)
-		}
-		if err != nil || o.card == nil {
-			return err
-		}
-		if err := fs.VerifyBase(); err != nil {
-			return err
-		}
-		if r.Action == "finish" || r.Action == "land" {
-			if o.card.Status != "closed" {
-				reason := o.Reason
-				if o.Disposition != "" {
-					reason = o.Disposition + ": " + reason
+			if err := fs.VerifyBase(); err != nil {
+				return err
+			}
+			if r.Action == "finish" || r.Action == "land" {
+				if o.card.Status != "closed" {
+					reason := o.Reason
+					if o.Disposition != "" {
+						reason = o.Disposition + ": " + reason
+					}
+					reason = fmt.Sprintf("%s (finished by %s; AMQ request %s)", reason, o.Actor, result.Opener)
+					err = svc.Tracker.Close(o.card.ID, reason)
 				}
-				reason = fmt.Sprintf("%s (finished by %s; AMQ request %s)", reason, o.Actor, result.Opener)
-				err = svc.Tracker.Close(o.card.ID, reason)
+			} else if o.moveFrom != "" {
+				if o.card.Assignee != "" && o.card.Assignee != o.moveFrom && o.card.Assignee != r.To {
+					err = exitcode.ActionRequiredError("card %s is held by %s, neither predecessor %s nor target %s; leave its assignment unchanged", o.Item, o.card.Assignee, o.moveFrom, r.To)
+				} else if (!o.completedMoveReplay || o.card.Status != "closed") && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
+					err = svc.Tracker.Move(o.card.ID, o.card.Status, o.card.Assignee, r.To)
+				}
+			} else if o.card.Assignee != r.To || o.card.Status != "in_progress" {
+				err = svc.Tracker.Assign(o.card.ID, o.card.Status, o.card.Assignee, r.To)
 			}
-		} else if o.moveFrom != "" {
-			if o.card.Assignee != "" && o.card.Assignee != o.moveFrom && o.card.Assignee != r.To {
-				err = exitcode.ActionRequiredError("card %s is held by %s, neither predecessor %s nor target %s; leave its assignment unchanged", o.Item, o.card.Assignee, o.moveFrom, r.To)
-			} else if (!o.completedMoveReplay || o.card.Status != "closed") && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
-				err = svc.Tracker.Move(o.card.ID, o.card.Status, o.card.Assignee, r.To)
+			if err != nil {
+				result.FailedLeg = "tracker"
+				result.TrackerError = err.Error()
 			}
-		} else if o.card.Assignee != r.To || o.card.Status != "in_progress" {
-			err = svc.Tracker.Assign(o.card.ID, o.card.Status, o.card.Assignee, r.To)
-		}
-		if err != nil {
-			result.FailedLeg = "tracker"
-			result.TrackerError = err.Error()
-		}
-		return err
+			return err
+		})
 	})
 	if err == nil && result.Landing != nil {
 		result.Landing.Finished = true
@@ -324,7 +365,7 @@ func (o *operation) assign() error {
 		o.Result.Opener = existing.Opener.ID
 		o.Result.Assignee = o.To
 		o.Result.BusCommitted = true
-		return nil
+		return o.checkWIPCapacity()
 	}
 	if !o.Reopen && len(o.h.requests) != 0 {
 		last := o.h.requests[len(o.h.requests)-1]
@@ -334,6 +375,9 @@ func (o *operation) assign() error {
 		if !o.Reopen && o.card.Status == "in_progress" && o.card.Assignee != "" && o.card.Assignee != o.To {
 			return exitcode.ActionRequiredError("card %s is assigned to %s outside this queue; move it from there or pass --reopen", o.Item, o.card.Assignee)
 		}
+		if err := o.checkWIPCapacity(); err != nil {
+			return err
+		}
 		if o.Body == "" {
 			o.Body = o.card.Description
 		}
@@ -342,6 +386,79 @@ func (o *operation) assign() error {
 		}
 	}
 	return o.todo("")
+}
+
+// checkWIPCapacity enforces per-seat and board-wide WIP limits whenever the
+// tracker leg will actually acquire new seat or board capacity. A true
+// no-write replay (card already in_progress on o.To, or a completed move on a
+// closed card) acquires no capacity and remains idempotent.
+func (o *operation) checkWIPCapacity() error {
+	if o.ForceWIP || o.card == nil {
+		return nil
+	}
+	if o.completedMoveReplay && o.card.Status == "closed" {
+		return nil
+	}
+	needSeat := o.card.Status != "in_progress" || o.card.Assignee != o.To
+	needBoard := o.card.Status != "in_progress"
+	if (!needSeat || o.WIPPerSeat <= 0) && (!needBoard || o.WIPBoard <= 0) {
+		return nil
+	}
+	wt, ok := o.Tracker.(WIPTracker)
+	if !ok {
+		return nil
+	}
+	if needSeat && o.WIPPerSeat > 0 {
+		active, err := wt.ActiveFor(o.To)
+		if err != nil {
+			return err
+		}
+		others := wipCardsExcluding(active, o.Item)
+		if len(others) >= o.WIPPerSeat {
+			return exitcode.ActionRequiredError(
+				"%s already holds %d active item(s) (%s), reaching per-seat WIP limit of %d; finish or move existing work first, or pass --force-wip to override",
+				o.To, len(others), formatCardIDs(others), o.WIPPerSeat,
+			)
+		}
+	}
+	if needBoard && o.WIPBoard > 0 {
+		active, err := wt.ActiveAll()
+		if err != nil {
+			return err
+		}
+		others := wipCardsExcluding(active, o.Item)
+		if len(others) >= o.WIPBoard {
+			return exitcode.ActionRequiredError(
+				"board already has %d active item(s), reaching board WIP limit of %d; finish existing work first, or pass --force-wip to override",
+				len(others), o.WIPBoard,
+			)
+		}
+	}
+	return nil
+}
+
+func wipCardsExcluding(cards []Card, item string) []Card {
+	out := make([]Card, 0, len(cards))
+	for _, c := range cards {
+		if c.ID == item || c.IssueType == "epic" {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func formatCardIDs(cards []Card) string {
+	const maxShown = 8
+	n := min(len(cards), maxShown)
+	ids := make([]string, n)
+	for i := range n {
+		ids[i] = cards[i].ID
+	}
+	if len(cards) > maxShown {
+		return fmt.Sprintf("%s, +%d more", strings.Join(ids, ", "), len(cards)-maxShown)
+	}
+	return strings.Join(ids, ", ")
 }
 
 func (o *operation) move() error {
@@ -401,6 +518,9 @@ func (o *operation) move() error {
 		if err := o.Preflight(recipients...); err != nil {
 			return err
 		}
+	}
+	if err := o.checkWIPCapacity(); err != nil {
+		return err
 	}
 	if next == nil {
 		if o.Body == "" {

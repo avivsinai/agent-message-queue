@@ -512,7 +512,10 @@ Each provider owns its conversation identity:
   Any build whose `--help` and `create-chat --help` carry the contract strings
   (`internal/launch/adapter_cursor.go`) can start a fresh seat. Its provider identity is
   `cursor-agent`. The executable is `agent`, and `cursor-agent` is a supported
-  alias, including `.exe` variants.
+  alias, including `.exe` variants. `amq setup` prefers `cursor-agent` when it
+  is on PATH and otherwise selects `agent`; `--agents` accepts the harness name
+  `cursor` as well as either executable name. A fleet declaration still uses
+  the provider identity or an executable alias, not `cursor`.
 - Google CLI (`agy`) acquires its conversation ID through a bounded headless
   probe before starting that exact `--conversation` interactively; see
   [agy launch identity](#agy-launch-identity).
@@ -1133,6 +1136,8 @@ by `AcquireLease` keeps `session_declared` and the same fixed FailureDetail;
 other lease failures retain `launch_lease_unavailable`. Direct Prepare returns
 `unsupported` with reason `session_declared` for the same reservation, with or
 without the child, before provider execution or filesystem mutation.
+When Prepare returns `unsupported` with reason `launcher_not_available`, the
+optional `evidence` field names the selected launcher and why it cannot run.
 
 `launchapi.PrepareDetailed` returns the V1 result and launchapi-owned trust
 facts derived from the same internal result. The board's owner terminal compares

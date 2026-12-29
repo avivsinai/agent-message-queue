@@ -161,7 +161,14 @@ func writeLaunchSeatAddText(result launchSeatAddResult) error {
 		if result.DeclarationWritten {
 			commitNote = " Commit .amq/launch.json before retrying."
 		}
-		text := fmt.Sprintf("Declaration written: %s.%s %s: %s.%s\n", written, commitNote, result.Reason, result.Remedy, note)
+		remedy := result.Remedy
+		if !strings.HasSuffix(remedy, ".") {
+			remedy += "."
+		}
+		text := fmt.Sprintf("Declaration written: %s.%s %s: %s%s\n", written, commitNote, result.Reason, remedy, note)
+		if result.Evidence != "" {
+			text += "Observed: " + sanitizeForTTY(result.Evidence) + "\n"
+		}
 		if result.Detail != "" {
 			text += "Detail: " + sanitizeForTTY(result.Detail) + "\n"
 		}

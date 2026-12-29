@@ -64,7 +64,7 @@ func runBridge(args []string) error {
 		return exitError{code: 2}
 	case "help", "-h", "--help":
 		fmt.Println(commandsList())
-		fmt.Println("Use link setup for interactive pairing. Use link add or link remove for a paired host. Use up --link or sync --link to select the link companion.")
+		fmt.Println("Use link setup for interactive pairing. Use link allow to add recipients. Use link add or link remove for a paired host. Use up --link or sync --link to select the link companion.")
 		return nil
 	case "-v", "-V", "--version", "version":
 		fmt.Println(version)

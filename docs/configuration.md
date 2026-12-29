@@ -297,7 +297,8 @@ other file everything. The transport identity applies at the next start. See
 `amq-door up` re-reads `~/.amq/door/config.json` and the certificate files
 every five seconds. A changed certificate, `tls_cert`, `tls_key`, `amq`, `path`
 or `requests_per_minute` applies without a restart. A changed `origin`,
-`listen` or `root` needs a restart and is reported. The mailbox records that
+`listen` or `root`, or a change between a certificate and a proxy that ends TLS,
+needs a restart and is reported. The mailbox records that
 `amq-door add` and `amq-door remove` write apply at once, and a record that
 cannot be read grants nothing. See [amq-door](../cmd/amq-door/README.md).
 For owner-terminal capture, `amq-remote serve` reads the seat directory and
@@ -367,7 +368,7 @@ replace them in the background.
 | `amq-remote mcp` | The parent harness or IDE owns the stdio pipes and negotiated MCP session; `amq-remote serve` can refresh behind it. |
 | `amq coop exec` and `amq __terminal-relay` | They are short-lived before `exec`, except a relay that owns terminal raw mode and the child harness PTY. |
 | `amq coop hook wait` and `codex-wait` | The harness owns the async hook lifecycle and exit-code doorbell; the next turn uses the new binary. |
-| `amq-link up` and `amq-link relay` | A replacement would cut every open exchange, and each circuit through the relay. No installer owns the optional binary; its service manager restarts it. |
+| `amq-link up` and `amq-link relay` | A replacement would cut every open exchange, and each circuit through the relay. The operator or its service manager restarts it. |
 
 ## The per-user home
 

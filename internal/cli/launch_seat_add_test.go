@@ -616,7 +616,22 @@ func TestLaunchSeatAddRawJSONFlagEmitsErrorObject(t *testing.T) {
 	}
 }
 
-// raised errors must use the same reason codes as seat replace.
+// cxgm.6 review: seat-add text must retain evidence without doubling remedy punctuation.
+func TestLaunchSeatAddTextShowsLauncherEvidence(t *testing.T) {
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return writeLaunchSeatAddText(launchSeatAddResult{
+			ExitCode: ExitActionRequired,
+			Reason:   "launcher_not_available",
+			Evidence: "tmux: tmux binary missing",
+			Remedy:   "Correct the reason shown for tmux and run the command again.",
+		})
+	})
+	want := "Declaration written: no. launcher_not_available: Correct the reason shown for tmux and run the command again.\nObserved: tmux: tmux binary missing\n"
+	if err != nil || stdout != want {
+		t.Fatalf("output = %q, error=%v; want %q", stdout, err, want)
+	}
+}
+
 func TestLaunchSeatAddErrorReasonCodes(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason string

@@ -367,7 +367,7 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 		return result, nil
 	}
 
-	reconcileRequest, err := buildApplyReconcileRequest(ctx, request.Prepare, runnable, dependencies, root, lease, decisions, prepared, state.sessionIdentity)
+	reconcileRequest, err := buildApplyReconcileRequest(ctx, request.Prepare, runnable, dependencies, root, lease, decisions, prepared, state)
 	if err != nil {
 		return ApplyResult{}, err
 	}
@@ -644,7 +644,7 @@ type applyCommittedMutationError struct {
 func (err *applyCommittedMutationError) Error() string { return err.Err.Error() }
 func (err *applyCommittedMutationError) Unwrap() error { return err.Err }
 
-func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, runnable []PrepareParticipant, dependencies ApplyDependencies, root *fsq.DeliveryRoot, lease *Lease, decisions map[RequiredActionKind]string, snapshot PrepareResult, authorizedRootIdentity string) (ReconcileRequest, error) {
+func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, runnable []PrepareParticipant, dependencies ApplyDependencies, root *fsq.DeliveryRoot, lease *Lease, decisions map[RequiredActionKind]string, snapshot PrepareResult, state *prepareTargetState) (ReconcileRequest, error) {
 	amqPath := dependencies.AMQPath
 	var authorizedAMQ *PreparedExecutable
 	if prepared.AMQExecutable != "" {
@@ -713,7 +713,7 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 	request := ReconcileRequest{
 		Context: ctx, ProjectRoot: prepared.Target.ProjectRoot, Session: prepared.Target.Session,
 		AMQPath: amqPath, Root: root, Config: config, Launcher: prepared.Launcher,
-		Preferences: slices.Clone(dependencies.Preferences), Backends: dependencies.Backends,
+		Preferences: slices.Clone(state.preferences), Backends: dependencies.Backends,
 		Adapters: adapters, TrustStore: dependencies.TrustStore, HeldLease: lease, Admission: admission,
 		CrashHook:            dependencies.CrashHook,
 		ApprovePi:            prepared.ApprovePi,
@@ -747,6 +747,7 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 		return nil
 	}
 	if choice := decisions[ActionTrustConfirmation]; choice == "trust_exact_subject" {
+		authorizedRootIdentity := state.sessionIdentity
 		request.ConfirmTrust = func(plan Plan, actualTrustDigest string) (bool, error) {
 			trustPlanDigest, err := plan.TrustSemanticDigest()
 			if err != nil {
@@ -991,8 +992,12 @@ func reportExecutionOutcomes(ctx context.Context, pending *executionOutcomeRepor
 		result.Outcome = ApplyOutcomeActionRequired
 		result.ReasonCode = applyReconcileReasonCode(*pending.result)
 		result.FailureDetail = pending.result.Reason
-		if pending.result.Detail != "" {
-			result.FailureDetail += ": " + pending.result.Detail
+		detail := pending.result.Detail
+		if detail == "" {
+			detail = pending.result.Evidence
+		}
+		if detail != "" {
+			result.FailureDetail += ": " + detail
 		}
 	}
 }

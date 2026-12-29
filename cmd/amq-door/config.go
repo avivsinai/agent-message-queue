@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,8 +24,9 @@ const (
 	maxPrivateFileBytes = 1 << 20
 )
 
-// config is the operator's settings file. Origin, Listen and Root are fixed
-// for the life of a running door; the other fields apply without a restart.
+// config is the operator's settings file. Origin, Listen, Root and the answer
+// of endsTLS are fixed for the life of a running door; the rest applies without
+// a restart.
 type config struct {
 	Origin            string `json:"origin"`
 	Listen            string `json:"listen"`
@@ -39,6 +41,10 @@ type config struct {
 func (c *config) resource() string { return c.Origin + mcpPath }
 
 func (c *config) host() string { return strings.TrimPrefix(c.Origin, "https://") }
+
+// endsTLS reports whether the door ends TLS itself. If not, a proxy on this
+// computer does, and Listen is a loopback address.
+func (c *config) endsTLS() bool { return c.TLSCert != "" }
 
 func loadConfig(dir string) (*config, error) {
 	path := filepath.Join(dir, configName)
@@ -61,10 +67,23 @@ func (c *config) validate() error {
 	if err != nil || origin.Scheme != "https" || origin.Host == "" || origin.Port() == "443" || c.Origin != "https://"+strings.ToLower(origin.Host) {
 		return errors.New("origin must be https://HOST or https://HOST:PORT in lower case, without a path and without :443")
 	}
-	if c.Listen == "" {
-		return errors.New("listen is required, for example :443")
+	paths := map[string]string{"root": c.Root, "amq": c.AMQ}
+	switch {
+	case c.TLSCert != "" && c.TLSKey == "":
+		return errors.New("tls_cert is set, so tls_key is required")
+	case c.TLSCert == "" && c.TLSKey != "":
+		return errors.New("tls_key is set, so tls_cert is required")
+	case c.endsTLS():
+		if c.Listen == "" {
+			return errors.New("listen is required, for example :443")
+		}
+		paths["tls_cert"], paths["tls_key"] = c.TLSCert, c.TLSKey
+	default:
+		if listen, err := netip.ParseAddrPort(c.Listen); err != nil || !listen.Addr().IsLoopback() {
+			return errors.New("without tls_cert and tls_key, listen must be a loopback address such as 127.0.0.1:8765, for a proxy on this computer that ends TLS")
+		}
 	}
-	for name, path := range map[string]string{"tls_cert": c.TLSCert, "tls_key": c.TLSKey, "root": c.Root, "amq": c.AMQ} {
+	for name, path := range paths {
 		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 			return fmt.Errorf("%s must be a clean absolute path", name)
 		}

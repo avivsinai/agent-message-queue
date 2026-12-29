@@ -125,10 +125,12 @@ run that command from a terminal in the session's project. When the launch
 asks for the old resource disposition, answer `leave`; this is not an answer
 to the configuration-trust question.
 
-`--resume-only` requires a ready saved conversation for every seat. A seat
-that never ran has none, so the launch refuses with `no_saved_conversation`.
-After confirming that the old team has ended, use the same `amq launch`
-command without `--resume-only` to start such a seat with a new conversation.
+`--resume-only` requires a ready saved conversation for every seat that
+resumes. A seat declared `fresh` or `disabled` starts a new conversation
+instead. A seat that resumes but never ran has none, so the launch refuses
+with `no_saved_conversation`. After confirming that the old team has ended,
+use the same `amq launch` command without `--resume-only` to start such a
+seat with a new conversation.
 
 ## Interrupted creation
 
@@ -383,6 +385,11 @@ amq launch close --session demo --dry-run --json
 amq launch close --session demo --if-generation "$generation" --json
 ```
 
+A queue outside every project directory, as in a container, is named only
+by the managed session. From a directory with no project queue, close uses
+the pinned base when the pin carries its root identities, and still requires
+the selected session to be the pinned one.
+
 Supply either the session name or its existing queue directory with
 `--root`. Apply takes the session lease and the bound handle locks. An
 active wake, a live harness, a pending recovery journal, a changed
@@ -605,7 +612,11 @@ differs from the aggregate reason. JSON includes the unchanged structured
 recovery, aggregate, and per-seat reasons. Action-required inspection of a
 bound layout, and an attached tmux launch on a server with no attached clients,
 print their observation as `Observed: EVIDENCE` on human output (sanitized to
-one line) and carry it in the optional `evidence` field in JSON.
+one line) and carry it in the optional `evidence` field in JSON. For
+`launcher_not_available`, evidence names the refused launcher and its actual
+detection failure. The remedy includes the saved-launcher retry when it
+differs, and `--launcher commands` only when commands placement is admitted
+and no saved launcher exists.
 
 Every execution attempt, including recovery, checks inherited native-backend
 exclusions and runs the full startup admission on the bound daemon before

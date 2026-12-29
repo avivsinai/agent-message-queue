@@ -60,7 +60,6 @@ type setupPreview struct {
 	RecoverExitedSeats bool                        `json:"recover_exited_seats"`
 	LauncherPreference []string                    `json:"launcher_preference"`
 	AvailableLaunchers []string                    `json:"available_launchers"`
-	Explanations       []string                    `json:"explanations,omitempty"`
 	Changes            []setupChange               `json:"changes"`
 }
 
@@ -111,7 +110,6 @@ type setupState struct {
 	sessionRootDirect bool
 	changes           []setupChange
 	available         []string
-	explanations      []string
 	noGitignore       bool
 }
 
@@ -146,20 +144,10 @@ var (
 )
 
 func setupCursorCommand() string {
-	if _, err := setupLookPath("agent"); err == nil {
-		return "agent"
+	if _, err := setupLookPath("cursor-agent"); err == nil {
+		return "cursor-agent"
 	}
-	return "cursor-agent"
-}
-
-func setupAgentExplanations(agents []launch.ProjectAgentConfig) []string {
-	for _, agent := range agents {
-		if launch.ProviderForExecutable(agent.Adapter) == launch.CursorProvider &&
-			len(agent.Command) > 0 && agent.Command[0] == "cursor-agent" && setupCursorCommand() == "cursor-agent" {
-			return []string{"Cursor CLI command 'agent' was not found on PATH; using legacy 'cursor-agent'."}
-		}
-	}
-	return nil
+	return "agent"
 }
 
 func runSetup(args []string) (returnErr error) {
@@ -514,7 +502,6 @@ func buildSetupState(options setupOptions) (setupState, error) {
 			roleData = append(roleData, '\n')
 		}
 	}
-	explanations := setupAgentExplanations(agents)
 	availableLaunchers := detectSetupLaunchers()
 	launcherPreference, err := chooseSetupLaunchers(options, availableLaunchers, existingLocal, localExists)
 	if err != nil {
@@ -635,7 +622,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		amqrcAtStart:  amqrcAtStart,
 		rosterAtStart: rosterAtStart, baseConfig: baseConfig,
 		baseConfigData: baseConfigData, unionConfigData: unionConfigData,
-		needsProvision: needsProvision, sessionRootDirect: sessionRootDirect, available: availableLaunchers, explanations: explanations, noGitignore: options.noGitignore,
+		needsProvision: needsProvision, sessionRootDirect: sessionRootDirect, available: availableLaunchers, noGitignore: options.noGitignore,
 	}
 	provisionPath := root
 	if !sessionRootDirect {
@@ -687,7 +674,6 @@ func (state setupState) preview() (setupPreview, error) {
 		RecoverExitedSeats: state.projectConfig.RecoverExitedSeats,
 		LauncherPreference: append([]string(nil), state.localConfig.LauncherPreference...),
 		AvailableLaunchers: append([]string(nil), state.available...),
-		Explanations:       append([]string(nil), state.explanations...),
 		Changes:            append(make([]setupChange, 0, len(state.changes)), state.changes...),
 	}
 	authorityAgents := slices.Clone(preview.Agents)
@@ -737,13 +723,15 @@ func setupPreviewDigest(preview setupPreview) (string, error) {
 		Named              *bool                       `json:"named"`
 		RecoverExitedSeats bool                        `json:"recover_exited_seats"`
 		LauncherPreference []string                    `json:"launcher_preference"`
-		Explanations       []string                    `json:"explanations"`
-		Changes            []setupChange               `json:"changes"`
+		// Retain the empty v2 explanation slot so unrelated approved digests
+		// remain valid after the preview field was removed.
+		Explanations []string      `json:"explanations"`
+		Changes      []setupChange `json:"changes"`
 	}{
 		Version: 2, ProjectRoot: preview.ProjectRoot, QueueRoot: preview.QueueRoot,
 		DefaultSession: preview.DefaultSession, Agents: preview.Agents, External: preview.External, Layout: preview.Layout,
 		Named: preview.Named, RecoverExitedSeats: preview.RecoverExitedSeats,
-		LauncherPreference: preview.LauncherPreference, Explanations: preview.Explanations, Changes: preview.Changes,
+		LauncherPreference: preview.LauncherPreference, Changes: preview.Changes,
 	})
 	if err != nil {
 		return "", err
@@ -794,16 +782,6 @@ func printSetupPreview(preview setupPreview) error {
 	}
 	if err := writeStdout("Launcher preference: %s\n", strings.Join(preview.LauncherPreference, ", ")); err != nil {
 		return err
-	}
-	for _, explanation := range preview.Explanations {
-		if err := writeStdout("Note: %s\n", explanation); err != nil {
-			return err
-		}
-	}
-	if len(preview.Explanations) > 0 {
-		if err := writeStdout("\n"); err != nil {
-			return err
-		}
 	}
 	named := "not set (true)"
 	if preview.Named != nil {
@@ -879,9 +857,7 @@ func detectSetupAgents(adapters []launch.HarnessAdapter) ([]launch.AdapterCapabi
 		if err := launch.ValidateAdapterCapabilities(adapter, capability); err != nil {
 			return nil, err
 		}
-		if capability.Available && capability.Fresh {
-			capabilities = append(capabilities, capability)
-		}
+		capabilities = append(capabilities, capability)
 	}
 	sort.Slice(capabilities, func(i, j int) bool { return capabilities[i].Provider < capabilities[j].Provider })
 	return capabilities, nil
@@ -933,10 +909,14 @@ func validateSetupCommittedConfig(cfg launch.ProjectConfig, projectRoot string, 
 
 func chooseSetupAgents(options setupOptions, detected []launch.AdapterCapabilities, existing launch.ProjectConfig, exists bool) ([]launch.ProjectAgentConfig, error) {
 	available := make(map[string]launch.AdapterCapabilities, len(detected))
+	probed := make(map[string]launch.AdapterCapabilities, len(detected))
 	names := make([]string, 0, len(detected))
 	for _, capability := range detected {
-		available[capability.Provider] = capability
-		names = append(names, capability.Provider)
+		probed[capability.Provider] = capability
+		if capability.Available && capability.Fresh {
+			available[capability.Provider] = capability
+			names = append(names, capability.Provider)
+		}
 	}
 	existingByHandle := make(map[string]launch.ProjectAgentConfig, len(existing.Agents))
 	for _, agent := range existing.Agents {
@@ -991,6 +971,13 @@ func chooseSetupAgents(options setupOptions, detected []launch.AdapterCapabiliti
 			continue
 		}
 		if _, ok := available[adapterName]; !ok {
+			if capability, ok := probed[adapterName]; ok && capability.Reason != "" {
+				program := selection.Adapter
+				if adapterName == launch.CursorProvider {
+					program = setupCursorCommand()
+				}
+				return nil, UsageError("agent %q is not available: %s (probed %s)", selection.Adapter, capability.Reason, program)
+			}
 			provider, err := launch.ManagedProvider(selection.Adapter)
 			if err != nil {
 				return nil, err
@@ -1020,7 +1007,7 @@ func chooseSetupAgents(options setupOptions, detected []launch.AdapterCapabiliti
 // setupAdapterIdentity returns the adapter that serves an adapter name, as
 // stored or selected: every Cursor executable alias is the Cursor adapter.
 func setupAdapterIdentity(adapter string) string {
-	if launch.ProviderForExecutable(adapter) == launch.CursorProvider {
+	if adapter == harness.Cursor || launch.ProviderForExecutable(adapter) == launch.CursorProvider {
 		return launch.CursorProvider
 	}
 	return adapter

@@ -9,6 +9,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/ownerask"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -278,11 +279,11 @@ func (s Snapshot) ownerWait(since, until, now time.Time, cfg Config) *RetroOwner
 			clipped := end.Sub(from).Seconds()
 			w.Seconds += clipped
 			w.MaxSeconds = max(w.MaxSeconds, clipped)
-			// One board reader: a not-valid block (a repeated context key,
+			// One decision reader: a not-valid block (a repeated context key,
 			// a broken shape, an envelope that disagrees) is not counted as
-			// blocking. The opener Message carries the context_error the
-			// decode recorded, and readDecision refuses on it.
-			if d, ok, _ := readDecision(MessageFromEntry("", "", "", *ob.Opener, "")); ok && d.Blocking {
+			// blocking. The opener carries the context_error the decode
+			// recorded, and ownerask.Decision refuses on it.
+			if d, ok, _ := ownerask.Decision(*ob.Opener); ok && d.Blocking {
 				w.BlockingItems++
 				w.BlockingSeconds += end.Sub(from).Seconds()
 			}

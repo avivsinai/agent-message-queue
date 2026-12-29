@@ -196,7 +196,8 @@ type ReconcileResult struct {
 	AggregateCode int      `json:"aggregate_code"`
 	Reason        string   `json:"reason"`
 	// Evidence is what the inspection of the bound layout observed on an
-	// action-required outcome. Reason stays the stable machine code.
+	// action-required outcome, including refused launcher probes. Reason stays
+	// the stable machine code.
 	Evidence       string                 `json:"evidence,omitempty"`
 	Agents         []AgentReconcileResult `json:"agents"`
 	Commands       []EmittedCommand       `json:"commands"`
@@ -1956,7 +1957,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			continue
 		}
 		forceFresh := request.Fresh || policy == ResumeFresh || policy == ResumeDisabled
-		if request.ResumeOnly || !forceFresh {
+		if !forceFresh {
 			if err := checkLegacyClaudeConversation(request.Root, conversation); err != nil {
 				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, err.Error()
 				result.Agents = append(result.Agents, item)
@@ -2003,14 +2004,14 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 					disposition, adopted = DispositionResumed, true
 				}
 			}
-		} else if request.ResumeOnly && !hasConversation {
+		} else if request.ResumeOnly && !forceFresh && !hasConversation {
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, ReasonNoSavedConversation
 			result.Agents = append(result.Agents, item)
 			continue
 		} else if !forceFresh && hasConversation && conversation.PiSession != nil {
 			capabilityRefusal = conversation.piSessionRemedy("--fresh")
 			err = errors.New(capabilityRefusal)
-		} else if request.ResumeOnly {
+		} else if request.ResumeOnly && !forceFresh {
 			if conversation.State == CaptureReady {
 				if !capabilities.Resume {
 					err, capabilityRefusal = errors.New(resumeReason), resumeReason
@@ -2248,10 +2249,11 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		return selected, nil, detect, false, err
 	}
 	if !detect.Available {
-		result.Outcome, result.Reason = OutcomeActionRequired, "launcher_not_available"
-		if requested != LauncherAuto && len(detect.Degradations) > 0 {
-			result.Detail = detect.Degradations[0].Reason
+		savedLauncher := ""
+		if hasBinding {
+			savedLauncher = binding.Backend
 		}
+		refuseLauncherNotAvailable(result, *request, selected, detect, savedLauncher)
 		return selected, backend, detect, false, nil
 	}
 	if !hasBinding {
@@ -2400,6 +2402,9 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 				result.Agents[agent.index].ConversationDisposition = DispositionActionRequired
 			}
 			result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, RebootReasonSeatRecoveryUnavailable
+			if result.Remedy == "" {
+				result.Remedy = SeatRecoveryUnavailableRemedy(request.Session)
+			}
 			return selected, backend, detect, false, nil
 		}
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
@@ -2641,6 +2646,43 @@ func selectPreferredBackend(request ReconcileRequest) (string, Backend, DetectRe
 		}
 	}
 	return "", nil, DetectResult{}, false, nil
+}
+
+func refuseLauncherNotAvailable(result *ReconcileResult, request ReconcileRequest, launcher string, detect DetectResult, savedLauncher string) {
+	result.Outcome, result.Reason = OutcomeActionRequired, "launcher_not_available"
+	result.Evidence = launcher + ": " + launcherDetectionReason(detect)
+	result.Remedy = launcherNotAvailableRemedy(request, launcher, savedLauncher)
+}
+
+func launcherDetectionReason(detect DetectResult) string {
+	reasons := make([]string, 0, len(detect.Degradations))
+	seen := make(map[string]bool)
+	for _, degradation := range detect.Degradations {
+		if degradation.Reason == "" || seen[degradation.Reason] {
+			continue
+		}
+		seen[degradation.Reason] = true
+		reasons = append(reasons, degradation.Reason)
+	}
+	if len(reasons) == 0 {
+		return "not available on this host"
+	}
+	return strings.Join(reasons, "; ")
+}
+
+func launcherNotAvailableRemedy(request ReconcileRequest, launcher, savedLauncher string) string {
+	remedy := "Correct the reason shown for " + launcher + " and run the command again"
+	if savedLauncher == launcher && savedLauncher != "" {
+		return remedy + "."
+	}
+	retry := "amq launch --session " + shellQuote(request.Session)
+	if savedLauncher != "" {
+		return remedy + ", or run " + retry + " without --launcher to use the saved launcher " + savedLauncher + "."
+	}
+	if _, err := admitCreatePlacement(request, LauncherCommands, request.Backends[LauncherCommands]); err != nil {
+		return remedy + "."
+	}
+	return remedy + ", or run " + retry + " --launcher commands to print the commands that start the team."
 }
 
 func loadOptionalBinding(root *fsq.DeliveryRoot) (BindingRecord, bool, error) {

@@ -95,6 +95,12 @@ func init() {
 				{Name: "settle", Summary: "Settle open requests older than a duration or resolved on the board"},
 			},
 		},
+		{
+			Name:     "owner",
+			Summary:  "List what waits on the owner",
+			Handler:  runOwner,
+			Children: []CommandInfo{{Name: "list", Summary: "List open requests owed by the owner in every session"}},
+		},
 		{Name: "trace", Summary: "Join current evidence for a message", Handler: runTrace},
 		{
 			Name:     "gate",
@@ -131,7 +137,7 @@ func init() {
 		{Name: "reply", Summary: "Reply to a message (auto thread/refs)", Handler: runReply},
 		{
 			Name: "dispatch", Summary: "Assign, move, land, or finish a local work item",
-			Description: "Manage assignments in one local queue. The current project supplies Beads and GitHub evidence.",
+			Description: "Manage assignments in one local queue. The current project supplies Beads and GitHub evidence. Optional .amqrc dispatch.wip_limit.{per_seat,board} caps are enforced on assign, move, and next (override on assign/move with --force-wip).",
 			Handler:     runDispatch,
 			Children: []CommandInfo{
 				{Name: "next", Summary: "Claim the next ready fleet item for an idle seat"},

@@ -663,10 +663,16 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 	if s.modelCostHistory == nil && !s.modelCostHistoryPartial {
 		return
 	}
-	mapping := UsageMapping(s.nativeConversations())
-	index := newModelCostEventIndex(s.Messages)
+	h.attachModelTaskCostsWithIndex(s, UsageMapping(s.nativeConversations()), newModelCostEventIndex(s.Messages), modelCostIntervalCache{})
+}
+
+// attachModelTaskCostsWithIndex charges history with the event index the
+// caller already built for this same snapshot and task cohort.
+func (h *ModelHistory) attachModelTaskCostsWithIndex(s Snapshot, mapping usage.Mapping, index modelCostEventIndex, intervalCache modelCostIntervalCache) {
+	if s.modelCostHistory == nil && !s.modelCostHistoryPartial {
+		return
+	}
 	refs := mappedSessionRefs(mapping)
-	intervalCache := modelCostIntervalCache{}
 	filter := modelCostHistoryFilter(mapping, index, h.Tasks, h.Report.Window, intervalCache)
 	costRows := make(map[usage.SessionRef][]edge.HistoryLine, len(filter.Windows))
 	for ref := range filter.Windows {

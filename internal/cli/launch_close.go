@@ -172,6 +172,17 @@ func openLaunchCloseSession(session, explicitRoot string) (*fsq.DeliveryRoot, er
 	case err != nil && !errors.Is(err, errAmqrcNotFound):
 		return nil, err
 	}
+	// A queue outside any project tree is named only by the managed pin. The
+	// pin checks below still verify its session and tree identities.
+	if base == "" {
+		pin, err := loadSessionPin()
+		if err != nil {
+			return nil, err
+		}
+		if pin.IdentityPin {
+			base = pin.BaseRoot
+		}
+	}
 	if base == "" {
 		return nil, NotFoundError("the current project has no queue root")
 	}

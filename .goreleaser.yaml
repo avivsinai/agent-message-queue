@@ -206,10 +206,9 @@ builds:
 
 archives:
   - id: amq
-    ids: [amq, amq-acp, amq-remote, amq-owner-sign, amq-bridge, amq-board, amq-chatwatch, amq-zap]
-    # All companions except amq-keepalive are absent on Windows, so the
-    # Windows zip holds only amq; Homebrew on macOS and Linux gets all
-    # companions except amq-keepalive.
+    ids: [amq, amq-acp, amq-remote, amq-owner-sign, amq-bridge, amq-board, amq-chatwatch, amq-zap, amq-link]
+    # None of these companions has a Windows build, so the Windows zip holds
+    # only amq. Homebrew on macOS and Linux installs them all.
     allow_different_binary_count: true
     formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
@@ -284,7 +283,7 @@ archives:
     formats: [tar.gz]
     name_template: "amq-zap_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
 
-  # Optional: no other archive and no package manager carries these two.
+  # Optional: no other archive and no package manager carries amq-door.
   - id: amq-door
     ids: [amq-door]
     formats: [tar.gz]
@@ -313,6 +312,7 @@ brews:
       After an upgrade, an amq-remote endpoint started by the old version keeps
       running it. Stop its `amq-remote up` (Ctrl-C, or SIGTERM to its pid) and
       run `amq-remote up --root <root>` again.
+      Restart a running `amq-link up` or `amq-link relay` the same way.
     install: |
       bin.install "amq"
       bin.install "amq-acp"
@@ -322,6 +322,7 @@ brews:
       bin.install "amq-board"
       bin.install "amq-chatwatch"
       bin.install "amq-zap"
+      bin.install "amq-link"
       on_macos do
         libexec.install "packaging/darwin/AMQ.app"
       end
@@ -334,6 +335,7 @@ brews:
       system "#{bin}/amq-board", "--version"
       system "#{bin}/amq-chatwatch", "--version"
       system "#{bin}/amq-zap", "--version"
+      system "#{bin}/amq-link", "--version"
 
 scoops:
   - name: amq
