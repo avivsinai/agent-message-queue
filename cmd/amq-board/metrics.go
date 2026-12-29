@@ -531,7 +531,11 @@ func promEscapeLabel(value string) string {
 // validateMetricsOutPath where the destination is checked before any work.
 func metricsPathFlag(flags *flag.FlagSet, name string, resolve func(string) (string, error)) *string {
 	var out string
-	flags.Func(name, "write the output atomically to FILE", func(path string) error {
+	help := "write the output atomically to FILE"
+	if name == "metrics-out" {
+		help = "write Prometheus metrics atomically to FILE"
+	}
+	flags.Func(name, help, func(path string) error {
 		abs, err := resolve(path)
 		if err == nil {
 			out = abs
