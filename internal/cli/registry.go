@@ -101,7 +101,7 @@ func init() {
 			Handler: runOwner,
 			Children: []CommandInfo{
 				{Name: "list", Summary: "List open requests owed by the owner in every session"},
-				{Name: "answer", Summary: "Answer a question by option number, label or text"},
+				{Name: "answer", Summary: "Answer a question or review request by option number, label or text"},
 			},
 		},
 		{Name: "trace", Summary: "Join current evidence for a message", Handler: runTrace},

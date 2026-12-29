@@ -223,16 +223,26 @@ func TestOwnerAnswerRefusesAnAgentSession(t *testing.T) {
 	}
 }
 
-// A request that is not a question names the command that answers it, and
-// nothing is sent.
-func TestOwnerAnswerSendsOnlyQuestions(t *testing.T) {
+// A todo names the command that answers it, and nothing is sent. A review
+// request goes to amq reply, which sends a review response.
+func TestOwnerAnswerRefusesATodoAndAnswersAReview(t *testing.T) {
 	payments := ownerListSession(t)
+	base := filepath.Dir(payments)
 	todo := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "todo", "--body", "Rotate the key.", "--json")["id"].(string)
-	_, err := runOwnerAnswerForTest(t, filepath.Dir(payments), todo, "done")
-	if want := "request " + todo + " is a todo; amq owner answer answers questions: use amq reply --me user --id " + todo; GetExitCode(err) != ExitUsage || err.Error() != want {
+	_, err := runOwnerAnswerForTest(t, base, todo, "done")
+	if want := "request " + todo + " is a todo; amq owner answer does not answer a todo: use amq reply --me user --id " + todo; GetExitCode(err) != ExitUsage || err.Error() != want {
 		t.Fatalf("answer to a todo = %v (exit %d), want %q", err, GetExitCode(err), want)
 	}
 	if got := inboxMessages(t, payments, "builder"); len(got) != 0 {
 		t.Fatalf("answer to a todo sent %d messages", len(got))
+	}
+	review := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "review_request", "--body", "Please review the retry change.", "--json")["id"].(string)
+	if stdout, err := runOwnerAnswerForTest(t, base, review, "Looks good."); err != nil {
+		t.Fatalf("answer to a review request: %v\n%s", err, stdout)
+	}
+	got := inboxMessages(t, payments, "builder")
+	if len(got) != 1 || got[0].Header.From != thread.HumanHandle || got[0].Header.Kind != format.KindReviewResponse ||
+		!slices.Equal(got[0].Header.Refs, []string{review}) || strings.TrimSpace(got[0].Body) != "Looks good." {
+		t.Fatalf("answer to a review request = %+v", got)
 	}
 }

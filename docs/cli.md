@@ -607,7 +607,7 @@ amq owner - List and answer what waits on the owner
 
 Subcommands:
   list    List open requests owed by the owner in every session
-  answer  Answer a question by option number, label or text
+  answer  Answer a question or review request by option number, label or text
 
 Use "amq owner <subcommand> --help" for details.
 ```
@@ -2360,7 +2360,7 @@ $ amq owner answer --help
 Usage:
   amq owner answer <request-id> <option> [--json] [options]
 
-Answer a question to the owner (handle user), by the id that amq owner list prints. A todo or a review request is answered with amq reply.
+Answer a question or a review request to the owner (handle user), by the id that amq owner list prints. A todo is answered with amq reply.
 <option> names an option as on the phone: its label with case folded, else its number (1 is option A of amq owner list). A label that two options fold to names none.
 For a question without options, <option> is the answer text, read as amq reply --body reads it.
 The answer is sent by amq reply --me user from the root that holds the question, and amq reply decides: it refuses a second answer to a decision question.

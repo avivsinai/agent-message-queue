@@ -19,7 +19,7 @@ func runOwnerAnswer(args []string) error {
 	registerImplicitRootFlag(fs, &rootFlag, "Root directory for the queue")
 	jsonFlag := fs.Bool("json", false, "Emit the JSON of amq reply")
 	usage := usageWithFlags(fs, "amq owner answer <request-id> <option> [--json] [options]",
-		"Answer a question to the owner (handle user), by the id that amq owner list prints. A todo or a review request is answered with amq reply.",
+		"Answer a question or a review request to the owner (handle user), by the id that amq owner list prints. A todo is answered with amq reply.",
 		"<option> names an option as on the phone: its label with case folded, else its number (1 is option A of amq owner list). A label that two options fold to names none.",
 		"For a question without options, <option> is the answer text, read as amq reply --body reads it.",
 		"The answer is sent by amq reply --me user from the root that holds the question, and amq reply decides: it refuses a second answer to a decision question.",
@@ -51,8 +51,8 @@ func runOwnerAnswer(args []string) error {
 		return NotFoundError("no request to the owner has id %s; amq owner list shows the open requests", id)
 	}
 	ob := found.Owner[i]
-	if ob.Opener.Kind != format.KindQuestion {
-		return UsageError("request %s is a %s; amq owner answer answers questions: use amq reply --me user --id %s", id, ob.Opener.Kind, id)
+	if ob.Opener.Kind == format.KindTodo {
+		return UsageError("request %s is a todo; amq owner answer does not answer a todo: use amq reply --me user --id %s", id, id)
 	}
 	rootOf := map[string]string{}
 	for _, root := range roots {
