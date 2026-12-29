@@ -54,7 +54,7 @@ const (
 )
 
 type ConfirmTrustFunc func(Plan, string) (bool, error)
-type ConfirmRebindFunc func(BindingRecord, bool) (RebindDisposition, bool, error)
+type ConfirmRebindFunc func(BindingRecord, bool, string) (RebindDisposition, bool, error)
 
 type ReconcileRequest struct {
 	Context     context.Context
@@ -830,6 +830,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			if !recoveredCreate {
 				// Reclaim proved the old generation absent. Recreate the exact trusted
 				// plan under the existing resume policy and journal generation.
+				if refuseSecondTeam(request.Root, nil, planned, false, true, &result) {
+					return result, nil
+				}
 				if err := ClearJournal(request.Root, lease, journal); err != nil {
 					return result, err
 				}
@@ -2270,7 +2273,7 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		return selected, backend, detect, false, nil
 	}
 	if !hasBinding {
-		return selected, backend, detect, true, nil
+		return selected, backend, detect, !refuseSecondTeam(request.Root, nil, planned, false, true, result), nil
 	}
 	boundBackend := request.Backends[binding.Backend]
 	if boundBackend == nil {
@@ -2306,11 +2309,16 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		}
 	}
 	if foreign || boundDetect.InstanceIdentity != "" && binding.InstanceIdentity != boundDetect.InstanceIdentity {
-		if foreignJournal && bindingIdentity == identityForeign && compareHostIdentity(request.HostIdentity, currentHost) == identityMatch {
+		foreignJournalCreate := foreignJournal && bindingIdentity == identityForeign && compareHostIdentity(request.HostIdentity, currentHost) == identityMatch
+		if refuseSecondTeam(request.Root, &binding, planned, foreign, foreignJournalCreate, result) {
+			return selected, backend, detect, false, nil
+		}
+		if foreignJournalCreate {
 			// The moved whole-layout record is history. Do not inspect or close
 			// resources that belong to the former host. Create a local generation.
 			return selected, backend, detect, true, nil
 		}
+		unprovenEvidence := unprovenRebindEvidence(request.Root, &binding, planned, foreign)
 		if !request.Rebind || request.ConfirmRebind == nil {
 			result.Outcome, result.Reason = OutcomeActionRequired, "foreign_binding"
 			result.Remedy = foreignBindingRemedy(request.Session, binding, boundDetect.hostIdentityOr(request.HostIdentity), boundDetect.InstanceIdentity, selected, request.Rebind)
@@ -2321,14 +2329,23 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 				recorded, current = request.HostIdentity, currentHost.identity()
 			}
 			result.Evidence = withHostIdentityEvidence(result.Evidence, recorded, current)
+			result.Evidence = withAdditionalEvidence(result.Evidence, unprovenEvidence)
 			return selected, backend, detect, false, nil
 		}
-		disposition, confirmed, err := request.ConfirmRebind(binding, true)
+		disposition, confirmed, err := request.ConfirmRebind(binding, true, unprovenEvidence)
 		if err != nil {
 			return selected, backend, detect, false, err
 		}
 		if !confirmed || disposition != RebindLeave {
-			result.Outcome, result.Reason = OutcomeActionRequired, "foreign_rebind_requires_leave"
+			result.Outcome = OutcomeActionRequired
+			if unprovenEvidence != "" {
+				result.AggregateCode, result.Reason = 6, "seat_live_or_unverified"
+				result.Evidence = withAdditionalEvidence(result.Evidence, unprovenEvidence)
+				result.Remedy = foreignBindingRemedy(request.Session, binding, boundDetect.hostIdentityOr(request.HostIdentity), boundDetect.InstanceIdentity, selected, request.Rebind)
+				markPlannedAgents(result, planned, 6, result.Reason)
+			} else {
+				result.Reason = "foreign_rebind_requires_leave"
+			}
 			return selected, backend, detect, false, nil
 		}
 		return selected, backend, detect, true, nil
@@ -2461,12 +2478,16 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 			return selected, backend, detect, false, nil
 		}
 		request.Placement = placement
-		disposition, confirmed, err := request.ConfirmRebind(binding, false)
+		disposition, confirmed, err := request.ConfirmRebind(binding, false, unprovenRebindEvidence(request.Root, &binding, planned, false))
 		if err != nil {
 			return selected, backend, detect, false, err
 		}
 		if !confirmed || (disposition != RebindClose && disposition != RebindLeave) {
 			result.Outcome, result.Reason = OutcomeActionRequired, "rebind_not_confirmed"
+			return selected, backend, detect, false, nil
+		}
+		// Leaving keeps the old team, so a live one refuses. Closing ends it.
+		if disposition == RebindLeave && refuseLeavingLiveTeam(request.Root, &binding, planned, result) {
 			return selected, backend, detect, false, nil
 		}
 		if disposition == RebindClose {
@@ -2493,6 +2514,9 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		}
 		return selected, backend, detect, true, nil
 	case InspectAbsent:
+		if refuseSecondTeam(request.Root, &binding, planned, false, true, result) {
+			return selected, backend, detect, false, nil
+		}
 		if requested == LauncherAuto {
 			preferredName, preferredBackend, preferredDetect, ok, err := selectPreferredBackend(*request)
 			if err != nil {
@@ -2513,7 +2537,7 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 				result.Outcome, result.Reason = OutcomeActionRequired, "rebind_confirmation_required"
 				return selected, backend, detect, false, nil
 			}
-			disposition, confirmed, err := request.ConfirmRebind(binding, false)
+			disposition, confirmed, err := request.ConfirmRebind(binding, false, "")
 			if err != nil {
 				return selected, backend, detect, false, err
 			}

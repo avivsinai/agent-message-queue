@@ -70,7 +70,7 @@ func InspectClosedResidue(root *fsq.DeliveryRoot) error {
 			if !ok {
 				handle, lock = strings.CutSuffix(entry.Name(), ".lock")
 			}
-			if !ok && !lock || fsq.ValidateHandle(handle) != nil || dir != filepath.Join(bindingDirectory, handleLockDir) && lock || dir == filepath.Join(bindingDirectory, handleLockDir) && !lock {
+			if !ok && !lock || fsq.ValidateHandle(handle) != nil || dir == conversationDir && lock || dir == filepath.Join(bindingDirectory, handleLockDir) && !lock {
 				return fmt.Errorf("unexpected launch residue %s/%s", dir, entry.Name())
 			}
 			if lock {
