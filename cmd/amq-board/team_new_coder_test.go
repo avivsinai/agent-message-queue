@@ -125,6 +125,7 @@ func TestTeamNewRefusesCoderWithOtherCoderFlags(t *testing.T) {
 		want string
 	}{
 		{[]string{"--lead", "claude:claude-opus-5-5", "--coders", "1:codex:gpt-5.5", "--coder", "pi:openai/gpt-5.5:high", "--launcher", "tmux"}, "--coder cannot be combined with --coders"},
+		{[]string{"--lead", "claude:claude-opus-5-5", "--coders=", "--coder", "pi:openai/gpt-5.5:high", "--launcher", "tmux"}, "--coder cannot be combined with --coders"},
 		{[]string{"--reset", "--coder", "pi:openai/gpt-5.5:high"}, "--reset cannot be combined with defaults"},
 	} {
 		if err := runTeamDefaults(test.args, &bytes.Buffer{}); err == nil || err.Error() != test.want {

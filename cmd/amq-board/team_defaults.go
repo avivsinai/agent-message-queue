@@ -263,7 +263,9 @@ func runTeamDefaults(args []string, stdout io.Writer) error {
 		_, err = fmt.Fprintln(stdout, "Team defaults removed.")
 		return err
 	}
-	if *coders != "" && len(coderValues) != 0 {
+	codersGiven := false
+	flags.Visit(func(f *flag.Flag) { codersGiven = codersGiven || f.Name == "coders" })
+	if codersGiven && len(coderValues) != 0 {
 		return exitcode.UsageError("--coder cannot be combined with --coders")
 	}
 	if *lead == "" || *coders == "" && len(coderValues) == 0 || *launcher == "" {
