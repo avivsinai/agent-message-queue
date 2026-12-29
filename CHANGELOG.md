@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.317.0](https://github.com/avivsinai/agent-message-queue/compare/v0.316.0...v0.317.0) (2026-12-29)
+
+
+### Features
+
+* **dispatch:** an epic or a blocked task does not stop the next task ([#3155](https://github.com/avivsinai/agent-message-queue/issues/3155)) ([a03a6b7](https://github.com/avivsinai/agent-message-queue/commit/a03a6b76daa256261dd3843a8067fc86c1a78a74))
+
 ## [0.316.0](https://github.com/avivsinai/agent-message-queue/compare/v0.315.0...v0.316.0) (2026-12-29)
 
 
