@@ -312,6 +312,7 @@ brews:
       After an upgrade, an amq-remote endpoint started by the old version keeps
       running it. Stop its `amq-remote up` (Ctrl-C, or SIGTERM to its pid) and
       run `amq-remote up --root <root>` again.
+      Restart a running `amq-link up` or `amq-link relay` the same way.
     install: |
       bin.install "amq"
       bin.install "amq-acp"
