@@ -167,3 +167,52 @@ func TestFloorReacquiresAfterGapAndRetriesNextMinute(t *testing.T) {
 		t.Fatalf("source reads = %d, floor deferrals = %v", acquisitions, deferred)
 	}
 }
+
+// A laptop that slept woke to a stall notice: the timer started the pass after
+// the gap, which holds the stall notices, but the first file a waking seat
+// wrote started the next pass after the five-second debounce, before the other
+// seats had resumed. A file event after a gap pass now waits the event gap.
+func TestFileEventAfterGapPassWaitsTheEventGap(t *testing.T) {
+	t.Parallel()
+	s, state := newWatchFixture(t, nil)
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	state.PublishedAt = now
+	s.run.held = state
+	s.now = func() time.Time { return now }
+	var active atomic.Pointer[fakeDirectoryWatch]
+	s.open = func([]string) (directoryWatch, error) {
+		w := &fakeDirectoryWatch{changed: make(chan string, 4), errors: make(chan error)}
+		active.Store(w)
+		return w, nil
+	}
+	s.acquire = func(context.Context) (board.Snapshot, error) { return state, nil }
+	gaps := make(chan bool, 4)
+	s.floor = &floorNotifier{report: func(_ context.Context, _ board.Snapshot, _ error, afterGap, _ bool) (board.NotifyReport, error) {
+		gaps <- afterGap
+		return board.NotifyReport{Evaluated: true}, nil
+	}}
+	delays := make(chan time.Duration, 8)
+	ticks := make(chan time.Time, 1)
+	s.timer = func(delay time.Duration) (<-chan time.Time, func()) {
+		delays <- delay
+		return ticks, func() {}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() { done <- s.await(ctx) }()
+	<-delays
+	now = now.Add(2 * time.Hour)
+	ticks <- now
+	<-delays
+	now = now.Add(time.Second)
+	active.Load().changed <- "mailbox/inbox/new"
+	if got := <-delays; got != watchEventGap-time.Second {
+		t.Fatalf("a file event one second after the gap pass waits %s, want %s", got, watchEventGap-time.Second)
+	}
+	cancel()
+	<-done
+	if first, second := <-gaps, <-gaps; first || !second {
+		t.Fatalf("floor passes after gap = %v, %v, want false, true", first, second)
+	}
+}

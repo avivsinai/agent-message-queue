@@ -322,3 +322,42 @@ func TestPlanLimitsShowOnlyBlockingJournalFailures(t *testing.T) {
 		})
 	}
 }
+
+// Seen live with Codex 5 h limits: the app-server reported the used-up window
+// and its reset, but the reached limit read "reset not reported".
+func TestCodexReachedLimitTakesTheResetOfItsUsedUpWindows(t *testing.T) {
+	now := time.Date(2026, 12, 28, 17, 40, 0, 0, time.UTC)
+	home := "/home/u/.codex"
+	acct := facts.Account{Provider: facts.ProviderCodex, Home: home}
+	ev := facts.Evidence{Source: "codex-app-server", ObservedAt: now.Add(-5 * time.Minute)}
+	fiveHour, weekly := now.Add(4*time.Hour), now.Add(6*24*time.Hour)
+	window := func(kind string, mins int64, used float64, resets time.Time) facts.Fact[facts.Window] {
+		return facts.Fact[facts.Window]{Account: acct, Evidence: ev, Value: facts.Window{
+			LimitID: "codex", Slot: kind, Reported: facts.Present, Kind: kind,
+			DurationMinutes: facts.Some(mins), UsedPercent: facts.Some(used), ResetsAt: facts.Some(resets),
+		}}
+	}
+	for _, tc := range []struct {
+		name, reached string
+		weeklyUsed    float64
+		want          *time.Time
+	}{
+		{"5 h window used up", "rate_limit_reached", 31, &fiveHour},
+		{"both windows used up", "rate_limit_reached", 100, &weekly},
+		{"credits, not a window", "workspace_owner_credits_depleted", 31, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := usage.Report{Now: now, Accounts: []usage.Account{{Key: "codex:~/.codex", Harness: usage.Codex, Home: home}}}
+			got := reachedLimit(WithPlanLimits(testLabelKey, rep, facts.Result{
+				Windows: []facts.Fact[facts.Window]{window(facts.Window5h, 300, 100, fiveHour), window(facts.WindowWeekly, 10080, tc.weeklyUsed, weekly)},
+				Buckets: []facts.Fact[facts.Bucket]{{Account: acct, Evidence: ev, Value: facts.Bucket{LimitID: "codex", Reached: facts.Some(tc.reached)}}},
+			}, now).Accounts[0].Limits, now)
+			if got == nil {
+				t.Fatal("no reached limit")
+			}
+			if (got.ResetsAt == nil) != (tc.want == nil) || tc.want != nil && !got.ResetsAt.Equal(*tc.want) {
+				t.Fatalf("reset = %v, want %v", got.ResetsAt, tc.want)
+			}
+		})
+	}
+}

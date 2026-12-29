@@ -230,7 +230,7 @@ func teamSessionState(session TeamSessionPage) teamAgentFace {
 		}
 	}
 	// The page gives a seat with no declared role its own asks, which the
-	// conversation does not hold.
+	// conversation holds only in a team with no declared lead.
 	for _, agent := range session.Agents {
 		if len(agent.PageAsks()) > 0 {
 			return teamAgentFace{State: "waits", StateWord: "waits for you", Glyph: "●"}
@@ -395,6 +395,9 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 			b.WriteString("  No messages yet for this team.\n")
 		} else {
 			fmt.Fprintf(b, "  Conversation: %s from %s, oldest first\n", pluralize(len(session.Conversation.Messages), "message"), pluralize(len(session.Conversation.Threads), "AMQ thread"))
+		}
+		if session.Conversation.ThreadsCut {
+			fmt.Fprintf(b, "  Only the %d threads with the newest messages are shown.\n", len(session.Conversation.Threads))
 		}
 
 		if session.Conversation.QuestionsCut {

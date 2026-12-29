@@ -405,8 +405,13 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			if plan.AfterServiceGap {
 				switch problem.Kind {
-				case ProblemSeatSilentOnWork, ProblemNotWorked, ProblemReadyNotBegun, ProblemSourceFailed, ProblemSeatWakeDead:
+				case ProblemSeatSilentOnWork, ProblemNotWorked, ProblemReadyNotBegun, ProblemSourceFailed, ProblemSeatWakeDead, ProblemSeatStalled:
 					continue
+				case ProblemFleetStalled:
+					// Quiet seats wait like the seat notices they replace. A shared model error does not.
+					if problem.CardID == sharedStallCause {
+						continue
+					}
 				}
 			}
 			if route == routeReview {

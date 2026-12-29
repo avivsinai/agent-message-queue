@@ -558,6 +558,12 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if deliver != nil {
 		return deliver(m)
 	}
+	_, isDecision, decisionErr := format.ParseDecision(originalMsg.Header.Context)
+	if me == thread.HumanHandle && targetHost == "" && isDecision && decisionErr == nil &&
+		originalMsg.Header.Kind == format.KindQuestion && slices.Contains(originalMsg.Header.To, me) &&
+		thread.OwnerCloses(originalMsg.Header.Kind, kind, labels) {
+		m.answers = &originalMsg.Header
+	}
 	if err := withOutgoingAdmission(m, nil); err != nil {
 		return err
 	}

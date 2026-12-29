@@ -65,6 +65,7 @@ func runLaunchEngine(args []string) error {
 	rebindFlag := fs.Bool("rebind", false, "Confirm a deliberate launcher binding change")
 	onLiveFlag := fs.String("on-live", launch.OnLiveRefuse, "Live seats of a running layout: refuse, or keep them and open the declared seats that it lacks (refuse, keep)")
 	requireAgentFlag := fs.Bool("require-agent", false, "Require at least one agent to launch or attach")
+	itermTabFlag := fs.Bool("iterm-tab", false, "When a running tmux team cannot attach to this run's terminal, request the attach in a new tab of the calling iTerm window instead of printing the command")
 	dryRunFlag := fs.Bool("dry-run", false, "Validate and print the plan without leases, trust writes, journals, tickets, or backend creation")
 	planFlag := fs.String("plan", "", "Public LaunchIntentV1 file, or - for stdin")
 	prepareFlag := fs.Bool("prepare", false, "Prepare the public launch intent without mutation (requires --plan or --request, and --json)")
@@ -95,6 +96,19 @@ func runLaunchEngine(args []string) error {
 	publicMode := flagWasVisited(fs, "plan") || flagWasVisited(fs, "prepare") || flagWasVisited(fs, "apply") || flagWasVisited(fs, "placement") || flagWasVisited(fs, "request")
 	if publicMode && *dryRunFlag {
 		return UsageError("--dry-run uses the committed launch declaration; use --prepare for a public launch intent")
+	}
+	interactive := !common.JSON && launchIsTerminal()
+	if *itermTabFlag {
+		switch launcher := strings.TrimSpace(*launcherFlag); {
+		case publicMode || *dryRunFlag:
+			return UsageError("--iterm-tab does not take --dry-run, --plan, --prepare, --apply, --placement, or --request: they never open a terminal tab")
+		case launcher != "" && launcher != launch.LauncherAuto && launcher != launch.LauncherTMux:
+			return UsageError("--iterm-tab works only with the tmux launcher, not --launcher %s", launcher)
+		case strings.TrimSpace(os.Getenv("TMUX")) != "":
+			return UsageError("--iterm-tab does not run inside tmux: there launch moves the tmux client to the team, or prints the attach command when no client is attached")
+		case interactive:
+			return UsageError("--iterm-tab does not run in a terminal for a person: there launch attaches the team in place")
+		}
 	}
 	if publicMode {
 		if *resumeOnlyFlag {
@@ -193,6 +207,7 @@ func runLaunchEngine(args []string) error {
 	request.Fresh, request.AllowFreshFallback = *freshFlag, *allowFreshFlag
 	request.ResumeOnly, request.Rebind = *resumeOnlyFlag, *rebindFlag
 	request.ApprovePi = *approvePiFlag
+	request.ITermTab = *itermTabFlag
 	if onLive == launch.OnLiveKeep {
 		request.OnLive = make(map[string]string, len(cfg.Agents))
 		for _, agent := range cfg.Agents {
@@ -213,7 +228,6 @@ func runLaunchEngine(args []string) error {
 	}
 	request.Admission = admission
 	request.AdmissionSource = func() *zapgate.Handle { return admission }
-	interactive := !common.JSON && launchIsTerminal()
 	request.Interactive = interactive
 	if interactive {
 		reader := launchInput()
