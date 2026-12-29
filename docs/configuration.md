@@ -368,7 +368,7 @@ replace them in the background.
 | `amq-remote mcp` | The parent harness or IDE owns the stdio pipes and negotiated MCP session; `amq-remote serve` can refresh behind it. |
 | `amq coop exec` and `amq __terminal-relay` | They are short-lived before `exec`, except a relay that owns terminal raw mode and the child harness PTY. |
 | `amq coop hook wait` and `codex-wait` | The harness owns the async hook lifecycle and exit-code doorbell; the next turn uses the new binary. |
-| `amq-link up` and `amq-link relay` | A replacement would cut every open exchange, and each circuit through the relay. No installer owns the optional binary; its service manager restarts it. |
+| `amq-link up` and `amq-link relay` | A replacement would cut every open exchange, and each circuit through the relay. The operator or its service manager restarts it. |
 
 ## The per-user home
 

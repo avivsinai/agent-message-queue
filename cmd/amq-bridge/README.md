@@ -11,7 +11,8 @@ the Homebrew `amq` formula. See [INSTALL.md](../../INSTALL.md).
 
 ## Pair two computers
 
-On Linux or macOS put `amq`, `amq-bridge` and `amq-link` on PATH. Use the
+On Linux or macOS put `amq`, `amq-bridge` and `amq-link` on PATH. The
+Homebrew `amq` formula installs all three. Without it, use the
 matching `amq` and `amq-bridge` release and `amq-link` 0.304.0 or newer.
 Choose a direct route each side can reach or a private relay supplied by
 the operator. Have a separate trusted channel open with the other operator.
@@ -393,9 +394,10 @@ exchange timeout (one minute by default).
 Between releases you can also use the matching companion from the same
 `make build` run.
 A bridge upgrade can keep an older companion that speaks the same IPC
-protocol. To replace it, install the [companion release](../../INSTALL.md)
-and restart `amq-link up`. Restart `amq-bridge up` too if its original PATH
-does not include the installation directory. The courier reports a missing, incompatible
+protocol. To replace it, run `brew upgrade amq` or install the
+[companion release](../../INSTALL.md#companion-binaries), and restart
+`amq-link up`. Restart `amq-bridge up` too if its original PATH does not
+include the installation directory. The courier reports a missing, incompatible
 or stopped companion once and checks again every five seconds. It also
 waits for the first link and continues to serve other peers if one pairing
 changes or is removed. Follow the printed command to repair that peer.
