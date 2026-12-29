@@ -492,7 +492,7 @@ func (backend *applyUnsupportedNoCreateBackend) Create(CreateRequest) (CreateRes
 	return CreateResult{Outcome: OutcomeUnsupported, Reason: "test backend unsupported"}, nil
 }
 
-func applyF31Result(t *testing.T, backend Backend) ApplyResult {
+func applyWithLauncher(t *testing.T, launcher, name string, backend Backend) ApplyResult {
 	t.Helper()
 	providerBin := t.TempDir()
 	providerPath := filepath.Join(providerBin, "claude")
@@ -501,12 +501,13 @@ func applyF31Result(t *testing.T, backend Backend) ApplyResult {
 	}
 	t.Setenv("PATH", providerBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	fixture := newInternalPrepareFixture(t)
+	fixture.request.Launcher = launcher
 	store, err := OpenTrustStore(t.TempDir(), fixture.projectRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dependencies := ApplyDependencies{PrepareDependencies: PrepareDependencies{
-		Backends: map[string]Backend{"test": backend}, Preferences: []string{"test"},
+		Backends:     map[string]Backend{name: backend},
 		AdapterFor:   func(provider, executable string) HarnessAdapter { return prepareTestAdapter{provider: provider} },
 		HostIdentity: "host:test", TrustStore: store,
 	}}
@@ -525,9 +526,17 @@ func applyF31Result(t *testing.T, backend Backend) ApplyResult {
 	return result
 }
 
+// Regression for 47w4: Apply lost the default command fallback after Prepare.
+func TestApplyAutoUsesPreparedLauncher(t *testing.T) {
+	result := applyWithLauncher(t, LauncherAuto, LauncherCommands, Commands{})
+	if result.Backend != LauncherCommands || len(result.Commands) != 1 {
+		t.Fatalf("auto launch: backend=%q commands=%d reason=%q", result.Backend, len(result.Commands), result.ReasonCode)
+	}
+}
+
 func TestApplyMapsUnsupportedCreateToActionRequiredAndSupportedCreateToApplied(t *testing.T) {
 	unsupported := &applyUnsupportedNoCreateBackend{reconcileBackend: reconcileBackend{name: "test", inspect: InspectAbsent}}
-	unsupportedResult := applyF31Result(t, unsupported)
+	unsupportedResult := applyWithLauncher(t, "test", "test", unsupported)
 	if unsupportedResult.Outcome != ApplyOutcomeActionRequired || unsupportedResult.ReasonCode != "test backend unsupported" {
 		t.Fatalf("unsupported Apply result = %#v, want action_required", unsupportedResult)
 	}
@@ -537,7 +546,7 @@ func TestApplyMapsUnsupportedCreateToActionRequiredAndSupportedCreateToApplied(t
 
 	supported := &applyExecReuseBackend{reconcileBackend: reconcileBackend{name: "test", inspect: InspectAbsent}}
 	children := attachApplyChildAcknowledgement(t, &supported.reconcileBackend, true)
-	supportedResult := applyF31Result(t, supported)
+	supportedResult := applyWithLauncher(t, "test", "test", supported)
 	children.Wait()
 	if supportedResult.Outcome != ApplyOutcomeApplied {
 		t.Fatalf("supported Apply result = %#v, want applied", supportedResult)
