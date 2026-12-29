@@ -160,6 +160,27 @@ func TestLockChangesNothingInItsOwnBootAndNamespace(t *testing.T) {
 		}
 		_ = held.Close()
 	}
+
+	// A local pending wrapper is still starting, not a team in another
+	// container. Its held lock must not change same-host admission.
+	t.Run("pending start in its own namespace", func(t *testing.T) {
+		f := newExecutionFixture(t)
+		startLockedSeat(t, f)
+		ticket, err := LoadExecutionTicket(f.root, "claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket.State, ticket.Reason = ExecutionPending, ""
+		ticket.ProviderProcess, ticket.ExecutionProcess = nil, nil
+		writeSeatTicket(t, f, ticket)
+		planned := []plannedAgent{{plan: AgentPlan{Handle: "claude"}}}
+		for _, needProof := range []bool{false, true} {
+			result := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
+			if refuseSecondTeam(f.root, nil, planned, false, needProof, &result) {
+				t.Fatalf("local pending start, needProof %v = %+v; want no refusal", needProof, result)
+			}
+		}
+	})
 }
 
 // Review of the second cut: after a reboot of the same computer, a seat whose
@@ -370,6 +391,42 @@ func TestForeignRebindHandlesAnUnprovenSeat(t *testing.T) {
 		if preview.Reason != "seat_live_or_unverified" || confirmed {
 			t.Fatalf("held-lock preview = %+v, confirmed %v; want refusal before confirmation", preview, confirmed)
 		}
+
+		// The wrapper holds its lock before provider exec. Pending state and
+		// no process record must not discard that positive kernel evidence.
+		ticket.State, ticket.Reason = ExecutionPending, ""
+		writeSeatTicket(t, f, ticket)
+		confirmed = false
+		if create, result := rebind(t, false); create || confirmed || result.Reason != "seat_live_or_unverified" {
+			t.Fatalf("pending held foreign lock = create %v, confirmed %v, %+v; want refusal before confirmation", create, confirmed, result)
+		}
+	})
+
+	// Review of #3117: a live process in this pid namespace is not lock
+	// evidence and must not jump ahead of terminal rebind confirmation.
+	t.Run("local_process_is_not_lock_evidence", func(t *testing.T) {
+		local := newExecutionFixture(t)
+		held := startLockedSeat(t, local)
+		ticket, err := LoadExecutionTicket(local.root, "claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		holder, err := currentHolder()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket.ExecutionLock = ""
+		ticket.ProviderProcess, ticket.ExecutionProcess = nil, &holder
+		ticket.State, ticket.Reason = ExecutionAcknowledged, "acknowledged"
+		writeSeatTicket(t, local, ticket)
+		if err := held.Close(); err != nil {
+			t.Fatal(err)
+		}
+		request.Root = local.root
+		confirmed = false
+		if create, result := rebind(t, false); !create || !confirmed {
+			t.Fatalf("local process with foreign binding = create %v, confirmed %v, %+v; want terminal confirmation", create, confirmed, result)
+		}
 	})
 }
 
@@ -442,7 +499,7 @@ func TestApplyRebindCallbackRefusesAnUnprovenSeat(t *testing.T) {
 	snapshot := PrepareResult{Participants: []PreparedParticipant{{Handle: "claude", Runnable: true, Provider: ClaudeProvider}}}
 	request, err := buildApplyReconcileRequest(
 		context.Background(), prepared, []PrepareParticipant{participant}, dependencies, f.root, nil,
-		map[RequiredActionKind]string{ActionRebindConfirmation: "leave_old"}, snapshot, "",
+		map[RequiredActionKind]string{ActionRebindConfirmation: "leave_old"}, snapshot, &prepareTargetState{},
 	)
 	if err != nil {
 		t.Fatal(err)

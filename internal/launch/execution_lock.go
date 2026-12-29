@@ -110,6 +110,9 @@ type seatEnd struct {
 	recorded bool
 	// container is true when the run was recorded in another container.
 	container bool
+	// lockHeld records that this seat's LeaseValid state came from its held
+	// lifetime lock, rather than from a process in the caller's pid namespace.
+	lockHeld bool
 	// held is true when the lock proves the run live in another container or
 	// boot.
 	held bool
@@ -152,7 +155,8 @@ func inspectSeatEnd(root *fsq.DeliveryRoot, handle string) seatEnd {
 	switch {
 	case ticket.ExecutionLock != "" && (foreign || rebooted || len(processes) == 0):
 		seat.state, seat.reason = executionLockState(root, handle, ticket.ExecutionLock)
-		seat.held = seat.state == LeaseValid && (len(processes) > 0 || ticket.State != ExecutionPending)
+		seat.lockHeld = seat.state == LeaseValid
+		seat.held = seat.lockHeld && (len(processes) > 0 || ticket.State != ExecutionPending)
 	case foreign:
 		seat.state, seat.reason = LeaseUnverified, "its launch recorded no execution lock"
 	case len(processes) == 0 && ticket.State == ExecutionPending:
@@ -198,7 +202,7 @@ func inspectTeamEnd(root *fsq.DeliveryRoot, binding *BindingRecord, foreign bool
 		}
 		handles = append(seats, handles...)
 	}
-	var unproven, unrecorded *seatEnd
+	var unproven, unrecorded, validLock *seatEnd
 	seen := map[string]bool{}
 	for _, handle := range handles {
 		if seen[handle] {
@@ -211,6 +215,9 @@ func inspectTeamEnd(root *fsq.DeliveryRoot, binding *BindingRecord, foreign bool
 		}
 		container = container || seat.container
 		team.elsewhere = team.elsewhere || seat.container
+		if seat.lockHeld && validLock == nil {
+			validLock = &seat
+		}
 		if seat.held && team.live == nil {
 			team.live = &seat
 		}
@@ -224,6 +231,11 @@ func inspectTeamEnd(root *fsq.DeliveryRoot, binding *BindingRecord, foreign bool
 		unproven = unrecorded
 	}
 	if team.elsewhere {
+		// A pending wrapper has no process record, so it cannot set seat.held.
+		// Its valid lock is still positive life evidence for a team elsewhere.
+		if team.live == nil {
+			team.live = validLock
+		}
 		team.unproven = unproven
 	}
 	return team
