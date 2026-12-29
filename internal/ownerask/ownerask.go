@@ -86,23 +86,25 @@ func Open(roots []thread.ScanRoot, cutoff time.Time) Result {
 			entries = append(entries, entry)
 		}
 	}
+	// The list counts a missing earlier message as settled, as the board
+	// counts what it pruned: a request whose earlier message is gone still
+	// waits unless a later message closed it. A follow-up whose first request
+	// is gone is listed until a message closes the follow-up itself. The
+	// unresolved messages come from a reduction without this rule, so the
+	// coverage still names each gap.
 	red := thread.ReduceObligations(nil, entries, cutoff, nil)
+	settled := thread.ReduceObligations(nil, entries, cutoff, func(id string) bool { _, ok := at[id]; return !ok })
 	// Only a message to or from the owner can open or close an owner request.
 	apart := func(id, from string) bool {
 		return from != thread.HumanHandle && !slices.Contains(entries[at[id]].To, thread.HumanHandle)
 	}
-	// For the list, a missing earlier message counts as settled, as the board
-	// counts what it pruned: a request whose earlier message is gone still
-	// waits unless a later message closed it. The coverage keeps the gaps of
-	// the first reduction.
-	gone := func(id string) bool { _, ok := at[id]; return !ok }
 	return Result{
-		Owed: slices.DeleteFunc(thread.ReduceObligationsOnly(entries, cutoff, gone), func(ob *thread.Obligation) bool {
+		Owed: slices.DeleteFunc(settled.Obligations, func(ob *thread.Obligation) bool {
 			return ob.Closed || ob.Owner.Handle != thread.HumanHandle
 		}),
 		Skipped:    append(skipped, red.Skipped...),
-		Unresolved: slices.DeleteFunc(append([]thread.Unresolved{}, red.Unresolved...), func(u thread.Unresolved) bool { return apart(u.ID, u.From) }),
-		Ambiguous:  slices.DeleteFunc(append([]thread.Ambiguous{}, red.Ambiguous...), func(a thread.Ambiguous) bool { return apart(a.ID, a.From) }),
+		Unresolved: slices.DeleteFunc(red.Unresolved, func(u thread.Unresolved) bool { return apart(u.ID, u.From) }),
+		Ambiguous:  slices.DeleteFunc(settled.Ambiguous, func(a thread.Ambiguous) bool { return apart(a.ID, a.From) }),
 		Read:       read,
 	}
 }

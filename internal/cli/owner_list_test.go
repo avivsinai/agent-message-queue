@@ -168,6 +168,15 @@ func TestOwnerListReportsWhatItCannotJudge(t *testing.T) {
 				h.Kind, h.Labels, h.Refs = format.KindStatus, []string{"withdrawn"}, []string{missing, asked}
 			})
 		}, 0, 0, 2, 0, false},
+		// Only with the earlier message counted as settled are there two
+		// questions open when the owner answers without naming one.
+		{"answer without refs that matches two questions", func(payments string) {
+			writeOwnerListQuestion(t, payments, "Cleaned up", now, func(h *format.Header) { h.Refs = []string{missing} })
+			writeOwnerListQuestion(t, payments, "Kept", now.Add(time.Minute), nil)
+			writeOwnerListQuestion(t, payments, "Answer", now.Add(2*time.Minute), func(h *format.Header) {
+				h.From, h.To, h.Kind = "user", []string{"builder"}, format.KindAnswer
+			})
+		}, 2, 0, 1, 1, false},
 		{"owner reply with earlier message missing", func(payments string) {
 			writeOwnerListQuestion(t, payments, "Owner reply", now, func(h *format.Header) {
 				h.From, h.To, h.Kind, h.Refs = "user", []string{"builder"}, format.KindAnswer, []string{missing}
