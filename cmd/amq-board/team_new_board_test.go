@@ -88,28 +88,36 @@ func TestTeamNewOwnerRunAsksBeforeItMakesABoard(t *testing.T) {
 }
 
 // Review finding on #3096: end of input or other text on the question makes
-// no board, and --yes never asks. Without a terminal on stdin and stdout, the
-// run asks nothing. Each returns the missing-board error with its sync --init
-// hint.
+// no board, and --yes never asks. Each returns the missing-board error with
+// its sync --init hint.
 func TestTeamNewOwnerRunMakesNoBoardWithoutEnter(t *testing.T) {
 	for _, test := range []struct {
 		name, input string
-		yes, pipe   bool
+		yes         bool
 	}{
 		{name: "end of input", input: ""},
 		{name: "other text", input: "no\n"},
 		{name: "--yes", input: "\n", yes: true},
-		{name: "no terminal", input: "\n", pipe: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			stdout, inits, question, err := runTeamNewWithoutBoard(t, test.input, false, test.yes, !test.pipe)
-			if test.yes || test.pipe {
+			stdout, inits, question, err := runTeamNewWithoutBoard(t, test.input, false, test.yes, true)
+			if test.yes {
 				question = ""
 			}
 			if !errors.Is(err, board.ErrBoardDirectoryMissing) || err.Error() != board.ErrBoardDirectoryMissing.Error() || inits != 0 || stdout != question {
 				t.Fatalf("team new = %v; inits = %d, stdout %q", err, inits, stdout)
 			}
 		})
+	}
+}
+
+// The board question needs a terminal on stdin and stdout, as the Enter of
+// the preview does. Enter from a pipe gets no question, makes no board, and
+// returns the missing-board error.
+func TestTeamNewOwnerRunAsksOnlyOnATerminal(t *testing.T) {
+	stdout, inits, _, err := runTeamNewWithoutBoard(t, "\n", false, false, false)
+	if !errors.Is(err, board.ErrBoardDirectoryMissing) || err.Error() != board.ErrBoardDirectoryMissing.Error() || inits != 0 || stdout != "" {
+		t.Fatalf("team new = %v; inits = %d, stdout %q", err, inits, stdout)
 	}
 }
 
