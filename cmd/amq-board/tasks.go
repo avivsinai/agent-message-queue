@@ -7,22 +7,25 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"golang.org/x/text/unicode/norm"
 )
 
 const defaultTasksWindow = "14d"
 
 type tasksOptions struct {
-	help  bool
-	since string
-	limit int
-	out   string
-	json  bool
+	help       bool
+	since      string
+	limit      int
+	out        string
+	metricsOut string
+	json       bool
 }
 
 func parseTasksOptions(args []string) (tasksOptions, int) {
@@ -32,6 +35,7 @@ func parseTasksOptions(args []string) (tasksOptions, int) {
 	flags.IntVar(&opts.limit, "limit", opts.limit, "maximum finished tasks to emit")
 	flags.BoolVar(&opts.json, "json", false, "emit JSON (schema amq/board-tasks/v1)")
 	out := metricsPathFlag(flags, "out", validateMetricsOutPath)
+	metricsOut := metricsPathFlag(flags, "metrics-out", validateMetricsOutPath)
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			opts.help = true
@@ -40,6 +44,11 @@ func parseTasksOptions(args []string) (tasksOptions, int) {
 		return opts, exitUsage
 	}
 	opts.out = *out
+	opts.metricsOut = *metricsOut
+	if err := checkTaskOutputs(opts.out, opts.metricsOut); err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board tasks:", err)
+		return opts, exitUsage
+	}
 	if flags.NArg() != 0 {
 		fmt.Fprintf(os.Stderr, "amq-board tasks: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
 		return opts, exitUsage
@@ -56,6 +65,31 @@ func parseTasksOptions(args []string) (tasksOptions, int) {
 	return opts, 0
 }
 
+// Compare the directories as well as the names. The files need not exist yet,
+// and two paths may reach the same directory through different links.
+func checkTaskOutputs(tasks, metrics string) error {
+	if tasks == "" || metrics == "" {
+		return nil
+	}
+	taskName := norm.NFC.String(filepath.Base(tasks))
+	metricsName := norm.NFC.String(filepath.Base(metrics))
+	if !strings.EqualFold(taskName, metricsName) {
+		return nil
+	}
+	a, err := os.Stat(filepath.Dir(tasks))
+	if err != nil {
+		return err
+	}
+	b, err := os.Stat(filepath.Dir(metrics))
+	if err != nil {
+		return err
+	}
+	if os.SameFile(a, b) {
+		return errors.New("--out and --metrics-out must name different files")
+	}
+	return nil
+}
+
 func runTasks(args []string) int {
 	opts, code := parseTasksOptions(args)
 	if code != 0 || opts.help {
@@ -69,6 +103,17 @@ func runTasks(args []string) int {
 		return exitcode.GetExitCode(err)
 	}
 	now := time.Now()
+	// Metrics use the published view alone. Only tasks can attach local usage history.
+	if opts.metricsOut != "" {
+		omission, err := exportMetrics(state, cfg.Board, fresh, now, metricsOptions{since: opts.since, format: "prom", out: opts.metricsOut})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board tasks: --metrics-out:", err)
+			return exitGeneral
+		}
+		if omission != "" {
+			fmt.Fprintln(os.Stderr, "amq-board tasks:", omission)
+		}
+	}
 	period, _ := board.ParseDuration(opts.since)
 	taskOpts := board.TaskActivityOptions{Since: period, Limit: opts.limit}
 	if cfg.Usage.Enabled {

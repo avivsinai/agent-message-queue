@@ -35,7 +35,7 @@ amq-board recover                   # inspect an interrupted publication
 amq-board recover --yes             # complete a verified interrupted publication
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
-amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json]  # active and finished tasks (schema amq/board-tasks/v1)
+amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json] [--metrics-out FILE]  # active and finished tasks (schema amq/board-tasks/v1)
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
@@ -53,7 +53,19 @@ transcripts or writing source state. The JSON schema is `amq/board-tasks/v1`.
 amq-board tasks
 amq-board tasks --since 14d --limit 100 --json
 amq-board tasks --since 14d --limit 100 --json --out tasks.json
+amq-board tasks --json --out tasks.json --metrics-out board.prom
 ```
+
+Use `--metrics-out` to collect [Prometheus metrics](#export-metrics) and tasks
+from one published snapshot. Both reports share the same clock and `--since`
+window. Only tasks use the local usage history, `--limit` and `--json`.
+
+In one directory, choose names that differ by more than letter case or
+Unicode normalization. The command replaces the metrics file first, then
+writes the tasks. Each file is atomic on its own.
+If the second write fails, the command exits nonzero and the new metrics file
+remains. Collectors that need both reports together can write to an empty
+private directory and use the files only after the command succeeds.
 
 - `active` holds the board cards that are `in_progress`, `in_review`,
   `blocked`, or waiting. A delivered task that waits for its verdict or has the
