@@ -178,8 +178,9 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 
 // pageTeamOrg is a copy of the chart for the page. A team seat with no
 // declared role gets the questions and reviews it asked: the team
-// conversation, which the JSON and text charts read, counts only declared
-// roles, but the page counts every seat that waits, as the Inbox does.
+// conversation, which the JSON and text charts read, counts such a seat only
+// in a team with no declared lead, but the page counts every seat that
+// waits, as the Inbox does.
 func pageTeamOrg(m Model) *TeamOrgPage {
 	if m.TeamPage.Org == nil {
 		return nil
@@ -767,7 +768,7 @@ func teamOrgSeatOwes(seat RosterAgent) string {
 // teamOrgSeatLimit names a reached account limit while its reset is ahead.
 func teamOrgSeatLimit(seat RosterAgent, now time.Time) string {
 	l := seat.LimitReached
-	if l == nil || l.Past || l.ResetsAt != nil && !l.ResetsAt.After(now) {
+	if l == nil || !reachedLimitInForce(*l, now) {
 		return ""
 	}
 	return "reached: " + limitWhy(*l, now)

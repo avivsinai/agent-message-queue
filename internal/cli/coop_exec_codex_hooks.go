@@ -98,6 +98,9 @@ func probeCodexStartup(binaryPath string, args []string, wd, dir string, recorde
 // app-server does not take, or resume options AMQ cannot read (an attached
 // -C, -p or -i may change what the seat opens), on either backend.
 func planCodexStartupProbe(ctx context.Context, binaryPath string, args []string, wd, dir string, recorded bool) (codexStartupPlan, bool) {
+	if codexForkOptionsUnread(args) {
+		return codexStartupPlan{}, false
+	}
 	codexHome, err := codexHomeDir()
 	if err != nil {
 		return codexStartupPlan{}, false

@@ -6,10 +6,13 @@ import (
 	"encoding/base64"
 	"html/template"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
 // Only the page template, the views and the style and script files are
@@ -307,7 +310,9 @@ func buildPage(m Model, regenerate string) pageData {
 			}
 			p.Limits = append(p.Limits, pageLimit{
 				Account: accountName(a.Key), Limits: clean(limitsLine(a.Limits, now, a.Harness)),
-				Other: clean(other), Reached: reachedLimit(a.Limits) != nil,
+				Other: clean(other), Reached: slices.ContainsFunc(a.Limits, func(l usage.Limit) bool {
+					return reachedLimitInForce(l, now)
+				}),
 			})
 		}
 	}

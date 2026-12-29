@@ -475,7 +475,7 @@ func accountLimitPages(u *UsageView, now time.Time) []pageCostLimit {
 						text += " · stale"
 					}
 				}
-				line := pageLimitLine{Text: text, Reached: l.Kind == "reached" && !l.Past}
+				line := pageLimitLine{Text: text, Reached: reachedLimitInForce(l, now)}
 				if (l.Kind == "window" || l.Kind == "cap" || l.Kind == "credits") && capFresh(&l, now) {
 					line.Remaining = remainingQuota(&l)
 				}

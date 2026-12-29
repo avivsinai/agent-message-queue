@@ -847,6 +847,8 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "requests", true, "requests", false
 	case "metrics":
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "amq_board_snapshot_stale", true, metricsSchema, false
+	case "tasks":
+		common.expected, common.json, common.jsonOutput, common.allowEmpty = "Tasks", true, board.TasksSchema, false
 	case "models":
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "Window:", true, "window", false
 	case "team":

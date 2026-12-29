@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 const Opening = 5 * time.Second
@@ -87,6 +88,36 @@ func (p *Provider) Binding(service linkipc.Service, host string) (linkipc.Bindin
 		return linkipc.Binding{}, err
 	}
 	return b, nil
+}
+
+// RefreshBindings records the present identity of this queue in its own
+// links after a mount gave the volume another device number. The companion
+// finds the service sockets by the recorded identity.
+func (p *Provider) RefreshBindings(ctx context.Context) error {
+	table := p.registry.Table()
+	stale := func(b linkipc.Binding) bool {
+		return b.Root == p.Path && b.RootID != p.ID && p.recorded(b.Root, b.RootID)
+	}
+	if !slices.ContainsFunc(linkipc.Services(), func(service linkipc.Service) bool {
+		return slices.ContainsFunc(table.Bindings(service), stale)
+	}) {
+		return nil
+	}
+	dir, err := linkipc.Dir()
+	if err != nil {
+		return err
+	}
+	file, err := linkipc.OpenBindingsLock()
+	if err != nil {
+		return err
+	}
+	return withBindings(ctx, file, p.VerifyRoot, func() error {
+		name, body, err := linkipc.RefreshRootID(p.Path, p.ID, p.recorded)
+		if err != nil || body == nil {
+			return err
+		}
+		return fsq.WriteStateFiles(dir, []fsq.StateFile{{Name: name, Data: body, Perm: 0600}})
+	})
 }
 
 func (p *Provider) withPair(ctx context.Context, b linkipc.Binding, fn func(xferv3.Pairing) error) error {
