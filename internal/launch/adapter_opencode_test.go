@@ -36,7 +36,7 @@ func (p openCodeCheckProbe) Output(_ context.Context, name string, args ...strin
 		return []byte(p.response), nil
 	}
 	if slices.Equal(args, []string{"--version"}) {
-		return []byte("amq-acp 0.313.0\n"), nil
+		return []byte("0.313.0\n"), nil
 	}
 	out, _ := json.Marshal(map[string]any{
 		"protocol_version": 1,
@@ -188,7 +188,7 @@ func TestOpenCodeWrapperOnlyExecutableDetectionAndLaunchAgree(t *testing.T) {
 	}
 	wantCheck := []string{filepath.Join(resolvedBin, "amq-acp"), "--version"}
 	if len(ran) == 0 || !slices.Equal(ran[len(ran)-1], wantCheck) {
-		t.Fatalf("reconcile probe = %q; want %q", ran[len(ran)-1], wantCheck)
+		t.Fatalf("reconcile probes = %q; want last probe %q", ran, wantCheck)
 	}
 }
 

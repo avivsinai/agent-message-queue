@@ -23,10 +23,11 @@ func TestResolveInvocation(t *testing.T) {
 			t.Fatalf("ResolveInvocation(%s %v) = %+v, want %+v", tc.executable, tc.args, got, tc.want)
 		}
 	}
-	if got := ForExecutable("OPENCODE"); got != OpenCode {
-		t.Fatalf("ForExecutable(OPENCODE) = %s; want %s", got, OpenCode)
+	facts, ok := ForExecutable("OPENCODE")
+	if !ok || facts.Name != OpenCode {
+		t.Fatalf("ForExecutable(OPENCODE) = %+v, %t; want %s", facts, ok, OpenCode)
 	}
-	if _, ok := ByName("opencode"); !ok {
-		t.Fatal("ByName(opencode) is missing")
+	if got := Lookup(OpenCode); got.Name != OpenCode {
+		t.Fatalf("Lookup(opencode) = %+v; want %s", got, OpenCode)
 	}
 }

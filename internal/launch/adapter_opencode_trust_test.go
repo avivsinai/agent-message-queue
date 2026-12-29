@@ -17,7 +17,7 @@ func (p *openCodeTrustProbe) LookPath(file string) (string, error) { return file
 func (p *openCodeTrustProbe) Output(_ context.Context, name string, args ...string) ([]byte, error) {
 	p.calls = append(p.calls, append([]string{name}, args...))
 	if slices.Equal(args, []string{"--version"}) {
-		return []byte("amq-acp 0.313.0\n"), nil
+		return []byte("0.313.0\n"), nil
 	}
 	return []byte(`{"protocol_version":1,"agent_info":{"name":"OpenCode","version":"2.6.7"}}`), nil
 }
