@@ -239,7 +239,7 @@ const (
 	historyMaxDupCandidates     = 32768   // ~5 MiB ceiling before hash-partitioned fallback
 	historyMaxBareBuffer        = 16384   // ~2.5 MiB ceiling before bare-alias rescan
 	historyMaxResponseReuse     = 16384   // bounded selected-session rows retained for response-only reuse
-	historyMaxResponseReuseRows = 2000000 // bounded compact rows retained for response-only reuse
+	historyMaxResponseReuseRows = 4000000 // bounded compact rows retained for response-only reuse
 	historyResponseBloomBits    = 1 << 26 // bounds false duplicate candidates for the compact path
 	historyMaxPartitionMod      = 1024
 )
@@ -431,7 +431,7 @@ type historyResponseReuse struct {
 	signature  historyPassSig
 	version    edge.HistoryRecordVersion
 	selections []historySelection
-	compact    []historyResponseRow
+	start      int
 	rowCount   int
 	complete   bool
 	reused     bool
@@ -554,42 +554,18 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 	totalRows := 0
 	sort.Slice(paths, func(i, j int) bool { return paths[i].path < paths[j].path })
 
-	loadRecord := func(entry historyPathEntry) (edge.HistoryRecord, bool, error) {
-		record, found, err := store.LoadRecord(entry.path)
-		if err != nil {
-			return edge.HistoryRecord{}, false, fmt.Errorf("history record: %w", err)
-		}
-		if !found {
-			if entry.missing {
-				return edge.HistoryRecord{}, false, nil
-			}
-			return edge.HistoryRecord{}, false, fmt.Errorf("history record missing")
-		}
-		return record, true, nil
-	}
-
 	versioner, versioned := store.(edge.HistoryRecordVersioner)
 	versionLoader, openVersioned := store.(edge.HistoryRecordVersionLoader)
-	var responseReuse []historyResponseReuse
-	var responseCompact []historyResponseRow
-	responseReuseBudget := historyMaxResponseReuse
-	responseReuseRowBudget := historyMaxResponseReuseRows
-	if responseFilter != nil {
-		responseReuse = make([]historyResponseReuse, len(paths))
-		responseCompact = make([]historyResponseRow, 0, min(historyMaxResponseReuseRows, len(paths)*64))
-		if versioned && !openVersioned {
-			for i, entry := range paths {
-				version, err := versioner.VersionRecord(entry.path)
-				if err != nil {
-					return HistoryMerge{}, err
-				}
-				responseReuse[i].version = version
-			}
+	loadRecord := func(entry historyPathEntry) (edge.HistoryRecord, bool, edge.HistoryRecordVersion, error) {
+		var record edge.HistoryRecord
+		var found bool
+		var version edge.HistoryRecordVersion
+		var err error
+		if responseFilter != nil && openVersioned {
+			record, found, version, err = versionLoader.LoadRecordVersion(entry.path)
+		} else {
+			record, found, err = store.LoadRecord(entry.path)
 		}
-	}
-
-	loadRecordVersion := func(entry historyPathEntry) (edge.HistoryRecord, bool, edge.HistoryRecordVersion, error) {
-		record, found, version, err := versionLoader.LoadRecordVersion(entry.path)
 		if err != nil {
 			return edge.HistoryRecord{}, false, edge.HistoryRecordVersion{}, fmt.Errorf("history record: %w", err)
 		}
@@ -600,6 +576,15 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 			return edge.HistoryRecord{}, false, edge.HistoryRecordVersion{}, fmt.Errorf("history record missing")
 		}
 		return record, true, version, nil
+	}
+
+	var responseReuse []historyResponseReuse
+	var responseCompact []historyResponseRow
+	responseReuseBudget := historyMaxResponseReuse
+	responseReuseRowBudget := historyMaxResponseReuseRows
+	if responseFilter != nil {
+		responseReuse = make([]historyResponseReuse, len(paths))
+		responseCompact = make([]historyResponseRow, 0, min(historyMaxResponseReuseRows, len(paths)*64))
 	}
 
 	// Pass 1: stream all records once through two compact Bloom bitsets to
@@ -616,15 +601,7 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 	var pass1Sig historyPassSig
 	anyMaybeDup := false
 	for fileIndex, entry := range paths {
-		var record edge.HistoryRecord
-		var found bool
-		var err error
-		var openedVersion edge.HistoryRecordVersion
-		if responseFilter != nil && openVersioned {
-			record, found, openedVersion, err = loadRecordVersion(entry)
-		} else {
-			record, found, err = loadRecord(entry)
-		}
+		record, found, openedVersion, err := loadRecord(entry)
 		if err != nil {
 			return HistoryMerge{}, err
 		}
@@ -641,19 +618,10 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 			if openVersioned {
 				reuse.version = openedVersion
 			}
+			reuse.start = len(responseCompact)
 			reuse.rowCount = len(record.Rows)
 			reuse.complete = responseReuseRowBudget >= len(record.Rows)
 			if reuse.complete {
-				start := len(responseCompact)
-				needed := start + len(record.Rows)
-				if needed > cap(responseCompact) {
-					capacity := min(historyMaxResponseReuseRows, max(needed, cap(responseCompact)*2))
-					grown := make([]historyResponseRow, len(responseCompact), capacity)
-					copy(grown, responseCompact)
-					responseCompact = grown
-				}
-				responseCompact = responseCompact[:needed]
-				reuse.compact = responseCompact[start:needed]
 				responseReuseRowBudget -= len(record.Rows)
 			}
 			reuse.signature.noteRecord(entry.path, record)
@@ -661,7 +629,7 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 		} else {
 			pass1Sig.noteRecord(entry.path, record)
 		}
-		for rowIndex, row := range record.Rows {
+		for _, row := range record.Rows {
 			if seen.has(row.Hash) {
 				maybeDup.add(row.Hash)
 				anyMaybeDup = true
@@ -674,7 +642,6 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 				if len(responseFilter.Windows[ref]) > 0 {
 					if responseReuseBudget == 0 {
 						reuse.complete = false
-						reuse.compact = nil
 						reuse.selections = nil
 					} else {
 						reuse.selections = append(reuse.selections, rowToSelection(entry.path, record.File.Harness, record.Strings, row))
@@ -683,7 +650,7 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 					}
 				}
 				if reuse.complete {
-					reuse.compact[rowIndex] = historyResponseRow{hash: row.Hash, at: row.At, selection: selected}
+					responseCompact = append(responseCompact, historyResponseRow{hash: row.Hash, at: row.At, selection: selected})
 				}
 			}
 		}
@@ -901,13 +868,14 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 	for fileIndex, entry := range paths {
 		if responseReuse != nil {
 			reuse := &responseReuse[fileIndex]
-			if reuse.complete && len(reuse.compact) == reuse.rowCount && reuse.version.Present && reuse.version.Versioned {
+			compactEnd := reuse.start + reuse.rowCount
+			if reuse.complete && compactEnd >= reuse.start && compactEnd <= len(responseCompact) && reuse.version.Present && reuse.version.Versioned {
 				pass2Versions[fileIndex] = reuse.version
 				reuse.reused = true
 				pass2Present[fileIndex] = true
 				pass2Sigs[fileIndex] = reuse.signature
 				pass2Sig.add(reuse.signature)
-				for _, row := range reuse.compact {
+				for _, row := range responseCompact[reuse.start:compactEnd] {
 					selected := row.selection > 0
 					selection := historySelection{path: entry.path, at: row.at}
 					if selected {
@@ -953,7 +921,7 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 			}
 			pass2Versions[fileIndex] = version
 		}
-		record, found, err := loadRecord(entry)
+		record, found, _, err := loadRecord(entry)
 		if err != nil {
 			return HistoryMerge{}, err
 		}
@@ -1034,7 +1002,7 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 						return fmt.Errorf("history records changed during merge")
 					}
 				}
-				record, found, err := loadRecord(entry)
+				record, found, _, err := loadRecord(entry)
 				if err != nil {
 					return err
 				}
@@ -1093,7 +1061,7 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 					}
 					continue
 				}
-				record, found, err := loadRecord(entry)
+				record, found, _, err := loadRecord(entry)
 				if err != nil || found != pass2Present[fileIndex] {
 					return fmt.Errorf("history records changed during merge")
 				}
@@ -1150,7 +1118,7 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 	if bareOverflow {
 		var sig historyPassSig
 		for _, entry := range paths {
-			record, found, err := loadRecord(entry)
+			record, found, _, err := loadRecord(entry)
 			if err != nil {
 				return HistoryMerge{}, err
 			}

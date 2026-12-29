@@ -21,7 +21,13 @@ func (s *historyCountingStore) OpenRecordRoot() (edge.HistoryPersistence, func()
 }
 
 func (s *historyCountingStore) VersionRecord(path string) (edge.HistoryRecordVersion, error) {
+	// Model same-open presence where the platform version stub has no identity fields.
+	_, found, err := s.HistoryPersistence.LoadRecord(path)
+	if err != nil {
+		return edge.HistoryRecordVersion{}, err
+	}
 	v, err := s.HistoryPersistence.(edge.HistoryRecordVersioner).VersionRecord(path)
+	v.Present = found
 	v.Versioned = s.stableVersion
 	return v, err
 }
@@ -32,6 +38,7 @@ func (s *historyCountingStore) LoadRecordVersion(path string) (edge.HistoryRecor
 		LoadRecordVersion(string) (edge.HistoryRecord, bool, edge.HistoryRecordVersion, error)
 	}); ok {
 		record, found, version, err := loader.LoadRecordVersion(path)
+		version.Present = found
 		version.Versioned = s.stableVersion
 		return record, found, version, err
 	}

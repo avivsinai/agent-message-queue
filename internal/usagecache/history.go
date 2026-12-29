@@ -430,7 +430,7 @@ type historyIndexMeta struct {
 // It validates only the header fields it returns. The next full LoadIndex
 // checks the skipped bytes; the collector runs that decoder on every pass.
 func (s *HistoryStore) LoadIndexMeta() (HistoryIndex, error) {
-	f, err := os.Open(filepath.Join(s.dir, historyIndexFile))
+	f, err := s.openFile(historyIndexFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return HistoryIndex{}, nil
 	}
@@ -1181,14 +1181,15 @@ func (s *HistoryStore) loadContext(ctx context.Context, name string, limit int64
 	return s.loadContextVersion(ctx, name, limit, value, nil)
 }
 
-func (s *HistoryStore) loadContextVersion(ctx context.Context, name string, limit int64, value any, version *edge.HistoryRecordVersion) (bool, error) {
-	var f *os.File
-	var err error
+func (s *HistoryStore) openFile(name string) (*os.File, error) {
 	if s.root != nil {
-		f, err = s.root.Open(name)
-	} else {
-		f, err = os.Open(filepath.Join(s.dir, name))
+		return s.root.Open(name)
 	}
+	return os.Open(filepath.Join(s.dir, name))
+}
+
+func (s *HistoryStore) loadContextVersion(ctx context.Context, name string, limit int64, value any, version *edge.HistoryRecordVersion) (bool, error) {
+	f, err := s.openFile(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
