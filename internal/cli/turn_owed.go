@@ -21,17 +21,20 @@ type owedRequest struct {
 }
 
 // owedReduction reduces the same retained obligation history as thread open.
-func owedReduction(root *fsq.DeliveryRoot, me, session string, now time.Time) (thread.ScanResult, *thread.Reduction, error) {
+// It writes the header cache only when store is set.
+func owedReduction(root *fsq.DeliveryRoot, me, session string, now time.Time, store bool) (*thread.Reduction, error) {
 	scope := thread.ScanRoot{Root: root.Base(), Session: session}
 	cutoff := now.UTC().Add(-thread.DefaultObligationMaxAge)
 	cache := loadTurnOwedHeaderCache(root, scope.Root, session, me)
 	scan, err := thread.CollectAllCached([]thread.ScanRoot{scope}, cutoff, cache, func(string, error) error { return nil })
 	if err != nil {
-		return thread.ScanResult{}, nil, err
+		return nil, err
 	}
 	red := thread.ReduceObligations([]thread.ScanRoot{scope}, scan.Entries, cutoff, nil)
-	cache.Store(scan)
-	return scan, red, root.VerifyBase()
+	if store {
+		cache.Store(scan)
+	}
+	return red, root.VerifyBase()
 }
 
 // owedBy reports whether me still owes ob.
@@ -42,7 +45,7 @@ func owedBy(ob *thread.Obligation, me, session string) bool {
 // turnOwed lists the requests me owes. Deadlines travel with routed messages;
 // older local completion timers predate reply_by.
 func turnOwed(root *fsq.DeliveryRoot, me, session string, now time.Time) ([]owedRequest, error) {
-	_, red, err := owedReduction(root, me, session, now)
+	red, err := owedReduction(root, me, session, now, true)
 	if err != nil {
 		return nil, err
 	}

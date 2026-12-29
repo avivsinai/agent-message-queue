@@ -10,7 +10,7 @@ import (
 
 func TestCoopStopOwedFailsOpenInRecovery(t *testing.T) {
 	testOwedFailsOpen(t, []owedFailOpenRow{
-		{"mailbox in recovery", func(t *testing.T, seat *owedSeat) (string, func()) {
+		{"mailbox in recovery", false, func(t *testing.T, seat *owedSeat) (string, func()) {
 			control := t.TempDir()
 			if err := zapgate.SlotAdd(seat.root, control, "e", "i"); err != nil {
 				t.Fatal(err)

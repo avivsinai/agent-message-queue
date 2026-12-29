@@ -1,8 +1,8 @@
 package cli
 
 // Purpose: guards the Stop hook's owed reminder. A seat that read a request
-// and sent nothing on its thread in a turn is reminded once at that turn end.
-// The tests write mail with the production commands (send, drain, reply) and
+// the reducer still calls pending is reminded once, at a turn end. The tests
+// write mail with the production commands (send, drain, reply, handoff) and
 // call the real Stop receiver. Each row that expects no reminder breaks when
 // its check is removed.
 
@@ -27,25 +27,23 @@ type owedSeat struct {
 	t    *testing.T
 	base string
 	root string
+	me   string
 }
 
-// newOwedSeat sets up claude and codex in session collab, then ends a first
-// turn of claude, which records the turn end.
+// newOwedSeat sets up claude, codex, gemini and the owner's handle in session
+// collab. The Stop hook runs for claude.
 func newOwedSeat(t *testing.T) *owedSeat {
 	t.Helper()
 	clearSendMailboxTestEnv(t)
 	base := filepath.Join(t.TempDir(), ".agent-mail")
-	seat := &owedSeat{t: t, base: base, root: filepath.Join(base, "collab")}
-	if err := runInit([]string{"--root", seat.root, "--agents", "claude,codex,gemini"}); err != nil {
+	seat := &owedSeat{t: t, base: base, root: filepath.Join(base, "collab"), me: "claude"}
+	if err := runInit([]string{"--root", seat.root, "--agents", "claude,codex,gemini," + thread.HumanHandle}); err != nil {
 		t.Fatal(err)
-	}
-	if got := seat.stop(`{}`); got != "" {
-		t.Fatalf("first turn end = %q, want no output", got)
 	}
 	return seat
 }
 
-// stop runs claude's Stop hook with input and returns its output.
+// stop runs the seat's Stop hook with input and returns its output.
 func (s *owedSeat) stop(input string) string {
 	s.t.Helper()
 	s.seatEnv()
@@ -57,9 +55,9 @@ func (s *owedSeat) stop(input string) string {
 	return out.String()
 }
 
-// seatEnv sets the environment of claude's seat.
+// seatEnv sets the environment of the seat.
 func (s *owedSeat) seatEnv() {
-	s.t.Setenv(envMe, "claude")
+	s.t.Setenv(envMe, s.me)
 	s.t.Setenv(envRoot, s.root)
 	s.t.Setenv(envBaseRoot, s.base)
 	s.t.Setenv(envSession, "collab")
@@ -145,9 +143,11 @@ func requireOwedBlock(t *testing.T, got string, want ...string) string {
 
 func TestCoopStopRemindsOnceOfAReadRequestLeftUnanswered(t *testing.T) {
 	seat := newOwedSeat(t)
-	id, thread := seat.askAndRead("plan")
-	requireOwedBlock(t, seat.stop(`{}`), "you read request "+id+" from codex@collab on thread "+thread,
-		"Close with: amq reply --id "+id+" --kind answer --body @<file>. If you still work on it or will not do it, send one status line: amq reply --id "+id+" --kind status --notify passive")
+	// The terminal-safe filter drops the escape code from the subject.
+	id, thread := seat.askAndRead("\x1b[2Jplan")
+	requireOwedBlock(t, seat.stop(`{}`), "you read request "+id+" from codex@collab on thread "+thread+` ("[2Jplan", asked `,
+		"ago), and it is still pending. Read its thread first. Close with: amq reply --id "+id+" --kind answer --body @<file>. "+
+			"If you still work on it, end your turn again; no reply is needed. If you are blocked or will not do it, say so: amq reply --id "+id+` --kind status --notify passive --body "<one line>".`)
 	// Once per request: the next turn end and a new chain stay quiet.
 	if got := seat.stop(`{"stop_hook_active":true}`); got != "" {
 		t.Fatalf("turn end after the reminder = %q, want none", got)
@@ -168,7 +168,7 @@ func TestCoopStopOwedReminderStatusCommandRuns(t *testing.T) {
 	if start < 0 || end < start {
 		t.Fatalf("reason = %q, want a status command for %s", reason, id)
 	}
-	seat.runReminderCommand(reason[start:end] + "still-on-it")
+	seat.runReminderCommand(reason[start:end] + "blocked")
 	if sent, err := os.ReadDir(fsq.AgentInboxNew(seat.root, "codex")); err != nil || len(sent) != 1 {
 		t.Fatalf("codex inbox = %d messages, %v; want the status", len(sent), err)
 	}
@@ -177,47 +177,36 @@ func TestCoopStopOwedReminderStatusCommandRuns(t *testing.T) {
 	}
 }
 
-// Any message from the seat on the thread this turn counts, a status too.
-func TestCoopStopOwedSkipsAThreadAnsweredThisTurn(t *testing.T) {
-	for _, kind := range []string{"answer", "status"} {
+// An answer closes the request, a status acknowledges it, and a question back
+// that refers to it acknowledges it too: none of them is pending.
+func TestCoopStopOwedSkipsARequestThatIsNotPending(t *testing.T) {
+	for _, kind := range []string{format.KindAnswer, format.KindStatus, format.KindQuestion} {
 		t.Run(kind, func(t *testing.T) {
 			seat := newOwedSeat(t)
 			id, _ := seat.askAndRead("plan")
-			seat.run(runReply, "--me", "claude", "--id", id, "--kind", kind, "--notify", "passive", "--body", "on it")
-			if got := seat.stop(`{}`); got != "" {
-				t.Fatalf("turn end after a %s = %q, want none", kind, got)
-			}
-			// An answer closes the request, so a later turn end stays quiet.
-			if got := seat.stop(`{}`); kind == "answer" && got != "" {
-				t.Fatalf("turn end after the answer's turn = %q, want none", got)
+			seat.run(runReply, "--me", "claude", "--id", id, "--kind", kind, "--notify", "passive", "--body", "ETA 2h")
+			for range 2 {
+				if got := seat.stop(`{}`); got != "" {
+					t.Fatalf("turn end after a %s = %q, want none", kind, got)
+				}
 			}
 		})
 	}
 }
 
-// A status in an earlier turn leaves the request open, and this turn sent
-// nothing on its thread.
-func TestCoopStopOwedRemindsWhenOnlyAnEarlierTurnAnswered(t *testing.T) {
+// A builder that took a todo and handed the work to a reviewer has
+// acknowledged it, while the reviewer still works.
+func TestCoopStopOwedSkipsAHandedOffTodo(t *testing.T) {
 	seat := newOwedSeat(t)
-	id, _ := seat.askAndRead("plan")
-	seat.run(runReply, "--me", "claude", "--id", id, "--kind", "status", "--notify", "passive", "--body", "on it")
-	if got := seat.stop(`{}`); got != "" {
-		t.Fatalf("turn end with the status = %q, want none", got)
+	id, _ := seat.askAs(format.KindTodo, "build it")
+	seat.run(runDrain, "--me", "claude")
+	if _, err := runHandoffAs(t, seat.root, "claude", id, "gemini"); err != nil {
+		t.Fatal(err)
 	}
-	requireOwedBlock(t, seat.stop(`{}`), id)
-}
-
-// The seat's own open question on the thread, from an earlier turn, means it
-// waits for the requester.
-func TestCoopStopOwedSkipsAThreadWithTheSeatsOwnOpenQuestion(t *testing.T) {
-	seat := newOwedSeat(t)
-	_, thread := seat.askAndRead("plan")
-	seat.run(runSend, "--me", "claude", "--to", "codex", "--thread", thread, "--kind", "question", "--body", "which branch?")
-	if got := seat.stop(`{}`); got != "" {
-		t.Fatalf("turn end with the question = %q, want none", got)
-	}
-	if got := seat.stop(`{}`); got != "" {
-		t.Fatalf("next turn end = %q, want none while the question is open", got)
+	for range 2 {
+		if got := seat.stop(`{}`); got != "" {
+			t.Fatalf("turn end after the handoff = %q, want none", got)
+		}
 	}
 }
 
@@ -240,6 +229,19 @@ func TestCoopStopOwedSkipsAnUnreadRequest(t *testing.T) {
 	}
 }
 
+// The hook never asks a process to answer for the owner.
+func TestCoopStopOwedNeverRemindsTheOwnerHandle(t *testing.T) {
+	seat := newOwedSeat(t)
+	seat.me = thread.HumanHandle
+	seat.run(runSend, "--me", "codex", "--to", thread.HumanHandle, "--kind", format.KindQuestion, "--body", "why?")
+	seat.run(runDrain, "--me", thread.HumanHandle)
+	for range 2 {
+		if got := seat.stop(`{}`); got != "" {
+			t.Fatalf("turn end of the owner's handle = %q, want none", got)
+		}
+	}
+}
+
 func TestCoopStopOwedListsThreeAndTheListingCommand(t *testing.T) {
 	seat := newOwedSeat(t)
 	var ids []string
@@ -248,7 +250,7 @@ func TestCoopStopOwedListsThreeAndTheListingCommand(t *testing.T) {
 		ids = append(ids, id)
 	}
 	seat.run(runDrain, "--me", "claude")
-	reason := requireOwedBlock(t, seat.stop(`{}`), "you read 4 requests", ids[0], ids[1], ids[2], "and 1 more (amq thread open --owed-by claude --json gives the reply that closes each)", "amq reply --id <id> --kind status")
+	reason := requireOwedBlock(t, seat.stop(`{}`), "you read 4 requests that are still pending", ids[0], ids[1], ids[2], "and 1 more (amq thread open --owed-by claude --json gives the reply that closes each)", "amq reply --id <id> --kind status")
 	if strings.Contains(reason, ids[3]) {
 		t.Fatalf("reason = %q, want only 3 requests named", reason)
 	}
@@ -280,44 +282,42 @@ func TestCoopStopOwedCloseCommandRunsForEachKind(t *testing.T) {
 	}
 }
 
-// Only an open request from the seat back to the requester, on the thread,
-// made after the owed request, means the seat waits.
-func TestCoopStopOwedRemindsDespiteAnUnrelatedOwnRequest(t *testing.T) {
-	t.Run("older request to the requester on the pair thread", func(t *testing.T) {
-		seat := newOwedSeat(t)
-		seat.run(runSend, "--me", "claude", "--to", "codex", "--kind", format.KindReviewRequest, "--body", "review my branch")
-		if got := seat.stop(`{}`); got != "" {
-			t.Fatalf("turn end = %q, want none", got)
-		}
-		id, _ := seat.askAndRead("plan")
-		requireOwedBlock(t, seat.stop(`{}`), id)
-	})
-	t.Run("newer request to another seat on the thread", func(t *testing.T) {
-		seat := newOwedSeat(t)
-		id, thread := seat.askAndRead("plan")
-		seat.run(runSend, "--me", "claude", "--to", "gemini", "--thread", thread, "--kind", format.KindQuestion, "--body", "which branch?")
-		// A message on the thread skips the request at this turn end only.
-		if got := seat.stop(`{}`); got != "" {
-			t.Fatalf("turn end with the question = %q, want none", got)
-		}
-		requireOwedBlock(t, seat.stop(`{}`), id)
-	})
-	t.Run("newer request to the requester on another thread", func(t *testing.T) {
-		seat := newOwedSeat(t)
-		id, _ := seat.askAndRead("plan")
-		seat.run(runSend, "--me", "claude", "--to", "codex", "--thread", "task/other", "--kind", format.KindQuestion, "--body", "which branch?")
-		requireOwedBlock(t, seat.stop(`{}`), id)
-	})
+// An open request of the seat's own does not hide a request it owes, also
+// on the thread that two seats share by default.
+func TestCoopStopOwedRemindsDespiteAnOpenRequestOfItsOwn(t *testing.T) {
+	seat := newOwedSeat(t)
+	seat.run(runSend, "--me", "claude", "--to", "codex", "--kind", format.KindReviewRequest, "--body", "review my branch")
+	id, _ := seat.askAndRead("plan")
+	requireOwedBlock(t, seat.stop(`{}`), id)
 }
 
-// A request back to the requester that refers to the owed request means the
-// seat waits, even when its time reads earlier, as a sender's clock can.
-func TestCoopStopOwedWaitsOnARequestThatRefersToIt(t *testing.T) {
+// The Stop hook reads the header cache but never writes it: a hook cut off
+// by its time limit would leave a part of that file behind. The session
+// start writes it, which shows where it goes.
+func TestCoopStopOwedScanWritesNoHeaderCache(t *testing.T) {
 	seat := newOwedSeat(t)
-	id, thread := seat.askAndRead("plan")
-	writeOwedFixture(t, seat.root, "claude", "codex", thread, format.KindQuestion, time.Now().UTC().Add(-time.Hour), []string{id})
-	if got := seat.stop(`{}`); got != "" {
-		t.Fatalf("turn end = %q, want none while the question back is open", got)
+	id, _ := seat.askAndRead("plan")
+	// Only settled files enter the header cache.
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+	requireOwedBlock(t, seat.stop(`{}`), id)
+	cache := filepath.Join(seat.root, "extensions", "thread-turn-cache")
+	files := func() (n int) {
+		_ = filepath.WalkDir(cache, func(_ string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				n++
+			}
+			return nil
+		})
+		return n
+	}
+	if n := files(); n != 0 {
+		t.Fatalf("the Stop hook wrote %d header cache files, want none", n)
+	}
+	if _, err := coopHookOwed(seat.root, "claude", "collab", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if n := files(); n == 0 {
+		t.Fatal("the session start wrote no header cache file")
 	}
 }
 
@@ -376,10 +376,14 @@ func TestCoopStopOwedLeavesTheMailGuardFileTimeAlone(t *testing.T) {
 	if err := os.Chtimes(path, announced, announced); err != nil {
 		t.Fatal(err)
 	}
+	scans := countOwedScans(t)
 	for range 3 {
 		if got := seat.stop(`{}`); got != "" {
 			t.Fatalf("turn end = %q, want none while announced mail is pending", got)
 		}
+	}
+	if *scans != 0 {
+		t.Fatalf("owed scans = %d, want the check to come before the scan", *scans)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -396,7 +400,9 @@ func TestCoopStopOwedLeavesTheMailGuardFileTimeAlone(t *testing.T) {
 }
 
 type owedFailOpenRow struct {
-	name  string
+	name string
+	// scans is whether the owed scan runs before the reminder gives up.
+	scans bool
 	setup func(t *testing.T, seat *owedSeat) (input string, undo func())
 }
 
@@ -408,13 +414,28 @@ func testOwedFailsOpen(t *testing.T, rows []owedFailOpenRow) {
 			seat := newOwedSeat(t)
 			id, _ := seat.askAndRead("plan")
 			input, undo := tc.setup(t, seat)
+			scans := countOwedScans(t)
 			if got := seat.stop(input); got != "" {
 				t.Fatalf("turn end = %q, want no reminder", got)
+			}
+			if !tc.scans && *scans != 0 {
+				t.Fatalf("owed scans = %d, want the check to come before the scan", *scans)
 			}
 			undo()
 			requireOwedBlock(t, seat.stop(`{}`), id)
 		})
 	}
+}
+
+// countOwedScans counts the owed scans from now on.
+func countOwedScans(t *testing.T) *int {
+	n, scan := new(int), coopStopOwedScan
+	coopStopOwedScan = func(root, me, session string, now time.Time) (*thread.Reduction, error) {
+		*n++
+		return scan(root, me, session, now)
+	}
+	t.Cleanup(func() { coopStopOwedScan = scan })
+	return n
 }
 
 func owedStatePath(seat *owedSeat) string {
@@ -427,19 +448,7 @@ func guardStatePath(seat *owedSeat) string {
 
 func TestCoopStopOwedFailsOpenOnState(t *testing.T) {
 	testOwedFailsOpen(t, []owedFailOpenRow{
-		{"no recorded turn end yet", func(t *testing.T, seat *owedSeat) (string, func()) {
-			if err := os.Remove(owedStatePath(seat)); err != nil {
-				t.Fatal(err)
-			}
-			return `{}`, func() {}
-		}},
-		{"corrupt state", func(t *testing.T, seat *owedSeat) (string, func()) {
-			if err := os.WriteFile(owedStatePath(seat), []byte("{"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			return `{}`, func() {}
-		}},
-		{"state write fails", func(t *testing.T, seat *owedSeat) (string, func()) {
+		{"state write fails", true, func(t *testing.T, seat *owedSeat) (string, func()) {
 			if os.Geteuid() == 0 {
 				t.Skip("root ignores filesystem permission denials")
 			}
@@ -456,14 +465,14 @@ func TestCoopStopOwedFailsOpenOnState(t *testing.T) {
 
 func TestCoopStopOwedFailsOpenOnSeat(t *testing.T) {
 	testOwedFailsOpen(t, []owedFailOpenRow{
-		{"attended seat", func(t *testing.T, seat *owedSeat) (string, func()) {
+		{"attended seat", false, func(t *testing.T, seat *owedSeat) (string, func()) {
 			setAttendedForTest(t, seat.root, "claude")
 			return `{}`, func() { _ = os.Remove(filepath.Join(seat.root, "agents", "claude", wakeSettingsFileName)) }
 		}},
-		{"a subagent stops", func(t *testing.T, seat *owedSeat) (string, func()) {
+		{"a subagent stops", false, func(t *testing.T, seat *owedSeat) (string, func()) {
 			return `{"agent_id":"helper"}`, func() {}
 		}},
-		{"chain budget used up", func(t *testing.T, seat *owedSeat) (string, func()) {
+		{"chain budget used up", false, func(t *testing.T, seat *owedSeat) (string, func()) {
 			state, err := readCoopStopStateChecked(guardStatePath(seat))
 			if err != nil {
 				t.Fatal(err)
@@ -479,16 +488,16 @@ func TestCoopStopOwedFailsOpenOnSeat(t *testing.T) {
 
 func TestCoopStopOwedFailsOpenOnScan(t *testing.T) {
 	testOwedFailsOpen(t, []owedFailOpenRow{
-		{"scan fails", func(t *testing.T, seat *owedSeat) (string, func()) {
+		{"scan fails", true, func(t *testing.T, seat *owedSeat) (string, func()) {
 			scan := coopStopOwedScan
-			coopStopOwedScan = func(string, string, string, time.Time) (thread.ScanResult, *thread.Reduction, error) {
-				return thread.ScanResult{}, nil, errors.New("unreadable message tree")
+			coopStopOwedScan = func(string, string, string, time.Time) (*thread.Reduction, error) {
+				return nil, errors.New("unreadable message tree")
 			}
 			undo := func() { coopStopOwedScan = scan }
 			t.Cleanup(undo)
 			return `{}`, undo
 		}},
-		{"scan past its limit", func(t *testing.T, seat *owedSeat) (string, func()) {
+		{"scan past its limit", true, func(t *testing.T, seat *owedSeat) (string, func()) {
 			scan, budget := coopStopOwedScan, coopStopOwedBudget
 			coopStopOwedBudget = 20 * time.Millisecond
 			// The slow scan goes on after the hook returns: wait for it
@@ -500,7 +509,7 @@ func TestCoopStopOwedFailsOpenOnScan(t *testing.T) {
 				case <-time.After(2 * time.Second):
 				}
 			})
-			coopStopOwedScan = func(root, me, session string, now time.Time) (thread.ScanResult, *thread.Reduction, error) {
+			coopStopOwedScan = func(root, me, session string, now time.Time) (*thread.Reduction, error) {
 				defer close(finished)
 				time.Sleep(200 * time.Millisecond)
 				return scan(root, me, session, now)
@@ -513,14 +522,13 @@ func TestCoopStopOwedFailsOpenOnScan(t *testing.T) {
 }
 
 // BenchmarkCoopStopOwedScan20000 times the owed reminder's scan and decision
-// over 20,000 messages: 10,000 questions from codex that claude read, 9,000
-// answers and 1,000 status lines from claude, each with its outbox copy. On
-// the threads with a status, claude also has 1,000 older open questions to
-// codex, which the check for a request back reads. The
-// messages are marshaled by the production writer and written straight into
-// inbox/cur and outbox/sent: the delivery path syncs every file, which takes
-// tens of minutes here. It reports the first scan, with no header cache, and
-// the later ones. It is not part of the normal suite:
+// over 20,000 messages: 10,000 questions from codex that claude read, and
+// 9,000 answers from claude, each with its outbox copy, so 1,000 requests are
+// still pending. The messages are marshaled by the production writer and
+// written straight into inbox/cur and outbox/sent: the delivery path syncs
+// every file, which takes tens of minutes here. It reports the first scan,
+// with no header cache, and then the scans after the session start built
+// the cache. It is not part of the normal suite:
 //
 //	go test ./internal/cli -run '^$' -bench CoopStopOwedScan20000 -benchtime 5x
 func BenchmarkCoopStopOwedScan20000(b *testing.B) {
@@ -533,29 +541,28 @@ func BenchmarkCoopStopOwedScan20000(b *testing.B) {
 		at := now.Add(time.Duration(i-10000) * 30 * time.Second)
 		thread := fmt.Sprintf("task/%d", i%1000)
 		ask := writeOwedFixture(b, root, "codex", "claude", thread, format.KindQuestion, at, nil)
-		kind := format.KindAnswer
-		if i%10 == 0 {
-			kind = format.KindStatus
-			// Older than every question from codex, so it does not wait on one.
-			writeOwedFixture(b, root, "claude", "codex", thread, format.KindQuestion, at.Add(-10000*30*time.Second), nil)
+		if i%10 != 0 {
+			writeOwedFixture(b, root, "claude", "codex", thread, format.KindAnswer, at.Add(time.Second), []string{ask})
 		}
-		writeOwedFixture(b, root, "claude", "codex", thread, kind, at.Add(time.Second), []string{ask})
 	}
 	// Only settled files enter the header cache.
 	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 	scanAndDecide := func() int {
-		scan, red, err := coopStopOwedScan(root, "claude", "collab", now)
+		red, err := coopStopOwedScan(root, "claude", "collab", now)
 		if err != nil {
 			b.Fatal(err)
 		}
-		_, due := decideCoopStopOwed(red, scan.Entries, "claude", "collab", now, nil)
+		_, due := decideCoopStopOwed(red, "claude", "collab", nil)
 		return len(due)
 	}
 	start := time.Now()
 	if due := scanAndDecide(); due != 1000 {
-		b.Fatalf("due = %d, want the 1,000 requests with only a status", due)
+		b.Fatalf("due = %d, want the 1,000 pending requests", due)
 	}
 	first := time.Since(start)
+	if _, err := coopHookOwed(root, "claude", "collab", now); err != nil {
+		b.Fatal(err)
+	}
 	for b.Loop() {
 		scanAndDecide()
 	}

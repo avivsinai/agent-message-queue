@@ -87,22 +87,23 @@ or parked signals through its own pane attention and `doctor --ops`
 (`doorbell_parked`); the Stop hook does not duplicate that.
 
 When the Stop hook lets the main agent stop, it also reminds the agent once
-of each request it still owes, by the same rule as
-`amq thread open --owed-by <me>`, when the agent read the request and sent
-nothing on its thread this turn. A turn starts at the previous turn end that
-the hook recorded in `.stop-owed-state.json`. A message of any kind on the
-thread, a status line too, skips the request at this turn end only. The
-agent's own open request back to the requester, on that thread, also skips it
-when it refers to the request or came after it. The reminder gives the reply
-that closes each named request, as `amq drain` prints it, and a status
-command: `amq reply --id <id> --kind status --notify passive --body "<one line>"`.
+of each request it read that is still pending: owed by the same rule as
+`amq thread open --owed-by <me>`, with no answer and no acknowledgement, such
+as a status line or a handoff. The reminder names the subject and age of each
+request, says "Read its thread first.", and gives the reply that closes it, as
+`amq drain` prints it. It also says: "If you still work on it, end your turn
+again; no reply is needed. If you are blocked or will not do it, say so:
+`amq reply --id <id> --kind status --notify passive --body "<one line>"`."
 The hook names up to 3 requests, then "and N more" with the listing command,
-and marks every named or counted request as reminded, so it does not remind
-of it again while that record lasts. It reminds nobody on an attended seat,
-at a subagent stop, while the mailbox is in recovery, while mail that the
-hook announced is still unread, after 5 blocks in one chain, with no recorded
-turn end yet, or when the scan takes over 500 ms, fails, or the reminder
-cannot be recorded.
+and records every named or counted request in `.stop-owed-state.json`, so it
+does not remind of it again while that record lasts. It never reminds the
+`user` handle. It reminds nobody on an attended seat, at a subagent stop,
+while the mailbox is in recovery, while mail that the hook announced is still
+unread, after 5 blocks in one chain, or when the scan takes over 500 ms,
+fails, or the reminder cannot be recorded. The hook reads the thread header
+cache but never writes it. On a large mailbox with no cache the scan can take
+over 500 ms, so there is no reminder until `amq drain --for-turn` or a
+session start builds the cache.
 
 At startup, a wake prepares a missing mailbox, resumes interrupted preparation,
 and publishes its complete inbox last unless a sender creates the inbox first.

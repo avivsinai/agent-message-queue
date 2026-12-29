@@ -3269,7 +3269,7 @@ baseline, because the wake or its hook rings for later mail. On an attended
 seat it never blocks: it reports each unread message once. It allows the
 stop after 5 blocks in one chain, and prints a systemMessage when the
 context conflicts or the mailbox cannot be read. It also blocks once per
-owed request (thread open --owed-by) read and left silent this turn.
+owed request (thread open --owed-by) that was read and is still pending.
 
 prompt: on UserPromptSubmit, adds a line of context when unread mail waits;
 prints nothing for the wake's own doorbell.
