@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -33,6 +36,57 @@ func teamEvidenceFixture(t *testing.T, session string, entries ...thread.Entry) 
 		t.Fatal(err)
 	}
 	return state
+}
+
+// teamSent is one direct message with the header amq send writes.
+func teamSent(t *testing.T, from, to, threadID string, at time.Time, kind, subject, body string) format.Message {
+	t.Helper()
+	id, err := format.NewMessageID(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: from, To: []string{to}, Thread: threadID,
+		Subject: subject, Created: at.UTC().Format(time.RFC3339Nano), Kind: kind}, Body: body}
+}
+
+// teamSentEntries delivers each message to its inbox as amq send does and
+// reads the entries back with the reader behind amq thread --json, which
+// the board's history source runs.
+func teamSentEntries(t *testing.T, messages ...format.Message) []thread.Entry {
+	t.Helper()
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = files.Close() }()
+	agents := map[string][]string{}
+	for _, message := range messages {
+		data, err := message.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fsq.DeliverToInboxes(files, message.Header.To, message.Header.ID+".md", data); err != nil {
+			t.Fatal(err)
+		}
+		agents[message.Header.Thread] = append(agents[message.Header.Thread], message.Header.To...)
+	}
+	var entries []thread.Entry
+	for threadID, inboxes := range agents {
+		read, err := thread.Collect(root, threadID, inboxes, true, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, read...)
+	}
+	return entries
 }
 
 func teamTestEntry(id, from, to string, at int, body string) thread.Entry {
@@ -108,6 +162,108 @@ func TestTeamConversationChoosesEarliestOwnerOrCoordinatorMission(t *testing.T) 
 			}
 			if len(got.Messages) != 1 || got.Messages[0].ID != coordinator.ID || len(got.Threads) != 1 || got.Threads[0].Read != 1 || got.MissionCut {
 				t.Fatalf("owner message changed the public message facts: %+v", got)
+			}
+		})
+	}
+}
+
+// A team with no declared lead lists the threads between its seats, most
+// recent first. Past the thread limit the oldest are cut, and the page, the
+// text and the JSON say so. At the limit nothing is cut.
+func TestTeamWithoutLeadKeepsItsMostRecentThreads(t *testing.T) {
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	seats := []string{"s1", "s2", "s3", "s4", "s5"}
+	for _, active := range []int{teamThreadLimit, teamThreadLimit + 1} {
+		t.Run(fmt.Sprintf("%d threads", active), func(t *testing.T) {
+			var members []teamMemberRef
+			var messages []format.Message
+			for i, a := range seats {
+				members = append(members, teamMemberRef{Session: "alpha", Handle: a})
+				for _, b := range seats[i+1:] {
+					if len(messages) < active {
+						messages = append(messages, teamSent(t, a, b, "p2p/"+a+"__"+b, at.Add(time.Duration(len(messages))*time.Minute), "", "", a+" to "+b))
+					}
+				}
+			}
+			state := teamEvidenceFixture(t, "alpha", teamSentEntries(t, messages...)...)
+			got := readTeamConversation(state, "alpha", members, nil)
+			cut := active > teamThreadLimit
+			newest := messages[active-1].Header.Thread
+			oldestKept := slices.ContainsFunc(got.Threads, func(thread TeamThread) bool { return thread.ID == "p2p/s1__s2" })
+			if len(got.Threads) != teamThreadLimit || got.Threads[0].ID != newest || oldestKept == cut || got.ThreadsCut != cut {
+				t.Fatalf("threads of a team with no lead = %+v, cut = %v", got.Threads, got.ThreadsCut)
+			}
+			model := Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{{ID: "team/alpha", Name: "alpha", Agents: []teamAgentFace{}, Conversation: got}}}}
+			var page, text strings.Builder
+			if err := WriteHTML(&page, model, ""); err != nil {
+				t.Fatal(err)
+			}
+			writeTeam(&text, model.TeamPage)
+			machine, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for face, out := range map[string]string{"page": page.String(), "text": text.String()} {
+				if strings.Contains(out, "Only the 6 threads with the newest messages are shown.") != cut {
+					t.Errorf("the %s says that threads are cut: %v, want %v", face, !cut, cut)
+				}
+			}
+			if strings.Contains(string(machine), `"threads_cut":true`) != cut || strings.Contains(string(machine), `"threads_cut":false`) {
+				t.Errorf("conversation JSON = %s, want threads_cut only when cut", machine)
+			}
+		})
+	}
+}
+
+// A message from a mailbox that is not a seat, on the thread id of two
+// seats, does not list that thread. It does not count for the thread limit
+// either, so it cannot push out a thread between seats.
+func TestTeamWithoutLeadRanksOnlyMessagesBetweenSeats(t *testing.T) {
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	seats := []string{"s1", "s2", "s3", "s4", "s5"}
+	var members []teamMemberRef
+	var messages []format.Message
+	for i, a := range seats {
+		members = append(members, teamMemberRef{Session: "alpha", Handle: a})
+		for _, b := range seats[i+1:] {
+			if (a != "s1" || b != "s2") && len(messages) < teamThreadLimit {
+				messages = append(messages, teamSent(t, a, b, "p2p/"+a+"__"+b, at.Add(time.Duration(len(messages))*time.Minute), "", "", a+" to "+b))
+			}
+		}
+	}
+	messages = append(messages, teamSent(t, "ghost", "s2", "p2p/s1__s2", at.Add(time.Hour), "", "", "Not from a seat."))
+	state := teamEvidenceFixture(t, "alpha", teamSentEntries(t, messages...)...)
+	got := readTeamConversation(state, "alpha", members, nil)
+	listed := func(id string) bool {
+		return slices.ContainsFunc(got.Threads, func(thread TeamThread) bool { return thread.ID == id })
+	}
+	if len(got.Threads) != teamThreadLimit || got.ThreadsCut || listed("p2p/s1__s2") || !listed("p2p/s1__s3") {
+		t.Fatalf("threads of a team with no lead = %+v, cut = %v", got.Threads, got.ThreadsCut)
+	}
+}
+
+// The general lead was found by its handle in any session, so a seat of
+// another session with the same handle showed as the general lead.
+func TestTeamConversationMatchesTheGeneralLeadInItsOwnSessionOnly(t *testing.T) {
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name, session, replyTo string
+	}{
+		// From the base root, amq send --session alpha stamps no reply_to.
+		{name: "base root", session: "", replyTo: ""},
+		// From the session central, it stamps that session.
+		{name: "own session", session: "central", replyTo: "hub@central"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			own := teamSent(t, "hub", "captain", "p2p/captain__hub", at, "", "", "Coordinate the work.")
+			own.Header.ReplyTo = test.replyTo
+			other := teamSent(t, "hub", "captain", "p2p/captain__hub", at.Add(time.Minute), "", "", "Sent by the hub of another session.")
+			other.Header.ReplyTo = "hub@other"
+			state := teamEvidenceFixture(t, "alpha", teamSentEntries(t, own, other)...)
+			members := []teamMemberRef{{Session: test.session, Handle: "hub", Role: "coordinator"}, {Session: "alpha", Handle: "captain", Role: "lead"}}
+			got := readTeamConversation(state, "alpha", members, nil)
+			if len(got.Messages) != 1 || got.Messages[0].ID != own.Header.ID || got.Messages[0].FromRole != "coordinator" || got.Threads[0].Read != 1 {
+				t.Fatalf("messages of the general lead = %+v", got.Messages)
 			}
 		})
 	}

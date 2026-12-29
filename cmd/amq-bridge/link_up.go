@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand/v2"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
@@ -83,10 +80,6 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 		return sendLinkMail(ctx, p, peer, time.Now(), cfg.Timeout)
 	}
 	s := newUpDialScheduler(upDialSchedulerConfig{root: p.Path, load: load, dial: dial})
-	// Two couriers can both hold their own exchange lock while trying
-	// to open the other end. Identical retries would keep them in step.
-	s.retryDelay = rand.N[time.Duration]
-	s.mailWaiting = func(name string) bool { return linkMailWaiting(p.Path, name) }
 	empty := false
 	var warned map[string]bool
 	var lastCommandError, lastRefreshError string
@@ -137,27 +130,6 @@ func newLinkDialer(p *link.Provider) *upDialScheduler {
 		}
 	}
 	return s
-}
-
-// A transfer name is enough to shorten a retry. The round itself
-// validates the contents. Do not read every queued payload on each failure.
-func linkMailWaiting(root, peer string) bool {
-	dir, err := os.Open(filepath.Join(root, "bridge", "tx", peer))
-	if err != nil {
-		return false
-	}
-	defer func() { _ = dir.Close() }()
-	for {
-		names, err := dir.Readdirnames(32)
-		for _, name := range names {
-			if _, err := xferv3.ParseID(name); err == nil {
-				return true
-			}
-		}
-		if err != nil {
-			return false
-		}
-	}
 }
 
 func (s *upDialScheduler) receivedMail(name string) {

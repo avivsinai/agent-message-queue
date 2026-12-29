@@ -1189,3 +1189,15 @@ func TestSetupRefusesADeclarationLargerThanItReadsBeforeTheWrite(t *testing.T) {
 		t.Fatal("launch.json changed")
 	}
 }
+
+// amq setup --help did not say that the coordinator needs a folder of its
+// own (issue #3093). The docs name that folder the hub folder.
+func TestSetupHelpSendsTheCoordinatorToItsOwnHubFolder(t *testing.T) {
+	output, err := captureEnvStdout(t, func() error { return runSetup([]string{"--help"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, "with the role coordinator. Run it in a new, empty hub folder that holds no product code\n") {
+		t.Fatalf("setup help does not send the coordinator to a hub folder:\n%s", output)
+	}
+}

@@ -163,7 +163,7 @@ type teamProjectRootRefusal string
 func (e teamProjectRootRefusal) Error() string { return string(e) }
 
 const (
-	errTeamProjectRootConflict teamProjectRootRefusal = "the selected project .amqrc selects a different queue root"
+	errTeamProjectRootConflict teamProjectRootRefusal = "the selected project .amqrc selects a different queue root; if this project no longer needs that queue, move the file to a backup with mv -i .amqrc .amqrc.bak in the project folder and run the same amq team new again, or choose another project root for this team"
 	errTeamProjectRootMissing  teamProjectRootRefusal = "the selected project .amqrc names no queue root; choose another project root for this team, one that has no .amqrc"
 )
 

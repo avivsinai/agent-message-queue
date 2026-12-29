@@ -13,7 +13,8 @@
     "newTeamRepository.Launchers",
     "newTeamRepository.Harnesses",
     "newTeamHarness.Harness",
-    "newTeamHarness.Models"
+    "newTeamHarness.Models",
+    "TeamConversation.ThreadsCut"
   ],
   "paths": {
     "InboxTriage.Label": true,
