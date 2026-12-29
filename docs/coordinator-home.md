@@ -127,7 +127,7 @@ The repository needs no setup step first. The preview says that the path is not
 in `team.roots`, and Enter approves the path.
 
 Without saved team defaults, the lead runs `claude-opus-5-5` on `claude`, one
-coder runs like the lead, and the launcher is the first one from
+coder runs like the lead, and the launcher is the first available one from
 `--launcher-preference` of step 1. Flags such as `--lead`, `--coders`,
 `--launcher` and `--name` change the preview. To keep other choices for a
 repository, add it to `team.roots` or save team defaults; see
