@@ -588,7 +588,7 @@ Options:
   -me string
         Agent handle (or AM_ME)
   -message-ids string
-        Comma-separated exact message IDs; read only these files
+        Comma-separated exact message IDs; read only these messages
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict
