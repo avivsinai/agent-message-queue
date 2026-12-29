@@ -8,6 +8,22 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.311.0](https://github.com/avivsinai/agent-message-queue/compare/v0.310.0...v0.311.0) (2026-12-29)
+
+
+### Features
+
+* **board:** export tasks and metrics from one published snapshot ([#3123](https://github.com/avivsinai/agent-message-queue/issues/3123)) ([ffa4258](https://github.com/avivsinai/agent-message-queue/commit/ffa4258bb93d16d3288a397d4f3b43903f3b212f)), closes [#3122](https://github.com/avivsinai/agent-message-queue/issues/3122)
+* **cli:** amq owner list shows what waits on the owner in every session ([#3077](https://github.com/avivsinai/agent-message-queue/issues/3077)) ([8e73c79](https://github.com/avivsinai/agent-message-queue/commit/8e73c79519b19d2f3d9f428f58729bbf8856891e))
+* **team:** make or refresh the board before the team new preview ([#3096](https://github.com/avivsinai/agent-message-queue/issues/3096)) ([816dd4f](https://github.com/avivsinai/agent-message-queue/commit/816dd4f307630f243ef854eda0d7b5b8bd6fcb9f))
+
+
+### Bug Fixes
+
+* **board:** export the tasks of a large project without a timeout ([#3126](https://github.com/avivsinai/agent-message-queue/issues/3126)) ([eb01e16](https://github.com/avivsinai/agent-message-queue/commit/eb01e1608aaa293821e0718946b58771f41ff8c5))
+* **board:** refresh usage reports after a record write even if the next read fails ([#3124](https://github.com/avivsinai/agent-message-queue/issues/3124)) ([e13bde1](https://github.com/avivsinai/agent-message-queue/commit/e13bde146e69f09082c5b6d6f04cdf00ac6c52dd))
+* **launch:** a seat declared fresh or disabled starts new under --resume-only ([#3119](https://github.com/avivsinai/agent-message-queue/issues/3119)) ([6f23bf3](https://github.com/avivsinai/agent-message-queue/commit/6f23bf3c1e616e27872c29c24620a37954f9e7f2))
+
 ## [0.310.0](https://github.com/avivsinai/agent-message-queue/compare/v0.309.0...v0.310.0) (2026-12-29)
 
 
