@@ -766,7 +766,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				if err := commitRecoveredJournal(request, lease, journal); err != nil {
 					return result, err
 				}
-				result.Backend, result.Outcome = journal.Backend, OutcomeCreated
+				result.Backend, result.Outcome, result.Joined = journal.Backend, OutcomeCreated, true
 				setAgentTerminals(&result, binding)
 				result.AggregateCode = aggregateReconcileCode(result.Agents)
 				return result, nil
