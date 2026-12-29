@@ -65,6 +65,7 @@ type ReconcileRequest struct {
 	// Only the terminal CLI sets it; API and JSON callers leave it false so a
 	// backend does not inherit this process's stdio for an interactive attach.
 	Interactive bool
+	ITermTab    bool // the caller's explicit opt-in for FocusRequest.ITermTab
 	Root        *fsq.DeliveryRoot
 	Admission   *zapgate.Handle
 	// AdmissionSource returns the replacement after a confirmation callback
@@ -2402,7 +2403,7 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 				return selected, backend, detect, false, nil
 			}
 			*outcomeReported = true
-			focused, err := focuser.Focus(FocusRequest{Binding: binding, Root: request.Root, Interactive: request.Interactive})
+			focused, err := focuser.Focus(FocusRequest{Binding: binding, Root: request.Root, Interactive: request.Interactive, ITermTab: request.ITermTab})
 			if err != nil {
 				markPlannedAgents(result, planned, 6, "backend_reconciliation_failed")
 				result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, err.Error()

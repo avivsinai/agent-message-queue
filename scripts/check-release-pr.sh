@@ -156,6 +156,20 @@ raise SystemExit(1)
 PY
 )"
 
+# A private bare repository that borrows the caller's objects, so fetches never
+# write refs or objects into the caller checkout.
+ensure_private_git() {
+  [[ -d "$scratch/git" ]] && return 0
+  origin_url="$(git -C "$repo_root" remote get-url origin)"
+  common_dir="$(git -C "$repo_root" rev-parse --git-common-dir)"
+  case "$common_dir" in
+    /*) ;;
+    *) common_dir="${repo_root}/${common_dir}" ;;
+  esac
+  git init --bare --quiet "$scratch/git"
+  printf '%s/objects\n' "$common_dir" > "$scratch/git/objects/info/alternates"
+}
+
 # 3. Make both pinned commits readable without mutating the caller checkout,
 #    then extract the trusted allowlist config and version-checker scripts from
 #    the pinned base_sha (never from the caller working tree or candidate head).
@@ -166,14 +180,7 @@ git -C "$repo_root" cat-file -e "${head_sha}^{commit}" 2>/dev/null || need_head=
 git -C "$repo_root" cat-file -e "${base_sha}^{commit}" 2>/dev/null || need_base=1
 
 if [[ "$need_head" -eq 1 || "$need_base" -eq 1 ]]; then
-  origin_url="$(git -C "$repo_root" remote get-url origin)"
-  common_dir="$(git -C "$repo_root" rev-parse --git-common-dir)"
-  case "$common_dir" in
-    /*) ;;
-    *) common_dir="${repo_root}/${common_dir}" ;;
-  esac
-  git init --bare --quiet "$scratch/git"
-  printf '%s/objects\n' "$common_dir" > "$scratch/git/objects/info/alternates"
+  ensure_private_git
   if [[ "$need_head" -eq 1 ]]; then
     git -C "$scratch/git" fetch --no-tags --quiet "$origin_url" "pull/${pr}/head"
     fetched_sha="$(git -C "$scratch/git" rev-parse --verify 'FETCH_HEAD^{commit}')"
@@ -415,6 +422,24 @@ PY
 if ! (cd "$scratch/candidate" && "$scratch/base/scripts/check-release-version.sh" "$version" >"$scratch/version-check.out" 2>&1); then
   cat "$scratch/version-check.out" >&2
   echo "release-pr-check: FAIL release metadata check failed on pinned head ${head_sha} for ${version}" >&2
+  exit 1
+fi
+
+# 6. The release must contain the present main: anything missing would ship in
+#    the tag without appearing in the release notes.
+ensure_private_git
+git -C "$scratch/git" fetch --no-tags --quiet "$origin_url" "refs/heads/main"
+main_sha="$(git -C "$scratch/git" rev-parse --verify 'FETCH_HEAD^{commit}')"
+ancestor_status=0
+git -C "$scratch/git" merge-base --is-ancestor "$main_sha" "$head_sha" || ancestor_status=$?
+if [[ "$ancestor_status" -eq 1 ]]; then
+  missing_count="$(git -C "$scratch/git" rev-list --count "${head_sha}..${main_sha}")"
+  echo "release-pr-check: FAIL release PR #${pr} head ${head_sha} does not contain ${missing_count} commit(s) on main:" >&2
+  git -C "$scratch/git" log --format=%s --max-count=10 "${head_sha}..${main_sha}" >&2
+  echo "run scripts/release.sh ${version} again to refresh the release PR, then check it again" >&2
+  exit 1
+elif [[ "$ancestor_status" -ne 0 ]]; then
+  echo "release-pr-check: FAIL cannot compare main ${main_sha} with release head ${head_sha}" >&2
   exit 1
 fi
 

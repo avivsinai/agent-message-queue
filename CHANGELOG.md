@@ -8,6 +8,41 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.306.2](https://github.com/avivsinai/agent-message-queue/compare/v0.306.1...v0.306.2) (2026-12-28)
+
+
+### Features
+
+* **board:** export live and historical per-task activity with tokens and duration (shipped in 0.306.1) ([#3087](https://github.com/avivsinai/agent-message-queue/issues/3087)) ([14b787e](https://github.com/avivsinai/agent-message-queue/commit/14b787e7fe48cb58f114a543cbc846b54c69ac97))
+
+
+### Bug Fixes
+
+* **doctor:** say how held owner messages are taken in ([#3090](https://github.com/avivsinai/agent-message-queue/issues/3090)) ([3e18347](https://github.com/avivsinai/agent-message-queue/commit/3e1834766628cf81f7649a9609ec186a4bdb5509))
+* **link:** recognize a queue after its volume is mounted again (shipped in 0.306.1) ([#3086](https://github.com/avivsinai/agent-message-queue/issues/3086)) ([b54d2e6](https://github.com/avivsinai/agent-message-queue/commit/b54d2e62da08577251b33efc314ee685adfcb792))
+
+## [0.306.1](https://github.com/avivsinai/agent-message-queue/compare/v0.306.0...v0.306.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **wake:** retry a held doorbell when the read that held it turns stale ([#3067](https://github.com/avivsinai/agent-message-queue/issues/3067)) ([30c5a66](https://github.com/avivsinai/agent-message-queue/commit/30c5a66b810e2ddbf4317d86f75ba5e9fb911c3d))
+
+## [0.306.0](https://github.com/avivsinai/agent-message-queue/compare/v0.305.0...v0.306.0) (2026-12-28)
+
+
+### Features
+
+* **board:** order the Inbox team filters by waiting count ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** send a signed answer at once ([#3063](https://github.com/avivsinai/agent-message-queue/issues/3063)) ([4b7acb8](https://github.com/avivsinai/agent-message-queue/commit/4b7acb81abd1da91b48879cd4254d5cbb6b443b1))
+
+
+### Bug Fixes
+
+* **board:** centre the state chip next to the team name ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** one style for the Sources state words, grey when turned off ([6f77124](https://github.com/avivsinai/agent-message-queue/commit/6f771244076ede8360d2148064c12d239f3de6a2))
+* **board:** refuse a signature on a question that changed after display ([#3070](https://github.com/avivsinai/agent-message-queue/issues/3070)) ([6724283](https://github.com/avivsinai/agent-message-queue/commit/67242838dca4ba4d14e5667c84552d7b4943aa61))
+
 ## [0.305.0](https://github.com/avivsinai/agent-message-queue/compare/v0.304.0...v0.305.0) (2026-12-28)
 
 

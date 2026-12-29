@@ -554,6 +554,36 @@ func TestAskDecisionSecondPickAndExactRetryWriteNothingNew(t *testing.T) {
 	}
 }
 
+// agent-message-queue-vpkr: a phone pick after a terminal answer writes no
+// second decision. internal/cli covers the other order.
+func TestAskDecisionPhonePickAfterTerminalAnswer(t *testing.T) {
+	f, root, h, _, record := postDecisionForTest(t)
+	now := time.Now()
+	id, err := format.NewMessageID(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// amq reply writes the requester's copy and the owner's sent copy.
+	answer, err := (format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: thread.HumanHandle,
+		To: []string{h.From}, Thread: h.Thread, Kind: format.KindAnswer, Refs: []string{h.ID},
+		Created: now.UTC().Format(time.RFC3339Nano)}, Body: "Wait"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{fsq.AgentInboxNew(root, h.From), fsq.AgentOutboxSent(root, thread.HumanHandle)} {
+		if err := os.WriteFile(filepath.Join(dir, id+".md"), answer, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ack, err := f.s.deliverAsk(askReply{post: record, id: h.ID, dir: f.s.askDir("alpha"), text: "1"})
+	if err != nil || ack != "Already answered. No new answer was sent." {
+		t.Fatalf("phone answer after a terminal answer = %q, %v", ack, err)
+	}
+	if ids := inboxPrompts(t, root); len(ids) != 1 {
+		t.Fatalf("answers = %v, want one", ids)
+	}
+}
+
 // A connected mailbox posts an owner question once, with its deadline and reply instructions.
 func TestAskIsPostedOnce(t *testing.T) {
 	f, _, h := sessionQuestion(t)
