@@ -118,7 +118,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		}
 		if !ok {
 			refuse("launcher_not_available")
-			refuseLauncherNotAvailable(result, request, attempts, false)
+			refuseLauncherNotAvailable(result, request, attempts, false, hasBinding, binding.Backend)
 			return
 		}
 	}
@@ -136,7 +136,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 	if !detect.Available {
 		refuse("launcher_not_available")
 		result.Backend = selected
-		refuseLauncherNotAvailable(result, request, []launcherAttempt{{name: selected, detect: detect}}, requested != LauncherAuto)
+		refuseLauncherNotAvailable(result, request, []launcherAttempt{{name: selected, detect: detect}}, true, hasBinding, binding.Backend)
 		return
 	}
 	result.Backend = selected

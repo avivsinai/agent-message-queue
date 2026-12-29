@@ -40,7 +40,7 @@ func TestLauncherNotAvailableNamesTriedLaunchers(t *testing.T) {
 		if result.Evidence != want || result.Detail != "" {
 			t.Fatalf("evidence = %q, detail = %q; want evidence %q and empty detail", result.Evidence, result.Detail, want)
 		}
-		if result.Remedy != "Start one of the tried launchers and retry amq launch." {
+		if result.Remedy != "Start one of the tried launchers and retry amq launch --session demo." {
 			t.Fatalf("remedy = %q", result.Remedy)
 		}
 		var document map[string]any
@@ -67,6 +67,61 @@ func TestLauncherNotAvailableNamesTriedLaunchers(t *testing.T) {
 		}
 		if !strings.Contains(result.Remedy, "amq launch --session demo --launcher commands") {
 			t.Fatalf("remedy = %q", result.Remedy)
+		}
+	})
+	t.Run("bound launcher has no commands alternative", func(t *testing.T) {
+		req := reconcileFixture(t, &reconcileBackend{name: "test", inspect: InspectAbsent})
+		req.Session = "demo"
+		req.Backends = map[string]Backend{LauncherTMux: &unavailableLauncherBackend{name: LauncherTMux, reason: "tmux probe refused"}}
+		req.Launcher = LauncherAuto
+		result := ReconcileResult{}
+		binding := BindingRecord{Backend: LauncherTMux}
+		if _, _, _, _, err := chooseReconcileBackend(&req, nil, nil, binding, true, false, false, &result, new(bool)); err != nil {
+			t.Fatalf("choose backend: %v", err)
+		}
+		if result.Remedy != "Start tmux and retry amq launch --session demo." || strings.Contains(result.Remedy, "--launcher commands") {
+			t.Fatalf("remedy = %q", result.Remedy)
+		}
+	})
+	t.Run("no registered backend", func(t *testing.T) {
+		req := reconcileFixture(t, &reconcileBackend{name: "test", inspect: InspectAbsent})
+		req.Session = "demo"
+		req.Backends = nil
+		req.Preferences = []string{"missing"}
+		req.Launcher = LauncherAuto
+		result := ReconcileResult{}
+		if _, _, _, _, err := chooseReconcileBackend(&req, nil, nil, BindingRecord{}, false, false, false, &result, new(bool)); err != nil {
+			t.Fatalf("choose backend: %v", err)
+		}
+		if result.Evidence != "" || result.Remedy != "Configure a launcher and retry amq launch --session demo." {
+			t.Fatalf("result = %+v", result)
+		}
+	})
+	t.Run("dry run keeps the bound launcher detail", func(t *testing.T) {
+		req := reconcileFixture(t, &reconcileBackend{name: "test", inspect: InspectAbsent})
+		req.Session = "demo"
+		req.Backends = map[string]Backend{LauncherTMux: &unavailableLauncherBackend{name: LauncherTMux, reason: "tmux probe refused"}}
+		req.Launcher = LauncherAuto
+		lease, err := AcquireLease(req.Root, testLaunchNonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding := BindingRecord{Version: BindingVersion, Backend: LauncherTMux, HostIdentity: "host:test", InstanceIdentity: "instance:test",
+			Profile: "tmux/test/v1", LaunchNonce: testLaunchNonce,
+			Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{{Agent: "claude", OpaqueID: "resource:test"}}}}
+		if err := WriteBinding(req.Root, lease, binding); err != nil {
+			t.Fatal(err)
+		}
+		if err := lease.Release(); err != nil {
+			t.Fatal(err)
+		}
+		result := ReconcileResult{}
+		if err := reconcileDryRunAdmission(req, LaunchJournal{}, false, testLaunchNonce, nil, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Detail != "tmux probe refused" || result.Evidence != "tried tmux: tmux probe refused" ||
+			result.Remedy != "Start tmux and retry amq launch --session demo." {
+			t.Fatalf("result = %+v", result)
 		}
 	})
 	t.Run("explicit", func(t *testing.T) {
