@@ -1665,9 +1665,9 @@ Repeat --coder harness:model to give each coder its own harness and model,
 in flag order, for example:
   amq team new ~/src/repo-a --coder codex:gpt-5.5 --coder claude:claude-sonnet-5
 --coder replaces saved coder rows and cannot be combined with --coders,
---harness or --coder-model. When saved coders are mixed, --coders N keeps them
-only for their own count or 0; for another count, pass --harness and
---coder-model, or one --coder per coder.
+--harness or --coder-model. When saved coders are mixed, --coders N accepts
+them only for their own count, or 0 for a team with the lead alone; for
+another count, pass --harness and --coder-model, or one --coder per coder.
 --dry-run and --plan stop after the preview, and --plan prints it as JSON.
 They change no team, board or project. A board that is missing or stale
 stops them, and a missing board also stops --yes.
