@@ -62,7 +62,7 @@ func (b Beads) ReadyFleet() ([]Card, error) {
 	return rows, nil
 }
 
-// ActiveFor includes all non-epic work held by the seat, regardless of its labels.
+// ActiveFor includes all work held by the seat, regardless of its labels.
 func (b Beads) ActiveFor(seat string) ([]Card, error) {
 	if err := fsq.ValidateHandle(seat); err != nil {
 		return nil, err
@@ -71,17 +71,12 @@ func (b Beads) ActiveFor(seat string) ([]Card, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Card, 0, len(rows))
 	for _, c := range rows {
 		if !boardcontract.DispatchCardHeld(c.Status, c.Assignee, seat) {
 			return nil, fmt.Errorf("Beads returned card %s outside the active work for %s", c.ID, seat)
 		}
-		if c.IssueType == "epic" {
-			continue
-		}
-		out = append(out, c)
 	}
-	return out, nil
+	return rows, nil
 }
 
 // ActiveAll returns all non-epic in-progress cards across the project.

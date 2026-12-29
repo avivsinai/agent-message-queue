@@ -27,105 +27,109 @@ type pendingPull struct {
 }
 
 func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Message) (string, error)) (Result, error) {
-	dir := filepath.Join("extensions", "dispatch", "pull")
-	lock, err := fs.OpenLockFile(dir, r.Actor+".lock", 0600)
-	if err != nil {
-		return Result{}, err
-	}
-	defer func() { _ = lock.Close() }()
+	needsWIPLock := r.WIPPerSeat > 0 || r.WIPBoard > 0
 	var result Result
-	err = fsq.WithExclusiveFileLock(lock, func() error {
-		name := r.Actor + ".json"
-		path := filepath.Join(dir, name)
-		clearPending := func() error {
-			if err := fs.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			return fs.SyncDir(dir)
+	err := withWIPLock(fs, needsWIPLock, func() error {
+		dir := filepath.Join("extensions", "dispatch", "pull")
+		lock, err := fs.OpenLockFile(dir, r.Actor+".lock", 0600)
+		if err != nil {
+			return err
 		}
-		svc := Services{Tracker: beads, Send: send}
-		raw, readErr := fs.ReadRegularNoFollow(path)
-		if readErr == nil {
-			var pending pendingPull
-			if err := json.Unmarshal(raw, &pending); err != nil {
-				return err
+		defer func() { _ = lock.Close() }()
+		return fsq.WithExclusiveFileLock(lock, func() error {
+			name := r.Actor + ".json"
+			path := filepath.Join(dir, name)
+			clearPending := func() error {
+				if err := fs.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				return fs.SyncDir(dir)
 			}
-			if pending.Lead != r.PullLead {
-				return exitcode.ActionRequiredError("pending pull of %s names lead %s; restore dispatch.lead before retrying", pending.Item, pending.Lead)
-			}
-			card, err := beads.Resolve(pending.Item)
-			if err != nil {
-				return err
-			}
-			if card.Assignee == r.Actor && card.Status == "in_progress" {
-				r.Item = card.ID
-				svc.resumePull = true
-				result, err = Run(r, fs, svc)
+			svc := Services{Tracker: beads, Send: send, wipLocked: needsWIPLock}
+			raw, readErr := fs.ReadRegularNoFollow(path)
+			if readErr == nil {
+				var pending pendingPull
+				if err := json.Unmarshal(raw, &pending); err != nil {
+					return err
+				}
+				if pending.Lead != r.PullLead {
+					return exitcode.ActionRequiredError("pending pull of %s names lead %s; restore dispatch.lead before retrying", pending.Item, pending.Lead)
+				}
+				card, err := beads.Resolve(pending.Item)
 				if err != nil {
 					return err
 				}
-				return clearPending()
+				if card.Assignee == r.Actor && card.Status == "in_progress" {
+					r.Item = card.ID
+					svc.resumePull = true
+					result, err = Run(r, fs, svc)
+					if err != nil {
+						return err
+					}
+					return clearPending()
+				}
+				if err := clearPending(); err != nil {
+					return err
+				}
+			} else if !errors.Is(readErr, os.ErrNotExist) {
+				return readErr
 			}
-			if err := clearPending(); err != nil {
-				return err
-			}
-		} else if !errors.Is(readErr, os.ErrNotExist) {
-			return readErr
-		}
-		active, err := beads.ActiveFor(r.Actor)
-		if err != nil {
-			return err
-		}
-		if len(active) > 0 {
-			return exitcode.ActionRequiredError("%s already holds %s", r.Actor, active[0].ID)
-		}
-		if err := checkIdleRequests(r); err != nil {
-			return err
-		}
-		if r.WIPBoard > 0 {
-			allActive, err := beads.ActiveAll()
+			active, err := beads.ActiveFor(r.Actor)
 			if err != nil {
 				return err
 			}
-			if len(allActive) >= r.WIPBoard {
-				return exitcode.ActionRequiredError(
-					"board already has %d active item(s), reaching board WIP limit of %d; finish existing work before pulling new work",
-					len(allActive), r.WIPBoard,
-				)
+			if len(active) > 0 {
+				return exitcode.ActionRequiredError("%s already holds %s", r.Actor, active[0].ID)
 			}
-		}
-		cards, err := beads.ReadyFleet()
-		if err != nil {
-			return err
-		}
-		for _, card := range cards[:min(3, len(cards))] {
-			r.Item = card.ID
-			svc.claimPull = func() (bool, error) {
-				raw, err := json.Marshal(pendingPull{Item: r.Item, Lead: r.PullLead})
-				if err != nil {
-					return false, err
-				}
-				if _, err := fs.WriteFileAtomic(dir, name, raw, 0600); err != nil {
-					return false, err
-				}
-				if err := fs.SyncDirChain(dir); err != nil {
-					return false, err
-				}
-				return beads.Claim(r.Item, r.Actor)
-			}
-			result, err = Run(r, fs, svc)
-			if err != nil && !errors.Is(err, errClaimLost) {
+			if err := checkIdleRequests(r); err != nil {
 				return err
 			}
-			if cleanErr := clearPending(); cleanErr != nil {
-				return cleanErr
+			if r.WIPBoard > 0 {
+				allActive, err := beads.ActiveAll()
+				if err != nil {
+					return err
+				}
+				counted := wipCardsExcluding(allActive, "")
+				if len(counted) >= r.WIPBoard {
+					return exitcode.ActionRequiredError(
+						"board already has %d active item(s), reaching board WIP limit of %d; finish existing work before pulling new work",
+						len(counted), r.WIPBoard,
+					)
+				}
 			}
-			if err == nil {
-				return nil
+			cards, err := beads.ReadyFleet()
+			if err != nil {
+				return err
 			}
-		}
-		result = Result{}
-		return exitcode.NotFoundError("no claimable item")
+			for _, card := range cards[:min(3, len(cards))] {
+				r.Item = card.ID
+				svc.claimPull = func() (bool, error) {
+					raw, err := json.Marshal(pendingPull{Item: r.Item, Lead: r.PullLead})
+					if err != nil {
+						return false, err
+					}
+					if _, err := fs.WriteFileAtomic(dir, name, raw, 0600); err != nil {
+						return false, err
+					}
+					if err := fs.SyncDirChain(dir); err != nil {
+						return false, err
+					}
+					return beads.Claim(r.Item, r.Actor)
+				}
+				result, err = Run(r, fs, svc)
+				if err != nil && !errors.Is(err, errClaimLost) {
+					return err
+				}
+				if cleanErr := clearPending(); cleanErr != nil {
+					return cleanErr
+				}
+				if err == nil {
+					return nil
+				}
+			}
+			result = Result{}
+			return exitcode.NotFoundError("no claimable item")
+		})
 	})
 	if err != nil {
 		result.Error = err.Error()

@@ -50,7 +50,7 @@ func TestBeadsMoveGuardsReadHolder(t *testing.T) {
 	}
 }
 
-func TestBeadsActiveForAndActiveAllExcludeEpics(t *testing.T) {
+func TestBeadsActiveForPreservesEpicsAndActiveAllExcludesEpics(t *testing.T) {
 	var calls [][]string
 	tracker := Beads{Run: func(argv []string) ([]byte, error) {
 		calls = append(calls, append([]string(nil), argv...))
@@ -60,14 +60,17 @@ func TestBeadsActiveForAndActiveAllExcludeEpics(t *testing.T) {
 		]`), nil
 	}}
 
+	// ActiveFor retains all held cards (including epics) so legacy dispatch next
+	// self-pull behavior stays unchanged when wip_limit is absent or disabled.
 	seatCards, err := tracker.ActiveFor("alice")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(seatCards) != 1 || seatCards[0].ID != "proj-task" {
-		t.Fatalf("ActiveFor(alice) = %+v, want only proj-task", seatCards)
+	if len(seatCards) != 2 || seatCards[0].ID != "proj-epic" || seatCards[1].ID != "proj-task" {
+		t.Fatalf("ActiveFor(alice) = %+v, want both proj-epic and proj-task", seatCards)
 	}
 
+	// ActiveAll excludes parent epics from board-wide WIP counts.
 	allCards, err := tracker.ActiveAll()
 	if err != nil {
 		t.Fatal(err)

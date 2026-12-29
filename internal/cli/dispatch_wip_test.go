@@ -2,12 +2,15 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -239,5 +242,258 @@ func TestDispatchRejectsNegativeWIPLimitInAmqrc(t *testing.T) {
 		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "dispatch.wip_limit") {
 			t.Fatalf("%v: err = %v (exit %d), want ExitActionRequired", args, err, GetExitCode(err))
 		}
+	}
+}
+
+// Regression (PR #3134 review): concurrent WIP-limited operations must be
+// serialized across shared seat/board capacity so two callers racing for the
+// last slot cannot both commit to Beads and breach the WIP cap.
+func TestDispatchConcurrentWIPAdmissionSerializesLastSlot(t *testing.T) {
+	cases := []struct {
+		name  string
+		rc    string
+		cards []dispatch.Card
+		setup func(t *testing.T, root string, board *wipTestBoard)
+		args  [2][]string
+	}{
+		{
+			name: "assign+assign board=1",
+			rc:   `{"root":".","dispatch":{"lead":"lead","wip_limit":{"board":1}}}`,
+			cards: []dispatch.Card{
+				{ID: "work-1", Title: "One", Description: "One.", Status: "open"},
+				{ID: "work-2", Title: "Two", Description: "Two.", Status: "open"},
+			},
+			args: [2][]string{
+				{"assign", "work-1", "--me", "lead", "--to", "alice", "--tracker", "beads"},
+				{"assign", "work-2", "--me", "lead", "--to", "bob", "--tracker", "beads"},
+			},
+		},
+		{
+			name: "assign+assign per_seat=1",
+			rc:   `{"root":".","dispatch":{"lead":"lead","wip_limit":{"per_seat":1}}}`,
+			cards: []dispatch.Card{
+				{ID: "work-1", Title: "One", Description: "One.", Status: "open"},
+				{ID: "work-2", Title: "Two", Description: "Two.", Status: "open"},
+			},
+			args: [2][]string{
+				{"assign", "work-1", "--me", "lead", "--to", "alice", "--tracker", "beads"},
+				{"assign", "work-2", "--me", "lead", "--to", "alice", "--tracker", "beads"},
+			},
+		},
+		{
+			name: "next+next board=1",
+			rc:   `{"root":".","dispatch":{"lead":"lead","wip_limit":{"board":1}}}`,
+			cards: []dispatch.Card{
+				{ID: "work-1", Title: "One", Description: "One.", Status: "open", Labels: []string{"fleet"}},
+				{ID: "work-2", Title: "Two", Description: "Two.", Status: "open", Labels: []string{"fleet"}},
+			},
+			args: [2][]string{
+				{"next", "--me", "alice"},
+				{"next", "--me", "bob"},
+			},
+		},
+		{
+			name: "assign+move per_seat=1",
+			rc:   `{"root":".","dispatch":{"lead":"lead","wip_limit":{"per_seat":1}}}`,
+			cards: []dispatch.Card{
+				{ID: "work-1", Title: "One", Description: "One.", Status: "open"},
+				{ID: "work-2", Title: "Two", Description: "Two.", Status: "open"},
+			},
+			setup: func(t *testing.T, root string, board *wipTestBoard) {
+				dispatchResult(t, root, board.run, "assign", "work-1", "--me", "lead", "--to", "alice", "--tracker", "beads")
+			},
+			args: [2][]string{
+				{"move", "work-1", "--me", "lead", "--to", "bob", "--reason", "rebalance", "--tracker", "beads"},
+				{"assign", "work-2", "--me", "lead", "--to", "bob", "--tracker", "beads"},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := initializedSendMailboxRoot(t, "lead", "alice", "bob")
+			if err := os.WriteFile(filepath.Join(root, ".amqrc"), []byte(tc.rc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			board := &wipTestBoard{cards: slices.Clone(tc.cards)}
+			if tc.setup != nil {
+				tc.setup(t, root, board)
+			}
+			var mu sync.Mutex
+			scans := 0
+			commits := 0
+			both := make(chan struct{})
+			tool := func(argv []string) ([]byte, error) {
+				mu.Lock()
+				out, err := board.run(argv)
+				if err == nil && len(argv) > 1 && argv[1] == "update" {
+					commits++
+				}
+				scan := slices.Contains(argv, "list") && slices.Contains(argv, "--status")
+				if scan {
+					scans++
+					if scans == 2 {
+						close(both)
+					}
+				}
+				mu.Unlock()
+				if scan {
+					select {
+					case <-both:
+					case <-time.After(250 * time.Millisecond):
+					}
+				}
+				return out, err
+			}
+			errs := make(chan error, 2)
+			for i := range 2 {
+				argv := append(slices.Clone(tc.args[i]), "--root", root)
+				go func() {
+					errs <- dispatchWithTools(argv, tool, syncSharedPR)
+				}()
+			}
+			e1, e2 := <-errs, <-errs
+			succeeded := 0
+			actionRequired := 0
+			for _, err := range []error{e1, e2} {
+				if err == nil {
+					succeeded++
+				} else if GetExitCode(err) == ExitActionRequired {
+					actionRequired++
+				}
+			}
+			if succeeded != 1 || actionRequired != 1 || commits != 1 {
+				t.Fatalf("concurrent %s: succeeded=%d actionRequired=%d commits=%d errs=(%v, %v) cards=%+v", tc.name, succeeded, actionRequired, commits, e1, e2, board.cards)
+			}
+		})
+	}
+}
+
+// Regression (PR #3134 review): retrying a half-committed assign or move whose
+// tracker write previously failed will acquire new capacity, so it must still
+// enforce WIP limits while true no-write replays remain idempotent.
+func TestDispatchHalfCommittedRetryEnforcesWIPLimits(t *testing.T) {
+	t.Run("assign", func(t *testing.T) {
+		root := initializedSendMailboxRoot(t, "lead", "alice")
+		if err := os.WriteFile(filepath.Join(root, ".amqrc"), []byte(`{"root":".","dispatch":{"lead":"lead","wip_limit":{"per_seat":1,"board":1}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		board := &wipTestBoard{cards: []dispatch.Card{
+			{ID: "work-1", Title: "One", Description: "Brief one.", Status: "open"},
+			{ID: "work-2", Title: "Two", Description: "Brief two.", Status: "open"},
+		}}
+		failNextUpdate := true
+		tool := func(argv []string) ([]byte, error) {
+			if failNextUpdate && len(argv) > 1 && argv[1] == "update" {
+				failNextUpdate = false
+				return nil, errors.New("tracker unreachable")
+			}
+			return board.run(argv)
+		}
+		runAssign := func(id string) error {
+			_, _, err := captureEnvOutput(t, func() error {
+				return dispatchWithTools([]string{"assign", id, "--me", "lead", "--to", "alice", "--tracker", "beads", "--root", root}, tool, syncSharedPR)
+			})
+			return err
+		}
+		// First assign commits AMQ todo, then fails tracker update -> card stays open.
+		if err := runAssign("work-1"); err == nil || board.cards[0].Status != "open" {
+			t.Fatalf("first assign err=%v card=%+v, want tracker failure with card still open", err, board.cards[0])
+		}
+		// work-2 takes the single slot (per_seat=1, board=1).
+		if err := runAssign("work-2"); err != nil {
+			t.Fatalf("second assign failed: %v", err)
+		}
+		// Retrying work-1 would acquire new capacity and must be refused.
+		retryErr := runAssign("work-1")
+		if GetExitCode(retryErr) != ExitActionRequired || board.cards[0].Status != "open" || len(board.updates) != 1 {
+			t.Fatalf("half-committed assign retry err=%v (exit %d) cards=%+v updates=%d", retryErr, GetExitCode(retryErr), board.cards, len(board.updates))
+		}
+		// True no-write replay of work-2 (already in_progress on alice) stays idempotent.
+		if err := runAssign("work-2"); err != nil || len(board.updates) != 1 {
+			t.Fatalf("true idempotent assign replay err=%v updates=%d", err, len(board.updates))
+		}
+	})
+
+	t.Run("move", func(t *testing.T) {
+		root := initializedSendMailboxRoot(t, "lead", "alice", "bob")
+		if err := os.WriteFile(filepath.Join(root, ".amqrc"), []byte(`{"root":".","dispatch":{"lead":"lead","wip_limit":{"per_seat":1,"board":2}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		board := &wipTestBoard{cards: []dispatch.Card{
+			{ID: "work-1", Title: "One", Description: "Brief one.", Status: "open"},
+			{ID: "work-2", Title: "Two", Description: "Brief two.", Status: "open"},
+		}}
+		dispatchResult(t, root, board.run, "assign", "work-1", "--me", "lead", "--to", "alice", "--tracker", "beads")
+
+		failNextUpdate := true
+		tool := func(argv []string) ([]byte, error) {
+			if failNextUpdate && len(argv) > 1 && argv[1] == "update" {
+				failNextUpdate = false
+				return nil, errors.New("tracker unreachable")
+			}
+			return board.run(argv)
+		}
+		// First move commits AMQ successor todo to bob, then fails tracker update -> card still on alice.
+		_, _, err := captureEnvOutput(t, func() error {
+			return dispatchWithTools([]string{"move", "work-1", "--me", "lead", "--to", "bob", "--reason", "rebalance", "--tracker", "beads", "--root", root}, tool, syncSharedPR)
+		})
+		if err == nil || board.cards[0].Assignee != "alice" {
+			t.Fatalf("first move err=%v card=%+v, want tracker failure with card still on alice", err, board.cards[0])
+		}
+		// work-2 fills bob's per_seat=1 slot.
+		dispatchResult(t, root, tool, "assign", "work-2", "--me", "lead", "--to", "bob", "--tracker", "beads")
+
+		// Retrying move of work-1 to bob would give bob 2 cards and must fail.
+		_, _, retryErr := captureEnvOutput(t, func() error {
+			return dispatchWithTools([]string{"move", "work-1", "--me", "lead", "--to", "bob", "--reason", "rebalance", "--tracker", "beads", "--root", root}, tool, syncSharedPR)
+		})
+		if GetExitCode(retryErr) != ExitActionRequired || board.cards[0].Assignee != "alice" || len(board.updates) != 2 {
+			t.Fatalf("half-committed move retry err=%v (exit %d) cards=%+v updates=%d", retryErr, GetExitCode(retryErr), board.cards, len(board.updates))
+		}
+	})
+}
+
+// Regression (PR #3134 review): when wip_limit is absent or 0, dispatch next
+// must preserve its legacy ActiveFor hold on an in_progress epic, while
+// configured per_seat WIP limits on assign still exclude parent epics.
+func TestDispatchNextPreservesLegacyEpicHoldWhenWIPDisabled(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rc   string
+	}{
+		{"absent wip_limit", `{"root":".","dispatch":{"lead":"lead"}}`},
+		{"zero wip_limit", `{"root":".","dispatch":{"lead":"lead","wip_limit":{"per_seat":0,"board":0}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := initializedSendMailboxRoot(t, "lead", "seat")
+			if err := os.WriteFile(filepath.Join(root, ".amqrc"), []byte(tc.rc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			board := &wipTestBoard{cards: []dispatch.Card{
+				{ID: "work-ep", Title: "Existing parent", IssueType: "epic", Status: "in_progress", Assignee: "seat"},
+				{ID: "work-2", Title: "New task", Description: "Two.", Status: "open", Labels: []string{"fleet"}},
+			}}
+			_, _, err := captureEnvOutput(t, func() error {
+				return dispatchWithTools([]string{"next", "--root", root, "--me", "seat"}, board.run, syncSharedPR)
+			})
+			if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "already holds work-ep") || board.cards[1].Status != "open" {
+				t.Fatalf("%s: next err=%v (exit %d), new card=%+v", tc.name, err, GetExitCode(err), board.cards[1])
+			}
+		})
+	}
+
+	// With per_seat=1 configured, assign still excludes parent epics from WIP counts.
+	root := initializedSendMailboxRoot(t, "lead", "seat")
+	if err := os.WriteFile(filepath.Join(root, ".amqrc"), []byte(`{"root":".","dispatch":{"lead":"lead","wip_limit":{"per_seat":1}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	board := &wipTestBoard{cards: []dispatch.Card{
+		{ID: "work-ep", Title: "Existing parent", IssueType: "epic", Status: "in_progress", Assignee: "seat"},
+		{ID: "work-2", Title: "New task", Description: "Two.", Status: "open"},
+	}}
+	res := dispatchResult(t, root, board.run, "assign", "work-2", "--me", "lead", "--to", "seat", "--tracker", "beads")
+	if res.Assignee != "seat" || board.cards[1].Status != "in_progress" {
+		t.Fatalf("assign with existing epic failed: %+v, card=%+v", res, board.cards[1])
 	}
 }
