@@ -2,6 +2,7 @@ package board
 
 import (
 	"errors"
+	"path/filepath"
 	"slices"
 	"sort"
 	"time"
@@ -157,6 +158,7 @@ type taskActivityRow struct {
 
 type occupiedSpan struct {
 	cardID string
+	root   string
 	span   taskcost.Span // a zero bound is unknown or still open
 }
 
@@ -174,12 +176,13 @@ type taskActivityPlan struct {
 	mapping     map[usage.SessionRef]usage.RosterKey
 	attribution modelAttributionContext
 
-	index     modelCostEventIndex
-	intervals modelCostIntervalCache
-	open      map[modelCostSeatKey]map[string]taskcost.OpenInterval
-	eventKeys map[usage.RosterKey][]modelCostSeatKey
-	byHandle  map[string][]usage.RosterKey
-	occupied  map[usage.RosterKey][]occupiedSpan
+	index        modelCostEventIndex
+	intervals    modelCostIntervalCache
+	open         map[modelCostSeatKey]map[string]taskcost.OpenInterval
+	eventKeys    map[usage.RosterKey][]modelCostSeatKey
+	byHandle     map[string][]usage.RosterKey
+	sessionRoots map[string]string // empty after conflicting current root evidence
+	occupied     map[usage.RosterKey][]occupiedSpan
 
 	tasks    map[string][]*ModelTask // by task ID; equal IDs of two sessions stay apart
 	consumed map[modelTaskKey]bool
@@ -197,7 +200,7 @@ func (s Snapshot) planTaskActivity(cfg Config, fresh Freshness, now, observed ti
 		mapping: UsageMapping(s.nativeConversations()), attribution: s.publishedAttribution(),
 		index: newModelCostEventIndex(s.Messages), intervals: modelCostIntervalCache{},
 		open: map[modelCostSeatKey]map[string]taskcost.OpenInterval{}, eventKeys: map[usage.RosterKey][]modelCostSeatKey{},
-		byHandle: map[string][]usage.RosterKey{}, occupied: map[usage.RosterKey][]occupiedSpan{},
+		byHandle: map[string][]usage.RosterKey{}, sessionRoots: map[string]string{}, occupied: map[usage.RosterKey][]occupiedSpan{},
 		tasks: map[string][]*ModelTask{}, consumed: map[modelTaskKey]bool{}, claimed: map[workClaim]bool{},
 	}
 	var err error
@@ -239,10 +242,62 @@ func (p *taskActivityPlan) inWindow(at time.Time) bool {
 	return !at.Before(p.since) && !at.After(p.observed)
 }
 
+// taskActivityRoot compares physical queue roots. An unreadable root is
+// unknown, not evidence that it belongs to another queue.
+func taskActivityRoot(path string) string {
+	root, err := canonicalRootPath(path)
+	if err != nil {
+		return ""
+	}
+	return root
+}
+
 // indexSeats lists the AMQ event roots of each seat and the known sessions of
 // each handle. A setup declares each handle in the base root too; that mailbox
 // is a seat beside a session only when an agent used it.
 func (p *taskActivityPlan) indexSeats(s Snapshot) {
+	addRoot := func(session, root string) {
+		if root == "" {
+			p.sessionRoots[session] = ""
+			return
+		}
+		if previous, found := p.sessionRoots[session]; found && previous != root {
+			p.sessionRoots[session] = ""
+			return
+		}
+		p.sessionRoots[session] = root
+	}
+	for _, result := range s.Input.Results {
+		base := s.BaseRoot
+		if result.Result.AMQ != nil && result.Result.AMQ.BaseRoot != "" {
+			base = result.Result.AMQ.BaseRoot
+		}
+		canonicalBase := taskActivityRoot(base)
+		addRoot("", canonicalBase)
+		declared := map[string]bool{}
+		if result.Result.AMQ != nil {
+			for _, session := range result.Result.AMQ.Sessions {
+				root := canonicalBase
+				if session.Path != "" {
+					root = taskActivityRoot(session.Path)
+				} else if session.Name != "" && canonicalBase != "" {
+					root = filepath.Join(canonicalBase, session.Name)
+				}
+				addRoot(session.Name, root)
+				declared[session.Name] = true
+			}
+		}
+		for _, entry := range result.Result.Roster {
+			if declared[entry.Session] {
+				continue
+			}
+			root := canonicalBase
+			if entry.Session != "" && canonicalBase != "" {
+				root = filepath.Join(canonicalBase, entry.Session)
+			}
+			addRoot(entry.Session, root)
+		}
+	}
 	for key, events := range p.index.events {
 		p.eventKeys[key.seat] = append(p.eventKeys[key.seat], key)
 		p.open[key] = taskcost.OpenIntervalsByTask(events, p.observed)
@@ -303,7 +358,12 @@ func (p *taskActivityPlan) cards() (active []taskActivityRow, historical []*Card
 	}
 	delete(reported, "")
 	for i := range p.model.Historical {
-		if card := &p.model.Historical[i]; card.current || !reported[cardBeadID(*card)] {
+		card := &p.model.Historical[i]
+		if !card.current && card.HistoryStatus == "not reported" {
+			p.occupy(card, false)
+			continue
+		}
+		if card.current || !reported[cardBeadID(*card)] {
 			historical = append(historical, card)
 			p.occupy(card, false)
 		}
@@ -331,7 +391,7 @@ func (p *taskActivityPlan) occupy(card *Card, working bool) {
 	}
 	seats, _ := p.cardSeats(card)
 	for _, seat := range seats {
-		p.occupied[seat] = append(p.occupied[seat], occupiedSpan{cardID: card.ID, span: span})
+		p.occupied[seat] = append(p.occupied[seat], occupiedSpan{cardID: card.ID, root: p.sessionRoots[seat.Session], span: span})
 	}
 }
 
@@ -385,17 +445,26 @@ func (p *taskActivityPlan) cardSeats(card *Card) (seats []usage.RosterKey, reaso
 // taskWork is the AMQ work record of one task on one seat.
 type taskWork struct {
 	taskcost.IntervalResult
-	claim workClaim
-	open  *taskcost.OpenInterval
-	bad   bool // the records conflict, or another row charges this work
+	claim   workClaim
+	open    *taskcost.OpenInterval
+	bad     bool // the records conflict, or another row charges this work
+	outside bool // this task has work at another root; tracker time cannot replace it
 }
 
 func (w taskWork) found() bool { return w.open != nil || len(w.Spans) > 0 }
 
 func (p *taskActivityPlan) workOf(seat usage.RosterKey, taskID string) taskWork {
+	root := p.sessionRoots[seat.Session]
+	if root == "" {
+		return taskWork{}
+	}
 	var work taskWork
 	for _, key := range p.eventKeys[seat] {
 		next := p.workAt(key, taskID)
+		if taskActivityRoot(key.root) != root {
+			work.outside = work.outside || next.found()
+			continue
+		}
 		if next.open != nil {
 			return next
 		}
@@ -430,6 +499,9 @@ func (p *taskActivityPlan) measureWork(row *taskActivityRow, work taskWork) {
 	}
 	if len(work.Spans) > 0 {
 		row.start = work.Spans[0].Start
+		if row.reason == "" && slices.ContainsFunc(work.Spans, func(span taskcost.Span) bool { return p.shared(row, span) }) {
+			row.reason = taskcost.ReasonNotExclusive
+		}
 	}
 }
 
@@ -446,13 +518,13 @@ func (p *taskActivityPlan) measureTask(row *taskActivityRow) {
 	p.measureWork(row, p.workAt(worker, task.Task))
 }
 
-// takeTask joins a card to its settled model task: the only task with the ID
-// of the card, or the one in the session of the seat that owns the card.
+// takeTask joins a card only to one settled model task whose root, session,
+// and ID all match the current seat. Unknown or conflicting roots fail closed.
 func (p *taskActivityPlan) takeTask(card *Card, seat usage.RosterKey) *ModelTask {
-	tasks := p.tasks[cardTaskID(card)]
-	if len(tasks) > 1 {
-		tasks = slices.DeleteFunc(slices.Clone(tasks), func(task *ModelTask) bool { return task.key.session != seat.Session })
-	}
+	root := p.sessionRoots[seat.Session]
+	tasks := slices.DeleteFunc(slices.Clone(p.tasks[cardTaskID(card)]), func(task *ModelTask) bool {
+		return root == "" || task.key.session != seat.Session || taskActivityRoot(task.key.root) != root
+	})
 	if len(tasks) != 1 || !modelTaskSettled(*tasks[0]) || tasks[0].SettledAt == nil || p.consumed[tasks[0].key] {
 		return nil
 	}
@@ -474,7 +546,7 @@ func (p *taskActivityPlan) planActive(s Snapshot, row *taskActivityRow) {
 	row.model = p.liveModel(s, row.seat)
 	work := p.workOf(row.seat, cardTaskID(card))
 	switch {
-	case work.bad:
+	case work.bad || work.outside:
 		row.reason = taskcost.ReasonNotExclusive
 	case work.open != nil:
 		row.start = work.open.Span.Start
@@ -524,7 +596,7 @@ func (p *taskActivityPlan) planFinished(s Snapshot, card *Card) (taskActivityRow
 	}
 	row.model = publicTaskModel(s.modelAtWithContext(p.attribution, row.seat, row.completed).usableModel())
 	switch work := p.workOf(row.seat, cardTaskID(card)); {
-	case work.bad:
+	case work.bad || work.outside:
 		row.reason = taskcost.ReasonNotExclusive
 	case len(work.Spans) > 0:
 		p.measureWork(&row, work)
@@ -559,13 +631,28 @@ func (p *taskActivityPlan) measureTracker(row *taskActivityRow, end time.Time) {
 // shared reports whether another card or another AMQ task can have used the
 // seat of row during span.
 func (p *taskActivityPlan) shared(row *taskActivityRow, span taskcost.Span) bool {
+	root := p.sessionRoots[row.seat.Session]
+	if row.task != nil {
+		root = taskActivityRoot(row.task.key.root)
+	}
+	if root == "" {
+		return true
+	}
 	for _, other := range p.occupied[row.seat] {
-		if other.cardID != row.card.ID && taskcost.SpansOverlap(span, other.span) {
+		if other.root == root && (row.card == nil || other.cardID != row.card.ID) && taskcost.SpansOverlap(span, other.span) {
 			return true
 		}
 	}
-	own := cardTaskID(row.card)
+	own := ""
+	if row.card != nil {
+		own = cardTaskID(row.card)
+	} else if row.task != nil {
+		own = row.task.Task
+	}
 	for _, key := range p.eventKeys[row.seat] {
+		if taskActivityRoot(key.root) != root {
+			continue
+		}
 		for taskID, open := range p.open[key] {
 			if taskID != own && taskcost.SpansOverlap(span, open.Span) {
 				return true
