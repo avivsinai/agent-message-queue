@@ -17,15 +17,20 @@ import (
 
 type historyReviewStore struct {
 	edge.HistoryPersistence
-	recordLimit                bool
-	recoverNs, unindexedChecks int
-	saveIndexNs                int
-	beforeSaveIndex            func(edge.HistoryIndex)
-	onRecover                  func()
+	recordLimit                    bool
+	indexLimit, failStatAfterWrite bool
+	wroteRecord                    bool
+	recoverNs, unindexedChecks     int
+	saveIndexNs                    int
+	beforeSaveIndex                func(edge.HistoryIndex)
+	onRecover                      func()
 }
 
 func (s *historyReviewStore) SaveIndex(index edge.HistoryIndex) error {
 	s.saveIndexNs++
+	if s.indexLimit && index.Pending {
+		return edge.ErrHistoryLimit
+	}
 	if s.beforeSaveIndex != nil {
 		s.beforeSaveIndex(index)
 	}
@@ -41,7 +46,19 @@ func (s *historyReviewStore) SaveRecord(record edge.HistoryRecord) error {
 	if s.recordLimit {
 		return edge.ErrHistoryLimit
 	}
-	return s.HistoryPersistence.SaveRecord(record)
+	if err := s.HistoryPersistence.SaveRecord(record); err != nil {
+		return err
+	}
+	s.wroteRecord = true
+	return nil
+}
+
+func (s *historyReviewStore) StatRecord(path string) (int64, int64, error) {
+	if s.wroteRecord && s.failStatAfterWrite {
+		s.failStatAfterWrite = false
+		return 0, 0, io.ErrUnexpectedEOF
+	}
+	return s.HistoryPersistence.StatRecord(path)
 }
 
 func (s *historyReviewStore) RecoverRecords(ctx context.Context, after string, budget *int64, indexed map[string]edge.HistoryFile) (map[string]edge.HistoryFile, string, bool, int, int, error) {
@@ -416,7 +433,8 @@ func TestHistoryReadErrorsAreClassifiedOnce(t *testing.T) {
 			t.Fatalf("deadline became a read failure: stats=%+v err=%v", stats, err)
 		}
 	})
-	t.Run("record capacity", func(t *testing.T) {
+	run := func(t *testing.T, store *historyReviewStore) historyStats {
+		t.Helper()
 		dir, base := historyReviewFixture(t)
 		home := filepath.Join(dir, "claude")
 		path := filepath.Join(home, "projects", "demo", "one.jsonl")
@@ -427,10 +445,41 @@ func TestHistoryReadErrorsAreClassifiedOnce(t *testing.T) {
 		if err := os.WriteFile(path, []byte(header+historyCursorFixture("one")), 0600); err != nil {
 			t.Fatal(err)
 		}
-		store := &historyReviewStore{HistoryPersistence: base, recordLimit: true}
+		if err := base.SaveIndex(edge.HistoryIndex{Revision: 1}); err != nil {
+			t.Fatal(err)
+		}
+		store.HistoryPersistence = base
 		stats, err := historyReviewPass(t, History{Homes: map[string][]string{"claude": {home}}}, store, boardusage.NewHistoryDecoder(), time.Now())
-		if err != nil || stats.tooLarge != 1 || stats.errors != 0 {
-			t.Fatalf("record limit was counted twice: stats=%+v err=%v", stats, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stats
+	}
+	t.Run("record capacity", func(t *testing.T) {
+		stats := run(t, &historyReviewStore{recordLimit: true})
+		if stats.tooLarge != 1 || stats.errors != 0 {
+			t.Fatalf("record limit was counted twice: stats=%+v", stats)
+		}
+	})
+	// Regression for 2qur: a failed stat must not hide a record write,
+	// and a readable capacity checkpoint must stop the write.
+	t.Run("stat after write", func(t *testing.T) {
+		store := &historyReviewStore{failStatAfterWrite: true}
+		run(t, store)
+		if !store.wroteRecord || store.failStatAfterWrite {
+			t.Fatal("did not exercise the post-write stat failure")
+		}
+		index, err := store.LoadIndex()
+		if !errors.Is(err, edge.ErrHistoryPending) && (err != nil || index.Revision <= 1) {
+			t.Fatalf("post-write stat failure: revision=%d err=%v", index.Revision, err)
+		}
+	})
+	t.Run("index capacity", func(t *testing.T) {
+		store := &historyReviewStore{indexLimit: true}
+		run(t, store)
+		index, err := store.LoadIndex()
+		if err != nil || !index.Full || store.wroteRecord {
+			t.Fatalf("capacity checkpoint: full=%t wrote=%t err=%v", index.Full, store.wroteRecord, err)
 		}
 	})
 }
