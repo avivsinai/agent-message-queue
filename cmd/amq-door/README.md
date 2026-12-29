@@ -93,9 +93,10 @@ reverse_proxy 127.0.0.1:8765
   [appends](https://developers.cloudflare.com/fundamentals/reference/http-headers/)
   the address that connected to it to `X-Forwarded-For`.
 - Tailscale Serve: `tailscale serve --bg 8765` serves the door
-  [inside your tailnet only](https://tailscale.com/docs/features/tailscale-serve),
-  and its documentation does not describe `Host` or `X-Forwarded-For`, so test a
-  login before you depend on it.
+  [inside your tailnet only](https://tailscale.com/docs/features/tailscale-serve).
+  A hosted agent outside the tailnet needs Tailscale Funnel.
+
+With any proxy, test one login before you depend on it.
 
 Every account on this computer can reach the plain port, so run no untrusted
 accounts there.
