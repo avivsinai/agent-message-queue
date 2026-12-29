@@ -193,7 +193,8 @@ func TestOwnerAnswerFromAShellPinnedToASession(t *testing.T) {
 	ensureSendSessionAgent(t, payments, "user")
 	id := ownerAnswerQuestion(t, payments, ownerAnswerKeepOrDrop)
 	t.Setenv(envRoot, payments)
-	if stdout, err := runOwnerAnswerForTest(t, payments, id, "Keep"); err != nil {
+	stdout, _, err := captureEnvOutput(t, func() error { return runOwner([]string{"answer", "--json", id, "Keep"}) })
+	if err != nil {
 		t.Fatalf("answer with AM_ROOT set to the session: %v\n%s", err, stdout)
 	}
 	if got := ownerAnswersReceived(t, payments); len(got) != 1 || !slices.Equal(got[id], []string{"Keep"}) {

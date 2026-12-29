@@ -10,7 +10,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-// runOwnerAnswer finds the question by id, in any state, to read its options.
+// runOwnerAnswer finds the request by id, in any state, to read its options.
 // It turns the owner's option into a label by the phone's rule and sends it
 // with amq reply --me user, which runs every check of an owner answer.
 func runOwnerAnswer(args []string) error {
@@ -21,8 +21,8 @@ func runOwnerAnswer(args []string) error {
 	usage := usageWithFlags(fs, "amq owner answer <request-id> <option> [--json] [options]",
 		"Answer a question or a review request to the owner (handle user), by the id that amq owner list prints. A todo is answered with amq reply.",
 		"<option> names an option as on the phone: its label with case folded, else its number (1 is option A of amq owner list). A label that two options fold to names none.",
-		"For a question without options, <option> is the answer text, read as amq reply --body reads it.",
-		"The answer is sent by amq reply --me user from the root that holds the question, and amq reply decides: it refuses a second answer to a decision question.",
+		"For a request without options, <option> is the answer text, read as amq reply --body reads it.",
+		"The answer is sent by amq reply --me user from the root that holds the request, and amq reply decides: it refuses a second answer to a decision question.",
 		"Owner answers require an unpinned owner terminal outside an agent session.")
 	flagArgs, positionals := splitInstructionArgs(fs, args)
 	if handled, err := parseFlagsAllowPositionals(fs, flagArgs, usage); err != nil || handled {
