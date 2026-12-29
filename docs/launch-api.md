@@ -871,14 +871,16 @@ and `rex`.
   seat replacement keeps the trust that the owner already gave. That is
   `amq launch seat replace --model ID` on a declaration that is already
   trusted: it asks no new question.
-  The message starts with `saving launch trust:`. In an agent session
+  The message starts with `saving launch trust:` (`amq launch seat replace`
+  prints its reason code `context_mismatch: ` before it). In an agent session
   without a seat pin, it names the first agent-session marker variable that
   the shell sets, such as `CLAUDECODE` (the name, not its value), and says to
   open a new terminal: a shell in a terminal server that an agent started
   keeps those variables.
-  Two owner shells also exit `5`. In a shell whose `AM_ROOT` names another
-  session, run `unset AM_ROOT`. In a shell that loaded `amq env` without
-  `--me user`, load it again with `--me user`, or unset the `AM_*` variables.
+  Two owner shells also exit `5`: a shell whose `AM_ROOT` names another
+  session, and a shell that loaded `amq env` without `--me user`. In both,
+  run `unset AM_ROOT AM_ROOT_ID AM_BASE_ROOT AM_BASE_ROOT_ID AM_SESSION AM_ME`,
+  or load the session that you launch with `amq env --session NAME --me user`.
   If a terminal is present but reading its confirmation fails or reaches EOF,
   the agent reason is `trust_confirmation_unavailable` and the remedy names
   the same two confirmation routes. An unreadable trust store instead keeps
