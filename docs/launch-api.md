@@ -849,6 +849,30 @@ and `rex`.
   launch opened.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
+- When `amq launch` finds a running tmux team and the run has no terminal for
+  a person (an agent, a script, or `--json`), it prints the
+  `tmux attach-session` command. With `--iterm-tab`, a run inside an iTerm
+  pane asks iTerm instead for a new tab in that pane's window. The tab runs
+  the absolute tmux executable with `-S <socket> attach-session -t $<id>`: the
+  session ID, server and socket that `amq launch` inspected. Just before the
+  request, AMQ reads them again, with the server pid, and compares the pid
+  with the one the launch recorded. AMQ prints the command instead when the
+  run is not in an iTerm pane, when the session ID, server pid or socket no
+  longer matches, when the session ID is not `$<digits>` or the tmux path or
+  socket holds a byte outside letters, digits and `/._-`, when iTerm is not
+  running, when no iTerm window holds the run's pane, or when `osascript`
+  fails or macOS refuses Automation. The script checks that iTerm runs before
+  it addresses iTerm, so it does not start iTerm, except when iTerm quits
+  between that check and the request. A success reads `requested attach`:
+  AMQ does not check that the client attached. When iTerm does not answer
+  within the command timeout, for example while a first macOS Automation
+  prompt waits, a tab may still open. AMQ says so and does not retry.
+  `amq launch` refuses `--iterm-tab` with `--dry-run`, `--plan`, `--prepare`,
+  `--apply`, `--placement` or `--request`, with an explicit `--launcher`
+  other than tmux, inside tmux, and in a terminal for a person. When no team
+  runs yet, when `--launcher auto` picks another launcher, or when the team
+  runs in panes of an existing tmux window, `amq launch` works as it does
+  without the flag.
 - New tmux windows and Ghostty terminals receive a static
   `<session>/<handle>` title, or `<session>/<role>-<handle>` for a role seat.
   A tmux layout window containing several seats uses `<session>` instead.

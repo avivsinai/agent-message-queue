@@ -172,6 +172,33 @@ func TestLaunchDryRunRefusesPublicIntentMode(t *testing.T) {
 	}
 }
 
+// --iterm-tab is refused, not ignored, where the command already shows that
+// no tab can open.
+func TestLaunchITermTabRefusesRunsWithoutATab(t *testing.T) {
+	isTerminal := launchIsTerminal
+	t.Cleanup(func() { launchIsTerminal = isTerminal })
+	launchCLIFixture(t, "collab")
+	for _, tt := range []struct {
+		args       []string
+		tmux, want string
+		terminal   bool
+	}{
+		{args: []string{"--dry-run"}, want: "--iterm-tab does not take --dry-run, --plan, --prepare"},
+		{args: []string{"--prepare", "--plan", "intent.json", "--json"}, want: "--iterm-tab does not take --dry-run, --plan, --prepare"},
+		{args: []string{"--launcher", "ghostty", "--json"}, want: "--iterm-tab works only with the tmux launcher, not --launcher ghostty"},
+		{args: []string{"--launcher", " ", "--json"}, want: "--launcher must not be blank"},
+		{args: []string{"--json"}, tmux: "/tmp/tmux-501/default,1,0", want: "--iterm-tab does not run inside tmux"},
+		{terminal: true, want: "--iterm-tab does not run in a terminal for a person"},
+	} {
+		t.Setenv("TMUX", tt.tmux)
+		launchIsTerminal = func() bool { return tt.terminal }
+		err := runLaunch(append([]string{"--iterm-tab"}, tt.args...))
+		if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), tt.want) {
+			t.Fatalf("%v: error = %v, want %q", tt.args, err, tt.want)
+		}
+	}
+}
+
 func snapshotLaunchTree(t *testing.T, root string) map[string]string {
 	t.Helper()
 	contents := make(map[string]string)
