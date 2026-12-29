@@ -112,7 +112,13 @@ control: any writer on it can post to the mailbox. The agent executed by
 
 Host mode speaks ACP version 1 to the spawned agent (use `--protocol
 agy-stream` for `agy` stream-json mode) and reloads `turn_timeout`
-(default `30m`) from `<root>/agents/<me>/extensions/acp-host/settings.json`
-before each turn. The agent starts in the launch directory by default;
-`--cwd` selects its working directory, and `--check` runs the handshake
-only, prints the result as JSON, and exits 0 or 6.
+(default `30m`) and `permission_policy` (`"deny"`, the default, or
+`"allow_once"`) from `<root>/agents/<me>/extensions/acp-host/settings.json`
+before each turn. `permission_policy` is strictly local, operator-owned
+state (never set by committed repo declarations): when set to
+`"allow_once"` and no interactive Buzz dialog answers, the host selects
+the agent's first `allow_once` option (never `allow_always`) and logs an
+audit line; an invalid `settings.json` resets `permission_policy` to
+`"deny"`. The agent starts in the launch directory by default; `--cwd`
+selects its working directory, and `--check` runs the handshake only,
+prints the result as JSON, and exits 0 or 6.

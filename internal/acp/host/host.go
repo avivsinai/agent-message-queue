@@ -47,6 +47,11 @@ const (
 	cancelGrace        = 30 * time.Second
 	// bodyLimit leaves room for the reply header under the message size cap.
 	bodyLimit = format.MaxMessageSize - 64*1024
+
+	// Local operator-owned permission policies for settings.json.
+	// Committed repo config can never set these.
+	permissionPolicyDeny      = "deny"
+	permissionPolicyAllowOnce = "allow_once"
 )
 
 // AutonomyNotice is the one sentence the startup line and the README carry.
@@ -101,8 +106,9 @@ type Host struct {
 	// is logged once.
 	unreadable map[string]bool
 
-	mu   sync.Mutex
-	turn *turnCollect
+	mu         sync.Mutex
+	turn       *turnCollect
+	permPolicy string
 
 	// generation names the opened ACP session on the bridge seam; handled
 	// holds the bridge requests already decided. Both belong to the loop.
@@ -172,7 +178,7 @@ func Open(cfg Config) (*Host, error) {
 		release()
 		return nil, err
 	}
-	return &Host{cfg: cfg, identity: identity, release: release, timeout: defaultTurnTimeout, unreadable: map[string]bool{}, label: "ACP session", notice: AutonomyNotice,
+	return &Host{cfg: cfg, identity: identity, release: release, timeout: defaultTurnTimeout, permPolicy: permissionPolicyDeny, unreadable: map[string]bool{}, label: "ACP session", notice: AutonomyNotice,
 		refusedNote: "The host rejected %d tool call(s) the agent asked to run."}, nil
 }
 
@@ -477,6 +483,13 @@ func (h *Host) onRequest(method string, params json.RawMessage) func() (any, *rp
 		chosen, ok, gone := h.askOwner(turn, req)
 		if gone {
 			return cancelled, nil
+		}
+		if !ok && h.permissionPolicy() == permissionPolicyAllowOnce {
+			if allowIdx := first("allow_once"); allowIdx >= 0 {
+				_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: %s auto-approved tool call %s under local permission_policy=%s (option %s)\n",
+					h.cfg.Me, permissionToolCallSummary(req.ToolCall), permissionPolicyAllowOnce, req.Options[allowIdx].OptionID)
+				return selected(allowIdx), nil
+			}
 		}
 		if !ok {
 			chosen = policy
@@ -1038,36 +1051,90 @@ func (h *Host) deadLetter(root *fsq.DeliveryRoot, name string, parseErr error) {
 	_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: %s does not parse (%v); moved to the DLQ\n", name, parseErr)
 }
 
-// reloadSettings re-reads turn_timeout from the host's settings.json at the
-// start of each turn. A missing file means the default; a refused edit keeps
-// the last good value.
+func (h *Host) permissionPolicy() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.permPolicy == "" {
+		return permissionPolicyDeny
+	}
+	return h.permPolicy
+}
+
+func (h *Host) setPermissionPolicy(policy string) {
+	h.mu.Lock()
+	h.permPolicy = policy
+	h.mu.Unlock()
+}
+
+func permissionToolCallSummary(raw json.RawMessage) string {
+	var tc struct {
+		ID    string `json:"toolCallId"`
+		Title string `json:"title"`
+	}
+	if json.Unmarshal(raw, &tc) != nil {
+		return "unknown"
+	}
+	switch {
+	case tc.ID != "" && tc.Title != "":
+		return fmt.Sprintf("%s (%q)", tc.ID, tc.Title)
+	case tc.Title != "":
+		return fmt.Sprintf("%q", tc.Title)
+	case tc.ID != "":
+		return tc.ID
+	default:
+		return "unknown"
+	}
+}
+
+// reloadSettings re-reads turn_timeout and permission_policy from the host's
+// local settings.json at the start of each turn. A missing file resets both
+// to their defaults. An invalid file keeps the last good turn_timeout, but
+// ALWAYS resets permission_policy fail-closed to deny so a corrupted or
+// unknown edit can never retain a wider grant.
 func (h *Host) reloadSettings(root *fsq.DeliveryRoot) {
 	data, err := root.ReadFile(filepath.Join(fsq.AgentBase("", h.cfg.Me), "extensions", extensionLayer, "settings.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		h.timeout = defaultTurnTimeout
+		h.setPermissionPolicy(permissionPolicyDeny)
+		return
+	}
+	if err != nil {
+		h.setPermissionPolicy(permissionPolicyDeny)
+		_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: settings.json refused (%v); turn_timeout stays %s, permission_policy reset to %s\n", err, h.timeout, permissionPolicyDeny)
 		return
 	}
 	var settings struct {
-		TurnTimeout string `json:"turn_timeout"`
+		TurnTimeout      string `json:"turn_timeout"`
+		PermissionPolicy string `json:"permission_policy"`
 	}
-	if err == nil {
-		err = json.Unmarshal(data, &settings)
+	if err := json.Unmarshal(data, &settings); err != nil {
+		h.setPermissionPolicy(permissionPolicyDeny)
+		_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: settings.json refused (%v); turn_timeout stays %s, permission_policy reset to %s\n", err, h.timeout, permissionPolicyDeny)
+		return
 	}
-	if err == nil && settings.TurnTimeout == "" {
+	switch settings.PermissionPolicy {
+	case "", permissionPolicyDeny:
+		h.setPermissionPolicy(permissionPolicyDeny)
+	case permissionPolicyAllowOnce:
+		h.setPermissionPolicy(permissionPolicyAllowOnce)
+	default:
+		h.setPermissionPolicy(permissionPolicyDeny)
+		_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: settings.json permission_policy %q refused (want %q or %q); reset to %s\n",
+			settings.PermissionPolicy, permissionPolicyDeny, permissionPolicyAllowOnce, permissionPolicyDeny)
+	}
+	if strings.TrimSpace(settings.TurnTimeout) == "" {
 		h.timeout = defaultTurnTimeout
 		return
 	}
-	if err == nil {
-		var d time.Duration
-		if d, err = time.ParseDuration(settings.TurnTimeout); err == nil && d <= 0 {
-			err = errors.New("turn_timeout must be positive")
-		}
-		if err == nil {
-			h.timeout = d
-			return
-		}
+	d, err := time.ParseDuration(settings.TurnTimeout)
+	if err == nil && d <= 0 {
+		err = errors.New("turn_timeout must be positive")
 	}
-	_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: settings.json refused (%v); turn_timeout stays %s\n", err, h.timeout)
+	if err != nil {
+		_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: settings.json refused (%v); turn_timeout stays %s\n", err, h.timeout)
+		return
+	}
+	h.timeout = d
 }
 
 func (h *Host) setPresence(root *fsq.DeliveryRoot, status string) {
