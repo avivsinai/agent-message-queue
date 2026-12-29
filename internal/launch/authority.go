@@ -18,7 +18,7 @@ func AuthorityLines(config ProjectAgentConfig) []string {
 	if len(args) > 0 {
 		args = args[1:]
 	}
-	lines := authorityWrapperLines(config.Handle, config.Wrapper, provider == ACPProvider)
+	lines := authorityWrapperLines(config.Handle, config.Wrapper, IsACPHostProvider(provider))
 	lines = append(lines, authorityProviderLines(config.Handle, provider, args, "")...)
 	lines = append(lines, authorityInputLines(config.Handle, provider, config.InitialInput, config.ResumeInput)...)
 	return lines
@@ -58,10 +58,10 @@ func PlanAuthorityLines(plan Plan) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("authority for %s: %w", agent.Handle, err)
 		}
-		if agent.Provider != ACPProvider && resolved == "" {
+		if !IsACPHostProvider(agent.Provider) && resolved == "" {
 			return nil, fmt.Errorf("authority for %s: unknown provider %q", agent.Handle, agent.Provider)
 		}
-		lines = append(lines, authorityWrapperLines(agent.Handle, agent.Wrapper, agent.Provider == ACPProvider)...)
+		lines = append(lines, authorityWrapperLines(agent.Handle, agent.Wrapper, IsACPHostProvider(agent.Provider))...)
 		lines = append(lines, authorityProviderLines(agent.Handle, agent.Provider, authorityFinalArgs(agent), agent.ApprovalReviewer)...)
 		if err := ValidateInputSource(plannedInputSource(&agent)); err != nil {
 			lines = append(lines, fmt.Sprintf("%s: input source is unknown; review the launch plan", agent.Handle))
@@ -218,7 +218,7 @@ func authorityProviderLines(handle, provider string, args []string, reviewer str
 func authorityInputLines(handle, provider string, initial, resume *InitialInputRequest) []string {
 	names := map[string]string{
 		ClaudeProvider: "Claude Code", CodexProvider: "Codex", AgyProvider: "agy",
-		CursorProvider: "Cursor", GrokProvider: "Grok", PiProvider: "Pi", ACPProvider: "ACP",
+		CursorProvider: "Cursor", GrokProvider: "Grok", PiProvider: "Pi", ACPProvider: "ACP", OpenCodeProvider: "OpenCode",
 	}
 	name := names[provider]
 	if name == "" {

@@ -252,7 +252,7 @@ Usage:
   amq setup [options]
 
 Configure this project after previewing every change.
-Detects Claude, Codex, Cursor, Grok, agy, and pi through their adapter capability probes.
+Detects Claude, Codex, Cursor, Grok, agy, pi, and OpenCode through their adapter capability probes.
 Launcher detection is probe-only; setup never calls a launcher backend.
 When --root names a session root whose parent is .agent-mail or is named by an .amqrc ancestor, setup provisions it without appending the default session again.
 
@@ -966,7 +966,7 @@ Options:
 
 ```text
 $ amq dispatch --help
-amq dispatch - Manage assignments in one local queue. The current project supplies Beads and GitHub evidence. Optional .amqrc dispatch.wip_limit.{per_seat,board} caps are enforced on assign, move, and next (override on assign/move with --force-wip).
+amq dispatch - Manage assignments in one local queue. The current project supplies Beads and GitHub evidence.
 
 Subcommands:
   next    Claim the next ready fleet item for an idle seat
@@ -2487,7 +2487,7 @@ Usage:
 
 Claim a ready, unassigned Beads item labeled fleet. The project .amqrc must name dispatch.lead.
 Items are ordered by priority, then oldest. Exit 3 means no claimable item.
-Open todos, review requests in the default thread open window, and an optional dispatch.wip_limit.board cap block a new claim.
+Open todos and review requests in the default thread open window block a new claim.
 
 Options:
   -json
@@ -2515,8 +2515,6 @@ Options:
         Brief text, @file, or - for stdin
   -follow-up duration
         Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time
-  -force-wip
-        Bypass configured dispatch.wip_limit checks
   -json
         Emit JSON output
   -me string
@@ -2554,8 +2552,6 @@ Options:
         Opener message ID of the assignment to change
   -follow-up duration
         Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time
-  -force-wip
-        Bypass configured dispatch.wip_limit checks
   -json
         Emit JSON output
   -me string

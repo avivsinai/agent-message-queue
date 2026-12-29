@@ -160,7 +160,7 @@ must belong to you and allow writes only by you. Keys are basenames made
 of letters, digits, dots, underscores, plus signs or hyphens, without a
 leading hyphen. Matching ignores case and one trailing `.exe`. Built-in
 names and `amq-acp` are reserved. Values are `claude`, `codex`, `cursor`,
-`grok`, `pi`, or `agy`. Invalid or duplicate declarations stop the launch.
+`grok`, `pi`, `agy`, or `opencode`. Invalid or duplicate declarations stop the launch.
 
 Unmanaged `coop exec` reads the file only for a basename you can declare.
 Changes take effect at the next launch. A match prints
