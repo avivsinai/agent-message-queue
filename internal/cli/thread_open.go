@@ -361,13 +361,6 @@ func threadOpenScanRoot(root string) thread.ScanRoot {
 	return thread.ScanRoot{Session: session, Root: root}
 }
 
-// openObligationIDs are the ids of the openers that `thread open --max-age 0`
-// lists as open under root, and of every message whose refs name one: a
-// reply that acknowledges an opener decides its state. A message whose header
-// does not parse is included too: its obligation is unknown and it belongs to
-// dead-letter handling. closers maps the id of each message on the path that
-// closed an obligation under root (the closing message and its direct
-// parents up to the opener) to the ids of those openers.
 // historyIDs returns all storage names by which a message participates in
 // history retention. Bridged messages retain their header ID but use a
 // transfer-derived occurrence filename and receipt name.
@@ -389,7 +382,17 @@ func historyID(path string, ids map[string]string) string {
 	return fsq.HistoryID(filepath.Base(path))
 }
 
-// openObligationIDs protects storage occurrences as well as header IDs.
+// openObligationIDs are the ids of the openers that `thread open --max-age 0`
+// lists as open under root, and of every message whose refs name one: a
+// reply that acknowledges an opener decides its state. As in amq owner list,
+// a missing earlier message counts as settled, so an open request whose
+// earlier message was removed is open too, and the message that closed a
+// request still closes it. A message whose header does not parse is included
+// too: its obligation is unknown and it belongs to dead-letter handling.
+// closers maps the id of each message on the path that closed an obligation
+// under root (the closing message and its direct parents up to the opener) to
+// the ids of those openers. The ids hold storage occurrences as well as
+// header IDs.
 func openObligationIDs(root string) (scan thread.ScanResult, ids map[string]bool, closers map[string][]string, err error) {
 	ids, closers = map[string]bool{}, map[string][]string{}
 	scan, err = thread.CollectAll([]thread.ScanRoot{threadOpenScanRoot(root)}, time.Time{}, nil, func(path string, _ error) error {
@@ -399,9 +402,6 @@ func openObligationIDs(root string) (scan thread.ScanResult, ids map[string]bool
 	if err != nil {
 		return thread.ScanResult{}, nil, nil, err
 	}
-	// As in amq owner list, a missing earlier message counts as settled: a
-	// request whose earlier message was removed is still open, and the message
-	// that closed it still closes it.
 	held := map[string]bool{}
 	for _, e := range scan.Entries {
 		held[e.ID] = true

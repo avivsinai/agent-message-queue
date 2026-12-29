@@ -710,7 +710,8 @@ messages labeled 'pinned', 'standing-order' or 'standing-order-withdrawn',
 their receipts and referrers, all messages on work/* threads and their receipts,
 extension data,
 every copy of a message that 'amq thread open --max-age 0'
-lists as open, with the replies that ref it, the messages that closed an
+lists as open, or of an open request whose earlier message was removed,
+with the replies that ref it, the messages that closed an
 obligation whose opener keeps a copy, and a remote file that
 unread mail or such a message names as
 [image: <path>] are never removed, and nothing is removed unless you run
