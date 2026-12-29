@@ -258,6 +258,7 @@ type PrepareObservation struct {
 type PrepareResult struct {
 	Outcome             string
 	Reason              string
+	Evidence            string
 	SubjectSchema       int
 	SubjectDigest       string
 	PlanDigest          string
@@ -669,6 +670,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		result.Outcome, result.Reason = PrepareOutcomeActionRequired, result.RequiredActions[0].ReasonCode
 	case !detect.Available:
 		result.Outcome, result.Reason = PrepareOutcomeUnsupported, "launcher_not_available"
+		result.Evidence = backendName + ": " + launcherDetectionReason(detect)
 	case bindingObservation.Present && (bindingObservation.Inspection == string(InspectUnknown) || bindingObservation.Inspection == "backend_unavailable"):
 		result.Outcome, result.Reason = PrepareOutcomeActionRequired, "binding_inspection_unavailable"
 	default:

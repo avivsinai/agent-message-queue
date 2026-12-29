@@ -449,7 +449,7 @@ func prepareTeamNewPreview(ctx context.Context, plan teamCreatePlan, repository 
 		return teamNewPreview{}, errors.New("launch preview does not match the team plan")
 	}
 	if prepared.Outcome == launchapi.PrepareOutcomeUnsupported {
-		return teamNewPreview{}, exitcode.ActionRequiredError("launch preparation refused: %s", prepared.Reason)
+		return teamNewPreview{}, exitcode.ActionRequiredError("launch preparation refused: %s", prepareRefusalReason(prepared))
 	}
 	if prepared.Outcome != launchapi.PrepareOutcomeReady && prepared.Outcome != launchapi.PrepareOutcomeActionRequired ||
 		prepared.Preview.Target != prepareRequest.Target || prepared.Preview.Backend != plan.Launcher ||
@@ -476,6 +476,13 @@ func prepareTeamNewPreview(ctx context.Context, plan teamCreatePlan, repository 
 			return action.Kind == launchapi.RequiredActionTrustConfirmation
 		})}
 	return preview, nil
+}
+
+func prepareRefusalReason(prepared launchapi.PrepareResultV1) string {
+	if prepared.Evidence == "" {
+		return prepared.Reason
+	}
+	return prepared.Reason + ": " + prepared.Evidence
 }
 
 func teamReplacesLine(ended string) string {

@@ -386,6 +386,7 @@ type PrepareResultV1 struct {
 	SubjectSchema   int                        `json:"subject_schema"`
 	Outcome         string                     `json:"outcome"`
 	Reason          string                     `json:"reason,omitempty"`
+	Evidence        string                     `json:"evidence,omitempty"`
 	SubjectDigest   string                     `json:"subject_digest"`
 	PlanDigest      string                     `json:"plan_digest"`
 	TrustDigest     string                     `json:"trust_digest"`
