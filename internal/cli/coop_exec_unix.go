@@ -1124,9 +1124,10 @@ func (c *coopExecRun) execAgent() error {
 		}
 		// A Codex approval marker ends when the Codex process that asked
 		// exits, and a Codex daemon outlives the seat's terminal. A launch of
-		// another harness removes it. A Codex launch keeps it, because a
-		// resume can show the same prompt again.
-		if !codex {
+		// another known harness removes it. A Codex launch, also through a
+		// user alias, keeps it, because a resume can show the same prompt
+		// again, and so does a program AMQ does not know, which may run Codex.
+		if name := c.invocation.Harness; name != harness.Codex && name != harness.Other {
 			if err := removeHarnessDialogMarker(c.root, c.agentHandle, harness.Codex, "PermissionRequest"); err != nil {
 				return cleanupAfterError(fmt.Errorf("remove the Codex approval hold: %w", err))
 			}

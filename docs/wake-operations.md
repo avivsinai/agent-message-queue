@@ -988,8 +988,12 @@ and enabled, the guard is off and the seat gets the plain doorbell.
   Cursor hook too. A seat on the Codex daemon has the daemon as its host, so its marker
   ends when the daemon exits. A launch of another harness that owns the
   seat's wake, through `amq coop exec` or `amq launch`, removes a Codex
-  approval marker. A Codex launch keeps it, because a resume can show the
-  same prompt again. To
+  approval marker. An approval that the daemon opens after that launch
+  holds the doorbell until the daemon exits, the same Codex session has its
+  next event, or a hand release. A Codex launch, also under a name from
+  `~/.amq/harnesses.json`, keeps the marker, because a resume can show the
+  same prompt again. So does a launch of a program that AMQ does not know,
+  which may run Codex. To
   release it sooner, run `amq wake dialog close </dev/null` with the seat's
   `AM_ROOT` and `AM_ME`.
   A doorbell due mid-turn after an approval waits for the turn's end.

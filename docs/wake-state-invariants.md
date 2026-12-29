@@ -259,7 +259,7 @@ writers:
 - `amq coop exec`, which writes a `Startup` marker before it starts the
   harness (also the `claude-native` one), removes a `Startup` marker an
   earlier launch left, on a plain agy launch removes an agy marker, and on a
-  launch of any harness but Codex removes a Codex approval marker;
+  launch of another known harness removes a Codex approval marker;
 - the agy relay of `amq coop exec agy`, from agy's OSC 7501 status;
 - the AMQ pi extension.
 

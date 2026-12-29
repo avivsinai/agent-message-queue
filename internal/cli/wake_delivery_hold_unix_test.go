@@ -138,7 +138,7 @@ func TestCodexApprovalHoldNamesItsRelease(t *testing.T) {
 			m := wakeDialogMarker{Schema: 1, Harness: "codex", Event: "PermissionRequest", Tool: "Bash", Host: tc.host}
 			now := time.Now()
 			h := describeDeliveryHold(m, wakeDialogOpen, now, now, "/queue", "worker")
-			if !strings.HasPrefix(h.Release, tc.want) || !strings.HasSuffix(h.Release, " To release it by hand: amq wake dialog --root /queue --me worker close </dev/null") {
+			if !strings.HasPrefix(h.Release, tc.want) || !strings.HasSuffix(h.Release, " To release it by hand, in a terminal with no AMQ session: amq wake dialog --root /queue --me worker close </dev/null") {
 				t.Fatalf("release = %q", h.Release)
 			}
 		})

@@ -349,8 +349,8 @@ func TestCodexApprovalMarkerEndsWithItsCodexProcess(t *testing.T) {
 
 // Review finding on #3081: a Codex approval keeps its marker while its host
 // runs, and a Codex daemon outlives the seat's terminal. A launch of another
-// harness in the seat removes the approval marker. A Codex launch keeps it,
-// because a resume can show the same prompt again.
+// known harness in the seat removes the approval marker. A Codex launch
+// keeps it, because a resume can show the same prompt again.
 func TestLaunchOfAnotherHarnessRemovesACodexApproval(t *testing.T) {
 	h, _, _, marker := newCodexTrustDialogHarness(t)
 	t.Setenv(envRoot, h.root)
@@ -361,12 +361,29 @@ func TestLaunchOfAnotherHarnessRemovesACodexApproval(t *testing.T) {
 	t.Cleanup(func() { coopExecProcess = oldExec })
 	for _, tc := range []struct {
 		name, binary string
-		kept         bool
+		// alias declares the binary's name as a build of Codex in
+		// ~/.amq/harnesses.json.
+		alias, kept bool
 	}{
-		{"a Claude Code launch removes it", fakeVersionBinaryForTest(t, "claude", "2.1.0 (Claude Code)"), false},
-		{"a Codex launch keeps it", fakeCodexForTest(t, t.TempDir(), "0.178.0", emptyCodexHooksForTest(), `{"id":3,"result":{"requirements":null}}`, ""), true},
+		{"a Claude Code launch removes it", fakeVersionBinaryForTest(t, "claude", "2.1.0 (Claude Code)"), false, false},
+		{"a Codex launch keeps it", fakeCodexForTest(t, t.TempDir(), "0.178.0", emptyCodexHooksForTest(), `{"id":3,"result":{"requirements":null}}`, ""), false, true},
+		// Review finding on #3081: the launch decides by the harness that AMQ
+		// resolves, so a Codex under a declared name keeps the marker, and so
+		// does a program that AMQ does not know, which may run Codex.
+		{"a Codex launch under a declared name keeps it", fakeVersionBinaryForTest(t, "work-codex", "codex-cli 0.178.0"), true, true},
+		{"a launch of a program AMQ does not know keeps it", fakeVersionBinaryForTest(t, "my-wrapper", "1.0.0"), false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.alias {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				if err := os.Mkdir(filepath.Join(home, ".amq"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(home, ".amq", "harnesses.json"), []byte(`{"aliases":{"work-codex":"codex"}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			_ = os.Remove(marker)
 			runCloseTestHook(t, []string{"--harness", "codex", "open"}, closeTestApproval)
 			raw, err := os.ReadFile(marker)
@@ -381,8 +398,14 @@ func TestLaunchOfAnotherHarnessRemovesACodexApproval(t *testing.T) {
 			c := &coopExecRun{
 				rootFlag: &root, sessionFlag: &session,
 				root: h.root, agentHandle: "codex", binaryPath: tc.binary, cmdName: tc.binary,
-				baseEnv: os.Environ(), wakeOwned: true,
+				baseEnv: os.Environ(), wakeOwned: true, invocation: harness.ResolveInvocation(tc.binary, nil),
 				cleanupWakeHelper: func(bool) error { return nil },
+			}
+			if _, _, err := captureEnvOutput(t, c.classifyHarness); err != nil {
+				t.Fatal(err)
+			}
+			if tc.alias && c.invocation.Harness != harness.Codex {
+				t.Fatalf("the declared name resolves to %q, want codex", c.invocation.Harness)
 			}
 			if _, _, err := captureEnvOutput(t, c.execAgent); err == nil || !strings.Contains(err.Error(), "exec returned without replacing process") {
 				t.Fatalf("launch error = %v, want the fake exec boundary", err)

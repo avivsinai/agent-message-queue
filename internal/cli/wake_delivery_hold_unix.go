@@ -452,7 +452,7 @@ func describeDeliveryHold(m wakeDialogMarker, state wakeDialogState, since, now 
 		h.Release += " For this harness the wake also releases the marker after ten minutes."
 	}
 	if h.Harness == harness.Codex && m.Event == "PermissionRequest" {
-		h.Release += " To release it by hand: " + newWakeRemedy("amq", "wake", "dialog", "--root", root, "--me", handle, "close").String() + " </dev/null"
+		h.Release += " To release it by hand, in a terminal with no AMQ session: " + newWakeRemedy("amq", "wake", "dialog", "--root", root, "--me", handle, "close").String() + " </dev/null"
 	}
 	if h.Kind == "unknown" {
 		h.Source = "unknown"
