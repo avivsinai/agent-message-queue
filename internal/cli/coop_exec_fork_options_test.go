@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,12 +40,12 @@ func fakeForkCodexForTest(t *testing.T, config, launchDir string) string {
 	return bin
 }
 
-// checkForkLaunch runs amq coop exec --no-wake with codex fork <id> and
+// forkLaunchForTest runs amq coop exec --no-wake with codex fork <id> and
 // options, up to the exec, with the dialog guard on and only the launch
 // directory trusted. It then runs the startup check on the arguments coop
-// exec would run. A pinned fork gets the current-mode pin and no resume
-// directory hold; any other fork keeps its arguments and that hold.
-func checkForkLaunch(t *testing.T, options func(otherDir string) []string, pinned bool) {
+// exec would run. It returns the fork arguments, the command coop exec
+// would run, and the kind of the Startup hold, "" for none.
+func forkLaunchForTest(t *testing.T, options func(otherDir string) []string) (args []string, command, hold string) {
 	t.Helper()
 	setCodexTerminalForTest(t, "xterm-256color")
 	master, terminal, err := pty.Open()
@@ -68,43 +69,77 @@ func checkForkLaunch(t *testing.T, options func(otherDir string) []string, pinne
 		argv = args
 		return sentinel
 	}
-	args := append([]string{"fork", forkTestThread}, options(t.TempDir())...)
+	args = append([]string{"fork", forkTestThread}, options(t.TempDir())...)
 	if err := runCoopExec(append([]string{"--root", h.root, "--me", "codex", "--no-wake", "--named=false", bin, "--"}, args...)); !errors.Is(err, sentinel) || len(argv) == 0 {
 		t.Fatalf("coop exec error = %v, argv %q; want the exec sentinel", err, argv)
-	}
-	command := strings.Join(argv, " ")
-	if strings.Contains(command, ` -c tui.resume_cwd="current" `) != pinned || !strings.HasSuffix(command, " "+strings.Join(args, " ")) {
-		t.Fatalf("command = %q; want the pin %v and the fork arguments as given", command, pinned)
 	}
 	if err := syncStartupDialogMarker(h.root, "codex", bin, argv[1:], false); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(marker)
+	if os.IsNotExist(err) {
+		return args, strings.Join(argv, " "), ""
+	}
 	var got wakeDialogMarker
 	if err == nil {
 		err = json.Unmarshal(raw, &got)
 	}
-	if held := err == nil && got.Kind == wakeStartupKindResumeDir; held == pinned || err != nil && !os.IsNotExist(err) {
-		t.Fatalf("Startup marker %q, %v; want a resume directory hold %v", raw, err, !pinned)
+	if err != nil {
+		t.Fatalf("Startup marker %q: %v", raw, err)
+	}
+	return args, strings.Join(argv, " "), got.Kind
+}
+
+// checkForkLaunch checks the launch of codex fork <id> with options. A
+// pinned fork gets the current-mode pin and no resume directory hold; any
+// other fork keeps its arguments and that hold.
+func checkForkLaunch(t *testing.T, options func(otherDir string) []string, pinned bool) {
+	t.Helper()
+	args, command, hold := forkLaunchForTest(t, options)
+	if strings.Contains(command, ` -c tui.resume_cwd="current" `) != pinned || !strings.HasSuffix(command, " "+strings.Join(args, " ")) {
+		t.Fatalf("command = %q; want the pin %v and the fork arguments as given", command, pinned)
+	}
+	if held := hold == wakeStartupKindResumeDir; held == pinned {
+		t.Fatalf("Startup hold %q; want a resume directory hold %v", hold, !pinned)
 	}
 }
 
-// A fork with an option after fork that AMQ cannot read (an attached -C or
-// -p, or an option AMQ does not know) keeps its arguments and the resume
-// directory hold, as such a resume does, also after options AMQ reads. A
-// probe does not take such an option, so it cannot say in which directory
-// Codex opens.
+// A fork with an option after fork that AMQ cannot read (an attached -p,
+// or an option AMQ does not know) keeps its arguments and the resume
+// directory hold, as such a resume does. A probe does not take such an
+// option, so it cannot say in which directory Codex opens. An attached -C
+// reads as -C DIR; TestCodexForkWithAttachedCdReadsAsCd covers it.
 func TestCodexForkWithOptionsAMQCannotReadKeepsTheHold(t *testing.T) {
 	for name, options := range map[string]func(string) []string{
-		"attached -C to another directory":    func(u string) []string { return []string{"-C" + u} },
-		"attached -p":                         func(string) []string { return []string{"-pwork"} },
-		"an option AMQ does not know":         func(string) []string { return []string{"--worktree"} },
-		"a value option, then an attached -C": func(u string) []string { return []string{"-m", "x", "-C" + u} },
-		// Review finding on #3082: -i reads its files, so an attached -C
-		// after them still keeps the hold.
-		"-i with a file, then an attached -C": func(u string) []string { return []string{"-i", "a.png", "-C" + u} },
+		"attached -p":                 func(string) []string { return []string{"-pwork"} },
+		"an option AMQ does not know": func(string) []string { return []string{"--worktree"} },
 	} {
 		t.Run(name, func(t *testing.T) { checkForkLaunch(t, options, false) })
+	}
+}
+
+// Review finding on #3080: Codex reads an attached -CDIR as -C DIR, so a
+// fork with one opens in DIR with the resume mode current and asks no
+// directory question. The fork gets the decision of -C DIR, also after
+// options AMQ reads: the same hold, its arguments as given and no pin.
+func TestCodexForkWithAttachedCdReadsAsCd(t *testing.T) {
+	_, _, spaced := forkLaunchForTest(t, func(u string) []string { return []string{"-C", u} })
+	if spaced == "" || spaced == wakeStartupKindResumeDir {
+		t.Fatalf("-C DIR hold %q; want the hold of a directory that is not trusted", spaced)
+	}
+	for name, before := range map[string][]string{
+		"attached -C to another directory":    nil,
+		"a value option, then an attached -C": {"-m", "x"},
+		// Review finding on #3082: -i reads its files, so an attached -C
+		// after them is still read as -C.
+		"-i with a file, then an attached -C": {"-i", "a.png"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args, command, hold := forkLaunchForTest(t, func(u string) []string { return append(slices.Clone(before), "-C"+u) })
+			if hold != spaced || strings.Contains(command, "tui.resume_cwd") || !strings.HasSuffix(command, " "+strings.Join(args, " ")) {
+				t.Fatalf("hold %q, command %q; want the hold of -C DIR (%q), the fork arguments as given and no pin", hold, command, spaced)
+			}
+		})
 	}
 }
 

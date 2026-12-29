@@ -95,8 +95,10 @@ func probeCodexStartup(binaryPath string, args []string, wd, dir string, recorde
 // a probe for a seat started as binaryPath with args in wd. A relative
 // binary path resolves against wd, as the seat's exec resolves it. ok is
 // false for a seat a probe cannot ask: an unknown backend, options a probe
-// app-server does not take, or resume options AMQ cannot read (an attached
-// -C, -p or -i may change what the seat opens), on either backend.
+// app-server does not take, or resume or fork options a probe cannot take
+// (an attached -C, -p or -i may change what the seat opens), on either
+// backend. For the resume mode, codexArgsHaveCd reads an attached -C
+// before any probe.
 func planCodexStartupProbe(ctx context.Context, binaryPath string, args []string, wd, dir string, recorded bool) (codexStartupPlan, bool) {
 	if codexForkOptionsUnread(args) {
 		return codexStartupPlan{}, false
