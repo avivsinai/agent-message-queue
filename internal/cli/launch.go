@@ -378,6 +378,34 @@ func printAuthorityBlock(lines []string) error {
 	return nil
 }
 
+// launchPlace says where a launch opened its new layout. Seats that joined
+// a layout that was already open open in that layout, so they get no place.
+// The words follow what each backend opens: Rex opens a tab, tmux a tmux
+// window, and cmux a workspace that does not take the focus.
+func launchPlace(result launch.ReconcileResult) string {
+	if result.Outcome != launch.OutcomeCreated || result.Joined {
+		return ""
+	}
+	switch result.Placement.Effective.Target {
+	case launch.PlacementTargetNewWindow:
+		switch result.Backend {
+		case launch.LauncherRex:
+			return " in a new tab"
+		case launch.LauncherTMux:
+			return " in a new tmux window"
+		}
+		return " in a new window"
+	case launch.PlacementTargetCurrentWindow:
+		if result.Backend == launch.LauncherCMux {
+			return " in a new cmux workspace"
+		}
+		return " in the current window"
+	case launch.PlacementTargetSession:
+		return " in a new " + result.Backend + " session"
+	}
+	return ""
+}
+
 func projectPlacement(cfg launch.ProjectConfig) *launch.Placement {
 	// An empty target lets ResolvePlacement fill the backend's legacy default
 	// (Ghostty new_window, tmux session, cmux current). A declared
@@ -457,7 +485,7 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult, phoneLin
 		}
 	}
 	if result.Backend != "" {
-		if err := writeStdout("Session %s: %s via %s\n", result.Session, result.Outcome, result.Backend); err != nil {
+		if err := writeStdout("Session %s: %s via %s%s\n", result.Session, result.Outcome, result.Backend, launchPlace(result)); err != nil {
 			return err
 		}
 		if result.Placement.ReasonCode == launch.PlacementFallbackReason {
