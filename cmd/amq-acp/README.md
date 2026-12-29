@@ -128,7 +128,7 @@ its own inbox).
   `["opencode", "acp"]`. A configured command must include `acp` after the
   executable; AMQ refuses a missing subcommand and never rewrites the user's argv.
 - **Wrapper preservation**: when OpenCode runs behind a host wrapper
-  (for example `["fury-opencode", "acp"]` or `["fury-agent", "opencode", "acp"]`),
+  (for example `["opencode-wrapper", "acp"]` or `["agent-wrapper", "opencode", "acp"]`),
   configure the wrapper argv prefix directly in `command`. Launch preserves it
   byte-for-byte without requiring standalone `opencode` on `PATH`.
 - **Pre-trust boundary**: launch validates both executables against the project

@@ -61,7 +61,22 @@ func TestSetupOpenCodeWritesFreshACPPresetAndValidatesWrapperFleet(t *testing.T)
 		t.Fatalf("opencode agent = %#v; want adapter=opencode command=[opencode acp] resume_policy=fresh", got)
 	}
 
-	// Fleet declaration using a host wrapper prefix (e.g. fury-agent opencode acp) validates cleanly.
+	// A second setup validates the saved command without its executable.
+	rerunOut, err := captureStdout(t, func() error {
+		return runSetup([]string{"-y", "--launcher-preference", "commands", "--json"})
+	})
+	if err != nil {
+		t.Fatalf("second runSetup opencode: %v", err)
+	}
+	var rerun setupResult
+	if err := json.Unmarshal([]byte(rerunOut), &rerun); err != nil {
+		t.Fatalf("unmarshal second setup result: %v\n%s", err, rerunOut)
+	}
+	if len(rerun.Preview.Agents) != 1 || !slices.Equal(rerun.Preview.Agents[0].Command, got.Command) {
+		t.Fatalf("second setup agents = %#v; want unchanged command %q", rerun.Preview.Agents, got.Command)
+	}
+
+	// Fleet declaration includes a second seat behind a host wrapper.
 	fleetFile := filepath.Join(t.TempDir(), "fleet.json")
 	fleetJSON := `{
   "schema": 1,
@@ -70,7 +85,13 @@ func TestSetupOpenCodeWritesFreshACPPresetAndValidatesWrapperFleet(t *testing.T)
     {
       "handle": "coder1",
       "adapter": "opencode",
-      "command": ["fury-agent", "opencode", "acp"],
+      "command": ["opencode", "acp"],
+      "resume_policy": "fresh"
+    },
+    {
+      "handle": "coder2",
+      "adapter": "opencode",
+      "command": ["opencode-wrapper", "acp"],
       "resume_policy": "fresh"
     }
   ]

@@ -128,7 +128,7 @@ func TestLaunchPlansOpenCodeSeatAsACPHostWithWakeDisabled(t *testing.T) {
 // preserve the wrapper argv prefix and agree on the invocation.
 func TestOpenCodeWrapperOnlyExecutableDetectionAndLaunchAgree(t *testing.T) {
 	bin := t.TempDir()
-	for _, name := range []string{"amq", "amq-acp", "fury-agent"} {
+	for _, name := range []string{"amq", "amq-acp", "agent-wrapper"} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -136,7 +136,7 @@ func TestOpenCodeWrapperOnlyExecutableDetectionAndLaunchAgree(t *testing.T) {
 	// Strip PATH so no standalone `opencode` binary can ever be found.
 	t.Setenv("PATH", bin)
 
-	wrapper := filepath.Join(bin, "fury-agent")
+	wrapper := filepath.Join(bin, "agent-wrapper")
 	var ran [][]string
 	adapter := NewOpenCodeAdapter(filepath.Join(bin, "amq"), wrapper, "opencode", "acp")
 	adapter.probe = openCodeCheckProbe{
@@ -181,7 +181,7 @@ func TestOpenCodeWrapperOnlyExecutableDetectionAndLaunchAgree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{filepath.Join(resolvedBin, "amq-acp"), "host", "--", filepath.Join(resolvedBin, "fury-agent"), "opencode", "acp"}
+	want := []string{filepath.Join(resolvedBin, "amq-acp"), "host", "--", filepath.Join(resolvedBin, "agent-wrapper"), "opencode", "acp"}
 	if got := result.Plan.Agents[0].Argv; !slices.Equal(got, want) {
 		t.Fatalf("planned argv = %q; want %q", got, want)
 	}
@@ -282,7 +282,7 @@ func TestOpenCodeNeverProbesProjectContainedCompanionOrWrapper(t *testing.T) {
 			}
 		}
 		req := reconcileFixture(t, Commands{})
-		containedWrapper := filepath.Join(req.ProjectRoot, "scripts", "fury-opencode")
+		containedWrapper := filepath.Join(req.ProjectRoot, "scripts", "opencode-wrapper")
 		if err := os.MkdirAll(filepath.Dir(containedWrapper), 0o700); err != nil {
 			t.Fatal(err)
 		}

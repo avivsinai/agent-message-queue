@@ -48,11 +48,18 @@ func NewOpenCodeAdapter(amqExecutable string, command ...string) *OpenCodeAdapte
 	}
 }
 
-func validateOpenCodeCommand(command []string) error {
-	if len(command) == 0 || !slices.Contains(command[1:], openCodeACPSubcommand) {
+func validateOpenCodeArgs(args []string) error {
+	if !slices.Contains(args, openCodeACPSubcommand) {
 		return fmt.Errorf("opencode command is missing the acp subcommand; command must include %q after the executable", openCodeACPSubcommand)
 	}
 	return nil
+}
+
+func validateOpenCodeCommand(command []string) error {
+	if len(command) == 0 {
+		return validateOpenCodeArgs(nil)
+	}
+	return validateOpenCodeArgs(command[1:])
 }
 
 func (adapter *OpenCodeAdapter) Name() string      { return OpenCodeProvider }
@@ -65,7 +72,7 @@ func (adapter *OpenCodeAdapter) ValidateCommittedConfig(request CommittedConfigR
 	if err := validateSeatStatusProvider(request.EnvOverlay, OpenCodeProvider); err != nil {
 		return err
 	}
-	if err := validateOpenCodeCommand(request.Args); err != nil {
+	if err := validateOpenCodeArgs(request.Args); err != nil {
 		return err
 	}
 	return validateCommittedConfig(CommittedConfigRequest{ProjectRoot: request.ProjectRoot, Cwd: request.Cwd, EnvOverlay: request.EnvOverlay}, commonCommittedEnvRules(), nil, nil)
