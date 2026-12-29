@@ -321,8 +321,9 @@ func (b Beads) item(r beadRow, byID map[string]beadRow, humans map[string]bool) 
 		}
 		it.Relations = append(it.Relations, board.Relation{Kind: board.RelationRelated, To: to, Basis: d.Type})
 		if d.Type == "blocks" {
-			if blocker, open := byID[d.DependsOnID]; open && blocker.Status != "closed" {
+			if blocker, open := byID[d.DependsOnID]; open && blocker.Status != "" && blocker.Status != "closed" {
 				blockers = append(blockers, d.DependsOnID)
+				it.Evidence = append(it.Evidence, board.Evidence{Field: "open_blocker", Value: d.DependsOnID, At: updated})
 				it.WaitsOn = append(it.WaitsOn, beadOwner(blocker.Assignee, humans))
 			}
 		}
