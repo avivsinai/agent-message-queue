@@ -1129,7 +1129,7 @@ func failExecutionArgv(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTic
 		}
 		if ticket.Mode == AdapterModeCapture && !ticket.PreSpawnAcquire {
 			_, err := compareAndSwapExecutionTicket(root, lease, ticket.Handle, ExecutionSpawnAttempted, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
-				ticket.ProviderProcess = nil
+				ticket.ProviderProcess, ticket.ExecutionLock = nil, ""
 			})
 			if err != nil {
 				return errors.Join(argvErr, err)
@@ -1948,7 +1948,7 @@ func revertExecutionWithProof(root *fsq.DeliveryRoot, lease *Lease, handle, nonc
 			return nil
 		}
 		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionSpawnAttempted, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
-			ticket.ProviderProcess = nil
+			ticket.ProviderProcess, ticket.ExecutionLock = nil, ""
 		})
 		return err
 	}

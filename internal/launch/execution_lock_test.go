@@ -193,6 +193,66 @@ func TestPendingStartWithAHeldLockRefusesASecondTeam(t *testing.T) {
 	}
 }
 
+// Review of #3117: a start that never ran kept its lock record, so a child of
+// an earlier run that held the shared lock made each later launch say that the
+// seat was still starting.
+func TestFailedStartDoesNotHoldItsSeatLock(t *testing.T) {
+	f := newExecutionFixture(t)
+	lease, err := AcquireLease(f.root, executionLockNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "claude", LaunchNonce: executionLockNonce, Mode: AdapterModeCapture, Provider: CodexProvider,
+		ProjectRoot: f.project, SessionRoot: f.session, Cwd: f.cwd,
+		ProviderExecutable: f.provider, AMQExecutable: f.amq,
+		TargetArgv: []string{f.provider}, TargetEnv: map[string]string{"LANG": "C"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(f.root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	lock := func() *ExecutionLock {
+		t.Helper()
+		held, err := AcquireExecutionLock(f.root, "claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = held.Close() })
+		return held
+	}
+	_ = lock() // a child of an earlier run keeps the shared lock
+	wrapper := lock()
+	if _, err := PrepareExecution(f.root, "claude", executionLockNonce, ExecutionEnvelope{
+		Cwd: f.cwd, AMQExecutable: f.amq, ProviderExecutable: f.provider,
+		TargetArgv: ticket.TargetArgv, Environment: []string{"LANG=C"}, ExecutionLock: wrapper,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := RevertExecution(f.root, "claude", executionLockNonce); err != nil {
+		t.Fatal(err)
+	}
+	if err := wrapper.Close(); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := LoadExecutionTicket(f.root, "claude")
+	if err != nil || failed.State != ExecutionPending || failed.Reason != "spawn_failed" {
+		t.Fatalf("ticket = %+v, %v; want pending after a failed start", failed, err)
+	}
+	result := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
+	if refuseSecondTeam(f.root, nil, []plannedAgent{{plan: AgentPlan{Handle: "claude"}}}, false, true, &result) {
+		t.Fatalf("failed start = %+v; want no refusal", result)
+	}
+}
+
 // Review of the second cut: after a reboot of the same computer, a seat whose
 // ticket recorded no process made its team refuse for ever.
 func TestRebootOfThisMachineEndsASeatWithoutARecordedProcess(t *testing.T) {
