@@ -199,13 +199,14 @@ func TestCodexFreshNamedLaunchPrintsNoResumeLine(t *testing.T) {
 }
 
 // Review finding: PR 3027 review found a lost hold. With resume options
-// AMQ cannot read (an attached -C, -p or -i), the seat's own app-server was
+// AMQ cannot read (an attached -p, or -i), the seat's own app-server was
 // asked anyway: it ignored them, read the mode as unset, and the pin
 // cleared the resume directory hold. Codex then opened in an untrusted
 // directory with no hold. Neither backend can be asked for such options.
+// An attached -C is read now; TestCodexResumeWithAttachedCdReadsAsCd
+// covers it.
 func TestCodexResumeWithOptionsAMQCannotReadKeepsTheHold(t *testing.T) {
 	for _, tc := range []struct{ name, features string }{
-		{"attached -C to an untrusted directory", codexDaemonOnFeatures},
 		{"attached -p", codexDaemonOnFeatures},
 		{"-i with the daemon feature off", codexDaemonOffFeatures},
 	} {
@@ -213,9 +214,8 @@ func TestCodexResumeWithOptionsAMQCannotReadKeepsTheHold(t *testing.T) {
 			_, config, launchDir, _ := newCodexProperModeHarness(t)
 			bin := fakeResumeCodexForTest(t, config, launchDir, tc.features)
 			option := map[string][]string{
-				"attached -C to an untrusted directory": {"-C" + t.TempDir()},
-				"attached -p":                           {"-pwork"},
-				"-i with the daemon feature off":        {"-i", "a.png"},
+				"attached -p":                    {"-pwork"},
+				"-i with the daemon feature off": {"-i", "a.png"},
 			}[tc.name]
 			args := append([]string{"resume", resumePinThread}, option...)
 			decision, final, stderr := resumeLaunchForTest(t, bin, args, launchDir)
@@ -226,6 +226,33 @@ func TestCodexResumeWithOptionsAMQCannotReadKeepsTheHold(t *testing.T) {
 				t.Fatalf("stderr = %q", stderr)
 			}
 		})
+	}
+}
+
+// Review finding on #3080: Codex reads an attached -CDIR as -C DIR, so a
+// resume with one runs in that directory with the resume mode current. A
+// resume with an attached -C to an untrusted directory gets the decision
+// of -C DIR: it keeps the hold, keeps the args and sets no pin.
+func TestCodexResumeWithAttachedCdReadsAsCd(t *testing.T) {
+	launchFor := func(attached bool) (codexLaunchDecision, []string, []string, string) {
+		t.Helper()
+		_, config, launchDir, _ := newCodexProperModeHarness(t)
+		bin := fakeResumeCodexForTest(t, config, launchDir, codexDaemonOnFeatures)
+		option := []string{"-C", t.TempDir()}
+		if attached {
+			option = []string{"-C" + option[1]}
+		}
+		args := append([]string{"resume", resumePinThread}, option...)
+		decision, final, stderr := resumeLaunchForTest(t, bin, args, launchDir)
+		return decision, args, final, stderr
+	}
+	spaced, _, _, _ := launchFor(false)
+	decision, args, final, stderr := launchFor(true)
+	if !decision.hold || decision.marker.Kind != spaced.marker.Kind || !slices.Equal(final, args) {
+		t.Fatalf("decision = %+v, args %q; want the hold of -C DIR (%s) and the args as given", decision, final, spaced.marker.Kind)
+	}
+	if !strings.Contains(stderr, "codex resume: tui.resume_cwd from the -C/--cd option is current; no pin") {
+		t.Fatalf("stderr = %q", stderr)
 	}
 }
 

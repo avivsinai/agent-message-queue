@@ -65,8 +65,9 @@ exits 0, and says why on stderr.
 
 When amq commands typed in a new seat will refuse in the folder where the seat
 works, `amq coop exec` prints one warning at launch. For Codex that folder is
-the `-C`/`--cd` folder. The check reads the pin and `AM_ROOT` from the seat's
-environment. The warning names the seat's queue, the folder's queue and the
+the `-C`/`--cd` folder, with links resolved. The check reads the pin and
+`AM_ROOT` from the seat's environment. The warning names that folder, the
+seat's queue, the folder's queue and the
 `.amqrc` that selected it when one did, and it says to pass `--root` with the
 seat's queue.
 

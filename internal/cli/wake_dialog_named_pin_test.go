@@ -224,12 +224,12 @@ func TestInstalledDialogHooksUseTheSeatPinInAFolderOfAnotherQueue(t *testing.T) 
 }
 
 // folderWarning is the line that coop exec prints at launch when amq
-// commands typed in the seat will refuse in its folder.
-func folderWarning(root, local, amqrc string) string {
+// commands typed in the seat will refuse in its folder dir.
+func folderWarning(dir, root, local, amqrc string) string {
 	if amqrc != "" {
 		amqrc = " (selected by " + amqrc + ")"
 	}
-	return "warning: amq commands typed in this folder will refuse: the seat uses " + root +
+	return "warning: amq commands typed in " + dir + " will refuse: the seat uses " + root +
 		", but the folder selects " + local + amqrc + ". Pass --root " + root + " to them, or start the seat in another folder.\n"
 }
 
@@ -254,14 +254,14 @@ func TestCoopExecWarnsWhenTheFolderSelectsAnotherQueue(t *testing.T) {
 		}
 		return stderr
 	}
-	if stderr := start(); strings.Count(stderr, "warning: ") != 1 || !strings.Contains(stderr, folderWarning(root, local, filepath.Join(folder, ".amqrc"))) {
+	if stderr := start(); strings.Count(stderr, "warning: ") != 1 || !strings.Contains(stderr, folderWarning(folder, root, local, filepath.Join(folder, ".amqrc"))) {
 		t.Fatalf("another queue: stderr = %q", stderr)
 	}
 
 	if err := os.WriteFile(filepath.Join(folder, ".amqrc"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if stderr := start(); strings.Count(stderr, "warning: ") != 1 || !strings.Contains(stderr, folderWarning(root, local, "")) {
+	if stderr := start(); strings.Count(stderr, "warning: ") != 1 || !strings.Contains(stderr, folderWarning(folder, root, local, "")) {
 		t.Fatalf(".amqrc that cannot be parsed: stderr = %q", stderr)
 	}
 
@@ -311,6 +311,15 @@ func TestCoopExecWarnsForTheFolderWhereCodexWorks(t *testing.T) {
 	}
 	prewarmExecutableForTest(t, bin)
 	repo := gitFolderWithItsOwnQueue(t, filepath.Dir(folder))
+	// link sits in the seat's own base and points into a subfolder of the
+	// folder of another queue.
+	sub, link := filepath.Join(folder, "sub"), filepath.Join(own, "link")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sub, link); err != nil {
+		t.Fatal(err)
+	}
 	sentinel := errors.New("exec sentinel")
 	oldExec := coopExecProcess
 	t.Cleanup(func() { coopExecProcess = oldExec })
@@ -323,9 +332,16 @@ func TestCoopExecWarnsForTheFolderWhereCodexWorks(t *testing.T) {
 	}{
 		{"from the folder of another queue with -C to the seat's own base", folder, []string{"-C", own}, ""},
 		{"from the seat's own base with --cd to the folder of another queue", own, []string{"--cd=" + folder},
-			folderWarning(root, filepath.Join(folder, ".agent-mail", "collab"), filepath.Join(folder, ".amqrc"))},
+			folderWarning(folder, root, filepath.Join(folder, ".agent-mail", "collab"), filepath.Join(folder, ".amqrc"))},
 		{"from the seat's own base with -C to a Git repository of another queue without .amqrc", own, []string{"-C", repo},
-			folderWarning(root, filepath.Join(repo, ".agent-mail", "collab"), "")},
+			folderWarning(repo, root, filepath.Join(repo, ".agent-mail", "collab"), "")},
+		// Review finding on #3080: Codex reads the attached -CDIR as -C DIR,
+		// and a -C link works in the folder it points to. The line names
+		// that folder.
+		{"from the seat's own base with an attached -C to the folder of another queue", own, []string{"-C" + folder},
+			folderWarning(folder, root, filepath.Join(folder, ".agent-mail", "collab"), filepath.Join(folder, ".amqrc"))},
+		{"from the seat's own base with -C to a link into a subfolder of another queue", own, []string{"-C", link},
+			folderWarning(sub, root, filepath.Join(folder, ".agent-mail", "collab"), filepath.Join(folder, ".amqrc"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(tc.start)
@@ -339,6 +355,32 @@ func TestCoopExecWarnsForTheFolderWhereCodexWorks(t *testing.T) {
 			lines := strings.Count(stderr, "amq commands typed")
 			if tc.want != "" && (lines != 1 || !strings.Contains(stderr, tc.want)) || tc.want == "" && lines != 0 {
 				t.Fatalf("folder lines = %d, want %q; stderr = %q", lines, tc.want, stderr)
+			}
+		})
+	}
+}
+
+// Review finding on #3080: Codex reads the attached -CDIR as -C DIR. AMQ
+// reads it as the folder where Codex works, and as a -C that makes the
+// resume mode current.
+func TestCodexAttachedCdIsTheFolderWhereCodexWorks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		dir  string
+		cd   bool
+	}{
+		{"-C DIR", []string{"-C", "/a"}, "/a", true},
+		{"attached -CDIR", []string{"-C/a"}, "/a", true},
+		{"attached relative -CDIR after resume", []string{"resume", "x", "-Csub"}, "/work/sub", true},
+		{"-C=DIR", []string{"-C=/a"}, "/a", true},
+		{"--cd=DIR", []string{"--cd=/a"}, "/a", true},
+		{"no -C", []string{"-c", "x=1"}, "/work", false},
+		{"attached -CDIR after --", []string{"--", "-C/a"}, "/work", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if dir, cd := codexLaunchDir(tc.args, "/work"), codexArgsHaveCd(tc.args); dir != tc.dir || cd != tc.cd {
+				t.Fatalf("launch dir %q, has -C %v; want %q, %v", dir, cd, tc.dir, tc.cd)
 			}
 		})
 	}

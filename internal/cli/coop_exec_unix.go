@@ -999,8 +999,8 @@ func warnFolderQueueConflict(env []string, root, dir string) {
 	if amqrc != "" {
 		amqrc = " (selected by " + amqrc + ")"
 	}
-	_ = writeStderr("warning: amq commands typed in this folder will refuse: the seat uses %s, but the folder selects %s%s. Pass --root %s to them, or start the seat in another folder.\n",
-		root, local, amqrc, shellQuotePosix(root))
+	_ = writeStderr("warning: amq commands typed in %s will refuse: the seat uses %s, but the folder selects %s%s. Pass --root %s to them, or start the seat in another folder.\n",
+		dir, root, local, amqrc, shellQuotePosix(root))
 }
 
 // execAgent builds the agent environment and argv, applies session naming,
@@ -1034,7 +1034,12 @@ func (c *coopExecRun) execAgent() error {
 	if wdErr == nil {
 		seatDir := wd
 		if codex {
+			// Codex works in the folder that -C names, and the folder
+			// check goes up from the real folder, not from a link to it.
 			seatDir = codexLaunchDir(c.agentArgs, wd)
+			if real, err := filepath.EvalSymlinks(seatDir); err == nil {
+				seatDir = real
+			}
 		}
 		warnFolderQueueConflict(env, c.root, seatDir)
 	}

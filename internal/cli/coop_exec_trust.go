@@ -793,15 +793,15 @@ func codexEffectiveResumeCwd(binaryPath string, args []string, wd string, record
 	return "unknown", source
 }
 
-// codexArgsHaveCd reports a -C/--cd before the prompt, which makes Codex's
-// resume mode current whatever the configuration says
-// (effective_resume_cwd_mode, tui/src/session_resume.rs:35-43).
+// codexArgsHaveCd reports a -C/--cd before the prompt, also the attached
+// -CDIR, which makes Codex's resume mode current whatever the configuration
+// says (effective_resume_cwd_mode, tui/src/session_resume.rs:35-43).
 func codexArgsHaveCd(args []string) bool {
 	for _, arg := range args {
 		if arg == "--" {
 			return false
 		}
-		if flag, _, _ := strings.Cut(arg, "="); flag == "-C" || flag == "--cd" {
+		if flag, _, _ := strings.Cut(arg, "="); flag == "--cd" || strings.HasPrefix(arg, "-C") {
 			return true
 		}
 	}
