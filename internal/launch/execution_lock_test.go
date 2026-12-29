@@ -177,6 +177,19 @@ func TestRebootOfThisMachineEndsASeatWithoutARecordedProcess(t *testing.T) {
 	}
 }
 
+// Review of the design: Grok is not known to keep the inherited file open, so
+// its free lock would prove nothing.
+func TestGrokSeatRecordsNoLock(t *testing.T) {
+	f := newExecutionFixture(t)
+	ticket := mustExecutionTicket(t, f, executionLockNonce)
+	ticket.Provider = GrokProvider
+	writeSeatTicket(t, f, ticket)
+	if held, err := AcquireExecutionLock(f.root, "claude"); held != nil || err != nil {
+		_ = held.Close()
+		t.Fatalf("Grok lock = %v, %v; want none", held, err)
+	}
+}
+
 // Review of the first cut: a surviving child of the last program kept the
 // exclusive lock and blocked the next start of its seat on the same computer.
 func TestNextSeatStartsWhileAChildHoldsTheLock(t *testing.T) {
