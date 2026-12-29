@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
@@ -17,7 +18,7 @@ const (
 	OwnerAuditBatchSchema   = "amq/board-owner-audit-batch/v1"
 	OwnerAuditGateSchema    = "amq/board-owner-audit-gate/v1"
 	OwnerAuditLabel         = "owner-audit"
-	OwnerAuditDeclinedLabel = "owner-audit-declined"
+	OwnerAuditDeclinedLabel = boardcontract.OwnerAuditDeclinedLabel
 )
 
 // OwnerAuditBatchFinding is public finding metadata with an optional

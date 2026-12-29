@@ -283,7 +283,7 @@ func TestMetricsQualityAndVerdicts(t *testing.T) {
 		t.Errorf("escaped: %q", got)
 	}
 	for _, id := range []string{"", "/local/path", "name@example.invalid", "a\nb", strings.Repeat("a", 65), "41111111-2222-4333-8444-555555555555"} {
-		if safeMetricID(id) {
+		if board.SafePublicID(id) {
 			t.Errorf("accepted %q", id)
 		}
 	}
@@ -292,7 +292,7 @@ func TestMetricsQualityAndVerdicts(t *testing.T) {
 		"provider/model-a": true, "gpt-5.5:high": true, "/local/path": false, "a/../b": false, "name@example.invalid": false,
 		"C:/local/path": false, "https://example.invalid/a": false, "provider/41111111-2222-4333-8444-555555555555": false,
 	} {
-		if safeMetricModel(id) != want {
+		if board.SafePublicModel(id) != want {
 			t.Errorf("model %q accepted = %v, want %v", id, !want, want)
 		}
 	}

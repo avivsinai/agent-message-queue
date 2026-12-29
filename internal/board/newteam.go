@@ -46,9 +46,24 @@ func newTeamReservedNameError(name string) string {
 // NormalizeTeamName derives the default name from a repository alias and
 // applies the same validation as an explicitly supplied team name.
 func NormalizeTeamName(repositoryName string) (string, error) {
+	name := TeamNameText(repositoryName)
+	if name == "" {
+		return "", fmt.Errorf("cannot derive a team name from repository %q", repositoryName)
+	}
+	if err := ValidateTeamName(name); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// TeamNameText is the text of NormalizeTeamName without its checks: it can be
+// empty or a reserved name. Each run of characters outside [a-z0-9] after
+// lowercasing becomes one dash, edge dashes are trimmed, and the text has at
+// most 40 bytes.
+func TeamNameText(text string) string {
 	var normalized strings.Builder
 	lastDash := false
-	for _, r := range strings.ToLower(repositoryName) {
+	for _, r := range strings.ToLower(text) {
 		valid := teamNameRune(r) && r != '-'
 		if !valid {
 			if normalized.Len() == 0 || lastDash {
@@ -65,13 +80,7 @@ func NormalizeTeamName(repositoryName string) (string, error) {
 	if len(name) > newTeamNameMaxBytes {
 		name = strings.Trim(name[:newTeamNameMaxBytes], "-")
 	}
-	if name == "" {
-		return "", fmt.Errorf("cannot derive a team name from repository %q", repositoryName)
-	}
-	if err := ValidateTeamName(name); err != nil {
-		return "", err
-	}
-	return name, nil
+	return name
 }
 
 // ValidateTeamName checks a normalized team name and identifies reserved aliases.
@@ -637,7 +646,7 @@ func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView 
 		view.CoordinatorCount = count
 	}
 	if len(repositories) == 0 {
-		view.Reason = "No repositories are configured. Add one: amq-board team roots add /absolute/path/to/repo --name my-repo --harness claude --launcher tmux --model opus=claude-opus-5-5 --default-coder opus"
+		view.Reason = "No repositories are configured. Run amq team new /absolute/path/to/repo in the hub folder; it needs no team.roots entry."
 	}
 	return view
 }
@@ -688,5 +697,5 @@ func writeNewTeam(b *strings.Builder, m Model) {
 		coordinator = *view.Coordinator
 	}
 	b.WriteString(CoordinatorLine(coordinator) + "\n")
-	b.WriteString("amq team new in the repository previews the team, then starts it. Worktrees are per coder.\n")
+	b.WriteString("amq team new <path> in the hub folder previews the team, then starts it. Worktrees are per coder.\n")
 }

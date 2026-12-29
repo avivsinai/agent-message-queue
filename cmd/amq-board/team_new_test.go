@@ -33,34 +33,55 @@ func TestTeamNewRepositorySelectsCanonicalGitTopLevel(t *testing.T) {
 		t.Fatal(err)
 	}
 	repository := board.TeamRepository{Name: "demo", ProjectRoot: project}
-	selected, err := teamNewRepository(subdir, "", []board.TeamRepository{repository})
-	if err != nil || selected.ProjectRoot != project {
-		t.Fatalf("selected = %+v, err=%v", selected, err)
+	selected, listed, err := teamNewRepository(subdir, "", []board.TeamRepository{repository})
+	if err != nil || !listed || selected.ProjectRoot != project {
+		t.Fatalf("selected = %+v, listed = %t, err=%v", selected, listed, err)
 	}
-	byName, err := teamNewRepository(t.TempDir(), "demo", []board.TeamRepository{repository})
-	if err != nil || byName.Name != "demo" {
-		t.Fatalf("named selection = %+v, err=%v", byName, err)
+	byName, listed, err := teamNewRepository(t.TempDir(), "demo", []board.TeamRepository{repository})
+	if err != nil || !listed || byName.Name != "demo" {
+		t.Fatalf("named selection = %+v, listed = %t, err=%v", byName, listed, err)
 	}
 }
 
-func TestTeamNewRepositoryHintSaysWhichPlaceholdersToReplace(t *testing.T) {
-	// The roots add hint says to replace the example path and name, so a user who runs it as shown does not get "name already exists".
-	_, err := teamNewRepository(t.TempDir(), "", nil)
-	if err == nil || !strings.Contains(err.Error(), "add /absolute/path/to/repo --name my-repo") ||
-		!strings.Contains(err.Error(), "(replace /absolute/path/to/repo with your code folder and my-repo with a short name)") {
+// A Git worktree that no team.roots entry names is an unlisted repository:
+// its name comes from the folder name, its harness is claude, and team new
+// needs no roots add step for it. A folder outside Git is still refused.
+func TestTeamNewRepositoryOfAnUnlistedWorktree(t *testing.T) {
+	outside := t.TempDir()
+	if _, _, err := teamNewRepository(outside, "", nil); err == nil || !strings.Contains(err.Error(), "requires a Git worktree") ||
+		!strings.Contains(err.Error(), "pass the path of the repository") || strings.Contains(err.Error(), "roots add") {
 		t.Fatalf("folder outside Git: %v", err)
 	}
-	project, err := filepath.EvalSymlinks(t.TempDir())
+	parent, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	project := filepath.Join(parent, "My_Repo")
 	if output, err := exec.Command("git", "init", project).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, output)
 	}
-	_, err = teamNewRepository(project, "", nil)
-	if err == nil || !strings.Contains(err.Error(), "add "+project+" --name my-repo") ||
-		!strings.Contains(err.Error(), "(replace my-repo with a short name)") || strings.Contains(err.Error(), "/absolute/path/to/repo") {
-		t.Fatalf("unconfigured worktree: %v", err)
+	for _, test := range []struct{ cwd, selected string }{{project, ""}, {outside, project}} {
+		repository, listed, err := teamNewRepository(test.cwd, test.selected, nil)
+		if err != nil || listed || repository.Name != "my-repo" || repository.ProjectRoot != project || repository.Harness != "claude" {
+			t.Fatalf("unlisted repository from %s = %+v, listed = %t, err = %v", test.cwd, repository, listed, err)
+		}
+	}
+	// The preview approves the path that the owner gave, so a folder inside
+	// the worktree is refused, and the error names the top folder to pass.
+	inside := filepath.Join(project, "services", "api")
+	if err := os.MkdirAll(inside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("repository path is inside Git worktree %q; pass that worktree root", project)
+	for _, test := range []struct{ cwd, selected string }{{inside, ""}, {outside, inside}} {
+		if repository, _, err := teamNewRepository(test.cwd, test.selected, nil); exitcode.GetExitCode(err) != 2 || err.Error() != want {
+			t.Fatalf("folder inside the worktree from %s = %+v, %v; want %q", test.cwd, repository, err, want)
+		}
+	}
+	// team new has no --project-root flag, so a path error names the path.
+	missing := filepath.Join(outside, "missing")
+	if _, _, err := teamNewRepository(outside, missing, nil); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("repository path %q does not exist", missing)) {
+		t.Fatalf("missing path error = %v", err)
 	}
 }
 
@@ -70,14 +91,14 @@ func TestTeamNewRepositoryMergesSameFolderProviders(t *testing.T) {
 	if output, err := exec.Command("git", "init", project).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, output)
 	}
-	selected, err := teamNewRepository(project, "", []board.TeamRepository{
+	selected, _, err := teamNewRepository(project, "", []board.TeamRepository{
 		{Name: "products", ProjectRoot: project, Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
 		{Name: "products-codex", ProjectRoot: project, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
 	})
 	if err != nil || selected.HarnessModels["codex"]["gpt"] != "gpt-5.5" {
 		t.Fatalf("current-directory merged repository = %+v, err=%v", selected, err)
 	}
-	selected, err = teamNewRepository(t.TempDir(), "products", []board.TeamRepository{
+	selected, _, err = teamNewRepository(t.TempDir(), "products", []board.TeamRepository{
 		{Name: "products", ProjectRoot: "/srv/products", Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
 		{Name: "products-codex", ProjectRoot: "/srv/products", Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
 	})
@@ -87,7 +108,7 @@ func TestTeamNewRepositoryMergesSameFolderProviders(t *testing.T) {
 	if selected.Name != "products" || selected.Harness != "claude" || selected.HarnessModels["codex"]["gpt"] != "gpt-5.5" {
 		t.Fatalf("selected merged repository = %+v", selected)
 	}
-	selected, err = teamNewRepository(t.TempDir(), "products-codex", []board.TeamRepository{
+	selected, _, err = teamNewRepository(t.TempDir(), "products-codex", []board.TeamRepository{
 		{Name: "products", ProjectRoot: "/srv/products", Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
 		{Name: "products-codex", ProjectRoot: "/srv/products", Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
 	})
@@ -191,27 +212,101 @@ func TestTeamNewRequestUsesDefaultsAndCoderOverrides(t *testing.T) {
 }
 
 // Review finding: --lead without saved defaults sliced an empty defaults list.
+// Without saved defaults, one coder runs like the lead.
 func TestTeamNewRequestLeadWithoutSavedDefaults(t *testing.T) {
-	request, err := teamNewRequest(teamNewOptions{name: "demo", lead: "claude:claude-opus-5-5", coders: -1}, teamDefaults{}, false,
+	request, err := teamNewRequest(teamNewOptions{name: "demo", lead: "codex:gpt-5.5", coders: -1}, teamDefaults{}, false,
 		board.TeamRepository{Name: "demo", Harness: "claude", LauncherPreference: []string{"commands", "tmux", "ghostty"}})
-	if err != nil || len(request.Seats) != 1 || request.Seats[0].Harness != "claude" || request.Launcher != "tmux" {
+	lead := board.TeamCreateSeat{Type: "lead", Harness: "codex", Model: "gpt-5.5"}
+	if err != nil || !slices.Equal(request.Seats, []board.TeamCreateSeat{lead, {Type: "coder", Harness: "codex", Model: "gpt-5.5"}}) || request.Launcher != "tmux" {
 		t.Fatalf("request = %+v, err=%v", request, err)
 	}
-	_, err = teamNewRequest(teamNewOptions{name: "demo", lead: "claude:claude-opus-5-5", coders: -1}, teamDefaults{}, false,
+	// A team.roots entry with default coders gives one coder: the first
+	// default coder, on the harness of the entry. --coders N repeats it, and
+	// coder flags change it. --harness alone is kept: the model list of the
+	// entry checks it later.
+	registered := board.TeamRepository{Name: "demo", Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5"},
+		DefaultCoders: []string{"sonnet", "opus"}, LauncherPreference: []string{"tmux", "commands"}}
+	sonnet := board.TeamCreateSeat{Type: "coder", Harness: "claude", Model: "claude-sonnet-5-5"}
+	for _, test := range []struct {
+		options teamNewOptions
+		coders  []board.TeamCreateSeat
+	}{
+		{teamNewOptions{coders: -1}, []board.TeamCreateSeat{sonnet}},
+		{teamNewOptions{coders: 2}, []board.TeamCreateSeat{sonnet, sonnet}},
+		{teamNewOptions{coders: -1, coderModel: "model-coder"}, []board.TeamCreateSeat{{Type: "coder", Harness: "claude", Model: "model-coder"}}},
+		{teamNewOptions{coders: -1, harness: "codex"}, []board.TeamCreateSeat{{Type: "coder", Harness: "codex", Model: "claude-sonnet-5-5"}}},
+	} {
+		test.options.name, test.options.lead = "demo", "codex:gpt-5.5"
+		request, err := teamNewRequest(test.options, teamDefaults{}, false, registered)
+		if err != nil || !slices.Equal(request.Seats, append([]board.TeamCreateSeat{lead}, test.coders...)) {
+			t.Fatalf("default coder request %+v = %+v, err = %v", test.options, request.Seats, err)
+		}
+	}
+	// Review finding on #3095: a path with no launcher named only --launcher;
+	// the hub folder setup is the other way out.
+	_, err = teamNewRequest(teamNewOptions{name: "demo", lead: "claude:claude-opus-5-5", coders: -1, unlisted: true}, teamDefaults{}, false,
 		board.TeamRepository{Name: "demo", Harness: "claude", LauncherPreference: []string{"commands"}})
-	if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "no managed launcher") {
-		t.Fatalf("no managed launcher error = %v", err)
+	if want := "repository demo has no managed launcher: run team new in the hub folder, where amq setup --launcher-preference saved one, or pass --launcher"; exitcode.GetExitCode(err) != 2 || err.Error() != want {
+		t.Fatalf("no managed launcher error = %v, want %q", err, want)
 	}
 	// Post-merge audit of #2748: coder flags without saved coder defaults had
-	// no seat to configure and were silently discarded.
-	for _, options := range []teamNewOptions{
-		{lead: "claude:claude-opus-5-5", coders: -1, harness: "claude"},
-		{lead: "claude:claude-opus-5-5", coders: -1, coderModel: "claude-opus-5-5"},
+	// no seat to configure and were silently discarded. The coder like the
+	// lead now takes them, and --coders 0 still refuses them.
+	// Review finding on #3095: on a path that no team.roots entry names,
+	// --harness alone kept the model of another harness, and nothing later
+	// checked it.
+	for _, test := range []struct {
+		options teamNewOptions
+		coder   board.TeamCreateSeat
+		err     string
+	}{
+		{options: teamNewOptions{lead: "claude:claude-opus-5-5", coders: -1, harness: "pi", unlisted: true}, err: "--harness pi needs --coder-model: the coder model claude-opus-5-5 is for claude"},
+		{options: teamNewOptions{lead: "claude:claude-opus-5-5", coders: -1, coderModel: "model-coder", unlisted: true}, coder: board.TeamCreateSeat{Type: "coder", Harness: "claude", Model: "model-coder"}},
 	} {
-		_, err := teamNewRequest(options, teamDefaults{}, false, board.TeamRepository{Name: "demo", LauncherPreference: []string{"tmux"}})
-		if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "at least one coder seat") {
-			t.Fatalf("coder override error = %v", err)
+		request, err := teamNewRequest(test.options, teamDefaults{}, false, board.TeamRepository{Name: "demo", LauncherPreference: []string{"tmux"}})
+		if test.err != "" {
+			if exitcode.GetExitCode(err) != 2 || err.Error() != test.err {
+				t.Fatalf("coder override error = %v, want %q", err, test.err)
+			}
+		} else if err != nil || len(request.Seats) != 2 || request.Seats[1] != test.coder {
+			t.Fatalf("coder override request = %+v, err = %v", request, err)
 		}
+		test.options.coders = 0
+		if _, err := teamNewRequest(test.options, teamDefaults{}, false, board.TeamRepository{Name: "demo", LauncherPreference: []string{"tmux"}}); exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "at least one coder seat") {
+			t.Fatalf("coder override without coders error = %v", err)
+		}
+	}
+}
+
+// The launcher list of a path is a new list: the chosen launcher, then the
+// other launchers of the hub folder, then commands. Adding commands to the hub
+// list in place could write into spare room of a list that the caller holds.
+func TestTeamNewUnlistedCatalogKeepsTheHubList(t *testing.T) {
+	hub := append(make([]string, 0, 3), "rex", "tmux")
+	spare := hub[:3]
+	spare[2] = "ghostty"
+	repository := board.TeamRepository{Name: "alpha", Harness: "claude", LauncherPreference: hub}
+	request, err := teamNewRequest(teamNewOptions{name: "alpha", coders: -1, unlisted: true}, teamDefaults{}, false, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := teamNewUnlistedCatalog(repository, request)
+	if want := []string{"rex", "tmux", "commands"}; !slices.Equal(catalog.LauncherPreference, want) || spare[2] != "ghostty" {
+		t.Fatalf("launchers = %q, want %q; the hub list holds %q", catalog.LauncherPreference, want, spare)
+	}
+}
+
+// commands kept its place from the hub list, so the launch file of the team
+// listed it before tmux, and a later amq launch there could pick it first. It
+// now comes last.
+func TestTeamNewUnlistedCatalogPutsCommandsLast(t *testing.T) {
+	repository := board.TeamRepository{Name: "alpha", Harness: "claude", LauncherPreference: []string{"rex", "commands", "tmux"}}
+	request, err := teamNewRequest(teamNewOptions{name: "alpha", coders: -1, unlisted: true}, teamDefaults{}, false, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := teamNewUnlistedCatalog(repository, request).LauncherPreference, []string{"rex", "tmux", "commands"}; !slices.Equal(got, want) {
+		t.Fatalf("launchers = %q, want %q", got, want)
 	}
 }
 
@@ -678,21 +773,28 @@ func TestTeamNewDefaultsUseOriginalMergedLead(t *testing.T) {
 		{Name: "products", ProjectRoot: "/srv/products", Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}, LauncherPreference: []string{"tmux"}},
 		{Name: "products-fast", ProjectRoot: "/srv/products", Harness: "codex", Models: map[string]string{"fast": "gpt-fast"}},
 	}
-	repository := board.MergeNewTeamRepositories(configured)[0]
-	var output bytes.Buffer
-	if _, err := askTeamNewDefaults(newTeamNewInput(strings.NewReader("\n\n\ntmux\n")), &output, configured, repository); err != nil {
-		t.Fatal(err)
+	// With no --lead and no saved defaults, the team uses the lead model of
+	// the original choice, and one coder like the lead.
+	request := func(configured []board.TeamRepository, repository board.TeamRepository) []board.TeamCreateSeat {
+		t.Helper()
+		got, err := teamNewRequest(teamNewOptions{coders: -1, leadModel: board.MergedNewTeamLeadModel(configured, repository)}, teamDefaults{}, false, repository)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Seats
 	}
-	if !strings.Contains(output.String(), "Lead [codex:gpt-5.5]") || !strings.Contains(output.String(), "Coders [1:codex:gpt-5.5]") {
-		t.Fatalf("merged defaults = %q", output.String())
+	seats := request(configured, board.MergeNewTeamRepositories(configured)[0])
+	if want := (board.TeamCreateSeat{Harness: "codex", Model: "gpt-5.5"}); len(seats) != 2 || seats[0].Harness != want.Harness || seats[0].Model != want.Model ||
+		seats[1].Harness != want.Harness || seats[1].Model != want.Model {
+		t.Fatalf("merged defaults = %+v", seats)
 	}
-	configured = []board.TeamRepository{{Name: "single", ProjectRoot: "/srv/single", Harness: "claude", Models: map[string]string{"sonnet": "claude-sonnet-5"}, LauncherPreference: []string{"tmux"}}}
-	output.Reset()
-	if _, err := askTeamNewDefaults(newTeamNewInput(strings.NewReader("\n\n\ntmux\n")), &output, configured, configured[0]); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(output.String(), "Lead [claude:claude-opus-5-5]") {
-		t.Fatalf("single-root fallback = %q", output.String())
+	// Review finding on #3095: a claude entry without claude-opus-5-5 got that
+	// model as the lead, and the plan refused it. The lead takes the first
+	// model of the entry in sorted alias order.
+	configured = []board.TeamRepository{{Name: "single", ProjectRoot: "/srv/single", Harness: "claude",
+		Models: map[string]string{"sonnet": "claude-sonnet-5", "haiku": "claude-haiku-5"}, LauncherPreference: []string{"tmux"}}}
+	if seats := request(configured, configured[0]); seats[0].Harness != "claude" || seats[0].Model != "claude-haiku-5" {
+		t.Fatalf("single-root fallback = %+v", seats)
 	}
 }
 
@@ -701,7 +803,7 @@ func TestTeamNewRepositoryRefusesAmbiguousFolder(t *testing.T) {
 	if _, err := exec.Command("git", "init", project).CombinedOutput(); err != nil {
 		t.Fatal(err)
 	}
-	_, err := teamNewRepository(project, "", []board.TeamRepository{
+	_, _, err := teamNewRepository(project, "", []board.TeamRepository{
 		{Name: "products", ProjectRoot: project, Base: "main", Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
 		{Name: "products-dev", ProjectRoot: project, Base: "dev", Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
 	})

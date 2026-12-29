@@ -103,6 +103,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		"",
 		"Owner questions accept repeatable --picture paths below the current directory: PNG or JPEG, 4 MiB each, 6 pictures and 24 MiB total. Decoded size is capped at 32 MiB (about 8 MP for 8-bit color, 4 MP for 16-bit color; gray and palette pictures allow more). A 12 MP color photo or a 5K screenshot is refused. Windows refuses with code=platform.",
 		"Owner writes require an unpinned owner terminal outside an agent session.",
+		"context.owner_proof is reserved for the owner's own answers.",
 		"The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.",
 		"",
 		"When owner_questions.require_guidance is true in meta/config.json, send and reply",
@@ -563,6 +564,9 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	if err := validateOrdinaryMessageContext(context); err != nil {
 		return err
 	}
+	if err := validateOwnerProofContext(context, me); err != nil {
+		return err
+	}
 	if err := applyDecisionRecord(context, &kind, &priority, notifyFlag, *followUpFlag, *newsWithinFlag); err != nil {
 		return err
 	}
@@ -575,6 +579,11 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	}
 	if err := validateOwnerQuestionGuidance(configFS, kind, recipients, context); err != nil {
 		return err
+	}
+
+	// The owner answers with send when the requester sits in the base root.
+	if me == thread.HumanHandle && (kind == format.KindAnswer || kind == format.KindReviewResponse) {
+		context = stampTerminalProof(context)
 	}
 
 	// Detect whether sender is inside a session (needed for reply_to and thread IDs).

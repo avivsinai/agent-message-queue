@@ -35,7 +35,7 @@ amq-board recover                   # inspect an interrupted publication
 amq-board recover --yes             # complete a verified interrupted publication
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
-amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json]  # live and completed task activity (schema amq/board-tasks/v1)
+amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json]  # active and finished tasks (schema amq/board-tasks/v1)
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
@@ -44,11 +44,10 @@ amq-board query <reviewer-capacity|stale-settled> --root DIR [options]  # read-o
 
 ## Export tasks
 
-`amq-board tasks` projects live active tasks and recent completed or delivered
-tasks from the published snapshot (and bounded read-only local usage history
-when usage is enabled). It works across Beads and non-Beads projects without
-scanning transcripts or writing source state. The JSON schema is
-`amq/board-tasks/v1`.
+`amq-board tasks` exports the active tasks and the recent finished tasks of the
+published snapshot, with bounded read-only local usage history when usage is
+enabled. It works across Beads and non-Beads projects without scanning
+transcripts or writing source state. The JSON schema is `amq/board-tasks/v1`.
 
 ```sh
 amq-board tasks
@@ -56,14 +55,45 @@ amq-board tasks --since 14d --limit 100 --json
 amq-board tasks --since 14d --limit 100 --json --out tasks.json
 ```
 
-- `active` lists live tasks (`in_progress`, `in_review`, `blocked`, or waiting)
-  with `started_at`, `elapsed_seconds`, `exclusive`, `in_flight`, and
-  lower-bound `tokens`/`usd` when the seat's work interval is exclusive.
-- `history` lists completed or delivered tasks sorted newest-first with
-  `active_seconds`, `wall_seconds`, `tokens`, `usd`, `token_status`, and
-  `cost_status`. Unpriced rows retain exact token counts while leaving `usd`
-  omitted. Non-exclusive or unmeasured tasks omit `tokens` and `usd` rather
-  than inventing zeros.
+- `active` holds the board cards that are `in_progress`, `in_review`,
+  `blocked`, or waiting. A delivered task that waits for its verdict or has the
+  verdict `fix` is open, so it is here when it has a card. An open AMQ request
+  without a card is in neither list. `started_at` is the start of the recorded
+  AMQ work, else the start that the tracker recorded, else the time that the
+  present working stage began. The figures are lower bounds, because the work is
+  still open.
+- `history` holds only finished work, newest first: a card that is done with a
+  known close time, or a delivered AMQ task with the final verdict `pass` or
+  `takeover`. A card that its tracker no longer reports, a paused card, and a
+  card that was cancelled without a recorded time are not finished work.
+
+A task is in one list only: an active card takes the delivered AMQ task that it
+matches. Each usage row counts at most once in the whole document. `tokens` and
+`usd` are present only when `exclusive` is true, which means that the seat had
+no other work in the measured time. A blocked or waiting card shares its seat
+until it became blocked, and a card with an unknown start or end shares every
+time that it can reach. When a handle exists in more than one session and the
+card names no session, the reason is `ambiguous_seat`, unless the AMQ records of
+the task name one of them. The time of AMQ work comes from its assignment and
+delivery records; `active_seconds` is its sum, and `wall_seconds` runs from the
+start to the end of the task. Without these records the time comes from the
+tracker, and AMQ did not observe the work itself.
+
+`card_id` is the ID that the board prints, so `amq-board --task ID` opens a
+tracker card. A finished AMQ task without a card shows its AMQ task ID there.
+`model` is present in `history` only when the seat's launch declared it for that
+time; an active task can also show the model that the seat reported last or its
+roster value.
+
+| Field | Values |
+| --- | --- |
+| `outcome` | `closed`, `cancelled`, `pass`, `takeover` |
+| `token_status`, `cost_status` | `ok`, `partial`, `unavailable` |
+| `reason` | `in_flight`, `no_rows`, `unpriced_rows`, `not_exclusive`, `ambiguous_seat`, `unowned`, `start_unknown`, `end_unknown`, `usage_history_unavailable`, `usage_history_incomplete`, `partial_coverage`, `lead_history_unavailable`, `takeover_unmeasured`, `worker_only` |
+
+One `reason` serves both statuses. An `unavailable` status always has a reason,
+and a figure that is not known is absent, never zero. With `unpriced_rows` the
+token count stays exact while `usd` is absent or covers only the priced rows.
 
 ## Export metrics
 
@@ -404,11 +434,22 @@ action resumes its original repository.
 [Coordinator home](../../docs/coordinator-home.md) sets up one coordinator
 for teams in many repositories.
 
-It is available from `amq team new` when user-owned
-`~/.amq/board.json` configures `team.roots`. A project-file `team.roots` is
-refused because repository roots and launch authority do not belong to
-untrusted repository configuration. Add a root from an unpinned owner terminal
-with `amq-board team roots add <path> --name NAME --harness PROVIDER
+`amq team new <path>` creates a team for the top folder of any Git worktree in
+one step, with no `team.roots` entry. A folder inside a worktree is refused,
+and the error names the top folder to pass. The preview names the path and says that it is not in
+`team.roots`. Enter, or `--yes` with the exact Trust token, approves the path
+and the folder on disk that the token covers. Such a team uses `claude`, its
+lead runs `claude-opus-5-5`, and one coder runs like the lead. It uses the
+launchers in `.amq/launch.local.json` of the hub folder, which
+`amq setup --launcher-preference` writes, in their order: the first available
+one starts the team. Its name is the folder name.
+
+A `team.roots` entry in user-owned `~/.amq/board.json` keeps other choices for
+a repository: providers, model aliases, launchers and a base. Without exact
+trust, creation still needs a `team.roots` entry. Today only `amq team new`
+creates teams. A project-file `team.roots` is refused because repository roots and
+launch authority do not belong to untrusted repository configuration. Add a
+root from an unpinned owner terminal with `amq-board team roots add <path> --name NAME --harness PROVIDER
 [--harness PROVIDER ...] --launcher LAUNCHER --model ALIAS=MODEL [--model
 HARNESS:ALIAS=MODEL ...] [--default-coder ALIAS] [--base REF]`. The first
 provider is the legacy primary. Later providers use `harness_models`; agy is
@@ -423,21 +464,24 @@ order without duplicates and prints `Updated team repository`. Equal existing
 values are no-ops. Conflicting model aliases, `--base`, or `--default-coder`
 are refused without changing the file. The helper preserves unknown fields and
 other roots, refuses invalid JSON and different duplicate names or roots, and
-atomically updates only the user file. With no roots, `amq team new` prints
-the single-provider command form. The `--view newteam --json` schema adds an
-`aliases` list to each repository so saved drafts can resolve older root names.
-Its `repositories` array combines compatible same-folder roots; roots with
-different bases or conflicting provider aliases stay separate choices.
+atomically updates only the user file. The `--view newteam --json` schema adds
+an `aliases` list to each repository so saved drafts can resolve older root
+names. Its `repositories` array combines compatible same-folder roots; roots
+with different bases or conflicting provider aliases stay separate choices.
 
 `amq team new` and `amq team defaults` are not supported on Windows because
 native Windows terminal supervision is not a contract; see
 [#891](https://github.com/avivsinai/agent-message-queue/issues/891).
 
 `amq team defaults` saves owner-only lead, coder, consultant, and launcher
-defaults in `~/.amq/team-defaults.json`. `amq team new` resolves the current
-configured Git worktree, prints one schema-2 launch preview, and asks for Enter
-once before creation. `--dry-run` stops without writes and `--plan` prints the
-preview as JSON. An agent session may run only this plain preview: it has no
+defaults in `~/.amq/team-defaults.json`. Without saved defaults, the lead runs
+the lead model of the repository. There is one coder: the first
+`--default-coder` of the `team.roots` entry on its primary provider, or else a
+coder like the lead.
+`amq team new` resolves the repository of the path, or of the current
+folder, prints one schema-2 launch preview, and asks for Enter once before
+creation. The path is one word, before or after the flags, or `--repo`.
+`--dry-run` stops without writes and `--plan` prints the preview as JSON. An agent session may run only this plain preview: it has no
 trust token and names the folder and the command that the owner runs there.
 Scripted creation uses `--yes --trust sha256:<TrustToken>`.
 The token covers the versioned trust question, plan, executable, wrapper,
@@ -1503,8 +1547,11 @@ a partial cost is marked as a lower bound.
 
 Task JSON carries these facts in `cost`; aggregate rows carry them in
 `cost_per_accepted`. Both have `status`, `usd`, `reason`, `priced_rows`,
-`accepted_rows`, and optional `cost_kind`. Aggregates add `covered_tasks` and
-`accepted_tasks`. Status is `ok`, `partial`, or `unavailable`. Reason codes are
+`accepted_rows`, and optional `cost_kind`. Task cost adds `tokens`,
+`token_status`, `token_rows` (the rows with a token count), and
+`active_seconds`. With the reason `unpriced_rows`, `usd` leaves out usage rows
+that have no price, while `tokens` still counts them. Aggregates add
+`covered_tasks` and `accepted_tasks`. Status is `ok`, `partial`, or `unavailable`. Reason codes are
 `no_rows`, `unpriced_rows`, `worker_only`, `not_exclusive`, `partial_coverage`,
 `usage_history_incomplete`, `start_unknown`, `end_unknown`,
 `takeover_unmeasured`, and `lead_history_unavailable`. Cost kind distinguishes `provider-billed`, `catalog

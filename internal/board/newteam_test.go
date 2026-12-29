@@ -169,7 +169,7 @@ func TestNewTeamCLIFacesKeepChoicesWithoutPaths(t *testing.T) {
 	}
 	text.Reset()
 	spec.text(&text, Model{Config: DefaultConfig()})
-	if !strings.Contains(text.String(), "No repositories are configured. Add one: amq-board team roots add") {
+	if !strings.Contains(text.String(), "No repositories are configured. Run amq team new /absolute/path/to/repo in the hub folder") {
 		t.Errorf("newteam text without roots = %q", text.String())
 	}
 }
@@ -262,12 +262,12 @@ func TestPublishedCoordinator(t *testing.T) {
 func TestNewTeamMissingConfigurationIsExplicit(t *testing.T) {
 	model := Model{Config: DefaultConfig()}
 	view := newTeam(model.Config.TeamRoots, nil)
-	if view.Available || view.Repositories == nil || !strings.Contains(view.Reason, "amq-board team roots add /absolute/path/to/repo --name my-repo --harness claude") {
+	if view.Available || view.Repositories == nil || !strings.Contains(view.Reason, "amq team new /absolute/path/to/repo in the hub folder; it needs no team.roots entry") {
 		t.Fatalf("empty New team projection = %+v", view)
 	}
 	var text strings.Builder
 	writeNewTeam(&text, model)
-	if !strings.Contains(text.String(), "No repositories are configured. Add one:") {
+	if !strings.Contains(text.String(), "No repositories are configured. Run amq team new") {
 		t.Fatalf("missing configuration text = %q", text.String())
 	}
 }

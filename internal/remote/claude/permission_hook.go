@@ -425,7 +425,7 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 				if approval != nil && !h.now().Before(approval.request.ExpiresAt) {
 					expire("one-way approval expired")
 					denyPending("one-way approval expired")
-					_ = writeDecision(stdout, valueDeny, nil, nil, "one-way approval expired")
+					_ = writeDecision(stdout, valueDeny, nil, nil, "one-way approval expired; retry the tool")
 					return 0
 				}
 				outcome := dialog.OutcomeAllowed
