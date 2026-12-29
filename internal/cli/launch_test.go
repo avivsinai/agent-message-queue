@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -479,6 +480,55 @@ func TestLaunchCloseFromSymlinkPreservesEnvSessionPin(t *testing.T) {
 		t.Fatalf("env-rooted session selection: %v", err)
 	}
 	_ = pinned.Close()
+}
+
+// agent-message-queue-cxgm.7: a queue outside every project folder, as in a
+// container, is named only by the managed session pin.
+func TestLaunchCloseOpensPinnedQueueOutsideProject(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native Windows pins no session tree identity")
+	}
+	base := filepath.Join(t.TempDir(), "queue")
+	root := filepath.Join(base, "collab")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	// The filesystem root has no project configuration above it.
+	t.Chdir(string(filepath.Separator))
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(envGlobalRoot, "")
+	rootID, baseID := treeIdentityTokens(root, base)
+	pin := map[string]string{envRoot: root, envRootID: rootID, envBaseRoot: base,
+		envBaseRootID: baseID, envSession: "collab", envMe: "claude"}
+	for key, value := range pin {
+		t.Setenv(key, value)
+	}
+
+	pinned, err := openLaunchCloseSession("collab", "")
+	if err != nil {
+		t.Fatalf("pinned queue: %v", err)
+	}
+	if !sameTreeIdentity(pinned.Base(), root) {
+		t.Errorf("opened %s, want %s", pinned.Base(), root)
+	}
+	_ = pinned.Close()
+
+	t.Setenv(envBaseRootID, rootID)
+	if _, err := openLaunchCloseSession("collab", ""); GetExitCode(err) != ExitContextMismatch {
+		t.Errorf("wrong base identity: %v", err)
+	}
+	for key := range pin {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := openLaunchCloseSession("collab", ""); GetExitCode(err) != ExitNotFound {
+		t.Errorf("no pin: %v", err)
+	}
 }
 
 func TestLaunchCloseAlreadyClosed(t *testing.T) {
