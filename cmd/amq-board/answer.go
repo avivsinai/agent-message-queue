@@ -19,7 +19,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
-	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -251,13 +250,13 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	model := state.ProjectFresh(cfg.Board, now, version, fresh)
 	if q.Action == "answer" {
 		signedDigest, signedCredential := q.SignoffProof()
-		digest, oneWay, err := board.OneWayAnswerDigest(q, model.Inbox, signedCredential)
+		digest, oneWay, err := board.OneWayAnswerDigest(q, model.Inbox, store.BaseRootID)
 		if err != nil {
 			return refuse(err.Error())
 		}
 		if oneWay {
 			if signedDigest == "" {
-				return refuse("one-way answers require a passkey; " + passkey.NoKeyStep())
+				return refuse("one-way answers require a passkey; use the terminal or phone answer path")
 			}
 			if subtle.ConstantTimeCompare([]byte(digest), []byte(signedDigest)) != 1 {
 				return refuse("the question or its options changed after the passkey challenge; read the card again, then answer")
@@ -656,6 +655,7 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 	proof := format.OwnerProof{Surface: format.OwnerSurfaceBoard, Proof: format.OwnerProofClick}
 	if _, credential := q.SignoffProof(); credential != "" {
 		proof.Proof = format.OwnerProofPasskey
+		proof.Key, _ = q.SignoffKey()
 	}
 	context := map[string]any{}
 	m := ownerMessage{question: plan, root: plan.Root, session: o.OwnerSession, thread: o.Thread, recipient: o.Destination.Handle, opener: o.OpenerID, body: body, argv: plan.AnswerArgv()}

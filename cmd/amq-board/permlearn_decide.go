@@ -22,6 +22,7 @@ import (
 
 type permlearnDigestDocument struct {
 	Domain         string
+	RootID         string
 	Item           string
 	Option         string
 	QuestionID     string
@@ -30,7 +31,6 @@ type permlearnDigestDocument struct {
 	SettingsPath   string
 	SettingsVia    string
 	IdentityDigest string
-	CredentialID   string
 }
 
 func openBoardLearningStore(path string) (*permlearn.Store, error) {
@@ -62,16 +62,16 @@ func boardLearningRecord(state board.Snapshot, item string) (board.Message, perm
 	return message, record, learningStore, nil
 }
 
-func boardPermlearnWriteDigest(state board.Snapshot, q board.AnswerRequest, credentialID string) (string, error) {
-	_, record, learningStore, err := boardLearningRecord(state, q.Item)
+func boardPermlearnWriteDigest(state board.Snapshot, q board.AnswerRequest) (string, error) {
+	message, record, learningStore, err := boardLearningRecord(state, q.Item)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = learningStore.Close() }()
-	return boardPermlearnWriteDigestForRecord(learningStore, record, q, credentialID)
+	return boardPermlearnWriteDigestForRecord(learningStore, message.Root, record, q)
 }
 
-func boardPermlearnWriteDigestForRecord(learningStore *permlearn.Store, record permlearn.PatternState, q board.AnswerRequest, credentialID string) (string, error) {
+func boardPermlearnWriteDigestForRecord(learningStore *permlearn.Store, root string, record permlearn.PatternState, q board.AnswerRequest) (string, error) {
 	if q.Action != board.ActionPermlearnWrite || q.Option != permlearn.WriteDecisionLabel() ||
 		!permlearn.ValidAutoAllowWriteRule(record.Question.AutoAllowRule) || record.Question.SettingsIdentity == nil {
 		return "", errors.New("permission write consent is unavailable")
@@ -79,10 +79,16 @@ func boardPermlearnWriteDigestForRecord(learningStore *permlearn.Store, record p
 	if err := permlearn.VerifyDeliveredAutoAllowQuestion(learningStore.DeliveryRoot(), record); err != nil {
 		return "", errors.New("permission-learning consent bytes changed")
 	}
-	raw, err := json.Marshal(permlearnDigestDocument{Domain: "amq-board/permlearn-write/v1", Item: q.Item, Option: q.Option,
+	// The rule belongs to the queue in which the question lies, which can
+	// differ from the queue that the board serves.
+	rootID, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		return "", errors.New("permission-learning queue identity is unavailable")
+	}
+	raw, err := json.Marshal(permlearnDigestDocument{Domain: "amq-board/permlearn-write/v2", RootID: rootID, Item: q.Item, Option: q.Option,
 		QuestionID: record.Question.ID, QuestionDigest: record.Question.Digest, Rule: record.Question.AutoAllowRule,
 		SettingsPath: record.Question.SettingsPath, SettingsVia: record.Question.SettingsVia,
-		IdentityDigest: record.Question.SettingsIdentity.Digest(), CredentialID: credentialID})
+		IdentityDigest: record.Question.SettingsIdentity.Digest()})
 	if err != nil {
 		return "", err
 	}
@@ -133,7 +139,7 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 		if signedDigest == "" || credential == "" {
 			return refuse("permission write requires passkey confirmation")
 		}
-		digest, err := boardPermlearnWriteDigestForRecord(learningStore, record, q, credential)
+		digest, err := boardPermlearnWriteDigestForRecord(learningStore, message.Root, record, q)
 		if err != nil {
 			return refuse(err.Error())
 		}

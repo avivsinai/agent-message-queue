@@ -35,6 +35,13 @@ amq drain --root .agent-mail/demo --me bob --include-body
   owns task decomposition, scheduling, and merges.
 - **Learn owner permission choices.** [Permission learning](docs/permission-learning.md) remembers choices without changing settings. The signed write-consent option and its `amq permissions forget` command stay gated until deployed readers accept them.
 
+## Choose a setup
+
+| You want | Run | Guide |
+| --- | --- | --- |
+| Two agents in one repository | `amq setup`, then `amq launch`, in the repository. | [Getting started](#quick-start) |
+| Teams in one or more repositories, with one coordinator | In a new, empty hub folder: `amq setup --project-root "$PWD" --coordinator <harness>`, then `amq launch --session office`. Then, in the hub folder, for each repository: `amq-board team roots add <repository> --name <team> ...`, `amq-board sync` (with `--init` the first time), then `amq team new --repo <team>`. | [Hub folder for a coordinator](docs/coordinator-home.md) |
+
 ## Run a fleet
 
 1. The lead assigns work with `amq dispatch assign <item> --to <builder> --body @brief.md`, or labels a ready, unassigned Beads item `fleet` for any idle builder.

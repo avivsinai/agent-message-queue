@@ -179,7 +179,8 @@ you. Failed approval reads make Status Needs you unknown, not a complete count.
 
 The tool-approval card sends only its deny choice and owner action receipt ID.
 A terminal-channel permission dialog can instead offer `Allow once` through
-the board passkey flow. Its verified proof binds the exact request, tool call,
+the board passkey flow; `amq-board passkey add` registers the key once per
+computer account. Its verified proof binds the exact request, tool call,
 dialog, request body, selected option and tool digest. The server consumes the
 challenge, verifies the assertion, and records the approval at once through
 `RecordBoardApproval`. The write-token page shows the tool name and full

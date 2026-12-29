@@ -54,7 +54,7 @@ function amqSignoffFlow(deps) {
       try {
         credential = await deps.credentials.get({publicKey: {
           challenge: amqSignoffBytes(challenge.challenge),
-          allowCredentials: [{id: amqSignoffBytes(challenge.credential_id), type: "public-key"}],
+          allowCredentials: challenge.credential_ids.map(function (id) { return {id: amqSignoffBytes(id), type: "public-key"}; }),
           rpId: challenge.rp_id,
           timeout: 60000,
           userVerification: "required"

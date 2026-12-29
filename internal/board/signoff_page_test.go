@@ -39,7 +39,7 @@ var page = {token(){return "token";}, async signoff(target, payload, report) { s
   assert.strictEqual(signoffCalls, 1);
   assert.strictEqual(holds, 0);
   assert.strictEqual(fetches, 0);
-  // Review finding: a computer without a passkey store hid the terminal answer.
+  // Review finding: a board that could not sign hid the terminal answer.
   assert.strictEqual(terminalAnswers, 1);
   console.log("one-way click uses signoff without a client hold");
 })().catch(function (err) { console.error(err); process.exit(1); });
@@ -73,7 +73,7 @@ function fixture(answer) {
     fetch: async function (path, options) {
       f.posts.push({path: path, body: JSON.parse(options.body), keepalive: options.keepalive});
       if (path === "signoff/answer") { return answer(); }
-      return {ok: true, json: async function () { return {nonce: "nonce", challenge: "AAAA", credential_id: "Y3JlZA", rp_id: "localhost"}; }};
+      return {ok: true, json: async function () { return {nonce: "nonce", challenge: "AAAA", credential_ids: ["Y3JlZA"], rp_id: "localhost"}; }};
     },
     credentials: {get: function (request) {
       assert.strictEqual(request.publicKey.userVerification, "required");

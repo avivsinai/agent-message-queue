@@ -182,7 +182,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int,
 		}
 		switch part[0] {
 		case "amq-board":
-			if len(part) >= 3 && part[1] == "passkey" && (part[2] == "register" || part[2] == "remove") {
+			if len(part) >= 3 && part[1] == "passkey" && (part[2] == "add" || part[2] == "remove") {
 				out = append(out, match{action: "agent_config_change", target: strings.Join(part[:3], " ")})
 			}
 		case "gh", "glab":

@@ -24,7 +24,7 @@ func runningRexLayoutAt(t *testing.T, beside bool) (*fakeRex, ReconcileRequest, 
 	if beside {
 		request.Placement = &Placement{Target: PlacementTargetCurrentWindow, Layout: PlacementLayoutColumns, LauncherPane: fake.sessions[0].Windows[0].Panes[0].ID}
 	}
-	if result, err := Reconcile(request); err != nil || result.Outcome != OutcomeCreated {
+	if result, err := Reconcile(request); err != nil || result.Outcome != OutcomeCreated || result.Joined {
 		t.Fatalf("launch = %+v, %v", result, err)
 	}
 	binding, err := LoadBinding(request.Root)
@@ -75,7 +75,7 @@ func TestRexLaunchOpensNewlyDeclaredSeatInRunningLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := Reconcile(request)
-	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated {
+	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated || !result.Joined {
 		t.Fatalf("join = %+v, %v", result, err)
 	}
 	requireTesterJoined(t, fake.launched(), request, before)
@@ -88,21 +88,30 @@ func TestRexLaunchOpensNewlyDeclaredSeatInRunningLayout(t *testing.T) {
 }
 
 func TestRexJoinRetryAfterCrashOpensNoSecondPane(t *testing.T) {
-	fake, request, before := runningRexLayout(t)
-	request.CrashHook = func(stage string) error {
-		if stage == "join_delta_written:tester" {
-			return errors.New("stop here")
-		}
-		return nil
+	// After binding_written the join's binding is published, and the retry
+	// only retires the journal.
+	for _, crashStage := range []string{"join_delta_written:tester", "binding_written"} {
+		t.Run(crashStage, func(t *testing.T) {
+			fake, request, before := runningRexLayout(t)
+			request.CrashHook = func(stage string) error {
+				if stage == crashStage {
+					return errors.New("stop here")
+				}
+				return nil
+			}
+			if _, err := Reconcile(request); err == nil {
+				t.Fatal("the join was not interrupted")
+			}
+			request.CrashHook = nil
+			// The retry of a join reported no join, so amq launch said that the
+			// seat opened in a new tab, although it joined the tab that was
+			// already open.
+			if result, err := Reconcile(request); err != nil || result.AggregateCode != 0 || !result.Joined {
+				t.Fatalf("retry = %+v, %v", result, err)
+			}
+			requireTesterJoined(t, fake.launched(), request, before)
+		})
 	}
-	if _, err := Reconcile(request); err == nil {
-		t.Fatal("the join was not interrupted")
-	}
-	request.CrashHook = nil
-	if result, err := Reconcile(request); err != nil || result.AggregateCode != 0 {
-		t.Fatalf("retry = %+v, %v", result, err)
-	}
-	requireTesterJoined(t, fake.launched(), request, before)
 }
 
 // Regression (pre-merge review of the Rex join): the agent of a pane that an
