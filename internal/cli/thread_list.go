@@ -81,7 +81,7 @@ func runThreadList(args []string) error {
 		if err != nil {
 			return err
 		}
-		if scanRoots, err = projectScanRoots(baseRoot); err != nil {
+		if scanRoots, err = thread.ProjectRoots(baseRoot); err != nil {
 			return err
 		}
 	}

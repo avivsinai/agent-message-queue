@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 // Base marks the base or sessionless queue's own agents/, which
@@ -24,7 +25,7 @@ const Base = "base"
 type Scope struct {
 	Root         string
 	Session      string // "" for the base or sessionless queue
-	Kind         string // Base, Canonical or Legacy
+	Kind         string // Base, route.Canonical or route.Legacy
 	Declarations roster.Declarations
 	Agents       []Agent
 	Skipped      []Skip
@@ -57,9 +58,9 @@ func DeliveryRoot(root, base string) Scope {
 	}
 	if base != "" && filepath.Clean(base) != filepath.Clean(root) {
 		scope.Session = filepath.Base(root)
-		scope.Kind = Canonical
-		if !CanonicalName(scope.Session) {
-			scope.Kind = Legacy
+		scope.Kind = route.Canonical
+		if !route.CanonicalName(scope.Session) {
+			scope.Kind = route.Legacy
 		}
 	}
 	agentsDir := filepath.Join(root, "agents")
@@ -158,7 +159,7 @@ func Project(base string, baseDeclares bool) ([]Scope, error) {
 	// ReadDir visits names in lexical order.
 	for _, entry := range entries {
 		name := entry.Name()
-		if kind, reason := SessionKind(base, name); reason == "" {
+		if kind, reason := route.SessionKind(base, name); reason == "" {
 			scope := DeliveryRoot(filepath.Join(base, name), declBase)
 			scope.Session, scope.Kind = name, kind
 			scopes = append(scopes, scope)

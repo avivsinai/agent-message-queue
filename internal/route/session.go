@@ -1,13 +1,12 @@
-package inventory
+package route
 
 import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
+// The session kinds that SessionKind reports.
 const (
 	Canonical = "canonical"
 	Legacy    = "legacy_name"
@@ -62,7 +61,7 @@ func SessionKind(base, name string) (kind, reason string) {
 		return "", "symlink"
 	case !info.IsDir():
 		return "", "not_a_directory"
-	case route.ValidateSessionRoot(path) != nil:
+	case ValidateSessionRoot(path) != nil:
 		return "", "not_a_session"
 	case CanonicalName(name):
 		return Canonical, ""

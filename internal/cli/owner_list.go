@@ -90,7 +90,7 @@ func runOwnerList(args []string) error {
 	if err != nil {
 		return err
 	}
-	roots, err := projectScanRoots(base)
+	roots, err := thread.ProjectRoots(base)
 	if err != nil {
 		return err
 	}
