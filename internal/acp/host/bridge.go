@@ -516,24 +516,24 @@ const (
 
 // readOwnerAnswer applies a waiting answer. open=true means the dialog is
 // still open and the caller may keep waiting or expire it. Every other outcome
-// is final. A failed lookup closes the question as terminal when possible.
-func readOwnerAnswer(dir, id string, options []dialog.Option, resolve func(string, string, string) bool) (chosen int, result ownerAnswerResult, open bool) {
+// is final. A failed lookup stays open so a transient read error cannot close
+// the owner's question; the timer step fails closed instead of expiring it.
+func readOwnerAnswer(dir, id string, options []dialog.Option, resolve func(string, string, string) bool) (chosen int, result ownerAnswerResult, open bool, err error) {
 	phase, _, ans, _, err := dialog.Lookup(dir, id)
 	if err != nil {
-		resolve(dialog.OutcomeTerminal, "", dialog.ByTerminal)
-		return 0, ownerRefused, false
+		return 0, ownerRefused, true, err
 	}
 	if phase == dialog.PhaseResolved {
 		// A resolution written elsewhere is not this host's recording of an
 		// applicable answer; never turn another writer's denial into approval.
-		return 0, ownerRefused, false
+		return 0, ownerRefused, false, nil
 	}
 	if phase != dialog.PhaseAnswered {
-		return 0, ownerRefused, true
+		return 0, ownerRefused, true, nil
 	}
 	if ans.Option < 1 || ans.Option > len(options) {
 		resolve(dialog.OutcomeDenied, "", answerBy(ans))
-		return 0, ownerRefused, false
+		return 0, ownerRefused, false, nil
 	}
 	picked := options[ans.Option-1]
 	outcome := dialog.OutcomeAllowed
@@ -541,35 +541,31 @@ func readOwnerAnswer(dir, id string, options []dialog.Option, resolve func(strin
 		outcome = dialog.OutcomeDenied
 	}
 	if !resolve(outcome, picked.Label, answerBy(ans)) {
-		return 0, ownerRefused, false
+		return 0, ownerRefused, false, nil
 	}
-	return ans.Option - 1, ownerAnswered, false
+	return ans.Option - 1, ownerAnswered, false, nil
 }
 
 // finishOwnerDialog runs the timer step. A waiting answer gets the same chance
 // as at a poll. After this host wins the expiry record, one more lookup ensures
 // an answer written before that record can never become allow_once.
 func finishOwnerDialog(dir, id string, options []dialog.Option, resolve func(string, string, string) bool) (int, ownerAnswerResult) {
-	chosen, result, open := readOwnerAnswer(dir, id, options, resolve)
+	chosen, result, open, err := readOwnerAnswer(dir, id, options, resolve)
+	if err != nil {
+		resolve(dialog.OutcomeTerminal, "", dialog.ByTerminal)
+		return 0, ownerRefused
+	}
 	if !open {
 		return chosen, result
 	}
 	if !resolve(dialog.OutcomeExpired, "", dialog.ByTimeout) {
 		return 0, ownerRefused
 	}
-	phase, _, ans, _, err := dialog.Lookup(dir, id)
-	if err != nil {
-		resolve(dialog.OutcomeTerminal, "", dialog.ByTerminal)
+	_, _, ans, _, err := dialog.Lookup(dir, id)
+	if err != nil || ans != nil {
 		return 0, ownerRefused
 	}
-	if ans != nil || phase == dialog.PhaseAnswered {
-		return 0, ownerRefused
-	}
-	if phase == dialog.PhaseResolved {
-		return 0, ownerExpired
-	}
-	resolve(dialog.OutcomeTerminal, "", dialog.ByTerminal)
-	return 0, ownerRefused
+	return 0, ownerExpired
 }
 
 // askOwner opens the agent's permission dialog on the remote face, offering
@@ -651,7 +647,7 @@ func (h *Host) askOwner(turn *turnCollect, req permissionRequest) (chosen int, r
 		case <-timer.C:
 			return finishOwnerDialog(dir, r.ID, options, resolve)
 		case <-poll.C:
-			chosen, result, open := readOwnerAnswer(dir, r.ID, options, resolve)
+			chosen, result, open, _ := readOwnerAnswer(dir, r.ID, options, resolve)
 			if open {
 				continue
 			}

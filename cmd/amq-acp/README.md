@@ -121,9 +121,10 @@ can serve the host or its dialog waits five minutes without an owner answer:
 that silence selects the agent's first `allow_once` option (never
 `allow_always`) and logs an audit line naming the seat, session, tool call,
 and option. An owner's explicit denial or cancellation is never overridden.
-An unreadable binding or dialog, a dialog that cannot open, an unknown answer
-option, and an answer whose resolution cannot be recorded all refuse the
-call. An invalid `settings.json` keeps the last good `turn_timeout` and resets
+When no readable binding serves the seat, unreadable binding evidence refuses
+the call. An unreadable dialog, a dialog that cannot open, an unknown answer
+option, and an answer whose resolution cannot be recorded also refuse the call.
+An invalid `settings.json` keeps the last good `turn_timeout` and resets
 `permission_policy` to `"deny"`.
 
 `--protocol agy-stream` reads the same file for `turn_timeout` but ignores

@@ -483,10 +483,19 @@ func (h *Host) onRequest(method string, params json.RawMessage) func() (any, *rp
 	}
 	return func() (any, *rpcError) {
 		chosen, result := h.askOwner(turn, req)
+		if turn != nil {
+			select {
+			case <-turn.cancelled:
+				return cancelled, nil
+			case <-turn.done:
+				return cancelled, nil
+			default:
+			}
+		}
 		if result == ownerCancelled {
 			return cancelled, nil
 		}
-		if (result == ownerNobodyToAsk || result == ownerExpired) && h.permissionPolicy() == permissionPolicyAllowOnce {
+		if turn != nil && req.SessionID == turn.sessionID && (result == ownerNobodyToAsk || result == ownerExpired) && h.permissionPolicy() == permissionPolicyAllowOnce {
 			if allowIdx := first("allow_once"); allowIdx >= 0 {
 				_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: %s auto-approved session %q tool call %s under local permission_policy=%s (option %q)\n",
 					h.cfg.Me, req.SessionID, permissionToolCallSummary(req.ToolCall), permissionPolicyAllowOnce, req.Options[allowIdx].OptionID)

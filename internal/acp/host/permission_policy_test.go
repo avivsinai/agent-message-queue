@@ -123,6 +123,80 @@ func TestLocalPermissionPolicyAllowOnceAuditsAndNeverWidensToAlways(t *testing.T
 	}
 }
 
+// Review of #3108: cancellation and turn identity are decision-time guards.
+func TestPermissionPolicyRequiresLiveMatchingTurn(t *testing.T) {
+	root := newRoot(t)
+	var logBuf bytes.Buffer
+	h, err := Open(Config{Root: root, Me: "grok", Cwd: root, Version: "test", Agent: "opencode", Log: &logBuf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.Close() })
+	h.setSession("s1")
+	writeSeatSettings(t, root, "grok", `{"permission_policy":"allow_once"}`)
+	reloadSeatSettings(t, h, root)
+
+	for _, test := range []struct {
+		name         string
+		cancelled    bool
+		done         bool
+		nilTurn      bool
+		otherSession bool
+		wantOutcome  string
+		wantOption   string
+	}{
+		{name: "cancelled", cancelled: true, wantOutcome: "cancelled"},
+		{name: "done", done: true, wantOutcome: "cancelled"},
+		{name: "nil turn", nilTurn: true, wantOutcome: "selected", wantOption: "reject"},
+		{name: "other session", otherSession: true, wantOutcome: "selected", wantOption: "reject"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			turn := &turnCollect{sessionID: "s1", cancelled: make(chan struct{}), done: make(chan struct{})}
+			h.mu.Lock()
+			if test.nilTurn {
+				h.turn = nil
+			} else {
+				h.turn = turn
+			}
+			h.mu.Unlock()
+			sessionID := "s1"
+			if test.otherSession {
+				sessionID = "other"
+			}
+			params, err := json.Marshal(map[string]any{
+				"sessionId": sessionID,
+				"toolCall":  map[string]any{"toolCallId": "tc-cancel", "title": "rm"},
+				"options": []map[string]any{
+					{"optionId": "once", "name": "Once", "kind": "allow_once"},
+					{"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := h.onRequest("session/request_permission", params)
+			if test.cancelled {
+				close(turn.cancelled)
+			}
+			if test.done {
+				close(turn.done)
+			}
+			logBuf.Reset()
+			got, rpcErr := answer()
+			if rpcErr != nil {
+				t.Fatal(rpcErr)
+			}
+			outcome, option := extractSelectedOption(t, got)
+			if outcome != test.wantOutcome || option != test.wantOption {
+				t.Fatalf("answer = (%q, %q); want (%q, %q)", outcome, option, test.wantOutcome, test.wantOption)
+			}
+			if strings.Contains(logBuf.String(), "auto-approved") {
+				t.Fatalf("unexpected approval audit:\n%s", logBuf.String())
+			}
+		})
+	}
+}
+
 // Review of #3108: every settings error, including an invalid turn_timeout,
 // must retain the last good timeout but reset an active allow_once to deny.
 func TestLocalPermissionPolicyInvalidSettingsFailsClosedToDeny(t *testing.T) {
@@ -287,6 +361,40 @@ func TestOwnerDialogExpiryPreservesDenial(t *testing.T) {
 	}
 }
 
+// Review of #3108: a transient answer read error must not close the poll.
+func TestOwnerDialogDamagedAnswerFailsClosed(t *testing.T) {
+	root := newRoot(t)
+	dir := bindRemote(t, root)
+	options := []dialog.Option{{N: 1, Label: "Once", Value: "once", Scope: dialog.ScopeOnce}}
+	req := dialog.Request{ID: dialog.NewID(), Harness: "acp", Kind: dialog.HistoryKindPermission, Options: options, OpenedAt: time.Now().UTC()}
+	if err := dialog.Open(dir, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "answers", req.ID+".json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var outcomes []string
+	resolve := func(outcome, label, by string) bool {
+		outcomes = append(outcomes, outcome)
+		won, err := dialog.Resolve(dir, dialog.Resolved{ID: req.ID, Outcome: outcome, Label: label, By: by, At: time.Now().UTC()})
+		return won && err == nil
+	}
+	chosen, result, open, err := readOwnerAnswer(dir, req.ID, options, resolve)
+	if err == nil || !open || result != ownerRefused || chosen != 0 {
+		t.Fatalf("poll = (%d, %v, %v, %v); want (0, ownerRefused, true, read error)", chosen, result, open, err)
+	}
+	if len(outcomes) != 0 {
+		t.Fatalf("poll resolved dialog with %v; want still open", outcomes)
+	}
+	chosen, result = finishOwnerDialog(dir, req.ID, options, resolve)
+	if result != ownerRefused || chosen != 0 {
+		t.Fatalf("timer = (%d, %v); want (0, ownerRefused)", chosen, result)
+	}
+	if len(outcomes) != 1 || outcomes[0] != dialog.OutcomeTerminal {
+		t.Fatalf("timer resolutions = %v; want [terminal]", outcomes)
+	}
+}
+
 // Review of #3108: agy-stream read but silently ignored allow_once.
 func TestAgyStreamLogsPermissionPolicyIgnoredOnce(t *testing.T) {
 	root := newRoot(t)
@@ -316,6 +424,9 @@ func TestPermissionPolicyAuditQuotesAgentIdentifiers(t *testing.T) {
 	}
 	t.Cleanup(func() { h.Close() })
 	h.setSession("s1\nforged")
+	h.mu.Lock()
+	h.turn = &turnCollect{sessionID: "s1\nforged", cancelled: make(chan struct{}), done: make(chan struct{})}
+	h.mu.Unlock()
 	writeSeatSettings(t, root, "grok", `{"permission_policy":"allow_once"}`)
 	reloadSeatSettings(t, h, root)
 	params := json.RawMessage(`{"sessionId":"s1\nforged","toolCall":{"toolCallId":"tc\nforged","title":"rm"},"options":[{"optionId":"once\nforged","name":"Once","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}`)
