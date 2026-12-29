@@ -276,10 +276,10 @@ A raw capture append does not invalidate an older record's protection plan.
 Public cleanup yields for 20 ms after each 50 ms lock-holding slice. While that
 cleanup is active, or after its two-second capture-lock wait expires, capture
 writes a unique hidden staging file and reads its exact bytes back. The next
-capture or lifecycle lock, and every public cleanup before it returns, rechecks
-the enabled binding, ingests staged records, and verifies complete owner
-messages before making them visible. A conflicting staged record is parked as
-a retention conflict, never deleted as a duplicate.
+capture or lifecycle lock rechecks the enabled binding, ingests staged records,
+and verifies complete owner messages before making them visible. A malformed,
+conflicting, or unbound staged record remains hidden and is kept. A conflicting
+staged record is parked as a retention conflict, never deleted as a duplicate.
 A failed record is logged and the next record is attempted. Crash recovery
 accepts only regular files with valid message or conflict names. If a new
 original conflicts with a staged copy, recovery parks the conflict under a
@@ -288,7 +288,10 @@ proof for the capturing seat. A parked copy is selected with its record or
 when it expires, and public deletion requires every copy of its selected group
 in the approved plan.
 `amq doctor` reports the retained conflict count and staged captures older
-than one cleanup slice, and names `amq cleanup` as the cleanup step.
+than one cleanup slice. It explains that the next owner message takes in valid
+staged records whose original recording binding still matches. A retained count
+can have other causes, including disabled recording or a read/rename failure.
+The conflict row links to this section.
 Agent-authored messages without lifecycle
 context retain ordinary history bounds even when they contain
 owner-input-shaped metadata.
@@ -706,8 +709,8 @@ an unpinned shell, and a pin that does not match its queue are refused. The outp
 with its lifecycle and display alias, in the same row shape as
 `amq instruction list --json`. Use the listed `message_id` to promote the
 capture. Captures of other seats are not listed. A capture that was staged
-while a cleanup ran is listed only after the next capture, lifecycle change,
-or cleanup takes it in.
+while a cleanup ran is listed only after the next capture or lifecycle change
+takes it in.
 
 Each row also has `verification`, the source check that `promote` applies, in
 the shape that `amq instruction answer` returns. `promote` refuses a capture

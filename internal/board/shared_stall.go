@@ -11,6 +11,8 @@ const (
 	sharedStallWindow       = 2 * time.Minute
 	sharedStallMinimumSeats = 3
 	diskFreeFloorBytes      = uint64(1 << 30)
+	// sharedStallCause is the incident cause of quiet seats that stopped together.
+	sharedStallCause = "stall"
 )
 
 type sharedStallCandidate struct {
@@ -79,7 +81,7 @@ func groupSharedStalls(m Model, cfg Config, now time.Time, problems []Problem, d
 		if !st.Counted || !eligible[st.Session+"\x00"+st.Handle] || at.IsZero() || at.After(now) || now.Sub(at) < cfg.LivenessWindow {
 			continue
 		}
-		candidates = append(candidates, sharedStallCandidate{session: st.Session, cause: "stall", handle: st.Handle, at: at, station: st})
+		candidates = append(candidates, sharedStallCandidate{session: st.Session, cause: sharedStallCause, handle: st.Handle, at: at, station: st})
 	}
 	for _, group := range selectSharedStallWindows(candidates, counted) {
 		handles := map[string]bool{}

@@ -1057,14 +1057,21 @@ Conversation contains only canonical p2p messages with one recipient, between
 the declared team members and the general lead, with evidence observed in the
 current session. Seat facts and usage match both session and handle.
 Custom threads, broadcasts, unrelated sessions and inferred roles are excluded.
+A team with no declared lead, such as one started with `amq coop exec`, also
+shows the threads with messages between any two of its seats or a seat and the
+general lead, most recent first, and the owner questions of its seats without
+a role. Those seats keep no role label.
 At most six connections and the newest 50 messages per connection are read.
+When a team with no declared lead has more threads with messages, the page and
+text say that only the six with the newest messages are shown.
 Each displayed message is bounded to 4,096 Unicode code points. Secret-shaped
 text is masked and full hexadecimal commit hashes keep nine characters. A
 closed long message keeps a visible eight-line preview outside its disclosure.
 Native `Show all` / `Show less` expands the bounded text without another read.
 Unreadable evidence leaves metadata visible but withholds its text explicitly.
 Existing owner-question asks also join the timeline by time. Their sender's
-session and handle must match a declared team lead or coder. They show the
+session and handle must match a declared team lead, consultant or coder, or,
+in a team with no declared lead, a seat without a role. They show the
 question id, subject (bounded to 200 characters), state, and creation time,
 without another history read. `owner_replied` displays Answered, a ruling
 without a reply displays Accepted by default. A latest direct owner reply
@@ -1764,6 +1771,15 @@ The configured `dialog_wait` still controls notices to the listed recipients.
     completed a turn after that failure; its own problems are then reported.
   - The next outage sends a new notice after no seat is left in the list and a
     seat completed a turn after the last notice.
+
+When the watch resumes after a pause of three passes or more, for example after
+the computer slept, its first pass sends no `seat_stalled`,
+`seat_silent_on_work`, `in_progress_not_worked`, `ready_not_started`,
+`seat_wake_dead` or `source_failed` notice, and no `fleet_stalled` notice for
+quiet seats. The seats get one pass to resume their work, and the sources get
+one more read. A problem that still holds on the next pass, about a minute
+later, is sent then. A `fleet_stalled` notice for a shared model error is sent
+at once.
 
 A `seat_wake_dead` incident goes to the listed recipients with the owner
 mailbox (`user`) always included: the dark seats cannot read mail with their
@@ -2610,7 +2626,8 @@ poll reads a source or retries a failed provider.
 start when another watcher already holds it, naming the other pid when
 available. It reacts to queue directories and explicit refresh requests. Its
 worker acquires sources serially, combines ordinary bursts with five-second
-debounce, and spaces event-driven passes at least 60 seconds apart. A change
+debounce, and spaces event-driven passes at least 60 seconds apart. It also
+waits those 60 seconds after the first pass that follows a service gap. A change
 in a validated human inbox's `new` or `cur` directory keeps the five-second
 debounce but skips that 60-second gap, so owner mail appears in the next one
 or two debounce passes. Other directories retain the gap.
