@@ -34,7 +34,7 @@ function amqSignoffFlow(deps) {
     amqSignoffActiveRows.add(row);
     try {
       if (!deps.credentials || typeof deps.credentials.get !== "function") {
-        report("Not sent: passkey support is unavailable. Use the terminal or phone answer path.", true);
+        report("Not sent: this browser has no passkey support. Open the board in Safari or Chrome and answer again.", true);
         return null;
       }
       var challengeResponse;
@@ -46,7 +46,7 @@ function amqSignoffFlow(deps) {
       }
       var challenge = await challengeResponse.json().catch(function () { return null; });
       if (!challengeResponse.ok || !challenge) {
-        report("Not sent: " + ((challenge && challenge.reason) || "the board refused the passkey challenge") + ".", true);
+        report("Not sent: " + ((challenge && challenge.reason) || "the board refused the passkey challenge") + ".", true, challengeResponse.status === 403);
         return null;
       }
       report("Confirm this answer with your passkey. It is sent at once.", false);

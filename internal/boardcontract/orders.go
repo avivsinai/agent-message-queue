@@ -22,6 +22,9 @@ const (
 	OrdersThread            = "standing-orders"
 )
 
+// OwnerAuditDeclinedLabel marks the owner's refusal of a review audit question.
+const OwnerAuditDeclinedLabel = "owner-audit-declined"
+
 const orderAudienceMaxBytes = 128
 
 // ValidOrderAudience reports whether value is an accepted standing-order

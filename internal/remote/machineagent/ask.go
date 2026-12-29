@@ -557,6 +557,9 @@ func askQuestionDigest(text string) string {
 	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(text)))
 }
 
+// oneWayMark is the mark the board prints on the same question or approval.
+const oneWayMark = "One-way door"
+
 func askText(label string, h format.Header, body string, decision *format.Decision) string {
 	body = picture.RedactBody(body)
 	if label == "" {
@@ -575,6 +578,9 @@ func askText(label string, h format.Header, body string, decision *format.Decisi
 	}
 	var b strings.Builder
 	b.WriteString(label + " " + action)
+	if asked, _, err := format.ParseDecision(h.Context); err == nil && asked.IsOneWayDoor() {
+		b.WriteString("\n" + oneWayMark)
+	}
 	if h.Subject != "" {
 		b.WriteString("\n" + h.Subject)
 	}
@@ -839,7 +845,7 @@ func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 	}
 	if found {
 		if fresh.Event != a.post.Event || fresh.Text != a.post.Text || fresh.QuestionDigest != a.post.QuestionDigest || fresh.Decision == nil {
-			return "Answer not sent: the question record changed.", nil
+			return "Answer not sent: the question record changed. Answer in the terminal.", nil
 		}
 		a.post = fresh
 	}
@@ -856,7 +862,7 @@ func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 		return "Already answered. No new answer was sent.", nil
 	}
 	if a.post.QuestionDigest == "" || askQuestionDigest(a.post.Text) != a.post.QuestionDigest {
-		return "Answer not sent: the question record changed.", nil
+		return "Answer not sent: the question record changed. Answer in the terminal.", nil
 	}
 	opener, open, err := openAskOpener(a.post, a.id, time.Now())
 	if err != nil {
@@ -867,14 +873,14 @@ func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 	}
 	if opener.From != a.post.From || opener.Thread != a.post.Thread || opener.Kind != a.post.Kind ||
 		opener.Subject != a.post.Subject || opener.Created != a.post.Created {
-		return "Answer not sent: the question record changed.", nil
+		return "Answer not sent: the question record changed. Answer in the terminal.", nil
 	}
 	sourceDecision, ok, err := format.ParseDecision(opener.Context)
 	want, wantErr := json.Marshal(sourceDecision)
 	got, gotErr := json.Marshal(*a.post.Decision)
 	if err != nil || !ok || wantErr != nil || gotErr != nil || !bytes.Equal(want, got) ||
 		!askShownOptionsMatch(a.post.Text, *a.post.Decision) {
-		return "Answer not sent: the question record changed.", nil
+		return "Answer not sent: the question record changed. Answer in the terminal.", nil
 	}
 	label, ok := askDecisionLabel(*a.post.Decision, a.text)
 	if !ok {
@@ -957,6 +963,9 @@ func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, boo
 	return found.Opener, true, nil
 }
 
+// chatProof is the proof of an owner event whose signature was verified.
+var chatProof = format.OwnerProof{Surface: format.OwnerSurfaceChat, Proof: format.OwnerProofSignature}
+
 func (s *Agent) publishAsk(a askReply, body string, context map[string]any) (string, string, error) {
 	now := time.Now()
 	id, err := format.NewMessageID(now)
@@ -971,7 +980,7 @@ func (s *Agent) publishAsk(a askReply, body string, context map[string]any) (str
 		}
 		err = publishPromptAt(rec.Root, id, now, mailprompt.Prompt{To: rec.From, From: thread.HumanHandle,
 			Thread: rec.Thread, Subject: subject, Kind: kind, Labels: append(labels, "buzz", "nostr:"+a.event.ID.Hex()),
-			Refs: []string{a.id}, Context: context, Body: body})
+			Refs: []string{a.id}, Context: format.WithOwnerProof(context, chatProof), Body: body})
 	}
 	if err != nil {
 		return "", fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err

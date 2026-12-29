@@ -351,7 +351,7 @@ Subcommands:
 $ amq team --help
 amq team - Record existing and managed teams
 
-Teams in several repositories can share one coordinator: run amq team new --repo NAME from one hub folder.
+Teams in several repositories can share one coordinator: run amq team new <path> from one hub folder.
 Guide: https://github.com/avivsinai/agent-message-queue/blob/main/docs/coordinator-home.md
 
 Subcommands:
@@ -387,6 +387,7 @@ Receipt example:
 
 Owner questions accept repeatable --picture paths below the current directory: PNG or JPEG, 4 MiB each, 6 pictures and 24 MiB total. Decoded size is capped at 32 MiB (about 8 MP for 8-bit color, 4 MP for 16-bit color; gray and palette pictures allow more). A 12 MP color photo or a 5K screenshot is refused. Windows refuses with code=platform.
 Owner writes require an unpinned owner terminal outside an agent session.
+context.owner_proof is reserved for the owner's own answers.
 The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.
 
 When owner_questions.require_guidance is true in meta/config.json, send and reply
@@ -881,6 +882,7 @@ A host/agent sender routes through the pinned bridge for the next exchange; loca
 To follow up on a sent cross-session message, use amq send --session instead.
 Direct replies to owner questions accept repeatable --picture paths below the current directory: PNG or JPEG, 4 MiB each, 6 pictures and 24 MiB total. Decoded size is capped at 32 MiB (about 8 MP for 8-bit color, 4 MP for 16-bit color; gray and palette pictures allow more). A 12 MP color photo or a 5K screenshot is refused. Windows refuses with code=platform.
 Owner replies require an unpinned owner terminal outside an agent session, including replies that use an exact option label.
+An owner answer records context.owner_proof: the surface and what it checked. An agent cannot set this field.
 
 --id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID
 matches more than one stored message, the command fails with a general error (exit 1) naming both
@@ -1454,6 +1456,7 @@ Checks:
   - Skill installation (Claude Code / Codex / Grok Build / agy)
   - Claude Code and Codex co-op hooks (missing, incomplete or old)
   - Installed Claude gate hook: six canned read-only self-test calls
+  - Inside tmux: the terminals that show the pane, allow-passthrough and focus-events (read only)
 
 With --ops, also checks runtime health:
   - Queue depth and oldest unread per agent
@@ -1619,34 +1622,44 @@ Subcommands:
 ```text
 $ amq team new --help
 Usage:
-  amq team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N]
+  amq team new [PATH | --repo NAME|PATH] [--lead [harness:]model] [--coders N]
                [--harness HARNESS] [--coder-model MODEL]
                [--consultant harness:model] [--launcher LAUNCHER]
                [--name NAME] [--mission TEXT] [--dry-run|--plan]
   amq team new --yes --trust sha256:TRUST_TOKEN [options]
   amq team new --action-id A-... [--choice ITEM=OPTION] [--mission TEXT]
 
-Preview a schema-2 team from a configured Git worktree, then press Enter once
-to create it. Without --name, the repository name is lowercased, characters
+Preview a schema-2 team for a Git worktree, then press Enter once to create
+it. Run it in the hub folder and give the path of the repository, for example:
+  amq team new ~/src/repo-a
+The path can come before or after the flags, or as --repo. A path that no
+team.roots entry names needs no setup step: the preview says so, and Enter
+approves the path. It must be the top folder of a Git worktree, and its name
+is the folder name.
+Flags come first, then saved team defaults. Without both, the lead runs the
+lead model of the first harness of the repository (claude-opus-5-5 on
+claude, or else the first model in sorted alias order), and there is one
+coder: the first default coder of the team.roots entry, or else a coder like
+the lead. A path that no entry names uses claude. The team uses the managed
+launchers of the team.roots entry in their order, and the first available
+one starts it; a path that no entry names uses the order in
+.amq/launch.local.json of the hub folder.
+Without --name, the repository name is lowercased, characters
 outside [a-z0-9-] become dashes, repeated dashes collapse, edge dashes are
 trimmed, and the result is limited to 40 bytes. The preview shows the derived
 Team name. An explicit --name is never rewritten.
 --harness and --coder-model require at least one coder seat: pass --coders
-greater than 0 when there are no saved coder defaults, saved defaults are
-lead-only, or --coders 0 would remove every coder.
+greater than 0 when saved defaults are lead-only, or when --coders 0 would
+remove every coder.
 --dry-run and --plan stop after the preview, and --plan prints it as JSON.
 They change no team, board or project.
 An agent session may run a plain preview, for example:
-  amq team new --dry-run --repo alpha
+  amq team new --dry-run ~/src/repo-a
 Its preview has no trust token. The text names the folder and the command the
 owner runs there, and the JSON has "preview_context": "agent_session" and no
 trust_token. A value or a folder name with a control character other than
 newline and tab is refused. Any other call from an agent session is refused as
 before.
-One run lists every missing setup step that it finds before the preview, each
-with its fix: a worktree that is not configured, no lead or coder model, or no
-board for this project on a computer that has a board. An error that stops the
-run, such as no queue root, follows the list.
 --yes requires the exact preview Trust token, covering the plan and trust
 facts. The token also covers the identity of the repository folder on disk.
 If that folder is moved away and another folder takes its path, the token
@@ -2159,6 +2172,14 @@ Usage:
 List open review requests, questions, and todos per thread.
 An obligation closes when its owner replies with the expected kind, with a closing label, or when its requester settles it.
 Read-only: it never moves a message, writes a receipt, or reads a body.
+
+With --json, a question to the owner has an owner_question object: one_way, state (waiting,
+answered, refused, expired) and answer_on, the surfaces known to accept an answer now:
+terminal, and chat when amq-remote connects the asking seat. The board is never listed,
+because only the running board knows whether it can accept one. A closed or expired
+question that was read has its owner_question under coverage.action_outcomes, without
+answer_on. A file pruned by --max-age is not read, so its question has no row. Use
+--max-age 0 to read every file.
 
 --follow adds, for each listed request and each request sent to a root outside
 the scan (outbound_routed_openers), where it was delivered and drained and whether

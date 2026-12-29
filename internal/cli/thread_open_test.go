@@ -2,6 +2,8 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -523,6 +526,61 @@ func TestThreadOpenListsOpenObligations(t *testing.T) {
 	}
 }
 
+func TestThreadOpenShowsOwnerQuestionState(t *testing.T) {
+	for _, key := range []string{envRoot, envBaseRoot, envSession, envRootID, envBaseRootID, envMe} {
+		t.Setenv(key, "")
+	}
+	base := filepath.Join(secureTempDirForTest(t), defaultCoopRoot)
+	oneWay := map[string]any{"decision": map[string]any{"door": format.DoorOneWay, "blocking": true,
+		"options": []any{map[string]any{"label": "Ship"}, map[string]any{"label": "Wait"}}}}
+	now := time.Now().UTC()
+	ids, _ := writeThreadOpenMessages(t, base, []threadOpenMessage{
+		{name: "waiting", from: "alpha@s1", to: "user@s1", kind: format.KindQuestion, context: oneWay},
+		{name: "no chat", from: "beta@s1", to: "user@s1", kind: format.KindQuestion},
+		{name: "answered", from: "beta@s1", to: "user@s1", kind: format.KindQuestion, thread: "a"},
+		{name: "answer", from: "user@s1", to: "beta@s1", kind: format.KindAnswer, thread: "a", refs: []string{"answered"}},
+		{name: "refused", from: "beta@s1", to: "user@s1", kind: format.KindQuestion, thread: "r"},
+		{name: "refusal", from: "user@s1", to: "beta@s1", kind: format.KindDecision, thread: "r", labels: []string{"owner-audit-declined", "done"}, refs: []string{"refused"}},
+		{name: "peer", from: "alpha@s1", to: "beta@s1", kind: format.KindQuestion},
+		{name: "old", from: "alpha@s1", to: "user@s1", kind: format.KindQuestion, thread: "o", age: 20 * 24 * time.Hour},
+		{name: "reminder", from: "alpha@s1", to: "user@s1", kind: format.KindStatus, thread: "o", refs: []string{"old"}},
+	}, func(i int, m threadOpenMessage) time.Time {
+		return now.Add(time.Duration(i-60)*time.Second - m.age)
+	})
+	t.Setenv(binding.EnvPath, filepath.Join(secureTempDirForTest(t), "binding.json"))
+	if err := binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: filepath.Join(base, "s1"), Handle: "alpha", Name: "alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	result := runThreadOpenJSON(t, base)
+	got := map[string]string{}
+	for _, row := range result.Coverage.ActionOutcomes {
+		if row.OwnerQuestion != nil {
+			got[row.OpenerID] = row.OwnerQuestion.State
+		}
+	}
+	for _, row := range result.Obligations {
+		if q := row.OwnerQuestion; q != nil {
+			got[row.Opener.ID] = fmt.Sprintf("%s one_way=%t %v", q.State, *q.OneWay, q.AnswerOn)
+		}
+	}
+	want := map[string]string{
+		ids["waiting"]:  "waiting one_way=true [terminal chat]",
+		ids["no chat"]:  "waiting one_way=false [terminal]",
+		ids["answered"]: "answered",
+		ids["refused"]:  "refused",
+		ids["old"]:      "expired",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("owner questions = %v, want %v", got, want)
+	}
+	// Chat refuses an answer to a question that is older than its limit.
+	for _, row := range runThreadOpenJSON(t, base, "--max-age", "0").Obligations {
+		if row.Opener.ID == ids["old"] && !slices.Equal(row.OwnerQuestion.AnswerOn, []string{format.OwnerSurfaceTerminal}) {
+			t.Fatalf("old question answer_on = %v, want the terminal only", row.OwnerQuestion.AnswerOn)
+		}
+	}
+}
+
 // A reply acts on its parent's lineage once that lineage is settled, so
 // moving a reply that opens nothing to any time before its parent changes
 // nothing: the result equals the run where each reply directly follows its
@@ -631,6 +689,7 @@ type threadOpenMessage struct {
 	noInbox, badCreated          bool
 	age                          time.Duration // created this long before now
 	at                           time.Duration // created this long after the table's start
+	context                      map[string]any
 }
 
 // writeThreadOpenMessages writes messages under base with the created time
@@ -681,6 +740,7 @@ func writeThreadOpenMessages(t *testing.T, base string, messages []threadOpenMes
 			Thread: threadID, Created: createdField,
 			Refs: refs, Kind: m.kind, Labels: m.labels, Priority: format.PriorityNormal,
 			ReplyTo: m.replyTo, ReplyProject: m.replyProject, FromProject: m.replyProject,
+			Context: m.context,
 		}, Body: "body\n"}.Marshal()
 		if err != nil {
 			t.Fatal(err)

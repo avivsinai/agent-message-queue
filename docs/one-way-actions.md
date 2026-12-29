@@ -217,6 +217,28 @@ value and fail closed on the action-gate state. Restore this or a newer
 release after a downgrade. Discarding the action-gate state file also
 discards approval history and needs explicit owner acceptance; no automatic
 downgrade rewrite exists.
+
+## How the owner proved an answer
+
+The message that carries an owner answer has `context.owner_proof`. An agent
+reads it with `amq read --id <message-id> --json` or `amq drain --json`:
+
+| `surface` | `proof` | The owner |
+| --- | --- | --- |
+| `board` | `passkey` | confirmed the exact answer with the board passkey |
+| `board` | `click` | clicked the answer on the board |
+| `terminal` | `terminal` | ran the reply in an owner terminal |
+| `chat` | `signature` | signed the chat reply with the owner key |
+
+`key` names the passkey, when it has a name. The notice after an external
+approval or denial has the same field. Only the owner write paths set it:
+`send`, `reply` and the bridge refuse the key from an agent. The field is a
+statement for the reader and grants nothing; the gate continues to use its own
+proof.
+
+`amq thread open --json` shows the state of a question before the answer; see
+[amq thread open](cli.md#amq-thread-open).
+
 ## Doctor self-test
 
 When Claude settings exist, `amq doctor` locates the installed AMQ

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,6 +106,37 @@ func TestReplyOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatalf("owner reply failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestOwnerAnswerStatesItsProof(t *testing.T) {
+	for _, tc := range []struct{ name, context, want string }{
+		{name: "terminal", want: "map[proof:terminal surface:terminal]"},
+		{name: "board", context: `{"owner_proof":{"surface":"board","proof":"passkey"}}`, want: "map[proof:passkey surface:board]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			root := t.TempDir()
+			if err := runInit([]string{"--root", root, "--agents", "alpha," + reservedHumanHandle}); err != nil {
+				t.Fatal(err)
+			}
+			sent := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle, "--kind", "question", "--body", "Choose", "--json")
+			setOptionalEnv(t, envMe, "", false)
+			if err := runReply([]string{"--root", root, "--me", reservedHumanHandle, "--id", sent["id"].(string), "--body", "Yes", "--context", tc.context}); err != nil {
+				t.Fatal(err)
+			}
+			answers, err := filepath.Glob(filepath.Join(fsq.AgentInboxNew(root, "alpha"), "*.md"))
+			if err != nil || len(answers) != 1 {
+				t.Fatalf("answers = %v, %v", answers, err)
+			}
+			answer, err := format.ReadMessageFile(answers[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprint(answer.Header.Context["owner_proof"]); got != tc.want {
+				t.Fatalf("owner_proof = %s, want %s", got, tc.want)
 			}
 		})
 	}
