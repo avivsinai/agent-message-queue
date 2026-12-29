@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
@@ -85,6 +86,10 @@ func runLaunchEngine(args []string) error {
 		return err
 	} else if handled {
 		return nil
+	}
+	if requested := strings.TrimSpace(*launcherFlag); requested != "" && requested != launch.LauncherAuto && !slices.Contains(launch.KnownLaunchers(), requested) {
+		accepted := append([]string{launch.LauncherAuto}, launch.KnownLaunchers()...)
+		return UsageError("--launcher must be one of %s", strings.Join(accepted, ", "))
 	}
 	onLive := strings.TrimSpace(*onLiveFlag)
 	if onLive != launch.OnLiveRefuse && onLive != launch.OnLiveKeep {
@@ -252,12 +257,17 @@ func runLaunchEngine(args []string) error {
 			admission.Release()
 			return confirm("Trust this declaration and its fresh and resume commands for this session?")
 		}
-		request.ConfirmRebind = func(binding launch.BindingRecord, foreign bool) (launch.RebindDisposition, bool, error) {
+		request.ConfirmRebind = func(binding launch.BindingRecord, foreign bool, evidence string) (launch.RebindDisposition, bool, error) {
 			defaultDisposition := string(launch.RebindClose)
 			if foreign {
 				defaultDisposition = string(launch.RebindLeave)
 			}
 			admission.Release()
+			if evidence != "" {
+				if err := writeStdout("%s\n", evidence); err != nil {
+					return "", false, err
+				}
+			}
 			value, err := setupPromptLine(reader, "Old resource disposition (close or leave)", defaultDisposition)
 			if err != nil {
 				return "", false, err
@@ -437,6 +447,10 @@ func defaultLaunchAdapters(cfg launch.ProjectConfig) (map[string]launch.HarnessA
 	for _, agent := range cfg.Agents {
 		if agent.Adapter == launch.ACPProvider {
 			adapters[agent.Adapter] = launch.NewACPAdapter(launchAMQPath())
+			continue
+		}
+		if agent.Adapter == launch.OpenCodeProvider {
+			adapters[agent.Adapter] = launch.NewOpenCodeAdapter(launchAMQPath(), agent.Command...)
 			continue
 		}
 		provider, err := launch.ManagedProvider(agent.Adapter)

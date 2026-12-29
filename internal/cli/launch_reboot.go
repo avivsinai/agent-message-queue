@@ -165,7 +165,7 @@ func runLaunchResumeAll(args []string) error {
 		return writeStdoutLine("No launch sessions found.")
 	} else {
 		for _, r := range rows {
-			if err := writeStdout("%s  %s  %s  %s\n", r.Root, r.Status, r.Reason, r.Remedy); err != nil {
+			if err := writeStdout("%s  %s  %s  %s\n", r.Root, r.Status, r.Reason, sanitizeForTTY(r.Remedy)); err != nil {
 				return err
 			}
 			for _, seat := range r.Seats {
@@ -594,6 +594,9 @@ func resumeReconcileOutcome(state launch.RebootState, root string, delegated, dr
 			state.Reason = launch.RebootReasonSeatRecoveryUnavailable
 		}
 		state.Remedy = result.Remedy
+		if result.Reason == "launcher_not_available" && result.Evidence != "" {
+			state.Remedy = result.Evidence + ". " + result.Remedy
+		}
 		return state, targets
 	}
 	if !dry {

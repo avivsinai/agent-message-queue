@@ -292,7 +292,10 @@ func localPinMatches(state *pinState, remoteParsed xferv3.Line, allow string) bo
 }
 
 func (state *pinState) recipients() string {
-	handles := state.peer.AllowIn()
+	return recipientNames(state.peer.AllowIn())
+}
+
+func recipientNames(handles []xferv3.Handle) string {
 	names := make([]string, len(handles))
 	for i, handle := range handles {
 		names[i] = handle.String()

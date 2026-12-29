@@ -151,8 +151,9 @@ func TestAuthorityGrammarCoverage(t *testing.T) {
 		CursorProvider: {authority: setOf("--force", "--yolo"), noAuthority: setOf("--model")},
 		GrokProvider: {authority: setOf("--tools", "--sandbox"),
 			noAuthority: setOf("--disallowed-tools", "--effort", "--model", "--no-alt-screen", "--no-auto-update")},
-		PiProvider:  {authority: setOf(), noAuthority: setOf("--model", "--no-approve", "-na")},
-		ACPProvider: {authority: setOf(), noAuthority: setOf()},
+		PiProvider:       {authority: setOf(), noAuthority: setOf("--model", "--no-approve", "-na")},
+		ACPProvider:      {authority: setOf(), noAuthority: setOf()},
+		OpenCodeProvider: {authority: setOf(), noAuthority: setOf()},
 	}
 	for provider, grammar := range committedProviderGrammars {
 		t.Run(provider, func(t *testing.T) {

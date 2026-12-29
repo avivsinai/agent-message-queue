@@ -39,6 +39,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"instruction resolve",
 			"instruction start-numbering",
 			"instruction supersede",
+			"owner answer",
 			"permissions decide",
 			"permissions forget",
 			"permissions reset",

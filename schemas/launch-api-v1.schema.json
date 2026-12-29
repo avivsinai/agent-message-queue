@@ -364,6 +364,7 @@
         "subject_schema": {"enum": [1, 2]},
         "outcome": {"type": "string", "minLength": 1},
         "reason": {"type": "string"},
+        "evidence": {"type": "string"},
         "subject_digest": {"$ref": "#/$defs/Digest"},
         "plan_digest": {"$ref": "#/$defs/Digest"},
         "trust_digest": {"$ref": "#/$defs/Digest"},

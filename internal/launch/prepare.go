@@ -258,6 +258,7 @@ type PrepareObservation struct {
 type PrepareResult struct {
 	Outcome             string
 	Reason              string
+	Evidence            string
 	SubjectSchema       int
 	SubjectDigest       string
 	PlanDigest          string
@@ -581,6 +582,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 	placementUnsupported := request.Placement != nil && !placement.Supported
 
 	plan := Plan{Version: PlanVersion, RecoverExitedSeats: request.RecoverExitedSeats, Agents: []AgentPlan{}}
+	planned := make([]plannedAgent, 0, len(request.Participants))
 	for _, participant := range request.Participants {
 		prepared, observation, agentPlan, actions, participantErr := prepareOneParticipant(ctx, participant, state, dependencies, mailboxStates[participant.Handle], subjectSchema, request.ApprovePi)
 		if participantErr != nil {
@@ -605,6 +607,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 			result.RequiredActions = append(result.RequiredActions, actions...)
 			if agentPlan != nil {
 				plan.Agents = append(plan.Agents, *agentPlan)
+				planned = append(planned, plannedAgent{plan: *agentPlan})
 			}
 		}
 	}
@@ -614,7 +617,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 	}
 
 	if !placementUnsupported {
-		result.RequiredActions = append(result.RequiredActions, prepareRebindActions(binding, bindingObservation, boundDetect, backendName, result.Profile, dependencies.HostIdentity)...)
+		result.RequiredActions = append(result.RequiredActions, prepareRebindActions(state.sessionRoot, binding, planned, bindingObservation, boundDetect, backendName, result.Profile, dependencies.HostIdentity)...)
 		for i := range result.RequiredActions {
 			result.RequiredActions[i].ActionID, err = prepareActionID(result.RequiredActions[i])
 			if err != nil {
@@ -670,6 +673,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		result.Outcome, result.Reason = PrepareOutcomeActionRequired, result.RequiredActions[0].ReasonCode
 	case !detect.Available:
 		result.Outcome, result.Reason = PrepareOutcomeUnsupported, "launcher_not_available"
+		result.Evidence = backendName + ": " + launcherDetectionReason(detect)
 	case bindingObservation.Present && (bindingObservation.Inspection == string(InspectUnknown) || bindingObservation.Inspection == "backend_unavailable"):
 		result.Outcome, result.Reason = PrepareOutcomeActionRequired, "binding_inspection_unavailable"
 	default:
@@ -1388,7 +1392,7 @@ func previewStaticCommand(plan AgentPlan) *PrepareCommand {
 	return &PrepareCommand{Argv: argv, Cwd: plan.Cwd, EnvOverlay: environment}
 }
 
-func prepareRebindActions(binding *BindingRecord, observation prepareBindingObservation, boundDetect DetectResult, selectedBackend, selectedProfile, hostIdentity string) []PrepareRequiredAction {
+func prepareRebindActions(root *fsq.DeliveryRoot, binding *BindingRecord, planned []plannedAgent, observation prepareBindingObservation, boundDetect DetectResult, selectedBackend, selectedProfile, hostIdentity string) []PrepareRequiredAction {
 	if binding == nil {
 		return nil
 	}
@@ -1401,6 +1405,14 @@ func prepareRebindActions(binding *BindingRecord, observation prepareBindingObse
 	reason := "rebind_confirmation_required"
 	if foreign {
 		allowed, reason = []string{"leave_old", "abort"}, "foreign_binding"
+	}
+	team := inspectPlannedTeam(root, binding, planned, foreign)
+	if team.live != nil || team.unproven != nil {
+		// Apply has no terminal with which to confirm this uncertainty.
+		allowed = []string{"abort"}
+	} else if team.local != nil {
+		// Apply refuses to leave a layout whose team still runs here.
+		allowed = []string{"close_old", "abort"}
 	}
 	resources := make([]string, 0, len(binding.Resources.Resources))
 	for _, resource := range binding.Resources.Resources {

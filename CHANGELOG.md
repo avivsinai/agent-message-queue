@@ -8,6 +8,60 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.316.0](https://github.com/avivsinai/agent-message-queue/compare/v0.315.0...v0.316.0) (2026-12-29)
+
+
+### Features
+
+* **cli:** amq owner answer answers a question that waits on the owner ([#3152](https://github.com/avivsinai/agent-message-queue/issues/3152)) ([2184ba7](https://github.com/avivsinai/agent-message-queue/commit/2184ba70dc4b48dea7bad0f21adaa4caf1acb2f0))
+
+## [0.315.0](https://github.com/avivsinai/agent-message-queue/compare/v0.314.0...v0.315.0) (2026-12-29)
+
+
+### Bug Fixes
+
+* **cli:** thread open --owed-by finds an agent on another host ([#3148](https://github.com/avivsinai/agent-message-queue/issues/3148)) ([a16df90](https://github.com/avivsinai/agent-message-queue/commit/a16df90c5a7182e3c8188de0da04e0d56043fcf7))
+* **launch:** never run one team in two containers at the same time ([#3117](https://github.com/avivsinai/agent-message-queue/issues/3117)) ([537d6dc](https://github.com/avivsinai/agent-message-queue/commit/537d6dcf5aa3b13f7eb8f9e569c4d21d627b427d))
+
+## [0.314.0](https://github.com/avivsinai/agent-message-queue/compare/v0.313.0...v0.314.0) (2026-12-29)
+
+
+### Features
+
+* **acp-host:** support operator-owned local permission_policy in settings.json ([#3108](https://github.com/avivsinai/agent-message-queue/issues/3108)) ([38ede19](https://github.com/avivsinai/agent-message-queue/commit/38ede1927c3bcaa07f8e9c9505ad00b40335b23b)), closes [#3107](https://github.com/avivsinai/agent-message-queue/issues/3107)
+* **launch:** add OpenCode seats through amq-acp ([#3109](https://github.com/avivsinai/agent-message-queue/issues/3109)) ([12c7259](https://github.com/avivsinai/agent-message-queue/commit/12c7259df33b27136d27c84909b7c1d08d276362)), closes [#3066](https://github.com/avivsinai/agent-message-queue/issues/3066)
+
+## [0.313.0](https://github.com/avivsinai/agent-message-queue/compare/v0.312.0...v0.313.0) (2026-12-29)
+
+
+### Features
+
+* **cli:** the Stop hook reminds a seat once of a request it read and left unanswered ([#3097](https://github.com/avivsinai/agent-message-queue/issues/3097)) ([ca33811](https://github.com/avivsinai/agent-message-queue/commit/ca3381142d1bb1140693aaf49565db33ddacad93))
+* **team:** give each coder its own harness and model with --coder ([#3139](https://github.com/avivsinai/agent-message-queue/issues/3139)) ([ae1fdef](https://github.com/avivsinai/agent-message-queue/commit/ae1fdef9a6a0504c0574290f5aaab0475f9a148a))
+
+
+### Bug Fixes
+
+* **launch:** say in team new and on the board why a launcher is not available ([#3135](https://github.com/avivsinai/agent-message-queue/issues/3135)) ([44b414b](https://github.com/avivsinai/agent-message-queue/commit/44b414b121a855721fce5aa7d7c68e4aba7a777a))
+* **upgrade:** finish the download on a slow connection ([#3137](https://github.com/avivsinai/agent-message-queue/issues/3137)) ([9790856](https://github.com/avivsinai/agent-message-queue/commit/97908567c8b22f2660b4085801b58afa8eb503b3))
+* **wake:** dialog hooks keep the seat's queue in a folder of another queue ([#3080](https://github.com/avivsinai/agent-message-queue/issues/3080)) ([752b60c](https://github.com/avivsinai/agent-message-queue/commit/752b60cf99c19e22786a08318ce589a30b286128))
+
+## [0.312.0](https://github.com/avivsinai/agent-message-queue/compare/v0.311.0...v0.312.0) (2026-12-29)
+
+
+### Features
+
+* **bridge:** let a paired computer write to additional mailboxes ([#3133](https://github.com/avivsinai/agent-message-queue/issues/3133)) ([62c2cbd](https://github.com/avivsinai/agent-message-queue/commit/62c2cbdd26648dea6a1c03c5db9322442e18ef0c)), closes [#3065](https://github.com/avivsinai/agent-message-queue/issues/3065)
+* **door:** run behind a proxy that ends HTTPS ([#3130](https://github.com/avivsinai/agent-message-queue/issues/3130)) ([e98819d](https://github.com/avivsinai/agent-message-queue/commit/e98819d58b82512703974a2c7a819f9f50121188))
+* **release:** install amq-link with the Homebrew formula ([#3132](https://github.com/avivsinai/agent-message-queue/issues/3132)) ([a1e50f8](https://github.com/avivsinai/agent-message-queue/commit/a1e50f86669d1df77d9f8a7fd86c8d2a98bb7c4a))
+
+
+### Bug Fixes
+
+* **launch:** apply a launch plan that uses the default launcher ([#3128](https://github.com/avivsinai/agent-message-queue/issues/3128)) ([a2df945](https://github.com/avivsinai/agent-message-queue/commit/a2df945c774adc6d59e0c740b96d78cfa542848b))
+* **launch:** say which launcher is not available and why ([#3131](https://github.com/avivsinai/agent-message-queue/issues/3131)) ([5950daa](https://github.com/avivsinai/agent-message-queue/commit/5950daa18d8ea46e629e81f00dc1b584d841a373))
+* **setup:** find the Cursor CLI when another agent program is first on PATH ([#3127](https://github.com/avivsinai/agent-message-queue/issues/3127)) ([d05960e](https://github.com/avivsinai/agent-message-queue/commit/d05960e07f4286c9a2665e1b184a0afe5b8f3c05))
+
 ## [0.311.0](https://github.com/avivsinai/agent-message-queue/compare/v0.310.0...v0.311.0) (2026-12-29)
 
 

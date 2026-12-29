@@ -54,7 +54,7 @@ const (
 )
 
 type ConfirmTrustFunc func(Plan, string) (bool, error)
-type ConfirmRebindFunc func(BindingRecord, bool) (RebindDisposition, bool, error)
+type ConfirmRebindFunc func(BindingRecord, bool, string) (RebindDisposition, bool, error)
 
 type ReconcileRequest struct {
 	Context     context.Context
@@ -196,7 +196,8 @@ type ReconcileResult struct {
 	AggregateCode int      `json:"aggregate_code"`
 	Reason        string   `json:"reason"`
 	// Evidence is what the inspection of the bound layout observed on an
-	// action-required outcome. Reason stays the stable machine code.
+	// action-required outcome, including refused launcher probes. Reason stays
+	// the stable machine code.
 	Evidence       string                 `json:"evidence,omitempty"`
 	Agents         []AgentReconcileResult `json:"agents"`
 	Commands       []EmittedCommand       `json:"commands"`
@@ -829,6 +830,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			if !recoveredCreate {
 				// Reclaim proved the old generation absent. Recreate the exact trusted
 				// plan under the existing resume policy and journal generation.
+				if refuseSecondTeam(request.Root, nil, planned, false, true, &result) {
+					return result, nil
+				}
 				if err := ClearJournal(request.Root, lease, journal); err != nil {
 					return result, err
 				}
@@ -1337,7 +1341,7 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 		if err := ValidateExecutableContainment(cfg.Command[0], request.ProjectRoot, adapter.Name()); err != nil {
 			return nil, fmt.Errorf("launch journal provider for %q: %w", plan.Handle, err)
 		}
-		if err := prepareCompanion(adapter, request); err != nil {
+		if err := prepareSeatCompanion(adapter, request, cfg.Command); err != nil {
 			return nil, fmt.Errorf("launch journal companion for %q: %w", plan.Handle, err)
 		}
 		capabilities := adapter.Capabilities(request.Context)
@@ -1894,7 +1898,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			result.Agents = append(result.Agents, item)
 			continue
 		}
-		if err := prepareCompanion(adapter, request); err != nil {
+		if err := prepareSeatCompanion(adapter, request, cfg.Command); err != nil {
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionDegraded, err.Error()
 			result.Agents = append(result.Agents, item)
 			continue
@@ -2150,6 +2154,22 @@ type companionAdapter interface {
 	prepareCompanion(projectRoot, amqExecutable string) error
 }
 
+// seatCommandPreparer is an adapter whose capability probe targets the
+// configured seat invocation (for example an OpenCode wrapper prefix).
+type seatCommandPreparer interface {
+	prepareSeatCommand(command []string)
+}
+
+func prepareSeatCompanion(adapter HarnessAdapter, request ReconcileRequest, command []string) error {
+	if err := prepareCompanion(adapter, request); err != nil {
+		return err
+	}
+	if preparer, ok := adapter.(seatCommandPreparer); ok {
+		preparer.prepareSeatCommand(command)
+	}
+	return nil
+}
+
 func prepareCompanion(adapter HarnessAdapter, request ReconcileRequest) error {
 	companion, ok := adapter.(companionAdapter)
 	if !ok {
@@ -2245,14 +2265,15 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		return selected, nil, detect, false, err
 	}
 	if !detect.Available {
-		result.Outcome, result.Reason = OutcomeActionRequired, "launcher_not_available"
-		if requested != LauncherAuto && len(detect.Degradations) > 0 {
-			result.Detail = detect.Degradations[0].Reason
+		savedLauncher := ""
+		if hasBinding {
+			savedLauncher = binding.Backend
 		}
+		refuseLauncherNotAvailable(result, *request, selected, detect, savedLauncher)
 		return selected, backend, detect, false, nil
 	}
 	if !hasBinding {
-		return selected, backend, detect, true, nil
+		return selected, backend, detect, !refuseSecondTeam(request.Root, nil, planned, false, true, result), nil
 	}
 	boundBackend := request.Backends[binding.Backend]
 	if boundBackend == nil {
@@ -2288,11 +2309,16 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		}
 	}
 	if foreign || boundDetect.InstanceIdentity != "" && binding.InstanceIdentity != boundDetect.InstanceIdentity {
-		if foreignJournal && bindingIdentity == identityForeign && compareHostIdentity(request.HostIdentity, currentHost) == identityMatch {
+		foreignJournalCreate := foreignJournal && bindingIdentity == identityForeign && compareHostIdentity(request.HostIdentity, currentHost) == identityMatch
+		if refuseSecondTeam(request.Root, &binding, planned, foreign, foreignJournalCreate, result) {
+			return selected, backend, detect, false, nil
+		}
+		if foreignJournalCreate {
 			// The moved whole-layout record is history. Do not inspect or close
 			// resources that belong to the former host. Create a local generation.
 			return selected, backend, detect, true, nil
 		}
+		unprovenEvidence := unprovenRebindEvidence(request.Root, &binding, planned, foreign)
 		if !request.Rebind || request.ConfirmRebind == nil {
 			result.Outcome, result.Reason = OutcomeActionRequired, "foreign_binding"
 			result.Remedy = foreignBindingRemedy(request.Session, binding, boundDetect.hostIdentityOr(request.HostIdentity), boundDetect.InstanceIdentity, selected, request.Rebind)
@@ -2303,14 +2329,23 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 				recorded, current = request.HostIdentity, currentHost.identity()
 			}
 			result.Evidence = withHostIdentityEvidence(result.Evidence, recorded, current)
+			result.Evidence = withAdditionalEvidence(result.Evidence, unprovenEvidence)
 			return selected, backend, detect, false, nil
 		}
-		disposition, confirmed, err := request.ConfirmRebind(binding, true)
+		disposition, confirmed, err := request.ConfirmRebind(binding, true, unprovenEvidence)
 		if err != nil {
 			return selected, backend, detect, false, err
 		}
 		if !confirmed || disposition != RebindLeave {
-			result.Outcome, result.Reason = OutcomeActionRequired, "foreign_rebind_requires_leave"
+			result.Outcome = OutcomeActionRequired
+			if unprovenEvidence != "" {
+				result.AggregateCode, result.Reason = 6, "seat_live_or_unverified"
+				result.Evidence = withAdditionalEvidence(result.Evidence, unprovenEvidence)
+				result.Remedy = foreignBindingRemedy(request.Session, binding, boundDetect.hostIdentityOr(request.HostIdentity), boundDetect.InstanceIdentity, selected, request.Rebind)
+				markPlannedAgents(result, planned, 6, result.Reason)
+			} else {
+				result.Reason = "foreign_rebind_requires_leave"
+			}
 			return selected, backend, detect, false, nil
 		}
 		return selected, backend, detect, true, nil
@@ -2443,12 +2478,16 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 			return selected, backend, detect, false, nil
 		}
 		request.Placement = placement
-		disposition, confirmed, err := request.ConfirmRebind(binding, false)
+		disposition, confirmed, err := request.ConfirmRebind(binding, false, unprovenRebindEvidence(request.Root, &binding, planned, false))
 		if err != nil {
 			return selected, backend, detect, false, err
 		}
 		if !confirmed || (disposition != RebindClose && disposition != RebindLeave) {
 			result.Outcome, result.Reason = OutcomeActionRequired, "rebind_not_confirmed"
+			return selected, backend, detect, false, nil
+		}
+		// Leaving keeps the old team, so a live one refuses. Closing ends it.
+		if disposition == RebindLeave && refuseLeavingLiveTeam(request.Root, &binding, planned, result) {
 			return selected, backend, detect, false, nil
 		}
 		if disposition == RebindClose {
@@ -2475,6 +2514,9 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		}
 		return selected, backend, detect, true, nil
 	case InspectAbsent:
+		if refuseSecondTeam(request.Root, &binding, planned, false, true, result) {
+			return selected, backend, detect, false, nil
+		}
 		if requested == LauncherAuto {
 			preferredName, preferredBackend, preferredDetect, ok, err := selectPreferredBackend(*request)
 			if err != nil {
@@ -2495,7 +2537,7 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 				result.Outcome, result.Reason = OutcomeActionRequired, "rebind_confirmation_required"
 				return selected, backend, detect, false, nil
 			}
-			disposition, confirmed, err := request.ConfirmRebind(binding, false)
+			disposition, confirmed, err := request.ConfirmRebind(binding, false, "")
 			if err != nil {
 				return selected, backend, detect, false, err
 			}
@@ -2624,6 +2666,43 @@ func selectPreferredBackend(request ReconcileRequest) (string, Backend, DetectRe
 		}
 	}
 	return "", nil, DetectResult{}, false, nil
+}
+
+func refuseLauncherNotAvailable(result *ReconcileResult, request ReconcileRequest, launcher string, detect DetectResult, savedLauncher string) {
+	result.Outcome, result.Reason = OutcomeActionRequired, "launcher_not_available"
+	result.Evidence = launcher + ": " + launcherDetectionReason(detect)
+	result.Remedy = launcherNotAvailableRemedy(request, launcher, savedLauncher)
+}
+
+func launcherDetectionReason(detect DetectResult) string {
+	reasons := make([]string, 0, len(detect.Degradations))
+	seen := make(map[string]bool)
+	for _, degradation := range detect.Degradations {
+		if degradation.Reason == "" || seen[degradation.Reason] {
+			continue
+		}
+		seen[degradation.Reason] = true
+		reasons = append(reasons, degradation.Reason)
+	}
+	if len(reasons) == 0 {
+		return "not available on this host"
+	}
+	return strings.Join(reasons, "; ")
+}
+
+func launcherNotAvailableRemedy(request ReconcileRequest, launcher, savedLauncher string) string {
+	remedy := "Correct the reason shown for " + launcher + " and run the command again"
+	if savedLauncher == launcher && savedLauncher != "" {
+		return remedy + "."
+	}
+	retry := "amq launch --session " + shellQuote(request.Session)
+	if savedLauncher != "" {
+		return remedy + ", or run " + retry + " without --launcher to use the saved launcher " + savedLauncher + "."
+	}
+	if _, err := admitCreatePlacement(request, LauncherCommands, request.Backends[LauncherCommands]); err != nil {
+		return remedy + "."
+	}
+	return remedy + ", or run " + retry + " --launcher commands to print the commands that start the team."
 }
 
 func loadOptionalBinding(root *fsq.DeliveryRoot) (BindingRecord, bool, error) {

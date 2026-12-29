@@ -522,10 +522,11 @@ func TestTeamNewPreviewRefusesUnsupportedPrepare(t *testing.T) {
 		unsupported := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
 			result, _, err := prepare(ctx, request)
 			result.Outcome, result.Reason = launchapi.PrepareOutcomeUnsupported, "launcher_not_available"
+			result.Evidence = "tmux: tmux binary is not on PATH"
 			return result, launchapi.PrepareDetails{}, err
 		}
 		_, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, unsupported)
-		if exitcode.GetExitCode(err) != 6 || !strings.Contains(err.Error(), "launcher_not_available") {
+		if exitcode.GetExitCode(err) != 6 || !strings.Contains(err.Error(), "launcher_not_available: tmux: tmux binary is not on PATH") {
 			t.Fatalf("unsupported Prepare error = %v", err)
 		}
 	})

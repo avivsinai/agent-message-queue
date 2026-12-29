@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -64,17 +65,16 @@ func parseTeamDefaultCoders(value string) ([]board.TeamCreateSeat, error) {
 	return seats, nil
 }
 
-func parseTeamConsultants(values []string) ([]board.TeamCreateSeat, error) {
+// parseTeamSeats reads harness:full-model-id values as seats of one type, in
+// the order of the values.
+func parseTeamSeats(seatType string, values []string) ([]board.TeamCreateSeat, error) {
 	seats := make([]board.TeamCreateSeat, 0, len(values))
 	for _, value := range values {
-		if value == "none" {
-			return nil, errors.New("none is only valid for amq team new")
-		}
 		harness, model, err := parseTeamHarnessModel(value, "")
 		if err != nil {
 			return nil, errors.New("expected harness:full-model-id")
 		}
-		seats = append(seats, board.TeamCreateSeat{Type: "consultant", Harness: harness, Model: model})
+		seats = append(seats, board.TeamCreateSeat{Type: seatType, Harness: harness, Model: model})
 	}
 	return seats, nil
 }
@@ -90,7 +90,7 @@ func validateTeamDefaults(defaults teamDefaults) error {
 	return err
 }
 
-const teamDefaultsRepairHint = "fix with amq team defaults --lead [harness:]model --coders N:harness:model [--consultant harness:model] --launcher LAUNCHER, or amq team defaults --reset"
+const teamDefaultsRepairHint = "fix with amq team defaults --lead [harness:]model (--coders N:harness:model | --coder harness:model ...) [--consultant harness:model] --launcher LAUNCHER, or amq team defaults --reset"
 
 func invalidTeamDefaults(field string, err error) error {
 	return fmt.Errorf("invalid team defaults %s: %w; %s", field, err, teamDefaultsRepairHint)
@@ -223,6 +223,8 @@ func runTeamDefaults(args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("amq-board team defaults", flag.ContinueOnError)
 	lead := flags.String("lead", "", "lead as [harness:]full-model-id")
 	coders := flags.String("coders", "", "coders as N:harness:full-model-id")
+	var coderValues teamNewChoiceList
+	flags.Var(&coderValues, "coder", "coder as harness:full-model-id, in place of --coders; repeat for each coder")
 	var consultantValues teamNewChoiceList
 	flags.Var(&consultantValues, "consultant", "consultant as harness:full-model-id; repeat for each consultant")
 	launcher := flags.String("launcher", "", "managed launcher")
@@ -241,7 +243,7 @@ func runTeamDefaults(args []string, stdout io.Writer) error {
 		return err
 	}
 	if *reset {
-		if *lead != "" || *coders != "" || len(consultantValues) != 0 || *launcher != "" {
+		if *lead != "" || *coders != "" || len(coderValues) != 0 || len(consultantValues) != 0 || *launcher != "" {
 			return exitcode.UsageError("--reset cannot be combined with defaults")
 		}
 		if _, err := os.Stat(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {
@@ -261,18 +263,30 @@ func runTeamDefaults(args []string, stdout io.Writer) error {
 		_, err = fmt.Fprintln(stdout, "Team defaults removed.")
 		return err
 	}
-	if *lead == "" || *coders == "" || *launcher == "" {
-		return exitcode.UsageError("--lead, --coders, and --launcher are required; use --reset alone to remove defaults")
+	codersGiven := false
+	flags.Visit(func(f *flag.Flag) { codersGiven = codersGiven || f.Name == "coders" })
+	if codersGiven && len(coderValues) != 0 {
+		return exitcode.UsageError("--coder cannot be combined with --coders")
+	}
+	if *lead == "" || *coders == "" && len(coderValues) == 0 || *launcher == "" {
+		return exitcode.UsageError("--lead, --coders or --coder, and --launcher are required; use --reset alone to remove defaults")
 	}
 	leadHarness, leadModel, err := parseTeamHarnessModel(*lead, launch.ClaudeProvider)
 	if err != nil {
 		return exitcode.UsageError("invalid --lead: %v", err)
 	}
-	coderSeats, err := parseTeamDefaultCoders(*coders)
-	if err != nil {
-		return exitcode.UsageError("invalid --coders: %v", err)
+	var coderSeats []board.TeamCreateSeat
+	if *coders != "" {
+		if coderSeats, err = parseTeamDefaultCoders(*coders); err != nil {
+			return exitcode.UsageError("invalid --coders: %v", err)
+		}
+	} else if coderSeats, err = parseTeamSeats("coder", coderValues); err != nil {
+		return exitcode.UsageError("invalid --coder: %v", err)
 	}
-	consultantSeats, err := parseTeamConsultants(consultantValues)
+	if slices.Contains(consultantValues, "none") {
+		return exitcode.UsageError("invalid --consultant: none is only valid for amq team new")
+	}
+	consultantSeats, err := parseTeamSeats("consultant", consultantValues)
 	if err != nil {
 		return exitcode.UsageError("invalid --consultant: %v", err)
 	}

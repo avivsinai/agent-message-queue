@@ -11,7 +11,8 @@ the Homebrew `amq` formula. See [INSTALL.md](../../INSTALL.md).
 
 ## Pair two computers
 
-On Linux or macOS put `amq`, `amq-bridge` and `amq-link` on PATH. Use the
+On Linux or macOS put `amq`, `amq-bridge` and `amq-link` on PATH. The
+Homebrew `amq` formula installs all three. Without it, use the
 matching `amq` and `amq-bridge` release and `amq-link` 0.304.0 or newer.
 Choose a direct route each side can reach or a private relay supplied by
 the operator. Have a separate trusted channel open with the other operator.
@@ -105,6 +106,34 @@ second time, use `amq-bridge up --root "$HOME/q" --link --acknowledge-empty-ledg
 with your queue path.
 
 For manual administration see the [manual link reference](#manual-link-reference).
+
+### Let a paired computer write to another mailbox
+
+On the receiving computer, run in your own terminal as the account that owns
+the queue. Use a terminal outside an agent session, with no redirection.
+Use the public name of the sending computer from pairing. For example,
+to let `west` write to two existing mailboxes on this queue, run
+
+```sh
+amq-bridge link allow --root "$HOME/q" --peer west writer reviewer
+```
+
+The command adds the named recipients and prints the complete list for
+`west`. It keeps all previous recipients. Repeating it makes no further
+change. The queue defaults to `AM_ROOT` when set. Each name must be a local
+agent with a complete mailbox in that queue. An unknown peer name lists
+the paired hosts.
+
+The change is local. It needs no new keys or network connection. Leave
+the courier running. An active link exchange restarts after the change,
+so the log message `link binding was removed or changed` is normal.
+The courier delivers mail waiting with `reason=acl` on its next successful
+retry.
+
+To remove recipients, supply the complete list to keep. For a link pairing,
+run `amq-bridge link setup` again. For a saved dial command, verify the
+peer line and fingerprint and run
+`amq-bridge peer add --replace --root ROOT --from-line LINE --confirm-fingerprint FINGERPRINT --allow-in HANDLES`.
 
 ## Identity initialization
 
@@ -393,9 +422,10 @@ exchange timeout (one minute by default).
 Between releases you can also use the matching companion from the same
 `make build` run.
 A bridge upgrade can keep an older companion that speaks the same IPC
-protocol. To replace it, install the [companion release](../../INSTALL.md)
-and restart `amq-link up`. Restart `amq-bridge up` too if its original PATH
-does not include the installation directory. The courier reports a missing, incompatible
+protocol. To replace it, run `brew upgrade amq` or install the
+[companion release](../../INSTALL.md#companion-binaries), and restart
+`amq-link up`. Restart `amq-bridge up` too if its original PATH does not
+include the installation directory. The courier reports a missing, incompatible
 or stopped companion once and checks again every five seconds. It also
 waits for the first link and continues to serve other peers if one pairing
 changes or is removed. Follow the printed command to repair that peer.

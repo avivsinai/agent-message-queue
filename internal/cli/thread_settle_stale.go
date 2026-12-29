@@ -47,7 +47,7 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 	}
 	var owedBy []string
 	if rawOwedBy != "" {
-		owedBy, err = parseHandles(rawOwedBy)
+		owedBy, err = parseParticipants(rawOwedBy)
 		if err != nil {
 			return UsageError("--owed-by: %v", err)
 		}

@@ -981,6 +981,28 @@ func (c *coopExecRun) superviseWakeHelper(wakeCmd *exec.Cmd, readyPath string) e
 	return nil
 }
 
+// warnFolderQueueConflict prints one line when amq commands typed in the
+// seat will refuse in dir, the folder where the seat works: it runs their
+// folder check with the environment env that the seat gets.
+func warnFolderQueueConflict(env []string, root, dir string) {
+	lookup := func(key string) (string, bool) { return lookupEnv(env, key) }
+	pin, err := loadSessionPinFrom(lookup)
+	if err != nil {
+		return
+	}
+	local, amqrc, conflict, err := folderQueueConflict(root, pin, func(session string) (string, string, bool, error) {
+		return folderMailboxRoot(dir, lookup, session)
+	})
+	if err != nil || !conflict {
+		return
+	}
+	if amqrc != "" {
+		amqrc = " (selected by " + amqrc + ")"
+	}
+	_ = writeStderr("warning: amq commands typed in %s will refuse: the seat uses %s, but the folder selects %s%s. Pass --root %s to them, or start the seat in another folder.\n",
+		dir, root, local, amqrc, shellQuotePosix(root))
+}
+
 // execAgent builds the agent environment and argv, applies session naming,
 // and replaces the process. It returns only when exec fails, after cleaning
 // up the wake helper.
@@ -1009,6 +1031,18 @@ func (c *coopExecRun) execAgent() error {
 	codex := launch.ProviderForExecutable(c.binaryPath) == launch.CodexProvider
 	// syscall.Getwd, not os.Getwd: the TUI's cwd is getcwd, not $PWD.
 	wd, wdErr := syscall.Getwd()
+	if wdErr == nil {
+		seatDir := wd
+		if codex {
+			// Codex works in the folder that -C names, and the folder
+			// check goes up from the real folder, not from a link to it.
+			seatDir = codexLaunchDir(c.agentArgs, wd)
+			if real, err := filepath.EvalSymlinks(seatDir); err == nil {
+				seatDir = real
+			}
+		}
+		warnFolderQueueConflict(env, c.root, seatDir)
+	}
 	named := c.named
 	// The effective resume mode, read before naming or recording, and the
 	// backend when this launch's wake owns the seat.

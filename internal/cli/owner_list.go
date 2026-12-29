@@ -68,6 +68,8 @@ func runOwner(args []string) error {
 		return runOwnerList(args[1:])
 	case args[0] == "watch":
 		return runOwnerWatch(args[1:])
+	case args[0] == "answer":
+		return runOwnerAnswer(args[1:])
 	}
 	return formatUnknownSubcommand("owner", args[0])
 }
@@ -103,11 +105,10 @@ func runOwnerList(args []string) error {
 
 // ownerRequests reads the base root and every session under base once.
 func ownerRequests(base string, maxAge time.Duration) (ownerRequestsResult, error) {
-	sessions, err := canonicalSessionRoots(base)
+	roots, err := projectScanRoots(base)
 	if err != nil {
 		return ownerRequestsResult{}, err
 	}
-	roots := append([]thread.ScanRoot{{Root: base}}, sessions...)
 	var cutoff time.Time
 	if maxAge > 0 {
 		cutoff = time.Now().UTC().Add(-maxAge)
@@ -179,12 +180,7 @@ func ownerRequestRows(owed []*thread.Obligation, roots []thread.ScanRoot) []owne
 	}
 	for _, ob := range owed {
 		opener := ob.Opener
-		// The owner's session when it holds a copy, else the session of the
-		// first copy read: never a root that was not seen to hold it.
-		held := opener.Occurrences[0].Session
-		if slices.ContainsFunc(opener.Occurrences, func(o thread.Occurrence) bool { return o.Session == ob.Owner.Session }) {
-			held = ob.Owner.Session
-		}
+		held := ownerRequestSession(ob)
 		if _, ok := rootIDs[held]; !ok {
 			rootIDs[held], _ = resolveTreeIdentityToken(rootOf[held])
 		}
@@ -204,6 +200,16 @@ func ownerRequestRows(owed []*thread.Obligation, roots []thread.ScanRoot) []owne
 	}
 	sortOwnerRequests(rows)
 	return rows
+}
+
+// ownerRequestSession is the session of the root that holds the request: the
+// owner's session when it holds a copy, else the session of the first copy
+// read, never a root that was not seen to hold it.
+func ownerRequestSession(ob *thread.Obligation) string {
+	if slices.ContainsFunc(ob.Opener.Occurrences, func(o thread.Occurrence) bool { return o.Session == ob.Owner.Session }) {
+		return ob.Owner.Session
+	}
+	return ob.Opener.Occurrences[0].Session
 }
 
 // sortOwnerRequests puts rows in the board's order: open blocking, then

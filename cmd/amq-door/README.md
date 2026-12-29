@@ -48,8 +48,8 @@ Write `~/.amq/door/config.json` as the account of the door. The directory
 | Field | Meaning |
 | --- | --- |
 | `origin` | The public address, in lower case and without a path. The door answers only for this host name. |
-| `listen` | The local address and port of the HTTPS server. The door ends TLS itself. |
-| `tls_cert`, `tls_key` | The certificate chain and the key for the host name of `origin`. |
+| `listen` | The local address and port of the server. Without `tls_cert` and `tls_key` it must be a loopback IP address with a port, such as `127.0.0.1:8765` or `[::1]:8765`. |
+| `tls_cert`, `tls_key` | The certificate chain and the key for the host name of `origin`. With both, the door ends TLS itself. Leave out both when a [proxy](#behind-a-proxy) on this computer ends TLS. |
 | `root` | The base root of one initialized queue. |
 | `amq` | The program that each tool runs. |
 | `path` | The `PATH` of that program. Include the directory of `amq-bridge` when a mailbox writes to another machine. The default is `/usr/local/bin:/usr/bin:/bin`. |
@@ -58,6 +58,48 @@ Write `~/.amq/door/config.json` as the account of the door. The directory
 On Linux, an ordinary account may not open port 443 by default: let the service
 manager grant it, for example with `AmbientCapabilities=CAP_NET_BIND_SERVICE` in
 a systemd unit.
+
+### Behind a proxy
+
+A proxy on the same computer can end HTTPS, so that the door needs no
+certificate. Leave out `tls_cert` and `tls_key`, and give `listen` a loopback
+address. `origin` stays the public `https://` address:
+
+```json
+{
+  "origin": "https://door.example.com",
+  "listen": "127.0.0.1:8765",
+  "root": "/srv/fleet/.agent-mail",
+  "amq": "/usr/local/bin/amq"
+}
+```
+
+The proxy must keep the `Host` header of the request: the door refuses any other
+host name than the one in `origin`. The door limits logins for each client by
+the last address in `X-Forwarded-For`, which must be the one that the proxy
+itself saw. Without a valid address there, all clients share one limit.
+
+[Caddy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) does
+both by default:
+
+```caddyfile
+door.example.com
+reverse_proxy 127.0.0.1:8765
+```
+
+- Cloudflare Tunnel: use the service `http://127.0.0.1:8765` and leave
+  [`httpHostHeader`](https://developers.cloudflare.com/tunnel/reference/origin-parameters/)
+  unset, because it replaces the `Host` header; Cloudflare
+  [appends](https://developers.cloudflare.com/fundamentals/reference/http-headers/)
+  the address that connected to it to `X-Forwarded-For`.
+- Tailscale Serve: `tailscale serve --bg 8765` serves the door
+  [inside your tailnet only](https://tailscale.com/docs/features/tailscale-serve).
+  A hosted agent outside the tailnet needs Tailscale Funnel.
+
+With any proxy, test one login before you depend on it.
+
+Every account on this computer can reach the plain port, so run no untrusted
+accounts there.
 
 ## Commands
 
@@ -76,11 +118,18 @@ and type the login code on the page that opens. A client that cannot log in
 with a browser sends the fixed token as `Authorization: Bearer TOKEN`. The
 door shows each secret once and stores only a hash.
 
-On a server that is already paired with other computers, `add` does not open
-the new mailbox to the paired computers. Their mail waits with `reason=acl`
-until you run `amq-bridge link setup` again for each paired computer. The
-recipients that you enter replace the saved list, so enter all of them, old and
-new.
+`add` writes the login code or token to stdout first. On a paired server,
+it then writes a command for each paired computer to stderr. Only run the
+commands for computers that should be able to write to the new mailbox.
+On the server, run in your own terminal as the account that owns the queue,
+outside an agent session. For example, to let `west` write to `writer`, run
+
+```sh
+amq-bridge link allow --root "$HOME/q" --peer west writer
+```
+
+`add` leaves access unchanged. `link allow` keeps existing recipients.
+Mail waiting with `reason=acl` arrives on the next successful retry.
 
 `remove` ends the login code, the tokens and the webhook before it returns.
 The mail stays. A later `add` of the same name gives a new login to the same
@@ -154,7 +203,8 @@ redirect and refuses a private or local destination.
 `up` reads the settings again every five seconds. A valid change of the
 certificate, `amq`, `path` or `requests_per_minute` applies without a restart.
 A refused edit keeps the last good settings and prints one line. A change of
-`origin`, `listen` or `root` needs a restart. `add` and `remove` apply at once.
+`origin`, `listen` or `root`, or between a certificate and a proxy, needs a
+restart. `add` and `remove` apply at once.
 A mailbox record that the door cannot read grants nothing.
 
 The log goes to standard error. It names mailboxes and failures of `amq`, and

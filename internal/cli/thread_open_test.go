@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
@@ -835,5 +836,64 @@ func TestThreadOpenMarksRequesterUnreachable(t *testing.T) {
 	ob.Requester = thread.Participant{}
 	if requesterUnreachable(ob, "here", peers, gone) {
 		t.Fatal("a requester with no project is never unreachable")
+	}
+}
+
+// Field run 2026-12-29, bridged queue: a lead could not list or settle the
+// request that a seat on another host owed (agent-message-queue-ymwx).
+func TestThreadOpenSelectsAgentOnBridgedHost(t *testing.T) {
+	for _, key := range []string{envRoot, envBaseRoot, envSession, envRootID, envBaseRootID, envMe} {
+		t.Setenv(key, "")
+	}
+	base := t.TempDir()
+	writeThreadOpenMessages(t, base, []threadOpenMessage{
+		{name: "ask", from: "alpha", to: "pod/seat", kind: format.KindTodo, noInbox: true},
+	}, func(int, threadOpenMessage) time.Time { return time.Now().Add(-time.Minute) })
+
+	list := func(filter, value string) []threadOpenObligation {
+		t.Helper()
+		stdout, _ := captureOutput(t, func() error {
+			return runThread([]string{"open", "--json", "--root", base, filter, value})
+		})
+		var result threadOpenResult
+		if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+			t.Fatalf("unmarshal: %v\nstdout: %s", err, stdout)
+		}
+		return result.Obligations
+	}
+	for _, tc := range []struct {
+		filter, value string
+		want          int
+	}{
+		{"--owed-by", "pod/seat", 1},
+		{"--owed-by", "seat", 0},
+		{"--owed-to", "pod/seat", 0},
+	} {
+		if got := list(tc.filter, tc.value); len(got) != tc.want {
+			t.Fatalf("%s %s: obligations = %+v, want %d", tc.filter, tc.value, got, tc.want)
+		}
+	}
+	err := runThread([]string{"open", "--root", base, "--owed-by", "pod/seat/x"})
+	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "handle or host/handle") {
+		t.Fatalf("malformed --owed-by: %v", err)
+	}
+
+	// The settlement marker reaches the owner through the bridge.
+	if err := bridge.WriteHostID(base, "laptop"); err != nil {
+		t.Fatal(err)
+	}
+	oldExec, oldLook := execBridgePut, lookAmqBridge
+	t.Cleanup(func() { execBridgePut, lookAmqBridge = oldExec, oldLook })
+	lookAmqBridge = func() (string, error) { return "amq-bridge-test", nil }
+	var destination string
+	execBridgePut = func(_, _, dest, _ string, _ []byte) error {
+		destination = dest
+		return nil
+	}
+	captureOutput(t, func() error {
+		return runThread([]string{"settle", "--root", base, "--me", "alpha", "--owed-by", "pod/seat", "--older-than", "0"})
+	})
+	if got := list("--owed-by", "pod/seat"); destination != "pod/seat" || len(got) != 0 {
+		t.Fatalf("settle: destination = %q, open = %+v", destination, got)
 	}
 }

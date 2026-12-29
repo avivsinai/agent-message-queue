@@ -68,6 +68,7 @@ options not repeated here.
 - [amq thread settle](#amq-thread-settle)
 - [amq owner list](#amq-owner-list)
 - [amq owner watch](#amq-owner-watch)
+- [amq owner answer](#amq-owner-answer)
 - [amq gate check](#amq-gate-check)
 - [amq gate status](#amq-gate-status)
 - [amq permissions status](#amq-permissions-status)
@@ -143,7 +144,7 @@ Commands:
   read         Read a message by id
   instruction  Read owner instructions and terminal evidence
   thread       View a thread
-  owner        List what waits on the owner
+  owner        List, watch and answer what waits on the owner
   trace        Join current evidence for a message
   gate         Classify one-way tool calls
   permissions  Inspect and decide permission-learning patterns
@@ -253,7 +254,7 @@ Usage:
   amq setup [options]
 
 Configure this project after previewing every change.
-Detects Claude, Codex, Cursor, Grok, agy, and pi through their adapter capability probes.
+Detects Claude, Codex, Cursor, Grok, agy, pi, and OpenCode through their adapter capability probes.
 Launcher detection is probe-only; setup never calls a launcher backend.
 When --root names a session root whose parent is .agent-mail or is named by an .amqrc ancestor, setup provisions it without appending the default session again.
 
@@ -603,11 +604,12 @@ Options:
 
 ```text
 $ amq owner --help
-amq owner - List what waits on the owner
+amq owner - List, watch and answer what waits on the owner
 
 Subcommands:
-  list   List open requests owed by the owner in every session
-  watch  Print the owner's open requests, then a line for each change
+  list    List open requests owed by the owner in every session
+  watch   Print the owner's open requests, then a line for each change
+  answer  Answer a question or review request by option number, label or text
 
 Use "amq owner <subcommand> --help" for details.
 ```
@@ -1642,6 +1644,7 @@ $ amq team new --help
 Usage:
   amq team new [PATH | --repo NAME|PATH] [--lead [harness:]model] [--coders N]
                [--harness HARNESS] [--coder-model MODEL]
+               [--coder harness:model ...]
                [--consultant harness:model] [--launcher LAUNCHER]
                [--name NAME] [--mission TEXT] [--dry-run|--plan]
   amq team new --yes --trust sha256:TRUST_TOKEN [options]
@@ -1678,6 +1681,14 @@ Team name. An explicit --name is never rewritten.
 --harness and --coder-model require at least one coder seat: pass --coders
 greater than 0 when saved defaults are lead-only, or when --coders 0 would
 remove every coder.
+Repeat --coder harness:model to give each coder its own harness and model,
+in flag order, for example:
+  amq team new ~/src/repo-a --coder codex:gpt-5.5 --coder claude:claude-sonnet-5
+--coder replaces saved coder rows and cannot be combined with --coders,
+--harness or --coder-model. When saved coders are mixed, --coders N accepts
+them only for their own count, or 0 for no coders; for another count, pass
+--harness and --coder-model, or one --coder per coder. Zero coders keeps the
+saved consultants, and --coders 0 --consultant none gives the lead alone.
 --dry-run and --plan stop after the preview, and --plan prints it as JSON.
 They change no team, board or project. A board that is missing or stale
 stops them, and a missing board also stops --yes.
@@ -1707,11 +1718,13 @@ folder is at its path.
 ```text
 $ amq team defaults --help
 Usage:
-  amq team defaults --lead [harness:]model --coders N:harness:model [--consultant harness:model] --launcher LAUNCHER
+  amq team defaults --lead [harness:]model (--coders N:harness:model | --coder harness:model ...) [--consultant harness:model] --launcher LAUNCHER
   amq team defaults --reset
 
 Save or remove owner defaults in ~/.amq/team-defaults.json. Repeat --consultant
-for multiple saved consultant rows.
+for multiple saved consultant rows. Repeat --coder, in place of --coders, to
+save coders with different harnesses or models; team new uses them in that
+order.
 ```
 
 ## amq team declare
@@ -2233,9 +2246,9 @@ Options:
   -me string
         Agent handle (or AM_ME)
   -owed-by string
-        Comma-separated handles that owe a reply
+        Comma-separated handles that owe a reply (host/handle for an agent on a bridged host)
   -owed-to string
-        Comma-separated handles that are owed a reply
+        Comma-separated handles that are owed a reply (host/handle for an agent on a bridged host)
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict
@@ -2299,7 +2312,7 @@ Options:
   -older-than string
 
   -owed-by string
-        Restrict to these owner handles
+        Restrict to these owner handles (host/handle for an agent on a bridged host)
   -reason string
         Reason for a withdrawal or replacement
   -requester string
@@ -2373,6 +2386,26 @@ Options:
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
+```
+
+## amq owner answer
+
+```text
+$ amq owner answer --help
+Usage:
+  amq owner answer <request-id> <option> [--json] [options]
+
+Answer a question or a review request to the owner (handle user), by the id that amq owner list prints. A todo is answered with amq reply.
+<option> names an option as on the phone: its label with case folded, else its number (1 is option A of amq owner list). A label that two options fold to names none.
+For a request without options, <option> is the answer text, read as amq reply --body reads it.
+The answer is sent by amq reply --me user from the root that holds the request, and amq reply decides: it refuses a second answer to a decision question.
+Owner answers require an unpinned owner terminal outside an agent session.
+
+Options:
+  -json
+        Emit the JSON of amq reply
+  -root string
+        Root directory for the queue (default ".agent-mail")
 ```
 
 ## amq gate check
@@ -3376,7 +3409,8 @@ live wake it counts only mail created at or before the wake's startup
 baseline, because the wake or its hook rings for later mail. On an attended
 seat it never blocks: it reports each unread message once. It allows the
 stop after 5 blocks in one chain, and prints a systemMessage when the
-context conflicts or the mailbox cannot be read.
+context conflicts or the mailbox cannot be read. It also blocks once per
+owed request (thread open --owed-by) that was read and is still pending.
 
 prompt: on UserPromptSubmit, adds a line of context when unread mail waits;
 prints nothing for the wake's own doorbell.

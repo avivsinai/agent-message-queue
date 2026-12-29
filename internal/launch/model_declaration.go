@@ -61,7 +61,7 @@ func planModelDeclaration(declarationPath, handle, model string, cfg ProjectConf
 		return edit, cfg, fmt.Errorf("seat %s uses a wrapper or unmanaged provider; --model supports only direct provider commands", handle)
 	}
 	provider, providerErr := ManagedProvider(agent.Command[0])
-	if providerErr != nil || provider == "" || provider == ACPProvider {
+	if providerErr != nil || provider == "" || IsACPHostProvider(provider) {
 		return edit, cfg, fmt.Errorf("seat %s uses an unmanaged provider; --model supports only direct provider commands", handle)
 	}
 	command, err := modelDeclarationCommand(agent.Command, model)
@@ -186,7 +186,7 @@ func readModelDeclaration(path string) (data []byte, resolved string, mode fs.Fi
 // embedded in its released command fields. Role declarations keep model
 // ownership in their role file.
 func ProjectAgentWithModel(agent ProjectAgentConfig, model string) (ProjectAgentConfig, error) {
-	if agent.Role == "" && agent.Adapter != ACPProvider && len(agent.Command) > 0 {
+	if agent.Role == "" && !IsACPHostProvider(agent.Adapter) && len(agent.Command) > 0 {
 		if _, err := ValidateStaticProviderInput(agent.Command[0], agent.Command[1:], agent.Env); err != nil {
 			return agent, err
 		}
@@ -202,7 +202,7 @@ func ProjectAgentWithModel(agent ProjectAgentConfig, model string) (ProjectAgent
 		return agent, err
 	}
 	agent.Command = command
-	if agent.Adapter != ACPProvider {
+	if !IsACPHostProvider(agent.Adapter) {
 		if _, err := ValidateStaticProviderInput(agent.Command[0], agent.Command[1:], agent.Env); err != nil {
 			return agent, err
 		}
