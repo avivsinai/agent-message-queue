@@ -1057,14 +1057,21 @@ Conversation contains only canonical p2p messages with one recipient, between
 the declared team members and the general lead, with evidence observed in the
 current session. Seat facts and usage match both session and handle.
 Custom threads, broadcasts, unrelated sessions and inferred roles are excluded.
+A team with no declared lead, such as one started with `amq coop exec`, also
+shows the threads with messages between any two of its seats or a seat and the
+general lead, most recent first, and the owner questions of its seats without
+a role. Those seats keep no role label.
 At most six connections and the newest 50 messages per connection are read.
+When a team with no declared lead has more threads with messages, the page and
+text say that only the six with the newest messages are shown.
 Each displayed message is bounded to 4,096 Unicode code points. Secret-shaped
 text is masked and full hexadecimal commit hashes keep nine characters. A
 closed long message keeps a visible eight-line preview outside its disclosure.
 Native `Show all` / `Show less` expands the bounded text without another read.
 Unreadable evidence leaves metadata visible but withholds its text explicitly.
 Existing owner-question asks also join the timeline by time. Their sender's
-session and handle must match a declared team lead or coder. They show the
+session and handle must match a declared team lead, consultant or coder, or,
+in a team with no declared lead, a seat without a role. They show the
 question id, subject (bounded to 200 characters), state, and creation time,
 without another history read. `owner_replied` displays Answered, a ruling
 without a reply displays Accepted by default. A latest direct owner reply

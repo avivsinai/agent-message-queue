@@ -3,6 +3,7 @@ package board
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -453,5 +455,140 @@ func TestCoopExecProcessExitInvalidatesLiveTeam(t *testing.T) {
 	l.Refresh(context.Background())
 	if builds != start+1 || len(l.model.TeamPage.Sessions) != 0 || !l.teamRecordsReady() {
 		t.Fatalf("process exit builds = %d, teams = %+v", builds-start, l.model.TeamPage.Sessions)
+	}
+}
+
+// coopExecTeamAt is when the coop exec team fixtures send their first message.
+var coopExecTeamAt = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+// coopExecTeamPage is the Team view of the team plain, admitted by a live
+// coop exec process. Its seats codex, pi and agy declare no role, and the
+// messages are written as amq send writes them.
+func coopExecTeamPage(t *testing.T, messages ...format.Message) (Model, ViewSpec) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	state := teamEvidenceFixture(t, "plain", teamSentEntries(t, messages...)...)
+	publishCoopExecProcess(t, state.BaseRoot, "plain", "codex", startCoopExecProcess(t))
+	model := state.Project(DefaultConfig(), coopExecTeamAt.Add(time.Hour), "test")
+	model.Roster = []RosterSession{{Session: "plain", Agents: []RosterAgent{
+		{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}},
+		{RosterEntry: RosterEntry{Session: "plain", Handle: "pi", Harness: "pi"}},
+		{RosterEntry: RosterEntry{Session: "plain", Handle: "agy", Harness: "agy"}},
+	}}}
+	spec, err := SelectView(context.Background(), "team", state, &model, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(model.TeamPage.Sessions) != 1 || model.TeamPage.Sessions[0].Session != "plain" {
+		t.Fatalf("coop teams = %+v", model.TeamPage.Sessions)
+	}
+	return model, spec
+}
+
+// Review finding: user report on the v0.303.0 board: a team started with
+// amq coop exec declares no role. Its page said "No messages yet" while its
+// seats had sent each other messages, and its header said "waits for you"
+// for a question the conversation left out.
+func TestCoopExecTeamShowsTheMessagesOfItsSeats(t *testing.T) {
+	at := coopExecTeamAt
+	model, spec := coopExecTeamPage(t,
+		teamSent(t, "codex", "pi", "p2p/codex__pi", at, "", "", "The parser tests pass."),
+		teamSent(t, "pi", "codex", "p2p/codex__pi", at.Add(time.Minute), "", "", "Reviewed. One change is needed."),
+		teamSent(t, "codex", reservedHuman, "p2p/codex__user", at.Add(2*time.Minute), format.KindQuestion, "Ship the parser today?", "The change is in."),
+		teamSent(t, "ghost", "codex", "p2p/codex__ghost", at.Add(3*time.Minute), "", "", "A mailbox that is not a seat of this team."),
+	)
+	conversation := model.TeamPage.Sessions[0].Conversation
+	if conversation.LeadCount != 0 || len(conversation.Threads) != 1 || conversation.Threads[0].ID != "p2p/codex__pi" || len(conversation.Messages) != 2 {
+		t.Fatalf("conversation of a team with no declared role = %+v", conversation)
+	}
+	for _, message := range conversation.Messages {
+		if message.FromRole != "" || message.Badge != "?" {
+			t.Errorf("a role was inferred for %s: %+v", message.From, message)
+		}
+	}
+	if len(conversation.Questions) != 1 || conversation.Questions[0].Title != "Ship the parser today?" || !conversation.WaitingForOwner {
+		t.Fatalf("questions of a team with no declared role = %+v", conversation.Questions)
+	}
+	var html strings.Builder
+	if err := WriteHTML(&html, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"2 messages from 1 AMQ thread, oldest first.", "The parser tests pass.", "Reviewed. One change is needed.", "Ship the parser today?"} {
+		if !strings.Contains(html.String(), want) {
+			t.Errorf("Team page lacks %q", want)
+		}
+	}
+	for _, unwanted := range []string{"No messages yet", "A mailbox that is not a seat of this team."} {
+		if strings.Contains(html.String(), unwanted) {
+			t.Errorf("Team page shows %q", unwanted)
+		}
+	}
+	machine, err := json.Marshal(spec.JSONFields(model))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(machine), `"threads":[{"id":"p2p/codex__pi"`) || !strings.Contains(string(machine), `"waiting_for_owner":true`) {
+		t.Errorf("team JSON lacks the seats' thread or the waiting question: %s", machine)
+	}
+}
+
+// Coop exec seats are named after their harness, so another team or another
+// project often has a seat with the same handle. A message it sent into this
+// team showed as a message of this team's seat.
+func TestCoopExecTeamLeavesOutSendersWithTheSameHandleElsewhere(t *testing.T) {
+	at := coopExecTeamAt
+	// amq send --session plain, run in this team, stamps this team's session.
+	own := teamSent(t, "codex", "pi", "p2p/codex__pi", at, "", "", "The parser tests pass.")
+	own.Header.ReplyTo = "codex@plain"
+	// The same send run in the team other stamps that session.
+	otherTeam := teamSent(t, "codex", "pi", "p2p/codex__pi", at.Add(time.Minute), "", "", "Sent by the codex of another team.")
+	otherTeam.Header.ReplyTo = "codex@other"
+	// amq send --project from a session plain of another project stamps that project.
+	otherProject := teamSent(t, "pi", "agy", "p2p/agy__pi", at.Add(2*time.Minute), "", "", "Sent by the pi of another project.")
+	otherProject.Header.ReplyTo, otherProject.Header.ReplyProject, otherProject.Header.FromProject = "pi@plain", "elsewhere", "elsewhere"
+	model, _ := coopExecTeamPage(t, own, otherTeam, otherProject)
+	conversation := model.TeamPage.Sessions[0].Conversation
+	if len(conversation.Threads) != 1 || conversation.Threads[0].ID != "p2p/codex__pi" || conversation.Threads[0].Read != 1 || len(conversation.Messages) != 1 {
+		t.Fatalf("conversation with senders from elsewhere = %+v", conversation)
+	}
+	var html strings.Builder
+	if err := WriteHTML(&html, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html.String(), "The parser tests pass.") || strings.Contains(html.String(), "Sent by the") {
+		t.Errorf("Team page shows the wrong senders: own %v, from elsewhere %v", strings.Contains(html.String(), "The parser tests pass."), strings.Contains(html.String(), "Sent by the"))
+	}
+}
+
+// The Inbox said the team had 2 questions for the owner and the team header
+// said "waits for you", but the team chat showed none of them. The three
+// now agree on the same questions.
+func TestCoopExecTeamHeaderChatAndInboxAgreeOnWaits(t *testing.T) {
+	at := coopExecTeamAt
+	model, _ := coopExecTeamPage(t,
+		teamSent(t, "codex", "pi", "p2p/codex__pi", at, "", "", "The parser tests pass."),
+		teamSent(t, "codex", reservedHuman, "p2p/codex__user", at.Add(time.Minute), format.KindQuestion, "Ship the parser today?", "The change is in."),
+		teamSent(t, "pi", reservedHuman, "p2p/pi__user", at.Add(2*time.Minute), format.KindQuestion, "Use the new cache?", "It halves the reads."),
+	)
+	var out strings.Builder
+	if err := WriteHTML(&out, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	page := withoutEmbeddedAssets(out.String())
+	// One team shows no team filter row, so count the cards the filter counts.
+	if waiting := strings.Count(sourceBlock(t, page, `id="inbox"`, `data-inbox-panel="answered"`), `data-inbox-team="plain"`); waiting != 2 {
+		t.Errorf("the Inbox holds %d waiting items of plain, want 2", waiting)
+	}
+	team := sourceBlock(t, page, `<article class="team-session" id="`+teamSessionID("plain")+`"`, "\n  </article>")
+	if header := sourceBlock(t, team, `<div class="team-title">`, "</div>"); !strings.Contains(header, "waits for you") {
+		t.Errorf("the team header does not say the team waits for you: %s", header)
+	}
+	if waits := strings.Count(team, `<article class="team-question waits">`); waits != 2 {
+		t.Errorf("the team chat shows %d waiting questions, want 2", waits)
+	}
+	for _, title := range []string{"Ship the parser today?", "Use the new cache?"} {
+		if !strings.Contains(team, title) {
+			t.Errorf("the team chat lacks the question %q", title)
+		}
 	}
 }
