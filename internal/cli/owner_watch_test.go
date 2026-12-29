@@ -390,3 +390,21 @@ func TestOwnerWatchKeepsTheLastListWhenTheListFails(t *testing.T) {
 		t.Fatalf("stderr says the list failed %d times, want once:\n%s", got, stderr)
 	}
 }
+
+// The folder watch does not follow a link, so a base reached through a link
+// is watched at the folder the link points to.
+func TestOwnerWatchWatchesABaseReachedThroughALink(t *testing.T) {
+	payments := ownerListSession(t)
+	link := filepath.Join(t.TempDir(), "mail")
+	if err := os.Symlink(filepath.Dir(payments), link); err != nil {
+		t.Fatal(err)
+	}
+	next := startOwnerWatch(t, link, 0, time.Hour, time.Hour)
+	if first := next(); first.Event != "snapshot" || first.Open != 0 {
+		t.Fatalf("first line = %+v", first)
+	}
+	id := sendOwnerWatchQuestion(t, payments, "Keep the old retry table?")
+	if line := next(); line.Event != "opened" || line.Request == nil || line.Request.ID != id {
+		t.Fatalf("line = %+v", line)
+	}
+}

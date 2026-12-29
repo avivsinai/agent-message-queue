@@ -6,6 +6,7 @@ import (
 	"flag"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"time"
@@ -92,11 +93,11 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 		if err != nil {
 			if !warned {
 				warned = true
-				_ = writeStderr("amq owner watch: %v; the list is computed every %s\n", err, recheck)
+				_ = writeStderr("amq owner watch: %v; watching is paused until the watch opens again, and the list is computed every %s\n", err, recheck)
 			}
 			return false
 		}
-		watch, watched = next, dirs
+		watch, watched, warned = next, dirs, false
 		return true
 	}
 	// list computes the list with its folders already watched. It also
@@ -253,6 +254,11 @@ func ownerWatchBlocking(rows map[[2]string]ownerRequestRow) int {
 // agents folder while it has no owner mailbox. A move to cur changes nothing.
 // When the base cannot be listed, it still lists the base root's folders.
 func ownerWatchDirs(base string) []string {
+	// The folder watch does not follow a link, so it watches the folder that
+	// a base link points to.
+	if real, err := filepath.EvalSymlinks(base); err == nil {
+		base = real
+	}
 	dirs := []string{base}
 	sessions, _ := canonicalSessionRoots(base)
 	for _, root := range append([]thread.ScanRoot{{Root: base}}, sessions...) {
