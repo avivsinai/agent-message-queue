@@ -27,7 +27,7 @@ func runThread(args []string) error {
 	fs := flag.NewFlagSet("thread", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	idFlag := fs.String("id", "", "Thread id")
-	messageIDs := fs.String("message-ids", "", "Comma-separated exact message IDs; read only these files")
+	messageIDs := fs.String("message-ids", "", "Comma-separated exact message IDs; read only these messages")
 	agentsFlag := fs.String("agents", "", "Comma-separated agent handles (optional)")
 	includeBody := fs.Bool("include-body", false, "Include body in output")
 	limitFlag := fs.Int("limit", 0, "Limit number of messages (0 = no limit)")

@@ -281,6 +281,16 @@ func TestInstructionContextKeysAreReservedInSendAndReply(t *testing.T) {
 			t.Fatalf("reply context %s error = %v", key, err)
 		}
 	}
+	// An agent could state that the owner approved its own message.
+	for _, key := range []string{"owner_proof", "Owner_Proof"} {
+		context := `{"` + key + `":{"surface":"board","proof":"passkey"}}`
+		if err := runSend([]string{"--root", root, "--me", "coder", "--to", "user", "--body", "text", "--context", context}); err == nil || !strings.Contains(err.Error(), "reserved for the owner") {
+			t.Fatalf("send context %s error = %v", key, err)
+		}
+		if err := runReply([]string{"--root", root, "--me", "coder", "--id", original["id"].(string), "--body", "answer", "--context", context}); err == nil || !strings.Contains(err.Error(), "reserved for the owner") {
+			t.Fatalf("reply context %s error = %v", key, err)
+		}
+	}
 }
 
 func TestInstructionResolveRejectsMissingDeviationReason(t *testing.T) {

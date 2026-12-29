@@ -44,6 +44,32 @@ type HistoryRecord = edge.HistoryRecord
 type HistoryStore struct {
 	dir      string
 	dirReady bool
+	root     *os.Root
+	rootDir  *os.File
+}
+
+// OpenRecordRoot keeps the record directory open for a multi-record read.
+// Relative opens avoid resolving the full store path for every record.
+func (s *HistoryStore) OpenRecordRoot() (edge.HistoryPersistence, func(), error) {
+	root, err := os.OpenRoot(s.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return s, func() {}, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	dir, err := root.Open(".")
+	if err != nil {
+		_ = root.Close()
+		return nil, nil, err
+	}
+	rooted := *s
+	rooted.root = root
+	rooted.rootDir = dir
+	return &rooted, func() {
+		_ = dir.Close()
+		_ = root.Close()
+	}, nil
 }
 
 // History returns history-v1 behind the public persistence contract.
@@ -404,7 +430,7 @@ type historyIndexMeta struct {
 // It validates only the header fields it returns. The next full LoadIndex
 // checks the skipped bytes; the collector runs that decoder on every pass.
 func (s *HistoryStore) LoadIndexMeta() (HistoryIndex, error) {
-	f, err := os.Open(filepath.Join(s.dir, historyIndexFile))
+	f, err := s.openFile(historyIndexFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return HistoryIndex{}, nil
 	}
@@ -744,8 +770,22 @@ func historyRecordName(path string) string {
 }
 
 func (s *HistoryStore) LoadRecord(path string) (HistoryRecord, bool, error) {
+	return s.loadRecord(path, nil)
+}
+
+// LoadRecordVersion returns the version of the same open file as the record.
+func (s *HistoryStore) LoadRecordVersion(path string) (HistoryRecord, bool, edge.HistoryRecordVersion, error) {
+	var version edge.HistoryRecordVersion
+	record, found, err := s.loadRecord(path, &version)
+	if err != nil {
+		return HistoryRecord{}, false, edge.HistoryRecordVersion{}, err
+	}
+	return record, found, version, nil
+}
+
+func (s *HistoryStore) loadRecord(path string, version *edge.HistoryRecordVersion) (HistoryRecord, bool, error) {
 	var record HistoryRecord
-	found, err := s.load(historyRecordName(path), maxHistoryRecord, &record)
+	found, err := s.loadContextVersion(context.Background(), historyRecordName(path), maxHistoryRecord, &record, version)
 	if err != nil || !found {
 		return HistoryRecord{}, false, err
 	}
@@ -789,10 +829,21 @@ func (s *HistoryStore) VersionRecord(path string) (edge.HistoryRecordVersion, er
 	if filepath.Base(path) == "." || strings.Contains(path, "\x00") {
 		return edge.HistoryRecordVersion{}, errors.New("invalid history record path")
 	}
-	v, stable, err := fsq.LstatVersion(filepath.Join(s.dir, historyRecordName(path)), time.Now())
+	var v fsq.FileVersion
+	var stable bool
+	var err error
+	if s.rootDir != nil {
+		v, stable, err = fsq.VersionAt(int(s.rootDir.Fd()), historyRecordName(path), time.Now())
+	} else {
+		v, stable, err = fsq.LstatVersion(filepath.Join(s.dir, historyRecordName(path)), time.Now())
+	}
 	if err != nil {
 		return edge.HistoryRecordVersion{}, err
 	}
+	return historyRecordVersion(v, stable)
+}
+
+func historyRecordVersion(v fsq.FileVersion, stable bool) (edge.HistoryRecordVersion, error) {
 	f := v.Fields()
 	version := edge.HistoryRecordVersion{Present: f.Exists, Versioned: stable}
 	if f.Exists {
@@ -1094,9 +1145,13 @@ func (s *HistoryStore) load(name string, limit int64, value any) (bool, error) {
 	return s.loadContext(context.Background(), name, limit, value)
 }
 
-func readBoundedFile(f *os.File, r io.Reader, limit int64) ([]byte, error) {
+func readBoundedFile(f *os.File, r io.Reader, limit int64, knownSize ...int64) ([]byte, error) {
 	initial := int64(512)
-	if info, err := f.Stat(); err == nil && info.Size() > 0 {
+	if len(knownSize) > 0 {
+		if knownSize[0] > 0 {
+			initial = min(knownSize[0]+1, limit+1)
+		}
+	} else if info, err := f.Stat(); err == nil && info.Size() > 0 {
 		initial = min(info.Size()+1, limit+1)
 	}
 	buf := make([]byte, 0, initial)
@@ -1123,7 +1178,18 @@ func readBoundedFile(f *os.File, r io.Reader, limit int64) ([]byte, error) {
 }
 
 func (s *HistoryStore) loadContext(ctx context.Context, name string, limit int64, value any) (bool, error) {
-	f, err := os.Open(filepath.Join(s.dir, name))
+	return s.loadContextVersion(ctx, name, limit, value, nil)
+}
+
+func (s *HistoryStore) openFile(name string) (*os.File, error) {
+	if s.root != nil {
+		return s.root.Open(name)
+	}
+	return os.Open(filepath.Join(s.dir, name))
+}
+
+func (s *HistoryStore) loadContextVersion(ctx context.Context, name string, limit int64, value any, version *edge.HistoryRecordVersion) (bool, error) {
+	f, err := s.openFile(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -1131,7 +1197,25 @@ func (s *HistoryStore) loadContext(ctx context.Context, name string, limit int64
 		return false, err
 	}
 	defer func() { _ = f.Close() }()
-	data, err := readBoundedFile(f, historyContextReader{ctx: ctx, r: f}, limit)
+	knownSize := int64(0)
+	if version != nil {
+		v, stable, err := fsq.OpenVersion(f, time.Now())
+		if err != nil {
+			return false, err
+		}
+		parsed, err := historyRecordVersion(v, stable)
+		if err != nil {
+			return false, err
+		}
+		*version = parsed
+		knownSize = parsed.Size
+	}
+	var data []byte
+	if version != nil {
+		data, err = readBoundedFile(f, historyContextReader{ctx: ctx, r: f}, limit, knownSize)
+	} else {
+		data, err = readBoundedFile(f, historyContextReader{ctx: ctx, r: f}, limit)
+	}
 	if err != nil {
 		return false, err
 	}

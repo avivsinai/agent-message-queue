@@ -8,7 +8,7 @@ lives in the narrowest scope that owns it.
 | Agent | `<root>/agents/<me>/` | `.wake.settings` |
 | Root | `<root>/meta/` | `config.json` |
 | Project | the project directory | `.amqrc`, `.amq/launch.json`, `.amq/roles/`, `.amq/launch.local.json` (`launcher_preference`, local only) |
-| User and host | `~/.amq/` | `wake.settings`, `roles/`, `remote/binding.json`, `remote/bindings/`, `remote/machine/`, `codex-threads/`, `claude-sessions/`, `launch-roots/`, `link/`, `setup-locks/`, `state/` |
+| User and host | `~/.amq/` | `wake.settings`, `roles/`, `remote/binding.json`, `remote/bindings/`, `remote/machine/`, `codex-threads/`, `claude-sessions/`, `launch-roots/`, `link/`, `setup-locks/`, `state/`, `passkeys.json` |
 
 The user scope belongs to one user on one machine. It never travels with a
 root: a root on shared storage meets each host's own user scope.
@@ -277,7 +277,8 @@ each refresh. The watch gives its usage settings to each transcript child, so
 a changed setting reaches the usage figures with the next child, within five
 minutes on a busy board. A running watcher reads its metrics path
 (`--metrics-out`) only at its start, and `amq-board serve` reads `--port` and
-`--proxy-origin` only at its start. `amq-bridge up` re-reads each peer's dial record before every dial attempt
+`--proxy-origin` only at its start. It reads `~/.amq/passkeys.json` again for
+each signed answer. `amq-bridge up` re-reads each peer's dial record before every dial attempt
 (`argv`, remote root and binary, `PATH`, `interval`, `timeout`, and whether it
 still exists) and dials what it reads then: a new or changed record applies on
 the next attempt, a cleared record stops dialing, and a refused read dials
@@ -296,7 +297,8 @@ other file everything. The transport identity applies at the next start. See
 `amq-door up` re-reads `~/.amq/door/config.json` and the certificate files
 every five seconds. A changed certificate, `tls_cert`, `tls_key`, `amq`, `path`
 or `requests_per_minute` applies without a restart. A changed `origin`,
-`listen` or `root` needs a restart and is reported. The mailbox records that
+`listen` or `root`, or a change between a certificate and a proxy that ends TLS,
+needs a restart and is reported. The mailbox records that
 `amq-door add` and `amq-door remove` write apply at once, and a record that
 cannot be read grants nothing. See [amq-door](../cmd/amq-door/README.md).
 For owner-terminal capture, `amq-remote serve` reads the seat directory and
@@ -366,7 +368,7 @@ replace them in the background.
 | `amq-remote mcp` | The parent harness or IDE owns the stdio pipes and negotiated MCP session; `amq-remote serve` can refresh behind it. |
 | `amq coop exec` and `amq __terminal-relay` | They are short-lived before `exec`, except a relay that owns terminal raw mode and the child harness PTY. |
 | `amq coop hook wait` and `codex-wait` | The harness owns the async hook lifecycle and exit-code doorbell; the next turn uses the new binary. |
-| `amq-link up` and `amq-link relay` | A replacement would cut every open exchange, and each circuit through the relay. No installer owns the optional binary; its service manager restarts it. |
+| `amq-link up` and `amq-link relay` | A replacement would cut every open exchange, and each circuit through the relay. The operator or its service manager restarts it. |
 
 ## The per-user home
 

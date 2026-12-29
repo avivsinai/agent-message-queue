@@ -686,9 +686,7 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 		t.Run("linked_log_does_not_change_target", func(t *testing.T) {
 			logPath := filepath.Join(run.store.Dir, "serve.log")
 			target := logPath + ".target"
-			if err := os.WriteFile(target, nil, 0o644); err != nil {
-				t.Fatal(err)
-			}
+			writeServeModeFixture(t, target, nil, 0o644)
 			if err := os.Symlink(target, logPath); err != nil {
 				t.Fatal(err)
 			}
@@ -705,9 +703,7 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 			}
 		})
 	}
-	if err := os.WriteFile(filepath.Join(run.store.Dir, "serve.log"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeServeModeFixture(t, filepath.Join(run.store.Dir, "serve.log"), nil, 0o644)
 	// y6cl: let the full publication read exceed the old ten-second budget
 	// deterministically, without building a large history or delaying CI.
 	synctest.Test(t, func(t *testing.T) {

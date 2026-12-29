@@ -29,7 +29,7 @@
 
   function say(text) { if (announce) { announce.textContent = text; } }
   var signoff = null;
-  if (typeof amqSignoffFlow === "function") { signoff = amqSignoffFlow({fetch: fetch.bind(window), credentials: navigator.credentials}); }
+  if (typeof amqSignoffFlow === "function") { signoff = amqSignoffFlow({fetch: fetch.bind(window), credentials: window.PublicKeyCredential ? navigator.credentials : null}); }
   // The page scripts after this one share this board's storage key and
   // whether the published board is fresh enough for a write, on static and
   // live pages.

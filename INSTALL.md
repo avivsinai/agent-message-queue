@@ -13,7 +13,8 @@ brew install avivsinai/tap/amq
 ```
 
 The formula installs `amq` and the companions `amq-acp`, `amq-remote`,
-`amq-owner-sign`, `amq-bridge`, `amq-board`, `amq-chatwatch`, and `amq-zap`.
+`amq-owner-sign`, `amq-bridge`, `amq-board`, `amq-chatwatch`, `amq-zap`, and
+`amq-link`.
 To [move a project to another host](cmd/amq-zap/README.md#move-a-project-to-another-host),
 install the same version on both hosts. Keep `amq-zap` beside `amq-bridge`
 on the destination so the configured dial can start it.
@@ -300,8 +301,9 @@ Restart the agent after installing a skill.
 ## Companion binaries
 
 Homebrew installs `amq-acp`, `amq-remote`, `amq-owner-sign`, `amq-bridge`,
-`amq-board`, `amq-chatwatch`, and `amq-zap` with `amq`. Each is also a release asset for `linux` and `darwin` on `amd64`
-and `arm64`. `amq-keepalive`, `amq-door`, and `amq-link` are only release assets.
+`amq-board`, `amq-chatwatch`, `amq-zap`, and `amq-link` with `amq`. Each is also
+a release asset for `linux` and `darwin` on `amd64` and `arm64`.
+`amq-keepalive` and `amq-door` are only release assets.
 
 | Companion | Purpose |
 | --- | --- |
@@ -390,8 +392,14 @@ amq upgrade        # direct installs
 are unambiguous and match the release build identity. A running `amq-remote`
 keeps its old image until restarted. Package-managed installs are delegated
 to their package manager. On Windows, `--all` upgrades only
-`amq-keepalive.exe`. `--all` does not replace `amq-link`: install its new release
-asset and restart it. It does not replace `amq-door` either; see
+`amq-keepalive.exe`.
+
+`brew upgrade amq` also replaces the `amq-link` that Homebrew installed. A
+running `amq-link up` or `amq-link relay` keeps its old image until you restart
+it. `amq upgrade --all` does not replace a directly installed `amq-link`: install
+its new release asset and restart it, or delete that copy to use the one from
+Homebrew. While both exist, the first one on `PATH` runs; `command -v amq-link`
+shows it. `--all` does not replace `amq-door` either; see
 [how a door takes a new release](cmd/amq-door/README.md#upgrade).
 
 After an upgrade or upgrade check, AMQ sends one passive status to each live

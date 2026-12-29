@@ -87,11 +87,24 @@ type AnswerRequest struct {
 	signoffDeadline   time.Time
 	signoffGuard      func(context.Context) error
 	boardApproval     *passkey.BoardSignoff
+
+	signoffKeyName, signoffKeyFingerprint string
 }
 
 // SetSignoffProof attaches the consumed challenge's action and credential.
 func (q *AnswerRequest) SetSignoffProof(digest, credential string) {
 	q.signoffDigest, q.signoffCredential = digest, credential
+}
+
+// SetSignoffKey names the registered key that signed.
+func (q *AnswerRequest) SetSignoffKey(key passkey.Registered) {
+	q.signoffKeyName, q.signoffKeyFingerprint = key.Name, key.ShortFingerprint()
+}
+
+// SignoffKey returns the name and the short fingerprint that a record of this
+// answer keeps.
+func (q AnswerRequest) SignoffKey() (name, fingerprint string) {
+	return q.signoffKeyName, q.signoffKeyFingerprint
 }
 
 // SignoffProof returns the server-only proof bindings.
@@ -105,7 +118,7 @@ func (q *AnswerRequest) SetSignoffDeadline(deadline time.Time) {
 }
 
 // ErrSignoffDeadline identifies a signed answer whose challenge expired.
-var ErrSignoffDeadline = errors.New("passkey challenge expired")
+var ErrSignoffDeadline = errors.New("passkey challenge expired; answer again and confirm within 60 seconds")
 
 // CheckSignoffDeadline refuses dispatch at or after that expiry.
 func (q AnswerRequest) CheckSignoffDeadline(now time.Time) error {

@@ -27,6 +27,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -860,6 +861,9 @@ func testOwnerAnswerDeliversInTheOriginalThread(t *testing.T, selected string) {
 			if result.Recipient != "asker" || result.ID != e.ID || e.From != "user" || !slices.Equal(e.To, []string{"asker"}) || e.Thread != "publish" || !slices.Equal(e.Refs, []string{f.opener}) || strings.TrimSuffix(e.Body, "\n") != tc.body {
 				t.Fatalf("reply %+v, delivered %+v", result, e)
 			}
+			if got := fmt.Sprint(e.Context["owner_proof"]); got != "map[proof:click surface:board]" {
+				t.Fatalf("owner_proof = %s", got)
+			}
 		})
 	}
 	if matched != 1 {
@@ -1466,9 +1470,10 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 		t.Fatalf("one-way fixture did not project: %+v", f.model.Inbox.Items)
 	}
 	q := board.AnswerRequest{Action: "answer", Item: f.model.Inbox.Items[0].ID, Option: "Later"}
+	q.SetSignoffKey(passkey.Registered{Name: "laptop"})
 	q.SetSignoffProof("", "credential")
 	_, credential := q.SignoffProof()
-	digest, oneWay, err := board.OneWayAnswerDigest(q, f.model.Inbox, credential)
+	digest, oneWay, err := board.OneWayAnswerDigest(q, f.model.Inbox, f.store.BaseRootID)
 	if err != nil || !oneWay {
 		t.Fatalf("digest = %q, %v, %v", digest, oneWay, err)
 	}
@@ -1564,6 +1569,9 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 	if result := submit(t.Context(), q); result.ID == "" || len(f.answers(t)) != 1 {
 		t.Fatalf("current signed answer: %+v", result)
 	}
+	if got := fmt.Sprint(f.answers(t)[0].Context["owner_proof"]); got != "map[key:laptop proof:passkey surface:board]" {
+		t.Fatalf("owner_proof = %s", got)
+	}
 }
 
 func TestOwnerAnswerOneWayAcceptsCurrentSignedText(t *testing.T) {
@@ -1572,7 +1580,7 @@ func TestOwnerAnswerOneWayAcceptsCurrentSignedText(t *testing.T) {
 	textAnswer := board.AnswerRequest{Action: "answer", Item: textFixture.model.Inbox.Items[0].ID, Text: "Later"}
 	const credential = "credential"
 	textAnswer.SetSignoffProof("", credential)
-	textDigest, oneWay, err := board.OneWayAnswerDigest(textAnswer, textFixture.model.Inbox, credential)
+	textDigest, oneWay, err := board.OneWayAnswerDigest(textAnswer, textFixture.model.Inbox, textFixture.store.BaseRootID)
 	if err != nil || !oneWay {
 		t.Fatalf("text digest = %q, %v, %v", textDigest, oneWay, err)
 	}

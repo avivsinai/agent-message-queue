@@ -16,6 +16,7 @@ import (
 
 	"fiatjaf.com/nostr"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
@@ -825,6 +826,9 @@ func dialogText(label string, req dialog.Request) string {
 	} else {
 		fmt.Fprintf(&b, "%s asks:\n", label)
 	}
+	if dialog.External(req) {
+		b.WriteString(oneWayMark + "\n\n")
+	}
 	body := strings.TrimSpace(req.Text)
 	if len(body) > dialogTextMax {
 		cut := dialogTextMax
@@ -1115,6 +1119,21 @@ func (s *Agent) notifyExternalAnswer(channel, dir, dialogID string) {
 	_ = deliver()
 }
 
+// externalAnswerProof states how the owner answered an external approval. The
+// board approves only with a passkey and denies with a click. An answer from
+// another path gets no statement.
+func externalAnswerProof(by string, approved bool) map[string]any {
+	switch {
+	case by == dialog.ByBuzz:
+		return format.WithOwnerProof(nil, chatProof)
+	case by == dialog.ByBoard && approved:
+		return format.WithOwnerProof(nil, format.OwnerProof{Surface: format.OwnerSurfaceBoard, Proof: format.OwnerProofPasskey})
+	case by == dialog.ByBoard:
+		return format.WithOwnerProof(nil, format.OwnerProof{Surface: format.OwnerSurfaceBoard, Proof: format.OwnerProofClick})
+	}
+	return nil
+}
+
 func (s *Agent) notifyExternalAnswerLocked(channel, dir, dialogID string) {
 	_, req, answer, _, err := dialog.Lookup(dir, dialogID)
 	if err != nil {
@@ -1175,7 +1194,7 @@ func (s *Agent) notifyExternalAnswerLocked(channel, dir, dialogID string) {
 	}
 	if err := publishPromptAt(root, "gate-answer-"+req.ApprovalRequest, time.Now(), mailprompt.Prompt{
 		To: handle, From: mailboxSender, Thread: "gate/" + req.ApprovalRequest,
-		Subject: subject, Labels: []string{"gate", "external-answer"}, Body: body,
+		Subject: subject, Labels: []string{"gate", "external-answer"}, Context: externalAnswerProof(answer.By, decision == "Approved"), Body: body,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "machine agent: external approval notice: %v\n", err)
 		return

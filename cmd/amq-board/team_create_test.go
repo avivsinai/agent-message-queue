@@ -257,9 +257,11 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 		if err != nil {
 			panic(err)
 		}
+		// As amq setup does, the preview returns the launcher preference that
+		// it is given. Only tmux is available.
 		preview := teamSetupPreviewResult{Digest: "sha256:" + strings.Repeat("a", 64), ProjectRoot: project, QueueRoot: child,
 			DefaultSession: "alpha", Agents: fleet.Agents, Layout: fleet.Layout, Named: fleet.Named, RecoverExitedSeats: fleet.RecoverExitedSeats,
-			LauncherPreference: []string{"tmux", "commands"}, AvailableLaunchers: []string{"tmux"}}
+			LauncherPreference: strings.Split(teamTestFlag(argv, "--launcher-preference"), ","), AvailableLaunchers: []string{"tmux"}}
 		declared, _ := os.ReadFile(filepath.Join(project, ".amq", "launch.json"))
 		if !bytes.Contains(declared, []byte(`"default_session": "alpha"`)) {
 			preview.Changes = append(preview.Changes, struct{ Path, Action string }{".amq/launch.json", "write project declaration"})
@@ -799,6 +801,31 @@ func TestTeamCreateRefusesAmbiguousCoordinatorBeforeReservation(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.base, "alpha")); !os.IsNotExist(err) {
 		t.Fatalf("ambiguous Start created a session: %v", err)
+	}
+}
+
+// agent-message-queue-pa6d: the board showed only "inspect the board log"
+// even when Prepare supplied the launcher's real detection failure.
+func TestRunTeamLaunchPrepareRefusals(t *testing.T) {
+	for _, test := range []struct {
+		name, reason, evidence, want string
+	}{
+		{name: "without evidence", reason: "placement_unsupported", want: "launch preparation refused before mutation; inspect the board log"},
+		{name: "launcher detection", reason: "launcher_not_available", evidence: `tmux: cannot open "/home/John Smith/tmux socket": permission denied`,
+			want: "launch preparation refused before mutation: tmux: cannot open <path>: permission denied"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newTeamCreateTestEnvWithMode(t, "")
+			ops := newTeamTestOperationsForRecovery(t, f.base, false, &f.applyCall, true)
+			ops.prepare = func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+				return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
+					Outcome: launchapi.PrepareOutcomeUnsupported, Reason: test.reason, Evidence: test.evidence}, nil
+			}
+			result := runTeamLaunch(t.Context(), f.store, f.env, board.OwnerActionRecord{State: teamSetupApplied}, f.answer, f.plan, ops)
+			if result.Reason != test.want || strings.Contains(result.Reason, "John Smith") || strings.Contains(result.LogCause, "John Smith") || f.applyCall != 0 {
+				t.Fatalf("Prepare refusal = %+v, applies = %d", result, f.applyCall)
+			}
+		})
 	}
 }
 

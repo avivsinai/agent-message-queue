@@ -27,6 +27,7 @@ func TestRunPutRefusesOwnerInstructionContext(t *testing.T) {
 	for _, reserved := range []struct{ key, want string }{
 		{"Owner_Import", "context.owner_import is reserved for amq instruction import"},
 		{"Owner_Relay", "context.owner_relay is reserved for amq instruction"},
+		{"Owner_Proof", "context.owner_proof is reserved for the owner's own answers"},
 	} {
 		message, err := format.ParseMessage(testPutMessage(t, "put-"+strings.ToLower(reserved.key), "codex", "mac/claude"))
 		if err != nil {

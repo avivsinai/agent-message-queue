@@ -113,7 +113,7 @@ func ComposeTaskCost(worker, lead TaskCostResult, workerExclusive, leadExclusive
 		result.USD = &total
 	}
 	if result.InFlight {
-		result = markInFlight(result)
+		result = MarkInFlight(result)
 	}
 	return result
 }

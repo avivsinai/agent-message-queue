@@ -35,7 +35,7 @@ amq-board recover                   # inspect an interrupted publication
 amq-board recover --yes             # complete a verified interrupted publication
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
-amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json]  # live and completed task activity (schema amq/board-tasks/v1)
+amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json] [--metrics-out FILE]  # active and finished tasks (schema amq/board-tasks/v1)
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
@@ -44,26 +44,68 @@ amq-board query <reviewer-capacity|stale-settled> --root DIR [options]  # read-o
 
 ## Export tasks
 
-`amq-board tasks` projects live active tasks and recent completed or delivered
-tasks from the published snapshot (and bounded read-only local usage history
-when usage is enabled). It works across Beads and non-Beads projects without
-scanning transcripts or writing source state. The JSON schema is
-`amq/board-tasks/v1`.
+`amq-board tasks` exports the active tasks and the recent finished tasks of the
+published snapshot, with bounded read-only local usage history when usage is
+enabled. It works across Beads and non-Beads projects without scanning
+transcripts or writing source state. The JSON schema is `amq/board-tasks/v1`.
 
 ```sh
 amq-board tasks
 amq-board tasks --since 14d --limit 100 --json
 amq-board tasks --since 14d --limit 100 --json --out tasks.json
+amq-board tasks --json --out tasks.json --metrics-out board.prom
 ```
 
-- `active` lists live tasks (`in_progress`, `in_review`, `blocked`, or waiting)
-  with `started_at`, `elapsed_seconds`, `exclusive`, `in_flight`, and
-  lower-bound `tokens`/`usd` when the seat's work interval is exclusive.
-- `history` lists completed or delivered tasks sorted newest-first with
-  `active_seconds`, `wall_seconds`, `tokens`, `usd`, `token_status`, and
-  `cost_status`. Unpriced rows retain exact token counts while leaving `usd`
-  omitted. Non-exclusive or unmeasured tasks omit `tokens` and `usd` rather
-  than inventing zeros.
+Use `--metrics-out` to collect [Prometheus metrics](#export-metrics) and tasks
+from one published snapshot. Both reports share the same clock and `--since`
+window. Only tasks use the local usage history, `--limit` and `--json`.
+
+In one directory, choose names that differ by more than letter case or
+Unicode normalization. The command replaces the metrics file first, then
+writes the tasks. Each file is atomic on its own.
+If the second write fails, the command exits nonzero and the new metrics file
+remains. Collectors that need both reports together can write to an empty
+private directory and use the files only after the command succeeds.
+
+- `active` holds the board cards that are `in_progress`, `in_review`,
+  `blocked`, or waiting. A delivered task that waits for its verdict or has the
+  verdict `fix` is open, so it is here when it has a card. An open AMQ request
+  without a card is in neither list. `started_at` is the start of the recorded
+  AMQ work, else the start that the tracker recorded, else the time that the
+  present working stage began. The figures are lower bounds, because the work is
+  still open.
+- `history` holds only finished work, newest first: a card that is done with a
+  known close time, or a delivered AMQ task with the final verdict `pass` or
+  `takeover`. A card that its tracker no longer reports, a paused card, and a
+  card that was cancelled without a recorded time are not finished work.
+
+A task is in one list only: an active card takes the delivered AMQ task that it
+matches. Each usage row counts at most once in the whole document. `tokens` and
+`usd` are present only when `exclusive` is true, which means that the seat had
+no other work in the measured time. A blocked or waiting card shares its seat
+until it became blocked, and a card with an unknown start or end shares every
+time that it can reach. When a handle exists in more than one session and the
+card names no session, the reason is `ambiguous_seat`, unless the AMQ records of
+the task name one of them. The time of AMQ work comes from its assignment and
+delivery records; `active_seconds` is its sum, and `wall_seconds` runs from the
+start to the end of the task. Without these records the time comes from the
+tracker, and AMQ did not observe the work itself.
+
+`card_id` is the ID that the board prints, so `amq-board --task ID` opens a
+tracker card. A finished AMQ task without a card shows its AMQ task ID there.
+`model` is present in `history` only when the seat's launch declared it for that
+time; an active task can also show the model that the seat reported last or its
+roster value.
+
+| Field | Values |
+| --- | --- |
+| `outcome` | `closed`, `cancelled`, `pass`, `takeover` |
+| `token_status`, `cost_status` | `ok`, `partial`, `unavailable` |
+| `reason` | `in_flight`, `no_rows`, `unpriced_rows`, `not_exclusive`, `ambiguous_seat`, `unowned`, `start_unknown`, `end_unknown`, `usage_history_unavailable`, `usage_history_incomplete`, `partial_coverage`, `lead_history_unavailable`, `takeover_unmeasured`, `worker_only` |
+
+One `reason` serves both statuses. An `unavailable` status always has a reason,
+and a figure that is not known is absent, never zero. With `unpriced_rows` the
+token count stays exact while `usd` is absent or covers only the priced rows.
 
 ## Export metrics
 
@@ -111,6 +153,10 @@ are gauges. Even totals can decrease as requests leave the window.
   writer. `amq_board_floor_problems` counts snapshot-only problems when fresh.
   `amq_board_owner_waiting` and `amq_board_owner_oldest_wait_seconds` use
   measured owner waits. The oldest wait is absent when nobody is waiting.
+  `amq_board_wip_in_progress` reports the current number of distinct cards in
+  progress; `amq_board_wip_limit_per_seat` and `amq_board_wip_limit_board`
+  report configured `wip` limits when set above 0 and are omitted when
+  disabled.
 - `amq_seat_requests`, `amq_seat_open_requests`, `amq_seat_rework_rounds_total`,
   `amq_seat_rework_rounds_max`, `amq_seat_followups_total`,
   `amq_seat_first_reply_median_seconds` and `amq_seat_done_median_seconds`
@@ -156,45 +202,66 @@ the JSON field `omitted` name the ones that were left out. The tasks of left-out
 
 ## Passkey setup
 
-`amq-board passkey register` prepares public credential metadata for signed
-board answers. Every mutation first requires an unpinned owner terminal and a
-typed word on that terminal: `REGISTER`, `REMOVE`, or `LOST`. Standard input and
-output must both be terminals. A wrong or empty word makes no change and reads
-no Keychain item. WebAuthn user verification does not prove a specific
-authenticator type.
+A passkey signs one-way answers and signed Allow on the page. Register it once
+per computer account, on any operating system: every board of the account, in
+every project, uses the same keys.
 
-Registration is refused before consent when the recorded board of this
-project is IPv4-only: signed answers need a localhost board. Restart the board service on a host with
-IPv6 loopback, or answer in the terminal or on the phone. One-way cards show
-the same reason before signing and keep their terminal answer commands. On an
-IPv4-only board, a gated permission dialog hides its signed Allow control,
-shows the same reason, and keeps a working Deny.
+```bash
+amq-board passkey add [--name NAME]   # create a key in the browser on this computer
+amq-board passkey add --address https://my-mac.example.ts.net   # a key for the phone
+amq-board passkey list                # name, host, short fingerprint, creation time
+amq-board passkey remove NAME
+amq-board passkey status [--json]
+```
 
-After consent, one kernel file lock per owner profile serializes changes. A
-second mutation fails fast with `another passkey change is running`. The lock
-covers the first read, comparison, mutation, and read-back. First registration
-is create-only. Replacement and removal compare the approved SPKI again before
-committing. The CLI-issued browser page uses a random localhost port on
-`127.0.0.1` and tries `[::1]`. A host without IPv6 continues with IPv4 only;
-another bind error refuses the page. No board HTTP route starts registration.
+`add` prints a one-time link on a random `localhost` port. The page creates the
+key and shows a 6-digit code. Type the code in the terminal: the code comes from
+the challenge and the new public key, so a key that another browser made with
+the link gives another code. One wrong code, a closed terminal, or two minutes
+without a key or a code ends the command and stores nothing. A link takes one
+valid key. An invalid attempt does not use the link up. Without `--name`, the
+key gets a free name such as `passkey-1`. Add a second key on another device or
+a security key as a spare.
 
-The Keychain account is `board-signoff-key1:<os>:<inode>:<base root path>`.
-A reboot or macOS update that renumbers the disk keeps the same account. The
-authenticator keeps private keys. Keychain stores only the
-credential ID, SPKI, algorithm, relying-party ID, origin, backup-eligibility
-flag, and registration time. Any program that runs as you can read, change or
-delete this item. This protects against accidents and confused agents, not
-against a program that runs as you and changes your Keychain. Moving or
-recreating a root gives a new account and leaves the old item orphaned. To
-remove it, search Keychain Access for `io.github.avivsinai.amq-board.passkey`
-and delete the item whose account names a root that moved or no longer exists.
+`add` and `remove` need an owner terminal: they refuse an agent session, a seat
+identity, and input or output that is not a terminal. `list` and `status` only
+read. A running board reads the keys for each signature, so a new key works and
+a removed key stops without a restart. When no key is registered, the page
+names `amq-board passkey add`. Deny and terminal answers work without a key.
 
-Replacing a registered key creates the new credential, then requires the old
-key to sign a fresh `replace` challenge bound to the CLI challenge and the new
-SPKI hash. No new metadata is saved before that assertion verifies. A committed
-save is read back with a fresh five-second context, even after cancellation.
-Keychain and decode errors use fixed sanitized classes. Registration and normal
-removal refuse off macOS.
+The keys are in `~/.amq/passkeys.json` with mode 0600. The file holds public
+data only: name, host, credential ID, public key, algorithm, backup-eligibility
+flag and creation time. The authenticator keeps the private key. A damaged
+file, a symlink, another owner or an open mode is an error that names the path
+in the terminal and the board log; it never reads as "no key", and no command
+replaces it. Any program that runs as you can change this file. The passkey
+protects against accidents and confused agents, not against a program that runs
+as you.
+
+The accepted algorithms are ES256, Ed25519 and RS256 with 2048 to 8192 bits. A
+key signs only on the page host that created it: `localhost`, or the host of a
+private HTTPS address. `list` and `status` show the host of each key.
+A passkey in the macOS Keychain from an earlier release is not used: register
+once again. AMQ does not read or delete that item.
+
+The registration page and the board use `127.0.0.1` and `[::1]` on one port. A
+computer without IPv6 has only the first address, and signed answers work there
+too. When another program holds the `[::1]` port, `amq-board serve` and
+`amq-board passkey add` refuse to start. After a self-update that gets no IPv6
+listener on a computer with IPv6, the board continues and refuses signed
+answers until you restart it: one-way cards show the reason and keep their
+terminal answer commands, and a gated permission dialog hides its signed Allow
+control and keeps a working Deny.
+
+`--address` takes the exact `--proxy-origin` address of a running board of this
+account (see [Private HTTPS proxy](#private-https-proxy)); it refuses another
+address and names the command to run. The terminal prints the one-time link and
+its QR code. The board forwards only that link, and only from its own address,
+to the waiting command; it does not store the key. The code, the time limits
+and the owner terminal are the same as on this computer. After `add` without
+`--address`, the terminal names the command for the phone when a running board
+has an address. When a page opens inside another app that has no passkeys, open
+the link in Safari or Chrome.
 
 A named option on a one-way-door question needs a passkey assertion. The
 passkey prompt is the confirmation: there is no Undo hold after it. One request
@@ -202,26 +269,18 @@ carries the signed answer; the server consumes the challenge, verifies the
 assertion, and delivers the answer at once, also when the page closes or the
 phone locks after the request. Live refresh keeps the row visible while the
 prompt is open. The final dispatch checks the current
-question, options, route, one-way mark, and credential. It checks the pinned
-key at owner-lock entry, then rechecks the key immediately before delivery
-while still holding that lock. An answer is refused when 60 seconds have passed
-since the challenge was issued: the passkey prompt and the wait for the lock
-both count. Wrong origins, relying parties, assertions, digests, replays, and
+question, options, route, one-way mark, and key. The signature also covers the
+queue, so a signature for one project is refused in another. The server reads
+the key again at owner-lock entry and immediately before delivery while still
+holding that lock. The board log names the key and its short fingerprint. An
+answer is refused when 60 seconds have passed since the challenge was issued:
+the passkey prompt and the wait for the lock both count. Wrong origins, relying parties, assertions, digests, replays, and
 expired or concurrent challenges write nothing. A repeated request and a lost
 connection show as unconfirmed, because the first request can be delivered.
 One-way free text is signed as exact bytes.
 Ordinary two-way answers, Deny, terminal, and phone paths do not change. This
 protects against accidents and page mistakes, not against a hostile process
 that runs as you.
-
-`amq-board passkey status [--session NAME] [--json]` is read-only and takes no
-lock. It shows the fingerprint and registration time, or one sanitized status.
-Normal removal requires the current authenticator. `remove --lost` skips that
-check, prints and logs a loud warning, and requires typed `LOST`. Deny and
-terminal answers remain available while no key is registered. The served board
-reads Keychain once at startup. Restart it to show a change. A one-way answer
-reads Keychain again and is refused when the key was removed or replaced since
-startup. CI uses fake stores and never accesses the real Keychain.
 
 The installed `amq` must support `amq thread list --all-sessions --json`. The
 board does not scan mailboxes itself or fall back to another source.
@@ -391,11 +450,22 @@ action resumes its original repository.
 [Coordinator home](../../docs/coordinator-home.md) sets up one coordinator
 for teams in many repositories.
 
-It is available from `amq team new` when user-owned
-`~/.amq/board.json` configures `team.roots`. A project-file `team.roots` is
-refused because repository roots and launch authority do not belong to
-untrusted repository configuration. Add a root from an unpinned owner terminal
-with `amq-board team roots add <path> --name NAME --harness PROVIDER
+`amq team new <path>` creates a team for the top folder of any Git worktree in
+one step, with no `team.roots` entry. A folder inside a worktree is refused,
+and the error names the top folder to pass. The preview names the path and says that it is not in
+`team.roots`. Enter, or `--yes` with the exact Trust token, approves the path
+and the folder on disk that the token covers. Such a team uses `claude`, its
+lead runs `claude-opus-5-5`, and one coder runs like the lead. It uses the
+launchers in `.amq/launch.local.json` of the hub folder, which
+`amq setup --launcher-preference` writes, in their order: the first available
+one starts the team. Its name is the folder name.
+
+A `team.roots` entry in user-owned `~/.amq/board.json` keeps other choices for
+a repository: providers, model aliases, launchers and a base. Without exact
+trust, creation still needs a `team.roots` entry. Today only `amq team new`
+creates teams. A project-file `team.roots` is refused because repository roots and
+launch authority do not belong to untrusted repository configuration. Add a
+root from an unpinned owner terminal with `amq-board team roots add <path> --name NAME --harness PROVIDER
 [--harness PROVIDER ...] --launcher LAUNCHER --model ALIAS=MODEL [--model
 HARNESS:ALIAS=MODEL ...] [--default-coder ALIAS] [--base REF]`. The first
 provider is the legacy primary. Later providers use `harness_models`; agy is
@@ -410,21 +480,36 @@ order without duplicates and prints `Updated team repository`. Equal existing
 values are no-ops. Conflicting model aliases, `--base`, or `--default-coder`
 are refused without changing the file. The helper preserves unknown fields and
 other roots, refuses invalid JSON and different duplicate names or roots, and
-atomically updates only the user file. With no roots, `amq team new` prints
-the single-provider command form. The `--view newteam --json` schema adds an
-`aliases` list to each repository so saved drafts can resolve older root names.
-Its `repositories` array combines compatible same-folder roots; roots with
-different bases or conflicting provider aliases stay separate choices.
+atomically updates only the user file. The `--view newteam --json` schema adds
+an `aliases` list to each repository so saved drafts can resolve older root
+names. Its `repositories` array combines compatible same-folder roots; roots
+with different bases or conflicting provider aliases stay separate choices.
 
 `amq team new` and `amq team defaults` are not supported on Windows because
 native Windows terminal supervision is not a contract; see
 [#891](https://github.com/avivsinai/agent-message-queue/issues/891).
 
 `amq team defaults` saves owner-only lead, coder, consultant, and launcher
-defaults in `~/.amq/team-defaults.json`. `amq team new` resolves the current
-configured Git worktree, prints one schema-2 launch preview, and asks for Enter
-once before creation. `--dry-run` stops without writes and `--plan` prints the
-preview as JSON. An agent session may run only this plain preview: it has no
+defaults in `~/.amq/team-defaults.json`. Without saved defaults, the lead runs
+the lead model of the repository. There is one coder: the first
+`--default-coder` of the `team.roots` entry on its primary provider, or else a
+coder like the lead.
+`amq team new` resolves the repository of the path, or of the current
+folder, prints one schema-2 launch preview, and asks for Enter once before
+creation. The path is one word, before or after the flags, or `--repo`.
+In the owner's run, `amq team new` brings the board up to date before the
+preview. When the hub queue has no board, it asks once on a terminal: `No board
+in <hub>. If this queue had a board, stop and restore <hub>/extensions/board.
+Press Enter to make a new board.` Enter makes the board and prints `Board:
+created for <hub>`. End of input or any other answer makes nothing. Without a
+terminal on stdin and stdout, the run asks nothing and makes no board. A board
+folder on a computer with no board host identity stops every run, the previews
+too: use the board on the computer that made it, or restore `board-host-id` in
+the AMQ home.
+`--dry-run` stops without writes and `--plan` prints the preview as JSON.
+`--yes`, `--dry-run` and `--plan` never make a board: a missing board stops
+them with the `amq-board sync --init` hint, and a stale board stops the
+previews. An agent session may run only this plain preview: it has no
 trust token and names the folder and the command that the owner runs there.
 Scripted creation uses `--yes --trust sha256:<TrustToken>`.
 The token covers the versioned trust question, plan, executable, wrapper,
@@ -721,6 +806,12 @@ The Inbox is what waits on the owner, by one rule:
 2. a card under Needs you: an open bead of type `decision`, an in-progress
    bead with a human assignee, or work whose blocker needs a human;
 3. a seat whose terminal holds a prompt marker past `dialog_wait`.
+
+`amq owner list [--json]` lists the first kind from a terminal, without the
+board: the same decision facts and order, and every root or file it could not
+read. Its window is not `obligation_max_age`: it is `--max-age`, 14 d by
+default, and a request older than it is marked `older`. A dismissal on the
+board does not hide a request there.
 
 The text header, the Flow strip, the pane's `waiting_total` and the
 Requests headline all count these items. Items are listed blocking first,
@@ -1490,8 +1581,11 @@ a partial cost is marked as a lower bound.
 
 Task JSON carries these facts in `cost`; aggregate rows carry them in
 `cost_per_accepted`. Both have `status`, `usd`, `reason`, `priced_rows`,
-`accepted_rows`, and optional `cost_kind`. Aggregates add `covered_tasks` and
-`accepted_tasks`. Status is `ok`, `partial`, or `unavailable`. Reason codes are
+`accepted_rows`, and optional `cost_kind`. Task cost adds `tokens`,
+`token_status`, `token_rows` (the rows with a token count), and
+`active_seconds`. With the reason `unpriced_rows`, `usd` leaves out usage rows
+that have no price, while `tokens` still counts them. Aggregates add
+`covered_tasks` and `accepted_tasks`. Status is `ok`, `partial`, or `unavailable`. Reason codes are
 `no_rows`, `unpriced_rows`, `worker_only`, `not_exclusive`, `partial_coverage`,
 `usage_history_incomplete`, `start_unknown`, `end_unknown`,
 `takeover_unmeasured`, and `lead_history_unavailable`. Cost kind distinguishes `provider-billed`, `catalog
@@ -1649,9 +1743,17 @@ The board never edits the template.
 - `idle_seat_ready_work`: a live seat is idle (`Quiet` or `Not measured`,
   no unread wake-eligible mail, no in-progress or ready card, and no open
   `todo` or `review_request`) while an unassigned ready bead waits to be claimed.
+  Suppressed when `wip.board > 0` and total in-progress cards are at or above
+  the board cap.
 - `ready_queue_low`: zero unassigned ready beads remain (with a healthy
   `beads` source) while at least one live seat sits idle with no active card
-  or open `todo` or `review_request`.
+  or open `todo` or `review_request`. Suppressed when `wip.board > 0` and total
+  in-progress cards are at or above the board cap.
+- `seat_over_wip`: `wip.per_seat > 0` and a seat owns more distinct
+  `in_progress` cards than `wip.per_seat`. The incident key is `(kind, session,
+  handle)` so count churn does not send duplicate notices.
+- `board_over_wip`: `wip.board > 0` and total distinct `in_progress` cards
+  across the board exceed `wip.board`. Multi-owner cards count once.
 - `merged_pr_open_bead` alerts the configured lead when a bead is still in
   progress more than ten minutes after a linked default-branch merge and has
   no open linked PR. The notice lists the candidate PRs so the lead can verify
@@ -2375,7 +2477,9 @@ include `sources`, `humans`, `forges`, `providers`, `liveness_window`,
 `owner_question_reminder` (default
 unset), `answer_hold` (default `15s`,
 `0s` sends at once), `obligation_max_age` (default 14 d),
-`decided_window` (default 24 h), and user-only
+`decided_window` (default 24 h), `wip` (`{"per_seat": N, "board": M}`, default
+`0` / disabled; project settings override user settings per field, and negative
+values are warned and ignored), and user-only
 `usage`. Sync and serve reload configuration; a refused edit keeps
 the last good value. Source identity is restart-only. Usage
 collection can be disabled with `{"usage":{"enabled":false}}`.
@@ -2447,13 +2551,16 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 and [::1] on the same port, which is a free port
 unless `--port` fixes it. It publishes the page as `http://localhost:<port>`
-and uses a random token on every route except the
+and redirects the page from `127.0.0.1` to that address. It
+uses a random token on every route except the
 tokenless `/loopback-proof` nonce challenge and a static help page at the bare
 `/`. Host checks refuse DNS rebinding: they accept only the same-port localhost
 and 127.0.0.1 aliases and the exact `--proxy-origin` host (see
 [Private HTTPS proxy](#private-https-proxy)). Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
-and Origin; signoff routes require localhost. The page opens on
+and Origin; signoff routes require localhost or the exact proxy address. A
+one-time `/passkey/` link is the only other tokenless route, and only while
+`amq-board passkey add --address` waits. The page opens on
 Inbox. Its HTML routes are Inbox, Teams, Rules, Health,
 and Usage. Work is the CLI flow view only. Rules contains
 standing rules and owner instructions. Usage contains
@@ -2558,10 +2665,11 @@ the stored close-request wait before the next team generation.
 
 Resume uses `amq launch --session NAME --resume-only --json` for a closed session only after
 every configured non-human seat has a ready saved launch conversation, and
-requires every returned conversation disposition to be `resumed`. An eligible
+requires every returned conversation disposition to be `resumed`, or `fresh`
+or `disabled` for a seat declared with that resume policy. An eligible
 previous-boot launch instead uses `amq launch resume --session NAME
 --if-generation GENERATION --json`. Both paths execute only for the selected
-session and never silently start fresh conversations. Stale or unavailable
+session; the board never asks for a fresh start of a seat that resumes. Stale or unavailable
 previews disable the action. A failed reboot-resume preview is a refusal even
 when its decoded row says `eligible`; a typed ineligible row supplies its
 reason. Before dispatch, a fresh preview checks the
@@ -2684,12 +2792,15 @@ reverse proxy in front of it and name its exact origin:
 
 ```sh
 amq-board serve --port 8765 --proxy-origin https://my-mac.example.ts.net
-tailscale serve --bg 8765
+tailscale serve --bg 8765                                       # second terminal
+amq-board passkey add --address https://my-mac.example.ts.net   # prints a QR code
 ```
 
-On the other device open `https://my-mac.example.ts.net/<token>/`, with the
-token from the localhost link that `amq-board serve` prints in a terminal or
-`amq-board service status` prints for the login service.
+1. Scan the code with the phone, tap **Create passkey**, and confirm with Face ID.
+2. Type the 6-digit code of the phone in the terminal.
+3. On the phone, open `https://my-mac.example.ts.net/<token>/`, with the token of the
+   localhost link from `amq-board serve` or `amq-board service status`.
+4. Tap the answer of a one-way question and confirm with Face ID.
 
 The board still listens on localhost only, and AMQ does not run or configure
 the proxy. The proxy must keep the original `Host` header. `--proxy-origin`
@@ -2698,9 +2809,9 @@ is still refused against DNS rebinding. `--port` refuses a port in use.
 
 Everyone who can reach the proxy and has the token URL has the authority of
 the page, which includes ordinary answers and owner messages. Keep the proxy
-private: do not publish it with `tailscale funnel`. Answers signed with a
-passkey are refused there and need the page opened on localhost. The token
-changes at each start, so a saved link stops working after a restart.
+private: do not publish it with `tailscale funnel`. A one-way answer there
+needs a passkey of that address. The token changes at each start, so a saved
+link stops working after a restart; the passkey stays.
 
 ### Login service
 
@@ -2787,7 +2898,8 @@ verifying process-start identity. The stored address is exactly
 serve), with a numeric port from 1 to 65535 and no user info,
 path, query or fragment. Status presents localhost only after a fresh 32-byte
 nonce to `/loopback-proof` returns the expected HMAC-SHA256 for the listener's
-local address. The token keys the proof but is never sent. An IPv4-only,
+local address, or when the computer has no IPv6. The token keys the proof but is
+never sent. An IPv4-only,
 foreign, relayed, or otherwise unproven listener uses the IPv4 link, including
 for a transitional localhost record.
 An unresolved store withholds the URL. Otherwise,
@@ -2824,8 +2936,10 @@ projects. A host mismatch requires recovery. Back up the whole extension and
 keep it on one host's local filesystem.
 
 Initialization is explicit. A read of a project with no board directory
-names `amq-board sync --init` in its error. An existing directory, missing initialized state,
-invalid identity, or interrupted publication requires recovery. The board never
+names `amq-board sync --init` in its error. `amq-board sync --init` makes a
+board, and the owner's run of `amq team new` makes one after a question. An
+existing directory, missing initialized state, invalid identity, or
+interrupted publication requires recovery. The board never
 allocates replacement IDs from a cache miss or automatically restores a backup.
 Restore a known complete extension only after reconciling acknowledged owner
 corrections; an older backup can lack cancellations.

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"flag"
 	"io"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func runWake(args []string) error {
@@ -35,6 +37,11 @@ func wakeCheckV2OptInPresent(args []string) bool {
 
 // checkClaudeDialogHook has nothing to report where amq wake cannot run.
 func checkClaudeDialogHook() (doctorCheck, bool) {
+	return doctorCheck{}, false
+}
+
+// checkTmuxNotices has nothing to report where amq wake cannot run.
+func checkTmuxNotices(string, []fsq.MailboxInspection) (doctorCheck, bool) {
 	return doctorCheck{}, false
 }
 

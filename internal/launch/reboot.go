@@ -29,6 +29,12 @@ type RebootState struct {
 	Remedy     string `json:"remedy,omitempty"`
 }
 
+// SeatRecoveryUnavailableRemedy names the whole-team route when one-seat
+// recovery has no safe candidate.
+func SeatRecoveryUnavailableRemedy(session string) string {
+	return fmt.Sprintf("AMQ cannot bring back only the ended seat here; exit the other seats of the team and close their terminals, then from a terminal outside the team run amq launch close --session %s, then amq launch --session %s --resume-only to bring the whole team back", shellQuote(session), shellQuote(session))
+}
+
 func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Backend) RebootState {
 	refuse := func(reason string) RebootState {
 		return RebootState{Status: "action_required", Reason: reason, Remedy: "Inspect the session, then run amq launch --session " + filepath.Base(root.Base()) + " --resume-only from its project."}
@@ -46,8 +52,10 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	if host == "" {
 		return refuse("host_unverified")
 	}
-	if compareHostIdentity(b.HostIdentity, currentHostIdentity(host)) != identityMatch {
-		return RebootState{Status: "skipped", Reason: "foreign_host"}
+	if here := currentHostIdentity(host); compareHostIdentity(b.HostIdentity, here) != identityMatch {
+		// The launcher is not probed: session list comes here for every session.
+		return RebootState{Status: "skipped", Reason: "foreign_host", Remedy: foreignBindingRemedy(filepath.Base(root.Base()), b, here, "", b.Backend, false) +
+			" (if " + b.Backend + " does not run on this host, name a --launcher that does)"}
 	}
 	if b.BootID == "" {
 		return refuse("binding_boot_id_missing")

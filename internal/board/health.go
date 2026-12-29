@@ -287,6 +287,10 @@ func problemLabel(k ProblemKind) string {
 		return "Waiting prompt"
 	case ProblemSeatAtLimit:
 		return "Seat at limit"
+	case ProblemSeatOverWIP:
+		return "Seat over WIP"
+	case ProblemBoardOverWIP:
+		return "Board over WIP"
 	case ProblemAccountNearCap:
 		return "Account near cap"
 	case ProblemReadyNotBegun:

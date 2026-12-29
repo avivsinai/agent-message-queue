@@ -639,10 +639,12 @@ func DownloadReleaseAsset(ctx context.Context, client *http.Client, tag, assetNa
 	}
 	if _, err := io.Copy(file, resp.Body); err != nil {
 		_ = file.Close()
+		_ = os.Remove(destPath)
 		return err
 	}
 	if err := file.Sync(); err != nil {
 		_ = file.Close()
+		_ = os.Remove(destPath)
 		return err
 	}
 	return file.Close()

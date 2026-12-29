@@ -34,7 +34,7 @@ function amqSignoffFlow(deps) {
     amqSignoffActiveRows.add(row);
     try {
       if (!deps.credentials || typeof deps.credentials.get !== "function") {
-        report("Not sent: passkey support is unavailable. Use the terminal or phone answer path.", true);
+        report("Not sent: this browser has no passkey support. Open the page in Safari or Chrome, or answer in the terminal.", true, true);
         return null;
       }
       var challengeResponse;
@@ -46,7 +46,7 @@ function amqSignoffFlow(deps) {
       }
       var challenge = await challengeResponse.json().catch(function () { return null; });
       if (!challengeResponse.ok || !challenge) {
-        report("Not sent: " + ((challenge && challenge.reason) || "the board refused the passkey challenge") + ".", true);
+        report("Not sent: " + ((challenge && challenge.reason) || "the board refused the passkey challenge") + ".", true, challengeResponse.status === 403);
         return null;
       }
       report("Confirm this answer with your passkey. It is sent at once.", false);
@@ -54,13 +54,13 @@ function amqSignoffFlow(deps) {
       try {
         credential = await deps.credentials.get({publicKey: {
           challenge: amqSignoffBytes(challenge.challenge),
-          allowCredentials: [{id: amqSignoffBytes(challenge.credential_id), type: "public-key"}],
+          allowCredentials: challenge.credential_ids.map(function (id) { return {id: amqSignoffBytes(id), type: "public-key"}; }),
           rpId: challenge.rp_id,
           timeout: 60000,
           userVerification: "required"
         }});
       } catch (_) {
-        report("Not sent: passkey confirmation failed. Use the terminal or phone answer path.", true);
+        report("Not sent: passkey confirmation failed. If the page is open inside another app, open it in Safari or Chrome. You can also answer in the terminal.", true);
         return null;
       }
       if (!credential) {

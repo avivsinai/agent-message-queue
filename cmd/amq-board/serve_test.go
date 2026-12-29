@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -234,6 +236,22 @@ func TestChooseServeIPv6(t *testing.T) {
 	}
 }
 
+// Review finding on the passkey design: signed answers must work on a computer
+// without IPv6, and an uncertain bind error must still refuse them.
+func TestOnlyProvenAbsenceMeansNoIPv6(t *testing.T) {
+	for err, want := range map[error]bool{
+		&net.OpError{Op: "listen", Err: os.NewSyscallError("bind", syscall.EADDRNOTAVAIL)}:  true,
+		&net.OpError{Op: "listen", Err: os.NewSyscallError("socket", syscall.EAFNOSUPPORT)}: true,
+		&net.OpError{Op: "listen", Err: os.NewSyscallError("bind", syscall.EADDRINUSE)}:     false,
+		&net.OpError{Op: "listen", Err: os.NewSyscallError("bind", syscall.EACCES)}:         false,
+		nil: false,
+	} {
+		if got := noIPv6(err); got != want {
+			t.Fatalf("noIPv6(%v) = %t", err, got)
+		}
+	}
+}
+
 func TestServeHoldsLocalhostIPv6Port(t *testing.T) {
 	squat, err := net.Listen("tcp6", "[::1]:0")
 	if err != nil {
@@ -251,4 +269,22 @@ func TestServeHoldsLocalhostIPv6Port(t *testing.T) {
 		t.Fatalf("free IPv6 port: listener=%v err=%v", v6, err)
 	}
 	_ = v6.Close()
+
+	// Review finding: `passkey add --address` named a port that serve refuses.
+	// Another program can take the port first, so ask again then.
+	var free int
+	var held net.Listener
+	for range 20 {
+		free = freeServePort()
+		if held, err = net.Listen("tcp6", net.JoinHostPort("::1", strconv.Itoa(free))); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	if got := freeServePort(); got == free {
+		t.Fatalf("port %d is held on [::1], but freeServePort names it", got)
+	}
 }

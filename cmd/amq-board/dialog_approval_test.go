@@ -92,9 +92,11 @@ func newSignedDialogFixture(t *testing.T) *signedDialogFixture {
 		Load:    func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
 		Build:   func(context.Context, board.FileConfig) board.Model { return f.build() },
 		Dialogs: f.read, Dialog: ownerDialog(t.Context(), f.boardStore, f.env, openGateApproval, f.ownerRead)}
-	f.dialogLive.SetSignoffKey(&f.key, func(context.Context) *passkey.Key { return &f.key })
-	f.dialogLive.DialogSignoff = func(model board.Model, q board.AnswerRequest, credentialID string) (board.DialogSignoffBinding, error) {
-		return bindDialogSignoff(model, q, credentialID, openGateApproval)
+	f.dialogLive.SetSignoffKeys(func(host string) ([]passkey.Registered, error) {
+		return []passkey.Registered{passkey.Register("laptop", f.key, f.now)}, nil
+	})
+	f.dialogLive.DialogSignoff = func(model board.Model, q board.AnswerRequest) (board.DialogSignoffBinding, error) {
+		return bindDialogSignoff(model, q, openGateApproval)
 	}
 	f.dialogLive.Refresh(t.Context())
 	return f
@@ -117,7 +119,7 @@ func (f *signedDialogFixture) signedRequest(t *testing.T) board.AnswerRequest {
 	if err != nil {
 		t.Fatal(err)
 	}
-	binding, err := board.DialogAnswerBinding(q, selected, record.ToolDigest, f.key.CredentialID)
+	binding, err := board.DialogAnswerBinding(q, selected, record.ToolDigest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,16 +156,19 @@ func signedHTTPPost(t *testing.T, handler http.Handler, private ed25519.PrivateK
 	if response.Code != http.StatusOK {
 		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body)
 	}
-	var issued map[string]string
+	var issued struct {
+		Nonce, Challenge string
+		CredentialIDs    []string `json:"credential_ids"`
+	}
 	if err := json.Unmarshal(response.Body.Bytes(), &issued); err != nil {
 		t.Fatal(err)
 	}
-	challenge, err := base64.RawURLEncoding.DecodeString(issued["challenge"])
+	challenge, err := base64.RawURLEncoding.DecodeString(issued.Challenge)
 	if err != nil {
 		t.Fatal(err)
 	}
 	clientData, authData, signature := passkeyTestAssertion(private, challenge, "http://localhost:1234")
-	fields["nonce"], fields["credential_id"] = issued["nonce"], issued["credential_id"]
+	fields["nonce"], fields["credential_id"] = issued.Nonce, issued.CredentialIDs[0]
 	fields["client_data_json"] = base64.RawURLEncoding.EncodeToString(clientData)
 	fields["authenticator_data"] = base64.RawURLEncoding.EncodeToString(authData)
 	fields["signature"] = base64.RawURLEncoding.EncodeToString(signature)

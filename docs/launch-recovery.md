@@ -117,6 +117,21 @@ the declaration, mailboxes and existing trust before reporting a session ready. 
 restricts the operation to its authorized root. An external pre-upgrade
 root without a discovery record must be resumed from its project.
 
+## Move a session to another host
+
+A targeted resume refuses a binding or unfinished launch that belongs to
+another host and prints its recovery command. After the old team has ended,
+run that command from a terminal in the session's project. When the launch
+asks for the old resource disposition, answer `leave`; this is not an answer
+to the configuration-trust question.
+
+`--resume-only` requires a ready saved conversation for every seat that
+resumes. A seat declared `fresh` or `disabled` starts a new conversation
+instead. A seat that resumes but never ran has none, so the launch refuses
+with `no_saved_conversation`. After confirming that the old team has ended,
+use the same `amq launch` command without `--resume-only` to start such a
+seat with a new conversation.
+
 ## Interrupted creation
 
 A per-seat Git worktree has a separate registry boundary. A cancellation lets an already-authorized `git worktree add` finish, instead of killing Git between registry and checkout writes. Later checks still stop on that cancellation; prepare again to inspect the result. When an interrupted add leaves a locked worktree, later Prepare calls refuse it and preserve its lock reason and local evidence. A lock is not healthy reuse. Inspect it and explicitly unlock or remove it before preparing again; AMQ does not repair, reset, or unlock it.
@@ -370,6 +385,11 @@ amq launch close --session demo --dry-run --json
 amq launch close --session demo --if-generation "$generation" --json
 ```
 
+A queue outside every project directory, as in a container, is named only
+by the managed session. From a directory with no project queue, close uses
+the pinned base when the pin carries its root identities, and still requires
+the selected session to be the pinned one.
+
 Supply either the session name or its existing queue directory with
 `--root`. Apply takes the session lease and the bound handle locks. An
 active wake, a live harness, a pending recovery journal, a changed
@@ -569,7 +589,11 @@ differs from the aggregate reason. JSON includes the unchanged structured
 recovery, aggregate, and per-seat reasons. Action-required inspection of a
 bound layout, and an attached tmux launch on a server with no attached clients,
 print their observation as `Observed: EVIDENCE` on human output (sanitized to
-one line) and carry it in the optional `evidence` field in JSON.
+one line) and carry it in the optional `evidence` field in JSON. For
+`launcher_not_available`, evidence names the refused launcher and its actual
+detection failure. The remedy includes the saved-launcher retry when it
+differs, and `--launcher commands` only when commands placement is admitted
+and no saved launcher exists.
 
 Every execution attempt, including recovery, checks inherited native-backend
 exclusions and runs the full startup admission on the bound daemon before

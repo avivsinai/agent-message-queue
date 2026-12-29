@@ -12,10 +12,12 @@ recipient, and starts no program. Messages stay signed and checked by the
 SSH dials work without it. Interactive bridge setup can run the local
 identity command. Only the operator starts the companion service.
 
-Install the `amq-link_*_{linux,darwin}_{amd64,arm64}.tar.gz` release asset; see
-[companion binaries](../../INSTALL.md#companion-binaries). No package manager
-carries it, and `amq upgrade --all` does not replace it. On other systems it
-builds, and each command refuses to run.
+The Homebrew `amq` formula installs it. Without Homebrew, install the
+`amq-link_*_{linux,darwin}_{amd64,arm64}.tar.gz` release asset; see
+[companion binaries](../../INSTALL.md#companion-binaries).
+`amq upgrade --all` does not replace a direct install. After each upgrade,
+restart `amq-link up`. On other systems it builds, and each command refuses to
+run.
 
 ## Set up a member
 

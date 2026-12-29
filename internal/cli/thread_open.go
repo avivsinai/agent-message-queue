@@ -63,6 +63,7 @@ type threadOpenObligation struct {
 	Acknowledge          threadOpenRecipe    `json:"acknowledge"`
 	LastActivity         *threadOpenActivity `json:"last_activity,omitempty"`
 	AgeSeconds           int64               `json:"age_seconds"`
+	OwnerQuestion        *ownerQuestion      `json:"owner_question,omitempty"`
 }
 
 type threadOpenOpener struct {
@@ -120,6 +121,8 @@ type threadOpenActionOutcome struct {
 	Key      string      `json:"key"`
 	OwedBy   participant `json:"owed_by"`
 	State    string      `json:"state"`
+	// OwnerQuestion is set for a question to the owner.
+	OwnerQuestion *ownerQuestion `json:"owner_question,omitempty"`
 }
 
 type threadOpenExpired struct {
@@ -160,6 +163,14 @@ func runThreadOpen(args []string) error {
 		"List open review requests, questions, and todos per thread.",
 		"An obligation closes when its owner replies with the expected kind, with a closing label, or when its requester settles it.",
 		"Read-only: it never moves a message, writes a receipt, or reads a body.",
+		"",
+		"With --json, a question to the owner has an owner_question object: one_way, state (waiting,",
+		"answered, refused, expired) and answer_on, the surfaces known to accept an answer now:",
+		"terminal, and chat when amq-remote connects the asking seat. The board is never listed,",
+		"because only the running board knows whether it can accept one. A closed or expired",
+		"question that was read has its owner_question under coverage.action_outcomes, without",
+		"answer_on. A file pruned by --max-age is not read, so its question has no row. Use",
+		"--max-age 0 to read every file.",
 		"",
 		"--follow adds, for each listed request and each request sent to a root outside",
 		"the scan (outbound_routed_openers), where it was delivered and drained and whether",
@@ -272,6 +283,8 @@ func runThreadOpen(args []string) error {
 			Key:      ob.Key,
 			OwedBy:   ob.Owner,
 			State:    state,
+			// Only this list still names a question that is closed or expired.
+			OwnerQuestion: ownerQuestionOf(ob),
 		})
 	}
 	result.Coverage.SkewDeferred = countsBySession(result.Sessions, red.Deferred)
@@ -286,9 +299,20 @@ func runThreadOpen(args []string) error {
 	// Unreachable requesters, from this root's own facts: the .amqrc peers
 	// map and whether each configured peer's base root directory exists.
 	ownProject, peers, gone := threadOpenPeerFacts(baseRoot)
+	chatSeats := ownerChatSeats(scanRoots, open)
 	for _, ob := range open {
 		row := obligationJSON(ob, now)
 		row.RequesterUnreachable = requesterUnreachable(ob, ownProject, peers, gone)
+		if row.OwnerQuestion = ownerQuestionOf(ob); row.OwnerQuestion != nil {
+			if row.ReplyDestination != nil && !row.RequesterUnreachable {
+				row.OwnerQuestion.AnswerOn = append(row.OwnerQuestion.AnswerOn, format.OwnerSurfaceTerminal)
+			}
+			// amq-remote refuses a chat answer to an older question.
+			recent := !ob.Opener.RawTime.Before(now.Add(-thread.DefaultObligationMaxAge))
+			if recent && ob.Requester.Session == ob.Owner.Session && chatSeats[ob.Requester] {
+				row.OwnerQuestion.AnswerOn = append(row.OwnerQuestion.AnswerOn, format.OwnerSurfaceChat)
+			}
+		}
 		result.Obligations = append(result.Obligations, row)
 	}
 	if *followFlag {
@@ -361,13 +385,6 @@ func threadOpenScanRoot(root string) thread.ScanRoot {
 	return thread.ScanRoot{Session: session, Root: root}
 }
 
-// openObligationIDs are the ids of the openers that `thread open --max-age 0`
-// lists as open under root, and of every message whose refs name one: a
-// reply that acknowledges an opener decides its state. A message whose header
-// does not parse is included too: its obligation is unknown and it belongs to
-// dead-letter handling. closers maps the id of each message on the path that
-// closed an obligation under root (the closing message and its direct
-// parents up to the opener) to the ids of those openers.
 // historyIDs returns all storage names by which a message participates in
 // history retention. Bridged messages retain their header ID but use a
 // transfer-derived occurrence filename and receipt name.
@@ -389,16 +406,31 @@ func historyID(path string, ids map[string]string) string {
 	return fsq.HistoryID(filepath.Base(path))
 }
 
-// openObligationIDs protects storage occurrences as well as header IDs.
+// openObligationIDs are the ids of the openers that `thread open --max-age 0`
+// lists as open under root, and of every message whose refs name one: a
+// reply that acknowledges an opener decides its state. As in amq owner list,
+// a missing earlier message counts as settled, so an open request whose
+// earlier message was removed is open too, and the message that closed a
+// request still closes it. A message whose header does not parse is included
+// too: its obligation is unknown and it belongs to dead-letter handling.
+// closers maps the id of each message on the path that closed an obligation
+// under root (the closing message and its direct parents up to the opener) to
+// the ids of those openers. The ids hold storage occurrences as well as
+// header IDs.
 func openObligationIDs(root string) (scan thread.ScanResult, ids map[string]bool, closers map[string][]string, err error) {
 	ids, closers = map[string]bool{}, map[string][]string{}
-	scan, red, err := thread.ScanObligations([]thread.ScanRoot{threadOpenScanRoot(root)}, time.Time{}, func(path string, _ error) error {
+	scan, err = thread.CollectAll([]thread.ScanRoot{threadOpenScanRoot(root)}, time.Time{}, nil, func(path string, _ error) error {
 		ids[strings.TrimSuffix(filepath.Base(path), ".md")] = true
 		return nil
 	})
 	if err != nil {
 		return thread.ScanResult{}, nil, nil, err
 	}
+	held := map[string]bool{}
+	for _, e := range scan.Entries {
+		held[e.ID] = true
+	}
+	red := thread.ReduceObligations(nil, scan.Entries, time.Time{}, func(id string) bool { return !held[id] })
 	parent := map[string]string{}
 	for _, entry := range scan.Entries {
 		if n := len(entry.Refs); n > 0 {

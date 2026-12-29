@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -60,6 +61,10 @@ func (v liveView) copy() liveView {
 
 type Live struct {
 	WriteToken string
+	// PasskeyCeremony serves the one-time registration path of a waiting
+	// `passkey add` on the ProxyOrigin host, where a phone has no board token
+	// yet. It reports whether it answered the request.
+	PasskeyCeremony func(http.ResponseWriter, *http.Request) bool
 	// ProxyOrigin is the one extra origin, from ParseProxyOrigin, that a
 	// local HTTPS reverse proxy serves the page on. Empty allows none.
 	ProxyOrigin  string
@@ -74,12 +79,14 @@ type Live struct {
 	// Dialogs attaches fleet-filtered ordinary agent dialogs to every fresh
 	// read face. Dialog resolves writes through the same fresh projection.
 	Dialogs func(context.Context, *Model, time.Time) error
+	// RootID is the identity of the queue that a signed answer names.
+	RootID string
 	// SignoffReason withholds signed page answers after every read overlay.
 	SignoffReason string
 	Dialog        SubmitDialogAnswer
 	DialogSignoff DialogSignoffBinder
 	// PermlearnDigest binds a permission write to typed, fresh learning state.
-	PermlearnDigest func(context.Context, AnswerRequest, string) (string, error)
+	PermlearnDigest func(context.Context, AnswerRequest) (string, error)
 	// Load reads the configuration, as LoadConfig does.
 	Load func() (FileConfig, []string)
 	// Build builds the model under the configuration. serve reloads the
@@ -457,6 +464,13 @@ func loopbackHostAlias(published, requested string) bool {
 		((publishedHost == "localhost" && requestedHost == "127.0.0.1") || (publishedHost == "127.0.0.1" && requestedHost == "localhost"))
 }
 
+// pageLoad reports whether a browser opens the page itself. A client that
+// sends no Sec-Fetch-Mode counts as one.
+func pageLoad(r *http.Request) bool {
+	mode := r.Header.Get("Sec-Fetch-Mode")
+	return mode == "" || mode == "navigate"
+}
+
 const bareRootHelp = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer"><title>AMQ Board</title>
@@ -477,8 +491,8 @@ const bareRootHelp = `<!doctype html>
 // retained source of a current owner-audit question), and POST /<token>/actions. A
 // path without the exact token is 404. A Host other than host or the same-port
 // localhost/127.0.0.1 alias is refused against DNS rebinding, except the exact
-// ProxyOrigin host. That host gets no loopback proof and no signed answers. An
-// authenticated
+// ProxyOrigin host. That host gets no loopback proof, and PasskeyCeremony sees
+// its requests before the token check. An authenticated
 // action rechecks its published authority. Owner messages use literal stdin
 // to checked base or team handles. Model changes also require an exact declared
 // team and append their model history through the team package.
@@ -499,6 +513,9 @@ func (l *Live) Handler(token, host string) http.Handler {
 			ServeLoopbackProof(w, r, token)
 			return
 		}
+		if proxied && l.PasskeyCeremony != nil && l.PasskeyCeremony(w, r) {
+			return
+		}
 		if r.URL.Path == "/" && r.Method == http.MethodGet {
 			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 			h.Set("Content-Type", "text/html; charset=utf-8")
@@ -510,16 +527,16 @@ func (l *Live) Handler(token, host string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if proxied && strings.HasPrefix(rest, "signoff/") {
-			writeSignoffError(w, http.StatusForbidden, SignoffProxyReason)
-			return
+		signoffOrigin := "http://" + host
+		if proxied {
+			signoffOrigin = l.ProxyOrigin
 		}
 		if rest == "signoff/challenge" && r.URL.EscapedPath() == "/"+token+"/signoff/challenge" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.DialogSignoff != nil) {
-			l.handleSignoffChallenge(w, r, host)
+			l.handleSignoffChallenge(w, r, signoffOrigin)
 			return
 		}
 		if rest == "signoff/answer" && r.URL.EscapedPath() == "/"+token+"/signoff/answer" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.DialogSignoff != nil) {
-			l.handleSignoffAnswer(w, r, host)
+			l.handleSignoffAnswer(w, r, signoffOrigin)
 			return
 		}
 		if rest == "actions" && r.URL.EscapedPath() == "/"+token+"/actions" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.Gate != nil || l.Dialog != nil) {
@@ -529,6 +546,14 @@ func (l *Live) Handler(token, host string) http.Handler {
 		if r.Method != http.MethodGet {
 			h.Set("Allow", http.MethodGet)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if slash && rest == "" && pageLoad(r) && r.Host != host && strings.HasPrefix(host, "localhost:") && loopbackHostAlias(host, r.Host) {
+			// A passkey works only on the host name that it was made for. A
+			// fetch of an open page gets its data here: connect-src 'self'
+			// blocks a redirect to the other host name.
+			target := url.URL{Scheme: "http", Host: host, Path: r.URL.Path, RawQuery: r.URL.RawQuery}
+			http.Redirect(w, r, target.String(), http.StatusFound)
 			return
 		}
 		window := historyWindowInput(r.URL.Query().Get("history_window"))

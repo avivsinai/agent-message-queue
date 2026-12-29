@@ -37,6 +37,13 @@ type NotificationSettings struct {
 	Popup string
 }
 
+// WIPSettings controls optional work-in-progress limits for floor checks.
+// Zero disables a limit.
+type WIPSettings struct {
+	PerSeat int
+	Board   int
+}
+
 const NotificationPopupBlocking = "blocking"
 
 // Config holds the board's display settings and trusted team choices.
@@ -81,6 +88,7 @@ type Config struct {
 	RetroMail     bool `json:"-"`
 	OwnerAudit    OwnerAuditSettings
 	Notifications NotificationSettings
+	WIP           WIPSettings
 }
 
 // DialogWaitDefault is how long an open prompt marker must wait before the
@@ -198,8 +206,8 @@ type Model struct {
 	// ToolPermissions is decided permission-learning data from the queue roots
 	// already admitted by board membership. Pending records stay in the Inbox.
 	ToolPermissions *ToolPermissions `json:"tool_permissions,omitempty"`
-	// Passkey is the sanitized macOS Keychain credential state. Fingerprints
-	// and registration times are public, non-secret identifiers.
+	// Passkey is the state of the owner's key file. It names no key and no
+	// path.
 	Passkey     *passkey.Status `json:"passkey,omitempty"`
 	GeneratedAt time.Time       `json:"generated_at"`
 	Version     string          `json:"version"`

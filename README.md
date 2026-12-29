@@ -40,7 +40,7 @@ amq drain --root .agent-mail/demo --me bob --include-body
 | You want | Run | Guide |
 | --- | --- | --- |
 | Two agents in one repository | `amq setup`, then `amq launch`, in the repository. | [Getting started](#quick-start) |
-| Teams in one or more repositories, with one coordinator | In a new, empty hub folder: `amq setup --project-root "$PWD" --coordinator <harness>`, then `amq launch --session office`. Then, in the hub folder, for each repository: `amq-board team roots add <repository> --name <team> ...`, `amq-board sync` (with `--init` the first time), then `amq team new --repo <team>`. | [Hub folder for a coordinator](docs/coordinator-home.md) |
+| Teams in one or more repositories, with one coordinator | In a new, empty hub folder: `amq setup --project-root "$PWD" --coordinator <harness>`, then `amq launch --session office`. Then, in the hub folder, for each repository: `amq team new <repository>`, which makes the board the first time after a question. | [Hub folder for a coordinator](docs/coordinator-home.md) |
 
 ## Run a fleet
 

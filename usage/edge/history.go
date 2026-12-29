@@ -99,6 +99,12 @@ type HistoryRecord struct {
 	Rows           []HistoryRow `json:"rows,omitempty"`
 }
 
+// HistoryRecordRooter opens a read view that shares one record-directory
+// handle across loads. The caller releases it after the read cycle.
+type HistoryRecordRooter interface {
+	OpenRecordRoot() (HistoryPersistence, func(), error)
+}
+
 // HistoryPersistence is the durable local transcript history state.
 // HistoryRecordVersion is filesystem identity for a retained record. Versioned
 // is false when the platform cannot provide a stable identity.
@@ -117,6 +123,13 @@ type HistoryRecordVersion struct {
 // requires it; stores without it take the full content-validation path.
 type HistoryRecordVersioner interface {
 	VersionRecord(path string) (HistoryRecordVersion, error)
+}
+
+// HistoryRecordVersionLoader returns the opened record's filesystem identity
+// with its body, avoiding a separate path lookup before the read.
+type HistoryRecordVersionLoader interface {
+	HistoryRecordVersioner
+	LoadRecordVersion(path string) (HistoryRecord, bool, HistoryRecordVersion, error)
 }
 
 type HistoryPersistence interface {
