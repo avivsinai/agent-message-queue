@@ -387,13 +387,14 @@ func TestTeamNewRefusesAnEntryThatNamesThePathOtherwise(t *testing.T) {
 }
 
 // Review finding on #3095: the --plan JSON did not say that the path is not
-// in team.roots.
+// in team.roots. Its request, without coder flags or saved defaults, is the
+// lead and one coder like the lead.
 func TestTeamNewPlanSaysThePathIsUnlisted(t *testing.T) {
 	project := newUnlistedTeamNewHub(t)
-	code, stdout, stderr := runTeamCaptured(t, "new", project, "--plan")
-	var plan map[string]any
-	if code != 0 || json.Unmarshal([]byte(stdout), &plan) != nil || plan["repository_unlisted"] != true {
-		t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	plan := teamNewPlan(t, project)
+	want := teamNewTestRequest(board.TeamCreateSeat{Type: "coder", Harness: "claude", Model: "claude-opus-5-5"})
+	if !plan.Unlisted || !reflect.DeepEqual(plan.Request, want) {
+		t.Fatalf("unlisted %t, request = %+v, want %+v", plan.Unlisted, plan.Request, want)
 	}
 }
 

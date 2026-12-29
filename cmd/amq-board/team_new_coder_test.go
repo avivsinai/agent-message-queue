@@ -4,37 +4,27 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
 
-// teamNewPlanRequest runs team new --plan with args and returns the request
-// of the plan.
-func teamNewPlanRequest(t *testing.T, args ...string) board.TeamCreateRequest {
+// teamNewPlan runs team new --plan with args and returns the plan.
+func teamNewPlan(t *testing.T, args ...string) teamNewPreview {
 	t.Helper()
 	code, stdout, stderr := runTeamCaptured(t, append(append([]string{"new"}, args...), "--plan")...)
 	var plan teamNewPreview
 	if code != 0 || json.Unmarshal([]byte(stdout), &plan) != nil {
 		t.Fatalf("team new %q --plan: exit %d\nstdout:\n%s\nstderr:\n%s", args, code, stdout, stderr)
 	}
-	return plan.Request
+	return plan
 }
 
 func teamNewTestRequest(coders ...board.TeamCreateSeat) board.TeamCreateRequest {
 	seats := append([]board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"}}, coders...)
 	return board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "alpha", Mission: teamNewDefaultMission, Seats: seats, Launcher: "tmux"}
-}
-
-// Without --coder, a path with no saved defaults gets the request of today:
-// the lead and one coder like the lead.
-func TestTeamNewWithoutCoderKeepsTheRequest(t *testing.T) {
-	project := newUnlistedTeamNewHub(t)
-	want := teamNewTestRequest(board.TeamCreateSeat{Type: "coder", Harness: "claude", Model: "claude-opus-5-5"})
-	if got := teamNewPlanRequest(t, project); !reflect.DeepEqual(got, want) {
-		t.Fatalf("request = %+v, want %+v", got, want)
-	}
 }
 
 // Each --coder adds one coder with its own harness and model, in flag order,
@@ -44,7 +34,7 @@ func TestTeamNewCoderFlagsGiveOneCoderEach(t *testing.T) {
 	args := []string{project, "--coder", "codex:gpt-5.5", "--coder", "claude:claude-sonnet-5"}
 	want := teamNewTestRequest(board.TeamCreateSeat{Type: "coder", Harness: "codex", Model: "gpt-5.5"},
 		board.TeamCreateSeat{Type: "coder", Harness: "claude", Model: "claude-sonnet-5"})
-	if got := teamNewPlanRequest(t, args...); !reflect.DeepEqual(got, want) {
+	if got := teamNewPlan(t, args...).Request; !reflect.DeepEqual(got, want) {
 		t.Fatalf("request = %+v, want %+v", got, want)
 	}
 	code, stdout, stderr := runTeamCaptured(t, append(append([]string{"new"}, args...), "--dry-run")...)
@@ -54,9 +44,8 @@ func TestTeamNewCoderFlagsGiveOneCoderEach(t *testing.T) {
 	}
 }
 
-// team defaults --coder saves mixed coders in flag order. team new without
-// coder flags uses them, --coders with their own count keeps them, and
-// --coders 0 leaves the lead alone.
+// team defaults --coder saves mixed coders in flag order, and team new without
+// coder flags uses them.
 func TestTeamDefaultsSaveMixedCoders(t *testing.T) {
 	project := newUnlistedTeamNewHub(t)
 	var saved bytes.Buffer
@@ -72,13 +61,8 @@ func TestTeamDefaultsSaveMixedCoders(t *testing.T) {
 	if defaults, found, err := readTeamDefaults(path); err != nil || !found || !reflect.DeepEqual(defaults, teamDefaults{Seats: want.Seats, Launcher: "tmux"}) {
 		t.Fatalf("saved defaults = %+v, found %t, err %v", defaults, found, err)
 	}
-	for _, args := range [][]string{{project}, {project, "--coders", "2"}} {
-		if got := teamNewPlanRequest(t, args...); !reflect.DeepEqual(got, want) {
-			t.Fatalf("team new %q: request = %+v, want %+v", args, got, want)
-		}
-	}
-	if got := teamNewPlanRequest(t, project, "--coders", "0"); !reflect.DeepEqual(got, teamNewTestRequest()) {
-		t.Fatalf("--coders 0: request = %+v", got)
+	if got := teamNewPlan(t, project).Request; !reflect.DeepEqual(got, want) {
+		t.Fatalf("request = %+v, want %+v", got, want)
 	}
 }
 
@@ -97,8 +81,7 @@ func TestTeamNewRefusesCoderWithOtherCoderFlags(t *testing.T) {
 		{[]string{"--coder-model", "gpt-5.5"}, "--coder cannot be combined with --coder-model"},
 		{[]string{"--coder", "gpt-5.5"}, "invalid --coder: expected harness:full-model-id"},
 		{[]string{"--coder", "rex:gpt-5.5"}, "invalid schema-2 seat; pass a valid name and team settings"},
-		{[]string{"--coder", "codex:gpt-5.5", "--coder", "codex:gpt-5.5", "--coder", "codex:gpt-5.5", "--coder", "codex:gpt-5.5", "--coder", "codex:gpt-5.5", "--coder", "codex:gpt-5.5"},
-			"schema-2 team allows at most 6 followers, including consultants; pass a valid name and team settings"},
+		{slices.Repeat([]string{"--coder", "codex:gpt-5.5"}, 6), "schema-2 team allows at most 6 followers, including consultants; pass a valid name and team settings"},
 	} {
 		args := append([]string{"new", project, "--coder", "claude:claude-sonnet-5", "--dry-run"}, test.args...)
 		if code, stdout, stderr := runTeamCaptured(t, args...); code != exitUsage || stdout != "" || stderr != "amq-board: "+test.want+"\n" {

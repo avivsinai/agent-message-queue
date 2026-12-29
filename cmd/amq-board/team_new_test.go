@@ -155,6 +155,11 @@ func TestTeamNewRequestUsesDefaultsAndCoderOverrides(t *testing.T) {
 	if _, err := teamNewRequest(teamNewOptions{coders: 2}, mixed, true, repository); err == nil || !strings.Contains(err.Error(), "mixed coder defaults") {
 		t.Fatalf("mixed resize error = %v", err)
 	}
+	// --coders 0 needs no coder to repeat, so mixed defaults give the lead alone.
+	request, err = teamNewRequest(teamNewOptions{coders: 0}, mixed, true, repository)
+	if err != nil || !slices.Equal(request.Seats, mixed.Seats[:1]) {
+		t.Fatalf("mixed defaults with --coders 0: request=%+v err=%v", request, err)
+	}
 	request, err = teamNewRequest(teamNewOptions{coders: 2, harness: "codex", coderModel: "gpt-5.5"}, mixed, true, repository)
 	if err != nil || len(request.Seats) != 3 || request.Seats[1].Harness != "codex" || request.Seats[2].Harness != "codex" {
 		t.Fatalf("mixed explicit resize = %+v, err=%v", request, err)

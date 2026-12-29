@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -69,9 +70,6 @@ func parseTeamDefaultCoders(value string) ([]board.TeamCreateSeat, error) {
 func parseTeamSeats(seatType string, values []string) ([]board.TeamCreateSeat, error) {
 	seats := make([]board.TeamCreateSeat, 0, len(values))
 	for _, value := range values {
-		if value == "none" && seatType == "consultant" {
-			return nil, errors.New("none is only valid for amq team new")
-		}
 		harness, model, err := parseTeamHarnessModel(value, "")
 		if err != nil {
 			return nil, errors.New("expected harness:full-model-id")
@@ -92,7 +90,7 @@ func validateTeamDefaults(defaults teamDefaults) error {
 	return err
 }
 
-const teamDefaultsRepairHint = "fix with amq team defaults --lead [harness:]model --coders N:harness:model [--consultant harness:model] --launcher LAUNCHER, or amq team defaults --reset"
+const teamDefaultsRepairHint = "fix with amq team defaults --lead [harness:]model (--coders N:harness:model | --coder harness:model ...) [--consultant harness:model] --launcher LAUNCHER, or amq team defaults --reset"
 
 func invalidTeamDefaults(field string, err error) error {
 	return fmt.Errorf("invalid team defaults %s: %w; %s", field, err, teamDefaultsRepairHint)
@@ -275,14 +273,16 @@ func runTeamDefaults(args []string, stdout io.Writer) error {
 	if err != nil {
 		return exitcode.UsageError("invalid --lead: %v", err)
 	}
-	coderSeats, err := parseTeamSeats("coder", coderValues)
-	if err != nil {
-		return exitcode.UsageError("invalid --coder: %v", err)
-	}
+	var coderSeats []board.TeamCreateSeat
 	if *coders != "" {
 		if coderSeats, err = parseTeamDefaultCoders(*coders); err != nil {
 			return exitcode.UsageError("invalid --coders: %v", err)
 		}
+	} else if coderSeats, err = parseTeamSeats("coder", coderValues); err != nil {
+		return exitcode.UsageError("invalid --coder: %v", err)
+	}
+	if slices.Contains(consultantValues, "none") {
+		return exitcode.UsageError("invalid --consultant: none is only valid for amq team new")
 	}
 	consultantSeats, err := parseTeamSeats("consultant", consultantValues)
 	if err != nil {

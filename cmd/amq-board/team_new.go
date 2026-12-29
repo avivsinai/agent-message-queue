@@ -354,10 +354,9 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 		template := coder
 		if len(coderSeats) > 0 {
 			template = coderSeats[0]
-			for _, seat := range coderSeats[1:] {
-				if seat != template && options.coders > 0 && (options.harness == "" || options.coderModel == "") {
-					return board.TeamCreateRequest{}, exitcode.UsageError("mixed coder defaults; pass --harness and --coder-model, one --coder harness:model per coder, or save new defaults with amq team defaults")
-				}
+			mixed := slices.ContainsFunc(coderSeats[1:], func(seat board.TeamCreateSeat) bool { return seat != template })
+			if mixed && options.coders > 0 && (options.harness == "" || options.coderModel == "") {
+				return board.TeamCreateRequest{}, exitcode.UsageError("mixed coder defaults; pass --harness and --coder-model, one --coder harness:model per coder, or save new defaults with amq team defaults")
 			}
 		}
 		coderSeats = make([]board.TeamCreateSeat, options.coders)
