@@ -57,6 +57,7 @@ type ownerRequestRow struct {
 	Recommended string                  `json:"recommended,omitempty"`
 	NotValid    string                  `json:"not_valid,omitempty"`
 	Older       bool                    `json:"older"`
+	paths       []string                // the files that hold a copy
 }
 
 func runOwner(args []string) error {
@@ -65,6 +66,8 @@ func runOwner(args []string) error {
 		return printGroupUsage(findCommand("owner"))
 	case args[0] == "list":
 		return runOwnerList(args[1:])
+	case args[0] == "watch":
+		return runOwnerWatch(args[1:])
 	}
 	return formatUnknownSubcommand("owner", args[0])
 }
@@ -88,9 +91,21 @@ func runOwnerList(args []string) error {
 	if err != nil {
 		return err
 	}
-	sessions, err := canonicalSessionRoots(base)
+	result, err := ownerRequests(base, maxAge)
 	if err != nil {
 		return err
+	}
+	if common.JSON {
+		return writeJSON(os.Stdout, result)
+	}
+	return writeStdout("%s", ownerRequestsText(result))
+}
+
+// ownerRequests reads the base root and every session under base once.
+func ownerRequests(base string, maxAge time.Duration) (ownerRequestsResult, error) {
+	sessions, err := canonicalSessionRoots(base)
+	if err != nil {
+		return ownerRequestsResult{}, err
 	}
 	roots := append([]thread.ScanRoot{{Root: base}}, sessions...)
 	var cutoff time.Time
@@ -113,10 +128,7 @@ func runOwnerList(args []string) error {
 			result.Older++
 		}
 	}
-	if common.JSON {
-		return writeJSON(os.Stdout, result)
-	}
-	return writeStdout("%s", ownerRequestsText(result))
+	return result, nil
 }
 
 // unreadSessionFolders lists each folder under base, other than the base's
@@ -184,6 +196,9 @@ func ownerRequestRows(owed []*thread.Obligation, roots []thread.ScanRoot) []owne
 			}
 		} else if why != "" {
 			row.NotValid = format.DecisionNotValidSentence(format.DecisionKey, why)
+		}
+		for _, occurrence := range opener.Occurrences {
+			row.paths = append(row.paths, occurrence.Path)
 		}
 		rows = append(rows, row)
 	}

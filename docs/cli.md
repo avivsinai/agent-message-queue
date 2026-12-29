@@ -67,6 +67,7 @@ options not repeated here.
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
 - [amq owner list](#amq-owner-list)
+- [amq owner watch](#amq-owner-watch)
 - [amq gate check](#amq-gate-check)
 - [amq gate status](#amq-gate-status)
 - [amq permissions status](#amq-permissions-status)
@@ -605,7 +606,8 @@ $ amq owner --help
 amq owner - List what waits on the owner
 
 Subcommands:
-  list  List open requests owed by the owner in every session
+  list   List open requests owed by the owner in every session
+  watch  Print the owner's open requests, then a line for each change
 
 Use "amq owner <subcommand> --help" for details.
 ```
@@ -2334,6 +2336,39 @@ Options:
         Mark requests older than this as older (e.g. 14d, 36h; 0 = none) (default "14d")
   -me string
         Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq owner watch
+
+```text
+$ amq owner watch --help
+Usage:
+  amq owner watch --json [--max-age <dur>] [--interval <dur>] [--recheck <dur>] [--heartbeat <dur>] [options]
+
+Print what amq owner list --json prints, then a line for each change: opened, changed or
+closed. It watches the owner's new and sent mail in each root, and computes the list after
+a change and every --recheck. A phone answer is written only to the requester's inbox, so
+it closes its request at the next recheck. A request that is no longer read because its
+root or its file could not be read is kept, not closed. It stops when its output closes.
+Read-only.
+
+Options:
+  -heartbeat duration
+        Print a heartbeat line with the counts this often (default 1m0s)
+  -interval duration
+        After a folder change, compute the list at most once per this time (default 10s)
+  -json
+        Emit JSON output
+  -max-age string
+        Mark requests older than this as older (e.g. 14d, 36h; 0 = none) (default "14d")
+  -me string
+        Agent handle (or AM_ME)
+  -recheck duration
+        Compute the list this often also when no folder changed (default 5m0s)
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict

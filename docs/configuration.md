@@ -368,6 +368,7 @@ replace them in the background.
 | `amq coop exec` and `amq __terminal-relay` | They are short-lived before `exec`, except a relay that owns terminal raw mode and the child harness PTY. |
 | `amq coop hook wait` and `codex-wait` | The harness owns the async hook lifecycle and exit-code doorbell; the next turn uses the new binary. |
 | `amq-link up` and `amq-link relay` | A replacement would cut every open exchange, and each circuit through the relay. No installer owns the optional binary; its service manager restarts it. |
+| `amq owner watch` | The program that reads its output owns it. It keeps no state, so a restart prints a new snapshot from the new binary. |
 
 ## The per-user home
 
