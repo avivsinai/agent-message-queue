@@ -47,7 +47,7 @@ var layerMembers = map[string]string{
 	"workspace": `
 		internal/workspace`,
 	"factory": `
-		internal/board internal/board/source internal/board/usage internal/boardcontract internal/dispatch internal/inventory internal/reviewaudit internal/swarm internal/team`,
+		internal/board internal/board/source internal/board/usage internal/boardcontract internal/dispatch internal/inventory internal/reviewaudit internal/swarm internal/team internal/wip`,
 	"entry": `
 		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-board/internal/dirwatch cmd/amq-bridge cmd/amq-chatwatch cmd/amq-door cmd/amq-keepalive cmd/amq-link cmd/amq-owner-sign
 		cmd/amq-remote cmd/amq-zap internal/cli`,
@@ -100,6 +100,20 @@ func TestWorkspaceImportsOnlyBus(t *testing.T) { checkLayer(t, "workspace", "bus
 func TestJSONKeysHasNoModuleDependencies(t *testing.T) {
 	if deps := loadImportGraph(t).deps[module+"/internal/jsonkeys"]; len(deps) != 0 {
 		t.Errorf("internal/jsonkeys must use only the standard library, imports %v", deps)
+	}
+}
+
+func TestWIPHasNoModuleDependencies(t *testing.T) {
+	graph := loadImportGraph(t)
+	if deps := graph.deps[module+"/internal/wip"]; len(deps) != 0 {
+		t.Errorf("internal/wip must use only the standard library, imports %v", deps)
+	}
+	if ext := graph.extDeps[module+"/internal/wip"]; len(ext) != 0 {
+		for _, imp := range ext {
+			if strings.Contains(imp, ".") {
+				t.Errorf("internal/wip must not import third-party dependency %q", imp)
+			}
+		}
 	}
 }
 
