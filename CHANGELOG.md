@@ -8,6 +8,22 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.312.0](https://github.com/avivsinai/agent-message-queue/compare/v0.311.0...v0.312.0) (2026-12-29)
+
+
+### Features
+
+* **bridge:** let a paired computer write to additional mailboxes ([#3133](https://github.com/avivsinai/agent-message-queue/issues/3133)) ([62c2cbd](https://github.com/avivsinai/agent-message-queue/commit/62c2cbdd26648dea6a1c03c5db9322442e18ef0c)), closes [#3065](https://github.com/avivsinai/agent-message-queue/issues/3065)
+* **door:** run behind a proxy that ends HTTPS ([#3130](https://github.com/avivsinai/agent-message-queue/issues/3130)) ([e98819d](https://github.com/avivsinai/agent-message-queue/commit/e98819d58b82512703974a2c7a819f9f50121188))
+* **release:** install amq-link with the Homebrew formula ([#3132](https://github.com/avivsinai/agent-message-queue/issues/3132)) ([a1e50f8](https://github.com/avivsinai/agent-message-queue/commit/a1e50f86669d1df77d9f8a7fd86c8d2a98bb7c4a))
+
+
+### Bug Fixes
+
+* **launch:** apply a launch plan that uses the default launcher ([#3128](https://github.com/avivsinai/agent-message-queue/issues/3128)) ([a2df945](https://github.com/avivsinai/agent-message-queue/commit/a2df945c774adc6d59e0c740b96d78cfa542848b))
+* **launch:** say which launcher is not available and why ([#3131](https://github.com/avivsinai/agent-message-queue/issues/3131)) ([5950daa](https://github.com/avivsinai/agent-message-queue/commit/5950daa18d8ea46e629e81f00dc1b584d841a373))
+* **setup:** find the Cursor CLI when another agent program is first on PATH ([#3127](https://github.com/avivsinai/agent-message-queue/issues/3127)) ([d05960e](https://github.com/avivsinai/agent-message-queue/commit/d05960e07f4286c9a2665e1b184a0afe5b8f3c05))
+
 ## [0.311.0](https://github.com/avivsinai/agent-message-queue/compare/v0.310.0...v0.311.0) (2026-12-29)
 
 
