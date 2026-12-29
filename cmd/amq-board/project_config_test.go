@@ -12,6 +12,7 @@ import (
 )
 
 func TestLiveConfigFollowsProjectWIPLimit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	project := t.TempDir()
 	base := filepath.Join(project, ".agent-mail")
 	if err := os.Mkdir(base, 0700); err != nil {
