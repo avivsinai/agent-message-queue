@@ -238,6 +238,12 @@ func TestReconcileForeignJournalWithoutDestinationProofRefuses(t *testing.T) {
 	if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "foreign_binding" {
 		t.Fatalf("foreign journal without destination proof = %#v, %v", result, err)
 	}
+	// agent-message-queue-cxgm.4: a rebind stops at the journal too, so the
+	// remedy names the command that removes it.
+	if command := "amq cleanup --launch-journal --root " + shellQuote(req.Root.Base()); !strings.Contains(result.Remedy, `belongs to another host (recorded as "host:old")`) ||
+		!strings.HasSuffix(result.Remedy, command) {
+		t.Fatalf("foreign journal remedy = %q, want %q", result.Remedy, command)
+	}
 	if backend.creates != 0 || backend.closes != 0 {
 		t.Fatalf("old backend was touched: creates=%d closes=%d", backend.creates, backend.closes)
 	}

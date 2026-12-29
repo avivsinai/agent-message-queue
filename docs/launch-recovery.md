@@ -117,6 +117,19 @@ the declaration, mailboxes and existing trust before reporting a session ready. 
 restricts the operation to its authorized root. An external pre-upgrade
 root without a discovery record must be resumed from its project.
 
+## Move a session to another host
+
+A targeted resume refuses a binding or unfinished launch that belongs to
+another host and prints its recovery command. After the old team has ended,
+run that command from a terminal in the session's project. When the launch
+asks for the old resource disposition, answer `leave`; this is not an answer
+to the configuration-trust question.
+
+`--resume-only` requires a ready saved conversation for every seat. A seat
+that never ran has none, so the launch refuses with `no_saved_conversation`.
+After confirming that the old team has ended, use the same `amq launch`
+command without `--resume-only` to start such a seat with a new conversation.
+
 ## Interrupted creation
 
 A per-seat Git worktree has a separate registry boundary. A cancellation lets an already-authorized `git worktree add` finish, instead of killing Git between registry and checkout writes. Later checks still stop on that cancellation; prepare again to inspect the result. When an interrupted add leaves a locked worktree, later Prepare calls refuse it and preserve its lock reason and local evidence. A lock is not healthy reuse. Inspect it and explicitly unlock or remove it before preparing again; AMQ does not repair, reset, or unlock it.

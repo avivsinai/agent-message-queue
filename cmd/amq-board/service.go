@@ -1127,34 +1127,6 @@ func boardServeProcessMatches(u loginservice.Unit, r serveRecord) bool {
 	return err == nil && owner.ProcessStart == r.ProcessStart
 }
 
-// boardServeIPv4Only confirms that the published IPv4 board is live and has
-// no working localhost proof. A missing or stale record permits standalone
-// registration on the registration page's own localhost listener.
-func boardServeIPv4Only(ctx context.Context, r serveRecord) bool {
-	target := boardServeStatusURL(r)
-	parsed, err := url.Parse(target)
-	if err != nil || parsed.Hostname() != "127.0.0.1" {
-		return false
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target+"model.json", nil)
-	if err != nil {
-		return false
-	}
-	client := &http.Client{
-		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
-		Timeout:   500 * time.Millisecond,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	response, err := client.Do(req)
-	if err != nil {
-		return false
-	}
-	_ = response.Body.Close()
-	return response.StatusCode == http.StatusOK
-}
-
 func boardServeStatusURL(r serveRecord) string {
 	if !isHex32(r.Token) || loginservice.HasControl(r.URL) {
 		return ""
@@ -1172,7 +1144,7 @@ func boardServeStatusURL(r serveRecord) string {
 	if r.URL != base {
 		return ""
 	}
-	if boardServeLocalhostProven(r.Token, port) {
+	if boardServeLocalhostProven(r.Token, port) || !localhostIPv6Exists() {
 		base = fmt.Sprintf("http://localhost:%d", port)
 	} else {
 		base = fmt.Sprintf("http://127.0.0.1:%d", port)

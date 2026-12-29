@@ -451,6 +451,9 @@ func describeDeliveryHold(m wakeDialogMarker, state wakeDialogState, since, now 
 	if h.Harness == harness.Agy || h.Harness == harness.Pi {
 		h.Release += " For this harness the wake also releases the marker after ten minutes."
 	}
+	if h.Harness == harness.Codex && m.Event == "PermissionRequest" {
+		h.Release += " To release it by hand, in a terminal with no AMQ session: " + newWakeRemedy("amq", "wake", "dialog", "--root", root, "--me", handle, "close").String() + " </dev/null"
+	}
 	if h.Kind == "unknown" {
 		h.Source = "unknown"
 		h.Certainty = "unconfirmed"
@@ -479,8 +482,10 @@ func deliveryHoldCause(m wakeDialogMarker) (kind, cause, release string) {
 		return "permission", "a permission request" + tool, "The main session's next prompt or stop, its own transcript proving the request ended, or the session ending releases this hold."
 	case (m.Harness == "" || m.Harness == harness.Claude) && m.Event == "PreToolUse":
 		return "tool_dialog", "a Claude Code dialog" + tool, "The matching tool result, the owning turn or subagent stopping, or the session ending releases this hold."
+	case m.Harness == harness.Codex && m.Event == "PermissionRequest" && m.Host == nil:
+		return "permission", "a Codex permission request" + tool, "Any Codex, Claude Code or Cursor stop, prompt or session event in this seat, or a launch of another harness in this seat, releases this hold."
 	case m.Harness == harness.Codex && m.Event == "PermissionRequest":
-		return "permission", "a Codex permission request" + tool, "The turn stopping or being interrupted, the next submitted prompt, or the session ending or restarting releases this hold."
+		return "permission", "a Codex permission request" + tool, "The same Codex session stopping, being interrupted, taking its next prompt or ending, a Codex start or resume in this seat, the exit of the Codex process that asked, or a launch of another harness in this seat releases this hold."
 	case m.Harness == harness.Cursor && m.Event == "preToolUse":
 		return "turn", "a Cursor tool turn" + tool, "The matching turn stopping or the session ending or starting releases this hold."
 	case m.Harness == harness.Agy && agyTurnMarker(m):

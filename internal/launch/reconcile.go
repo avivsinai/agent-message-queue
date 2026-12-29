@@ -184,7 +184,9 @@ type AgentReconcileResult struct {
 	Terminal *AgentTerminal `json:"terminal,omitempty"`
 }
 
-const launchTrustRemedy = "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply"
+const launchTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal"
+
+const seatReplaceTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch seat replace from an owner terminal outside an agent session and confirm it"
 
 type ReconcileResult struct {
 	External      []string `json:"external,omitempty"`
@@ -464,6 +466,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		// local layout state. Keep the ordinary foreign-binding refusal instead
 		// of mistaking its non-adoptable conversations for a no-op.
 		result.Outcome, result.Reason = OutcomeActionRequired, "foreign_binding"
+		result.Remedy = foreignJournalRemedy(request.Root.Base(), journal.HostIdentity, request.HostIdentity)
 		result.AggregateCode = 6
 		return result, nil
 	}
@@ -1492,6 +1495,9 @@ func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, bi
 		result.Outcome = OutcomeActionRequired
 		if journal.Backend == LauncherGhostty {
 			result.Reason = "ghostty_orphan_unclassified"
+			if reclaim.Evidence == ghosttyHiddenEvidence {
+				result.Remedy = ghosttyHiddenRemedy
+			}
 		} else {
 			result.Reason = "launch_recovery_unknown"
 		}
@@ -2295,6 +2301,7 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		}
 		if !request.Rebind || request.ConfirmRebind == nil {
 			result.Outcome, result.Reason = OutcomeActionRequired, "foreign_binding"
+			result.Remedy = foreignBindingRemedy(request.Session, binding, boundDetect.hostIdentityOr(request.HostIdentity), boundDetect.InstanceIdentity, selected, request.Rebind)
 			// Name whichever identity actually differs; when only the instance
 			// differs the host identities match, so report those, not "X vs X".
 			recorded, current := binding.HostIdentity, currentHost.identity()
@@ -2350,6 +2357,9 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		}
 		if binding.Backend == LauncherTMux {
 			result.Remedy = unknownTmuxRemedy(binding, inspection.Evidence)
+		}
+		if inspection.Evidence == ghosttyHiddenEvidence {
+			result.Remedy = ghosttyHiddenRemedy
 		}
 		if boundBackend.Detect().Profile.Backend == LauncherGhostty && len(inspection.MissingSeats) > 0 {
 			result.Remedy = ghosttyMissingSeatRemedy(inspection.MissingSeats, request.ProjectRoot, request.Session)

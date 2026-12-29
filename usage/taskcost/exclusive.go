@@ -148,7 +148,7 @@ func ExclusiveIntervalsByTask(seatTasks []TaskEvent) map[string]IntervalResult {
 		i := sort.Search(len(contested), func(i int) bool {
 			return contested[i].End.IsZero() || ref.span.Start.Before(contested[i].End)
 		})
-		if i == len(contested) || !spansOverlap(ref.span, contested[i]) {
+		if i == len(contested) || !SpansOverlap(ref.span, contested[i]) {
 			continue
 		}
 		if ref.index < 0 {
@@ -275,7 +275,7 @@ func OpenIntervalsByTask(seatTasks []TaskEvent, now time.Time) map[string]OpenIn
 		i := sort.Search(len(contested), func(i int) bool {
 			return contested[i].End.IsZero() || ref.span.Start.Before(contested[i].End)
 		})
-		overlapped := i < len(contested) && spansOverlap(ref.span, contested[i])
+		overlapped := i < len(contested) && SpansOverlap(ref.span, contested[i])
 		valid := globalValid && !invalidTask[ref.taskID]
 		out[ref.taskID] = OpenInterval{
 			Span:      ref.span,
@@ -290,7 +290,9 @@ func taskEventCloses(event TaskEvent) bool {
 	return event.Delivered || event.Closed
 }
 
-func spansOverlap(a, b Span) bool {
+// SpansOverlap reports whether two half-open spans share time. A zero End is
+// open; a zero Start is before every time.
+func SpansOverlap(a, b Span) bool {
 	if !a.End.IsZero() && !b.Start.Before(a.End) {
 		return false
 	}

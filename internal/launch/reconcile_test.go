@@ -473,7 +473,7 @@ func TestReconcileTrustConfirmationUnavailable(t *testing.T) {
 			if test.unreadable && result.Remedy != "" {
 				t.Fatalf("unreadable remedy = %q", result.Remedy)
 			}
-			if !test.unreadable && !strings.Contains(result.Remedy, "from a terminal") {
+			if !test.unreadable && !strings.Contains(result.Remedy, "from an owner terminal") {
 				t.Fatalf("confirmation remedy = %q", result.Remedy)
 			}
 		})
@@ -1057,6 +1057,17 @@ func TestReconcileForeignBindingReportsBothResumableSeatsNotAttempted(t *testing
 			t.Errorf("unattempted foreign-binding row=%#v", agent)
 		}
 	}
+	// agent-message-queue-cxgm.4: only the terminal server differs here.
+	if !strings.Contains(result.Remedy, `the old server of this session was restarted or replaced on this host (recorded as "instance:foreign", now `) || strings.Contains(result.Remedy, "another host") ||
+		!strings.HasSuffix(result.Remedy, "amq launch --session collab --launcher new --rebind --resume-only") {
+		t.Fatalf("foreign remedy = %q, want the restarted or replaced server and the way back", result.Remedy)
+	}
+	preview := req
+	preview.DryRun = true
+	dry, err := Reconcile(preview)
+	if err != nil || dry.Reason != "backend_identity_changed" || dry.Remedy != result.Remedy {
+		t.Fatalf("dry run = %s, remedy %q, err %v; apply remedy %q", dry.Reason, dry.Remedy, err, result.Remedy)
+	}
 	if old.creates != 0 || newBackend.creates != 0 || old.closes != 0 {
 		t.Fatalf("foreign refusal mutated backend: old creates=%d new creates=%d closes=%d", old.creates, newBackend.creates, old.closes)
 	}
@@ -1467,7 +1478,7 @@ func TestReconcileUntrustedAndRosterDriftAreStructured(t *testing.T) {
 		t.Fatalf("untrusted result=%#v", result)
 	}
 	// Keep the documented machine cause in reason; tell a person how to decide in remedy.
-	if result.Reason != "untrusted_config_digest" || result.Remedy != "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply" {
+	if result.Reason != "untrusted_config_digest" || result.Remedy != "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal" {
 		t.Fatalf("untrusted result=%#v", result)
 	}
 	req.Adapters["claude"] = reconcileAdapter{name: "claude", mode: AdapterModeMint, reason: "executable_not_found"}

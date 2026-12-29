@@ -246,7 +246,8 @@ first semantic plan, and each plan change, needs trust confirmation stored
 outside the worktree; ordinary `amq launch` confirmation requires a terminal,
 so non-interactive or `--json` reconcile calls exit `6` until that digest is
 trusted (structured `--apply ... --json` callers supply an explicit
-`trust_exact_subject` decision instead).
+`trust_exact_subject` decision instead). Both routes save trust only from the
+owner's terminal outside an agent session.
 `amq setup --layout main` writes `"layout": {"type": "main"}` in
 `.amq/launch.json` (first declared seat full width on top, followers below in
 declaration order—one lower row on tmux or up to two lower rows on Ghostty;
@@ -291,7 +292,8 @@ amq coop exec grok
 
 An exact adapter-listed bypass flag in committed `.amq/launch.json` is admitted
 only through trust confirmation of the exact launch subject: an interactive
-terminal answer or a `trust_exact_subject` Apply decision. Any change to the
+terminal answer or a `trust_exact_subject` Apply decision, both from the
+owner's terminal outside an agent session. Any change to the
 bypass set changes the trust digest and asks again. Resume and seat replacement
 never confirm trust on their own. Unknown or suffixed bypass forms fail the
 adapter grammar.

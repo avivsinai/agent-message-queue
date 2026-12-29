@@ -834,6 +834,18 @@ and `rex`.
   otherwise `TERM_PROGRAM=ghostty` prepends `ghostty`, and otherwise
   `TERM_PROGRAM=rex` prepends `rex`.
 - Selection still requires Detect Available.
+- Reads of Ghostty state do not start a stopped Ghostty: Detect,
+  `--dry-run`, the launch preview of the board and `amq team new`, and the
+  seat-recovery check before the trust check. Detect reads from the process
+  list whether Ghostty runs, and reads the version from the app bundle. Each
+  later read first asks the process list, unless the same command already saw
+  Ghostty run. When Ghostty does not run, a saved Ghostty layout reads as
+  absent. If the process list is empty but the saved Ghostty process (same
+  pid, same start time) still runs, the layout, or the journal of an
+  interrupted launch, reads as unknown, with a remedy. Only a launch that
+  opens terminals starts Ghostty: it sends `launch`, waits up to 30 seconds
+  until the process runs and Ghostty answers a window list, and checks the
+  version of the copy that runs.
 - Rex is a preview backend: its only proof is the opt-in live test, which CI
   does not run. It is available only on macOS, from inside a Rex pane, with
   Rex API revision 24 or later. Outside a pane, `auto` falls through to the
@@ -883,10 +895,28 @@ and `rex`.
   deadline; failures only log warnings. A persistent Ghostty name override
   takes precedence over later OSC title changes.
 - On ordinary `amq launch` reconcile runs, interactive trust confirmation
-  requires a terminal; non-interactive or `--json` reconcile runs exit `6`
-  (`untrusted_config_digest`) until the plan is trusted (structured
+  requires the owner at a terminal; non-interactive or `--json` reconcile runs
+  exit `6` (`untrusted_config_digest`) until the plan is trusted (structured
   `--apply ... --json` callers can instead pass an explicit
-  `trust_exact_subject` decision for the prepared subject without a terminal).
+  `trust_exact_subject` decision for the prepared subject without a prompt).
+  Both routes save trust only from an owner terminal outside an agent
+  session: from an agent session or a seat pin, the trust question and a
+  `trust_exact_subject` decision exit `5` with the owner-proof message, before
+  the plan is shown and before any write. Every route that asks for or
+  accepts a new trust confirmation runs the owner check first; a model-only
+  seat replacement keeps the trust that the owner already gave. That is
+  `amq launch seat replace --model ID` on a declaration that is already
+  trusted: it asks no new question.
+  The message starts with `saving launch trust:` (`amq launch seat replace`
+  prints its reason code `context_mismatch: ` before it). In an agent session
+  without a seat pin, it names the first agent-session marker variable that
+  the shell sets, such as `CLAUDECODE` (the name, not its value), and says to
+  open a new terminal: a shell in a terminal server that an agent started
+  keeps those variables.
+  Two owner shells also exit `5`: a shell whose `AM_ROOT` names another
+  session, and a shell that loaded `amq env` without `--me user`. In both,
+  run `unset AM_ROOT AM_ROOT_ID AM_BASE_ROOT AM_BASE_ROOT_ID AM_SESSION AM_ME`,
+  or load the session that you launch with `amq env --session NAME --me user`.
   If a terminal is present but reading its confirmation fails or reaches EOF,
   the agent reason is `trust_confirmation_unavailable` and the remedy names
   the same two confirmation routes. An unreadable trust store instead keeps
@@ -1317,9 +1347,11 @@ arguments are never written into the declaration.
 Dry-run prints the new session declaration digest and writes no declaration,
 mailbox, trust record, ticket, journal, or terminal. Applying a changed
 declaration requires the same terminal trust prompt as `amq launch`. Seat add
-needs a person to approve the changed declaration; scripted adds use the
-launch API `trust_exact_subject` decision. Non-interactive or JSON application
-of an untrusted digest refuses before writing and names that API. Dry-run
+needs the owner to approve the changed declaration from a terminal outside an
+agent session; scripted adds use the launch API `trust_exact_subject` decision
+from that terminal. Non-interactive or JSON application of an untrusted digest
+refuses before writing and names that API. An agent session that reaches the
+trust prompt exits `5` before writing. Dry-run
 never changes trust; a new seat's untrusted digest prevents join-admission
 preview. Application revalidates admission before writing. An already
 trusted digest can be applied with `--json`. Trust is scoped to the project
@@ -1473,6 +1505,10 @@ All three commands accept `-` for standard input.
   It is mutually exclusive with `--plan`, `--apply`, and `--placement`.
 - `--prepare` pairs with `--plan` or `--request` to run Prepare only, with no
   mutation, so a consumer can read the subject digest before Apply.
+- An `--apply` document with a `trust_exact_subject` decision saves trust, so
+  the CLI first checks for the owner: from an agent session or a seat pin it
+  exits `5` with the owner-proof message and writes nothing. Go callers of the
+  package check the owner themselves.
 
 Exit code `6` means the JSON result requires an operator action. JSON on
 stdout is the machine contract; stderr is for people and is not parseable.
