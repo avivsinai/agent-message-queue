@@ -1,9 +1,9 @@
-# Coordinator home
+# Hub folder for a coordinator
 
 One coordinator seat can serve teams in many repositories. The owner gives a
 goal to the coordinator. The coordinator passes the work to the lead of the
 right team, and leads relay the owner's direct instructions back up. This
-guide sets up a home folder for the coordinator and adds one team per
+guide sets up a hub folder for the coordinator and adds one team per
 repository.
 
 ## Names
