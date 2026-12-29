@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 type CommandRunner interface {
@@ -56,11 +59,14 @@ func (g Ghostty) Discover(ctx context.Context) (string, error) {
 	if err := requireDarwin(); err != nil {
 		return "", err
 	}
-	out, err := g.runner().Run(ctx, "osascript", "-e", ghosttyDiscoverScript)
+	out, err := g.runner().Run(ctx, "osascript", "-l", "JavaScript", "-e", ghosttyReadScript, "discover")
 	if err != nil {
 		return "", fmt.Errorf("discover Ghostty terminal: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	id := strings.TrimSpace(string(out))
+	if id == "false" {
+		return "", errors.New("discover Ghostty terminal: AMQ cannot see Ghostty in the list of running apps")
+	}
 	if id == "" {
 		return "", errors.New("discover Ghostty terminal: empty terminal id")
 	}
@@ -75,12 +81,18 @@ func (g Ghostty) Probe(ctx context.Context, target string) error {
 	if err != nil {
 		return err
 	}
-	out, err := g.runner().Run(ctx, "osascript", "-e", ghosttyProbeScript, id)
+	out, err := g.runner().Run(ctx, "osascript", "-l", "JavaScript", "-e", ghosttyReadScript, "probe", id)
 	if err != nil {
 		if strings.Contains(string(out), "no Ghostty terminal with id:") {
 			return fmt.Errorf("%w: probe Ghostty target %q: %v: %s", ErrTargetNotFound, target, err, strings.TrimSpace(string(out)))
 		}
 		return fmt.Errorf("probe Ghostty target %q: %w: %s", target, err, strings.TrimSpace(string(out)))
+	}
+	if strings.TrimSpace(string(out)) == "false" {
+		if g.absenceProven(ctx) {
+			return fmt.Errorf("%w: Ghostty is not running", ErrTargetNotFound)
+		}
+		return fmt.Errorf("probe Ghostty target %q: AMQ cannot see Ghostty in the list of running apps, so the terminal state is unknown", target)
 	}
 	return nil
 }
@@ -93,6 +105,11 @@ func (g Ghostty) Inject(ctx context.Context, target string, payload string) erro
 	if err != nil {
 		return err
 	}
+	// A script that asks for Ghostty by name starts it. Refuse only on proof,
+	// so delivery is no stricter when the state is unknown.
+	if g.absenceProven(ctx) {
+		return fmt.Errorf("%w: inject into Ghostty target %q: Ghostty is not running", ErrTargetNotFound, target)
+	}
 	payload = sanitizePayloadForSubmit(payload)
 	out, err := g.runner().Run(ctx, "osascript", "-e", ghosttyInjectTextScript, id, payload)
 	if err != nil {
@@ -103,6 +120,23 @@ func (g Ghostty) Inject(ctx context.Context, target string, payload string) erro
 		return fmt.Errorf("%w: submit Ghostty target %q: %v: %s", ErrInjectUncertain, target, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// absenceProven reports whether the kernel process table shows that no Ghostty
+// process runs. The list of running apps cannot prove it: macOS can return an
+// empty list without an error when it blocks the lookup. A failed or blank
+// process listing is not proof.
+func (g Ghostty) absenceProven(ctx context.Context) bool {
+	out, err := g.runner().Run(ctx, "/bin/ps", "-xo", "comm=")
+	if err != nil || strings.TrimSpace(string(out)) == "" {
+		return false
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.EqualFold(filepath.Base(strings.TrimSpace(line)), "ghostty") {
+			return false
+		}
+	}
+	return true
 }
 
 func (g Ghostty) runner() CommandRunner {
@@ -139,25 +173,8 @@ func sanitizePayloadForSubmit(payload string) string {
 	return strings.TrimRight(payload, "\r\n")
 }
 
-const ghosttyDiscoverScript = `
-tell application "Ghostty"
-	if (count of terminals) is 0 then error "Ghostty has no terminals"
-	return id of focused terminal of selected tab of front window
-end tell
-`
-
-const ghosttyProbeScript = `
-on run argv
-	set targetID to item 1 of argv
-	tell application "Ghostty"
-		set matches to terminals whose id is targetID
-		set matchCount to count of matches
-		if matchCount is 1 then return "ok"
-		if matchCount is 0 then error "no Ghostty terminal with id: " & targetID
-		error "ambiguous Ghostty terminal id: " & targetID
-	end tell
-end run
-`
+// Launch owns the process lookup and generation rule for all Ghostty reads.
+const ghosttyReadScript = launch.GhosttyProcessScript
 
 const ghosttyInjectTextScript = `
 on run argv

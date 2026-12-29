@@ -17,7 +17,11 @@ import (
 // Agent identity ('me') should be set per-terminal via AM_ME env var or --me flag.
 type Amqrc struct {
 	Dispatch *struct {
-		Lead string `json:"lead"`
+		Lead     string `json:"lead"`
+		WIPLimit *struct {
+			PerSeat int `json:"per_seat,omitempty"`
+			Board   int `json:"board,omitempty"`
+		} `json:"wip_limit,omitempty"`
 	} `json:"dispatch,omitempty"`
 	Root    string            `json:"root"`
 	Project string            `json:"project,omitempty"` // explicit project name (defaults to directory basename)
@@ -227,6 +231,23 @@ func (f AmqrcFile) DispatchLead() (string, error) {
 		return "", exitcode.ActionRequiredError("set dispatch.lead to a local lead handle in the project .amqrc")
 	}
 	return f.Config.Dispatch.Lead, nil
+}
+
+// DispatchWIPLimit returns the optional project-local WIP limits from
+// dispatch.wip_limit. Zero means disabled; negative values are rejected.
+func (f AmqrcFile) DispatchWIPLimit() (perSeat, board int, err error) {
+	if f.Dir == "" || IsHomeDir(f.Dir) || f.Config.Dispatch == nil || f.Config.Dispatch.WIPLimit == nil {
+		return 0, 0, nil
+	}
+	lim := f.Config.Dispatch.WIPLimit
+	if lim.PerSeat < 0 || lim.Board < 0 {
+		source := f.Path
+		if source == "" {
+			source = ".amqrc"
+		}
+		return 0, 0, exitcode.ActionRequiredError("dispatch.wip_limit values in %s must be non-negative (per_seat=%d, board=%d)", source, lim.PerSeat, lim.Board)
+	}
+	return lim.PerSeat, lim.Board, nil
 }
 
 // QueueRoot is the queue root that f selects, or "" when it selects none. A

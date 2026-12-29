@@ -46,7 +46,7 @@ const (
 var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board (--view NAME | --task ID) [--json]
        amq-board sync [--metrics-out FILE] [--init] [--watch] [--session NAME] [--as OBSERVER [--notify HANDLES]]
-       amq-board passkey register|status|remove
+       amq-board passkey add|list|remove|status
        amq-board serve
        amq-board check [--json]
        amq-board recover [--yes] [--json]
@@ -54,12 +54,12 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board service status [--json]
        amq-board service restart [--json]
        amq-board service uninstall [--json]
-       amq-board team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N] [--harness HARNESS] [--coder-model MODEL] [--consultant harness:model] [--launcher LAUNCHER] [--name NAME] [--mission TEXT] [--dry-run|--plan] [--yes --trust TRUST_TOKEN] [--action-id ID --choice ITEM=OPTION]
-       amq-board team defaults --lead [harness:]model --coders N:harness:model [--consultant harness:model] --launcher LAUNCHER
+       amq-board team new [PATH | --repo NAME|PATH] [--lead [harness:]model] [--coders N] [--harness HARNESS] [--coder-model MODEL] [--coder harness:model ...] [--consultant harness:model] [--launcher LAUNCHER] [--name NAME] [--mission TEXT] [--dry-run|--plan] [--yes --trust TRUST_TOKEN] [--action-id ID --choice ITEM=OPTION]
+       amq-board team defaults --lead [harness:]model (--coders N:harness:model | --coder harness:model ...) [--consultant harness:model] --launcher LAUNCHER
        amq-board team defaults --reset
        amq-board retro [--since DUR] [--compare] [--reviews] [--json]
        amq-board metrics [--since DUR] [--format prom|json] [--out FILE]
-       amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json]
+       amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json] [--metrics-out FILE]
        amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]
        amq-board team roots add <path> --name NAME --harness PROVIDER [--harness PROVIDER ...] --launcher LAUNCHER --model ALIAS=MODEL [--model HARNESS:ALIAS=MODEL ...] [--default-coder ALIAS] [--base REF]
        (the first provider is the legacy primary; later providers use harness_models)

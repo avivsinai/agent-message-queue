@@ -403,3 +403,30 @@ func TestLocalConfigRequiresCommandsFallback(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+// Issue #3115: Cursor mismatch advice names usable aliases, not Pi aliases.
+func TestCursorExecutionMismatchNamesAcceptedAdapters(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		adapter       string
+		command       string
+		want          string
+		wantNoAliases bool
+	}{
+		{name: "cursor harness in a fleet", adapter: "cursor", command: "cursor-agent", want: "accepted adapter names: cursor-agent, agent", wantNoAliases: true},
+		{name: "Cursor provider with desktop command", adapter: CursorProvider, command: "cursor", want: "accepted adapter names: cursor-agent, agent", wantNoAliases: true},
+		{name: "pi renamed executable", adapter: PiProvider, command: "pi-review", want: "user alias file"},
+		{name: "other provider", adapter: ClaudeProvider, command: "other", want: "adapter-known", wantNoAliases: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := ProjectAgentConfig{Handle: "review", Adapter: tc.adapter, Command: []string{tc.command}, ResumePolicy: ResumeEnabled}
+			err := agent.validateExecution()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+			if tc.wantNoAliases && strings.Contains(err.Error(), "user alias file") {
+				t.Fatalf("inapplicable alias advice: %v", err)
+			}
+		})
+	}
+}

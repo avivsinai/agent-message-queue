@@ -24,7 +24,7 @@ const commandPrefix = "github.com/avivsinai/agent-message-queue/cmd/"
 // from it and the abbreviated commit ID. A release tag alone never matches.
 var sourceBuild = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*-g[0-9a-f]{4,64}(-dirty)?$`)
 
-const installCompanion = `from the verified amq-link release for this platform run mkdir -p "$HOME/.local/bin" && install -m 755 ./amq-link "$HOME/.local/bin/amq-link", put that directory first on PATH and run amq-link up. Restart amq-bridge up if its PATH does not have that directory`
+const installCompanion = `with Homebrew run brew upgrade avivsinai/tap/amq and then amq-link up; otherwise from the verified amq-link release for this platform run mkdir -p "$HOME/.local/bin" && install -m 755 ./amq-link "$HOME/.local/bin/amq-link", put that directory first on PATH and run amq-link up. Restart amq-bridge up if its PATH does not have that directory`
 
 // CheckInstalled reads the embedded version from the installed Go image.
 // Looking up agents must never execute a program found on PATH. The peer

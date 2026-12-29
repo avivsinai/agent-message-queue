@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -118,6 +119,57 @@ func withHostIdentityEvidence(existing, recorded, current string) string {
 		return detail
 	}
 	return detail + "; " + existing
+}
+
+// hostOwner says which host a record names when that host is not proven to be
+// this one.
+func hostOwner(subject, recorded string, host hostIdentityValue) string {
+	if compareHostIdentity(recorded, host) == identityForeign {
+		return fmt.Sprintf("%s belongs to another host (recorded as %q)", subject, recorded)
+	}
+	return fmt.Sprintf("%s is recorded for host %q, and AMQ cannot confirm that this is that host", subject, recorded)
+}
+
+// hostIdentityOr is the host that the launcher reports. A launcher that does
+// not answer reports none; requested, the host of the launch request, stands in.
+func (d DetectResult) hostIdentityOr(requested string) hostIdentityValue {
+	if host := d.hostIdentity(); host != (hostIdentityValue{}) {
+		return host
+	}
+	return DetectResult{HostIdentity: requested}.hostIdentity()
+}
+
+// foreignBindingRemedy names what the binding records differently from here and
+// the command that starts the team here. instance is the terminal server that
+// answers now, or "" when none does. rebind says that the caller already gave
+// --rebind and had no terminal to confirm it in.
+func foreignBindingRemedy(session string, binding BindingRecord, host hostIdentityValue, instance, launcher string, rebind bool) string {
+	owner := hostOwner("this session", binding.HostIdentity, host)
+	if compareHostIdentity(binding.HostIdentity, host) == identityMatch {
+		switch instance {
+		case binding.InstanceIdentity:
+			// Only the request names another host: a rebind would leave the
+			// team that this host still holds.
+			return ""
+		case "":
+			owner = binding.Backend + ", which holds this session, does not answer on this host"
+		default:
+			owner = fmt.Sprintf("the %s server of this session was restarted or replaced on this host (recorded as %q, now %q)", binding.Backend, binding.InstanceIdentity, instance)
+		}
+	}
+	if rebind {
+		return owner + "; --rebind asks for a confirmation and needs a terminal: only when the team no longer runs there, run the same command in a terminal, without --json"
+	}
+	return owner + "; only when the team no longer runs there, start it here from a terminal in its project (when it asks for the old resource disposition, answer leave): " +
+		commandLine("", nil, []string{"amq", "launch", "--session", session, "--launcher", launcher, "--rebind", "--resume-only"})
+}
+
+// foreignJournalRemedy is the way back from an unfinished launch of another
+// host. A rebind does not settle it, because the journal is read first.
+func foreignJournalRemedy(root, recorded, requested string) string {
+	return hostOwner("the unfinished launch of this session", recorded, DetectResult{HostIdentity: requested}.hostIdentity()) +
+		"; only when the team no longer runs there, remove the record of that launch and launch again: " +
+		commandLine("", nil, []string{"amq", "cleanup", "--launch-journal", "--root", root})
 }
 
 // RequestHostIdentity is the host identity a launch request carries. It is the

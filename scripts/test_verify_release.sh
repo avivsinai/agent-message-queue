@@ -18,6 +18,10 @@ cat > "$scratch/bin/amq-zap" <<'SH'
 #!/usr/bin/env bash
 echo "amq-zap 1.2.3"
 SH
+cat > "$scratch/bin/amq-link" <<'SH'
+#!/usr/bin/env bash
+echo "amq-link 1.2.3"
+SH
 cat > "$scratch/bin/amq-board" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$0" >> "$FIXTURE_BOARD_EXEC_LOG"
@@ -32,7 +36,7 @@ cat > "$scratch/watcher-v0/amq-board" <<'SH'
 touch "$FIXTURE_UNTRUSTED_EXECUTED"
 echo "1.2.3"
 SH
-chmod +x "$scratch/bin/amq" "$scratch/bin/amq-board" "$scratch/bin/amq-zap" \
+chmod +x "$scratch/bin/amq" "$scratch/bin/amq-board" "$scratch/bin/amq-zap" "$scratch/bin/amq-link" \
   "$scratch/watcher-v1/amq-board" "$scratch/watcher-v0/amq-board"
 
 # Real device + inode of fixture binaries for lsof -FfinD responses.
@@ -117,6 +121,7 @@ grep -Fq "homebrew: OK formula=avivsinai/tap/amq stable=1.2.3 installed=1.2.3" <
 grep -Fq "amq: OK path=${scratch}/bin/amq version=1.2.3" <<<"$out"
 grep -Fq "amq-board: OK path=${scratch}/bin/amq-board version=1.2.3" <<<"$out"
 grep -Fq "amq-zap: OK path=${scratch}/bin/amq-zap version=1.2.3" <<<"$out"
+grep -Fq "amq-link: OK path=${scratch}/bin/amq-link version=1.2.3" <<<"$out"
 grep -Fq "watcher: OK pid=99999999 path=${scratch}/watcher-v1/amq-board " <<<"$out"
 grep -Fq "verify-release: PASS version=1.2.3 repo=example/amq tag=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" <<<"$out"
 if [[ "$(wc -l < "$scratch/board-exec.log" | tr -d ' ')" != "1" ]]; then

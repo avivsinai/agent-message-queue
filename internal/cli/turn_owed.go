@@ -20,9 +20,9 @@ type owedRequest struct {
 	DueKind   string     `json:"due_kind,omitempty"`
 }
 
-// turnOwed uses the same retained obligation history as thread open. Deadlines
-// travel with routed messages; older local completion timers predate reply_by.
-func turnOwed(root *fsq.DeliveryRoot, me, session string, now time.Time) ([]owedRequest, error) {
+// owedReduction reduces the same retained obligation history as thread open.
+// It writes the header cache only when store is set.
+func owedReduction(root *fsq.DeliveryRoot, me, session string, now time.Time, store bool) (*thread.Reduction, error) {
 	scope := thread.ScanRoot{Root: root.Base(), Session: session}
 	cutoff := now.UTC().Add(-thread.DefaultObligationMaxAge)
 	cache := loadTurnOwedHeaderCache(root, scope.Root, session, me)
@@ -31,21 +31,38 @@ func turnOwed(root *fsq.DeliveryRoot, me, session string, now time.Time) ([]owed
 		return nil, err
 	}
 	red := thread.ReduceObligations([]thread.ScanRoot{scope}, scan.Entries, cutoff, nil)
-	cache.Store(scan)
+	if store {
+		cache.Store(scan)
+	}
+	return red, root.VerifyBase()
+}
+
+// owedBy reports whether me still owes ob.
+func owedBy(ob *thread.Obligation, me, session string) bool {
+	return ob.Open() && ob.Owner == (thread.Participant{Session: session, Handle: me})
+}
+
+// turnOwed lists the requests me owes. Deadlines travel with routed messages;
+// older local completion timers predate reply_by.
+func turnOwed(root *fsq.DeliveryRoot, me, session string, now time.Time) ([]owedRequest, error) {
+	red, err := owedReduction(root, me, session, now, true)
+	if err != nil {
+		return nil, err
+	}
 	owed := []owedRequest{}
 	for _, ob := range red.Obligations {
-		if !ob.Open() || ob.Owner != (thread.Participant{Session: scope.Session, Handle: me}) {
+		if !owedBy(ob, me, session) {
 			continue
 		}
 		opener := ob.Opener
 		row := owedRequest{ID: opener.ID, Subject: opener.Subject, Requester: participantLabel(ob.Requester), AskedAt: opener.RawTime.UTC()}
 		completion, _ := time.Parse(time.RFC3339Nano, opener.ReplyBy)
-		if opener.ReplyBy == "" && ob.Requester.Project == "" && ob.Requester.Session == scope.Session && fsq.ValidateHandle(ob.Requester.Handle) == nil {
+		if opener.ReplyBy == "" && ob.Requester.Project == "" && ob.Requester.Session == session && fsq.ValidateHandle(ob.Requester.Handle) == nil {
 			timer, err := followup.ReadCompletion(root, ob.Requester.Handle, opener.ID)
 			if err != nil {
 				return nil, err
 			}
-			if timer.To == me && timer.TargetProject == "" && (timer.TargetSession == "" || timer.TargetSession == scope.Session) {
+			if timer.To == me && timer.TargetProject == "" && (timer.TargetSession == "" || timer.TargetSession == session) {
 				completion = timer.Due
 			}
 		}

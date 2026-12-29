@@ -518,15 +518,19 @@ func (index modelCostEventIndex) leadInTask(taskKey modelCostTaskKey, handle str
 type modelCostIntervalCache map[modelCostSeatKey]map[string]taskcost.IntervalResult
 
 func (cache modelCostIntervalCache) forTask(index modelCostEventIndex, seat modelCostSeatKey, taskID string) taskcost.IntervalResult {
+	if result, found := cache.forSeat(index, seat)[taskID]; found {
+		return result
+	}
+	return taskcost.IntervalResult{Valid: true, StartUnknown: true}
+}
+
+func (cache modelCostIntervalCache) forSeat(index modelCostEventIndex, seat modelCostSeatKey) map[string]taskcost.IntervalResult {
 	byTask, cached := cache[seat]
 	if !cached {
 		byTask = taskcost.ExclusiveIntervalsByTask(index.events[seat])
 		cache[seat] = byTask
 	}
-	if result, found := byTask[taskID]; found {
-		return result
-	}
-	return taskcost.IntervalResult{Valid: true, StartUnknown: true}
+	return byTask
 }
 
 // ModelCostHistoryFilter bounds native responses to every retained settled
@@ -598,7 +602,14 @@ func modelCostHistoryFilter(mapping usage.Mapping, index modelCostEventIndex, ta
 			}
 		}
 	}
-	for ref, windows := range filter.Windows {
+	mergeHistoryWindows(filter.Windows)
+	return filter
+}
+
+// mergeHistoryWindows sorts and joins the windows of each conversation. One
+// unbounded window replaces all others.
+func mergeHistoryWindows(windowsByRef map[usage.SessionRef][]usage.HistoryWindow) {
+	for ref, windows := range windowsByRef {
 		sort.Slice(windows, func(i, j int) bool {
 			if !windows[i].Since.Equal(windows[j].Since) {
 				return windows[i].Since.Before(windows[j].Since)
@@ -624,17 +635,13 @@ func modelCostHistoryFilter(mapping usage.Mapping, index modelCostEventIndex, ta
 			}
 			merged = append(merged, next)
 		}
-		filter.Windows[ref] = merged
+		windowsByRef[ref] = merged
 	}
-	return filter
 }
 
-func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
-	if s.modelCostHistory == nil && !s.modelCostHistoryPartial {
-		return
-	}
-	mapping := UsageMapping(s.nativeConversations())
-	index := newModelCostEventIndex(s.Messages)
+// mappedSessionRefs lists the conversations that name one seat, in a stable
+// order.
+func mappedSessionRefs(mapping map[usage.SessionRef]usage.RosterKey) []usage.SessionRef {
 	refs := make([]usage.SessionRef, 0, len(mapping))
 	for ref, seat := range mapping {
 		if ref.Harness == "" || ref.ID == "" || seat.Handle == "" {
@@ -649,7 +656,23 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 		}
 		return refs[i].ID < refs[j].ID
 	})
-	intervalCache := modelCostIntervalCache{}
+	return refs
+}
+
+func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
+	if s.modelCostHistory == nil && !s.modelCostHistoryPartial {
+		return
+	}
+	h.attachModelTaskCostsWithIndex(s, UsageMapping(s.nativeConversations()), newModelCostEventIndex(s.Messages), modelCostIntervalCache{})
+}
+
+// attachModelTaskCostsWithIndex charges history with the event index the
+// caller already built for this same snapshot and task cohort.
+func (h *ModelHistory) attachModelTaskCostsWithIndex(s Snapshot, mapping usage.Mapping, index modelCostEventIndex, intervalCache modelCostIntervalCache) {
+	if s.modelCostHistory == nil && !s.modelCostHistoryPartial {
+		return
+	}
+	refs := mappedSessionRefs(mapping)
 	filter := modelCostHistoryFilter(mapping, index, h.Tasks, h.Report.Window, intervalCache)
 	costRows := make(map[usage.SessionRef][]edge.HistoryLine, len(filter.Windows))
 	for ref := range filter.Windows {

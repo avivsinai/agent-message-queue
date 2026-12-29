@@ -144,6 +144,7 @@ type teamCreateOperations struct {
 	prepare            func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error)
 	prepareDetailed    teamNewDetailedPrepareFunc
 	expectedTrust      *teamNewExpectedTrust
+	repository         *board.TeamRepository // of the exact preview; team.roots may not name it
 	confirmedTrust     bool
 	apply              func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error)
 	exec               ownerCommandFunc
@@ -838,6 +839,13 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 	// refusals are independent; the selected trusted root must still validate.
 	cfg, _ := loadConfig(env.Dir)
 	repository, ok := teamRepository(cfg.Board.TeamRoots, request.Repository)
+	// Under exact trust, the repository of the preview is the registration:
+	// the trust token binds its path and folder identity, and the owner
+	// approved that preview. Without exact trust, creation still needs a
+	// team.roots entry.
+	if operations.expectedTrust != nil && operations.repository != nil && operations.repository.Name == request.Repository {
+		repository, ok = *operations.repository, true
+	}
 	if !ok {
 		result.Reason = "repository is not configured for team creation"
 		return result
@@ -1000,7 +1008,6 @@ type teamSetupPreviewResult struct {
 	RecoverExitedSeats bool     `json:"recover_exited_seats"`
 	LauncherPreference []string `json:"launcher_preference"`
 	AvailableLaunchers []string `json:"available_launchers"`
-	Explanations       []string `json:"explanations,omitempty"`
 	Changes            []struct{ Path, Action string }
 }
 
@@ -1427,7 +1434,11 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		return teamCreateFailure(result, teamLaunchPrepared, "launch preparation could not be validated; inspect the board log", err)
 	}
 	if prepared.Outcome == launchapi.PrepareOutcomeUnsupported {
-		return teamCreateFailure(result, teamLaunchPrepared, "launch preparation refused before mutation; inspect the board log", errors.New(prepared.Reason))
+		reason := "launch preparation refused before mutation; inspect the board log"
+		if prepared.Evidence != "" {
+			reason = "launch preparation refused before mutation: " + teamCreateLogCause(nil, prepared.Evidence)
+		}
+		return teamCreateFailure(result, teamLaunchPrepared, reason, errors.New(prepareRefusalReason(prepared)))
 	}
 	if prepared.Outcome != launchapi.PrepareOutcomeReady && prepared.Outcome != launchapi.PrepareOutcomeActionRequired || prepared.Preview.Target != request.Target || prepared.Preview.Backend != plan.Launcher {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "launch preparation returned an unexpected identity", nil)

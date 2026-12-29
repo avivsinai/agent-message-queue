@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,6 +26,7 @@ type rebootFixtureBackend struct {
 	created         int
 	conversationIDs []string
 	inspect         launch.InspectStatus
+	verifyErr       string
 	missing         []launch.GhosttySeatEvidence
 	focused         int
 	focusITermTab   bool
@@ -49,7 +51,10 @@ func (b *rebootFixtureBackend) Focus(req launch.FocusRequest) (launch.FocusResul
 	b.focusITermTab = req.ITermTab
 	return launch.FocusResult{Outcome: launch.OutcomeAttached}, nil
 }
-func (*rebootFixtureBackend) VerifyTerminalsAbsent(context.Context, launch.BindingRecord) error {
+func (b *rebootFixtureBackend) VerifyTerminalsAbsent(context.Context, launch.BindingRecord) error {
+	if b.verifyErr != "" {
+		return fmt.Errorf("%s", b.verifyErr)
+	}
 	return nil
 }
 func (b *rebootFixtureBackend) Create(r launch.CreateRequest) (launch.CreateResult, error) {
@@ -173,7 +178,7 @@ func TestLaunchResumeAllNoDeclarationAndNoBindingSkips(t *testing.T) {
 	}
 }
 
-func prepareDelegatedResumeCLI(t *testing.T) (string, *rebootFixtureBackend, string) {
+func prepareDelegatedResumeCLI(t *testing.T, policies ...launch.ResumePolicy) (string, *rebootFixtureBackend, string) {
 	project, _ := launchCLIFixture(t, "collab")
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
@@ -186,6 +191,20 @@ func prepareDelegatedResumeCLI(t *testing.T) (string, *rebootFixtureBackend, str
 	backend := &rebootFixtureBackend{inspect: launch.InspectPresent}
 	launchBackends = func() map[string]launch.Backend {
 		return map[string]launch.Backend{launch.LauncherTMux: backend, launch.LauncherGhostty: backend}
+	}
+	if len(policies) > 0 {
+		cfg, _, err := loadProjectLaunchConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Agents[0].ResumePolicy = policies[0]
+		data, err := launch.MarshalProjectConfig(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(project, setupConfigPath), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	const oldBoot = "f1421125-ef57-4914-b4e9-4bf2d1d08950"
 	generation, _ := prepareRebootSession(t, project, "collab", oldBoot)
@@ -256,6 +275,22 @@ func TestLaunchResumeAllPreviewsPreviousBootSeatRecoveryWithoutClaimingAttach(t 
 		if row.Status != "eligible" || row.Reason != "recovery_not_previewed" || backend.focused != 0 {
 			t.Fatalf("targeted=%t dry-run row = %+v, focuses = %d", targeted, row, backend.focused)
 		}
+	}
+}
+
+// Regression (cxgm.5 review): the delegated dry run previewed a fresh seat as
+// eligible even though the real one-seat recovery refuses it.
+func TestLaunchResumeAllDryRunRefusesFreshSeatRecovery(t *testing.T) {
+	_, _, _ = prepareDelegatedResumeCLI(t, launch.ResumeFresh)
+	out, _, err := captureEnvOutput(t, func() error { return runLaunchResumeAll([]string{"--all", "--dry-run", "--json"}) })
+	var report struct{ Sessions []resumeRow }
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+		t.Fatalf("fresh delegated dry-run = %s, %v", out, err)
+	}
+	row := report.Sessions[0]
+	if row.Status != "action_required" || row.Reason != launch.RebootReasonSeatRecoveryUnavailable ||
+		!strings.Contains(row.Remedy, "exit the other seats") || !strings.Contains(row.Remedy, "amq launch close --session collab") {
+		t.Fatalf("fresh delegated dry-run row = %+v", row)
 	}
 }
 
@@ -582,9 +617,14 @@ func TestLaunchResumeSessionRefusesSkippedStates(t *testing.T) {
 	for _, test := range []struct {
 		name, reason string
 		prepare      bool
+		remedy       string
+		verifyErr    string
 	}{
 		{name: "layout already present", reason: "layout_present", prepare: true},
+		// agent-message-queue-cxgm.4: the row did not name the way back.
+		{name: "session of another host", reason: "foreign_host", prepare: true, remedy: "amq launch --session collab --launcher tmux --rebind --resume-only"},
 		{name: "closed session", reason: "no_binding"},
+		{name: "multiline remedy", reason: "terminal_absence_unverified", prepare: true, remedy: "second line", verifyErr: "tmux: first line\nsecond line"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			project, _ := launchCLIFixture(t, "collab")
@@ -596,12 +636,17 @@ func TestLaunchResumeSessionRefusesSkippedStates(t *testing.T) {
 			launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
 				return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
 			}
-			backend := &rebootFixtureBackend{}
+			backend := &rebootFixtureBackend{verifyErr: test.verifyErr}
 			launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
 			generation := "generation"
 			if test.prepare {
 				generation, _ = prepareRebootSession(t, project, "collab", "f1421125-ef57-4914-b4e9-4bf2d1d08950")
-				backend.inspect = launch.InspectPresent
+				if test.verifyErr == "" {
+					backend.inspect = launch.InspectPresent
+				}
+			}
+			if test.reason == "foreign_host" {
+				moveBindingToAnotherHost(t, filepath.Join(project, defaultCoopRoot, "collab"))
 			}
 			created := backend.created
 			out, _, err := captureEnvOutput(t, func() error {
@@ -612,10 +657,78 @@ func TestLaunchResumeSessionRefusesSkippedStates(t *testing.T) {
 				t.Fatalf("output = %q, error = %v", out, err)
 			}
 			row := report.Sessions[0]
-			if GetExitCode(err) != ExitActionRequired || row.Status != "action_required" || row.Reason != test.reason || row.Remedy == "" || backend.created != created {
+			if GetExitCode(err) != ExitActionRequired || row.Status != "action_required" || row.Reason != test.reason || row.Remedy == "" || !strings.Contains(row.Remedy, test.remedy) || backend.created != created {
 				t.Fatalf("targeted skip = %+v, creates = %d, error = %v", row, backend.created, err)
 			}
+			if test.verifyErr != "" {
+				text, _, textErr := captureEnvOutput(t, func() error {
+					return runLaunch([]string{"resume", "--session", "collab", "--if-generation", generation})
+				})
+				if GetExitCode(textErr) != ExitActionRequired || !strings.Contains(text, "tmux: first line second line") || strings.Contains(text, "tmux: first line\nsecond line") {
+					t.Fatalf("text remedy = %q, error = %v; want one sanitized line", text, textErr)
+				}
+			}
 		})
+	}
+}
+
+func moveBindingToAnotherHost(t *testing.T, root string) {
+	t.Helper()
+	path := filepath.Join(root, "meta", "launch", "binding.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := strings.Replace(string(raw), `"host:test"`, `"host:old"`, 1)
+	if moved == string(raw) {
+		t.Fatalf("binding names no host: %s", raw)
+	}
+	if err := os.WriteFile(path, []byte(moved), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// agent-message-queue-cxgm.4: resume --all skipped a session of another host
+// and no text named the command that starts it here.
+func TestLaunchResumeAllNamesTheWayBackFromAnotherHost(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+	}
+	backend := &rebootFixtureBackend{}
+	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+	prepareRebootSession(t, project, "collab", "f1421125-ef57-4914-b4e9-4bf2d1d08950")
+	moveBindingToAnotherHost(t, filepath.Join(project, defaultCoopRoot, "collab"))
+	created := backend.created
+
+	out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--json"}) })
+	var report struct{ Sessions []resumeRow }
+	if err != nil || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+		t.Fatalf("resume = %s, %v", out, err)
+	}
+	row := report.Sessions[0]
+	const command = "amq launch --session collab --launcher tmux --rebind --resume-only"
+	if row.Status != "skipped" || row.Reason != "foreign_host" || !strings.Contains(row.Remedy, command) {
+		t.Fatalf("row = %+v, want skipped/foreign_host with %q", row, command)
+	}
+	if out, _, err = captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all"}) }); err != nil || !strings.Contains(out, row.Remedy) {
+		t.Fatalf("text resume = %s, %v, want remedy %q", out, err, row.Remedy)
+	}
+	if backend.created != created {
+		t.Fatalf("resume started a session of another host: %d creates", backend.created-created)
+	}
+
+	// The printed command starts the team here; leave answers the old resource disposition.
+	launchIsTerminal = func() bool { return true }
+	answers := bufio.NewReader(strings.NewReader("leave\ny\n"))
+	launchInput = func() *bufio.Reader { return answers }
+	if out, _, err := captureEnvOutput(t, func() error { return runLaunch(strings.Fields(command)[2:]) }); backend.created != created+1 {
+		t.Fatalf("%s: creates = %d, output %s, err %v", command, backend.created-created, out, err)
 	}
 }
 

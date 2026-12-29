@@ -98,6 +98,8 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"launch seat",
 			"list",
 			"monitor",
+			"owner",
+			"owner list",
 			"permissions",
 			"permissions list",
 			"permissions show",

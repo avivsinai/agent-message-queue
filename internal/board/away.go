@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
 
 const (
@@ -228,7 +229,7 @@ func (s *Snapshot) retainAwayPeriods(ctx context.Context, now time.Time) error {
 		}
 		created := obligation.Opener.RawTime.UTC()
 		replyBy := replyTime(message)
-		if replyBy.IsZero() && s.Input.Config.OwnerQuestionReminder > 0 && !slices.Contains(message.Labels, "permlearn") {
+		if replyBy.IsZero() && s.Input.Config.OwnerQuestionReminder > 0 && !permlearn.IsQuestion(message.Labels) {
 			replyBy = created.Add(s.Input.Config.OwnerQuestionReminder)
 		}
 		if replyBy.IsZero() {

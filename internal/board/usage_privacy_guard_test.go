@@ -739,7 +739,7 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	teamModel.ToolPermissions = &markedPermissions
 	ownerPermission := markNativeStrings(reflect.ValueOf(&PermissionQuestion{Pattern: "pattern", Project: "project", Risk: "risk", Rule: "rule"}).Elem(),
 		"OwnerItem.Permission", marked, true).Interface().(PermissionQuestion)
-	passkeyStatus := markNativeStrings(reflect.ValueOf(&passkey.Status{State: "ready", Fingerprint: "fingerprint", RegisteredAt: "registered", Detail: "detail"}).Elem(), "Snapshot.Passkey", marked, true).Interface().(passkey.Status)
+	passkeyStatus := markNativeStrings(reflect.ValueOf(&passkey.Status{State: "ready", Detail: "detail", Proxy: "unregistered"}).Elem(), "Snapshot.Passkey", marked, true).Interface().(passkey.Status)
 	model.Passkey = &passkeyStatus
 	const ownerNoticeID = "PageOwnerNotice.ID"
 	marked[ownerNoticeID] = true

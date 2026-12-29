@@ -624,8 +624,15 @@ func detectAgentMailDir() string {
 	if err != nil {
 		return ""
 	}
+	return detectAgentMailDirFrom(cwd)
+}
+
+// detectAgentMailDirFrom searches for .agent-mail/ in cwd and its parent
+// directories. A queue in cwd itself is returned as the relative
+// ".agent-mail".
+func detectAgentMailDirFrom(cwd string) string {
 	ceiling := ""
-	if top, insideGit := gitWorktreeRootFromCWD(); insideGit {
+	if top, insideGit := gitWorktreeRootFrom(cwd); insideGit {
 		ceiling = top
 		if resolved, resolveErr := filepath.EvalSymlinks(cwd); resolveErr == nil {
 			cwd = resolved

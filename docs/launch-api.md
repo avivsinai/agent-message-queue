@@ -512,7 +512,10 @@ Each provider owns its conversation identity:
   Any build whose `--help` and `create-chat --help` carry the contract strings
   (`internal/launch/adapter_cursor.go`) can start a fresh seat. Its provider identity is
   `cursor-agent`. The executable is `agent`, and `cursor-agent` is a supported
-  alias, including `.exe` variants.
+  alias, including `.exe` variants. `amq setup` prefers `cursor-agent` when it
+  is on PATH and otherwise selects `agent`; `--agents` accepts the harness name
+  `cursor` as well as either executable name. A fleet declaration still uses
+  the provider identity or an executable alias, not `cursor`.
 - Google CLI (`agy`) acquires its conversation ID through a bounded headless
   probe before starting that exact `--conversation` interactively; see
   [agy launch identity](#agy-launch-identity).
@@ -834,6 +837,18 @@ and `rex`.
   otherwise `TERM_PROGRAM=ghostty` prepends `ghostty`, and otherwise
   `TERM_PROGRAM=rex` prepends `rex`.
 - Selection still requires Detect Available.
+- Reads of Ghostty state do not start a stopped Ghostty: Detect,
+  `--dry-run`, the launch preview of the board and `amq team new`, and the
+  seat-recovery check before the trust check. Detect reads from the process
+  list whether Ghostty runs, and reads the version from the app bundle. Each
+  later read first asks the process list, unless the same command already saw
+  Ghostty run. When Ghostty does not run, a saved Ghostty layout reads as
+  absent. If the process list is empty but the saved Ghostty process (same
+  pid, same start time) still runs, the layout, or the journal of an
+  interrupted launch, reads as unknown, with a remedy. Only a launch that
+  opens terminals starts Ghostty: it sends `launch`, waits up to 30 seconds
+  until the process runs and Ghostty answers a window list, and checks the
+  version of the copy that runs.
 - Rex is a preview backend: its only proof is the opt-in live test, which CI
   does not run. It is available only on macOS, from inside a Rex pane, with
   Rex API revision 24 or later. Outside a pane, `auto` falls through to the
@@ -1121,6 +1136,8 @@ by `AcquireLease` keeps `session_declared` and the same fixed FailureDetail;
 other lease failures retain `launch_lease_unavailable`. Direct Prepare returns
 `unsupported` with reason `session_declared` for the same reservation, with or
 without the child, before provider execution or filesystem mutation.
+When Prepare returns `unsupported` with reason `launcher_not_available`, the
+optional `evidence` field names the selected launcher and why it cannot run.
 
 `launchapi.PrepareDetailed` returns the V1 result and launchapi-owned trust
 facts derived from the same internal result. The board's owner terminal compares

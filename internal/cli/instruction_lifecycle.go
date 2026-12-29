@@ -52,6 +52,35 @@ func validateOrdinaryMessageContext(context map[string]any) error {
 	return nil
 }
 
+// validateOwnerProofContext accepts an owner proof only from the board, which
+// writes as the owner behind the owner write guard. Every other owner path
+// records its own proof.
+func validateOwnerProofContext(context map[string]any, me string) error {
+	if !format.HasContextKeyFold(context, format.OwnerProofKey) {
+		return nil
+	}
+	if me != thread.HumanHandle {
+		return UsageError("context.%s is reserved for the owner's own answers", format.OwnerProofKey)
+	}
+	proof, _, err := format.ParseOwnerProof(context)
+	if err != nil {
+		return UsageError("%v", err)
+	}
+	if proof.Surface != format.OwnerSurfaceBoard {
+		return UsageError("context.%s is set by the board or by this command", format.OwnerProofKey)
+	}
+	return nil
+}
+
+// stampTerminalProof records that the owner gave this answer in a terminal.
+// The caller has already passed the owner write guard.
+func stampTerminalProof(context map[string]any) map[string]any {
+	if format.HasContextKeyFold(context, format.OwnerProofKey) {
+		return context
+	}
+	return format.WithOwnerProof(context, format.OwnerProof{Surface: format.OwnerSurfaceTerminal, Proof: format.OwnerProofTerminal})
+}
+
 func runInstructionPromote(args []string) error {
 	fs := flag.NewFlagSet("instruction promote", flag.ContinueOnError)
 	common := addCommonFlags(fs)

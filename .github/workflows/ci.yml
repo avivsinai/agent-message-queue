@@ -143,6 +143,13 @@ jobs:
         run: go test ./internal/cli -run '^(TestSetupRootRefusesAnotherRootThanTheProjectSelects|TestSetupFindsAnExistingSessionOfTheDefaultRoot)$' -count=1
       - name: File lock serializes holders
         run: go test ./internal/lock -count=1
+      - name: Board process liveness
+        shell: pwsh
+        run: |
+          $env:TMP = Join-Path $env:RUNNER_TEMP "amq-board-test"
+          $env:TEMP = $env:TMP
+          New-Item -ItemType Directory -Force $env:TMP | Out-Null
+          go test ./cmd/amq-board -run '^TestPidAliveSeesAFinishedProcess$' -count=1 -v
       - name: Windows launch API compatibility
         run: go test ./launchapi -run '^TestWindowsCompatibilityAdvertisesOnlyCallableLaunchSurface$' -count=1
       - name: Native Windows Codex and Claude adapters

@@ -245,7 +245,7 @@ else
   add_failure "brew not found"
 fi
 
-# 4. Verify installed amq, amq-board and amq-zap versions.
+# 4. Verify installed amq, amq-board, amq-zap and amq-link versions.
 trusted_board_bin=""
 trusted_board_ok=0
 check_installed_binary() {
@@ -261,9 +261,8 @@ check_installed_binary() {
     add_failure "${name} --version failed"
     return
   fi
-  if [[ "$name" == "amq-zap" ]]; then
-    actual="${actual#amq-zap }"
-  fi
+  # amq-zap and amq-link print their name before the version.
+  actual="${actual#"$name "}"
   actual="${actual#v}"
   if [[ "$actual" == "$version" ]]; then
     printf '%s: OK path=%s version=%s\n' "$name" "$bin_path" "$actual"
@@ -280,6 +279,7 @@ check_installed_binary() {
 check_installed_binary "amq"
 check_installed_binary "amq-board"
 check_installed_binary "amq-zap"
+check_installed_binary "amq-link"
 
 # 5. Verify live current-user amq-board watcher's running executable identity
 #    against the trusted installed amq-board binary (read-only; never execute

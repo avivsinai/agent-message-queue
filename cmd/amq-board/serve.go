@@ -38,7 +38,7 @@ Configuration reloads on refresh; a refused edit keeps the last good value.
 The project identity is fixed at start. Ctrl-C or SIGTERM stops the view.
 --port keeps one localhost port across restarts. --proxy-origin also accepts
 the page on one https://host[:port] served by a local HTTPS proxy, such as
-tailscale serve; signed answers still need localhost.
+tailscale serve; amq-board passkey add --address adds a passkey for it.
 `
 
 // wireOwnerActions gives the page server every owner write it accepts:
@@ -46,17 +46,17 @@ tailscale serve; signed answers still need localhost.
 // run action: the scheduler runs the retro.
 func wireOwnerActions(ctx context.Context, live *board.Live, store board.Store, pinned board.Env) {
 	live.Submit = ownerAnswer(ctx, store, pinned)
-	live.PermlearnDigest = func(ctx context.Context, q board.AnswerRequest, credentialID string) (string, error) {
+	live.PermlearnDigest = func(ctx context.Context, q board.AnswerRequest) (string, error) {
 		state, err := store.ReadContext(ctx)
 		if err != nil {
 			return "", errors.New("published board state is unavailable")
 		}
-		return boardPermlearnWriteDigest(state, q, credentialID)
+		return boardPermlearnWriteDigest(state, q)
 	}
 	live.Gate = ownerGate(ctx, store, pinned, gateApprovals)
 	live.GateApprovals = gateApprovals
-	live.DialogSignoff = func(model board.Model, q board.AnswerRequest, credentialID string) (board.DialogSignoffBinding, error) {
-		return bindDialogSignoff(model, q, credentialID, openGateApproval)
+	live.DialogSignoff = func(model board.Model, q board.AnswerRequest) (board.DialogSignoffBinding, error) {
+		return bindDialogSignoff(model, q, openGateApproval)
 	}
 	live.Dialog = ownerDialog(ctx, store, pinned, openGateApproval, func(ctx context.Context, model *board.Model, now time.Time) error {
 		if err := gateApprovals(ctx, model, now); err != nil {
@@ -141,29 +141,36 @@ func runServe(args []string) int {
 	}
 	store.ProjectID = project
 	cache := &serveSnapshot{store: &store, now: time.Now, history: readHistoryViewStore, retroDir: dir, retroRunner: execRunner{amqExe: amq}}
-	passkeyStore := passkey.KeychainStore(passkeyProfile(store.BaseRoot, store.BaseRootID))
-	passkeyStatus, signoffKey := passkey.ReadStatusWithKey(ctx, passkeyStore)
+	passkeys, err := passkey.OwnerFile()
+	if err != nil {
+		_, _ = fmt.Fprintln(log, "amq-board:", err)
+		return exitGeneral
+	}
 	host := ""
 	build := serveBuilder(cache, time.Now, logf, stop)
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
 		Build: func(ctx context.Context, cfg board.FileConfig) board.Model {
 			model := build(ctx, cfg)
-			status := passkeyStatus
+			status := passkey.StatusOf(passkeys.HostKeys(localhostName))
+			if network.proxyOrigin != "" {
+				status.Proxy = passkey.StatusOf(passkeys.HostKeys(addressHost(network.proxyOrigin))).State
+			}
 			model.Passkey = &status
 			return model
 		},
 		ReadyBytes:  cache.ready,
 		ProxyOrigin: network.proxyOrigin,
+		RootID:      store.BaseRootID,
 	}
 	live.AnswerNotice = ownerAnswerNotice(pinned)
 	if live.AnswerNotice != "" {
 		logf("warning: %s", live.AnswerNotice)
 	}
-	live.SetSignoffKey(signoffKey, func(ctx context.Context) *passkey.Key {
-		_, current := passkey.ReadStatusWithKey(ctx, passkeyStore)
-		return current
-	})
+	live.SetSignoffKeys(passkeys.HostKeys)
+	if network.proxyOrigin != "" {
+		live.PasskeyCeremony = forwardPasskeyCeremony(network.proxyOrigin, time.Now)
+	}
 	live.WriteToken, err = randomToken()
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board: could not initialize action authority")
@@ -264,16 +271,19 @@ func runServe(args []string) int {
 		inheritedV6 = nil
 	}
 	host = ln.Addr().String()
-	if v6 != nil {
+	localhostHeld := v6 != nil || !localhostIPv6Exists()
+	if localhostHeld {
 		host, err = servePublicHost(ln.Addr().String())
 		if err != nil {
 			_ = ln.Close()
-			_ = v6.Close()
+			if v6 != nil {
+				_ = v6.Close()
+			}
 			fmt.Fprintln(os.Stderr, "amq-board serve:", err)
 			return exitGeneral
 		}
 	}
-	if v6 == nil {
+	if !localhostHeld {
 		live.SignoffReason = board.SignoffIPv4OnlyReason
 	}
 	live.ReadRequests()
@@ -281,7 +291,7 @@ func runServe(args []string) int {
 	if ctx.Err() != nil {
 		return 0
 	}
-	record := serveRecord{URL: serveStoredURL(ln.Addr().String()), Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken, StoreDigest: storeDigest(store.Dir)}
+	record := serveRecord{URL: serveStoredURL(ln.Addr().String()), Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken, StoreDigest: storeDigest(store.Dir), ProxyOrigin: network.proxyOrigin}
 	if holder, herr := launch.HolderOf(pid); herr == nil {
 		record.ProcessStart = holder.ProcessStart
 	}
@@ -454,6 +464,8 @@ func serveRecordPath() string {
 // are the adoption secrets for self-refresh (R6). writeServeFile omits
 // them from serve.json. StoreDigest scopes a status URL to one resolved store;
 // older records without it remain readable but never supply a status URL.
+// ProxyOrigin, also only in serve.<pid>.json, tells `passkey add --address`
+// which running board has that private HTTPS address.
 type serveRecord struct {
 	URL          string    `json:"url"`
 	Token        string    `json:"token"`
@@ -462,6 +474,7 @@ type serveRecord struct {
 	ProcessStart string    `json:"process_start,omitempty"`
 	WriteToken   string    `json:"write_token,omitempty"`
 	StoreDigest  string    `json:"store_digest,omitempty"`
+	ProxyOrigin  string    `json:"proxy_origin,omitempty"`
 }
 
 // withServeLock runs fn with ~/.amq/board, holding serve.json.lock beside
@@ -487,14 +500,14 @@ func ownServeFile(pid int) string { return fmt.Sprintf("serve.%d.json", pid) }
 
 // publicServeRecord is the discovery-only view of a serveRecord: it
 // carries URL, Token (the URL secret), PID, StartedAt and StoreDigest, but never the
-// sealed adoption secrets (R6 — ProcessStart and WriteToken). Both
+// sealed adoption secrets (R6 — ProcessStart and WriteToken) or ProxyOrigin. Both
 // writers of serve.json — writeServeFile on initial publication and
 // removeServeFile when the pointer has to move to a younger live serve
 // once this one stops — MUST go through this helper before they marshal,
 // so neither leaks the hand-over material to the discovery path local
 // clients read.
 func publicServeRecord(r serveRecord) serveRecord {
-	r.ProcessStart, r.WriteToken = "", ""
+	r.ProcessStart, r.WriteToken, r.ProxyOrigin = "", "", ""
 	return r
 }
 
@@ -600,6 +613,7 @@ func removeServeFile(pid int) {
 }
 
 func removeServeUpgradeFiles(dir string, pid int) {
+	_ = os.Remove(filepath.Join(dir, passkeyCeremonyFile(pid)))
 	state, lock := boardServeStatePaths(dir, pid)
 	_ = os.Remove(state)
 	_ = os.Remove(lock)
@@ -616,7 +630,7 @@ func servePublicHost(listenAddr string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return net.JoinHostPort("localhost", port), nil
+	return net.JoinHostPort(localhostName, port), nil
 }
 
 // listenLocalhostIPv6 holds [::1] on the board's port. A browser can resolve
@@ -629,10 +643,27 @@ func listenLocalhostIPv6(listenAddr string) (net.Listener, error) {
 		return nil, err
 	}
 	v6, err := net.Listen("tcp6", net.JoinHostPort("::1", port))
-	if errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EAFNOSUPPORT) {
+	if noIPv6(err) {
 		return nil, nil
 	}
 	return v6, err
+}
+
+// localhostIPv6Exists reports whether [::1] can name a program on this
+// computer. Only the errors that prove its absence (containers, WSL) return
+// false: then nothing but 127.0.0.1 can answer for localhost.
+func localhostIPv6Exists() bool {
+	probe, err := net.Listen("tcp6", net.JoinHostPort("::1", "0"))
+	if err == nil {
+		_ = probe.Close()
+	}
+	return !noIPv6(err)
+}
+
+func noIPv6(err error) bool {
+	return errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EAFNOSUPPORT) ||
+		// Winsock reports its own numbers, which no other system uses.
+		errors.Is(err, syscall.Errno(10047)) || errors.Is(err, syscall.Errno(10049))
 }
 
 type serveIPv6Source int

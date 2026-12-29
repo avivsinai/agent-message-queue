@@ -89,6 +89,33 @@ func TestPrepareIsZeroWriteAndDeterministic(t *testing.T) {
 	}
 }
 
+// agent-message-queue-pa6d: Prepare returned only launcher_not_available,
+// hiding the selected launcher and its real detection failure from team new.
+func TestPrepareLauncherRefusalIncludesDetectionEvidence(t *testing.T) {
+	fixture := newPublicPrepareFixture(t, true)
+	fixture.request.Launcher = "tmux"
+	t.Setenv("PATH", t.TempDir())
+	result, err := Prepare(context.Background(), fixture.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		Evidence string `json:"evidence"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	validateLaunchAPISchema(t, "PrepareResultV1", result)
+	if result.Outcome != PrepareOutcomeUnsupported || result.Reason != "launcher_not_available" ||
+		!strings.HasPrefix(payload.Evidence, "tmux: ") || !strings.Contains(payload.Evidence, "not on PATH") {
+		t.Fatalf("launcher refusal = %s", raw)
+	}
+}
+
 func TestPrepareRefusesDeclaredReservationWithoutChildRecord(t *testing.T) {
 	for _, existingSession := range []bool{true, false} {
 		t.Run(fmt.Sprintf("existing_session_%t", existingSession), func(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -16,8 +15,6 @@ import (
 const (
 	piFirstInputTimeout = 5 * time.Second
 	piFirstInputPoll    = 50 * time.Millisecond
-	piTmuxProbeTimeout  = 500 * time.Millisecond
-	piTmuxWaitDelay     = 100 * time.Millisecond
 )
 
 // waitForPiFirstInput gives a newly exec'd Pi time to draw its editor before
@@ -103,32 +100,26 @@ func readPiTmuxInputPrompt(expectedTTY string) (bool, error) {
 	if pane == "" {
 		return false, fmt.Errorf("tmux pane is not named")
 	}
-	if len(pane) < 2 || pane[0] != '%' || strings.Trim(pane[1:], "0123456789") != "" {
+	if !validTmuxPaneID(pane) {
 		return false, fmt.Errorf("tmux pane id is invalid")
 	}
 	if expectedTTY == "" {
 		return false, fmt.Errorf("wake terminal is not named")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), piTmuxProbeTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), tmuxProbeTimeout)
 	defer cancel()
-	tty, err := runPiTmuxCommand(ctx, "display-message", "-p", "-t", pane, "#{pane_tty}")
+	tty, err := runTmuxCommand(ctx, "display-message", "-p", "-t", pane, "#{pane_tty}")
 	if err != nil {
 		return false, fmt.Errorf("read tmux pane terminal: %w", err)
 	}
 	if strings.TrimSpace(string(tty)) != expectedTTY {
 		return false, fmt.Errorf("tmux pane terminal does not match the wake")
 	}
-	text, err := runPiTmuxCommand(ctx, "capture-pane", "-p", "-t", pane)
+	text, err := runTmuxCommand(ctx, "capture-pane", "-p", "-t", pane)
 	if err != nil {
 		return false, fmt.Errorf("read tmux pane text: %w", err)
 	}
 	return piInputPromptVisible(string(text)), nil
-}
-
-func runPiTmuxCommand(ctx context.Context, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "tmux", args...)
-	cmd.WaitDelay = piTmuxWaitDelay
-	return cmd.Output()
 }
 
 func piInputPromptVisible(text string) bool {
