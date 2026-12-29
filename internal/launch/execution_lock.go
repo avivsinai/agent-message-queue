@@ -110,29 +110,33 @@ type seatEnd struct {
 	recorded bool
 	// container is true when the run was recorded in another container.
 	container bool
-	// lockHeld records that this seat's LeaseValid state came from its held
-	// lifetime lock, rather than from a process in the caller's pid namespace.
-	lockHeld bool
-	// held is true when the lock proves the run live in another container or
-	// boot.
+	// held is true when the seat's lifetime lock is held, which proves the run
+	// live wherever it is read.
 	held bool
+	// starting is true when the lock is held for a pending ticket that records
+	// no process, so where its wrapper runs is unknown.
+	starting bool
 	// state is LeaseStale only when the run is proven ended.
 	state  LeaseState
 	reason string
 }
 
 func (s seatEnd) refusal() string {
+	if s.starting {
+		return fmt.Sprintf("Seat %s is still starting here or in another container (its execution lock is held). No seats were changed. Run the same command again after that start ends.", s.handle)
+	}
 	if s.state == LeaseValid {
 		return fmt.Sprintf("Seat %s still runs in another container or host (%s). No seats were changed. AMQ can continue by itself after that seat ends.", s.handle, s.reason)
 	}
 	return fmt.Sprintf("Seat %s may still run in another container or host: AMQ cannot prove that it ended (%s). No seats were changed. Continue in the container or host that started it; if that one no longer exists, use another session name for new work.", s.handle, s.reason)
 }
 
-// inspectSeatEnd is the one answer to "is this seat gone?". In the pid
-// namespace and boot of the seat, only the process check decides and the lock
-// is not read. Elsewhere the lock decides. Without a lock, a seat of another
-// pid namespace stays unproven, and a reboot of the machine itself keeps its
-// process check, which proves every process of an earlier boot gone.
+// inspectSeatEnd is the one answer to "is this seat gone?". For a recorded
+// process of this pid namespace and boot, only the process check decides and
+// the lock is not read. Elsewhere, and for a ticket that records no process,
+// the lock decides. Without a lock, a seat of another pid namespace stays
+// unproven, and a reboot of the machine itself keeps its process check, which
+// proves every process of an earlier boot gone.
 func inspectSeatEnd(root *fsq.DeliveryRoot, handle string) seatEnd {
 	seat := seatEnd{handle: handle}
 	ticket, err := LoadExecutionTicket(root, handle)
@@ -155,8 +159,8 @@ func inspectSeatEnd(root *fsq.DeliveryRoot, handle string) seatEnd {
 	switch {
 	case ticket.ExecutionLock != "" && (foreign || rebooted || len(processes) == 0):
 		seat.state, seat.reason = executionLockState(root, handle, ticket.ExecutionLock)
-		seat.lockHeld = seat.state == LeaseValid
-		seat.held = seat.lockHeld && (len(processes) > 0 || ticket.State != ExecutionPending)
+		seat.held = seat.state == LeaseValid
+		seat.starting = seat.held && len(processes) == 0 && ticket.State == ExecutionPending
 	case foreign:
 		seat.state, seat.reason = LeaseUnverified, "its launch recorded no execution lock"
 	case len(processes) == 0 && ticket.State == ExecutionPending:
@@ -173,10 +177,10 @@ func inspectSeatEnd(root *fsq.DeliveryRoot, handle string) seatEnd {
 type teamEnd struct {
 	// elsewhere is true when any seat was recorded in another container, the
 	// caller knows the binding is foreign, or the layout preceded a reboot.
-	// When false, this answer changes nothing: the
-	// checks of the layout decide.
+	// When false, only live changes anything: the checks of the layout decide
+	// the rest.
 	elsewhere bool
-	// live is the first seat proven to run elsewhere.
+	// live is the first seat whose held lock proves it live, here or elsewhere.
 	live *seatEnd
 	// unproven is the first seat not proven ended, for a team elsewhere.
 	unproven *seatEnd
@@ -202,7 +206,7 @@ func inspectTeamEnd(root *fsq.DeliveryRoot, binding *BindingRecord, foreign bool
 		}
 		handles = append(seats, handles...)
 	}
-	var unproven, unrecorded, validLock *seatEnd
+	var unproven, unrecorded *seatEnd
 	seen := map[string]bool{}
 	for _, handle := range handles {
 		if seen[handle] {
@@ -215,9 +219,6 @@ func inspectTeamEnd(root *fsq.DeliveryRoot, binding *BindingRecord, foreign bool
 		}
 		container = container || seat.container
 		team.elsewhere = team.elsewhere || seat.container
-		if seat.lockHeld && validLock == nil {
-			validLock = &seat
-		}
 		if seat.held && team.live == nil {
 			team.live = &seat
 		}
@@ -231,11 +232,6 @@ func inspectTeamEnd(root *fsq.DeliveryRoot, binding *BindingRecord, foreign bool
 		unproven = unrecorded
 	}
 	if team.elsewhere {
-		// A pending wrapper has no process record, so it cannot set seat.held.
-		// Its valid lock is still positive life evidence for a team elsewhere.
-		if team.live == nil {
-			team.live = validLock
-		}
 		team.unproven = unproven
 	}
 	return team
@@ -270,9 +266,9 @@ func withAdditionalEvidence(existing, detail string) string {
 }
 
 // refuseSecondTeam refuses to start seats while an earlier run of them is not
-// over in another container or host. With needProof every recorded seat must be
-// proven ended; without it only a held lock refuses, so a terminal rebind can
-// ask the owner about the remaining uncertainty.
+// over. A held lock always refuses. With needProof every recorded seat of a team
+// elsewhere must also be proven ended; without it a terminal rebind can ask the
+// owner about the remaining uncertainty.
 func refuseSecondTeam(root *fsq.DeliveryRoot, binding *BindingRecord, planned []plannedAgent, foreign, needProof bool, result *ReconcileResult) bool {
 	team := inspectPlannedTeam(root, binding, planned, foreign)
 	refused := team.live

@@ -160,27 +160,37 @@ func TestLockChangesNothingInItsOwnBootAndNamespace(t *testing.T) {
 		}
 		_ = held.Close()
 	}
+}
 
-	// A local pending wrapper is still starting, not a team in another
-	// container. Its held lock must not change same-host admission.
-	t.Run("pending start in its own namespace", func(t *testing.T) {
-		f := newExecutionFixture(t)
-		startLockedSeat(t, f)
-		ticket, err := LoadExecutionTicket(f.root, "claude")
-		if err != nil {
-			t.Fatal(err)
+// Review of #3117: two containers with one host identity share a volume. While
+// the first seat was pending, the second launch dropped its held lock and
+// started a second team.
+func TestPendingStartWithAHeldLockRefusesASecondTeam(t *testing.T) {
+	f := newExecutionFixture(t)
+	held := startLockedSeat(t, f)
+	ticket, err := LoadExecutionTicket(f.root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.State, ticket.Reason = ExecutionPending, ""
+	ticket.ProviderProcess, ticket.ExecutionProcess = nil, nil
+	writeSeatTicket(t, f, ticket)
+	planned := []plannedAgent{{plan: AgentPlan{Handle: "claude"}}}
+	for _, needProof := range []bool{false, true} {
+		result := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
+		if !refuseSecondTeam(f.root, nil, planned, false, needProof, &result) || !strings.Contains(result.Detail, "Seat claude is still starting here or in another container") {
+			t.Fatalf("held pending start, needProof %v = %+v; want a refusal", needProof, result)
 		}
-		ticket.State, ticket.Reason = ExecutionPending, ""
-		ticket.ProviderProcess, ticket.ExecutionProcess = nil, nil
-		writeSeatTicket(t, f, ticket)
-		planned := []plannedAgent{{plan: AgentPlan{Handle: "claude"}}}
-		for _, needProof := range []bool{false, true} {
-			result := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
-			if refuseSecondTeam(f.root, nil, planned, false, needProof, &result) {
-				t.Fatalf("local pending start, needProof %v = %+v; want no refusal", needProof, result)
-			}
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, needProof := range []bool{false, true} {
+		result := ReconcileResult{Agents: make([]AgentReconcileResult, 1)}
+		if refuseSecondTeam(f.root, nil, planned, false, needProof, &result) {
+			t.Fatalf("ended pending start, needProof %v = %+v; want no refusal", needProof, result)
 		}
-	})
+	}
 }
 
 // Review of the second cut: after a reboot of the same computer, a seat whose

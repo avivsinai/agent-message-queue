@@ -156,9 +156,13 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 			return state
 		}
 	}
-	if team.unproven != nil {
+	refused := team.live
+	if refused == nil {
+		refused = team.unproven
+	}
+	if refused != nil {
 		state := refuse("seat_live_or_unverified")
-		state.Remedy = team.unproven.refusal()
+		state.Remedy = refused.refusal()
 		return state
 	}
 	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration(), Remedy: rebootResumeRemedy}

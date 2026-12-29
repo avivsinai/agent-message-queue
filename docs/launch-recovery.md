@@ -519,11 +519,13 @@ process of the seat ends. The ticket records the identity of the lock file, and
 AMQ keeps the file for the life of the session. A launch or resume asks for
 every recorded seat whether it ended:
 
-- In the pid namespace and boot of the seat, only the process check decides.
-  AMQ does not read the lock, so a child that outlives its program does not
-  block a relaunch.
-- In another container, or after a reboot, the lock decides. A held, missing,
-  replaced or unreadable lock does not prove that the seat ended.
+- For a recorded process of this pid namespace and boot, only the process check
+  decides. AMQ does not read the lock, so a child that outlives its program does
+  not block a relaunch.
+- In another container, after a reboot, or for a ticket that records no process,
+  the lock decides. A held lock proves that the seat is live. In another
+  container or after a reboot, a missing, replaced or unreadable lock does not
+  prove that the seat ended.
 - A seat without a recorded lock is unproven in another container or across a
   foreign binding. Only a proven reboot of the same machine, with no container,
   lets the process check decide for a bound seat without a ticket.
