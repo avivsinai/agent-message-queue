@@ -54,6 +54,10 @@ func TestAgyStatusHoldsTheDoorbellWhileAPromptOrTurnIsOpen(t *testing.T) {
 			"ission:app=antigravity:msg=QQ==\x07 1. Yes",
 		}, "permission"},
 		{"working keeps", []string{"\x1b]7501;state=working:app=antigravity\x1b\\done"}, "working"},
+		// agy reports working after each answered prompt, so a blocked
+		// after it is a new prompt, not the turn.
+		{"a second prompt opens", []string{"\x1b]7501;state=blocked:kind=permission:app=antigravity\x07"}, "permission"},
+		{"working again keeps", []string{"\x1b]7501;state=working:app=antigravity\x07"}, "working"},
 		{"done clears", []string{"\x1b]7501;state=done:app=antigravity\x07"}, ""},
 		{"working opens", []string{"\x1b]7501;state=working:app=antigravity\x07"}, "working"},
 		{"idle clears", []string{"\x1b]7501;state=idle:app=antigravity\x07"}, ""},
@@ -612,6 +616,16 @@ func TestARepeatedReportOfOnePromptKeepsItsMarker(t *testing.T) {
 			if h.rings() != 0 || notices != 1 || openedAt() != first {
 				t.Fatalf("doorbells %d, held notices %d, opened_at %q; want 0, 1 and %q", h.rings(), notices, openedAt(), first)
 			}
+			// Another writer's marker is not renewed: the next report
+			// writes the relay's own marker over it.
+			other := `{"schema":1,"event":"OSC7501","harness":"` + tc.name + `","kind":"permission","opened_at":"2000-01-01T00:00:00Z"}` + "\n"
+			if err := os.WriteFile(marker, []byte(other), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			feed(blocked)
+			if got := openedAt(); got == "2000-01-01T00:00:00Z" {
+				t.Fatalf("opened_at %q: the report renewed a marker the relay did not write", got)
+			}
 		})
 	}
 }
@@ -703,6 +717,11 @@ func TestOSC7501SinkBoundsItsRecords(t *testing.T) {
 	if len(sink.holds) != 0 || log.Len() != 0 {
 		t.Fatalf("holds %d, log %q after over-long fields; want none", len(sink.holds), log.String())
 	}
+	sink.onState("blocked", "permission", strings.Repeat("a", 128))
+	if len(sink.holds) != 1 {
+		t.Fatalf("holds = %d after a 128-byte id, want 1", len(sink.holds))
+	}
+	sink.onState("done", "", strings.Repeat("a", 128))
 	// Each new record writes the marker, so the first 254 are set directly.
 	for i := range 254 {
 		sink.holds[fmt.Sprintf("task-%d", i)] = "permission"
@@ -718,5 +737,47 @@ func TestOSC7501SinkBoundsItsRecords(t *testing.T) {
 	}
 	if got := strings.Count(log.String(), "reports blocked kind"); got != 4 {
 		t.Fatalf("logged %d unknown kinds, want 4", got)
+	}
+}
+
+// closedInput is a harness input that is already closed, as the relay's
+// pseudo-terminal is once the harness has exited.
+type closedInput struct{ calls chan struct{} }
+
+func (c closedInput) Write([]byte) (int, error) {
+	c.calls <- struct{}{}
+	return 0, &os.PathError{Op: "write", Path: "/dev/ptmx", Err: os.ErrClosed}
+}
+
+// When Grok exits, the relay closes its input before the relay ends. An
+// answer still waiting then fails, and that is the normal end, not a
+// failure for the log.
+func TestGrokRelayLogsNoFailureForAClosedInput(t *testing.T) {
+	relay := osc7501RelayPlan("/opt/bin/grok", nil, true, true)
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "grok"); err != nil {
+		t.Fatal(err)
+	}
+	log := new(syncBuffer)
+	sink, err := newOSC7501Sink(root, "grok", *relay, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sink.Close() })
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	input := closedInput{calls: make(chan struct{}, 1)}
+	out := osc7501RelayOutput(sink, new(sync.Mutex), io.Discard, done)(input)
+	if _, err := out.Write([]byte("\x1b]7501;?\x07")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-input.calls:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the answer was not written")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if strings.Contains(log.String(), "cannot answer") {
+		t.Fatalf("log %q: a closed input was logged as a failure", log.String())
 	}
 }

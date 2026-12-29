@@ -5,6 +5,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -214,8 +215,10 @@ func (s *osc7501Sink) onState(state, kind, id string) {
 		s.holds[id] = kind
 		s.write(kind)
 	case id == "" && state == "working" && s.harness.turnHold:
-		// Written each time, so the marker's age is the time since agy last
-		// reported the turn.
+		// agy reports working once its prompt is answered, so a later
+		// blocked is a new prompt. Written each time, so the marker's age is
+		// the time since agy last reported the turn.
+		delete(s.holds, id)
 		s.write(agyWorkingKind)
 	case slices.Contains(s.harness.releases, state):
 		// Any release of the program's own record but working ends its
@@ -346,6 +349,10 @@ func writeOSC7501Answers(sink *osc7501Sink, mu *sync.Mutex, input io.Writer, ans
 			return
 		case answer := <-answers:
 			_, err := io.WriteString(input, answer)
+			// A closed input means the relay is ending.
+			if errors.Is(err, os.ErrClosed) {
+				return
+			}
 			select {
 			case <-done:
 				return
