@@ -331,7 +331,7 @@ Options:
   -require-agent
         Require at least one agent to launch or attach
   -resume-only
-        Require a ready saved conversation for every seat; refuse instead of starting fresh
+        Resume each seat that has a ready saved conversation; a seat declared fresh or disabled starts a new conversation
   -root string
         Root directory for the queue (default ".agent-mail")
   -session string
