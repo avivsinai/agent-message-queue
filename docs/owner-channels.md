@@ -3,7 +3,8 @@
 `amq owner watch --json` prints the requests that wait on the owner, then one
 line for each change. `amq owner list --json` prints the same list once. An
 outside channel is a small program of your own that reads one of them and tells
-the owner somewhere else: a menu bar, a push service or a chat app. AMQ never starts a channel and never calls it.
+the owner somewhere else: a menu bar, a push service or a chat app. AMQ never
+starts a channel and never calls it.
 
 ## What a channel does
 
@@ -82,9 +83,8 @@ with 1: a stopped notifier must not look like nothing waits.
 
 ```sh
 #!/bin/sh
-cd "$HOME/work/project" || exit 1
 last=0
-amq owner watch --json | while IFS= read -r line; do
+cd "$HOME/work/project" && amq owner watch --json | while IFS= read -r line; do
   n=$(printf '%s\n' "$line" | jq -r '.open')
   if [ "$n" -gt "$last" ]; then
     curl -fsS -d "AMQ: $n wait on you. Answer on the board, the phone or the terminal." \
