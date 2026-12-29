@@ -466,6 +466,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		// local layout state. Keep the ordinary foreign-binding refusal instead
 		// of mistaking its non-adoptable conversations for a no-op.
 		result.Outcome, result.Reason = OutcomeActionRequired, "foreign_binding"
+		result.Remedy = foreignJournalRemedy(request.Root.Base(), journal.HostIdentity, request.HostIdentity)
 		result.AggregateCode = 6
 		return result, nil
 	}
@@ -2294,6 +2295,7 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		}
 		if !request.Rebind || request.ConfirmRebind == nil {
 			result.Outcome, result.Reason = OutcomeActionRequired, "foreign_binding"
+			result.Remedy = foreignBindingRemedy(request.Session, binding, boundDetect.hostIdentityOr(request.HostIdentity), boundDetect.InstanceIdentity, selected, request.Rebind)
 			// Name whichever identity actually differs; when only the instance
 			// differs the host identities match, so report those, not "X vs X".
 			recorded, current := binding.HostIdentity, currentHost.identity()

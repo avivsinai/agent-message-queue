@@ -605,12 +605,14 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if err != nil {
 		return setupState{}, err
 	}
+	var unionAgents []string
+	unionAgents, baseConfig.Agents = setupRosterAgents(currentAgents, handles)
 	baseConfigData, err := marshalSetupBaseConfig(baseConfig, rosterAtStart)
 	if err != nil {
 		return setupState{}, err
 	}
 	unionConfig := baseConfig
-	unionConfig.Agents = sortedUnion(currentAgents, handles)
+	unionConfig.Agents = unionAgents
 	unionConfigData, err := marshalSetupCompatibleConfig(unionConfig, rosterAtStart)
 	if err != nil {
 		return setupState{}, err
@@ -1603,6 +1605,17 @@ func sortedUnion(left, right []string) []string {
 	return result
 }
 
+// setupRosterAgents returns the agents of the compatible and of the final
+// roster. The order of a roster has no meaning, so a roster that already lists
+// exactly the declared agents keeps its order and is not written again.
+func setupRosterAgents(current, declared []string) (union, final []string) {
+	union = sortedUnion(current, declared)
+	if slices.Equal(union, sortedUnion(current, nil)) && slices.Equal(union, sortedUnion(declared, nil)) {
+		return current, current
+	}
+	return union, declared
+}
+
 func projectRosterHandles(project launch.ProjectConfig) []string {
 	return append(projectAgentHandles(project.Agents), project.External...)
 }
@@ -1953,9 +1966,7 @@ func provisionSetupMailboxes(state setupState) error {
 }
 
 // setupRosterStepsPending reports whether setup still has a role file, a
-// mailbox, a roster, or a declaration to write. Without one, setup takes no config lock. A declared
-// order that is not the sorted order always has one: the compatible roster is
-// sorted and the final roster is not.
+// mailbox, a roster, or a declaration to write. Without one, setup takes no config lock.
 func setupRosterStepsPending(state setupState) bool {
 	return state.roleData != nil || state.needsProvision ||
 		!bytes.Equal(state.unionConfigData, state.baseConfigData) ||
@@ -2104,11 +2115,12 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 	}
 	cfg := state.baseConfig
 	cfg.CreatedUTC = now.CreatedUTC
-	cfg.Agents = append(slices.Clone(declared), added...)
+	var unionAgents []string
+	unionAgents, cfg.Agents = setupRosterAgents(now.Agents, append(slices.Clone(declared), added...))
 	if final, err = marshalSetupBaseConfig(cfg, current); err != nil {
 		return nil, nil, err
 	}
-	cfg.Agents = sortedUnion(now.Agents, declared)
+	cfg.Agents = unionAgents
 	if union, err = marshalSetupCompatibleConfig(cfg, current); err != nil {
 		return nil, nil, err
 	}
