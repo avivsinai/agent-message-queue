@@ -134,9 +134,11 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 	if !detect.Available {
 		refuse("launcher_not_available")
 		result.Backend = selected
-		if len(detect.Degradations) > 0 {
-			result.Detail = detect.Degradations[0].Reason
+		savedLauncher := ""
+		if hasBinding {
+			savedLauncher = binding.Backend
 		}
+		refuseLauncherNotAvailable(result, request, selected, detect, savedLauncher)
 		return
 	}
 	result.Backend = selected

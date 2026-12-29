@@ -589,7 +589,11 @@ differs from the aggregate reason. JSON includes the unchanged structured
 recovery, aggregate, and per-seat reasons. Action-required inspection of a
 bound layout, and an attached tmux launch on a server with no attached clients,
 print their observation as `Observed: EVIDENCE` on human output (sanitized to
-one line) and carry it in the optional `evidence` field in JSON.
+one line) and carry it in the optional `evidence` field in JSON. For
+`launcher_not_available`, evidence names the refused launcher and its actual
+detection failure. The remedy includes the saved-launcher retry when it
+differs, and `--launcher commands` only when commands placement is admitted
+and no saved launcher exists.
 
 Every execution attempt, including recovery, checks inherited native-backend
 exclusions and runs the full startup admission on the bound daemon before

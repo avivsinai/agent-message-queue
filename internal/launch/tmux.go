@@ -91,16 +91,23 @@ func (b *TmuxBackend) Detect() DetectResult {
 	result := DetectResult{Profile: profile}
 	_, err := exec.LookPath(b.binary)
 	if err != nil {
+		launcherUnsupported(&result, fmt.Sprintf("tmux binary %q is not on PATH: %v", b.binary, err))
 		return result
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 	defer cancel()
 	out, err := b.run(ctx, "-V")
-	if err != nil || !supportedTmuxVersion(out) {
+	if err != nil {
+		launcherUnsupported(&result, "tmux version: "+err.Error())
+		return result
+	}
+	if !supportedTmuxVersion(out) {
+		launcherUnsupported(&result, fmt.Sprintf("tmux version %q is outside %s", strings.TrimSpace(out), tmuxProfileVersionRange))
 		return result
 	}
 	host, err := b.hostname()
 	if err != nil || strings.TrimSpace(host) == "" {
+		launcherUnsupported(&result, "tmux host identity is unavailable")
 		return result
 	}
 	result.Available = true

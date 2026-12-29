@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
@@ -85,6 +86,10 @@ func runLaunchEngine(args []string) error {
 		return err
 	} else if handled {
 		return nil
+	}
+	if requested := strings.TrimSpace(*launcherFlag); requested != "" && requested != launch.LauncherAuto && !slices.Contains(launch.KnownLaunchers(), requested) {
+		accepted := append([]string{launch.LauncherAuto}, launch.KnownLaunchers()...)
+		return UsageError("--launcher must be one of %s", strings.Join(accepted, ", "))
 	}
 	onLive := strings.TrimSpace(*onLiveFlag)
 	if onLive != launch.OnLiveRefuse && onLive != launch.OnLiveKeep {

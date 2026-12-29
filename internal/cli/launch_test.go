@@ -250,6 +250,19 @@ func TestOutputLaunchResult(t *testing.T) {
 	}
 }
 
+// A launcher typo is a usage error, not a session lookup failure.
+func TestLaunchRejectsUnknownLauncher(t *testing.T) {
+	err := runLaunchEngine([]string{"--launcher", "ghosty"})
+	if GetExitCode(err) != ExitUsage {
+		t.Fatalf("error = %v, exit = %d; want usage exit %d", err, GetExitCode(err), ExitUsage)
+	}
+	for _, want := range []string{"--launcher must be one of", "auto", "tmux", "ghostty", "cmux", "rex", "commands"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want accepted value %q", err, want)
+		}
+	}
+}
+
 // amq launch opened a new window, tab or tmux session without saying so
 // (issue #3093). The result line now names where a new layout opens. The
 // placement of each row is the one the backend resolves.

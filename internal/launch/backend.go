@@ -152,6 +152,17 @@ type DetectResult struct {
 	hostname string
 }
 
+// launcherUnsupported keeps the actual probe error with every unavailable
+// capability so launcher_not_available can report why selection refused.
+func launcherUnsupported(result *DetectResult, reason string) {
+	result.Available = false
+	result.Effective = nil
+	result.Degradations = make([]Degradation, 0, len(result.Profile.Capabilities))
+	for _, capability := range result.Profile.Capabilities {
+		result.Degradations = append(result.Degradations, Degradation{Capability: capability, Reason: reason})
+	}
+}
+
 // hostIdentity returns the current host identity evidence for comparison. The
 // structured machine and host-name sources are preferred; a DetectResult that
 // only carries the recorded HostIdentity (test fakes, deserialized results)
