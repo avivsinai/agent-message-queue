@@ -3,7 +3,6 @@ package cli
 import (
 	"flag"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -33,11 +32,13 @@ func runOwnerAnswer(args []string) error {
 		return UsageError("amq owner answer takes a request id and an option; usage: amq owner answer <request-id> <option>")
 	}
 	id, choice := positionals[0], positionals[1]
-	base, err := sessionBaseRoot(rootFlag)
-	if err != nil {
+	// The owner check of amq reply, on the root given, before any request
+	// is read.
+	if err := guardOwnerProofWrite(resolveRoot(rootFlag), thread.HumanHandle); err != nil {
 		return err
 	}
-	if err := guardOwnerProofWrite(base, thread.HumanHandle); err != nil {
+	base, err := sessionBaseRoot(rootFlag)
+	if err != nil {
 		return err
 	}
 	roots, err := projectScanRoots(base)
@@ -56,17 +57,6 @@ func runOwnerAnswer(args []string) error {
 	rootOf := map[string]string{}
 	for _, root := range roots {
 		rootOf[root.Session] = root.Root
-	}
-	// amq reply answers from one root, so a request with a copy in the
-	// owner's mailbox of two roots is refused with both.
-	var copies []string
-	for _, o := range ob.Opener.Occurrences {
-		if o.Agent == thread.HumanHandle && !slices.Contains(copies, rootOf[o.Session]) {
-			copies = append(copies, rootOf[o.Session])
-		}
-	}
-	if len(copies) > 1 {
-		return UsageError("request %s has a copy in more than one root, %s; answer it with amq reply --me user --root <root> --id %s", id, strings.Join(copies, " and "), id)
 	}
 	body := choice
 	if d, ok, _ := ownerask.Decision(*ob.Opener); ok {

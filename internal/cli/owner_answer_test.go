@@ -2,7 +2,6 @@ package cli
 
 import (
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -166,11 +165,9 @@ func TestOwnerAnswerRefusesASecondDecisionAnswer(t *testing.T) {
 	}
 }
 
-// Without the request there are no options to read: a message to the owner
-// that is not a request and an unknown id are refused. A request with a copy
-// in the owner's mailbox of two roots is refused with both roots, since the
-// answer comes from one root. Nothing is sent.
-func TestOwnerAnswerRefusesAnUnknownOrDoubledRequest(t *testing.T) {
+// Without the question there are no options to read: a message to the owner
+// that is not a request and an unknown id are refused, and nothing is sent.
+func TestOwnerAnswerRefusesAnUnknownRequest(t *testing.T) {
 	payments := ownerListSession(t)
 	base := filepath.Dir(payments)
 	status := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "status", "--notify", "passive", "--body", "Noted.", "--json")["id"].(string)
@@ -180,22 +177,27 @@ func TestOwnerAnswerRefusesAnUnknownOrDoubledRequest(t *testing.T) {
 			t.Errorf("answer %s = %v (exit %d), want %q", id, err, GetExitCode(err), want)
 		}
 	}
-	doubled := ownerAnswerQuestion(t, payments, ownerAnswerKeepOrDrop)
-	ensureSendSessionAgent(t, base, "user")
-	data, err := os.ReadFile(filepath.Join(fsq.AgentInboxNew(payments, "user"), doubled+".md"))
-	if err != nil {
-		t.Fatal(err)
+	if got := inboxMessages(t, payments, "builder"); len(got) != 0 {
+		t.Fatalf("refused answers sent %d messages", len(got))
 	}
-	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(base, "user"), doubled+".md"), data, 0o600); err != nil {
-		t.Fatal(err)
+}
+
+// A shell with AM_ROOT set to a session and no AM_ME answers in that session,
+// as amq reply --me user --root <session> does there.
+func TestOwnerAnswerFromAShellPinnedToASession(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	// The project file names the base, so the command reads the whole
+	// project from the session.
+	payments := filepath.Join(ownerListProjects(t), "payments")
+	ensureSendSessionAgent(t, payments, "builder")
+	ensureSendSessionAgent(t, payments, "user")
+	id := ownerAnswerQuestion(t, payments, ownerAnswerKeepOrDrop)
+	t.Setenv(envRoot, payments)
+	if stdout, err := runOwnerAnswerForTest(t, payments, id, "Keep"); err != nil {
+		t.Fatalf("answer with AM_ROOT set to the session: %v\n%s", err, stdout)
 	}
-	_, err = runOwnerAnswerForTest(t, base, doubled, "1")
-	if GetExitCode(err) != ExitUsage || !strings.HasPrefix(err.Error(), "request "+doubled+" has a copy in more than one root, ") ||
-		!strings.Contains(err.Error(), base+" and ") || !strings.Contains(err.Error(), payments+";") {
-		t.Fatalf("answer to a request in two roots = %v (exit %d)", err, GetExitCode(err))
-	}
-	if got := ownerAnswersReceived(t, payments); len(got) != 0 {
-		t.Fatalf("refused answers were sent: %q", got)
+	if got := ownerAnswersReceived(t, payments); len(got) != 1 || !slices.Equal(got[id], []string{"Keep"}) {
+		t.Fatalf("answers = %q", got)
 	}
 }
 

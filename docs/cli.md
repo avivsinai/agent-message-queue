@@ -607,7 +607,7 @@ amq owner - List and answer what waits on the owner
 
 Subcommands:
   list    List open requests owed by the owner in every session
-  answer  Answer a request by option number, label or text
+  answer  Answer a question by option number, label or text
 
 Use "amq owner <subcommand> --help" for details.
 ```

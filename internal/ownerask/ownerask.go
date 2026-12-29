@@ -1,6 +1,7 @@
 // Package ownerask holds the owner's side of open requests: the facts of one
 // opener that the board and amq both show, and the project query that finds
-// the requests the owner still owes.
+// the requests the owner still owes. DecisionLabel is the one rule by which
+// the phone and amq owner answer turn the owner's typed text into an option.
 package ownerask
 
 import (
