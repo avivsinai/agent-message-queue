@@ -1,3 +1,5 @@
+//go:build darwin || linux
+
 package cli
 
 import (
@@ -5,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,6 +79,15 @@ func sendOwnerWatchQuestion(t *testing.T, root, subject string) string {
 	return sent["id"].(string)
 }
 
+func answerOwnerWatchQuestion(t *testing.T, root, id string) {
+	t.Helper()
+	if _, _, err := captureEnvOutput(t, func() error {
+		return runReply([]string{"--root", root, "--me", "user", "--id", id, "--kind", "answer", "--body", "Keep it."})
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOwnerWatchPrintsAnOpenedRequest(t *testing.T) {
 	payments := ownerListSession(t)
 	next := startOwnerWatch(t, filepath.Dir(payments), 0, time.Hour, time.Hour)
@@ -95,11 +108,7 @@ func TestOwnerWatchPrintsAClosedRequest(t *testing.T) {
 	if first.Event != "snapshot" || len(first.Requests) != 1 || first.Requests[0].ID != id {
 		t.Fatalf("first line = %+v", first)
 	}
-	if _, _, err := captureEnvOutput(t, func() error {
-		return runReply([]string{"--root", payments, "--me", "user", "--id", id, "--kind", "answer", "--body", "Keep it."})
-	}); err != nil {
-		t.Fatal(err)
-	}
+	answerOwnerWatchQuestion(t, payments, id)
 	if line := next(); line.Event != "closed" || line.ID != id || line.RootID != first.Requests[0].RootID || line.Open != 0 {
 		t.Fatalf("line = %+v", line)
 	}
@@ -151,11 +160,15 @@ func TestOwnerWatchKeepsARequestOfARootItCannotRead(t *testing.T) {
 	t.Fatal("no line with incomplete coverage within 4 s")
 }
 
+// A blocking request that becomes older is counted as older only, so the
+// changed line takes it out of the blocking count.
 func TestOwnerWatchMarksARequestThatBecomesOlder(t *testing.T) {
 	payments := ownerListSession(t)
-	id := sendOwnerWatchQuestion(t, payments, "Keep the old retry table?")
+	decision := `{"decision":{"options":[{"label":"Keep"},{"label":"Drop"}],"blocking":true,"door":"one-way"}}`
+	sent := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "question", "--subject", "Keep the old retry table?", "--body", "Pick one.", "--context", decision, "--json")
+	id := sent["id"].(string)
 	next := startOwnerWatch(t, filepath.Dir(payments), 2*time.Second, 500*time.Millisecond, time.Hour)
-	if first := next(); first.Event != "snapshot" || len(first.Requests) != 1 || first.Requests[0].Older {
+	if first := next(); first.Event != "snapshot" || len(first.Requests) != 1 || first.Requests[0].Older || first.Blocking != 1 {
 		t.Fatalf("first line = %+v", first)
 	}
 	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
@@ -163,7 +176,7 @@ func TestOwnerWatchMarksARequestThatBecomesOlder(t *testing.T) {
 		if line.Event == "heartbeat" {
 			continue
 		}
-		if line.Event != "changed" || line.Request == nil || line.Request.ID != id || !line.Request.Older || line.Open != 1 {
+		if line.Event != "changed" || line.Request == nil || line.Request.ID != id || !line.Request.Older || line.Open != 1 || line.Blocking != 0 {
 			t.Fatalf("line = %+v", line)
 		}
 		return
@@ -178,9 +191,11 @@ func TestOwnerWatchPrintsTwoRequestsSentTogether(t *testing.T) {
 		t.Fatalf("first line = %+v", first)
 	}
 	want := map[string]bool{sendOwnerWatchQuestion(t, payments, "Keep the old retry table?"): true, sendOwnerWatchQuestion(t, payments, "Ship the invoice change?"): true}
-	for range 2 {
+	// Each line carries the counts after it, so the snapshot and the lines
+	// add up to the open count after every line.
+	for open := 1; open <= 2; open++ {
 		line := next()
-		if line.Event != "opened" || line.Request == nil || !want[line.Request.ID] {
+		if line.Event != "opened" || line.Request == nil || !want[line.Request.ID] || line.Open != open {
 			t.Fatalf("line = %+v", line)
 		}
 		delete(want, line.Request.ID)
@@ -204,11 +219,7 @@ func TestOwnerWatchClosesARequestWhileCoverageIsIncomplete(t *testing.T) {
 	if first := next(); first.Event != "snapshot" || first.Open != 1 || first.Coverage.Complete || len(first.Coverage.Ambiguous) != 1 {
 		t.Fatalf("first line = %+v", first)
 	}
-	if _, _, err := captureEnvOutput(t, func() error {
-		return runReply([]string{"--root", payments, "--me", "user", "--id", id, "--kind", "answer", "--body", "Keep it."})
-	}); err != nil {
-		t.Fatal(err)
-	}
+	answerOwnerWatchQuestion(t, payments, id)
 	if line := next(); line.Event != "closed" || line.ID != id || line.Open != 0 || line.Complete {
 		t.Fatalf("line = %+v", line)
 	}
@@ -223,20 +234,7 @@ func TestOwnerWatchRecheckClosesAPhoneAnswer(t *testing.T) {
 	if first := next(); first.Event != "snapshot" || first.Open != 1 {
 		t.Fatalf("first line = %+v", first)
 	}
-	answer, err := format.NewMessageID(time.Now().UTC())
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := format.Message{Header: format.Header{
-		Schema: format.CurrentSchema, ID: answer, From: "user", To: []string{"builder"}, Thread: "p2p/builder__user",
-		Created: time.Now().UTC().Format(time.RFC3339Nano), Refs: []string{id}, Kind: format.KindAnswer, Priority: format.PriorityNormal,
-	}, Body: "Keep it.\n"}.Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fsq.DeliverToInbox(openDeliveryRootForCLITest(t, payments), "builder", answer+".md", data); err != nil {
-		t.Fatal(err)
-	}
+	phoneAnswerForTest(t, payments, "builder", id)
 	if line := next(); line.Event != "closed" || line.ID != id || line.Open != 0 {
 		t.Fatalf("line = %+v", line)
 	}
@@ -281,5 +279,114 @@ func TestOwnerWatchIgnoresAQuestionTheOwnerRead(t *testing.T) {
 	}
 	if line := next(); line.Event != "heartbeat" || line.Open != 1 {
 		t.Fatalf("line = %+v, want the heartbeat", line)
+	}
+}
+
+// A request answered in a session that is read is closed, even while another
+// session cannot be read.
+func TestOwnerWatchClosesARequestWhileAnotherRootIsUnread(t *testing.T) {
+	payments := ownerListSession(t)
+	ops := filepath.Join(filepath.Dir(payments), "ops")
+	ensureSendSessionAgent(t, ops, "builder")
+	ensureSendSessionAgent(t, ops, "user")
+	id := sendOwnerWatchQuestion(t, payments, "Keep the old retry table?")
+	next := startOwnerWatch(t, filepath.Dir(payments), 0, time.Hour, time.Hour)
+	if first := next(); first.Event != "snapshot" || first.Open != 1 || !first.Coverage.Complete {
+		t.Fatalf("first line = %+v", first)
+	}
+	breakOwnerListSession(t, ops)
+	answerOwnerWatchQuestion(t, payments, id)
+	if line := next(); line.Event != "closed" || line.ID != id || line.Open != 0 || line.Complete {
+		t.Fatalf("line = %+v, want closed with incomplete coverage", line)
+	}
+}
+
+// In a session with no owner mailbox yet, the watch watches its agents
+// folder, so the first question to the owner there is seen.
+func TestOwnerWatchSeesTheFirstQuestionOfASessionWithNoOwnerMailbox(t *testing.T) {
+	payments := ownerListSession(t)
+	ops := filepath.Join(filepath.Dir(payments), "ops")
+	ensureSendSessionAgent(t, ops, "builder")
+	next := startOwnerWatch(t, filepath.Dir(payments), 0, time.Hour, time.Hour)
+	if first := next(); first.Event != "snapshot" || first.Open != 0 {
+		t.Fatalf("first line = %+v", first)
+	}
+	id := sendOwnerWatchQuestion(t, ops, "Ship the invoice change?")
+	if line := next(); line.Event != "opened" || line.Request == nil || line.Request.ID != id || line.Open != 1 {
+		t.Fatalf("line = %+v", line)
+	}
+}
+
+// A folder that is removed is no longer watched. The watch opens anew, so a
+// question in the owner's new mail folder made again is seen.
+func TestOwnerWatchWatchesAFolderMadeAgain(t *testing.T) {
+	payments := ownerListSession(t)
+	next := startOwnerWatch(t, filepath.Dir(payments), 0, time.Hour, 1500*time.Millisecond)
+	if first := next(); first.Event != "snapshot" || first.Open != 0 {
+		t.Fatalf("first line = %+v", first)
+	}
+	inbox := fsq.AgentInboxNew(payments, "user")
+	info, err := os.Stat(inbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(inbox); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(inbox, info.Mode().Perm()); err != nil {
+		t.Fatal(err)
+	}
+	if line := next(); line.Event != "heartbeat" || line.Open != 0 {
+		t.Fatalf("line = %+v, want the heartbeat", line)
+	}
+	id := sendOwnerWatchQuestion(t, payments, "Keep the old retry table?")
+	if line := next(); line.Event != "opened" || line.Request == nil || line.Request.ID != id {
+		t.Fatalf("line = %+v", line)
+	}
+}
+
+// When the list cannot be computed, the watch keeps the last list, marks it
+// incomplete and says so once. A later recheck reads the list again.
+func TestOwnerWatchKeepsTheLastListWhenTheListFails(t *testing.T) {
+	payments := ownerListSession(t)
+	base := filepath.Dir(payments)
+	sendOwnerWatchQuestion(t, payments, "Keep the old retry table?")
+	_, stderr, _ := captureEnvOutput(t, func() error {
+		// The subtest stops the watch before the output is read.
+		t.Run("watch", func(t *testing.T) {
+			next := startOwnerWatch(t, base, 0, 500*time.Millisecond, 300*time.Millisecond)
+			if first := next(); first.Event != "snapshot" || first.Open != 1 {
+				t.Fatalf("first line = %+v", first)
+			}
+			if err := os.Rename(base, base+".away"); err != nil {
+				t.Fatal(err)
+			}
+			incomplete := 0
+			for deadline := time.Now().Add(3 * time.Second); incomplete < 4 && time.Now().Before(deadline); {
+				if line := next(); line.Event != "heartbeat" || line.Open != 1 {
+					t.Fatalf("line = %+v, want a heartbeat with the request kept", line)
+				} else if !line.Complete {
+					incomplete++
+				}
+			}
+			if incomplete < 4 {
+				t.Fatalf("%d heartbeats with incomplete coverage within 3 s, want 4", incomplete)
+			}
+			if err := os.Rename(base+".away", base); err != nil {
+				t.Fatal(err)
+			}
+			for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+				if line := next(); line.Event != "heartbeat" || line.Open != 1 {
+					t.Fatalf("line = %+v, want a heartbeat with the request kept", line)
+				} else if line.Complete {
+					return
+				}
+			}
+			t.Fatal("the list was not read again within 3 s")
+		})
+		return nil
+	})
+	if got := strings.Count(stderr, "the last list is kept"); got != 1 {
+		t.Fatalf("stderr says the list failed %d times, want once:\n%s", got, stderr)
 	}
 }

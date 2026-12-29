@@ -149,7 +149,7 @@ func TestOwnerAnswerRefusesASecondDecisionAnswer(t *testing.T) {
 	for _, phone := range []bool{false, true} {
 		root, id, _ := decisionQuestionForTest(t)
 		if phone {
-			phoneAnswerForTest(t, root, id)
+			phoneAnswerForTest(t, root, "alpha", id)
 		} else if _, err := runOwnerAnswerForTest(t, root, id, "yes"); err != nil {
 			t.Fatalf("first answer: %v", err)
 		}

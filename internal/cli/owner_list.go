@@ -77,7 +77,7 @@ func runOwner(args []string) error {
 func runOwnerList(args []string) error {
 	fs := flag.NewFlagSet("owner list", flag.ContinueOnError)
 	common := addCommonFlags(fs)
-	maxAgeFlag := fs.String("max-age", fmt.Sprintf("%dd", thread.DefaultObligationMaxAge/(24*time.Hour)), "Mark requests older than this as older (e.g. 14d, 36h; 0 = none)")
+	maxAgeFlag := ownerMaxAgeFlag(fs)
 	usage := usageWithFlags(fs, "amq owner list [--max-age <dur>] [options]",
 		"List the open requests that wait on the owner (handle user) in the base root and every session.",
 		"A reply or settlement in any session closes a request. An older request stays listed.",
@@ -103,6 +103,15 @@ func runOwnerList(args []string) error {
 	return writeStdout("%s", ownerRequestsText(result))
 }
 
+// ownerMaxAgeFlag adds the --max-age flag of amq owner list and watch.
+func ownerMaxAgeFlag(fs *flag.FlagSet) *string {
+	return fs.String("max-age", fmt.Sprintf("%dd", thread.DefaultObligationMaxAge/(24*time.Hour)), "Mark requests older than this as older (e.g. 14d, 36h; 0 = none)")
+}
+
+// countsBlocking reports whether the row counts as blocking. As on the board,
+// an older request is counted as older only.
+func (row ownerRequestRow) countsBlocking() bool { return row.Blocking && !row.Older }
+
 // ownerRequests reads the base root and every session under base once.
 func ownerRequests(base string, maxAge time.Duration) (ownerRequestsResult, error) {
 	roots, err := projectScanRoots(base)
@@ -121,8 +130,7 @@ func ownerRequests(base string, maxAge time.Duration) (ownerRequestsResult, erro
 		MaxAgeSeconds: int64(maxAge / time.Second), Skipped: skipped, UnresolvedLineage: found.Unresolved, Ambiguous: found.Ambiguous,
 	}}
 	for _, row := range result.Requests {
-		// As on the board, an older request is counted as older only.
-		if row.Blocking && !row.Older {
+		if row.countsBlocking() {
 			result.Blocking++
 		}
 		if row.Older {

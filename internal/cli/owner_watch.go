@@ -4,13 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
-	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dirwatch"
@@ -31,13 +28,13 @@ type ownerWatchLine struct {
 	Request  *ownerRequestRow `json:"request,omitempty"`
 	RootID   string           `json:"root_id,omitempty"`
 	ID       string           `json:"id,omitempty"`
-	At       *time.Time       `json:"at,omitempty"`
+	At       time.Time        `json:"at,omitzero"`
 }
 
 func runOwnerWatch(args []string) error {
 	fs := flag.NewFlagSet("owner watch", flag.ContinueOnError)
 	common := addCommonFlags(fs)
-	maxAgeFlag := fs.String("max-age", fmt.Sprintf("%dd", thread.DefaultObligationMaxAge/(24*time.Hour)), "Mark requests older than this as older (e.g. 14d, 36h; 0 = none)")
+	maxAgeFlag := ownerMaxAgeFlag(fs)
 	interval := fs.Duration("interval", 10*time.Second, "After a folder change, compute the list at most once per this time")
 	recheck := fs.Duration("recheck", 5*time.Minute, "Compute the list this often also when no folder changed")
 	heartbeat := fs.Duration("heartbeat", time.Minute, "Print a heartbeat line with the counts this often")
@@ -46,8 +43,8 @@ func runOwnerWatch(args []string) error {
 		"closed. It watches the owner's new and sent mail in each root, and computes the list after",
 		"a change and every --recheck. A phone answer is written only to the requester's inbox, so",
 		"it closes its request at the next recheck. A request that is no longer read because its",
-		"root or its file could not be read is kept, not closed. It stops when its output closes.",
-		"Read-only.")
+		"root or its file could not be read is kept, not closed. When the list cannot be computed,",
+		"it keeps the last list and marks it incomplete. It stops when its output closes. Read-only.")
 	if handled, err := parseFlags(fs, args, usage); err != nil || handled {
 		return err
 	}
@@ -74,7 +71,7 @@ func runOwnerWatch(args []string) error {
 func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interval, recheck, heartbeat time.Duration) error {
 	var watch *dirwatch.Watch
 	var watched []string
-	warned := false
+	warned, failing := false, false
 	stop := func() {
 		if watch != nil {
 			_ = watch.Close()
@@ -82,24 +79,35 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 		watch, watched = nil, nil
 	}
 	defer stop()
-	// rewatch watches the folders that matter now. Where the system has no
-	// folder watch, only the recheck finds a change.
-	rewatch := func() {
-		if dirs := ownerWatchDirs(base); watch == nil || !slices.Equal(dirs, watched) {
-			stop()
-			var err error
-			if watch, err = dirwatch.Open(dirs); err == nil {
-				watched = dirs
-			} else if !warned {
-				warned = true
-				fmt.Fprintf(os.Stderr, "amq owner watch: %v; the list is computed every %s\n", err, recheck)
-			}
+	// rewatch watches the folders that matter now, and reports whether it
+	// opened a new watch. Where the system has no folder watch, only the
+	// recheck finds a change.
+	rewatch := func() bool {
+		dirs := ownerWatchDirs(base)
+		if slices.Equal(dirs, watched) {
+			return false
 		}
+		stop()
+		next, err := dirwatch.Open(dirs)
+		if err != nil {
+			if !warned {
+				warned = true
+				_ = writeStderr("amq owner watch: %v; the list is computed every %s\n", err, recheck)
+			}
+			return false
+		}
+		watch, watched = next, dirs
+		return true
 	}
-	// The watch opens before the snapshot, so a change made while the
-	// snapshot is computed is seen.
-	rewatch()
-	result, err := ownerRequests(base, maxAge)
+	// list computes the list with its folders already watched. It also
+	// reports whether the folders changed during the computation, for
+	// example for a new session: a change there may not be in this list.
+	list := func() (ownerRequestsResult, bool, error) {
+		rewatch()
+		result, err := ownerRequests(base, maxAge)
+		return result, rewatch(), err
+	}
+	result, moved, err := list()
 	if err != nil {
 		return err
 	}
@@ -111,9 +119,15 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 		return err
 	}
 	_, rows := ownerWatchDiff(nil, result)
+	complete := result.Coverage.Complete
 	tick := time.NewTicker(ownerWatchLook)
 	defer tick.Stop()
-	computed, beat, changed, pending := time.Now(), time.Now(), time.Now(), false
+	// changed is when a folder changed after the last computation; zero
+	// means that nothing waits.
+	computed, beat, changed := time.Now(), time.Now(), time.Time{}
+	if moved {
+		changed = computed
+	}
 	for {
 		var changes <-chan string
 		var failures <-chan error
@@ -125,40 +139,43 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 		case <-ctx.Done():
 			return nil
 		case _, ok := <-changes:
-			if pending, changed = true, time.Now(); !ok {
+			changed = time.Now()
+			if !ok {
 				stop()
 			}
 			continue
 		case <-failures:
 			// A lost folder or an overflow: compute again, then watch anew.
-			pending, changed = true, time.Now()
+			changed = time.Now()
 			stop()
 			continue
 		case now = <-tick.C:
 		}
 		var lines []ownerWatchLine
-		if now.Sub(computed) >= recheck || pending && now.Sub(changed) >= ownerWatchLook && now.Sub(computed) >= interval {
-			if result, err = ownerRequests(base, maxAge); err != nil {
-				return err
+		if now.Sub(computed) >= recheck || !changed.IsZero() && now.Sub(changed) >= ownerWatchLook && now.Sub(computed) >= interval {
+			computed, changed = now, time.Time{}
+			next, moved, err := list()
+			if moved {
+				changed = now
 			}
-			computed, pending = now, false
-			rewatch()
-			lines, rows = ownerWatchDiff(rows, result)
+			if err != nil {
+				// Keep the last rows: a request is not closed because the
+				// list could not be read.
+				if !failing {
+					failing = true
+					_ = writeStderr("amq owner watch: %v; the last list is kept\n", err)
+				}
+				complete = false
+			} else {
+				failing, complete = false, next.Coverage.Complete
+				lines, rows = ownerWatchDiff(rows, next)
+			}
 		}
 		if now.Sub(beat) >= heartbeat {
 			beat = now
-			at := now.UTC()
-			lines = append(lines, ownerWatchLine{Event: "heartbeat", At: &at})
-		}
-		blocking := 0
-		for _, row := range rows {
-			// As in amq owner list, an older request is counted as older only.
-			if row.Blocking && !row.Older {
-				blocking++
-			}
+			lines = append(lines, ownerWatchLine{Event: "heartbeat", Open: len(rows), Blocking: ownerWatchBlocking(rows), Complete: complete, At: now.UTC()})
 		}
 		for _, line := range lines {
-			line.Open, line.Blocking, line.Complete = len(rows), blocking, result.Coverage.Complete
 			if err := enc.Encode(line); err != nil {
 				return err
 			}
@@ -166,11 +183,31 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 	}
 }
 
-// ownerWatchDiff returns the lines that turn rows into the result, and the
-// new rows. A request that is gone is closed, unless a root or a file that
-// holds it was not read: then it may still wait, so it is kept and counted.
+// ownerWatchDiff returns the lines that turn rows into the result, each with
+// the counts after it, and the new rows. A request that is gone is closed,
+// unless a root or a file that holds it was not read: then it may still
+// wait, so it is kept and counted.
 func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResult) ([]ownerWatchLine, map[[2]string]ownerRequestRow) {
 	var lines []ownerWatchLine
+	open, blocking := len(rows), ownerWatchBlocking(rows)
+	// add appends the line for a request that goes from old to row, where
+	// nil is no request, with the counts after it.
+	add := func(line ownerWatchLine, old, row *ownerRequestRow) {
+		if old != nil {
+			open--
+			if old.countsBlocking() {
+				blocking--
+			}
+		}
+		if row != nil {
+			open++
+			if row.countsBlocking() {
+				blocking++
+			}
+		}
+		line.Open, line.Blocking, line.Complete = open, blocking, result.Coverage.Complete
+		lines = append(lines, line)
+	}
 	next := map[[2]string]ownerRequestRow{}
 	for _, row := range result.Requests {
 		key := [2]string{row.RootID, row.ID}
@@ -180,9 +217,9 @@ func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResu
 		// nothing.
 		old.paths, row.paths = nil, nil
 		if !ok {
-			lines = append(lines, ownerWatchLine{Event: "opened", Request: &row})
+			add(ownerWatchLine{Event: "opened", Request: &row}, nil, &row)
 		} else if !reflect.DeepEqual(old, row) {
-			lines = append(lines, ownerWatchLine{Event: "changed", Request: &row})
+			add(ownerWatchLine{Event: "changed", Request: &row}, &old, &row)
 		}
 	}
 	for key, row := range rows {
@@ -190,22 +227,31 @@ func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResu
 			continue
 		}
 		unread := slices.ContainsFunc(result.Coverage.Skipped, func(skipped thread.Skipped) bool {
-			return slices.ContainsFunc(row.paths, func(path string) bool {
-				return path == skipped.Path || strings.HasPrefix(path, skipped.Path+string(filepath.Separator))
-			})
+			return slices.ContainsFunc(row.paths, func(path string) bool { return pathWithinDirectory(path, skipped.Path) })
 		})
 		if unread {
 			next[key] = row
 			continue
 		}
-		lines = append(lines, ownerWatchLine{Event: "closed", RootID: key[0], ID: key[1]})
+		add(ownerWatchLine{Event: "closed", RootID: key[0], ID: key[1]}, &row, nil)
 	}
 	return lines, next
+}
+
+func ownerWatchBlocking(rows map[[2]string]ownerRequestRow) int {
+	blocking := 0
+	for _, row := range rows {
+		if row.countsBlocking() {
+			blocking++
+		}
+	}
+	return blocking
 }
 
 // ownerWatchDirs lists the folders whose change can change the list: the base,
 // for a new session, and in each root the owner's new and sent mail, or its
 // agents folder while it has no owner mailbox. A move to cur changes nothing.
+// When the base cannot be listed, it still lists the base root's folders.
 func ownerWatchDirs(base string) []string {
 	dirs := []string{base}
 	sessions, _ := canonicalSessionRoots(base)
