@@ -112,7 +112,13 @@ func (cards pullTestCards) run(argv []string) ([]byte, error) {
 	case slices.Contains(argv, "--assignee"):
 		return []byte("[]"), nil
 	case slices.Contains(argv, "ready") && slices.Contains(argv, "--unassigned") && slices.Contains(argv, "fleet"):
-		return json.Marshal(cards)
+		var rows pullTestCards
+		for _, c := range cards {
+			if c.Assignee == "" && slices.Contains(c.Labels, "fleet") && (!slices.Contains(argv, "--exclude-type") || c.IssueType != "epic") {
+				rows = append(rows, c)
+			}
+		}
+		return json.Marshal(rows)
 	}
 	return nil, fmt.Errorf("unexpected Beads command %v", argv)
 }
@@ -189,10 +195,26 @@ func TestDispatchNextBlocksOnlyCurrentWorkAndReviews(t *testing.T) {
 	}
 }
 
+func TestDispatchNextDoesNotOfferAnEpic(t *testing.T) {
+	root := pullTestQueue(t)
+	cards := pullTestCards{
+		{ID: "work-200", Title: "Epic", Status: "open", IssueType: "epic", Labels: []string{"fleet"}},
+		{ID: "work-123", Title: "Parser", Status: "open", Labels: []string{"fleet"}},
+	}
+	result := dispatchResult(t, root, cards.run, "next", "--me", "seat")
+	if result.Item != "work-123" || cards[0].Assignee != "" || cards[1].Assignee != "seat" {
+		t.Fatalf("pull %+v, cards %+v", result, cards)
+	}
+}
+
 // Issue #3144: an epic and a blocked task prevented a seat from pulling work.
 func TestDispatchNextExcludesEpicsAndBlockedTasks(t *testing.T) {
 	root := pullTestQueue(t)
-	cards := pullTestCards{{ID: "work-123", Title: "Parser", Status: "open", Labels: []string{"fleet"}}}
+	cards := pullTestCards{
+		{ID: "work-123", Title: "Parser", Status: "open", Labels: []string{"fleet"}},
+		{ID: "work-300", Title: "Blocked", Status: "open"},
+	}
+	dispatchResult(t, root, cards.run, "assign", "work-300", "--me", "lead", "--to", "seat", "--tracker", "beads", "--body", "Wait for the blocker.")
 	run := func(argv []string) ([]byte, error) {
 		switch {
 		case slices.Contains(argv, "--assignee"):
@@ -217,5 +239,26 @@ func TestDispatchNextExcludesEpicsAndBlockedTasks(t *testing.T) {
 	const want = "seat already holds work-123; not counted: work-200 (epic), work-300 (blocked by work-400)"
 	if GetExitCode(err) != ExitActionRequired || err.Error() != want {
 		t.Fatalf("second pull: got %v, want exit 6 and %q", err, want)
+	}
+}
+
+func TestDispatchNextCountsTaskWhenBlockerLookupFails(t *testing.T) {
+	root := pullTestQueue(t)
+	cards := pullTestCards{{ID: "work-123", Title: "Parser", Status: "open", Labels: []string{"fleet"}}}
+	run := func(argv []string) ([]byte, error) {
+		switch {
+		case slices.Contains(argv, "--assignee"):
+			return []byte(`[{"id":"work-300","status":"in_progress","assignee":"seat","dependencies":[{"type":"blocks","depends_on_id":"work-400"}]}]`), nil
+		case slices.Contains(argv, "--id") && argv[slices.Index(argv, "--id")+1] == "work-400":
+			return nil, fmt.Errorf("blocker lookup failed")
+		default:
+			return cards.run(argv)
+		}
+	}
+	_, _, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"next", "--root", root, "--me", "seat"}, run, syncSharedPR)
+	})
+	if GetExitCode(err) != ExitActionRequired || err.Error() != "seat already holds work-300" || cards[0].Assignee != "" {
+		t.Fatalf("pull error = %v, cards %+v", err, cards)
 	}
 }

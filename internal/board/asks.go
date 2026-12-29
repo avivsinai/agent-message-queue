@@ -118,6 +118,7 @@ func (cfg Config) obligationCutoff(now time.Time) time.Time {
 type openWorkAsk struct {
 	root          string
 	inspect       string
+	context       map[string]any
 	progress      *RequestProgress
 	progressKey   string
 	progressKnown bool
@@ -209,6 +210,7 @@ func (s Snapshot) projectAsksAndDoorsAt(cfg Config, now, cutoff time.Time) (map[
 			}
 			openWork = append(openWork, openWorkAsk{
 				root:      root,
+				context:   m.Context,
 				Key:       key,
 				Kind:      m.Kind,
 				Subject:   m.Subject,

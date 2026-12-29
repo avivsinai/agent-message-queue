@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -962,6 +963,10 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 		blockedSnap.Input.Known[epic.Ref.ID] = "in_progress"
 		blockedSnap.Tasks["bead:demo-epic"] = Task{ID: "bead:demo-epic", Title: epic.Title, Authority: "beads:demo-epic", Aliases: []string{"beads:demo-epic"}, Fact: epic, ObservedAt: now}
 
+		assignment := requestMessage("blocked-assignment", "todo", format.DispatchThreadID("demo-blocked"), "lead", []string{"builder"}, "s1", now.Add(-time.Hour))
+		assignment.Context = map[string]any{format.TaskRefKey: "demo-blocked"}
+		assignment.ReplyBy = now.Add(time.Hour).Format(time.RFC3339)
+		blockedSnap.Messages = map[string]Message{assignment.Key: assignment}
 		model := blockedSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
 		problems, err := checkDispatch(model, DefaultConfig(), now, true)
 		if err != nil || len(problems) != 1 || problems[0].Kind != ProblemIdleSeatReadyWork || problems[0].Handle != "builder" {

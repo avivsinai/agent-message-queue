@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 )
 
 // ProblemKind names one rule of Check.
@@ -824,6 +826,16 @@ func deadSeatWork(m Model, st Station) string {
 }
 
 func openWorkForSeat(m Model, st Station) []openWorkAsk {
+	excluded := map[string]bool{}
+	for _, col := range m.Columns {
+		for _, card := range col.Cards {
+			for _, item := range card.Items {
+				if _, reason := trackerItemCounts(item, st.Handle); reason != "" {
+					excluded[item.Ref.ID] = true
+				}
+			}
+		}
+	}
 	seen := map[string]bool{}
 	var out []openWorkAsk
 	for _, ask := range m.openWork {
@@ -835,6 +847,9 @@ func openWorkForSeat(m Model, st Station) []openWorkAsk {
 				continue
 			}
 			seen[ask.Key] = true
+		}
+		if boardcontract.ExcludedDispatchTodo(ask.Kind, ask.context, ask.Thread, excluded) {
+			continue
 		}
 		out = append(out, ask)
 	}

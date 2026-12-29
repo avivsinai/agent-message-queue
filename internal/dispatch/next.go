@@ -77,11 +77,13 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 			return err
 		}
 		var counted, excluded []string
+		excludedIDs := map[string]bool{}
 		for _, card := range active {
 			if card.excludedReason == "" {
 				counted = append(counted, card.ID)
 			} else {
 				excluded = append(excluded, fmt.Sprintf("%s (%s)", card.ID, card.excludedReason))
+				excludedIDs[card.ID] = true
 			}
 		}
 		if len(counted) > 0 {
@@ -93,7 +95,7 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 			}
 			return exitcode.ActionRequiredError("%s already holds %s", r.Actor, held)
 		}
-		if err := checkIdleRequests(r); err != nil {
+		if err := checkIdleRequests(r, excludedIDs); err != nil {
 			return err
 		}
 		cards, err := beads.ReadyFleet()
@@ -135,7 +137,7 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 	return result, err
 }
 
-func checkIdleRequests(r Request) error {
+func checkIdleRequests(r Request, excluded map[string]bool) error {
 	cutoff := time.Now().Add(-thread.DefaultObligationMaxAge)
 	_, red, err := thread.ScanObligations([]thread.ScanRoot{r.Root}, cutoff, nil)
 	if err != nil {
@@ -145,6 +147,9 @@ func checkIdleRequests(r Request) error {
 	var blockers []string
 	for _, ob := range red.Obligations {
 		if !ob.Open() || ob.Owner != owner || (ob.Opener.Kind != format.KindTodo && ob.Opener.Kind != format.KindReviewRequest) {
+			continue
+		}
+		if boardcontract.ExcludedDispatchTodo(ob.Opener.Kind, ob.Opener.Context, ob.Opener.Thread, excluded) {
 			continue
 		}
 		// The actor can close only its own requests under a pinned AM_ME.

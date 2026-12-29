@@ -51,7 +51,7 @@ func (b Beads) Resolve(item string) (*Card, error) {
 // ReadyFleet returns the first three candidates in Beads priority order,
 // which breaks ties by creation time and then issue ID.
 func (b Beads) ReadyFleet() ([]Card, error) {
-	rows, err := b.cards("bd", "--readonly", "--sandbox", "ready", "--unassigned", "--label", "fleet", "--sort", "priority", "--limit", "3", "--json")
+	rows, err := b.cards("bd", "--readonly", "--sandbox", "ready", "--unassigned", "--label", "fleet", "--exclude-type", "epic", "--sort", "priority", "--limit", "3", "--json")
 	if err != nil {
 		return nil, err
 	}
