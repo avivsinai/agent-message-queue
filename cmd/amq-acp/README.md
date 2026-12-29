@@ -114,11 +114,21 @@ Host mode speaks ACP version 1 to the spawned agent (use `--protocol
 agy-stream` for `agy` stream-json mode) and reloads `turn_timeout`
 (default `30m`) and `permission_policy` (`"deny"`, the default, or
 `"allow_once"`) from `<root>/agents/<me>/extensions/acp-host/settings.json`
-before each turn. `permission_policy` is strictly local, operator-owned
-state (never set by committed repo declarations): when set to
-`"allow_once"` and no interactive Buzz dialog answers, the host selects
-the agent's first `allow_once` option (never `allow_always`) and logs an
-audit line; an invalid `settings.json` resets `permission_policy` to
-`"deny"`. The agent starts in the launch directory by default; `--cwd`
-selects its working directory, and `--check` runs the handshake only,
-prints the result as JSON, and exits 0 or 6.
+before each turn. Committed repo declarations cannot set this file, but any
+local process running as this user with access to the seat's mailbox folder
+can change it. With ACP, `"allow_once"` applies only when no Buzz binding
+can serve the host or its dialog waits five minutes without an owner answer:
+that silence selects the agent's first `allow_once` option (never
+`allow_always`) and logs an audit line naming the seat, session, tool call,
+and option. An owner's explicit denial or cancellation is never overridden.
+An unreadable binding or dialog, a dialog that cannot open, an unknown answer
+option, and an answer whose resolution cannot be recorded all refuse the
+call. An invalid `settings.json` keeps the last good `turn_timeout` and resets
+`permission_policy` to `"deny"`.
+
+`--protocol agy-stream` reads the same file for `turn_timeout` but ignores
+`permission_policy`; configuring `"allow_once"` logs one line saying it has
+no effect. Only agy's own arguments and settings grant its tool calls. The
+agent starts in the launch directory by default; `--cwd` selects its working
+directory, and `--check` runs the handshake only, prints the result as JSON,
+and exits 0 or 6.

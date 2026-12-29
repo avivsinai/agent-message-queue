@@ -771,14 +771,25 @@ func ReadResolved(dir, id string) (Resolved, bool, error) {
 // mailbox binding with Root==root and Handle==handle, else a binding whose
 // NativeSession or Codex app-server thread is session. A mailbox binding
 // carries its session's channel, so it is preferred. ("", nil) when none
-// does. A binding proven ended serves nothing.
+// does. A binding proven ended serves nothing. Unreadable files stay hidden;
+// callers that fail closed on unknown binding evidence use
+// FindBindingWithUnreadable.
 func FindBinding(root, handle, session string) (string, error) {
-	list, err := binding.List()
+	name, _, err := FindBindingWithUnreadable(root, handle, session)
+	return name, err
+}
+
+// FindBindingWithUnreadable is FindBinding and also returns the binding files
+// skipped because they could not be read. A valid match remains usable when an
+// unrelated file is damaged; no match plus unreadable evidence is uncertain,
+// not proof that nobody can serve the session.
+func FindBindingWithUnreadable(root, handle, session string) (string, []string, error) {
+	list, unreadable, err := binding.ListWithUnreadable()
 	if err != nil {
 		if errors.Is(err, binding.ErrNone) || errors.Is(err, os.ErrNotExist) {
-			return "", nil
+			return "", nil, nil
 		}
-		return "", err
+		return "", nil, err
 	}
 	root = canonical(root)
 	var nativeName string
@@ -792,13 +803,13 @@ func FindBinding(root, handle, session string) (string, error) {
 			continue
 		}
 		if mailbox {
-			return b.Name, nil
+			return b.Name, unreadable, nil
 		}
 		if nativeName == "" {
 			nativeName = b.Name
 		}
 	}
-	return nativeName, nil
+	return nativeName, unreadable, nil
 }
 
 // FindMailboxBinding returns one positively live mailbox binding that exactly

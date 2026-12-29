@@ -2,7 +2,7 @@
 // participant: amq-acp host. The host is the agent's only ACP client. It
 // consumes its own inbox one message at a time, runs each message as one
 // session/prompt turn, and replies on the message's thread with refs naming
-// it. It never restarts the agent and never grants a tool call.
+// it. It never restarts the agent or changes the agent's own permission mode.
 package host
 
 import (
@@ -48,14 +48,14 @@ const (
 	// bodyLimit leaves room for the reply header under the message size cap.
 	bodyLimit = format.MaxMessageSize - 64*1024
 
-	// Local operator-owned permission policies for settings.json.
-	// Committed repo config can never set these.
+	// Local permission policies for settings.json. Committed repo config cannot
+	// set them.
 	permissionPolicyDeny      = "deny"
 	permissionPolicyAllowOnce = "allow_once"
 )
 
 // AutonomyNotice is the one sentence the startup line and the README carry.
-const AutonomyNotice = "Every tool call the agent asks to run is rejected unless the owner allows it in Buzz or the agent's own arguments grant autonomy, for example Grok's --always-approve."
+const AutonomyNotice = "Every tool call the agent asks to run is rejected unless the owner allows it in Buzz, the seat's local permission_policy allows it once when no owner can be asked or the dialog expires, or the agent's own arguments grant autonomy, for example Grok's --always-approve."
 
 // ActionRequiredError is a refusal the operator must resolve before the
 // host can run: a second host for the handle, an agent that needs a login,
@@ -436,8 +436,9 @@ func authRequired(err error) bool {
 
 // permissionRequest is the part of session/request_permission the host reads.
 type permissionRequest struct {
-	ToolCall json.RawMessage `json:"toolCall"`
-	Options  []struct {
+	SessionID string          `json:"sessionId"`
+	ToolCall  json.RawMessage `json:"toolCall"`
+	Options   []struct {
 		OptionID string `json:"optionId"`
 		Name     string `json:"name"`
 		Kind     string `json:"kind"`
@@ -449,9 +450,10 @@ type permissionRequest struct {
 // returns gives the answer. Only session/request_permission is served, and
 // the host advertises no fs or terminal methods, so every other method is not
 // found. A permission dialog is offered to the owner on the remote face with
-// every option the agent gave; the owner's first answer selects that option.
-// Without an answer (no remote binding, expiry) the host's policy refuses:
-// the first reject_once option, else the first reject_always, else cancelled.
+// every option the agent gave; the owner's first recorded answer selects that
+// option. Only no remote binding or expiry applies local allow_once. Every
+// other failure refuses: the first reject_once option, else reject_always,
+// else cancelled. Cancellation always stays cancellation.
 func (h *Host) onRequest(method string, params json.RawMessage) func() (any, *rpcError) {
 	if method != "session/request_permission" {
 		return func() (any, *rpcError) {
@@ -480,21 +482,21 @@ func (h *Host) onRequest(method string, params json.RawMessage) func() (any, *rp
 		return map[string]any{"outcome": map[string]string{"outcome": "selected", "optionId": req.Options[i].OptionID}}
 	}
 	return func() (any, *rpcError) {
-		chosen, ok, gone := h.askOwner(turn, req)
-		if gone {
+		chosen, result := h.askOwner(turn, req)
+		if result == ownerCancelled {
 			return cancelled, nil
 		}
-		if !ok && h.permissionPolicy() == permissionPolicyAllowOnce {
+		if (result == ownerNobodyToAsk || result == ownerExpired) && h.permissionPolicy() == permissionPolicyAllowOnce {
 			if allowIdx := first("allow_once"); allowIdx >= 0 {
-				_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: %s auto-approved tool call %s under local permission_policy=%s (option %s)\n",
-					h.cfg.Me, permissionToolCallSummary(req.ToolCall), permissionPolicyAllowOnce, req.Options[allowIdx].OptionID)
+				_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: %s auto-approved session %q tool call %s under local permission_policy=%s (option %q)\n",
+					h.cfg.Me, req.SessionID, permissionToolCallSummary(req.ToolCall), permissionPolicyAllowOnce, req.Options[allowIdx].OptionID)
 				return selected(allowIdx), nil
 			}
 		}
-		if !ok {
+		if result != ownerAnswered {
 			chosen = policy
 		}
-		if chosen >= 0 && ok && !strings.HasPrefix(req.Options[chosen].Kind, "reject") {
+		if chosen >= 0 && result == ownerAnswered && !strings.HasPrefix(req.Options[chosen].Kind, "reject") {
 			return selected(chosen), nil
 		}
 		if turn != nil {
@@ -1062,8 +1064,12 @@ func (h *Host) permissionPolicy() string {
 
 func (h *Host) setPermissionPolicy(policy string) {
 	h.mu.Lock()
+	previous := h.permPolicy
 	h.permPolicy = policy
 	h.mu.Unlock()
+	if policy == permissionPolicyAllowOnce && previous != permissionPolicyAllowOnce && h.notice == AgyAutonomyNotice {
+		_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: %s permission_policy=%q is ignored by agy-stream; agy's own arguments and settings control tool approval\n", h.cfg.Me, policy)
+	}
 }
 
 func permissionToolCallSummary(raw json.RawMessage) string {
@@ -1076,11 +1082,11 @@ func permissionToolCallSummary(raw json.RawMessage) string {
 	}
 	switch {
 	case tc.ID != "" && tc.Title != "":
-		return fmt.Sprintf("%s (%q)", tc.ID, tc.Title)
+		return fmt.Sprintf("%q (%q)", tc.ID, tc.Title)
 	case tc.Title != "":
 		return fmt.Sprintf("%q", tc.Title)
 	case tc.ID != "":
-		return tc.ID
+		return fmt.Sprintf("%q", tc.ID)
 	default:
 		return "unknown"
 	}
@@ -1112,29 +1118,31 @@ func (h *Host) reloadSettings(root *fsq.DeliveryRoot) {
 		_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: settings.json refused (%v); turn_timeout stays %s, permission_policy reset to %s\n", err, h.timeout, permissionPolicyDeny)
 		return
 	}
+	policy := permissionPolicyDeny
 	switch settings.PermissionPolicy {
 	case "", permissionPolicyDeny:
-		h.setPermissionPolicy(permissionPolicyDeny)
 	case permissionPolicyAllowOnce:
-		h.setPermissionPolicy(permissionPolicyAllowOnce)
+		policy = permissionPolicyAllowOnce
 	default:
 		h.setPermissionPolicy(permissionPolicyDeny)
 		_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: settings.json permission_policy %q refused (want %q or %q); reset to %s\n",
 			settings.PermissionPolicy, permissionPolicyDeny, permissionPolicyAllowOnce, permissionPolicyDeny)
-	}
-	if strings.TrimSpace(settings.TurnTimeout) == "" {
-		h.timeout = defaultTurnTimeout
 		return
 	}
-	d, err := time.ParseDuration(settings.TurnTimeout)
-	if err == nil && d <= 0 {
-		err = errors.New("turn_timeout must be positive")
+	timeout := defaultTurnTimeout
+	if strings.TrimSpace(settings.TurnTimeout) != "" {
+		timeout, err = time.ParseDuration(settings.TurnTimeout)
+		if err == nil && timeout <= 0 {
+			err = errors.New("turn_timeout must be positive")
+		}
+		if err != nil {
+			h.setPermissionPolicy(permissionPolicyDeny)
+			_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: settings.json refused (%v); turn_timeout stays %s, permission_policy reset to %s\n", err, h.timeout, permissionPolicyDeny)
+			return
+		}
 	}
-	if err != nil {
-		_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: settings.json refused (%v); turn_timeout stays %s\n", err, h.timeout)
-		return
-	}
-	h.timeout = d
+	h.timeout = timeout
+	h.setPermissionPolicy(policy)
 }
 
 func (h *Host) setPresence(root *fsq.DeliveryRoot, status string) {

@@ -49,7 +49,7 @@ const (
 	minRequestRevision = 3
 	livenessInterval   = 2 * time.Second
 	// approvalTTL is how long a permission dialog waits for the owner before
-	// the host's policy (reject) answers it.
+	// the local permission policy answers it.
 	approvalTTL  = 5 * time.Minute
 	answerPoll   = 250 * time.Millisecond
 	maxEventText = 256 * 1024
@@ -502,21 +502,97 @@ func requestOutcome(res turnResult, exitStatus func() string) (bridgeEvent, erro
 	}
 }
 
+// ownerAnswerResult distinguishes the outcomes that may apply the local
+// allow_once policy from every owner answer or failure that must not.
+type ownerAnswerResult uint8
+
+const (
+	ownerAnswered ownerAnswerResult = iota
+	ownerNobodyToAsk
+	ownerExpired
+	ownerRefused
+	ownerCancelled
+)
+
+// readOwnerAnswer applies a waiting answer. open=true means the dialog is
+// still open and the caller may keep waiting or expire it. Every other outcome
+// is final. A failed lookup closes the question as terminal when possible.
+func readOwnerAnswer(dir, id string, options []dialog.Option, resolve func(string, string, string) bool) (chosen int, result ownerAnswerResult, open bool) {
+	phase, _, ans, _, err := dialog.Lookup(dir, id)
+	if err != nil {
+		resolve(dialog.OutcomeTerminal, "", dialog.ByTerminal)
+		return 0, ownerRefused, false
+	}
+	if phase == dialog.PhaseResolved {
+		// A resolution written elsewhere is not this host's recording of an
+		// applicable answer; never turn another writer's denial into approval.
+		return 0, ownerRefused, false
+	}
+	if phase != dialog.PhaseAnswered {
+		return 0, ownerRefused, true
+	}
+	if ans.Option < 1 || ans.Option > len(options) {
+		resolve(dialog.OutcomeDenied, "", answerBy(ans))
+		return 0, ownerRefused, false
+	}
+	picked := options[ans.Option-1]
+	outcome := dialog.OutcomeAllowed
+	if picked.Deny {
+		outcome = dialog.OutcomeDenied
+	}
+	if !resolve(outcome, picked.Label, answerBy(ans)) {
+		return 0, ownerRefused, false
+	}
+	return ans.Option - 1, ownerAnswered, false
+}
+
+// finishOwnerDialog runs the timer step. A waiting answer gets the same chance
+// as at a poll. After this host wins the expiry record, one more lookup ensures
+// an answer written before that record can never become allow_once.
+func finishOwnerDialog(dir, id string, options []dialog.Option, resolve func(string, string, string) bool) (int, ownerAnswerResult) {
+	chosen, result, open := readOwnerAnswer(dir, id, options, resolve)
+	if !open {
+		return chosen, result
+	}
+	if !resolve(dialog.OutcomeExpired, "", dialog.ByTimeout) {
+		return 0, ownerRefused
+	}
+	phase, _, ans, _, err := dialog.Lookup(dir, id)
+	if err != nil {
+		resolve(dialog.OutcomeTerminal, "", dialog.ByTerminal)
+		return 0, ownerRefused
+	}
+	if ans != nil || phase == dialog.PhaseAnswered {
+		return 0, ownerRefused
+	}
+	if phase == dialog.PhaseResolved {
+		return 0, ownerExpired
+	}
+	resolve(dialog.OutcomeTerminal, "", dialog.ByTerminal)
+	return 0, ownerRefused
+}
+
 // askOwner opens the agent's permission dialog on the remote face, offering
-// every option the agent gave, and waits for the first answer: the owner's
-// from Buzz, or the host's own policy at expiry. It returns the chosen option
-// index, ok=false when no answer applies (no binding serves this host, the
-// dialog cannot be opened, or it expires), so the caller applies its policy,
-// and cancelled=true when the turn is cancelled or ends meanwhile.
-func (h *Host) askOwner(turn *turnCollect, req permissionRequest) (chosen int, ok, cancelled bool) {
+// every option the agent gave, and waits for the first answer. Only a missing
+// binding or an expired dialog permits the caller's allow_once policy. An
+// answer that cannot be applied or recorded, an unreadable dialog or binding,
+// and an open failure refuse; turn cancellation stays cancellation.
+func (h *Host) askOwner(turn *turnCollect, req permissionRequest) (chosen int, result ownerAnswerResult) {
 	sessionID := h.session()
-	name, err := dialog.FindBinding(h.cfg.Root, h.cfg.Me, sessionID)
-	if err != nil || name == "" {
-		return 0, false, false
+	name, unreadable, err := dialog.FindBindingWithUnreadable(h.cfg.Root, h.cfg.Me, sessionID)
+	if err != nil {
+		return 0, ownerRefused
+	}
+	if name == "" && len(unreadable) != 0 {
+		_, _ = fmt.Fprintf(h.cfg.Log, "amq-acp host: %s cannot read binding files %q; refusing local permission policy fallback\n", h.cfg.Me, unreadable)
+		return 0, ownerRefused
+	}
+	if name == "" {
+		return 0, ownerNobodyToAsk
 	}
 	dir, err := dialog.DirFor(name)
 	if err != nil {
-		return 0, false, false
+		return 0, ownerRefused
 	}
 	options := make([]dialog.Option, len(req.Options))
 	for i, option := range req.Options {
@@ -550,7 +626,7 @@ func (h *Host) askOwner(turn *turnCollect, req permissionRequest) (chosen int, o
 		PID:      os.Getpid(),
 	}
 	if dialog.Open(dir, r) != nil {
-		return 0, false, false
+		return 0, ownerRefused
 	}
 	resolve := func(outcome, label, by string) bool {
 		won, err := dialog.Resolve(dir, dialog.Resolved{ID: r.ID, Outcome: outcome, Label: label, By: by, At: time.Now().UTC()})
@@ -568,34 +644,18 @@ func (h *Host) askOwner(turn *turnCollect, req permissionRequest) (chosen int, o
 		select {
 		case <-cancelCh:
 			resolve(dialog.OutcomeTerminal, "", dialog.ByTerminal)
-			return 0, false, true
+			return 0, ownerCancelled
 		case <-doneCh:
 			resolve(dialog.OutcomeTerminal, "", dialog.ByTerminal)
-			return 0, false, true
+			return 0, ownerCancelled
 		case <-timer.C:
-			resolve(dialog.OutcomeExpired, "", dialog.ByTimeout)
-			return 0, false, false
+			return finishOwnerDialog(dir, r.ID, options, resolve)
 		case <-poll.C:
-			// Only an answered dialog acts here; one resolved elsewhere
-			// waits for the timer like an open one.
-			phase, _, ans, _, err := dialog.Lookup(dir, r.ID)
-			if err != nil || phase != dialog.PhaseAnswered {
+			chosen, result, open := readOwnerAnswer(dir, r.ID, options, resolve)
+			if open {
 				continue
 			}
-			if ans.Option < 1 || ans.Option > len(options) {
-				// An answer the host cannot apply leaves the policy to decide.
-				resolve(dialog.OutcomeExpired, "", dialog.ByTimeout)
-				return 0, false, false
-			}
-			picked := options[ans.Option-1]
-			outcome := dialog.OutcomeAllowed
-			if picked.Deny {
-				outcome = dialog.OutcomeDenied
-			}
-			if !resolve(outcome, picked.Label, answerBy(ans)) {
-				return 0, false, false
-			}
-			return ans.Option - 1, true, false
+			return chosen, result
 		}
 	}
 }

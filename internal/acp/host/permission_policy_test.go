@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 func writeSeatSettings(t *testing.T, root, handle, content string) {
@@ -83,8 +87,8 @@ func TestLocalPermissionPolicyAllowOnceAuditsAndNeverWidensToAlways(t *testing.T
 		t.Fatalf("default refused = %d; want 1", turn.refused)
 	}
 
-	// Operator-owned settings.json with permission_policy=allow_once selects
-	// allow_once (never allow_always) and logs an audit line.
+	// Local settings.json with permission_policy=allow_once selects allow_once
+	// (never allow_always) and logs an audit line.
 	writeSeatSettings(t, root, "grok", `{"permission_policy":"allow_once"}`)
 	reloadSeatSettings(t, h, root)
 	if h.timeout != defaultTurnTimeout {
@@ -100,7 +104,7 @@ func TestLocalPermissionPolicyAllowOnceAuditsAndNeverWidensToAlways(t *testing.T
 	if turn.refused != 1 {
 		t.Fatalf("refused incremented on allow_once approval: %d", turn.refused)
 	}
-	if !strings.Contains(logBuf.String(), `auto-approved tool call tc-1 ("run tests") under local permission_policy=allow_once (option once)`) {
+	if !strings.Contains(logBuf.String(), `auto-approved session "s1" tool call "tc-1" ("run tests") under local permission_policy=allow_once (option "once")`) {
 		t.Fatalf("missing audit log line; got:\n%s", logBuf.String())
 	}
 
@@ -119,6 +123,8 @@ func TestLocalPermissionPolicyAllowOnceAuditsAndNeverWidensToAlways(t *testing.T
 	}
 }
 
+// Review of #3108: every settings error, including an invalid turn_timeout,
+// must retain the last good timeout but reset an active allow_once to deny.
 func TestLocalPermissionPolicyInvalidSettingsFailsClosedToDeny(t *testing.T) {
 	root := newRoot(t)
 	h, err := Open(Config{Root: root, Me: "grok", Cwd: root, Version: "test", Agent: "opencode"})
@@ -127,50 +133,201 @@ func TestLocalPermissionPolicyInvalidSettingsFailsClosedToDeny(t *testing.T) {
 	}
 	t.Cleanup(func() { h.Close() })
 
-	// Enable allow_once first.
-	writeSeatSettings(t, root, "grok", `{"permission_policy":"allow_once"}`)
-	reloadSeatSettings(t, h, root)
-	if got := h.permissionPolicy(); got != permissionPolicyAllowOnce {
-		t.Fatalf("policy = %q; want %q", got, permissionPolicyAllowOnce)
-	}
-
-	// Corrupt JSON must reset permission_policy fail-closed to deny.
-	writeSeatSettings(t, root, "grok", `{not-json`)
-	reloadSeatSettings(t, h, root)
-	if got := h.permissionPolicy(); got != permissionPolicyDeny {
-		t.Fatalf("corrupted settings retained policy %q; want %q", got, permissionPolicyDeny)
-	}
-
-	// Re-enable, then set an unsupported policy value ("allow_always"): must reset to deny.
-	writeSeatSettings(t, root, "grok", `{"permission_policy":"allow_once"}`)
-	reloadSeatSettings(t, h, root)
-	writeSeatSettings(t, root, "grok", `{"permission_policy":"allow_always"}`)
-	reloadSeatSettings(t, h, root)
-	if got := h.permissionPolicy(); got != permissionPolicyDeny {
-		t.Fatalf("invalid policy value retained %q; want %q", got, permissionPolicyDeny)
+	const lastGood = `{"turn_timeout":"23m","permission_policy":"allow_once"}`
+	for _, test := range []struct {
+		name     string
+		settings string
+	}{
+		{name: "corrupt JSON", settings: `{not-json`},
+		{name: "unknown policy", settings: `{"permission_policy":"allow_always"}`},
+		{name: "invalid timeout", settings: `{"turn_timeout":"not-a-duration","permission_policy":"allow_once"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			writeSeatSettings(t, root, "grok", lastGood)
+			reloadSeatSettings(t, h, root)
+			if got := h.permissionPolicy(); got != permissionPolicyAllowOnce {
+				t.Fatalf("policy = %q; want %q", got, permissionPolicyAllowOnce)
+			}
+			writeSeatSettings(t, root, "grok", test.settings)
+			reloadSeatSettings(t, h, root)
+			if got := h.permissionPolicy(); got != permissionPolicyDeny {
+				t.Fatalf("invalid settings retained policy %q; want %q", got, permissionPolicyDeny)
+			}
+			if h.timeout != 23*time.Minute {
+				t.Fatalf("invalid settings changed timeout to %s; want last good 23m", h.timeout)
+			}
+		})
 	}
 }
 
+// Review of #3108: unreadable bindings, unrecordable answers, and unknown
+// options became allow_once; only no binding or a recorded expiry may apply it.
 func TestInteractiveBuzzDenialOverridesLocalAllowOncePolicy(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		option           int
+		unrecorded       bool
+		corruptBinding   bool
+		unrelatedCorrupt bool
+	}{
+		{name: "explicit denial", option: 2},
+		{name: "denial cannot be recorded", option: 2, unrecorded: true},
+		{name: "unknown option", option: 9},
+		{name: "unreadable binding", corruptBinding: true},
+		{name: "unrelated unreadable binding", option: 2, unrelatedCorrupt: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.unrecorded && runtime.GOOS == "windows" {
+				t.Skip("directory mode bits do not reliably deny creation on Windows")
+			}
+			if test.unrecorded && os.Geteuid() == 0 {
+				t.Skip("root ignores filesystem permission denials")
+			}
+			root := newRoot(t)
+			dir := bindRemote(t, root)
+			writeSeatSettings(t, root, "grok", `{"permission_policy":"allow_once"}`)
+			var logBuf bytes.Buffer
+			h, err := Open(Config{Root: root, Me: "grok", Cwd: root, Version: "test", Agent: "opencode", Log: &logBuf})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { h.Close() })
+			reloadSeatSettings(t, h, root)
+			h.setSession("s1")
+
+			if test.corruptBinding || test.unrelatedCorrupt {
+				_, bindingsDir, err := binding.WatchPaths()
+				if err != nil {
+					t.Fatal(err)
+				}
+				name := "grok.json"
+				if test.unrelatedCorrupt {
+					name = "other.json"
+				}
+				if err := os.WriteFile(filepath.Join(bindingsDir, name), []byte(`{not-json`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			params := json.RawMessage(`{"sessionId":"s1","toolCall":{"toolCallId":"tc-3","title":"rm"},"options":[{"optionId":"once","name":"Once","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}`)
+			answer := h.onRequest("session/request_permission", params)
+			if test.corruptBinding {
+				got, _ := answer()
+				if _, opt := extractSelectedOption(t, got); opt != "reject" {
+					t.Fatalf("unreadable binding became local allow_once option %q; want reject", opt)
+				}
+				if !strings.Contains(logBuf.String(), "grok.json") {
+					t.Fatalf("refusal does not name the unreadable binding; log:\n%s", logBuf.String())
+				}
+				return
+			}
+			done := make(chan any, 1)
+			go func() { got, _ := answer(); done <- got }()
+
+			req := waitDialog(t, dir)
+			if test.unrecorded {
+				// Reading an absent resolution still works; creating one does not.
+				resolved := filepath.Join(dir, "resolved")
+				if err := os.Chmod(resolved, 0o500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(resolved, 0o700) })
+			}
+			answerDialog(t, dir, req, test.option)
+			if _, opt := extractSelectedOption(t, <-done); opt != "reject" {
+				t.Fatalf("owner answer became local allow_once option %q; want reject", opt)
+			}
+		})
+	}
+}
+
+// Review of #3108: a denial written at timer fire must beat allow_once,
+// whether it was already waiting or arrived before the expiry record.
+func TestOwnerDialogExpiryPreservesDenial(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		beforeTimer    bool
+		duringExpiry   bool
+		wantResult     ownerAnswerResult
+		wantOutcome    string
+		wantOptionZero int
+	}{
+		{name: "waiting before timer", beforeTimer: true, wantResult: ownerAnswered, wantOutcome: dialog.OutcomeDenied, wantOptionZero: 1},
+		{name: "written before expiry record", duringExpiry: true, wantResult: ownerRefused, wantOutcome: dialog.OutcomeExpired},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := newRoot(t)
+			dir := bindRemote(t, root)
+			options := []dialog.Option{
+				{N: 1, Label: "Once", Value: "once", Scope: dialog.ScopeOnce},
+				{N: 2, Label: "Reject", Value: "reject", Deny: true, Scope: dialog.ScopeOnce},
+			}
+			req := dialog.Request{ID: dialog.NewID(), Harness: "acp", Kind: dialog.HistoryKindPermission, Options: options, OpenedAt: time.Now().UTC()}
+			if err := dialog.Open(dir, req); err != nil {
+				t.Fatal(err)
+			}
+			if test.beforeTimer {
+				answerDialog(t, dir, req, 2)
+			}
+			resolve := func(outcome, label, by string) bool {
+				if test.duringExpiry && outcome == dialog.OutcomeExpired {
+					answerDialog(t, dir, req, 2)
+				}
+				won, err := dialog.Resolve(dir, dialog.Resolved{ID: req.ID, Outcome: outcome, Label: label, By: by, At: time.Now().UTC()})
+				return won && err == nil
+			}
+			chosen, result := finishOwnerDialog(dir, req.ID, options, resolve)
+			if result != test.wantResult || chosen != test.wantOptionZero {
+				t.Fatalf("finishOwnerDialog = (%d, %v); want (%d, %v)", chosen, result, test.wantOptionZero, test.wantResult)
+			}
+			resolved, ok, err := dialog.ReadResolved(dir, req.ID)
+			if err != nil || !ok || resolved.Outcome != test.wantOutcome {
+				t.Fatalf("resolution = %+v, %v, %v; want outcome %q", resolved, ok, err, test.wantOutcome)
+			}
+		})
+	}
+}
+
+// Review of #3108: agy-stream read but silently ignored allow_once.
+func TestAgyStreamLogsPermissionPolicyIgnoredOnce(t *testing.T) {
 	root := newRoot(t)
-	dir := bindRemote(t, root)
-	writeSeatSettings(t, root, "grok", `{"permission_policy":"allow_once"}`)
-	h, err := Open(Config{Root: root, Me: "grok", Cwd: root, Version: "test", Agent: "opencode"})
+	var logBuf bytes.Buffer
+	h, err := Open(Config{Root: root, Me: "grok", Cwd: root, Version: "test", Agent: "agy", Log: &logBuf})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { h.Close() })
+	h.notice = AgyAutonomyNotice
+	writeSeatSettings(t, root, "grok", `{"permission_policy":"allow_once"}`)
 	reloadSeatSettings(t, h, root)
-	h.setSession("s1")
+	reloadSeatSettings(t, h, root)
+	const notice = `permission_policy="allow_once" is ignored by agy-stream`
+	if got := strings.Count(logBuf.String(), notice); got != 1 {
+		t.Fatalf("agy-stream policy notice count = %d; want 1; log:\n%s", got, logBuf.String())
+	}
+}
 
-	params := json.RawMessage(`{"sessionId":"s1","toolCall":{"toolCallId":"tc-3","title":"rm"},"options":[{"optionId":"once","name":"Once","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}`)
-	answer := h.onRequest("session/request_permission", params)
-	done := make(chan any, 1)
-	go func() { got, _ := answer(); done <- got }()
-
-	req := waitDialog(t, dir)
-	answerDialog(t, dir, req, 2) // owner explicitly denies
-	if _, opt := extractSelectedOption(t, <-done); opt != "reject" {
-		t.Fatalf("owner Buzz denial was overridden by local allow_once: got %q", opt)
+// Review of #3108: raw agent identifiers could split the audit log line.
+func TestPermissionPolicyAuditQuotesAgentIdentifiers(t *testing.T) {
+	root := newRoot(t)
+	var logBuf bytes.Buffer
+	h, err := Open(Config{Root: root, Me: "grok", Cwd: root, Version: "test", Agent: "opencode", Log: &logBuf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.Close() })
+	h.setSession("s1\nforged")
+	writeSeatSettings(t, root, "grok", `{"permission_policy":"allow_once"}`)
+	reloadSeatSettings(t, h, root)
+	params := json.RawMessage(`{"sessionId":"s1\nforged","toolCall":{"toolCallId":"tc\nforged","title":"rm"},"options":[{"optionId":"once\nforged","name":"Once","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}`)
+	got, rpcErr := h.onRequest("session/request_permission", params)()
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	if outcome, _ := extractSelectedOption(t, got); outcome != "selected" {
+		t.Fatalf("outcome = %q; want selected", outcome)
+	}
+	log := logBuf.String()
+	if !strings.Contains(log, `session "s1\nforged" tool call "tc\nforged" ("rm")`) || !strings.Contains(log, `(option "once\nforged")`) || strings.Contains(log, "tc\nforged") {
+		t.Fatalf("audit line does not quote agent identifiers:\n%s", log)
 	}
 }
