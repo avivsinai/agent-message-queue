@@ -8,10 +8,10 @@ import (
 	"time"
 )
 
-const (
-	tmuxProbeTimeout = 500 * time.Millisecond
-	tmuxWaitDelay    = 100 * time.Millisecond
-)
+// tmuxProbeTimeout bounds each tmux query; tests that wait for an answer raise it.
+var tmuxProbeTimeout = 500 * time.Millisecond
+
+const tmuxWaitDelay = 100 * time.Millisecond
 
 // runTmuxCommand runs one tmux command for the wake or doctor on the server
 // named by $TMUX. The caller bounds it with ctx.

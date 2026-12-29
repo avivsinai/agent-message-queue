@@ -24,6 +24,7 @@ import (
 // type of a client that holds the pane and an empty line for any other.
 func installFakeTmux(t *testing.T) string {
 	t.Helper()
+	setTmuxProbeTimeout(t, 5*time.Second)
 	dir := t.TempDir()
 	log := filepath.Join(dir, "commands")
 	script := `#!/bin/sh
@@ -68,6 +69,15 @@ esac
 	t.Setenv("TMUX_PANE", "%42")
 	t.Setenv("FAKE_TMUX_LOG", log)
 	return log
+}
+
+// setTmuxProbeTimeout sets the limit of each tmux query for one test. Tests
+// that wait for tmux's answer use 5 s, so a loaded machine cannot fail them.
+func setTmuxProbeTimeout(t *testing.T, limit time.Duration) {
+	t.Helper()
+	old := tmuxProbeTimeout
+	tmuxProbeTimeout = limit
+	t.Cleanup(func() { tmuxProbeTimeout = old })
 }
 
 func readFakeTmuxLog(t *testing.T, log string) []string {
@@ -156,7 +166,9 @@ func TestWakeAttentionInTmuxAsksTheAttachedTerminal(t *testing.T) {
 // The terminal query runs in the wake loop, so a hung tmux must not hold the
 // notice.
 func TestWakeAttentionBoundsHungTmux(t *testing.T) {
+	production := tmuxProbeTimeout
 	log := installFakeTmux(t)
+	setTmuxProbeTimeout(t, production)
 	t.Setenv("FAKE_TMUX_CLIENTS", "1 iTerm2 3.7.11")
 	t.Setenv("FAKE_TMUX_HANG", "1")
 	started := time.Now()
@@ -183,6 +195,7 @@ func TestWakeAttentionInRealTmuxFindsTheTerminalOfAGroupedSession(t *testing.T) 
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not installed")
 	}
+	setTmuxProbeTimeout(t, 5*time.Second)
 	socket := fmt.Sprintf("amq-osc9-%d-%d", os.Getpid(), time.Now().UnixNano())
 	tmux := func(args ...string) string {
 		t.Helper()
