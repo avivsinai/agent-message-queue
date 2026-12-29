@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/wip"
 )
 
 // metricsSchema names the JSON contract of a metrics export document.
@@ -82,6 +84,36 @@ type metricsActiveWork struct {
 	NotCounted      map[string]int `json:"not_counted"`
 }
 
+// metricsWIPSignal captures one dynamic WIP signal reading without task IDs.
+type metricsWIPSignal struct {
+	Signal          string   `json:"signal"`
+	Pressure        float64  `json:"pressure"`
+	Bottleneck      bool     `json:"bottleneck"`
+	WaitSeconds     *float64 `json:"wait_seconds,omitempty"`
+	BaselineSeconds *float64 `json:"baseline_seconds,omitempty"`
+}
+
+// metricsWIPSeat captures one seat's learned dynamic WIP target and signals.
+type metricsWIPSeat struct {
+	Seat       string             `json:"seat"`
+	Target     int                `json:"target"`
+	Pressure   float64            `json:"pressure"`
+	Bottleneck string             `json:"bottleneck,omitempty"`
+	Signals    []metricsWIPSignal `json:"signals,omitempty"`
+}
+
+// metricsWIP mirrors the published wip.Decision without task identifiers.
+type metricsWIP struct {
+	Profile    string             `json:"profile"`
+	Alpha      float64            `json:"alpha"`
+	Target     int                `json:"target"`
+	Pressure   float64            `json:"pressure"`
+	Bottleneck string             `json:"bottleneck,omitempty"`
+	IdleSlots  int                `json:"idle_slots"`
+	Signals    []metricsWIPSignal `json:"signals,omitempty"`
+	Seats      []metricsWIPSeat   `json:"seats,omitempty"`
+}
+
 // metricsBoardHealth is the published snapshot's own health. A nil owner wait
 // means the amq-history source did not measure it; the metric is then omitted,
 // never faked as zero.
@@ -92,6 +124,7 @@ type metricsBoardHealth struct {
 	OwnerWaiting        *int              `json:"owner_waiting,omitempty"`
 	OwnerOldestWaitSecs *float64          `json:"owner_oldest_wait_seconds,omitempty"`
 	ActiveWork          metricsActiveWork `json:"active_work"`
+	WIP                 *metricsWIP       `json:"wip,omitempty"`
 }
 
 // metricsSeat is one seat's request history. Nil medians mean no reply or
@@ -250,6 +283,7 @@ func buildMetricsReport(state board.Snapshot, cfg board.Config, fresh board.Fres
 			NotCountedTotal: model.ActiveWork.NotCountedTotal,
 			NotCounted:      notCounted,
 		},
+		WIP: metricsWIPFromDecision(model.WIP),
 	}
 	if problems, e := board.Check(model, cfg, now); e == nil {
 		n := len(problems)
@@ -327,6 +361,62 @@ func buildMetricsReport(state board.Snapshot, cfg board.Config, fresh board.Fres
 		report.Models, report.Omitted = []metricsModel{}, append(report.Omitted, "models")
 	}
 	return report, nil
+}
+
+func metricsWIPFromDecision(dec *wip.Decision) *metricsWIP {
+	if dec == nil || dec.At.IsZero() {
+		return nil
+	}
+	out := &metricsWIP{
+		Profile:    string(dec.Profile.Normalized()),
+		Alpha:      dec.Alpha,
+		Target:     dec.Board.Target,
+		Pressure:   dec.Board.X,
+		Bottleneck: string(dec.Board.Bottleneck.Signal),
+		IdleSlots:  dec.IdleSlots,
+		Signals:    metricsWIPSignals(dec.Board),
+	}
+	seatNames := make([]string, 0, len(dec.Seats))
+	for name := range dec.Seats {
+		seatNames = append(seatNames, name)
+	}
+	sort.Strings(seatNames)
+	for _, name := range seatNames {
+		if !board.SafePublicSeat("", name) {
+			continue
+		}
+		sc := dec.Seats[name]
+		out.Seats = append(out.Seats, metricsWIPSeat{
+			Seat:       name,
+			Target:     sc.Target,
+			Pressure:   sc.X,
+			Bottleneck: string(sc.Bottleneck.Signal),
+			Signals:    metricsWIPSignals(sc),
+		})
+	}
+	return out
+}
+
+func metricsWIPSignals(sc wip.Scope) []metricsWIPSignal {
+	var out []metricsWIPSignal
+	for _, sig := range sc.Signals {
+		if !sig.Active {
+			continue
+		}
+		row := metricsWIPSignal{
+			Signal:     string(sig.Signal),
+			Pressure:   sig.Pressure,
+			Bottleneck: sc.Bottleneck.Signal == sig.Signal && sig.Signal != wip.SignalNone,
+		}
+		if sig.Observed > 0 || sig.Baseline > 0 {
+			obsSec := sig.Observed.Seconds()
+			baseSec := sig.Baseline.Seconds()
+			row.WaitSeconds = &obsSec
+			row.BaselineSeconds = &baseSec
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 func metricsReviewsFromReport(reviews board.RetroReviewReport) *metricsReviews {
@@ -408,6 +498,49 @@ func renderPrometheusMetrics(report metricsReport) string {
 	for _, reason := range boardcontract.ActiveWorkReasons {
 		labels := append(append([]promLabel{}, boardLabels...), promLabel{Name: "reason", Value: string(reason)})
 		wipNotCounted.add(labels, float64(report.Board.ActiveWork.NotCounted[string(reason)]))
+	}
+	wipTarget := newPromFamily("amq_board_wip_target", "Learned dynamic WIP target for the board or seat scope.")
+	wipPressure := newPromFamily("amq_board_wip_pressure", "Normalized dynamic WIP pressure in [-1, 1] per scope and signal.")
+	wipBottleneck := newPromFamily("amq_board_wip_bottleneck", "1 when signal is the active bottleneck for its scope, 0 otherwise.")
+	wipIdleSlots := newPromFamily("amq_board_wip_idle_slots", "Open dynamic WIP slots while the ready queue is empty.")
+	wipWaitSeconds := newPromFamily("amq_board_wip_wait_seconds", "Observed Kaplan-Meier median queue wait in seconds per wait signal.")
+	wipBaselineSeconds := newPromFamily("amq_board_wip_baseline_seconds", "Learned rolling block-min baseline wait in seconds per wait signal.")
+	if w := report.Board.WIP; w != nil {
+		boardScopeLabels := append(append([]promLabel{}, boardLabels...), promLabel{Name: "scope", Value: "board"})
+		wipTarget.add(boardScopeLabels, float64(w.Target))
+		wipIdleSlots.add(boardLabels, float64(w.IdleSlots))
+		for _, sig := range w.Signals {
+			sigLabels := append(append([]promLabel{}, boardScopeLabels...), promLabel{Name: "signal", Value: sig.Signal})
+			wipPressure.add(sigLabels, sig.Pressure)
+			if sig.Bottleneck {
+				wipBottleneck.add(sigLabels, 1)
+			} else {
+				wipBottleneck.add(sigLabels, 0)
+			}
+			waitLabels := append(append([]promLabel{}, boardLabels...), promLabel{Name: "signal", Value: sig.Signal})
+			if sig.WaitSeconds != nil {
+				wipWaitSeconds.add(waitLabels, *sig.WaitSeconds)
+			}
+			if sig.BaselineSeconds != nil {
+				wipBaselineSeconds.add(waitLabels, *sig.BaselineSeconds)
+			}
+		}
+		for _, seat := range w.Seats {
+			scopeLabels := append(append([]promLabel{}, boardLabels...),
+				promLabel{Name: "scope", Value: "seat"},
+				promLabel{Name: "seat", Value: seat.Seat},
+			)
+			wipTarget.add(scopeLabels, float64(seat.Target))
+			for _, sig := range seat.Signals {
+				sigLabels := append(append([]promLabel{}, scopeLabels...), promLabel{Name: "signal", Value: sig.Signal})
+				wipPressure.add(sigLabels, sig.Pressure)
+				if sig.Bottleneck {
+					wipBottleneck.add(sigLabels, 1)
+				} else {
+					wipBottleneck.add(sigLabels, 0)
+				}
+			}
+		}
 	}
 	windowLabels := append(boardLabels, promLabel{"window", report.Window.Duration})
 	seatLabels := func(session, seat string) []promLabel {

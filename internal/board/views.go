@@ -91,6 +91,9 @@ var boardViews = viewRegistry{
 		text: func(b *strings.Builder, m Model) { writeFloor(b, m, m.GeneratedAt, false) },
 		fields: func(m Model) map[string]any {
 			out := map[string]any{"stations": m.Stations, "dormant_mailboxes": m.Dormant}
+			if m.WIP != nil {
+				out["wip"] = m.WIP
+			}
 			if len(m.RemovableWorktrees) > 0 {
 				out["removable_worktrees"] = m.RemovableWorktrees
 			}
@@ -488,6 +491,9 @@ func flowViewFields(m Model) map[string]any {
 		"flow":        m.Flow,
 		"active_work": m.ActiveWork,
 		"cards":       namedCards(m, ids),
+	}
+	if m.WIP != nil {
+		fields["wip"] = m.WIP
 	}
 	if len(m.Unreleased) > 0 {
 		fields["unreleased"] = m.Unreleased

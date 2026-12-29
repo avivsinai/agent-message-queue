@@ -15,17 +15,23 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/wip"
 )
 
 type Request struct {
 	Action, Item, Actor, To   string
 	Subject, Body             string
 	Reason, Disposition, Head string
+	ForceWIP                  string
 	PullLead                  string
 	Expect                    string
 	Reopen                    bool
 	PR                        int
 	Root                      thread.ScanRoot
+	WIPBaseRoot               string
+	WIPDecision               *wip.Decision
+	WIPMaxAge                 time.Duration
+	Now                       time.Time
 }
 
 type Message struct {
@@ -168,6 +174,7 @@ func originalBody(e *thread.Entry) (string, error) {
 type operation struct {
 	Request
 	Services
+	fs                  *fsq.DeliveryRoot
 	Result              *Result
 	h                   history
 	card                *Card
@@ -207,7 +214,7 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 		if err != nil {
 			return err
 		}
-		o := operation{Request: r, Services: svc, Result: &result, h: h}
+		o := operation{Request: r, Services: svc, fs: fs, Result: &result, h: h}
 		if svc.Tracker != nil {
 			o.card, err = svc.Tracker.Resolve(r.Item)
 			if err != nil {
@@ -308,6 +315,9 @@ func (o *operation) todo(predecessor string) error {
 		ctx[format.DispatchPredecessor] = predecessor
 		ctx[boardcontract.DispatchMoveReason] = o.Reason
 	}
+	if forceReason := strings.TrimSpace(o.ForceWIP); forceReason != "" {
+		ctx[boardcontract.DispatchForceWIPReason] = forceReason
+	}
 	o.Result.Assignee = o.To
 	return o.send("todo", Message{
 		Kind: format.KindTodo, To: o.To, Subject: o.Subject, Body: o.Body,
@@ -350,7 +360,19 @@ func (o *operation) assign() error {
 			o.Subject = o.card.Title
 		}
 	}
+	if err := o.enforceWIP(false); err != nil {
+		return err
+	}
 	return o.todo("")
+}
+
+func (o *operation) enforceWIP(isMove bool) error {
+	dec := o.WIPDecision
+	if dec == nil {
+		dec, _ = LoadWIPDecision(o.fs, o.WIPBaseRoot)
+	}
+	_, err := checkWIPAdmission(dec, o.To, isMove, o.ForceWIP, resolveWIPNow(o.Request), resolveWIPMaxAge(o.Request), nil)
+	return err
 }
 
 func (o *operation) move() error {
@@ -412,6 +434,9 @@ func (o *operation) move() error {
 		}
 	}
 	if next == nil {
+		if err := o.enforceWIP(true); err != nil {
+			return err
+		}
 		if o.Body == "" {
 			var err error
 			o.Body, err = originalBody(old.Opener)

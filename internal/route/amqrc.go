@@ -17,7 +17,8 @@ import (
 // Agent identity ('me') should be set per-terminal via AM_ME env var or --me flag.
 type Amqrc struct {
 	Dispatch *struct {
-		Lead string `json:"lead"`
+		Lead           string `json:"lead"`
+		Aggressiveness string `json:"aggressiveness,omitempty"`
 	} `json:"dispatch,omitempty"`
 	Root    string            `json:"root"`
 	Project string            `json:"project,omitempty"` // explicit project name (defaults to directory basename)
@@ -227,6 +228,27 @@ func (f AmqrcFile) DispatchLead() (string, error) {
 		return "", exitcode.ActionRequiredError("set dispatch.lead to a local lead handle in the project .amqrc")
 	}
 	return f.Config.Dispatch.Lead, nil
+}
+
+// DispatchAggressiveness returns the configured dynamic WIP aggressiveness
+// preset ("steady", "aggressive", or "max") and an optional non-fatal warning.
+// Missing or empty values default to "aggressive" with no warning; invalid
+// values warn and fall back to "aggressive" so messaging is never disrupted.
+func (f AmqrcFile) DispatchAggressiveness() (profile string, warning string) {
+	if f.Config.Dispatch == nil {
+		return "aggressive", ""
+	}
+	raw := strings.TrimSpace(f.Config.Dispatch.Aggressiveness)
+	switch strings.ToLower(raw) {
+	case "", "aggressive":
+		return "aggressive", ""
+	case "steady":
+		return "steady", ""
+	case "max":
+		return "max", ""
+	default:
+		return "aggressive", fmt.Sprintf("invalid dispatch.aggressiveness %q in %s (want steady, aggressive, or max); defaulting to aggressive", raw, f.Path)
+	}
 }
 
 // QueueRoot is the queue root that f selects, or "" when it selects none. A

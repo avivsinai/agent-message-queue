@@ -37,6 +37,7 @@ func dispatchNext(args []string, run func([]string) ([]byte, error)) error {
 		if err != nil && !errors.Is(err, errAmqrcNotFound) {
 			return err
 		}
+		warnDispatchAggressiveness(rc)
 		lead, err := rc.DispatchLead()
 		if err != nil {
 			return err
@@ -49,7 +50,14 @@ func dispatchNext(args []string, run func([]string) ([]byte, error)) error {
 		}
 		// Check the lead's registration before making a tracker claim.
 		return runAdmittedSendStep(append(append([]string{}, step...), "--to", lead), nil, &auth, func(_ outgoingMessage) error {
-			r := dispatch.Request{Action: "next", Actor: actor, To: actor, PullLead: lead, Root: threadOpenScanRoot(absPath(auth.deliveryRoot))}
+			r := dispatch.Request{
+				Action:      "next",
+				Actor:       actor,
+				To:          actor,
+				PullLead:    lead,
+				Root:        threadOpenScanRoot(absPath(auth.deliveryRoot)),
+				WIPBaseRoot: dispatchWIPBaseRoot(auth.deliveryRoot),
+			}
 			beads := dispatch.Beads{Run: run, Required: true}
 			send := func(threadID string, m dispatch.Message) (string, error) {
 				return sendDispatchMessage(auth, step, 0, 0, threadID, m)

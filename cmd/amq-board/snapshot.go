@@ -22,6 +22,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
+	"github.com/avivsinai/agent-message-queue/internal/route"
+	"github.com/avivsinai/agent-message-queue/internal/wip"
 )
 
 func readPublishedSnapshot(runCtx context.Context) (board.Snapshot, board.Store, board.FileConfig, board.Freshness, error) {
@@ -557,6 +559,15 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	if err != nil {
 		return board.Snapshot{}, fmt.Errorf("amq-board sync: %w", err)
 	}
+	wipProfile, wipWarn := resolveBoardWIPProfile(store.BaseRoot)
+	if wipWarn != "" {
+		r.loader.Logf("amq-board sync: %s", wipWarn)
+	}
+	if dec, wipErr := store.StepAndSaveWIP(state, cfg.Board, wipProfile, now); wipErr != nil {
+		r.loader.Logf("amq-board sync: wip state update failed: %v", wipErr)
+	} else if !dec.At.IsZero() {
+		state.WIP = &dec
+	}
 	if r.retro == nil {
 		r.retro = newProductionRetroScheduler(store, r.dir, r.retroRunner)
 	}
@@ -595,6 +606,18 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		}
 	}
 	return state, nil
+}
+
+// resolveBoardWIPProfile reads dispatch.aggressiveness from the project .amqrc
+// for baseRoot. Missing or invalid configs default to aggressive without failing.
+func resolveBoardWIPProfile(baseRoot string) (wip.Profile, string) {
+	rc, err := (route.Walker{}).FindAmqrcForRoot(baseRoot)
+	if err != nil {
+		return wip.ProfileAggressive, ""
+	}
+	raw, warn := rc.DispatchAggressiveness()
+	prof, _ := wip.ParseProfile(raw)
+	return prof, warn
 }
 
 // historyReadOK reports whether this pass read the history that the

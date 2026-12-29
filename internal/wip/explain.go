@@ -31,10 +31,11 @@ func FormatDuration(d time.Duration) string {
 }
 
 // FormatRefusal renders a hand-verifiable refusal message containing:
-//   - blocking scope and current vs learned target
-//   - bottleneck signal name and raw numbers (when present)
+//   - blocking scope and current vs learned target (active=X target=Y)
+//   - bottleneck signal name and raw numbers (wait, baseline, pressure)
 //   - counted task IDs
 //   - suggested drain action or seat with the most headroom
+//   - explicit override hint (--force-wip "<reason>")
 func FormatRefusal(v Verdict, d Decision) string {
 	var parts []string
 
@@ -42,19 +43,31 @@ func FormatRefusal(v Verdict, d Decision) string {
 	if scope == "" {
 		scope = "board"
 	}
-	parts = append(parts, fmt.Sprintf("WIP hold (%s %d/%d, profile=%s)",
+	parts = append(parts, fmt.Sprintf("WIP hold (%s active=%d target=%d profile=%s)",
 		scope, v.Active, v.Target, d.Profile.Normalized()))
 
-	if v.Bottleneck.Signal != SignalNone && v.Bottleneck.Detail != "" {
-		parts = append(parts, "bottleneck: "+v.Bottleneck.Detail)
-	} else if v.Bottleneck.Signal != SignalNone {
-		parts = append(parts, fmt.Sprintf("bottleneck: %s (x=%.2f)", v.Bottleneck.Signal, v.Bottleneck.Pressure))
+	if v.Bottleneck.Signal != SignalNone {
+		if v.Bottleneck.Detail != "" {
+			parts = append(parts, "bottleneck="+v.Bottleneck.Detail)
+		} else {
+			parts = append(parts, fmt.Sprintf("bottleneck=%s", v.Bottleneck.Signal))
+		}
+		if v.Bottleneck.Observed > 0 || v.Bottleneck.Baseline > 0 {
+			parts = append(parts, fmt.Sprintf("wait=%s baseline=%s", FormatDuration(v.Bottleneck.Observed), FormatDuration(v.Bottleneck.Baseline)))
+		}
+		parts = append(parts, fmt.Sprintf("pressure=%.2f", v.Bottleneck.Pressure))
 	} else {
-		parts = append(parts, "bottleneck: at learned capacity")
+		pressure := d.Board.X
+		if strings.HasPrefix(scope, "seat:") {
+			if sc, ok := d.Seats[strings.TrimPrefix(scope, "seat:")]; ok {
+				pressure = sc.X
+			}
+		}
+		parts = append(parts, fmt.Sprintf("bottleneck=at_target pressure=%.2f", pressure))
 	}
 
 	if len(v.CountedTaskIDs) > 0 {
-		parts = append(parts, "counted: "+strings.Join(v.CountedTaskIDs, ", "))
+		parts = append(parts, "counted="+strings.Join(v.CountedTaskIDs, ", "))
 	}
 
 	if v.SuggestedSeat != "" {
@@ -63,6 +76,7 @@ func FormatRefusal(v Verdict, d Decision) string {
 	if v.SuggestedDrain != "" {
 		parts = append(parts, "next: "+v.SuggestedDrain)
 	}
+	parts = append(parts, `override: --force-wip "<reason>"`)
 
 	return strings.Join(parts, " · ")
 }
@@ -86,13 +100,25 @@ func FormatBoardLine(d Decision) string {
 		statusBits = append(statusBits, string(b.Phase))
 	}
 
+	statusBits = append(statusBits, fmt.Sprintf("pressure=%.2f", b.X))
+
 	if b.Bottleneck.Signal != SignalNone && b.Bottleneck.Detail != "" {
 		statusBits = append(statusBits, "bottleneck: "+b.Bottleneck.Detail)
 	} else {
 		statusBits = append(statusBits, "bottleneck: none")
 	}
 
-	// Highlight any seat-level bottlenecks (e.g. quota throttling on one seat).
+	// Surface review_wait wait/baseline numbers when active and not already in bottleneck.
+	if b.Bottleneck.Signal != SignalReviewWait {
+		for _, sig := range b.Signals {
+			if sig.Signal == SignalReviewWait && sig.Active {
+				statusBits = append(statusBits, fmt.Sprintf("review_wait %s vs %s", FormatDuration(sig.Observed), FormatDuration(sig.Baseline)))
+				break
+			}
+		}
+	}
+
+	// Highlight any seat-level bottlenecks (e.g. stale_work overcommit).
 	seatNames := sortedKeys(d.Seats)
 	for _, name := range seatNames {
 		sc := d.Seats[name]

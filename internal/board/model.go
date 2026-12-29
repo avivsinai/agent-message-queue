@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/wip"
 )
 
 // Schema names the JSON face.
@@ -242,6 +243,8 @@ type Model struct {
 	// ActiveWork counts live active/waiting work and breaks down excluded
 	// in-progress work by reason using the shared boardcontract rule.
 	ActiveWork boardcontract.ActiveWorkSummary `json:"active_work"`
+	// WIP carries the latest dynamic WIP controller decision when published.
+	WIP *wip.Decision `json:"wip,omitempty"`
 	// Forge holds the forge items that no task claims as the same work.
 	// They are Flow cards only: never tasks, never attachable, outside task
 	// counts.

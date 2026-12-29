@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/avivsinai/agent-message-queue/internal/wip"
 	"golang.org/x/term"
 	"golang.org/x/text/width"
 )
@@ -710,6 +711,9 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 		states = []string{"no seat with recent evidence"}
 	}
 	fmt.Fprintf(b, "\n== Floor ==\n  %s\n", strings.Join(states, " · "))
+	if m.WIP != nil {
+		fmt.Fprintf(b, "  %s\n", clean(wip.FormatBoardLine(*m.WIP)))
+	}
 	for _, u := range m.UnreachableRequesters {
 		fmt.Fprintf(b, "  %s\n", clean(unreachableRequesterSentence(u)))
 	}

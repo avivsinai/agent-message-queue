@@ -65,6 +65,7 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 	if action == "assign" || action == "move" {
 		fs.StringVar(&r.To, "to", "", "Local assignee")
 		fs.StringVar(&body, "body", "", "Brief text, @file, or - for stdin")
+		fs.StringVar(&r.ForceWIP, "force-wip", "", "Override dynamic WIP hold with an audited reason")
 		fs.DurationVar(&follow, "follow-up", 0, followUpHelp)
 		fs.DurationVar(&news, "news-within", 0, newsWithinHelp)
 	}
@@ -133,6 +134,10 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 		if follow < 0 || news < 0 {
 			return UsageError("follow-up durations must be nonnegative")
 		}
+		r.ForceWIP = strings.TrimSpace(r.ForceWIP)
+		if flagWasVisited(fs, "force-wip") && (r.ForceWIP == "" || len(r.ForceWIP) > 1024) {
+			return UsageError("--force-wip requires a non-empty reason (up to 1024 bytes)")
+		}
 	}
 	r.Reason = strings.TrimSpace(r.Reason)
 	if action == "move" && (r.Reason == "" || len(r.Reason) > 1024) {
@@ -197,6 +202,7 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 	}
 	return runSendStep(authorization, nil, func(auth outgoingMessage) error {
 		r.Root = threadOpenScanRoot(absPath(auth.deliveryRoot))
+		r.WIPBaseRoot = dispatchWIPBaseRoot(auth.deliveryRoot)
 		if err := checkAssignmentProject(auth.deliveryRoot); err != nil {
 			return err
 		}
@@ -266,7 +272,25 @@ func checkAssignmentProject(root string) error {
 	if err != nil {
 		return err
 	}
+	warnDispatchAggressiveness(rc)
 	return checkAssignmentProjectConfig(rc)
+}
+
+func warnDispatchAggressiveness(rc amqrcResult) {
+	if _, warn := rc.DispatchAggressiveness(); warn != "" {
+		_ = writeStderr("warning: %s\n", sanitizeForTTY(warn))
+	}
+}
+
+func dispatchWIPBaseRoot(deliveryRoot string) string {
+	pin, err := loadSessionPin()
+	if err == nil {
+		base, _ := localMailboxConfigAuthority(deliveryRoot, pin, false)
+		if base != "" {
+			return absPath(base)
+		}
+	}
+	return absPath(deliveryRoot)
 }
 
 func checkAssignmentProjectConfig(rc amqrcResult) error {

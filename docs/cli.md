@@ -2515,6 +2515,8 @@ Options:
         Brief text, @file, or - for stdin
   -follow-up duration
         Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time
+  -force-wip string
+        Override dynamic WIP hold with an audited reason
   -json
         Emit JSON output
   -me string
@@ -2552,6 +2554,8 @@ Options:
         Opener message ID of the assignment to change
   -follow-up duration
         Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time
+  -force-wip string
+        Override dynamic WIP hold with an audited reason
   -json
         Emit JSON output
   -me string

@@ -156,7 +156,12 @@ are gauges. Even totals can decrease as requests leave the window.
   `amq_board_wip_active` and `amq_board_wip_waiting` count live execution and
   in-review work under the shared counting rule; `amq_board_wip_not_counted`
   breaks down excluded in-progress work by
-  `reason=epic|blocked|owner|merged_open|paused|stale`.
+  `reason=epic|blocked|owner|merged_open|paused|stale`. When dynamic WIP state
+  has been published, `amq_board_wip_target`, `amq_board_wip_pressure`,
+  `amq_board_wip_bottleneck`, `amq_board_wip_idle_slots`,
+  `amq_board_wip_wait_seconds`, and `amq_board_wip_baseline_seconds` export the
+  learned targets, normalized pressures, active bottlenecks, idle capacity, and
+  queue wait vs baseline durations.
 - `amq_seat_requests`, `amq_seat_open_requests`, `amq_seat_rework_rounds_total`,
   `amq_seat_rework_rounds_max`, `amq_seat_followups_total`,
   `amq_seat_first_reply_median_seconds` and `amq_seat_done_median_seconds`

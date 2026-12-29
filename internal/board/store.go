@@ -27,6 +27,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/wip"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
@@ -116,6 +117,7 @@ type Snapshot struct {
 	PublishedAt       time.Time                    `json:"published_at"`
 	AwayPeriods       []AwayPeriod                 `json:"away_periods,omitempty"`
 	Input             Input                        `json:"input"`
+	WIP               *wip.Decision                `json:"-"`
 	// ProcessGoneSince is when this board first observed each seat's current
 	// continuous process_gone report, keyed "session/handle". It outlives a
 	// read that did not see the seat; RosterEntry.ProcessGoneAt publishes it.
@@ -557,6 +559,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 			held.evidence.publicKeys = publicKeys
 		}
 		s.attachOwnerInstructions(&held)
+		s.attachWIPDecision(&held)
 		return held, nil
 	}
 	doc, err := raw.document(content, false)
@@ -839,6 +842,7 @@ func (s Store) readParsed(ctx context.Context, doc document, verified map[string
 	}
 	state.publication = publicationIdentity{content: doc.content, generation: state.Generation, directory: s.Dir}
 	s.attachOwnerInstructions(&state)
+	s.attachWIPDecision(&state)
 	return state, readContextError(ctx, "validating the published snapshot")
 }
 
@@ -2759,6 +2763,10 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	}
 	publicContainerReferences(&m)
 	m.ActiveWork = buildActiveWork(m, cfg, now)
+	if s.WIP != nil {
+		dec := *s.WIP
+		m.WIP = &dec
+	}
 	if !checkOnly {
 		publicMessageReferences(&m)
 	}

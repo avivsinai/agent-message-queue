@@ -76,11 +76,31 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 		if err != nil {
 			return err
 		}
-		if len(active) > 0 {
-			return exitcode.ActionRequiredError("%s already holds %s", r.Actor, active[0].ID)
+		dec := r.WIPDecision
+		if dec == nil {
+			dec, _ = LoadWIPDecision(fs, r.WIPBaseRoot)
 		}
-		if err := checkIdleRequests(r); err != nil {
+		now := resolveWIPNow(r)
+		maxAge := resolveWIPMaxAge(r)
+		hasFreshWIP := isFreshWIPDecision(dec, now, maxAge)
+
+		// Drain-first: open reviews (and non-active-item todos) always come
+		// before starting new build work.
+		activeIDs := make(map[string]bool, len(active))
+		if hasFreshWIP {
+			for _, c := range active {
+				activeIDs[c.ID] = true
+			}
+		}
+		if err := checkIdleRequests(r, activeIDs); err != nil {
 			return err
+		}
+		if hasFreshWIP {
+			if _, err := checkWIPAdmission(dec, r.Actor, false, r.ForceWIP, now, maxAge, active); err != nil {
+				return err
+			}
+		} else if len(active) > 0 {
+			return exitcode.ActionRequiredError("%s already holds %s", r.Actor, active[0].ID)
 		}
 		cards, err := beads.ReadyFleet()
 		if err != nil {
@@ -121,17 +141,24 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 	return result, err
 }
 
-func checkIdleRequests(r Request) error {
+func checkIdleRequests(r Request, countedActive map[string]bool) error {
 	cutoff := time.Now().Add(-thread.DefaultObligationMaxAge)
 	_, red, err := thread.ScanObligations([]thread.ScanRoot{r.Root}, cutoff, nil)
 	if err != nil {
 		return err
 	}
 	owner := thread.Participant{Handle: r.Actor, Session: r.Root.Session}
-	var blockers []string
+	var reviewBlockers []string
+	var todoBlockers []string
 	for _, ob := range red.Obligations {
 		if !ob.Open() || ob.Owner != owner || (ob.Opener.Kind != format.KindTodo && ob.Opener.Kind != format.KindReviewRequest) {
 			continue
+		}
+		if ob.Opener.Kind == format.KindTodo && len(countedActive) > 0 {
+			if ref, ok, err := format.ParseTaskRef(ob.Opener.Context); err == nil && ok && countedActive[ref] {
+				// Already accounted for under dynamic WIP headroom.
+				continue
+			}
 		}
 		// The actor can close only its own requests under a pinned AM_ME.
 		// Give that supported command before a requester-side alternative.
@@ -140,8 +167,15 @@ func checkIdleRequests(r Request) error {
 		if ob.Requester.Project == "" && ob.Requester.Session == owner.Session && ob.Opener.Thread != "" && !strings.ContainsFunc(ob.Opener.Thread, format.IsControl) {
 			remedy += "; or requester can settle this thread with " + boardcontract.Quote([]string{"amq", "thread", "settle", "--me", ob.Requester.Handle, "--thread", ob.Opener.Thread, "--owed-by", r.Actor, "--older-than", "0"})
 		}
-		blockers = append(blockers, fmt.Sprintf("%s %q: %s", ob.Opener.Kind, ob.Opener.ID, remedy))
+		line := fmt.Sprintf("%s %q: %s", ob.Opener.Kind, ob.Opener.ID, remedy)
+		if ob.Opener.Kind == format.KindReviewRequest {
+			reviewBlockers = append(reviewBlockers, line)
+		} else {
+			todoBlockers = append(todoBlockers, line)
+		}
 	}
+	// Drain-first ordering: owed reviews always appear ahead of todos.
+	blockers := append(reviewBlockers, todoBlockers...)
 	if len(blockers) > 0 {
 		return exitcode.ActionRequiredError("%s owes work:\n%s", r.Actor, strings.Join(blockers, "\n"))
 	}
