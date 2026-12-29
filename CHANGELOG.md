@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.315.0](https://github.com/avivsinai/agent-message-queue/compare/v0.314.0...v0.315.0) (2026-12-29)
+
+
+### Bug Fixes
+
+* **cli:** thread open --owed-by finds an agent on another host ([#3148](https://github.com/avivsinai/agent-message-queue/issues/3148)) ([a16df90](https://github.com/avivsinai/agent-message-queue/commit/a16df90c5a7182e3c8188de0da04e0d56043fcf7))
+* **launch:** never run one team in two containers at the same time ([#3117](https://github.com/avivsinai/agent-message-queue/issues/3117)) ([537d6dc](https://github.com/avivsinai/agent-message-queue/commit/537d6dcf5aa3b13f7eb8f9e569c4d21d627b427d))
+
 ## [0.314.0](https://github.com/avivsinai/agent-message-queue/compare/v0.313.0...v0.314.0) (2026-12-29)
 
 
