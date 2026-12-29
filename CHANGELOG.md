@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.310.0](https://github.com/avivsinai/agent-message-queue/compare/v0.309.0...v0.310.0) (2026-12-29)
+
+
+### Features
+
+* **board:** answer one-way questions on the phone with a passkey ([#3110](https://github.com/avivsinai/agent-message-queue/issues/3110)) ([fd74498](https://github.com/avivsinai/agent-message-queue/commit/fd74498cea31e3d73103b7c9ce43784246defbe4))
+* **wake:** send the terminal notice through tmux to iTerm2 and Ghostty ([#3083](https://github.com/avivsinai/agent-message-queue/issues/3083)) ([46de641](https://github.com/avivsinai/agent-message-queue/commit/46de64152b264a473c5cc96d18bace6ead50af63))
+
+
+### Bug Fixes
+
+* **keepalive:** a check no longer starts a stopped Ghostty ([#3116](https://github.com/avivsinai/agent-message-queue/issues/3116)) ([667f444](https://github.com/avivsinai/agent-message-queue/commit/667f44466f189adffa5af77abaedbbd55b12194f))
+* **launch:** find the queue of a managed session outside a project ([#3120](https://github.com/avivsinai/agent-message-queue/issues/3120)) ([0094d57](https://github.com/avivsinai/agent-message-queue/commit/0094d57293698b076865860b33dd87ccf08c8b85))
+* **thread:** read bridged messages by ID so the board keeps thread history ([#3118](https://github.com/avivsinai/agent-message-queue/issues/3118)) ([5ac24c8](https://github.com/avivsinai/agent-message-queue/commit/5ac24c81b2e3ec9cb588ad0d8324870f49ace118))
+
 ## [0.309.0](https://github.com/avivsinai/agent-message-queue/compare/v0.308.0...v0.309.0) (2026-12-29)
 
 
