@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -71,15 +72,26 @@ type metricsWindow struct {
 	Until    time.Time `json:"until"`
 }
 
+// metricsActiveWork mirrors the shared boardcontract active-work summary
+// without card IDs so metrics stay free of task identifiers.
+type metricsActiveWork struct {
+	Active          int            `json:"active"`
+	Waiting         int            `json:"waiting"`
+	TotalCounted    int            `json:"total_counted"`
+	NotCountedTotal int            `json:"not_counted_total"`
+	NotCounted      map[string]int `json:"not_counted"`
+}
+
 // metricsBoardHealth is the published snapshot's own health. A nil owner wait
 // means the amq-history source did not measure it; the metric is then omitted,
 // never faked as zero.
 type metricsBoardHealth struct {
-	SnapshotAgeSeconds  float64  `json:"snapshot_age_seconds"`
-	SnapshotStale       bool     `json:"snapshot_stale"`
-	FloorProblems       *int     `json:"floor_problems,omitempty"`
-	OwnerWaiting        *int     `json:"owner_waiting,omitempty"`
-	OwnerOldestWaitSecs *float64 `json:"owner_oldest_wait_seconds,omitempty"`
+	SnapshotAgeSeconds  float64           `json:"snapshot_age_seconds"`
+	SnapshotStale       bool              `json:"snapshot_stale"`
+	FloorProblems       *int              `json:"floor_problems,omitempty"`
+	OwnerWaiting        *int              `json:"owner_waiting,omitempty"`
+	OwnerOldestWaitSecs *float64          `json:"owner_oldest_wait_seconds,omitempty"`
+	ActiveWork          metricsActiveWork `json:"active_work"`
 }
 
 // metricsSeat is one seat's request history. Nil medians mean no reply or
@@ -224,7 +236,21 @@ func buildMetricsReport(state board.Snapshot, cfg board.Config, fresh board.Fres
 		report.Project = state.ProjectID
 	}
 	model := state.ProjectCheck(cfg, now, fresh)
-	report.Board = metricsBoardHealth{SnapshotAgeSeconds: max(0, now.Sub(observed).Seconds()), SnapshotStale: model.Stale}
+	notCounted := make(map[string]int, len(boardcontract.ActiveWorkReasons))
+	for _, reason := range boardcontract.ActiveWorkReasons {
+		notCounted[string(reason)] = model.ActiveWork.UncountedCount(reason)
+	}
+	report.Board = metricsBoardHealth{
+		SnapshotAgeSeconds: max(0, now.Sub(observed).Seconds()),
+		SnapshotStale:      model.Stale,
+		ActiveWork: metricsActiveWork{
+			Active:          model.ActiveWork.Active,
+			Waiting:         model.ActiveWork.Waiting,
+			TotalCounted:    model.ActiveWork.TotalCounted,
+			NotCountedTotal: model.ActiveWork.NotCountedTotal,
+			NotCounted:      notCounted,
+		},
+	}
 	if problems, e := board.Check(model, cfg, now); e == nil {
 		n := len(problems)
 		report.Board.FloorProblems = &n
@@ -373,6 +399,15 @@ func renderPrometheusMetrics(report metricsReport) string {
 	oldest := newPromFamily("amq_board_owner_oldest_wait_seconds", "Seconds the oldest waiting owner request has waited; omitted when amq-history did not measure it.")
 	if report.Board.OwnerOldestWaitSecs != nil {
 		oldest.add(boardLabels, *report.Board.OwnerOldestWaitSecs)
+	}
+	wipActive := newPromFamily("amq_board_wip_active", "Counted active execution work items on the board.")
+	wipActive.add(boardLabels, float64(report.Board.ActiveWork.Active))
+	wipWaiting := newPromFamily("amq_board_wip_waiting", "Counted waiting work items (in review) on the board.")
+	wipWaiting.add(boardLabels, float64(report.Board.ActiveWork.Waiting))
+	wipNotCounted := newPromFamily("amq_board_wip_not_counted", "Uncounted in-progress work items on the board, by reason=epic|blocked|owner|merged_open|paused|stale.")
+	for _, reason := range boardcontract.ActiveWorkReasons {
+		labels := append(append([]promLabel{}, boardLabels...), promLabel{Name: "reason", Value: string(reason)})
+		wipNotCounted.add(labels, float64(report.Board.ActiveWork.NotCounted[string(reason)]))
 	}
 	windowLabels := append(boardLabels, promLabel{"window", report.Window.Duration})
 	seatLabels := func(session, seat string) []promLabel {

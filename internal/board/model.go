@@ -239,6 +239,9 @@ type Model struct {
 	// card IDs name cards in Columns, Historical (recently shipped), or
 	// Forge.
 	Flow []StageView `json:"flow"`
+	// ActiveWork counts live active/waiting work and breaks down excluded
+	// in-progress work by reason using the shared boardcontract rule.
+	ActiveWork boardcontract.ActiveWorkSummary `json:"active_work"`
 	// Forge holds the forge items that no task claims as the same work.
 	// They are Flow cards only: never tasks, never attachable, outside task
 	// counts.
@@ -617,6 +620,7 @@ func Build(in Input) Model {
 	// Project, which replaces this one.
 	buildFlow(&m, nil, in, observed)
 	attachCardReviewVerdicts(&m)
+	m.ActiveWork = buildActiveWork(m, in.Config, in.Now)
 	return m
 }
 

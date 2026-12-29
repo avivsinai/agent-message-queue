@@ -153,6 +153,10 @@ are gauges. Even totals can decrease as requests leave the window.
   writer. `amq_board_floor_problems` counts snapshot-only problems when fresh.
   `amq_board_owner_waiting` and `amq_board_owner_oldest_wait_seconds` use
   measured owner waits. The oldest wait is absent when nobody is waiting.
+  `amq_board_wip_active` and `amq_board_wip_waiting` count live execution and
+  in-review work under the shared counting rule; `amq_board_wip_not_counted`
+  breaks down excluded in-progress work by
+  `reason=epic|blocked|owner|merged_open|paused|stale`.
 - `amq_seat_requests`, `amq_seat_open_requests`, `amq_seat_rework_rounds_total`,
   `amq_seat_rework_rounds_max`, `amq_seat_followups_total`,
   `amq_seat_first_reply_median_seconds` and `amq_seat_done_median_seconds`

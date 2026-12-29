@@ -484,7 +484,11 @@ func flowViewFields(m Model) map[string]any {
 	for _, stage := range m.Flow {
 		ids = append(ids, stage.CardIDs...)
 	}
-	fields := map[string]any{"flow": m.Flow, "cards": namedCards(m, ids)}
+	fields := map[string]any{
+		"flow":        m.Flow,
+		"active_work": m.ActiveWork,
+		"cards":       namedCards(m, ids),
+	}
 	if len(m.Unreleased) > 0 {
 		fields["unreleased"] = m.Unreleased
 	}

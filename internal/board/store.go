@@ -2758,6 +2758,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 		s.attachModelHistoryReport(&m, now)
 	}
 	publicContainerReferences(&m)
+	m.ActiveWork = buildActiveWork(m, cfg, now)
 	if !checkOnly {
 		publicMessageReferences(&m)
 	}

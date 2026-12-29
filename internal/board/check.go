@@ -878,7 +878,9 @@ func seatCardState(cards map[string]*Card, st Station) (hasStarted, hasReady boo
 		if card, ok := cards[id]; ok {
 			switch card.Stage {
 			case StageInProgress:
-				hasStarted = true
+				if !isEpic(*card) {
+					hasStarted = true
+				}
 			case StageReady:
 				hasReady = true
 			}

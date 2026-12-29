@@ -605,6 +605,9 @@ func writeFlowOverview(b *strings.Builder, m Model) {
 		counts = append(counts, fmt.Sprintf("%s %d", id.Title(), len(v.CardIDs)+v.Omitted))
 	}
 	fmt.Fprintln(b, "\n== Flow == ", strings.Join(counts, " · "))
+	if line := activeWorkNotCountedLine(m.ActiveWork); line != "" {
+		fmt.Fprintf(b, "  %s\n", line)
+	}
 	cards := m.FlowCards()
 	shown := map[string]bool{}
 	for _, it := range m.Inbox.Items[:min(len(m.Inbox.Items), viewLimit)] {
@@ -636,6 +639,9 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 		return
 	}
 	fmt.Fprintf(b, "\n== Flow ==\n  %s\n", flowLegend)
+	if line := activeWorkSummaryLine(m.ActiveWork); line != "" {
+		fmt.Fprintf(b, "  %s\n", line)
+	}
 	cards := m.FlowCards()
 	for _, v := range m.Flow {
 		fmt.Fprintf(b, "  %s (%d)\n", v.Title, len(v.CardIDs)+v.Omitted)
@@ -654,6 +660,12 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 		}
 		if v.Omitted > 0 {
 			fmt.Fprintf(b, "    +%s · see --json\n", pluralize(v.Omitted, "older shipped card"))
+		}
+	}
+	if len(m.ActiveWork.NotCounted) > 0 {
+		fmt.Fprintf(b, "  Not counted (%d)\n", m.ActiveWork.NotCountedTotal)
+		for _, group := range m.ActiveWork.NotCounted {
+			fmt.Fprintf(b, "    %s (%d): %s\n", activeWorkReasonLabel(group.Reason), group.Count, clean(strings.Join(group.IDs, ", ")))
 		}
 	}
 }

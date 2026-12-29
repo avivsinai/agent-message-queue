@@ -916,8 +916,9 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	}
 
 	// ProjectCheck also exercises Build's mapping of this sessionless
-	// tracker owner to its one session. A blocked in_progress card is still
-	// returned by dispatch ActiveFor.
+	// tracker owner to its one session. Under the shared active-work rule,
+	// a blocked in_progress card is uncounted by both dispatch ActiveFor
+	// and TrackerItemHeld, so the seat is eligible to pull ready work.
 	blockedSnap := snap
 	blockedSnap.Tasks = map[string]Task{}
 	for id, task := range snap.Tasks {
@@ -945,8 +946,8 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(problems) != 0 {
-		t.Fatalf("seat holding a blocked in-progress tracker card was told to pull: %+v", problems)
+	if len(problems) != 1 || problems[0].Kind != ProblemIdleSeatReadyWork {
+		t.Fatalf("seat holding only a blocked in-progress card got problems %+v, want %s", problems, ProblemIdleSeatReadyWork)
 	}
 
 	// An idle seat with an open todo is not free.

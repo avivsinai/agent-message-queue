@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
@@ -62,7 +63,9 @@ func (b Beads) ReadyFleet() ([]Card, error) {
 	return rows, nil
 }
 
-// ActiveFor includes all work held by the seat, regardless of its labels.
+// ActiveFor returns the seat's counted active work under the shared
+// boardcontract active-work rule, regardless of labels. Epics, blocked tasks,
+// and human-owned work (user or human label) are excluded.
 func (b Beads) ActiveFor(seat string) ([]Card, error) {
 	if err := fsq.ValidateHandle(seat); err != nil {
 		return nil, err
@@ -76,7 +79,88 @@ func (b Beads) ActiveFor(seat string) ([]Card, error) {
 			return nil, fmt.Errorf("Beads returned card %s outside the active work for %s", c.ID, seat)
 		}
 	}
-	return rows, nil
+	blockerIDs := collectBlockerIDs(rows)
+	var openBlockers map[string]bool
+	if len(blockerIDs) > 0 {
+		openBlockers, err = b.openBlockers(blockerIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+	items := make([]boardcontract.ActiveWorkItem, 0, len(rows))
+	for _, c := range rows {
+		items = append(items, cardActiveWorkItem(c, openBlockers))
+	}
+	summary := boardcontract.CountActiveWork(items)
+	if summary.Active == 0 {
+		return []Card{}, nil
+	}
+	counted := make(map[string]bool, len(summary.ActiveIDs))
+	for _, id := range summary.ActiveIDs {
+		counted[id] = true
+	}
+	active := make([]Card, 0, summary.Active)
+	for _, c := range rows {
+		if counted[c.ID] {
+			active = append(active, c)
+		}
+	}
+	return active, nil
+}
+
+func collectBlockerIDs(rows []Card) []string {
+	seen := map[string]bool{}
+	var ids []string
+	for _, c := range rows {
+		if len(c.BlockedBy) > 0 || !boardcontract.ClassifyActiveWork(cardActiveWorkItem(c, nil)).Counted() {
+			continue
+		}
+		for _, dep := range c.Dependencies {
+			if dep.Type != "blocks" || dep.DependsOnID == "" || dep.DependsOnID == c.ID || !boardcontract.IsBeadID(dep.DependsOnID) {
+				continue
+			}
+			if !seen[dep.DependsOnID] {
+				seen[dep.DependsOnID] = true
+				ids = append(ids, dep.DependsOnID)
+			}
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (b Beads) openBlockers(ids []string) (map[string]bool, error) {
+	rows, err := b.cards("bd", "--readonly", "--sandbox", "list", "--all", "--id", strings.Join(ids, ","), "--limit", "0", "--json")
+	if err != nil {
+		return nil, err
+	}
+	open := make(map[string]bool, len(rows))
+	for _, c := range rows {
+		if c.Status != "closed" {
+			open[c.ID] = true
+		}
+	}
+	return open, nil
+}
+
+func cardActiveWorkItem(c Card, openBlockers map[string]bool) boardcontract.ActiveWorkItem {
+	blocked := len(c.BlockedBy) > 0
+	if !blocked && len(openBlockers) > 0 {
+		for _, dep := range c.Dependencies {
+			if dep.Type == "blocks" && dep.DependsOnID != "" && dep.DependsOnID != c.ID && openBlockers[dep.DependsOnID] {
+				blocked = true
+				break
+			}
+		}
+	}
+	return boardcontract.ActiveWorkItem{
+		ID:        c.ID,
+		Status:    c.Status,
+		IssueType: c.IssueType,
+		Assignee:  c.Assignee,
+		Labels:    c.Labels,
+		Blocked:   blocked,
+	}
 }
 
 func (b Beads) cards(argv ...string) ([]Card, error) {

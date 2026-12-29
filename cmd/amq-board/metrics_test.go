@@ -383,3 +383,79 @@ func TestMetricsSyncAndRead(t *testing.T) {
 		t.Fatalf("paired metrics missing %q: %s %v", age, data, err)
 	}
 }
+
+func TestMetricsExportsActiveWorkAndNotCounted(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	projectID := "project-" + strings.Repeat("a", 32)
+	s := board.Snapshot{
+		Generation:  1,
+		PublishedAt: now,
+		ProjectID:   projectID,
+		Tasks:       map[string]board.Task{},
+		Facts:       map[string]board.AliasFact{},
+		Messages:    map[string]board.Message{},
+	}
+	addBead := func(id, status, issueType string, state board.State, owner board.Owner, updatedAt time.Time) {
+		ref, _ := board.Bead(id)
+		alias := "beads:/work/.beads:" + id
+		ev := []board.Evidence{{Field: "status", Value: status, At: updatedAt}}
+		if issueType != "" {
+			ev = append(ev, board.Evidence{Field: "issue_type", Value: issueType, At: updatedAt})
+		}
+		fact := board.Item{
+			Source: "beads", Namespace: "/work/.beads", Ref: ref, Title: id,
+			State: state, Owner: owner, Structural: true, UpdatedAt: updatedAt,
+			Reason: board.Reason{Field: "status", Since: updatedAt}, Evidence: ev,
+		}
+		s.Tasks["bead:"+id] = board.Task{ID: "bead:" + id, Title: id, Authority: alias, Aliases: []string{alias}, Fact: fact, ObservedAt: now}
+		s.Facts[alias] = board.AliasFact{Alias: alias, Fact: fact, ObservedAt: now}
+	}
+
+	addBead("demo-active", "in_progress", "task", board.StateActive, board.Owner{Kind: board.OwnerAgent, Session: "s1", Handle: "live"}, now.Add(-10*time.Minute))
+	addBead("demo-epic", "in_progress", "epic", board.StateActive, board.Owner{Kind: board.OwnerAgent, Session: "s1", Handle: "live"}, now.Add(-10*time.Minute))
+	addBead("demo-blocked", "in_progress", "task", board.StateBlocked, board.Owner{Kind: board.OwnerAgent, Session: "s1", Handle: "live"}, now.Add(-10*time.Minute))
+	addBead("demo-owner", "in_progress", "task", board.StateActive, board.Owner{Kind: board.OwnerHuman, Display: "user"}, now.Add(-10*time.Minute))
+	addBead("demo-stale", "in_progress", "task", board.StateActive, board.Owner{Kind: board.OwnerAgent, Session: "s1", Handle: "live"}, now.Add(-48*time.Hour))
+	s.Input.Results = []board.NamedResult{
+		{Name: "amq", Result: board.Result{
+			Status: board.StatusOK, ObservedAt: now,
+			AMQ:    &board.AMQContext{Project: "demo", Sessions: []board.SessionInfo{{Name: "s1", Agents: []string{"live"}}}},
+			Roster: []board.RosterEntry{{Session: "s1", Handle: "live", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", LastSentAt: now.Add(-time.Minute)}},
+		}},
+	}
+
+	report, err := buildMetricsReport(s, board.DefaultConfig(), board.Freshness{}, now, "1h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Board.ActiveWork.Active != 1 || report.Board.ActiveWork.Waiting != 0 || report.Board.ActiveWork.NotCountedTotal != 4 {
+		t.Fatalf("metrics active_work = %+v", report.Board.ActiveWork)
+	}
+	prom := renderPrometheusMetrics(report)
+	for _, want := range []string{
+		fmt.Sprintf(`amq_board_wip_active{project=%q} 1`, projectID),
+		fmt.Sprintf(`amq_board_wip_waiting{project=%q} 0`, projectID),
+		fmt.Sprintf(`amq_board_wip_not_counted{project=%q,reason="epic"} 1`, projectID),
+		fmt.Sprintf(`amq_board_wip_not_counted{project=%q,reason="blocked"} 1`, projectID),
+		fmt.Sprintf(`amq_board_wip_not_counted{project=%q,reason="owner"} 1`, projectID),
+		fmt.Sprintf(`amq_board_wip_not_counted{project=%q,reason="merged_open"} 0`, projectID),
+		fmt.Sprintf(`amq_board_wip_not_counted{project=%q,reason="paused"} 0`, projectID),
+		fmt.Sprintf(`amq_board_wip_not_counted{project=%q,reason="stale"} 1`, projectID),
+	} {
+		if !strings.Contains(prom, want) {
+			t.Errorf("missing %q in:\n%s", want, prom)
+		}
+	}
+	for _, forbidden := range []string{"demo-active", "demo-epic", "demo-blocked", "demo-owner", "demo-stale"} {
+		if strings.Contains(prom, forbidden) {
+			t.Errorf("task ID %q leaked into Prometheus output:\n%s", forbidden, prom)
+		}
+	}
+	rawJSON, err := renderMetrics(report, "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawJSON), `"not_counted_total": 4`) || strings.Contains(string(rawJSON), "demo-active") {
+		t.Errorf("unexpected JSON metrics output:\n%s", rawJSON)
+	}
+}

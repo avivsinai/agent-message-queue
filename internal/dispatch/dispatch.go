@@ -51,11 +51,20 @@ type Result struct {
 	Assignee     string         `json:"assignee,omitempty"`
 }
 
+type CardDependency struct {
+	IssueID     string `json:"issue_id,omitempty"`
+	DependsOnID string `json:"depends_on_id,omitempty"`
+	Type        string `json:"type,omitempty"`
+}
+
 type Card struct {
 	ID, Title, Description string
 	Status, Assignee       string
-	Labels                 []string `json:"labels,omitempty"`
-	ExternalRef            string   `json:"external_ref"`
+	IssueType              string           `json:"issue_type,omitempty"`
+	Labels                 []string         `json:"labels,omitempty"`
+	ExternalRef            string           `json:"external_ref"`
+	BlockedBy              []string         `json:"blocked_by,omitempty"`
+	Dependencies           []CardDependency `json:"dependencies,omitempty"`
 }
 type Tracker interface {
 	Resolve(item string) (*Card, error)

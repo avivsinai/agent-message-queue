@@ -95,16 +95,33 @@ func DispatchCardHeld(status, assignee, seat string) bool {
 	return boardcontract.DispatchCardHeld(status, assignee, seat)
 }
 
-// TrackerItemHeld applies DispatchCardHeld to a source-shaped tracker item.
+// TrackerItemHeld applies the shared boardcontract active-work rule to a
+// source-shaped tracker item so dispatch's ActiveFor and the floor's idle
+// check cannot disagree about held work.
 func TrackerItemHeld(item Item, seat string) bool {
-	if item.Source != "beads" || item.Ref.Kind != RefBead || item.Owner.Kind != OwnerAgent {
+	if item.Source != "beads" || item.Ref.Kind != RefBead || item.Owner.Kind != OwnerAgent || seat == "" || item.Owner.Handle != seat {
 		return false
 	}
 	status := evidenceValue(item, "status")
 	if status == "" && item.State == StateActive {
 		status = "in_progress"
 	}
-	return DispatchCardHeld(status, item.Owner.Handle, seat)
+	var labels []string
+	humanOwner := false
+	if item.BeadCards != nil && item.BeadCards.Human {
+		humanOwner = true
+		labels = []string{LabelHuman}
+	}
+	res := boardcontract.ClassifyActiveWork(boardcontract.ActiveWorkItem{
+		ID:         item.Ref.ID,
+		Status:     status,
+		IssueType:  evidenceValue(item, "issue_type"),
+		Assignee:   item.Owner.Handle,
+		HumanOwner: humanOwner,
+		Labels:     labels,
+		Blocked:    item.State == StateBlocked,
+	})
+	return res.Class == boardcontract.ActiveWorkActive
 }
 
 // Ref is a canonical identity; build it only with the constructors in ref.go.
