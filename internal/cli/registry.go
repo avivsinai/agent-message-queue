@@ -95,6 +95,12 @@ func init() {
 				{Name: "settle", Summary: "Settle open requests older than a duration or resolved on the board"},
 			},
 		},
+		{
+			Name:     "owner",
+			Summary:  "List what waits on the owner",
+			Handler:  runOwner,
+			Children: []CommandInfo{{Name: "list", Summary: "List open requests owed by the owner in every session"}},
+		},
 		{Name: "trace", Summary: "Join current evidence for a message", Handler: runTrace},
 		{
 			Name:     "gate",

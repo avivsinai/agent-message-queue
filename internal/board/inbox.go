@@ -11,6 +11,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/ownerask"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -276,7 +277,7 @@ type Inbox struct {
 // suppressing a phone question. The separate permlearn.block action records
 // board proof instead; write has its own passkey action and release gate.
 func PermissionLearningAnswerRefusal(message Message) string {
-	if slices.Contains(message.Labels, "permlearn") {
+	if permlearn.IsQuestion(message.Labels) {
 		return "Answer on the phone, or run `amq permissions decide <key> block` from the project to keep it blocked."
 	}
 	return ""
@@ -341,8 +342,10 @@ func ownerItemForAsk(s Snapshot, threads map[[2]string][]string, a Ask, sessionP
 		}
 		it.Blocking, it.Recommended, it.IfLater, it.Why = d.Blocking, d.Recommended, d.IfLater, d.Why
 		for _, o := range d.Options {
-			it.Options = append(it.Options, OwnerOption(o))
 			labels = append(labels, o.Label)
+		}
+		for _, o := range ownerask.Options(message.Labels, d.Options) {
+			it.Options = append(it.Options, OwnerOption(o))
 		}
 	} else if why != "" {
 		it.NoAnswer = format.DecisionNotValidSentence(format.DecisionKey, why)
@@ -350,10 +353,6 @@ func ownerItemForAsk(s Snapshot, threads map[[2]string][]string, a Ask, sessionP
 	if refusal := PermissionLearningAnswerRefusal(message); refusal != "" {
 		it.permissionLearning = true
 		it.permissionRoot = message.Root
-		it.Options = slices.DeleteFunc(it.Options, func(option OwnerOption) bool {
-			return option.Label != permlearn.LabelBlock && option.Label != permlearn.DenyDecisionLabel() &&
-				option.Label != permlearn.WriteDecisionLabel()
-		})
 		if len(it.Options) == 0 {
 			it.NoAnswer = refusal
 		}
@@ -707,38 +706,13 @@ func foldOldMail(inbox *Inbox, cfg Config) {
 	inbox.OldMail = &om
 }
 
-// readDecision is the one reader of a message's decision block, used by the
-// item options, the decided rows, and the resolution of a submitted answer
-// or overrule: a stale page cannot answer a message that is no longer
-// valid. ok is false, and why names the reason in one short sentence, when
-// the stored fact says the raw context repeated a key, the block does not
-// parse, the task_ref is malformed, or the block disagrees with its
-// message's envelope.
+// readDecision is the board's one reader of a message's decision block, used
+// by the item options, the decided rows, and the resolution of a submitted
+// answer or overrule: a stale page cannot answer a message that is no longer
+// valid. The rules are ownerask.Decision.
 func readDecision(m Message) (d format.Decision, ok bool, why string) {
-	if m.ContextError != "" {
-		return format.Decision{}, false, "the message's context repeats the key " + m.ContextError
-	}
-	d, present, err := format.ParseDecision(m.Context)
-	if err != nil {
-		return format.Decision{}, false, err.Error()
-	}
-	if !present {
-		return format.Decision{}, false, ""
-	}
-	if _, _, err := format.ParseTaskRef(m.Context); err != nil {
-		return format.Decision{}, false, err.Error()
-	}
-	envelope := format.DecisionEnvelope{
-		Kind:     m.Kind,
-		Opens:    thread.OpensObligation(m.Kind, m.Labels),
-		Priority: m.Priority,
-		Notify:   m.Notify,
-		Timers:   m.ReplyBy != "" || m.NewsBy != "",
-	}
-	if err := d.CheckEnvelope(envelope); err != nil {
-		return format.Decision{}, false, err.Error()
-	}
-	return d, true, ""
+	return ownerask.Decision(thread.Entry{Kind: m.Kind, Labels: m.Labels, Priority: m.Priority, Notify: m.Notify,
+		ReplyBy: m.ReplyBy, NewsBy: m.NewsBy, Context: m.Context, ContextError: m.ContextError})
 }
 
 // Decision envelope checks can need legacy timers and notification intent.

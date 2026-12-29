@@ -18,6 +18,7 @@ options not repeated here.
 - [amq read](#amq-read)
 - [amq instruction](#amq-instruction)
 - [amq thread](#amq-thread)
+- [amq owner](#amq-owner)
 - [amq trace](#amq-trace)
 - [amq gate](#amq-gate)
 - [amq permissions](#amq-permissions)
@@ -65,6 +66,7 @@ options not repeated here.
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
+- [amq owner list](#amq-owner-list)
 - [amq gate check](#amq-gate-check)
 - [amq gate status](#amq-gate-status)
 - [amq permissions status](#amq-permissions-status)
@@ -140,6 +142,7 @@ Commands:
   read         Read a message by id
   instruction  Read owner instructions and terminal evidence
   thread       View a thread
+  owner        List what waits on the owner
   trace        Join current evidence for a message
   gate         Classify one-way tool calls
   permissions  Inspect and decide permission-learning patterns
@@ -595,6 +598,18 @@ Options:
         Error on unknown handles (default: send and reply warn)
 ```
 
+## amq owner
+
+```text
+$ amq owner --help
+amq owner - List what waits on the owner
+
+Subcommands:
+  list  List open requests owed by the owner in every session
+
+Use "amq owner <subcommand> --help" for details.
+```
+
 ## amq trace
 
 ```text
@@ -698,7 +713,8 @@ messages labeled 'pinned', 'standing-order' or 'standing-order-withdrawn',
 their receipts and referrers, all messages on work/* threads and their receipts,
 extension data,
 every copy of a message that 'amq thread open --max-age 0'
-lists as open, with the replies that ref it, the messages that closed an
+lists as open, or of an open request whose earlier message was removed,
+with the replies that ref it, the messages that closed an
 obligation whose opener keeps a copy, and a remote file that
 unread mail or such a message names as
 [image: <path>] are never removed, and nothing is removed unless you run
@@ -2298,6 +2314,30 @@ Options:
         Restrict to one thread id
   -yes
         Write the withdrawals selected by --all-requesters; otherwise preview only
+```
+
+## amq owner list
+
+```text
+$ amq owner list --help
+Usage:
+  amq owner list [--max-age <dur>] [options]
+
+List the open requests that wait on the owner (handle user) in the base root and every session.
+A reply or settlement in any session closes a request. An older request stays listed.
+Read-only: it never moves a message, writes a receipt, or reads a body.
+
+Options:
+  -json
+        Emit JSON output
+  -max-age string
+        Mark requests older than this as older (e.g. 14d, 36h; 0 = none) (default "14d")
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
 ```
 
 ## amq gate check
