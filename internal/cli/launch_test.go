@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 type launchFixtureAdapter struct {
@@ -302,11 +303,80 @@ func TestLaunchNonInteractiveUntrustedIsExit6AndNoRuntimeWrites(t *testing.T) {
 		t.Fatalf("exit=%d err=%v output=%s", GetExitCode(err), err, stdout)
 	}
 	var result launch.ReconcileResult
-	if json.Unmarshal([]byte(stdout), &result) != nil || result.AggregateCode != ExitActionRequired || result.Reason != "untrusted_config_digest" || result.Remedy != "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply" {
+	if json.Unmarshal([]byte(stdout), &result) != nil || result.AggregateCode != ExitActionRequired || result.Reason != "untrusted_config_digest" || result.Remedy != "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal" {
 		t.Fatalf("result=%s", stdout)
 	}
 	if _, err := os.Stat(filepath.Join(root, "meta", "launch", "conversations", "claude.json")); !os.IsNotExist(err) {
 		t.Fatalf("untrusted launch wrote conversation state: %v", err)
+	}
+}
+
+// Only the owner answers the trust question of amq launch: an agent session
+// in a terminal gets exit 5 before the question and saves no trust.
+func TestLaunchTrustPromptRefusesAgentSession(t *testing.T) {
+	launchCLIFixture(t, "collab")
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	stateDir, err := launchStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotTreeDigest(t, stateDir)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
+	stdout, _, err := captureEnvOutput(t, func() error { return runLaunch(nil) })
+	if GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "owner-proof writes require an unpinned owner terminal outside an agent session") {
+		t.Fatalf("agent answer = exit %d, %v\n%s", GetExitCode(err), err, stdout)
+	}
+	if strings.Contains(stdout, "Trust this declaration") {
+		t.Fatalf("the trust question was asked:\n%s", stdout)
+	}
+	if snapshotTreeDigest(t, stateDir) != before {
+		t.Fatal("refused answer saved trust")
+	}
+}
+
+// Review finding on #3079: the refusal says that saving launch trust is what
+// it refused. It names the first agent-session marker that this shell sets,
+// never the marker's value, and says to open a new terminal.
+func TestLaunchTrustRefusalNamesTheAgentSessionMarker(t *testing.T) {
+	launchCLIFixture(t, "collab")
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	for _, marker := range sessionguard.AgentSessionMarkers() {
+		setOptionalEnv(t, marker, "", false)
+	}
+	// CODEX_THREAD_ID comes before AMQ_PI_SESSION_ID in the marker list.
+	t.Setenv(sessionguard.CodexThreadEnv, "thread-value")
+	t.Setenv(sessionguard.PiSessionEnv, "pi-value")
+	stdout, _, err := captureEnvOutput(t, func() error { return runLaunch(nil) })
+	want := "saving launch trust: owner-proof writes require an unpinned owner terminal outside an agent session: this shell sets CODEX_THREAD_ID, which marks an agent session; open a new terminal"
+	if GetExitCode(err) != ExitContextMismatch || err.Error() != want {
+		t.Fatalf("refusal = exit %d, %v; want %q\n%s", GetExitCode(err), err, want, stdout)
+	}
+}
+
+// A plain owner terminal that exports only AM_ROOT, at the session root or
+// at its base, still answers the trust question and saves trust.
+func TestLaunchTrustPromptAcceptsOwnerWithOnlyAMRoot(t *testing.T) {
+	for _, row := range []struct{ name, root string }{{name: "session root", root: "collab"}, {name: "base root"}} {
+		t.Run(row.name, func(t *testing.T) {
+			project, _ := launchCLIFixture(t, "collab")
+			t.Setenv(envRoot, filepath.Join(project, defaultCoopRoot, row.root))
+			launchIsTerminal = func() bool { return true }
+			launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+			stateDir, err := launchStateDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := snapshotTreeDigest(t, stateDir)
+			stdout, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"--session", "collab"}) })
+			if GetExitCode(err) == ExitContextMismatch || !strings.Contains(stdout, "Trust this declaration") {
+				t.Fatalf("owner answer = exit %d, %v\n%s", GetExitCode(err), err, stdout)
+			}
+			if snapshotTreeDigest(t, stateDir) == before {
+				t.Fatalf("owner answer saved no trust: %v\n%s", err, stdout)
+			}
+		})
 	}
 }
 

@@ -234,6 +234,60 @@ func TestLaunchSeatReplaceTrustDigestConfirmsOnlyTheReadDeclaration(t *testing.T
 	}
 }
 
+// Only the owner answers the seat replacement trust question: an agent
+// session gets exit 5 before the question and saves no trust, and the owner
+// terminal saves trust.
+func TestLaunchSeatReplaceTrustPromptNeedsTheOwner(t *testing.T) {
+	replace := func(t *testing.T) (string, error) {
+		t.Helper()
+		stdout, _, err := captureEnvOutput(t, func() error {
+			return runLaunch([]string{"seat", "replace", "--session", "demo", "--handle", "claude"})
+		})
+		return stdout, err
+	}
+
+	t.Run("agent session", func(t *testing.T) {
+		exitedClaudeSeatFixture(t)
+		stateDir, err := launchStateDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotTreeDigest(t, stateDir)
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
+		stdout, err := replace(t)
+		// Review finding on #3079: the refusal says that saving launch trust is what it refused.
+		// Seat replace reports the reason code before the message.
+		if GetExitCode(err) != ExitContextMismatch || !strings.HasPrefix(err.Error(), "context_mismatch: saving launch trust: owner-proof writes require an unpinned owner terminal outside an agent session") {
+			t.Fatalf("agent answer = exit %d, %v\n%s", GetExitCode(err), err, stdout)
+		}
+		if strings.Contains(stdout, "Trust this declaration") {
+			t.Fatalf("the trust question was asked:\n%s", stdout)
+		}
+		if snapshotTreeDigest(t, stateDir) != before {
+			t.Fatal("refused answer saved trust")
+		}
+	})
+
+	// The fixture terminal cannot start a seat, so a confirmed replacement
+	// passes the trust check and stops at the terminal.
+	t.Run("owner terminal", func(t *testing.T) {
+		setOptionalEnv(t, envMe, "", false) // The owner terminal has no seat pin.
+		exitedClaudeSeatFixture(t)
+		stateDir, err := launchStateDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotTreeDigest(t, stateDir)
+		stdout, err := replace(t)
+		if GetExitCode(err) == ExitContextMismatch || !strings.Contains(stdout, "Trust this declaration") || strings.Contains(stdout, "untrusted_config_digest") {
+			t.Fatalf("owner answer = exit %d, %v\n%s", GetExitCode(err), err, stdout)
+		}
+		if snapshotTreeDigest(t, stateDir) == before {
+			t.Fatalf("owner answer saved no trust:\n%s", stdout)
+		}
+	})
+}
+
 // Regression (codex-lead review of 988cbbcb, finding 1): default tmux tickets
 // (RecoverExitedSeat=false, TmuxPane=nil) must work through the normal CLI
 // checkManagedSeatRuntime callback using persisted exec identity and wake evidence

@@ -41,8 +41,10 @@ func GuardWrite(root, me string) error {
 	if !pinned && managedPins {
 		return exitcode.ContextMismatchError("owner-proof writes with managed session pins require AM_ME; use an unpinned owner terminal")
 	}
-	if sessionguard.InAgentSession() && (!pinned || actor == thread.HumanHandle) {
-		return exitcode.ContextMismatchError("owner-proof writes require an unpinned owner terminal outside an agent session")
+	if marker := sessionguard.AgentSessionMarker(); marker != "" && (!pinned || actor == thread.HumanHandle) {
+		// Name the marker, never its value: a shell in a terminal server that
+		// an agent started keeps the agent's markers.
+		return exitcode.ContextMismatchError("owner-proof writes require an unpinned owner terminal outside an agent session: this shell sets %s, which marks an agent session; open a new terminal", marker)
 	}
 	if rawRoot, rootPinned := os.LookupEnv(sessionpin.EnvRoot); rootPinned {
 		if strings.TrimSpace(rawRoot) == "" || strings.TrimSpace(root) == "" {

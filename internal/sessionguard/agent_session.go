@@ -21,7 +21,14 @@ const (
 )
 
 func InAgentSession() bool {
-	return markedAgentEnvironment(os.Getenv)
+	return AgentSessionMarker() != ""
+}
+
+// AgentSessionMarker returns the name of the first supported harness marker
+// that is set in this process, or "" when none is. It never returns the
+// marker's value.
+func AgentSessionMarker() string {
+	return firstAgentMarker(os.Getenv)
 }
 
 // InAgentEnvironment runs the same guard on an explicit child environment.
@@ -30,7 +37,7 @@ func InAgentEnvironment(environment []string) bool {
 	if environment == nil {
 		return InAgentSession()
 	}
-	return markedAgentEnvironment(func(name string) string {
+	return firstAgentMarker(func(name string) string {
 		prefix := name + "="
 		for i := len(environment) - 1; i >= 0; i-- {
 			if strings.HasPrefix(environment[i], prefix) {
@@ -38,7 +45,7 @@ func InAgentEnvironment(environment []string) bool {
 			}
 		}
 		return ""
-	})
+	}) != ""
 }
 
 // AgentSessionMarkers returns a fresh list of every supported harness marker.
@@ -47,11 +54,11 @@ func AgentSessionMarkers() []string {
 	return []string{ClaudeSessionEnv, ClaudeHostSessionEnv, ClaudeEnv, ClaudeChildSessionEnv, AIAgentEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv}
 }
 
-func markedAgentEnvironment(getenv func(string) string) bool {
+func firstAgentMarker(getenv func(string) string) string {
 	for _, name := range AgentSessionMarkers() {
 		if strings.TrimSpace(getenv(name)) != "" {
-			return true
+			return name
 		}
 	}
-	return false
+	return ""
 }
