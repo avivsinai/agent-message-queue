@@ -66,28 +66,31 @@ func TestGhosttyProbePassesTerminalIDAsArgument(t *testing.T) {
 
 // Regression for agent-message-queue-8k6x: discovery, a health check,
 // reattach, or cleanup must not start Ghostty, including when it quits after
-// the process lookup. Process and generation failures are not detach proof.
+// the process lookup. Process, generation, and incomplete reads are not detach proof.
 func TestGhosttyReadChecksProcessWithoutStartingApp(t *testing.T) {
 	skipNonDarwin(t)
 	for _, tc := range []struct {
-		name     string
-		discover bool
-		output   []byte
-		runErr   error
-		quit     bool
-		detached bool
-		want     string
+		name        string
+		discover    bool
+		output      []byte
+		runErr      error
+		quit        bool
+		listChanged bool
+		wantOK      bool
+		detached    bool
+		want        string
 	}{
 		{name: "probe stopped", output: []byte("false\n"), detached: true, want: "Ghostty is not running"},
 		{name: "probe missing terminal", output: []byte("no Ghostty terminal with id: TERMINAL-1"), runErr: errors.New("exit status 1"), detached: true, want: "no Ghostty terminal with id:"},
 		{name: "probe process list unreadable", output: []byte("permission denied"), runErr: errors.New("exit status 1"), want: "permission denied"},
 		{name: "probe quits before dispatch", output: []byte("true\n"), quit: true, want: "generation changed"},
+		{name: "probe terminal list changes", output: []byte("ok\n"), listChanged: true, wantOK: true},
 		{name: "discover stopped", discover: true, output: []byte("false\n"), want: "Ghostty is not running"},
 		{name: "discover process list unreadable", discover: true, output: []byte("permission denied"), runErr: errors.New("exit status 1"), want: "permission denied"},
 		{name: "discover quits before dispatch", discover: true, output: []byte("true\n"), quit: true, want: "generation changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runner := &ghosttyProcessRunner{output: tc.output, err: tc.runErr, quit: tc.quit}
+			runner := &ghosttyProcessRunner{output: tc.output, err: tc.runErr, quit: tc.quit, listChanged: tc.listChanged}
 			adapter := Ghostty{Runner: runner}
 			var err error
 			if tc.discover {
@@ -97,6 +100,15 @@ func TestGhosttyReadChecksProcessWithoutStartingApp(t *testing.T) {
 			}
 			if runner.started {
 				t.Fatalf("read started Ghostty: calls %#v", runner.calls)
+			}
+			if runner.incomplete {
+				t.Fatalf("read used an incomplete terminal index walk: calls %#v", runner.calls)
+			}
+			if tc.wantOK {
+				if err != nil {
+					t.Fatalf("read error = %v, want complete successful lookup", err)
+				}
+				return
 			}
 			if got := errors.Is(err, ErrTargetNotFound); got != tc.detached {
 				t.Fatalf("read error = %v, ErrTargetNotFound = %t, want %t", err, got, tc.detached)
@@ -109,11 +121,13 @@ func TestGhosttyReadChecksProcessWithoutStartingApp(t *testing.T) {
 }
 
 type ghosttyProcessRunner struct {
-	output  []byte
-	err     error
-	quit    bool
-	started bool
-	calls   []commandCall
+	output      []byte
+	err         error
+	quit        bool
+	listChanged bool
+	incomplete  bool
+	started     bool
+	calls       []commandCall
 }
 
 func (f *ghosttyProcessRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -123,6 +137,10 @@ func (f *ghosttyProcessRunner) Run(_ context.Context, name string, args ...strin
 	// read, which AppleScript answers from the app bundle.
 	if strings.Contains(script, `tell application "Ghostty"`) && !strings.Contains(script, "get version") {
 		f.started = true
+	}
+	if f.listChanged && strings.Contains(script, "descriptorWithInt32") {
+		f.incomplete = true
+		return []byte("no Ghostty terminal with id: TERMINAL-1"), errors.New("exit status 1")
 	}
 	if f.quit && strings.Contains(script, "descriptorWithProcessIdentifier") {
 		return []byte("Ghostty process generation changed"), errors.New("exit status 1")

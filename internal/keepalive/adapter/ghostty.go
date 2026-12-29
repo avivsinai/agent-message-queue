@@ -149,6 +149,8 @@ func sanitizePayloadForSubmit(payload string) string {
 // AppleScript by name can start Ghostty after a separate process-list check if
 // the app quits between the check and dispatch. The generation check also
 // rejects a response from a replacement process that reused the same PID.
+// Probe uses one filtered Count event: a partial index walk cannot prove
+// that a terminal is absent while the terminal list changes.
 const ghosttyReadScript = `
 ObjC.import('AppKit');
 function four(code) {
@@ -166,8 +168,14 @@ function specifier(want, form, selected, parent) {
 function property(code, parent) {
   return specifier('prop', 'prop', $.NSAppleEventDescriptor.descriptorWithTypeCode(four(code)), parent);
 }
-function index(want, value, parent) {
-  return specifier(want, 'indx', $.NSAppleEventDescriptor.descriptorWithInt32(value), parent);
+function idEquals(value) {
+  const desc = $.NSAppleEventDescriptor;
+  const examined = desc.descriptorWithDescriptorTypeBytesLength(four('exmn'), null, 0);
+  const test = desc.recordDescriptor;
+  test.setDescriptorForKeyword(desc.descriptorWithEnumCode(four('=   ')), four('relo'));
+  test.setDescriptorForKeyword(property('ID  ', examined), four('obj1'));
+  test.setDescriptorForKeyword(desc.descriptorWithString(value), four('obj2'));
+  return test.coerceToDescriptorType(four('cmpd'));
 }
 function identity() {
   const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.mitchellh.ghostty');
@@ -189,8 +197,8 @@ function read(target, spec, operation) {
   const event = desc.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
     four('core'), four(operation || 'getd'), target, -1, 0);
   if (operation === 'cnte') {
-    event.setParamDescriptorForKeyword(desc.descriptorWithTypeCode(four(spec)), four('kocl'));
-    event.setParamDescriptorForKeyword(desc.nullDescriptor, four('----'));
+    event.setParamDescriptorForKeyword(desc.descriptorWithTypeCode(four(spec.kind)), four('kocl'));
+    event.setParamDescriptorForKeyword(spec.filter || desc.nullDescriptor, four('----'));
   } else {
     event.setParamDescriptorForKeyword(spec, four('----'));
   }
@@ -219,16 +227,11 @@ function run(argv) {
     return ObjC.unwrap(value.stringValue);
   }
   if (argv[0] === 'probe') {
-    const countValue = read(target, 'Gtrm', 'cnte');
     const wanted = String(argv[1]).toUpperCase();
-    let matches = 0;
-    const count = Number(countValue.int32Value);
-    for (let i = 1; i <= count; i++) {
-      const terminal = index('Gtrm', i, desc.nullDescriptor);
-      const value = read(target, property('ID  ', terminal));
-      if (ObjC.unwrap(value.stringValue).toUpperCase() === wanted) matches++;
-    }
+    const filter = specifier('Gtrm', 'test', idEquals(wanted), desc.nullDescriptor);
+    const countValue = read(target, {kind: 'cobj', filter: filter}, 'cnte');
     requireSameIdentity(before);
+    const matches = Number(countValue.int32Value);
     if (matches === 1) return 'ok';
     if (matches === 0) throw Error('no Ghostty terminal with id: ' + wanted);
     throw Error('ambiguous Ghostty terminal id: ' + wanted);
