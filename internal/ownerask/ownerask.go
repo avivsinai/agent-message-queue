@@ -98,10 +98,10 @@ func Open(roots []thread.ScanRoot, cutoff time.Time) Result {
 	apart := func(id, from string) bool {
 		return from != thread.HumanHandle && !slices.Contains(entries[at[id]].To, thread.HumanHandle)
 	}
+	owner := slices.DeleteFunc(settled.Obligations, func(ob *thread.Obligation) bool { return ob.Owner.Handle != thread.HumanHandle })
 	return Result{
-		Owed: slices.DeleteFunc(settled.Obligations, func(ob *thread.Obligation) bool {
-			return ob.Closed || ob.Owner.Handle != thread.HumanHandle
-		}),
+		Owed:       slices.DeleteFunc(slices.Clone(owner), func(ob *thread.Obligation) bool { return ob.Closed }),
+		Closed:     slices.DeleteFunc(owner, func(ob *thread.Obligation) bool { return !ob.Closed }),
 		Skipped:    append(skipped, red.Skipped...),
 		Unresolved: slices.DeleteFunc(red.Unresolved, func(u thread.Unresolved) bool { return apart(u.ID, u.From) }),
 		Ambiguous:  slices.DeleteFunc(settled.Ambiguous, func(a thread.Ambiguous) bool { return apart(a.ID, a.From) }),
@@ -110,12 +110,14 @@ func Open(roots []thread.ScanRoot, cutoff time.Time) Result {
 }
 
 // Result is what Open found. Owed holds the obligations of the owner handle
-// that are not closed. Skipped names what could not be read or dated: a whole
-// root by its directory, or one file. Unresolved and Ambiguous name each
-// message to or from the owner whose earlier message is missing, or whose
-// effect cannot be decided. Read counts the roots read.
+// that are not closed, and Closed the ones a message closed. Skipped names
+// what could not be read or dated: a whole root by its directory, or one
+// file. Unresolved and Ambiguous name each message to or from the owner
+// whose earlier message is missing, or whose effect cannot be decided. Read
+// counts the roots read.
 type Result struct {
 	Owed       []*thread.Obligation
+	Closed     []*thread.Obligation
 	Skipped    []thread.Skipped
 	Unresolved []thread.Unresolved
 	Ambiguous  []thread.Ambiguous
