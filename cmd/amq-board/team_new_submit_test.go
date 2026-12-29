@@ -82,6 +82,7 @@ func newTeamNewCommandFixture(t *testing.T, lead, coder string) teamNewCommandFi
 func quietTeamNewHooks(t *testing.T) teamNewHooks {
 	t.Helper()
 	hooks := defaultTeamNewHooks()
+	hooks.init = func(context.Context) int { t.Error("unexpected board creation"); return 1 }
 	hooks.refresh = func(context.Context) int { return 0 }
 	hooks.protect = func() func() { return func() {} }
 	hooks.now = func() time.Time { return time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC) }
@@ -303,7 +304,8 @@ func TestTeamNewZeroFlagsOneEnterSubmitsExactPreview(t *testing.T) {
 	if err := runTeamNewWithHooks(teamNewOptions{coders: -1, mission: teamNewDefaultMission}, strings.NewReader("\n"), &stdout, fixture.resolve, hooks); err != nil {
 		t.Fatal(err)
 	}
-	if confirms != 1 || refreshes != 1 || protects != 1 || submits != 1 || !strings.Contains(stdout.String(), "Team alpha launched") || !strings.Contains(stdout.String(), "Ctrl-C and SIGHUP are ignored until 2030-01-02") {
+	// One refresh runs before the preview, and one after Enter.
+	if confirms != 1 || refreshes != 2 || protects != 1 || submits != 1 || !strings.Contains(stdout.String(), "Team alpha launched") || !strings.Contains(stdout.String(), "Ctrl-C and SIGHUP are ignored until 2030-01-02") {
 		t.Fatalf("calls=%d/%d/%d/%d output=%q", confirms, refreshes, protects, submits, stdout.String())
 	}
 }
@@ -980,8 +982,13 @@ func TestTeamNewSubmitRefusesARepositoryFolderReplacedAfterPreview(t *testing.T)
 	if err := json.Unmarshal(dryRun.Bytes(), &preview); err != nil {
 		t.Fatal(err)
 	}
+	// The first refresh runs before the preview. The second runs after
+	// Enter, while the folder is replaced.
+	refreshes := 0
 	hooks.refresh = func(context.Context) int {
-		replaceTeamTestFolder(t, fixture.project)
+		if refreshes++; refreshes == 2 {
+			replaceTeamTestFolder(t, fixture.project)
+		}
 		return 0
 	}
 	applyCalls := 0

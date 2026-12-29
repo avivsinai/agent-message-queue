@@ -481,7 +481,19 @@ coder like the lead.
 `amq team new` resolves the repository of the path, or of the current
 folder, prints one schema-2 launch preview, and asks for Enter once before
 creation. The path is one word, before or after the flags, or `--repo`.
-`--dry-run` stops without writes and `--plan` prints the preview as JSON. An agent session may run only this plain preview: it has no
+In the owner's run, `amq team new` brings the board up to date before the
+preview. When the hub queue has no board, it asks once on a terminal: `No board
+in <hub>. If this queue had a board, stop and restore <hub>/extensions/board.
+Press Enter to make a new board.` Enter makes the board and prints `Board:
+created for <hub>`. End of input or any other answer makes nothing. Without a
+terminal on stdin and stdout, the run asks nothing and makes no board. A board
+folder on a computer with no board host identity stops every run, the previews
+too: use the board on the computer that made it, or restore `board-host-id` in
+the AMQ home.
+`--dry-run` stops without writes and `--plan` prints the preview as JSON.
+`--yes`, `--dry-run` and `--plan` never make a board: a missing board stops
+them with the `amq-board sync --init` hint, and a stale board stops the
+previews. An agent session may run only this plain preview: it has no
 trust token and names the folder and the command that the owner runs there.
 Scripted creation uses `--yes --trust sha256:<TrustToken>`.
 The token covers the versioned trust question, plan, executable, wrapper,
@@ -2892,8 +2904,10 @@ projects. A host mismatch requires recovery. Back up the whole extension and
 keep it on one host's local filesystem.
 
 Initialization is explicit. A read of a project with no board directory
-names `amq-board sync --init` in its error. An existing directory, missing initialized state,
-invalid identity, or interrupted publication requires recovery. The board never
+names `amq-board sync --init` in its error. `amq-board sync --init` makes a
+board, and the owner's run of `amq team new` makes one after a question. An
+existing directory, missing initialized state, invalid identity, or
+interrupted publication requires recovery. The board never
 allocates replacement IDs from a cache miss or automatically restores a backup.
 Restore a known complete extension only after reconciling acknowledged owner
 corrections; an older backup can lack cancellations.

@@ -33,8 +33,11 @@ Add `--json` to read its fields. With `--task`, use an exact task ID or alias. P
 
 In the hub folder, run `amq team new <path>` for the owner-terminal schema-2
 flow; in a Git worktree, the path is optional. It prints one preview and asks
-for Enter once. A path with no `team.roots` entry needs no setup step. Save reusable
-lead, coder, and launcher choices with `amq team defaults`; scripted creation
+for Enter once. A path with no `team.roots` entry needs no setup step, and the
+owner's run brings the board up to date first. When the queue has no board,
+the owner's run asks once on a terminal before it makes one: Enter makes the
+board, and any other answer makes nothing. Save reusable lead, coder, and
+launcher choices with `amq team defaults`; scripted creation
 requires `--yes --trust` with the exact preview trust token.
 
 New team is an owner-only confirmed team/session creation flow requiring an
