@@ -361,7 +361,16 @@ func Step(prev State, obs Observation, profile Profile) (State, Decision) {
 		sc := countsBySeat[name]
 		ns := sc.active + sc.drain
 
-		wakeSig, oldestWake := evalWaitSignal(SignalWakeWait, ss.WakeWaits.Values, wakeActiveWaits[name], ss.WakeBaseline, obs.Cadence, alpha)
+		wakeSig, oldestWake := evalWaitSignal(
+			SignalWakeWait,
+			ss.WakeWaits.Values,
+			wakeActiveWaits[name],
+			ss.WakeBaseline,
+			obs.Cadence,
+			alpha,
+			&ss.WakePersist,
+			ss.Busy,
+		)
 		staleSig := evalStaleSignal(sc.active, sc.stale, next, name)
 		quotaSig, quotaExhausted := evalQuotaSignal(so.Quota)
 		reworkSig := evalReworkSignal(ss.Rework, fleetBounces, fleetTotal)
@@ -401,7 +410,10 @@ func Step(prev State, obs Observation, profile Profile) (State, Decision) {
 			drainedToWindow := !ss.Limiter.HasCut || float64(ns) <= math.Ceil(ss.Limiter.W)
 			if drainedToWindow && (!ss.Limiter.HasCut || (ss.Busy-ss.Limiter.LastCut) >= respTime) {
 				oldW := ss.Limiter.W
-				cutLimiter(&ss.Limiter, float64(ns), xs, alpha, ss.Busy)
+				cutLimiter(&ss.Limiter, float64(ns), wasBound, xs, alpha, ss.Busy)
+				if bottleneck.Signal == SignalWakeWait && ss.WakePersist.Hot {
+					ss.WakePersist.HotSince = ss.Busy
+				}
 				if ss.Limiter.W != oldW {
 					limitChanges = append(limitChanges, LimitChange{
 						Scope:     "seat:" + name,
@@ -457,8 +469,32 @@ func Step(prev State, obs Observation, profile Profile) (State, Decision) {
 	}
 
 	// 5. Evaluate board signals, fuse (max + argmax), and update board limiter.
-	reviewSig, oldestReview := evalWaitSignal(SignalReviewWait, next.ReviewWaits.Values, reviewActiveWaits, next.ReviewBaseline, obs.Cadence, alpha)
-	mergeSig, oldestMerge := evalWaitSignal(SignalMergeWait, next.MergeWaits.Values, mergeActiveWaits, next.MergeBaseline, obs.Cadence, alpha)
+	revPersist := next.BoardPersist[string(SignalReviewWait)]
+	reviewSig, oldestReview := evalWaitSignal(
+		SignalReviewWait,
+		next.ReviewWaits.Values,
+		reviewActiveWaits,
+		next.ReviewBaseline,
+		obs.Cadence,
+		alpha,
+		&revPersist,
+		next.Busy,
+	)
+	next.BoardPersist[string(SignalReviewWait)] = revPersist
+
+	mergePersist := next.BoardPersist[string(SignalMergeWait)]
+	mergeSig, oldestMerge := evalWaitSignal(
+		SignalMergeWait,
+		next.MergeWaits.Values,
+		mergeActiveWaits,
+		next.MergeBaseline,
+		obs.Cadence,
+		alpha,
+		&mergePersist,
+		next.Busy,
+	)
+	next.BoardPersist[string(SignalMergeWait)] = mergePersist
+
 	extBoardSig := evalExternalSignal(obs.ExternalBoard, obs.At, alpha)
 
 	boardSignals := []SignalReading{reviewSig, mergeSig, extBoardSig}
@@ -519,7 +555,11 @@ func Step(prev State, obs Observation, profile Profile) (State, Decision) {
 				next.Board.W = math.Max(float64(max(1, sumLiveTargets)), float64(boardN))
 				oldW = next.Board.W
 			}
-			cutLimiter(&next.Board, float64(boardN), xb, alpha, next.Busy)
+			cutLimiter(&next.Board, float64(boardN), boardWasBound, xb, alpha, next.Busy)
+			if bp, ok := next.BoardPersist[string(boardBottleneck.Signal)]; ok && bp.Hot {
+				bp.HotSince = next.Busy
+				next.BoardPersist[string(boardBottleneck.Signal)] = bp
+			}
 			if next.Board.W != oldW || !prev.Board.HasCut {
 				limitChanges = append(limitChanges, LimitChange{
 					Scope:     "board",
@@ -622,6 +662,8 @@ func evalWaitSignal(
 	baseline BlockMinBaseline,
 	cadence time.Duration,
 	alpha float64,
+	persist *QueuePersist,
+	busyClock time.Duration,
 ) (SignalReading, ActiveWait) {
 	var oldest ActiveWait
 	for _, aw := range active {
@@ -632,6 +674,9 @@ func evalWaitSignal(
 
 	baseVal, hasBase := baseline.Value()
 	if !hasBase {
+		if persist != nil {
+			*persist = QueuePersist{}
+		}
 		return SignalReading{Signal: kind, Active: false, Pressure: -1}, oldest
 	}
 	effectiveBase := baseVal
@@ -665,11 +710,17 @@ func evalWaitSignal(
 		samples = append(samples, WaitSample{Wait: aw.Age, Censored: true})
 	}
 	if len(samples) == 0 {
+		if persist != nil {
+			*persist = QueuePersist{}
+		}
 		return SignalReading{Signal: kind, Active: false, Pressure: -1}, oldest
 	}
 
 	q, ok := KaplanMeierMedian(samples)
 	if !ok {
+		if persist != nil {
+			*persist = QueuePersist{}
+		}
 		return SignalReading{Signal: kind, Active: false, Pressure: -1}, oldest
 	}
 
@@ -679,12 +730,39 @@ func evalWaitSignal(
 	}
 	x := PressureFromUtil(u, alpha)
 
+	// CoDel sojourn persistence: clear when queue empties or pressure <= 0;
+	// require x > 0 to persist continuously for at least one baseline interval
+	// B_k before surfacing actionable congestion (x > 0) to the limiter.
+	persistNote := ""
+	if len(active) == 0 || x <= 0 {
+		if persist != nil {
+			*persist = QueuePersist{}
+		}
+		if len(active) == 0 && x > 0 {
+			// Queue already drained empty; hold probing without cutting an empty queue.
+			x = 0
+		}
+	} else if persist != nil {
+		if !persist.Hot {
+			persist.Hot = true
+			persist.HotSince = busyClock
+		}
+		elapsed := busyClock - persist.HotSince
+		if elapsed < effectiveBase {
+			// Transient burst: halt probing (x = 0) while checking if it clears within B_k.
+			x = 0
+			persistNote = fmt.Sprintf(", warming %s/%s", FormatDuration(elapsed), FormatDuration(effectiveBase))
+		} else {
+			persistNote = fmt.Sprintf(", persisted %s", FormatDuration(elapsed))
+		}
+	}
+
 	cmp := "<="
 	if u > alpha {
 		cmp = ">"
 	}
-	detail := fmt.Sprintf("%s: median %s vs baseline %s (u=%.2f %s alpha=%.2f)",
-		kind, FormatDuration(q), FormatDuration(effectiveBase), u, cmp, alpha)
+	detail := fmt.Sprintf("%s: median %s vs baseline %s (u=%.2f %s alpha=%.2f%s)",
+		kind, FormatDuration(q), FormatDuration(effectiveBase), u, cmp, alpha, persistNote)
 
 	return SignalReading{
 		Signal:   kind,
@@ -887,8 +965,15 @@ func applyAck(
 	return true
 }
 
-func cutLimiter(l *Limiter, n float64, x, alpha float64, busyClock time.Duration) {
-	base := math.Min(l.W, n)
+func cutLimiter(l *Limiter, n float64, wasBound bool, x, alpha float64, busyClock time.Duration) {
+	// When the limiter was bound at its current window, cut smoothly from W so a
+	// transient completion dip on the same tick or small x does not snap off a
+	// full integer slot prematurely. When unbound (unused capacity or first
+	// friction), cut from min(W, n) so an unused limit cannot wind up.
+	base := l.W
+	if !wasBound || l.Unconstrained {
+		base = math.Min(l.W, n)
+	}
 	newW := math.Max(1.0, base*(1.0-(1.0-alpha)*x))
 	l.W = newW
 	l.Ssthresh = newW

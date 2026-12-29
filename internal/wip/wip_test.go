@@ -377,6 +377,7 @@ func TestAdmitMatrixAndExplain(t *testing.T) {
 	}, ProfileAggressive)
 
 	// Now 12 PRs sit waiting in review at 42m -> KM median = 42m vs 9m baseline (u=0.79 > 0.75).
+	// Step 1 arms CoDel HotSince; Step 2 (+9m = one baseline interval) confirms standing congestion.
 	activeWaits := make([]ActiveWait, 12)
 	for i := range activeWaits {
 		activeWaits[i] = ActiveWait{
@@ -385,7 +386,7 @@ func TestAdmitMatrixAndExplain(t *testing.T) {
 			Age:  42 * time.Minute,
 		}
 	}
-	_, dec := Step(st, Observation{
+	congestedObs := Observation{
 		At: t0.Add(2 * time.Minute),
 		Seats: map[string]SeatObservation{
 			"claude": {Live: true, Active: 3, CountedTaskIDs: []string{"t-1", "t-2", "t-3"}},
@@ -394,7 +395,10 @@ func TestAdmitMatrixAndExplain(t *testing.T) {
 		BoardWaiting: 4,
 		BoardTaskIDs: []string{"t-1", "t-2", "t-3", "t-4", "PR-A", "PR-B"},
 		ActiveWaits:  activeWaits,
-	}, ProfileAggressive)
+	}
+	st, _ = Step(st, congestedObs, ProfileAggressive)
+	congestedObs.At = t0.Add(11 * time.Minute) // +9m busy = B_review -> persistent!
+	_, dec := Step(st, congestedObs, ProfileAggressive)
 
 	// 1. Drain work is ALWAYS admitted even when board is congested.
 	for _, kind := range []WorkKind{WorkReview, WorkMerge, WorkRework, WorkUnblock} {
@@ -536,6 +540,62 @@ func TestExternalPressureAndReworkSignals(t *testing.T) {
 	}
 	if st.Seats["codex"].Limiter.W >= 4 {
 		t.Fatalf("expected rework congestion to cut codex W below 4, got %.2f", st.Seats["codex"].Limiter.W)
+	}
+}
+
+func TestCoDelPersistenceTransientVsStanding(t *testing.T) {
+	t0 := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	st := NewState()
+	var baseWaits []WaitCompletion
+	for i := range 16 {
+		baseWaits = append(baseWaits, WaitCompletion{
+			ID:   "b-" + string(rune('a'+i)),
+			Kind: WaitReview,
+			Wait: 10 * time.Minute,
+			At:   t0,
+		})
+	}
+	seats := map[string]SeatObservation{
+		"claude": {Live: true, ConfirmedWorkers: 4, Active: 4},
+		"codex":  {Live: true, ConfirmedWorkers: 4, Active: 4},
+	}
+	st, _ = Step(st, Observation{At: t0, Seats: seats, WaitCompletions: baseWaits}, ProfileAggressive)
+
+	// Burst of 12 waiting PRs at 50m (u=0.80 > 0.75) lasts only 5m (< B=10m):
+	// must warm (x=0, no cut), then clear when queue empties.
+	burst := make([]ActiveWait, 12)
+	for i := range burst {
+		burst[i] = ActiveWait{ID: "PR-" + string(rune('a'+i)), Kind: WaitReview, Age: 50 * time.Minute}
+	}
+	st, dWarm1 := Step(st, Observation{At: t0.Add(time.Minute), Seats: seats, ActiveWaits: burst}, ProfileAggressive)
+	if !st.BoardPersist[string(SignalReviewWait)].Hot || dWarm1.Board.X != 0 || !st.Board.Unconstrained {
+		t.Fatalf("expected warming burst (Hot=true, X=0, unconstrained), got Hot=%v X=%.2f unconstrained=%v",
+			st.BoardPersist[string(SignalReviewWait)].Hot, dWarm1.Board.X, st.Board.Unconstrained)
+	}
+	st, dWarm2 := Step(st, Observation{At: t0.Add(6 * time.Minute), Seats: seats, ActiveWaits: burst}, ProfileAggressive)
+	if dWarm2.Board.X != 0 || !st.Board.Unconstrained {
+		t.Fatalf("5m burst (< 10m baseline) should not cut yet, got X=%.2f unconstrained=%v", dWarm2.Board.X, st.Board.Unconstrained)
+	}
+
+	// Queue empties -> HotSince resets cleanly with zero cuts!
+	st, _ = Step(st, Observation{At: t0.Add(8 * time.Minute), Seats: seats}, ProfileAggressive)
+	if st.BoardPersist[string(SignalReviewWait)].Hot || !st.Board.Unconstrained {
+		t.Fatalf("expected Hot to clear when queue emptied, got %+v", st.BoardPersist[string(SignalReviewWait)])
+	}
+
+	// Now a standing queue persists across 10m (>= B=10m) AND survives JSON persistence round-trip.
+	st, _ = Step(st, Observation{At: t0.Add(10 * time.Minute), Seats: seats, ActiveWaits: burst}, ProfileAggressive)
+	raw, err := MarshalState(st)
+	if err != nil {
+		t.Fatalf("MarshalState: %v", err)
+	}
+	st, err = UnmarshalState(raw)
+	if err != nil {
+		t.Fatalf("UnmarshalState: %v", err)
+	}
+	st, dStand := Step(st, Observation{At: t0.Add(20 * time.Minute), Seats: seats, ActiveWaits: burst}, ProfileAggressive)
+	if dStand.Board.X <= 0 || st.Board.Unconstrained {
+		t.Fatalf("standing queue persisted >= B=10m should fire cut, got X=%.2f unconstrained=%v", dStand.Board.X, st.Board.Unconstrained)
 	}
 }
 

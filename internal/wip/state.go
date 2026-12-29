@@ -250,6 +250,14 @@ func (l Limiter) Target() int {
 	return int(math.Floor(l.W))
 }
 
+// QueuePersist tracks CoDel-style sojourn persistence on a scope's busy clock.
+// A waiting queue triggers actionable congestion (x > 0) only after its raw
+// pressure stays positive continuously for at least one baseline interval B_k.
+type QueuePersist struct {
+	Hot      bool          `json:"hot,omitempty"`
+	HotSince time.Duration `json:"hot_since,omitempty"`
+}
+
 // SeatState holds durable per-seat clocks, limiter, and rolling histories.
 type SeatState struct {
 	Busy            time.Duration    `json:"busy,omitempty"`
@@ -259,6 +267,7 @@ type SeatState struct {
 	ActiveTimes     DurationRing     `json:"active_times,omitempty"`
 	WakeWaits       DurationRing     `json:"wake_waits,omitempty"`
 	WakeBaseline    BlockMinBaseline `json:"wake_baseline,omitempty"`
+	WakePersist     QueuePersist     `json:"wake_persist,omitempty"`
 	Rework          BoolRing         `json:"rework,omitempty"`
 	LastCongested   map[string]bool  `json:"last_congested,omitempty"`
 	StartupCredited StringRing       `json:"startup_credited,omitempty"`
@@ -266,23 +275,24 @@ type SeatState struct {
 
 // State is the small, JSON-serializable, path-dependent controller checkpoint.
 type State struct {
-	Version          int                  `json:"version"`
-	LastAt           time.Time            `json:"last_at,omitempty"`
-	Cursor           time.Time            `json:"cursor,omitempty"`
-	Busy             time.Duration        `json:"busy,omitempty"`
-	WasAnyLive       bool                 `json:"was_any_live,omitempty"`
-	Board            Limiter              `json:"board"`
-	Seats            map[string]SeatState `json:"seats,omitempty"`
-	ReviewWaits      DurationRing         `json:"review_waits,omitempty"`
-	ReviewBaseline   BlockMinBaseline     `json:"review_baseline,omitempty"`
-	MergeWaits       DurationRing         `json:"merge_waits,omitempty"`
-	MergeBaseline    BlockMinBaseline     `json:"merge_baseline,omitempty"`
-	BoardActiveTimes DurationRing         `json:"board_active_times,omitempty"`
-	FleetRework      BoolRing             `json:"fleet_rework,omitempty"`
-	BoardCongested   map[string]bool      `json:"board_congested,omitempty"`
-	SeenAcks         StringRing           `json:"seen_acks,omitempty"`
-	SeenWaits        StringRing           `json:"seen_waits,omitempty"`
-	SeenRework       StringRing           `json:"seen_rework,omitempty"`
+	Version          int                     `json:"version"`
+	LastAt           time.Time               `json:"last_at,omitempty"`
+	Cursor           time.Time               `json:"cursor,omitempty"`
+	Busy             time.Duration           `json:"busy,omitempty"`
+	WasAnyLive       bool                    `json:"was_any_live,omitempty"`
+	Board            Limiter                 `json:"board"`
+	Seats            map[string]SeatState    `json:"seats,omitempty"`
+	ReviewWaits      DurationRing            `json:"review_waits,omitempty"`
+	ReviewBaseline   BlockMinBaseline        `json:"review_baseline,omitempty"`
+	MergeWaits       DurationRing            `json:"merge_waits,omitempty"`
+	MergeBaseline    BlockMinBaseline        `json:"merge_baseline,omitempty"`
+	BoardActiveTimes DurationRing            `json:"board_active_times,omitempty"`
+	FleetRework      BoolRing                `json:"fleet_rework,omitempty"`
+	BoardCongested   map[string]bool         `json:"board_congested,omitempty"`
+	BoardPersist     map[string]QueuePersist `json:"board_persist,omitempty"`
+	SeenAcks         StringRing              `json:"seen_acks,omitempty"`
+	SeenWaits        StringRing              `json:"seen_waits,omitempty"`
+	SeenRework       StringRing              `json:"seen_rework,omitempty"`
 }
 
 // NewState initializes a fresh cold-start controller state.
@@ -302,6 +312,7 @@ func NewState() State {
 		BoardActiveTimes: DurationRing{Cap: ActiveTimeRingCap},
 		FleetRework:      BoolRing{Cap: ReworkFleetCap},
 		BoardCongested:   make(map[string]bool),
+		BoardPersist:     make(map[string]QueuePersist),
 		SeenAcks:         StringRing{Cap: SeenEventCap},
 		SeenWaits:        StringRing{Cap: SeenEventCap},
 		SeenRework:       StringRing{Cap: SeenEventCap},
@@ -327,6 +338,10 @@ func (s State) Clone() State {
 	out.BoardCongested = make(map[string]bool, len(s.BoardCongested))
 	for k, v := range s.BoardCongested {
 		out.BoardCongested[k] = v
+	}
+	out.BoardPersist = make(map[string]QueuePersist, len(s.BoardPersist))
+	for k, v := range s.BoardPersist {
+		out.BoardPersist[k] = v
 	}
 
 	out.Seats = make(map[string]SeatState, len(s.Seats))

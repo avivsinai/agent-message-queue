@@ -92,6 +92,7 @@ type simRuntime struct {
 	deliveredWork      float64
 	reviewWaits        []time.Duration
 	boardCuts          int
+	boardTargetDrops   int
 	seatCuts           map[string]int
 	drainRefusals      int
 	admittedBySeat     map[string]int
@@ -300,6 +301,9 @@ func (rt *simRuntime) run(start time.Time) {
 				if lc.Direction == "down" {
 					if lc.Scope == "board" {
 						rt.boardCuts++
+						if int(math.Floor(lc.NewW)) < int(math.Floor(lc.OldW)) {
+							rt.boardTargetDrops++
+						}
 					} else {
 						rt.seatCuts[lc.Scope]++
 					}
@@ -439,8 +443,9 @@ func (rt *simRuntime) admitNewBuilds(now time.Time) {
 	progress := true
 	for progress {
 		progress = false
+		start := rt.rrCursor
 		for i := range nSeats {
-			idx := (rt.rrCursor + i) % nSeats
+			idx := (start + i) % nSeats
 			name := rt.seatOrder[idx]
 			sc := rt.seats[name]
 			if !sc.Live {
@@ -483,6 +488,7 @@ func (rt *simRuntime) admitNewBuilds(now time.Time) {
 			cur.Seats[name] = ss
 			rt.rrCursor = (idx + 1) % nSeats
 			progress = true
+			break
 		}
 	}
 }
@@ -1085,7 +1091,7 @@ func TestSimBeadSplittingGoodhartResistance(t *testing.T) {
 	}
 }
 
-func runParetoProfileWorld(seed uint64, profile Profile, warmup, measure time.Duration) (deliveries int, p95Wait time.Duration, cuts int) {
+func runParetoProfileWorld(seed uint64, profile Profile, warmup, measure time.Duration) (deliveries int, p95Wait time.Duration, cuts int, targetDrops int) {
 	t0 := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
 	var seats []simSeatConfig
 	for i := range 8 {
@@ -1112,13 +1118,14 @@ func runParetoProfileWorld(seed uint64, profile Profile, warmup, measure time.Du
 		MergeDuration:  3 * time.Minute,
 	})
 	rt.run(t0)
-	return rt.deliveries, rt.p95ReviewWait(), rt.boardCuts
+	return rt.deliveries, rt.p95ReviewWait(), rt.boardCuts, rt.boardTargetDrops
 }
 
 type seedResult struct {
-	deliveries int
-	p95Wait    time.Duration
-	cuts       int
+	deliveries  int
+	p95Wait     time.Duration
+	cuts        int
+	targetDrops int
 }
 
 func runProfileSweep(profile Profile, seedBase uint64, numSeeds int, warmup, measure time.Duration) []seedResult {
@@ -1136,8 +1143,8 @@ func runProfileSweep(profile Profile, seedBase uint64, numSeeds int, warmup, mea
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				d, w, c := runParetoProfileWorld(seedBase+uint64(i+1), profile, warmup, measure)
-				out[i] = seedResult{deliveries: d, p95Wait: w, cuts: c}
+				d, w, c, td := runParetoProfileWorld(seedBase+uint64(i+1), profile, warmup, measure)
+				out[i] = seedResult{deliveries: d, p95Wait: w, cuts: c, targetDrops: td}
 			}
 		}()
 	}
@@ -1256,21 +1263,27 @@ func TestSweep64Seeds(t *testing.T) {
 		delivs := make([]float64, seeds)
 		waits := make([]time.Duration, seeds)
 		cuts := make([]float64, seeds)
+		drops := make([]float64, seeds)
 		totalCuts := 0
+		totalDrops := 0
 		for i, r := range res {
 			delivs[i] = float64(r.deliveries)
 			waits[i] = r.p95Wait
 			cuts[i] = float64(r.cuts)
+			drops[i] = float64(r.targetDrops)
 			totalCuts += r.cuts
+			totalDrops += r.targetDrops
 		}
 		sort.Float64s(delivs)
 		sort.Float64s(cuts)
+		sort.Float64s(drops)
 		medD := (delivs[seeds/2-1] + delivs[seeds/2]) / 2
 		medC := (cuts[seeds/2-1] + cuts[seeds/2]) / 2
+		medDrops := (drops[seeds/2-1] + drops[seeds/2]) / 2
 		medW, _ := Quantile(waits, 0.5)
 		results[p] = summary{medDeliv: medD, medP95: medW, medCuts: medC, totalCut: totalCuts}
-		t.Logf("profile=%-10s alpha=%.2f | median_deliveries=%.1f / 288 | median_p95_wait=%s | median_cuts=%.1f (total=%d)",
-			p, p.Alpha(), medD, FormatDuration(medW), medC, totalCuts)
+		t.Logf("profile=%-10s alpha=%.2f | median_deliveries=%.1f / 288 | median_p95_wait=%s | median_target_drops=%.1f (total=%d) | median_aimd_cuts=%.1f (total=%d)",
+			p, p.Alpha(), medD, FormatDuration(medW), medDrops, totalDrops, medC, totalCuts)
 	}
 
 	if results[ProfileSteady].medDeliv > results[ProfileAggressive].medDeliv ||
