@@ -445,7 +445,7 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			raw.Pages = nil
 		}
 	}
-	if raw.LandingView != nil && removedPage(*raw.LandingView) {
+	if raw.LandingView != nil && (removedPage(*raw.LandingView) || raw.Pages != nil && workLandingOutsidePages(*raw.Pages, *raw.LandingView)) {
 		raw.LandingView = nil
 	}
 	landingFitsPages := false
@@ -557,9 +557,17 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 }
 
 // removedPages had an HTML page before the one page layout. A board.json
-// from then may name them in pages or landing_view: the reader skips them
+// from then may name one in pages or landing_view: the reader skips it
 // without a warning, because that file was valid when it was written.
-var removedPages = map[string]bool{"flow": true, "newteam": true}
+var removedPages = map[string]bool{"newteam": true}
+
+// workLandingOutsidePages reports a landing_view that names the Work page
+// beside a pages list that leaves Work out. A release without the Work page
+// accepted that file, so the reader skips the key without a warning.
+func workLandingOutsidePages(pages []string, landing string) bool {
+	view, _ := migrateRetiredPage(landing)
+	return view == "flow" && !slices.Contains(pages, "flow")
+}
 
 // removedPage reports whether a page name a board.json may hold, retired IDs
 // included, names a removed page.

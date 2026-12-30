@@ -272,25 +272,35 @@ func factLine(it Item, kind string, now time.Time) string {
 			line += " · open " + age(now.Sub(created))
 		}
 	}
+	for _, word := range forgeStateWords(it) {
+		line += " ● " + word
+	}
+	return line
+}
+
+// forgeStateWords are the review and check words a forge item carries, in
+// the one wording every face prints.
+func forgeStateWords(it Item) []string {
+	var words []string
 	switch {
 	case it.State == StateDone:
-		line += " ● merged"
+		words = append(words, "merged")
 	case evidenceValue(it, "reviewDecision") == "APPROVED":
-		line += " ● approved"
+		words = append(words, "approved")
 	case evidenceValue(it, "reviewDecision") == "CHANGES_REQUESTED":
-		line += " ● changes requested"
+		words = append(words, "changes requested")
 	case evidenceValue(it, "reviewDecision") == "REVIEW_REQUIRED":
-		line += " ● review requested"
+		words = append(words, "review requested")
 	}
 	switch evidenceValue(it, "checks") {
 	case "SUCCESS":
-		line += " ● CI green"
+		words = append(words, "CI green")
 	case "FAILURE", "ERROR":
-		line += " ● CI red"
+		words = append(words, "CI red")
 	case "PENDING", "EXPECTED":
-		line += " ● CI running"
+		words = append(words, "CI running")
 	}
-	return line
+	return words
 }
 
 func ciOf(pr Item) CI {

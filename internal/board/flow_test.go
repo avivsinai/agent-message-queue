@@ -1,6 +1,7 @@
 package board
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -71,6 +72,28 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 	if flags := cards[review.Ref.String()].Flags; len(flags) != 1 || flags[0] != FlagNeedsYou {
 		t.Errorf("the review-requested PR has flags %v, want Needs you", flags)
 	}
+	// The Work page shows each of these cards once, in the column of its
+	// stage, with its agent, the agent's state and its time in the stage.
+	m.Stations = []Station{{Handle: "worker", State: StationWorking}}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := withoutEmbeddedAssets(out.String())
+	if n := strings.Count(html, `class="work-card"`) + strings.Count(html, `class="work-ship"`); n != len(want) {
+		t.Errorf("the Work page shows %d cards, want %d", n, len(want))
+	}
+	for _, text := range []string{`<b>4 cards are in work.</b> 1 more is blocked.`, `Blocked<span class="work-count">1</span>`, `Backlog: 1 card</summary>`} {
+		if !strings.Contains(html, text) {
+			t.Errorf("the Work page does not say %q", text)
+		}
+	}
+	ready := sourceBlock(t, html, `<section id="work-ready"`, `</ol>`)
+	for _, text := range []string{`<h3>demo-3</h3>`, `<b>worker</b> · <span>running</span>`, `<p class="work-time">Ready 1 h</p>`} {
+		if !strings.Contains(ready, text) {
+			t.Errorf("the Ready column does not show %q:\n%s", text, ready)
+		}
+	}
 }
 
 // Live board 2026-11-02: PR #1329 (checks red, In review) showed "age unknown"
@@ -84,5 +107,10 @@ func TestFlowInReviewPRShowsOpenAgeNotStageAge(t *testing.T) {
 	stage, since, ok := flowStage(pr, []Item{pr}, created.Add(-time.Hour))
 	if !ok || stage != StageInReview || !since.IsZero() || !openedAt([]Item{pr}).Equal(created) {
 		t.Fatalf("stage=%s since=%v opened=%v ok=%v, want In review, unknown stage time, opened at createdAt", stage, since, openedAt([]Item{pr}), ok)
+	}
+	// The Work card names that age as the open age of the pull request.
+	card := newWorkCard(Card{Title: "Refund page", Stage: stage, StageSince: since, OpenedAt: created, Items: []Item{pr}}, nil, created.Add(3*time.Hour))
+	if card.Time != "PR open 3 h" || card.Ref != "PR #1329" {
+		t.Errorf("Work card time = %q, reference = %q, want the open age of PR #1329", card.Time, card.Ref)
 	}
 }

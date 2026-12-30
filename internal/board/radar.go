@@ -576,11 +576,15 @@ func nowStagesIncludes(stage Stage) bool {
 	return included
 }
 
+// unreleasedCardID is the Shipped card that carries a repository's
+// unreleased summary.
+func unreleasedCardID(repo string) string { return "release:" + repo }
+
 // addRadarFlowCards publishes the unreleased summary in Shipped.
 func addRadarFlowCards(m *Model, now time.Time) {
 	m.Unreleased = unreleasedSummaries(*m)
 	for _, r := range m.Unreleased {
-		c := Card{ID: "release:" + r.Repo, Column: ColumnHistorical,
+		c := Card{ID: unreleasedCardID(r.Repo), Column: ColumnHistorical,
 			Title: "Unreleased merges on " + r.Repo, Summary: r.description(now),
 			Stage: StageShipped, StageSince: r.Oldest, OpenedAt: r.Oldest}
 		m.Forge = append(m.Forge, c)

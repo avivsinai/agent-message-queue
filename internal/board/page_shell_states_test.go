@@ -220,6 +220,14 @@ assert.strictEqual(nodes["live-text"].textContent, "Live · updated 15 s ago");
 assert.ok(!nodes.live.classList.contains("is-paused"), "a current board keeps the paused dot");
 assert.strictEqual(nodes["bar-live-text"].textContent, "Live");
 assert.ok(!nodes["bar-live"].classList.contains("is-paused") && !nodes["bar-live"].classList.contains("is-failed"), "a current board's bar does not show the green light");
+// Review finding: after a press on "Try again" the light stayed green beside
+// "Updating snapshot…" while the page was fresh. An update by hand is grey.
+context.liveMessage = "Updating snapshot…";
+context.syncLiveStatus();
+assert.strictEqual(nodes["live-text"].textContent, "Updating snapshot…");
+assert.ok(nodes.live.classList.contains("is-paused") && nodes["bar-live"].classList.contains("is-paused"), "an update by hand keeps the green light");
+assert.strictEqual(nodes["bar-live-text"].textContent, "Updating");
+context.liveMessage = "";
 // A failed update: the bar says so in its one word, and its light is not green.
 context.liveError = true;
 context.syncLiveStatus();
