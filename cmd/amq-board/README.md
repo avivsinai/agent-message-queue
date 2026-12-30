@@ -368,8 +368,8 @@ The board skips those names without a warning, so owner actions and
 An index inside the Teams page lists each admitted team,
 including closed teams with a managed resume. `/<token>/#team/<session>`
 selects one team on the protected page. Without JavaScript, every team article
-remains available through its index link. No tokenless path redirects to a
-token-bearing address before its checks pass. Print removes navigation and gives every view a
+remains available through its index link. No tokenless path gives a
+token-bearing address, except `/open/` after a verified passkey. Print removes navigation and gives every view a
 full-width column.
 
 Work and Retro have no board page. `amq-board --view flow` prints the
@@ -2612,9 +2612,9 @@ and 127.0.0.1 aliases and the exact `--proxy-origin` host (see
 [Private HTTPS proxy](#private-https-proxy)). Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
 and Origin; signoff routes require localhost or the exact proxy address. A
-one-time `/passkey/` links and `/open/` sign-in pages are the other tokenless
-routes. A `/passkey/` link works only while `amq-board passkey add --address`
-waits. The page opens on
+One-time `/passkey/` links, and the `/open/` sign-in pages with their two
+`/open-link/` POST routes, are the other tokenless routes. A `/passkey/` link
+works only while `amq-board passkey add --address` waits. The page opens on
 Inbox. Its HTML routes are Inbox, Teams, Rules, Health,
 and Usage. Work is the CLI flow view only. Rules contains
 standing rules and owner instructions. Usage contains

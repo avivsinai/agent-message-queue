@@ -232,40 +232,40 @@ func (l *Live) SetSignoffKeys(read SignoffKeys) { l.signoff.keys = read }
 
 // signoffKeys returns the keys that can sign on the page origin, or one next
 // step.
-func (l *Live) signoffKeys(origin string, logReadError bool) ([]passkey.Registered, string, bool) {
+func (l *Live) signoffKeys(origin string, logReadError bool) ([]passkey.Registered, string, error) {
 	host := signoffHost(origin)
 	if l.signoff.keys == nil {
-		return nil, "passkey unavailable; update the board", false
+		return nil, "passkey unavailable; update the board", nil
 	}
 	keys, err := l.signoff.keys(host)
 	if err != nil {
 		if logReadError && l.Logf != nil {
 			l.Logf("%v", err)
 		}
-		return nil, "the passkey file could not be read; run `amq-board passkey status` in your terminal", true
+		return nil, "the passkey file could not be read; run `amq-board passkey status` in your terminal", err
 	}
 	if len(keys) == 0 {
 		add := "amq-board passkey add"
 		if l.ProxyOrigin != "" && origin == l.ProxyOrigin {
 			add += " --address " + origin
 		}
-		return nil, "no passkey is registered for " + host + "; run `" + add + "` in your terminal, then answer again", false
+		return nil, "no passkey is registered for " + host + "; run `" + add + "` in your terminal, then answer again", nil
 	}
-	return keys, "", false
+	return keys, "", nil
 }
 
 // signoffKey returns the registered key that the browser chose.
-func (l *Live) signoffKey(origin, credentialID string, logReadError bool) (passkey.Registered, string, bool) {
-	keys, refused, readFailure := l.signoffKeys(origin, logReadError)
+func (l *Live) signoffKey(origin, credentialID string, logReadError bool) (passkey.Registered, string, error) {
+	keys, refused, readErr := l.signoffKeys(origin, logReadError)
 	if refused != "" {
-		return passkey.Registered{}, refused, readFailure
+		return passkey.Registered{}, refused, readErr
 	}
 	for _, key := range keys {
 		if key.CredentialID == credentialID {
-			return key, "", false
+			return key, "", nil
 		}
 	}
-	return passkey.Registered{}, "this passkey is not registered for " + signoffHost(origin) + "; run `amq-board passkey list` in your terminal", false
+	return passkey.Registered{}, "this passkey is not registered for " + signoffHost(origin) + "; run `amq-board passkey list` in your terminal", nil
 }
 
 // signoffHost is the relying party of a page origin: its host name without

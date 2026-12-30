@@ -414,15 +414,15 @@ func TestOpenLinkFailureSummaryCountsKeyReads(t *testing.T) {
 	if len(logs) == 0 {
 		t.Fatal("no failure logs")
 	}
-	if logs[len(logs)-1] != "open-link sign-in failures: 3 (key file unreadable: 2)" {
+	if logs[len(logs)-1] != "open-link sign-in failures: 3 (key file unreadable: 2, last error: /private/passkeys.json: read failed)" {
 		t.Fatalf("last log=%q, all logs=%q", logs[len(logs)-1], logs)
 	}
-	if strings.Contains(logs[len(logs)-1], "/private/passkeys.json") {
-		t.Fatalf("summary contains key path: %q", logs[len(logs)-1])
+	if !strings.Contains(logs[len(logs)-1], "/private/passkeys.json") {
+		t.Fatalf("summary lacks the last key path: %q", logs[len(logs)-1])
 	}
 }
 
-// Review finding: every unreadable-key answer logged the key path instead of using the failure summary.
+// Review finding: a key-file failure flood needs one summary that retains the last read error and path.
 func TestOpenLinkKeyReadFailuresUseSummary(t *testing.T) {
 	f := newOpenLinkFixture(t)
 	f.live.SetSignoffKeys(func(string) ([]passkey.Registered, error) {
@@ -436,7 +436,7 @@ func TestOpenLinkKeyReadFailuresUseSummary(t *testing.T) {
 			t.Fatalf("answer HTTP %d", response.Code)
 		}
 	}
-	if strings.Count(logs.String(), "\n") != 1 || !strings.Contains(logs.String(), "open-link sign-in failures: 1") || strings.Contains(logs.String(), "/private/passkeys.json") {
+	if logs.String() != "open-link sign-in failures: 1 (key file unreadable: 1, last error: /private/passkeys.json: read failed)\n" {
 		t.Fatalf("logs=%q", logs.String())
 	}
 }

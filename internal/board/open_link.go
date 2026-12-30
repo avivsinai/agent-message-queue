@@ -128,10 +128,11 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 	if !l.openLinkAuthorized(w, r, "/open-link/answer") {
 		return
 	}
-	failed, keyReadFailure := true, false
+	failed := true
+	var keyReadErr error
 	defer func() {
 		if failed {
-			l.noteOpenLinkFailure(keyReadFailure)
+			l.noteOpenLinkFailure(keyReadErr)
 		}
 	}()
 	var wire openLinkWire
@@ -164,7 +165,7 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 		writeSignoffError(w, http.StatusForbidden, "open-link challenge already used")
 		return
 	}
-	key, keyRefusal, keyReadFailure := l.signoffKey(l.ProxyOrigin, wire.CredentialID, false)
+	key, keyRefusal, keyReadErr := l.signoffKey(l.ProxyOrigin, wire.CredentialID, false)
 	refused := keyRefusal != "" || passkey.VerifyAssertion(key.Key(), challenge, func(origin string) bool { return origin == l.ProxyOrigin }, wire.Authenticator, wire.ClientData, wire.Signature) != nil
 	if !refused {
 		if l.openLinkUsed == nil {
@@ -254,22 +255,23 @@ func openLinkTarget(raw []byte, model Model, id string) (target, notice string) 
 }
 
 // SHORTCUT: a quiet burst's final count waits for the next failure; a timer would flush it.
-func (l *Live) noteOpenLinkFailure(keyReadFailure bool) {
+func (l *Live) noteOpenLinkFailure(keyReadErr error) {
 	l.openLinkMu.Lock()
 	defer l.openLinkMu.Unlock()
 	l.openLinkFailures++
-	if keyReadFailure {
+	if keyReadErr != nil {
 		l.openLinkKeyFailures++
+		l.openLinkLastError = keyReadErr.Error()
 	}
 	if l.Now().Sub(l.openLinkFailureLog) < time.Minute {
 		return
 	}
 	if l.Logf != nil {
 		if l.openLinkKeyFailures > 0 {
-			l.Logf("open-link sign-in failures: %d (key file unreadable: %d)", l.openLinkFailures, l.openLinkKeyFailures)
+			l.Logf("open-link sign-in failures: %d (key file unreadable: %d, last error: %s)", l.openLinkFailures, l.openLinkKeyFailures, l.openLinkLastError)
 		} else {
 			l.Logf("open-link sign-in failures: %d", l.openLinkFailures)
 		}
 	}
-	l.openLinkFailures, l.openLinkKeyFailures, l.openLinkFailureLog = 0, 0, l.Now()
+	l.openLinkFailures, l.openLinkKeyFailures, l.openLinkLastError, l.openLinkFailureLog = 0, 0, "", l.Now()
 }
