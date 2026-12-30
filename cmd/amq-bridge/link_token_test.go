@@ -174,16 +174,16 @@ func pinPeer(t *testing.T, p *setupPeer) {
 
 // Review finding on #3197: a cancellation hid the outcome of a save that had
 // already begun when a write failed.
-func TestCancelledSaveSaysOutcome(t *testing.T) {
+func TestCancelSave(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		pinned, peers bool
 		sync          int
 	}{
 		{name: "peer", peers: true, sync: 1},
-		{name: "half pin", peers: true, sync: 2},
+		{name: "half", peers: true, sync: 2},
 		{name: "link", sync: 1},
-		{name: "pinned", pinned: true, sync: 1},
+		{name: "pin", pinned: true, sync: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _ := setupOffers(t)
@@ -222,7 +222,7 @@ func TestCancelledSaveSaysOutcome(t *testing.T) {
 
 // Review finding on #3197: a failed pin must neither delete nor complete an
 // older half pairing.
-func TestFailedPinKeepsOldPeer(t *testing.T) {
+func TestFailedPin(t *testing.T) {
 	p, _ := setupOffers(t)
 	pinPeer(t, &p)
 	root, host := p.pin.root, p.pin.peer.Host()
