@@ -128,17 +128,34 @@ func TestUnconfirmedInvitationPreservesEarlierPin(t *testing.T) {
 	}
 }
 
-// Review of #3185: losing the server after the laptop publishes is
-// ambiguous. Keep the local record but never present it as confirmed.
-func TestJoinReportsUnconfirmedSave(t *testing.T) {
+// Review of #3185: cancellation before a save is not an invalid token.
+// A saved link remains unconfirmed, and an expired invitation keeps its text.
+func TestPairPipeFinishReportsOutcome(t *testing.T) {
 	p, _ := setupOffers(t)
 	if err := p.apply(); err != nil {
 		t.Fatal(err)
 	}
-	pipe := pairPipe{applied: &p}
-	err := pipe.finish(context.Canceled)
-	if err == nil || !strings.Contains(err.Error(), "server did not confirm") || !strings.Contains(err.Error(), "amq-bridge link remove") {
-		t.Fatalf("missing local recovery instructions: %v", err)
+	for _, tc := range []struct {
+		name  string
+		pipe  pairPipe
+		err   error
+		wants []string
+	}{
+		{name: "cancelled before save", err: context.Canceled, wants: []string{"invitation cancelled; nothing was linked"}},
+		{name: "expired before save", err: errInvite, wants: []string{errInvite.Error()}},
+		{name: "cancelled after save", pipe: pairPipe{applied: &p}, err: context.Canceled, wants: []string{"server did not confirm", "amq-bridge link remove"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.pipe.finish(tc.err)
+			if err == nil {
+				t.Fatal("missing outcome error")
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("got %v, want text %q", err, want)
+				}
+			}
+		})
 	}
 	if state, err := p.existing(); err != nil || !state.bound || !state.paired {
 		t.Fatalf("local records: %+v, %v", state, err)

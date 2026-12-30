@@ -50,6 +50,9 @@ func (p *pairPipe) confirm(ctx context.Context, peer setupPeer, expires int64) e
 func (p *pairPipe) finish(err error) error {
 	peer := p.applied
 	if peer == nil {
+		if errors.Is(err, context.Canceled) {
+			return errors.New("invitation cancelled; nothing was linked")
+		}
 		return err
 	}
 	host := peer.line.Host
@@ -111,6 +114,9 @@ func withPairPipe(parent context.Context, req linkipc.PairOpen, run func(*pairPi
 	}
 	if waitErr := cmd.Wait(); err == nil && waitErr != nil {
 		err = errors.New("pairing transport stopped before confirmation")
+	}
+	if pipe.applied == nil && errors.Is(parent.Err(), context.Canceled) {
+		err = context.Canceled
 	}
 	return pipe.finish(err)
 }
