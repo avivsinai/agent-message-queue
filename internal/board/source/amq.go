@@ -1108,12 +1108,8 @@ func parseThreadOpen(data []byte) ([]board.Item, board.Coverage, string, error) 
 		for _, tok := range board.BeadTokens(o.Thread) {
 			it.Mentions = append(it.Mentions, board.Mention{Token: tok, Basis: "thread name"})
 		}
-		relation := board.RelationRelated
-		if state == board.StateActive {
-			relation = board.RelationSameWork
-		}
 		for _, fr := range board.ForgeURLRefs(o.Opener.Subject) {
-			it.Relations = append(it.Relations, board.Relation{Kind: relation, To: fr, Basis: "subject mention", Inferred: true})
+			it.Relations = append(it.Relations, board.Relation{Kind: board.RelationRelated, To: fr, Basis: "subject mention", Inferred: true})
 		}
 		items = append(items, it)
 	}

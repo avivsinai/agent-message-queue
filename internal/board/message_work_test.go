@@ -22,12 +22,17 @@ func TestMessageWorkFlowAndFloor(t *testing.T) {
 		review.Subject = "Review message work"
 		off := requestMessage("off-work", format.KindTodo, "p2p/lead__offseat", "lead", []string{"offseat"}, "s1", now.Add(-time.Hour))
 		off.Subject = "Off seat work"
+		// PR #3169 review: ordinary Off has no process_gone marker. Old
+		// evidence and no live wake must not admit message-only work.
+		stale := requestMessage("stale-work", format.KindTodo, "p2p/lead__stale", "lead", []string{"stale"}, "s1", now.Add(-time.Hour))
+		stale.Subject = "Stale seat work"
 		owner := requestMessage("owner-work", format.KindTodo, "p2p/builder__user", "builder", []string{"user"}, "s1", now.Add(-time.Hour))
 		owner.Subject = "Owner decision"
-		s := messageWorkSnapshot(now, todo, review, off, owner)
+		s := messageWorkSnapshot(now, todo, review, off, stale, owner)
 		full, watch := messageWorkProjections(t, s, now)
 		assertMessageWorkParity(t, full, watch)
 		assertMessageWorkCounts(t, full, "Implement message work", "Review message work")
+		assertMessageWorkSeats(t, full, "Implement message work", "Review message work")
 
 		var text bytes.Buffer
 		if err := WriteText(&text, full); err != nil {
@@ -47,6 +52,7 @@ func TestMessageWorkFlowAndFloor(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertMessageWorkCounts(t, decoded, "Implement message work", "Review message work")
+		assertMessageWorkSeats(t, decoded, "Implement message work", "Review message work")
 		var page bytes.Buffer
 		if err := WriteHTML(&page, full, ""); err != nil {
 			t.Fatal(err)
@@ -63,7 +69,7 @@ func TestMessageWorkFlowAndFloor(t *testing.T) {
 		if homeCounts["In progress"] != 1 || homeCounts["In review"] != 1 {
 			t.Errorf("HTML home Flow counts = %+v", homeCounts)
 		}
-		for _, unwanted := range []string{"Off seat work", "Owner decision ·"} {
+		for _, unwanted := range []string{"Off seat work", "Stale seat work", "Owner decision ·"} {
 			if strings.Contains(text.String(), unwanted) {
 				t.Errorf("text shows excluded work %q", unwanted)
 			}
@@ -94,10 +100,48 @@ func TestMessageWorkFlowAndFloor(t *testing.T) {
 		)
 		full, watch := messageWorkProjections(t, s, now)
 		assertMessageWorkParity(t, full, watch)
-		assertMessageWorkCounts(t, full, "Existing bead", review.Subject)
+		assertMessageWorkCounts(t, full, "Existing bead", "Existing PR")
 		for _, c := range full.FlowCards() {
 			if c.Stage != "" && messageOnlyCard(c) {
 				t.Errorf("linked request opened a second Flow card: %+v", c)
+			}
+		}
+	})
+
+	t.Run("one request naming two PRs keeps their cards and owners", func(t *testing.T) {
+		now := requestNow
+		review := requestMessage("two-pr-work", format.KindReviewRequest, "p2p/lead__reviewer", "lead", []string{"reviewer"}, "s1", now.Add(-time.Hour))
+		review.Subject = "Review https://github.com/example/repo/pull/12 and https://github.com/example/repo/pull/13"
+		s := messageWorkSnapshot(now, review)
+		pr12, _ := ForgeItem("github.com", "example", "repo", 12)
+		pr13, _ := ForgeItem("github.com", "example", "repo", 13)
+		s.Input.Results = append(s.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{
+			{Ref: pr12, State: StateActive, Title: "PR twelve", Structural: true, Owner: Owner{Kind: OwnerAgent, Session: "s1", Handle: "builder"}, Evidence: []Evidence{{Field: "type", Value: ForgePullRequest}, {Field: "isDraft", Value: "false"}}, Reason: Reason{Since: now.Add(-3 * time.Hour)}},
+			{Ref: pr13, State: StateActive, Title: "PR thirteen", Structural: true, Owner: Owner{Kind: OwnerAgent, Session: "s1", Handle: "lead"}, Evidence: []Evidence{{Field: "type", Value: ForgePullRequest}, {Field: "isDraft", Value: "false"}}, Reason: Reason{Since: now.Add(-2 * time.Hour)}},
+		}}})
+		full, watch := messageWorkProjections(t, s, now)
+		assertMessageWorkParity(t, full, watch)
+		cards := full.FlowCards()
+		var ids []string
+		for _, stage := range full.Flow {
+			if stage.ID == StageInReview {
+				ids = stage.CardIDs
+			}
+		}
+		if len(ids) != 2 {
+			t.Fatalf("two PRs produced Flow %+v; columns=%+v", full.Flow, full.Columns)
+		}
+		expected := map[string]string{"PR twelve": "builder", "PR thirteen": "lead"}
+		for _, id := range ids {
+			c := cards[id]
+			owner, ok := expected[c.Title]
+			if !ok || len(c.Owners) != 1 || c.Owners[0].Handle != owner || len(c.Contested) != 0 {
+				t.Errorf("PR card changed or contested: %+v", c)
+			}
+		}
+		for _, c := range cards {
+			if c.Stage != "" && messageOnlyCard(c) {
+				t.Errorf("PR-linked request opened another Flow card: %+v", c)
 			}
 		}
 	})
@@ -114,9 +158,10 @@ func messageWorkSnapshot(now time.Time, messages ...Message) Snapshot {
 			Session: "s1", Handle: seat, ValidHandle: true, Counted: true, PresenceSource: "notifier_live", LastReadAt: now, LastSentAt: now,
 		})
 	}
-	s.Input.Results[0].Result.Roster = append(s.Input.Results[0].Result.Roster, RosterEntry{
-		Session: "s1", Handle: "offseat", ValidHandle: true, Counted: true, Doorbell: &SeatDoorbell{ProcessGone: true},
-	})
+	s.Input.Results[0].Result.Roster = append(s.Input.Results[0].Result.Roster,
+		RosterEntry{Session: "s1", Handle: "offseat", ValidHandle: true, Counted: true, Doorbell: &SeatDoorbell{ProcessGone: true}},
+		RosterEntry{Session: "s1", Handle: "stale", ValidHandle: true, Counted: true, StartedAt: now.Add(-24 * time.Hour), LastReadAt: now.Add(-24 * time.Hour)},
+	)
 	for key, ob := range s.allObligations(s.Input.Config.obligationCutoff(now)) {
 		if !ob.Open() || ob.Owner.Handle == reservedHuman || (ob.Opener.Kind != format.KindTodo && ob.Opener.Kind != format.KindReviewRequest) {
 			continue
@@ -137,7 +182,7 @@ func messageWorkSnapshot(now time.Time, messages ...Message) Snapshot {
 			Obligation: &ObligationFacts{Thread: m.Thread, OpenerID: m.ID},
 		}
 		for _, forge := range ForgeURLRefs(m.Subject) {
-			it.Relations = append(it.Relations, Relation{Kind: RelationSameWork, To: forge, Basis: "subject mention", Inferred: true})
+			it.Relations = append(it.Relations, Relation{Kind: RelationRelated, To: forge, Basis: "subject mention", Inferred: true})
 		}
 		s.Input.Results[0].Result.Items = append(s.Input.Results[0].Result.Items, it)
 	}
@@ -205,12 +250,21 @@ func assertMessageWorkCounts(t *testing.T, m Model, todoTitle, reviewTitle strin
 	if counts[StageInProgress] != 1 || counts[StageInReview] != 1 || titles[StageInProgress] != todoTitle || titles[StageInReview] != reviewTitle {
 		t.Fatalf("Flow counts/titles = %+v %+v; roster=%+v; columns=%+v", counts, titles, m.Roster, m.Columns)
 	}
+}
+
+func assertMessageWorkSeats(t *testing.T, m Model, todoTitle, reviewTitle string) {
+	t.Helper()
 	now := map[string]string{}
 	cards := m.FlowCards()
 	for _, station := range m.Stations {
 		now[station.Handle] = summarizeStation(station, cards, m.Config, m.GeneratedAt).Now
 	}
-	if !strings.Contains(now["builder"], todoTitle) || !strings.Contains(now["reviewer"], reviewTitle) || (now["offseat"] != "" && now["offseat"] != "no owned work") {
+	if !strings.Contains(now["builder"], todoTitle) || !strings.Contains(now["reviewer"], reviewTitle) {
 		t.Fatalf("seat work = %+v", now)
+	}
+	for _, seat := range []string{"offseat", "stale"} {
+		if now[seat] != "" && now[seat] != "no owned work" {
+			t.Errorf("%s owns excluded work: %+v", seat, now)
+		}
 	}
 }

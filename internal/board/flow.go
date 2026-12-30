@@ -377,17 +377,20 @@ func messageOnlyCard(c Card) bool {
 	return len(c.Items) != 0
 }
 
-// liveMessageWorkOwner uses the same process-gone evidence as the Floor. A
-// quiet seat can still hold work; a missing roster seat or an unrebutted dead
-// process cannot put a message-only card into an active column.
-func liveMessageWorkOwner(roster []RosterSession, owner Owner) bool {
+// liveMessageWorkOwner uses the same Off evidence as the Floor. A quiet
+// seat can still hold work; a missing roster seat or an Off seat cannot put a
+// message-only card into an active column.
+func liveMessageWorkOwner(roster []RosterSession, owner Owner, cfg Config, now time.Time) bool {
 	for _, session := range roster {
 		for _, agents := range [][]RosterAgent{session.Agents, session.Quiet} {
 			for _, agent := range agents {
 				if agent.Session != owner.Session || agent.Handle != owner.Handle {
 					continue
 				}
-				return agent.Doorbell == nil || !agent.Doorbell.ProcessGone || processGoneRebutted(agent)
+				if agent.Doorbell != nil && agent.Doorbell.ProcessGone && !processGoneRebutted(agent) {
+					return false
+				}
+				return !ordinarySeatOff(agent, cfg, now)
 			}
 		}
 	}
@@ -395,10 +398,10 @@ func liveMessageWorkOwner(roster []RosterSession, owner Owner) bool {
 }
 
 // messageWorkRepresented reports whether an existing non-message card already
-// owns the opener. Explicit same-work PR links normally join before Flow; the
-// other relations cover dispatch cards and owner-attached messages without
-// turning every prose mention into a card merge.
-func messageWorkRepresented(c Card, ask openWorkAsk, cards map[string]Card) bool {
+// owns the opener. Dispatch tokens can live on either card; related PR refs
+// stay on the message and are compared with separate forge observations.
+// Neither comparison turns a prose mention into a same-work card merge.
+func messageWorkRepresented(c Card, ask openWorkAsk, cards map[string]Card, forge []Item) bool {
 	names := func(ref Ref) bool {
 		for _, token := range c.Related {
 			if token.Ref == ref {
@@ -414,6 +417,7 @@ func messageWorkRepresented(c Card, ask openWorkAsk, cards map[string]Card) bool
 		}
 		return false
 	}
+	messageRef, hasMessageRef := AMQMessage(ask.Key)
 	for id, other := range cards {
 		if id == c.ID || !other.current || messageOnlyCard(other) {
 			continue
@@ -429,10 +433,22 @@ func messageWorkRepresented(c Card, ask openWorkAsk, cards map[string]Card) bool
 				return true
 			}
 		}
+		if hasMessageRef {
+			for _, token := range other.Related {
+				if token.Ref == messageRef {
+					return true
+				}
+			}
+		}
 		for _, it := range other.Items {
 			if it.Ref.Kind != RefObligation && names(it.Ref) {
 				return true
 			}
+		}
+	}
+	for _, it := range forge {
+		if names(it.Ref) {
+			return true
 		}
 	}
 	return false
@@ -455,7 +471,7 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 	}
 	messageAdmitted := func(it Item) bool {
 		_, open := openByObligation[it.Ref.ID]
-		return (m.openWork == nil || open) && liveMessageWorkOwner(m.Roster, it.Owner)
+		return (m.openWork == nil || open) && liveMessageWorkOwner(m.Roster, it.Owner, m.Config, m.GeneratedAt)
 	}
 	place := func(c *Card) {
 		if !c.current || len(c.Items) == 0 {
@@ -463,7 +479,7 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		}
 		fact := c.Items[0]
 		if messageWorkKind(fact) != "" && messageOnlyCard(*c) {
-			if !messageAdmitted(fact) || messageWorkRepresented(*c, openByObligation[fact.Ref.ID], cards) {
+			if !messageAdmitted(fact) || messageWorkRepresented(*c, openByObligation[fact.Ref.ID], cards, forge) {
 				return
 			}
 		}
