@@ -143,7 +143,7 @@ assert.ok(p.push.hidden && p.remove.hidden && !p.permissions.hidden && !p.bar.hi
 assert.strictEqual(p.view.permissionChips[2].attrs["aria-pressed"], "true", "the chosen permission chip is not pressed");
 context.permissionFilter = "all";
 
-// With no decided tool permission, Rules shows only "No tool permissions yet.",
+// With no decided tool permission, Rules shows only the open explainer,
 // not "No tool permissions match." or a row of zero filters.
 const noneBar = {hidden:true}, noneEmpty = {hidden:true};
 context.filterRules(rulesView([group([], {"[data-permission-filters]": noneBar, "[data-permission-empty]": noneEmpty})], ""));
@@ -396,8 +396,8 @@ func TestRulesToolPermissionErrorReadsWithoutAProject(t *testing.T) {
 }
 
 // Rules is the reference standing orders page: a header, one search box, one chip row,
-// then cards; New standing rule is a button that opens its form, and a
-// settled instruction counts only in All.
+// then one row for each rule; New standing rule is a button that opens its
+// form, and a settled instruction counts only in All.
 func TestRulesPageHasSearchChipsAndCards(t *testing.T) {
 	m, stamp := rulesFixture(t)
 	m.Orders = []StandingOrder{{Key: "base#o1", ID: "o1", Sender: "user", Created: stamp(time.Hour), Body: "Run the full test suite before you push.", Audience: "All seats in this project"}}
@@ -417,14 +417,15 @@ func TestRulesPageHasSearchChipsAndCards(t *testing.T) {
 		`<button type="button" class="chip" data-rules-filter="active" aria-pressed="true">Active 3</button><button type="button" class="chip" data-rules-filter="all" aria-pressed="false">All 4</button>`,
 		`<h2 class="list-heading" id="rules-standing-heading">Standing rules · 1</h2>`,
 		`<details class="rules-new"><summary class="btn">New standing rule</summary><form class="card rules-add" data-add-order hidden>`,
-		`<article class="card" data-rules-card>`,
-		`<span class="order-status active">active</span>`,
+		`<div class="list rules-list"><article class="row" data-rules-card>`,
 		`<p class="order-text order-body">Run the full test suite before you push.</p>`,
-		`<p class="note">From you · added <time datetime="2026-12-19T11:00:00Z">Dec 19, 11:00 UTC</time></p>`,
+		// The page says agents where the record says seats.
+		`<span>All agents in this project</span><span>From you · added <time datetime="2026-12-19T11:00:00Z">Dec 19, 11:00 UTC</time></span>`,
+		`<span class="order-status active">active</span>`,
 		`data-change-order="base#o1"`, `data-withdraw-order="base#o1"`,
-		`<article class="card" data-rules-card id="instruction-open-1">`,
-		`<article class="card closed" data-rules-card id="instruction-accepted-1">`,
-		`<article class="card" data-rules-card data-permission-kind="rule">`,
+		`<article class="row" data-rules-card id="instruction-open-1">`,
+		`<article class="row closed" data-rules-card id="instruction-accepted-1">`,
+		`<article class="row" data-rules-card data-permission-kind="rule">`,
 	} {
 		i := strings.Index(rules[at:], want)
 		if i < 0 {
@@ -449,6 +450,35 @@ func TestRulesPageHasSearchChipsAndCards(t *testing.T) {
 	}
 	if page := withoutEmbeddedAssets(static.String()); strings.Contains(page, "rules-new") || strings.Contains(page, "data-add-order") {
 		t.Error("a read-only page offers New standing rule")
+	}
+}
+
+// A project with no rule of any kind shows one left-aligned block that names
+// the next steps, not three empty groups under a search box and zero chips.
+// A finger gets 44px on the disclosure lines of Rules and Usage.
+func TestRulesPageWithNoRulesIsOneEmptyBlock(t *testing.T) {
+	m, _ := rulesFixture(t)
+	m.ToolPermissions = &ToolPermissions{}
+	var out strings.Builder
+	if err := writeLiveHTML(&out, m, "write-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	rules := viewHTML(t, withoutEmbeddedAssets(out.String()), `<section class="view" id="rules"`)
+	if strings.Count(rules, `class="empty"`) != 1 || !strings.Contains(rules, `<div class="empty"><h2>No rules yet</h2><p>`) || !strings.Contains(rules, `<summary class="btn">New standing rule</summary>`) {
+		t.Errorf("Rules with no rule is not one empty block with its next step:\n%s", rules)
+	}
+	for _, extra := range []string{`class="chips"`, `class="search`, "data-rules-card", `id="rules-instructions-heading"`, `id="rules-permissions-heading"`} {
+		if strings.Contains(rules, extra) {
+			t.Errorf("Rules with no rule shows %q", extra)
+		}
+	}
+	touch := "(pointer: coarse), (max-width: 860px)"
+	for file, selectors := range map[string][]string{"rules.css": {".rules-explain > summary", ".rules-words > summary"}, "usage.css": {".usage-disclosure > summary"}} {
+		for _, selector := range selectors {
+			if got := cssCascadeValue(assetText(t, file), touch, selector, "min-height"); got != "44px" {
+				t.Errorf("%s on a touch or narrow screen is %q tall, want 44px", selector, got)
+			}
+		}
 	}
 }
 

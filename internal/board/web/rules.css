@@ -1,20 +1,39 @@
 /* Rules page: class names start with the page id, values use the shared variables */
-/* Standing rules, one-time instructions and tool permissions are cards, as
-   the reference standing orders, under one search box and one Active and
-   All chip row; the explainers are quiet notes. */
+/* Standing rules, one-time instructions and tool permissions are rows of
+   one list each, under one search box and one Active and All chip row; the
+   explainers are quiet notes. A row: its words in ink, one muted line under
+   them, and its buttons beside them on a wide screen. */
+.rules-list { margin-bottom: 12px; }
+.rules-list:not(:has(> :not([hidden]))) { display: none; }
+/* A hidden row leaves no rule line over the first row that shows. */
+.rules-list > * + * { border-top: 0; }
+.rules-list > :not([hidden]) ~ :not([hidden]) { border-top: 1px solid var(--row-line); }
+.rules-list > .row { display: flex; align-items: flex-start; gap: 12px 24px; padding: 14px 20px; }
+.rules-list > .row[data-permission-kind] { display: block; }
+.rules-main { flex: 1 1 0; min-width: 0; }
+.rules-list > .row > .rules-actions { flex: none; max-width: 40%; justify-content: flex-end; margin-top: 0; }
+.rules-list > .row:has(.rules-change[open]) { flex-direction: column; }
+.rules-list > .row:has(.rules-change[open]) > .rules-actions { align-self: stretch; max-width: none; justify-content: flex-start; }
+.rules-list .order-text { margin: 0; max-width: 72ch; color: var(--ink); font-weight: 500; }
+.rules-list .meta { justify-content: flex-start; gap: 4px 14px; margin-top: 4px; }
+.rules-list > .closed .rules-title { color: var(--muted); font-weight: 400; }
+@media (max-width: 600px) {
+  .rules-list > .row { flex-direction: column; padding: 14px 16px; }
+  .rules-list > .row > .rules-actions { align-self: stretch; max-width: none; justify-content: flex-start; }
+}
 .rules-explain { margin: 0 0 12px; }
-.rules-explain > summary { min-height: 0; padding: 2px 0; color: var(--muted); font-size: 14px; }
+.rules-explain > summary { min-height: 0; padding: 2px 0; color: var(--muted); font-size: 13px; }
 .rules-explain > summary:hover { color: var(--ink); }
-.rules-explain > p { margin: 6px 0 0; color: var(--body); }
-.rules-example { font: 17px/1.4 var(--serif); color: var(--ink); overflow-wrap: anywhere; }
+.rules-explain > p { margin: 6px 0 0; max-width: 72ch; color: var(--body); }
+.rules-example { color: var(--ink); overflow-wrap: anywhere; }
 .rules-add { display: grid; gap: 0; margin: 8px 0 0; }
 .rules-add > .field:first-child { margin-top: 0; }
 .rules-audience { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 0 12px; }
-.rules-overdue { color: var(--danger); font-weight: 600; }
-.rules-title { margin: 6px 0 0; color: var(--ink); font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
-.rules-line { margin: 4px 0 0; overflow-wrap: anywhere; }
+.rules-overdue { color: var(--wait-ink); font-weight: 600; }
+.rules-title { margin: 0; color: var(--ink); font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.rules-line { margin: 4px 0 0; font-size: 13px; overflow-wrap: anywhere; }
 [data-owner-instructions] > .rules-line { margin: 0 0 12px; }
-.rules-status { margin: 8px 0 0; color: var(--body); font-size: 14px; overflow-wrap: anywhere; }
+.rules-status { margin: 8px 0 0; color: var(--body); overflow-wrap: anywhere; }
 .rules-status:empty { display: none; }
 .rules-actions { align-items: flex-start; }
 .rules-actions > form { display: contents; }
@@ -30,13 +49,16 @@
 .rules-change[open] { flex-basis: 100%; }
 .rules-change-form { margin-top: 4px; }
 .rules-words { margin-top: 6px; }
-.rules-words > summary { min-height: 0; padding: 4px 0; color: var(--muted); font-size: 14px; }
-.rules-words pre { margin: 6px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--ground); font: inherit; font-size: 14px; }
+.rules-words > summary { min-height: 0; padding: 4px 0; color: var(--muted); font-size: 13px; }
+.rules-words pre { margin: 6px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--ground); font: inherit; }
 .rules-accept { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .rules-accept > :is(.dispatch-result, .check-thread) { flex-basis: 100%; }
 .rules-promise { margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--row-line); }
 .rules-promise > p { margin: 0; }
-.rules-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; font-size: 13px; }
-.rules-state.is-rule { border-color: var(--good); color: var(--good); }
-.rules-state.is-blocked { border-color: var(--danger-line); color: var(--danger); }
+.rules-tags { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; color: var(--muted); font-size: 13px; }
+.rules-state { color: var(--ink); font-weight: 600; }
+.rules-state.is-rule { color: var(--good); }
+.rules-state.is-blocked { color: var(--wait-ink); }
 .rules-foot { margin-top: 20px; }
+/* A finger gets the whole 44px of a disclosure line. */
+@media (pointer: coarse), (max-width: 860px) { .rules-explain > summary, .rules-words > summary { min-height: 44px; } }

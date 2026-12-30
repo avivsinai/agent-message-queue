@@ -72,3 +72,16 @@ func TestUsagePageSpeaksPlainWordsOnAFreshMachine(t *testing.T) {
 		t.Errorf("the Usage page has %d prices sentences, want one: %s", strings.Count(text, "List prices as of"), text)
 	}
 }
+
+// A project whose agents have used no tokens shows one left-aligned block
+// that names the next step, not two headed groups that are both empty.
+func TestUsagePageWithNoSpendIsOneEmptyBlock(t *testing.T) {
+	html := renderClarityPage(t, Model{Usage: &UsageView{Fleet: []Usage{{Window: usage.Window7d}}}})
+	cost := viewHTML(t, html, `<section class="view view-cost"`)
+	if strings.Count(cost, `class="empty"`) != 1 || !strings.Contains(cost, `<div class="empty"><h2>No spend is recorded for an agent in this snapshot.</h2><p>An agent and its model show here`) {
+		t.Errorf("Usage with no spend is not one empty block with its next step:\n%s", cost)
+	}
+	if strings.Contains(cost, "By agent") || strings.Contains(cost, "By model") {
+		t.Error("Usage with no spend shows an empty group heading")
+	}
+}

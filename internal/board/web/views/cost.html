@@ -11,7 +11,7 @@
     {{template "machine-history" .Machine}}
     <div class="usage-project">
       {{with .WindowNotice}}<p class="note">{{.}}</p>{{end}}
-      {{with .ProjectSource}}<p class="note usage-project-source">{{.}}</p>{{end}}
+      {{if or .Seats .Models .Machine.ShowTotals}}{{with .ProjectSource}}<p class="note usage-project-source">{{.}}</p>{{end}}{{end}}
       {{if not (or .HasUsage .WindowNotice)}}<p class="note">{{.NoUsage}}</p>{{end}}
       {{with .Headline}}<p class="usage-headline">{{.}}</p>{{end}}
       {{if not .Machine.ShowTotals}}{{with .Prices}}<p class="usage-tokens">{{.}}</p>{{end}}{{end}}
@@ -33,7 +33,8 @@
   {{template "machine-history-note" .Machine}}
   {{if or .Machine.ShowTotals .HasUsage}}<div class="usage-groups">
     {{template "machine-history-groups" .Machine}}
-    {{if .HasUsage}}<section aria-labelledby="usage-seats-title">
+    {{if and .HasUsage (not (or .Seats .Models .Machine.ShowTotals))}}<div class="empty"><h2>{{.SeatsEmpty}}</h2><p>An agent and its model show here with their cost after the agent uses tokens in this project.</p></div>
+    {{else if .HasUsage}}<section aria-labelledby="usage-seats-title">
       <h2 class="usage-h" id="usage-seats-title">By agent, {{.Window}}</h2>
       {{if .Seats}}<div class="table-wrap"><table class="stack usage-table" aria-labelledby="usage-seats-title">
         <thead><tr><th scope="col">Agent</th><th scope="col" class="r">Share of {{if .Kinds}}its kind{{else}}spend{{end}}</th><th scope="col" class="r">Cost, 5 h</th><th scope="col" class="r">Cost, {{.Window}}</th></tr></thead>

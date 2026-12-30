@@ -1,7 +1,8 @@
 /* Usage page: class names start with the page id, values use the shared variables */
 .usage-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
 .usage-h { margin: 0 0 8px; color: var(--muted); font: 600 13px/1.5 var(--ui); }
-.usage-none { padding: 10px 0; border-top: 1px solid var(--row-line); color: var(--muted); font-size: 14px; }
+.usage-none { padding: 10px 0; border-top: 1px solid var(--row-line); color: var(--muted); }
+.usage-groups > .empty { padding: 0; }
 .usage-foot { margin: 24px 0 0; color: var(--muted); font-size: 13px; }
 .usage-head .chips { margin: 0; }
 /* The machine total is a lead sentence: the dollars in ink, the words after it. */
@@ -79,3 +80,5 @@ details.usage-disclosure > summary::before { margin: 0 2px; }
 /* Tables: page.css .status-table, plus number columns. */
 .usage-num { text-align: right; font-variant-numeric: tabular-nums; }
 .usage-table th.usage-num { text-align: right; }
+/* A finger gets the whole 44px of a disclosure line. */
+@media (pointer: coarse), (max-width: 860px) { .usage-disclosure > summary { min-height: 44px; } }
