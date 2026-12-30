@@ -12,7 +12,8 @@ type NextAction struct {
 	Reason string `json:"reason"`
 }
 
-func selectNext(columns []ColumnView) []NextAction {
+// knownParents names each bead that an open bead in columns is a part of.
+func knownParents(columns []ColumnView) map[taskRef]bool {
 	parents := map[taskRef]bool{}
 	for _, column := range columns {
 		for _, card := range column.Cards {
@@ -28,6 +29,11 @@ func selectNext(columns []ColumnView) []NextAction {
 			}
 		}
 	}
+	return parents
+}
+
+func selectNext(columns []ColumnView) []NextAction {
+	parents := knownParents(columns)
 	type candidate struct {
 		card     Card
 		next     NextAction

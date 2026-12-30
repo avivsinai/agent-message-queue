@@ -61,6 +61,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board metrics [--since DUR] [--format prom|json] [--out FILE]
        amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json] [--metrics-out FILE]
        amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]
+       amq-board route BEAD-ID [--since DUR] [--gamma N] [--startup-minutes N] [--reserve-percent N] [--json]
        amq-board team roots add <path> --name NAME --harness PROVIDER [--harness PROVIDER ...] --launcher LAUNCHER --model ALIAS=MODEL [--model HARNESS:ALIAS=MODEL ...] [--default-coder ALIAS] [--base REF]
        (the first provider is the legacy primary; later providers use harness_models)
        amq-board retro --gate owner-audit --json

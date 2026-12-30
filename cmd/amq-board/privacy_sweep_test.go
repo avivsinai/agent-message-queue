@@ -378,7 +378,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		if nr.Name == "beads" {
 			nr.Result.Items = append(nr.Result.Items,
 				board.Item{Source: "beads", Ref: board.Ref{Kind: board.RefBead, ID: "done-123"}, Title: "Completed task", State: board.StateDone, Structural: true, UpdatedAt: now},
-				board.Item{Source: "beads", Ref: board.Ref{Kind: board.RefBead, ID: "next-123"}, Title: "Unclaimed task", State: board.StateOpenUnowned, Structural: true, UpdatedAt: now},
+				board.Item{Source: "beads", Ref: board.Ref{Kind: board.RefBead, ID: "next-123"}, Title: "Unclaimed task", State: board.StateOpenUnowned, Structural: true, UpdatedAt: now, Evidence: []board.Evidence{{Field: "issue_type", Value: "task"}}},
 			)
 		}
 	}
@@ -851,6 +851,8 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "Tasks", true, board.TasksSchema, false
 	case "models":
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "Window:", true, "window", false
+	case "route":
+		common.args, common.expected, common.json, common.jsonOutput, common.allowEmpty = []string{"next-123"}, "Route next-123: class task", true, board.RouteSchema, false
 	case "team":
 		common.exit, common.expected, common.allowEmpty = []int{exitUsage}, "Usage: amq-board team roots add", false
 	case "passkey":

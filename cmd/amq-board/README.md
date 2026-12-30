@@ -37,10 +37,61 @@ amq-board check --notify lead,alt --as floor  # send new incidents once per reci
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
 amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json] [--metrics-out FILE]  # active and finished tasks (schema amq/board-tasks/v1)
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
+amq-board route BEAD-ID [--since DUR] [--gamma N] [--startup-minutes N] [--reserve-percent N] [--json]  # rank the models for one ready bead (schema amq/board-route/v1)
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
 amq-board query <reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
 ```
+
+## Rank models for one ready bead
+
+`amq-board route BEAD-ID` ranks the models of the live builder seats for one
+ready bead. It reads the published snapshot and the local usage history, and it
+assigns and reserves nothing. A bead is ready when it is open, unassigned and
+unblocked, and is not a parent of other beads; any other open bead exits 6 with
+the reason.
+
+```sh
+amq-board route demo-a1b
+amq-board route demo-a1b --since 60d --reserve-percent 2 --json
+```
+
+The table prints each term, so you can work out a score by hand:
+
+- The task class is the bead's issue type. `n` counts the settled tasks of that
+  class and model that were delivered in `--since` (default `30d`), and the
+  assignments that the requester finished as `withdrawn` or `wontfix` in it.
+  `s` counts those that passed their first review. A task that waits for its
+  final verdict is only in `pending`.
+- `p_hat = (s + 4*mu) / (n + 4)`. `mu` is the clean rate of the other models in
+  the class, or 0.5 when they have no settled task.
+- `deliveries_per_hr = 60 * (p_hat - gamma*cost_usd) / (minutes + startup)`.
+  `minutes` is the mean recorded work time of the tasks that did not overlap
+  other work of the seat. A `*` marks the mean over all models of the class,
+  used when the model has no such task. `--gamma` (default 0) is the number of
+  clean deliveries that one USD is worth, and `--startup-minutes` (default 0)
+  is added to each task.
+- `k` is the number of tasks that the account can still take: the smallest
+  share left in its plan windows and caps, divided by `--reserve-percent`
+  (default 1) and rounded down. The default is an assumption, not a
+  measurement. Set it to the share of a window that one of your tasks uses.
+- `opportunity_cost` is the `k`-th largest gain among the other ready beads, or
+  0 when fewer than `k` of them gain. The gain of a bead is its
+  `deliveries_per_hr` on this account minus its best value on another account.
+  This price is exact when the other accounts have room for the beads that move
+  to them, and an approximation when several accounts are nearly used up.
+- `net_score = deliveries_per_hr - opportunity_cost`.
+
+`cost_status` is `ok` only when each task in `n` has a complete cost of its own.
+Otherwise the cost is `unavailable`, never zero, and a `--gamma` above 0 leaves
+the model without a score. An account without a current reading of each window
+and cap has no `k`. Its models have no `net_score` and come after the priced
+ones, by `deliveries_per_hr`. A model on an account with no task left comes last
+and is never recommended.
+
+The board records only the present issue type of a bead, so a type that changed
+after the assignment moves the old task to the new class
+([#3212](https://github.com/avivsinai/agent-message-queue/issues/3212)).
 
 ## Export tasks
 

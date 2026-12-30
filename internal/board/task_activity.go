@@ -542,7 +542,7 @@ func (p *taskActivityPlan) planActive(s Snapshot, row *taskActivityRow) {
 	if row.reason != "" {
 		return
 	}
-	row.model = p.liveModel(s, row.seat)
+	row.model = s.liveModel(p.attribution, row.seat, p.observed)
 	work := p.workOf(row.seat, cardTaskID(card))
 	switch {
 	case work.bad || work.outside:
@@ -666,17 +666,17 @@ func (p *taskActivityPlan) shared(row *taskActivityRow, span taskcost.Span) bool
 	return false
 }
 
-// liveModel names the model that an active seat runs now: the accepted
+// liveModel names the model that a live seat runs now: the accepted
 // attribution, else the last model it reported, else its roster value. Only
-// an active task may use the last two.
-func (p *taskActivityPlan) liveModel(s Snapshot, seat usage.RosterKey) string {
-	if model := s.modelAtWithContext(p.attribution, seat, p.observed).usableModel(); model != "" {
+// an active task or a present seat may use the last two.
+func (s Snapshot) liveModel(attribution modelAttributionContext, seat usage.RosterKey, observed time.Time) string {
+	if model := s.modelAtWithContext(attribution, seat, observed).usableModel(); model != "" {
 		return publicTaskModel(model)
 	}
 	var model string
 	var latest time.Time
 	for _, seen := range s.ModelObservations {
-		if seen.Session == seat.Session && seen.Handle == seat.Handle && seen.At.After(latest) && !seen.At.After(p.observed) {
+		if seen.Session == seat.Session && seen.Handle == seat.Handle && seen.At.After(latest) && !seen.At.After(observed) {
 			model, latest = seen.Model, seen.At
 		}
 	}

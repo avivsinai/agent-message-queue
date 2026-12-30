@@ -125,7 +125,7 @@ var boundedContexts = []boundedContext{
 		name:      "Board",
 		programs:  `cmd/amq-board`,
 		published: `internal/boardcontract`,
-		private:   `internal/board internal/board/source internal/board/usage`,
+		private:   `internal/board internal/board/route internal/board/source internal/board/usage`,
 	},
 	{
 		name:      "Dispatch and team",
