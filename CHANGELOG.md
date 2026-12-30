@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.327.0](https://github.com/avivsinai/agent-message-queue/compare/v0.326.0...v0.327.0) (2026-12-30)
+
+
+### Features
+
+* **board:** add tokenless passkey inbox link ([#3188](https://github.com/avivsinai/agent-message-queue/issues/3188)) ([66cbf88](https://github.com/avivsinai/agent-message-queue/commit/66cbf883bdfc96e9394aaf64171710ce3fe136e3))
+* **door:** add disable_dynamic_registration and isolate OAuth rate limiters ([#3199](https://github.com/avivsinai/agent-message-queue/issues/3199)) ([c75cdc1](https://github.com/avivsinai/agent-message-queue/commit/c75cdc107f3810d399435be3559b49590fd7021a))
+
+
+### Bug Fixes
+
+* **link:** let a relay behind a local proxy serve all its members ([#3202](https://github.com/avivsinai/agent-message-queue/issues/3202)) ([634a55a](https://github.com/avivsinai/agent-message-queue/commit/634a55a07acc23618680c473adc3a03c2831c715))
+
 ## [0.326.0](https://github.com/avivsinai/agent-message-queue/compare/v0.325.0...v0.326.0) (2026-12-30)
 
 
