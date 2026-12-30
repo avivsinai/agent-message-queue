@@ -119,8 +119,9 @@ so today.
 
 A session closed with `amq launch close` has no binding and stays skipped. If
 a crash leaves the binding after the close record commits, the matching
-closed generation also stays skipped. An unresolved journal, missing boot ID,
-uncertain inventory, or same-boot absence without `--same-boot` requires
+closed generation also stays skipped with `--same-boot`. An unresolved
+journal, missing boot ID, uncertain inventory, or same-boot absence without
+`--same-boot` requires
 operator action. The batch continues through other sessions
 and exits 6 if any session requires attention.
 

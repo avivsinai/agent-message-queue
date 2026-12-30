@@ -218,6 +218,45 @@ func TestTmuxPlacementCurrentWindowCloseLeavesLauncher(t *testing.T) {
 	}
 }
 
+// Review round 2: a running current-window team stays layout_present with --same-boot.
+func TestSameBootRunningTmuxParentSkipsPresentLayout(t *testing.T) {
+	backend, project, root, plan := newTmuxPlacementFixture(t, "claude")
+	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
+	launcher, err := backend.run(ctx, backend.args("new-session", "-d", "-s", "host", "-P", "-F", "#{pane_id}")...)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := backend.Create(CreateRequest{ProjectRoot: project, Session: "collab", Plan: plan, AMQPath: writeTmuxSleepAMQ(t), Root: root,
+		Placement: &Placement{Target: PlacementTargetCurrentWindow, Layout: PlacementLayoutColumns, LauncherPane: strings.TrimSpace(launcher)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	created.Binding.BootID = holder.BootID
+	lease := mustAcquireLease(t, root)
+	if err := WriteBinding(root, lease, created.Binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	state := InspectRebootWithOptions(root, created.Binding.HostIdentity, map[string]Backend{LauncherTMux: backend}, RebootInspectOptions{AllowSameBoot: true})
+	if state.Status != "skipped" || state.Reason != "layout_present" {
+		t.Fatalf("running tmux parent = %+v", state)
+	}
+	if _, err := backend.Close(CloseRequest{Root: root, Binding: created.Binding}); err != nil {
+		t.Fatal(err)
+	}
+	state = InspectRebootWithOptions(root, created.Binding.HostIdentity, map[string]Backend{LauncherTMux: backend}, RebootInspectOptions{AllowSameBoot: true})
+	if state.Reason != "tmux_parent_placement_requires_operator" {
+		t.Fatalf("absent tmux parent = %+v", state)
+	}
+}
+
 func TestTmuxPlacementNewWindowCloseLeavesHostSession(t *testing.T) {
 	backend, project, root, plan := newTmuxPlacementFixture(t, "claude", "codex")
 	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)

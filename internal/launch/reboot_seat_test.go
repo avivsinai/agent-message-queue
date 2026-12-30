@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -272,6 +273,91 @@ func TestPartialRecoveryDoesNotRecreateCurrentBootClose(t *testing.T) {
 	result, err := Reconcile(f.request)
 	if err != nil || result.Outcome != OutcomeActionRequired || f.fake.windowCount() != windows || len(f.dispatched) != 0 {
 		t.Fatalf("partial current-boot close recreated layout = %+v, %v; windows=%d dispatched=%v", result, err, f.fake.windowCount(), f.dispatched)
+	}
+}
+
+// Review round 2: an unverified second seat must not authorize a replacement layout.
+func TestSameBootReconcileRefusesUnverifiedSecondSeat(t *testing.T) {
+	f := newPartialRecoveryOnCurrentBoot(t)
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := f.binding(t)
+	binding.BootID = holder.BootID
+	writeGhosttyMissingSeatBinding(t, f.request, binding)
+	first, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.GhosttySeat.Holder.BootID = holder.BootID
+	first.GhosttySeat.Holder.ProcessStart = "first seat ended"
+	first.ProviderProcess = nil
+	first.ExecutionProcess = first.GhosttySeat.Holder
+	raw, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.request.Root.WriteFileAtomic(executionDirectory, "first.json", raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("sleep", "30")
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = command.Process.Kill()
+		_, _ = command.Process.Wait()
+	})
+	secondHolder, err := HolderOf(command.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := LoadExecutionTicket(f.request.Root, "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.GhosttySeat.Holder = &secondHolder
+	second.ProviderProcess = nil
+	second.ExecutionProcess = &secondHolder
+	raw, err = json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.request.Root.WriteFileAtomic(executionDirectory, "second.json", raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	original := inspectProcess
+	inspectProcess = func(pid int) processInfo {
+		info := original(pid)
+		if pid == secondHolder.PID {
+			info.StartToken = ""
+			info.InspectError = errors.New("start token unavailable")
+		}
+		return info
+	}
+	t.Cleanup(func() { inspectProcess = original })
+	f.closeSeatTerminal(t, "first")
+	f.closeSeatTerminal(t, "second")
+	run := f.backend.run
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if args[0] == "send-key-enter" {
+			f.dispatched = append(f.dispatched, "new-layout")
+			return "", nil
+		}
+		return run(ctx, args...)
+	}
+	f.request.RecoveryGeneration = ""
+	f.request.RebootGeneration = binding.LaunchNonce
+	f.request.AllowSameBootResume = true
+	f.dispatched = nil
+	windows := f.fake.windowCount()
+	result, err := Reconcile(f.request)
+	if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "seat_live_or_unverified" {
+		t.Fatalf("unverified second seat = %+v, %v", result, err)
+	}
+	if f.fake.windowCount() != windows || len(f.dispatched) != 0 {
+		t.Fatalf("second layout created: windows=%d dispatched=%v", f.fake.windowCount(), f.dispatched)
 	}
 }
 

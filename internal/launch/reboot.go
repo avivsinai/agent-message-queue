@@ -93,7 +93,12 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 	team := inspectTeamEnd(root, &b, false)
 	sameBoot := !team.elsewhere
 	if options.AllowSameBoot {
-		closed, closeErr := readLastClose(root)
+		dir, dirErr := closeStateDir(root)
+		if dirErr != nil {
+			return refuse("close_record_unreadable")
+		}
+		closed, closeErr := readLastClose(dir)
+		_ = dir.Close()
 		if closeErr != nil && !errors.Is(closeErr, os.ErrNotExist) {
 			return refuse("close_record_unreadable")
 		}
@@ -101,7 +106,7 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 			return RebootState{Status: "skipped", Reason: "closed_generation", Generation: b.EffectiveGeneration()}
 		}
 	}
-	if team.elsewhere || (sameBoot && options.AllowSameBoot) {
+	if team.elsewhere {
 		switch backend.(type) {
 		case *RexBackend:
 			return refuse("rex_restored_panes_require_inspection")
@@ -162,6 +167,16 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 		state := refuse("layout_absent_same_boot")
 		state.Remedy = "Run amq launch resume --all --same-boot to restore crash or hand-closed terminals after proving every seat ended."
 		return state
+	}
+	if sameBoot && options.AllowSameBoot {
+		switch backend.(type) {
+		case *RexBackend:
+			return refuse("rex_restored_panes_require_inspection")
+		case *TmuxBackend:
+			if _, _, err := parseTmuxSessionResource(b); err != nil {
+				return refuse("tmux_parent_placement_requires_operator")
+			}
+		}
 	}
 	if b.Backend == LauncherGhostty {
 		if handle, reason := ghosttyAbsentLayoutRefusal(root, b, holder.BootID, options.AllowSameBoot); reason != "" {

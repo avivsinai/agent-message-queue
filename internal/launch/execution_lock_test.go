@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 const executionLockNonce = "55555555-5555-4555-8555-555555555555"
@@ -450,7 +452,12 @@ func TestSameBootSkipsGenerationCommittedClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writeLastClose(f.root, binding.EffectiveGeneration(), binding); err != nil {
+	dir, err := closeStateDir(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	if _, err := writeLastClose(dir, binding.EffectiveGeneration(), binding); err != nil {
 		t.Fatal(err)
 	}
 	for _, boot := range []string{"", previousRebootBootID} {
@@ -458,54 +465,97 @@ func TestSameBootSkipsGenerationCommittedClosed(t *testing.T) {
 			t.Fatalf("committed close on boot %q = %+v", boot, state)
 		}
 	}
+	if _, err := writeLastClose(dir, "older-generation", binding); err != nil {
+		t.Fatal(err)
+	}
+	if state := inspectLockedTeamWithOptions(t, f, "", options, "claude"); state.Status != "eligible" {
+		t.Fatalf("older close record blocked a newer binding = %+v", state)
+	}
+	if _, err := dir.WriteFileAtomic(".", lastCloseFilename, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if state := inspectLockedTeamWithOptions(t, f, "", options, "claude"); state.Reason != "close_record_unreadable" {
+		t.Fatalf("corrupt close record = %+v", state)
+	}
 }
 
-// Review round 1: same-boot recovery bypassed backend placement restrictions.
-func TestSameBootKeepsBackendPlacementRefusals(t *testing.T) {
-	for _, tc := range []struct {
-		name, backend, reason string
-	}{
-		{name: "rex", backend: LauncherRex, reason: "rex_restored_panes_require_inspection"},
-		{name: "tmux parent", backend: LauncherTMux, reason: "tmux_parent_placement_requires_operator"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newExecutionFixture(t)
-			holder, err := currentHolder()
-			if err != nil {
-				t.Fatal(err)
-			}
-			binding := validBinding()
-			binding.Backend, binding.HostIdentity, binding.BootID = tc.backend, "host:test", holder.BootID
-			binding.LaunchNonce = executionLockNonce
-			binding.Resources.Resources = []ResourceIdentity{{OpaqueID: "pane:claude", Agent: "claude"}}
-			lease, err := AcquireLease(f.root, executionLockNonce)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := WriteBinding(f.root, lease, binding); err != nil {
-				t.Fatal(err)
-			}
-			if err := lease.Release(); err != nil {
-				t.Fatal(err)
-			}
-			unexpected := func(context.Context, ...string) (string, error) { return "", errors.New("unexpected backend call") }
-			var backends map[string]Backend
-			if tc.backend == LauncherRex {
-				backend := NewRexBackend("rex")
-				backend.run = func(ctx context.Context, stdin string, args ...string) (string, error) {
-					return unexpected(ctx, args...)
-				}
-				backends = map[string]Backend{tc.backend: backend}
-			} else {
-				backend := NewTmuxBackend("tmux")
-				backend.run = unexpected
-				backends = map[string]Backend{tc.backend: backend}
-			}
-			state := InspectRebootWithOptions(f.root, "host:test", backends, RebootInspectOptions{AllowSameBoot: true})
-			if state.Reason != tc.reason {
-				t.Fatalf("placement = %+v, want %s", state, tc.reason)
-			}
-		})
+// Review round 2: the real close writer and crash-resume reader must share meta/launch.
+func TestSameBootSkipsBindingRestoredAfterRealClose(t *testing.T) {
+	backend, fake := newFakeRexBackend(t)
+	create := rexCreateRequest(t)
+	created, err := backend.Create(create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	created.Binding.BootID = holder.BootID
+	lease := mustAcquireLease(t, create.Root)
+	if err := WriteBinding(create.Root, lease, created.Binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	tab := fake.launched()
+	for i := range tab.Panes {
+		fake.exitShell(&tab.Panes[i])
+	}
+	backends := map[string]Backend{LauncherRex: backend}
+	closed := CloseLayout(LayoutCloseRequest{Root: create.Root, Session: create.Session, Generation: created.Binding.EffectiveGeneration(), Backends: backends,
+		CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) { return "", "", nil }})
+	if closed.Outcome != "closed" || closed.Binding != "removed" {
+		t.Fatalf("real close = %+v", closed)
+	}
+	lease = mustAcquireLease(t, create.Root)
+	if err := WriteBinding(create.Root, lease, created.Binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	state := InspectRebootWithOptions(create.Root, created.Binding.HostIdentity, backends, RebootInspectOptions{AllowSameBoot: true})
+	if state.Status != "skipped" || state.Reason != "closed_generation" {
+		t.Fatalf("restored binding after real close = %+v", state)
+	}
+}
+
+// Review round 2: a running team is present, not an absent-layout placement error.
+func TestSameBootRunningRexSkipsPresentLayout(t *testing.T) {
+	backend, fake := newFakeRexBackend(t)
+	create := rexCreateRequest(t)
+	created, err := backend.Create(create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	created.Binding.BootID = holder.BootID
+	lease := mustAcquireLease(t, create.Root)
+	if err := WriteBinding(create.Root, lease, created.Binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	state := InspectRebootWithOptions(create.Root, created.Binding.HostIdentity, map[string]Backend{LauncherRex: backend}, RebootInspectOptions{AllowSameBoot: true})
+	if state.Status != "skipped" || state.Reason != "layout_present" {
+		t.Fatalf("running Rex = %+v", state)
+	}
+	tab := fake.launched()
+	for i := range tab.Panes {
+		fake.exitShell(&tab.Panes[i])
+	}
+	if _, err := backend.Close(CloseRequest{Root: create.Root, Binding: created.Binding}); err != nil {
+		t.Fatal(err)
+	}
+	state = InspectRebootWithOptions(create.Root, created.Binding.HostIdentity, map[string]Backend{LauncherRex: backend}, RebootInspectOptions{AllowSameBoot: true})
+	if state.Reason != "rex_restored_panes_require_inspection" {
+		t.Fatalf("absent Rex = %+v", state)
 	}
 }
 
