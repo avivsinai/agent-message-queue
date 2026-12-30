@@ -107,6 +107,7 @@ type askRead struct {
 	records map[string]fsq.FileVersion // record folders before the last step that finished every post
 	owner   []*thread.Obligation       // the connected seats' requests to the owner in the last read
 	roots   []thread.ScanRoot          // what the last read covered, so a pick reads the same with the cache
+	skipped []thread.Skipped           // the roots and files the last read could not read
 	retry   time.Time                  // after a read that skipped a root or a file: when to read again
 	waiting time.Time                  // when a step first found a changed mail folder that was not still
 	cache   *ownerask.Cache
@@ -124,7 +125,7 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 	if !now.Before(s.asks.basesAt) {
 		s.asks.bases, s.asks.basesAt = map[string]string{}, now.Add(sessionViewReconcile)
 	}
-	projects, live := map[string][]dialogTarget{}, map[string]bool{}
+	projects := map[string][]dialogTarget{}
 	for _, t := range s.dialogTargets() {
 		if t.binding.Mailbox() {
 			base, ok := s.asks.bases[t.binding.Root]
@@ -133,7 +134,6 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 				s.asks.bases[t.binding.Root] = base
 			}
 			projects[base] = append(projects[base], t)
-			live[t.name] = true
 		}
 	}
 	// A pick reads projects under asks.mu, while this step runs without it.
@@ -184,14 +184,14 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 			}
 			result := ownerask.Open(roots, now.Add(-thread.DefaultObligationMaxAge), q.cache)
 			s.asks.reads, s.asks.opened = s.asks.reads+1, s.asks.opened+result.HeaderReads
-			q = askRead{mail: mail, owner: askOwned(result.Owner, seats), roots: roots, cache: q.cache}
+			q = askRead{mail: mail, owner: askOwned(result.Owner, seats), roots: roots, skipped: result.Skipped, cache: q.cache}
 			if len(result.Skipped) > 0 {
 				q.retry = now.Add(sessionViewReconcile)
 			}
 		}
 		if read || records == nil || !maps.Equal(records, q.records) {
 			q.records = nil
-			if s.serveAsks(group, seats, q.owner, !q.retry.IsZero(), now) {
+			if s.serveAsks(group, seats, q, now) {
 				q.records = records
 			}
 		}
@@ -210,7 +210,7 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 		}
 	}
 	if !now.Before(s.asks.pruneAt) {
-		s.asks.pruneAt = s.pruneAsks(now, live)
+		s.asks.pruneAt = s.pruneAsks(now, s.askKeep(projects))
 	}
 	p.due(s.asks.pruneAt)
 	return p
@@ -236,7 +236,9 @@ func askOwned(owner []*thread.Obligation, seats map[string]thread.Participant) [
 	var kept []*thread.Obligation
 	for _, ob := range owner {
 		for _, seat := range seats {
-			if ob.Requester != seat {
+			// A seat keeps its name when it moves to another session, so
+			// its posts follow its requests in every session.
+			if ob.Requester.Handle != seat.Handle {
 				continue
 			}
 			copied, opener := *ob, *ob.Opener
@@ -250,6 +252,37 @@ func askOwned(owner []*thread.Obligation, seats map[string]thread.Participant) [
 		}
 	}
 	return kept
+}
+
+// askKeep names the record of each request in the last read of a connected
+// seat's project, open or closed: its post can still get its closing edit.
+func (s *Agent) askKeep(projects map[string][]dialogTarget) map[string]bool {
+	keep := map[string]bool{}
+	for base, group := range projects {
+		for _, t := range group {
+			for _, ob := range s.asks.projects[base].owner {
+				if ob.Requester.Handle == t.binding.Handle {
+					keep[filepath.Join(s.askDir(t.name), ob.Opener.ID+".json")] = true
+				}
+			}
+		}
+	}
+	return keep
+}
+
+// askRootOf is the index of root in roots, or -1.
+func askRootOf(roots []thread.ScanRoot, root string) int {
+	return slices.IndexFunc(roots, func(r thread.ScanRoot) bool { return binding.SameRoot(r.Root, root) })
+}
+
+// unread reports whether the read q may have missed request id, posted from
+// root: root was not read, or a skipped path is that root or the request's
+// own file.
+func (q askRead) unread(root, id string) bool {
+	i := askRootOf(q.roots, root)
+	return i < 0 || slices.ContainsFunc(q.skipped, func(sk thread.Skipped) bool {
+		return sk.Path == q.roots[i].Root || filepath.Base(sk.Path) == id+".md"
+	})
 }
 
 // askBase is the base root of root's project: root itself when root is a
@@ -278,7 +311,7 @@ func askRoots(base string, group []dialogTarget) ([]thread.ScanRoot, map[string]
 	}
 	seats := map[string]thread.Participant{}
 	for _, t := range group {
-		i := slices.IndexFunc(roots, func(root thread.ScanRoot) bool { return binding.SameRoot(root.Root, t.binding.Root) })
+		i := askRootOf(roots, t.binding.Root)
 		if i < 0 {
 			roots = append(roots, thread.ScanRoot{Session: filepath.Base(t.binding.Root), Root: t.binding.Root, Agents: []string{thread.HumanHandle}, CountReads: true})
 			i = len(roots) - 1
@@ -291,15 +324,16 @@ func askRoots(base string, group []dialogTarget) ([]thread.ScanRoot, map[string]
 	return roots, seats, nil
 }
 
-// serveAsks posts each open owner request of a connected seat and closes the
-// posts of the requests that closed. skipped reports that the read skipped a
-// root or a file. It reports whether every post is done.
-func (s *Agent) serveAsks(targets []dialogTarget, seats map[string]thread.Participant, owner []*thread.Obligation, skipped bool, now time.Time) bool {
+// serveAsks posts each open owner request of a connected seat from its
+// current session and closes the posts of the requests that closed, in any
+// session, as the last read q saw them. It reports whether every post is
+// done.
+func (s *Agent) serveAsks(targets []dialogTarget, seats map[string]thread.Participant, q askRead, now time.Time) bool {
 	settled := true
 	for _, t := range targets {
 		byID := map[string]*thread.Obligation{}
-		for _, ob := range owner {
-			if ob.Requester != seats[t.name] {
+		for _, ob := range q.owner {
+			if ob.Requester.Handle != t.binding.Handle {
 				continue
 			}
 			select {
@@ -308,11 +342,11 @@ func (s *Agent) serveAsks(targets []dialogTarget, seats map[string]thread.Partic
 			default:
 			}
 			byID[ob.Opener.ID] = ob
-			if ob.Open() && !s.postAsk(t, ob.Opener) {
+			if ob.Requester == seats[t.name] && ob.Open() && !s.postAsk(t, ob.Opener) {
 				settled = false
 			}
 		}
-		if !s.closeAsks(t, byID, skipped, now) {
+		if !s.closeAsks(t, byID, q, now) {
 			settled = false
 		}
 		if !s.reconcileLearningAsks(t, now) {
@@ -410,10 +444,10 @@ func readAskPosts(dir string) (map[string]askPost, error) {
 }
 
 // closeAsks edits the post of each request that closed and moves its record
-// to done. A request older than the cutoff still waits, so its post stays.
-// So does the post of a missing request while skipped is set: a root or a
-// file was not read, and it may hold the request.
-func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, skipped bool, now time.Time) bool {
+// to done. It finds the request by its id in the project read q, in any
+// session. A request older than the cutoff still waits, so its post stays.
+// So does the post of a missing request that q may have missed.
+func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, q askRead, now time.Time) bool {
 	dir := s.askDir(t.name)
 	doneDir := filepath.Join(dir, "done")
 	posts, err := readAskPosts(dir)
@@ -425,15 +459,13 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, sk
 		default:
 		}
 		ob := byID[id]
-		if !binding.SameRoot(rec.Root, t.binding.Root) || rec.From != t.binding.Handle {
+		if rec.From != t.binding.Handle {
 			continue
 		}
-		// SHORTCUT: one file that cannot be read keeps the post of every
-		// missing request open, and a full read runs each minute while it
-		// stays. The fix is the rule of amq owner watch (#3158): keep a post
-		// only while a skipped root or file holds a copy of its request,
-		// moved into ownerask when that command merges.
-		if ob == nil && skipped {
+		// SHORTCUT: this repeats the rule of amq owner watch (#3158) for a
+		// request missing from a read. Move it into ownerask, shared by both,
+		// when that command merges.
+		if ob == nil && q.unread(rec.Root, id) {
 			continue
 		}
 		path := filepath.Join(dir, id+".json")
@@ -509,10 +541,10 @@ func (s *Agent) writeAskOrphanTombstone(path, event string, now time.Time) error
 }
 
 // Records outlive a disconnected binding, so retention covers every name.
-// Only the open records of a connected seat stay past it, until their posts
-// get the closing edit. A newly posted opener is at most DefaultObligationMaxAge old and thus
-// cannot need pruning in the next day.
-func (s *Agent) pruneAsks(now time.Time, live map[string]bool) time.Time {
+// Only a record in keep stays past it (see askKeep). A newly posted opener is
+// at most DefaultObligationMaxAge old and thus cannot need pruning in the
+// next day.
+func (s *Agent) pruneAsks(now time.Time, keep map[string]bool) time.Time {
 	next := now.Add(24 * time.Hour)
 	root := filepath.Join(s.stateDir, "asks")
 	err := filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
@@ -551,9 +583,7 @@ func (s *Agent) pruneAsks(now time.Time, live map[string]bool) time.Time {
 		decodeErr := json.Unmarshal(raw, &record)
 		until := record.Created.Add(thread.DefaultObligationMaxAge + 24*time.Hour)
 		unreadable := readErr != nil || decodeErr != nil || record.Created.IsZero()
-		// The open record of a connected seat stays until its post gets its
-		// closing edit, so a late answer still closes the post.
-		if !unreadable && filepath.Dir(parent) == root && live[filepath.Base(parent)] {
+		if !unreadable && keep[path] {
 			return nil
 		}
 		if unreadable {
@@ -1023,17 +1053,21 @@ func (s *Agent) openAskOpener(record askPost, id string, now time.Time) (*thread
 	base := askBase(record.Root)
 	q := s.asks.projects[base]
 	roots, cache := q.roots, q.cache
-	if !slices.ContainsFunc(roots, func(r thread.ScanRoot) bool {
-		return binding.SameRoot(r.Root, record.Root) && slices.Contains(r.Agents, record.From)
-	}) {
+	own := askRootOf(roots, record.Root)
+	if own < 0 || !slices.Contains(roots[own].Agents, record.From) {
 		var err error
 		if roots, _, err = askRoots(base, []dialogTarget{{binding: binding.Binding{Root: record.Root, Handle: record.From}}}); err != nil {
 			return nil, false, err
 		}
-		cache = nil
+		cache, own = nil, askRootOf(roots, record.Root)
 	}
 	result := ownerask.Open(roots, now.Add(-thread.DefaultObligationMaxAge), cache)
-	if len(result.Skipped) != 0 || len(result.Ambiguous) != 0 {
+	// An owner reply lands in the root of its request, so a root or a file
+	// elsewhere that could not be read does not refuse the pick.
+	ownRoot := roots[own].Root
+	if len(result.Ambiguous) != 0 || slices.ContainsFunc(result.Skipped, func(sk thread.Skipped) bool {
+		return sk.Path == ownRoot || strings.HasPrefix(sk.Path, ownRoot+string(filepath.Separator))
+	}) {
 		return nil, false, errors.New("question obligation is ambiguous")
 	}
 	var found *thread.Obligation
