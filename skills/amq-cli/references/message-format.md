@@ -164,8 +164,10 @@ GO land or finish verified, which can differ from the event's sender. Finish
 records delivery without a reviewed event when no such GO exists. These
 members are optional, so old readers ignore them. For an event without
 `seat`, projection uses the latest assignment not after delivery on the same
-dispatch thread; a missing or ambiguous assignment leaves the seat unknown with a reason, never
-the recorder. Without `merged_at`, message-record time remains the fallback.
+dispatch thread. Without an assignment, a builder's reply to another seat
+credits its sender; a recorder's self-addressed event leaves the seat unknown
+with a reason. Ambiguous assignments also leave the seat unknown rather than
+crediting the sender. Without `merged_at`, message-record time remains the fallback.
 `verdict` is `pass`, `fix` or `takeover`; `round` is an integer of at least 1.
 `false_done` is a boolean. `agrees_with_lead` is a boolean or `null` when the
 comparison is unavailable, such as a missing diff. Every finding requires

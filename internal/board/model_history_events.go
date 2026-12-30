@@ -30,24 +30,25 @@ type modelEvent struct {
 	messageID string
 	// root belongs to the message owner. scopes includes every physical copy
 	// that may join a delivery; review routing never changes root.
-	root         string
-	scopes       []modelEventScope
-	thread       string
-	at           time.Time
-	seat         usage.RosterKey
-	seatExplicit bool
-	seatReason   string
-	sha          string
-	size         *string
-	pr           int
-	head         string
-	repository   string
-	mergedAt     *time.Time
-	verdict      string
-	reviewer     string
-	round        int
-	findings     []modelEventFinding
-	falseDone    bool
+	root          string
+	scopes        []modelEventScope
+	thread        string
+	at            time.Time
+	seat          usage.RosterKey
+	seatExplicit  bool
+	selfAddressed bool
+	seatReason    string
+	sha           string
+	size          *string
+	pr            int
+	head          string
+	repository    string
+	mergedAt      *time.Time
+	verdict       string
+	reviewer      string
+	round         int
+	findings      []modelEventFinding
+	falseDone     bool
 }
 
 type modelEventFinding struct {
@@ -144,8 +145,9 @@ func (s Snapshot) deliveryAssignmentIndex() deliveryAssignmentIndex {
 }
 
 // attribute chooses the last assignment that was not after the delivery.
-// Different seats at the same latest assignment time are ambiguous. No exact
-// assignment is unknown; the recorder is never a substitute for either case.
+// Different seats at the same latest assignment time are ambiguous. Without an
+// assignment, a builder's reply to another seat credits its sender; a recorder's
+// self-addressed event stays unknown. Ambiguity never falls back to the sender.
 func (index deliveryAssignmentIndex) attribute(event modelEvent) (string, string) {
 	var best deliveryAssignment
 	found, ambiguous := false, false
@@ -164,6 +166,9 @@ func (index deliveryAssignmentIndex) attribute(event modelEvent) (string, string
 		}
 	}
 	if !found {
+		if !event.selfAddressed {
+			return event.seat.Handle, ""
+		}
 		return "", "seat_assignment_missing"
 	}
 	if ambiguous {
@@ -255,7 +260,8 @@ func decodeModelEvent(m Message) (modelEvent, error) {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return modelEvent{}, fmt.Errorf("model event context: %w", err)
 	}
-	result := modelEvent{messageID: m.ID, at: at.UTC(), seat: usage.RosterKey{Session: m.Session, Handle: m.From}}
+	result := modelEvent{messageID: m.ID, at: at.UTC(), seat: usage.RosterKey{Session: m.Session, Handle: m.From},
+		selfAddressed: len(m.To) == 1 && m.To[0] == m.From}
 	result.task, err = modelEventTaskID(wire.Task, m.Labels)
 	if err != nil {
 		return modelEvent{}, err

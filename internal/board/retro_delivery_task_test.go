@@ -89,17 +89,22 @@ func TestRetroDeliveryRetainsDottedBeadsChildAndOmitsMalformedEvent(t *testing.T
 	}
 }
 
-func TestRetroDeliveryWithoutAssignmentHasUnknownSeat(t *testing.T) {
+// PR #3191 review: a builder's legacy done reply has no dispatch assignment
+// or typed seat. Only a recorder's self-addressed event stays unknown.
+func TestRetroDeliveryLegacyAttributionWithoutTypedSeat(t *testing.T) {
 	const task = "agent-message-queue-legacy"
 	since := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
 	assignedAt := since.Add(30 * time.Minute).Format(time.RFC3339Nano)
 	tests := []struct {
 		name        string
 		assignments []Message
+		to          []string
+		seat        string
 		reason      string
 	}{
-		{name: "missing", reason: "seat_assignment_missing"},
-		{name: "ambiguous", reason: "seat_assignment_ambiguous", assignments: []Message{
+		{name: "builder reply", to: []string{"lead"}, seat: "merge-lead", reason: "team_record_unavailable"},
+		{name: "self recorder event", to: []string{"merge-lead"}, reason: "seat_assignment_missing"},
+		{name: "ambiguous", to: []string{"lead"}, reason: "seat_assignment_ambiguous", assignments: []Message{
 			{ID: "assignment-a", Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "session1", From: "lead", To: []string{"builder-a"}, Created: assignedAt, Context: map[string]any{"task_ref": task}},
 			{ID: "assignment-b", Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "session1", From: "lead", To: []string{"builder-b"}, Created: assignedAt, Context: map[string]any{"task_ref": task, "predecessor": "assignment-a"}},
 		}},
@@ -107,7 +112,7 @@ func TestRetroDeliveryWithoutAssignmentHasUnknownSeat(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			message := Message{ID: "delivery", Key: "models#delivery", Namespace: "models", Root: "/models",
-				Kind: "status", Thread: format.DispatchThreadID(task), Session: "session1", From: "merge-lead",
+				Kind: "status", Thread: format.DispatchThreadID(task), Session: "session1", From: "merge-lead", To: test.to,
 				Created: since.Add(time.Hour).Format(time.RFC3339Nano), Labels: []string{"done", "task:" + task},
 				Context: map[string]any{"event": "delivered", "sha": strings.Repeat("a", 40), "task": task}}
 			state := Snapshot{BaseRoot: "/models", HistoryBaseline: since,
@@ -119,12 +124,16 @@ func TestRetroDeliveryWithoutAssignmentHasUnknownSeat(t *testing.T) {
 				state.Messages[assignment.Key] = assignment
 			}
 			report := state.deliveryHistory(since, since.Add(24*time.Hour), since.Add(24*time.Hour))
-			if len(report.Rows) != 1 || report.Rows[0].Seat != "" || report.Rows[0].ModelReason != test.reason ||
-				!strings.Contains(strings.Join(report.Rows[0].Reasons, ","), test.reason) {
-				t.Fatalf("legacy delivery attribution = %+v", report.Rows)
+			if len(report.Rows) != 1 {
+				t.Fatalf("legacy delivery rows = %+v", report.Rows)
+			}
+			row := report.Rows[0]
+			if row.Seat != test.seat || row.ModelReason != test.reason ||
+				(test.reason != "" && !strings.Contains(strings.Join(row.Reasons, ","), test.reason)) {
+				t.Fatalf("legacy delivery attribution = %+v", row)
 			}
 			history, err := state.ModelHistory(since, since.Add(24*time.Hour))
-			if err != nil || len(history.Tasks) != 1 || history.Tasks[0].Seat != "" || history.Tasks[0].ModelReason != test.reason {
+			if err != nil || len(history.Tasks) != 1 || history.Tasks[0].Seat != test.seat || history.Tasks[0].ModelReason != test.reason {
 				t.Fatalf("model history attribution = %+v, %v", history.Tasks, err)
 			}
 		})

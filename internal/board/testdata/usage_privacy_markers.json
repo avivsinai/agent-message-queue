@@ -35,7 +35,7 @@
     "ModelHistory.Report.QualityChange.Change.Miss": true,
     "ModelHistory.Report.QualityChange.Change.Model": true,
     "ModelHistory.Report.QualityChange.Change.Template": true,
-    "ModelHistory.Report.Unattributed.Reasons.mapKey[\"seat_assignment_missing\"]": true,
+    "ModelHistory.Report.Unattributed.Reasons.mapKey[\"seat_not_declared\"]": true,
     "ModelHistory.Report.Window.UnknownCode": true,
     "ModelHistory.Tasks[0].Cost.CostKind": true,
     "ModelHistory.Tasks[0].Cost.Reason": true,

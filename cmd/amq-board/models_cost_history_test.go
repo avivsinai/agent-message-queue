@@ -370,8 +370,13 @@ func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
 	var evidence [][]byte
 	var messages []board.Message
 	add := func(id, kind string, at time.Time, context map[string]any) {
+		to := []string{"fixture-coop-lead"}
+		if kind == "handoff" {
+			// Model attribution distinguishes a builder handoff from a self-recorder event.
+			to = []string{"fixture-reviewer"}
+		}
 		raw, err := json.Marshal(thread.Entry{ID: id, Thread: "fixture", From: "fixture-coop-lead",
-			To: []string{"fixture-coop-lead"}, Kind: kind, Created: at.Format(time.RFC3339Nano), Context: context})
+			To: to, Kind: kind, Created: at.Format(time.RFC3339Nano), Context: context})
 		if err != nil {
 			t.Fatal(err)
 		}
