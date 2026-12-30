@@ -51,6 +51,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"team defaults",
 			"team new",
 			"team open",
+			"team scale",
 			"thread settle",
 		}},
 		{ownerProof: false, paths: []string{
