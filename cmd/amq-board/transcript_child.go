@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"runtime"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -46,16 +47,69 @@ const (
 	maxTranscriptResult     = 16 << 20
 )
 
-// transcriptRequest is everything a usage read needs. The child gets it on
-// stdin, because LabelKey is private.
+// transcriptRequest is everything a usage and history read needs. The child
+// gets it on stdin, because LabelKey and native session IDs are private.
 type transcriptRequest struct {
-	Program       string
-	Now           time.Time
-	Roots         []string
-	Conversations []board.Conversation
-	Config        boardusage.Config
-	LabelKey      []byte
-	Limits        *usagefacts.Result
+	Program         string
+	Now             time.Time
+	Roots           []string
+	Conversations   []board.Conversation
+	Config          boardusage.Config
+	LabelKey        []byte
+	Limits          *usagefacts.Result
+	ModelCostFilter *transcriptModelCostFilter
+}
+
+// transcriptModelCostFilter is the JSON wire form of native response windows.
+// SessionRef is deliberately a struct map key in memory and cannot be encoded
+// as a JSON object key.
+type transcriptModelCostFilter struct {
+	Windows []transcriptModelCostWindow
+}
+
+type transcriptModelCostWindow struct {
+	Harness string
+	Session string
+	Windows []boardusage.HistoryWindow
+}
+
+func newTranscriptModelCostFilter(filter *boardusage.HistoryResponseFilter) *transcriptModelCostFilter {
+	if filter == nil {
+		return nil
+	}
+	refs := make([]boardusage.SessionRef, 0, len(filter.Windows))
+	for ref := range filter.Windows {
+		refs = append(refs, ref)
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].Harness != refs[j].Harness {
+			return refs[i].Harness < refs[j].Harness
+		}
+		return refs[i].ID < refs[j].ID
+	})
+	wire := &transcriptModelCostFilter{Windows: make([]transcriptModelCostWindow, 0, len(refs))}
+	for _, ref := range refs {
+		windows := append([]boardusage.HistoryWindow(nil), filter.Windows[ref]...)
+		sort.Slice(windows, func(i, j int) bool {
+			if !windows[i].Since.Equal(windows[j].Since) {
+				return windows[i].Since.Before(windows[j].Since)
+			}
+			return windows[i].Until.Before(windows[j].Until)
+		})
+		wire.Windows = append(wire.Windows, transcriptModelCostWindow{Harness: ref.Harness, Session: ref.ID, Windows: windows})
+	}
+	return wire
+}
+
+func (f *transcriptModelCostFilter) usageFilter() *boardusage.HistoryResponseFilter {
+	if f == nil {
+		return nil
+	}
+	filter := &boardusage.HistoryResponseFilter{Windows: make(map[boardusage.SessionRef][]boardusage.HistoryWindow, len(f.Windows))}
+	for _, row := range f.Windows {
+		filter.Windows[boardusage.SessionRef{Harness: row.Harness, ID: row.Session}] = row.Windows
+	}
+	return filter
 }
 
 // transcriptResult holds figures only, never transcript text. The child
@@ -96,13 +150,14 @@ type transcriptWatch struct {
 	// read has an entry when a usage read ended and no pass has used it.
 	read chan struct{}
 
-	mu           sync.Mutex
-	startedAt    time.Time
-	cancel       context.CancelFunc // non-nil while a child runs
-	done         chan struct{}
-	view         *board.UsageView
-	observations []boardusage.ModelObservation
-	failed       bool // the newest read gave no result
+	mu              sync.Mutex
+	startedAt       time.Time
+	cancel          context.CancelFunc // non-nil while a child runs
+	done            chan struct{}
+	view            *board.UsageView
+	observations    []boardusage.ModelObservation
+	failed          bool // the newest read gave no result
+	modelCostFilter *boardusage.HistoryResponseFilter
 }
 
 // newTranscriptWatch starts from the figures of the last publication, so a
@@ -112,7 +167,25 @@ func newTranscriptWatch(held board.Snapshot, start transcriptStart, logf func(st
 	if held.Usage != nil && held.Usage.NotReadWhy == "" {
 		w.view, w.observations = held.Usage, held.ModelObservations
 	}
+	w.setModelCostSnapshot(held)
 	return w
+}
+
+// setModelCostSnapshot derives native response windows in the watch, which
+// already owns the verified board evidence. The history child never runs a
+// facts command or reads a published board just to reconstruct this filter.
+func (w *transcriptWatch) setModelCostSnapshot(state board.Snapshot) {
+	filter, err := board.ModelCostHistoryFilter(state)
+	w.mu.Lock()
+	if err == nil {
+		w.modelCostFilter = &filter
+	} else {
+		w.modelCostFilter = nil
+	}
+	w.mu.Unlock()
+	if err != nil {
+		w.logf("amq-board: model cost history filter: %v\n", err)
+	}
 }
 
 // usage returns the figures of the last child beside the model stops of this
@@ -120,6 +193,7 @@ func newTranscriptWatch(held board.Snapshot, start transcriptStart, logf func(st
 func (w *transcriptWatch) usage(request transcriptRequest) *board.UsageView {
 	stops := w.stops.Read(request.Config.SessionFiles[boardusage.Pi], request.Roots)
 	w.mu.Lock()
+	request.ModelCostFilter = newTranscriptModelCostFilter(w.modelCostFilter)
 	defer w.mu.Unlock()
 	if since := request.Now.Sub(w.startedAt); w.cancel == nil && (since < 0 || since >= transcriptInterval) {
 		w.run(request)
@@ -346,7 +420,7 @@ func runTranscriptChild(args []string, stdin io.Reader, stdout io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), transcriptHistoryDeadline)
 	defer cancel()
 	historyError := ""
-	if err := publishHistory(ctx, request.Config, request.Now); err != nil {
+	if err := publishHistory(ctx, request.Config, request.Now, request.ModelCostFilter.usageFilter()); err != nil {
 		historyError = err.Error()
 	}
 	if err := out.Encode(historyError); err != nil {
@@ -366,7 +440,7 @@ func (r transcriptRequest) read() transcriptResult {
 
 // publishHistory runs one history pass with the state the last one saved.
 // started is the start of this child in the watch.
-func publishHistory(ctx context.Context, cfg boardusage.Config, started time.Time) error {
+func publishHistory(ctx context.Context, cfg boardusage.Config, started time.Time, filter *boardusage.HistoryResponseFilter) error {
 	fx, err := limitsEffects()
 	if err != nil {
 		return err
@@ -375,5 +449,6 @@ func publishHistory(ctx context.Context, cfg boardusage.Config, started time.Tim
 	if err != nil {
 		return err
 	}
-	return (&historyPublisher{started: started}).publishHistoryView(ctx, cfg, fx, store)
+	publisher := &historyPublisher{started: started, modelCostFilter: filter}
+	return publisher.publishHistoryView(ctx, cfg, fx, store)
 }

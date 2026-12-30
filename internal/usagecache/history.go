@@ -21,15 +21,16 @@ import (
 )
 
 const (
-	historySchema    = 1
-	historyDir       = "history-v1"
-	historyIndexFile = "index.json"
-	historyJournal   = "journal.json"
-	historyViewFile  = "view.json"
-	historyStateFile = "merge.state"
-	maxHistoryIndex  = edge.HistoryIndexLimit
-	maxHistoryRecord = 128 << 20
-	maxHistoryState  = 64 << 20
+	historySchema        = 1
+	historyDir           = "history-v1"
+	historyIndexFile     = "index.json"
+	historyJournal       = "journal.json"
+	historyViewFile      = "view.json"
+	historyStateFile     = "merge.state"
+	historyModelCostFile = "model-cost.json"
+	maxHistoryIndex      = edge.HistoryIndexLimit
+	maxHistoryRecord     = 128 << 20
+	maxHistoryState      = 64 << 20
 )
 
 type HistoryCursor = edge.HistoryCursor
@@ -351,6 +352,40 @@ func (s *HistoryStore) SaveMergeState(write func(io.Writer) error) error {
 		}
 		return buffered.Flush()
 	})
+	return err
+}
+
+// LoadModelCostHistory returns the exact response lines published for one
+// history revision. A missing or damaged cache is a miss.
+func (s *HistoryStore) LoadModelCostHistory() ([]byte, bool) {
+	f, err := os.Open(filepath.Join(s.dir, historyModelCostFile))
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxHistoryIndex+1))
+	if err != nil || len(data) == 0 || len(data) > maxHistoryIndex || !json.Valid(data) {
+		return nil, false
+	}
+	return data, true
+}
+
+// SaveModelCostHistory atomically replaces the background model-cost answer.
+func (s *HistoryStore) SaveModelCostHistory(data []byte) error {
+	if len(data) == 0 {
+		return fmt.Errorf("%s: %w", historyModelCostFile, edge.ErrCorrupt)
+	}
+	// Save adds one newline; Load includes it in the same byte ceiling.
+	if len(data) > maxHistoryIndex-1 {
+		return fmt.Errorf("%s: %w", historyModelCostFile, edge.ErrHistoryLimit)
+	}
+	if !json.Valid(data) {
+		return fmt.Errorf("%s: %w", historyModelCostFile, edge.ErrCorrupt)
+	}
+	if err := s.ensureDir(); err != nil {
+		return err
+	}
+	_, err := fsq.WriteStateFile(s.dir, historyModelCostFile, append(data, '\n'), 0o600)
 	return err
 }
 
