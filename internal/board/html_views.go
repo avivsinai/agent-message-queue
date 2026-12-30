@@ -351,9 +351,9 @@ func projectFactsSourceNote(localModels bool) string {
 // the machine total is on the same page.
 func pageProjectFactsNote(localModels bool) string {
 	if localModels {
-		return "This project: By seat counts its agents; By model counts all usage on this machine."
+		return "This project: By agent counts its agents; By model counts all usage on this machine."
 	}
-	return "This project: By seat and By model count its agents."
+	return "This project: By agent and By model count its agents."
 }
 
 // withoutProjectModelFacts is only for faces already showing local-history

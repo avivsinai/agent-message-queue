@@ -44,8 +44,8 @@ type pageMachineOther struct {
 }
 
 // pageMachineHistory is the machine part of the Usage page. Total is the
-// big figure, a dollar total or a dash; TotalText is the sentence beside
-// it. Prices is the page's one prices sentence when the machine total
+// dollar total, empty when the history has none; TotalText is the sentence
+// beside it. Prices is the page's one prices sentence when the machine total
 // carries it.
 type pageMachineHistory struct {
 	Visible, Enabled, ShowTotals            bool
@@ -304,7 +304,7 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 	selectedWindow := historyWindowInput(history.Window)
 	page := pageMachineHistory{
 		Visible: m.MachineHistory != nil || m.UsageState == UsageOff, Enabled: history.Enabled, WindowLabel: machineWindowLabel(selectedWindow),
-		Total: "—", Status: history.State, ShowTotals: history.Enabled && history.MergeHasData(),
+		Status: history.State, ShowTotals: history.Enabled && history.MergeHasData(),
 	}
 	page.Models = machineModelRows(history.Models)
 	page.Teams = machineTeamPages(history.Teams, m.Roster, m.Stations)
@@ -317,8 +317,9 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 		page.Choices = append(page.Choices, machineWindowChoice{Value: choice.value, Label: choice.label, Selected: choice.value == selectedWindow,
 			Link: "?view=cost&history_window=" + choice.value + "#usage"})
 	}
-	// The big figure is dollars or a dash, never a state word; the sentence
-	// beside it says what the dollars are, or why there are none.
+	// The figure is dollars, never a state word or a mark for a missing
+	// total; the sentence beside it says what the dollars are. A history that
+	// is still being read prints neither.
 	switch {
 	case !history.Enabled:
 		page.TotalText = "Usage history is off in the board settings."
@@ -340,7 +341,6 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 		page.Prices = pricesSentence(history.PricesAsOf, m.GeneratedAt)
 		page.Components = fmt.Sprintf("%s input · %s output · %s cache reads · %s cache writes · %s fresh tokens.", machineTokens(history.TokenTotal.Input), machineTokens(history.TokenTotal.Output), machineTokens(history.TokenTotal.CacheRead), machineTokens(history.TokenTotal.CacheWrite), machineTokens(history.TokenTotal.Fresh))
 	case history.State == "reading" || history.State == "pending":
-		page.TotalText = "The machine total shows when the first history read finishes."
 	case history.State == "failed" || history.State == "stale":
 		page.TotalText = "No usage history is saved yet."
 	default:

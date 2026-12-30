@@ -99,6 +99,9 @@ type pageCostLimit struct {
 	State    string
 	Inactive bool
 	Lines    []pageLimitLine
+	// KindKey is the board setting that declares the account's billing kind,
+	// set only while the kind is unknown. The page puts it in a Copy button.
+	KindKey string
 }
 
 type pageLimitLine struct {
@@ -117,6 +120,8 @@ func noUsageNote(u *UsageView) string {
 
 func buildCostPage(u *UsageView, now time.Time) pageCost {
 	p := pageCost{Window: windowName(usage.Window7d), Limits: accountLimitPages(u, now), NoUsage: noUsageNote(u)}
+	// What is left in a plan leads: an account with a reading of it comes first.
+	sort.SliceStable(p.Limits, func(i, j int) bool { return hasRemaining(p.Limits[i]) && !hasRemaining(p.Limits[j]) })
 	if splitsUsageKinds(u) && len(u.Fleet) > 0 {
 		p.FleetTokens = tokensOnly(u.Fleet)
 		p.Kinds = fleetKindRows(u.FleetByKind)
@@ -300,7 +305,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	} else {
 		setShares(p.Seats, seatUsage)
 	}
-	p.SeatsEmpty = "No spend is recorded for a seat in this snapshot."
+	p.SeatsEmpty = "No spend is recorded for an agent in this snapshot."
 
 	buildTurnsTable(&p, u, pageHarnessLabel)
 	return p
@@ -493,11 +498,25 @@ func accountLimitPages(u *UsageView, now time.Time) []pageCostLimit {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: l})
 		}
 		if !a.Unattributed && a.Kind == usage.KindUnknown {
-			pl.Lines = append(pl.Lines, pageLimitLine{Text: "Its billing kind is not set. To set it, add usage.accounts[" + clean(a.Key) + "] to the board settings."})
+			pl.KindKey = "usage.accounts[" + clean(a.Key) + "]"
 		}
 		limits = append(limits, pl)
 	}
 	return limits
+}
+
+// KindUnset lists the accounts whose billing kind the owner can declare.
+func (p pageCost) KindUnset() (unset []pageCostLimit) {
+	for _, l := range p.Limits {
+		if l.KindKey != "" {
+			unset = append(unset, l)
+		}
+	}
+	return unset
+}
+
+func hasRemaining(l pageCostLimit) bool {
+	return slices.ContainsFunc(l.Lines, func(line pageLimitLine) bool { return line.Remaining != nil })
 }
 
 // setShares gives each priced row its part of the rows' priced total, as a
@@ -889,7 +908,7 @@ func buildTurnsTable(p *pageCost, u *UsageView, harness func(string) string) {
 	if len(u.Fleet) == 0 || len(u.SeatTurns) == 0 && len(u.TurnCoverage) == 0 {
 		return
 	}
-	p.TurnsEmpty = "No seat has prompt records in this snapshot."
+	p.TurnsEmpty = "No agent has prompt records in this snapshot."
 	totals := turnSeatTotals(u)
 	for _, st := range u.SeatTurns {
 		p.Turns = append(p.Turns, buildTurnRow(u, st, totals))

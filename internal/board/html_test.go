@@ -306,11 +306,7 @@ func TestHTMLCostListsEachModelWithCostAndShare(t *testing.T) {
 	if !strings.Contains(html, "List-price equivalent: $4.00 in the last 5 h, $300.00 in 7 d.") {
 		t.Error("Cost view lacks the fleet sentence")
 	}
-	large, small := strings.Index(html, `data-usage-model>
-        <div>
-          <div class="usage-row-label">demo-large</div>`), strings.Index(html, `data-usage-model>
-        <div>
-          <div class="usage-row-label">demo-small</div>`)
+	large, small := strings.Index(html, `data-usage-model><th scope="row">demo-large<`), strings.Index(html, `data-usage-model><th scope="row">demo-small<`)
 	if large < 0 || small < 0 || large > small {
 		t.Errorf("model rows missing or out of the usage view's order: large %d, small %d", large, small)
 	}

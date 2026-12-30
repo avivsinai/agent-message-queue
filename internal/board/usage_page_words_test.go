@@ -47,8 +47,9 @@ func TestUsagePageSpeaksPlainWordsOnAFreshMachine(t *testing.T) {
 	model = WithMachineHistoryStatus(model, true, false)
 	html, text := usagePageText(t, model)
 
-	if !strings.Contains(html, `<span class="usage-big">—</span><span class="usage-total-text">The machine total shows when the first history read finishes.</span>`) {
-		t.Errorf("the big total is not a dash beside one sentence: %s", text)
+	// A history that is still being read prints no stand-in for its total.
+	if strings.Contains(html, `class="usage-big"`) || strings.Contains(text, "—") || strings.Contains(text, "machine total") {
+		t.Errorf("the page prints a stand-in for the machine total: %s", text)
 	}
 	for _, name := range []string{"Anthropic", "OpenAI", "Pi", "Gemini", "List prices as of Dec 8."} {
 		if !strings.Contains(text, name) {
