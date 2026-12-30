@@ -1153,17 +1153,17 @@ func TestDisableDynamicRegistration(t *testing.T) {
 		t.Fatalf("static token exchange while DCR disabled = %d %s", tokRec.Code, tokRec.Body.String())
 	}
 
-	// Fixed --token MCP login still succeeds.
+	// Fixed bearer token MCP login still succeeds.
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
 	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{
 		Endpoint: cfg.resource(), DisableStandaloneSSE: true, MaxRetries: -1,
 		HTTPClient: &http.Client{Transport: inProcess{o.handler, fixedToken}},
 	}, nil)
 	if err != nil {
-		t.Fatalf("fixed --token connect while DCR disabled = %v", err)
+		t.Fatalf("fixed bearer token connect while DCR disabled = %v", err)
 	}
 	if _, err := session.ListTools(t.Context(), &mcp.ListToolsParams{}); err != nil {
-		t.Fatalf("fixed --token ListTools while DCR disabled = %v", err)
+		t.Fatalf("fixed bearer token ListTools while DCR disabled = %v", err)
 	}
 
 	// Hot-reload disable_dynamic_registration: false re-enables registration cleanly.
