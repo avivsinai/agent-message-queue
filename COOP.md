@@ -421,7 +421,8 @@ Set `dispatch.lead` in the project's `.amqrc` and label ready Beads items `fleet
 A seat can take another task when its only Beads items in progress are epics
 or tasks with open blockers. If Beads cannot confirm a blocker, the task
 counts. A refusal lists the tasks that count, then the excluded items and
-their reasons.
+their reasons. A project can opt in to other limits with
+`dispatch.wip_profile`; see [Work limits](docs/wip-limits.md).
 
 The requester runs `amq dispatch assign <item> --to <builder> --body @brief.md`.
 The assignment opens a local `work/<key>` thread. The tracker card follows the

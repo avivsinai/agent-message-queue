@@ -2546,6 +2546,7 @@ Claim a ready, unassigned Beads item labeled fleet. The project .amqrc must name
 Items are ordered by priority, then oldest. Exit 3 means no claimable item. Epics are not offered. JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds.
 An assigned Beads item in progress blocks a claim unless it is an epic or has an open blocker.
 Other open todos and review requests in the default thread open window block a new claim.
+With dispatch.wip_profile in .amqrc, a seat can hold more than one task and a full review queue holds new claims. See docs/wip-limits.md.
 
 Options:
   -json
@@ -2573,6 +2574,8 @@ Options:
         Brief text, @file, or - for stdin
   -follow-up duration
         Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time
+  -force-wip string
+        Assign over the dispatch.wip_profile limits; the reason is recorded on the assignment
   -json
         Emit JSON output
   -me string

@@ -129,6 +129,19 @@ func (b Beads) ActiveFor(seat string) ([]Card, error) {
 	return rows, nil
 }
 
+// Closed reports which of ids Beads has closed.
+func (b Beads) Closed(ids []string) (map[string]bool, error) {
+	rows, err := b.cards("bd", "--readonly", "--sandbox", "list", "--all", "--id", strings.Join(ids, ","), "--limit", "0", "--json")
+	if err != nil {
+		return nil, err
+	}
+	closed := map[string]bool{}
+	for _, c := range rows {
+		closed[c.ID] = c.Status == "closed"
+	}
+	return closed, nil
+}
+
 func (b Beads) cards(argv ...string) ([]Card, error) {
 	return readCards(b.Run, argv...)
 }

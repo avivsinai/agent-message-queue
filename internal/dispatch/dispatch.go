@@ -27,6 +27,10 @@ type Request struct {
 	Reopen                    bool
 	PR                        int
 	Root                      thread.ScanRoot
+	// WIP holds the opt-in work limits; nil keeps one task per seat.
+	WIP *WIP
+	// ForceWIP is the requester's reason to assign over the work limits.
+	ForceWIP string
 }
 
 type Message struct {
@@ -87,6 +91,8 @@ type Tracker interface {
 	Assign(id, status, assignee, seat string) error
 	Move(id, status, assignee, to string) error
 	Close(id, reason string) error
+	ActiveFor(seat string) ([]Card, error)
+	Closed(ids []string) (map[string]bool, error)
 }
 
 type Services struct {
@@ -328,6 +334,9 @@ func (o *operation) todo(predecessor string) error {
 		ctx[format.DispatchPredecessor] = predecessor
 		ctx[boardcontract.DispatchMoveReason] = o.Reason
 	}
+	if o.ForceWIP != "" {
+		ctx[boardcontract.DispatchForceWIP] = o.ForceWIP
+	}
 	o.Result.Assignee = o.To
 	return o.send("todo", Message{
 		Kind: format.KindTodo, To: o.To, Subject: o.Subject, Body: o.Body,
@@ -369,6 +378,9 @@ func (o *operation) assign() error {
 		if o.Subject == "" {
 			o.Subject = o.card.Title
 		}
+	}
+	if err := o.checkWIP(); err != nil {
+		return err
 	}
 	return o.todo("")
 }

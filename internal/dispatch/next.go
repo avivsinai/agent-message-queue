@@ -86,7 +86,14 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 				excludedIDs[card.ID] = true
 			}
 		}
-		if len(counted) > 0 {
+		// A seat that the board facts do not name keeps one task at a time.
+		limited := r.WIP != nil && r.WIP.knows(r.Root.Session, r.Actor)
+		if limited {
+			// Requests for held tasks are not other work that the seat owes.
+			for _, card := range active {
+				excludedIDs[card.ID] = true
+			}
+		} else if len(counted) > 0 {
 			slices.Sort(counted)
 			held := strings.Join(counted, ", ")
 			if len(excluded) > 0 {
@@ -101,6 +108,16 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 		cards, err := beads.ReadyFleet()
 		if err != nil {
 			return err
+		}
+		if r.WIP != nil && len(cards) > 0 {
+			hold, err := r.WIP.hold(r.Root, r.Actor, active, beads)
+			if err != nil {
+				return err
+			}
+			if hold != "" {
+				override := boardcontract.Quote([]string{"amq", "dispatch", "assign", cards[0].ID, "--me", r.PullLead, "--to", r.Actor, "--force-wip", "<reason>"})
+				return exitcode.ActionRequiredError("%s\n%s can override with %s", hold, r.PullLead, override)
+			}
 		}
 		for _, card := range cards[:min(3, len(cards))] {
 			r.Item = card.ID

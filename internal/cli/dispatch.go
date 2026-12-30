@@ -94,6 +94,7 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 	}
 	if action == "assign" {
 		fs.StringVar(&r.Subject, "subject", "", "Assignment subject")
+		fs.StringVar(&r.ForceWIP, "force-wip", "", "Assign over the dispatch.wip_profile limits; the reason is recorded on the assignment")
 		fs.BoolVar(&r.Reopen, "reopen", false, "Explicitly start a new assignment after completion or a conflicting tracker assignment")
 	}
 	if action == "move" || action == "finish" {
@@ -162,6 +163,10 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 			return UsageError("follow-up durations must be nonnegative")
 		}
 	}
+	r.ForceWIP = strings.TrimSpace(r.ForceWIP)
+	if flagWasVisited(fs, "force-wip") && (r.ForceWIP == "" || len(r.ForceWIP) > 1024) {
+		return UsageError("--force-wip requires a reason (up to 1024 bytes)")
+	}
 	r.Reason = strings.TrimSpace(r.Reason)
 	if action == "move" && (r.Reason == "" || len(r.Reason) > 1024) {
 		return UsageError("move requires --reason (up to 1024 bytes)")
@@ -225,23 +230,24 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 	}
 	return runSendStep(authorization, nil, func(auth outgoingMessage) error {
 		r.Root = threadOpenScanRoot(absPath(auth.deliveryRoot))
-		if err := checkAssignmentProject(auth.deliveryRoot); err != nil {
+		rc, err := findAmqrcForRoot(auth.deliveryRoot)
+		if err != nil && !errors.Is(err, errAmqrcNotFound) {
 			return err
 		}
+		if err := checkAssignmentProjectConfig(rc); err != nil {
+			return err
+		}
+		if action == "assign" {
+			if r.WIP, err = loadDispatchWIP(rc, auth); err != nil {
+				return err
+			}
+		}
 		if action == "land" {
-			pin, err := loadSessionPin()
+			authority, release, err := dispatchConfigAuthority(auth)
 			if err != nil {
 				return err
 			}
-			base, id := localMailboxConfigAuthority(auth.deliveryRoot, pin, false)
-			authority := auth.deliveryFS
-			if base != "" && base != authority.Base() {
-				authority, err = openConfigAuthority(base, id)
-				if err != nil {
-					return err
-				}
-				defer func() { _ = authority.Close() }()
-			}
+			defer release()
 			if err := checkRemovedReviewModelOption(authority); err != nil {
 				return err
 			}
@@ -295,17 +301,6 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 
 // A managed queue can be pinned while the seat changes directory. Bind the
 // tracker and GitHub origin selected by cwd to the queue's configured project.
-func checkAssignmentProject(root string) error {
-	rc, err := findAmqrcForRoot(root)
-	if errors.Is(err, errAmqrcNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return checkAssignmentProjectConfig(rc)
-}
-
 func checkAssignmentProjectConfig(rc amqrcResult) error {
 	if rc.Dir == "" {
 		return nil

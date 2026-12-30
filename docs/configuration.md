@@ -278,7 +278,8 @@ a changed setting reaches the usage figures with the next child, within five
 minutes on a busy board. A running watcher reads its metrics path
 (`--metrics-out`) only at its start, and `amq-board serve` reads `--port` and
 `--proxy-origin` only at its start. It reads `~/.amq/passkeys.json` again for
-each signed answer. `amq-bridge up` re-reads each peer's dial record before every dial attempt
+each signed answer. `amq-board sync --watch` reads `dispatch.wip_profile` from
+`.amqrc` on each pass (see [Work limits](wip-limits.md)). `amq-bridge up` re-reads each peer's dial record before every dial attempt
 (`argv`, remote root and binary, `PATH`, `interval`, `timeout`, and whether it
 still exists) and dials what it reads then: a new or changed record applies on
 the next attempt, a cleared record stops dialing, and a refused read dials

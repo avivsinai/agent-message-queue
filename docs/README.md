@@ -13,6 +13,8 @@ syntax comes from the [generated CLI reference](cli.md).
   notification setup.
 - [Configuration](configuration.md) — where configuration lives, per-key
   precedence, and the hot-reload contract.
+- [Work limits](wip-limits.md) — opt in to limits on tasks per seat and pull
+  requests in review, and read their refusals.
 - [One-way actions](one-way-actions.md) — policy rules and approval workflow
   for irreversible tool calls.
 - [Permission learning](permission-learning.md) — sanitized permission-prompt

@@ -333,6 +333,7 @@ type syncRun struct {
 	retro                  *retroScheduler
 	retroRunner            retroScheduleRunner
 	retroWarning           string
+	wipWarning             string // last failed publication of the work limit facts; a repeat is not logged
 	metricsOmission        string // last omission logged; a repeat is not logged
 }
 
@@ -562,6 +563,14 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	if err != nil {
 		return board.Snapshot{}, fmt.Errorf("amq-board sync: %w", err)
 	}
+	wipWarning := ""
+	if err := publishWIPFacts(store, state, cfg.Board, now); err != nil {
+		wipWarning = err.Error()
+	}
+	if wipWarning != "" && wipWarning != r.wipWarning {
+		r.loader.Logf("amq-board sync: work limit facts not published: %s", wipWarning)
+	}
+	r.wipWarning = wipWarning
 	if r.retro == nil {
 		r.retro = newProductionRetroScheduler(store, r.dir, r.retroRunner)
 	}

@@ -14,7 +14,8 @@ func dispatchNext(args []string, run, medianRun func([]string) ([]byte, error)) 
 	common := addCommonFlags(fs)
 	help := usageWithFlags(fs, "amq dispatch next [--me <seat>] [--json]", "Claim a ready, unassigned Beads item labeled fleet. The project .amqrc must name dispatch.lead.", "Items are ordered by priority, then oldest. Exit 3 means no claimable item. Epics are not offered. JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds.",
 		"An assigned Beads item in progress blocks a claim unless it is an epic or has an open blocker.",
-		"Other open todos and review requests in the default thread open window block a new claim.")
+		"Other open todos and review requests in the default thread open window block a new claim.",
+		"With dispatch.wip_profile in .amqrc, a seat can hold more than one task and a full review queue holds new claims. See docs/wip-limits.md.")
 	if done, err := parseFlags(fs, args, help); done || err != nil {
 		return err
 	}
@@ -50,7 +51,11 @@ func dispatchNext(args []string, run, medianRun func([]string) ([]byte, error)) 
 		}
 		// Check the lead's registration before making a tracker claim.
 		return runAdmittedSendStep(append(append([]string{}, step...), "--to", lead), nil, &auth, func(_ outgoingMessage) error {
-			r := dispatch.Request{Action: "next", Actor: actor, To: actor, PullLead: lead, Root: threadOpenScanRoot(absPath(auth.deliveryRoot))}
+			wip, err := loadDispatchWIP(rc, auth)
+			if err != nil {
+				return err
+			}
+			r := dispatch.Request{Action: "next", Actor: actor, To: actor, PullLead: lead, Root: threadOpenScanRoot(absPath(auth.deliveryRoot)), WIP: wip}
 			beads := dispatch.Beads{Run: run, Required: true}
 			send := func(threadID string, m dispatch.Message) (string, error) {
 				return sendDispatchMessage(auth, step, 0, 0, threadID, m)

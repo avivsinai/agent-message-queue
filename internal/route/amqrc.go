@@ -18,6 +18,9 @@ import (
 type Amqrc struct {
 	Dispatch *struct {
 		Lead string `json:"lead"`
+		// WIPProfile stays raw so that an invalid value refuses only this
+		// setting and the rest of the file remains readable.
+		WIPProfile json.RawMessage `json:"wip_profile,omitempty"`
 	} `json:"dispatch,omitempty"`
 	Root    string            `json:"root"`
 	Project string            `json:"project,omitempty"` // explicit project name (defaults to directory basename)
@@ -227,6 +230,15 @@ func (f AmqrcFile) DispatchLead() (string, error) {
 		return "", exitcode.ActionRequiredError("set dispatch.lead to a local lead handle in the project .amqrc")
 	}
 	return f.Config.Dispatch.Lead, nil
+}
+
+// DispatchWIPProfile returns the project-local dispatch.wip_profile value,
+// not yet validated. It is nil when the project does not set it.
+func (f AmqrcFile) DispatchWIPProfile() json.RawMessage {
+	if f.Dir == "" || IsHomeDir(f.Dir) || f.Config.Dispatch == nil {
+		return nil
+	}
+	return f.Config.Dispatch.WIPProfile
 }
 
 // QueueRoot is the queue root that f selects, or "" when it selects none. A

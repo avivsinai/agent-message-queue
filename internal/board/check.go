@@ -907,8 +907,7 @@ func seatCardState(cards map[string]*Card, st Station) (hasStarted, hasReady boo
 // Working seat qualifies once its latest non-presence evidence is at least
 // readyGrace old; in_progress_not_worked keeps LivenessWindow.
 func seatIdleForPull(m Model, st Station, hasStarted, hasReady bool, cfg Config, readyGrace time.Duration, now time.Time) bool {
-	availableBuilder := st.Role != "reviewer" && (st.Role == "" || teamCoder(st.Role))
-	if !availableBuilder || !st.Wake.Live || !st.Counted || st.Eligible != 0 || hasStarted || hasReady || hasOpenWork(m, st) || st.hasProvenDoorbellWork() {
+	if !st.builder() || !st.Wake.Live || !st.Counted || st.Eligible != 0 || hasStarted || hasReady || hasOpenWork(m, st) || st.hasProvenDoorbellWork() {
 		return false
 	}
 	if st.State == StationWorking {
@@ -923,6 +922,12 @@ func seatIdleForPull(m Model, st Station, hasStarted, hasReady bool, cfg Config,
 		return true
 	}
 	return st.State == StationQuiet || st.State == StationNotMeasured
+}
+
+// builder reports whether the seat can take build work. A seat without a role
+// can; a lead, a reviewer and a consultant cannot.
+func (st Station) builder() bool {
+	return st.Role != "reviewer" && (st.Role == "" || teamCoder(st.Role))
 }
 
 func workKindLabel(kind string) string {
