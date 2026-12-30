@@ -442,9 +442,9 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, q 
 		if rec.From != t.binding.Handle {
 			continue
 		}
-		// SHORTCUT: this repeats the rule of amq owner watch (#3158) for a
-		// request missing from a read. Move it into ownerask, shared by both,
-		// when that command merges.
+		// SHORTCUT: owner_watch.go has the same rule for a request missing
+		// from a read (a skipped path, or a lineage with the reason skipped).
+		// A follow-up moves it into ownerask, so both share one copy.
 		if ob == nil && q.unread(rec.Root, id) {
 			continue
 		}
