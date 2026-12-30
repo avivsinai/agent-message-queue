@@ -144,6 +144,9 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			if !launch.HasConditionalStopSeam(ticket.Provider) || !req.StopLive {
 				return nil, record.Me, launch.StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet (%s); exit it gracefully, then retry", ticket.Provider, record.Me, why)
 			}
+			if ticket.Provider == launch.ClaudeProvider && !req.DryRun {
+				return nil, record.Me, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build", record.Me)
+			}
 			if holder := closeStopSeatHolder(ticket); holder == nil || *holder != record.Holder {
 				return nil, record.Me, "seat_ownership_unverified", fmt.Errorf("live %s seat %s does not match its launch execution holder", ticket.Provider, record.Me)
 			}
@@ -175,6 +178,9 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			t.StopState = "still_running"
 			if !launch.HasConditionalStopSeam(ticket.Provider) {
 				return nil, t.Handle, launch.StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet (%s); exit it gracefully, then retry", ticket.Provider, t.Handle, why)
+			}
+			if ticket.Provider == launch.ClaudeProvider && !req.DryRun {
+				return nil, t.Handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build", t.Handle)
 			}
 			holder := closeStopSeatHolder(ticket)
 			if holder == nil {
@@ -243,14 +249,11 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 		}
 		items = append(items, item)
 	}
-	// Dry-run evaluates every live seat, so one refusal does not hide the
-	// readiness of another. A real Claude stop stays disabled in this part.
+	// Dry-run uses the same conditional preflight without typing anything.
 	wait := req.Wait
 	if wait <= 0 {
 		wait = launch.DefaultCloseStopWait
 	}
-	var failedHandle, failedReason string
-	var failedErr error
 	for _, item := range items {
 		if item.holder.PID == 0 {
 			continue
@@ -261,18 +264,17 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 		case launch.PiProvider:
 			_, reason, err = preflightPiSeat(root, item.handle, item.holder)
 		case launch.ClaudeProvider:
-			reason, err = requestClaudeSeatExit(context.Background(), root, item.handle, claudeExitRequest(item, time.Now().Add(wait)))
-		}
-		if reason != "" {
-			if !req.DryRun {
-				return nil, item.handle, reason, err
+			reason, _ = requestWakeSeatExit(root, item.handle, claudeExitRequest(item, time.Now().Add(wait)))
+			req.Targets[item.index].StopPreflight = reason
+			if reason == "" {
+				req.Targets[item.index].StopPreflight = "ready"
 			}
 			req.Targets[item.index].StopState = "still_running"
 			req.Targets[item.index].Outcome = "refused"
-			if failedReason == "" {
-				failedHandle, failedReason, failedErr = item.handle, reason, err
-			}
-			continue
+			return nil, item.handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build", item.handle)
+		}
+		if reason != "" {
+			return nil, item.handle, reason, err
 		}
 		if req.DryRun {
 			t := &req.Targets[item.index]
@@ -284,9 +286,6 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 				t.WakeState = "would_recover_after_exit"
 			}
 		}
-	}
-	if failedReason != "" {
-		return nil, failedHandle, failedReason, failedErr
 	}
 	return &closeStopPlan{root: root, items: items}, "", "", nil
 }
@@ -324,26 +323,14 @@ func (p *closeStopPlan) Apply(
 					deadline = d
 				}
 			}
-			var reason string
-			var err error
-			provider := launch.PiProvider
-			if item.ticket != nil {
-				provider = item.ticket.Provider
-			}
-			switch provider {
-			case launch.PiProvider:
-				var pid int
-				pid, reason, err = preflightPiSeat(p.root, item.handle, item.holder)
-				if reason == "" {
-					asked = item.index
-					reason, err = stopPiSeat(ctx, p.root, item.handle, pid, deadline)
-				}
-			case launch.ClaudeProvider:
-				return item.handle, "stop_preconditions_unproven", errors.New("typed Claude exit is unavailable in this read-only build")
+			pid, reason, err := preflightPiSeat(p.root, item.handle, item.holder)
+			if reason == "" {
+				asked = item.index
+				reason, err = stopPiSeat(ctx, p.root, item.handle, pid, deadline)
 			}
 			if err != nil || reason != "" {
 				if err == nil {
-					err = fmt.Errorf("%s seat %s refused shutdown (%s)", provider, item.handle, reason)
+					err = fmt.Errorf("pi seat %s refused shutdown (%s)", item.handle, reason)
 				}
 				return item.handle, reason, err
 			}
@@ -356,7 +343,7 @@ func (p *closeStopPlan) Apply(
 					return item.handle, "stop_indeterminate", fmt.Errorf("process exit for %s could not be verified (%s)", item.handle, why)
 				}
 				if (ctx != nil && ctx.Err() != nil) || !time.Now().Before(deadline) {
-					return item.handle, "stop_timed_out", fmt.Errorf("%s seat %s has not exited before the stop deadline", provider, item.handle)
+					return item.handle, "stop_timed_out", fmt.Errorf("pi seat %s has not exited before the stop deadline", item.handle)
 				}
 				if ctx != nil {
 					select {

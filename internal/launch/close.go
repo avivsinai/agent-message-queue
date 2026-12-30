@@ -68,12 +68,13 @@ type LayoutCloseRequest struct {
 }
 
 type LayoutCloseTarget struct {
-	Handle    string `json:"handle"`
-	Resource  string `json:"resource"`
-	Outcome   string `json:"outcome"`
-	StopSeam  string `json:"stop_seam,omitempty"`
-	StopState string `json:"stop_state,omitempty"`
-	WakeState string `json:"wake_state,omitempty"`
+	Handle        string `json:"handle"`
+	Resource      string `json:"resource"`
+	Outcome       string `json:"outcome"`
+	StopSeam      string `json:"stop_seam,omitempty"`
+	StopState     string `json:"stop_state,omitempty"`
+	StopPreflight string `json:"stop_preflight,omitempty"`
+	WakeState     string `json:"wake_state,omitempty"`
 }
 
 type LayoutCloseResult struct {

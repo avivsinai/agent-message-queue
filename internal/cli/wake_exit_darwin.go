@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +16,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	remoteClaude "github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
 type claudeAgentStatus struct {
@@ -53,14 +53,13 @@ func parseClaudeSeatIdle(output []byte, request wakeControlExitRequest) (string,
 }
 
 var probeClaudeSeatIdle = func(ctx context.Context, request wakeControlExitRequest) (string, error) {
-	output, err := exec.CommandContext(ctx, request.ProviderExecutable, "agents", "--json").Output()
-	if err != nil {
+	cmd := exec.CommandContext(ctx, request.ProviderExecutable, "agents", "--json")
+	output := harness.BoundedOutput{Limit: 1 << 20}
+	cmd.Stdout, cmd.Stderr = &output, io.Discard
+	if err := harness.RunProbe(ctx, cmd); err != nil {
 		return "stop_preconditions_unproven", errors.New("claude's idle status is unavailable")
 	}
-	if len(output) > 1<<20 {
-		return "stop_preconditions_unproven", errors.New("claude's session list is too large to verify")
-	}
-	return parseClaudeSeatIdle(output, request)
+	return parseClaudeSeatIdle(output.Bytes(), request)
 }
 
 var validateClaudeExitExecutable = func(request wakeControlExitRequest) error {
@@ -76,7 +75,7 @@ var checkClaudeExitHooks = func(cfg *wakeConfig, request wakeControlExitRequest)
 		return "stop_preconditions_unproven", errors.New("claude's settings directory is unavailable")
 	}
 	version, known := dialogguard.InstalledClaudeVersion()
-	if check := dialogguard.CheckClaudeAt(remoteClaude.SettingsPath(home), version, known); check.State != dialogguard.OK {
+	if check := dialogguard.CheckClaudeAt(filepath.Join(home, "settings.json"), version, known); check.State != dialogguard.OK {
 		return "stop_preconditions_unproven", errors.New("claude's complete dialog hooks are not installed")
 	}
 	if state, err := cfg.dialogState(); err != nil || state != wakeDialogClosed {
@@ -95,13 +94,6 @@ func handleDarwinWakeExitControl(
 	respond := func(response wakeControlExitResponse) {
 		response.Generation = request.Generation
 		_ = json.NewEncoder(conn).Encode(response)
-	}
-	owner := lock.ResumeOwner
-	if requests == nil || owner == nil || request.Seat.PID != owner.PID ||
-		request.Seat.ProcessStart != owner.ProcessStart || request.Seat.BootID != owner.BootID ||
-		request.Generation == "" || request.Generation != lock.Generation {
-		respond(newWakeExitRefusal(request, "stale_epoch", fmt.Sprintf("seat %s: the seat or wake generation changed before the exit request", me)))
-		return
 	}
 	reply := make(chan wakeControlExitResponse, 1)
 	timer := time.NewTimer(time.Until(request.NotAfter))
@@ -152,15 +144,9 @@ func validateWakeSeatExit(cfg *wakeConfig, request wakeControlExitRequest) (stri
 	probeCtx, cancel := context.WithDeadline(context.Background(), request.NotAfter)
 	defer cancel()
 	if reason, err := probeClaudeSeatIdle(probeCtx, request); reason != "" || err != nil {
-		if reason == "" {
-			reason = "stop_preconditions_unproven"
-		}
 		return reason, err
 	}
 	if reason, err := checkClaudeExitHooks(cfg, request); reason != "" || err != nil {
-		if reason == "" {
-			reason = "stop_preconditions_unproven"
-		}
 		return reason, err
 	}
 	if cfg.inputRecoveryRequired || cfg.inputDelivery.pending() || cfg.doorbell.pendingInput() ||
@@ -177,10 +163,6 @@ func validateWakeSeatExit(cfg *wakeConfig, request wakeControlExitRequest) (stri
 	}
 }
 
-func wakeExitEmptyEditorMessage(seat string) string {
-	return fmt.Sprintf("AMQ cannot prove that the input box of %s is empty. Press Ctrl-C in it or exit it yourself.", seat)
-}
-
 func serveWakeSeatExit(cfg *wakeConfig, request wakeControlExitRequest) wakeControlExitResponse {
 	reason, err := validateWakeSeatExit(cfg, request)
 	if err == nil {
@@ -190,13 +172,13 @@ func serveWakeSeatExit(cfg *wakeConfig, request wakeControlExitRequest) wakeCont
 		reason = "stop_preconditions_unproven"
 	}
 	if reason == "seat_dirty_editor" {
-		return newWakeExitRefusal(request, reason, wakeExitEmptyEditorMessage(cfg.me))
+		return newWakeExitRefusal(request, reason, fmt.Sprintf("AMQ cannot prove that the input box of %s is empty. Press Ctrl-C in it or exit it yourself.", cfg.me))
 	}
 	return newWakeExitRefusal(request, reason, fmt.Sprintf("seat %s: %v", cfg.me, err))
 }
 
-var requestClaudeSeatExit = func(ctx context.Context, root, handle string, request wakeControlExitRequest) (string, error) {
-	response, err := requestWakeSeatExit(ctx, root, handle, request)
+var requestWakeSeatExit = func(root, handle string, request wakeControlExitRequest) (string, error) {
+	response, err := exchangeWakeSeatExit(root, handle, request)
 	if err != nil {
 		return "stop_indeterminate", fmt.Errorf("seat %s: %v", handle, err)
 	}
@@ -209,13 +191,10 @@ var requestClaudeSeatExit = func(ctx context.Context, root, handle string, reque
 	return "stop_indeterminate", errors.New("claude's exit preflight returned an invalid outcome")
 }
 
-func requestWakeSeatExit(ctx context.Context, root, handle string, request wakeControlExitRequest) (wakeControlExitResponse, error) {
+func exchangeWakeSeatExit(root, handle string, request wakeControlExitRequest) (wakeControlExitResponse, error) {
 	deadline := request.NotAfter
 	if deadline.IsZero() {
 		return wakeControlExitResponse{}, errors.New("exit request has no deadline")
-	}
-	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
-		deadline = ctxDeadline
 	}
 	agentDir, err := openWakeAgentDir(root, handle)
 	if err != nil {
@@ -239,9 +218,9 @@ func requestWakeSeatExit(ctx context.Context, root, handle string, request wakeC
 	if json.NewEncoder(conn).Encode(request) != nil {
 		return wakeControlExitResponse{}, errors.New("could not send the exit request")
 	}
-	// The loop enforces NotAfter after acceptance. Do not give the client a
-	// second deadline race while it waits for that authoritative reply.
-	_ = conn.SetDeadline(time.Time{})
+	// The loop's reply remains authoritative. The backstop only bounds a lost
+	// reply after the loop accepted the request.
+	_ = conn.SetDeadline(deadline.Add(15 * time.Second))
 	var response wakeControlExitResponse
 	if json.NewDecoder(conn).Decode(&response) != nil || response.Generation != request.Generation {
 		return wakeControlExitResponse{}, errors.New("the wake returned an invalid exit response")
