@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.325.0](https://github.com/avivsinai/agent-message-queue/compare/v0.324.0...v0.325.0) (2026-12-30)
+
+
+### Features
+
+* **bridge:** pair a laptop through a pinned relay with one invitation ([#3185](https://github.com/avivsinai/agent-message-queue/issues/3185)) ([ba4aa3e](https://github.com/avivsinai/agent-message-queue/commit/ba4aa3ea5a193a99c6fa3c0be65302ac438d1f84))
+
 ## [0.324.0](https://github.com/avivsinai/agent-message-queue/compare/v0.323.0...v0.324.0) (2026-12-30)
 
 
