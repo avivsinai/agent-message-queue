@@ -383,10 +383,14 @@ func writeRetroDeliveryCohort(w io.Writer, report RetroDeliveryReport) error {
 			row.Task, retroSeatLabel(row.Session, row.Seat, false), model, size, rounds); err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(w, "  ready=%s started=%s first_review=%s last_review=%s merged=%s delivered=%s\n",
+		released := retroDeliveryTime(row.ReleasedAt)
+		if row.ReleaseReason != "" {
+			released += " (" + row.ReleaseReason + ")"
+		}
+		if _, err := fmt.Fprintf(w, "  ready=%s started=%s first_review=%s last_review=%s merged=%s released=%s delivered=%s\n",
 			retroDeliveryTime(row.ReadyAt), retroDeliveryTime(row.StartedAt),
 			retroDeliveryTime(row.FirstReviewAt), retroDeliveryTime(row.LastReviewAt),
-			retroDeliveryTime(row.MergedAt), row.DeliveredAt.UTC().Format(time.RFC3339Nano)); err != nil {
+			retroDeliveryTime(row.MergedAt), released, row.DeliveredAt.UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}
