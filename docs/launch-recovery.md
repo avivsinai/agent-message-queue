@@ -45,7 +45,7 @@ terminal are absent, and every seat process must be proven ended. A live or
 unverified seat refuses. AMQ then reopens the layout with each seat's normal
 resume policy. Rex can
 restore pane IDs across server restarts, so its layouts require manual
-inspection after a reboot. A tmux window or split placed inside an existing
+inspection after a reboot or same-boot terminal loss. A tmux window or split placed inside an existing
 session needs an operator to select its parent. A tmux layout created in its
 own session can reopen automatically.
 
@@ -117,9 +117,11 @@ that binding and are not detected. Close those old tabs by hand. A future
 read-only Ghostty inventory step could name them; resume does not claim to do
 so today.
 
-A session closed with `amq launch close` has no binding and stays skipped. An
-unresolved journal, missing boot ID, uncertain inventory, or same-boot absence
-without `--same-boot` requires operator action. The batch continues through other sessions
+A session closed with `amq launch close` has no binding and stays skipped. If
+a crash leaves the binding after the close record commits, the matching
+closed generation also stays skipped. An unresolved journal, missing boot ID,
+uncertain inventory, or same-boot absence without `--same-boot` requires
+operator action. The batch continues through other sessions
 and exits 6 if any session requires attention.
 
 AMQ discovers previously launched session roots through private per-user

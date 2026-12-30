@@ -275,6 +275,44 @@ func TestPartialRecoveryDoesNotRecreateCurrentBootClose(t *testing.T) {
 	}
 }
 
+// Review round 1: admitting one hand-closed seat must not hide later evidence failures.
+func TestSameBootGhosttyChecksLaterSeatEvidence(t *testing.T) {
+	f := newPartialRecoveryOnCurrentBoot(t)
+	first, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.GhosttySeat.Holder.ProcessStart = "first seat ended"
+	first.ExecutionProcess = first.GhosttySeat.Holder
+	raw, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.request.Root.WriteFileAtomic(executionDirectory, "first.json", raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second, err := LoadExecutionTicket(f.request.Root, "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.GhosttySeat.Holder.BootID = "1700000000.000000"
+	raw, err = json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.request.Root.WriteFileAtomic(executionDirectory, "second.json", raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.closeSeatTerminal(t, "first")
+	f.closeSeatTerminal(t, "second")
+	if state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends); state.Reason != "current_boot_seat_closed" {
+		t.Fatalf("flag off = %+v", state)
+	}
+	if state := InspectRebootWithOptions(f.request.Root, f.request.HostIdentity, f.request.Backends, RebootInspectOptions{AllowSameBoot: true}); state.Reason != "boot_identity_uncertain" {
+		t.Fatalf("later seat evidence = %+v, want boot_identity_uncertain", state)
+	}
+}
+
 func TestAbsentLayoutCurrentBootEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

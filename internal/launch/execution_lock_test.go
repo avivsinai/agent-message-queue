@@ -81,7 +81,7 @@ func writeSeatTicket(t *testing.T, f executionFixture, ticket ExecutionTicket) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.root.WriteFileAtomic(executionDirectory, "claude.json", raw, 0o600); err != nil {
+	if _, err := f.root.WriteFileAtomic(executionDirectory, ticket.Handle+".json", raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -89,6 +89,11 @@ func writeSeatTicket(t *testing.T, f executionFixture, ticket ExecutionTicket) {
 // inspectLockedTeam inspects a team of handles whose layout was created on boot
 // and is gone. An empty boot is the current one.
 func inspectLockedTeam(t *testing.T, f executionFixture, boot string, handles ...string) RebootState {
+	t.Helper()
+	return inspectLockedTeamWithOptions(t, f, boot, RebootInspectOptions{}, handles...)
+}
+
+func inspectLockedTeamWithOptions(t *testing.T, f executionFixture, boot string, options RebootInspectOptions, handles ...string) RebootState {
 	t.Helper()
 	backend := absentLayoutBackend{&reconcileBackend{name: "test", inspect: InspectAbsent}}
 	holder, err := currentHolder()
@@ -115,7 +120,7 @@ func inspectLockedTeam(t *testing.T, f executionFixture, boot string, handles ..
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
-	return InspectReboot(f.root, "host:test", map[string]Backend{"test": backend})
+	return InspectRebootWithOptions(f.root, "host:test", map[string]Backend{"test": backend}, options)
 }
 
 // A team that another container started comes back only after the kernel freed
@@ -339,6 +344,169 @@ func openSeatLock(t *testing.T, f executionFixture, handle string) *ExecutionLoc
 	}
 	t.Cleanup(func() { _ = held.Close() })
 	return held
+}
+
+func writeSameBootTicketState(t *testing.T, f executionFixture, handle, state string, holder HolderIdentity) {
+	t.Helper()
+	if state == "missing" {
+		return
+	}
+	if state == "unreadable" {
+		if _, err := f.root.WriteFileAtomic(executionDirectory, handle+".json", []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	ticket := mustExecutionTicket(t, f, executionLockNonce)
+	ticket.Handle, ticket.State, ticket.Reason = handle, ExecutionAcknowledged, "provider_exec"
+	ticket.ProviderProcess = nil
+	if state == "ended" {
+		holder.PID, holder.ProcessStart = 2147483647, "ended"
+	}
+	ticket.ExecutionProcess = &holder
+	if ticket.TmuxPane != nil {
+		ticket.TmuxPane.Exec = holder
+	}
+	writeSeatTicket(t, f, ticket)
+}
+
+// Review round 1: same-boot recovery treated unverified and missing seats as ended.
+func TestSameBootRequiresProofForEveryBoundSeat(t *testing.T) {
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := inspectProcess
+	inspectProcess = func(pid int) processInfo {
+		info := original(pid)
+		if pid == os.Getpid() {
+			info.InspectError = errors.New("start token unavailable")
+		}
+		return info
+	}
+	t.Cleanup(func() { inspectProcess = original })
+	for _, tc := range []struct {
+		name, first, second string
+		eligible            bool
+	}{
+		{name: "ended and unverified", first: "ended", second: "unverified"},
+		{name: "ended and unreadable", first: "ended", second: "unreadable"},
+		{name: "ended and missing", first: "ended", second: "missing"},
+		{name: "unreadable and missing", first: "unreadable", second: "missing"},
+		{name: "missing and missing", first: "missing", second: "missing"},
+		{name: "ended and ended", first: "ended", second: "ended", eligible: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newExecutionFixture(t)
+			writeSameBootTicketState(t, f, "claude", tc.first, holder)
+			writeSameBootTicketState(t, f, "second", tc.second, holder)
+			state := inspectLockedTeamWithOptions(t, f, "", RebootInspectOptions{AllowSameBoot: true}, "claude", "second")
+			if tc.eligible {
+				if state.Status != "eligible" || !strings.Contains(state.Remedy, "amq launch resume --all --same-boot") {
+					t.Fatalf("ended team = %+v", state)
+				}
+				return
+			}
+			if state.Status != "action_required" || state.Reason != "seat_live_or_unverified" || !strings.Contains(state.Remedy, "on this computer") {
+				t.Fatalf("unproven team = %+v", state)
+			}
+		})
+	}
+}
+
+// Review round 1: a local live seat must not change previous-boot error precedence.
+func TestPreviousBootRefusalPrecedenceStaysUnchanged(t *testing.T) {
+	f := newExecutionFixture(t)
+	if _, err := f.root.WriteFileAtomic(executionDirectory, "claude.json", []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := mustExecutionTicket(t, f, executionLockNonce)
+	ticket.Handle, ticket.State, ticket.Reason, ticket.ExecutionProcess = "second", ExecutionAcknowledged, "provider_exec", &holder
+	writeSeatTicket(t, f, ticket)
+	plain := inspectLockedTeam(t, f, previousRebootBootID, "claude", "second")
+	opted := inspectLockedTeamWithOptions(t, f, previousRebootBootID, RebootInspectOptions{AllowSameBoot: true}, "claude", "second")
+	if plain != opted || plain.Reason != "seat_live_or_unverified" || !strings.Contains(plain.Remedy, "Seat claude ") || !strings.Contains(plain.Remedy, "another container or host") {
+		t.Fatalf("flag-off precedence = %+v, with option = %+v", plain, opted)
+	}
+}
+
+// Review round 1: close can commit its record before a crash removes the binding.
+func TestSameBootSkipsGenerationCommittedClosed(t *testing.T) {
+	f := newExecutionFixture(t)
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSameBootTicketState(t, f, "claude", "ended", holder)
+	options := RebootInspectOptions{AllowSameBoot: true}
+	if state := inspectLockedTeamWithOptions(t, f, "", options, "claude"); state.Status != "eligible" {
+		t.Fatalf("before close record = %+v", state)
+	}
+	binding, err := LoadBinding(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeLastClose(f.root, binding.EffectiveGeneration(), binding); err != nil {
+		t.Fatal(err)
+	}
+	for _, boot := range []string{"", previousRebootBootID} {
+		if state := inspectLockedTeamWithOptions(t, f, boot, options, "claude"); state.Status != "skipped" || state.Reason != "closed_generation" {
+			t.Fatalf("committed close on boot %q = %+v", boot, state)
+		}
+	}
+}
+
+// Review round 1: same-boot recovery bypassed backend placement restrictions.
+func TestSameBootKeepsBackendPlacementRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, backend, reason string
+	}{
+		{name: "rex", backend: LauncherRex, reason: "rex_restored_panes_require_inspection"},
+		{name: "tmux parent", backend: LauncherTMux, reason: "tmux_parent_placement_requires_operator"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newExecutionFixture(t)
+			holder, err := currentHolder()
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding := validBinding()
+			binding.Backend, binding.HostIdentity, binding.BootID = tc.backend, "host:test", holder.BootID
+			binding.LaunchNonce = executionLockNonce
+			binding.Resources.Resources = []ResourceIdentity{{OpaqueID: "pane:claude", Agent: "claude"}}
+			lease, err := AcquireLease(f.root, executionLockNonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteBinding(f.root, lease, binding); err != nil {
+				t.Fatal(err)
+			}
+			if err := lease.Release(); err != nil {
+				t.Fatal(err)
+			}
+			unexpected := func(context.Context, ...string) (string, error) { return "", errors.New("unexpected backend call") }
+			var backends map[string]Backend
+			if tc.backend == LauncherRex {
+				backend := NewRexBackend("rex")
+				backend.run = func(ctx context.Context, stdin string, args ...string) (string, error) {
+					return unexpected(ctx, args...)
+				}
+				backends = map[string]Backend{tc.backend: backend}
+			} else {
+				backend := NewTmuxBackend("tmux")
+				backend.run = unexpected
+				backends = map[string]Backend{tc.backend: backend}
+			}
+			state := InspectRebootWithOptions(f.root, "host:test", backends, RebootInspectOptions{AllowSameBoot: true})
+			if state.Reason != tc.reason {
+				t.Fatalf("placement = %+v, want %s", state, tc.reason)
+			}
+		})
+	}
 }
 
 // Review of the second cut: after a reboot of the same computer, a seat whose

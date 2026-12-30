@@ -121,6 +121,10 @@ type seatEnd struct {
 	reason string
 }
 
+func (s seatEnd) sameBootRefusal() string {
+	return fmt.Sprintf("Seat %s may still run on this computer: AMQ cannot prove that it ended (%s). No seats were changed. Inspect the seat and retry only after it exits.", s.handle, s.reason)
+}
+
 func (s seatEnd) refusal() string {
 	if s.starting {
 		return fmt.Sprintf("Seat %s is still starting here or in another container (its execution lock is held). No seats were changed. Run the same command again after that start ends.", s.handle)

@@ -91,7 +91,17 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 	// A team recorded in another container is resumed under the same limits as
 	// one recorded before a reboot.
 	team := inspectTeamEnd(root, &b, false)
-	if team.elsewhere {
+	sameBoot := !team.elsewhere
+	if options.AllowSameBoot {
+		closed, closeErr := readLastClose(root)
+		if closeErr != nil && !errors.Is(closeErr, os.ErrNotExist) {
+			return refuse("close_record_unreadable")
+		}
+		if closeErr == nil && closed.Generation != "" && closed.Generation == b.EffectiveGeneration() {
+			return RebootState{Status: "skipped", Reason: "closed_generation", Generation: b.EffectiveGeneration()}
+		}
+	}
+	if team.elsewhere || (sameBoot && options.AllowSameBoot) {
 		switch backend.(type) {
 		case *RexBackend:
 			return refuse("rex_restored_panes_require_inspection")
@@ -148,15 +158,13 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 		state.Remedy = err.Error() + ". " + state.Remedy
 		return state
 	}
-	sameBoot := !team.elsewhere
 	if sameBoot && !options.AllowSameBoot {
 		state := refuse("layout_absent_same_boot")
 		state.Remedy = "Run amq launch resume --all --same-boot to restore crash or hand-closed terminals after proving every seat ended."
 		return state
 	}
 	if b.Backend == LauncherGhostty {
-		// Explicit same-boot recovery includes terminals the owner closed by hand.
-		if handle, reason := ghosttyAbsentLayoutRefusal(root, b, holder.BootID); reason != "" && (!options.AllowSameBoot || reason != "current_boot_seat_closed") {
+		if handle, reason := ghosttyAbsentLayoutRefusal(root, b, holder.BootID, options.AllowSameBoot); reason != "" {
 			state := refuse(reason)
 			switch reason {
 			case "current_boot_seat_closed":
@@ -170,8 +178,16 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 		}
 	}
 	refused := team.live
-	if refused == nil {
+	if refused == nil && sameBoot {
 		refused = team.local
+		for _, handle := range bindingAgentHandles(b) {
+			if refused != nil {
+				break
+			}
+			if seat := inspectSeatEnd(root, handle); seat.state != LeaseStale {
+				refused = &seat
+			}
+		}
 	}
 	if refused == nil {
 		refused = team.unproven
@@ -179,16 +195,21 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 	if refused != nil {
 		state := refuse("seat_live_or_unverified")
 		state.Remedy = refused.refusal()
+		if sameBoot && refused.state != LeaseValid {
+			state.Remedy = refused.sameBootRefusal()
+		}
 		return state
 	}
 	reason := "previous_boot_layout_absent"
+	remedy := rebootResumeRemedy
 	if sameBoot {
 		reason = "same_boot_layout_absent"
+		remedy = "Run amq launch resume --all --same-boot to restore the eligible sessions."
 	}
-	return RebootState{Status: "eligible", Reason: reason, Generation: b.EffectiveGeneration(), Remedy: rebootResumeRemedy}
+	return RebootState{Status: "eligible", Reason: reason, Generation: b.EffectiveGeneration(), Remedy: remedy}
 }
 
-func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, currentBoot string) (string, string) {
+func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, currentBoot string, allowClosed bool) (string, string) {
 	seen := map[string]bool{}
 	for _, resource := range binding.Resources.Resources {
 		handle := resource.Agent
@@ -211,13 +232,17 @@ func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, c
 				if ticket.State == ExecutionPending && ticket.GhosttySeat.Layout == binding.LaunchNonce && ticket.GhosttySeat.Terminal == "" {
 					return handle, "joined_seat_never_started"
 				}
-				return handle, "current_boot_seat_closed"
+				if !allowClosed {
+					return handle, "current_boot_seat_closed"
+				}
 			}
 			continue
 		}
 		switch CompareBootID(ticket.GhosttySeat.Holder.BootID, currentBoot) {
 		case BootIDMatch:
-			return handle, "current_boot_seat_closed"
+			if !allowClosed {
+				return handle, "current_boot_seat_closed"
+			}
 		case BootIDUnknown:
 			return handle, "boot_identity_uncertain"
 		}
@@ -225,7 +250,7 @@ func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, c
 	return "", ""
 }
 
-func ghosttyBindingHandles(binding BindingRecord) []string {
+func bindingAgentHandles(binding BindingRecord) []string {
 	handles := make([]string, 0, len(binding.Resources.Resources))
 	seen := map[string]bool{}
 	for _, resource := range binding.Resources.Resources {
@@ -271,7 +296,7 @@ func NeedsRecoveredBootHeal(root *fsq.DeliveryRoot, host string) bool {
 	if _, present, err := loadOptionalJournal(root); err != nil || present {
 		return false
 	}
-	return recoveredBootHolders(root, ghosttyBindingHandles(binding), current.BootID)
+	return recoveredBootHolders(root, bindingAgentHandles(binding), current.BootID)
 }
 
 // HealRecoveredBoot advances a recovered Ghostty binding after a crash or
@@ -300,7 +325,7 @@ func HealRecoveredBoot(root *fsq.DeliveryRoot, host, expectedGeneration string, 
 	if expectedGeneration != "" && binding.EffectiveGeneration() != expectedGeneration {
 		return false, ErrRecoveryBindingChanged
 	}
-	handles := ghosttyBindingHandles(binding)
+	handles := bindingAgentHandles(binding)
 	if len(handles) == 0 {
 		return false, nil
 	}

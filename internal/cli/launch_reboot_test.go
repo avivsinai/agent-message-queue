@@ -31,12 +31,23 @@ type rebootFixtureBackend struct {
 	focused         int
 	focusITermTab   bool
 	afterCreate     func(launch.CreateRequest)
+	backend         string
 	// joinLost returns the layout of a join without the joined seats.
 	joinLost bool
 }
 
-func (*rebootFixtureBackend) Detect() launch.DetectResult {
+func (b *rebootFixtureBackend) launcher() string {
+	if b.backend != "" {
+		return b.backend
+	}
+	return launch.LauncherTMux
+}
+func (b *rebootFixtureBackend) Detect() launch.DetectResult {
 	profile := launch.TmuxProfile()
+	if b.launcher() == launch.LauncherGhostty {
+		profile = launch.RexProfile()
+		profile.Backend = launch.LauncherGhostty
+	}
 	return launch.DetectResult{Available: true, Profile: profile, Effective: profile.Capabilities, HostIdentity: "host:test", InstanceIdentity: "socket:test"}
 }
 func (b *rebootFixtureBackend) Inspect(launch.InspectRequest) (launch.InspectResult, error) {
@@ -66,6 +77,9 @@ func (b *rebootFixtureBackend) Create(r launch.CreateRequest) (launch.CreateResu
 	d := b.Detect()
 	nonce := r.Plan.Agents[0].LaunchNonce
 	resources := []launch.ResourceIdentity{{OpaqueID: "tmux:v1:pane:%1", Agent: "claude"}}
+	if b.launcher() == launch.LauncherGhostty {
+		resources = []launch.ResourceIdentity{{OpaqueID: "ghostty:v1:terminal:AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", Agent: "claude"}}
+	}
 	if r.JoinBinding != nil {
 		nonce = r.JoinBinding.LaunchNonce
 		resources = slices.Clone(r.JoinBinding.Resources.Resources)
@@ -76,7 +90,7 @@ func (b *rebootFixtureBackend) Create(r launch.CreateRequest) (launch.CreateResu
 		}
 	}
 	return launch.CreateResult{Outcome: launch.OutcomeCreated, Profile: d.Profile.Identity(), Binding: launch.BindingRecord{
-		Version: launch.BindingVersion, Backend: launch.LauncherTMux, LaunchNonce: nonce,
+		Version: launch.BindingVersion, Backend: b.launcher(), LaunchNonce: nonce,
 		Profile: d.Profile.Identity(), HostIdentity: d.HostIdentity, InstanceIdentity: d.InstanceIdentity,
 		Resources: launch.ResourceIdentitySet{Version: launch.ResourceSetVersion, Resources: resources},
 	}}, nil
@@ -90,6 +104,11 @@ func (rebootClaudeAdapter) Capabilities(context.Context) launch.AdapterCapabilit
 }
 
 func prepareRebootSession(t *testing.T, project, session, boot string) (generation, conversationID string) {
+	t.Helper()
+	return prepareRebootSessionOnBackend(t, project, session, boot, launch.LauncherTMux)
+}
+
+func prepareRebootSessionOnBackend(t *testing.T, project, session, boot, launcher string) (generation, conversationID string) {
 	t.Helper()
 	t.Chdir(project)
 	cfg, _, err := loadProjectLaunchConfig()
@@ -117,7 +136,7 @@ func prepareRebootSession(t *testing.T, project, session, boot string) (generati
 			req.Preflight = nil
 		}
 	}
-	req.Launcher = launch.LauncherTMux
+	req.Launcher = launcher
 	req.ConfirmTrust = func(launch.Plan, string) (bool, error) { return true, nil }
 	first, err := launch.Reconcile(req)
 	if err != nil || first.Outcome != launch.OutcomeCreated {
@@ -157,6 +176,50 @@ func prepareRebootSession(t *testing.T, project, session, boot string) (generati
 		}
 	}
 	return generation, binding.LaunchNonce
+}
+
+func endRebootSessionProcess(t *testing.T, project, session string) {
+	t.Helper()
+	path := filepath.Join(project, defaultCoopRoot, session)
+	id, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(path, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := launch.LoadExecutionTicket(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := launch.HolderIdentity{PID: 2147483647, ProcessStart: "ended", BootID: binding.BootID}
+	ticket.ProviderProcess = nil
+	ticket.ExecutionProcess = &holder
+	if ticket.TmuxPane != nil {
+		ticket.TmuxPane.Exec = holder
+	}
+	if ticket.GhosttySeat != nil {
+		ticket.GhosttySeat.Holder = &holder
+	}
+	lease, err := launch.AcquireLease(root, binding.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestLaunchResumeAllNoDeclarationAndNoBindingSkips(t *testing.T) {
@@ -765,7 +828,7 @@ func seedResumeTestWake(t *testing.T, root string) {
 }
 
 func TestLaunchResumeAllSameBootRequiresExplicitRecovery(t *testing.T) {
-	project, _ := launchCLIFixture(t, "crash", "closed", "untrusted")
+	project, _ := launchCLIFixture(t, "crash", "closed", "untrusted", "unreadable", "missing")
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -778,6 +841,20 @@ func TestLaunchResumeAllSameBootRequiresExplicitRecovery(t *testing.T) {
 	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
 	_, conversationID := prepareRebootSession(t, project, "crash", "current")
 	prepareRebootSession(t, project, "untrusted", "current")
+	prepareRebootSession(t, project, "unreadable", "current")
+	prepareRebootSession(t, project, "missing", "current")
+	for _, session := range []string{"crash", "untrusted", "unreadable", "missing"} {
+		endRebootSessionProcess(t, project, session)
+	}
+	ticketPath := func(session string) string {
+		return filepath.Join(project, defaultCoopRoot, session, "meta", "launch", "executions", "claude.json")
+	}
+	if err := os.WriteFile(ticketPath("unreadable"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(ticketPath("missing")); err != nil {
+		t.Fatal(err)
+	}
 	seedResumeTestWake(t, filepath.Join(project, defaultCoopRoot, "crash"))
 	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
 		return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
@@ -797,7 +874,7 @@ func TestLaunchResumeAllSameBootRequiresExplicitRecovery(t *testing.T) {
 		t.Run(step.name, func(t *testing.T) {
 			out, _, err := captureEnvOutput(t, func() error { return runLaunch(step.args) })
 			var report struct{ Sessions []resumeRow }
-			if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 3 {
+			if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 5 {
 				t.Fatalf("resume = %s, %v", out, err)
 			}
 			rows := map[string]resumeRow{}
@@ -817,6 +894,13 @@ func TestLaunchResumeAllSameBootRequiresExplicitRecovery(t *testing.T) {
 			} else if row := rows["untrusted"]; row.Status != "action_required" || row.Reason != "untrusted_config_digest" {
 				t.Fatalf("changed trust = %+v", row)
 			}
+			if step.name != "default refuses" {
+				for _, session := range []string{"unreadable", "missing"} {
+					if row := rows[session]; row.Status != "action_required" || row.Reason == "" {
+						t.Fatalf("%s seat = %+v", session, row)
+					}
+				}
+			}
 			if backend.created != created+step.wantCreates {
 				t.Fatalf("created %d layouts, want %d", backend.created-created, step.wantCreates)
 			}
@@ -825,6 +909,55 @@ func TestLaunchResumeAllSameBootRequiresExplicitRecovery(t *testing.T) {
 	}
 	if got := backend.conversationIDs[len(backend.conversationIDs)-1]; got != conversationID {
 		t.Fatalf("resumed conversation = %q, want saved %q", got, conversationID)
+	}
+	out, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"resume", "--session", "crash", "--if-generation", "generation", "--same-boot"})
+	})
+	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "--same-boot requires --all") {
+		t.Fatalf("targeted same-boot = %q, %v", out, err)
+	}
+}
+
+// Review round 1: cover a real ended Ghostty process on a current-boot binding.
+func TestLaunchResumeAllSameBootGhosttyEndedSeat(t *testing.T) {
+	project, _ := launchCLIFixture(t, "crash")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+	}
+	backend := &rebootFixtureBackend{backend: launch.LauncherGhostty}
+	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherGhostty: backend} }
+	_, conversationID := prepareRebootSessionOnBackend(t, project, "crash", "current", launch.LauncherGhostty)
+	endRebootSessionProcess(t, project, "crash")
+	seedResumeTestWake(t, filepath.Join(project, defaultCoopRoot, "crash"))
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
+	})
+	created := backend.created
+	for _, dry := range []bool{true, false} {
+		args := []string{"resume", "--all", "--same-boot", "--json"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, _, err := captureEnvOutput(t, func() error { return runLaunch(args) })
+		var report struct{ Sessions []resumeRow }
+		if err != nil || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+			t.Fatalf("dry=%t: %s, %v", dry, out, err)
+		}
+		want := "started"
+		if dry {
+			want = "eligible"
+		}
+		if row := report.Sessions[0]; row.Status != want || row.Reason == "current_boot_seat_closed" {
+			t.Fatalf("dry=%t: %+v", dry, row)
+		}
+	}
+	if backend.created != created+1 || backend.conversationIDs[len(backend.conversationIDs)-1] != conversationID {
+		t.Fatalf("created=%d conversations=%v, want one saved conversation", backend.created-created, backend.conversationIDs)
 	}
 }
 
