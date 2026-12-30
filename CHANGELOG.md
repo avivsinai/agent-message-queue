@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.320.1](https://github.com/avivsinai/agent-message-queue/compare/v0.320.0...v0.320.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **remote:** the phone shows the same owner requests as amq owner list ([#3164](https://github.com/avivsinai/agent-message-queue/issues/3164)) ([2aa3d3c](https://github.com/avivsinai/agent-message-queue/commit/2aa3d3ca761f9c21907b48e650e6d33c2f53aa05))
+
 ## [0.320.0](https://github.com/avivsinai/agent-message-queue/compare/v0.319.0...v0.320.0) (2026-12-30)
 
 
