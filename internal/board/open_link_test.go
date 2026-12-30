@@ -141,7 +141,7 @@ func TestOpenLinkPageIsStaticAndTokenless(t *testing.T) {
 			t.Errorf("CSP lacks %q: %q", want, first.Header().Get("Content-Security-Policy"))
 		}
 	}
-	for _, path := range []string{"/open", "/open/-request", "/open/_request", "/open/.request", "/open/request!", "/open/request/more", "/open/%69d", "/open/" + strings.Repeat("a", 129), "/open//", "/open/../open/"} {
+	for _, path := range []string{"/open", "/open/-request", "/open/_request", "/open/.request", "/open/request!", "/open/request/more", "/open/%69d", "/open/a%2Fb", "/open/" + strings.Repeat("a", 129), "/open//", "/open/../open/"} {
 		if response := f.request(http.MethodGet, path, "", nil); response.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404", path, response.Code)
 		}
