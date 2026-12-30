@@ -505,3 +505,82 @@ func TestOwnerWatchPrintsWhileMailKeepsArriving(t *testing.T) {
 		t.Fatalf("line = %+v", line)
 	}
 }
+
+// A base folder that is not a session yet is watched, so the session it
+// becomes when its agents folder comes later is seen.
+func TestOwnerWatchSeesASessionWhoseAgentsFolderComesLater(t *testing.T) {
+	payments := ownerListSession(t)
+	base := filepath.Dir(payments)
+	next := startOwnerWatch(t, base, 0, time.Hour, 1500*time.Millisecond)
+	if first := next(); first.Event != "snapshot" || first.Open != 0 {
+		t.Fatalf("first line = %+v", first)
+	}
+	ops := filepath.Join(base, "ops")
+	if err := os.Mkdir(ops, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if line := next(); line.Event != "heartbeat" || line.Open != 0 {
+		t.Fatalf("line = %+v, want the heartbeat", line)
+	}
+	ensureSendSessionAgent(t, ops, "builder")
+	id := sendOwnerWatchQuestion(t, ops, "Ship the invoice change?")
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		line := next()
+		if line.Event == "heartbeat" {
+			continue
+		}
+		if line.Event != "opened" || line.Request == nil || line.Request.ID != id {
+			t.Fatalf("line = %+v", line)
+		}
+		return
+	}
+	t.Fatal("no opened line within 3 s")
+}
+
+// The base's own folders, such as threads and meta, change often and hold no
+// request, so a write there starts no computation. A phone answer, which no
+// watched folder sees, shows whether one ran.
+func TestOwnerWatchIgnoresTheBaseOwnFolders(t *testing.T) {
+	payments := ownerListSession(t)
+	base := filepath.Dir(payments)
+	for _, name := range []string{"threads", "meta"} {
+		if err := os.MkdirAll(filepath.Join(base, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := sendOwnerWatchQuestion(t, payments, "Keep the old retry table?")
+	next := startOwnerWatch(t, base, 0, time.Hour, 1500*time.Millisecond)
+	if first := next(); first.Event != "snapshot" || first.Open != 1 {
+		t.Fatalf("first line = %+v", first)
+	}
+	phoneAnswerForTest(t, payments, "builder", id)
+	for _, name := range []string{"threads", "meta"} {
+		if err := os.WriteFile(filepath.Join(base, name, "note.json"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if line := next(); line.Event != "heartbeat" || line.Open != 1 {
+		t.Fatalf("line = %+v, want the heartbeat with the request still open", line)
+	}
+}
+
+// A request whose earlier message is missing is decided by the list, so the
+// owner's answer closes it.
+func TestOwnerWatchClosesARequestWhoseEarlierMessageIsMissing(t *testing.T) {
+	payments := ownerListSession(t)
+	status := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "status", "--notify", "passive", "--subject", "Retry table", "--body", "Done.", "--json")["id"].(string)
+	question := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "question", "--subject", "Keep the old retry table?", "--body", "Pick one.", "--refs", status, "--json")["id"].(string)
+	for _, path := range []string{filepath.Join(fsq.AgentInboxNew(payments, "user"), status+".md"), filepath.Join(fsq.AgentOutboxSent(payments, "builder"), status+".md")} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := startOwnerWatch(t, filepath.Dir(payments), 0, time.Hour, time.Hour)
+	if first := next(); first.Event != "snapshot" || first.Open != 1 {
+		t.Fatalf("first line = %+v", first)
+	}
+	answerOwnerWatchQuestion(t, payments, question)
+	if line := next(); line.Event != "closed" || line.ID != question || line.Open != 0 {
+		t.Fatalf("line = %+v", line)
+	}
+}

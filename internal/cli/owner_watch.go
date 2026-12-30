@@ -259,7 +259,8 @@ func ownerWatchBlocking(rows map[[2]string]ownerRequestRow) int {
 }
 
 // ownerWatchDirs lists the folders whose change can change the list: the base,
-// for a new session, and in each root the owner's new and sent mail. A folder
+// for a new session, each base folder that is not a session yet, for its
+// agents folder, and in each root the owner's new and sent mail. A folder
 // that does not exist yet is watched at its nearest existing parent, up to
 // the root, which changes when the folder is made. A move to cur changes
 // nothing. When the base cannot be listed, it still lists the base root's
@@ -271,6 +272,13 @@ func ownerWatchDirs(base string) []string {
 		base = real
 	}
 	dirs := []string{base}
+	children, _ := os.ReadDir(base)
+	for _, child := range children {
+		// The base's own folders hold no session and change often.
+		if _, skip, skipped := classifySessionChild(base, child.Name()); skipped && skip.Reason == "not_a_session" && !baseOwnsDirName(child.Name()) {
+			dirs = append(dirs, skip.Path)
+		}
+	}
 	sessions, _ := canonicalSessionRoots(base)
 	for _, root := range append([]thread.ScanRoot{{Root: base}}, sessions...) {
 		for _, dir := range []string{fsq.AgentInboxNew(root.Root, thread.HumanHandle), fsq.AgentOutboxSent(root.Root, thread.HumanHandle)} {
