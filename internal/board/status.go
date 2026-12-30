@@ -39,6 +39,7 @@ type StatusView struct {
 	Unavailable         string              `json:"unavailable,omitempty"`
 	Unreleased          []UnreleasedSummary `json:"unreleased,omitempty"`
 	BoardPublisher      string              `json:"board_publisher,omitempty"`
+	Machine             StatusMachine       `json:"machine"`
 }
 
 // StatusSeat joins only exact problem/requester identities to a Station.
@@ -84,6 +85,7 @@ func statusFromModel(m Model, problems []Problem) StatusView {
 		OpenRequests: &openRequests, OpenRequestsPartial: !m.Requests.Coverage.Complete,
 		Unreleased:     append([]UnreleasedSummary{}, m.Unreleased...),
 		BoardPublisher: statusBoardPublisher(m),
+		Machine:        statusMachine(m.freshness.Machine, m.GeneratedAt),
 	}
 	// A coordinator heads the fleet, not a team. A named non-lead is a
 	// coder; an empty role stays unknown and never becomes one from a handle.
@@ -608,6 +610,7 @@ func writeStatus(b *strings.Builder, m Model) {
 	if v.BoardPublisher != "" {
 		fmt.Fprintf(b, "%s\n", v.BoardPublisher)
 	}
+	fmt.Fprintf(b, "%s\n", v.Machine.line(m.GeneratedAt))
 	if v.Unavailable != "" {
 		b.WriteString("Needs you: check unavailable\n")
 		b.WriteString("Teams working: check unavailable\n")

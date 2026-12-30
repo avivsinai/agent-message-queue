@@ -23,6 +23,9 @@ const freshnessLimit = 64 << 10
 type Freshness struct {
 	Generation uint64    `json:"generation"`
 	At         time.Time `json:"at"`
+	// Machine is the reading this pass took. It has its own time and is not
+	// about the generation, so a stamp of another generation still dates it.
+	Machine MachineLoad `json:"machine,omitzero"`
 }
 
 func (f Freshness) valid() bool {
@@ -37,26 +40,34 @@ func (f Freshness) appliesTo(generation uint64, publishedAt time.Time) bool {
 
 // passFreshness records the stamp result independently of a durable commit.
 type passFreshness struct {
-	now func() time.Time
-	err error
+	now     func() time.Time
+	machine MachineLoad
+	err     error
+}
+
+func (p *passFreshness) stamp(generation uint64) Freshness {
+	return Freshness{Generation: generation, At: p.now().UTC(), Machine: p.machine}
 }
 
 // stampNewPublication stamps a pair just made durable under writer.lock.
-func (s Store) stampNewPublication(generation uint64, at time.Time) error {
+func (s Store) stampNewPublication(stamp Freshness) error {
 	if err := s.safeDirectory(); err != nil {
 		return err
 	}
 	if err := s.validateIdentity(context.Background()); err != nil {
 		return err
 	}
-	return s.writeFreshnessLocked(Freshness{Generation: generation, At: at.UTC()})
+	return s.writeFreshnessLocked(stamp)
 }
 
 // WriteFreshness stamps the completed pass for the current publication. The
 // check and replacement share the publication lock, so a stronger answer
 // cannot be overwritten by a watch that started on an older generation.
 func (s Store) WriteFreshness(state Snapshot, at time.Time) error {
-	stamp := Freshness{Generation: state.Generation, At: at.UTC()}
+	return s.writeFreshness(state, Freshness{Generation: state.Generation, At: at.UTC()})
+}
+
+func (s Store) writeFreshness(state Snapshot, stamp Freshness) error {
 	if !stamp.valid() {
 		return errors.New("board freshness requires a published generation and time")
 	}
@@ -84,8 +95,13 @@ func (s Store) writeFreshnessLocked(stamp Freshness) error {
 	if !stamp.valid() {
 		return errors.New("board freshness requires a published generation and time")
 	}
-	if older := s.Freshness(); older.Generation == stamp.Generation && older.At.After(stamp.At) {
+	older := s.Freshness()
+	if older.Generation == stamp.Generation && older.At.After(stamp.At) {
 		return nil
+	}
+	if stamp.Machine.At.IsZero() {
+		// A pass that took no reading keeps the last one, which has its own time.
+		stamp.Machine = older.Machine
 	}
 	data, err := json.Marshal(stamp)
 	if err != nil {

@@ -1511,6 +1511,16 @@ history reads `at least N open`, and costs or lower bounds follow the same usage
 records as Cost. Status does not infer provider or local-process health, running
 models, or facts outside the publication.
 
+The `Computer load` line covers the whole computer, with the programs of all
+projects, not only this board's agents. Each sync pass reads the 1 and 5 minute
+load averages, the number of cores and the available memory, which is the memory
+that programs can get without swap. On macOS that is free memory plus cached
+files; on Linux it is `MemAvailable`. JSON has them in `status.machine` with
+`read_at` and a `state`: `current`, `old` after 20 minutes (two idle passes of
+the watch), or `unknown`. A value that was not read is `unknown` in text and
+`null` in JSON, never 0. Windows has no reading. The board makes no decision
+from these numbers.
+
 ## Requests
 
 Every recorded `question`, `review_request` and `todo` in AMQ history
@@ -2958,8 +2968,8 @@ corrections; an older backup can lack cancellations.
 Source acquisition runs outside the lock. The watch compares each complete
 source read against the published facts. If they are equal, only the atomic
 `freshness.json` stamp advances: it is mode `0600` and contains
-`{"generation":N,"at":"RFC3339"}`, naming the confirmed generation and pass
-time. Unchanged requests, beads files and stopped-goal journals retain their
+`{"generation":N,"at":"RFC3339","machine":{...}}`, naming the confirmed
+generation, the pass time and the computer load that the pass read. Unchanged requests, beads files and stopped-goal journals retain their
 published facts. Read views use the stamp to confirm viability and advance
 request ages and Floor deadlines. `published_at` and `observed_at` date the
 publication and the source measurement. JSON model and pane `confirmed_at`
