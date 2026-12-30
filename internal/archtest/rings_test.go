@@ -279,6 +279,11 @@ func TestGitCommandsBelongToWorkspace(t *testing.T) {
 					return true
 				}
 			}
+			if pkg == "internal/board/source" && len(argv) >= 3 &&
+				((literalString(argv[1]) == "rev-parse" && literalString(argv[2]) == "--is-shallow-repository") ||
+					(literalString(argv[1]) == "merge-base" && literalString(argv[2]) == "--is-ancestor")) {
+				return true
+			}
 			t.Errorf("%s: Git command outside the workspace package or board read queries", fset.Position(node.Pos()))
 			return true
 		})

@@ -171,7 +171,7 @@ func TestSilentMemberDoesNotHoldACircuit(t *testing.T) {
 	bindPeers(t, id)
 	server, route := testRelay(t, defaultRelayLimits(), id)
 	silent := atRelay(t, key, route)
-	relay := stopHost{server.node.host, 50 * time.Millisecond}
+	relay := stopHost{server.node.host, 50 * time.Millisecond, server.members}
 
 	silent.node.host.SetStreamHandler(proto.ProtoIDv2Stop, func(s network.Stream) { _, _ = io.Copy(io.Discard, s) })
 	s, err := relay.NewStream(t.Context(), id, proto.ProtoIDv2Stop)
@@ -312,17 +312,14 @@ func TestProxyRefusalIsNamed(t *testing.T) {
 	}
 }
 
-func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
-	aKey, aID := transportIdentity(t)
-	bKey, bID := transportIdentity(t)
-	_, route := testRelay(t, defaultRelayLimits(), aID, bID)
-
+func checkRelayTLS(t *testing.T, route *relayRoute) {
+	t.Helper()
 	_, hostPort, err := manet.DialArgs(route.addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. Negative case: relay outer TLS must reject TLS 1.2 clients.
+	// Relay outer TLS must reject TLS 1.2 clients.
 	tls12Conn, err := tls.Dial("tcp", hostPort, &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		MaxVersion: tls.VersionTLS12,
@@ -334,7 +331,7 @@ func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
 		t.Fatal("expected relay TLS 1.2 handshake to be rejected, but it succeeded")
 	}
 
-	// 2. Positive case: relay outer TLS negotiates TLS 1.3 + X25519MLKEM768.
+	// Relay outer TLS negotiates TLS 1.3 + X25519MLKEM768.
 	tls13Conn, err := tls.Dial("tcp", hostPort, &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		ServerName: route.name,
@@ -351,8 +348,16 @@ func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
 	if st.CurveID != tls.X25519MLKEM768 {
 		t.Fatalf("relay TLS CurveID = %v, want X25519MLKEM768 (%v)", st.CurveID, tls.X25519MLKEM768)
 	}
+}
 
-	// 3. Peer-to-peer libp2p security transport prefers /tls/1.0.0 (TLS 1.3 +
+func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
+	aKey, aID := transportIdentity(t)
+	bKey, bID := transportIdentity(t)
+	_, route := testRelay(t, defaultRelayLimits(), aID, bID)
+
+	checkRelayTLS(t, route)
+
+	// Peer-to-peer libp2p security transport prefers /tls/1.0.0 (TLS 1.3 +
 	// Go's native X25519MLKEM768) over classical Noise on member->relay and
 	// end-to-end member<->member connections.
 	a := atRelay(t, aKey, route)
@@ -364,7 +369,7 @@ func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
 		t.Fatalf("member->relay security = %q, want %q", got, libp2ptls.ID)
 	}
 
-	// 4. Rolling-upgrade compatibility: a legacy Noise-only peer still upgrades cleanly.
+	// Rolling-upgrade compatibility: a legacy Noise-only peer still upgrades cleanly.
 	aOpen, err := newNode(aKey, nil, memberLimits(), 4*maxPerPeer)
 	if err != nil {
 		t.Fatal(err)

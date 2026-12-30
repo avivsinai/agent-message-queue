@@ -24,7 +24,8 @@ run.
 ## Set up a member
 
 For a paired mail route, use [amq-bridge link setup](../amq-bridge/README.md#pair-two-computers)
-on both computers. The instructions below describe the manual settings.
+on both computers or [pair by invitation](../amq-bridge/README.md#pair-a-laptop-through-a-relay).
+The instructions below describe the manual settings.
 
 Each user of each host runs one companion, which keeps everything in
 `~/.amq/link/`. The directory has mode `0700` and belongs to the user. Each file
@@ -213,6 +214,43 @@ circuit. So renew a certificate by writing the new files under other names in th
 same directory and renaming them over the old ones. A changed listen address
 or limit restarts the server inside the process, which cuts every circuit. The
 identity applies at the next start.
+
+### Allow invitations
+
+Upgrade `amq`, `amq-bridge` and `amq-link` together and restart any
+running companion. Invitation bindings require `amq-link` 0.325.0 or
+later. Setup refuses to publish them while an older companion holds the
+socket. Older adapters can report the new companion as offline.
+The bridge runs `amq-link pair` over private pipes during setup.
+
+The default relay admits only listed members. To let a server
+[invite a laptop](../amq-bridge/README.md#pair-a-laptop-through-a-relay),
+add its transport ID to both `members` and `pairing_issuers` in
+`relay.json`. Use `amq-link identity` on the server to obtain the ID,
+or `amq-link identity --new` once if the server has no identity.
+For example, using abbreviated IDs, the two fields are
+
+```json
+{
+  "members": ["12D3KooW...a", "12D3KooW...b"],
+  "pairing_issuers": ["12D3KooW...a"]
+}
+```
+
+Each issuer must be a distinct listed member. Give this role only to
+servers you trust to admit their own guests. A temporary key can reach
+one pending invitation for up to five minutes. It cannot reserve or open a
+circuit. The peers exchange identities over an authenticated TLS stream.
+The relay receives neither the invitation secret nor the mailbox lists.
+
+The issuer's companion holds a stream open for its current guest IDs.
+Guests may reserve and exchange traffic with their issuer. Existing static
+membership remains independent. The relay stores no guest file. Losing
+the stream withdraws the grant. The companion republishes its bindings
+after reconnecting. Remove an issuer from `pairing_issuers` to end its
+invitations and guest access while keeping ordinary membership. Enabling
+it again restores access for bindings still on the server. Remove unwanted
+bindings there before enabling it again.
 
 ## For adapter authors
 

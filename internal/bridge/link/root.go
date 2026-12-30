@@ -270,12 +270,26 @@ func Unlink(ctx context.Context, raw string, host xferv3.Host) (string, error) {
 		}
 		b.Root, b.RootID, verify = root.Path, root.ID, root.VerifyRoot
 	}
-	changed, err := edit(ctx, b, false, verify, nil)
+	var invited bool
+	changed, err := edit(ctx, b, false, verify, func() ([]byte, error) {
+		table, err := linkipc.ReadBindings()
+		if err != nil {
+			return nil, err
+		}
+		if peer, ok := table.Find(linkipc.Mail, b.Root, b.Host); ok {
+			invited = peer.Invitation.Relay != ""
+		}
+		return nil, nil
+	})
 	if err != nil {
 		return "", err
 	}
 	if changed {
-		return fmt.Sprintf("unlinked peer=%s services=mail,who; the bridge pairing and dial record are unchanged", host), nil
+		message := fmt.Sprintf("unlinked peer=%s services=mail,who; the bridge pairing and dial record are unchanged", host)
+		if invited {
+			message += ". To restore guest access, use a new invitation. Link add cannot restore it."
+		}
+		return message, nil
 	}
 	message := fmt.Sprintf("no link to %s was recorded for this queue; nothing changed", host)
 	table, err := linkipc.ReadBindings()
@@ -415,6 +429,13 @@ func edit(ctx context.Context, b linkipc.Binding, enable bool, verify func() err
 		name, body, err := PlanServices(b, enable)
 		if err != nil {
 			return err
+		}
+		if body != nil && b.Invitation != (linkipc.Invitation{}) {
+			guard, err := linkipc.OpenInvitationGuard()
+			if err != nil {
+				return err
+			}
+			defer func() { _ = guard.Close() }()
 		}
 		var files []fsq.StateFile
 		if prepare != nil {

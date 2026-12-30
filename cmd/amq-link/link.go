@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -131,7 +132,10 @@ type relayLink struct {
 	say    *reporter
 	poke   chan struct{} // the settings, the route or the need changed
 
+	// Only run publishes guest changes, on the connection that reserved.
+	lease   *guestLease
 	mu      sync.Mutex
+	granted *guestLease // last acknowledged lease for this reservation, guarded by mu
 	route   *relayRoute
 	up      bool
 	last    error         // why the latest attempt failed
@@ -163,6 +167,11 @@ func (l *relayLink) use(route *relayRoute) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if (route == nil) == (l.route == nil) && (route == nil || route.raw == l.route.raw) {
+		if route != nil && !slices.Equal(l.route.guests, route.guests) {
+			l.route = route
+			l.begin()
+			l.wake()
+		}
 		return nil
 	}
 	if route != nil {
@@ -192,6 +201,7 @@ func (l *relayLink) begin() {
 
 // run keeps the link until ctx ends.
 func (l *relayLink) run(ctx context.Context) {
+	defer func() { l.lease.close() }()
 	retry := retryFirst
 	said := ""
 	watch := newWatcher()
@@ -204,6 +214,8 @@ func (l *relayLink) run(ctx context.Context) {
 		}
 		l.mu.Unlock()
 		if route == nil {
+			l.lease.close()
+			l.lease = nil
 			said = ""
 			l.sleep(ctx, watch, time.Hour)
 			continue
@@ -214,7 +226,9 @@ func (l *relayLink) run(ctx context.Context) {
 			continue
 		}
 		state := "relay " + short(route.id) + " ready"
-		if err != nil {
+		if errors.Is(err, errGuests) {
+			state += "; guest admission unavailable, check pairing_issuers"
+		} else if err != nil {
 			state = "relay " + short(route.id) + " unavailable: " + reason(err)
 		}
 		if state != said {
@@ -226,10 +240,15 @@ func (l *relayLink) run(ctx context.Context) {
 			l.sleep(ctx, watch, max(time.Until(expires)/2, time.Second))
 			continue
 		}
-		// A connection that does not answer is as good as none.
-		_ = l.node.swarm.ClosePeer(route.id)
-		if connected {
-			continue
+		// A guest publication can be refused on an otherwise healthy
+		// reservation. Keep ordinary circuits up while retrying the grant.
+		if !errors.Is(err, errGuests) {
+			l.lease.close()
+			l.lease = nil
+			_ = l.node.swarm.ClosePeer(route.id)
+			if connected {
+				continue
+			}
 		}
 		if l.sleep(ctx, watch, retry) {
 			// What failed on the old network may work now.
@@ -247,7 +266,11 @@ func (l *relayLink) end(route *relayRoute, err error) bool {
 	if l.route != route {
 		return false
 	}
-	l.up, l.last = err == nil, err
+	l.up, l.last = err == nil || errors.Is(err, errGuests), err
+	l.granted = nil
+	if err == nil {
+		l.granted = l.lease
+	}
 	select {
 	case <-l.settled:
 	default:
@@ -258,6 +281,10 @@ func (l *relayLink) end(route *relayRoute, err error) bool {
 
 // sleep waits for d, a poke or a changed network, which it reports.
 func (l *relayLink) sleep(ctx context.Context, watch *watcher, d time.Duration) (changed bool) {
+	var lost <-chan struct{}
+	if l.lease != nil {
+		lost = l.lease.lost
+	}
 	end := time.NewTimer(d)
 	defer end.Stop()
 	tick := time.NewTicker(watchEvery)
@@ -270,6 +297,8 @@ func (l *relayLink) sleep(ctx context.Context, watch *watcher, d time.Duration) 
 			return false
 		case <-l.poke:
 			return false
+		case <-lost:
+			return true
 		case <-tick.C:
 			if watch.changed() {
 				return true
@@ -289,7 +318,8 @@ func (l *relayLink) reserve(ctx context.Context, route *relayRoute) (time.Time, 
 	book := l.node.host.Peerstore()
 	book.ClearAddrs(route.id)
 	book.AddAddr(route.id, route.addr, peerstore.PermanentAddrTTL)
-	if _, err := l.node.swarm.DialPeer(ctx, route.id); err != nil {
+	conn, err := l.node.swarm.DialPeer(ctx, route.id)
+	if err != nil {
 		return time.Time{}, err
 	}
 	reservation, err := client.Reserve(ctx, boundHost{l.node.host, ctx}, peer.AddrInfo{ID: route.id})
@@ -299,12 +329,15 @@ func (l *relayLink) reserve(ctx context.Context, route *relayRoute) (time.Time, 
 		}
 		return time.Time{}, err
 	}
+	if err := l.updateGuests(ctx, conn, route); err != nil {
+		return time.Time{}, errGuests
+	}
 	return reservation.Expiration, nil
 }
 
 // ready waits for the relay within ctx. During a pause between attempts it
 // asks for a new one, so the answer is never older than the caller.
-func (l *relayLink) ready(ctx context.Context) (*relayRoute, error) {
+func (l *relayLink) ready(ctx context.Context, id peer.ID) (*relayRoute, error) {
 	l.mu.Lock()
 	route := l.route
 	if route == nil {
@@ -312,8 +345,8 @@ func (l *relayLink) ready(ctx context.Context) (*relayRoute, error) {
 		return nil, errRoute
 	}
 	if l.up && l.node.swarm.Connectedness(route.id) == network.Connected {
-		l.mu.Unlock()
-		return route, nil
+		defer l.mu.Unlock()
+		return l.routeFor(id)
 	}
 	select {
 	case <-l.settled:
@@ -333,7 +366,7 @@ func (l *relayLink) ready(ctx context.Context) (*relayRoute, error) {
 	defer l.mu.Unlock()
 	switch {
 	case ended == nil && l.up && l.route == route:
-		return route, nil
+		return l.routeFor(id)
 	case l.last != nil:
 		return nil, l.last
 	case ended != nil:
@@ -341,6 +374,15 @@ func (l *relayLink) ready(ctx context.Context) (*relayRoute, error) {
 	default:
 		return nil, errRoute
 	}
+}
+
+// A failed guest update leaves unrelated member-to-member dials ready.
+// The caller holds mu and has checked the reservation.
+func (l *relayLink) routeFor(id peer.ID) (*relayRoute, error) {
+	if len(l.route.guests) != 0 && !l.granted.live() && slices.Contains(l.route.guests, id.String()) {
+		return nil, errGuests
+	}
+	return l.route, nil
 }
 
 // watcher notices a wake and a changed set of local addresses.

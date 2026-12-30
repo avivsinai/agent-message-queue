@@ -33,7 +33,7 @@ const (
 	linkRemoveUsage = "amq-bridge link remove --root ROOT --peer HOST"
 )
 
-const linkUsage = "amq-bridge link setup\n" + linkAllowUsage + "\n" + linkAddUsage + "\n" + linkRemoveUsage + `
+const linkUsage = "amq-bridge link setup\n" + inviteUsage + "\n" + joinUsage + "\n" + linkAllowUsage + "\n" + linkAddUsage + "\n" + linkRemoveUsage + `
 
 Use setup to pair both computers. Use allow in your own terminal to add
 local recipients. Use add or remove to change the mail and
@@ -48,10 +48,12 @@ func runLink(args []string) error {
 	switch args[0] {
 	case "setup":
 		return runLinkSetup(args[1:])
+	case "invite", "join":
+		return runRelayPair(args[0], args[1:])
 	case "add", "remove", "allow":
 		return editLink(args[0], args[1:])
 	default:
-		return usageError("link needs setup, allow, add or remove")
+		return usageError("link needs setup, invite, join, allow, add or remove")
 	}
 }
 
