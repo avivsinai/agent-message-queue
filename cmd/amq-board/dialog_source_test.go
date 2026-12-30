@@ -1,12 +1,15 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
@@ -198,7 +201,7 @@ func TestDialogSeatHandleRequiresReadyUniqueConversation(t *testing.T) {
 	conversation := func(handle, state string) board.Conversation {
 		return board.Conversation{Session: "sess", Handle: handle, Provider: "claude", ID: "native", State: state}
 	}
-	bound := nativeGateBinding{queueSession: "sess", harness: "claude", session: "native"}
+	bound := boardBinding{queueSession: "sess", record: binding.Binding{Harness: "claude", NativeSession: "native"}}
 	model := board.Model{Roster: []board.RosterSession{{Session: "sess", Agents: []board.RosterAgent{agent("alice"), agent("bob")}}},
 		Conversations: []board.Conversation{conversation("alice", "ready")}}
 	if got := dialogSeatHandle(&model, bound); got != "alice" {
@@ -233,5 +236,108 @@ func TestDialogCardsRejectsCleanedPathMembershipFallback(t *testing.T) {
 	}
 	if len(model.Inbox.Items) != 0 {
 		t.Fatalf("unverified binding produced a card: %+v", model.Inbox.Items)
+	}
+}
+
+// launchedSeat is the queue seat alice of session sess under base, with the
+// mailbox binding alice-seat whose holder is the live parent of this process.
+func launchedSeat(t *testing.T) (base string, bound binding.Binding) {
+	t.Helper()
+	ancestors := launch.Ancestors()
+	if len(ancestors) == 0 {
+		t.Skip("no process ancestry on this platform")
+	}
+	base = t.TempDir()
+	store, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(binding.EnvPath, filepath.Join(store, "binding.json"))
+	bound = binding.Binding{Name: "alice-seat", Carrier: binding.CarrierMailbox, Root: filepath.Join(base, "sess"), Handle: "alice",
+		Harness: "claude", HarnessSession: "s-1", Holder: ancestors[0], BoundAt: "2026-12-15T00:00:00Z"}
+	if err := os.Mkdir(bound.Root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return base, bound
+}
+
+// launchedSeatModel is a board whose roster has alice waiting on promptID.
+func launchedSeatModel(base, promptID string, now time.Time) board.Model {
+	model := board.Build(board.Input{Config: board.DefaultConfig(), Now: now, Results: []board.NamedResult{{Name: "amq", Result: board.Result{
+		Status: board.StatusOK, ObservedAt: now,
+		AMQ: &board.AMQContext{BaseRoot: base, Sessions: []board.SessionInfo{{Name: "sess", Path: filepath.Join(base, "sess")}}},
+		Roster: []board.RosterEntry{{Session: "sess", Handle: "alice", ValidHandle: true, Counted: true,
+			Dialog: &board.RosterDialog{State: "open", OpenedAt: now.Add(-10 * time.Minute).Format(time.RFC3339), PromptID: promptID}}},
+	}}}})
+	model.BaseRoot = base
+	return model
+}
+
+func agentDialogs(model board.Model) (cards []board.OwnerItem) {
+	for _, item := range model.Inbox.Items {
+		if strings.HasPrefix(item.ID, "agent-dialog/") {
+			cards = append(cards, item)
+		}
+	}
+	return cards
+}
+
+// A launched seat's prompt without the process proof has a terminal-only card
+// and no answer route.
+func TestDialogCardsLaunchedSeatWithoutProofIsTerminalOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*binding.Binding, *dialog.Request)
+	}{
+		{"holder gone", func(b *binding.Binding, _ *dialog.Request) { b.Holder.ProcessStart = "1" }},
+		{"holder unknown", func(b *binding.Binding, _ *dialog.Request) { b.Holder = launch.HolderIdentity{} }},
+		{"request outside the holder", func(b *binding.Binding, req *dialog.Request) {
+			req.PID = b.Holder.PID
+			b.Holder, _ = launch.HolderOf(os.Getpid())
+		}},
+		{"codex seat", func(b *binding.Binding, req *dialog.Request) {
+			b.Harness, req.Harness, req.Tool = "codex", "codex", "exec"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, bound := launchedSeat(t)
+			now := time.Now().UTC()
+			req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Session: "s-1", Kind: dialog.HistoryKindPermission, Tool: "Bash", Text: "run ls",
+				OpenedAt: now.Add(-10 * time.Minute), PID: os.Getpid(),
+				Options: []dialog.Option{{N: 1, Label: "Allow once", Value: "allow", Scope: dialog.ScopeOnce}, {N: 2, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
+			tc.change(&bound, &req)
+			if err := binding.WriteNamed(bound); err != nil {
+				t.Fatal(err)
+			}
+			dir, err := dialog.DirFor(bound.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := dialog.Open(dir, req); err != nil {
+				t.Fatal(err)
+			}
+			model := launchedSeatModel(base, "", now)
+			if err := dialogCards(t.Context(), &model, now); err != nil {
+				t.Fatal(err)
+			}
+			cards := agentDialogs(model)
+			if len(cards) != 1 || cards[0].From != "alice" || cards[0].NoAnswer != board.DialogTerminalReason || len(cards[0].Options) != 0 {
+				t.Fatalf("cards = %+v; want one terminal-only card from alice", cards)
+			}
+			if _, ok := board.SelectDialog(model, cards[0].ID); ok {
+				t.Fatal("a prompt without the process proof has a board write route")
+			}
+			items, err := board.OpenDialogs(dir, now)
+			if err != nil || len(items) != 1 {
+				t.Fatalf("OpenDialogs = %+v, %v", items, err)
+			}
+			proof, _, err := dialog.ReadBoardBinding(bound.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := dialog.WriteBoardAnswer(dir, dialog.BoardActionDigest(items[0].Digest, proof), dialog.Answer{ID: req.ID, Option: 2}, now); !errors.Is(err, dialog.ErrBoardDialogChanged) {
+				t.Fatalf("WriteBoardAnswer = %v; want changed", err)
+			}
+		})
 	}
 }
