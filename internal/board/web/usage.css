@@ -37,8 +37,10 @@
 .usage-row-label { overflow-wrap: anywhere; }
 .usage-row-note { color: var(--muted); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
 /* The share is a number with a 4px bar of the same value under it. */
-.usage-track { display: block; width: 96px; height: 4px; margin: 6px 0 0 auto; border-radius: 2px; background: var(--line); }
+.usage-track { display: block; width: 96px; height: 4px; border-radius: 2px; background: var(--line); }
 .usage-fill { fill: var(--ink); }
+/* The bar ends at the right edge of its figure. The selector outranks the shared rule that resets the margin of a cell's child. */
+.usage-table td > .usage-track { margin: 6px 0 0 auto; }
 .usage-groups .table-wrap, .usage-turns .table-wrap { margin: 0; }
 .usage-table .is-other th { color: var(--muted); font-weight: 400; }
 .usage-table td.r { text-wrap: balance; }
@@ -51,7 +53,6 @@
   table.stack.usage-table td[data-label]:not(:empty) { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: 16px; text-align: right; }
   table.stack.usage-table td[data-label]::before { grid-area: 1 / 1; text-align: left; }
   table.stack.usage-table td[data-label] > * { grid-column: 2; }
-  table.stack.usage-table td[data-label] > .usage-track { justify-self: end; margin-top: 4px; }
 }
 
 /* What only this board reports: the machine total above the project's
@@ -66,7 +67,6 @@
 .usage-total > .usage-disclosure + .usage-disclosure { margin-top: 0; }
 .usage-disclosure > .note { max-width: 66ch; }
 .usage-turns .note { max-width: 72ch; }
-.usage-limit.is-inactive { color: var(--muted); }
 .usage-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--row-line); }
 .usage-money { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 8px; font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
 .usage-money-amount { white-space: nowrap; }

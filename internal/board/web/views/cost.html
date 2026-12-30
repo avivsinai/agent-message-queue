@@ -4,7 +4,7 @@
   <p class="subline">What is left in each plan, what your agents cost, and which models deliver. Costs are estimates from token counts at list prices. A subscription plan does not charge per token.</p>
   <div class="card usage-total">
     {{- /* What is left in each plan leads the card; the cost follows it. */}}
-    {{range .Limits}}<div class="usage-limit{{if .Inactive}} is-inactive{{end}}{{if .Plain}} is-plain{{end}}">
+    {{range .Limits}}<div class="usage-limit{{if .Plain}} is-plain{{end}}">
       <div class="usage-limit-who">{{.Account}}{{with .Plan}} (plan {{.}}){{end}}{{with .State}} <span class="usage-row-note">· {{.}}</span>{{end}}</div>
       {{range .Lines}}<div class="usage-limit-text{{if .Reached}} alert{{end}}">{{.Text}}{{with .Remaining}}{{with .State}} · <span class="flag-warn">{{.}}</span>{{end}}{{end}}</div>{{with .Remaining}}{{template "usage-meter" .}}{{end}}{{end}}
     </div>{{end}}

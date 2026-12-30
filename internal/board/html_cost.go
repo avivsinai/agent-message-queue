@@ -200,11 +200,10 @@ func (p pageCost) AboutLines() []string {
 // pageCostLimit is one account in the total card: its page name, plan and
 // state, and its limit readings.
 type pageCostLimit struct {
-	Plan     string
-	Account  string
-	State    string
-	Inactive bool
-	Lines    []pageLimitLine
+	Plan    string
+	Account string
+	State   string
+	Lines   []pageLimitLine
 	// KindKey is the board setting that declares the account's billing kind,
 	// set only while the kind is unknown. The page puts it in a Copy button.
 	KindKey string
@@ -528,31 +527,22 @@ func pageBucket(bucket, harness string) string {
 	return bucket
 }
 
-// accountPageState says on a page whether an account is the login signed in
-// now in a home of its program, and when its limits were last read. The
-// board says "not signed in now" only of an account that a newer login of
-// the same program replaced; an account with no login reading gets no word.
-func accountPageState(a AccountUsage, accounts []AccountUsage, now time.Time) string {
-	var state []string
-	switch {
-	case a.Unattributed:
+// accountPageState says on a page what the board read about an account:
+// that it is the login signed in now in a home of its program, and when its
+// limits were last read. An account that is not that login gets no word,
+// because the board cannot tell a replaced login from one it never read.
+func accountPageState(a AccountUsage, now time.Time) string {
+	if a.Unattributed {
 		return ""
-	case activeAccount(a):
+	}
+	var state []string
+	if activeAccount(a) {
 		state = append(state, "signed in now")
-	case replacedLogin(a, accounts):
-		state = append(state, "not signed in now")
 	}
 	if read := limitsReadAgo(a, now); read != "" {
 		state = append(state, read)
 	}
 	return strings.Join(state, ", ")
-}
-
-// replacedLogin says another account of the same program is the login now.
-func replacedLogin(a AccountUsage, accounts []AccountUsage) bool {
-	return !activeAccount(a) && !a.Unattributed && slices.ContainsFunc(accounts, func(b AccountUsage) bool {
-		return b.Harness == a.Harness && activeAccount(b)
-	})
 }
 
 // pageUnknownLimit says why a limit is unknown in plain words. The
@@ -589,10 +579,9 @@ func accountLimitPages(u *UsageView, now time.Time) []pageCostLimit {
 	var limits []pageCostLimit
 	for _, a := range orderedAccounts(u.Accounts) {
 		pl := pageCostLimit{
-			Account:  accountPageName(a, u.Accounts),
-			State:    accountPageState(a, u.Accounts, now),
-			Plan:     clean(a.Plan),
-			Inactive: replacedLogin(a, u.Accounts),
+			Account: accountPageName(a, u.Accounts),
+			State:   accountPageState(a, now),
+			Plan:    clean(a.Plan),
 		}
 		if a.Unattributed {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: unmarkedSessions})
