@@ -472,7 +472,7 @@ func (f *follower) candidateRoots(msg followedMessage) followCandidates {
 // projectRoots are base and its canonical sessions.
 func projectRoots(base, project string) []followRoot {
 	roots := []followRoot{{Root: base, Project: project, Status: followRootRead}}
-	sessions, err := canonicalSessionRoots(base)
+	sessions, err := thread.SessionRoots(base)
 	switch {
 	case os.IsNotExist(err):
 		roots[0].Status, roots[0].Detail = followRootMissing, err.Error()

@@ -12,8 +12,8 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/inventory"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 func runSession(args []string) error {
@@ -341,7 +341,7 @@ func classifySessionChild(base, name string) (sessionListEntry, sessionSkipEntry
 	if err != nil {
 		abs = path
 	}
-	kind, reason := inventory.SessionKind(base, name)
+	kind, reason := route.SessionKind(base, name)
 	if reason != "" {
 		return sessionListEntry{}, sessionSkipEntry{Name: name, Path: abs, Reason: reason}, true
 	}

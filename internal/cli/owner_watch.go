@@ -285,7 +285,7 @@ func ownerWatchDirs(base string) []string {
 			}
 		}
 	}
-	sessions, _ := canonicalSessionRoots(base)
+	sessions, _ := thread.SessionRoots(base)
 	for _, root := range append([]thread.ScanRoot{{Root: base}}, sessions...) {
 		for _, dir := range []string{fsq.AgentInboxNew(root.Root, thread.HumanHandle), fsq.AgentOutboxSent(root.Root, thread.HumanHandle)} {
 			for dir != root.Root && !dirExists(dir) {

@@ -334,7 +334,7 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 		}
 		result.TeamRecord = "closed"
 	}
-	requestRoots, err = canonicalSessionRoots(base)
+	requestRoots, err = thread.SessionRoots(base)
 	if err != nil {
 		return sessionRemoveRefuse(ExitActionRequired, "archive_recheck_failed", "List siblings after archiving session %q: %v", name, err)
 	}
@@ -792,7 +792,7 @@ func planSessionRemoveLifecycle(result *sessionRemoveResult, child *fsq.Delivery
 	if err = checkSessionRemoveCompanions(child.Base(), base, name); err != nil {
 		return
 	}
-	if roots, err = canonicalSessionRoots(base); err != nil {
+	if roots, err = thread.SessionRoots(base); err != nil {
 		return
 	}
 	if plan, err = planSessionRemoveRequestsAcross(roots, base, name); err != nil {

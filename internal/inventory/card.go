@@ -9,6 +9,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 )
 
@@ -65,7 +66,7 @@ func (l Local) scopes() ([]Scope, error) {
 		return nil, errors.New("the agent list has no scope")
 	}
 	if session := l.Binding.Scope.Session(); session != "" {
-		if _, reason := SessionKind(l.Base, session); reason != "" {
+		if _, reason := route.SessionKind(l.Base, session); reason != "" {
 			return nil, errors.New("the bound session is not available: " + reason)
 		}
 		scope := DeliveryRoot(filepath.Join(l.Base, session), l.Base)

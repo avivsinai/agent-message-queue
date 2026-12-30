@@ -114,7 +114,7 @@ func (row ownerRequestRow) countsBlocking() bool { return row.Blocking && !row.O
 
 // ownerRequests reads the base root and every session under base once.
 func ownerRequests(base string, maxAge time.Duration) (ownerRequestsResult, error) {
-	roots, err := projectScanRoots(base)
+	roots, err := thread.ProjectRoots(base)
 	if err != nil {
 		return ownerRequestsResult{}, err
 	}

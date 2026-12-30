@@ -1,8 +1,8 @@
 package cli
 
-import "github.com/avivsinai/agent-message-queue/internal/inventory"
+import "github.com/avivsinai/agent-message-queue/internal/route"
 
 const (
-	sessionKindCanonical = inventory.Canonical
-	sessionKindLegacy    = inventory.Legacy
+	sessionKindCanonical = route.Canonical
+	sessionKindLegacy    = route.Legacy
 )

@@ -6,6 +6,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // A missing or unreadable session stays distinguishable from an empty queue.
@@ -28,7 +29,7 @@ func writeDoctorFacts() error {
 	if err != nil {
 		return err
 	}
-	roots, err := canonicalSessionRoots(base)
+	roots, err := thread.SessionRoots(base)
 	if err != nil {
 		return err
 	}
