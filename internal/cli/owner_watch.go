@@ -3,8 +3,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -274,9 +276,13 @@ func ownerWatchDirs(base string) []string {
 	dirs := []string{base}
 	children, _ := os.ReadDir(base)
 	for _, child := range children {
-		// The base's own folders hold no session and change often.
+		// The base's own folders hold no session and change often. A folder
+		// that cannot be read would stop the whole watch: only a folder whose
+		// agents folder is truly absent is watched.
 		if _, skip, skipped := classifySessionChild(base, child.Name()); skipped && skip.Reason == "not_a_session" && !baseOwnsDirName(child.Name()) {
-			dirs = append(dirs, skip.Path)
+			if _, err := os.Lstat(filepath.Join(skip.Path, "agents")); errors.Is(err, fs.ErrNotExist) {
+				dirs = append(dirs, skip.Path)
+			}
 		}
 	}
 	sessions, _ := canonicalSessionRoots(base)

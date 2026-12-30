@@ -511,7 +511,7 @@ func TestOwnerWatchPrintsWhileMailKeepsArriving(t *testing.T) {
 func TestOwnerWatchSeesASessionWhoseAgentsFolderComesLater(t *testing.T) {
 	payments := ownerListSession(t)
 	base := filepath.Dir(payments)
-	next := startOwnerWatch(t, base, 0, time.Hour, 1500*time.Millisecond)
+	next := startOwnerWatch(t, base, 0, time.Hour, time.Second)
 	if first := next(); first.Event != "snapshot" || first.Open != 0 {
 		t.Fatalf("first line = %+v", first)
 	}
@@ -524,7 +524,7 @@ func TestOwnerWatchSeesASessionWhoseAgentsFolderComesLater(t *testing.T) {
 	}
 	ensureSendSessionAgent(t, ops, "builder")
 	id := sendOwnerWatchQuestion(t, ops, "Ship the invoice change?")
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
 		line := next()
 		if line.Event == "heartbeat" {
 			continue
@@ -534,7 +534,7 @@ func TestOwnerWatchSeesASessionWhoseAgentsFolderComesLater(t *testing.T) {
 		}
 		return
 	}
-	t.Fatal("no opened line within 3 s")
+	t.Fatal("no opened line within 2 s")
 }
 
 // The base's own folders, such as threads and meta, change often and hold no
@@ -581,6 +581,28 @@ func TestOwnerWatchClosesARequestWhoseEarlierMessageIsMissing(t *testing.T) {
 	}
 	answerOwnerWatchQuestion(t, payments, question)
 	if line := next(); line.Event != "closed" || line.ID != question || line.Open != 0 {
+		t.Fatalf("line = %+v", line)
+	}
+}
+
+// A base folder that cannot be read is not watched, so it does not stop the
+// watch of the other folders.
+func TestOwnerWatchWatchesPastABaseFolderItCannotRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a folder with mode 000")
+	}
+	payments := ownerListSession(t)
+	junk := filepath.Join(filepath.Dir(payments), "junk")
+	if err := os.Mkdir(junk, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(junk, 0o700) })
+	next := startOwnerWatch(t, filepath.Dir(payments), 0, time.Hour, time.Hour)
+	if first := next(); first.Event != "snapshot" || first.Open != 0 {
+		t.Fatalf("first line = %+v", first)
+	}
+	id := sendOwnerWatchQuestion(t, payments, "Keep the old retry table?")
+	if line := next(); line.Event != "opened" || line.Request == nil || line.Request.ID != id {
 		t.Fatalf("line = %+v", line)
 	}
 }
