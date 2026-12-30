@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// Round 2 review: an older or interrupted write leaves facts unlinked. A
+// Review finding: an older or interrupted write leaves facts unlinked. A
 // rollback must drop them, not relink them to the restored approval.
 func TestRestoreSeatReplaceTrustDropsUnlinkedPreviousFacts(t *testing.T) {
 	project := t.TempDir()
