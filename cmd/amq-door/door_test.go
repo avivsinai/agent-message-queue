@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -680,8 +681,8 @@ func TestDoorTLSRequiresTLS13WithMLKEM(t *testing.T) {
 }
 
 func TestStaticOAuthClientsScopeAndDiscovery(t *testing.T) {
-	basicSecret := "s3cr+et/with%20ch:rs"
-	postSecret := "post-secret-123"
+	basicCred := "test-" + rand.Text() + "+/%20:ok"
+	postCred := "test-" + rand.Text()
 	d := &door{state: testState(t), log: log.New(io.Discard, "", 0)}
 	d.config.Store(&config{
 		Origin:            "https://door.example.com",
@@ -690,13 +691,13 @@ func TestStaticOAuthClientsScopeAndDiscovery(t *testing.T) {
 		OAuthClients: []staticClient{
 			{
 				ClientID:     "grok-basic",
-				SecretHash:   hashSecret(basicSecret),
+				SecretHash:   hashSecret(basicCred),
 				AuthMethod:   "client_secret_basic",
 				RedirectURIs: []string{testRedirect},
 			},
 			{
 				ClientID:     "duet-post",
-				SecretHash:   hashSecret(postSecret),
+				SecretHash:   hashSecret(postCred),
 				AuthMethod:   "client_secret_post",
 				RedirectURIs: []string{testRedirect},
 			},
@@ -836,28 +837,28 @@ func TestStaticOAuthClientsScopeAndDiscovery(t *testing.T) {
 	// Sending secret via form body instead of Basic -> 401.
 	f = tokenForm()
 	f.Set("client_id", "grok-basic")
-	f.Set("client_secret", basicSecret)
+	f.Set("client_secret", basicCred)
 	if status, ans, _ := postToken(f, ""); status != http.StatusUnauthorized || ans["error"] != "invalid_client" {
 		t.Fatalf("basic via form post = %d %v", status, ans)
 	}
 	// Dual auth (Basic + form client_secret) -> 400 invalid_request.
-	if status, ans, _ := postToken(f, rfcBasic("grok-basic", basicSecret)); status != http.StatusBadRequest || ans["error"] != "invalid_request" {
+	if status, ans, _ := postToken(f, rfcBasic("grok-basic", basicCred)); status != http.StatusBadRequest || ans["error"] != "invalid_request" {
 		t.Fatalf("dual auth = %d %v", status, ans)
 	}
 	// Mismatched client_id between Basic and body -> 400 invalid_request.
 	f = tokenForm()
 	f.Set("client_id", "duet-post")
-	if status, ans, _ := postToken(f, rfcBasic("grok-basic", basicSecret)); status != http.StatusBadRequest || ans["error"] != "invalid_request" {
+	if status, ans, _ := postToken(f, rfcBasic("grok-basic", basicCred)); status != http.StatusBadRequest || ans["error"] != "invalid_request" {
 		t.Fatalf("mismatched client_id = %d %v", status, ans)
 	}
 	// Invalid scope on /token -> 400 invalid_scope.
 	f = tokenForm()
 	f.Set("scope", "write:all")
-	if status, ans, _ := postToken(f, rfcBasic("grok-basic", basicSecret)); status != http.StatusBadRequest || ans["error"] != "invalid_scope" {
+	if status, ans, _ := postToken(f, rfcBasic("grok-basic", basicCred)); status != http.StatusBadRequest || ans["error"] != "invalid_scope" {
 		t.Fatalf("invalid token scope = %d %v", status, ans)
 	}
 	// Valid Basic exchange (RFC 6749 URL-encoded secret) -> 200 with scope=amq:mail.
-	status, ans, _ := postToken(tokenForm(), rfcBasic("grok-basic", basicSecret))
+	status, ans, _ := postToken(tokenForm(), rfcBasic("grok-basic", basicCred))
 	if status != http.StatusOK || ans["scope"] != mailScope || ans["access_token"] == "" || ans["refresh_token"] == "" {
 		t.Fatalf("basic exchange = %d %v", status, ans)
 	}
@@ -867,7 +868,7 @@ func TestStaticOAuthClientsScopeAndDiscovery(t *testing.T) {
 	if status, _, _ := postToken(refreshNoAuth, ""); status != http.StatusUnauthorized {
 		t.Fatalf("basic refresh without auth = %d", status)
 	}
-	if status, ans, _ := postToken(refreshForm, rfcBasic("grok-basic", basicSecret)); status != http.StatusOK || ans["scope"] != mailScope {
+	if status, ans, _ := postToken(refreshForm, rfcBasic("grok-basic", basicCred)); status != http.StatusOK || ans["scope"] != mailScope {
 		t.Fatalf("basic refresh = %d %v", status, ans)
 	}
 
@@ -879,15 +880,15 @@ func TestStaticOAuthClientsScopeAndDiscovery(t *testing.T) {
 	if status, ans, _ := postToken(f, ""); status != http.StatusUnauthorized || ans["error"] != "invalid_client" {
 		t.Fatalf("post wrong secret = %d %v", status, ans)
 	}
-	if status, ans, _ := postToken(tokenForm(), rfcBasic("duet-post", postSecret)); status != http.StatusUnauthorized || ans["error"] != "invalid_client" {
+	if status, ans, _ := postToken(tokenForm(), rfcBasic("duet-post", postCred)); status != http.StatusUnauthorized || ans["error"] != "invalid_client" {
 		t.Fatalf("post via basic = %d %v", status, ans)
 	}
-	f.Set("client_secret", postSecret)
+	f.Set("client_secret", postCred)
 	status, ans, _ = postToken(f, "")
 	if status != http.StatusOK || ans["scope"] != mailScope {
 		t.Fatalf("post exchange = %d %v", status, ans)
 	}
-	refreshPost := url.Values{"grant_type": {"refresh_token"}, "client_id": {"duet-post"}, "client_secret": {postSecret}, "refresh_token": {ans["refresh_token"].(string)}}
+	refreshPost := url.Values{"grant_type": {"refresh_token"}, "client_id": {"duet-post"}, "client_secret": {postCred}, "refresh_token": {ans["refresh_token"].(string)}}
 	if status, ans, _ := postToken(refreshPost, ""); status != http.StatusOK || ans["scope"] != mailScope {
 		t.Fatalf("post refresh = %d %v", status, ans)
 	}
@@ -912,7 +913,7 @@ func TestStaticOAuthClientConfigValidation(t *testing.T) {
 		c.OAuthClients = clients
 		return c
 	}
-	validHash := hashSecret("top-secret")
+	validHash := hashSecret("test-" + rand.Text())
 	for _, tc := range []struct {
 		name    string
 		clients []staticClient
