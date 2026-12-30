@@ -785,7 +785,11 @@ func TestReplaceSeatModelStopTimesOutWhenPaneStaysLive(t *testing.T) {
 // Review finding: no row proved that changed pane identity refuses before the
 // first post-stop sleep.
 func TestReplaceSeatModelStopRefusesChangedPaneWithoutSleep(t *testing.T) {
-	testReplaceSeatModelStopNativePi(t, "wrong_layout")
+	f := testReplaceSeatModelStopNativePi(t, "wrong_layout")
+	facts, err := f.req.TrustStore.readFacts()
+	if err != nil || facts == nil || len(facts.Models) != 2 {
+		t.Fatalf("fallback trust write facts = %#v, %v", facts, err)
+	}
 }
 
 // Review finding: no row proved that a transient pane read error is retried.

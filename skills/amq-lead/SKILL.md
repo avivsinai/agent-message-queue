@@ -32,7 +32,7 @@ Check board freshness (`amq-board sync`) before dispatching; see `amq-board` and
 
 ## Coordinator resume
 
-A coordinator may run `amq launch --session <team> --resume-only` for a closed team it coordinates when the declaration exactly matches the owner-approved plan. Any change refuses and names the changed area: `seats`, `harness`, `models`, `flags`, or `programs`. Never claim a new approval or start an unapproved team.
+A coordinator may run `amq launch --session <team> --resume-only` for a closed team it coordinates when the declaration exactly matches the owner-approved plan. Any change refuses and names the changed area when linked facts exist: `seats`, `harness`, `models`, `flags`, or `programs`; legacy or unlinked facts can refuse without an area. Never claim a new approval or start an unapproved team.
 
 ## Briefs and bead minimum
 

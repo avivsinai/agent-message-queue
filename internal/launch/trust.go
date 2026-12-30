@@ -272,9 +272,10 @@ func (store *TrustStore) removeFiles(names ...string) error {
 
 // ReplaceWithFacts keeps explanatory facts beside the authority record. Older
 // AMQ versions can still read and replace the record without knowing the facts.
-// The digest link keeps facts from an interrupted or older write unused.
+// The digest link keeps facts from an interrupted or older write unused;
+// rollback drops unlinked facts instead of linking them to a different record.
 func (store *TrustStore) ReplaceWithFacts(record TrustRecord, facts *TrustFacts) error {
-	if facts == nil {
+	if facts == nil || facts.SemanticDigest != "" && facts.SemanticDigest != record.SemanticDigest {
 		if err := store.removeFacts(); err != nil {
 			return err
 		}

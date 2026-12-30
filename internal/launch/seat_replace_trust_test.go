@@ -13,6 +13,51 @@ import (
 	"time"
 )
 
+// Round 2 review: an older or interrupted write leaves facts unlinked. A
+// rollback must drop them, not relink them to the restored approval.
+func TestRestoreSeatReplaceTrustDropsUnlinkedPreviousFacts(t *testing.T) {
+	project := t.TempDir()
+	requestA := resumeFactsRequest(project)
+	store, err := OpenTrustStore(t.TempDir(), project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestA.TrustStore = store
+	factsA := declarationTrustFacts(requestA)
+	recordA := TrustRecord{SemanticDigest: testDigest('a')}
+	if err := store.ReplaceWithFacts(recordA, &factsA); err != nil {
+		t.Fatal(err)
+	}
+	recordB := TrustRecord{SemanticDigest: testDigest('b')}
+	if err := store.Replace(recordB); err != nil {
+		t.Fatal(err)
+	}
+	requestB := requestA
+	requestB.Config.Agents[0].Command[2] = "config-b-model"
+	previous, found, legacy, err := readSeatReplaceTrustRecord(store)
+	if err != nil || !found {
+		t.Fatalf("read restored approval = found %v, %v", found, err)
+	}
+	previousFacts, err := store.readFacts()
+	if err != nil || previousFacts == nil {
+		t.Fatalf("read old facts = %#v, %v", previousFacts, err)
+	}
+	result := SeatReplaceResult{trustApproval: &seatReplaceTrustApproval{
+		previous: previous, previousFacts: previousFacts, previousFound: found, previousLegacy: legacy, written: true,
+	}}
+	if err := restoreSeatReplaceTrust(SeatReplaceRequest{TrustStore: store}, &result); err != nil {
+		t.Fatal(err)
+	}
+	factsAfter, err := store.readFacts()
+	if err != nil || factsAfter != nil {
+		t.Fatalf("rollback relinked old facts = %#v, %v", factsAfter, err)
+	}
+	matched, refusal := CheckResumeDeclaration(requestB)
+	if matched || refusal != nil {
+		t.Fatalf("exact restored plan refused = matched %v, %#v", matched, refusal)
+	}
+}
+
 // Review finding: confirmed trust was lost when a replacement failed after
 // dispatch, so its rerun refused to resume.
 func TestReplaceSeatConfirmedTrustSurvivesUnconfirmedDispatch(t *testing.T) {
