@@ -1,6 +1,7 @@
 package main
 
 import (
+	"container/list"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -77,24 +78,56 @@ func (d *door) verify(_ context.Context, token string, _ *http.Request) (*auth.T
 	return &auth.TokenInfo{UserID: name, Scopes: []string{mailScope}, Extra: map[string]any{loginExtra: l}}, nil
 }
 
-// limiter counts requests for each key in windows of one minute.
-type limiter struct {
-	mu     sync.Mutex
+type limitEntry struct {
+	key    string
 	window time.Time
-	counts map[string]int
+	count  int
+}
+
+// limiter counts requests for each key in one-minute windows and bounds memory
+// with LRU eviction of the oldest entries.
+type limiter struct {
+	mu      sync.Mutex
+	entries map[string]*list.Element
+	order   list.List
 }
 
 func (l *limiter) allow(key string, limit int) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if now := time.Now(); l.counts == nil || now.Sub(l.window) >= time.Minute {
-		l.window, l.counts = now, map[string]int{}
+	now := time.Now()
+	if l.entries == nil {
+		l.entries = map[string]*list.Element{}
 	}
-	if _, seen := l.counts[key]; !seen && len(l.counts) >= maxClients {
-		return false
+	for range 8 {
+		back := l.order.Back()
+		if back == nil || now.Sub(back.Value.(*limitEntry).window) < time.Minute {
+			break
+		}
+		delete(l.entries, back.Value.(*limitEntry).key)
+		l.order.Remove(back)
 	}
-	l.counts[key]++
-	return l.counts[key] <= limit
+	if elem, seen := l.entries[key]; seen {
+		entry := elem.Value.(*limitEntry)
+		if now.Sub(entry.window) >= time.Minute {
+			entry.window = now
+			entry.count = 0
+		}
+		l.order.MoveToFront(elem)
+		entry.count++
+		return entry.count <= limit
+	}
+	for len(l.entries) >= maxClients {
+		back := l.order.Back()
+		if back == nil {
+			break
+		}
+		delete(l.entries, back.Value.(*limitEntry).key)
+		l.order.Remove(back)
+	}
+	entry := &limitEntry{key: key, window: now, count: 1}
+	l.entries[key] = l.order.PushFront(entry)
+	return entry.count <= limit
 }
 
 // bearers bounds the file checks that refused bearers cause. When the count of
@@ -223,7 +256,7 @@ func (d *door) handler(clientKey []byte) http.Handler {
 		// The Host check below is stricter.
 		DisableLocalhostProtection: true,
 	})
-	var requests, logins limiter
+	var requests, authorizeLimit, tokenLimit, registerLimit limiter
 	var inFlight, total gate
 	limited := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := auth.TokenInfoFromContext(r.Context()).UserID
@@ -235,9 +268,9 @@ func (d *door) handler(clientKey []byte) http.Handler {
 		tools.ServeHTTP(w, r)
 	})
 	const metadataPath = "/.well-known/oauth-protected-resource"
-	public := func(next http.HandlerFunc) http.Handler {
+	public := func(lim *limiter, next http.HandlerFunc) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !logins.allow(clientKeyOf(r, !cfg.endsTLS()), maxLoginsPerMinute) {
+			if !lim.allow(clientKeyOf(r, !cfg.endsTLS()), maxLoginsPerMinute) {
 				tooMany(w)
 				return
 			}
@@ -260,10 +293,17 @@ func (d *door) handler(clientKey []byte) http.Handler {
 	mux.Handle(metadataPath+mcpPath, metadata)
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", login.serverMetadata)
 	mux.HandleFunc("GET /.well-known/openid-configuration", login.serverMetadata)
-	mux.Handle("GET "+authorizePath, public(login.authorize))
-	mux.Handle("POST "+authorizePath, http.NewCrossOriginProtection().Handler(public(login.authorize)))
-	mux.Handle("POST "+tokenPath, public(login.token))
-	mux.Handle("POST "+registerPath, public(login.register))
+	mux.Handle("GET "+authorizePath, public(&authorizeLimit, login.authorize))
+	mux.Handle("POST "+authorizePath, http.NewCrossOriginProtection().Handler(public(&authorizeLimit, login.authorize)))
+	mux.Handle("POST "+tokenPath, public(&tokenLimit, login.token))
+	registerHandler := public(&registerLimit, login.register)
+	mux.HandleFunc("POST "+registerPath, func(w http.ResponseWriter, r *http.Request) {
+		if d.config.Load().DisableDynamicRegistration {
+			http.NotFound(w, r)
+			return
+		}
+		registerHandler.ServeHTTP(w, r)
+	})
 	host := cfg.host()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host {
