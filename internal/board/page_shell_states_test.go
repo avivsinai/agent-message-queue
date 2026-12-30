@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"regexp"
 	"slices"
 	"strings"
@@ -178,6 +179,20 @@ func cssCascadeValue(css, query, selector, name string) string {
 	return value
 }
 
+// Review finding (#3187): a page with no script never updates, but it was
+// served with a green light beside the word Live, also when it was out of date.
+func TestServedPageHidesLiveLightUntilScriptRuns(t *testing.T) {
+	var out bytes.Buffer
+	if err := WriteLiveHTML(&out, Model{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"live", "bar-live"} {
+		if !strings.Contains(out.String(), `id="`+id+`" hidden>`) {
+			t.Errorf("the served page shows #%s before the script runs", id)
+		}
+	}
+}
+
 // The footer and the bar of a narrow screen agree with the stale notice at
 // the top: an out-of-date board never reads as live, and the light is green
 // only beside the word Live.
@@ -192,6 +207,7 @@ function node() {
 const nodes = {"live": node(), "live-text": node(), "live-fail": node(), "live-fail-text": node(), "live-fail-age": node(), "bar-live": node(), "bar-live-text": node()};
 const now = Date.parse("2026-12-23T10:00:00Z");
 let current = false;
+nodes.live.hidden = nodes["bar-live"].hidden = true; // as served
 const context = {
   document: {getElementById(id) { return nodes[id] || null; }},
   Date: {now() { return now; }},
@@ -206,7 +222,8 @@ assert.strictEqual(nodes["live-text"].textContent, "Out of date · waiting for n
 assert.ok(nodes.live.classList.contains("is-paused"), "the out-of-date footer keeps the green light");
 assert.strictEqual(nodes["bar-live-text"].textContent, "Out of date", "the bar reads as live on an out-of-date board");
 assert.ok(nodes["bar-live"].classList.contains("is-paused"), "the out-of-date bar keeps the green light");
-assert.ok(!nodes.live.hidden && nodes["live-fail"].hidden, "an out-of-date board is not a failed update");
+assert.ok(!nodes.live.hidden && !nodes["bar-live"].hidden, "the script does not show the light");
+assert.ok(nodes["live-fail"].hidden, "an out-of-date board is not a failed update");
 // A held update is newer data the page already has: its line stays.
 context.liveWaiting = true;
 context.syncLiveStatus();
