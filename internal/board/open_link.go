@@ -121,7 +121,7 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 	challenge, challengeErr := base64.RawURLEncoding.DecodeString(wire.Challenge)
 	now := l.Now()
 	expected := openLinkChallenge(l.OpenLinkKey, nonce, issued, l.ProxyOrigin, l.RootID, wire.ID)
-	if timeErr != nil || nonceErr != nil || challengeErr != nil || len(nonce) != 32 || len(challenge) != 32 || subtle.ConstantTimeCompare(challenge, expected) != 1 || now.Before(issued) || !now.Before(issued.Add(signoffLifetime)) {
+	if timeErr != nil || nonceErr != nil || challengeErr != nil || len(nonce) != 32 || len(challenge) != 32 || wire.Nonce != base64.RawURLEncoding.EncodeToString(nonce) || subtle.ConstantTimeCompare(challenge, expected) != 1 || now.Before(issued) || !now.Before(issued.Add(signoffLifetime)) {
 		writeSignoffError(w, http.StatusForbidden, "open-link challenge invalid or expired")
 		return
 	}
@@ -131,7 +131,7 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 			delete(l.openLinkUsed, used)
 		}
 	}
-	if _, used := l.openLinkUsed[wire.Nonce]; used {
+	if _, used := l.openLinkUsed[string(nonce)]; used {
 		l.openLinkMu.Unlock()
 		writeSignoffError(w, http.StatusForbidden, "open-link challenge already used")
 		return
@@ -147,7 +147,7 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 		if l.openLinkUsed == nil {
 			l.openLinkUsed = map[string]time.Time{}
 		}
-		l.openLinkUsed[wire.Nonce] = issued.Add(signoffLifetime)
+		l.openLinkUsed[string(nonce)] = issued.Add(signoffLifetime)
 	}
 	l.openLinkMu.Unlock()
 	if refused != "" {

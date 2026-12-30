@@ -181,6 +181,42 @@ func TestOpenLinkChallengeAndAnswer(t *testing.T) {
 	}
 }
 
+// Review finding: alternate base64 text for a used nonce replayed the board token.
+func TestOpenLinkRejectsNonCanonicalNonceReplay(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	issued := f.issue(t)
+	body := f.answerBody(t, issued)
+	if response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body); response.Code != http.StatusOK {
+		t.Fatalf("first answer HTTP %d", response.Code)
+	}
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	last := strings.IndexByte(alphabet, issued.Nonce[len(issued.Nonce)-1])
+	if last < 0 {
+		t.Fatal("nonce is not raw base64url")
+	}
+	variant := issued.Nonce[:len(issued.Nonce)-1] + string(alphabet[last^1])
+	wantNonce, _ := base64.RawURLEncoding.DecodeString(issued.Nonce)
+	for _, nonce := range []string{issued.Nonce + "\n", variant} {
+		decoded, err := base64.RawURLEncoding.DecodeString(nonce)
+		if err != nil || !bytes.Equal(decoded, wantNonce) {
+			t.Fatalf("nonce variant does not preserve its bytes: %q", nonce)
+		}
+		var fields map[string]string
+		if err := json.Unmarshal(body, &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["nonce"] = nonce
+		changed, _ := json.Marshal(fields)
+		response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, changed)
+		if response.Code != http.StatusForbidden || strings.Contains(response.Body.String(), "read-token") {
+			t.Errorf("nonce %q HTTP %d body=%q", nonce, response.Code, response.Body.String())
+		}
+	}
+	if f.keyReads.Load() != 1 {
+		t.Fatalf("replays read keys %d times, want only the first answer", f.keyReads.Load())
+	}
+}
+
 func TestOpenLinkRequestChecksPrecedeKeyReads(t *testing.T) {
 	f := newOpenLinkFixture(t)
 	issued := f.issue(t)
