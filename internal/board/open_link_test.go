@@ -278,6 +278,25 @@ func TestOpenLinkOwnerListDeadlineFallback(t *testing.T) {
 	}
 }
 
+// Review finding: an owner list needs a bounded context even when the request has no deadline.
+func TestOpenLinkOwnerListAddsDeadline(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	f.live.OwnerOpen = func(ctx context.Context) ([]byte, error) {
+		if _, ok := ctx.Deadline(); !ok {
+			return []byte(`{"coverage":{"complete":true},"requests":[]}`), nil
+		}
+		return nil, context.DeadlineExceeded
+	}
+	response := f.answer(t, f.issueID(t, "request-id"))
+	var got struct{ Target, Notice string }
+	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Target != "/read-token/#inbox" || got.Notice != "The board could not read every request." {
+		t.Fatalf("target=%q notice=%q", got.Target, got.Notice)
+	}
+}
+
 // Review finding: alternate base64 text for a used nonce replayed the board token.
 func TestOpenLinkRejectsNonCanonicalNonceReplay(t *testing.T) {
 	f := newOpenLinkFixture(t)
