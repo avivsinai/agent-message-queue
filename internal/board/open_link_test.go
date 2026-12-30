@@ -266,7 +266,7 @@ func TestOpenLinkRefusalsAreUniform(t *testing.T) {
 	}
 }
 
-// Review finding: every unreadable-key answer logged the key path instead of using the failure summary.
+// Review finding: a key-file failure flood needs one summary that retains the last read error and path.
 func TestOpenLinkKeyReadFailuresUseSummary(t *testing.T) {
 	f := newOpenLinkFixture(t)
 	f.live.SetSignoffKeys(func(string) ([]passkey.Registered, error) {
@@ -280,7 +280,7 @@ func TestOpenLinkKeyReadFailuresUseSummary(t *testing.T) {
 			t.Fatalf("answer HTTP %d", response.Code)
 		}
 	}
-	if strings.Count(logs.String(), "\n") != 1 || !strings.Contains(logs.String(), "open-link sign-in failures: 1") || strings.Contains(logs.String(), "/private/passkeys.json") {
+	if logs.String() != "open-link sign-in failures: 1 (last error: /private/passkeys.json: read failed)\n" {
 		t.Fatalf("logs=%q", logs.String())
 	}
 }
