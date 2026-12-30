@@ -873,6 +873,7 @@ func TestTeamOrgCSSKeepsReferenceRulesAndReadableWaits(t *testing.T) {
 		// The shared print rule hides every button, and every seat is one: print shows the seats and the whole stage.
 		"@media print {\n  .org-frame { height: auto; overflow: visible; border: 0; }\n  .org-stage { position: static; transform: none !important; }",
 		".org-stage .org-node, .org-stage .lead-card { display: flex !important; }",
+		".org-list .linkish { display: inline !important; }",
 	} {
 		if !strings.Contains(assetText(t, "team_org.css"), rule) {
 			t.Errorf("web/team_org.css lacks the reference rule %q", rule)

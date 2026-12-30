@@ -58,7 +58,7 @@
   </div>{{else}}{{if not (or $.Data.RecordReadError $.Data.NoChart)}}<p class="org-empty" data-team-org-empty>{{if $closed}}No open teams.{{else}}No teams yet. Ask the coordinator to set one up.{{end}} To start a team yourself, run the command in the repository. <button type="button" class="btn small copy" data-command="amq team new" aria-label="Copy the command that starts a team">Copy command</button></p>{{end}}
   {{if $.Data.ListRows}}<h2 class="list-heading" id="team-list-heading">Agents</h2><div class="org-body" data-team-org-body><div class="org-main">{{template "team-list" $.Data}}</div>{{template "team-list-panels" $}}</div>{{end}}{{end}}
   {{with .NoChart}}<p class="org-empty" data-team-no-chart>No chart yet: {{range $i, $team := .}}{{if $i}}, {{end}}<a href="#{{$team.ID}}">{{$team.Name}}</a>{{end}}</p>{{end}}
-  {{if .OwnerSeats}}<h2 class="list-heading" id="team-other-seats-heading">Not on a team</h2>
+  {{if .OwnerSeats}}<h2 class="list-heading" id="team-other-seats-heading">Coordinator</h2>
     {{range .OwnerSeats}}<article class="card team-other-seat" aria-label="{{.Handle}}"><h3>{{.Handle}}</h3><p>{{teamSeatWord .State}}{{if .Why}} · {{.Why}}{{end}}</p>
       {{if and $.WriteToken .OwnerSend}}{{template "owner-send-form" (ownerSendForm .Handle .OwnerSendSession $.OwnerSendMaxBytes $.AnswerLimit)}}{{else if .Action}}<p class="note">To message {{.Handle}}, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.Action.Command}}" aria-label="Copy command: message {{.Handle}}">Copy command</button></p>{{end}}
     </article>{{end}}{{end}}
