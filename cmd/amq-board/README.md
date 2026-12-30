@@ -2863,8 +2863,22 @@ is still refused against DNS rebinding. `--port` refuses a port in use.
 Everyone who can reach the proxy and has the token URL has the authority of
 the page, which includes ordinary answers and owner messages. Keep the proxy
 private: do not publish it with `tailscale funnel`. A one-way answer there
-needs a passkey of that address. The token changes at each start, so a saved
-link stops working after a restart; the passkey stays.
+needs a passkey of that address. A cold start changes the token, so a saved
+link stops working; a self-refresh keeps it. The passkey stays.
+
+#### Owner link
+
+`https://my-mac.example.ts.net/open/<request id>` opens that request's card
+after passkey sign-in. `/open/` opens the Inbox. A closed or unknown request,
+or one the current page does not show yet, opens the Inbox with a short
+notice. These links carry no page token and read no board data before sign-in.
+
+The proxy origin must serve only the board. A passkey for that address now
+opens the whole page, including from devices where it syncs. Removing a
+passkey stops new sign-ins, but pages already open keep their token until a
+cold start. `amq-board passkey remove NAME` prints this reminder. Run
+`amq-board service restart`, or stop and start `amq-board serve`, to end that
+access; a self-refresh is not a cold start.
 
 ### Login service
 

@@ -174,6 +174,9 @@ func runServe(args []string) int {
 		logf("warning: %s", live.AnswerNotice)
 	}
 	live.SetSignoffKeys(passkeys.HostKeys)
+	live.OwnerOpen = func(ctx context.Context) ([]byte, error) {
+		return env.Run.Run(ctx, dir, []string{"owner", "list", "--json"})
+	}
 	if network.proxyOrigin != "" {
 		live.PasskeyCeremony = forwardPasskeyCeremony(network.proxyOrigin, time.Now)
 	}

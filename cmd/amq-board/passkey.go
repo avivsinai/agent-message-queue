@@ -125,7 +125,12 @@ func passkeyCommand(ctx context.Context, args []string, stdin io.Reader, stdout 
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(stdout, "Removed passkey %q. Fingerprint: %s\n", removed.Name, removed.ShortFingerprint())
+		if _, err = fmt.Fprintf(stdout, "Removed passkey %q. Fingerprint: %s\n", removed.Name, removed.ShortFingerprint()); err != nil {
+			return err
+		}
+		if removed.Host != localhostName {
+			_, err = fmt.Fprintln(stdout, "Pages already open keep working until a cold start of the board. Run 'amq-board service restart'.")
+		}
 		return err
 	case "list":
 		keys, err := file.Keys()

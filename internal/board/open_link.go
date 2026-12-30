@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +22,7 @@ const openLinkScript = `const dec=s=>Uint8Array.from(atob(s.replaceAll("-","+").
 const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
 const post=async(p,x)=>{const r=await fetch(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(x)});if(!r.ok)throw Error();return r.json()};
 document.querySelector("#add").textContent="amq-board passkey add --address "+location.origin;
-document.querySelector("button").onclick=async()=>{const b=document.querySelector("button");b.disabled=true;try{const c=await post("/open-link/challenge",{id:""});const a=await navigator.credentials.get({publicKey:{challenge:dec(c.challenge),rpId:c.rp_id,allowCredentials:[],userVerification:"required"}});const r=a.response;const out=await post("/open-link/answer",{id:"",nonce:c.nonce,issued_at:c.issued_at,challenge:c.challenge,credential_id:a.id,client_data_json:enc(r.clientDataJSON),authenticator_data:enc(r.authenticatorData),signature:enc(r.signature)});if(!/^\/[A-Za-z0-9_-]+\/#[A-Za-z0-9/_-]*$/.test(out.target))throw Error();location.replace(out.target)}catch(e){document.querySelector("#error").textContent="Sign-in did not work. Try again."}finally{b.disabled=false}};
+document.querySelector("button").onclick=async()=>{const b=document.querySelector("button");b.disabled=true;const id=location.pathname.slice(6);try{const c=await post("/open-link/challenge",{id});const a=await navigator.credentials.get({publicKey:{challenge:dec(c.challenge),rpId:c.rp_id,allowCredentials:[],userVerification:"required"}});const r=a.response;const out=await post("/open-link/answer",{id,nonce:c.nonce,issued_at:c.issued_at,challenge:c.challenge,credential_id:a.id,client_data_json:enc(r.clientDataJSON),authenticator_data:enc(r.authenticatorData),signature:enc(r.signature)});if(!/^\/[A-Za-z0-9_-]+\/#[A-Za-z0-9/_-]*$/.test(out.target))throw Error();if(out.notice){document.querySelector("#error").textContent=out.notice;setTimeout(()=>location.replace(out.target),1500)}else location.replace(out.target)}catch(e){document.querySelector("#error").textContent="Sign-in did not work. Try again."}finally{b.disabled=false}};
 if(!window.PublicKeyCredential)document.querySelector("#error").textContent="Open this link in Safari or Chrome.";`
 
 const openLinkPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>AMQ Board sign in</title></head><body><main><h1>Sign in to AMQ Board</h1><button type="button">Sign in</button><p id="error" role="alert"></p><p>If this phone has no passkey for this address, add one with <code id="add"></code>.</p></main><script>` + openLinkScript + `</script></body></html>`
@@ -39,7 +40,11 @@ type openLinkWire struct {
 
 func openLinkPagePath(path string) bool {
 	id, found := strings.CutPrefix(path, "/open/")
-	if !found || len(id) > 128 {
+	return found && validOpenLinkID(id)
+}
+
+func validOpenLinkID(id string) bool {
+	if len(id) > 128 {
 		return false
 	}
 	for index := range len(id) {
@@ -103,7 +108,7 @@ func (l *Live) handleOpenChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var wire openLinkWire
-	if !decodeOpenLink(w, r, &wire) || wire.ID != "" || len(l.OpenLinkKey) == 0 {
+	if !decodeOpenLink(w, r, &wire) || !validOpenLinkID(wire.ID) || len(l.OpenLinkKey) == 0 {
 		writeSignoffError(w, http.StatusBadRequest, "invalid open-link challenge")
 		return
 	}
@@ -129,7 +134,7 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 		}
 	}()
 	var wire openLinkWire
-	if !decodeOpenLink(w, r, &wire) || wire.ID != "" || len(l.OpenLinkKey) == 0 {
+	if !decodeOpenLink(w, r, &wire) || !validOpenLinkID(wire.ID) || len(l.OpenLinkKey) == 0 {
 		writeSignoffError(w, http.StatusBadRequest, "invalid open-link answer")
 		return
 	}
@@ -172,8 +177,73 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 		return
 	}
 	failed = false
+	target, notice := "inbox", ""
+	if wire.ID != "" {
+		var raw []byte
+		var err error
+		if l.OwnerOpen != nil {
+			raw, err = l.OwnerOpen(r.Context())
+		}
+		if err != nil && l.Logf != nil {
+			l.Logf("open-link owner list: %v", err)
+		}
+		l.mu.Lock()
+		model := l.model
+		l.mu.Unlock()
+		target, notice = openLinkTarget(raw, model, wire.ID)
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"target": "/" + token + "/#inbox"})
+	reply := map[string]string{"target": "/" + token + "/#" + target}
+	if notice != "" {
+		reply["notice"] = notice
+	}
+	_ = json.NewEncoder(w).Encode(reply)
+}
+
+func openLinkTarget(raw []byte, model Model, id string) (target, notice string) {
+	var list struct {
+		Coverage struct {
+			Complete bool `json:"complete"`
+		} `json:"coverage"`
+		Requests []struct {
+			ID string `json:"id"`
+		} `json:"requests"`
+	}
+	valid := json.Unmarshal(raw, &list) == nil
+	target, notice = "inbox/answered", "No open request has this link. It may be answered already."
+	for _, request := range list.Requests {
+		if request.ID == id {
+			target, notice = "inbox", ""
+			items := model.Inbox.Items
+			if model.Inbox.Older != nil {
+				items = append(slices.Clone(items), model.Inbox.Older.Owner...)
+			}
+			matches, anchor := 0, ""
+			for _, item := range items {
+				key := item.messageKey
+				if key == "" {
+					key = item.ID
+				}
+				if strings.HasSuffix(key, "#"+id) {
+					matches++
+					anchor = inboxAnchor(key)
+				}
+			}
+			if matches == 1 {
+				target = anchor
+			} else if matches == 0 {
+				notice = "This request reaches the board within about a minute."
+			}
+			break
+		}
+	}
+	if !valid || !list.Coverage.Complete {
+		if notice != "" {
+			notice += " "
+		}
+		notice += "The board could not read every request."
+	}
+	return target, notice
 }
 
 // SHORTCUT: a quiet burst's final count waits for the next failure; a timer would flush it.

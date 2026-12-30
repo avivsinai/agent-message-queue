@@ -2,11 +2,13 @@ package board
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,8 +27,9 @@ const (
 
 type openLinkFixture struct {
 	*signoffFixture
-	openKey  passkey.Key
-	keyReads atomic.Int32
+	openKey    passkey.Key
+	keyReads   atomic.Int32
+	ownerReads atomic.Int32
 }
 
 type openLinkIssued struct {
@@ -55,6 +58,10 @@ func newOpenLinkFixture(t *testing.T) *openLinkFixture {
 		f.keyReads.Add(1)
 		return keys(host)
 	})
+	f.live.OwnerOpen = func(context.Context) ([]byte, error) {
+		f.ownerReads.Add(1)
+		return []byte(`{"coverage":{"complete":true},"requests":[]}`), nil
+	}
 	return f
 }
 
@@ -80,7 +87,13 @@ func openLinkAnswerBody(wire openLinkAnswer) []byte {
 
 func (f *openLinkFixture) issue(t *testing.T) openLinkIssued {
 	t.Helper()
-	response := f.request(http.MethodPost, "/open-link/challenge", openLinkProxy, []byte(`{"id":""}`))
+	return f.issueID(t, "")
+}
+
+func (f *openLinkFixture) issueID(t *testing.T, id string) openLinkIssued {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"id": id})
+	response := f.request(http.MethodPost, "/open-link/challenge", openLinkProxy, body)
 	if response.Code != http.StatusOK {
 		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
 	}
@@ -88,6 +101,7 @@ func (f *openLinkFixture) issue(t *testing.T) openLinkIssued {
 	if err := json.Unmarshal(response.Body.Bytes(), &issued); err != nil {
 		t.Fatal(err)
 	}
+	issued.ID = id
 	return issued
 }
 
@@ -98,7 +112,7 @@ func (f *openLinkFixture) answerBody(t *testing.T, issued openLinkIssued) []byte
 		t.Fatal(err)
 	}
 	clientData, authData, signature := signoffAssertion(f.private, challenge, openLinkProxy, openLinkHost, 0x05)
-	return openLinkAnswerBody(openLinkAnswer{Nonce: issued.Nonce, IssuedAt: issued.IssuedAt, Challenge: issued.Challenge,
+	return openLinkAnswerBody(openLinkAnswer{ID: issued.ID, Nonce: issued.Nonce, IssuedAt: issued.IssuedAt, Challenge: issued.Challenge,
 		CredentialID: f.openKey.CredentialID, ClientData: clientData, Authenticator: authData, Signature: signature})
 }
 
@@ -186,6 +200,43 @@ func TestOpenLinkChallengeAndAnswer(t *testing.T) {
 	}
 }
 
+// Review finding: a verified request link must resolve its card and hide unknown or incomplete state behind a notice.
+func TestOpenLinkFindsRequestCard(t *testing.T) {
+	const id = "request-id"
+	open := `{"coverage":{"complete":true},"requests":[{"id":"request-id"}]}`
+	incomplete := `{"coverage":{"complete":false},"requests":[{"id":"request-id"}]}`
+	card := []OwnerItem{{messageKey: "root#request-id"}}
+	for _, tc := range []struct {
+		name, list, target, notice string
+		items                      []OwnerItem
+		err                        error
+	}{
+		{name: "open card", list: open, items: card, target: inboxAnchor("root#request-id")},
+		{name: "closed or unknown", list: `{"coverage":{"complete":true},"requests":[]}`, target: "inbox/answered", notice: "No open request has this link. It may be answered already."},
+		{name: "board view is stale", list: open, target: "inbox", notice: "This request reaches the board within about a minute."},
+		{name: "duplicate cards", list: open, items: []OwnerItem{{messageKey: "one#request-id"}, {messageKey: "two#request-id"}}, target: "inbox"},
+		{name: "incomplete list", list: incomplete, items: card, target: inboxAnchor("root#request-id"), notice: "The board could not read every request."},
+		{name: "list read failed", err: errors.New("read failed"), target: "inbox/answered", notice: "No open request has this link. It may be answered already. The board could not read every request."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOpenLinkFixture(t)
+			f.live.model.Inbox.Items = tc.items
+			f.live.OwnerOpen = func(context.Context) ([]byte, error) {
+				f.ownerReads.Add(1)
+				return []byte(tc.list), tc.err
+			}
+			response := f.answer(t, f.issueID(t, id))
+			var got struct{ Target, Notice string }
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != http.StatusOK || got.Target != "/read-token/#"+tc.target || got.Notice != tc.notice || f.ownerReads.Load() != 1 {
+				t.Fatalf("HTTP %d target=%q notice=%q owner reads=%d", response.Code, got.Target, got.Notice, f.ownerReads.Load())
+			}
+		})
+	}
+}
+
 // Review finding: alternate base64 text for a used nonce replayed the board token.
 func TestOpenLinkRejectsNonCanonicalNonceReplay(t *testing.T) {
 	f := newOpenLinkFixture(t)
@@ -260,6 +311,7 @@ func TestOpenLinkRequestChecksPrecedeKeyReads(t *testing.T) {
 	}
 }
 
+// Review finding: a changed request id must fail before any owner-list lookup.
 func TestOpenLinkChallengeBindingAndExpiry(t *testing.T) {
 	f := newOpenLinkFixture(t)
 	issued := f.issue(t)
@@ -277,11 +329,12 @@ func TestOpenLinkChallengeBindingAndExpiry(t *testing.T) {
 	if response := f.answer(t, issued); response.Code == http.StatusOK {
 		t.Fatal("expired challenge succeeded")
 	}
-	if f.keyReads.Load() != 0 {
-		t.Fatalf("invalid challenges read keys %d times", f.keyReads.Load())
+	if f.keyReads.Load() != 0 || f.ownerReads.Load() != 0 {
+		t.Fatalf("invalid challenges read keys %d times and owner lists %d times", f.keyReads.Load(), f.ownerReads.Load())
 	}
 }
 
+// Review finding: an oversized signed answer must stop before key and owner-list reads.
 func TestOpenLinkOversizedBodiesDoNotReadKeys(t *testing.T) {
 	t.Run("challenge", func(t *testing.T) {
 		f := newOpenLinkFixture(t)
@@ -293,16 +346,11 @@ func TestOpenLinkOversizedBodiesDoNotReadKeys(t *testing.T) {
 	})
 	t.Run("answer", func(t *testing.T) {
 		f := newOpenLinkFixture(t)
-		body := f.answerBody(t, f.issue(t))
-		var fields map[string]string
-		if err := json.Unmarshal(body, &fields); err != nil {
-			t.Fatal(err)
-		}
-		fields["signature"] = strings.Repeat("A", answerRequestMaxBytes)
-		body, _ = json.Marshal(fields)
+		body := f.answerBody(t, f.issueID(t, "request-id"))
+		body = append(body, bytes.Repeat([]byte(" "), answerRequestMaxBytes)...)
 		response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body)
-		if response.Code == http.StatusOK || f.keyReads.Load() != 0 {
-			t.Fatalf("HTTP %d key reads=%d", response.Code, f.keyReads.Load())
+		if response.Code == http.StatusOK || f.keyReads.Load() != 0 || f.ownerReads.Load() != 0 {
+			t.Fatalf("HTTP %d key reads=%d owner reads=%d", response.Code, f.keyReads.Load(), f.ownerReads.Load())
 		}
 	})
 }
@@ -322,7 +370,17 @@ func TestOpenLinkConcurrentReplay(t *testing.T) {
 		}
 		return keys(host)
 	})
-	body := f.answerBody(t, f.issue(t))
+	f.live.model.Inbox.Items = []OwnerItem{{messageKey: "root#request-id"}}
+	f.live.OwnerOpen = func(context.Context) ([]byte, error) {
+		f.ownerReads.Add(1)
+		if f.live.openLinkMu.TryLock() {
+			f.live.openLinkMu.Unlock()
+		} else {
+			t.Error("owner list ran under the open-link lock")
+		}
+		return []byte(`{"coverage":{"complete":true},"requests":[{"id":"request-id"}]}`), nil
+	}
+	body := f.answerBody(t, f.issueID(t, "request-id"))
 	start := make(chan struct{})
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	var ready sync.WaitGroup
@@ -342,8 +400,8 @@ func TestOpenLinkConcurrentReplay(t *testing.T) {
 			succeeded++
 		}
 	}
-	if succeeded != 1 || f.keyReads.Load() > 1 {
-		t.Fatalf("successes=%d key reads=%d", succeeded, f.keyReads.Load())
+	if succeeded != 1 || f.keyReads.Load() > 1 || f.ownerReads.Load() > 1 {
+		t.Fatalf("successes=%d key reads=%d owner reads=%d", succeeded, f.keyReads.Load(), f.ownerReads.Load())
 	}
 }
 
