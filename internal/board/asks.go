@@ -125,13 +125,14 @@ type openWorkAsk struct {
 	progressKnown bool
 	blocked       bool
 
-	Key       string
-	Kind      string
-	Subject   string
-	Owner     Participant
-	Opened    time.Time
-	Requester string
-	Thread    string
+	Key           string
+	obligationKey string
+	Kind          string
+	Subject       string
+	Owner         Participant
+	Opened        time.Time
+	Requester     string
+	Thread        string
 	// BeadID is populated only by a resolved, open same-seat bead relation.
 	// These are per-notice facts, not public projection evidence.
 	BeadID    string
@@ -218,15 +219,16 @@ func (s Snapshot) projectAsksAndDoorsAt(cfg Config, now, cutoff time.Time) (map[
 				}
 			}
 			openWork = append(openWork, openWorkAsk{
-				root:      root,
-				taskRef:   taskRefFromContext(m.Context),
-				Key:       key,
-				Kind:      m.Kind,
-				Subject:   m.Subject,
-				Owner:     Participant(ob.Owner),
-				Opened:    ob.Opener.RawTime.UTC(),
-				Requester: ob.Requester.Handle,
-				Thread:    ob.Opener.Thread,
+				root:          root,
+				taskRef:       taskRefFromContext(m.Context),
+				Key:           key,
+				obligationKey: ob.Key,
+				Kind:          m.Kind,
+				Subject:       m.Subject,
+				Owner:         Participant(ob.Owner),
+				Opened:        ob.Opener.RawTime.UTC(),
+				Requester:     ob.Requester.Handle,
+				Thread:        ob.Opener.Thread,
 			})
 		}
 		due, news := replyTime(m), deadlineTime(m.NewsBy)

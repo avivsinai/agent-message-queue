@@ -178,7 +178,7 @@ func readDoctorFacts(ctx context.Context, env board.Env, sessions []sessionRow, 
 }
 
 // amqFeeds are the columns AMQ obligations can fill.
-var amqFeeds = []board.Column{board.ColumnWaiting, board.ColumnRequests}
+var amqFeeds = []board.Column{board.ColumnWaiting, board.ColumnRequests, board.ColumnInFlight}
 
 // BuildAMQ maps one AMQ capture into a result. It is pure.
 func BuildAMQ(c AMQCapture) (res board.Result) {
@@ -1052,8 +1052,11 @@ func parseThreadOpen(data []byte) ([]board.Item, board.Coverage, string, error) 
 		requester := toOwner(o.OwedTo)
 		created, _ := time.Parse(time.RFC3339Nano, o.Opener.Created)
 		state := board.StateRequested
-		if owner.Kind == board.OwnerHuman {
+		switch {
+		case owner.Kind == board.OwnerHuman:
 			state = board.StateNeedsHuman
+		case o.Opener.Kind == format.KindTodo || o.Opener.Kind == format.KindReviewRequest:
+			state = board.StateActive
 		}
 		title := o.Opener.Subject
 		if title == "" {

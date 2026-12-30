@@ -410,6 +410,7 @@ type directPair struct {
 
 type cachedOpenOb struct {
 	key                     string
+	obligationKey           string
 	id                      string
 	namespace               string
 	kind                    string
@@ -1751,6 +1752,7 @@ func (o *ObligationState) reduceComponent(
 		}
 		ct.openObs = append(ct.openObs, cachedOpenOb{
 			key:                     m.Key,
+			obligationKey:           ob.Key,
 			id:                      env.ID,
 			namespace:               m.Namespace,
 			kind:                    env.Kind,
@@ -1841,6 +1843,7 @@ func (o *ObligationState) emit(s Snapshot, cfg Config, now, cutoff time.Time) (m
 					progressKnown: true,
 					blocked:       co.blocked,
 					Key:           co.key,
+					obligationKey: co.obligationKey,
 					Kind:          co.kind,
 					Subject:       co.subject,
 					Owner:         co.owner,

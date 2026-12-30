@@ -731,14 +731,23 @@ a bead stays its own card.
 
 Flow places each current card in one stage, first match wins:
 
-- **In review** — an open, non-draft pull request is linked.
+- **In review** — an open, non-draft pull request is linked, or an open
+  `review_request` asks an agent to review the work.
 - **Blocked** — the tracker records a blocker.
-- **In progress** — the tracker says started, or the only open PR is a draft.
+- **In progress** — the tracker says started, the only open PR is a draft,
+  or an open `todo` assigns the work to an agent.
 - **Shipped** — done or merged within `shipped_window` with a recorded
   close time; beads use `closed_at`. Codex goals and Claude tasks record no
   close time, so their finished work stays in History.
 - **Ready** — assigned, not started.
 - **Backlog** — everything else that is current.
+
+Open agent todos and review requests are work, with their subject, owner,
+and request age. A message-only card requires a live roster seat; human
+requests, expired or closed obligations, and Off seats stay out. Dispatch
+threads, task refs, explicit same-work links, and linked PRs reuse an
+existing card instead of opening a duplicate. The same Flow cards supply
+each seat's current-work text on the Floor.
 
 Recorded `in_progress` is tracker state, not proof of execution. Source
 disappearance never completes a task; the card moves to History outside
@@ -1551,8 +1560,9 @@ Requests from the last 14 days are Recent; the rest are Older, or
 Undated when the time is missing, unreadable or in the future. The
 Requests headline counts the Inbox items, so it always equals Needs
 you. The section also reports requests to agents with no direct reply
-("N recent requests to agents have no direct reply observed"), which
-is the agents' bookkeeping, not unfinished work.
+("N recent requests to agents have no direct reply observed") as request
+coverage, not owner-waiting work. Open agent todos and review requests are
+counted separately in Flow and named on the Floor.
 
 An unclosed request older than `obligation_max_age` expires, as in
 `amq thread open`, and leaves both Needs you and the overdue check. It stays

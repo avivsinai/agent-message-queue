@@ -509,11 +509,6 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 
 	// Rule 3 reads the newest usage record alone.
 	workRecent := st.WorkMeasured && !st.WorkActivity.IsZero() && now.Sub(st.WorkActivity) < cfg.LivenessWindow
-	// Rule 4 reads every fact with a time: usage, sent mail, read receipt.
-	// Presence is never on it: presence dates when the seat was started,
-	// and a live wake refreshes it on its own.
-	evidence := st.EvidenceAt
-	evidenceRecent := !evidence.IsZero() && now.Sub(evidence) < cfg.LivenessWindow
 	// The oldest unread age was measured when AMQ was read; the mail
 	// arrived then, and its age grows with the render time.
 	read := observed
@@ -584,7 +579,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	// Unknown still precedes Off because an unreadable inbox is not an
 	// absence. A live wake keeps Stalled for a parked or unresponsive
 	// process, and any fact inside the liveness window does so too.
-	mayBeOff := !st.Wake.Live && !evidenceRecent && !startRecent(a, cfg, now)
+	mayBeOff := ordinarySeatOff(a, cfg, now)
 	unread := unreadLine(eligibleCount, oldestEligible, passiveCount)
 	switch {
 	case a.Counted && eligibleCount > 0 && oldestEligible > cfg.LivenessWindow && known && last.Before(eligibleArrived) && !mayBeOff:
@@ -651,6 +646,19 @@ func newestEvidence(a RosterAgent) time.Time {
 		}
 	}
 	return at
+}
+
+// ordinarySeatOff is the Floor's ordinary Off rule, shared with Flow's
+// admission of message-only work. It reads every fact with a time: usage,
+// sent mail, a read receipt, or the fixed start. Presence is not evidence:
+// presence dates when the seat started, and a live wake refreshes it.
+func ordinarySeatOff(a RosterAgent, cfg Config, now time.Time) bool {
+	if a.PresenceSource == "notifier_live" {
+		return false
+	}
+	evidence := newestEvidence(a)
+	evidenceRecent := !evidence.IsZero() && now.Sub(evidence) < cfg.LivenessWindow
+	return !evidenceRecent && !startRecent(a, cfg, now)
 }
 
 // startRecent says whether the seat's fixed start time (its identity
