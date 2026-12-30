@@ -195,6 +195,7 @@ type ReconcileResult struct {
 	Outcome       Outcome  `json:"outcome"`
 	AggregateCode int      `json:"aggregate_code"`
 	Reason        string   `json:"reason"`
+	TrustAreas    []string `json:"trust_areas,omitempty"`
 	// Evidence is what the inspection of the bound layout observed on an
 	// action-required outcome, including refused launcher probes. Reason stays
 	// the stable machine code.
@@ -2232,7 +2233,8 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool
 	if !confirmed {
 		return false, "", nil
 	}
-	return true, "trust_state_unreadable", request.TrustStore.Replace(TrustRecord{SemanticDigest: trust.current})
+	facts := declarationTrustFacts(request)
+	return true, "trust_state_unreadable", request.TrustStore.ReplaceWithFacts(TrustRecord{SemanticDigest: trust.current}, &facts)
 }
 
 func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, foreignJournal, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {

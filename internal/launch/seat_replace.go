@@ -84,6 +84,7 @@ type SeatReplaceTarget struct {
 type seatReplaceTrustApproval struct {
 	digest         string
 	previous       TrustRecord
+	previousFacts  *TrustFacts
 	previousFound  bool
 	previousLegacy bool
 	needsWrite     bool
@@ -488,7 +489,7 @@ func replaceSeatOrRollBack(req SeatReplaceRequest) SeatReplaceResult {
 	if declarationKept {
 		if r.trustApproval != nil && r.trustApproval.needsWrite && !r.trustApproval.writeAttempted {
 			r.trustApproval.writeAttempted = true
-			if err := req.TrustStore.Replace(TrustRecord{SemanticDigest: r.trustApproval.digest}); err != nil {
+			if err := req.TrustStore.ReplaceWithFacts(TrustRecord{SemanticDigest: r.trustApproval.digest}, seatReplaceTrustFacts(req)); err != nil {
 				r.refuse("trust_state_unwritable", "the seat was replaced, but its trust record was not saved; run amq launch from the project directory and confirm trust: "+err.Error())
 			} else {
 				r.trustApproval.needsWrite = false
@@ -2876,13 +2877,18 @@ func resolveExecutableInPath(name, projectRoot string) (string, error) {
 	return resolveLaunchAMQExecutable(name, projectRoot)
 }
 
+func seatReplaceTrustFacts(req SeatReplaceRequest) *TrustFacts {
+	facts := declarationTrustFacts(ReconcileRequest{ProjectRoot: req.ProjectRoot, Config: req.Config})
+	return &facts
+}
+
 func writeSeatReplaceTrust(req SeatReplaceRequest, r *SeatReplaceResult) bool {
 	approval := r.trustApproval
 	if approval == nil || !approval.needsWrite {
 		return true
 	}
 	approval.writeAttempted = true
-	if err := req.TrustStore.Replace(TrustRecord{SemanticDigest: approval.digest}); err != nil {
+	if err := req.TrustStore.ReplaceWithFacts(TrustRecord{SemanticDigest: approval.digest}, seatReplaceTrustFacts(req)); err != nil {
 		r.refuse("trust_state_unwritable", "the trust record could not be written; confirm trust before the next launch and retry: "+err.Error())
 		return false
 	}
@@ -2898,7 +2904,7 @@ func restoreSeatReplaceTrust(req SeatReplaceRequest, r *SeatReplaceResult) error
 	}
 	var err error
 	if approval.previousFound && !approval.previousLegacy {
-		err = req.TrustStore.Replace(approval.previous)
+		err = req.TrustStore.ReplaceWithFacts(approval.previous, approval.previousFacts)
 	} else {
 		err = req.TrustStore.remove()
 	}
@@ -2919,7 +2925,8 @@ func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest, amqPath, 
 	if err != nil {
 		return false, "trust_state_unreadable", err
 	}
-	approval := &seatReplaceTrustApproval{digest: digest, previous: previous, previousFound: previousFound, previousLegacy: previousLegacy}
+	previousFacts, _ := req.TrustStore.readFacts()
+	approval := &seatReplaceTrustApproval{digest: digest, previous: previous, previousFacts: previousFacts, previousFound: previousFound, previousLegacy: previousLegacy}
 	if previousFound && previous.SemanticDigest == digest {
 		r.trustApproval = approval
 		return true, "", nil

@@ -33,6 +33,10 @@ func TestReplaceSeatConfirmedTrustSurvivesUnconfirmedDispatch(t *testing.T) {
 		if second.ExitCode != 0 || second.Outcome != "replaced" || second.SeatGeneration != first.SeatGeneration || len(f.respawned) != 1 {
 			t.Fatalf("resumed replacement = %+v remedy=%s respawned=%v", second, seatRemedy(second), f.respawned)
 		}
+		facts, err := f.req.TrustStore.readFacts()
+		if err != nil || facts == nil || len(facts.Models) != 2 {
+			t.Fatalf("written seat replacement facts = %#v, %v", facts, err)
+		}
 	})
 
 	t.Run("absent pane path B", func(t *testing.T) {

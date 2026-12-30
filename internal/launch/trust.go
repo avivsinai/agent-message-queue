@@ -159,7 +159,11 @@ func (store *TrustStore) Replace(record TrustRecord) error {
 	if err := validateTrustRecord(record); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(record, "", "  ")
+	return store.writeStateJSON("trust.json", record)
+}
+
+func (store *TrustStore) writeStateJSON(name string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -167,7 +171,7 @@ func (store *TrustStore) Replace(record TrustRecord) error {
 	if err := ensureAMQHomeFor(store.dir); err != nil {
 		return err
 	}
-	rel, err := filepath.Rel(store.stateDir, store.Path())
+	rel, err := filepath.Rel(store.stateDir, filepath.Join(store.dir, name))
 	if err != nil {
 		return err
 	}
@@ -238,6 +242,14 @@ func (store *TrustStore) readWithLegacyFallback() (record TrustRecord, legacy bo
 }
 
 func (store *TrustStore) remove() error {
+	return store.removeFiles("trust.json", "facts.json")
+}
+
+func (store *TrustStore) removeFacts() error {
+	return store.removeFiles("facts.json")
+}
+
+func (store *TrustStore) removeFiles(names ...string) error {
 	if store == nil {
 		return fmt.Errorf("missing trust store")
 	}
@@ -250,31 +262,54 @@ func (store *TrustStore) remove() error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	if err := root.Remove("trust.json"); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	for _, name := range names {
+		if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	return nil
 }
 
+// ReplaceWithFacts keeps explanatory facts beside the authority record. Older
+// AMQ versions can still read and replace the record without knowing the facts.
+// The digest link keeps facts from an interrupted or older write unused.
+func (store *TrustStore) ReplaceWithFacts(record TrustRecord, facts *TrustFacts) error {
+	if facts == nil {
+		if err := store.removeFacts(); err != nil {
+			return err
+		}
+		return store.Replace(record)
+	}
+	if facts.Version != trustFactsVersion {
+		return fmt.Errorf("unsupported trust facts version %d", facts.Version)
+	}
+	facts.SemanticDigest = record.SemanticDigest
+	if err := store.writeStateJSON("facts.json", facts); err != nil {
+		return err
+	}
+	return store.Replace(record)
+}
+
+func (store *TrustStore) readFacts() (*TrustFacts, error) {
+	data, err := store.readStateFile(store.dir, "facts.json")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var facts TrustFacts
+	if err := decodeStrict(data, &facts); err != nil {
+		return nil, fmt.Errorf("decode trust facts: %w", err)
+	}
+	if facts.Version != trustFactsVersion {
+		return nil, fmt.Errorf("unsupported trust facts version %d", facts.Version)
+	}
+	return &facts, nil
+}
+
 func (store *TrustStore) readRecord(dir string) (TrustRecord, error) {
-	identity, err := fsq.SnapshotDeliveryRoot(dir)
-	if err != nil {
-		return TrustRecord{}, err
-	}
-	root, err := fsq.OpenDeliveryRoot(dir, identity)
-	if err != nil {
-		return TrustRecord{}, err
-	}
-	defer func() { _ = root.Close() }()
-	file, info, err := root.OpenRegularNoFollow("trust.json")
-	if err != nil {
-		return TrustRecord{}, err
-	}
-	defer func() { _ = file.Close() }()
-	if info.Mode().Perm() != 0o600 {
-		return TrustRecord{}, fmt.Errorf("trust record permissions are %04o, want 0600", info.Mode().Perm())
-	}
-	data, err := io.ReadAll(file)
+	data, err := store.readStateFile(dir, "trust.json")
 	if err != nil {
 		return TrustRecord{}, err
 	}
@@ -289,6 +324,27 @@ func (store *TrustStore) readRecord(dir string) (TrustRecord, error) {
 		return TrustRecord{}, fmt.Errorf("trust record belongs to a different project identity")
 	}
 	return record, nil
+}
+
+func (store *TrustStore) readStateFile(dir, name string) ([]byte, error) {
+	identity, err := fsq.SnapshotDeliveryRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	root, err := fsq.OpenDeliveryRoot(dir, identity)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	file, info, err := root.OpenRegularNoFollow(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	if info.Mode().Perm() != 0o600 {
+		return nil, fmt.Errorf("trust record permissions are %04o, want 0600", info.Mode().Perm())
+	}
+	return io.ReadAll(file)
 }
 
 func validateTrustRecord(record TrustRecord) error {

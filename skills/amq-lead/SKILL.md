@@ -30,6 +30,10 @@ Check board freshness (`amq-board sync`) before dispatching; see `amq-board` and
 - For a silent or late seat, the notified lead is the first responder: diagnose before escalating with the existing read-only check (`amq wake check --me <seat> --json`, plus `amq-remote bindings`, which shows an open approval dialog — tell the owner, do not replace). Never infer a dead wake from silence alone; a stall is not proof the wake died. When owner action is genuinely required, send **one** request naming the exact remedy and the affected work; skip a second request if the owner already holds the same actionable instruction. Ask the seat once by a named time; if no answer, reassign with `amq dispatch move` (arrange transfer if edits exist). If the lead itself is down, the direct owner path stays. Owner visibility, wake authority and restart checks are unchanged.
 - Prioritize finishing/reviewing started work before dispatching new work.
 
+## Coordinator resume
+
+A coordinator may run `amq launch --session <team> --resume-only` for a closed team it coordinates when the declaration exactly matches the owner-approved plan. Any change refuses and names the changed area: `seats`, `harness`, `models`, `flags`, or `programs`. Never claim a new approval or start an unapproved team.
+
 ## Briefs and bead minimum
 
 - **One brief, one scope:** two workers never get the same files. Cite ratified decisions so builders do not repeat settled research; name the reviewer when review is required.

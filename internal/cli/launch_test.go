@@ -81,6 +81,10 @@ func launchCLIFixture(t *testing.T, sessions ...string) (string, string) {
 			}
 		})
 	}
+	for _, key := range sessionguard.AgentSessionMarkers() {
+		setOptionalEnv(t, key, "", false)
+	}
+	setOptionalEnv(t, envMe, "", false)
 	if err := os.WriteFile(filepath.Join(project, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

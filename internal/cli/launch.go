@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/launch/adoption"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"golang.org/x/term"
 )
@@ -186,11 +187,6 @@ func runLaunchEngine(args []string) error {
 	if err := guardMailboxContext(fs, "launch", root, routed, false, common.rootExplicit()); err != nil {
 		return err
 	}
-	for _, agent := range cfg.Agents {
-		if err := requireMailbox(root, agent.Handle); err != nil {
-			return err
-		}
-	}
 	identity, err := snapshotMailboxDeliveryRoot(root, routed, false)
 	if err != nil {
 		return err
@@ -220,6 +216,22 @@ func runLaunchEngine(args []string) error {
 		}
 	}
 	request.DryRun = *dryRunFlag
+	factsMatched := false
+	if request.ResumeOnly && sessionguard.InAgentSession() {
+		var refusal *launch.ReconcileResult
+		factsMatched, refusal = launch.CheckResumeDeclaration(request)
+		if refusal != nil {
+			if err := outputLaunchResult(common.JSON, *refusal, nil); err != nil {
+				return err
+			}
+			return launchResultError(*refusal)
+		}
+	}
+	for _, agent := range cfg.Agents {
+		if err := requireMailbox(root, agent.Handle); err != nil {
+			return err
+		}
+	}
 	// launch writes roster, trust, journal, and backend state: admit before
 	// any mutation. --dry-run and --prepare mutate nothing and skip admission.
 	var admission *zapgate.Handle
@@ -290,6 +302,10 @@ func runLaunchEngine(args []string) error {
 	}
 	launch.ReportExecutionOutcomes(request.Context, deliveryRoot, &result, launch.ExecutionOutcomeDeadline)
 	phoneLinks := linkLaunchPhone(&result, deliveryRoot, cfg)
+	if factsMatched && result.Reason == "untrusted_config_digest" && result.Detail == "" {
+		result.Detail = "installed programs changed (amq or a seat program)"
+		result.TrustAreas = []string{"programs"}
+	}
 	if *requireAgentFlag && result.Outcome == launch.OutcomeNoAction && result.AggregateCode == ExitSuccess {
 		result.AggregateCode = ExitActionRequired
 		result.Reason = launch.ReasonNoAgentLaunched
@@ -305,6 +321,10 @@ func runLaunchEngine(args []string) error {
 	if result.AggregateCode == ExitSuccess {
 		return nil
 	}
+	return launchResultError(result)
+}
+
+func launchResultError(result launch.ReconcileResult) error {
 	reason := result.Reason
 	if reason == "" {
 		reason = "launch did not complete"
