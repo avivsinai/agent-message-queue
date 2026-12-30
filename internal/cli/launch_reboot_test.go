@@ -918,7 +918,7 @@ func TestLaunchResumeAllSameBootRequiresExplicitRecovery(t *testing.T) {
 	}
 }
 
-// Review round 1: cover a real ended Ghostty process on a current-boot binding.
+// Review finding: cover a real ended Ghostty process on a current-boot binding.
 func TestLaunchResumeAllSameBootGhosttyEndedSeat(t *testing.T) {
 	project, _ := launchCLIFixture(t, "crash")
 	bin := t.TempDir()

@@ -372,7 +372,7 @@ func writeSameBootTicketState(t *testing.T, f executionFixture, handle, state st
 	writeSeatTicket(t, f, ticket)
 }
 
-// Review round 1: same-boot recovery treated unverified and missing seats as ended.
+// Review finding: same-boot recovery treated unverified and missing seats as ended.
 func TestSameBootRequiresProofForEveryBoundSeat(t *testing.T) {
 	holder, err := currentHolder()
 	if err != nil {
@@ -416,7 +416,7 @@ func TestSameBootRequiresProofForEveryBoundSeat(t *testing.T) {
 	}
 }
 
-// Review round 1: a local live seat must not change previous-boot error precedence.
+// Review finding: a local live seat must not change previous-boot error precedence.
 func TestPreviousBootRefusalPrecedenceStaysUnchanged(t *testing.T) {
 	f := newExecutionFixture(t)
 	if _, err := f.root.WriteFileAtomic(executionDirectory, "claude.json", []byte("{"), 0o600); err != nil {
@@ -436,7 +436,7 @@ func TestPreviousBootRefusalPrecedenceStaysUnchanged(t *testing.T) {
 	}
 }
 
-// Review round 1: close can commit its record before a crash removes the binding.
+// Review finding: close can commit its record before a crash removes the binding.
 func TestSameBootSkipsGenerationCommittedClosed(t *testing.T) {
 	f := newExecutionFixture(t)
 	holder, err := currentHolder()
@@ -479,7 +479,7 @@ func TestSameBootSkipsGenerationCommittedClosed(t *testing.T) {
 	}
 }
 
-// Review round 2: the real close writer and crash-resume reader must share meta/launch.
+// Review finding: the real close writer and crash-resume reader must share meta/launch.
 func TestSameBootSkipsBindingRestoredAfterRealClose(t *testing.T) {
 	backend, fake := newFakeRexBackend(t)
 	create := rexCreateRequest(t)
@@ -522,7 +522,7 @@ func TestSameBootSkipsBindingRestoredAfterRealClose(t *testing.T) {
 	}
 }
 
-// Review round 2: a running team is present, not an absent-layout placement error.
+// Review finding: a running team is present, not an absent-layout placement error.
 func TestSameBootRunningRexSkipsPresentLayout(t *testing.T) {
 	backend, fake := newFakeRexBackend(t)
 	create := rexCreateRequest(t)

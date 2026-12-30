@@ -276,7 +276,7 @@ func TestPartialRecoveryDoesNotRecreateCurrentBootClose(t *testing.T) {
 	}
 }
 
-// Review round 2: an unverified second seat must not authorize a replacement layout.
+// Review finding: an unverified second seat must not authorize a replacement layout.
 func TestSameBootReconcileRefusesUnverifiedSecondSeat(t *testing.T) {
 	f := newPartialRecoveryOnCurrentBoot(t)
 	holder, err := currentHolder()
@@ -361,7 +361,7 @@ func TestSameBootReconcileRefusesUnverifiedSecondSeat(t *testing.T) {
 	}
 }
 
-// Review round 1: admitting one hand-closed seat must not hide later evidence failures.
+// Review finding: admitting one hand-closed seat must not hide later evidence failures.
 func TestSameBootGhosttyChecksLaterSeatEvidence(t *testing.T) {
 	f := newPartialRecoveryOnCurrentBoot(t)
 	first, err := LoadExecutionTicket(f.request.Root, "first")

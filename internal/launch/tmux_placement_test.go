@@ -218,7 +218,7 @@ func TestTmuxPlacementCurrentWindowCloseLeavesLauncher(t *testing.T) {
 	}
 }
 
-// Review round 2: a running current-window team stays layout_present with --same-boot.
+// Review finding: a running current-window team stays layout_present with --same-boot.
 func TestSameBootRunningTmuxParentSkipsPresentLayout(t *testing.T) {
 	backend, project, root, plan := newTmuxPlacementFixture(t, "claude")
 	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
