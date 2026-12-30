@@ -121,8 +121,8 @@ func TestUsageRowsShowOneFigureAndFoldTheRest(t *testing.T) {
 		`data-label="Cache reads, 5 h">90.0%</td>`,
 		`data-label="Cache writes, 7 d">1.9M<span class="cell-sub">kept 5 min: 1.2M ($4.50)</span><span class="cell-sub">kept 1 h: 700.0K ($4.20)</span><span class="cell-sub">or more: some files not read</span></td>`,
 		`<summary>About these figures</summary>`,
-		`<div class="usage-limit is-inactive is-plain">`,
-		`<div class="usage-limit-who">OpenRouter <span`,
+		`<div class="usage-limit is-plain">`,
+		`<div class="usage-limit-who">OpenRouter</div>`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("Usage page lacks %s", want)

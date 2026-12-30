@@ -164,7 +164,7 @@ func TestAccountKindFacesAndRunout(t *testing.T) {
 	if strings.Contains(html, "anthropic:current") {
 		t.Errorf("html shows an account key: %s", html)
 	}
-	for _, want := range []string{"Team · in use", "Anthropic · not in use", "Anthropic · unattributed", "Estimated list-price equivalent · not billed"} {
+	for _, want := range []string{"Team · signed in now", "Anthropic · not signed in now", "Anthropic · unattributed", "Estimated list-price equivalent · not billed"} {
 		want = strings.ToLower(want)
 		if !strings.Contains(strings.ToLower(html), want) {
 			t.Errorf("html lacks %q: %s", want, html)

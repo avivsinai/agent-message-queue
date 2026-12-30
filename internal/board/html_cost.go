@@ -528,20 +528,31 @@ func pageBucket(bucket, harness string) string {
 	return bucket
 }
 
-// accountPageState says on a page whether an account is the login in use,
-// and when its limits were last read.
-func accountPageState(a AccountUsage, now time.Time) string {
-	if a.Unattributed {
+// accountPageState says on a page whether an account is the login signed in
+// now in a home of its program, and when its limits were last read. The
+// board says "not signed in now" only of an account that a newer login of
+// the same program replaced; an account with no login reading gets no word.
+func accountPageState(a AccountUsage, accounts []AccountUsage, now time.Time) string {
+	var state []string
+	switch {
+	case a.Unattributed:
 		return ""
-	}
-	state := "not in use"
-	if activeAccount(a) {
-		state = "in use"
+	case activeAccount(a):
+		state = append(state, "signed in now")
+	case replacedLogin(a, accounts):
+		state = append(state, "not signed in now")
 	}
 	if read := limitsReadAgo(a, now); read != "" {
-		state += ", " + read
+		state = append(state, read)
 	}
-	return state
+	return strings.Join(state, ", ")
+}
+
+// replacedLogin says another account of the same program is the login now.
+func replacedLogin(a AccountUsage, accounts []AccountUsage) bool {
+	return !activeAccount(a) && !a.Unattributed && slices.ContainsFunc(accounts, func(b AccountUsage) bool {
+		return b.Harness == a.Harness && activeAccount(b)
+	})
 }
 
 // pageUnknownLimit says why a limit is unknown in plain words. The
@@ -579,9 +590,9 @@ func accountLimitPages(u *UsageView, now time.Time) []pageCostLimit {
 	for _, a := range orderedAccounts(u.Accounts) {
 		pl := pageCostLimit{
 			Account:  accountPageName(a, u.Accounts),
-			State:    accountPageState(a, now),
+			State:    accountPageState(a, u.Accounts, now),
 			Plan:     clean(a.Plan),
-			Inactive: !activeAccount(a) && !a.Unattributed,
+			Inactive: replacedLogin(a, u.Accounts),
 		}
 		if a.Unattributed {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: unmarkedSessions})

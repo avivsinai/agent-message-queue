@@ -42,8 +42,17 @@
 .usage-groups .table-wrap, .usage-turns .table-wrap { margin: 0; }
 .usage-table .is-other th { color: var(--muted); font-weight: 400; }
 .usage-table td.r { text-wrap: balance; }
-/* A stacked row prints a column's name only over a figure. */
-@media (max-width: 600px) { .usage-track { margin-left: 0; } .usage-table td:empty { display: none; } }
+/* The lines under a figure have one line spacing. */
+.usage-table td > .cell-sub + .cell-sub { margin-top: 0; }
+/* A stacked row prints a column's name only beside a figure: the name on the
+   left, the figure on the right, the lines that qualify it under the figure. */
+@media (max-width: 600px) {
+  .usage-table td:empty { display: none; }
+  table.stack.usage-table td[data-label]:not(:empty) { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: 16px; text-align: right; }
+  table.stack.usage-table td[data-label]::before { grid-area: 1 / 1; text-align: left; }
+  table.stack.usage-table td[data-label] > * { grid-column: 2; }
+  table.stack.usage-table td[data-label] > .usage-track { justify-self: end; margin-top: 4px; }
+}
 
 /* What only this board reports: the machine total above the project's
    figures in the one total card, the alert turns and the model outcomes.
