@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -205,16 +206,27 @@ func openRequestCount(m Model) int {
 	return n
 }
 
-func healthNeedsLook(m Model, status StatusView) bool {
-	if len(status.Problems) > 0 {
-		return true
-	}
+// healthLookCount counts what Health shows that needs a look: each problem,
+// and each source the project uses that failed or was read in part.
+func healthLookCount(m Model, status StatusView) int {
+	n := len(status.Problems)
 	for _, source := range m.Sources {
 		if statusSourceAlert(source) || source.Partial && source.Status != StatusDisabled && !statusAbsentTool(source) {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
+}
+
+// needLookWords is the menu's note beside Health. Nothing to look at is no note.
+func needLookWords(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return "1 needs a look"
+	}
+	return strconv.Itoa(n) + " need a look"
 }
 
 func (v ViewSpec) routeID() string {
@@ -231,16 +243,6 @@ func stationNeedsLook(state StationState) bool {
 	default:
 		return false
 	}
-}
-
-func teamNeedsLookCount(m Model) int {
-	count := 0
-	for _, station := range m.Stations {
-		if stationNeedsLook(station.State) {
-			count++
-		}
-	}
-	return count
 }
 
 func (views viewRegistry) lookup(id string) (ViewSpec, error) {
@@ -394,12 +396,12 @@ func (p rulesViewPage) PermissionCount(answer ToolPermissionAnswer) int {
 	return p.Permissions.Counts[answer]
 }
 
+// viewLink is one menu entry. Count is the Inbox count, the only number in
+// the menu; Note is words, which Health shows only when it has a problem.
 type viewLink struct {
 	ID, Title string
 	Count     int
-	Waiting   bool
-	Warn      bool
-	Dot       bool
+	Note      string
 }
 
 type viewSection struct {
@@ -421,18 +423,14 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		if v.nav == primaryNav && p.DefaultView == "" {
 			p.DefaultView = v.routeID()
 		}
-		link := viewLink{ID: v.routeID(), Title: v.Title, Waiting: v.ID == "inbox"}
+		link := viewLink{ID: v.routeID(), Title: v.Title}
 		if v.badge != nil {
 			link.Count = v.badge(m)
-		}
-		if v.routeID() == "teams" {
-			link.Count = teamNeedsLookCount(m)
-			link.Warn = link.Count > 0
 		}
 		if v.routeID() == "health" {
 			status := statusForModel(m)
 			p.healthStatus = &status
-			link.Dot = healthNeedsLook(m, status)
+			link.Note = needLookWords(healthLookCount(m, status))
 		}
 		p.PrimaryNav = append(p.PrimaryNav, link)
 	}
