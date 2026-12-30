@@ -260,4 +260,16 @@ func TestFlowInReviewPRShowsOpenAgeNotStageAge(t *testing.T) {
 	if card.Time != "PR open 3 h" || card.Ref != "PR #1329" {
 		t.Errorf("Work card time = %q, reference = %q, want the open age of PR #1329", card.Time, card.Ref)
 	}
+	// A plain open pull request has its creation as its since. Creation is
+	// not the entry into review: the pull request can have been a draft for
+	// most of that time, so both faces print the open age, not a stage time.
+	pr.Reason = Reason{Text: "open PR", Since: created}
+	stage, since, entered, _ := flowStage(pr, []Item{pr}, created.Add(-time.Hour))
+	plain := Card{Title: "Refund page", Stage: stage, StageSince: since, StageEntered: stageEntered(since, entered), OpenedAt: created, Items: []Item{pr}}
+	if got := newWorkCard(plain, nil, created.Add(3*time.Hour)).Time; got != "PR open 3 h" {
+		t.Errorf("Work card time of a plain open pull request = %q, want its open age", got)
+	}
+	if line := flowCardLine(plain, created.Add(3*time.Hour), false); !strings.Contains(line, " · open 3 h") {
+		t.Errorf("flow text line of a plain open pull request = %q, want its open age", line)
+	}
 }

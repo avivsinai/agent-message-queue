@@ -100,10 +100,11 @@ const shippedShown = 12
 // finished work with no recorded close time inside the window and no open
 // pull request. The time is the deciding fact's since; zero means unknown.
 //
-// entered says that the time is when the card entered the stage: a pull
-// request's own time, a close, a review request, or the tracker's recorded
-// start. Every other tracker time is the item's last edit, which orders the
-// stage and is not a time in it.
+// entered says that the time is when the card entered the stage: a close, a
+// review request, or the tracker's recorded start. Every other tracker time
+// is the item's last edit, and a pull request's time is at best its
+// creation, which can be long before it left draft or was sent for review.
+// Those times order the stage and are not a time in it.
 //
 // A card that waits for the owner stays where the owner sees it: started
 // work stays In progress, and work that is not started stands in Ready. It
@@ -136,9 +137,9 @@ func flowStage(fact Item, linked []Item, shippedAfter time.Time) (stage Stage, s
 	started := evidenceAt(fact, "started_at")
 	switch {
 	case pull != nil && !isDraft(*pull):
-		return StageInReview, pull.Reason.Since, true, true
+		return StageInReview, pull.Reason.Since, false, true
 	case pull != nil:
-		return StageInProgress, pull.Reason.Since, true, true
+		return StageInProgress, pull.Reason.Since, false, true
 	case !shipped.IsZero():
 		return StageShipped, shipped, true, true
 	case messageReview != nil:

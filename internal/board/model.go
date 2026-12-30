@@ -328,7 +328,8 @@ type Card struct {
 	// Stage, StageSince, StageEntered, Flags and CI are the card's Flow
 	// facts; see flow.go. StageSince orders the stage: it is the deciding
 	// fact's since, which for a task that is not started and not closed is
-	// its last edit. StageEntered is when the card entered the stage, and is
+	// its last edit, and for a pull request its creation when the source
+	// has no later fact. StageEntered is when the card entered the stage, and is
 	// zero when no source records that time; only it is a time in the stage.
 	Stage        Stage     `json:"stage,omitempty"`
 	StageSince   time.Time `json:"stage_since,omitzero"`
