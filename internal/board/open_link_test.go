@@ -1,0 +1,310 @@
+package board
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
+)
+
+const (
+	openLinkProxy = "https://board.example.test"
+	openLinkHost  = "board.example.test"
+)
+
+type openLinkFixture struct {
+	*signoffFixture
+	openKey  passkey.Key
+	keyReads atomic.Int32
+}
+
+type openLinkIssued struct {
+	ID            string   `json:"id"`
+	Nonce         string   `json:"nonce"`
+	IssuedAt      string   `json:"issued_at"`
+	Challenge     string   `json:"challenge"`
+	RPID          string   `json:"rp_id"`
+	CredentialIDs []string `json:"credential_ids"`
+}
+
+type openLinkAnswer struct {
+	ID, Nonce, IssuedAt, Challenge                     string
+	CredentialID, ClientData, Authenticator, Signature string
+}
+
+func newOpenLinkFixture(t *testing.T) *openLinkFixture {
+	t.Helper()
+	f := &openLinkFixture{signoffFixture: newSignoffFixture(t)}
+	f.openKey = f.key
+	f.openKey.CredentialID, f.openKey.RPID = "credential-open", openLinkHost
+	f.live.ProxyOrigin = openLinkProxy
+	f.live.OpenLinkKey = []byte("0123456789abcdef0123456789abcdef")
+	keys := signoffKeysOf(&f.key, &f.openKey)
+	f.live.SetSignoffKeys(func(host string) ([]passkey.Registered, error) {
+		f.keyReads.Add(1)
+		return keys(host)
+	})
+	return f
+}
+
+func (f *openLinkFixture) request(method, path, origin string, body []byte) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, openLinkProxy+path, bytes.NewReader(body))
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	response := httptest.NewRecorder()
+	f.live.Handler("read-token", "localhost:1234").ServeHTTP(response, req)
+	return response
+}
+
+func openLinkAnswerBody(wire openLinkAnswer) []byte {
+	fields := map[string]string{
+		"id": wire.ID, "nonce": wire.Nonce, "issued_at": wire.IssuedAt, "challenge": wire.Challenge,
+		"credential_id": wire.CredentialID, "client_data_json": wire.ClientData,
+		"authenticator_data": wire.Authenticator, "signature": wire.Signature,
+	}
+	raw, _ := json.Marshal(fields)
+	return raw
+}
+
+func (f *openLinkFixture) issue(t *testing.T) openLinkIssued {
+	t.Helper()
+	response := f.request(http.MethodPost, "/open-link/challenge", openLinkProxy, []byte(`{"id":""}`))
+	if response.Code != http.StatusOK {
+		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
+	}
+	var issued openLinkIssued
+	if err := json.Unmarshal(response.Body.Bytes(), &issued); err != nil {
+		t.Fatal(err)
+	}
+	return issued
+}
+
+func (f *openLinkFixture) answerBody(t *testing.T, issued openLinkIssued) []byte {
+	t.Helper()
+	challenge, err := base64.RawURLEncoding.DecodeString(issued.Challenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientData, authData, signature := signoffAssertion(f.private, challenge, openLinkProxy, openLinkHost, 0x05)
+	return openLinkAnswerBody(openLinkAnswer{Nonce: issued.Nonce, IssuedAt: issued.IssuedAt, Challenge: issued.Challenge,
+		CredentialID: f.openKey.CredentialID, ClientData: clientData, Authenticator: authData, Signature: signature})
+}
+
+func (f *openLinkFixture) answer(t *testing.T, issued openLinkIssued) *httptest.ResponseRecorder {
+	t.Helper()
+	return f.request(http.MethodPost, "/open-link/answer", openLinkProxy, f.answerBody(t, issued))
+}
+
+func TestOpenLinkPageIsStaticAndTokenless(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	first := f.request(http.MethodGet, "/open/", "", nil)
+	second := f.request(http.MethodGet, "/open/", "", nil)
+	if first.Code != http.StatusOK || first.Body.String() != second.Body.String() {
+		t.Fatalf("open page HTTP %d and %d", first.Code, second.Code)
+	}
+	body := first.Body.String()
+	for _, secret := range []string{"read-token", "private board page", "credential-open"} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("open page contains %q", secret)
+		}
+	}
+	for _, want := range []string{"default-src 'none'", "script-src 'sha256-", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'"} {
+		if !strings.Contains(first.Header().Get("Content-Security-Policy"), want) {
+			t.Errorf("CSP lacks %q: %q", want, first.Header().Get("Content-Security-Policy"))
+		}
+	}
+	for _, path := range []string{"/open", "/open/request-id", "/open//", "/open/../open/"} {
+		if response := f.request(http.MethodGet, path, "", nil); response.Code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", path, response.Code)
+		}
+	}
+	local := httptest.NewRequest(http.MethodGet, "http://localhost:1234/open/", nil)
+	response := httptest.NewRecorder()
+	f.live.Handler("read-token", "localhost:1234").ServeHTTP(response, local)
+	if response.Code != http.StatusNotFound {
+		t.Errorf("localhost open page = %d, want 404", response.Code)
+	}
+	withoutProxy := &Live{}
+	response = httptest.NewRecorder()
+	withoutProxy.Handler("read-token", openLinkHost).ServeHTTP(response, httptest.NewRequest(http.MethodGet, openLinkProxy+"/open/", nil))
+	if response.Code != http.StatusNotFound || f.keyReads.Load() != 0 {
+		t.Errorf("no-proxy page = %d, key reads = %d", response.Code, f.keyReads.Load())
+	}
+}
+
+func TestOpenLinkChallengeAndAnswer(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	issued := f.issue(t)
+	if f.keyReads.Load() != 0 || issued.CredentialIDs == nil || len(issued.CredentialIDs) != 0 || issued.RPID != openLinkHost {
+		t.Fatalf("challenge key reads=%d allowed=%v rp=%q", f.keyReads.Load(), issued.CredentialIDs, issued.RPID)
+	}
+	nonce, err := base64.RawURLEncoding.DecodeString(issued.Nonce)
+	if err != nil || len(nonce) != 32 {
+		t.Fatalf("nonce length=%d err=%v", len(nonce), err)
+	}
+	challenge, err := base64.RawURLEncoding.DecodeString(issued.Challenge)
+	if err != nil || len(challenge) != 32 {
+		t.Fatalf("challenge length=%d err=%v", len(challenge), err)
+	}
+	response := f.answer(t, issued)
+	if response.Code != http.StatusOK || response.Body.String() != "{\"target\":\"/read-token/#inbox\"}\n" || f.keyReads.Load() != 1 {
+		t.Fatalf("answer HTTP %d body=%q key reads=%d", response.Code, response.Body.String(), f.keyReads.Load())
+	}
+	if replay := f.answer(t, issued); replay.Code == http.StatusOK || strings.Contains(replay.Body.String(), "read-token") || f.keyReads.Load() != 1 {
+		t.Fatalf("replay HTTP %d body=%q key reads=%d", replay.Code, replay.Body.String(), f.keyReads.Load())
+	}
+}
+
+func TestOpenLinkRequestChecksPrecedeKeyReads(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	issued := f.issue(t)
+	body := f.answerBody(t, issued)
+	for _, tc := range []struct {
+		name, path, origin string
+		duplicateOrigin    bool
+	}{
+		{name: "missing origin", path: "/open-link/answer"},
+		{name: "wrong origin", path: "/open-link/answer", origin: "https://attacker.example.test"},
+		{name: "duplicate origin", path: "/open-link/answer", origin: openLinkProxy, duplicateOrigin: true},
+		{name: "query", path: "/open-link/answer?x=1", origin: openLinkProxy},
+		{name: "force query", path: "/open-link/answer?", origin: openLinkProxy},
+		{name: "cleaned path", path: "/open-link/../open-link/answer", origin: openLinkProxy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, openLinkProxy+tc.path, bytes.NewReader(body))
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.duplicateOrigin {
+				req.Header["Origin"] = []string{openLinkProxy, openLinkProxy}
+			}
+			response := httptest.NewRecorder()
+			f.live.Handler("read-token", "localhost:1234").ServeHTTP(response, req)
+			if response.Code == http.StatusOK || strings.Contains(response.Body.String(), "read-token") {
+				t.Fatalf("HTTP %d body=%q", response.Code, response.Body.String())
+			}
+		})
+	}
+	if f.keyReads.Load() != 0 {
+		t.Fatalf("refused requests read keys %d times", f.keyReads.Load())
+	}
+	if response := f.answer(t, issued); response.Code != http.StatusOK {
+		t.Fatalf("valid answer after refusals = %d", response.Code)
+	}
+}
+
+func TestOpenLinkChallengeBindingAndExpiry(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	issued := f.issue(t)
+	changed := f.answerBody(t, issued)
+	var fields map[string]string
+	if err := json.Unmarshal(changed, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["id"] = "request-id"
+	changed, _ = json.Marshal(fields)
+	if response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, changed); response.Code == http.StatusOK {
+		t.Fatal("changed id succeeded")
+	}
+	f.now = f.now.Add(signoffLifetime)
+	if response := f.answer(t, issued); response.Code == http.StatusOK {
+		t.Fatal("expired challenge succeeded")
+	}
+	if f.keyReads.Load() != 0 {
+		t.Fatalf("invalid challenges read keys %d times", f.keyReads.Load())
+	}
+}
+
+func TestOpenLinkOversizedBodiesDoNotReadKeys(t *testing.T) {
+	for _, path := range []string{"/open-link/challenge", "/open-link/answer"} {
+		t.Run(path, func(t *testing.T) {
+			f := newOpenLinkFixture(t)
+			body := bytes.Repeat([]byte(" "), answerRequestMaxBytes+1)
+			response := f.request(http.MethodPost, path, openLinkProxy, body)
+			if response.Code == http.StatusOK || f.keyReads.Load() != 0 {
+				t.Fatalf("HTTP %d key reads=%d", response.Code, f.keyReads.Load())
+			}
+		})
+	}
+}
+
+// Issue #3174: nonce verification and consumption are one atomic operation.
+func TestOpenLinkConcurrentReplay(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	body := f.answerBody(t, f.issue(t))
+	start := make(chan struct{})
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	var ready sync.WaitGroup
+	ready.Add(2)
+	for range 2 {
+		go func() {
+			ready.Done()
+			<-start
+			responses <- f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body)
+		}()
+	}
+	ready.Wait()
+	close(start)
+	succeeded := 0
+	for range 2 {
+		if response := <-responses; response.Code == http.StatusOK {
+			succeeded++
+		}
+	}
+	if succeeded != 1 || f.keyReads.Load() > 1 {
+		t.Fatalf("successes=%d key reads=%d", succeeded, f.keyReads.Load())
+	}
+}
+
+func TestOpenLinkChallengeUsesLengthPrefixedHMAC(t *testing.T) {
+	key := []byte("key")
+	nonce := []byte("ab")
+	issued := time.Date(2026, 12, 30, 12, 0, 0, 123, time.UTC)
+	got := openLinkChallenge(key, nonce, issued, "https://c", "d", "ef")
+	hash := hmac.New(sha256.New, key)
+	_, _ = hash.Write([]byte("amq-board/open-link-v1\x00"))
+	fields := [][]byte{nonce, []byte(issued.Format(time.RFC3339Nano)), []byte("https://c"), []byte("d"), []byte("ef")}
+	for _, field := range fields {
+		if err := binary.Write(hash, binary.BigEndian, uint32(len(field))); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = hash.Write(field)
+	}
+	if !hmac.Equal(got, hash.Sum(nil)) {
+		t.Fatalf("challenge=%x want=%x", got, hash.Sum(nil))
+	}
+}
+
+func TestOpenLinkAndAnswerChallengesStaySeparate(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	for range 100 {
+		f.issue(t)
+	}
+	issued := f.issue(t)
+	signoff := f.signoffFixture.issue(t, "go")
+	if response := f.signoffFixture.answer(signoff, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK {
+		t.Fatalf("signed answer after open challenges = %d", response.Code)
+	}
+	openBody := f.answerBody(t, issued)
+	var fields map[string]string
+	if err := json.Unmarshal(openBody, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["nonce"], fields["challenge"] = signoff.Nonce, signoff.Challenge
+	crossed, _ := json.Marshal(fields)
+	if response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, crossed); response.Code == http.StatusOK {
+		t.Fatal("answer challenge opened the board")
+	}
+}

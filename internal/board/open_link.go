@@ -1,0 +1,173 @@
+package board
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
+)
+
+const openLinkScript = `const dec=s=>Uint8Array.from(atob(s.replaceAll("-","+").replaceAll("_","/")),c=>c.charCodeAt(0));
+const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
+const post=async(p,x)=>{const r=await fetch(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(x)});if(!r.ok)throw Error();return r.json()};
+document.querySelector("#add").textContent="amq-board passkey add --address "+location.origin;
+document.querySelector("button").onclick=async()=>{const b=document.querySelector("button");b.disabled=true;try{const c=await post("/open-link/challenge",{id:""});const a=await navigator.credentials.get({publicKey:{challenge:dec(c.challenge),rpId:c.rp_id,allowCredentials:[],userVerification:"required"}});const r=a.response;const out=await post("/open-link/answer",{id:"",nonce:c.nonce,issued_at:c.issued_at,challenge:c.challenge,credential_id:a.id,client_data_json:enc(r.clientDataJSON),authenticator_data:enc(r.authenticatorData),signature:enc(r.signature)});if(!/^\/[A-Za-z0-9_-]+\/#[A-Za-z0-9/_-]*$/.test(out.target))throw Error();location.replace(out.target)}catch(e){document.querySelector("#error").textContent="Sign-in did not work. Try again."}finally{b.disabled=false}};
+if(!window.PublicKeyCredential)document.querySelector("#error").textContent="Open this link in Safari or Chrome.";`
+
+const openLinkPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>AMQ Board sign in</title></head><body><main><h1>Sign in to AMQ Board</h1><button type="button">Sign in</button><p id="error" role="alert"></p><p>If this phone has no passkey for this address, add one with <code id="add"></code>.</p></main><script>` + openLinkScript + `</script></body></html>`
+
+type openLinkWire struct {
+	ID            string `json:"id"`
+	Nonce         string `json:"nonce"`
+	IssuedAt      string `json:"issued_at"`
+	Challenge     string `json:"challenge"`
+	CredentialID  string `json:"credential_id"`
+	ClientData    string `json:"client_data_json"`
+	Authenticator string `json:"authenticator_data"`
+	Signature     string `json:"signature"`
+}
+
+func (l *Live) handleOpenLink(w http.ResponseWriter, r *http.Request, token string) bool {
+	switch r.URL.EscapedPath() {
+	case "/open/":
+		if r.Method != http.MethodGet || r.URL.RawQuery != "" || r.URL.ForceQuery {
+			http.NotFound(w, r)
+			return true
+		}
+		sum := sha256.Sum256([]byte(openLinkScript))
+		w.Header().Set("Content-Security-Policy", fmt.Sprintf("default-src 'none'; script-src 'sha256-%s'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'", base64.StdEncoding.EncodeToString(sum[:])))
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(openLinkPage))
+	case "/open-link/challenge":
+		l.handleOpenChallenge(w, r)
+	case "/open-link/answer":
+		l.handleOpenAnswer(w, r, token)
+	default:
+		return false
+	}
+	return true
+}
+
+func (l *Live) openLinkAuthorized(w http.ResponseWriter, r *http.Request, path string) bool {
+	if r.Method != http.MethodPost || r.URL.EscapedPath() != path || r.URL.RawQuery != "" || r.URL.ForceQuery || !l.proxied(r.Host) || len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != l.ProxyOrigin {
+		writeSignoffError(w, http.StatusForbidden, "open-link authority invalid")
+		return false
+	}
+	return true
+}
+
+func decodeOpenLink(w http.ResponseWriter, r *http.Request, wire *openLinkWire) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, answerRequestMaxBytes))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(wire) == nil && decoder.Decode(&struct{}{}) == io.EOF
+}
+
+func openLinkChallenge(key, nonce []byte, issuedAt time.Time, origin, rootID, requestID string) []byte {
+	hash := hmac.New(sha256.New, key)
+	_, _ = hash.Write([]byte("amq-board/open-link-v1\x00"))
+	for _, field := range [][]byte{nonce, []byte(issuedAt.Format(time.RFC3339Nano)), []byte(origin), []byte(rootID), []byte(requestID)} {
+		_ = binary.Write(hash, binary.BigEndian, uint32(len(field)))
+		_, _ = hash.Write(field)
+	}
+	return hash.Sum(nil)
+}
+
+func (l *Live) handleOpenChallenge(w http.ResponseWriter, r *http.Request) {
+	if !l.openLinkAuthorized(w, r, "/open-link/challenge") {
+		return
+	}
+	var wire openLinkWire
+	if !decodeOpenLink(w, r, &wire) || wire.ID != "" || len(l.OpenLinkKey) == 0 {
+		writeSignoffError(w, http.StatusBadRequest, "invalid open-link challenge")
+		return
+	}
+	nonce := make([]byte, 32)
+	if _, err := rand.Read(nonce); err != nil {
+		writeSignoffError(w, http.StatusInternalServerError, "could not create a challenge")
+		return
+	}
+	now := l.Now().UTC()
+	challenge := openLinkChallenge(l.OpenLinkKey, nonce, now, l.ProxyOrigin, l.RootID, wire.ID)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"nonce": base64.RawURLEncoding.EncodeToString(nonce), "issued_at": now.Format(time.RFC3339Nano), "challenge": base64.RawURLEncoding.EncodeToString(challenge), "rp_id": signoffHost(l.ProxyOrigin), "credential_ids": []string{}})
+}
+
+func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token string) {
+	if !l.openLinkAuthorized(w, r, "/open-link/answer") {
+		return
+	}
+	failed := true
+	defer func() {
+		if failed {
+			l.noteOpenLinkFailure()
+		}
+	}()
+	var wire openLinkWire
+	if !decodeOpenLink(w, r, &wire) || wire.ID != "" || len(l.OpenLinkKey) == 0 {
+		writeSignoffError(w, http.StatusBadRequest, "invalid open-link answer")
+		return
+	}
+	issued, timeErr := time.Parse(time.RFC3339Nano, wire.IssuedAt)
+	nonce, nonceErr := base64.RawURLEncoding.DecodeString(wire.Nonce)
+	challenge, challengeErr := base64.RawURLEncoding.DecodeString(wire.Challenge)
+	now := l.Now()
+	expected := openLinkChallenge(l.OpenLinkKey, nonce, issued, l.ProxyOrigin, l.RootID, wire.ID)
+	if timeErr != nil || nonceErr != nil || challengeErr != nil || len(nonce) != 32 || len(challenge) != 32 || subtle.ConstantTimeCompare(challenge, expected) != 1 || now.Before(issued) || !now.Before(issued.Add(signoffLifetime)) {
+		writeSignoffError(w, http.StatusForbidden, "open-link challenge invalid or expired")
+		return
+	}
+	l.openLinkMu.Lock()
+	for used, expires := range l.openLinkUsed {
+		if !now.Before(expires) {
+			delete(l.openLinkUsed, used)
+		}
+	}
+	if _, used := l.openLinkUsed[wire.Nonce]; used {
+		l.openLinkMu.Unlock()
+		writeSignoffError(w, http.StatusForbidden, "open-link challenge already used")
+		return
+	}
+	key, refused := l.signoffKey(l.ProxyOrigin, wire.CredentialID)
+	if refused == "" {
+		refused = "open-link signature invalid"
+		if passkey.VerifyAssertion(key.Key(), challenge, func(origin string) bool { return origin == l.ProxyOrigin }, wire.Authenticator, wire.ClientData, wire.Signature) == nil {
+			refused = ""
+		}
+	}
+	if refused == "" {
+		if l.openLinkUsed == nil {
+			l.openLinkUsed = map[string]time.Time{}
+		}
+		l.openLinkUsed[wire.Nonce] = issued.Add(signoffLifetime)
+	}
+	l.openLinkMu.Unlock()
+	if refused != "" {
+		writeSignoffError(w, http.StatusForbidden, refused)
+		return
+	}
+	failed = false
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"target": "/" + token + "/#inbox"})
+}
+
+func (l *Live) noteOpenLinkFailure() {
+	l.openLinkMu.Lock()
+	defer l.openLinkMu.Unlock()
+	l.openLinkFailures++
+	if l.Now().Sub(l.openLinkFailureLog) < time.Minute {
+		return
+	}
+	if l.Logf != nil {
+		l.Logf("open-link sign-in failures: %d", l.openLinkFailures)
+	}
+	l.openLinkFailures, l.openLinkFailureLog = 0, l.Now()
+}

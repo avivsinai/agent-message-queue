@@ -70,6 +70,10 @@ type Live struct {
 	ProxyOrigin  string
 	AnswerNotice string
 	Submit       SubmitAnswer
+
+	// OpenLinkKey authenticates stateless passkey sign-in challenges. It is
+	// random at each cold start and is never carried over by self-refresh.
+	OpenLinkKey []byte
 	// Gate handles only strict tool-approval decisions through the server's
 	// authenticated action-gate root and fleet-membership records.
 	Gate SubmitGateDecision
@@ -119,6 +123,12 @@ type Live struct {
 	key          buildKey
 	haveKey      bool
 	onRequest    bool
+
+	// Open-link replay checks, key reads and signatures share one lock.
+	openLinkMu         sync.Mutex
+	openLinkUsed       map[string]time.Time
+	openLinkFailures   int
+	openLinkFailureLog time.Time
 
 	// Touched only by the one running refresh.
 	started              bool
@@ -511,6 +521,9 @@ func (l *Live) Handler(token, host string) http.Handler {
 			return
 		}
 		if proxied && l.PasskeyCeremony != nil && l.PasskeyCeremony(w, r) {
+			return
+		}
+		if proxied && l.handleOpenLink(w, r, token) {
 			return
 		}
 		if r.URL.Path == "/" && r.Method == http.MethodGet {
