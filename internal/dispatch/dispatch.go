@@ -2,6 +2,7 @@
 package dispatch
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -36,24 +37,41 @@ type Message struct {
 }
 
 type Result struct {
-	Landing      *LandingResult `json:"landing,omitempty"`
-	Item         string         `json:"task_ref"`
-	Thread       string         `json:"thread"`
-	Tracker      string         `json:"tracker"`
-	Opener       string         `json:"opener_id,omitempty"`
-	Settlement   string         `json:"settle_id,omitempty"`
-	Notice       string         `json:"notice_id,omitempty"`
-	BusClosed    bool           `json:"bus_closed"`
-	BusCommitted bool           `json:"bus_committed"`
-	FailedLeg    string         `json:"failed_leg,omitempty"`
-	Error        string         `json:"error,omitempty"`
-	TrackerError string         `json:"tracker_error,omitempty"`
-	Assignee     string         `json:"assignee,omitempty"`
+	Landing          *LandingResult `json:"landing,omitempty"`
+	Item             string         `json:"task_ref"`
+	Thread           string         `json:"thread"`
+	Tracker          string         `json:"tracker"`
+	Opener           string         `json:"opener_id,omitempty"`
+	Settlement       string         `json:"settle_id,omitempty"`
+	Notice           string         `json:"notice_id,omitempty"`
+	BusClosed        bool           `json:"bus_closed"`
+	BusCommitted     bool           `json:"bus_committed"`
+	FailedLeg        string         `json:"failed_leg,omitempty"`
+	Error            string         `json:"error,omitempty"`
+	TrackerError     string         `json:"tracker_error,omitempty"`
+	Assignee         string         `json:"assignee,omitempty"`
+	Priority         *int           `json:"priority,omitempty"`
+	EstimatedMinutes *int           `json:"estimated_minutes,omitempty"`
+}
+
+// MarshalJSON keeps non-Beads envelopes unchanged while emitting an explicit
+// null estimate for a Beads assignment whose card has no estimate.
+func (r Result) MarshalJSON() ([]byte, error) {
+	type resultJSON Result
+	if r.Priority == nil || r.EstimatedMinutes != nil {
+		return json.Marshal(resultJSON(r))
+	}
+	return json.Marshal(struct {
+		resultJSON
+		EstimatedMinutes *int `json:"estimated_minutes"`
+	}{resultJSON: resultJSON(r)})
 }
 
 type Card struct {
 	ID, Title, Description string
 	Status, Assignee       string
+	Priority               int      `json:"priority"`
+	EstimatedMinutes       *int     `json:"estimated_minutes,omitempty"`
 	Labels                 []string `json:"labels,omitempty"`
 	ExternalRef            string   `json:"external_ref"`
 	IssueType              string   `json:"issue_type"`
@@ -210,6 +228,10 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 			o.card, err = svc.Tracker.Resolve(r.Item)
 			if err != nil {
 				return err
+			}
+			if o.card != nil && (r.Action == "assign" || r.Action == "next") {
+				o.Result.Priority = &o.card.Priority
+				o.Result.EstimatedMinutes = o.card.EstimatedMinutes
 			}
 			if o.card != nil {
 				result.Tracker = "beads"

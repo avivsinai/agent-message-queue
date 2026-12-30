@@ -22,7 +22,7 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 		raw, err := run([]string{"git", "remote", "get-url", "origin"})
 		return string(raw), err
 	}
-	return dispatchWithOrigin(args, run, readOrigin, syncPR)
+	return dispatchWithOrigin(args, run, run, readOrigin, syncPR)
 }
 
 var (

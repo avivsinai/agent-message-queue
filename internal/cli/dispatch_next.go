@@ -9,10 +9,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 )
 
-func dispatchNext(args []string, run func([]string) ([]byte, error)) error {
+func dispatchNext(args []string, run, medianRun func([]string) ([]byte, error)) error {
 	fs := flag.NewFlagSet("dispatch next", flag.ContinueOnError)
 	common := addCommonFlags(fs)
-	help := usageWithFlags(fs, "amq dispatch next [--me <seat>] [--json]", "Claim a ready, unassigned Beads item labeled fleet. The project .amqrc must name dispatch.lead.", "Items are ordered by priority, then oldest. Exit 3 means no claimable item. Epics are not offered.",
+	help := usageWithFlags(fs, "amq dispatch next [--me <seat>] [--json]", "Claim a ready, unassigned Beads item labeled fleet. The project .amqrc must name dispatch.lead.", "Items are ordered by priority, then oldest. Exit 3 means no claimable item. Epics are not offered. JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds.",
 		"An assigned Beads item in progress blocks a claim unless it is an epic or has an open blocker.",
 		"Other open todos and review requests in the default thread open window block a new claim.")
 	if done, err := parseFlags(fs, args, help); done || err != nil {
@@ -57,7 +57,13 @@ func dispatchNext(args []string, run func([]string) ([]byte, error)) error {
 			}
 			res, err := dispatch.Next(r, auth.deliveryFS, beads, send)
 			if common.JSON {
-				return errors.Join(err, writeJSON(os.Stdout, res))
+				if err != nil {
+					return errors.Join(err, writeJSON(os.Stdout, res))
+				}
+				if err := writeJSON(os.Stdout, res); err != nil {
+					return err
+				}
+				return writeDispatchSizeWarning("next", medianRun, res)
 			}
 			if err != nil && res.Item != "" {
 				return fmt.Errorf("%s: %w", sanitizeForTTY(res.Item), err)
@@ -65,7 +71,10 @@ func dispatchNext(args []string, run func([]string) ([]byte, error)) error {
 			if err != nil {
 				return err
 			}
-			return writeStdout("%s: assigned to %s (request %s); notified %s.\nEnd the PR body with: Bead: %s\n", sanitizeForTTY(res.Item), actor, res.Opener, lead, sanitizeForTTY(res.Item))
+			if err := writeStdout("%s: assigned to %s (request %s); notified %s.\nEnd the PR body with: Bead: %s\n", sanitizeForTTY(res.Item), actor, res.Opener, lead, sanitizeForTTY(res.Item)); err != nil {
+				return err
+			}
+			return writeDispatchSizeWarning("next", medianRun, res)
 		})
 	})
 }
