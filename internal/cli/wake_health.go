@@ -12,10 +12,6 @@ type wakeHealthRequest struct {
 	reply chan wakeHealthDecision
 }
 
-func linuxWakeHealthDecision() wakeHealthDecision {
-	return wakeHealthDecision{Status: wakeHealthUnknown, Detail: "wake health protocol is unsupported on Linux", InputReadFact: "unavailable"}
-}
-
 const (
 	wakeHealthSchema       = 1
 	wakeHealthHealthy      = "healthy"

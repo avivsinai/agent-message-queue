@@ -841,6 +841,7 @@ func TestGuardOffFullDoorbellReadFact(t *testing.T) {
 	}
 }
 
+// Review finding: health sampling must not add another drain wait or sleep.
 func TestInputReadFactPendingNeedsNoSleep(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	lastRead := h.now.Add(-time.Second)
@@ -879,6 +880,7 @@ func newReadFactDeliveryHarness(t *testing.T) (*wakeHoldHarness, *time.Time) {
 	return h, &lastRead
 }
 
+// Review finding: a bare-Enter reminder also needs a read after its own write.
 func TestGuardOffReminderReadFact(t *testing.T) {
 	h, lastRead := newReadFactDeliveryHarness(t)
 	h.cfg.beginInputAttempt()
@@ -901,6 +903,7 @@ func TestGuardOffReminderReadFact(t *testing.T) {
 	}
 }
 
+// Review finding: an incomplete delivery cannot report a clean editor.
 func TestInputReadFactPendingDelivery(t *testing.T) {
 	h, _ := newReadFactDeliveryHarness(t)
 	stubRawInputDrained(t, func(time.Duration, time.Duration) (time.Duration, bool, error) {
@@ -916,6 +919,7 @@ func TestInputReadFactPendingDelivery(t *testing.T) {
 	}
 }
 
+// Review finding: an unsampled stale rescue cannot report a clean editor.
 func TestInputReadFactStaleRescue(t *testing.T) {
 	h, _ := newReadFactDeliveryHarness(t)
 	write := h.cfg.terminalWrite
@@ -942,7 +946,29 @@ func TestInputReadFactStaleRescue(t *testing.T) {
 	}
 }
 
+// Review finding: read reporting must not change the input guard's decisions.
 func TestGuardDecisionsDoNotUseReadFact(t *testing.T) {
+	// A held first Enter still samples on the base tick when no new read fact
+	// has been recorded yet.
+	armed := newWakeHoldHarness(t, wakeHoldPolicy{})
+	armed.cfg.settings.inputGuard = true
+	armed.cfg.settings.deferWhileInput = true
+	armed.cfg.settings.inputMaxHold = time.Minute
+	armedSamples := 0
+	armed.cfg.inputGuard = &wakeInputGuard{
+		lastOwnRead: armed.now.Add(-time.Second),
+		sample: func() (ttyInputState, error) {
+			armedSamples++
+			return ttyInputState{}, nil
+		},
+		submitTime:   func() time.Time { return time.Time{} },
+		installation: func() string { return properInputGuard("claude") },
+	}
+	armed.cfg.observeArmedInput()
+	if armedSamples != 1 {
+		t.Fatalf("held first Enter tick samples=%d, want 1", armedSamples)
+	}
+
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	lastRead := h.now.Add(-time.Second)
 	h.cfg.inputGuard = &wakeInputGuard{
@@ -962,13 +988,6 @@ func TestGuardDecisionsDoNotUseReadFact(t *testing.T) {
 	}
 	if wait, held := h.cfg.reminderHold(h.now); held || wait != 0 {
 		t.Fatalf("reminderHold=(%s,%v), want base (0,false)", wait, held)
-	}
-}
-
-func TestLinuxWakeHealthDecisionIncludesUnavailableFact(t *testing.T) {
-	decision := linuxWakeHealthDecision()
-	if decision.Status != wakeHealthUnknown || decision.InputReadFact != "unavailable" {
-		t.Fatalf("Linux health=%+v", decision)
 	}
 }
 

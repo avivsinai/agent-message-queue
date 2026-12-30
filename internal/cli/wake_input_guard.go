@@ -167,7 +167,7 @@ func (cfg *wakeConfig) observeArmedInput() {
 	}
 	// The read fact is kept for every managed macOS terminal, also when the
 	// doorbell's waiting policy is off. A submit only arms that policy.
-	if !cfg.inputGuard.factOwnRead.IsZero() || cfg.guardedInputEnabled() && cfg.hasCurrentSubmit() {
+	if !cfg.inputGuard.factOwnRead.IsZero() || cfg.guardedInputEnabled() && (cfg.hasCurrentSubmit() || !cfg.inputGuard.lastOwnRead.IsZero()) {
 		_, _ = cfg.inputGuard.sample()
 	}
 }
