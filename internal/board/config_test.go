@@ -233,6 +233,36 @@ func TestLoadConfigMapsRetiredPages(t *testing.T) {
 	}
 }
 
+// Review finding on #3193: a landing view that names Work in one file and a
+// pages list without Work in the other gave a warning, which refuses every
+// owner action, and dropped the pages list.
+func TestLoadConfigIgnoresWorkLandingAcrossFiles(t *testing.T) {
+	const pages, landing = `{"pages":["inbox","team"]}`, `{"landing_view":"projects"}`
+	for _, test := range []struct{ name, user, project string }{
+		{"landing in the user file", landing, pages},
+		{"landing in the project file", pages, landing},
+		{"landing in both files", landing, `{"pages":["inbox","team"],"landing_view":"flow"}`},
+		{"user file with Work listed", `{"pages":["inbox","flow"],"landing_view":"flow"}`, pages},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			user, project := filepath.Join(dir, "user.json"), filepath.Join(dir, "project.json")
+			for path, body := range map[string]string{user: test.user, project: test.project} {
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, warnings := LoadConfig(user, project)
+			if len(warnings) != 0 || len(cfg.Deprecations) != 1 {
+				t.Fatalf("warnings = %q, notices = %q; want one notice only", warnings, cfg.Deprecations)
+			}
+			if got := strings.Join(cfg.Board.Pages, ","); got != "inbox,team" || cfg.Board.LandingView != "" {
+				t.Fatalf("pages = %s, landing = %q", got, cfg.Board.LandingView)
+			}
+		})
+	}
+}
+
 // A pages entry with no HTML page, such as next, is dropped with one warning
 // that names the entries as the user wrote them; the rest of the selection
 // still applies.

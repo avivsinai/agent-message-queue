@@ -452,8 +452,19 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 	if raw.Pages != nil && raw.LandingView != nil {
 		landingFitsPages = validateLandingView(*raw.Pages, *raw.LandingView) == nil
 	}
+	ignoreWorkLanding := func() {
+		notice := path + `: landing_view names the Work page, and pages does not list it; landing_view is ignored. Add "flow" to pages to show Work`
+		if !slices.Contains(cfg.Deprecations, notice) {
+			cfg.Deprecations = append(cfg.Deprecations, notice)
+		}
+	}
 	if raw.Pages != nil {
 		err := validatePages(*raw.Pages)
+		if err == nil && workLandingOutsidePages(*raw.Pages, cfg.Board.LandingView) {
+			// The other file named Work as its landing view.
+			ignoreWorkLanding()
+			cfg.Board.LandingView = ""
+		}
 		if err == nil && (raw.LandingView == nil || !landingFitsPages) && cfg.Board.LandingView != "" && !slices.Contains(*raw.Pages, cfg.Board.LandingView) {
 			err = fmt.Errorf("does not include landing_view %q", cfg.Board.LandingView)
 		}
@@ -467,7 +478,7 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 		}
 	}
 	if raw.LandingView != nil && workLandingOutsidePages(cfg.Board.Pages, *raw.LandingView) {
-		cfg.Deprecations = append(cfg.Deprecations, path+`: landing_view names the Work page, and pages does not list it; landing_view is ignored. Add "flow" to pages to show Work`)
+		ignoreWorkLanding()
 		raw.LandingView = nil
 	}
 	if raw.LandingView != nil {
