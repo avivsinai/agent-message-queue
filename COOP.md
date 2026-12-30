@@ -453,6 +453,12 @@ When several PRs name the item, pass the merged PR number to finish. For example
 pass the repair PR number when both the original and its repair name the item.
 The requester or `user` can also finish with `--disposition done --reason "<reason>"`
 without looking up a PR.
+Both land and a successful merged-PR finish record delivery at the verified
+merge time for the assignee who built the item. They record review only when
+an AMQ GO for the exact merged head passes the land evidence check; finish
+still records delivery without one. Repeating either command completes missing
+events for that merge commit without duplicating them. A disposition records
+no delivery, and event-write failures do not fail completion.
 After an owner move, the original requester keeps finish authority for the
 moved assignment. When that requester finishes it, the owner receives a
 notice on the item thread. If the result says `bus_closed: false`, the

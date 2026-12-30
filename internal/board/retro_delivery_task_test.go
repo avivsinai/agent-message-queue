@@ -36,6 +36,8 @@ func TestRetroDeliveryRetainsDottedBeadsChildAndOmitsMalformedEvent(t *testing.T
 	lastReviewAt := time.Date(2026, 12, 17, 15, 53, 43, 193479000, time.UTC)
 	deliveredAt := time.Date(2026, 12, 17, 16, 15, 41, 364489000, time.UTC)
 	add(Message{ID: "dispatch", Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "session1", From: "amit2", To: []string{"amit14"}, Created: readyAt.Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task}})
+	add(Message{ID: "move", Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "session1", From: "amit2", To: []string{"builder"}, Created: readyAt.Add(30 * time.Minute).Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task, "predecessor": "dispatch"}})
+	add(Message{ID: "move-after-delivery", Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "session1", From: "amit2", To: []string{"next-builder"}, Created: deliveredAt.Add(time.Hour).Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task, "predecessor": "move"}})
 	state.Facts["bead"] = AliasFact{Fact: Item{Namespace: "models", Ref: Ref{Kind: RefBead, ID: task}, Evidence: []Evidence{{Field: "started_at", Value: startedAt.Format(time.RFC3339Nano), At: startedAt}}}}
 	for _, review := range []struct {
 		request, response     string
@@ -47,19 +49,19 @@ func TestRetroDeliveryRetainsDottedBeadsChildAndOmitsMalformedEvent(t *testing.T
 		add(Message{ID: review.request, Kind: format.KindReviewRequest, Thread: "p2p/agy__amit14", Session: "session1", From: "amit14", To: []string{"agy"}, Created: review.requestAt.Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task}})
 		add(Message{ID: review.response, Kind: format.KindReviewResponse, Thread: "p2p/agy__amit14", Session: "session1", From: "agy", To: []string{"amit14"}, Refs: []string{review.request}, Created: review.responseAt.Format(time.RFC3339Nano)})
 	}
-	add(Message{ID: deliveryID, Kind: "status", Thread: format.DispatchThreadID(task), Session: "session1", From: "amit14",
+	add(Message{ID: deliveryID, Kind: "status", Thread: format.DispatchThreadID(task), Session: "session1", From: "merge-lead",
 		Created: deliveredAt.Format(time.RFC3339Nano), Labels: []string{"done", "task:" + task},
 		Context: map[string]any{"event": "delivered", "sha": "babc32e06f225579d3298c8c0298d9bec9821621", "size": "M", "task": task}})
 	add(Message{ID: "malformed", Kind: "status", Session: "session1", From: "amit14", Created: deliveredAt.Add(time.Minute).Format(time.RFC3339Nano), Labels: []string{"task:bad task"},
 		Context: map[string]any{"event": "delivered", "sha": strings.Repeat("a", 40), "size": "S", "task": "bad task"}})
-	state.ModelObservations = []usage.ModelObservation{{Session: "session1", Handle: "amit14", At: startedAt.Add(time.Hour), Model: "kimi-k3.1-pro"}}
+	state.ModelObservations = []usage.ModelObservation{{Session: "session1", Handle: "builder", At: startedAt.Add(time.Hour), Model: "kimi-k3.1-pro"}}
 
 	report := state.deliveryHistory(since, until, until)
 	if !report.HistoryCovered || report.OmittedTasks != 1 || report.OmittedReasons["invalid_task_id"] != 1 || len(report.Rows) != 1 {
 		t.Fatalf("delivery coverage = %+v", report)
 	}
 	row := report.Rows[0]
-	if row.Task != task || row.DeliveryEventID != deliveryID || row.Seat != "amit14" || row.Size == nil || *row.Size != "M" {
+	if row.Task != task || row.DeliveryEventID != deliveryID || row.Seat != "builder" || row.Size == nil || *row.Size != "M" {
 		t.Fatalf("delivery identity = %+v", row)
 	}
 	assertRetroDeliveryTime(t, "ready", row.ReadyAt, readyAt)
@@ -87,6 +89,57 @@ func TestRetroDeliveryRetainsDottedBeadsChildAndOmitsMalformedEvent(t *testing.T
 	}
 }
 
+// PR #3191 review: a builder's legacy done reply has no dispatch assignment
+// or typed seat. Only a recorder's self-addressed event stays unknown.
+func TestRetroDeliveryLegacyAttributionWithoutTypedSeat(t *testing.T) {
+	const task = "agent-message-queue-legacy"
+	since := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	assignedAt := since.Add(30 * time.Minute).Format(time.RFC3339Nano)
+	tests := []struct {
+		name        string
+		assignments []Message
+		to          []string
+		seat        string
+		reason      string
+	}{
+		{name: "builder reply", to: []string{"lead"}, seat: "merge-lead", reason: "team_record_unavailable"},
+		{name: "self recorder event", to: []string{"merge-lead"}, reason: "seat_assignment_missing"},
+		{name: "ambiguous", to: []string{"lead"}, reason: "seat_assignment_ambiguous", assignments: []Message{
+			{ID: "assignment-a", Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "session1", From: "lead", To: []string{"builder-a"}, Created: assignedAt, Context: map[string]any{"task_ref": task}},
+			{ID: "assignment-b", Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "session1", From: "lead", To: []string{"builder-b"}, Created: assignedAt, Context: map[string]any{"task_ref": task, "predecessor": "assignment-a"}},
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			message := Message{ID: "delivery", Key: "models#delivery", Namespace: "models", Root: "/models",
+				Kind: "status", Thread: format.DispatchThreadID(task), Session: "session1", From: "merge-lead", To: test.to,
+				Created: since.Add(time.Hour).Format(time.RFC3339Nano), Labels: []string{"done", "task:" + task},
+				Context: map[string]any{"event": "delivered", "sha": strings.Repeat("a", 40), "task": task}}
+			state := Snapshot{BaseRoot: "/models", HistoryBaseline: since,
+				Input:    Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}},
+				Messages: map[string]Message{message.Key: message}, Facts: map[string]AliasFact{}}
+			for _, assignment := range test.assignments {
+				assignment.Namespace, assignment.Root = "models", "/models"
+				assignment.Key = "models#" + assignment.ID
+				state.Messages[assignment.Key] = assignment
+			}
+			report := state.deliveryHistory(since, since.Add(24*time.Hour), since.Add(24*time.Hour))
+			if len(report.Rows) != 1 {
+				t.Fatalf("legacy delivery rows = %+v", report.Rows)
+			}
+			row := report.Rows[0]
+			if row.Seat != test.seat || row.ModelReason != test.reason ||
+				(test.reason != "" && !strings.Contains(strings.Join(row.Reasons, ","), test.reason)) {
+				t.Fatalf("legacy delivery attribution = %+v", row)
+			}
+			history, err := state.ModelHistory(since, since.Add(24*time.Hour))
+			if err != nil || len(history.Tasks) != 1 || history.Tasks[0].Seat != test.seat || history.Tasks[0].ModelReason != test.reason {
+				t.Fatalf("model history attribution = %+v, %v", history.Tasks, err)
+			}
+		})
+	}
+}
+
 func retroDeliveryReleaseState(since, mergedAt time.Time, releasedAt time.Time) Snapshot {
 	deliveredAt := mergedAt.Add(time.Minute)
 	latestReleaseAt := mergedAt.Add(3 * 7 * 24 * time.Hour)
@@ -104,8 +157,8 @@ func retroDeliveryReleaseState(since, mergedAt time.Time, releasedAt time.Time) 
 			}}}},
 		}},
 	}
-	state.Messages["delivery"] = Message{Namespace: "models", Root: "/models", Key: "delivery", ID: "delivery", Kind: "status", Session: "session1", From: "worker", Created: deliveredAt.Format(time.RFC3339Nano), Labels: []string{"task:task-1"},
-		Context: map[string]any{"event": "delivered", "task": "task-1", "sha": sha, "size": "S", "pr": 7, "repository": "octo-org/demo", "merged_at": mergedAt.Format(time.RFC3339Nano)}}
+	state.Messages["delivery"] = Message{Namespace: "models", Root: "/models", Key: "delivery", ID: "delivery", Kind: "status", Session: "session1", From: "merge-lead", Created: deliveredAt.Format(time.RFC3339Nano), Labels: []string{"task:task-1"},
+		Context: map[string]any{"event": "delivered", "task": "task-1", "seat": "worker", "sha": sha, "size": "S", "pr": 7, "repository": "octo-org/demo", "merged_at": mergedAt.Format(time.RFC3339Nano)}}
 	return state
 }
 
@@ -116,11 +169,20 @@ func TestRetroDeliveryUsesRecordedMergeTimeAndIgnoresLatestRelease(t *testing.T)
 	mergedAt := since.Add(2 * time.Hour)
 	state := retroDeliveryReleaseState(since, mergedAt, time.Time{})
 	through := mergedAt.Add(3 * 7 * 24 * time.Hour)
+	until := mergedAt.Add(time.Minute)
 	report := state.deliveryHistory(since, through, through)
 	if len(report.Rows) != 1 {
 		t.Fatalf("rows = %+v", report.Rows)
 	}
 	assertRetroDeliveryTime(t, "merged", report.Rows[0].MergedAt, mergedAt)
+	assertRetroDeliveryTime(t, "delivered", &report.Rows[0].DeliveredAt, mergedAt)
+	if report.Rows[0].Seat != "worker" {
+		t.Fatalf("delivery credited to %q, want assignee worker", report.Rows[0].Seat)
+	}
+	history, err := state.ModelHistory(since, until)
+	if err != nil || len(history.Tasks) != 1 || history.Tasks[0].Seat != "worker" || history.Tasks[0].DeliveredAt == nil || !history.Tasks[0].DeliveredAt.Equal(mergedAt) {
+		t.Fatalf("model history did not use assignee and merge time: tasks=%+v err=%v", history.Tasks, err)
+	}
 	encoded, err := json.Marshal(report.Rows[0])
 	if err != nil {
 		t.Fatal(err)
