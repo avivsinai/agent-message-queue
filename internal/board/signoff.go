@@ -232,14 +232,14 @@ func (l *Live) SetSignoffKeys(read SignoffKeys) { l.signoff.keys = read }
 
 // signoffKeys returns the keys that can sign on the page origin, or one next
 // step.
-func (l *Live) signoffKeys(origin string) ([]passkey.Registered, string, bool) {
+func (l *Live) signoffKeys(origin string, logReadError bool) ([]passkey.Registered, string, bool) {
 	host := signoffHost(origin)
 	if l.signoff.keys == nil {
 		return nil, "passkey unavailable; update the board", false
 	}
 	keys, err := l.signoff.keys(host)
 	if err != nil {
-		if l.Logf != nil {
+		if logReadError && l.Logf != nil {
 			l.Logf("%v", err)
 		}
 		return nil, "the passkey file could not be read; run `amq-board passkey status` in your terminal", true
@@ -255,8 +255,8 @@ func (l *Live) signoffKeys(origin string) ([]passkey.Registered, string, bool) {
 }
 
 // signoffKey returns the registered key that the browser chose.
-func (l *Live) signoffKey(origin, credentialID string) (passkey.Registered, string, bool) {
-	keys, refused, readFailure := l.signoffKeys(origin)
+func (l *Live) signoffKey(origin, credentialID string, logReadError bool) (passkey.Registered, string, bool) {
+	keys, refused, readFailure := l.signoffKeys(origin, logReadError)
 	if refused != "" {
 		return passkey.Registered{}, refused, readFailure
 	}
@@ -505,7 +505,7 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, or
 		writeSignoffError(w, http.StatusBadRequest, refused)
 		return
 	}
-	keys, refused, _ := l.signoffKeys(origin)
+	keys, refused, _ := l.signoffKeys(origin, true)
 	if refused != "" {
 		writeSignoffError(w, http.StatusForbidden, refused)
 		return
@@ -624,7 +624,7 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, origi
 		writeSignoffResult(w, http.StatusBadGateway, AnswerResult{Indeterminate: true, Reason: "passkey challenge is unknown or already used; this request sent nothing"})
 		return
 	}
-	key, refused, _ := l.signoffKey(origin, wire.CredentialID)
+	key, refused, _ := l.signoffKey(origin, wire.CredentialID, true)
 	if refused != "" {
 		writeSignoffError(w, http.StatusForbidden, refused)
 		return
@@ -655,7 +655,7 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, origi
 		q.SetBoardApproval(*approval)
 	}
 	q.SetSignoffGuard(func(context.Context) error {
-		current, refused, _ := l.signoffKey(origin, key.CredentialID)
+		current, refused, _ := l.signoffKey(origin, key.CredentialID, true)
 		if refused == "" && current.Key() != key.Key() {
 			refused = "the registered passkey changed; answer again"
 		}

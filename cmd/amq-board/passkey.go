@@ -605,7 +605,7 @@ button.onclick = async () => {
       user: {id: bytes(config.user), name: config.name, displayName: "AMQ Board: " + config.name},
       pubKeyCredParams: config.algorithms.map((alg) => ({type: "public-key", alg})),
       excludeCredentials: config.exclude.map((id) => ({type: "public-key", id: bytes(id)})),
-      authenticatorSelection: {userVerification: "required", residentKey: "discouraged"},
+      authenticatorSelection: {userVerification: "required", residentKey: "preferred"},
       attestation: "none", timeout: 120000}});
   } catch (error) {
     button.disabled = false;

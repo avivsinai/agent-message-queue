@@ -14,7 +14,15 @@
     "newTeamRepository.Harnesses",
     "newTeamHarness.Harness",
     "newTeamHarness.Models",
-    "TeamConversation.ThreadsCut"
+    "TeamConversation.ThreadsCut",
+    "openLinkWire.ID",
+    "openLinkWire.Nonce",
+    "openLinkWire.IssuedAt",
+    "openLinkWire.Challenge",
+    "openLinkWire.CredentialID",
+    "openLinkWire.ClientData",
+    "openLinkWire.Authenticator",
+    "openLinkWire.Signature"
   ],
   "paths": {
     "InboxTriage.Label": true,
