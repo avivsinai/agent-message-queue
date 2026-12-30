@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.321.0](https://github.com/avivsinai/agent-message-queue/compare/v0.320.3...v0.321.0) (2026-12-30)
+
+
+### Features
+
+* **board:** show agent requests as current work ([#3169](https://github.com/avivsinai/agent-message-queue/issues/3169)) ([ebe2c21](https://github.com/avivsinai/agent-message-queue/commit/ebe2c218448757d8f21c2076aabdb9fcdddd0779))
+* **board:** show the load of the whole computer in Status ([#3173](https://github.com/avivsinai/agent-message-queue/issues/3173)) ([97451c5](https://github.com/avivsinai/agent-message-queue/commit/97451c528debb1e0903935363d543c5860564e1b))
+
+
+### Bug Fixes
+
+* **board:** serve prints nothing for a good refresh and reuses held evidence ([#3172](https://github.com/avivsinai/agent-message-queue/issues/3172)) ([30c10d7](https://github.com/avivsinai/agent-message-queue/commit/30c10d7c56577698a762dde68c775eb8645db68d))
+
 ## [0.320.3](https://github.com/avivsinai/agent-message-queue/compare/v0.320.2...v0.320.3) (2026-12-30)
 
 
