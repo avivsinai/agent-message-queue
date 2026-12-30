@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.320.3](https://github.com/avivsinai/agent-message-queue/compare/v0.320.2...v0.320.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* **cli:** owner watch closes a request when only the base root's mail was not read ([#3167](https://github.com/avivsinai/agent-message-queue/issues/3167)) ([8492c8d](https://github.com/avivsinai/agent-message-queue/commit/8492c8d3b45a61c14e18a6bbd80262b7f2c0f7fe))
+
 ## [0.320.2](https://github.com/avivsinai/agent-message-queue/compare/v0.320.1...v0.320.2) (2026-12-30)
 
 
