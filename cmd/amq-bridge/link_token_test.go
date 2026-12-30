@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -146,7 +148,7 @@ func TestPairPipeFinishReportsOutcome(t *testing.T) {
 		{name: "cancelled after save", pipe: pairPipe{applied: &p}, err: context.Canceled, wants: []string{"server did not confirm", "amq-bridge link remove"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := tc.pipe.finish(tc.err)
+			err := tc.pipe.finish(errors.Is(tc.err, context.Canceled), tc.err)
 			if err == nil {
 				t.Fatal("missing outcome error")
 			}
@@ -159,6 +161,27 @@ func TestPairPipeFinishReportsOutcome(t *testing.T) {
 	}
 	if state, err := p.existing(); err != nil || !state.bound || !state.paired {
 		t.Fatalf("local records: %+v, %v", state, err)
+	}
+}
+
+// Review finding on #3197: a cancellation hid the outcome of a save that had
+// already begun when a write failed.
+func TestCancelledSaveSaysOutcome(t *testing.T) {
+	p, _ := setupOffers(t)
+	p.binding.Invitation.Relay = p.local.transport
+	// The trusted key is written first, so only the peer record fails.
+	peers := filepath.Join(p.pin.root, "bridge", "peers")
+	if err := os.MkdirAll(peers, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(peers, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(peers, 0700) })
+	var pipe pairPipe
+	saved := pipe.confirm(t.Context(), p, time.Now().Add(time.Minute).Unix())
+	if err := pipe.finish(true, saved); err == nil || !strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("cancelled during the save: %v (save: %v)", err, saved)
 	}
 }
 
