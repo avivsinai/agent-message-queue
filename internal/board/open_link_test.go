@@ -211,7 +211,7 @@ func TestOpenLinkFindsRequestCard(t *testing.T) {
 	const id = "request-id"
 	open := `{"coverage":{"complete":true},"requests":[{"id":"request-id"}]}`
 	incomplete := `{"coverage":{"complete":false},"requests":[{"id":"request-id"}]}`
-	card := openLinkPublicItems(OwnerItem{ID: "root#request-id", messageKey: "root#request-id"})
+	card := openLinkPublicItems(OwnerItem{ID: "/root#request-id", messageKey: "/root#request-id"})
 	for _, tc := range []struct {
 		name, list, target, notice string
 		items                      []OwnerItem
@@ -220,7 +220,7 @@ func TestOpenLinkFindsRequestCard(t *testing.T) {
 		{name: "open card", list: open, items: card, target: inboxAnchor(card[0].ID)},
 		{name: "closed or unknown", list: `{"coverage":{"complete":true},"requests":[]}`, target: "inbox/answered", notice: "No open request has this link. It may be answered already."},
 		{name: "board view is stale", list: open, target: "inbox", notice: "This request reaches the board within about a minute."},
-		{name: "duplicate cards", list: open, items: openLinkPublicItems(OwnerItem{ID: "one#request-id", messageKey: "one#request-id"}, OwnerItem{ID: "two#request-id", messageKey: "two#request-id"}), target: "inbox"},
+		{name: "duplicate cards", list: open, items: openLinkPublicItems(OwnerItem{ID: "/one#request-id", messageKey: "/one#request-id"}, OwnerItem{ID: "/two#request-id", messageKey: "/two#request-id"}), target: "inbox"},
 		{name: "incomplete list", list: incomplete, items: card, target: inboxAnchor(card[0].ID), notice: "The board could not read every request."},
 		{name: "list read failed", err: errors.New("read failed"), target: "inbox", notice: "The board could not read every request."},
 		{name: "empty list output", target: "inbox", notice: "The board could not read every request."},
