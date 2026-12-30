@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.322.0](https://github.com/avivsinai/agent-message-queue/compare/v0.321.0...v0.322.0) (2026-12-30)
+
+
+### Features
+
+* **dispatch:** expose task priority and estimate warnings ([#3179](https://github.com/avivsinai/agent-message-queue/issues/3179)) ([e22eb8f](https://github.com/avivsinai/agent-message-queue/commit/e22eb8f908812c7219ea1b37f9d065b84969cfee))
+* **link:** enforce TLS 1.3 with X25519MLKEM768 in amq-door and amq-link ([#3178](https://github.com/avivsinai/agent-message-queue/issues/3178)) ([69ececa](https://github.com/avivsinai/agent-message-queue/commit/69ececa997efcab59f2c99c1d844204fb473f176))
+
+
+### Bug Fixes
+
+* **board:** retain valid retro delivery history ([#3171](https://github.com/avivsinai/agent-message-queue/issues/3171)) ([efdaaac](https://github.com/avivsinai/agent-message-queue/commit/efdaaacf4159b4d5ae38e66d60866d8c7aee7938))
+
 ## [0.321.0](https://github.com/avivsinai/agent-message-queue/compare/v0.320.3...v0.321.0) (2026-12-30)
 
 
