@@ -47,9 +47,12 @@ func (p *pairPipe) confirm(ctx context.Context, peer setupPeer, expires int64) e
 	return linkipc.WritePairLine(p.out, []byte(linkipc.PairReady))
 }
 
-func (p *pairPipe) finish(err error) error {
+func (p *pairPipe) finish(cancelled bool, err error) error {
 	peer := p.applied
 	if peer == nil {
+		if cancelled && !errors.As(err, new(saveError)) {
+			return errors.New("invitation cancelled; nothing was linked")
+		}
 		return err
 	}
 	host := peer.line.Host
@@ -73,7 +76,7 @@ func (peer setupPeer) unconfirmed(err error) error {
 	if undo := peer.rollback(); undo != nil {
 		return fmt.Errorf("%w. Could not roll back %s (%s): %w. Check the peer and run %s", err, host, peer.line.Fingerprint(), undo, remove)
 	}
-	return fmt.Errorf("%w. The new link to %s was rolled back. Check the other computer before trying again", err, host)
+	return fmt.Errorf("%w. No link to %s remains here. Check the other computer before trying again", err, host)
 }
 
 // Keep credentials off the child command line, environment and diagnostic
@@ -96,8 +99,9 @@ func withPairPipe(parent context.Context, req linkipc.PairOpen, run func(*pairPi
 	if err != nil {
 		return err
 	}
+	cancelled := func() bool { return errors.Is(parent.Err(), context.Canceled) }
 	if err := cmd.Start(); err != nil {
-		return err
+		return new(pairPipe).finish(cancelled(), err)
 	}
 	pipe := &pairPipe{in: bufio.NewReaderSize(r, linkipc.PairFrameLimit), out: w}
 	err = pipe.send(req)
@@ -112,5 +116,5 @@ func withPairPipe(parent context.Context, req linkipc.PairOpen, run func(*pairPi
 	if waitErr := cmd.Wait(); err == nil && waitErr != nil {
 		err = errors.New("pairing transport stopped before confirmation")
 	}
-	return pipe.finish(err)
+	return pipe.finish(cancelled(), err)
 }

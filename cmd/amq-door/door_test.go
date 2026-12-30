@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -1030,5 +1031,227 @@ func TestMCPToolAnnotations(t *testing.T) {
 			t.Fatalf("tool %q annotations = (ro=%t idem=%t dest=%t open=%t), want %+v",
 				tool.Name, a.ReadOnlyHint, a.IdempotentHint, *a.DestructiveHint, *a.OpenWorldHint, exp)
 		}
+	}
+}
+
+func TestDisableDynamicRegistration(t *testing.T) {
+	st := testState(t)
+	staticSecret := "test-" + rand.Text()
+	cfg := settings(t)
+	cfg.Origin = "https://door.example.com"
+	cfg.RequestsPerMinute = 100
+	cfg.OAuthClients = []staticClient{{
+		ClientID:     "static-client",
+		SecretHash:   hashSecret(staticSecret),
+		AuthMethod:   "client_secret_basic",
+		RedirectURIs: []string{testRedirect},
+	}}
+	writeConfig := func(c config) {
+		t.Helper()
+		data, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(st.dir, configName), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConfig(cfg)
+
+	fixedToken := newSecret("tokenbot")
+	if err := st.writeSeat(seat{
+		Name: "tokenbot", Root: cfg.Root, Resource: cfg.resource(), Active: true, Token: hashSecret(fixedToken),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	d := &door{state: st, log: log.New(io.Discard, "", 0)}
+	loaded, err := loadConfig(st.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.config.Store(loaded)
+	o := &oauthDoor{door: d, handler: d.handler([]byte("key"))}
+
+	checkMetadata := func(wantRegistration bool) {
+		t.Helper()
+		asResp := o.request(http.MethodGet, "/.well-known/oauth-authorization-server", "", "")
+		oidcResp := o.request(http.MethodGet, "/.well-known/openid-configuration", "", "")
+		if asResp.Code != http.StatusOK || oidcResp.Code != http.StatusOK {
+			t.Fatalf("metadata status = %d / %d", asResp.Code, oidcResp.Code)
+		}
+		if asResp.Body.String() != oidcResp.Body.String() {
+			t.Fatalf("openid-configuration != oauth-authorization-server")
+		}
+		var meta map[string]any
+		if err := json.Unmarshal(asResp.Body.Bytes(), &meta); err != nil {
+			t.Fatal(err)
+		}
+		_, hasReg := meta["registration_endpoint"]
+		if hasReg != wantRegistration {
+			t.Fatalf("registration_endpoint present = %t, want %t (meta=%v)", hasReg, wantRegistration, meta)
+		}
+	}
+
+	// Default (false): metadata advertises registration_endpoint and POST /register succeeds.
+	checkMetadata(true)
+	if status, ans := o.post(registerPath, `{"redirect_uris":["`+testRedirect+`"]}`); status != http.StatusCreated || ans["client_id"] == "" {
+		t.Fatalf("register while enabled = %d %v", status, ans)
+	}
+
+	// Hot-reload disable_dynamic_registration: true.
+	var cert atomic.Pointer[tls.Certificate]
+	cfg.DisableDynamicRegistration = true
+	writeConfig(cfg)
+	if err := d.reload(&cert); err != nil {
+		t.Fatalf("reload(true) = %v", err)
+	}
+	checkMetadata(false)
+
+	// Refused before touching rate limiter or minting a client_id.
+	for i := range maxLoginsPerMinute + 5 {
+		w := o.request(http.MethodPost, registerPath, `{"redirect_uris":["`+testRedirect+`"]}`, "")
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("register #%d while disabled = %d, want 404", i, w.Code)
+		}
+		if strings.Contains(w.Body.String(), "client_id") {
+			t.Fatalf("register while disabled minted a client_id: %s", w.Body.String())
+		}
+	}
+
+	// Static oauth_clients flow still succeeds.
+	verifier := strings.Repeat("v", 43)
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	loginCode := newLoginCode("writer")
+	if err := st.writeSeat(seat{
+		Name: "writer", Root: cfg.Root, Resource: cfg.resource(), Active: true,
+		LoginCode: &expiring{Hash: hashSecret(loginCode), Expires: time.Now().Add(loginCodeLife)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	query := url.Values{
+		"client_id": {"static-client"}, "redirect_uri": {testRedirect},
+		"resource": {cfg.resource()}, "response_type": {"code"},
+		"code_challenge_method": {"S256"}, "code_challenge": {challenge}, "scope": {mailScope},
+	}
+	authResp := o.request(http.MethodPost, authorizePath+"?"+query.Encode(), url.Values{"code": {loginCode}}.Encode(), "")
+	back, err := url.Parse(authResp.Header().Get("Location"))
+	if err != nil || back.Query().Get("code") == "" {
+		t.Fatalf("static authorize while DCR disabled = %d %v", authResp.Code, err)
+	}
+	tokenForm := url.Values{
+		"grant_type": {"authorization_code"}, "redirect_uri": {testRedirect},
+		"code": {back.Query().Get("code")}, "code_verifier": {verifier}, "scope": {mailScope},
+	}
+	req := httptest.NewRequest(http.MethodPost, cfg.Origin+tokenPath, strings.NewReader(tokenForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(url.QueryEscape("static-client")+":"+url.QueryEscape(staticSecret))))
+	tokRec := httptest.NewRecorder()
+	o.handler.ServeHTTP(tokRec, req)
+	if tokRec.Code != http.StatusOK {
+		t.Fatalf("static token exchange while DCR disabled = %d %s", tokRec.Code, tokRec.Body.String())
+	}
+
+	// Fixed bearer token MCP login still succeeds.
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{
+		Endpoint: cfg.resource(), DisableStandaloneSSE: true, MaxRetries: -1,
+		HTTPClient: &http.Client{Transport: inProcess{o.handler, fixedToken}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("fixed bearer token connect while DCR disabled = %v", err)
+	}
+	if _, err := session.ListTools(t.Context(), &mcp.ListToolsParams{}); err != nil {
+		t.Fatalf("fixed bearer token ListTools while DCR disabled = %v", err)
+	}
+
+	// Hot-reload disable_dynamic_registration: false re-enables registration cleanly.
+	cfg.DisableDynamicRegistration = false
+	writeConfig(cfg)
+	if err := d.reload(&cert); err != nil {
+		t.Fatalf("reload(false) = %v", err)
+	}
+	checkMetadata(true)
+	if status, ans := o.post(registerPath, `{"redirect_uris":["`+testRedirect+`"]}`); status != http.StatusCreated || ans["client_id"] == "" {
+		t.Fatalf("register after re-enabling = %d %v", status, ans)
+	}
+}
+
+// Regression test for issue #3194: spraying 10,001 distinct IPv6 /64 prefixes at
+// /register or /authorize saturated the shared 10k-entry rate limiter and
+// caused legitimate unseen IPs hitting /token to receive 429.
+func TestOAuthRateLimiterIsolationAndEviction(t *testing.T) {
+	o := newOAuthDoor(t)
+	_, refresh := o.tokens(t)
+
+	callAs := func(method, path, body, ip string) int {
+		r := httptest.NewRequest(method, o.config.Load().Origin+path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:50000"
+		r.Header.Set("X-Forwarded-For", ip)
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		o.handler.ServeHTTP(w, r)
+		return w.Code
+	}
+
+	// Spray 10,001 unique IPv6 /64 prefixes at /register and /authorize.
+	for i := range maxClients + 1 {
+		ip := fmt.Sprintf("2001:db8:1:%x::1", i)
+		if code := callAs(http.MethodPost, registerPath, "{}", ip); code == http.StatusTooManyRequests {
+			t.Fatalf("register spray #%d unexpectedly hit 429", i)
+		}
+		if code := callAs(http.MethodGet, authorizePath, "", ip); code == http.StatusTooManyRequests {
+			t.Fatalf("authorize spray #%d unexpectedly hit 429", i)
+		}
+	}
+
+	// A legitimate unseen IP refreshing a token on /token must succeed (not 429).
+	refreshBody := url.Values{
+		"grant_type": {"refresh_token"}, "client_id": {o.client}, "refresh_token": {refresh},
+	}.Encode()
+	r := httptest.NewRequest(http.MethodPost, o.config.Load().Origin+tokenPath, strings.NewReader(refreshBody))
+	r.RemoteAddr = "127.0.0.1:50000"
+	r.Header.Set("X-Forwarded-For", "198.51.100.77")
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	o.handler.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("legitimate /token refresh after /register and /authorize spray = %d %s", w.Code, w.Body.String())
+	}
+	var refreshed map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &refreshed); err != nil {
+		t.Fatal(err)
+	}
+	refresh = refreshed["refresh_token"].(string)
+
+	// Spray 10,001 unique IPv6 /64 prefixes directly at /token; bounded LRU
+	// eviction must still admit an unseen legitimate client IP.
+	for i := range maxClients + 1 {
+		ip := fmt.Sprintf("2001:db8:2:%x::1", i)
+		if code := callAs(http.MethodPost, tokenPath, "grant_type=invalid", ip); code == http.StatusTooManyRequests {
+			t.Fatalf("token spray #%d unexpectedly hit 429", i)
+		}
+	}
+	refreshBody = url.Values{
+		"grant_type": {"refresh_token"}, "client_id": {o.client}, "refresh_token": {refresh},
+	}.Encode()
+	if code := callAs(http.MethodPost, tokenPath, refreshBody, "198.51.100.88"); code != http.StatusOK {
+		t.Fatalf("legitimate /token refresh after /token spray = %d, want 200", code)
+	}
+
+	// Negative control: exceeding per-IP limit on /token still returns 429,
+	// while the same IP on /authorize remains isolated.
+	const noisyIP = "203.0.113.9"
+	for range maxLoginsPerMinute {
+		if code := callAs(http.MethodPost, tokenPath, "grant_type=invalid", noisyIP); code == http.StatusTooManyRequests {
+			t.Fatal("noisy IP hit 429 before maxLoginsPerMinute")
+		}
+	}
+	if code := callAs(http.MethodPost, tokenPath, "grant_type=invalid", noisyIP); code != http.StatusTooManyRequests {
+		t.Fatalf("noisy IP after /token limit = %d, want 429", code)
+	}
+	if code := callAs(http.MethodGet, authorizePath, "", noisyIP); code == http.StatusTooManyRequests {
+		t.Fatalf("noisy IP on /authorize = %d, want isolated from /token limit", code)
 	}
 }
