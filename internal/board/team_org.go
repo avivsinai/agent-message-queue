@@ -15,10 +15,10 @@ type TeamOrgPage struct {
 	CoordinatorNote string        `json:"coordinator_note,omitempty"`
 	QuestionNote    string        `json:"question_note,omitempty"`
 	Teams           []TeamOrgTeam `json:"teams"`
-	// noTeamWaiting are the seats that wait for the owner but are not in
-	// the chart: the List's rows under Not on a team. Only the page sets
-	// them, so its summary and pill count them.
-	noTeamWaiting []TeamOrgNode
+	// noTeam are the seats that are not in the chart: the List's rows
+	// under Not on a team. Only the page sets them, so its summary and
+	// pill count every row of the List.
+	noTeam []TeamOrgNode
 }
 
 type TeamOrgTeam struct {
@@ -580,26 +580,25 @@ func buildTeamOrgChart(org *TeamOrgPage) teamOrgChart {
 	}
 	chart.Width = max(n*chart.Column+8, 360)
 	chart.RootHot = len(waitCols) > 0
+	// The agents on no team have no card in the chart. The summary counts
+	// them with the others, so its total is the List's total, and says how
+	// many they are.
+	inTeams := len(seen)
+	for _, node := range org.noTeam {
+		count(node)
+	}
 	text := "No teams yet. "
 	if n > 0 {
-		text = pluralize(len(seen), "agent") + " in " + pluralize(n, "team") + ". "
+		text = pluralize(inTeams, "agent") + " in " + pluralize(n, "team") + ". "
+		if len(seen) > inTeams {
+			text = fmt.Sprintf("%s: %d in %s, %d not on a team. ", pluralize(len(seen), "agent"), inTeams, pluralize(n, "team"), len(seen)-inTeams)
+		}
 	}
-	chart.Waiting = append(chart.Waiting, org.noTeamWaiting...)
 	// Every chip has its count, in the legend's order, so the counts add up
-	// to the agent total. The seats that wait but are not in the chart are
-	// counted apart. A count of zero is left out.
+	// to the agent total. A count of zero is left out.
 	var more []string
-	switch len(chart.Waiting) {
-	case 0:
-	case 1:
-		more = append(more, "1 waits for you")
-	default:
-		more = append(more, fmt.Sprintf("%d wait for you", len(chart.Waiting)))
-	}
-	if len(org.noTeamWaiting) > 0 {
-		more[0] += fmt.Sprintf(" (%d not in the chart)", len(org.noTeamWaiting))
-	}
 	for _, part := range []struct{ chip, one, many string }{
+		{"waits", "waits for you", "wait for you"},
 		{"running", "running", "running"}, {"idle", "idle", "idle"}, {"look", "needs a look", "need a look"},
 		{"off", "off", "off"}, {"unknown", "no signal", "no signal"},
 	} {

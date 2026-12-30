@@ -174,7 +174,7 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 		`data-team-org-session="alpha"`, `data-team-org-session="broken"`, `data-team-session="alpha"`,
 		"alpha-coordinator", "alpha-consultant-1", "alpha-consultant-2", "1 question waits for you",
 		"record unreadable; hierarchy unavailable.", "data-team-org-error>", "data-team-org-legend", `href="#` + inboxAnchor("q1") + `"`,
-		`<p class="org-summary" data-team-org-summary>6 agents in 2 teams. 2 wait for you`, `<span class="pill-dot" aria-hidden="true"></span>2 wait for you</button>`,
+		`<p class="org-summary" data-team-org-summary>7 agents: 6 in 2 teams, 1 not on a team. 2 wait for you`, `<span class="pill-dot" aria-hidden="true"></span>2 wait for you</button>`,
 		`<span class="root-stub hot" aria-hidden="true"></span>`, `class="bar-mid hot-top hot"`,
 		".org-frame { position: relative;", ".bar-half.hot, .bar-mid.hot-top { border-top-color: var(--wait); }", ".wire-up.hot-up, .wire-down.hot", "@media (max-width: 860px)",
 	} {
@@ -230,7 +230,7 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	}
 	html = page.String()
 	for _, want := range []string{
-		`<p class="org-summary" data-team-org-summary>6 agents in 2 teams. 1 waits for you`, `<span class="pill-dot" aria-hidden="true"></span>alpha-1 waits for you</button>`,
+		`<p class="org-summary" data-team-org-summary>7 agents: 6 in 2 teams, 1 not on a team. 1 waits for you`, `<span class="pill-dot" aria-hidden="true"></span>alpha-1 waits for you</button>`,
 		`<div class="ask-head">1 review waits for you</div><ul class="ask-list"><li>Review the retry change</li></ul><a class="ask-link" href="#` + inboxAnchor("r1") + `">Answer in Inbox</a>`,
 		`<span class="org-ask">Review the retry change</span>`,
 	} {

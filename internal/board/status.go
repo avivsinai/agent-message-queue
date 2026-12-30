@@ -269,6 +269,10 @@ type statusPage struct {
 	RemovableWorktrees []pageRemovableWorktree
 }
 
+// SourcesNotFull counts the sources the project uses that the page does not
+// show as read in full. The menu adds it to the problems.
+func (p statusPage) SourcesNotFull() int { return p.SourcesTotal - p.SourcesFull }
+
 // statusMailbox is one mailbox row on Health. Action is a read-only
 // command the board cannot run itself: copied, never shown.
 type statusMailbox struct {
@@ -407,65 +411,7 @@ func statusViewPage(page *pageData, m Model) any {
 		p.Wake.State = fmt.Sprintf("%d of %d live", live, len(m.Stations))
 		p.Wake.Partial = live < len(m.Stations)
 	}
-	for _, src := range v.Coverage {
-		absentTool := statusAbsentTool(src)
-		if src.Status != StatusDisabled && !absentTool {
-			p.SourcesTotal++
-		}
-		alert := statusSourceAlert(src)
-		sourceWords := sourceGap(src)
-		gap := ""
-		if sourceReadIncomplete(src, m.Config, m.GeneratedAt) {
-			gap = sourceWords
-		}
-		unbound := 0
-		for _, part := range strings.Split(src.Coverage.Detail, "; ") {
-			if strings.HasPrefix(part, unboundClaudeListPrefix) {
-				unbound++
-			}
-		}
-		unboundNote := ""
-		if src.Partial && unbound > 0 {
-			// The count is the board's own words, so the row shows it.
-			gap, unboundNote = "", strconv.Itoa(unbound)+" Claude task lists are not linked to this project"
-			if unbound == 1 {
-				unboundNote = "1 Claude task list is not linked to this project"
-			}
-		}
-		sourceAge := ""
-		if !src.ObservedAt.IsZero() {
-			sourceAge = age(m.GeneratedAt.Sub(src.ObservedAt))
-		}
-		row := statusSource{
-			Name: sourceDisplayName(src.Name),
-			Gap:  gap, Age: sourceAge,
-			Alert: alert, Partial: src.Partial, Muted: src.Status == StatusDisabled || absentTool,
-		}
-		if (alert || src.Partial && gap != "") && !absentTool {
-			// The reason is the source's own words, also for a source read
-			// in part. A served board reads them from the stored snapshot,
-			// which keeps public reasons only. A one-shot amq-board --html
-			// reads the sources live and shows the words as read. A source
-			// that is only out of date has no words of its own: its row says
-			// when the board last read it.
-			row.Reason = sourceWords
-		}
-		// A source that is degraded only by records it skipped, such as
-		// history that skipped a record, gave the board what it read: it has
-		// no failed read and no failure detail of its own.
-		failed := alert && (src.Status != StatusDegraded || src.ReadFailed || src.Detail != "")
-		stale := sourceStale(src, m.Config, m.GeneratedAt)
-		row.State, row.Note = statusSourceWords(row, src.Status == StatusDisabled, absentTool, failed, stale, unboundNote)
-		// The lead fact counts what the State column says.
-		if row.State == "Read" {
-			p.SourcesFull++
-		}
-		var noStep bool
-		row.Steps, noStep = ownerSteps(src)
-		// A partly read source with no owner step says so in plain words.
-		row.NothingToDo = noStep && src.Partial
-		p.Sources = append(p.Sources, row)
-	}
+	p.Sources, p.SourcesFull, p.SourcesTotal = statusSourceRows(m)
 	p.Releases = v.Unreleased
 	if current, latest := statusBoardRelease(m); latest != "" {
 		p.BoardPublisher = fmt.Sprintf("This board runs version %s. AMQ %s is out.", current, strings.TrimPrefix(latest, "v"))
@@ -566,6 +512,72 @@ func statusTurnRows(u *UsageView, now time.Time) []statusTurn {
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// statusSourceRows are the Sources rows of Health. total counts the sources
+// the project uses, and full those whose State is "Read". The menu and the
+// lead fact both count from here, so they name one number for one fact.
+func statusSourceRows(m Model) (rows []statusSource, full, total int) {
+	for _, src := range m.Sources {
+		absentTool := statusAbsentTool(src)
+		if src.Status != StatusDisabled && !absentTool {
+			total++
+		}
+		alert := statusSourceAlert(src)
+		sourceWords := sourceGap(src)
+		gap := ""
+		if sourceReadIncomplete(src, m.Config, m.GeneratedAt) {
+			gap = sourceWords
+		}
+		unbound := 0
+		for _, part := range strings.Split(src.Coverage.Detail, "; ") {
+			if strings.HasPrefix(part, unboundClaudeListPrefix) {
+				unbound++
+			}
+		}
+		unboundNote := ""
+		if src.Partial && unbound > 0 {
+			// The count is the board's own words, so the row shows it.
+			gap, unboundNote = "", strconv.Itoa(unbound)+" Claude task lists are not linked to this project"
+			if unbound == 1 {
+				unboundNote = "1 Claude task list is not linked to this project"
+			}
+		}
+		sourceAge := ""
+		if !src.ObservedAt.IsZero() {
+			sourceAge = age(m.GeneratedAt.Sub(src.ObservedAt))
+		}
+		row := statusSource{
+			Name: sourceDisplayName(src.Name),
+			Gap:  gap, Age: sourceAge,
+			Alert: alert, Partial: src.Partial, Muted: src.Status == StatusDisabled || absentTool,
+		}
+		if (alert || src.Partial && gap != "") && !absentTool {
+			// The reason is the source's own words, also for a source read
+			// in part. A served board reads them from the stored snapshot,
+			// which keeps public reasons only. A one-shot amq-board --html
+			// reads the sources live and shows the words as read. A source
+			// that is only out of date has no words of its own: its row says
+			// when the board last read it.
+			row.Reason = sourceWords
+		}
+		// A source that is degraded only by records it skipped, such as
+		// history that skipped a record, gave the board what it read: it has
+		// no failed read and no failure detail of its own.
+		failed := alert && (src.Status != StatusDegraded || src.ReadFailed || src.Detail != "")
+		stale := sourceStale(src, m.Config, m.GeneratedAt)
+		row.State, row.Note = statusSourceWords(row, src.Status == StatusDisabled, absentTool, failed, stale, unboundNote)
+		// The lead fact counts what the State column says.
+		if row.State == "Read" {
+			full++
+		}
+		var noStep bool
+		row.Steps, noStep = ownerSteps(src)
+		// A partly read source with no owner step says so in plain words.
+		row.NothingToDo = noStep && src.Partial
+		rows = append(rows, row)
+	}
+	return rows, full, total
 }
 
 // statusSourceWords says in plain words how much of a source the board read:

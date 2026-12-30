@@ -826,9 +826,11 @@ assert.ok(text().classList.contains("clamped") && more().textContent === "Show a
 
 // Review finding: in List view the legend under the list still said "Drag
 // to move the chart" and showed the path to who waits for you, though the
-// List shows no chart. List mode hides the chart frame (the script test
-// above checks that), and the rule below hides those lines with it.
-func TestTeamListHidesTheChartLegendLines(t *testing.T) {
+// List shows no chart. The legend explains the chart's dots and lines, so
+// List mode hides it with the chart frame (the script test above checks that
+// the frame is hidden). With no script the List is the page, and the button
+// that opens the chart does nothing: it shows only when the page script runs.
+func TestTeamListHidesTheChartLegendAndTheDeadChartButton(t *testing.T) {
 	section, _ := teamOrgScriptPage(t, nil, "")
 	main := sourceBlock(t, section, `<div class="org-main">`, `<aside`)
 	frame, legend := strings.Index(main, `<div class="org-frame"`), strings.Index(main, `<div class="org-legend"`)
@@ -844,9 +846,12 @@ func TestTeamListHidesTheChartLegendLines(t *testing.T) {
 			t.Errorf("the legend lacks the chart line %q", line)
 		}
 	}
-	for _, selector := range []string{".org-frame[hidden] ~ .org-legend .legend-chart", ".org-frame[hidden] ~ .org-legend .org-hint"} {
+	if !strings.Contains(main, `<button type="button" class="chip" data-team-org-mode="canvas">Show the chart</button>`) {
+		t.Error("the List has no button that opens the chart")
+	}
+	for _, selector := range []string{".org-frame[hidden] ~ .org-legend", ":root:not(.enhanced) .org-list [data-team-org-mode]"} {
 		if got := cssRuleDeclarations(assetText(t, "team_org.css"), selector); got["display"] != "none" {
-			t.Errorf("%s sets %v, want display none in List view", selector, got)
+			t.Errorf("%s sets %v, want display none", selector, got)
 		}
 	}
 }

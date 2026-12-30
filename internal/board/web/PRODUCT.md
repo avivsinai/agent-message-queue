@@ -147,7 +147,8 @@ structured identity controls how source records are grouped.
   `amq permissions forget` command and is unavailable for unresolved or
   non-rule rows.
 - Health opens with one lead fact: the count of problems for the coordinator
-  and how many sources the board reads in full. It shows Problems, Sources,
+  and how many sources the board does not read in full. The menu counts the
+  two together. It shows Problems, Sources,
   This computer, and Removable worktrees; a part with no fact, such as message
   delivery in a project with no agent, is left out. Problems contain only the
   status projection's lead problems. Partly read sources remain in Sources,

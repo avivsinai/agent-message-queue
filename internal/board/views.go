@@ -207,15 +207,11 @@ func openRequestCount(m Model) int {
 }
 
 // healthLookCount counts what Health shows that needs a look: each problem,
-// and each source the project uses that failed or was read in part.
+// and each source the project uses that the page does not show as read in
+// full. The lead fact of Health names the two parts.
 func healthLookCount(m Model, status StatusView) int {
-	n := len(status.Problems)
-	for _, source := range m.Sources {
-		if statusSourceAlert(source) || source.Partial && source.Status != StatusDisabled && !statusAbsentTool(source) {
-			n++
-		}
-	}
-	return n
+	_, full, total := statusSourceRows(m)
+	return len(status.Problems) + total - full
 }
 
 // needLookWords is the menu's note beside Health. Nothing to look at is no note.
@@ -234,15 +230,6 @@ func (v ViewSpec) routeID() string {
 		return v.route
 	}
 	return v.ID
-}
-
-func stationNeedsLook(state StationState) bool {
-	switch state {
-	case StationDialog, StationModelError, StationLimit, StationStalled:
-		return true
-	default:
-		return false
-	}
 }
 
 func (views viewRegistry) lookup(id string) (ViewSpec, error) {
@@ -325,7 +312,7 @@ func buildTeamHTMLViewPage(m Model) TeamViewPage {
 	page.Org = pageTeamOrg(m)
 	page.ListRows, page.ListFilters = buildTeamListRows(m, page.Org, cards)
 	listed := map[teamOrgSeatKey]bool{}
-	var noTeamWaiting []TeamOrgNode
+	var noTeam []TeamOrgNode
 	for i := range page.ListRows {
 		row := &page.ListRows[i]
 		key := teamOrgSeatKey{session: row.Session, handle: row.Handle}
@@ -333,13 +320,13 @@ func buildTeamHTMLViewPage(m Model) TeamViewPage {
 			listed[key] = true
 			row.WakeCheck, row.Message, row.OwnerSend = station.InspectAction, station.Action, station.OwnerSend
 		}
-		if row.NoTeam && len(row.Node.questions) > 0 {
-			noTeamWaiting = append(noTeamWaiting, row.Node)
+		if row.NoTeam {
+			noTeam = append(noTeam, row.Node)
 		}
 	}
-	// The chart's summary and pill count the seats that wait but are not in the chart.
+	// The chart's summary and pill count the seats that are not in the chart.
 	if page.Org != nil {
-		page.Org.noTeamWaiting = noTeamWaiting
+		page.Org.noTeam = noTeam
 	}
 	// A seat on no team has one place: its List panel, with the message form
 	// or the command. A base-root seat the List does not show as on no team,

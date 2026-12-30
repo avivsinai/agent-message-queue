@@ -103,24 +103,27 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 			if !station.LastActivity.IsZero() {
 				row.LastActivity = age(m.GeneratedAt.Sub(station.LastActivity)) + " ago"
 				row.LastAt = station.LastActivity.UTC().Format(time.RFC3339)
-				row.Old = len(node.questions) == 0 && m.GeneratedAt.Sub(station.LastActivity) >= teamListOldAfter
+				row.Old = node.Chip() != "waits" && m.GeneratedAt.Sub(station.LastActivity) >= teamListOldAfter
 			}
 		}
 		state := StationState(node.State)
 		if measured {
 			state = station.State
 		}
+		// The filters count the chip the row shows, as the summary does, so
+		// a count in the summary is the count on its filter. One overlap
+		// stays: an agent the board measured as stalled, at a limit or on a
+		// model error is under Needs a look also while it waits for the owner.
 		var groups []string
-		if stationNeedsLook(state) {
+		if teamOrgChip(string(state)) == "look" {
 			groups = append(groups, "look")
 		}
-		if len(node.questions) > 0 {
+		switch node.Chip() {
+		case "waits":
 			groups = append(groups, "you")
-		}
-		switch state {
-		case StationWorking:
+		case "running":
 			groups = append(groups, "working")
-		case StationQuiet:
+		case "idle":
 			groups = append(groups, "idle")
 		}
 		row.Groups = strings.Join(groups, " ")

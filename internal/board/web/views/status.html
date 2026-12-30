@@ -1,7 +1,7 @@
 {{with .Data}}
 <section class="view view-status" id="{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}">
   <div class="status-head"><h1 id="heading-{{$.Route}}">{{$.Title}}</h1>{{if $.Generated}}<span class="status-updated">Updated <time datetime="{{$.Generated}}">{{$.Clock}}</time></span>{{end}}</div>
-  <p class="lead">{{if .Problems}}<b>{{.ProblemCount}} {{if eq .ProblemCount 1}}problem{{else}}problems{{end}}</b> for the coordinator to fix.{{else}}<b>{{.Empty}}</b>{{end}}{{if .SourcesTotal}} The board reads {{if ne .SourcesFull .SourcesTotal}}{{.SourcesFull}} of {{.SourcesTotal}} sources{{else if eq .SourcesTotal 1}}its one source{{else}}all {{.SourcesTotal}} sources{{end}} in full.{{end}}</p>
+  <p class="lead">{{if .Problems}}<b>{{.ProblemCount}} {{if eq .ProblemCount 1}}problem{{else}}problems{{end}}</b> for the coordinator to fix.{{else}}<b>{{.Empty}}</b>{{end}}{{if .SourcesTotal}} {{if .SourcesNotFull}}The board does not read <b>{{if eq .SourcesTotal 1}}its one source{{else}}{{.SourcesNotFull}} of {{.SourcesTotal}} sources{{end}}</b> in full.{{else}}The board reads {{if eq .SourcesTotal 1}}its one source{{else}}all {{.SourcesTotal}} sources{{end}} in full.{{end}}{{end}}</p>
   {{if .Problems}}<p class="status-row-meta health-foot">You do not need to act. Send a nudge if the coordinator has not seen it.</p>
   <section aria-labelledby="health-problems">
     <h2 class="status-h" id="health-problems">Problems <span class="status-age">{{.ProblemCount}}</span></h2>
@@ -20,7 +20,7 @@
         {{with .Board}}<div class="status-machine"><span class="status-machine-what">{{.Name}}<span class="status-machine-detail">{{.Detail}}</span></span><span class="status-machine-state{{if .Alert}} bad{{end}}">{{.State}}</span></div>{{end}}
         {{if .Wake.State}}{{with .Wake}}<div class="status-machine"><span class="status-machine-what">{{.Name}}<span class="status-machine-detail">{{.Detail}}</span></span><span class="status-machine-state{{if .Alert}} bad{{else if .Partial}} warn{{end}}">{{.State}}</span></div>{{end}}{{end}}
         {{range .Mailboxes}}<div class="status-machine"><span class="status-machine-what">{{.Name}}<span class="status-machine-detail">{{.Detail}}{{with .Action}} <button type="button" class="btn small copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}} aria-label="Copy command: {{.Label}}">Copy command</button>{{end}}</span></span><span class="status-machine-state bad">{{.State}}</span></div>{{end}}
-        {{range .Releases}}<div class="status-machine"><span class="status-machine-what">Unreleased {{.Repo}}<span class="status-machine-detail">{{.Count}} merged PRs since {{.Release}}.</span></span><span class="status-machine-state warn">not released</span></div>{{end}}
+        {{range .Releases}}<div class="status-machine"><span class="status-machine-what">Unreleased {{.Repo}}<span class="status-machine-detail">{{.Count}} merged PRs since {{.Release}}.</span></span><span class="status-machine-state quiet">not released</span></div>{{end}}
     </div>
     {{if .BoardPublisher}}<p class="status-row-meta health-foot">{{.BoardPublisher}}</p>{{end}}
   </section>

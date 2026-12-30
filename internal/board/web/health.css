@@ -42,6 +42,7 @@
 .status-machine-detail { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
 .status-machine-state { flex: none; max-width: 45%; text-align: right; color: var(--good); font-weight: 600; overflow-wrap: anywhere; }
 .status-machine-state.warn { color: var(--wait-ink); }
+.status-machine-state.quiet { color: var(--muted); font-weight: 400; }
 .status-machine-state.bad { color: var(--danger); }
 .status-machine > .btn { flex: none; }
 .worktree-list { margin: 0; padding: 0; list-style: none; }

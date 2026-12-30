@@ -96,9 +96,9 @@
 .legend-item.waits { color: var(--wait-ink); font-weight: 600; }
 .legend-path { width: 18px; border-top: 2px solid var(--wait); }
 .org-hint { flex-basis: 100%; color: #5E5C56; }
-/* The List hides the chart, so it hides the legend's chart lines and the
-   drag hint too. */
-.org-frame[hidden] ~ .org-legend .legend-chart, .org-frame[hidden] ~ .org-legend .org-hint { display: none; }
+/* The legend explains the chart's dots and lines, so the List hides it with
+   the chart. */
+.org-frame[hidden] ~ .org-legend { display: none; }
 .org-detail { min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 18px 20px 20px; border: 1px solid #D8D3C4; border-radius: 16px; background: var(--card); }
 .detail-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .detail-kicker { color: #5E5C56; font-size: 12px; }
@@ -128,14 +128,15 @@ a.ask-link:hover { background: var(--wait-ink); color: #FFFFFF; }
   .org-stage.glide { transition: transform 180ms ease-out; }
 }
 /* Print: the whole chart at its own size, with no frame, pan or zoom. Every
-   seat is a button, and the shared print rule hides buttons, so the seats are
-   shown again here. */
+   seat is a button, in the chart and in the List, and the shared print rule
+   hides buttons, so the seats are shown again here. */
 @media print {
   .org-frame { height: auto; overflow: visible; border: 0; }
   .org-stage { position: static; transform: none !important; }
   .org-chart { width: auto !important; }
   .org-tools, .org-hint { display: none !important; }
   .org-stage .org-node, .org-stage .lead-card { display: flex !important; }
+  .org-list .linkish { display: inline !important; }
 }
 /* AMQ additions. "look" is the chip for seats AMQ marks as stalled, at a limit or stopped on a model error. */
 .org-chip.s-look { background: var(--tint-orange); color: var(--wait-ink); }
@@ -143,6 +144,8 @@ a.ask-link:hover { background: var(--wait-ink); color: #FFFFFF; }
 .org-detail > .btn { align-self: flex-start; }
 /* List mode: the same agents as a table, with the reference filter chips. */
 .org-list { min-width: 0; }
+/* With no script the List is the page and nothing opens the chart. */
+:root:not(.enhanced) .org-list [data-team-org-mode] { display: none; }
 .org-list .chips { margin-top: 0; }
 .org-list .cell-sub { margin-top: 3px; font-size: 12px; }
 .org-list tr:has(button[aria-expanded="true"]) { background: var(--active); }
