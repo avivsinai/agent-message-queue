@@ -780,3 +780,68 @@ func TestHeldReminderFollowsAChangedStaleTime(t *testing.T) {
 		t.Fatalf("after the stale time became 1s wrote %q, want the full doorbell", h.injected)
 	}
 }
+
+// Round-1 review: guard-off delivery must keep its old plain drain and add no
+// settle sleep. One sample after the drain records the wake's own read.
+func TestGuardOffDrainKeepsPlainWaitAndSamplesOnce(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	plainCalls, samples := 0, 0
+	stubRawInputDrained(t, func(time.Duration, time.Duration) (time.Duration, bool, error) {
+		plainCalls++
+		return 0, true, nil
+	})
+	slept := stubRawInjectSleep(t)
+	lastRead := h.now.Add(-time.Second)
+	h.cfg.inputGuard = &wakeInputGuard{sample: func() (ttyInputState, error) {
+		samples++
+		return ttyInputState{hasLastRead: true, lastRead: lastRead}, nil
+	}}
+	h.cfg.inputDelivery.guardInput = true
+	h.cfg.beginInputAttempt()
+	for range 2 {
+		if _, drained, err := h.cfg.waitRawDrain(time.Second, time.Millisecond); err != nil || !drained {
+			t.Fatalf("plain drain: drained=%v err=%v", drained, err)
+		}
+	}
+	if plainCalls != 2 || samples != 1 || len(*slept) != 0 || !h.cfg.inputGuard.lastOwnRead.Equal(lastRead) {
+		t.Fatalf("plain=%d samples=%d sleeps=%v ownRead=%s", plainCalls, samples, *slept, h.cfg.inputGuard.lastOwnRead)
+	}
+}
+
+func TestInputReadFactStates(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	lastRead := h.now.Add(-time.Second)
+	h.cfg.inputGuard = &wakeInputGuard{sample: func() (ttyInputState, error) {
+		return ttyInputState{hasLastRead: true, lastRead: lastRead}, nil
+	}}
+	if got := h.cfg.inputReadFact(); got != "no_own_write" {
+		t.Fatalf("no-write fact=%q", got)
+	}
+	h.cfg.inputGuard.lastOwnRead = lastRead
+	if got := h.cfg.inputReadFact(); got != "clean_own" {
+		t.Fatalf("clean fact=%q", got)
+	}
+	h.cfg.inputGuard.sample = func() (ttyInputState, error) {
+		return ttyInputState{hasLastRead: true, lastRead: lastRead.Add(time.Second)}, nil
+	}
+	if got := h.cfg.inputReadFact(); got != "changed" {
+		t.Fatalf("changed fact=%q", got)
+	}
+	h.cfg.inputGuard.sample = func() (ttyInputState, error) {
+		return ttyInputState{}, fmt.Errorf("unreadable")
+	}
+	if got := h.cfg.inputReadFact(); got != "unknown" {
+		t.Fatalf("unknown fact=%q", got)
+	}
+	h.cfg.inputGuard = nil
+	if got := h.cfg.inputReadFact(); got != "unavailable" {
+		t.Fatalf("unavailable fact=%q", got)
+	}
+	decision := wakeCheckDecision{Wake: wakeCheckWakeDecision{ReadFact: "changed"}}
+	if got := renderWakeCheckV1(decision).InputReadFact; got != "changed" {
+		t.Fatalf("schema v1 fact=%q", got)
+	}
+	if got := renderWakeCheckV2(decision).Wake.ReadFact; got != "changed" {
+		t.Fatalf("schema v2 fact=%q", got)
+	}
+}

@@ -13,12 +13,13 @@ import (
 // a submit stamp never shows what the editor holds: it only keeps the guard
 // armed and the terminal sampled. The same rule holds for Claude and Cursor.
 type wakeInputGuard struct {
-	submitTime   func() time.Time
-	sample       func() (ttyInputState, error)
-	installation func() string
-	plainAttempt bool // sampling failed during this attempt; use legacy behavior until its next retry
-	lastSubmit   time.Time
-	lastOwnRead  time.Time
+	submitTime          func() time.Time
+	sample              func() (ttyInputState, error)
+	installation        func() string
+	plainAttempt        bool // sampling failed during this attempt; use legacy behavior until its next retry
+	lastSubmit          time.Time
+	lastOwnRead         time.Time
+	deliveryReadSampled bool
 	// staleAt is when the read that held this attempt's doorbell turns
 	// stale; zero when the attempt was not held by a read.
 	staleAt time.Time
@@ -59,6 +60,13 @@ func properInputGuard(harness string) string {
 	return "proper (" + harness + ")"
 }
 
+func wakeInputReadFactValue(value string) string {
+	if value == "" {
+		return "unknown"
+	}
+	return value
+}
+
 func inputGuardHasSubmit(status string) bool {
 	return strings.HasPrefix(status, "proper (")
 }
@@ -78,6 +86,7 @@ var errWakeInputHeld = errors.New("terminal input was read after the doorbell te
 func (cfg *wakeConfig) beginInputAttempt() {
 	if cfg.inputGuard != nil {
 		cfg.inputGuard.plainAttempt = false
+		cfg.inputGuard.deliveryReadSampled = false
 		cfg.inputGuard.staleAt = time.Time{}
 	}
 }
@@ -153,9 +162,58 @@ func (cfg *wakeConfig) observeSubmit(status string) bool {
 // A Darwin tty can defer assigning its read time until it is statted.
 // Keep the observation current on the wake's existing two-second tick.
 func (cfg *wakeConfig) observeArmedInput() {
-	if cfg.guardedInputEnabled() && cfg.inputGuard != nil && (cfg.hasCurrentSubmit() || !cfg.inputGuard.lastOwnRead.IsZero()) {
+	if cfg.inputGuard == nil {
+		return
+	}
+	// The read fact is kept for every managed macOS terminal, also when the
+	// doorbell's waiting policy is off. A submit only arms that policy.
+	if !cfg.inputGuard.lastOwnRead.IsZero() || cfg.guardedInputEnabled() && cfg.hasCurrentSubmit() {
 		_, _ = cfg.inputGuard.sample()
 	}
+}
+
+// inputEmptyFact reports whether the terminal's last read was the wake's own
+// completed write. It is independent of input_guard: that setting controls
+// whether a doorbell waits, not whether this fact is recorded. Any missing or
+// unusable read time fails closed; quiet time is not evidence.
+func (cfg *wakeConfig) inputReadFact() string {
+	if cfg.inputGuard == nil {
+		return "unavailable"
+	}
+	if cfg.inputGuard.lastOwnRead.IsZero() {
+		return "no_own_write"
+	}
+	clean, err := cfg.inputEmptyFact()
+	if err != nil {
+		return "unknown"
+	}
+	if !clean {
+		return "changed"
+	}
+	return "clean_own"
+}
+
+func (cfg *wakeConfig) inputEmptyFact() (bool, error) {
+	if runtime.GOOS != "darwin" || cfg.inputGuard == nil {
+		return false, errors.New("a usable macOS terminal read time is unavailable")
+	}
+	g := cfg.inputGuard
+	if g.lastOwnRead.IsZero() {
+		return false, nil
+	}
+	state, err := g.sample()
+	if err == nil && state.pendingBytes > 0 {
+		rawInjectSleep(rawInjectDrainPollInterval)
+		state, err = g.sample()
+	}
+	now := cfg.wakeDoorbellNow()
+	if err != nil || !state.hasLastRead || state.lastRead.IsZero() || state.lastRead.After(now) {
+		return false, errors.New("the terminal read time is unusable")
+	}
+	if state.pendingBytes > 0 || g.lastOwnRead.After(now) {
+		return false, nil
+	}
+	return !state.lastRead.After(g.lastOwnRead), nil
 }
 
 func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDecision {
@@ -263,9 +321,24 @@ func (cfg *wakeConfig) samplePasteDrain() {
 	_, _, _ = cfg.waitRawDrain(rawInjectCRDrainTimeout, rawInjectDrainPollInterval)
 }
 
+func (cfg *wakeConfig) sampleOwnRead() {
+	if cfg.inputGuard == nil {
+		return
+	}
+	state, err := cfg.inputGuard.sample()
+	if err == nil && state.pendingBytes == 0 && state.hasLastRead && !state.lastRead.IsZero() && !state.lastRead.After(cfg.wakeDoorbellNow()) {
+		cfg.inputGuard.lastOwnRead = state.lastRead
+	}
+}
+
 func (cfg *wakeConfig) waitRawDrain(timeout, poll time.Duration) (time.Duration, bool, error) {
 	if !cfg.guardedInputEnabled() || !cfg.inputDelivery.guardInput || cfg.inputGuard.plainAttempt {
-		return waitForRawInputDrained(timeout, poll)
+		waited, drained, err := waitForRawInputDrained(timeout, poll)
+		if cfg.inputGuard != nil && !cfg.inputGuard.deliveryReadSampled {
+			cfg.inputGuard.deliveryReadSampled = true
+			cfg.sampleOwnRead()
+		}
+		return waited, drained, err
 	}
 	g := cfg.inputGuard
 	samplePending := func() (int, error) {

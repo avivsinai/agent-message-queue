@@ -81,5 +81,9 @@ func probeWakeHealthPlatformContext(ctx context.Context, root, me string, inspec
 		return unresponsive("wake health endpoint returned an invalid response")
 	}
 	detail := fmt.Sprintf("wake loop reports %s", response.Status)
-	return wakeHealthDecision{Status: response.Status, Detail: detail}
+	fact := response.InputReadFact
+	if fact == "" {
+		fact = "unknown"
+	}
+	return wakeHealthDecision{Status: response.Status, Detail: detail, InputReadFact: fact}
 }

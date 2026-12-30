@@ -3,12 +3,13 @@ package cli
 // wakeHealthDecision describes a response from the notification loop, separate
 // from the operating system's proof that the lock's process still exists.
 type wakeHealthDecision struct {
-	Status string `json:"status"`
-	Detail string `json:"detail"`
+	Status        string `json:"status"`
+	Detail        string `json:"detail"`
+	InputReadFact string `json:"input_read_fact,omitempty"`
 }
 
 type wakeHealthRequest struct {
-	reply chan string
+	reply chan wakeHealthDecision
 }
 
 const (

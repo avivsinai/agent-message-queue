@@ -546,7 +546,11 @@ repeat the startup wait.
 ## Input guard (macOS)
 
 The input guard is off by default: the wake then uses the quiet window of
-input deferral only. Turn it on for one seat with
+input deferral only. The waiting policy and the read fact are separate: a
+managed macOS raw or paste wake remembers whether anything was read after its
+own last write. `amq wake check --json` reports this as `input_read_fact`:
+`no_own_write`, `clean_own`, `changed`, `unknown`, or `unavailable`. Turning
+`input_guard` on or off changes only whether a doorbell waits. Turn it on for one seat with
 `amq wake config --input-guard=true`, or for every seat of the user with
 `amq wake config --machine --input-guard=true`; a running wake applies the
 change without a restart. Turning it on applies from the next delivery: a
