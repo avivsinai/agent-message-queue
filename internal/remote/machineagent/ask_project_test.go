@@ -485,6 +485,42 @@ func TestAskDecisionPickFollowsThePost(t *testing.T) {
 		f.s.askTick(time.Now())
 		askPickDelivered(t, f, root)
 	})
+	t.Run("a pick is refused while the prune expires its post", func(t *testing.T) {
+		f, root, _ := sessionDecisionQuestion(t)
+		f.s.askTick(time.Now())
+		posts := f.agentMessages(machineChanA)
+		live, prune := f.s.posts, time.Now().Add(thread.DefaultObligationMaxAge+25*time.Hour)
+		hang := hangingEdits{live, make(chan struct{}), make(chan struct{})}
+		f.s.posts = hang
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.s.pruneAsks(prune, nil)
+		}()
+		<-hang.entered
+		startAskOwner(t, f)
+		replyToDecisionPost(t, f, posts[0], "ship", time.Now())
+		close(hang.release)
+		<-done
+		f.s.posts = live
+		f.s.pruneAsks(prune.Add(dialogEditBackoffMax), nil)
+		if ids := inboxPrompts(t, root); len(ids) != 0 {
+			t.Fatalf("answers = %v, want none for a post that expired", ids)
+		}
+		if edits := f.agentEdits(machineChanA, posts[0].ID); len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "→ Expired") {
+			t.Fatalf("edits = %+v, want the post expired", edits)
+		}
+	})
+	t.Run("the prune does not expire the post of a delivered answer", func(t *testing.T) {
+		f, root, _ := sessionDecisionQuestion(t)
+		f.s.askTick(time.Now())
+		posts := f.agentMessages(machineChanA)
+		askPickDelivered(t, f, root)
+		f.s.pruneAsks(time.Now().Add(thread.DefaultObligationMaxAge+25*time.Hour), nil)
+		if edits := f.agentEdits(machineChanA, posts[0].ID); len(edits) != 0 {
+			t.Fatalf("edits = %+v, want none over the delivered answer", edits)
+		}
+	})
 	t.Run("a pick on a request older than 14 days is delivered", func(t *testing.T) {
 		f, root, h := sessionDecisionQuestion(t)
 		if err := os.Remove(filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), h.ID+".md")); err != nil {

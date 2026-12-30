@@ -465,13 +465,7 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, q 
 			continue
 		}
 		if rec.Event != "" {
-			s.asks.mu.Lock()
-			fresh, found, readErr := readAskPost(dir, id)
-			if readErr == nil && found && !fresh.Closing {
-				fresh.Closing = true
-				readErr = s.writeAskPostState(dir, id, fresh)
-			}
-			s.asks.mu.Unlock()
+			fresh, found, readErr := s.markAskClosing(dir, id)
 			if readErr != nil {
 				settled = false
 				continue
@@ -578,14 +572,22 @@ func (s *Agent) pruneAsks(now time.Time, keep func(name, root, id string) bool) 
 			next = earliest(next, until)
 		} else {
 			// An open post ends as expired, outside asks.mu, before its record
-			// goes. Only a refusal lets the record go without the edit.
+			// goes. Closing refuses a pick while the edit is out. Only a refusal
+			// or an answer claim lets the record go without the edit.
 			if !unreadable && filepath.Dir(parent) == root && record.Event != "" {
 				if until := s.asks.edits[path].until; now.Before(until) {
 					next = earliest(next, until)
 					return nil
 				}
-				key := buzzop.Key("ask/" + filepath.Base(parent) + "/" + strings.TrimSuffix(e.Name(), ".json") + "/closed")
-				if r := s.posts.Edit(context.Background(), key, record.Channel, record.Event, record.Text+"\n\n"+askOutcome(nil)); r.Outcome == buzzop.NotSent || r.Outcome == buzzop.Unknown {
+				id := strings.TrimSuffix(e.Name(), ".json")
+				key := buzzop.Key("ask/" + filepath.Base(parent) + "/" + id + "/closed")
+				var r buzzop.Result
+				if fresh, found, err := s.markAskClosing(parent, id); err != nil {
+					r = buzzop.Result{Outcome: buzzop.NotSent, Reason: err.Error()}
+				} else if found && fresh.Answer == nil {
+					r = s.posts.Edit(context.Background(), key, record.Channel, record.Event, record.Text+"\n\n"+askOutcome(nil))
+				}
+				if r.Outcome == buzzop.NotSent || r.Outcome == buzzop.Unknown {
 					if s.asks.edits[path].step == 0 {
 						fmt.Fprintf(os.Stderr, "machine agent: ask record %q keeps waiting for its expired edit: %s %s\n", path, r.Outcome, r.Reason)
 					}
@@ -1116,6 +1118,18 @@ func readAskPost(dir, id string) (askPost, bool, error) {
 		return askPost{}, false, err
 	}
 	return record, true, nil
+}
+
+// markAskClosing sets Closing under asks.mu, so a pick refuses during the edit.
+func (s *Agent) markAskClosing(dir, id string) (askPost, bool, error) {
+	s.asks.mu.Lock()
+	defer s.asks.mu.Unlock()
+	fresh, found, err := readAskPost(dir, id)
+	if err == nil && found && !fresh.Closing {
+		fresh.Closing = true
+		err = s.writeAskPostState(dir, id, fresh)
+	}
+	return fresh, found, err
 }
 
 func (s *Agent) writeAskPostState(dir, id string, record askPost) error {
