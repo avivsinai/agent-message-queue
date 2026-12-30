@@ -819,9 +819,12 @@ The Inbox is what waits on the owner, by one rule:
 board: the same decision facts and order, and every root or file it could not
 read. Its window is not `obligation_max_age`: it is `--max-age`, 14 d by
 default, and a request older than it is marked `older`. A dismissal on the
-board does not hide a request there. `amq owner answer <id> <option>` answers
-a listed question by option number or label, as on the phone, through
-`amq reply --me user`.
+board does not hide a request there. `amq owner watch --json` prints the same
+list, then one line for each request that opens, changes or closes. It
+watches the owner's new and sent mail, so an answer from the phone, which is
+written only to the requester's inbox, shows at its next recheck (5 min).
+`amq owner answer <id> <option>` answers a listed question by option number or
+label, as on the phone, through `amq reply --me user`.
 
 The text header, the Flow strip, the pane's `waiting_total` and the
 Requests headline all count these items. Items are listed blocking first,

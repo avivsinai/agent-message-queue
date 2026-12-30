@@ -164,9 +164,15 @@ func TestRegistryExposesLaunchAndThreadSettleChildren(t *testing.T) {
 			t.Fatalf("bash completion missing %q", group)
 		}
 	}
-	for _, removed := range []string{" zap ", " watch ", " peer "} {
-		if strings.Contains(completion, removed) {
-			t.Fatalf("bash completion still lists removed command %q", strings.TrimSpace(removed))
+	// Only the top-level list counts: amq owner watch is a subcommand.
+	_, commands, ok := strings.Cut(completion, `local commands="`)
+	commands, _, _ = strings.Cut(commands, `"`)
+	if !ok {
+		t.Fatal("bash completion has no top-level command list")
+	}
+	for _, removed := range []string{"zap", "watch", "peer"} {
+		if strings.Contains(" "+commands+" ", " "+removed+" ") {
+			t.Fatalf("bash completion still lists removed command %q", removed)
 		}
 	}
 }
