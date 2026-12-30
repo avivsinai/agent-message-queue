@@ -198,7 +198,7 @@ func endRebootSessionProcess(t *testing.T, project, session string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	holder := launch.HolderIdentity{PID: 2147483647, ProcessStart: "ended", BootID: binding.BootID}
+	holder := launch.LocalHolder(2147483647, "ended", binding.BootID)
 	ticket.ProviderProcess = nil
 	ticket.ExecutionProcess = &holder
 	if ticket.TmuxPane != nil {

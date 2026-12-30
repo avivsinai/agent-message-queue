@@ -170,6 +170,7 @@ func TestLockChangesNothingInItsOwnBootAndNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	holder = LocalHolder(holder.PID, holder.ProcessStart, holder.BootID)
 	ticket.ExecutionProcess = &holder
 	writeSeatTicket(t, f, ticket)
 	if state := inspectLockedTeam(t, f, "", "claude"); state.Reason != "layout_absent_same_boot" {
@@ -350,6 +351,8 @@ func openSeatLock(t *testing.T, f executionFixture, handle string) *ExecutionLoc
 
 func writeSameBootTicketState(t *testing.T, f executionFixture, handle, state string, holder HolderIdentity) {
 	t.Helper()
+	// Review finding: execution holders need the Linux namespace that lease holders omit.
+	holder = LocalHolder(holder.PID, holder.ProcessStart, holder.BootID)
 	if state == "missing" {
 		return
 	}
@@ -427,6 +430,7 @@ func TestPreviousBootRefusalPrecedenceStaysUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	ticket := mustExecutionTicket(t, f, executionLockNonce)
+	holder = LocalHolder(holder.PID, holder.ProcessStart, holder.BootID)
 	ticket.Handle, ticket.State, ticket.Reason, ticket.ExecutionProcess = "second", ExecutionAcknowledged, "provider_exec", &holder
 	writeSeatTicket(t, f, ticket)
 	plain := inspectLockedTeam(t, f, previousRebootBootID, "claude", "second")
