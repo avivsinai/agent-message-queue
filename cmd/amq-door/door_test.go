@@ -615,3 +615,65 @@ func TestDoorLinkAllowHint(t *testing.T) {
 		t.Fatalf("hint = %q, want %q", got, want)
 	}
 }
+
+func TestDoorTLSRequiresTLS13WithMLKEM(t *testing.T) {
+	source := httptest.NewTLSServer(nil)
+	source.Close()
+	pair := source.TLS.Certificates[0]
+	certPool := source.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	var cert atomic.Pointer[tls.Certificate]
+	cert.Store(&pair)
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", doorTLSConfig(&cert))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				_ = c.(*tls.Conn).Handshake()
+			}(conn)
+		}
+	}()
+
+	// Negative case: TLS 1.2 must be rejected so clients cannot downgrade off ML-KEM.
+	tls12Conn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		MaxVersion: tls.VersionTLS12,
+		ServerName: "127.0.0.1",
+		RootCAs:    certPool,
+	})
+	if err == nil {
+		_ = tls12Conn.Close()
+		t.Fatal("expected TLS 1.2 client to be rejected, but handshake succeeded")
+	}
+
+	// Positive case: TLS 1.3 client negotiates hybrid post-quantum X25519MLKEM768.
+	tls13Conn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		ServerName: "127.0.0.1",
+		RootCAs:    certPool,
+	})
+	if err != nil {
+		t.Fatalf("TLS 1.3 handshake failed: %v", err)
+	}
+	state := tls13Conn.ConnectionState()
+	_ = tls13Conn.Close()
+	if state.Version != tls.VersionTLS13 {
+		t.Fatalf("negotiated TLS version = %#x, want TLS 1.3 (%#x)", state.Version, tls.VersionTLS13)
+	}
+	if state.CurveID != tls.X25519MLKEM768 {
+		t.Fatalf("negotiated CurveID = %v, want X25519MLKEM768 (%v)", state.CurveID, tls.X25519MLKEM768)
+	}
+	_ = ln.Close()
+	<-done
+}
