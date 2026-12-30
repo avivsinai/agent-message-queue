@@ -475,7 +475,9 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	// A retry reads after the history read, where a degraded source or
 	// history skips the command whose result would be discarded.
 	sourceEnv.HasUnrecordedCapture = r.unrecordedHas && (!memo.valid || outsideWrite || slowRead)
+	machine := board.ReadMachineLoad(now)
 	acquisition := acquireBoard(ctx, sourceEnv, cfg, opt)
+	acquisition.Machine = machine
 	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier

@@ -780,6 +780,8 @@
     "Snapshot.Status.LeadTurns[0].Handle": true,
     "Snapshot.Status.LeadTurns[0].Session": true,
     "Snapshot.Status.LeadTurns[0].UnmeasuredHarness": true,
+    "Snapshot.Status.Machine.Scope": true,
+    "Snapshot.Status.Machine.State": true,
     "Snapshot.Status.Missing[0]": true,
     "Snapshot.Status.Missing[1]": true,
     "Snapshot.Status.NeedsYouUnavailable": false,

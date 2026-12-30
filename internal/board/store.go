@@ -285,6 +285,8 @@ type Acquisition struct {
 	Observed       *ObservedHistory `json:"-"`
 	AnswerReceipts map[string]AnswerReceipt
 	Evidence       [][]byte
+	// Machine goes to the pass stamp, not to the snapshot or its facts digest.
+	Machine MachineLoad
 }
 
 func canonicalRootPath(path string) (string, error) {
@@ -1267,7 +1269,7 @@ func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh 
 		if fresh != nil {
 			// The publication is durable even if its stamp subsequently fails.
 			// Preserve the committed state and report the stamp error separately.
-			fresh.err = s.stampNewPublication(state.Generation, fresh.now())
+			fresh.err = s.stampNewPublication(fresh.stamp(state.Generation))
 		}
 		return nil
 	})
@@ -1638,7 +1640,7 @@ func (s Store) CommitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 // PublishPass stamps unchanged facts or publishes and stamps a new generation.
 // A stamp failure after commit returns the generation that was published.
 func (s Store) PublishPass(ctx context.Context, a Acquisition, held Snapshot, now func() time.Time) (Snapshot, error) {
-	fresh := passFreshness{now: now}
+	fresh := passFreshness{now: now, machine: a.Machine}
 	state, err := s.commitStateFrom(ctx, a, held, &fresh)
 	if err != nil {
 		return Snapshot{}, err
@@ -1650,7 +1652,7 @@ func (s Store) PublishPass(ctx context.Context, a Acquisition, held Snapshot, no
 // new generation after the publication is durable. A refused pass preserves
 // the caller's index. Only the serial watch scheduler uses this operation.
 func (s Store) PublishWatchPass(ctx context.Context, a Acquisition, held Snapshot, now func() time.Time) (Snapshot, error) {
-	fresh := passFreshness{now: now}
+	fresh := passFreshness{now: now, machine: a.Machine}
 	state, err := s.commitStateFrom(ctx, a, held, &fresh)
 	if err == nil {
 		err = fresh.err
@@ -1704,7 +1706,7 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 		// A failed owner-state write leaves the rows unavailable; it must not
 		// stop the freshness stamp below.
 		_ = s.publishOwnerInstructions(&Snapshot{Generation: held.Generation, Input: Input{Results: a.Input.Results}})
-		if err := s.WriteFreshness(held, fresh.now()); err != nil {
+		if err := s.writeFreshness(held, fresh.stamp(held.Generation)); err != nil {
 			return Snapshot{}, err
 		}
 		held.labelKey = s.labelKey
