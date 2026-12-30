@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.320.0](https://github.com/avivsinai/agent-message-queue/compare/v0.319.0...v0.320.0) (2026-12-30)
+
+
+### Features
+
+* **cli:** amq owner watch prints each change to what waits on the owner ([#3158](https://github.com/avivsinai/agent-message-queue/issues/3158)) ([8e2f8a7](https://github.com/avivsinai/agent-message-queue/commit/8e2f8a7596b671e6e37d9e6de89f39945989d24d))
+
 ## [0.319.0](https://github.com/avivsinai/agent-message-queue/compare/v0.318.0...v0.319.0) (2026-12-30)
 
 
