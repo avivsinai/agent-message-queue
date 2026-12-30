@@ -575,8 +575,16 @@ func (o *operation) finish(landed *DispatchPR) error {
 	if outcome == "" {
 		outcome = fmt.Sprintf("gh-%d", pr.Number)
 	}
+	recordEvents := func() {
+		if landed == nil && o.Disposition == "" {
+			o.emitFinishEvents(current, pr)
+		}
+	}
 	if current.Closed {
+		// Replay also backfills missing delivery evidence. It does not settle
+		// or change the tracker again.
 		o.Result.BusCommitted = true
+		recordEvents()
 		if inherited && (o.recordedFinish(current) || (current.ClosedBy != nil && current.ClosedBy.From == seat)) {
 			return o.notifyOwnerOfFinish(current, outcome)
 		}
@@ -608,6 +616,9 @@ func (o *operation) finish(landed *DispatchPR) error {
 	}
 	err = o.send("settle", m, &o.Result.Settlement)
 	o.Result.BusClosed = o.Result.Settlement != ""
+	if err == nil {
+		recordEvents()
+	}
 	if err == nil && inherited {
 		return o.notifyOwnerOfFinish(current, outcome)
 	}

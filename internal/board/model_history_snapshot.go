@@ -49,6 +49,7 @@ func (s Snapshot) modelHistoryEvents(since, until time.Time) (ModelHistory, erro
 		history.Report.Window.UnknownCode = "history_incomplete"
 	}
 	var events []modelEvent
+	assignments := s.deliveryAssignmentIndex()
 	type messageIdentity struct {
 		namespace, root, id string
 	}
@@ -100,7 +101,11 @@ func (s Snapshot) modelHistoryEvents(since, until time.Time) (ModelHistory, erro
 		event.namespace = message.Namespace
 		event.root = modelMessageRoot(message)
 		event.scopes = modelMessageScopes(message)
+		event.thread = message.Thread
 		event.taskLink = exactTaskEvidence(message, event.task)
+		if event.kind == modelEventDelivered && !event.seatExplicit {
+			event.seat.Handle, event.seatReason = assignments.attribute(event)
+		}
 		events = append(events, event)
 	}
 	if len(s.Messages) == 0 && baseline.IsZero() && s.modelHistorySourceComplete() {
@@ -436,6 +441,9 @@ func (s Snapshot) noteModelDelivery(byID map[modelTaskKey]*modelTaskProjection, 
 		projection.task.Seat = event.seat.Handle
 		projection.task.seatRoot = event.root
 		projection.attribution = s.modelAtWithContext(attribution, event.seat, event.at)
+		if event.seatReason != "" {
+			projection.attribution = ModelAttribution{Status: ModelUnknown, Reason: event.seatReason}
+		}
 		projection.firstModels = []string{projection.attribution.usableModel()}
 		projection.claimAttribution()
 	} else if event.at.Equal(projection.deliveries[0].event.at) {

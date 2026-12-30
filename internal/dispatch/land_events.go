@@ -8,25 +8,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
-// emitLandingEvents records the typed delivered and reviewed task events for a
-// verified land so the board retro joins CI and review without a hand-typed
-// delivery event. It is best-effort: the PR is already merged and settled, so a
-// failed retro event must not fail the land. The review is recorded only once
-// its delivery is recorded or sent, so a review never precedes its delivery.
-// Old readers ignore the new optional fields and new readers treat events
-// without them as before.
+// emitLandingEvents records typed task events for a verified merged PR. Land
+// supplies a verified GO; finish may supply none and still records delivery.
+// It is best-effort: the PR is already merged and settled, so failed derived
+// evidence must not fail completion. Review is recorded only after delivery.
 func (o *operation) emitLandingEvents(pr DispatchPR, reviews []approval) {
-	if len(reviews) == 0 || pr.Number == 0 || !format.IsValidCommitOID(pr.Commit) {
+	if pr.Number == 0 || !format.IsValidCommitOID(pr.Commit) {
 		return
-	}
-	chosen := reviews[0]
-	if o.Result.Landing != nil {
-		for _, review := range reviews {
-			if review.response.ID == o.Result.Landing.Review {
-				chosen = review
-				break
-			}
-		}
 	}
 	repository := ""
 	if repo, ok := boardcontract.GitHubRemoteRepo(pr.Origin); ok {
@@ -49,11 +37,23 @@ func (o *operation) emitLandingEvents(pr DispatchPR, reviews []approval) {
 		if !pr.MergedAt.IsZero() {
 			delivered["merged_at"] = pr.MergedAt.UTC().Format(time.RFC3339Nano)
 		}
+		if o.Result.Assignee != "" {
+			delivered["seat"] = o.Result.Assignee
+		}
 		// Withhold the review until the delivery is durably recorded.
 		haveDelivered = o.sendTaskEvent("delivered", delivered)
 	}
-	if !haveDelivered || haveReviewed {
+	if !haveDelivered || haveReviewed || len(reviews) == 0 {
 		return
+	}
+	chosen := reviews[0]
+	if o.Result.Landing != nil {
+		for _, review := range reviews {
+			if review.response.ID == o.Result.Landing.Review {
+				chosen = review
+				break
+			}
+		}
 	}
 
 	reviewed := map[string]any{
@@ -149,10 +149,9 @@ func hasTaskLabel(labels []string, item string) bool {
 	return false
 }
 
-// sendTaskEvent emits a retro task event from the landing actor and reports
-// whether it was durably recorded. A failure is not fatal to the land: the PR
-// already committed, and the retro is derived evidence a later land or backfill
-// can re-record.
+// sendTaskEvent emits a retro task event from the completing actor and reports
+// whether it was durably recorded. A failure is not fatal to completion: the PR
+// already committed, and a later land or finish can re-record derived evidence.
 func (o *operation) sendTaskEvent(event string, context map[string]any) bool {
 	if o.Send == nil {
 		return false

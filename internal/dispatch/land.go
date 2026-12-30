@@ -230,6 +230,13 @@ func mergeWithBaseRetry(verify, merge func() error, wait func(time.Duration)) er
 	}
 }
 
+func (o *operation) emitFinishEvents(current *thread.Obligation, pr DispatchPR) {
+	// Review evidence is optional for delivery. Disagreement, an unbound or
+	// untyped response, and a missing GO suppress only the reviewed event.
+	reviews, _ := o.h.approvals(o.Result.Thread, o.Item, pr.Head, current)
+	o.emitLandingEvents(pr, reviews)
+}
+
 // A handoff may use the builder/reviewer thread instead of the item thread.
 // Bind its response to its addressed reviewer, current assignment and exact head.
 type approval struct {

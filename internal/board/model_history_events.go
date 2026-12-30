@@ -30,21 +30,24 @@ type modelEvent struct {
 	messageID string
 	// root belongs to the message owner. scopes includes every physical copy
 	// that may join a delivery; review routing never changes root.
-	root       string
-	scopes     []modelEventScope
-	at         time.Time
-	seat       usage.RosterKey
-	sha        string
-	size       *string
-	pr         int
-	head       string
-	repository string
-	mergedAt   *time.Time
-	verdict    string
-	reviewer   string
-	round      int
-	findings   []modelEventFinding
-	falseDone  bool
+	root         string
+	scopes       []modelEventScope
+	thread       string
+	at           time.Time
+	seat         usage.RosterKey
+	seatExplicit bool
+	seatReason   string
+	sha          string
+	size         *string
+	pr           int
+	head         string
+	repository   string
+	mergedAt     *time.Time
+	verdict      string
+	reviewer     string
+	round        int
+	findings     []modelEventFinding
+	falseDone    bool
 }
 
 type modelEventFinding struct {
@@ -63,6 +66,7 @@ type modelEventContext struct {
 	Head       string                   `json:"head"`
 	Repository string                   `json:"repository"`
 	MergedAt   string                   `json:"merged_at"`
+	Seat       *string                  `json:"seat"`
 	Verdict    string                   `json:"verdict"`
 	Reviewer   string                   `json:"reviewer"`
 	Round      *int                     `json:"round"`
@@ -103,6 +107,69 @@ func knownModelEvent(event string) bool {
 
 func legacyModelEventKind(kind string) bool {
 	return kind == "handoff" || kind == "review_request" || kind == "review_response"
+}
+
+type deliveryAssignmentKey struct {
+	namespace, root, session, thread, task string
+}
+
+type deliveryAssignment struct {
+	at   time.Time
+	seat string
+}
+
+type deliveryAssignmentIndex map[deliveryAssignmentKey][]deliveryAssignment
+
+// deliveryAssignmentIndex retains the assignment history on exact dispatch
+// threads. It is used only for deliveries recorded before the optional seat
+// field existed; newer events carry their hand-over assignee explicitly.
+func (s Snapshot) deliveryAssignmentIndex() deliveryAssignmentIndex {
+	index := deliveryAssignmentIndex{}
+	for key, obligation := range s.allObligations(time.Time{}) {
+		opener := obligation.Opener
+		if opener == nil || opener.Kind != format.KindTodo || opener.RawTime.IsZero() || fsq.ValidateHandle(obligation.Owner.Handle) != nil {
+			continue
+		}
+		task, present, err := format.ParseTaskRef(opener.Context)
+		if err != nil || !present || opener.Thread != format.DispatchThreadID(task) {
+			continue
+		}
+		message := s.messageEnvelope(key)
+		for _, scope := range modelMessageScopes(message) {
+			key := deliveryAssignmentKey{namespace: message.Namespace, root: scope.root, session: scope.session, thread: opener.Thread, task: task}
+			index[key] = append(index[key], deliveryAssignment{at: opener.RawTime.UTC(), seat: obligation.Owner.Handle})
+		}
+	}
+	return index
+}
+
+// attribute chooses the last assignment that was not after the delivery.
+// Different seats at the same latest assignment time are ambiguous. No exact
+// assignment is unknown; the recorder is never a substitute for either case.
+func (index deliveryAssignmentIndex) attribute(event modelEvent) (string, string) {
+	var best deliveryAssignment
+	found, ambiguous := false, false
+	for _, scope := range event.scopes {
+		key := deliveryAssignmentKey{namespace: event.namespace, root: scope.root, session: scope.session, thread: event.thread, task: event.task}
+		for _, candidate := range index[key] {
+			if candidate.at.After(event.at) {
+				continue
+			}
+			switch {
+			case !found || candidate.at.After(best.at):
+				best, found, ambiguous = candidate, true, false
+			case candidate.at.Equal(best.at) && candidate.seat != best.seat:
+				ambiguous = true
+			}
+		}
+	}
+	if !found {
+		return "", "seat_assignment_missing"
+	}
+	if ambiguous {
+		return "", "seat_assignment_ambiguous"
+	}
+	return best.seat, ""
 }
 
 // parseModelEvent decodes only the typed metadata. An explicit model event is
@@ -277,6 +344,19 @@ func decodeModelEvent(m Message) (modelEvent, error) {
 	}
 	if result.mergedAt != nil && result.mergedAt.After(result.at) {
 		return modelEvent{}, errors.New("delivered merged_at is after the delivery record")
+	}
+	if result.kind == modelEventDelivered && !legacy && wire.Seat != nil {
+		if fsq.ValidateHandle(*wire.Seat) != nil {
+			return modelEvent{}, errors.New("delivered seat must be a valid handle")
+		}
+		result.seat.Handle = *wire.Seat
+		result.seatExplicit = true
+	}
+	if result.kind == modelEventDelivered && result.mergedAt != nil {
+		// A merged-PR delivery belongs to the merge-time window even when a
+		// later finish records it. Legacy deliveries without merge evidence
+		// retain their message-record time and assignment attribution.
+		result.at = *result.mergedAt
 	}
 	if wire.Size != "" {
 		if wire.Size != "S" && wire.Size != "M" && wire.Size != "L" {
