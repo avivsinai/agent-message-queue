@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"time"
@@ -14,8 +15,9 @@ import (
 )
 
 type pairPipe struct {
-	in  *bufio.Reader
-	out io.Writer
+	in      *bufio.Reader
+	out     io.Writer
+	applied *setupPeer
 }
 
 func (p pairPipe) send(value any) error {
@@ -35,9 +37,44 @@ func (p pairPipe) read() ([]byte, error) {
 	return line, nil
 }
 
+// Record only a successful local publication. The helper exits successfully
+// after exchanging the receipt over the authenticated stream.
+func (p *pairPipe) confirm(peer setupPeer, expires int64) error {
+	if err := peer.applyBefore(time.Unix(expires, 0)); err != nil {
+		return err
+	}
+	p.applied = &peer
+	return linkipc.WritePairLine(p.out, []byte(linkipc.PairReady))
+}
+
+func (p *pairPipe) finish(err error) error {
+	peer := p.applied
+	if peer == nil {
+		return err
+	}
+	if err != nil {
+		return peer.unconfirmed(err)
+	}
+	host := peer.line.Host
+	fmt.Printf("Linked to %s through the pinned relay. Peer fingerprint: %s\nTo unlink, run %s\n", host, peer.line.Fingerprint(), link.UnlinkCommand(peer.binding.Root, host))
+	return nil
+}
+
+func (peer setupPeer) unconfirmed(err error) error {
+	host := peer.line.Host
+	remove := link.UnlinkCommand(peer.binding.Root, host)
+	if peer.before.bound {
+		return fmt.Errorf("%w. The existing link to %s was unchanged. To unlink, run %s", err, host, remove)
+	}
+	if undo := peer.rollback(); undo != nil {
+		return fmt.Errorf("%w. Could not roll back %s (%s): %w. Check the peer and run %s", err, host, peer.line.Fingerprint(), undo, remove)
+	}
+	return fmt.Errorf("%w. The new link to %s was rolled back. Check the other computer before trying again", err, host)
+}
+
 // Keep credentials off the child command line, environment and diagnostic
 // streams. Only the verified local transport helper receives these pipes.
-func withPairPipe(req linkipc.PairOpen, run func(pairPipe) error) error {
+func withPairPipe(req linkipc.PairOpen, run func(*pairPipe) error) error {
 	exe, err := link.SetupProgram("amq-link", version)
 	if err != nil {
 		return err
@@ -58,7 +95,7 @@ func withPairPipe(req linkipc.PairOpen, run func(pairPipe) error) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	pipe := pairPipe{bufio.NewReaderSize(r, linkipc.PairFrameLimit), w}
+	pipe := &pairPipe{in: bufio.NewReaderSize(r, linkipc.PairFrameLimit), out: w}
 	err = pipe.send(req)
 	clear(req.GuestSeed)
 	if err == nil {
@@ -68,12 +105,8 @@ func withPairPipe(req linkipc.PairOpen, run func(pairPipe) error) error {
 	if err != nil {
 		cancel()
 	}
-	waitErr := cmd.Wait()
-	if err != nil {
-		return err
+	if waitErr := cmd.Wait(); err == nil && waitErr != nil {
+		err = errors.New("pairing transport stopped before confirmation")
 	}
-	if waitErr != nil {
-		return errors.New("pairing transport stopped before confirmation; verify both links before retrying")
-	}
-	return nil
+	return pipe.finish(err)
 }

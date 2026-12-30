@@ -42,9 +42,8 @@ amq-bridge link join
 
 Paste the invitation at the hidden prompt. Check the server name,
 fingerprint, relay, project and recipient lists before typing `yes`.
-`link join TOKEN` also works, but the shell history and process list
-may expose the token. Use `--project example` to require that project and
-`--host west` to choose the local host name. For a private CA, each side
+Use `--host west` to choose the local host name. Keep the invitation out
+of commands and shell history. For a private CA, each side
 can supply its own `--ca-file NAME` from its local `~/.amq/link/`.
 
 The laptop saves a relay-only route with the pinned relay ID. Each side
@@ -59,19 +58,27 @@ printed `amq-bridge up --root PATH --link` command in separate terminals
 on each computer. To try the link, send mail to `east/hosted`.
 The server's companion must stay online for guest access.
 
-A failed join can leave local keys or a queue. A disconnect during the
-final confirmation can leave one side paired. Check both sides and use
-a fresh invitation with the same keys and recipients to finish. Conflicting
-pins, relay settings and recipient changes need separate owner action.
+Both terminals show the other host, its key fingerprint and the command to
+remove the link. Compare the fingerprints with the owners. If a line was
+already used, ask the server owner to check who joined. Check the clocks
+on both hosts before requesting another invitation.
+
+A failed join can leave a queue, local keys or relay settings. If the
+confirmation fails, the terminal tries to remove the new binding and any
+trust it just added. It preserves earlier pairings. A crash or a lost final
+receipt can leave the two sides in different states. Check both sides. If
+rollback failed, check the peer and use the printed removal command.
+Conflicting pins and recipient changes need separate owner action.
 To withdraw this link on the server, run
 `amq-bridge link remove --root PATH --peer HOST` with the laptop's public
-name. This keeps the queue and the existing trust record.
+name. This keeps the queue and the existing trust record. Use a new
+invitation to restore guest access. `link add` alone cannot restore it.
 
 ## Pair two computers
 
 On Linux or macOS put `amq`, `amq-bridge` and `amq-link` on PATH. The
 Homebrew `amq` formula installs all three. Without it, use the
-matching `amq` and `amq-bridge` release and `amq-link` 0.304.0 or newer.
+matching `amq` and `amq-bridge` release and `amq-link` 0.324.0 or newer.
 Choose a direct route each side can reach or a private relay supplied by
 the operator. Have a separate trusted channel open with the other operator.
 Use an owner terminal outside any managed agent session. If it has queue
@@ -476,7 +483,7 @@ After a miss, look for `silent_since` beside the last valid list, or
 are up. Opening and authentication have at most five seconds within the
 exchange timeout (one minute by default).
 
-`amq-bridge up --link` needs `amq-link` 0.304.0 or later on PATH.
+`amq-bridge up --link` needs `amq-link` 0.324.0 or later on PATH.
 Between releases you can also use the matching companion from the same
 `make build` run.
 A bridge upgrade can keep an older companion that speaks the same IPC

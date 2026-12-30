@@ -148,10 +148,35 @@ func (s *relayServer) endGrant(g guestGrant, keep map[peer.ID]bool) {
 		return
 	}
 	_ = g.stream.Reset()
+	owner := g.stream.Conn().RemotePeer()
+	m := s.members
+	var closeConns []network.Conn
+	var reset []network.Stream
+	// Snapshot the affected connections and streams before releasing the
+	// admission lock. A new grant can then open its own circuits safely.
+	m.mu.RLock()
+	shared := make(map[peer.ID]bool)
 	for id := range g.guests {
-		if !keep[id] && !s.members.has(id) {
-			_ = s.node.swarm.ClosePeer(id)
+		if keep[id] || m.has(id) || m.permitsLocked(owner, id) {
+			continue
 		}
+		if m.admittedLocked(id) {
+			shared[id] = true
+		} else {
+			closeConns = append(closeConns, s.node.swarm.ConnsToPeer(id)...)
+		}
+	}
+	for stream, pair := range m.circuits {
+		if pair[0] == owner && shared[pair[1]] || pair[1] == owner && shared[pair[0]] {
+			reset = append(reset, stream)
+		}
+	}
+	m.mu.RUnlock()
+	for _, stream := range reset {
+		_ = stream.Reset()
+	}
+	for _, conn := range closeConns {
+		_ = conn.Close()
 	}
 }
 

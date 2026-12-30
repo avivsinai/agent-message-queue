@@ -19,7 +19,7 @@ import (
 
 const (
 	inviteUsage = "amq-bridge link invite --project PROJECT --allow BOT[,BOT...] --laptop AGENT[,AGENT...] [--root ROOT] [--host HOST] [--relay URL --tls-name NAME --relay-id ID] [--ca-file FILE]"
-	joinUsage   = "amq-bridge link join [--root ROOT] [--host HOST] [--project PROJECT] [--ca-file FILE] [TOKEN]"
+	joinUsage   = "amq-bridge link join [--root ROOT] [--host HOST] [--ca-file FILE]"
 )
 
 type pairOptions struct {
@@ -35,7 +35,7 @@ func runRelayPair(action string, args []string) error {
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Println(usage)
-		fmt.Println("Run in an owner terminal. The default queue is .agent-mail. Share the one-use invitation privately. Leave TOKEN out to paste without echo or shell history.")
+		fmt.Println("Run in an owner terminal. The default queue is .agent-mail. Share the one-use invitation privately. Paste it at the hidden prompt on the laptop.")
 		return nil
 	}
 	if err := linkOwnerTerminal(action); err != nil {
@@ -46,9 +46,9 @@ func runRelayPair(action string, args []string) error {
 	f.SetOutput(io.Discard)
 	f.StringVar(&o.root, "root", ".agent-mail", "local queue")
 	f.StringVar(&o.host, "host", "", "local public host label")
-	f.StringVar(&o.project, "project", "", "public project label")
 	f.StringVar(&o.relay.CAFile, "ca-file", "", "local relay CA name")
 	if issuer {
+		f.StringVar(&o.project, "project", "", "public project label")
 		f.StringVar(&o.allow, "allow", "", "server recipients")
 		f.StringVar(&o.laptop, "laptop", "", "laptop recipients")
 		f.StringVar(&o.relay.URL, "relay", "", "relay wss URL")
@@ -56,30 +56,23 @@ func runRelayPair(action string, args []string) error {
 		f.StringVar(&o.relay.TransportID, "relay-id", "", "pinned relay transport ID")
 	}
 	// Flag diagnostics can contain their argument. Never echo an input token.
-	if f.Parse(args) != nil || f.NArg() > 1 || issuer && (f.NArg() != 0 || o.project == "" || checkSeats(o.allow) != nil || checkSeats(o.laptop) != nil) {
+	if f.Parse(args) != nil || f.NArg() != 0 || issuer && (o.project == "" || checkSeats(o.allow) != nil || checkSeats(o.laptop) != nil) {
 		return usageError("usage: %s", usage)
 	}
 	var token string
 	var i invitation
 	if !issuer {
-		token = f.Arg(0)
-		if token == "" {
-			fmt.Print("Paste the private invitation (hidden): ")
-			raw, err := term.ReadPassword(int(os.Stdin.Fd()))
-			fmt.Println()
-			if err != nil {
-				return errInvite
-			}
-			token = string(raw)
-			clear(raw)
+		fmt.Print("Paste the private invitation (hidden): ")
+		raw, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Println()
+		if err != nil {
+			return errInvite
 		}
-		var err error
+		token = string(raw)
+		clear(raw)
 		i, err = parseInvitation(token, time.Now())
 		if err != nil {
 			return err
-		}
-		if o.project != "" && o.project != i.Server.Project {
-			return errors.New("invitation project differs from --project")
 		}
 		o.project, o.allow = i.Server.Project, i.Laptop
 		o.relay.PublicRelay = *i.Server.Relay
@@ -129,7 +122,7 @@ func runRelayPair(action string, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Linked %s through the pinned relay. If needed, start these in separate terminals:\namq-link up\namq-bridge up --root %s --link\n", ready.host, shellQuoteDialArg(path))
+	fmt.Printf("If needed, start these in separate terminals:\namq-link up\namq-bridge up --root %s --link\n", shellQuoteDialArg(path))
 	return nil
 }
 
@@ -180,7 +173,7 @@ func (c setupChoices) invite(l setupLocal, laptop string) error {
 	}
 	req.Relay = *c.routes.Relay
 	digest := sha256.Sum256([]byte(token))
-	return withPairPipe(req, func(pipe pairPipe) error {
+	return withPairPipe(req, func(pipe *pairPipe) error {
 		msg, err := pipe.read()
 		if err != nil || string(msg) != linkipc.PairReady {
 			return errors.New("relay refused the invitation; check the pinned relay, paired versions and pairing_issuers")
@@ -210,10 +203,7 @@ func (c setupChoices) invite(l setupLocal, laptop string) error {
 		if p.binding.TransportID != id || p.changeRecipients() {
 			return errInvite
 		}
-		if err := p.applyBefore(time.Unix(req.Expires, 0)); err != nil {
-			return err
-		}
-		return linkipc.WritePairLine(pipe.out, []byte(linkipc.PairReady))
+		return pipe.confirm(p, req.Expires)
 	})
 }
 
@@ -234,7 +224,7 @@ func (c setupChoices) join(l setupLocal, i invitation, token string) error {
 		return err
 	}
 	req := linkipc.PairOpen{Local: l.transport, Relay: *c.routes.Relay, GuestSeed: i.Seed, Issuer: i.Server.TransportID, Expires: i.Expires}
-	return withPairPipe(req, func(pipe pairPipe) error {
+	return withPairPipe(req, func(pipe *pairPipe) error {
 		remote, err := pipe.read()
 		if err != nil || string(remote) != p.binding.TransportID {
 			return errInvite
@@ -246,9 +236,6 @@ func (c setupChoices) join(l setupLocal, i invitation, token string) error {
 		if err != nil || string(reply) != linkipc.PairReady {
 			return errInvite
 		}
-		if err := p.applyBefore(time.Unix(req.Expires, 0)); err != nil {
-			return err
-		}
-		return linkipc.WritePairLine(pipe.out, []byte(linkipc.PairReady))
+		return pipe.confirm(p, req.Expires)
 	})
 }

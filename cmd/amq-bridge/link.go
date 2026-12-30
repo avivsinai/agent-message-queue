@@ -127,6 +127,7 @@ func editLink(action string, args []string) error {
 		scope = "only session " + name
 	}
 	fmt.Printf("linked peer=%s project=%s services=mail,who; agent list covers %s\n", host, project, scope)
+	fmt.Println("Link add does not grant guest access to a relay. To restore a guest, remove this link and pair again with a new invitation.")
 	fmt.Printf("run amq-link up if it is not running yet. In a separate terminal run amq-bridge up --link --root %s\n", shellQuoteDialArg(local.Path))
 	return nil
 }

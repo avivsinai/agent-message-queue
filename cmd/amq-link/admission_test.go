@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/proto"
 	"github.com/multiformats/go-multistream"
 )
 
@@ -205,5 +206,125 @@ func TestPairingTLSVerifiesPinAndNegotiatesHybrid(t *testing.T) {
 				t.Fatalf("pairing negotiated %x, %v", state.Version, state.CurveID)
 			}
 		}
+	}
+}
+
+// Review found that the issuer's invitation stream displaced its running
+// companion as the destination of ordinary circuits.
+func TestInvitationKeepsIssuerReachable(t *testing.T) {
+	key, owner := transportIdentity(t)
+	callerKey, caller := transportIdentity(t)
+	_, temporary := transportIdentity(t)
+	bindPeers(t, owner, caller)
+	server, route := testRelay(t, defaultRelayLimits(), owner, caller)
+	config := *server.config
+	config.issuers = map[peer.ID]bool{owner: true}
+	server.use(&config)
+	atRelay(t, key, route)
+	near := atRelay(t, callerKey, route)
+
+	// Like the foreground helper, this node shares the key but has no
+	// reservation or STOP handler.
+	helper, err := newNode(key, nil, memberLimits(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = helper.Close() })
+	var dialer relayDialer
+	if err := dialer.use(helper, route); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	conn, err := dialer.Dial(ctx, route.addr, route.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	invite, err := conn.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = invite.Close() }()
+	if err := multistream.SelectProtoOrFail(inviteProtocol, invite); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invite.Write([]byte(temporary.String())); err != nil {
+		t.Fatal(err)
+	}
+	if err := readReady(invite); err != nil {
+		t.Fatal(err)
+	}
+	check := func(stage string) {
+		t.Helper()
+		circuit, _, err := near.connect(ctx, owner)
+		if err != nil {
+			t.Fatalf("issuer unreachable %s: %v", stage, err)
+		}
+		_ = circuit.Close()
+	}
+	check("while inviting")
+	pending := server.members.take(temporary)
+	if pending == nil {
+		t.Fatal("invitation disappeared")
+	}
+	check("after the invitation was claimed")
+	pending.cancel()
+	awaitCondition(t, "invitation removed", func() bool {
+		server.members.mu.RLock()
+		defer server.members.mu.RUnlock()
+		return server.members.pending[temporary] == nil
+	})
+	check("while the helper connection is still closing")
+}
+
+// Review found that withdrawing one issuer's grant also cut a guest's
+// circuit to a second issuer that still admitted it.
+func TestWithdrawalKeepsOtherIssuerCircuit(t *testing.T) {
+	aKey, a := transportIdentity(t)
+	bKey, b := transportIdentity(t)
+	guestKey, guest := transportIdentity(t)
+	bindPeers(t, a, b, guest)
+	server, route := testRelay(t, defaultRelayLimits(), a, b)
+	config := *server.config
+	config.issuers = map[peer.ID]bool{a: true, b: true}
+	server.use(&config)
+	first, second := atRelay(t, aKey, route), atRelay(t, bKey, route)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	for _, issuer := range []*companion{first, second} {
+		grant, err := publishGuests(ctx, issuer.node.swarm.ConnsToPeer(route.id)[0], []string{guest.String()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = grant.Reset() }()
+	}
+	client := atRelay(t, guestKey, route)
+	live, _, err := client.connect(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = live.Close() }()
+	revoked, _, err := second.connect(ctx, guest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = revoked.Close() }()
+	conn := server.node.swarm.ConnsToPeer(guest)[0]
+	if len(conn.GetStreams()) != 2 {
+		t.Fatal("expected both guest circuits")
+	}
+	withdrawal := config
+	withdrawal.issuers = map[peer.ID]bool{a: true}
+	server.use(&withdrawal)
+	if conn.IsClosed() {
+		t.Fatal("withdrawing B disconnected a guest still admitted by A")
+	}
+	awaitCondition(t, "withdrawn circuit only", func() bool {
+		streams := conn.GetStreams()
+		return len(streams) == 1 && streams[0].Protocol() == proto.ProtoIDv2Hop
+	})
+	if !server.members.AllowConnect(guest, nil, a) || server.members.AllowConnect(b, nil, guest) {
+		t.Fatal("withdrawal affected the wrong grant")
 	}
 }

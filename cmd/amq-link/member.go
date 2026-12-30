@@ -212,6 +212,7 @@ func (c *companion) apply(settings *member) {
 	next := &rules{member: *settings, peers: map[peer.ID]bool{}, relayOnly: map[peer.ID]bool{}}
 	table := c.registry.Table()
 	var guests []string
+	var skipped []string
 	for _, text := range table.TransportIDs() {
 		id, err := peer.Decode(text)
 		if err != nil || next.relay != nil && id == next.relay.id {
@@ -221,6 +222,7 @@ func (c *companion) apply(settings *member) {
 		}
 		if policy := table.Invitation(text); policy.Relay != "" {
 			if next.relay == nil || policy.Relay != next.relay.id.String() {
+				skipped = append(skipped, short(id))
 				continue
 			}
 			next.relayOnly[id] = true
@@ -230,6 +232,11 @@ func (c *companion) apply(settings *member) {
 		}
 		next.peers[id] = true
 	}
+	var mismatch error
+	if len(skipped) != 0 {
+		mismatch = fmt.Errorf("skipped invited peers %v because their paired relay is not configured", skipped)
+	}
+	c.once("invitation relay", mismatch)
 	var lost []*exchange
 	c.mu.Lock()
 	c.rules.Store(next)

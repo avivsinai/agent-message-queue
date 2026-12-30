@@ -215,15 +215,8 @@ func (p setupPeer) applyBefore(expires time.Time) error {
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	root := p.local.root
-	lease, err := zapgate.AcquireWriterLeaseContext(ctx, root.Path)
-	if err != nil {
-		return err
-	}
-	defer lease.Release()
-	if err := root.VerifyRoot(); err != nil {
-		return err
-	}
-	return xferv3.WithPairingWriteContext(ctx, root.Path, p.line.Host, func() error {
+	stored := false
+	err := p.withPairingWriter(ctx, func() error {
 		return root.Enroll(ctx, p.binding, func() ([]byte, error) {
 			if err := p.choices.recheck(p.local.setupState); err != nil {
 				return nil, err
@@ -252,6 +245,7 @@ func (p setupPeer) applyBefore(expires time.Time) error {
 				if err := p.pin.store(); err != nil {
 					return nil, err
 				}
+				stored = true
 			} else if p.changeRecipients() {
 				if err := xferv3.StorePeer(root.Path, p.pin.peer); err != nil {
 					return nil, err
@@ -259,6 +253,54 @@ func (p setupPeer) applyBefore(expires time.Time) error {
 			}
 			return p.routes, nil
 		})
+	})
+	// The pin can succeed before the private map is published.
+	if err != nil && stored && p.binding.Invitation.Relay != "" {
+		return p.unconfirmed(err)
+	}
+	return err
+}
+
+func (p setupPeer) withPairingWriter(ctx context.Context, run func() error) error {
+	root := p.local.root
+	lease, err := zapgate.AcquireWriterLeaseContext(ctx, root.Path)
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+	if err := root.VerifyRoot(); err != nil {
+		return err
+	}
+	return xferv3.WithPairingWriteContext(ctx, root.Path, p.line.Host, run)
+}
+
+// rollback removes only what this invitation published. Reacquire the
+// locks in commit order and refuse to remove a changed pin or binding.
+// A matching pin that predated this invitation still belongs to the owner.
+func (p setupPeer) rollback() error {
+	ctx, cancel := context.WithTimeout(context.Background(), link.Opening)
+	defer cancel()
+	root := p.local.root
+	return p.withPairingWriter(ctx, func() error {
+		state, err := p.existing()
+		if err != nil {
+			return err
+		}
+		if !state.paired {
+			return nil
+		}
+		if state.recipients != recipientSet(p.pin.allowIn) {
+			return errSetupChanged
+		}
+		if state.bound {
+			if err := root.Configure(ctx, p.line.Host, "", "", false); err != nil {
+				return err
+			}
+		}
+		if p.before.paired {
+			return nil
+		}
+		return removePairing(root.Path, p.line.Host)
 	})
 }
 

@@ -17,7 +17,7 @@ import (
 
 const joinPrefix = "amq-join1."
 
-var errInvite = errors.New("invalid, spent or expired invitation; ask for a new invitation over a private channel")
+var errInvite = errors.New("invalid, spent or expired invitation. Check both clocks. Ask the server owner to check who joined before sending a new invitation privately")
 
 // The whole canonical token is the bearer credential. Never format a
 // credential, decode failure or application frame into a diagnostic.

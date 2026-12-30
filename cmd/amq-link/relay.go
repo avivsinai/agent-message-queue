@@ -169,7 +169,7 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 	resources.MaxReservationsPerASN = int(l.Reservations)
 	resources.MaxCircuits = int(l.CircuitsPerMember)
 	resources.BufferSize = copyBuffer
-	s.relay, err = relay.New(stopHost{s.node.host, openLimit}, relay.WithResources(resources), relay.WithACL(s.members),
+	s.relay, err = relay.New(stopHost{s.node.host, openLimit, s.members}, relay.WithResources(resources), relay.WithACL(s.members),
 		// A member knows the relay's address from its own settings.
 		relay.WithReservationAddressFilter(func(ma.Multiaddr) bool { return false }))
 	if err != nil {

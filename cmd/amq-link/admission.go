@@ -14,9 +14,11 @@ import (
 // connection to its own guests only. A disposable invite key reaches the
 // join handler but cannot reserve or use a circuit.
 type admission struct {
-	mu      sync.RWMutex
-	grants  map[peer.ID]guestGrant
-	pending map[peer.ID]*rendezvous
+	mu       sync.RWMutex
+	grants   map[peer.ID]guestGrant
+	pending  map[peer.ID]*rendezvous
+	reserved map[peer.ID]network.Conn
+	circuits map[network.Stream][2]peer.ID
 }
 
 type guestGrant struct {
@@ -68,6 +70,10 @@ func (m *relayMembers) withdraw(stream network.Stream) guestGrant {
 func (m *relayMembers) permits(owner, guest peer.ID) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.permitsLocked(owner, guest)
+}
+
+func (m *relayMembers) permitsLocked(owner, guest peer.ID) bool {
 	g := m.grants[owner]
 	return g.guests[guest] && m.issuer(owner) && !g.stream.Conn().IsClosed()
 }
@@ -75,8 +81,12 @@ func (m *relayMembers) permits(owner, guest peer.ID) bool {
 func (m *relayMembers) admitted(id peer.ID) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	for owner, g := range m.grants {
-		if g.guests[id] && m.issuer(owner) && !g.stream.Conn().IsClosed() {
+	return m.admittedLocked(id)
+}
+
+func (m *relayMembers) admittedLocked(id peer.ID) bool {
+	for owner := range m.grants {
+		if m.permitsLocked(owner, id) {
 			return true
 		}
 	}
@@ -117,6 +127,9 @@ func (m *relayMembers) take(id peer.ID) *rendezvous {
 func (m *relayMembers) forget(conn network.Conn) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.reserved[conn.RemotePeer()] == conn {
+		delete(m.reserved, conn.RemotePeer())
+	}
 	for _, p := range m.pending {
 		if p.conn == conn {
 			p.cancel()

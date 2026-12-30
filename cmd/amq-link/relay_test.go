@@ -171,7 +171,7 @@ func TestSilentMemberDoesNotHoldACircuit(t *testing.T) {
 	bindPeers(t, id)
 	server, route := testRelay(t, defaultRelayLimits(), id)
 	silent := atRelay(t, key, route)
-	relay := stopHost{server.node.host, 50 * time.Millisecond}
+	relay := stopHost{server.node.host, 50 * time.Millisecond, server.members}
 
 	silent.node.host.SetStreamHandler(proto.ProtoIDv2Stop, func(s network.Stream) { _, _ = io.Copy(io.Discard, s) })
 	s, err := relay.NewStream(t.Context(), id, proto.ProtoIDv2Stop)

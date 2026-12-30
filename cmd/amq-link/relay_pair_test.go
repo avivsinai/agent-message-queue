@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/creack/pty"
 	"github.com/libp2p/go-libp2p/core/peer"
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
@@ -194,6 +195,9 @@ func awaitCondition(t *testing.T, description string, check func() bool) {
 }
 
 func TestOneCommandRelayPairing(t *testing.T) {
+	if os.Getenv("AMQ_RELAY_PAIR_LIVE") != "1" {
+		t.Skip("set AMQ_RELAY_PAIR_LIVE=1 to build and run both terminals and the local relay")
+	}
 	bin := buildPairTools(t)
 	server := testPairHome(t, bin)
 	laptop := testPairHome(t, bin)
@@ -225,10 +229,17 @@ func TestOneCommandRelayPairing(t *testing.T) {
 	join.until(t, "(hidden): ")
 	join.send(t, token)
 	join.approve(t)
-	if strings.Contains(join.finish(t, true), token) {
-		t.Fatal("join printed a credential")
+	joined, invited := join.finish(t, true), invite.finish(t, true)
+	for _, side := range []struct {
+		out    string
+		remote pairHome
+		host   string
+	}{{joined, server, "east"}, {invited, laptop, "west"}} {
+		fp := strings.TrimSpace(side.remote.run(t, "amq-bridge", "peer", "line", "--root", side.remote.root, "--fingerprint"))
+		if fp == "" || !strings.Contains(side.out, fp) || !strings.Contains(side.out, "amq-bridge link remove --root ") || !strings.Contains(side.out, "--peer "+side.host) || strings.Contains(side.out, token) {
+			t.Errorf("missing remote fingerprint or removal instructions for %s, or revealed the invitation", side.host)
+		}
 	}
-	invite.finish(t, true)
 	lid, err := parsePeer(strings.TrimSpace(laptop.run(t, "amq-link", "identity")))
 	if err != nil {
 		t.Fatal(err)
@@ -265,12 +276,56 @@ func TestOneCommandRelayPairing(t *testing.T) {
 			t.Fatal("saved credential")
 		}
 	}
+	// Review: a laptop that could not save its link left a trusted guest on
+	// the server. Exercise the lost receipt with a real locked second home.
+	t.Run("unconfirmed", func(t *testing.T) {
+		other := testPairHome(t, bin)
+		writeFile(t, filepath.Join(other.link, "ca.pem"), cert)
+		attempt := server.terminal(t, "invite", "--project", "example", "--allow", "hosted", "--laptop", "asker")
+		attempt.approve(t)
+		attempt.until(t, "amq-join1.")
+		line := "amq-join1." + strings.TrimSpace(attempt.until(t, "\n"))
+		guest := other.terminal(t, "join", "--host", "other", "--ca-file", "ca.pem")
+		guest.until(t, "(hidden): ")
+		guest.send(t, line)
+		f, err := os.OpenFile(filepath.Join(other.link, "bindings.lock"), os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		if ok, err := lock.TryLock(f); !ok || err != nil {
+			t.Fatal("cannot hold laptop binding lock")
+		}
+		guest.approve(t)
+		guest.finish(t, false)
+		msg := attempt.finish(t, false)
+		for _, name := range []string{"trusted/other", "peers/other.json"} {
+			if _, err := os.Lstat(filepath.Join(server.root, "bridge", name)); !os.IsNotExist(err) {
+				t.Errorf("unconfirmed trust remains at %s", name)
+			}
+		}
+		table, err := linkipc.ParseBindings(pairFile(t, filepath.Join(server.link, "bindings.json")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := table.Find(linkipc.Mail, server.root, "other"); exists {
+			t.Error("unconfirmed server link survived")
+		}
+		if _, exists := table.Find(linkipc.Mail, server.root, "west"); !exists {
+			t.Error("existing peer lost")
+		}
+		if !strings.Contains(msg, "rolled back") || strings.Contains(msg, line) {
+			t.Error("server did not report rollback")
+		}
+	})
 	// Reuse the exact token on an already paired laptop. Matching pins must
 	// not count as successful redemption.
-	replay := laptop.terminal(t, "join", token)
+	replay := laptop.terminal(t, "join")
+	replay.until(t, "(hidden): ")
+	replay.send(t, token)
 	replay.approve(t)
-	if strings.Contains(replay.finish(t, false), token) {
-		t.Fatal("credential in replay diagnostic")
+	if out := replay.finish(t, false); strings.Contains(out, token) || !strings.Contains(out, "check who joined") {
+		t.Error("missing safe instructions after replay")
 	}
 	server.service(t, "amq-link", "up")
 	awaitCondition(t, "server admits its guest", func() bool { return relay.members.admitted(lid) })
@@ -324,7 +379,9 @@ func TestOneCommandRelayPairing(t *testing.T) {
 	if original.IsClosed() {
 		t.Fatal("issuer policy change closed static connection")
 	}
-	server.run(t, "amq-bridge", "link", "remove", "--root", server.root, "--peer", "west")
+	if out := server.run(t, "amq-bridge", "link", "remove", "--root", server.root, "--peer", "west"); !strings.Contains(out, "new invitation") {
+		t.Error("unlink did not explain how to invite again")
+	}
 	awaitCondition(t, "unlink withdraws only the guest", func() bool {
 		return !relay.members.AllowReserve(lid, nil) && len(relay.node.swarm.ConnsToPeer(lid)) == 0 && len(relay.node.swarm.ConnsToPeer(owner)) > 0
 	})

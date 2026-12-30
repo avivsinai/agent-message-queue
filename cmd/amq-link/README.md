@@ -217,6 +217,12 @@ identity applies at the next start.
 
 ### Allow invitations
 
+Upgrade `amq`, `amq-bridge` and `amq-link` together and restart any
+running companion. Invitation bindings require `amq-link` 0.324.0 or
+later. Setup refuses to publish them while an older companion holds the
+socket. Older adapters can report the new companion as offline.
+The bridge runs `amq-link pair` over private pipes during setup.
+
 The default relay admits only listed members. To let a server
 [invite a laptop](../amq-bridge/README.md#pair-a-laptop-through-a-relay),
 add its transport ID to both `members` and `pairing_issuers` in
