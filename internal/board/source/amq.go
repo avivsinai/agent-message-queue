@@ -1173,10 +1173,17 @@ func CheckQuestionOpen(ctx context.Context, env board.Env, base string, plan boa
 		return unverified
 	}
 	want := plan.Obligation
+	openerAt, openerHasTime := format.IDTime(want.OpenerID)
 	for _, missing := range c.UnresolvedLineage {
-		if missing.ID == want.OpenerID || missing.MissingRef == want.OpenerID ||
-			(missing.From == reservedHuman && missing.Session == want.OwnerSession) ||
+		if missing.ID == want.OpenerID || missing.MissingRef == want.OpenerID {
+			return unverified
+		}
+		if (missing.From == reservedHuman && missing.Session == want.OwnerSession) ||
 			(missing.From == want.Destination.Handle && missing.Session == want.Destination.Session) {
+			missingAt, missingHasTime := format.IDTime(missing.ID)
+			if openerHasTime && missingHasTime && missingAt.Before(openerAt) {
+				continue
+			}
 			return unverified
 		}
 	}
