@@ -7,8 +7,11 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -149,6 +152,47 @@ func TestOpenLinkPageIsStaticAndTokenless(t *testing.T) {
 	}
 }
 
+// Review finding: an older non-discoverable passkey needs removal before registration can replace it.
+func TestOpenLinkPageExplainsOlderPasskeyReplacement(t *testing.T) {
+	if !strings.Contains(openLinkPage, "amq-board passkey remove &lt;name&gt;") {
+		t.Fatal("open-link page lacks the older-passkey removal command")
+	}
+}
+
+// Review finding: unsupported browsers lost the Safari or Chrome instruction, and discovery had no timeout.
+func TestOpenLinkPageBrowserSupportAndTimeout(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	harness := `const assert = require("assert");
+var nodes = {button:{disabled:false}, error:{textContent:""}, add:{textContent:""}};
+var document = {querySelector(selector){if(selector === "button")return nodes.button;if(selector === "#error")return nodes.error;if(selector === "#add")return nodes.add;throw Error(selector);}};
+var window = globalThis;
+var location = {origin:"https://board.example.test", target:"", replace(target){this.target=target;}};
+var posts = 0, getRequests = [];
+Object.defineProperty(globalThis, "navigator", {value:{credentials:{get:async function(request){getRequests.push(request);if(!window.PublicKeyCredential)throw Error("unsupported");return {id:"credential",response:{clientDataJSON:new Uint8Array([1]).buffer,authenticatorData:new Uint8Array([2]).buffer,signature:new Uint8Array([3]).buffer}};}}}, configurable:true});
+function fetch(path){posts++;if(path === "/open-link/challenge")return Promise.resolve({ok:true,json:async()=>({challenge:"AAAA",nonce:"nonce",issued_at:"now",rp_id:"board.example.test"})});return Promise.resolve({ok:true,json:async()=>({target:"/read-token/#inbox"})});}
+` + openLinkScript + `
+(async function(){
+  await nodes.button.onclick();
+  assert.strictEqual(nodes.error.textContent, "Open this link in Safari or Chrome.");
+  assert.strictEqual(posts, 0);
+  assert.strictEqual(getRequests.length, 0);
+  window.PublicKeyCredential = function(){};
+  await nodes.button.onclick();
+  assert.strictEqual(getRequests.length, 1);
+  assert.strictEqual(getRequests[0].publicKey.timeout, 60000);
+  assert.strictEqual(location.target, "/read-token/#inbox");
+})().catch(function(error){console.error(error);process.exit(1);});
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("open-link browser script: %v\n%s", err, output)
+	}
+}
+
 func TestOpenLinkChallengeAndAnswer(t *testing.T) {
 	f := newOpenLinkFixture(t)
 	issued := f.issue(t)
@@ -183,6 +227,61 @@ func TestOpenLinkChallengeAndAnswer(t *testing.T) {
 	}
 	if retry := f.answer(t, badIssued); retry.Code != http.StatusOK {
 		t.Fatalf("valid retry after bad signature HTTP %d body=%q", retry.Code, retry.Body.String())
+	}
+}
+
+// Review finding: distinct key and signature refusals exposed which passkey check failed.
+func TestOpenLinkRefusalsAreUniform(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reader SignoffKeys
+		change func(map[string]string)
+	}{
+		{name: "no registered passkey", reader: func(string) ([]passkey.Registered, error) { return nil, nil }},
+		{name: "unregistered passkey", change: func(fields map[string]string) { fields["credential_id"] = "unknown" }},
+		{name: "invalid signature", change: func(fields map[string]string) {
+			fields["signature"] = base64.RawURLEncoding.EncodeToString(make([]byte, 64))
+		}},
+		{name: "unreadable key file", reader: func(string) ([]passkey.Registered, error) { return nil, errors.New("read failed") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOpenLinkFixture(t)
+			if tc.reader != nil {
+				f.live.SetSignoffKeys(tc.reader)
+			}
+			body := f.answerBody(t, f.issue(t))
+			if tc.change != nil {
+				var fields map[string]string
+				if err := json.Unmarshal(body, &fields); err != nil {
+					t.Fatal(err)
+				}
+				tc.change(fields)
+				body, _ = json.Marshal(fields)
+			}
+			response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body)
+			if response.Code != http.StatusForbidden || response.Body.String() != "{\"reason\":\"open-link sign-in refused\"}\n" {
+				t.Fatalf("HTTP %d body=%q", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+// Review finding: every unreadable-key answer logged the key path instead of using the failure summary.
+func TestOpenLinkKeyReadFailuresUseSummary(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	f.live.SetSignoffKeys(func(string) ([]passkey.Registered, error) {
+		return nil, errors.New("/private/passkeys.json: read failed")
+	})
+	var logs strings.Builder
+	f.live.Logf = func(format string, args ...any) { _, _ = fmt.Fprintf(&logs, format+"\n", args...) }
+	body := f.answerBody(t, f.issue(t))
+	for range 201 {
+		if response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body); response.Code != http.StatusForbidden {
+			t.Fatalf("answer HTTP %d", response.Code)
+		}
+	}
+	if strings.Count(logs.String(), "\n") != 1 || !strings.Contains(logs.String(), "open-link sign-in failures: 1") || strings.Contains(logs.String(), "/private/passkeys.json") {
+		t.Fatalf("logs=%q", logs.String())
 	}
 }
 
@@ -282,6 +381,35 @@ func TestOpenLinkChallengeBindingAndExpiry(t *testing.T) {
 	}
 }
 
+// Review finding: reading expiry before the replay lock let a waiting answer outlive its challenge.
+func TestOpenLinkExpiryCheckedAfterReplayLock(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	body := f.answerBody(t, f.issue(t))
+	nowRead := make(chan struct{})
+	var once sync.Once
+	f.live.Now = func() time.Time {
+		once.Do(func() { close(nowRead) })
+		return f.now
+	}
+	f.live.openLinkMu.Lock()
+	started := make(chan struct{})
+	response := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		close(started)
+		response <- f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body)
+	}()
+	<-started
+	select {
+	case <-nowRead:
+	case <-time.After(100 * time.Millisecond):
+	}
+	f.now = f.now.Add(signoffLifetime)
+	f.live.openLinkMu.Unlock()
+	if got := <-response; got.Code != http.StatusForbidden || strings.Contains(got.Body.String(), "read-token") {
+		t.Fatalf("expired waiting answer HTTP %d body=%q", got.Code, got.Body.String())
+	}
+}
+
 func TestOpenLinkOversizedBodiesDoNotReadKeys(t *testing.T) {
 	t.Run("challenge", func(t *testing.T) {
 		f := newOpenLinkFixture(t)
@@ -378,6 +506,19 @@ func TestOpenLinkRefusesSignedAnswerChallenge(t *testing.T) {
 	response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body)
 	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "challenge invalid") || strings.Contains(response.Body.String(), "read-token") {
 		t.Fatalf("answer challenge HTTP %d body=%q", response.Code, response.Body.String())
+	}
+}
+
+// Review finding: an open-link signature must not authorize the signed-answer path.
+func TestSignedAnswerRefusesOpenLinkSignature(t *testing.T) {
+	f := newSignoffFixture(t)
+	issued := f.issue(t, "go")
+	challenge := openLinkChallenge([]byte("0123456789abcdef0123456789abcdef"), []byte(issued.Nonce), f.now, "http://localhost:1234", f.live.RootID, "")
+	clientData, authData, signature := signoffAssertion(f.private, challenge, "http://localhost:1234", "localhost", 0x05)
+	response := signoffPOST(f.live, "signoff/answer", signoffWire{Action: "answer", Item: "item", Option: "go", Expect: issued.Expect,
+		Nonce: issued.Nonce, CredentialID: f.key.CredentialID, ClientData: clientData, Authenticator: authData, Signature: signature}, "localhost:1234", "http://localhost:1234", "write-token")
+	if response.Code != http.StatusForbidden || f.count() != 0 {
+		t.Fatalf("cross-path signature HTTP %d body=%q submissions=%d", response.Code, response.Body.String(), f.count())
 	}
 }
 

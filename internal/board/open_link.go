@@ -21,10 +21,10 @@ const openLinkScript = `const dec=s=>Uint8Array.from(atob(s.replaceAll("-","+").
 const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
 const post=async(p,x)=>{const r=await fetch(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(x)});if(!r.ok)throw Error();return r.json()};
 document.querySelector("#add").textContent="amq-board passkey add --address "+location.origin;
-document.querySelector("button").onclick=async()=>{const b=document.querySelector("button");b.disabled=true;try{const c=await post("/open-link/challenge",{id:""});const a=await navigator.credentials.get({publicKey:{challenge:dec(c.challenge),rpId:c.rp_id,allowCredentials:[],userVerification:"required"}});const r=a.response;const out=await post("/open-link/answer",{id:"",nonce:c.nonce,issued_at:c.issued_at,challenge:c.challenge,credential_id:a.id,client_data_json:enc(r.clientDataJSON),authenticator_data:enc(r.authenticatorData),signature:enc(r.signature)});if(!/^\/[A-Za-z0-9_-]+\/#[A-Za-z0-9/_-]*$/.test(out.target))throw Error();location.replace(out.target)}catch(e){document.querySelector("#error").textContent="Sign-in did not work. Try again."}finally{b.disabled=false}};
+document.querySelector("button").onclick=async()=>{const b=document.querySelector("button");if(!window.PublicKeyCredential)return;b.disabled=true;try{const c=await post("/open-link/challenge",{id:""});const a=await navigator.credentials.get({publicKey:{challenge:dec(c.challenge),rpId:c.rp_id,allowCredentials:[],userVerification:"required",timeout:60000}});const r=a.response;const out=await post("/open-link/answer",{id:"",nonce:c.nonce,issued_at:c.issued_at,challenge:c.challenge,credential_id:a.id,client_data_json:enc(r.clientDataJSON),authenticator_data:enc(r.authenticatorData),signature:enc(r.signature)});if(!/^\/[A-Za-z0-9_-]+\/#[A-Za-z0-9/_-]*$/.test(out.target))throw Error();location.replace(out.target)}catch(e){document.querySelector("#error").textContent="Sign-in did not work. Try again."}finally{b.disabled=false}};
 if(!window.PublicKeyCredential)document.querySelector("#error").textContent="Open this link in Safari or Chrome.";`
 
-const openLinkPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>AMQ Board sign in</title></head><body><main><h1>Sign in to AMQ Board</h1><button type="button">Sign in</button><p id="error" role="alert"></p><p>If this phone has no passkey for this address, add one with <code id="add"></code>.</p></main><script>` + openLinkScript + `</script></body></html>`
+const openLinkPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>AMQ Board sign in</title></head><body><main><h1>Sign in to AMQ Board</h1><button type="button">Sign in</button><p id="error" role="alert"></p><p>If this phone has no passkey for this address, add one with <code id="add"></code>.</p><p>If an older passkey cannot sign in, remove it with <code>amq-board passkey remove &lt;name&gt;</code>, then add it again.</p></main><script>` + openLinkScript + `</script></body></html>`
 
 type openLinkWire struct {
 	ID            string `json:"id"`
@@ -136,13 +136,18 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 	issued, timeErr := time.Parse(time.RFC3339Nano, wire.IssuedAt)
 	nonce, nonceErr := base64.RawURLEncoding.DecodeString(wire.Nonce)
 	challenge, challengeErr := base64.RawURLEncoding.DecodeString(wire.Challenge)
-	now := l.Now()
 	expected := openLinkChallenge(l.OpenLinkKey, nonce, issued, l.ProxyOrigin, l.RootID, wire.ID)
-	if timeErr != nil || nonceErr != nil || challengeErr != nil || len(nonce) != 32 || len(challenge) != 32 || wire.Nonce != base64.RawURLEncoding.EncodeToString(nonce) || subtle.ConstantTimeCompare(challenge, expected) != 1 || now.Before(issued) || !now.Before(issued.Add(signoffLifetime)) {
+	if timeErr != nil || nonceErr != nil || challengeErr != nil || len(nonce) != 32 || len(challenge) != 32 || wire.Nonce != base64.RawURLEncoding.EncodeToString(nonce) || subtle.ConstantTimeCompare(challenge, expected) != 1 {
 		writeSignoffError(w, http.StatusForbidden, "open-link challenge invalid or expired")
 		return
 	}
 	l.openLinkMu.Lock()
+	now := l.Now()
+	if now.Before(issued) || !now.Before(issued.Add(signoffLifetime)) {
+		l.openLinkMu.Unlock()
+		writeSignoffError(w, http.StatusForbidden, "open-link challenge invalid or expired")
+		return
+	}
 	for used, expires := range l.openLinkUsed {
 		if !now.Before(expires) {
 			delete(l.openLinkUsed, used)
@@ -153,22 +158,17 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 		writeSignoffError(w, http.StatusForbidden, "open-link challenge already used")
 		return
 	}
-	key, refused := l.signoffKey(l.ProxyOrigin, wire.CredentialID)
-	if refused == "" {
-		refused = "open-link signature invalid"
-		if passkey.VerifyAssertion(key.Key(), challenge, func(origin string) bool { return origin == l.ProxyOrigin }, wire.Authenticator, wire.ClientData, wire.Signature) == nil {
-			refused = ""
-		}
-	}
-	if refused == "" {
+	key, keyRefusal := l.signoffKey(l.ProxyOrigin, wire.CredentialID, false)
+	refused := keyRefusal != "" || passkey.VerifyAssertion(key.Key(), challenge, func(origin string) bool { return origin == l.ProxyOrigin }, wire.Authenticator, wire.ClientData, wire.Signature) != nil
+	if !refused {
 		if l.openLinkUsed == nil {
 			l.openLinkUsed = map[string]time.Time{}
 		}
 		l.openLinkUsed[string(nonce)] = issued.Add(signoffLifetime)
 	}
 	l.openLinkMu.Unlock()
-	if refused != "" {
-		writeSignoffError(w, http.StatusForbidden, refused)
+	if refused {
+		writeSignoffError(w, http.StatusForbidden, "open-link sign-in refused")
 		return
 	}
 	failed = false
