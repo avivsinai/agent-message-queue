@@ -16,7 +16,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
-	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzevent"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -225,12 +224,12 @@ func (r Result) Complete() bool {
 }
 
 // Missed reports whether a read that no longer lists request id may have
-// missed it, so the request may still wait: a skipped path is one of roots
-// (binding.SameRoot), the roots that held the request, or a file named for
-// it, or an earlier message of the request could not be read or dated. A
-// missing earlier message does not count: the list decides that.
+// missed it, so the request may still wait: a skipped path is one of roots,
+// the roots that held the request, or a file named for it, or an earlier
+// message of the request could not be read or dated. A missing earlier
+// message does not count: the list decides that.
 func Missed(skipped []thread.Skipped, unresolved []thread.Unresolved, id string, roots ...string) bool {
 	return slices.ContainsFunc(skipped, func(sk thread.Skipped) bool {
-		return filepath.Base(sk.Path) == id+".md" || slices.ContainsFunc(roots, func(r string) bool { return binding.SameRoot(sk.Path, r) })
+		return slices.Contains(roots, sk.Path) || filepath.Base(sk.Path) == id+".md"
 	}) || slices.ContainsFunc(unresolved, func(un thread.Unresolved) bool { return un.ID == id && un.Reason == "skipped" })
 }

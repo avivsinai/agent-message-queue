@@ -324,6 +324,31 @@ func TestOwnerWatchClosesARequestWhileTheBaseRootIsUnread(t *testing.T) {
 	t.Fatal("no closed line for a request answered in a session that was read")
 }
 
+// A link in the base names the payments session another way, and the read
+// reports the link as a root it could not read. A request answered in
+// payments still closes.
+func TestOwnerWatchClosesARequestWhileALinkNamesItsSession(t *testing.T) {
+	// Review finding: a review probe found that matching a skipped root by
+	// its directory took the link for the session, so no closed line came.
+	payments := ownerListSession(t)
+	base := filepath.Dir(payments)
+	id := sendOwnerWatchQuestion(t, payments, "Keep the old retry table?")
+	if err := os.Symlink(payments, filepath.Join(base, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	next := startOwnerWatch(t, base, 0, time.Hour, 800*time.Millisecond)
+	if first := next(); first.Event != "snapshot" || first.Open != 1 {
+		t.Fatalf("first line = %+v", first)
+	}
+	answerOwnerWatchQuestion(t, payments, id)
+	for i := 0; i < 3; i++ {
+		if line := next(); line.Event == "closed" && line.ID == id {
+			return
+		}
+	}
+	t.Fatal("no closed line for a request answered while a link names its session")
+}
+
 // In a session with no owner mailbox yet, the watch watches its agents
 // folder, so the first question to the owner there is seen.
 func TestOwnerWatchSeesTheFirstQuestionOfASessionWithNoOwnerMailbox(t *testing.T) {

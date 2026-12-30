@@ -370,6 +370,34 @@ func TestAskPostFollowsTheOwnerList(t *testing.T) {
 			t.Fatalf("edits = %+v, want the post left open", edits)
 		}
 	})
+	t.Run("a stored root spelled another way keeps the post open while its session cannot be read", func(t *testing.T) {
+		f := standalone(t)
+		base := filepath.Join(canonicalTempDir(t), ".agent-mail")
+		b := liveSessionAt(t, "alpha", filepath.Join(base, "s1"))
+		activeChannel(t, f.s, b, machineChanA)
+		f.groupState(t, machineChanA)
+		other := filepath.Join(base, "s2")
+		h := askQuestionTo(t, b, other, nil)
+		f.s.askTick(time.Now())
+		posts := f.agentMessages(machineChanA)
+		if len(posts) != 1 {
+			t.Fatalf("posts = %d, want one", len(posts))
+		}
+		// A root kept by an earlier read can be spelled another way than
+		// the current read spells it.
+		rec := askRecordOpen(t, f, h.ID)
+		for i, root := range rec.CopyRoots {
+			rec.CopyRoots[i] = root + string(filepath.Separator)
+		}
+		if err := f.s.writeAskPostState(f.s.askDir("alpha"), h.ID, rec); err != nil {
+			t.Fatal(err)
+		}
+		askUnreadable(t, fsq.AgentInboxNew(other, thread.HumanHandle))
+		f.s.askTick(askStill())
+		if edits := f.agentEdits(machineChanA, posts[0].ID); len(edits) != 0 {
+			t.Fatalf("edits = %+v, want the post left open", edits)
+		}
+	})
 	t.Run("a request in another session keeps its record at the prune while that session cannot be read", func(t *testing.T) {
 		f := standalone(t)
 		base := filepath.Join(canonicalTempDir(t), ".agent-mail")

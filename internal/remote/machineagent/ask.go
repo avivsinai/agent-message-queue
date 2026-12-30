@@ -285,17 +285,20 @@ func (q askRead) unread(root string, copyRoots []string, id string) bool {
 
 // askMissed reports whether a read over roots that does not list request id
 // may have missed it, by ownerask.Missed over copyRoots, the roots of the
-// request's copies.
+// request's copies. Missed compares roots as written, so each copy root is
+// passed as the read spells it: every root of the read that is the same
+// directory.
 func askMissed(roots []thread.ScanRoot, skipped []thread.Skipped, lineage []thread.Unresolved, id string, copyRoots []string) bool {
-	if len(copyRoots) == 0 {
+	var held []string
+	for _, r := range roots {
 		// SHORTCUT: a record written before CopyRoots were kept has none, so
 		// any root of the read may hold its request. Remove this branch one
 		// release after this change ships, plus 30 days.
-		for _, r := range roots {
-			copyRoots = append(copyRoots, r.Root)
+		if len(copyRoots) == 0 || slices.ContainsFunc(copyRoots, func(c string) bool { return binding.SameRoot(r.Root, c) }) {
+			held = append(held, r.Root)
 		}
 	}
-	return ownerask.Missed(skipped, lineage, id, copyRoots...)
+	return ownerask.Missed(skipped, lineage, id, held...)
 }
 
 // askCopyRoots are the roots in roots that hold a copy of opener.
