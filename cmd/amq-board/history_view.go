@@ -23,16 +23,15 @@ import (
 // merge needs to stay incremental. restore and save carry them between
 // processes.
 type historyPublisher struct {
-	started             time.Time // of the child; it dates the collection attempt
-	modelCostFilter     *boardusage.HistoryResponseFilter
-	modelCostFilterHash string
-	hasLast             bool
-	lastRawHash         [32]byte
-	lastPriceHash       string
-	lastSchema          int
-	lastStats           boardusage.HistoryMergeStats
-	lastCodes           []string
-	merger              *boardusage.HistoryMerger
+	started         time.Time // of the child; it dates the collection attempt
+	modelCostFilter *boardusage.HistoryResponseFilter
+	hasLast         bool
+	lastRawHash     [32]byte
+	lastPriceHash   string
+	lastSchema      int
+	lastStats       boardusage.HistoryMergeStats
+	lastCodes       []string
+	merger          *boardusage.HistoryMerger
 }
 
 func (p *historyPublisher) setLast(rawHash [32]byte, priceHash string, snap boardusage.HistoryViewSnapshot) {
@@ -248,6 +247,13 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	var previousErr error
 	var merge boardusage.HistoryMerge
 	var mergeErr error
+	var previousModelCostRows map[boardusage.SessionRef][]edge.HistoryLine
+	previousModelCostOK := false
+	if hasModelCostPublication && verifiedOnDisk && (!indexUnchanged || !modelCostCurrent) {
+		document, rows, ok := readModelCostHistoryDocument(store, *p.modelCostFilter, priceHash)
+		previousModelCostOK = ok && document.Revision == p.lastStats.Revision
+		previousModelCostRows = rows
+	}
 	decodePrevious := func(raw []byte) {
 		if viewReadErr != nil {
 			previousErr = viewReadErr
@@ -301,7 +307,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		})
 		spliceCapable := canStream && canOpen
 		var prepareErr error
-		if verifiedOnDisk && spliceCapable && p.merger != nil {
+		if verifiedOnDisk && spliceCapable && p.merger != nil && (!hasModelCostPublication || previousModelCostOK) {
 			_, prepareErr = p.merger.PrepareIncrementalListPrices(cfg.Prices, p.lastStats.Revision)
 		}
 		if p.merger == nil {
@@ -353,7 +359,25 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		if modelCostCurrent || mergeErr != nil || merge.Responses == nil {
 			return nil
 		}
-		return publishModelCostHistory(store, modelCostHistoryFromMerge(merge), *p.modelCostFilter, priceHash)
+		history := modelCostHistoryFromMerge(merge)
+		if merge.Delta != nil {
+			if !previousModelCostOK {
+				return errors.New("incremental model cost history has no verified previous rows")
+			}
+			for ref := range merge.Delta.Replaced {
+				delete(previousModelCostRows, ref)
+			}
+			for ref, lines := range merge.Responses {
+				previousModelCostRows[ref] = lines
+			}
+			history.rows = previousModelCostRows
+		}
+		err := publishModelCostHistory(store, history, *p.modelCostFilter, priceHash)
+		if errors.Is(err, edge.ErrHistoryLimit) {
+			log.Printf("amq-board: model cost history not published: %v; exact reads remain available", err)
+			return nil
+		}
+		return err
 	}
 	if historyViewUnchanged(previous, next) {
 		if viewReadErr == nil && viewFound && previousErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {

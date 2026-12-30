@@ -450,8 +450,5 @@ func publishHistory(ctx context.Context, cfg boardusage.Config, started time.Tim
 		return err
 	}
 	publisher := &historyPublisher{started: started, modelCostFilter: filter}
-	if filter != nil {
-		publisher.modelCostFilterHash = boardusage.HistoryResponseFilterHash(*filter)
-	}
 	return publisher.publishHistoryView(ctx, cfg, fx, store)
 }

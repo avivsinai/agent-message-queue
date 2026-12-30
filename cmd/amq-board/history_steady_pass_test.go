@@ -59,6 +59,18 @@ func (s *steadyCountingStore) SaveMergeState(write func(io.Writer) error) error 
 	return s.HistoryViewPersistence.(historyStateStore).SaveMergeState(write)
 }
 
+func (s *steadyCountingStore) LoadModelCostHistory() ([]byte, bool) {
+	return s.HistoryViewPersistence.(modelCostHistoryPersistence).LoadModelCostHistory()
+}
+
+func (s *steadyCountingStore) SaveModelCostHistory(data []byte) error {
+	return s.HistoryViewPersistence.(modelCostHistoryPersistence).SaveModelCostHistory(data)
+}
+
+func (s *steadyCountingStore) LoadIndexMeta() (edge.HistoryIndex, error) {
+	return s.HistoryViewPersistence.(modelCostHistoryPersistence).LoadIndexMeta()
+}
+
 func (s *steadyCountingStore) OpenHistoryView() (io.ReadCloser, error) {
 	type opener interface {
 		OpenHistoryView() (io.ReadCloser, error)
@@ -97,7 +109,9 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 		return fmt.Sprintf(`{"type":"assistant","timestamp":"%s","sessionId":"s%03d","cwd":"/work/demo","version":"2.1.300","requestId":"r%03d","message":{"id":"m%03d","model":"claude-sonnet-4-6","usage":{"input_tokens":1000,"output_tokens":100}}}`+"\n",
 			at.Add(time.Duration(i)*time.Second).UTC().Format(time.RFC3339Nano), i, i, i)
 	}
+	responseFilter := boardusage.HistoryResponseFilter{Windows: map[boardusage.SessionRef][]boardusage.HistoryWindow{}}
 	for i := 0; i < n; i++ {
+		responseFilter.Windows[boardusage.SessionRef{Harness: boardusage.Claude, ID: fmt.Sprintf("s%03d", i)}] = []boardusage.HistoryWindow{{}}
 		path := filepath.Join(source, "projects", "projA", fmt.Sprintf("s%03d.jsonl", i))
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
@@ -115,7 +129,7 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	collect.Run(context.Background(), req, fx)
 	// The store wrapper models each collection's settle interval without
 	// changing record identities or the merge assertions.
-	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+	if err := (&historyPublisher{modelCostFilter: &responseFilter}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
 	// Steady pass: grow one transcript; the collector rewrites its record.
@@ -134,7 +148,7 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	}
 	at = at.Add(6 * time.Minute)
 	store.recordLoads = 0
-	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+	if err := (&historyPublisher{modelCostFilter: &responseFilter}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("steady pass record loads: %d for %d records", store.recordLoads, n)
@@ -155,7 +169,7 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	}
 	at = at.Add(6 * time.Minute)
 	store.recordLoads = 0
-	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+	if err := (&historyPublisher{modelCostFilter: &responseFilter}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("subagent-copy pass record loads: %d for %d records", store.recordLoads, n)
@@ -165,6 +179,19 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	view, err := loadHistoryView(base)
 	if err != nil || view == nil || view.Merge.Stats.Rows != n+1 {
 		t.Fatalf("view after both passes = %+v, %v", view, err)
+	}
+	priceHash, err := boardusage.HistoryPriceHash(cfg.Prices)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, found, err := readPublishedModelCostHistory(store, responseFilter, priceHash)
+	if err != nil || !found || len(published.rows) != n {
+		t.Fatalf("published response rows = %d, found %t, err %v; want %d sessions", len(published.rows), found, err, n)
+	}
+	changed := published.rows[boardusage.SessionRef{Harness: boardusage.Claude, ID: "s005"}]
+	unchanged := published.rows[boardusage.SessionRef{Harness: boardusage.Claude, ID: "s000"}]
+	if len(changed) != 2 || len(unchanged) != 1 {
+		t.Fatalf("incremental sidecar changed=%d unchanged=%d rows; want 2 and 1", len(changed), len(unchanged))
 	}
 
 	state := filepath.Join(home, "usage", "history-v1", "merge.state")
@@ -177,7 +204,7 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.recordLoads = 0
-	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+	if err := (&historyPublisher{modelCostFilter: &responseFilter}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
 	full, err := loadHistoryView(base)

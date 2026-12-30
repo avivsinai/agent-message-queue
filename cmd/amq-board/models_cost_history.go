@@ -84,33 +84,25 @@ func publishModelCostHistory(store edge.HistoryPersistence, history modelCostHis
 	return persistence.SaveModelCostHistory(data)
 }
 
-// readPublishedModelCostHistory reads the background answer without opening
-// compact response records. A current index revision is required; any miss
-// takes the ordinary exact-history path.
-func readPublishedModelCostHistory(store edge.HistoryPersistence, filter boardusage.HistoryResponseFilter, priceHash string) (modelCostHistory, bool, error) {
-	result := modelCostHistory{partial: true}
+func readModelCostHistoryDocument(store edge.HistoryPersistence, filter boardusage.HistoryResponseFilter, priceHash string) (modelCostHistoryDocument, map[boardusage.SessionRef][]edge.HistoryLine, bool) {
 	persistence, ok := store.(modelCostHistoryPersistence)
 	if !ok {
-		return result, false, nil
+		return modelCostHistoryDocument{}, nil, false
 	}
 	data, found := persistence.LoadModelCostHistory()
 	if !found {
-		return result, false, nil
+		return modelCostHistoryDocument{}, nil, false
 	}
 	var document modelCostHistoryDocument
 	if json.Unmarshal(data, &document) != nil || document.Schema != modelCostHistorySchema || document.FilterHash != boardusage.HistoryResponseFilterHash(filter) || document.PriceHash != priceHash || document.Rows == nil {
-		return result, false, nil
-	}
-	index, err := persistence.LoadIndexMeta()
-	if err != nil || document.Revision != index.Revision {
-		return result, false, nil
+		return modelCostHistoryDocument{}, nil, false
 	}
 	refs := modelCostHistoryFilterRefs(filter)
-	result.rows = make(map[boardusage.SessionRef][]edge.HistoryLine, len(document.Rows))
+	rows := make(map[boardusage.SessionRef][]edge.HistoryLine, len(document.Rows))
 	seen := make(map[int]bool, len(document.Rows))
 	for _, row := range document.Rows {
 		if row.Ref < 0 || row.Ref >= len(refs) || len(row.Lines) == 0 || seen[row.Ref] {
-			return modelCostHistory{partial: true}, false, nil
+			return modelCostHistoryDocument{}, nil, false
 		}
 		seen[row.Ref] = true
 		ref := refs[row.Ref]
@@ -118,8 +110,26 @@ func readPublishedModelCostHistory(store edge.HistoryPersistence, filter boardus
 		for _, line := range row.Lines {
 			lines = append(lines, edge.HistoryLine{Session: ref.ID, At: line.At, Model: line.Model, Counts: line.Counts, UnknownVersion: line.UnknownVersion})
 		}
-		result.rows[ref] = lines
+		rows[ref] = lines
 	}
+	return document, rows, true
+}
+
+// readPublishedModelCostHistory reads the background answer without opening
+// compact response records. A current index revision is required; any miss
+// takes the ordinary exact-history path.
+func readPublishedModelCostHistory(store edge.HistoryPersistence, filter boardusage.HistoryResponseFilter, priceHash string) (modelCostHistory, bool, error) {
+	result := modelCostHistory{partial: true}
+	document, rows, ok := readModelCostHistoryDocument(store, filter, priceHash)
+	if !ok {
+		return result, false, nil
+	}
+	persistence := store.(modelCostHistoryPersistence)
+	index, err := persistence.LoadIndexMeta()
+	if err != nil || document.Revision != index.Revision {
+		return result, false, nil
+	}
+	result.rows = rows
 	result.revision = document.Revision
 	result.partial = document.Partial || index.Pending || index.More || index.Full || index.UnindexedFiles > 0
 	journal, err := store.LoadJournal()

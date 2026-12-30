@@ -372,7 +372,14 @@ func (s *HistoryStore) LoadModelCostHistory() ([]byte, bool) {
 
 // SaveModelCostHistory atomically replaces the background model-cost answer.
 func (s *HistoryStore) SaveModelCostHistory(data []byte) error {
-	if len(data) == 0 || len(data) > maxHistoryIndex || !json.Valid(data) {
+	if len(data) == 0 {
+		return fmt.Errorf("%s: %w", historyModelCostFile, edge.ErrCorrupt)
+	}
+	// Save adds one newline; Load includes it in the same byte ceiling.
+	if len(data) > maxHistoryIndex-1 {
+		return fmt.Errorf("%s: %w", historyModelCostFile, edge.ErrHistoryLimit)
+	}
+	if !json.Valid(data) {
 		return fmt.Errorf("%s: %w", historyModelCostFile, edge.ErrCorrupt)
 	}
 	if err := s.ensureDir(); err != nil {

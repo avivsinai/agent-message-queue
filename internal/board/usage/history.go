@@ -107,8 +107,9 @@ func historyResponseFilterHash(filter *HistoryResponseFilter) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-// HistoryMergeDelta replaces the buckets of the named sessions in a verified
-// previous view. Buckets is sorted in the same total order as a full merge.
+// HistoryMergeDelta replaces the buckets and any retained response rows of
+// the named sessions in a verified previous view. Buckets is sorted in the
+// same total order as a full merge.
 type HistoryMergeDelta struct {
 	Replaced map[SessionRef]struct{}
 	Buckets  []HistoryBucket
@@ -123,7 +124,9 @@ type HistoryMerge struct {
 	// Delta is set only for an incremental list-price merge. The publisher
 	// splices it into the verified previous view instead of decoding that view.
 	Delta *HistoryMergeDelta `json:"-"`
-	// Responses is the same deduplicated evidence before hour bucketing.
+	// Responses is the same deduplicated evidence before hour bucketing. For
+	// an incremental merge it covers only Delta.Replaced; the publisher
+	// splices those rows into its verified previous response document.
 	// The compact index has no response or request IDs, so those fields stay
 	// empty. Native session IDs stay in memory and never enter persisted JSON.
 	Responses map[SessionRef][]edge.HistoryLine `json:"-"`
@@ -494,9 +497,10 @@ func (m *HistoryMerger) mergeLockedRetain(prices Prices, listPrices bool, respon
 // preparation reuses that preparation's index. Both compare the revision
 // with a fresh metadata read. Every other merge reads the full index.
 func (m *HistoryMerger) loadMergeIndex(store edge.HistoryPersistence, priceHash string, listPrices bool, responseFilter *HistoryResponseFilter) (edge.HistoryIndex, error) {
+	filterHash := historyResponseFilterHash(responseFilter)
 	prepared := m.preparedIndex
 	m.preparedIndex = nil
-	armed := m.pendingIncremental != nil && listPrices && responseFilter == nil && m.pendingIncremental.priceHash == priceHash
+	armed := m.pendingIncremental != nil && listPrices && m.pendingIncremental.priceHash == priceHash && m.pendingIncremental.responseFilterHash == filterHash
 	if prepared == nil && !armed {
 		return store.LoadIndex()
 	}
@@ -533,7 +537,7 @@ func (m *HistoryMerger) mergeOnceRetain(store edge.HistoryPersistence, prices Pr
 		return HistoryMerge{}, priceErr
 	}
 	if m.pendingIncremental != nil {
-		if m.pendingIncremental.revision != revision || m.pendingIncremental.priceHash != priceHash || responseFilter != nil || !listPrices {
+		if m.pendingIncremental.revision != revision || m.pendingIncremental.priceHash != priceHash || m.pendingIncremental.responseFilterHash != filterHash || !listPrices {
 			m.pendingIncremental = nil
 		}
 	}
@@ -553,7 +557,7 @@ func (m *HistoryMerger) mergeOnceRetain(store edge.HistoryPersistence, prices Pr
 	if incremental == nil {
 		m.incremental, m.committed = nil, false
 	}
-	if incremental == nil && responseFilter == nil && listPrices {
+	if incremental == nil && listPrices {
 		retained = &historyRetained{revision: revision, priceHash: priceHash,
 			files: make(map[string]historyRetainedFile, len(index.Files))}
 	}
@@ -680,7 +684,7 @@ func (m *HistoryMerger) mergeOnceRetain(store edge.HistoryPersistence, prices Pr
 	// list-price merge.
 	var confirmed map[uint64][]string
 	confirmedOverflow := false
-	if responseFilter == nil && listPrices {
+	if listPrices {
 		confirmed = map[uint64][]string{}
 	}
 	// The first holder of a hash is the winner when its second sighting
