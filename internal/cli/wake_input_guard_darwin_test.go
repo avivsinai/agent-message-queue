@@ -781,30 +781,76 @@ func TestHeldReminderFollowsAChangedStaleTime(t *testing.T) {
 	}
 }
 
-// Round-1 review: guard-off delivery must keep its old plain drain and add no
-// settle sleep. One sample after the drain records the wake's own read.
-func TestGuardOffDrainKeepsPlainWaitAndSamplesOnce(t *testing.T) {
-	h := newWakeHoldHarness(t, wakeHoldPolicy{})
-	plainCalls, samples := 0, 0
-	stubRawInputDrained(t, func(time.Duration, time.Duration) (time.Duration, bool, error) {
-		plainCalls++
-		return 0, true, nil
-	})
-	slept := stubRawInjectSleep(t)
-	lastRead := h.now.Add(-time.Second)
-	h.cfg.inputGuard = &wakeInputGuard{sample: func() (ttyInputState, error) {
-		samples++
-		return ttyInputState{hasLastRead: true, lastRead: lastRead}, nil
-	}}
-	h.cfg.inputDelivery.guardInput = true
-	h.cfg.beginInputAttempt()
-	for range 2 {
-		if _, drained, err := h.cfg.waitRawDrain(time.Second, time.Millisecond); err != nil || !drained {
-			t.Fatalf("plain drain: drained=%v err=%v", drained, err)
-		}
+// Review finding: later chunks clear an early own-read sample. Record the
+// read after the complete delivery, with no extra drain or settle sleep.
+func TestGuardOffFullDoorbellReadFact(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		laterKey   bool
+	}{
+		{name: "no later key", want: "clean_own"},
+		{name: "one later key", want: "changed", laterKey: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWakeHoldHarness(t, wakeHoldPolicy{})
+			plainCalls, samples := 0, 0
+			stubRawInputDrained(t, func(time.Duration, time.Duration) (time.Duration, bool, error) {
+				plainCalls++
+				return 0, true, nil
+			})
+			var slept []time.Duration
+			oldSleep := rawInjectSleep
+			rawInjectSleep = func(delay time.Duration) {
+				slept = append(slept, delay)
+				h.now = h.now.Add(delay)
+			}
+			t.Cleanup(func() { rawInjectSleep = oldSleep })
+			lastRead := h.now.Add(-time.Minute)
+			h.cfg.inputGuard = &wakeInputGuard{sample: func() (ttyInputState, error) {
+				samples++
+				return ttyInputState{hasLastRead: true, lastRead: lastRead}, nil
+			}}
+			h.cfg.terminalWrite = func(chunk string, before func() error) error {
+				if err := before(); err != nil {
+					return err
+				}
+				h.injected = append(h.injected, chunk)
+				lastRead = h.now // the fake terminal reads every chunk at once
+				return nil
+			}
+			h.cfg.beginInputAttempt()
+			accepted, err := injectTerminalNotification(h.cfg, wakeInjectModeRaw, ": AMQ doorbell test", false, true)
+			if !accepted || err != nil {
+				t.Fatalf("delivery: accepted=%v err=%v writes=%q", accepted, err, h.injected)
+			}
+			if samples != 1 {
+				t.Fatalf("samples after complete delivery=%d, want one final sample", samples)
+			}
+			if tc.laterKey {
+				h.now = h.now.Add(time.Millisecond)
+				lastRead = h.now
+			}
+			if got := h.cfg.inputReadFact(); got != tc.want {
+				t.Fatalf("fact=%q, want %q; writes=%q ownRead=%s lastRead=%s", got, tc.want, h.injected, h.cfg.inputGuard.lastOwnRead, lastRead)
+			}
+			if plainCalls == 0 || !slices.Equal(slept, []time.Duration{rawInjectSettleDelay, rawInjectSettleDelay}) {
+				t.Fatalf("plain drains=%d sleeps=%v, want the old doorbell calls", plainCalls, slept)
+			}
+		})
 	}
-	if plainCalls != 2 || samples != 1 || len(*slept) != 0 || !h.cfg.inputGuard.lastOwnRead.Equal(lastRead) {
-		t.Fatalf("plain=%d samples=%d sleeps=%v ownRead=%s", plainCalls, samples, *slept, h.cfg.inputGuard.lastOwnRead)
+}
+
+func TestInputReadFactPendingNeedsNoSleep(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	lastRead := h.now.Add(-time.Second)
+	samples := 0
+	h.cfg.inputGuard = &wakeInputGuard{lastOwnRead: lastRead, sample: func() (ttyInputState, error) {
+		samples++
+		return ttyInputState{hasLastRead: true, lastRead: lastRead, pendingBytes: 1}, nil
+	}}
+	slept := stubRawInjectSleep(t)
+	if got := h.cfg.inputReadFact(); got != "changed" || samples != 1 || len(*slept) != 0 {
+		t.Fatalf("fact=%q samples=%d sleeps=%v", got, samples, *slept)
 	}
 }
 
@@ -832,6 +878,9 @@ func TestInputReadFactStates(t *testing.T) {
 	}
 	if got := h.cfg.inputReadFact(); got != "unknown" {
 		t.Fatalf("unknown fact=%q", got)
+	}
+	if got := h.cfg.inputReadFactForOS("linux"); got != "unavailable" {
+		t.Fatalf("linux fact=%q", got)
 	}
 	h.cfg.inputGuard = nil
 	if got := h.cfg.inputReadFact(); got != "unavailable" {

@@ -13,13 +13,12 @@ import (
 // a submit stamp never shows what the editor holds: it only keeps the guard
 // armed and the terminal sampled. The same rule holds for Claude and Cursor.
 type wakeInputGuard struct {
-	submitTime          func() time.Time
-	sample              func() (ttyInputState, error)
-	installation        func() string
-	plainAttempt        bool // sampling failed during this attempt; use legacy behavior until its next retry
-	lastSubmit          time.Time
-	lastOwnRead         time.Time
-	deliveryReadSampled bool
+	submitTime   func() time.Time
+	sample       func() (ttyInputState, error)
+	installation func() string
+	plainAttempt bool // sampling failed during this attempt; use legacy behavior until its next retry
+	lastSubmit   time.Time
+	lastOwnRead  time.Time
 	// staleAt is when the read that held this attempt's doorbell turns
 	// stale; zero when the attempt was not held by a read.
 	staleAt time.Time
@@ -86,7 +85,6 @@ var errWakeInputHeld = errors.New("terminal input was read after the doorbell te
 func (cfg *wakeConfig) beginInputAttempt() {
 	if cfg.inputGuard != nil {
 		cfg.inputGuard.plainAttempt = false
-		cfg.inputGuard.deliveryReadSampled = false
 		cfg.inputGuard.staleAt = time.Time{}
 	}
 }
@@ -172,48 +170,29 @@ func (cfg *wakeConfig) observeArmedInput() {
 	}
 }
 
-// inputEmptyFact reports whether the terminal's last read was the wake's own
-// completed write. It is independent of input_guard: that setting controls
-// whether a doorbell waits, not whether this fact is recorded. Any missing or
-// unusable read time fails closed; quiet time is not evidence.
+// inputReadFact reports the last-read evidence without a second sample or
+// sleep inside the wake loop. Quiet time is not evidence of an empty editor.
 func (cfg *wakeConfig) inputReadFact() string {
-	if cfg.inputGuard == nil {
-		return "unavailable"
-	}
-	if cfg.inputGuard.lastOwnRead.IsZero() {
-		return "no_own_write"
-	}
-	clean, err := cfg.inputEmptyFact()
-	if err != nil {
-		return "unknown"
-	}
-	if !clean {
-		return "changed"
-	}
-	return "clean_own"
+	return cfg.inputReadFactForOS(runtime.GOOS)
 }
 
-func (cfg *wakeConfig) inputEmptyFact() (bool, error) {
-	if runtime.GOOS != "darwin" || cfg.inputGuard == nil {
-		return false, errors.New("a usable macOS terminal read time is unavailable")
+func (cfg *wakeConfig) inputReadFactForOS(goos string) string {
+	if goos != "darwin" || cfg.inputGuard == nil {
+		return "unavailable"
 	}
 	g := cfg.inputGuard
 	if g.lastOwnRead.IsZero() {
-		return false, nil
+		return "no_own_write"
 	}
 	state, err := g.sample()
-	if err == nil && state.pendingBytes > 0 {
-		rawInjectSleep(rawInjectDrainPollInterval)
-		state, err = g.sample()
-	}
 	now := cfg.wakeDoorbellNow()
-	if err != nil || !state.hasLastRead || state.lastRead.IsZero() || state.lastRead.After(now) {
-		return false, errors.New("the terminal read time is unusable")
+	if err != nil || !state.hasLastRead || state.lastRead.IsZero() || state.lastRead.After(now) || g.lastOwnRead.After(now) {
+		return "unknown"
 	}
-	if state.pendingBytes > 0 || g.lastOwnRead.After(now) {
-		return false, nil
+	if state.pendingBytes > 0 || state.lastRead.After(g.lastOwnRead) {
+		return "changed"
 	}
-	return !state.lastRead.After(g.lastOwnRead), nil
+	return "clean_own"
 }
 
 func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDecision {
@@ -333,12 +312,7 @@ func (cfg *wakeConfig) sampleOwnRead() {
 
 func (cfg *wakeConfig) waitRawDrain(timeout, poll time.Duration) (time.Duration, bool, error) {
 	if !cfg.guardedInputEnabled() || !cfg.inputDelivery.guardInput || cfg.inputGuard.plainAttempt {
-		waited, drained, err := waitForRawInputDrained(timeout, poll)
-		if cfg.inputGuard != nil && !cfg.inputGuard.deliveryReadSampled {
-			cfg.inputGuard.deliveryReadSampled = true
-			cfg.sampleOwnRead()
-		}
-		return waited, drained, err
+		return waitForRawInputDrained(timeout, poll)
 	}
 	g := cfg.inputGuard
 	samplePending := func() (int, error) {

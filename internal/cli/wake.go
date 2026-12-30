@@ -2803,7 +2803,12 @@ func injectTerminalNotification(
 	mode string,
 	payload string,
 	oneSubmit, guardInput bool,
-) (bool, error) {
+) (accepted bool, retErr error) {
+	defer func() {
+		if accepted && retErr == nil {
+			cfg.sampleOwnRead()
+		}
+	}()
 	state := &cfg.inputDelivery
 	if state.acceptanceUncertain {
 		return false, &wakeInputDemotionBlockedError{
