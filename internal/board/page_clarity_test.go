@@ -129,7 +129,15 @@ func TestPageClarityLogic(t *testing.T) {
 		// does not need to act.
 		health := viewHTML(t, html, `<section class="view view-status"`)
 		if !strings.Contains(health, `<p class="lead"><b>1 prompt</b> waits for you.`) || strings.Contains(health, "for the coordinator to fix") || strings.Contains(health, "You do not need to act") {
-			t.Fatalf("Health does not say that the prompt waits for the owner: %s", sourceBlock(t, health, `<p class="lead">`, `<section`))
+			t.Errorf("Health does not say that the prompt waits for the owner: %s", sourceBlock(t, health, `<p class="lead">`, `<section`))
+		}
+		// Beside the coordinator's problems the prompt is counted apart.
+		mixed := healthFixture(now)
+		mixed.Config.DialogWait = 0
+		mixed.Stations = append(mixed.Stations, m.Stations...)
+		health = viewHTML(t, renderClarityPage(t, mixed), `<section class="view view-status"`)
+		if !strings.Contains(health, `<p class="lead"><b>1 prompt</b> waits for you. <b>2 problems</b> for the coordinator to fix.</p>`) || !strings.Contains(health, `<p class="status-row-meta health-foot">Send a nudge if the coordinator has not seen its problems.</p>`) {
+			t.Errorf("Health does not count the prompt apart from the coordinator's problems: %s", sourceBlock(t, health, `<p class="lead">`, `<section`))
 		}
 	})
 
