@@ -376,6 +376,8 @@ full-width column.
 
 The Work page shows each current card in the column of its stage, and
 `amq-board --view flow` prints the same cards and recently shipped work.
+Its Done tab (`#work-done`) lists every card shipped in the Shipped window,
+newest first.
 Retro has no board page. Retro measures request and owner-wait
 facts from the previous seven days, and `amq-board retro --since 7d` shows
 them. Its schedule runs every Sunday at 06:30 in the owner's time zone, on the first

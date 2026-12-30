@@ -39,6 +39,9 @@ ol.work-stack .work-card::before { content: counter(work); position: absolute; l
 .work-list > * + *, .work-fold > .work-ship { border-top: 1px solid var(--row-line); }
 .work-ship, .work-foot, .work-list > .work-fold > summary { padding: 10px 14px; }
 .work-fold > .work-stack { margin-top: 4px; }
+/* Done is the second tab. With no script both parts show, Done below the board. */
+#work-done { max-width: 760px; margin-top: 28px; }
+.work-foot a { color: var(--ink); }
 .work-note { margin: 0 0 10px; }
 .work-stack + .work-note, .work-list + .work-note { margin-top: 10px; }
 .view-work .work-why { max-width: 72ch; margin: 8px 0 0; color: var(--body); }

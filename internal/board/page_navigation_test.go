@@ -153,8 +153,8 @@ function link(index) {
     removeAttribute(name){delete this.attrs[name];}};
 }
 const sidebar=link(false),first=link(true),second=link(true),links=[sidebar,first,second];
-const team={dataset:{view:"teams"},hidden:false};
-const inbox={dataset:{view:"inbox"},hidden:false};
+const team={dataset:{view:"teams"},hidden:false,querySelector(){return null;}};
+const inbox={dataset:{view:"inbox"},hidden:false,querySelector(){return null;}};
 const root={setAttribute(){}};
 const context={
   views:[inbox,team],links,root,current:undefined,keyboardNav:false,olderToggle:null,olderGroup:null,
@@ -191,8 +191,8 @@ function item(href) {
 }
 // The template escapes the slash of a team route.
 const teams=item("#teams"), alpha=item("#team%2falpha"), beta=item("#team%2fbeta"), links=[teams,alpha,beta];
-const team={dataset:{view:"teams"},hidden:false};
-const inbox={dataset:{view:"inbox"},hidden:false};
+const team={dataset:{view:"teams"},hidden:false,querySelector(){return null;}};
+const inbox={dataset:{view:"inbox"},hidden:false,querySelector(){return null;}};
 function run(hash) {
   const context={
     views:[inbox,team],links,root:{setAttribute(){}},current:undefined,keyboardNav:false,olderToggle:null,olderGroup:null,

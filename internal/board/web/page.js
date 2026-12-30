@@ -150,6 +150,19 @@
     current = chosen.dataset.view;
     root.setAttribute("data-view", current);
     views.forEach(function (view) { view.hidden = view !== chosen; });
+    // A view can hold tab panels. The panel that the address names, or that
+    // holds the named record, shows; with neither, the first one shows. A
+    // panel address opens at the top of the page, as a view address does.
+    if (chosen.querySelector("[data-tab-panel]")) {
+      var panels = Array.prototype.slice.call(chosen.querySelectorAll("[data-tab-panel]"));
+      var panel = panels.find(function (one) { return target && one.contains(target); }) || panels[0];
+      panels.forEach(function (one) { one.hidden = one !== panel; });
+      Array.prototype.forEach.call(chosen.querySelectorAll("[data-tab]"), function (tab) {
+        if (tab.dataset.tab === panel.id) { tab.setAttribute("aria-current", "page"); }
+        else { tab.removeAttribute("aria-current"); }
+      });
+      if (target === panel) { target = null; }
+    }
     if (current === "inbox" && window.amqInbox) { window.amqInbox.route(chosen); }
     if (current === "teams" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
     // A link is current when it names the requested route, else when it

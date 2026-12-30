@@ -109,8 +109,10 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := withoutEmbeddedAssets(out.String())
-	if n := strings.Count(html, `class="work-card"`) + strings.Count(html, `class="work-ship"`) + strings.Count(html, `class="work-brow"`); n != len(want) {
-		t.Errorf("the Work page shows %d cards, want %d", n, len(want))
+	// The Board tab holds each card once; the Done tab lists the shipped ones again.
+	board, _, _ := strings.Cut(html, `<section id="work-done"`)
+	if n := strings.Count(board, `class="work-card"`) + strings.Count(board, `class="work-ship"`) + strings.Count(board, `class="work-brow"`); n != len(want) {
+		t.Errorf("the Work board shows %d cards, want %d", n, len(want))
 	}
 	for _, text := range []string{
 		`<b>8 cards are in work.</b> 1 more is blocked. 3 of these cards wait for you.`,
@@ -196,6 +198,48 @@ func TestWorkPageWithNoCardsSaysWhy(t *testing.T) {
 		if !strings.Contains(page, text) {
 			t.Errorf("the empty Work page does not say %q", text)
 		}
+	}
+}
+
+// The Done tab lists every card shipped in the window, newest first: the
+// cards the Shipped stage lists and the older ones it leaves out.
+func TestWorkDoneTabListsEveryShippedCard(t *testing.T) {
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	s := Snapshot{Tasks: map[string]Task{}, Facts: map[string]AliasFact{}, Messages: map[string]Message{}}
+	const shipped = shippedShown + 2
+	var want []string
+	for i := range shipped {
+		id := "done-" + string(rune('a'+i))
+		ref, _ := Bead(id)
+		closed := now.Add(-time.Duration(i+1) * time.Hour)
+		alias := "beads:/work/.beads:" + id
+		s.Tasks[id] = Task{ID: id, Title: id, Authority: alias, Aliases: []string{alias}}
+		s.Facts[alias] = AliasFact{Alias: alias, ObservedAt: now, Fact: Item{Source: "beads", Namespace: "/work/.beads", Ref: ref, Title: id, State: StateDone, Structural: true,
+			Owner: Owner{Kind: OwnerAgent, Handle: "worker"}, Reason: Reason{Field: "status", Since: closed}, Evidence: []Evidence{{Field: "closed_at", At: closed}}}}
+		want = append(want, "<h3>"+id+"</h3>")
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, s.Project(DefaultConfig(), now, "test"), ""); err != nil {
+		t.Fatal(err)
+	}
+	page := withoutEmbeddedAssets(out.String())
+	for _, text := range []string{`<a href="#work-done" data-tab="work-done">Done<span class="tab-count">14</span></a>`, `<a href="#work-done">All 14 in Done</a>`, `Shipped in the last 7 days, newest first.`} {
+		if !strings.Contains(page, text) {
+			t.Errorf("the Work page does not show %q", text)
+		}
+	}
+	_, done, ok := strings.Cut(page, `<section id="work-done"`)
+	if !ok {
+		t.Fatal("the Work page has no Done part")
+	}
+	done, _, _ = strings.Cut(done, "</section>")
+	at := 0
+	for _, row := range want {
+		i := strings.Index(done[at:], row)
+		if i < 0 {
+			t.Fatalf("Done does not list %s after the newer cards:\n%s", row, done)
+		}
+		at += i
 	}
 }
 

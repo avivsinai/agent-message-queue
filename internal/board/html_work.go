@@ -28,6 +28,12 @@ type workPage struct {
 	NoCard      []workNoCard
 	NoCardFirst bool
 	NoCardNote  string
+	// Done is the second tab: each shipped card of the window, newest
+	// first. DoneWords says the window, or that no card shipped in it.
+	Done                []workCard
+	DoneCount           int
+	DoneWords, DoneOmit string
+	DoneNotes           []string
 }
 
 type workColumn struct {
@@ -35,12 +41,11 @@ type workColumn struct {
 	Count     int
 	Numbered  bool
 	Cards     []workCard
-	More      []workCard
 	// Notes are facts about the stage that are not cards. Omit says how
-	// many cards the list leaves out, and Empty says what puts a card in
-	// a stage that has none.
-	Notes       []string
-	Omit, Empty string
+	// many cards the list leaves out, Empty says what puts a card in a
+	// stage that has none, and All is the link to the full list in Done.
+	Notes            []string
+	Omit, Empty, All string
 }
 
 // workBlocked is a blocked card with what it waits for. Label and Text are
@@ -75,7 +80,7 @@ type workCard struct {
 	Pulls               []string
 }
 
-// workShippedRows is how many shipped cards the column lists before the fold.
+// workShippedRows is how many shipped cards the column lists; Done has all.
 const workShippedRows = 4
 
 // buildWorkPage builds the Work page. inboxLink says the page has an Inbox
@@ -169,8 +174,33 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 		}
 		if id == StageShipped {
 			col.Notes = unreleased
+			// Done holds the cards the stage lists, then the ones it leaves
+			// out, which the model still holds, newest first.
+			var rest []Card
+			for key, c := range cards {
+				if v.Omitted > 0 && c.Stage == StageShipped && !slices.Contains(v.CardIDs, key) && !summary[key] && !messageOnlyCard(c) {
+					rest = append(rest, c)
+				}
+			}
+			slices.SortFunc(rest, func(a, b Card) int {
+				if c := b.StageSince.Compare(a.StageSince); c != 0 {
+					return c
+				}
+				return strings.Compare(a.ID, b.ID)
+			})
+			rest = rest[:min(len(rest), v.Omitted)]
+			p.Done, p.DoneCount, p.DoneNotes = append(col.Cards, faces(rest, false)...), col.Count, unreleased
+			p.DoneOmit = workOmitted(v.Omitted-len(rest), true)
+			p.DoneWords = "Shipped" + window + ", newest first."
+			if col.Count == 0 {
+				p.DoneWords = "No card was shipped" + window + "."
+			}
+			col.Omit = ""
 			if len(list) > workShippedRows {
-				col.Cards, col.More = col.Cards[:workShippedRows], col.Cards[workShippedRows:]
+				col.Cards = col.Cards[:workShippedRows:workShippedRows]
+			}
+			if col.Count > len(col.Cards) {
+				col.All = "All " + strconv.Itoa(col.Count) + " in Done"
 			}
 		} else {
 			inWork += col.Count
