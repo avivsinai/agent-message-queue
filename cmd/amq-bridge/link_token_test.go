@@ -8,12 +8,14 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -176,7 +178,13 @@ func TestCancelledSaveSaysOutcome(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		pinned, peers bool
-	}{{name: "peer", peers: true}, {name: "link"}, {name: "pinned", pinned: true}} {
+		sync          int
+	}{
+		{name: "peer", peers: true, sync: 1},
+		{name: "half pin", peers: true, sync: 2},
+		{name: "link", sync: 1},
+		{name: "pinned", pinned: true, sync: 1},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _ := setupOffers(t)
 			p.binding.Invitation.Relay = p.local.transport
@@ -190,12 +198,14 @@ func TestCancelledSaveSaysOutcome(t *testing.T) {
 			if tc.peers {
 				dir = filepath.Join(p.pin.root, "bridge", "peers")
 			}
-			failed := false
+			syncs := 0
 			t.Cleanup(fsq.SetPackageSyncDirFaultForTest(func(at string) error {
-				if at != dir || failed {
+				if at == dir {
+					syncs++
+				}
+				if at != dir || syncs != tc.sync {
 					return nil
 				}
-				failed = true
 				return errors.New("sync failed")
 			}))
 			var pipe pairPipe
@@ -207,6 +217,33 @@ func TestCancelledSaveSaysOutcome(t *testing.T) {
 				t.Fatalf("records after the save: %+v, %v", state, err)
 			}
 		})
+	}
+}
+
+// Review finding on #3197: a failed pin must neither delete nor complete an
+// older half pairing.
+func TestFailedPinKeepsOldPeer(t *testing.T) {
+	p, _ := setupOffers(t)
+	pinPeer(t, &p)
+	root, host := p.pin.root, p.pin.peer.Host()
+	if err := bridge.DeleteTrusted(root, host.String()); err != nil {
+		t.Fatal(err)
+	}
+	peers := filepath.Join(root, "bridge", "peers")
+	t.Cleanup(fsq.SetPackageSyncDirFaultForTest(func(at string) error {
+		if at == peers {
+			return errors.New("sync failed")
+		}
+		return nil
+	}))
+	if err := p.pin.store(); err == nil {
+		t.Fatal("the pin reported success")
+	}
+	if _, err := xferv3.LoadPeer(root, host); err != nil {
+		t.Errorf("the old peer record: %v", err)
+	}
+	if _, err := os.Stat(bridge.TrustedPath(root, host.String())); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the signing key stayed: %v", err)
 	}
 }
 
