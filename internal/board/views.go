@@ -288,11 +288,7 @@ func buildTeamHTMLViewPage(m Model) TeamViewPage {
 			}
 		}
 	}
-	for _, session := range openTeamSessions(page.Sessions) {
-		if session.rosterOnly {
-			page.NoChart = append(page.NoChart, session)
-		}
-	}
+	page.NoChart = noChartTeams(page.Sessions)
 	// A base-root compatibility mailbox is not a seat. Teams does not show it.
 	compatibility := baseCompatibilityMailboxes(m)
 	cards := m.FlowCards()
@@ -312,21 +308,24 @@ func buildTeamHTMLViewPage(m Model) TeamViewPage {
 	page.Org = pageTeamOrg(m)
 	page.ListRows, page.ListFilters = buildTeamListRows(m, page.Org, cards)
 	listed := map[teamOrgSeatKey]bool{}
-	var noTeam []TeamOrgNode
+	var noChart, noTeam []TeamOrgNode
 	for i := range page.ListRows {
 		row := &page.ListRows[i]
 		key := teamOrgSeatKey{session: row.Session, handle: row.Handle}
-		if station := stations[key]; row.NoTeam && station != nil {
+		if station := stations[key]; row.OffChart() && station != nil {
 			listed[key] = true
 			row.WakeCheck, row.Message, row.OwnerSend = station.InspectAction, station.Action, station.OwnerSend
 		}
-		if row.NoTeam {
+		if row.NoChart {
+			noChart = append(noChart, row.Node)
+		} else if row.NoTeam {
 			noTeam = append(noTeam, row.Node)
 		}
 	}
-	// The chart's summary and pill count the seats that are not in the chart.
+	// The chart's summary and pill count the seats and the teams that are
+	// not in the chart.
 	if page.Org != nil {
-		page.Org.noTeam = noTeam
+		page.Org.noChart, page.Org.noTeam, page.Org.noChartTeams = noChart, noTeam, len(page.NoChart)
 	}
 	// A seat on no team has one place: its List panel, with the message form
 	// or the command. A base-root seat the List does not show as on no team,

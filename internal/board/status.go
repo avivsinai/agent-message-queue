@@ -260,7 +260,10 @@ type statusPage struct {
 	SourcesFull    int
 	SourcesTotal   int
 	ProblemCount   int
-	Limits         []pageCostLimit
+	// Prompts counts the problems that are a prompt only the owner can
+	// answer. The lead fact names them apart from the coordinator's.
+	Prompts int
+	Limits  []pageCostLimit
 	// Mailboxes are the page's mailbox rows: messages AMQ set aside and
 	// mailbox names AMQ does not accept. The text and JSON faces keep
 	// their own words.
@@ -272,6 +275,28 @@ type statusPage struct {
 // SourcesNotFull counts the sources the project uses that the page does not
 // show as read in full. The menu adds it to the problems.
 func (p statusPage) SourcesNotFull() int { return p.SourcesTotal - p.SourcesFull }
+
+// CoordinatorProblems counts the problems that the coordinator fixes.
+func (p statusPage) CoordinatorProblems() int { return p.ProblemCount - p.Prompts }
+
+// healthPromptCount counts the problems of an agent that waits on a prompt
+// by the rule of the Teams page, so Health does not give the coordinator a
+// prompt that Teams says waits for the owner.
+func healthPromptCount(m Model, problems []Problem) int {
+	n := 0
+	for _, problem := range problems {
+		if problem.Kind != ProblemSeatWaitsOnDialog {
+			continue
+		}
+		for _, station := range m.Stations {
+			if station.Session == problem.Session && station.Handle == problem.Handle && waitsOnPrompt(station.State) {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
 
 // statusMailbox is one mailbox row on Health. Action is a read-only
 // command the board cannot run itself: copied, never shown.
@@ -371,6 +396,7 @@ func statusViewPage(page *pageData, m Model) any {
 	}
 	visible, hidden := buildHealthProblems(v)
 	p.ProblemCount = len(visible) + len(hidden)
+	p.Prompts = healthPromptCount(m, v.Problems)
 	for _, rows := range []struct {
 		items []HealthProblem
 		to    *[]pageProblem

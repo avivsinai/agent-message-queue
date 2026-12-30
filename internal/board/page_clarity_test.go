@@ -107,7 +107,7 @@ func TestPageClarityLogic(t *testing.T) {
 		// problem boundary, not any matching class in the embedded stylesheet.
 		m := healthFixture(now)
 		m.Config.DialogWait = 0
-		m.Stations = []Station{{Session: "s1", Handle: "held", ActivitySource: "read mail", Dialog: &SeatDialog{State: "open", What: "tool", OpenedAt: now.Add(-time.Minute)}}}
+		m.Stations = []Station{{Session: "s1", Handle: "held", State: StationDialog, ActivitySource: "read mail", Dialog: &SeatDialog{State: "open", What: "tool", OpenedAt: now.Add(-time.Minute)}}}
 		m.Asks = nil
 		probs, err := healthProblems(m, now)
 		if err != nil || len(probs) != 1 || probs[0].Kind != ProblemSeatWaitsOnDialog {
@@ -123,6 +123,13 @@ func TestPageClarityLogic(t *testing.T) {
 		html := renderClarityPage(t, m)
 		if !strings.Contains(html, `<b class="problem-kind">Waiting prompt</b>`) {
 			t.Fatal("waiting prompt lacks its shared plain label")
+		}
+		// Review finding: Teams said the agent waits for the owner, and
+		// Health gave its prompt to the coordinator and said that the owner
+		// does not need to act.
+		health := viewHTML(t, html, `<section class="view view-status"`)
+		if !strings.Contains(health, `<p class="lead"><b>1 prompt</b> waits for you.`) || strings.Contains(health, "for the coordinator to fix") || strings.Contains(health, "You do not need to act") {
+			t.Fatalf("Health does not say that the prompt waits for the owner: %s", sourceBlock(t, health, `<p class="lead">`, `<section`))
 		}
 	})
 

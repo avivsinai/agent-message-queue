@@ -1,8 +1,8 @@
 {{with .Data}}
 <section class="view view-status" id="{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}">
   <div class="status-head"><h1 id="heading-{{$.Route}}">{{$.Title}}</h1>{{if $.Generated}}<span class="status-updated">Updated <time datetime="{{$.Generated}}">{{$.Clock}}</time></span>{{end}}</div>
-  <p class="lead">{{if .Problems}}<b>{{.ProblemCount}} {{if eq .ProblemCount 1}}problem{{else}}problems{{end}}</b> for the coordinator to fix.{{else}}<b>{{.Empty}}</b>{{end}}{{if .SourcesTotal}} {{if .SourcesNotFull}}The board does not read <b>{{if eq .SourcesTotal 1}}its one source{{else}}{{.SourcesNotFull}} of {{.SourcesTotal}} sources{{end}}</b> in full.{{else}}The board reads {{if eq .SourcesTotal 1}}its one source{{else}}all {{.SourcesTotal}} sources{{end}} in full.{{end}}{{end}}</p>
-  {{if .Problems}}<p class="status-row-meta health-foot">You do not need to act. Send a nudge if the coordinator has not seen it.</p>
+  <p class="lead">{{if .Problems}}{{$prompts := .Prompts}}{{if eq $prompts 1}}<b>1 prompt</b> waits for you.{{else if $prompts}}<b>{{$prompts}} prompts</b> wait for you.{{end}}{{with .CoordinatorProblems}}{{if $prompts}} {{end}}<b>{{.}} {{if eq . 1}}problem{{else}}problems{{end}}</b> for the coordinator to fix.{{end}}{{else}}<b>{{.Empty}}</b>{{end}}{{if .SourcesTotal}} {{if .SourcesNotFull}}The board does not read <b>{{if eq .SourcesTotal 1}}its one source{{else}}{{.SourcesNotFull}} of {{.SourcesTotal}} sources{{end}}</b> in full.{{else}}The board reads {{if eq .SourcesTotal 1}}its one source{{else}}all {{.SourcesTotal}} sources{{end}} in full.{{end}}{{end}}</p>
+  {{if .Problems}}{{if .CoordinatorProblems}}<p class="status-row-meta health-foot">{{if .Prompts}}Send a nudge if the coordinator has not seen its problems.{{else}}You do not need to act. Send a nudge if the coordinator has not seen it.{{end}}</p>{{end}}
   <section aria-labelledby="health-problems">
     <h2 class="status-h" id="health-problems">Problems <span class="status-age">{{.ProblemCount}}</span></h2>
     <div class="list"><ul class="health-problems status-problems">{{range .Problems}}{{template "health-problem" .}}{{end}}</ul>

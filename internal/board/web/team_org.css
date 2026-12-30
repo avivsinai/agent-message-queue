@@ -144,8 +144,8 @@ a.ask-link:hover { background: var(--wait-ink); color: #FFFFFF; }
 .org-detail > .btn { align-self: flex-start; }
 /* List mode: the same agents as a table, with the reference filter chips. */
 .org-list { min-width: 0; }
-/* With no script the List is the page and nothing opens the chart. */
-:root:not(.enhanced) .org-list [data-team-org-mode] { display: none; }
+/* With no script the List is the page: nothing opens the chart or filters the rows. */
+:root:not(.enhanced) .org-list .chips { display: none; }
 .org-list .chips { margin-top: 0; }
 .org-list .cell-sub { margin-top: 3px; font-size: 12px; }
 .org-list tr:has(button[aria-expanded="true"]) { background: var(--active); }

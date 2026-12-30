@@ -23,11 +23,13 @@ type TeamListRow struct {
 	// Node is the seat's chart node. A seat on no team has one too, with
 	// what it waits on the owner for, so its panel lists that.
 	Node TeamOrgNode
-	// NoTeam marks a station outside every team. It has no team page; its
-	// side panel names the session, its unread mail and the message command
-	// and, when the seat has a doorbell state, the wake check to copy.
-	NoTeam      bool
-	SessionName string
+	// NoTeam marks a station outside every team, and NoChart a station of
+	// a team that has no chart. The chart has no card for either, so the
+	// row has its own side panel: it names the session, its unread mail and
+	// the message command and, when the seat has a doorbell state, the wake
+	// check to copy.
+	NoTeam, NoChart bool
+	SessionName     string
 	// Repeated marks a handle that more than one row has. Such a row names
 	// its session.
 	Repeated  bool
@@ -43,6 +45,12 @@ type TeamListRow struct {
 	// The List folds these rows into one line.
 	Old bool
 }
+
+// OffChart says that the chart has no card for the row.
+func (row TeamListRow) OffChart() bool { return row.NoTeam || row.NoChart }
+
+// TeamID is the page anchor of the row's team.
+func (row TeamListRow) TeamID() string { return teamSessionID(row.Session) }
 
 const teamListOldAfter = 7 * 24 * time.Hour
 
@@ -144,6 +152,12 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 			}
 		}
 	}
+	// A team that has no chart is a team in the menu and on its own page,
+	// so its agents name it here too.
+	noChart := map[string]string{}
+	for _, session := range noChartTeams(m.TeamPage.Sessions) {
+		noChart[session.Session] = session.Name
+	}
 	// A base-root compatibility mailbox is not a seat, and a coordinator is
 	// the chart's root, so neither is listed from the stations. A
 	// coordinator the chart has no root for still gets a row while its
@@ -169,9 +183,13 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		}
 		node := TeamOrgNode{Session: session, Handle: handle, Model: seat.Model, State: string(state), StateWord: teamStationWord(state)}
 		node.setAsks(seatAsks(m.TeamPage.ownerWaiting, session, handle), seatAsks(m.TeamPage.ownerReviews, session, handle), inboxLinks)
-		add(node, "Not on a team", false, false)
+		team, onTeam := noChart[session]
+		if onTeam = onTeam && seat.Role != "coordinator"; !onTeam {
+			team = "Not on a team"
+		}
+		add(node, team, false, false)
 		row := &rows[len(rows)-1]
-		row.NoTeam = true
+		row.NoTeam, row.NoChart = !onTeam, onTeam
 		row.PanelID = row.ID + "-panel"
 		if known {
 			row.UnreadMail = teamOrgSeatMail(seat)

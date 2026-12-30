@@ -849,7 +849,7 @@ func TestTeamListHidesTheChartLegendAndTheDeadChartButton(t *testing.T) {
 	if !strings.Contains(main, `<button type="button" class="chip" data-team-org-mode="canvas">Show the chart</button>`) {
 		t.Error("the List has no button that opens the chart")
 	}
-	for _, selector := range []string{".org-frame[hidden] ~ .org-legend", ":root:not(.enhanced) .org-list [data-team-org-mode]"} {
+	for _, selector := range []string{".org-frame[hidden] ~ .org-legend", ":root:not(.enhanced) .org-list .chips"} {
 		if got := cssRuleDeclarations(assetText(t, "team_org.css"), selector); got["display"] != "none" {
 			t.Errorf("%s sets %v, want display none", selector, got)
 		}

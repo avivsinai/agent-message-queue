@@ -15,10 +15,12 @@ type TeamOrgPage struct {
 	CoordinatorNote string        `json:"coordinator_note,omitempty"`
 	QuestionNote    string        `json:"question_note,omitempty"`
 	Teams           []TeamOrgTeam `json:"teams"`
-	// noTeam are the seats that are not in the chart: the List's rows
-	// under Not on a team. Only the page sets them, so its summary and
-	// pill count every row of the List.
-	noTeam []TeamOrgNode
+	// noChart are the seats of the noChartTeams teams that have no chart,
+	// and noTeam the seats on no team: the List's rows that the chart has no
+	// card for. Only the page sets them, so its summary and pill count
+	// every row and every team of the List.
+	noChart, noTeam []TeamOrgNode
+	noChartTeams    int
 }
 
 type TeamOrgTeam struct {
@@ -469,7 +471,17 @@ func (node TeamOrgNode) AskHead() string {
 // teamOrgChip maps a seat state to a state chip: the reference states, plus
 // "look" for the seats AMQ marks as stalled, at a limit or stopped on a
 // model error.
+// waitsOnPrompt says that the terminal of a seat in this state shows a
+// prompt that only a person can answer. Teams counts such a seat as waiting
+// for the owner, and Health counts its problem apart from the coordinator's.
+func waitsOnPrompt(state StationState) bool {
+	return state == StationDialog || state == StationDialogMay
+}
+
 func teamOrgChip(state string) string {
+	if waitsOnPrompt(StationState(state)) {
+		return "waits"
+	}
 	switch StationState(state) {
 	case StationWorking:
 		return "running"
@@ -477,7 +489,7 @@ func teamOrgChip(state string) string {
 		return "idle"
 	case StationOff:
 		return "off"
-	case "waits", StationDialog, StationDialogMay:
+	case "waits":
 		return "waits"
 	case StationStalled, StationLimit, StationModelError:
 		return "look"
@@ -580,18 +592,21 @@ func buildTeamOrgChart(org *TeamOrgPage) teamOrgChart {
 	}
 	chart.Width = max(n*chart.Column+8, 360)
 	chart.RootHot = len(waitCols) > 0
-	// The agents on no team have no card in the chart. The summary counts
-	// them with the others, so its total is the List's total, and says how
-	// many they are.
-	inTeams := len(seen)
+	// A team with no chart, and an agent on no team, have no card in the
+	// chart. The summary counts them with the others, so its totals are the
+	// List's, and says how many agents are on no team.
+	for _, node := range org.noChart {
+		count(node)
+	}
+	inTeams, teams := len(seen), n+org.noChartTeams
 	for _, node := range org.noTeam {
 		count(node)
 	}
 	text := "No teams yet. "
-	if n > 0 {
-		text = pluralize(inTeams, "agent") + " in " + pluralize(n, "team") + ". "
+	if teams > 0 {
+		text = pluralize(inTeams, "agent") + " in " + pluralize(teams, "team") + ". "
 		if len(seen) > inTeams {
-			text = fmt.Sprintf("%s: %d in %s, %d not on a team. ", pluralize(len(seen), "agent"), inTeams, pluralize(n, "team"), len(seen)-inTeams)
+			text = fmt.Sprintf("%s: %d in %s, %d not on a team. ", pluralize(len(seen), "agent"), inTeams, pluralize(teams, "team"), len(seen)-inTeams)
 		}
 	}
 	// Every chip has its count, in the legend's order, so the counts add up
