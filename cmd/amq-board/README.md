@@ -761,9 +761,11 @@ current work counts and Next. `--json` carries `flow` (stage, title, card
 IDs, omitted count) and `forge_cards`; each card carries `stage`,
 `stage_since`, `stage_entered`, `flags` and `ci` (`CI green`, `CI red`,
 `CI running`, or no CI). `stage_since` orders a stage: for a task that is
-not started and not closed it is the last edit, not a time in the stage.
+not started and not closed it is the last edit, and for an open pull
+request it is at best the creation, not a time in the stage.
 `stage_entered` is present only when a source records when the card
-entered its stage. Pane task rows carry `stage`. A card line of
+entered its stage: the recorded start of a task, a review request between
+agents, or the close. Pane task rows carry `stage`. A card line of
 `--view flow` ends with the time in the stage only when `stage_entered` is
 present; a card with an open pull request and no such time shows
 `open <age>`, and any other card shows no age.
