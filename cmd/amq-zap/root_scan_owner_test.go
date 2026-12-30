@@ -89,6 +89,8 @@ func TestSeatLeftoversStayOnHost(t *testing.T) {
 		".stop-owed-state.json":                                     []byte(`{"schema":1,"last_turn_end":"2026-12-28T10:00:00Z"}` + "\n"),
 		".stop-owed-state.json.tmp.2871340967":                      nil,
 		".wake.compact.json.tmp.2871340967":                         nil,
+		".wake-owner-marks.json":                                    []byte(`{"ids":["2026-12-28T10-00-00.000Z_pid1_abcd"]}` + "\n"),
+		".wake-owner-marks.json.tmp.96982.928cd35dbf13309e978b51ef": nil,
 		".wake.submit": encoded(t, map[string]any{
 			"host": map[string]any{"pid": 65639, "process_start": "1797951886.187274000", "boot_id": "b"},
 			"tty":  "/dev/ttys004", "at": "2026-12-23T15:00:00Z",

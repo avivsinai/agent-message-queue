@@ -606,9 +606,9 @@ func startupCloseCommand(root, handle string, marker wakeDialogMarker) string {
 
 // publishStartupDialogMarker publishes a decided Startup marker and says on
 // stderr which doorbell the launch gets: "dialog guard: plain" (text and
-// Enter, never held for a dialog), or "dialog guard: proper (<harness>)"
-// when guard names the harness whose dialog hook or relay holds it, then
-// the seat's delivery line.
+// Enter, held for a dialog only if a Grok relay reads a prompt status), or
+// "dialog guard: proper (<harness>)" when guard names the harness whose
+// dialog hook or relay holds it, then the seat's delivery line.
 func publishStartupDialogMarker(root, handle string, marker wakeDialogMarker, hold bool, guard string) error {
 	if hold && marker.OpenedAt == "" {
 		marker.OpenedAt = time.Now().UTC().Format(time.RFC3339Nano)

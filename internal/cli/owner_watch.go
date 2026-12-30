@@ -3,8 +3,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,8 +18,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-// ownerWatchLook is how often owner watch decides, and how long a folder
-// change must stay quiet before the list is computed again.
+// ownerWatchLook is how often owner watch decides, and how long after the
+// first folder change it computes the list again.
 const ownerWatchLook = 500 * time.Millisecond
 
 // ownerWatchLine is one line after the snapshot, with the counts after it.
@@ -140,14 +142,20 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 		case <-ctx.Done():
 			return nil
 		case _, ok := <-changes:
-			changed = time.Now()
+			// The wait runs from the first change, so steady mail does not
+			// hold back the list.
+			if changed.IsZero() {
+				changed = time.Now()
+			}
 			if !ok {
 				stop()
 			}
 			continue
 		case <-failures:
 			// A lost folder or an overflow: compute again, then watch anew.
-			changed = time.Now()
+			if changed.IsZero() {
+				changed = time.Now()
+			}
 			stop()
 			continue
 		case now = <-tick.C:
@@ -186,8 +194,9 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 
 // ownerWatchDiff returns the lines that turn rows into the result, each with
 // the counts after it, and the new rows. A request that is gone is closed,
-// unless a root or a file that holds it was not read: then it may still
-// wait, so it is kept and counted.
+// unless a root or a file that holds it, or an earlier message it refers to,
+// was not read: then it may still wait, so it is kept and counted. A request
+// whose earlier message is missing is decided by the list.
 func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResult) ([]ownerWatchLine, map[[2]string]ownerRequestRow) {
 	var lines []ownerWatchLine
 	open, blocking := len(rows), ownerWatchBlocking(rows)
@@ -229,6 +238,8 @@ func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResu
 		}
 		unread := slices.ContainsFunc(result.Coverage.Skipped, func(skipped thread.Skipped) bool {
 			return slices.ContainsFunc(row.paths, func(path string) bool { return pathWithinDirectory(path, skipped.Path) })
+		}) || slices.ContainsFunc(result.Coverage.UnresolvedLineage, func(lineage thread.Unresolved) bool {
+			return lineage.ID == key[1] && lineage.Reason == "skipped"
 		})
 		if unread {
 			next[key] = row
@@ -250,9 +261,12 @@ func ownerWatchBlocking(rows map[[2]string]ownerRequestRow) int {
 }
 
 // ownerWatchDirs lists the folders whose change can change the list: the base,
-// for a new session, and in each root the owner's new and sent mail, or its
-// agents folder while it has no owner mailbox. A move to cur changes nothing.
-// When the base cannot be listed, it still lists the base root's folders.
+// for a new session, each base folder that is not a session yet, for its
+// agents folder, and in each root the owner's new and sent mail. A folder
+// that does not exist yet is watched at its nearest existing parent, up to
+// the root, which changes when the folder is made. A move to cur changes
+// nothing. When the base cannot be listed, it still lists the base root's
+// folders.
 func ownerWatchDirs(base string) []string {
 	// The folder watch does not follow a link, so it watches the folder that
 	// a base link points to.
@@ -260,13 +274,26 @@ func ownerWatchDirs(base string) []string {
 		base = real
 	}
 	dirs := []string{base}
+	children, _ := os.ReadDir(base)
+	for _, child := range children {
+		// The base's own folders hold no session and change often. A folder
+		// that cannot be read would stop the whole watch: only a folder whose
+		// agents folder is truly absent is watched.
+		if _, skip, skipped := classifySessionChild(base, child.Name()); skipped && skip.Reason == "not_a_session" && !baseOwnsDirName(child.Name()) {
+			if _, err := os.Lstat(filepath.Join(skip.Path, "agents")); errors.Is(err, fs.ErrNotExist) {
+				dirs = append(dirs, skip.Path)
+			}
+		}
+	}
 	sessions, _ := canonicalSessionRoots(base)
 	for _, root := range append([]thread.ScanRoot{{Root: base}}, sessions...) {
-		inbox, sent := fsq.AgentInboxNew(root.Root, thread.HumanHandle), fsq.AgentOutboxSent(root.Root, thread.HumanHandle)
-		if dirExists(inbox) && dirExists(sent) {
-			dirs = append(dirs, inbox, sent)
-		} else if agents := fsq.AgentsRoot(root.Root); dirExists(agents) {
-			dirs = append(dirs, agents)
+		for _, dir := range []string{fsq.AgentInboxNew(root.Root, thread.HumanHandle), fsq.AgentOutboxSent(root.Root, thread.HumanHandle)} {
+			for dir != root.Root && !dirExists(dir) {
+				dir = filepath.Dir(dir)
+			}
+			if !slices.Contains(dirs, dir) {
+				dirs = append(dirs, dir)
+			}
 		}
 	}
 	return dirs

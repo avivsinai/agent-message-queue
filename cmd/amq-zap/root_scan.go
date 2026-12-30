@@ -654,7 +654,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 			}
 		}
 		return true, nil
-	case ".rules-change.json", ".wake.settings", ".wake.settings.applied", wakelock.TargetFileName, ".wake.state", "presence.json", "identity.json", ".stop-hook-state.json", ".stop-owed-state.json":
+	case ".rules-change.json", ".wake.settings", ".wake.settings.applied", wakelock.TargetFileName, ".wake.state", "presence.json", "identity.json", ".stop-hook-state.json", ".stop-owed-state.json", ".wake-owner-marks.json":
 		// The injector target and the state that repeats it say how to ring a
 		// seat of this host, not that a wake runs. A wake keeps both when it ends.
 		data, err := readRecord(b, rel)
@@ -788,7 +788,7 @@ func hostStateTemp(leaf string) bool {
 		}
 	}
 	// The wake appends its process id and a 12-byte nonce.
-	for _, name := range []string{".held-hook.json", ".presence.json", wakelock.DialogFileName, wakelock.DialogFileName + ".entry", wakelock.DialogFileName + ".dir", wakelock.DialogFileName + "/" + wakelock.DialogFileName + ".entry"} {
+	for _, name := range []string{".held-hook.json", ".presence.json", ".wake-owner-marks.json", wakelock.DialogFileName, wakelock.DialogFileName + ".entry", wakelock.DialogFileName + ".dir", wakelock.DialogFileName + "/" + wakelock.DialogFileName + ".entry"} {
 		if suffix, ok := strings.CutPrefix(leaf, name+".tmp."); ok {
 			pid, nonce, _ := strings.Cut(suffix, ".")
 			if name == wakelock.DialogFileName && piDialogNonce.MatchString(nonce) {
