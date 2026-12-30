@@ -229,9 +229,10 @@ func openLinkTarget(raw []byte, model Model, id string) (target, notice string) 
 					anchor = inboxAnchor(key)
 				}
 			}
-			if matches == 1 {
+			switch matches {
+			case 1:
 				target = anchor
-			} else if matches == 0 {
+			case 0:
 				notice = "This request reaches the board within about a minute."
 			}
 			break
