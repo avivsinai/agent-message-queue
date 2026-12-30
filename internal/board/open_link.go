@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -182,7 +183,9 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 		var raw []byte
 		var err error
 		if l.OwnerOpen != nil {
-			raw, err = l.OwnerOpen(r.Context())
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			raw, err = l.OwnerOpen(ctx)
+			cancel()
 		}
 		if err != nil && l.Logf != nil {
 			l.Logf("open-link owner list: %v", err)
@@ -210,6 +213,9 @@ func openLinkTarget(raw []byte, model Model, id string) (target, notice string) 
 		} `json:"requests"`
 	}
 	valid := json.Unmarshal(raw, &list) == nil
+	if !valid {
+		return "inbox", "The board could not read every request."
+	}
 	target, notice = "inbox/answered", "No open request has this link. It may be answered already."
 	for _, request := range list.Requests {
 		if request.ID == id {
@@ -226,7 +232,7 @@ func openLinkTarget(raw []byte, model Model, id string) (target, notice string) 
 				}
 				if strings.HasSuffix(key, "#"+id) {
 					matches++
-					anchor = inboxAnchor(key)
+					anchor = inboxAnchor(item.ID)
 				}
 			}
 			switch matches {
@@ -238,7 +244,7 @@ func openLinkTarget(raw []byte, model Model, id string) (target, notice string) 
 			break
 		}
 	}
-	if !valid || !list.Coverage.Complete {
+	if !list.Coverage.Complete {
 		if notice != "" {
 			notice += " "
 		}

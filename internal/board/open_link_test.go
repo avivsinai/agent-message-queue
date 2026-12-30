@@ -200,23 +200,31 @@ func TestOpenLinkChallengeAndAnswer(t *testing.T) {
 	}
 }
 
-// Review finding: a verified request link must resolve its card and hide unknown or incomplete state behind a notice.
+func openLinkPublicItems(items ...OwnerItem) []OwnerItem {
+	model := Model{labelKey: testLabelKey, Inbox: Inbox{Items: items}}
+	publicMessageReferences(&model)
+	return model.Inbox.Items
+}
+
+// Review finding: card anchors must use public item IDs, and unreadable lists must not claim a closed request.
 func TestOpenLinkFindsRequestCard(t *testing.T) {
 	const id = "request-id"
 	open := `{"coverage":{"complete":true},"requests":[{"id":"request-id"}]}`
 	incomplete := `{"coverage":{"complete":false},"requests":[{"id":"request-id"}]}`
-	card := []OwnerItem{{messageKey: "root#request-id"}}
+	card := openLinkPublicItems(OwnerItem{ID: "root#request-id", messageKey: "root#request-id"})
 	for _, tc := range []struct {
 		name, list, target, notice string
 		items                      []OwnerItem
 		err                        error
 	}{
-		{name: "open card", list: open, items: card, target: inboxAnchor("root#request-id")},
+		{name: "open card", list: open, items: card, target: inboxAnchor(card[0].ID)},
 		{name: "closed or unknown", list: `{"coverage":{"complete":true},"requests":[]}`, target: "inbox/answered", notice: "No open request has this link. It may be answered already."},
 		{name: "board view is stale", list: open, target: "inbox", notice: "This request reaches the board within about a minute."},
-		{name: "duplicate cards", list: open, items: []OwnerItem{{messageKey: "one#request-id"}, {messageKey: "two#request-id"}}, target: "inbox"},
-		{name: "incomplete list", list: incomplete, items: card, target: inboxAnchor("root#request-id"), notice: "The board could not read every request."},
-		{name: "list read failed", err: errors.New("read failed"), target: "inbox/answered", notice: "No open request has this link. It may be answered already. The board could not read every request."},
+		{name: "duplicate cards", list: open, items: openLinkPublicItems(OwnerItem{ID: "one#request-id", messageKey: "one#request-id"}, OwnerItem{ID: "two#request-id", messageKey: "two#request-id"}), target: "inbox"},
+		{name: "incomplete list", list: incomplete, items: card, target: inboxAnchor(card[0].ID), notice: "The board could not read every request."},
+		{name: "list read failed", err: errors.New("read failed"), target: "inbox", notice: "The board could not read every request."},
+		{name: "empty list output", target: "inbox", notice: "The board could not read every request."},
+		{name: "bad list JSON", list: `{"coverage":`, target: "inbox", notice: "The board could not read every request."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newOpenLinkFixture(t)
@@ -233,7 +241,40 @@ func TestOpenLinkFindsRequestCard(t *testing.T) {
 			if response.Code != http.StatusOK || got.Target != "/read-token/#"+tc.target || got.Notice != tc.notice || f.ownerReads.Load() != 1 {
 				t.Fatalf("HTTP %d target=%q notice=%q owner reads=%d", response.Code, got.Target, got.Notice, f.ownerReads.Load())
 			}
+			if strings.HasPrefix(tc.target, "inbox-") {
+				var page bytes.Buffer
+				if err := writeLiveHTML(&page, f.live.model, "read-token", ""); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(page.String(), `id="`+tc.target+`"`) {
+					t.Fatalf("target %q is not on the rendered page", tc.target)
+				}
+			}
 		})
+	}
+}
+
+// Review finding: a blocked owner list must end at its context deadline and return the Inbox fallback.
+func TestOpenLinkOwnerListDeadlineFallback(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	f.live.OwnerOpen = func(ctx context.Context) ([]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	body := f.answerBody(t, f.issueID(t, "request-id"))
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, openLinkProxy+"/open-link/answer", bytes.NewReader(body)).WithContext(ctx)
+	req.Header.Set("Origin", openLinkProxy)
+	response := httptest.NewRecorder()
+	start := time.Now()
+	f.live.Handler("read-token", "localhost:1234").ServeHTTP(response, req)
+	var got struct{ Target, Notice string }
+	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Target != "/read-token/#inbox" || got.Notice != "The board could not read every request." || time.Since(start) > 2*time.Second {
+		t.Fatalf("target=%q notice=%q elapsed=%s", got.Target, got.Notice, time.Since(start))
 	}
 }
 

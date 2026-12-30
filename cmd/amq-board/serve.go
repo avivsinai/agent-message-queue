@@ -45,6 +45,9 @@ tailscale serve; amq-board passkey add --address adds a passkey for it.
 // answers, permission learning, gates and dialogs. The board has no retro
 // run action: the scheduler runs the retro.
 func wireOwnerActions(ctx context.Context, live *board.Live, store board.Store, pinned board.Env) {
+	live.OwnerOpen = func(ctx context.Context) ([]byte, error) {
+		return pinned.Run.Run(ctx, pinned.Dir, []string{"owner", "list", "--json"})
+	}
 	live.Submit = ownerAnswer(ctx, store, pinned)
 	live.PermlearnDigest = func(ctx context.Context, q board.AnswerRequest) (string, error) {
 		state, err := store.ReadContext(ctx)
@@ -174,9 +177,6 @@ func runServe(args []string) int {
 		logf("warning: %s", live.AnswerNotice)
 	}
 	live.SetSignoffKeys(passkeys.HostKeys)
-	live.OwnerOpen = func(ctx context.Context) ([]byte, error) {
-		return env.Run.Run(ctx, dir, []string{"owner", "list", "--json"})
-	}
 	if network.proxyOrigin != "" {
 		live.PasskeyCeremony = forwardPasskeyCeremony(network.proxyOrigin, time.Now)
 	}

@@ -95,7 +95,8 @@ the host does not find `amq` or `jq`, give their full paths.
 ## Example: a push notice
 
 This made-up notifier reads the watch and sends one push notice each time the
-count goes up. It sends the count and a tokenless Inbox link. The addresses are not real services. The
+count goes up. It sends the count and a tokenless Inbox link. The addresses
+are not real services. The
 watch runs until it is stopped, so when it ends the notifier says so and exits
 with 1: a stopped notifier must not look like nothing waits.
 
