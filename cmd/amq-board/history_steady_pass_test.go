@@ -110,7 +110,6 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 			at.Add(time.Duration(i)*time.Second).UTC().Format(time.RFC3339Nano), i, i, i)
 	}
 	responseFilter := boardusage.HistoryResponseFilter{Windows: map[boardusage.SessionRef][]boardusage.HistoryWindow{}}
-	parentOriginal := line(5)
 	for i := 0; i < n; i++ {
 		responseFilter.Windows[boardusage.SessionRef{Harness: boardusage.Claude, ID: fmt.Sprintf("s%03d", i)}] = []boardusage.HistoryWindow{{}}
 		path := filepath.Join(source, "projects", "projA", fmt.Sprintf("s%03d.jsonl", i))
@@ -193,8 +192,12 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// The newer timestamp makes the s120 holder the global winner. Request and
+	// message IDs still name the same response as the original s005 row.
+	crossOriginal := fmt.Sprintf(`{"type":"assistant","timestamp":"%s","sessionId":"s120","cwd":"/work/demo","version":"2.1.300","requestId":"r005","message":{"id":"m005","model":"claude-sonnet-4-6","usage":{"input_tokens":1000,"output_tokens":100}}}`+"\n",
+		at.Add(2*time.Minute).UTC().Format(time.RFC3339Nano))
 	crossPath := filepath.Join(source, "projects", "projA", "s120.jsonl")
-	if err := os.WriteFile(crossPath, []byte(parentOriginal), 0o600); err != nil {
+	if err := os.WriteFile(crossPath, []byte(crossOriginal), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	at = at.Add(6 * time.Minute)
@@ -214,14 +217,14 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	published, found, err := readPublishedModelCostHistory(store, responseFilter, priceHash)
-	if err != nil || !found || len(published.rows) != n {
-		t.Fatalf("published response rows = %d, found %t, err %v; want %d sessions", len(published.rows), found, err, n)
+	if err != nil || !found || len(published.rows) != n+1 {
+		t.Fatalf("published response rows = %d, found %t, err %v; want %d sessions", len(published.rows), found, err, n+1)
 	}
 	changed := published.rows[boardusage.SessionRef{Harness: boardusage.Claude, ID: "s005"}]
 	unchanged := published.rows[boardusage.SessionRef{Harness: boardusage.Claude, ID: "s000"}]
 	crossSession := published.rows[boardusage.SessionRef{Harness: boardusage.Claude, ID: "s120"}]
-	if len(changed) != 3 || len(unchanged) != 1 || len(crossSession) != 0 {
-		t.Fatalf("incremental sidecar changed=%d unchanged=%d cross-session=%d rows; want 3, 1 and 0", len(changed), len(unchanged), len(crossSession))
+	if len(changed) != 2 || len(unchanged) != 1 || len(crossSession) != 1 {
+		t.Fatalf("incremental sidecar changed=%d unchanged=%d cross-session=%d rows; want 2, 1 and 1", len(changed), len(unchanged), len(crossSession))
 	}
 
 	state := filepath.Join(home, "usage", "history-v1", "merge.state")
@@ -250,7 +253,22 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	}
 
 	// Round 2 review: durable state restored by a new publisher is bound to
-	// its response filter. A different filter must not reuse the old delta.
+	// its response filter. Advance the revision as well as changing the filter,
+	// so an unchanged-revision refusal cannot satisfy the full-merge assertion.
+	narrowExtra := fmt.Sprintf(`{"type":"assistant","timestamp":"%s","sessionId":"s000","cwd":"/work/demo","version":"2.1.300","requestId":"r9002","message":{"id":"m9002","model":"claude-sonnet-4-6","usage":{"input_tokens":1300,"output_tokens":100}}}`+"\n",
+		at.Add(time.Minute).UTC().Format(time.RFC3339Nano))
+	narrowPath := filepath.Join(source, "projects", "projA", "s000.jsonl")
+	f, err = os.OpenFile(narrowPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(narrowExtra); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(6 * time.Minute)
 	narrowFilter := boardusage.HistoryResponseFilter{Windows: map[boardusage.SessionRef][]boardusage.HistoryWindow{
 		{Harness: boardusage.Claude, ID: "s000"}: {{}},
 	}}
@@ -258,11 +276,11 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	if err := (&historyPublisher{modelCostFilter: &narrowFilter}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
-	if store.recordLoads < n {
-		t.Fatalf("changed filter after restore loaded %d records, want a full merge", store.recordLoads)
+	if store.recordLoads < n+1 {
+		t.Fatalf("changed filter after restore loaded %d records, want a full merge of %d", store.recordLoads, n+1)
 	}
 	narrow, found, err := readPublishedModelCostHistory(store, narrowFilter, priceHash)
-	if err != nil || !found || len(narrow.rows) != 1 || len(narrow.rows[boardusage.SessionRef{Harness: boardusage.Claude, ID: "s000"}]) != 1 {
+	if err != nil || !found || len(narrow.rows) != 1 || len(narrow.rows[boardusage.SessionRef{Harness: boardusage.Claude, ID: "s000"}]) != 2 {
 		t.Fatalf("changed-filter publication = %+v, found %t, err %v", narrow.rows, found, err)
 	}
 }
