@@ -141,6 +141,14 @@ func (v *vacantClose) endsBeforeClose(id string) bool {
 // through its bridge's conditional shutdown.
 const StopSeamPiBridge = "pi_bridge_shutdown"
 
+// StopSeamClaudeTerminal marks a target whose live Claude Code seat the
+// stop plan asks to run /exit through its verified terminal wake.
+const StopSeamClaudeTerminal = "claude_terminal_exit"
+
+func stopSeamStopsLiveSeat(seam string) bool {
+	return seam == StopSeamPiBridge || seam == StopSeamClaudeTerminal
+}
+
 // stopVacancyPoll spaces the vacancy checks between a seat's exit and the
 // terminal's own report of it.
 const stopVacancyPoll = 50 * time.Millisecond
@@ -405,8 +413,8 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 	return
 }
 
-// checkSeat proves one seat exited. With planStop, a verified live pi seat is
-// left to the stop planner; every check after the stop runs without it.
+// checkSeat proves one seat exited. With planStop, a verified live seat with
+// a conditional exit seam is left to the stop planner.
 func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget, planStop bool) (string, error) {
 	if req.CallerHandle == t.Handle {
 		return "caller_in_target_session", errors.New("run close from outside the targeted seat")
@@ -444,7 +452,7 @@ func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget, pl
 		}
 		if state, why := InspectHolder(holder); state != LeaseStale {
 			why = fmt.Sprintf("pid %d: %s", holder.PID, why)
-			if planStop && state == LeaseValid && ticket.Provider == PiProvider {
+			if planStop && state == LeaseValid && HasConditionalStopSeam(ticket.Provider) {
 				continue
 			}
 			if req.Stop {
@@ -460,6 +468,12 @@ func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget, pl
 		}
 	}
 	return "", nil
+}
+
+// HasConditionalStopSeam reports whether close may ask a live provider to
+// exit gracefully. It never permits a signal or force kill.
+func HasConditionalStopSeam(provider string) bool {
+	return provider == PiProvider || provider == ClaudeProvider
 }
 
 // StopLiveSeatReason classifies a live seat refusal under --stop.
@@ -504,7 +518,7 @@ func (req LayoutCloseRequest) runStopPhases(binding BindingRecord, backend Backe
 	}
 	stopping := map[string]bool{}
 	for id, i := range indices {
-		if r.Targets[i].StopSeam == StopSeamPiBridge {
+		if stopSeamStopsLiveSeat(r.Targets[i].StopSeam) {
 			stopping[id] = true
 		}
 	}
@@ -518,7 +532,7 @@ func (req LayoutCloseRequest) runStopPhases(binding BindingRecord, backend Backe
 		return nil, nil, false
 	}
 	for i, t := range r.Targets {
-		if t.StopSeam == StopSeamPiBridge && t.Outcome == "absent" {
+		if stopSeamStopsLiveSeat(t.StopSeam) && t.Outcome == "absent" {
 			r.Targets[i].StopState = "still_running"
 			r.Targets[i].Outcome = "refused"
 			r.refuse("seat_ownership_unverified", fmt.Sprintf("the live seat %s runs outside its bound terminal; exit it, then retry", t.Handle))

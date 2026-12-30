@@ -993,6 +993,11 @@ func handleDarwinWakeControlConn(
 	if wakeControlHealthOnly(lock) {
 		return
 	}
+	var exitRequest wakeControlExitRequest
+	if json.Unmarshal([]byte(strings.TrimSpace(line)), &exitRequest) == nil && exitRequest.Operation == wakeControlExitOperation {
+		handleDarwinWakeExitControl(conn, root, me, lock, exitRequest, healthRequests)
+		return
+	}
 	if lock.WakeMode == wakeOwnerWakeMode ||
 		(lock.ResumeSchema == wakeResumeSchemaV2 && lock.ControlSocket != "") {
 		var request wakeControlOwnerRequest

@@ -9,7 +9,9 @@ type wakeHealthDecision struct {
 }
 
 type wakeHealthRequest struct {
-	reply chan wakeHealthDecision
+	reply     chan wakeHealthDecision
+	exit      *wakeControlExitRequest
+	exitReply chan wakeControlExitResponse
 }
 
 const (

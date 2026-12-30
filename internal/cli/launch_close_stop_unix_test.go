@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -477,6 +478,54 @@ func TestLaunchCloseStopStopsLivePiSeatOnce(t *testing.T) {
 	}
 }
 
+func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		refuse       bool
+	}{
+		{name: "ready"},
+		{name: "draft", reason: "seat_dirty_editor", refuse: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &fakeCloseStopBackend{}
+			root, pinned, binding := setupCloseStopSession(t, "collab", "coder", backend)
+			holder, _ := startCloseStopSeat(t)
+			writeCloseStopTicket(t, root, pinned, binding, "coder", launch.ClaudeProvider, holder)
+			writeSeatTerminalWake(t, root, pinned, func() bool { return true })
+			oldRequest := requestClaudeSeatExit
+			t.Cleanup(func() { requestClaudeSeatExit = oldRequest })
+			asked := 0
+			requestClaudeSeatExit = func(_ context.Context, _, handle string, request wakeControlExitRequest) (string, error) {
+				if handle != "coder" || request.Seat != holder || request.Generation == "" || request.ProviderExecutable == "" {
+					t.Fatalf("exit request = %+v for %s", request, handle)
+				}
+				asked++
+				if tc.refuse {
+					return tc.reason, errors.New("draft present")
+				}
+				return "", nil
+			}
+			out, _, err := captureEnvOutput(t, func() error {
+				return runLaunch([]string{"close", "--session", "collab", "--stop", "--dry-run", "--json"})
+			})
+			var got launch.LayoutCloseResult
+			if json.Unmarshal([]byte(out), &got) != nil || len(got.Targets) != 1 {
+				t.Fatalf("dry-run: err=%v out=%q", err, out)
+			}
+			if tc.refuse {
+				if err == nil || got.Reason != tc.reason || got.Targets[0].StopState != "still_running" || asked != 1 || backend.closed != 0 {
+					t.Fatalf("refusal: err=%v asked=%d result=%+v", err, asked, got)
+				}
+			} else if err != nil || got.Outcome != "would_close" || got.Targets[0].StopState != "would_stop" || got.Targets[0].StopSeam != launch.StopSeamClaudeTerminal || asked != 1 || backend.closed != 0 {
+				t.Fatalf("ready: err=%v asked=%d result=%+v", err, asked, got)
+			}
+			if state, _ := launch.InspectHolder(holder); state != launch.LeaseValid {
+				t.Fatal("read-only preflight affected the seat")
+			}
+		})
+	}
+}
+
 // Review finding on PR 2859: a launch without recover_exited_seats records its
 // seat only as execution_process, so close released the binding of a Pi that
 // outlived its pane and called it exited.
@@ -546,6 +595,20 @@ func TestLaunchCloseOtherNamespaceNamesContainer(t *testing.T) {
 	}
 	if strings.Contains(remedy, "exit the harness") {
 		t.Fatalf("refusal must not say exit the harness for another namespace: remedy=%q", remedy)
+	}
+}
+
+// The real Claude PTY proof found that a fresh tmux ticket has only
+// ExecutionProcess; recovery and replacement add the anchored holder instead.
+func TestCloseStopSeatHolderAcceptsFreshClaudeExecution(t *testing.T) {
+	holder := launch.HolderIdentity{PID: 123, ProcessStart: "start", BootID: "boot"}
+	ticket := &launch.ExecutionTicket{Provider: launch.ClaudeProvider, ExecutionProcess: &holder}
+	if got := closeStopSeatHolder(ticket); got == nil || *got != holder {
+		t.Fatalf("fresh Claude holder=%+v, want exact ExecutionProcess", got)
+	}
+	ticket.Provider = launch.CodexProvider
+	if got := closeStopSeatHolder(ticket); got != nil {
+		t.Fatalf("unapproved provider holder=%+v, want nil", got)
 	}
 }
 
@@ -702,8 +765,11 @@ func TestLaunchCloseStopRefusesLiveChildSeatProcess(t *testing.T) {
 		return runLaunch([]string{"close", "--session", "collab", "--stop", "--json"})
 	})
 	var got launch.LayoutCloseResult
-	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &got) != nil || got.Reason != "stop_preconditions_unproven" || got.Binding != "retained" || len(got.Targets) != 1 || got.Targets[0].StopState != "still_running" || backend.closed != 0 {
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &got) != nil || got.Reason != "stale_epoch" || got.Binding != "retained" || len(got.Targets) != 1 || got.Targets[0].StopState != "still_running" || backend.closed != 0 {
 		t.Fatalf("live claude seat under --stop: err=%v out=%q closed=%d", err, out, backend.closed)
+	}
+	if got.Remedy == nil || !strings.Contains(*got.Remedy, "claude") {
+		t.Fatalf("refusal does not name the seat: %q", out)
 	}
 }
 
