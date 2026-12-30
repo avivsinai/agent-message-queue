@@ -749,7 +749,8 @@ Flow places each current card in one stage, first match wins:
   owner is never Backlog.
 
 Open agent todos and review requests are work, with their subject, owner,
-and request age. A message-only card requires a live roster seat; human
+and request age ("Asked 3 h ago" on a todo card, the time in review on a
+review request). A message-only card requires a live roster seat; human
 requests, expired or closed obligations, and Off seats stay out. Dispatch
 threads, task refs, explicit same-work links, and linked PRs reuse an
 existing card instead of opening a duplicate. The same Flow cards supply
@@ -768,7 +769,9 @@ entered its stage: the recorded start of a task, a review request between
 agents, or the close. Pane task rows carry `stage`. A card line of
 `--view flow` ends with the time in the stage only when `stage_entered` is
 present; a card with an open pull request and no such time shows
-`open <age>`, and any other card shows no age.
+`open <age>`, the open age of the pull request that decides its stage; a
+card that stands for an open agent todo shows `asked <age>`, the age of
+the request; any other card shows no age.
 
 An unjoined PR with one `Bead:` trailer names the unresolved ID. A complete
 tracker read makes the card say the bead is not in the tracker and to edit the

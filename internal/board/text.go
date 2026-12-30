@@ -674,6 +674,8 @@ func flowCardLine(c Card, now time.Time, overview bool) string {
 		parts = append(parts, f.Age)
 	case !c.OpenedAt.IsZero():
 		parts = append(parts, "open "+age(now.Sub(c.OpenedAt)))
+	case !askedAt(c).IsZero():
+		parts = append(parts, "asked "+age(now.Sub(askedAt(c))))
 	}
 	if overview {
 		parts = append(parts, clean(c.Title))
