@@ -38,6 +38,9 @@ type serveSnapshot struct {
 	model         board.Model
 	fresh         board.Freshness
 	ownerRevision string
+	// evidence holds the decoded message bodies of the last good load, so the
+	// next load reads only the files of new messages.
+	evidence *board.EvidenceHold
 
 	history              func() (edge.HistoryViewPersistence, error)
 	historyStore         edge.HistoryViewPersistence
@@ -304,7 +307,8 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	if errors.Is(probeErr, board.ErrProjectChanged) {
 		stop()
 	}
-	state = state.ViewContext(ctx)
+	evidence := board.NewEvidenceHold()
+	state = state.ViewContext(ctx).HoldEvidence(evidence)
 	var modelCostErr error
 	if c.history != nil && cfg.Usage.Enabled {
 		store, _, err := c.currentHistoryView()
@@ -380,6 +384,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	} else {
 		c.cfg = cfg.Board
 		c.fresh, c.ownerRevision = fresh, ownerRevision
+		c.evidence = evidence
 		if probeErr == nil {
 			c.generation, c.bucket, c.model = generation, bucket, model
 		}

@@ -57,6 +57,17 @@ func (m Message) derivedFields() MessageDerived {
 
 func (s Snapshot) messageSummary(key string) string { return s.messageDerived(key).Summary }
 
+// HoldEvidence makes this view keep the evidence it decodes in hold. Call it
+// before the view reads evidence.
+func (s Snapshot) HoldEvidence(hold *EvidenceHold) Snapshot {
+	if s.evidence != nil {
+		source := *s.evidence
+		source.store.evidenceHold = hold
+		s.evidence = &source
+	}
+	return s
+}
+
 // ViewContext starts a new rendering of retained publication facts. Its
 // evidence results and deadline belong to this request.
 func (s Snapshot) ViewContext(ctx context.Context) Snapshot {

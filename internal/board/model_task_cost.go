@@ -105,18 +105,28 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 		participants: make(map[modelCostTaskKey]map[modelCostSeatKey]bool),
 		bad:          make(map[modelCostTaskKey]map[modelCostSeatKey]bool),
 	}
-	keys := make([]string, 0, len(messages))
-	for key := range messages {
-		keys = append(keys, key)
+	type datedKey struct {
+		key   string
+		at    time.Time
+		dated bool
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		a, aErr := time.Parse(time.RFC3339Nano, messages[keys[i]].Created)
-		b, bErr := time.Parse(time.RFC3339Nano, messages[keys[j]].Created)
-		if aErr == nil && bErr == nil && !a.Equal(b) {
-			return a.Before(b)
+	// Parse each date once: the sort compares every key many times.
+	dated := make([]datedKey, 0, len(messages))
+	for key, message := range messages {
+		at, err := time.Parse(time.RFC3339Nano, message.Created)
+		dated = append(dated, datedKey{key: key, at: at, dated: err == nil})
+	}
+	sort.Slice(dated, func(i, j int) bool {
+		a, b := dated[i], dated[j]
+		if a.dated && b.dated && !a.at.Equal(b.at) {
+			return a.at.Before(b.at)
 		}
-		return keys[i] < keys[j]
+		return a.key < b.key
 	})
+	keys := make([]string, len(dated))
+	for i, row := range dated {
+		keys[i] = row.key
+	}
 	openers := map[modelCostMessageKey]modelCostTaskKey{}
 	for _, key := range keys {
 		message := messages[key]

@@ -87,6 +87,8 @@ type Store struct {
 	labelKeyPath   string
 	labelKeyInfo   os.FileInfo
 	evidenceBudget *evidenceBudget
+	// evidenceHold is the reader-owned hold of one view, see HoldEvidence.
+	evidenceHold *EvidenceHold
 	// baseRootInput preserves the absolute spelling used for path-keyed records.
 	baseRootInput string
 }
@@ -2990,13 +2992,15 @@ func (s Store) verifyResolvedMessage(ctx context.Context, messages map[string]Me
 	}
 	entry, ok := entries[hash]
 	if !ok {
-		entry, err = readEvidenceEntry(filepath.Join(s.Dir, "evidence", hash+".json"), hash, key)
+		read, err := readEvidenceEntry(filepath.Join(s.Dir, "evidence", hash+".json"), hash, key)
 		if err != nil {
 			if readErr := readContextError(ctx, "reading the immutable evidence named by a row"); readErr != nil {
 				return Message{}, fmt.Errorf("message %s: %w", key, readErr)
 			}
 			return Message{}, fmt.Errorf("message %s: %w", key, err)
 		}
+		entry = *read
+		s.evidenceHold.keep(hash, read)
 		if entries != nil {
 			entries[hash] = entry
 		}
@@ -3249,7 +3253,45 @@ func sameVerifiedEvidence(message, verified Message) bool {
 var evidenceMemo = struct {
 	sync.Mutex
 	m map[string]evidenceMemoEntry
-}{m: map[string]evidenceMemoEntry{}}
+	// pruneAt is the size at which entries whose decode is gone are removed.
+	pruneAt int
+}{m: map[string]evidenceMemoEntry{}, pruneAt: evidenceMemoFloor}
+
+const evidenceMemoFloor = 8192
+
+// pruneEvidenceMemo keeps the entries that a reader still holds, so the memo
+// is bounded by the evidence in use. The caller holds the memo lock.
+func pruneEvidenceMemo() {
+	if len(evidenceMemo.m) < evidenceMemo.pruneAt {
+		return
+	}
+	for path, held := range evidenceMemo.m {
+		if held.entry.Value() == nil {
+			delete(evidenceMemo.m, path)
+		}
+	}
+	evidenceMemo.pruneAt = max(evidenceMemoFloor, 2*len(evidenceMemo.m))
+}
+
+// EvidenceHold keeps the decoded evidence of one rendering alive. The next
+// rendering then checks each unchanged file with a stat and does not read,
+// hash and decode it again. Replace the hold after each rendering: evidence
+// that the new rendering did not use is released with the old hold.
+type EvidenceHold struct {
+	mu      sync.Mutex
+	entries map[string]*thread.Entry
+}
+
+func NewEvidenceHold() *EvidenceHold { return &EvidenceHold{entries: map[string]*thread.Entry{}} }
+
+func (h *EvidenceHold) keep(hash string, entry *thread.Entry) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.entries[hash] = entry
+	h.mu.Unlock()
+}
 
 type evidenceMemoEntry struct {
 	size  int64
@@ -3258,7 +3300,7 @@ type evidenceMemoEntry struct {
 	entry weak.Pointer[thread.Entry]
 }
 
-func readEvidenceEntry(path, hash, key string) (thread.Entry, error) {
+func readEvidenceEntry(path, hash, key string) (*thread.Entry, error) {
 	var stat evidenceMemoEntry
 	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
 		if id, idErr := fsq.StableFileIdentityInfo(info); idErr == nil {
@@ -3268,32 +3310,30 @@ func readEvidenceEntry(path, hash, key string) (thread.Entry, error) {
 			evidenceMemo.Unlock()
 			if ok && hit.size == stat.size && hit.mtime.Equal(stat.mtime) && hit.id == stat.id {
 				if e := hit.entry.Value(); e != nil {
-					return *e, nil
+					return e, nil
 				}
 			}
 		}
 	}
 	data, err := readBounded(path, snapshotLimit)
 	if err != nil {
-		return thread.Entry{}, fmt.Errorf("message evidence recovery required: %w", err)
+		return nil, fmt.Errorf("message evidence recovery required: %w", err)
 	}
 	sum := sha256.Sum256(data)
 	if hex.EncodeToString(sum[:]) != hash {
-		return thread.Entry{}, fmt.Errorf("message evidence hash mismatch: %s", key)
+		return nil, fmt.Errorf("message evidence hash mismatch: %s", key)
 	}
 	var entry thread.Entry
 	if err = json.Unmarshal(data, &entry); err != nil {
-		return thread.Entry{}, fmt.Errorf("message evidence unreadable: %w", err)
+		return nil, fmt.Errorf("message evidence unreadable: %w", err)
 	}
 	if stat.id != "" {
 		evidenceMemo.Lock()
-		if len(evidenceMemo.m) >= 8192 {
-			clear(evidenceMemo.m)
-		}
+		pruneEvidenceMemo()
 		evidenceMemo.m[path] = evidenceMemoEntry{size: stat.size, mtime: stat.mtime, id: stat.id, entry: weak.Make(&entry)}
 		evidenceMemo.Unlock()
 	}
-	return entry, nil
+	return &entry, nil
 }
 
 func (s Store) validateIdentity(ctx context.Context) error {

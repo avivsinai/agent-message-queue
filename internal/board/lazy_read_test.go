@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -65,13 +66,29 @@ func TestPlainBoardReadsOnlyPrintedEvidence(t *testing.T) {
 	}
 	evidenceMemo.Unlock()
 
+	// A reader that holds the evidence of one rendering decodes nothing
+	// again in the next one.
+	hold := NewEvidenceHold()
+	full := model
+	if err := state.HoldEvidence(hold).FillModel(t.Context(), &full, true); err != nil {
+		t.Fatal(err)
+	}
+	runtime.GC()
+	evidenceMemo.Lock()
+	for _, path := range paths {
+		if evidenceMemo.m[path].entry.Value() == nil {
+			t.Errorf("held evidence %s must be read again", filepath.Base(path))
+		}
+	}
+	evidenceMemo.Unlock()
+
 	// The complete model prints those bodies. Swapping the evidence of
 	// even one printed request must refuse the export and name the request.
 	if err := os.WriteFile(paths[0], []byte("replacement"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	publicKey := publicMessageKey(acq.Messages[0].Key, testLabelKey)
-	if err := state.FillModel(t.Context(), &model, true); err == nil || !strings.Contains(err.Error(), publicKey) || strings.Contains(err.Error(), acq.Messages[0].Key) {
+	if err := state.ViewContext(t.Context()).HoldEvidence(hold).FillModel(t.Context(), &model, true); err == nil || !strings.Contains(err.Error(), publicKey) || strings.Contains(err.Error(), acq.Messages[0].Key) {
 		t.Fatalf("full board with damaged printed evidence did not name only the public key: %v", err)
 	}
 }
