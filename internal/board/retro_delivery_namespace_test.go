@@ -1,0 +1,48 @@
+package board
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+)
+
+func TestRetroDeliveryStartedAtStaysInBeadsNamespace(t *testing.T) {
+	since := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+	startedAt := since.Add(time.Hour)
+	deliveredAt := since.Add(2 * time.Hour)
+	state := Snapshot{
+		HistoryBaseline: since,
+		Input:           Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}},
+		Messages:        map[string]Message{},
+		Facts: map[string]AliasFact{"fact-a": {Fact: Item{
+			Namespace: "namespace-a", Ref: Ref{Kind: RefBead, ID: "shared-1"},
+			Evidence: []Evidence{{Field: "started_at", Value: startedAt.Format(time.RFC3339Nano), At: startedAt}},
+		}}},
+	}
+	for _, namespace := range []string{"namespace-a", "namespace-b"} {
+		id := "delivery-" + namespace
+		state.Messages[id] = Message{
+			Namespace: namespace, Root: "/" + namespace, Key: id, ID: id,
+			Kind: "status", Thread: format.DispatchThreadID("shared-1"), Session: "session-" + namespace,
+			From: "worker", Created: deliveredAt.Format(time.RFC3339Nano),
+			Labels:  []string{"done", "task:shared-1"},
+			Context: map[string]any{"event": "delivered", "task": "shared-1", "sha": strings.Repeat("a", 40), "size": "S"},
+		}
+	}
+
+	// Review on #3171 head 580c2d0d: a delivery in namespace B must not use
+	// namespace A's Beads start for the same task ID.
+	report := state.deliveryHistory(since, since.Add(24*time.Hour), since.Add(24*time.Hour))
+	if len(report.Rows) != 2 {
+		t.Fatalf("rows = %+v", report.Rows)
+	}
+	for _, row := range report.Rows {
+		if row.Session == "session-namespace-a" {
+			assertRetroDeliveryTime(t, "namespace A start", row.StartedAt, startedAt)
+		} else if row.StartedAt != nil {
+			t.Fatalf("namespace B inherited namespace A start: %+v", row)
+		}
+	}
+}

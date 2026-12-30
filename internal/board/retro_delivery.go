@@ -347,7 +347,8 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		}
 		timeKey := retroDeliveryTaskTimeKey{namespace: event.namespace, root: event.root, task: event.task}
 		readyAt := retroTimePointer(taskTimes.ready[timeKey], event.at)
-		startedAt := retroTimePointer(taskTimes.started[event.task], event.at)
+		startedKey := retroDeliveryStartedKey{namespace: event.namespace, task: event.task}
+		startedAt := retroTimePointer(taskTimes.started[startedKey], event.at)
 		model := s.retroDeliveryModel(attribution, event, readyAt, startedAt)
 		row := RetroDeliveryRow{
 			Task: event.task, DeliveryEventID: event.messageID, Session: event.seat.Session, Seat: event.seat.Handle,

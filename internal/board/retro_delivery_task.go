@@ -16,13 +16,18 @@ type retroDeliveryTaskTimeKey struct {
 	task      string
 }
 
+type retroDeliveryStartedKey struct {
+	namespace string
+	task      string
+}
+
 type retroDeliveryTaskTimes struct {
 	ready   map[retroDeliveryTaskTimeKey]time.Time
-	started map[string]time.Time
+	started map[retroDeliveryStartedKey]time.Time
 }
 
 func newRetroDeliveryTaskTimes(s Snapshot) retroDeliveryTaskTimes {
-	index := retroDeliveryTaskTimes{ready: map[retroDeliveryTaskTimeKey]time.Time{}, started: map[string]time.Time{}}
+	index := retroDeliveryTaskTimes{ready: map[retroDeliveryTaskTimeKey]time.Time{}, started: map[retroDeliveryStartedKey]time.Time{}}
 	for _, message := range s.Messages {
 		if message.Kind != format.KindTodo || message.ContextError != "" {
 			continue
@@ -41,7 +46,7 @@ func newRetroDeliveryTaskTimes(s Snapshot) retroDeliveryTaskTimes {
 			index.ready[key] = at
 		}
 	}
-	startedConflict := map[string]bool{}
+	startedConflict := map[retroDeliveryStartedKey]bool{}
 	for _, alias := range s.Facts {
 		fact := alias.Fact
 		if fact.Ref.Kind != RefBead {
@@ -56,15 +61,16 @@ func newRetroDeliveryTaskTimes(s Snapshot) retroDeliveryTaskTimes {
 				continue
 			}
 			at = at.UTC()
-			if previous, ok := index.started[fact.Ref.ID]; ok && !previous.Equal(at) {
-				startedConflict[fact.Ref.ID] = true
+			key := retroDeliveryStartedKey{namespace: fact.Namespace, task: fact.Ref.ID}
+			if previous, ok := index.started[key]; ok && !previous.Equal(at) {
+				startedConflict[key] = true
 			} else {
-				index.started[fact.Ref.ID] = at
+				index.started[key] = at
 			}
 		}
 	}
-	for task := range startedConflict {
-		delete(index.started, task)
+	for key := range startedConflict {
+		delete(index.started, key)
 	}
 	return index
 }

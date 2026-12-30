@@ -36,7 +36,7 @@ func TestRetroDeliveryRetainsDottedBeadsChildAndOmitsMalformedEvent(t *testing.T
 	lastReviewAt := time.Date(2026, 12, 17, 15, 53, 43, 193479000, time.UTC)
 	deliveredAt := time.Date(2026, 12, 17, 16, 15, 41, 364489000, time.UTC)
 	add(Message{ID: "dispatch", Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "session1", From: "amit2", To: []string{"amit14"}, Created: readyAt.Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task}})
-	state.Facts["bead"] = AliasFact{Fact: Item{Ref: Ref{Kind: RefBead, ID: task}, Evidence: []Evidence{{Field: "started_at", Value: startedAt.Format(time.RFC3339Nano), At: startedAt}}}}
+	state.Facts["bead"] = AliasFact{Fact: Item{Namespace: "models", Ref: Ref{Kind: RefBead, ID: task}, Evidence: []Evidence{{Field: "started_at", Value: startedAt.Format(time.RFC3339Nano), At: startedAt}}}}
 	for _, review := range []struct {
 		request, response     string
 		requestAt, responseAt time.Time
