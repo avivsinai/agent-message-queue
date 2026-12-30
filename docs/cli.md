@@ -2573,6 +2573,8 @@ Options:
         Brief text, @file, or - for stdin
   -follow-up duration
         Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time
+  -force-budget string
+        Override the shared budget with a recorded reason
   -json
         Emit JSON output
   -me string

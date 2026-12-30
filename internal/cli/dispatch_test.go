@@ -806,3 +806,27 @@ func TestDispatchFinishRejectsPreviousAssignmentMerge(t *testing.T) {
 		t.Fatalf("current finish = %+v, %v", result, err)
 	}
 }
+
+func TestDispatchBudgetHoldsPullAndRecordsForcedAssignment(t *testing.T) {
+	root := pullTestQueue(t)
+	config := `{"0123456789abcdef0123456789abcdef":{"seats":["seat"],"5h":{"target":60,"reserve":1},"7d":{"target":60,"reserve":0.25}}}`
+	if _, err := fsq.WriteStateFile(root, "meta/dispatch-budget.json", []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cards := pullTestCards{{ID: "work-123", Title: "Parser", Status: "open", Labels: []string{"fleet"}}}
+	_, _, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"next", "--me", "seat", "--root", root}, cards.run, syncSharedPR)
+	})
+	if err == nil || !strings.Contains(err.Error(), "refresh board usage") || cards[0].Assignee != "" {
+		t.Fatalf("pull %v: %v", cards, err)
+	}
+	result := dispatchResult(t, root, nil, "assign", "work-123", "--tracker", "none", "--me", "lead", "--to", "seat", "--body", "Build the parser.", "--force-budget", "urgent repair")
+	m, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "seat"), result.Opener+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Header.Context["force_budget"] != "urgent repair" || m.Header.Context["budget_reservation"] == nil {
+		t.Fatal(m.Header.Context)
+	}
+	dispatchResult(t, root, nil, "finish", "work-123", "--me", "lead", "--tracker", "none", "--disposition", "done", "--reason", "repaired")
+}

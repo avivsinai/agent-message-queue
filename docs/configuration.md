@@ -776,3 +776,50 @@ legacy aliases remain supported so existing environments keep their behavior.
 | `AMQ_KEEPALIVE_SELF` | Keepalive SessionStart hook | When non-empty, passes `--self <path>` to `amq-keepalive reattach`. |
 | `AMQ_COOP_NAMED` | `amq coop exec` | Sets whether `amq coop exec` stamps the session and `AM_ME` onto the spawned harness session name (`1`/`0`, `true`/`false`, `on`/`off`, `yes`/`no`, overriding `.amq/launch.json` `"named"`; an explicit `--named` flag wins over it). |
 | `AMQ_KEEPALIVE_BASELINE_EXISTING` | `amq-keepalive` | When set (`1`/`true`/`yes`/`on`), suppresses inbox mail that was already queued before a replacement wake starts. |
+
+## Shared dispatch budget
+
+To limit new builds, enable board usage collection and create
+`<base-root>/meta/dispatch-budget.json` with mode 0600. Use the active
+Claude or Codex account's full `remote_key` from `amq-board --json`
+(`usage.accounts`). Each key names one shared login. List every builder
+using it, once, across sessions of that base root. Omit the file to
+disable the gate. Unlisted seats keep ordinary dispatch behavior.
+
+```json
+{
+  "0123456789abcdef0123456789abcdef": {
+    "seats": ["one", "two", "three", "four"],
+    "mode": "spread",
+    "5h": {"target": 60, "guard": 0.5, "reserve": 1, "burst": 1},
+    "7d": {"target": 60, "guard": 0.5, "reserve": 0.25, "burst": 0.5}
+  }
+}
+```
+
+Amounts are percentage points with up to six decimal places. Both windows
+must cover the task's reserve. Headroom is the target minus reported use,
+guard and outstanding reservations, floored at zero. For example, 58.5 used
+with a 60 target and 0.5 guard leaves 1 point before reservations.
+The default `fast` mode makes all headroom available immediately and needs
+no burst setting. In `spread`, credit starts at the smaller of burst and
+headroom. Each check adds (headroom − credit) times elapsed seconds (at most
+60) divided by seconds until reset, capped at burst and headroom. A grant
+spends both credit and headroom.
+
+Run `amq-board sync` or keep the board watch running. It publishes the
+main 5h and 7d windows under `extensions/dispatch/budget/` on the base root.
+New `dispatch next` claims and `dispatch assign` deliveries require both
+observations within the last 15 minutes and future resets. The check uses
+only local files. A lead can use `dispatch assign --force-budget "urgent repair"`
+to override a hold or missing telemetry. The assignment records the reason
+and still incurs both charges. A damaged or full ledger blocks overrides.
+Reviews, replies, transfers, finish and land remain available.
+
+The locked ledger limits authorized reservations. Actual usage can exceed
+estimates or include other spenders. A percentage tick or timeout never
+refunds work. Each charge survives resets until dispatch sees the closed
+assignment in its queue and a fresh reading after a reset following closure.
+A confirmed lost claim releases its reservation. Ambiguous delivery or
+missing closure evidence leaves the charge outstanding. Each login holds
+at most 4096 unresolved reservations and each file is bounded to 1 MiB.

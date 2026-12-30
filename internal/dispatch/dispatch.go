@@ -23,6 +23,8 @@ type Request struct {
 	Subject, Body             string
 	Reason, Disposition, Head string
 	PullLead                  string
+	ForceBudget               string
+	BudgetRoot                *fsq.DeliveryRoot
 	Expect                    string
 	Reopen                    bool
 	PR                        int
@@ -90,18 +92,20 @@ type Tracker interface {
 }
 
 type Services struct {
-	claimPull    func() (bool, error)
-	resumePull   bool
-	CheckLanding func(DispatchPR) error
-	Merge        func(DispatchPR) error
-	Sync         func(DispatchPR) error
-	Tracker      Tracker
-	PullRequest  func(item, externalRef string, number int) (DispatchPR, error)
-	Preflight    func(recipients ...string) error
-	Send         func(threadID string, msg Message) (string, error)
+	pendingReservation string
+	claimPull          func(string) (bool, error)
+	resumePull         bool
+	CheckLanding       func(DispatchPR) error
+	Merge              func(DispatchPR) error
+	Sync               func(DispatchPR) error
+	Tracker            Tracker
+	PullRequest        func(item, externalRef string, number int) (DispatchPR, error)
+	Preflight          func(recipients ...string) error
+	Send               func(threadID string, msg Message) (string, error)
 }
 
 type history struct {
+	entries  []thread.Entry
 	requests []*thread.Obligation
 	messages []thread.Entry
 	reviews  []thread.Entry
@@ -113,7 +117,7 @@ func loadHistory(root thread.ScanRoot, threadID, item string) (history, error) {
 	if err != nil {
 		return history{}, err
 	}
-	var h history
+	h := history{entries: scan.Entries}
 	for _, e := range scan.Entries {
 		if e.Kind == format.KindReviewRequest || e.Kind == format.KindReviewResponse {
 			h.reviews = append(h.reviews, e)
@@ -187,6 +191,7 @@ type operation struct {
 	Result              *Result
 	h                   history
 	card                *Card
+	reservation         string
 	completedMoveReplay bool
 	moveFrom            string
 }
@@ -222,6 +227,9 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 		h, err := loadHistory(r.Root, result.Thread, r.Item)
 		if err != nil {
 			return err
+		}
+		if r.BudgetRoot == nil {
+			r.BudgetRoot = fs
 		}
 		o := operation{Request: r, Services: svc, Result: &result, h: h}
 		if svc.Tracker != nil {
@@ -312,6 +320,11 @@ func (o *operation) todo(predecessor string) error {
 	if strings.TrimSpace(o.Body) == "" {
 		return exitcode.UsageError("dispatch requires a non-empty brief; supply --body")
 	}
+	if o.Action == "assign" {
+		if err := o.reserve(); err != nil {
+			return err
+		}
+	}
 	trailer := "Bead: " + o.Item
 	body := strings.TrimRight(o.Body, "\n")
 	if body != trailer && !strings.HasSuffix(body, "\n"+trailer) {
@@ -321,6 +334,12 @@ func (o *operation) todo(predecessor string) error {
 		o.Subject = o.Item
 	}
 	ctx := map[string]any{format.TaskRefKey: o.Item}
+	if o.reservation != "" {
+		ctx[budgetID] = o.reservation
+	}
+	if o.ForceBudget != "" {
+		ctx["force_budget"] = o.ForceBudget
+	}
 	if o.PullLead != "" {
 		ctx[format.DispatchPullRequester] = o.PullLead
 	}

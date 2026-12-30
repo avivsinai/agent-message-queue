@@ -1712,6 +1712,7 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 			return Snapshot{}, err
 		}
 		held.labelKey = s.labelKey
+		_ = s.publishBudget(held.Generation, a)
 		return held, nil
 	}
 	// The observer handle rides the main update, after the project-identity
@@ -1727,6 +1728,9 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 		return Snapshot{}, errors.New("another writer published during this commit; run the command again")
 	}
 	state.labelKey = s.labelKey
+	if err == nil {
+		_ = s.publishBudget(state.Generation, a)
+	}
 	return state, err
 }
 

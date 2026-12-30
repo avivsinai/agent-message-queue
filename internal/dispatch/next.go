@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
+	"github.com/avivsinai/agent-message-queue/internal/budget"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -22,8 +23,9 @@ var errClaimLost = errors.New("item is no longer claimable")
 // A pull spans a Beads claim and two local deliveries. Persist the intended
 // item before claiming so a retry can finish delivery even after a process exit.
 type pendingPull struct {
-	Item string `json:"item"`
-	Lead string `json:"lead"`
+	Item        string `json:"item"`
+	Lead        string `json:"lead"`
+	Reservation string `json:"reservation,omitempty"`
 }
 
 func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Message) (string, error)) (Result, error) {
@@ -60,6 +62,7 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 			if card.Assignee == r.Actor && card.Status == "in_progress" {
 				r.Item = card.ID
 				svc.resumePull = true
+				svc.pendingReservation = pending.Reservation
 				result, err = Run(r, fs, svc)
 				if err != nil {
 					return err
@@ -104,8 +107,8 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 		}
 		for _, card := range cards[:min(3, len(cards))] {
 			r.Item = card.ID
-			svc.claimPull = func() (bool, error) {
-				raw, err := json.Marshal(pendingPull{Item: r.Item, Lead: r.PullLead})
+			svc.claimPull = func(id string) (bool, error) {
+				raw, err := json.Marshal(pendingPull{Item: r.Item, Lead: r.PullLead, Reservation: id})
 				if err != nil {
 					return false, err
 				}
@@ -186,6 +189,7 @@ func (o *operation) recordPull() error {
 		return exitcode.ActionRequiredError("fleet item %s has no brief or title", o.Item)
 	}
 	if o.resumePull {
+		o.reservation = o.pendingReservation
 		if o.card.Assignee != o.Actor || o.card.Status != "in_progress" {
 			return exitcode.ActionRequiredError("pending claim of %s changed", o.Item)
 		}
@@ -201,11 +205,19 @@ func (o *operation) recordPull() error {
 		if o.card.Assignee != "" || o.card.Status != "open" || !slices.Contains(o.card.Labels, "fleet") || len(o.h.requests) != 0 {
 			return errClaimLost
 		}
-		claimed, err := o.claimPull()
+		if err := o.reserve(); err != nil {
+			return err
+		}
+		claimed, err := o.claimPull(o.reservation)
 		if err != nil {
 			return err
 		}
 		if !claimed {
+			if o.reservation != "" {
+				if err := budget.Cancel(o.BudgetRoot, o.Actor, o.reservation); err != nil {
+					return err
+				}
+			}
 			return errClaimLost
 		}
 	}

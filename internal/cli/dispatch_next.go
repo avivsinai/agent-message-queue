@@ -51,6 +51,14 @@ func dispatchNext(args []string, run, medianRun func([]string) ([]byte, error)) 
 		// Check the lead's registration before making a tracker claim.
 		return runAdmittedSendStep(append(append([]string{}, step...), "--to", lead), nil, &auth, func(_ outgoingMessage) error {
 			r := dispatch.Request{Action: "next", Actor: actor, To: actor, PullLead: lead, Root: threadOpenScanRoot(absPath(auth.deliveryRoot))}
+			authority, err := dispatchAuthority(auth)
+			if err != nil {
+				return err
+			}
+			if authority != auth.deliveryFS {
+				defer func() { _ = authority.Close() }()
+			}
+			r.BudgetRoot = authority
 			beads := dispatch.Beads{Run: run, Required: true}
 			send := func(threadID string, m dispatch.Message) (string, error) {
 				return sendDispatchMessage(auth, step, 0, 0, threadID, m)

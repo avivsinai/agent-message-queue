@@ -430,6 +430,10 @@ and hands the head commit to an independent reviewer. Repeating `assign` for
 the same builder while the assignment is open returns its opener ID. After
 completion, use `assign --reopen` to start a new assignment.
 
+To cap new builds across seats on one provider login, configure a
+[shared dispatch budget](docs/configuration.md#shared-dispatch-budget).
+The gate checks both 5h and 7d before a claim or new assignment.
+
 To reassign the item, the original requester or `user` runs
 `amq dispatch move <item> --to <new-builder> --reason "<reason>"`. To replace
 a request already on the bus, use `amq thread settle --thread <old-thread>

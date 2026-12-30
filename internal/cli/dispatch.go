@@ -93,6 +93,7 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 		fs.DurationVar(&news, "news-within", 0, newsWithinHelp)
 	}
 	if action == "assign" {
+		fs.StringVar(&r.ForceBudget, "force-budget", "", "Override the shared budget with a recorded reason")
 		fs.StringVar(&r.Subject, "subject", "", "Assignment subject")
 		fs.BoolVar(&r.Reopen, "reopen", false, "Explicitly start a new assignment after completion or a conflicting tracker assignment")
 	}
@@ -131,6 +132,9 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 	}
 	if _, _, err := format.ParseTaskRef(map[string]any{format.TaskRefKey: r.Item}); err != nil {
 		return UsageError("%v", err)
+	}
+	if flagWasVisited(fs, "force-budget") && (strings.TrimSpace(r.ForceBudget) == "" || strings.ContainsFunc(r.ForceBudget, format.IsControl) || len(r.ForceBudget) > 512) {
+		return UsageError("--force-budget requires a nonblank, single-line reason of at most 512 bytes")
 	}
 	if flagWasVisited(fs, "expect") && (r.Expect == "" || strings.ContainsFunc(r.Expect, format.IsControl) || fsq.ValidateMessageFilename(r.Expect+".md") != nil) {
 		return UsageError("--expect requires an opener message ID")
@@ -228,21 +232,18 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 		if err := checkAssignmentProject(auth.deliveryRoot); err != nil {
 			return err
 		}
-		if action == "land" {
-			pin, err := loadSessionPin()
+		if action == "assign" || action == "land" {
+			authority, err := dispatchAuthority(auth)
 			if err != nil {
 				return err
 			}
-			base, id := localMailboxConfigAuthority(auth.deliveryRoot, pin, false)
-			authority := auth.deliveryFS
-			if base != "" && base != authority.Base() {
-				authority, err = openConfigAuthority(base, id)
-				if err != nil {
-					return err
-				}
+			if authority != auth.deliveryFS {
 				defer func() { _ = authority.Close() }()
 			}
-			if err := checkRemovedReviewModelOption(authority); err != nil {
+			r.BudgetRoot = authority
+		}
+		if action == "land" {
+			if err := checkRemovedReviewModelOption(r.BudgetRoot); err != nil {
 				return err
 			}
 		}
@@ -371,4 +372,16 @@ func sendDispatchMessage(auth outgoingMessage, step []string, follow, news time.
 		return errors.Join(err, out.OutboxErr, out.ClockErr)
 	})
 	return id, err
+}
+
+func dispatchAuthority(auth outgoingMessage) (*fsq.DeliveryRoot, error) {
+	pin, err := loadSessionPin()
+	if err != nil {
+		return nil, err
+	}
+	base, id := localMailboxConfigAuthority(auth.deliveryRoot, pin, false)
+	if base != "" && base != auth.deliveryFS.Base() {
+		return openConfigAuthority(base, id)
+	}
+	return auth.deliveryFS, nil
 }

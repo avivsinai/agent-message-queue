@@ -63,7 +63,7 @@ the packages below `internal/bridge`: `xferv3` holds transfer records,
 pairings and signed agent lists; `link` opens an exchange for one queue;
 `linkipc` holds the companion settings and local sockets.
 
-Dispatch and team owns `internal/inventory`, which builds the agent list.
+Dispatch and team owns `internal/budget`, which publishes and reserves shared login limits, and `internal/inventory`, which builds the agent list.
 Messaging owns `amq-door`, which runs the installed `amq` for each tool and
 takes no part in an exchange.
 

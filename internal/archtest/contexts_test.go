@@ -130,7 +130,7 @@ var boundedContexts = []boundedContext{
 	{
 		name:      "Dispatch and team",
 		programs:  `internal/cli`,
-		published: `internal/dispatch internal/inventory internal/reviewaudit internal/team`,
+		published: `internal/budget internal/dispatch internal/inventory internal/reviewaudit internal/team`,
 	},
 	{
 		name:     "Swarm bridge",
