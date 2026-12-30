@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
@@ -89,21 +89,7 @@ func TestUnconfirmedInvitationPreservesEarlierPin(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p, _ := setupOffers(t)
 			if name == "pinned" {
-				if err := xferv3.AcknowledgeEmptyLedger(p.pin.root); err != nil {
-					t.Fatal(err)
-				}
-				if err := p.pin.store(); err != nil {
-					t.Fatal(err)
-				}
-				var err error
-				p.local.setupState, err = inspectSetupState(p.pin.root)
-				if err != nil {
-					t.Fatal(err)
-				}
-				p.before, err = p.existing()
-				if err != nil || !p.before.paired || p.before.bound {
-					t.Fatalf("existing pin: %+v, %v", p.before, err)
-				}
+				pinPeer(t, &p)
 			}
 			if err := p.apply(); err != nil {
 				t.Fatal(err)
@@ -111,7 +97,7 @@ func TestUnconfirmedInvitationPreservesEarlierPin(t *testing.T) {
 			if state, err := p.existing(); err != nil || !state.paired || !state.bound {
 				t.Fatalf("before rollback: %+v, %v", state, err)
 			}
-			if err := p.unconfirmed(context.Canceled); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "rolled back") {
+			if err := p.unconfirmed(context.Canceled); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "No link to east remains here") {
 				t.Fatalf("unconfirmed: %v", err)
 			}
 			if state, err := p.existing(); err != nil || state != p.before {
@@ -164,24 +150,63 @@ func TestPairPipeFinishReportsOutcome(t *testing.T) {
 	}
 }
 
+// pinPeer gives the peer an earlier pin without a link.
+func pinPeer(t *testing.T, p *setupPeer) {
+	t.Helper()
+	if err := xferv3.AcknowledgeEmptyLedger(p.pin.root); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.pin.store(); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	p.local.setupState, err = inspectSetupState(p.pin.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.before, err = p.existing()
+	if err != nil || !p.before.paired || p.before.bound {
+		t.Fatalf("existing pin: %+v, %v", p.before, err)
+	}
+}
+
 // Review finding on #3197: a cancellation hid the outcome of a save that had
 // already begun when a write failed.
 func TestCancelledSaveSaysOutcome(t *testing.T) {
-	p, _ := setupOffers(t)
-	p.binding.Invitation.Relay = p.local.transport
-	// The trusted key is written first, so only the peer record fails.
-	peers := filepath.Join(p.pin.root, "bridge", "peers")
-	if err := os.MkdirAll(peers, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(peers, 0500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(peers, 0700) })
-	var pipe pairPipe
-	saved := pipe.confirm(t.Context(), p, time.Now().Add(time.Minute).Unix())
-	if err := pipe.finish(true, saved); err == nil || !strings.Contains(err.Error(), "rolled back") {
-		t.Fatalf("cancelled during the save: %v (save: %v)", err, saved)
+	for _, tc := range []struct {
+		name          string
+		pinned, peers bool
+	}{{name: "peer", peers: true}, {name: "link"}, {name: "pinned", pinned: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := setupOffers(t)
+			p.binding.Invitation.Relay = p.local.transport
+			if tc.pinned {
+				pinPeer(t, &p)
+			}
+			dir, err := linkipc.Dir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.peers {
+				dir = filepath.Join(p.pin.root, "bridge", "peers")
+			}
+			failed := false
+			t.Cleanup(fsq.SetPackageSyncDirFaultForTest(func(at string) error {
+				if at != dir || failed {
+					return nil
+				}
+				failed = true
+				return errors.New("sync failed")
+			}))
+			var pipe pairPipe
+			saved := pipe.confirm(t.Context(), p, time.Now().Add(time.Minute).Unix())
+			if err := pipe.finish(true, saved); err == nil || !strings.Contains(err.Error(), "No link to east remains here") {
+				t.Fatalf("cancelled during the save: %v (save: %v)", err, saved)
+			}
+			if state, err := p.existing(); err != nil || state != p.before {
+				t.Fatalf("records after the save: %+v, %v", state, err)
+			}
+		})
 	}
 }
 

@@ -76,7 +76,7 @@ func (peer setupPeer) unconfirmed(err error) error {
 	if undo := peer.rollback(); undo != nil {
 		return fmt.Errorf("%w. Could not roll back %s (%s): %w. Check the peer and run %s", err, host, peer.line.Fingerprint(), undo, remove)
 	}
-	return fmt.Errorf("%w. The new link to %s was rolled back. Check the other computer before trying again", err, host)
+	return fmt.Errorf("%w. No link to %s remains here. Check the other computer before trying again", err, host)
 }
 
 // Keep credentials off the child command line, environment and diagnostic
@@ -99,8 +99,9 @@ func withPairPipe(parent context.Context, req linkipc.PairOpen, run func(*pairPi
 	if err != nil {
 		return err
 	}
+	cancelled := func() bool { return errors.Is(parent.Err(), context.Canceled) }
 	if err := cmd.Start(); err != nil {
-		return err
+		return new(pairPipe).finish(cancelled(), err)
 	}
 	pipe := &pairPipe{in: bufio.NewReaderSize(r, linkipc.PairFrameLimit), out: w}
 	err = pipe.send(req)
@@ -115,5 +116,5 @@ func withPairPipe(parent context.Context, req linkipc.PairOpen, run func(*pairPi
 	if waitErr := cmd.Wait(); err == nil && waitErr != nil {
 		err = errors.New("pairing transport stopped before confirmation")
 	}
-	return pipe.finish(errors.Is(parent.Err(), context.Canceled), err)
+	return pipe.finish(cancelled(), err)
 }

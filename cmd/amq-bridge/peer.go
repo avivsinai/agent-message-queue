@@ -180,7 +180,7 @@ func (p peerPin) store() error {
 		if len(oldTrust) > 0 {
 			_ = os.WriteFile(trustPath, oldTrust, 0o600)
 		} else if errors.Is(oldErr, os.ErrNotExist) {
-			_ = bridge.DeleteTrusted(p.root, host)
+			_ = removePairing(p.root, p.peer.Host())
 		}
 		return err
 	}

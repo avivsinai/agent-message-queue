@@ -234,6 +234,7 @@ func (p setupPeer) applyBefore(parent context.Context, expires time.Time) error 
 			if !time.Now().Before(deadline) {
 				return nil, context.DeadlineExceeded
 			}
+			saving = true
 			if !current.paired {
 				// A stop after saving the pin must never leave the first
 				// courier unable to start on a queue with local mail.
@@ -242,7 +243,6 @@ func (p setupPeer) applyBefore(parent context.Context, expires time.Time) error 
 						return nil, err
 					}
 				}
-				saving = true
 				if err := p.pin.store(); err != nil {
 					return nil, err
 				}
@@ -254,14 +254,14 @@ func (p setupPeer) applyBefore(parent context.Context, expires time.Time) error 
 			return p.routes, nil
 		})
 	})
-	// The pin can succeed, or stay in part, before the private map is published.
+	// The pin or the private map can stay after a failed write.
 	if err != nil && saving && p.binding.Invitation.Relay != "" {
 		return saveError{p.unconfirmed(err)}
 	}
 	return err
 }
 
-// saveError reports a failure after the first trust write began. Its text says
+// saveError reports a failure after the save began. Its text says
 // what remains on this computer, so no caller may replace it.
 type saveError struct{ error }
 
