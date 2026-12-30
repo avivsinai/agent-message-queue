@@ -109,6 +109,13 @@ func TestDispatchAssignHydratesUpdatesCardAndWarnsMissingEstimate(t *testing.T) 
 	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
 		t.Fatalf("assignment result %q: %v", stdout, err)
 	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(stdout), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if raw, ok := fields["estimated_minutes"]; !ok || string(raw) != "null" {
+		t.Fatalf("missing estimate must be explicit JSON null: %s", stdout)
+	}
 	m, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "seat"), res.Opener+".md"))
 	if err != nil {
 		t.Fatal(err)

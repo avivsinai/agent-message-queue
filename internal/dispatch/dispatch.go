@@ -2,6 +2,7 @@
 package dispatch
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -51,6 +52,19 @@ type Result struct {
 	Assignee         string         `json:"assignee,omitempty"`
 	Priority         *int           `json:"priority,omitempty"`
 	EstimatedMinutes *int           `json:"estimated_minutes,omitempty"`
+}
+
+// MarshalJSON keeps non-Beads envelopes unchanged while emitting an explicit
+// null estimate for a Beads assignment whose card has no estimate.
+func (r Result) MarshalJSON() ([]byte, error) {
+	type resultJSON Result
+	if r.Priority == nil || r.EstimatedMinutes != nil {
+		return json.Marshal(resultJSON(r))
+	}
+	return json.Marshal(struct {
+		resultJSON
+		EstimatedMinutes *int `json:"estimated_minutes"`
+	}{resultJSON: resultJSON(r)})
 }
 
 type Card struct {
