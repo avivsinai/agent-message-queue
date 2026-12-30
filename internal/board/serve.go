@@ -74,7 +74,6 @@ type Live struct {
 	// OpenLinkKey authenticates stateless passkey sign-in challenges. It is
 	// random at each cold start and is never carried over by self-refresh.
 	OpenLinkKey []byte
-
 	// Gate handles only strict tool-approval decisions through the server's
 	// authenticated action-gate root and fleet-membership records.
 	Gate SubmitGateDecision

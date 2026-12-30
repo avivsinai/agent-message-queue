@@ -2897,7 +2897,7 @@ link stops working; a self-refresh keeps it. The passkey stays.
 `https://my-mac.example.ts.net/open/<request id>` opens that request's card
 after passkey sign-in when the fresh board view has exactly one matching
 card. Duplicate matches open the Inbox. A closed or unknown request, or one
-the current page does not show, opens the Inbox with a short notice. `/open/`
+the fresh board view does not show, opens the Inbox with a short notice. `/open/`
 opens the Inbox. These links carry no page token and read no board data
 before sign-in.
 

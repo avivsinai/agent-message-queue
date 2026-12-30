@@ -246,20 +246,51 @@ func TestOpenLinkChallengeAndAnswer(t *testing.T) {
 	}
 }
 
+// Review finding: a bad signature must not read the board before passkey verification.
+func TestOpenLinkBadSignatureDoesNotReadBoard(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	builds := 0
+	f.live.Ctx = t.Context()
+	f.live.Load = func() (FileConfig, []string) { return DefaultFileConfig(), nil }
+	f.live.Build = func(context.Context, FileConfig) Model {
+		builds++
+		return requestSnapshot().Project(DefaultConfig(), requestNow, "test")
+	}
+	f.live.Logf = func(string, ...any) {}
+	f.live.ReadRequests()
+	body := f.answerBody(t, f.issueID(t, "request-id"))
+	var fields map[string]string
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["signature"] = base64.RawURLEncoding.EncodeToString(make([]byte, 64))
+	body, _ = json.Marshal(fields)
+	response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body)
+	if response.Code != http.StatusForbidden || builds != 0 {
+		t.Fatalf("bad signature HTTP %d board builds=%d", response.Code, builds)
+	}
+}
+
 // Review finding: an idle board served a stale model instead of the new request card (PR 3205 review).
+// Review finding: suffix matches need the # boundary, and older-window cards stay routable.
 func TestOpenLinkFindsRequestCard(t *testing.T) {
 	const id = "request-id"
 	card := requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow)
 	otherRoot := requestMessageAtRoot(requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow), "/other/root")
+	nonmatch := requestMessage("other-request-id", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow)
+	older := requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow.Add(-60*24*time.Hour))
 	for _, tc := range []struct {
-		name     string
-		messages []Message
-		wantCard bool
-		notice   string
+		name       string
+		messages   []Message
+		wantCard   bool
+		wantOlder  bool
+		wantNotice string
 	}{
 		{name: "one card", messages: []Message{card}, wantCard: true},
 		{name: "two cards", messages: []Message{card, otherRoot}},
-		{name: "no card", notice: "The board does not show this request now. It may be answered already."},
+		{name: "no card", wantNotice: "The board does not show this request now. It may be answered already."},
+		{name: "id suffix without boundary", messages: []Message{nonmatch}, wantNotice: "The board does not show this request now. It may be answered already."},
+		{name: "older window card", messages: []Message{older}, wantCard: true, wantOlder: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newOpenLinkFixture(t)
@@ -278,16 +309,23 @@ func TestOpenLinkFindsRequestCard(t *testing.T) {
 			response := f.answer(t, f.issueID(t, id))
 			target := "inbox"
 			if tc.wantCard {
-				if len(model.Inbox.Items) != 1 {
-					t.Fatalf("fresh model cards = %d, want 1", len(model.Inbox.Items))
+				items := model.Inbox.Items
+				if tc.wantOlder {
+					if model.Inbox.Older == nil {
+						t.Fatal("fresh model has no older window")
+					}
+					items = model.Inbox.Older.Owner
 				}
-				target = inboxAnchor(model.Inbox.Items[0].ID)
+				if len(items) != 1 {
+					t.Fatalf("fresh model cards = %d, want 1", len(items))
+				}
+				target = inboxAnchor(items[0].ID)
 			}
 			var got struct{ Target, Notice string }
 			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
 				t.Fatal(err)
 			}
-			if response.Code != http.StatusOK || got.Target != "/read-token/#"+target || got.Notice != tc.notice || builds != 2 {
+			if response.Code != http.StatusOK || got.Target != "/read-token/#"+target || got.Notice != tc.wantNotice || builds != 2 {
 				t.Fatalf("HTTP %d target=%q notice=%q builds=%d", response.Code, got.Target, got.Notice, builds)
 			}
 			if tc.wantCard && !strings.Contains(string(f.live.currentView().page), `id="`+target+`"`) {
