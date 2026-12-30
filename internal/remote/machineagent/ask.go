@@ -541,6 +541,7 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, q 
 				if s.askFirstRefusal(path, now) {
 					continue
 				}
+				fmt.Fprintf(os.Stderr, "machine agent: ask record %q leaves its post open: the relay refused its closing edit twice: %s\n", path, result.Reason)
 			default:
 				backOffEdit(&s.asks.edits, path, now)
 				settled = false
@@ -651,8 +652,11 @@ func (s *Agent) pruneAsks(now time.Time, keep func(name, id string, created time
 				} else if found && fresh.Answer == nil {
 					r = s.posts.Edit(context.Background(), key, record.Channel, record.Event, record.Text+"\n\n"+askOutcome(nil))
 				}
-				if r.Outcome == buzzop.Rejected && s.askFirstRefusal(path, now) {
-					return nil
+				if r.Outcome == buzzop.Rejected {
+					if s.askFirstRefusal(path, now) {
+						return nil
+					}
+					fmt.Fprintf(os.Stderr, "machine agent: ask record %q leaves its post open: the relay refused its expired edit twice: %s\n", path, r.Reason)
 				}
 				if r.Outcome == buzzop.NotSent || r.Outcome == buzzop.Unknown {
 					if s.asks.edits[path].step == 0 {

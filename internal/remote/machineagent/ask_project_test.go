@@ -171,8 +171,12 @@ func TestAskPostFollowsTheOwnerList(t *testing.T) {
 	t.Run("the record of a request that left the read is pruned after 30 days", func(t *testing.T) {
 		f, h, post := askLeftTheRead(t)
 		prune := askRefusedPrune(t, f, h)
-		// A refusal at two daily prunes lets the record go without the edit.
-		f.s.askTick(prune.Add(24 * time.Hour))
+		// A refusal at two daily prunes lets the record go without the edit,
+		// and says so.
+		logs := captureStderr(t, func() { f.s.askTick(prune.Add(24 * time.Hour)) })
+		if !strings.Contains(logs, "the relay refused its expired edit twice") {
+			t.Fatalf("logs = %q, want the open post logged", logs)
+		}
 		if _, found, err := readAskPost(f.s.askDir("alpha"), h.ID); found || err != nil || len(f.s.asks.refused) != 0 {
 			t.Fatalf("record found %v, err %v, refusals %v; want it pruned", found, err, f.s.asks.refused)
 		}
@@ -511,7 +515,10 @@ func TestAskPostFollowsTheOwnerList(t *testing.T) {
 		f, later, h := askAnsweredLate(t)
 		f.s.askTick(later.Add(time.Minute))
 		askRecordOpen(t, f, h.ID)
-		f.s.askTick(later.Add(time.Minute + 24*time.Hour))
+		logs := captureStderr(t, func() { f.s.askTick(later.Add(time.Minute + 24*time.Hour)) })
+		if !strings.Contains(logs, "the relay refused its closing edit twice") {
+			t.Fatalf("logs = %q, want the open post logged", logs)
+		}
 		if _, found, err := readAskPost(f.s.askDir("alpha"), h.ID); found || err != nil || len(f.s.asks.refused) != 0 {
 			t.Fatalf("record found %v, err %v, refusals %v; want it gone", found, err, f.s.asks.refused)
 		}
