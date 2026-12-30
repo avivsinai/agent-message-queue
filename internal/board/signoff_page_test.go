@@ -1,55 +1,47 @@
 package board
 
 import (
+	"encoding/json"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
-func TestOneWayAnswerClickUsesSignoffWithoutClientHold(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is unavailable")
+// A one-way door starts with no option chosen, and its answer goes through
+// the passkey: the bar button starts no hold on the page and makes no
+// ordinary answer request. This browser has no passkey support, so nothing
+// is sent, and the card says so in one notice.
+func TestOneWayAnswerUsesSignoffWithoutClientHold(t *testing.T) {
+	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+	if err := json.Unmarshal([]byte(`{"decision":{"recommended":"Go","options":[{"label":"Go"},{"label":"Not yet"}],"door":"one-way","blocking":true}}`), &ask.Context); err != nil {
+		t.Fatal(err)
 	}
-	block := pageScriptBlock(t, `content.addEventListener("click", async function (event) {
-      var button = event.target.closest("[data-option],`, "\n    content.addEventListener(\"click\", async function (event) {\n      var button = event.target.closest(\"[data-overrule-option]\")")
-	harness := `const assert = require("assert");
-var click, signoffCalls = 0, holds = 0, fetches = 0, terminalAnswers = 0;
-var row = {dataset:{question:"q-1", oneWay:"true", questionDigest:"sha256:displayed"}, querySelector(){return null;}};
-var button = {dataset:{option:"Go"}, disabled:false, textContent:"Choose Go",
-  hasAttribute(name){return name === "data-option";},
-  closest(selector){if (selector === "[data-question]") return row; return button;}, setAttribute(){}, removeAttribute(){}};
-var content = {addEventListener(name, fn){if (name === "click") click = fn;}};
-var answerRows = new Map(), answerDeliveries = new Map();
-Object.defineProperty(globalThis, "navigator", {value:{onLine:true}, configurable:true});
-function holdThenSend() { holds++; }
-var document = {body:{dataset:{answerHoldMs:"15000"}}};
-function disable() {}
-function stale() { return false; }
-function result() {}
-function notSent() { terminalAnswers++; }
-function rememberDelivery() {}
-function markChosen() {}
-function labelNode(button) { return button; }
-function fetch() { fetches++; throw new Error("ordinary answer POST reached"); }
-var page = {token(){return "token";}, async signoff(target, payload, report) { signoffCalls++; report("Not sent: no passkey.", true, true); assert.strictEqual(target, row); assert.strictEqual(payload.option, "Go"); assert.strictEqual(payload.expect, "sha256:displayed"); return null; }};
-` + block + `
-(async function () {
-  await click({target:button});
-  assert.strictEqual(signoffCalls, 1);
-  assert.strictEqual(holds, 0);
-  assert.strictEqual(fetches, 0);
+	s := newServedInboxWith(t, ask)
+	runServedPage(t, s.page(t), answerCardJS+`
+  const row = card(`+strconv.Quote(s.item)+`), to = row.dataset.answerTo;
+  assert.strictEqual(row.dataset.oneWay, "true");
+  const send = row.querySelector("[data-answer]"), go = pick(row, "Go");
+  // The recommended option does not start chosen on a one-way door.
+  assert.ok(row.querySelectorAll("[data-option], [data-own-words]").every(n => !n.checked && !n.disabled), "a one-way door starts with an answer chosen");
+  assert.ok(send.disabled && send.textContent === "Choose an answer", "the bar can send with nothing chosen: " + send.textContent);
+  choose(go);
+  assert.ok(!send.disabled && send.textContent === "Send answer A");
+  assert.strictEqual(row.querySelector("[data-answer-say]").textContent, "Sends Go to " + to + " after your passkey. It is sent at once: there is no undo.");
+  const mark = timers.length;
+  fire("click", send);
+  assert.ok(row.dataset.delivery !== "holding" && !row.querySelector(".answer-hold"), "a one-way answer waits in the undo hold");
+  runTimers(mark);
+  await settle(); await settle();
+  assert.strictEqual(posts.filter(p => p.url === "actions" || p.url === "signoff/answer").length, 0, "an answer left a browser that cannot sign");
   // Review finding: a board that could not sign hid the terminal answer.
-  assert.strictEqual(terminalAnswers, 1);
-  console.log("one-way click uses signoff without a client hold");
-})().catch(function (err) { console.error(err); process.exit(1); });
-`
-	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(harness)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("one-way click: %v\n%s", err, output)
-	}
+  assert.strictEqual(row.dataset.delivery, "refused");
+  assert.strictEqual(row.querySelector(".answer-state-title").textContent, "Not sent");
+  assert.strictEqual(row.querySelector("[data-answer-state] .answer-result").textContent, "This browser has no passkey support. Open the page in Safari or Chrome, or answer in the terminal. Nothing reached " + to + ".");
+  const copy = row.querySelector("[data-answer-copy]");
+  assert.ok(shown(copy) && copy.textContent === "Copy the command for answer A" && copy.dataset.command, "the refused one-way answer has no terminal answer");
+`)
 }
 
 // Maintainer #2549 11:26 UTC; agent-message-queue-e4lw.1: a live refresh must keep the active passkey row through the prompt and release it on completion.

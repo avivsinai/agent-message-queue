@@ -122,7 +122,7 @@ func TestOlderUnresolvedObligationsFoldWithoutBecomingCurrent(t *testing.T) {
 	}
 	_, olderArticle, ok := strings.Cut(livePage.String(), `<details class="item-details older-obligations">`)
 	olderArticle, _, _ = strings.Cut(olderArticle, "</article>")
-	if !ok || !strings.Contains(olderArticle, `data-question="`+olderKey+`"`) || !strings.Contains(olderArticle, `class="answer-controls"`) {
+	if !ok || !strings.Contains(olderArticle, `data-question="`+olderKey+`"`) || !strings.Contains(olderArticle, `class="answer-controls answer-foot"`) {
 		t.Fatalf("live older answer controls missing: %s", olderArticle)
 	}
 	if static := buildInboxPage(model.Inbox, requestNow); static.Older.Owner[0].WriteToken != "" {

@@ -69,7 +69,7 @@ func TestInboxQuestionShowsFullBodyAndBoundedThread(t *testing.T) {
 	for _, want := range []string{
 		"Investigation is done.\n\n1. Approve &lt;script&gt;alert(&#39;no&#39;)&lt;/script&gt;?\n2. Reject it?",
 		"<summary>Open thread</summary>", "2 older messages not shown", "thread note-20", "lead in s1",
-		`<label class="field">Answer in your own words<textarea`, "data-answer", "data-acknowledge",
+		`data-own-words`, `<span class="option-head">Answer in your own words</span>`, "data-answer", "data-acknowledge",
 		`data-option="Approve"`, `data-option="Reject"`,
 	} {
 		if !strings.Contains(page.String(), want) {
@@ -296,7 +296,7 @@ func TestReviewCardAnswersOnThePageWithItsCopiedCommand(t *testing.T) {
 	page := live.String()
 	card := page[strings.LastIndex(page[:strings.Index(page, `id="`+inboxAnchor(item.ID)+`"`)], "<article"):]
 	card = card[:strings.Index(card, "</article>")]
-	for _, want := range []string{`data-question="`, `data-option="Approve" disabled`, `data-option="Request changes" data-option-words disabled`, "Answer in your own words"} {
+	for _, want := range []string{`data-question="`, `data-option="Approve" data-letter="A" disabled`, `data-option="Request changes" data-letter="B" disabled`, `aria-label="What to change"`, "Answer in your own words"} {
 		if !strings.Contains(card, want) {
 			t.Errorf("the live review card lacks %q", want)
 		}

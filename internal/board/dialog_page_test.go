@@ -76,7 +76,7 @@ func TestDialogSignedAllowUsesSignoffWithoutClientHold(t *testing.T) {
 		t.Skip("node is unavailable")
 	}
 	block := pageScriptBlock(t, `content.addEventListener("click", async function (event) {
-      var button = event.target.closest("[data-dialog-option],`, "\n    content.addEventListener(\"click\", async function (event) {\n      var button = event.target.closest(\"[data-option],")
+      var button = event.target.closest("[data-dialog-option],`, "\n    // The bar button is the one control that sends an answer;")
 	harness := `const assert = require("assert");
 var click, signoffCalls = 0, holds = 0, fetches = 0, answerText = "";
 var row = {dataset:{dialogItem:"agent-dialog/d-1",dialogDigest:"sha256:dialog"}, querySelectorAll(){return [{hidden:false}];}};
@@ -130,9 +130,10 @@ const button = {dataset:{dialogOption:"2",dialogChoice:"SQLite"}, disabled:false
   setAttribute(){}, removeAttribute(){}, closest(s){return s.includes("data-dialog-option") ? this : s === "[data-dialog-item]" ? row : null;}};
 const denial = {dataset:{dialogDeny:"2",dialogChoice:"Deny"}, disabled:false, textContent:"Deny",
   setAttribute(){}, removeAttribute(){}, closest(s){return s.includes("data-dialog-deny") ? this : s === "[data-dialog-item]" ? row : null;}};
-function element(tag) { return {tag:tag, dataset:{}, children:[], classList:{toggle(){}}, setAttribute(){},
+function element(tag) { return {tag:tag, dataset:{}, style:{}, children:[], classList:{toggle(){}}, setAttribute(){}, focus(){},
+  hasAttribute(name){return name.slice(5).replace(/-(.)/g, function(_, c){return c.toUpperCase();}) in this.dataset;},
   appendChild(child){this.children.push(child);}, remove(){this.removed = true;},
-  closest(s){if (tag === "button" && s === "[data-undo-answer]") return this; if (tag === "button" && s === "[data-dialog-item]") return row; return null;}}; }
+  closest(s){if (tag === "button" && s === "[data-undo-answer], [data-send-now]") return this; if (tag === "button" && s === "[data-dialog-item]") return row; return null;}}; }
 const inbox = {dataset:{writeToken:"t"}, querySelectorAll(){return [];}, contains(target){return target === row;}};
 const content = {addEventListener(name, fn){if (listeners[name]) listeners[name].push(fn);}, querySelectorAll(){return [row];}};
 const page = {token(){return "t";}, say(){}, fresh(){return true;},
@@ -140,7 +141,7 @@ const page = {token(){return "t";}, say(){}, fresh(){return true;},
 const context = {page, navigator:{onLine:true}, Event:function(type){this.type = type;},
   document:{body:{dataset:{answerHoldMs:"15000"}}, addEventListener(){}, getElementById(s){return s === "inbox" ? inbox : s === "content" ? content : null;},
     createElement:element, createTextNode(text){return {textContent:text};}},
-  window:{setInterval(){}, addEventListener(){}, dispatchEvent(){}, setTimeout(fn){const id = nextTimer++; timers.set(id, fn); return id;}, clearTimeout(id){timers.delete(id);}},
+  window:{setInterval(){}, clearInterval(){}, addEventListener(){}, dispatchEvent(){}, setTimeout(fn){const id = nextTimer++; timers.set(id, fn); return id;}, clearTimeout(id){timers.delete(id);}},
   async fetch(url, init){requests.push({url, init}); return {status:200, ok:true, json:async()=>({id:dialogID, ok:true})};}};
 context.globalThis = context;
 vm.createContext(context);
@@ -150,7 +151,7 @@ vm.createContext(context);
   async function settle(){for(let i=0;i<8;i++) await Promise.resolve();}
   function tick(){const pending = Array.from(timers.values()); timers.clear(); pending.forEach(function(fn){fn();});}
   function key(value){let prevented = false; listeners.keydown[0]({key:value, target:row, preventDefault(){prevented = true;}}); if(!prevented) throw new Error(value + " was not handled");}
-  async function undoClick(){const line = controls.children[controls.children.length - 1]; const undo = line && line.children[1]; if(!undo) throw new Error("Undo button missing"); for(const fn of listeners.click) await fn({target:undo, preventDefault(){}});}
+  async function undoClick(){const line = controls.children[controls.children.length - 1]; const undo = line && line.children[3] && line.children[3].children[0]; if(!undo || undo.textContent !== "Undo") throw new Error("Undo button missing"); for(const fn of listeners.click) await fn({target:undo, preventDefault(){}});}
 
   await answer({target:button});
   if (requests.length !== 0 || row.dataset.delivery !== "holding") throw new Error("dialog answer did not wait in the undo hold");

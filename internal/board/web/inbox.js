@@ -74,11 +74,25 @@
   function rows(list) {
     return Array.prototype.slice.call(list.querySelectorAll("[data-question]")).filter(function (row) { return !row.hidden; });
   }
+  // A card's options are native radio inputs; choices adds the row "Answer
+  // in your own words". A press on one chooses it and sends nothing.
   function options(row) {
     return Array.prototype.slice.call(row.querySelectorAll("[data-option]"));
   }
+  function choices(row) {
+    return Array.prototype.slice.call(row.querySelectorAll("[data-option], [data-own-words]"));
+  }
+  function chosen(row) {
+    return choices(row).filter(function (input) { return input.checked; })[0] || null;
+  }
+  // wordsField is the text box of a row that sends the owner's words.
+  function wordsField(input) {
+    return input.closest(".option").querySelector("textarea");
+  }
+  // status puts one plain line where the card speaks: beside the bar button,
+  // or on the result line of a card with no bar.
   function status(row, text) {
-    var line = row.querySelector(".answer-result");
+    var line = row.querySelector("[data-answer-say]") || row.querySelector(".answer-result");
     if (line) { line.textContent = text; }
   }
   function focusItem(list, index) {
@@ -87,78 +101,62 @@
     index = (index + items.length) % items.length;
     items[index].focus();
   }
-  function armOption(row, n) {
-    var buttons = options(row);
-    if (n < 1 || n > buttons.length) { return false; }
-    buttons.forEach(function (button, i) {
-      var armed = i === n - 1;
-      button.classList.toggle("selected", armed);
-      button.setAttribute("aria-pressed", String(armed));
-    });
-    delete row.dataset.reselectRequired;
-    row.dataset.armedOption = String(n);
-    status(row, "Option " + n + " armed: " + buttons[n - 1].dataset.option + ". Enter sends.");
-    return true;
-  }
-  function restoreOption(row, label) {
-    var buttons = options(row);
-    for (var i = 0; i < buttons.length; i++) {
-      if (buttons[i].dataset.option === label) { armOption(row, i + 1); return true; }
-    }
-    requireReselect(row, "Options changed. Pick 1-9 first.");
-    return false;
-  }
-  function requireReselect(row, text) {
-    clearArmed(row);
-    row.dataset.reselectRequired = "true";
-    if (!row.dataset.delivery) { status(row, text); }
-  }
-  function armedOption(row) {
-    var n = Number(row.dataset.armedOption);
-    if (!Number.isInteger(n) || n < 1) { return null; }
-    return options(row)[n - 1] || null;
-  }
-  // recommendedOption is the box Accept recommendation and Enter fall back
-  // to. The server marks it only where a default is allowed (never on a
-  // one-way door).
-  function recommendedOption(row) {
-    return row.querySelector(".recommended-choice[data-option]");
-  }
-  function clearArmed(row) {
-    delete row.dataset.armedOption;
-    options(row).forEach(function (button) {
-      button.classList.toggle("selected", false);
-      button.setAttribute("aria-pressed", "false");
-    });
-  }
 
-  // holdThenSend keeps the answer local until the hold ends. The caller owns
-  // the existing POST; keepalive is true only when pagehide flushes it.
-  function holdThenSend(row, ms, send, label, effect) {
+  // holdThenSend keeps the answer local until the hold ends, and draws the
+  // clock with Undo and Send now. The caller owns the existing POST;
+  // keepalive is true only when pagehide flushes it. hold.what names the act
+  // ("Sending answer C"), hold.detail is the line under it, hold.say speaks
+  // to a screen reader at the start and at 5 s, hold.undone runs after Undo.
+  function holdThenSend(row, ms, send, hold) {
     if (holds.has(row)) { return holds.get(row); }
     if (!(ms > 0)) {
       send(false);
       return {cancel: function () {}, flush: function () {}};
     }
-    var timer, done = false;
-    var line = document.createElement("p");
-    line.className = "answer-hold";
-    line.setAttribute("role", "status");
-    line.appendChild(document.createTextNode("Sending \"" + (label || "answer") + "\" in " + Math.ceil(ms / 1000) + " s. "));
+    var timer, ticker, done = false, left = ms;
+    function part(tag, name, text) {
+      var node = document.createElement(tag);
+      if (name) { node.className = name; }
+      if (text) { node.textContent = text; }
+      return node;
+    }
+    var box = part("div", "answer-hold");
+    var meter = part("div", "answer-hold-meter"), fill = part("span");
+    // The meter runs in a straight line for the whole hold. With reduced
+    // motion the shared stylesheet stops the animation, and the width set
+    // each second moves it one step at a time.
+    fill.style.animationDuration = ms + "ms";
+    meter.appendChild(fill);
+    var title = part("h3", "answer-hold-title");
     var undo = document.createElement("button");
-    undo.type = "button";
-    undo.className = "btn small";
-    undo.dataset.undoAnswer = "";
-    undo.textContent = "Undo (z)";
-    line.appendChild(undo);
-    row.querySelector(".answer-controls").appendChild(line);
+    undo.className = "btn primary";
+    undo.textContent = "Undo";
+    var now = document.createElement("button");
+    now.className = "btn";
+    now.textContent = "Send now";
+    undo.type = now.type = "button";
+    undo.dataset.undoAnswer = now.dataset.sendNow = "";
+    var actions = part("div", "answer-hold-actions");
+    actions.appendChild(undo);
+    actions.appendChild(now);
+    [meter, title, part("p", "", hold.detail || "Nothing is sent until the clock ends."), actions].forEach(function (node) { box.appendChild(node); });
+    function clock() {
+      var seconds = Math.ceil(left / 1000);
+      title.textContent = hold.what + " in " + seconds + "\u00a0s";
+      fill.style.width = (100 * left / ms) + "%";
+      return seconds;
+    }
+    var first = clock();
+    row.querySelector(".answer-controls").appendChild(box);
     row.dataset.delivery = "holding";
-    clearArmed(row);
+    undo.focus();
+    if (hold.say) { hold.say(hold.what + " in " + first + " seconds. Undo stops it."); }
 
     function cleanup() {
       window.clearTimeout(timer);
+      window.clearInterval(ticker);
       holds.delete(row);
-      line.remove();
+      box.remove();
       delete row.dataset.delivery;
     }
     function cancel() {
@@ -166,7 +164,8 @@
       done = true;
       cleanup();
       if (holds.size === 0 && window.dispatchEvent) { window.dispatchEvent(new Event("amq-hold-end")); }
-      status(row, "Answer cancelled. Nothing was sent.");
+      if (hold.undone) { hold.undone(); }
+      else { status(row, "Answer cancelled. Nothing was sent."); }
     }
     function flush(keepalive) {
       if (done) { return; }
@@ -175,9 +174,13 @@
       cleanup();
       send(keepalive === true);
     }
-    var controller = {cancel: cancel, flush: flush, cancelOnHide: effect !== "allow"};
+    var controller = {cancel: cancel, flush: flush, cancelOnHide: hold.effect !== "allow"};
     holds.set(row, controller);
     timer = window.setTimeout(function () { flush(false); }, ms);
+    ticker = window.setInterval(function () {
+      left = Math.max(0, left - 1000);
+      if (clock() === 5 && hold.say) { hold.say(hold.what + " in 5 seconds."); }
+    }, 1000);
     return controller;
   }
 
@@ -268,11 +271,11 @@
       if (!complete || !findings.length) { return null; }
       return {event: "review_disposition", version: 1, task: row.dataset.auditTask, reviewed_event: row.dataset.reviewedEvent, dispositions: findings};
     }
-    function controls(row) { return row.querySelectorAll("[data-option], [data-answer], [data-accept-recommended], [data-acknowledge], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], [data-dialog-option], [data-dialog-text], [data-dialog-deny], .own-words textarea"); }
+    function controls(row) { return row.querySelectorAll("[data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], [data-dialog-option], [data-dialog-text], [data-dialog-deny], .own-words textarea"); }
     // The page answers its cards itself, so their terminal fallbacks (copy
-    // buttons, a no-command note) wait hidden. notSent shows them: the
-    // terminal is then the owner's way to answer. A copy button copies
-    // without showing the command.
+    // buttons, a no-command note) wait hidden. notSent shows them on a card
+    // with no answer bar: the terminal is then the owner's way to answer. A
+    // copy button copies without showing the command.
     function fallbacks(row) { return row.querySelectorAll("[data-terminal-fallback]"); }
     function notSent(row, message, note) {
       fallbacks(row).forEach(function (node) { node.hidden = false; });
@@ -281,53 +284,211 @@
       }
       result(row, message, note, true);
     }
-    // A spent Acknowledge stays disabled: the card stays open for an answer.
-    function disable(row, disabled) { controls(row).forEach(function (node) { node.disabled = disabled || (row.dataset.acknowledged === "true" && node.hasAttribute("data-acknowledge")); }); }
-    // An option box is the answer button and keeps its words; a transient
-    // label (Sending…, Confirm denial) goes in its state line instead.
-    function labelNode(button) { return (button.querySelector && button.querySelector("[data-option-state]")) || button; }
-    // The chosen box shows as selected while its row has a delivery state
-    // (held, sending, sent, unconfirmed); inbox.css keys the look on that.
-    function markChosen(row, label) {
-      row.querySelectorAll(".option[data-option]").forEach(function (box) { box.classList.toggle("is-chosen", box.dataset.option === label); });
-    }
+    function disable(row, disabled) { controls(row).forEach(function (node) { node.disabled = disabled; }); }
     var answerRows = new Map();
     var answerDeliveries = new Map();
+    var acknowledged = new Set();
     // A question card and an overrule row each keep their delivery across a
     // live update under one key.
     function deliveryKey(row) {
       if (row.dataset.question) { return row.dataset.question; }
       return row.dataset.overrule ? "overrule:" + row.dataset.overrule : "";
     }
+    // A card with an answer bar shows one state at a time in the place of the
+    // bar. show keeps that state under the card's key, so a live update draws
+    // it again; the other rows keep theirs in their result lines.
+    function hasBar(row) { return !!row.querySelector("[data-answer-bar]"); }
+    function agent(row) { return row.dataset.answerTo || "the agent"; }
+    function holdMs() { return Number(document.body.dataset.answerHoldMs); }
+    function write(node, parts) {
+      node.textContent = "";
+      (parts || []).forEach(function (part) {
+        if (typeof part === "string") { node.appendChild(document.createTextNode(part)); return; }
+        var mark = document.createElement(part.code ? "code" : "strong");
+        mark.textContent = part.code || part.strong;
+        node.appendChild(mark);
+      });
+    }
+    // A reason from the server can name a command between backticks: the
+    // card shows it as code.
+    function coded(text) {
+      var parts = String(text).split("`");
+      if (parts.length % 2 === 0) { return [text]; }
+      return parts.map(function (part, i) { return i % 2 ? {code: part} : part; }).filter(function (part) { return part !== ""; });
+    }
+    function plain(parts) { return parts.map(function (part) { return typeof part === "string" ? part : part.strong; }).join(""); }
+    function sentence(text) {
+      text = String(text || "").replace(/^Not sent: /, "").trim();
+      if (!text) { return "The board refused the answer."; }
+      text = text.charAt(0).toUpperCase() + text.slice(1);
+      return /[.!?]$/.test(text) ? text : text + ".";
+    }
+    function nameOf(input) { return input.hasAttribute("data-own-words") ? {own: true} : {option: input.dataset.option}; }
+    function named(row, name) {
+      return choices(row).filter(function (input) { return name.own ? input.hasAttribute("data-own-words") : input.dataset.option === name.option; })[0] || null;
+    }
+    // The command that sends the chosen answer from a terminal: the option's
+    // own, or the one that reads the owner's words.
+    function copyOf(row, input) {
+      var free = row.querySelector("[data-own-words]");
+      var from = input.dataset.answerCommand ? input : free && free.dataset.answerCommand ? free : null;
+      if (!from) { return null; }
+      var where = from.hasAttribute("data-project-folder") ? " in the project folder" : "";
+      var copy = {command: from.dataset.answerCommand, folder: where !== ""};
+      if (from === input && input.hasAttribute("data-option")) {
+        copy.label = "Copy the command for answer " + input.dataset.letter;
+        copy.note = "The command sends the same answer from a terminal" + where + ".";
+      } else {
+        copy.label = "Copy the answer command";
+        copy.note = "The command reads your answer from a terminal" + where + ".";
+      }
+      return copy;
+    }
+    // attemptOf reads the chosen row: what it sends and how the card names it.
+    // missing says why the row cannot send yet.
+    function attemptOf(row) {
+      var input = chosen(row);
+      if (!input) { return null; }
+      var own = input.hasAttribute("data-own-words"), field = wordsField(input);
+      var payload = {action: "answer", item: row.dataset.question};
+      if (row.dataset.oneWay === "true") { payload.expect = row.dataset.questionDigest || ""; }
+      var permissionWrite = input.dataset.permlearnWrite === "true";
+      if (row.dataset.permlearn === "true") { payload.action = permissionWrite ? "permlearn.write" : "permlearn.block"; }
+      if (!own) { payload.option = input.dataset.option; }
+      if (field) { payload.text = field.value; }
+      var attempt = {payload: payload, chosen: nameOf(input), effect: input.dataset.effect, copy: copyOf(row, input),
+        // A one-way door and a permission write go through the passkey: no
+        // hold on the page, no undo.
+        signed: row.dataset.oneWay === "true" || permissionWrite};
+      if (own) {
+        attempt.button = "Send your answer"; attempt.name = "your answer"; attempt.words = ["your words"];
+        attempt.answered = [{strong: "in your own words"}];
+      } else {
+        var letter = input.dataset.letter;
+        attempt.button = "Send answer " + letter; attempt.name = "answer " + letter;
+        attempt.words = field ? [{strong: payload.option}, " and your words"] : [{strong: payload.option}];
+        attempt.answered = field ? [{strong: letter + " · " + payload.option}, " with your words"] : [{strong: letter + " · " + payload.option}];
+      }
+      attempt.what = "Sending " + attempt.name;
+      attempt.sending = attempt.what + " to " + agent(row) + "…";
+      attempt.detail = "To " + agent(row) + ". Nothing is sent until the clock ends.";
+      if (field && !field.value.trim()) { attempt.missing = own ? "Write your answer first." : "Write what to change first."; }
+      return attempt;
+    }
+    function acknowledgement(row) {
+      var telling = "Telling " + agent(row) + " you saw it";
+      return {acknowledge: true, payload: {action: "answer", item: row.dataset.question, disposition: "acknowledge", text: "Acknowledged."},
+        chosen: null, copy: null, signed: false, name: "your message", what: telling, sending: telling + "…", detail: "Nothing is sent until the clock ends."};
+    }
+    // ready is the bar of a card that waits for the owner: what the button
+    // sends, or why it cannot send yet.
+    function ready(row) {
+      var attempt = attemptOf(row), to = agent(row);
+      var label = attempt ? attempt.button : "Choose an answer";
+      if (!page.fresh()) { return {label: label, off: true, say: ["This page is out of date. Reload it, then answer."]}; }
+      if (!attempt) { return {label: label, off: true, say: ["Then one press sends it to " + to + "."]}; }
+      if (attempt.missing) { return {label: label, off: true, say: [attempt.missing]}; }
+      var seconds = Math.ceil(holdMs() / 1000);
+      var tail = attempt.signed ? " after your passkey. It is sent at once: there is no undo." : seconds > 0 ? ". You can undo for " + seconds + "\u00a0s." : " at once.";
+      return {label: label, off: false, say: ["Sends "].concat(attempt.words, [" to " + to + tail])};
+    }
+    // draw shows the one state of a card with a bar: the bar (ready, nothing
+    // chosen, sending), the hold clock, a notice (not sent, not confirmed), or
+    // the folded receipt (sent, answered in another place).
+    function draw(row) {
+      var bar = row.querySelector("[data-answer-bar]");
+      if (!bar) { return; }
+      var state = row.dataset.delivery || "", view = answerDeliveries.get(deliveryKey(row)) || {};
+      // A refused answer leaves the options open: another choice starts again.
+      var locked = (state !== "" && state !== "refused") || !page.fresh();
+      choices(row).forEach(function (input) {
+        input.disabled = locked;
+        var field = wordsField(input);
+        if (field) { field.disabled = locked; }
+      });
+      var tell = row.querySelector("[data-acknowledge]");
+      if (tell) { tell.disabled = state !== "" || !page.fresh(); }
+      var folded = state === "sent" || state === "closed";
+      row.classList.toggle("is-folded", folded);
+      var receipt = row.querySelector("[data-answer-receipt]");
+      receipt.hidden = !folded;
+      if (folded) {
+        write(receipt.querySelector(".answer-receipt-line"), view.receipt);
+        receipt.querySelector(".answer-check").hidden = state !== "sent";
+        receipt.querySelector("[data-retry]").hidden = state !== "closed";
+      }
+      bar.hidden = state !== "" && state !== "sending";
+      if (!bar.hidden) {
+        var plan = state === "sending" ? {label: "Sending…", off: true, say: view.say} : ready(row);
+        var button = bar.querySelector("[data-answer]");
+        button.textContent = plan.label;
+        button.disabled = plan.off;
+        if (state === "sending") { button.setAttribute("aria-busy", "true"); } else { button.removeAttribute("aria-busy"); }
+        write(bar.querySelector("[data-answer-say]"), plan.say);
+      }
+      var notice = row.querySelector("[data-answer-state]");
+      var refused = state === "refused", unconfirmed = state === "unconfirmed";
+      notice.hidden = !refused && !unconfirmed;
+      notice.classList.toggle("is-error", refused);
+      notice.classList.toggle("is-warning", unconfirmed);
+      notice.querySelector(".answer-state-title").textContent = refused ? "Not sent" : unconfirmed ? "Not confirmed" : "";
+      write(notice.querySelector(".answer-result"), notice.hidden ? [] : coded(view.text));
+      notice.querySelector(".answer-note").textContent = notice.hidden ? "" : view.note || "";
+      // Try again exists only for an answer that is known not sent.
+      var retry = notice.querySelector("[data-answer-retry]"), copy = notice.querySelector("[data-answer-copy]"), check = notice.querySelector(".check-thread");
+      retry.hidden = !refused;
+      copy.hidden = !(refused && view.copy);
+      if (!copy.hidden) {
+        copy.textContent = view.copy.label;
+        copy.dataset.command = view.copy.command;
+        if (view.copy.folder) { copy.dataset.projectFolder = ""; } else { delete copy.dataset.projectFolder; }
+      }
+      var thread = check.querySelector("button");
+      if (unconfirmed && view.check) { thread.dataset.command = view.check; }
+      check.hidden = !(unconfirmed && thread.dataset.command);
+      notice.querySelector(".answer-state-actions").hidden = retry.hidden && copy.hidden && check.hidden;
+    }
+    function show(row, state, view) {
+      if (state) { row.dataset.delivery = state; view.state = state; answerDeliveries.set(deliveryKey(row), view); }
+      else { delete row.dataset.delivery; answerDeliveries.delete(deliveryKey(row)); }
+      draw(row);
+    }
+    // A state change can remove the control that had the focus: the focus
+    // stays on the card, at its next step, and the page does not scroll.
+    function moveFocus(row, node) {
+      var active = document.activeElement;
+      if (node && (!active || active === document.body || row.contains(active))) { node.focus({preventScroll: true}); }
+    }
+    // A changed choice or text draws the bar again, and puts a refused answer
+    // back to ready: Try again sends only what was refused.
+    function changed(row) {
+      if (row.dataset.delivery === "refused") { show(row, ""); }
+      else if (!row.dataset.delivery) { draw(row); }
+    }
     function deliveryState(row) {
       var state = row.dataset.delivery;
-      if (!state && row.dataset.acknowledged === "true") { return {state:"acknowledged"}; }
       if (["sending", "sent", "unconfirmed"].indexOf(state) < 0) { return null; }
       var line = row.querySelector(".answer-result"), note = row.querySelector(".answer-note"), check = row.querySelector(".check-thread");
-      var chosen = row.querySelector(".option.is-chosen");
-      return {state:state, chosen:chosen ? chosen.dataset.option : "", message:line ? line.textContent : "", note:note ? note.textContent : "", check:check ? {
+      return {state:state, message:line ? line.textContent : "", note:note ? note.textContent : "", check:check ? {
         command:check.querySelector("button").dataset.command,
         text:check.querySelector("button").textContent
       } : null};
     }
-    // An acknowledged card keeps its answer controls; only Acknowledge is spent.
+    // An acknowledged card stays open for an answer; its line says what was told.
     function markAcknowledged(row) {
       row.dataset.acknowledged = "true";
-      var button = row.querySelector("[data-acknowledge]");
-      if (button) { button.disabled = true; button.textContent = "Acknowledged"; }
-      result(row, "Acknowledged. The question stays open.", "", false);
+      var line = row.querySelector(".answer-ack");
+      if (line) { line.textContent = "You told " + agent(row) + " that you saw it. The question stays open."; }
     }
     function restoreDelivery(row, saved) {
-      if (saved.state === "acknowledged") { markAcknowledged(row); return; }
       row.dataset.delivery = saved.state;
       disable(row, true);
       var line = row.querySelector(".answer-result");
       line.textContent = saved.message;
       line.classList.toggle("answer-error", saved.state === "unconfirmed");
       row.querySelector(".answer-note").textContent = saved.note;
-      if (saved.chosen) { markChosen(row, saved.chosen); }
       if (saved.state === "sent") {
-        row.querySelectorAll(".own-words, .audit-choices, .audit-batch-actions, .overrule-details").forEach(function (node) { node.hidden = true; });
+        row.querySelectorAll(".audit-choices, .audit-batch-actions, .overrule-details").forEach(function (node) { node.hidden = true; });
       }
       // An unconfirmed overrule can be tried again: the retry reuses its id.
       if (saved.state === "unconfirmed" && row.dataset.overrule) { disable(row, false); }
@@ -344,21 +505,40 @@
       else { answerDeliveries.delete(deliveryKey(row)); }
     }
     // capture reads what a live update must keep: the focused card's
-    // position, each armed answer (null: pick again), and delivery states.
+    // position, each choice the owner changed and each typed text, and the
+    // delivery states.
     function capture() {
       var current = document.getElementById("inbox");
       var questions = current ? Array.prototype.slice.call(current.querySelectorAll("[data-question]")) : [];
-      var armed = new Map();
+      var kept = new Map();
       questions.forEach(function (row) {
-        var selected = options(row)[Number(row.dataset.armedOption) - 1];
-        if (selected) { armed.set(row.dataset.question, selected.dataset.option); }
-        else if (row.dataset.reselectRequired) { armed.set(row.dataset.question, null); }
+        if (!hasBar(row)) { return; }
+        var all = choices(row), input = chosen(row), texts = [];
+        var touched = all.some(function (choice) { return choice.checked !== choice.defaultChecked; });
+        all.forEach(function (choice) {
+          var field = wordsField(choice);
+          if (field && field.value) { texts.push([nameOf(choice), field.value]); }
+        });
+        if (touched || texts.length) { kept.set(row.dataset.question, {touched: touched, chosen: input ? nameOf(input) : null, texts: texts}); }
       });
       (current ? Array.prototype.slice.call(current.querySelectorAll("[data-question], [data-overrule]")) : []).forEach(function (row) {
+        if (hasBar(row)) { return; }
         var delivery = deliveryState(row);
         if (delivery) { answerDeliveries.set(deliveryKey(row), delivery); }
       });
-      return {focusIndex: questions.indexOf(document.activeElement), armed: armed, deliveries: answerDeliveries};
+      return {focusIndex: questions.indexOf(document.activeElement), choices: kept, deliveries: answerDeliveries};
+    }
+    // rechoose puts a kept choice and kept texts on a new card. An option that
+    // is gone leaves none chosen: the page never picks another for the owner.
+    function rechoose(row, kept) {
+      if (kept.touched) {
+        var input = kept.chosen && named(row, kept.chosen);
+        choices(row).forEach(function (choice) { choice.checked = choice === input; });
+      }
+      kept.texts.forEach(function (pair) {
+        var choice = named(row, pair[0]), field = choice && wordsField(choice);
+        if (field) { field.value = pair[1]; }
+      });
     }
     function result(row, message, note, error) {
       var line = row.querySelector(".answer-result");
@@ -368,11 +548,98 @@
       page.say(message + " " + note);
     }
     function stale(row) {
+      if (hasBar(row)) { draw(row); return !page.fresh(); }
       if (page.fresh()) { return false; }
       disable(row, true);
       row.querySelector(".answer-result").textContent = "";
       row.querySelector(".answer-note").textContent = "";
       return true;
+    }
+    // deliver posts one answer and returns what is known about it: sent (the
+    // server has it), refused (nothing was sent, and why), closed (answered in
+    // another place), or unknown. Only refused may be sent again.
+    async function deliver(row, attempt, keepalive, progress) {
+      try {
+        var response, reply;
+        if (attempt.signed) {
+          if (!page.signoff) {
+            return {kind: "refused", why: "Not sent: this browser has no passkey support. Open the page in Safari or Chrome, or answer in the terminal."};
+          }
+          var stop = null;
+          var signed = await page.signoff(row, attempt.payload, function (message, error) {
+            if (error) { stop = {kind: "refused", why: message}; }
+            else { progress(message); }
+          });
+          if (!signed) { return stop || {kind: "refused", why: "the passkey step did not finish"}; }
+          if (!signed.response) { return {kind: "unknown"}; }
+          response = signed.response;
+          reply = signed.reply;
+        } else {
+          var request = {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": page.token()}, body: JSON.stringify(attempt.payload)};
+          if (keepalive) { request.keepalive = true; }
+          response = await fetch("actions", request);
+          reply = await response.json();
+        }
+        if (response.ok && reply.id) { return {kind: "sent", reply: reply}; }
+        if (response.status >= 400 && response.status < 500 && reply.reason) {
+          // A closed item was answered elsewhere: a second answer, from the
+          // page or a terminal, would answer it twice.
+          return reply.outcome === "closed" ? {kind: "closed"} : {kind: "refused", why: reply.reason};
+        }
+        return {kind: "unknown", command: reply.check_thread, reason: reply.reason};
+      } catch (_) { return {kind: "unknown"}; }
+    }
+    // sendFromBar sends the attempt of a card with a bar and shows where it
+    // ended. A live update can replace the card while the send runs: the
+    // outcome goes to the card on the page now.
+    async function sendFromBar(row, attempt, keepalive) {
+      var key = deliveryKey(row), to = agent(row);
+      answerRows.set(key, row);
+      function current() { return answerRows.get(key) || row; }
+      // Refused means that nothing was sent, so the card offers Try again.
+      function refuse(target, why) {
+        var view = {attempt: attempt, chosen: attempt.chosen, copy: attempt.copy, note: attempt.copy ? attempt.copy.note : "",
+          text: sentence(why) + " Nothing reached " + to + "."};
+        show(target, "refused", view);
+        page.say("Not sent. " + view.text);
+        moveFocus(target, target.querySelector("[data-answer-retry]"));
+      }
+      if (!page.fresh()) { refuse(row, "the page was out of date. Reload it, then answer"); return; }
+      if (!navigator.onLine) { refuse(row, "the board server did not answer"); return; }
+      show(row, "sending", {chosen: attempt.chosen, say: [attempt.sending]});
+      var outcome = await deliver(row, attempt, keepalive, function (message) { status(current(), message); });
+      var target = current();
+      if (outcome.kind === "sent" && attempt.acknowledge) {
+        acknowledged.add(key);
+        show(target, "");
+        markAcknowledged(target);
+        page.say("You told " + to + " that you saw it. The question stays open.");
+        moveFocus(target, target);
+      } else if (outcome.kind === "sent") {
+        var clock = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
+        // Answered lists questions only: a review leaves the Inbox.
+        var after = target.dataset.review !== undefined ? "The review leaves the Inbox at the next update." : "It moves to Answered at the next update.";
+        var receipt = ["You answered "].concat(attempt.answered, [" at " + clock + ". Delivered to " + (outcome.reply.recipient || to) + ". " + after]);
+        show(target, "sent", {receipt: receipt});
+        page.say(plain(receipt));
+        moveFocus(target, target);
+      } else if (outcome.kind === "closed") {
+        var closed = ["Answered or closed in another place. Nothing was sent from this page."];
+        show(target, "closed", {receipt: closed});
+        page.say(closed[0]);
+        moveFocus(target, target);
+      } else if (outcome.kind === "refused") {
+        refuse(target, outcome.why);
+      } else {
+        // The answer may have reached the agent: the card offers no way to
+        // send again, only the thread.
+        var view = {chosen: attempt.chosen, check: outcome.command || "", note: outcome.reason ? sentence(outcome.reason) : "",
+          text: "The board does not know if " + to + " got " + attempt.name + ". Read the thread before you answer again."};
+        show(target, "unconfirmed", view);
+        page.say("Not confirmed. " + view.text);
+        var thread = target.querySelector(".check-thread");
+        moveFocus(target, thread.hidden ? target : thread.querySelector("button"));
+      }
     }
     content.addEventListener("click", function (event) {
       var button = event.target.closest("[data-audit-disposition]");
@@ -520,46 +787,67 @@
       delete row.dataset.dialogConfirm;
       button.textContent = label;
       if (button.dataset.dialogSignoff === "true") { return sendAnswer(false); }
-      holdThenSend(row, Number(document.body.dataset.answerHoldMs), sendAnswer, holdLabel, denial ? "deny" : "");
+      holdThenSend(row, holdMs(), sendAnswer, {what: "Sending \"" + holdLabel + "\"", effect: denial ? "deny" : "", say: page.say});
+    });
+    // The bar button is the one control that sends an answer; "Tell … you saw
+    // it" sends a status. Both wait out the hold, except a one-way door and a
+    // permission write, which the passkey confirms and sends at once.
+    content.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-answer], [data-acknowledge]");
+      if (!button) { return; }
+      var row = button.closest("[data-question]");
+      if (!row || button.disabled || row.dataset.delivery) { return; }
+      var attempt = button.hasAttribute("data-acknowledge") ? acknowledgement(row) : attemptOf(row);
+      if (!page.fresh() || !attempt || attempt.missing) { draw(row); return; }
+      if (attempt.signed) { sendFromBar(row, attempt, false); return; }
+      holdThenSend(row, holdMs(), function (keepalive) { return sendFromBar(row, attempt, keepalive); }, {
+        what: attempt.what, detail: attempt.detail, effect: attempt.effect, say: page.say,
+        undone: function () {
+          draw(row);
+          status(row, "Stopped. Nothing was sent.");
+          page.say("Stopped. Nothing was sent.");
+          moveFocus(row, attempt.acknowledge ? row : row.querySelector("[data-answer]"));
+        }});
+      draw(row);
+    });
+    content.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-answer-retry]");
+      if (!button) { return; }
+      var row = button.closest("[data-question]");
+      var view = row && answerDeliveries.get(deliveryKey(row));
+      if (!view || row.dataset.delivery !== "refused" || !view.attempt) { return; }
+      sendFromBar(row, view.attempt, false);
+    });
+    var pressed = null;
+    content.addEventListener("pointerdown", function (event) { pressed = event.target.closest(".option"); });
+    content.addEventListener("change", function (event) {
+      var input = event.target.closest("[data-option], [data-own-words]");
+      var row = input && input.closest("[data-question]");
+      if (!row) { return; }
+      changed(row);
+      // A pointer press on a row that takes words goes on to its text box; a
+      // key press stays in the radio group.
+      var field = pressed && pressed.contains(input) && wordsField(input);
+      pressed = null;
+      if (field) { field.focus(); }
+    });
+    content.addEventListener("input", function (event) {
+      var field = event.target.closest(".options textarea");
+      var row = field && field.closest("[data-question]");
+      if (row) { changed(row); }
     });
     content.addEventListener("click", async function (event) {
-      var button = event.target.closest("[data-option], [data-answer], [data-acknowledge], [data-audit-submit], [data-audit-decline]");
+      var button = event.target.closest("[data-audit-submit], [data-audit-decline]");
       if (!button) { return; }
       var row = button.closest("[data-question]");
       if (!row || button.disabled || row.dataset.delivery || stale(row)) { return; }
       var payload = {action: "answer", item: row.dataset.question};
       if (row.dataset.oneWay === "true") { payload.expect = row.dataset.questionDigest || ""; }
-      var permissionWrite = button.dataset.permlearnWrite === "true";
-      if (row.dataset.permlearn === "true") { payload.action = permissionWrite ? "permlearn.write" : "permlearn.block"; }
-      if (payload.action === "permlearn.block" && row.dataset.permlearnConfirm !== button.dataset.option) {
-        row.dataset.permlearnConfirm = button.dataset.option;
-        labelNode(button).textContent = "Confirm denial";
-        result(row, "Confirm denial of this permission pattern.", "No decision has been sent.", false);
-        return;
-      }
-      // A resolved confirmation leaves no "Confirm denial" on any box.
-      if (row.dataset.permlearnConfirm) { row.querySelectorAll("[data-option-state]").forEach(function (state) { state.textContent = ""; }); }
-      delete row.dataset.permlearnConfirm;
-      if (button.hasAttribute("data-option")) {
-        payload.option = button.dataset.option;
-        // Request changes on a review sends the owner's words with it.
-        if (button.hasAttribute("data-option-words")) {
-          payload.text = row.querySelector(".own-words textarea").value;
-          if (!payload.text.trim()) { result(row, "Write what to change, then choose " + payload.option + ".", "", true); return; }
-        } else if (row.querySelector("[data-option-words]") && row.querySelector(".own-words textarea").value.trim()) {
-          // Approve sends no words: typed words would be dropped without a word.
-          result(row, "Clear your words, or choose Request changes.", "", true); return;
-        }
-      }
-      else if (button.hasAttribute("data-acknowledge")) { payload.disposition = "acknowledge"; payload.text = "Acknowledged."; }
-      else if (button.hasAttribute("data-audit-submit")) {
+      if (button.hasAttribute("data-audit-submit")) {
         payload.context = auditContext(row);
         if (!payload.context) { result(row, "Choose a disposition for every finding.", "", true); return; }
-      } else if (button.hasAttribute("data-audit-decline")) { payload.disposition = "declined"; }
-      else {
-        payload.text = row.querySelector(".own-words textarea").value;
-        if (!payload.text.trim()) { result(row, "Enter an answer.", "", true); return; }
-      }
+      } else { payload.disposition = "declined"; }
+      var answer = payload.context ? "review dispositions" : payload.disposition;
       async function sendAnswer(keepalive) {
         if (stale(row)) {
           result(row, "Not sent: the board snapshot is too old.", "Update, then choose again.", true);
@@ -572,94 +860,43 @@
         var questionID = row.dataset.question;
         answerRows.set(questionID, row);
         function currentRow() { return answerRows.get(questionID) || row; }
-        var target = currentRow();
-        target.dataset.delivery = "sending";
-        disable(target, true);
-        var label = labelNode(button).textContent;
-        labelNode(button).textContent = "Sending…";
+        row.dataset.delivery = "sending";
+        disable(row, true);
+        var label = button.textContent;
+        button.textContent = "Sending…";
         button.setAttribute("aria-busy", "true");
-        result(target, "Sending…", "", false);
-        rememberDelivery(target);
-        function uncertain(command, reason) {
-          target = currentRow();
+        result(row, "Sending…", "", false);
+        rememberDelivery(row);
+        var outcome = await deliver(row, {payload: payload, signed: false}, keepalive, function () {});
+        var target = currentRow();
+        if (outcome.kind === "sent") {
+          target.dataset.delivery = "sent";
+          target.querySelectorAll(".audit-choices, .audit-batch-actions").forEach(function (node) { node.hidden = true; });
+          var clock = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
+          // Answered lists questions only: a review leaves the Inbox.
+          var after = target.dataset.review !== undefined ? "The review leaves the Inbox at the next update." : "It moves to Answered at the next update.";
+          result(target, "Sent to " + outcome.reply.recipient + ": " + answer + ". " + clock + ".", after, false);
+        } else if (outcome.kind === "closed" || outcome.kind === "refused") {
+          delete target.dataset.delivery;
+          disable(target, false);
+          if (outcome.kind === "closed") { result(target, "Not sent: it was already answered or closed.", "Reload the page.", true); }
+          else { notSent(target, "Not sent: " + outcome.why + ".", "Copy the answer and run it in your terminal."); }
+        } else {
           target.dataset.delivery = "unconfirmed";
           var check = target.querySelector(".check-thread");
-          if (command) { check.querySelector("button").dataset.command = command; }
+          if (outcome.command) { check.querySelector("button").dataset.command = outcome.command; }
           check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
           check.hidden = false;
-          result(target, "Delivery unconfirmed. Check the thread:", reason || "", true);
-          rememberDelivery(target);
+          result(target, "Delivery unconfirmed. Check the thread:", outcome.reason || "", true);
         }
-        try {
-          var response, reply;
-          if ((row.dataset.oneWay === "true" || permissionWrite) && (payload.option || payload.text)) {
-            if (!page.signoff) {
-              delete target.dataset.delivery;
-              disable(target, false);
-              notSent(target, "Not sent: this browser has no passkey support. Open the page in Safari or Chrome, or answer in the terminal.", "");
-              rememberDelivery(target);
-              return;
-            }
-            var signed = await page.signoff(target, payload, function (message, error, unavailable) {
-              // No answer can be signed here: the terminal is the way left.
-              if (unavailable) { notSent(target, message, "Copy the answer and run it in your terminal."); }
-              else { result(target, message, "", error); }
-            });
-            if (!signed) {
-              delete target.dataset.delivery;
-              disable(target, false);
-              rememberDelivery(target);
-              return;
-            }
-            if (!signed.response) { uncertain(); return; }
-            response = signed.response;
-            reply = signed.reply;
-          } else {
-            var request = {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": page.token()}, body: JSON.stringify(payload)};
-            if (keepalive) { request.keepalive = true; }
-            response = await fetch("actions", request);
-            reply = await response.json();
-          }
-          target = currentRow();
-          if (response.ok && reply.id && payload.disposition === "acknowledge") {
-            delete target.dataset.delivery;
-            markAcknowledged(target);
-            disable(target, false);
-            rememberDelivery(target);
-            return;
-          }
-          if (response.ok && reply.id) {
-            target.dataset.delivery = "sent";
-            target.querySelectorAll(".own-words, .audit-choices, .audit-batch-actions").forEach(function (node) { node.hidden = true; });
-            var clock = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
-            var answer = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
-            // Answered lists questions only: a review leaves the Inbox.
-            var after = target.dataset.review !== undefined ? "The review leaves the Inbox at the next update." : "It moves to Answered at the next update.";
-            result(target, "Sent to " + reply.recipient + ": " + answer + ". " + clock + ".", after, false);
-            rememberDelivery(target);
-          } else if (response.status >= 400 && response.status < 500 && reply.reason) {
-            delete target.dataset.delivery;
-            disable(target, false);
-            // A closed item was answered elsewhere: a terminal answer would
-            // answer it twice.
-            if (reply.outcome === "closed") { result(target, "Not sent: it was already answered or closed.", "Reload the page.", true); }
-            else { notSent(target, "Not sent: " + reply.reason + ".", "Copy the answer and run it in your terminal."); }
-            rememberDelivery(target);
-          } else { uncertain(reply.check_thread, reply.reason); }
-        } catch (_) { uncertain(); }
-        finally { if (payload.disposition !== "acknowledge" || !button.disabled) { labelNode(button).textContent = label; } button.removeAttribute("aria-busy"); }
+        rememberDelivery(target);
+        button.textContent = label;
+        button.removeAttribute("aria-busy");
       }
-      var holdLabel = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
       // The answer is valid now: an earlier warning no longer applies.
       var warning = row.querySelector(".answer-result");
       if (warning && warning.textContent) { result(row, "", "", false); }
-      // An answer that is not an option leaves no box chosen.
-      markChosen(row, payload.option);
-      if ((row.dataset.oneWay === "true" || permissionWrite) && (payload.option || payload.text)) {
-        sendAnswer(false);
-      } else {
-        holdThenSend(row, Number(document.body.dataset.answerHoldMs), sendAnswer, holdLabel, button.dataset.effect);
-      }
+      holdThenSend(row, holdMs(), sendAnswer, {what: "Sending \"" + answer + "\"", say: page.say});
     });
     // An overrule keeps one request id per decision and option until it is
     // sent. A retry after a failure, a live update or a reload reuses it, so
@@ -733,16 +970,10 @@
       } catch (_) { uncertain(); }
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });
-    // Accept recommendation answers exactly as a click on the recommended box:
-    // the same hold, permission and sign-off steps.
-    content.addEventListener("click", function (event) {
-      var accept = event.target.closest("[data-accept-recommended]");
-      if (!accept || accept.disabled) { return; }
-      var recommended = recommendedOption(accept.closest("[data-question]"));
-      if (recommended) { event.preventDefault(); recommended.click(); }
-    });
-    // The answer keys: 1-9 arm a box, Enter sends, z undoes a hold.
+    // The card keys: 1-9 choose an option, e chooses "Answer in your own
+    // words", Enter goes to the bar button, z undoes a hold. No key sends.
     function onInboxKey(event) {
+      pressed = null;
       if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.target.isContentEditable) { return; }
       if (event.target.closest("input, textarea, select, [contenteditable=true]")) { return; }
       var held = event.target.closest("[data-dialog-item]");
@@ -762,49 +993,31 @@
         focusItem(currentInbox, rows(currentInbox).indexOf(row) + delta);
         return;
       }
-      if (row.dataset.delivery) { return; }
-      if (/^[1-9]$/.test(key)) {
-        if (armOption(row, Number(key))) { event.preventDefault(); if (event.target !== row) { row.focus(); } }
-      } else if (key === "Enter" && event.target === row) {
-        var button = row.dataset.reselectRequired ? null : armedOption(row);
-        if (!button && !row.dataset.reselectRequired) {
-          // One key must not send a denial or an answer of unknown effect:
-          // Enter takes the recommended box only when it allows.
-          button = recommendedOption(row);
-          if (button && button.hasAttribute("data-deny")) { button = null; }
-        }
-        if (!button) {
-          event.preventDefault();
-          status(row, row.dataset.door === "one-way" ? "One-way door: pick 1-9 first." : "Pick 1-9 first.");
-          return;
-        }
-        event.preventDefault(); button.click();
-      } else if (key === "e") {
-        var own = row.querySelector(".own-words");
-        if (own) {
-          event.preventDefault(); own.open = true;
-          var text = own.querySelector("textarea");
-          if (text) { text.focus(); }
-        }
-      } else if (key === "?") {
+      if (row.dataset.delivery && row.dataset.delivery !== "refused") { return; }
+      var pick = /^[1-9]$/.test(key) ? options(row)[Number(key) - 1] : key === "e" ? row.querySelector("[data-own-words]") : null;
+      if (pick && !pick.disabled) {
         event.preventDefault();
-        status(row, row.dataset.door === "one-way" ? "1-9 pick · Enter sign · e own words · j/k move" : "1-9 pick · Enter send · e own words · j/k move · z undo");
+        pick.checked = true;
+        changed(row);
+        if (key === "e") { wordsField(pick).focus(); }
+      } else if (key === "Enter" && event.target === row && !row.dataset.delivery) {
+        var send = row.querySelector("[data-answer]");
+        if (send && !send.disabled) { event.preventDefault(); send.focus(); }
+      } else if (key === "?" && !row.dataset.delivery) {
+        event.preventDefault();
+        status(row, "1-9 choose · e own words · Enter to the send button · j/k move · z undo");
       }
     }
     content.addEventListener("keydown", onInboxKey);
-    content.addEventListener("focusin", function (event) {
-      var row = event.target.closest("[data-question]");
-      if (!row || event.target === row || row.dataset.delivery || !row.dataset.armedOption) { return; }
-      clearArmed(row);
-      status(row, "");
-    });
     content.addEventListener("click", function (event) {
-      var button = event.target.closest("[data-undo-answer]");
+      var button = event.target.closest("[data-undo-answer], [data-send-now]");
       if (!button) { return; }
       var row = button.closest("[data-question]");
       if (!row) { row = button.closest("[data-dialog-item]"); }
       var hold = row && holds.get(row);
-      if (hold) { event.preventDefault(); hold.cancel(); }
+      if (!hold) { return; }
+      event.preventDefault();
+      if (button.hasAttribute("data-send-now")) { hold.flush(false); } else { hold.cancel(); }
     });
     window.addEventListener("pagehide", function () {
       holds.forEach(function (hold, row) {
@@ -816,7 +1029,7 @@
     // kept; savedFocus is the id that held focus before the update.
     function restore(snapshot, savedFocus) {
       var focusIndex = snapshot ? snapshot.focusIndex : -1;
-      var armedAnswers = snapshot && snapshot.armed, deliveryStates = snapshot && snapshot.deliveries;
+      var keptChoices = snapshot && snapshot.choices, deliveryStates = snapshot && snapshot.deliveries;
       var currentRows = cards();
       var currentAnswerRows = new Map();
       var currentInbox = document.getElementById("inbox");
@@ -828,27 +1041,28 @@
       }
       restoreAwayControls();
       currentRows.forEach(function (row) {
-        if (deliveryKey(row)) { currentAnswerRows.set(deliveryKey(row), row); }
-        if (armedAnswers && armedAnswers.has(row.dataset.question)) {
-          var label = armedAnswers.get(row.dataset.question);
-          if (label === null) { row.dataset.reselectRequired = "true"; }
-          else { restoreOption(row, label); }
-        }
+        var key = deliveryKey(row);
+        if (key) { currentAnswerRows.set(key, row); }
         if (row.dataset.ownerAudit !== undefined) { auditChoices.set(row, {}); }
         fallbacks(row).forEach(function (node) { node.hidden = true; });
         row.querySelector(".answer-controls").hidden = false;
-        row.querySelectorAll("[data-option], [data-acknowledge], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], [data-dialog-option], [data-dialog-text], [data-dialog-deny]").forEach(function (node) { node.hidden = false; });
-        // Option boxes carry the words on every page and render disabled; the
-        // live page enables them, then delivery and staleness may disable again.
-        row.querySelectorAll("[data-option]").forEach(function (node) { node.disabled = false; });
-        if (deliveryStates && deliveryStates.has(deliveryKey(row))) { restoreDelivery(row, deliveryStates.get(deliveryKey(row))); }
+        row.querySelectorAll("[data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], [data-dialog-option], [data-dialog-text], [data-dialog-deny]").forEach(function (node) { node.hidden = false; });
+        var saved = deliveryStates && deliveryStates.get(key);
+        if (hasBar(row)) {
+          // The options render disabled on every page; draw enables them on
+          // the live page, and a delivery state or an old page locks them.
+          if (keptChoices && keptChoices.has(key)) { rechoose(row, keptChoices.get(key)); }
+          if (saved && saved.chosen) { rechoose(row, {touched: true, chosen: saved.chosen, texts: []}); }
+          if (saved) { row.dataset.delivery = saved.state; }
+          if (acknowledged.has(key)) { markAcknowledged(row); }
+          draw(row);
+          return;
+        }
+        if (saved) { restoreDelivery(row, saved); }
         if (!row.dataset.delivery) { stale(row); }
       });
       answerRows = currentAnswerRows;
-      if (nextFocus) {
-        nextFocus.focus();
-        requireReselect(nextFocus, "Focus moved. Pick 1-9 first.");
-      }
+      if (nextFocus) { nextFocus.focus(); }
     }
     restore();
     window.setInterval(function () { cards().forEach(function (row) { if (!row.dataset.delivery) { stale(row); } }); }, 30000);

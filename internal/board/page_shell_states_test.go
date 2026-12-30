@@ -46,16 +46,18 @@ func cssRuleDeclarations(css, selector string) map[string]string {
 	return out
 }
 
-// On an out-of-date board the Inbox option boxes are disabled, and the shared faded look of a
-// disabled button won over the Inbox rule that keeps their words in full
-// ink. An option box carries the question's words, so it never fades.
-func TestDisabledOptionBoxKeepsFullInk(t *testing.T) {
+// On an out-of-date board the Inbox options are disabled, and the shared faded
+// look of a disabled button once took the ink from their words. An option
+// carries the question's words, so it never fades: its row is a label, which
+// the button rule does not reach, and the rule of a disabled row changes its
+// border only.
+func TestDisabledOptionRowKeepsFullInk(t *testing.T) {
 	if got := cssRuleDeclarations(pageCSS, "button:disabled"); got["opacity"] != ".55" {
 		t.Fatalf("the shared disabled button rule changed: %v", got)
 	}
-	got := cssRuleDeclarations(pageCSS, "button.option:disabled")
-	if got["opacity"] != "1" || got["color"] != "var(--ink)" {
-		t.Errorf("a disabled option box fades: button.option:disabled sets %v, want opacity 1 and ink colour", got)
+	got := cssRuleDeclarations(pageCSS, ".option:has(input:disabled:not(:checked))")
+	if len(got) != 1 || got["border-color"] != "var(--line)" {
+		t.Errorf("a disabled option row changes more than its border: %v", got)
 	}
 }
 
