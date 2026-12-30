@@ -133,8 +133,10 @@ type retroDeliveryMergeKey struct {
 }
 
 type retroDeliveryMergeTimes struct {
-	sha      string
-	mergedAt time.Time
+	sha           string
+	mergedAt      time.Time
+	releasedAt    time.Time
+	releaseReason string
 }
 
 type retroDeliveryMergeIndex struct {
@@ -162,6 +164,7 @@ func newRetroDeliveryMergeIndex(s Snapshot, through time.Time) retroDeliveryMerg
 			if times.mergedAt.After(through) {
 				continue
 			}
+			times.releasedAt, times.releaseReason = retroDeliveryReleaseEvidence(item, times.mergedAt, through)
 			sha := evidenceValue(item, "merge_sha")
 			if validModelSHA(sha) == nil {
 				key := retroDeliveryMergeKey{repository: repository, sha: sha}
@@ -182,6 +185,28 @@ func newRetroDeliveryMergeIndex(s Snapshot, through time.Time) retroDeliveryMerg
 		}
 	}
 	return index
+}
+
+func retroDeliveryReleaseEvidence(item Item, mergedAt, through time.Time) (time.Time, string) {
+	raw := evidenceValue(item, "released_at")
+	if raw == "" {
+		if reason := evidenceValue(item, "release_reason"); reason != "" {
+			return time.Time{}, reason
+		}
+		return time.Time{}, "release_unavailable"
+	}
+	releasedAt, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil || releasedAt.IsZero() {
+		return time.Time{}, "release_time_unavailable"
+	}
+	releasedAt = releasedAt.UTC()
+	if !mergedAt.IsZero() && !releasedAt.After(mergedAt) {
+		return time.Time{}, "release_time_invalid"
+	}
+	if !through.IsZero() && releasedAt.After(through) {
+		return time.Time{}, "released_after_window"
+	}
+	return releasedAt, ""
 }
 
 func (i retroDeliveryMergeIndex) lookup(repository, sha string, pr int) retroDeliveryMergeTimes {

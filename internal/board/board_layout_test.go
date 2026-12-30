@@ -69,17 +69,23 @@ func TestBoardPageLayout(t *testing.T) {
 			"--ground: #FAF9F5", "--sidebar: #F3F1EA", "--active: #E6E2D6",
 			"--card: #FFFFFF", "--line: #E5E1D6", "--row-line: #EAE6DB",
 			"--ink: #1F1E1D", "--body: #4A4843", "--muted: #66645E",
-			"--disabled: #9C998F", "--placeholder: #7A7870", "--accent: #C6613F",
-			"--accent-text: #9A4A2A", "--accent-hover: #6E3219",
+			"--disabled: #9C998F", "--placeholder: #6B6962", "--accent: #C6613F",
+			"--field: #908B7F", "--wait-ink: #8A3A1C", "--accent-text: var(--wait-ink)",
+			// A link is ink, not rust; its fine underline turns ink under the pointer.
+			"a, .linkish { color: var(--ink); text-decoration: underline; text-decoration-color: var(--field);",
+			"a:hover, .linkish:not(:disabled):hover { text-decoration-color: currentColor; }",
 			"--ui: Inter, system-ui, sans-serif", "--serif: Newsreader, Georgia, serif",
-			"body { margin: 0; background: var(--ground); color: var(--ink); font: 15px/1.5 Inter, system-ui, sans-serif; }",
+			"body { margin: 0; background: var(--ground); color: var(--ink); font: 15px/1.5 Inter, system-ui, sans-serif; font-variant-numeric: tabular-nums; }",
 			"h1 { margin: 0; font: 500 32px Newsreader, Georgia, serif;",
 			".shell { display: flex; flex-wrap: wrap; min-height: 100vh; }",
 			".sidebar { flex: 1 1 260px; max-width: 260px; display: flex; position: sticky; top: 0; height: 100vh;",
 			".nav-item.current { background: var(--active); font-weight: 600; }",
 			"main { flex: 999 1 560px; min-width: 0; padding: 40px clamp(16px, 4vw, 48px); }",
-			".page { max-width: 900px; margin: 0 auto; }",
-			".page.wide { max-width: 1180px; }",
+			// One frame for every page, so each title starts at the same
+			// place: a reading page keeps a 900px lane at its left edge.
+			".page { max-width: 1180px; margin: 0 auto; }",
+			".page > * { max-width: 900px; }",
+			".page > .view-team { max-width: none; }",
 			".question-title { margin: 6px 0 8px; font: 500 24px/1.25 Newsreader, Georgia, serif; }",
 			".cmd textarea{field-sizing:content;max-height:16rem;overflow:auto;",
 			".btn.primary { border-color: var(--ink); background: var(--ink); color: var(--ground); }",
@@ -90,8 +96,18 @@ func TestBoardPageLayout(t *testing.T) {
 				t.Errorf("shared CSS lacks reference theme rule %q", want)
 			}
 		}
-		if got := boardTestContrast(t, "#9A4A2A", "#FAF9F5"); got < 4.5 {
-			t.Errorf("accent text on ground contrast = %.2f:1, want at least 4.5:1", got)
+		for _, pair := range []struct{ name, text, ground string }{
+			{"rust text on the sidebar", "#8A3A1C", "#F3F1EA"},
+			{"muted text on the sidebar", "#66645E", "#F3F1EA"},
+			{"placeholder text on a field", "#6B6962", "#FFFFFF"},
+		} {
+			if got := boardTestContrast(t, pair.text, pair.ground); got < 4.5 {
+				t.Errorf("%s contrast = %.2f:1, want at least 4.5:1", pair.name, got)
+			}
+		}
+		// A field's border is a control edge: 3:1 on its own fill.
+		if got := boardTestContrast(t, "#908B7F", "#FFFFFF"); got < 3 {
+			t.Errorf("field border contrast = %.2f:1, want at least 3:1", got)
 		}
 	})
 
@@ -104,27 +120,29 @@ func TestBoardPageLayout(t *testing.T) {
 	})
 
 	t.Run("narrow widths fold the reference sidebar", func(t *testing.T) {
-		// At 860px and below the sidebar is a static block on top with a two-column
-		// nav grid (one column at 520px), as in the reference theme. Once the
-		// script runs, its links fold under a Menu button in the brand row, so
-		// the page starts near the top. It is not a slide-in drawer behind a scrim.
+		// At 860px and below the sidebar is a static block on top: one 56px
+		// bar with the project's name, the live state and a Menu button. Once
+		// the script runs, its links and footer fold under that button, so
+		// the page starts below the bar. It is not a slide-in drawer behind a scrim.
 		narrow := cssMediaBlocks(sharedCSS, "(max-width:860px)")
 		for _, want := range []string{
 			".sidebar { flex: 1 1 100%; max-width: 100%; position: static; height: auto; overflow-y: visible; }",
-			".sidebar-nav { min-height: 0; border-right: 0; border-bottom: 1px solid var(--line); }",
-			".nav-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
-			`.enhanced .sidebar-nav:has(.menu-toggle[aria-expanded="false"]) :is(.menu-items, .sidebar-spacer) { display: none; }`,
+			".sidebar-nav { min-height: 0; padding: 0 6px; border-right: 0; border-bottom: 1px solid var(--line); }",
+			".brand { min-height: 56px; padding: 0 10px; }",
+			".bar-live { display: inline-flex;",
+			// A closed menu hides the links and the footer, but never a failed update.
+			`.enhanced .sidebar-nav:has(.menu-toggle[aria-expanded="false"]) :is(.menu-items, .sidebar-footer:not(:has(.live-fail:not([hidden]))), .sidebar-footer > :not(.live-fail)) { display: none; }`,
 		} {
 			if !strings.Contains(narrow, flat(want)) {
 				t.Errorf("860px media rules lack %q", want)
 			}
 		}
 		// Without the script the button stays hidden and the links stay open.
-		if !strings.Contains(sharedCSS, flat(".menu-toggle { display: none; }")) || !strings.Contains(narrow, flat(".enhanced .menu-toggle { display: inline-flex;")) {
+		if !strings.Contains(sharedCSS, flat(".bar-live, .menu-toggle { display: none; }")) || !strings.Contains(narrow, flat(".enhanced .menu-toggle { display: inline-flex;")) {
 			t.Error("the Menu button shows without the script, or not on a narrow screen with it")
 		}
-		if phone := cssMediaBlocks(sharedCSS, "(max-width:520px)"); !strings.Contains(phone, flat(".nav-items, .pros-cons { grid-template-columns: 1fr; }")) {
-			t.Error("520px media rules do not put the nav in one column")
+		if strings.Contains(narrow, flat(".nav-items { grid-template-columns:")) {
+			t.Error("the folded menu is not one column: the teams stand under Teams")
 		}
 		// The drawer must not come back at any width, in the CSS or the page.
 		rules := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(pageCSS, "")
@@ -153,6 +171,10 @@ func TestBoardPageLayout(t *testing.T) {
 		}
 		nav, fold := boardHTMLElement(root, "id", "sidebar"), boardHTMLElement(root, "id", "menu-items")
 		toggle := boardHTMLElement(root, "aria-controls", "menu-items")
+		bar := boardHTMLElement(root, "class", "brand")
+		if word := boardHTMLElement(root, "id", "bar-live"); bar == nil || word == nil || toggle == nil || !boardHTMLWithin(word, bar) || !boardHTMLWithin(toggle, bar) || boardHTMLElement(root, "class", "brand-project") == nil {
+			t.Error("the bar lacks the project's name, the live state or the Menu button")
+		}
 		if nav == nil || fold == nil || toggle == nil || toggle.tag != "button" || toggle.attr("aria-expanded") != "false" || !boardHTMLWithin(toggle, nav) || boardHTMLWithin(toggle, fold) {
 			t.Fatal("the menu lacks a Menu button outside the folded links that names them")
 		}

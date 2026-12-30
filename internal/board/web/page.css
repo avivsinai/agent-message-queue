@@ -3,10 +3,11 @@
   --ground: #FAF9F5; --sidebar: #F3F1EA;
   --active: #E6E2D6; --card: #FFFFFF;
   --line: #E5E1D6; --row-line: #EAE6DB;
+  /* The border of a thing you type in or choose, and the dot of a board that is not live. */
+  --field: #908B7F;
   --ink: #1F1E1D; --body: #4A4843;
   --muted: #66645E; --disabled: #9C998F;
-  --placeholder: #7A7870; --accent: #C6613F;
-  --accent-text: #9A4A2A; --accent-hover: #6E3219;
+  --placeholder: #6B6962; --accent: #C6613F;
   --good: #2E6B45; --danger: #9A2F1C; --danger-line: #E5C2B4;
   --wait: #B4532F; --wait-ink: #8A3A1C; --wire: #CFC9BA;
   /* chip tints (state chips: core and pages) */
@@ -21,31 +22,38 @@
   --divider: var(--line); --control: var(--line);
   --warning: var(--wait-ink); --amber-wash: #FBEAE2; --warning-bg: var(--amber-wash);
   --error: var(--danger);
+  /* Rust text is one colour, --wait-ink. Page rules that still read the old name get it. */
+  --accent-text: var(--wait-ink);
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; background: var(--ground); color: var(--ink); font: 15px/1.5 Inter, system-ui, sans-serif; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 15px/1.5 Inter, system-ui, sans-serif; font-variant-numeric: tabular-nums; }
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .55; }
-a { color: var(--accent-text); }
-a:hover { color: var(--accent-hover); }
+/* A link is ink with a fine grey underline; the underline turns ink under the pointer. */
+a, .linkish { color: var(--ink); text-decoration: underline; text-decoration-color: var(--field); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+a:hover, .linkish:not(:disabled):hover { text-decoration-color: currentColor; }
 input::placeholder, textarea::placeholder { color: var(--placeholder); }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .shell { display: flex; flex-wrap: wrap; min-height: 100vh; }
 .sidebar { flex: 1 1 260px; max-width: 260px; display: flex; position: sticky; top: 0; height: 100vh; overflow-y: auto; align-self: flex-start; }
 .sidebar-nav {
-  width: 100%; min-height: 100vh; padding: 12px 10px; display: flex; flex-direction: column; gap: 2px;
+  width: 100%; min-height: 100vh; padding: 20px 10px 14px; display: flex; flex-direction: column; gap: 2px;
   background: var(--sidebar); border-right: 1px solid var(--line); font-size: 14px;
 }
-.brand { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px 12px; }
-.project-name { font: 600 21px Newsreader, Georgia, serif; overflow-wrap: anywhere; }
-.kit-name, .team-heading { font-size: 12px; color: var(--muted); }
-/* The Menu button folds the links on a narrow screen; see the 860px rules.
-   On a wide screen the links stand in the sidebar as before. */
-.menu-toggle { display: none; }
+/* The head: the board's name small above the project's name. On a narrow
+   screen it is the one bar of the page; see the 860px rules. */
+.brand { display: flex; align-items: center; gap: 12px; padding: 0 10px 14px; }
+.brand-name { flex: 1; min-width: 0; display: grid; }
+.brand-kit { color: var(--muted); font-size: 13px; line-height: 1.3; }
+.brand-project { font: 600 21px/1.25 Newsreader, Georgia, serif; overflow-wrap: anywhere; }
+/* The Live word of the bar and the Menu button that folds the links show
+   only on a narrow screen. On a wide screen the links stand in the sidebar
+   and the footer says the live state. */
+.bar-live, .menu-toggle { display: none; }
 .menu-items { display: contents; }
-.nav-items { display: grid; gap: 2px; }
+.nav-items { display: grid; gap: 2px; margin-bottom: 24px; }
 .nav-item {
   min-height: 36px;
   padding: 6px 10px;
@@ -60,18 +68,33 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 a.nav-item:hover { background: var(--active); }
 .nav-item.current { background: var(--active); font-weight: 600; }
 .nav-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.nav-count { color: var(--accent-text); font-size: 12px; font-weight: 600; }
+.nav-count { flex: none; color: var(--wait-ink); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .nav-icon { width: 16px; height: 16px; display: grid; place-items: center; flex: none; }
-.team-heading { padding: 16px 10px 4px; font-weight: 500; }
-.sidebar-spacer { flex: 1; min-height: 24px; }
-.sidebar-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px; border-top: 1px solid var(--line); }
+/* The open teams stand under Teams in the menu, in line with its word. */
+.team-items { display: grid; gap: 2px; }
+.team-item { min-height: 32px; padding-left: 36px; overflow-wrap: anywhere; }
+.sidebar-footer { display: grid; gap: 4px; margin-top: auto; padding: 12px 10px 0; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 main { flex: 999 1 560px; min-width: 0; padding: 40px clamp(16px, 4vw, 48px); }
-.page { max-width: 900px; margin: 0 auto; }
-.page.wide { max-width: 1180px; }
+/* One frame of 1180px for every page, so each title starts at the same place.
+   A reading page keeps a 900px lane at the left edge of the frame; Teams
+   uses the whole frame. */
+.page { max-width: 1180px; margin: 0 auto; }
+.page > * { max-width: 900px; }
+.page > .view-team { max-width: none; }
 h1 { margin: 0; font: 500 32px Newsreader, Georgia, serif; }
 h2 { overflow-wrap: anywhere; }
 .subline { margin: 4px 0 16px; color: var(--muted); max-width: 72ch; }
 .subline code { font-size: 14px; }
+/* The lead fact: one sentence under the title. Its number phrase is ink. */
+.lead { margin: 8px 0 0; max-width: 66ch; color: var(--body); font-size: 17px; line-height: 1.45; }
+.lead :is(b, strong) { color: var(--ink); font-weight: 600; }
+/* Tabs change what the page shows and stand on one line with a rule under
+   it; chips filter a list. The count beside a tab is quiet. */
+.tabs { display: flex; align-items: flex-end; gap: 24px; margin: 16px 0 0; border-bottom: 1px solid var(--line); }
+.tabs > a { display: inline-flex; align-items: center; min-height: 40px; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--body); text-decoration: none; white-space: nowrap; }
+.tabs > a:hover { color: var(--ink); }
+.tabs > a[aria-current] { border-bottom-color: var(--ink); color: var(--ink); font-weight: 600; }
+.tab-count { margin-left: 6px; color: var(--muted); font-size: 13px; font-weight: 400; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 20px; }
 .chip { min-height: 34px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--ink); font-size: 13px; }
 .chip.on, .chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--ground); }
@@ -79,7 +102,7 @@ h2 { overflow-wrap: anywhere; }
 .card.closed { opacity: .6; }
 .eyebrow, .meta { display: flex; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 13px; }
 .meta { justify-content: space-between; }
-.section-name { color: var(--accent-text); font-weight: 600; }
+.section-name { color: var(--wait-ink); font-weight: 600; }
 .question-title { margin: 6px 0 8px; font: 500 24px/1.25 Newsreader, Georgia, serif; }
 .question-text { margin: 0 0 12px; color: var(--body); overflow-wrap: anywhere; }
 .options { display: grid; gap: 10px; }
@@ -99,7 +122,7 @@ h2 { overflow-wrap: anywhere; }
 .pros-cons-item { display: list-item; }
 .note { color: var(--muted); font-size: 14px; }
 .field { display: grid; gap: 6px; margin-top: 14px; color: var(--body); font-size: 14px; font-weight: 500; }
-textarea, .text-input { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); font-size: 16px; resize: vertical; }
+textarea, .text-input { width: 100%; padding: 9px 11px; border: 1px solid var(--field); border-radius: 10px; background: var(--card); color: var(--ink); font-size: 16px; resize: vertical; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 /* A long label wraps inside the button instead of running past its card. */
 .btn { max-width: 100%; min-height: 36px; padding: 5px 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); white-space: normal; overflow-wrap: anywhere; }
@@ -122,30 +145,34 @@ textarea, .text-input { width: 100%; padding: 9px 11px; border: 1px solid var(--
      does not stretch the rows apart to fill the screen height. */
   .shell { align-content: flex-start; }
   .sidebar { flex: 1 1 100%; max-width: 100%; position: static; height: auto; overflow-y: visible; }
-  .sidebar-nav { min-height: 0; border-right: 0; border-bottom: 1px solid var(--line); }
-  .nav-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .sidebar-spacer { min-height: 8px; }
-  main { padding-top: 28px; }
-  /* Once the script runs, the links fold under a Menu button in the brand
-     row, so the page starts near the top. Without the script the whole menu
-     stays open. The footer stays out of the fold: a failed update shows. */
-  .brand { align-items: baseline; gap: 10px; }
-  .enhanced .menu-toggle { display: inline-flex; align-items: center; gap: 8px; flex: none; margin-left: auto; white-space: nowrap; }
+  .sidebar-nav { min-height: 0; padding: 0 6px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .nav-items { margin-bottom: 8px; }
+  .sidebar-footer { margin: 0 0 12px; padding-top: 10px; }
+  main { padding-top: 20px; }
+  /* One 56px bar: the project's name, the live state in one word, and the
+     Menu button with the Inbox count. Its words start at the page's edge. */
+  .brand { min-height: 56px; padding: 0 10px; }
+  .brand-kit { display: none; }
+  .brand-project { overflow: hidden; overflow-wrap: normal; text-overflow: ellipsis; white-space: nowrap; }
+  .bar-live { display: inline-flex; align-items: center; gap: 8px; flex: none; color: var(--muted); font-size: 13px; white-space: nowrap; }
+  /* Once the script runs, the links and the footer fold under the Menu
+     button, so the page starts below the bar. Without the script the whole
+     menu stays open. A failed update stays out of the fold: its line shows
+     below the bar. */
+  .enhanced .menu-toggle { display: inline-flex; align-items: center; gap: 8px; flex: none; white-space: nowrap; }
   .menu-toggle[aria-expanded="true"] { background: var(--active); }
   .menu-count:empty { display: none; }
-  .enhanced .sidebar-nav:has(.menu-toggle[aria-expanded="false"]) :is(.menu-items, .sidebar-spacer) { display: none; }
+  .enhanced .sidebar-nav:has(.menu-toggle[aria-expanded="false"]) :is(.menu-items, .sidebar-footer:not(:has(.live-fail:not([hidden]))), .sidebar-footer > :not(.live-fail)) { display: none; }
+  .enhanced .sidebar-nav:has(.menu-toggle[aria-expanded="false"]) .sidebar-footer { border-top: 0; padding-top: 0; }
 }
 @media (max-width: 520px) {
   .nav-items, .pros-cons { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .btn, .chip, .option { transition: background-color 140ms ease-out, border-color 140ms ease-out; }
+  .btn, .chip, .option, .nav-item, .tabs > a { transition: background-color 140ms ease-out, border-color 140ms ease-out; }
 }
-.team-items { display: grid; gap: 2px; }
-.team-item { min-height: 32px; overflow-wrap: anywhere; }
-.team-empty { padding: 4px 10px; color: var(--muted); font-size: 13px; }
 /* The owner's message box on the Team page */
-.composer { padding: 14px 16px 10px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); box-shadow: 0 1px 2px rgba(31, 30, 29, .06); }
+.composer { padding: 14px 16px 10px; border: 1px solid var(--field); border-radius: 18px; background: var(--card); box-shadow: 0 1px 2px rgba(31, 30, 29, .06); }
 .composer:focus-within { border-color: var(--ink); }
 .composer-text { padding: 0; border: 0; border-radius: 0; background: transparent; resize: none; }
 .composer-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
@@ -154,31 +181,33 @@ textarea, .text-input { width: 100%; padding: 9px 11px; border: 1px solid var(--
 .composer.inline .composer-row { flex: none; flex-wrap: nowrap; margin: 0; white-space: nowrap; }
 
 /* ---------- AMQ pieces of the shell ---------- */
-/* Skip link, the Health dot, the live status in the sidebar footer. */
-.skip { position: absolute; left: 12px; top: -60px; z-index: 100; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--accent-text); }
+/* Skip link, the live status in the sidebar footer and in the bar. */
+.skip { position: absolute; left: 12px; top: -60px; z-index: 100; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
 .skip:focus { top: 12px; }
-.state-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--wait); }
 .sidebar-footer > p { margin: 0; }
-.live { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
-.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
-.live.is-paused .live-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--accent); }
+.live { display: flex; align-items: baseline; gap: 8px; }
+/* The light: green while the board is live, a ring while the page waits or
+   is out of date, the danger colour when an update failed. The words beside
+   it say the same. */
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); flex: none; }
+.is-paused > .live-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--field); }
 /* A failed update: the same round dot as Live, in the danger colour, on the
    first line of the words. */
 .live-fail { display: flex; align-items: baseline; gap: 8px; font-size: 13px; color: var(--danger); }
-.live-fail .live-dot { background: var(--danger); }
+.live-fail .live-dot, .is-failed > .live-dot { background: var(--danger); }
 .live-fail [role="alert"] { display: block; }
-.live-fail .linkish { color: var(--danger); font-weight: 700; }
+.live-fail .linkish { color: var(--danger); font-weight: 700; text-decoration-color: currentColor; }
 /* A link styled as a button or a chip, the quiet button, a failed copy, an icon in a button. */
 a.btn, a.chip { display: inline-flex; align-items: center; text-decoration: none; }
-.btn.ghost { border-color: transparent; background: transparent; color: var(--accent-text); }
-.btn.ghost:hover { background: var(--active); color: var(--accent-hover); }
+/* A ghost button has no box, so it takes the link's underline to read as an action. */
+.btn.ghost { border-color: transparent; background: transparent; text-decoration: underline; text-decoration-color: var(--field); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.btn.ghost:hover { background: var(--active); text-decoration-color: currentColor; }
 .btn.is-failed, .btn.is-failed:hover { background: var(--card); color: var(--danger); border-color: var(--danger-line); }
 /* Shown only when copying fails: a .cmd field on its own row. */
 .copy-fallback { flex-basis: 100%; width: 100%; }
 .btn[aria-busy="true"] { cursor: wait; }
 .btn svg { width: 16px; height: 16px; vertical-align: -3px; }
-.linkish { border: 0; background: transparent; padding: 0; color: var(--accent-text); text-decoration: underline; text-underline-offset: .18em; cursor: pointer; text-align: left; }
-.linkish:not(:disabled):hover { color: var(--accent-hover); }
+.linkish { border: 0; background: transparent; padding: 0; cursor: pointer; text-align: left; }
 .linkish:disabled { color: var(--muted); cursor: not-allowed; text-decoration: none; }
 /* A heading the script focuses after a click or a page load shows no ring; keyboard focus keeps it. */
 .view h1[data-programmatic-focus]:focus-visible { outline: none; }
@@ -216,7 +245,7 @@ h2.section .aside { font-weight: 400; color: var(--muted); font-size: 13px; marg
 /* A finger needs a 44 px target: on a touch screen or a narrow window the
    menu items and the buttons grow to that height. */
 @media (pointer: coarse), (max-width: 860px) {
-  .btn, .chip, .nav-item { min-height: 44px; }
+  .btn, .chip, .nav-item, .tabs > a { min-height: 44px; }
 }
 @media (pointer: coarse) {
   .cmd textarea { font-size: 16px; }
@@ -228,7 +257,7 @@ h2.section .aside { font-weight: 400; color: var(--muted); font-size: 13px; marg
 .view, .work-list, .item-main { min-width: 0; }
 .view { scroll-margin-top: 1.5rem; margin-bottom: 3rem; }
 .enhanced .view { margin-bottom: 0; }
-input[type="search"] { width: 100%; min-height: 44px; padding: 10px 14px; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 12px; font-size: 16px; line-height: 1.5; }
+input[type="search"] { width: 100%; min-height: 44px; padding: 10px 14px; color: var(--ink); background: var(--card); border: 1px solid var(--field); border-radius: 12px; font-size: 16px; line-height: 1.5; }
 .work-list { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: clip; }
 .strip { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 11.5rem); column-gap: 1.5rem; row-gap: .75rem; padding: 18px 20px; }
 .strip + .strip { border-top: 1px solid var(--row-line); }
@@ -239,7 +268,7 @@ input[type="search"] { width: 100%; min-height: 44px; padding: 10px 14px; color:
 .is-overdue { color: var(--warning); font-weight: 600; }
 .command-unavailable { color: var(--muted); font-size: .875rem; line-height: 1.5; }
 .item-details { grid-column: 1 / -1; min-width: 0; }
-summary { cursor: pointer; color: var(--accent-text); min-height: 2.75rem; padding-block: .625rem; font-size: .9375rem; line-height: 1.5; width: fit-content; list-style: none; }
+summary { cursor: pointer; min-height: 2.75rem; padding-block: .625rem; font-size: .9375rem; line-height: 1.5; width: fit-content; list-style: none; }
 summary:hover { text-decoration: underline; text-underline-offset: .2em; }
 summary::-webkit-details-marker { display: none; }
 /* One drawn chevron for every disclosure toggle: it points right when closed
@@ -288,13 +317,14 @@ dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 
 /* Primary destinations keep a common left edge and a single leading fact. */
 .flag { padding: .125rem .5625rem; border-radius: 999px; color: var(--muted); background: var(--tint); font-family: var(--font-ui); font-size: .75rem; font-weight: 600; white-space: nowrap; }
-.flag-you { color: var(--accent-text); background: var(--warning-bg); }
+.flag-you { color: var(--wait-ink); background: var(--warning-bg); }
 /* Marks are drawn like the stage marks and CI dots: one 1.5px stroke in
    the text colour, filled as the state advances. */
 .mark { display: inline-block; flex: none; width: .625em; height: .625em; margin-right: .4375em; border: 1.5px solid currentColor; border-radius: 50%; vertical-align: .03em; }
 .mark-flag { width: .5em; height: .5em; margin-inline: .0625em .5em; border-radius: .0625rem; background: currentColor; transform: rotate(45deg); vertical-align: .1em; }
 .stage-count { margin-left: auto; color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
 @media (max-width: 600px) {
+  .tabs { gap: 18px; overflow-x: auto; scrollbar-width: none; }
   .row { padding: 14px 16px; }
   /* tables become stacked rows */
   .stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -316,7 +346,7 @@ dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   .shell { display: block; }
   .sidebar, .search, button { display: none !important; }
   main { padding: 0; }
-  .page, .page.wide { max-width: none; }
+  .page, .page > * { max-width: none; }
   .view[hidden] { display: block !important; margin-bottom: 2rem; }
   .strip { break-inside: avoid; }
 }
