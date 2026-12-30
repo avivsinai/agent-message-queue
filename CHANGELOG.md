@@ -8,6 +8,46 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.327.0](https://github.com/avivsinai/agent-message-queue/compare/v0.326.0...v0.327.0) (2026-12-30)
+
+
+### Features
+
+* **board:** add tokenless passkey inbox link ([#3188](https://github.com/avivsinai/agent-message-queue/issues/3188)) ([66cbf88](https://github.com/avivsinai/agent-message-queue/commit/66cbf883bdfc96e9394aaf64171710ce3fe136e3))
+* **door:** add disable_dynamic_registration and isolate OAuth rate limiters ([#3199](https://github.com/avivsinai/agent-message-queue/issues/3199)) ([c75cdc1](https://github.com/avivsinai/agent-message-queue/commit/c75cdc107f3810d399435be3559b49590fd7021a))
+
+
+### Bug Fixes
+
+* **link:** let a relay behind a local proxy serve all its members ([#3202](https://github.com/avivsinai/agent-message-queue/issues/3202)) ([634a55a](https://github.com/avivsinai/agent-message-queue/commit/634a55a07acc23618680c473adc3a03c2831c715))
+
+## [0.326.0](https://github.com/avivsinai/agent-message-queue/compare/v0.325.0...v0.326.0) (2026-12-30)
+
+
+### Bug Fixes
+
+* **board:** publish model quality history ([#3184](https://github.com/avivsinai/agent-message-queue/issues/3184)) ([ad9d465](https://github.com/avivsinai/agent-message-queue/commit/ad9d4659fd41eb94a4fd7ceb32948f373fe4be16))
+
+## [0.325.0](https://github.com/avivsinai/agent-message-queue/compare/v0.324.0...v0.325.0) (2026-12-30)
+
+
+### Features
+
+* **bridge:** pair a laptop through a pinned relay with one invitation ([#3185](https://github.com/avivsinai/agent-message-queue/issues/3185)) ([ba4aa3e](https://github.com/avivsinai/agent-message-queue/commit/ba4aa3ea5a193a99c6fa3c0be65302ac438d1f84))
+
+## [0.324.0](https://github.com/avivsinai/agent-message-queue/compare/v0.323.0...v0.324.0) (2026-12-30)
+
+
+### Features
+
+* **board:** report first containing release ([#3189](https://github.com/avivsinai/agent-message-queue/issues/3189)) ([129c86a](https://github.com/avivsinai/agent-message-queue/commit/129c86a2c64594e21cccc92453512988ad0882e0))
+* **board:** show a green Live light and one menu frame on every page ([#3187](https://github.com/avivsinai/agent-message-queue/issues/3187)) ([38085bb](https://github.com/avivsinai/agent-message-queue/commit/38085bbb25207a53c7a279edee733223b93a2cc4))
+
+
+### Bug Fixes
+
+* **board:** accept wrapped non-ancestor exits ([#3190](https://github.com/avivsinai/agent-message-queue/issues/3190)) ([82d5cc8](https://github.com/avivsinai/agent-message-queue/commit/82d5cc8be5d5ab260f57fbc1e20ca70d9a9889b7))
+
 ## [0.323.0](https://github.com/avivsinai/agent-message-queue/compare/v0.322.0...v0.323.0) (2026-12-30)
 
 

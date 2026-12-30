@@ -392,27 +392,39 @@ func TestHistoryMergePreservesRecordedCostAndRepricesMissingCost(t *testing.T) {
 
 func TestHistoryMergeListPricesIgnoreRecordedCostAcrossCacheModes(t *testing.T) {
 	store := historyTestStore(t)
-	record := mergeRecord("/work/view-price.jsonl", "pi", "session", "claude-sonnet-5-5", 1, time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano(), 1_000_000)
+	at := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano()
+	record := mergeRecord("/work/view-price.jsonl", "pi", "session", "claude-sonnet-5-5", 1, at, 1_000_000)
 	recorded := 0.0
 	record.Rows[0].Cost, record.Rows[0].CostKind = &recorded, 2
-	if err := store.SaveRecord(record); err != nil {
+	// Regression for agent-message-queue-hip3i: compact response selections
+	// cannot price a duplicate winner outside the response filter.
+	duplicate := mergeRecord("/work/view-price-copy.jsonl", "pi", "other-session", "claude-sonnet-5-5", 1, at+1, 1_000_000)
+	duplicate.Rows[0].Cost, duplicate.Rows[0].CostKind = &recorded, 2
+	unique := mergeRecord("/work/view-price-unique.jsonl", "pi", "session", "claude-sonnet-5-5", 3, at+2, 500_000)
+	unique.Rows[0].Cost, unique.Rows[0].CostKind = &recorded, 2
+	files := map[string]usagecache.HistoryFile{}
+	for _, current := range []usagecache.HistoryRecord{record, duplicate, unique} {
+		if err := store.SaveRecord(current); err != nil {
+			t.Fatal(err)
+		}
+		files[current.Path] = current.File
+	}
+	if err := store.SaveIndex(usagecache.HistoryIndex{Revision: 1, Files: files}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SaveIndex(usagecache.HistoryIndex{Revision: 1, Files: map[string]usagecache.HistoryFile{record.Path: record.File}}); err != nil {
-		t.Fatal(err)
-	}
-	merger := NewHistoryMerger(store)
+	merger := NewHistoryMerger(&historyCountingStore{HistoryPersistence: store, stableVersion: true})
 	recordedMerge, err := merger.Merge(shipped)
-	if err != nil || *recordedMerge.Buckets[0].Counts.Cost != 0 || recordedMerge.Buckets[0].CostKind != "provider-billed" {
+	if err != nil || len(recordedMerge.Buckets) != 2 || *recordedMerge.Buckets[0].Counts.Cost != 0 || recordedMerge.Buckets[0].CostKind != "provider-billed" {
 		t.Fatalf("existing merger changed its recorded-cost behavior: %+v, %v", recordedMerge, err)
 	}
 	view, err := merger.MergeListPrices(shipped)
-	if err != nil || view.Stats.CacheHit || len(view.Buckets) != 1 || view.Responses != nil {
+	if err != nil || view.Stats.CacheHit || len(view.Buckets) != 2 || view.Responses != nil {
 		t.Fatalf("list-price merge reused the recorded-cost cache or built responses: %+v, %v", view, err)
 	}
-	bucket := view.Buckets[0]
-	if bucket.Counts.Cost == nil || *bucket.Counts.Cost <= 0 || bucket.CostKind != ListPrice {
-		t.Fatalf("view must use current effective prices, not provider cost: %+v", bucket)
+	for _, bucket := range view.Buckets {
+		if bucket.Session == "" || bucket.Model == "" || bucket.Counts.Cost == nil || *bucket.Counts.Cost <= 0 || bucket.CostKind != ListPrice {
+			t.Fatalf("view must retain the winner and use current effective prices: %+v", bucket)
+		}
 	}
 	if cached, err := merger.MergeListPrices(shipped); err != nil || !cached.Stats.CacheHit {
 		t.Fatalf("same-mode price cache missed: %+v, %v", cached.Stats, err)
@@ -420,6 +432,15 @@ func TestHistoryMergeListPricesIgnoreRecordedCostAcrossCacheModes(t *testing.T) 
 	recordedAgain, err := merger.Merge(shipped)
 	if err != nil || recordedAgain.Stats.CacheHit || *recordedAgain.Buckets[0].Counts.Cost != 0 || recordedAgain.Buckets[0].CostKind != "provider-billed" {
 		t.Fatalf("returning to the recorded-cost merge retained view prices: %+v, %v", recordedAgain, err)
+	}
+	ref := SessionRef{Harness: "pi", ID: "session"}
+	filter := HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{ref: {{}}}}
+	withResponses, err := merger.MergeListPricesWithResponsesLocked(shipped, filter)
+	if err != nil || len(withResponses.Responses) != 1 || len(withResponses.Responses[ref]) != 1 {
+		t.Fatalf("list-price merge with responses = %+v, %v", withResponses, err)
+	}
+	if !reflect.DeepEqual(withResponses.Buckets, view.Buckets) {
+		t.Fatalf("combined merge changed ordinary buckets:\ngot  %+v\nwant %+v", withResponses.Buckets, view.Buckets)
 	}
 }
 

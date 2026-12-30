@@ -177,13 +177,20 @@ func (h boundHost) NewStream(_ context.Context, id peer.ID, names ...protocol.ID
 // answer.
 type stopHost struct {
 	host.Host
-	within time.Duration
+	within  time.Duration
+	members *relayMembers
 }
 
 func (h stopHost) NewStream(ctx context.Context, id peer.ID, names ...protocol.ID) (network.Stream, error) {
 	ctx, cancel := context.WithTimeout(ctx, h.within)
 	defer cancel()
-	s, err := h.Network().NewStream(ctx, id)
+	// A pairing helper shares the issuer's identity but never reserves.
+	// Its invitation stream must not attract circuits to that connection.
+	conn := h.members.reservation(id)
+	if conn == nil {
+		return nil, errors.New("no reserving connection")
+	}
+	s, err := conn.NewStream(ctx)
 	if err != nil {
 		return nil, err
 	}
