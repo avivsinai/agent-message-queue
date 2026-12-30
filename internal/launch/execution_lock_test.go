@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -381,15 +382,6 @@ func TestSameBootRequiresProofForEveryBoundSeat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	original := inspectProcess
-	inspectProcess = func(pid int) processInfo {
-		info := original(pid)
-		if pid == os.Getpid() {
-			info.InspectError = errors.New("start token unavailable")
-		}
-		return info
-	}
-	t.Cleanup(func() { inspectProcess = original })
 	for _, tc := range []struct {
 		name, first, second string
 		eligible            bool
@@ -403,8 +395,34 @@ func TestSameBootRequiresProofForEveryBoundSeat(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newExecutionFixture(t)
+			secondHolder := holder
+			if tc.second == "unverified" {
+				// Review finding: the old row kept a readable start token and was live, not unverified.
+				command := exec.Command("sleep", "30")
+				if err := command.Start(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					_ = command.Process.Kill()
+					_, _ = command.Process.Wait()
+				})
+				secondHolder, err = HolderOf(command.Process.Pid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				previous := inspectProcess
+				inspectProcess = func(pid int) processInfo {
+					info := previous(pid)
+					if pid == secondHolder.PID {
+						info.StartToken = ""
+						info.InspectError = errors.New("start time unavailable")
+					}
+					return info
+				}
+				t.Cleanup(func() { inspectProcess = previous })
+			}
 			writeSameBootTicketState(t, f, "claude", tc.first, holder)
-			writeSameBootTicketState(t, f, "second", tc.second, holder)
+			writeSameBootTicketState(t, f, "second", tc.second, secondHolder)
 			state := inspectLockedTeamWithOptions(t, f, "", RebootInspectOptions{AllowSameBoot: true}, "claude", "second")
 			if tc.eligible {
 				if state.Status != "eligible" || !strings.Contains(state.Remedy, "amq launch resume --all --same-boot") {
@@ -414,6 +432,9 @@ func TestSameBootRequiresProofForEveryBoundSeat(t *testing.T) {
 			}
 			if state.Status != "action_required" || state.Reason != "seat_live_or_unverified" || !strings.Contains(state.Remedy, "on this computer") {
 				t.Fatalf("unproven team = %+v", state)
+			}
+			if tc.second == "unverified" && (!strings.Contains(state.Remedy, "Seat second may still run on this computer") || !strings.Contains(state.Remedy, "start time unavailable")) {
+				t.Fatalf("unverified seat remedy = %q", state.Remedy)
 			}
 		})
 	}
