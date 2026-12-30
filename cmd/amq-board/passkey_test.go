@@ -131,6 +131,14 @@ func passkeyPageRequest(p *passkeyPage, method, path, origin, host string, body 
 	return response
 }
 
+// Review finding: discouraged non-discoverable registration made the new key invisible to an empty allow list.
+func TestPasskeyRegistrationPrefersDiscoverableKeys(t *testing.T) {
+	page := passkeyTestPage(make([]byte, 32)).html()
+	if !strings.Contains(page, `residentKey: "preferred"`) || strings.Contains(page, `residentKey: "discouraged"`) {
+		t.Fatal("registration does not prefer a discoverable passkey")
+	}
+}
+
 // passkeyCeremony runs passkey add against its real page. The browser part
 // creates a key; type gives the terminal line from the code of the page.
 func passkeyCeremony(t *testing.T, file passkey.File, name string, typed func(code string) string) (string, error) {
