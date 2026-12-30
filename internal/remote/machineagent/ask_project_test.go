@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"fiatjaf.com/nostr"
+
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
@@ -313,40 +315,62 @@ func TestAskPostFollowsTheOwnerList(t *testing.T) {
 		}
 	})
 	t.Run("a post kept open for a removed session expires at the prune", func(t *testing.T) {
-		f := standalone(t)
-		base := filepath.Join(canonicalTempDir(t), ".agent-mail")
-		b := liveSessionAt(t, "alpha", filepath.Join(base, "s1"))
-		activeChannel(t, f.s, b, machineChanA)
-		f.groupState(t, machineChanA)
-		h := askQuestionTo(t, b, b.Root, nil)
-		f.s.askTick(time.Now())
-		posts := f.agentMessages(machineChanA)
-		if len(posts) != 1 {
-			t.Fatalf("posts = %d, want one", len(posts))
-		}
-		activeChannel(t, f.s, liveSessionAt(t, "alpha", filepath.Join(base, "s2")), machineChanA)
-		if err := os.RemoveAll(b.Root); err != nil {
-			t.Fatal(err)
-		}
-		f.s.askTick(askStill())
-		if edits := f.agentEdits(machineChanA, posts[0].ID); len(edits) != 0 {
-			t.Fatalf("edits = %+v before the prune, want the post left open", edits)
-		}
-		// An edit that was not sent keeps the record for the next prune.
-		live := f.s.posts
-		f.s.posts = unsentEdits{live}
-		prune := time.Now().Add(thread.DefaultObligationMaxAge + 25*time.Hour)
+		f, h, post := askRemovedSession(t)
+		live, prune := f.s.posts, time.Now().Add(thread.DefaultObligationMaxAge+25*time.Hour)
+		// An edit that is backing off waits.
+		calls := 0
+		f.s.asks.edits = map[string]mirrorBackoff{filepath.Join(f.s.askDir("alpha"), h.ID+".json"): {until: prune.Add(time.Minute)}}
+		f.s.posts = failedEdits{live, buzzop.NotSent, &calls}
 		f.s.askTick(prune)
-		askRecordOpen(t, f, h.ID)
+		if calls != 0 {
+			t.Fatalf("edits sent = %d during the backoff, want none", calls)
+		}
+		// An edit with an unknown result, or not sent, keeps the record. A
+		// relay that stays down logs once.
+		var logs string
+		for i, out := range []buzzop.Outcome{buzzop.Unknown, buzzop.NotSent, buzzop.NotSent} {
+			f.s.posts = failedEdits{live, out, &calls}
+			logs += captureStderr(t, func() { f.s.askTick(prune.Add(time.Duration(i+1) * dialogEditBackoffMax)) })
+			askRecordOpen(t, f, h.ID)
+		}
+		if n := strings.Count(logs, "keeps waiting for its expired edit"); n != 1 {
+			t.Fatalf("log lines = %d, want one:\n%s", n, logs)
+		}
 		f.s.posts = live
-		f.s.askTick(prune.Add(sessionViewReconcile))
-		edits := f.agentEdits(machineChanA, posts[0].ID)
+		f.s.askTick(prune.Add(4 * dialogEditBackoffMax))
+		edits := f.agentEdits(machineChanA, post.ID)
 		if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Expired") {
 			t.Fatalf("edits = %+v, want the post expired at the prune", edits)
 		}
 		if _, found, err := readAskPost(f.s.askDir("alpha"), h.ID); found || err != nil {
 			t.Fatalf("record found %v, err %v; want it pruned", found, err)
 		}
+	})
+	t.Run("the prune edit does not hold the asks lock", func(t *testing.T) {
+		f, h, _ := askRemovedSession(t)
+		hang := hangingEdits{f.s.posts, make(chan struct{}), make(chan struct{})}
+		f.s.posts = hang
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.s.askTick(time.Now().Add(thread.DefaultObligationMaxAge + 25*time.Hour))
+		}()
+		<-hang.entered
+		locked := make(chan struct{})
+		go func() {
+			f.s.asks.mu.Lock()
+			close(locked)
+			f.s.asks.mu.Unlock()
+		}()
+		select {
+		case <-locked:
+		case <-time.After(100 * time.Millisecond):
+			t.Error("a pick waits for the asks lock during the prune edit")
+		}
+		close(hang.release)
+		<-done
+		<-locked
+		askRecordOpen(t, f, h.ID)
 	})
 	t.Run("a missing request closes its post while another file cannot be read", func(t *testing.T) {
 		f, root, h := sessionQuestion(t)
@@ -408,6 +432,39 @@ func TestAskDecisionPickFollowsThePost(t *testing.T) {
 		if len(posts) != 1 {
 			t.Fatalf("posts = %d, want one", len(posts))
 		}
+		startAskOwner(t, f)
+		replyToDecisionPost(t, f, posts[0], "ship", time.Now())
+		if ids := inboxPrompts(t, b.Root); len(ids) != 0 {
+			t.Fatalf("answers = %v, want none", ids)
+		}
+		if acks := f.agentMessages(machineChanA); len(acks) != 2 || !strings.Contains(acks[1].Content, "unreadable") {
+			t.Fatalf("acks = %+v, want the refusal", acks[1:])
+		}
+	})
+	t.Run("a pick is refused while an earlier message in another session cannot be dated", func(t *testing.T) {
+		f := standalone(t)
+		b := liveSessionAt(t, "alpha", filepath.Join(canonicalTempDir(t), ".agent-mail", "s1"))
+		activeChannel(t, f.s, b, machineChanA)
+		f.groupState(t, machineChanA)
+		other := filepath.Join(filepath.Dir(b.Root), "s2")
+		earlier := format.Header{Schema: format.CurrentSchema, From: b.Handle, To: []string{thread.HumanHandle}, Thread: "p2p/agent__user",
+			Kind: format.KindStatus, Subject: "Status", Created: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)}
+		var err error
+		if earlier.ID, err = format.NewMessageID(time.Now().Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		writeAskMsg(t, other, thread.HumanHandle, earlier.ID, earlier)
+		h := askQuestionTo(t, b, b.Root, decisionContext())
+		h.Refs = []string{earlier.ID}
+		writeAskMsg(t, b.Root, thread.HumanHandle, h.ID, h)
+		writeAskSent(t, b.Root, b.Handle, h)
+		f.s.askTick(time.Now())
+		posts := f.agentMessages(machineChanA)
+		if len(posts) != 1 {
+			t.Fatalf("posts = %d, want one", len(posts))
+		}
+		earlier.Created = "not a time"
+		writeAskMsg(t, other, thread.HumanHandle, earlier.ID, earlier)
 		startAskOwner(t, f)
 		replyToDecisionPost(t, f, posts[0], "ship", time.Now())
 		if ids := inboxPrompts(t, b.Root); len(ids) != 0 {
@@ -639,10 +696,55 @@ func askStray(t *testing.T, root string) {
 	}
 }
 
-// unsentEdits are posts whose edits never reach the relay.
-type unsentEdits struct{ posts }
+// askRemovedSession posts a request of a seat in session s1, then moves the
+// seat to s2 under the same name and removes s1. The post stays open until
+// the prune.
+func askRemovedSession(t *testing.T) (*standaloneFixture, format.Header, nostr.Event) {
+	t.Helper()
+	f := standalone(t)
+	base := filepath.Join(canonicalTempDir(t), ".agent-mail")
+	b := liveSessionAt(t, "alpha", filepath.Join(base, "s1"))
+	activeChannel(t, f.s, b, machineChanA)
+	f.groupState(t, machineChanA)
+	h := askQuestionTo(t, b, b.Root, nil)
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("posts = %d, want one", len(posts))
+	}
+	activeChannel(t, f.s, liveSessionAt(t, "alpha", filepath.Join(base, "s2")), machineChanA)
+	if err := os.RemoveAll(b.Root); err != nil {
+		t.Fatal(err)
+	}
+	f.s.askTick(askStill())
+	if edits := f.agentEdits(machineChanA, posts[0].ID); len(edits) != 0 {
+		t.Fatalf("edits = %+v before the prune, want the post left open", edits)
+	}
+	return f, h, posts[0]
+}
 
-func (unsentEdits) Edit(context.Context, buzzop.Key, string, string, string) buzzop.Result {
+// failedEdits are posts whose edits end with out, counted in calls.
+type failedEdits struct {
+	posts
+	out   buzzop.Outcome
+	calls *int
+}
+
+func (p failedEdits) Edit(context.Context, buzzop.Key, string, string, string) buzzop.Result {
+	*p.calls++
+	return buzzop.Result{Outcome: p.out, Reason: "relay down"}
+}
+
+// hangingEdits are posts whose edits wait for release, after they signal
+// entered, and are then not sent.
+type hangingEdits struct {
+	posts
+	entered, release chan struct{}
+}
+
+func (p hangingEdits) Edit(context.Context, buzzop.Key, string, string, string) buzzop.Result {
+	p.entered <- struct{}{}
+	<-p.release
 	return buzzop.Result{Outcome: buzzop.NotSent, Reason: buzzop.ReasonNoConnection}
 }
 

@@ -577,17 +577,25 @@ func (s *Agent) pruneAsks(now time.Time, keep func(name, root, id string) bool) 
 		if !now.After(until) {
 			next = earliest(next, until)
 		} else {
-			s.asks.mu.Lock()
-			defer s.asks.mu.Unlock()
-			// An open post ends as expired before its record goes, so no post
-			// stays open for good. Only a refusal lets the record go without it.
+			// An open post ends as expired, outside asks.mu, before its record
+			// goes. Only a refusal lets the record go without the edit.
 			if !unreadable && filepath.Dir(parent) == root && record.Event != "" {
+				if until := s.asks.edits[path].until; now.Before(until) {
+					next = earliest(next, until)
+					return nil
+				}
 				key := buzzop.Key("ask/" + filepath.Base(parent) + "/" + strings.TrimSuffix(e.Name(), ".json") + "/closed")
-				if out := s.posts.Edit(context.Background(), key, record.Channel, record.Event, record.Text+"\n\n"+askOutcome(nil)).Outcome; out == buzzop.NotSent || out == buzzop.Unknown {
-					next = earliest(next, now.Add(sessionViewReconcile))
+				if r := s.posts.Edit(context.Background(), key, record.Channel, record.Event, record.Text+"\n\n"+askOutcome(nil)); r.Outcome == buzzop.NotSent || r.Outcome == buzzop.Unknown {
+					if s.asks.edits[path].step == 0 {
+						fmt.Fprintf(os.Stderr, "machine agent: ask record %q keeps waiting for its expired edit: %s %s\n", path, r.Outcome, r.Reason)
+					}
+					backOffEdit(&s.asks.edits, path, now)
+					next = earliest(next, s.asks.edits[path].until)
 					return nil
 				}
 			}
+			s.asks.mu.Lock()
+			defer s.asks.mu.Unlock()
 			if err := s.writeAskOrphanTombstone(path, record.Event, now); err != nil {
 				next = earliest(next, now.Add(sessionViewReconcile))
 			} else if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -1048,7 +1056,7 @@ func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, boo
 	ownRoot := roots[askRootOf(roots, record.Root)].Root
 	if len(result.Ambiguous) != 0 || slices.ContainsFunc(result.Skipped, func(sk thread.Skipped) bool {
 		return sk.Path == ownRoot || strings.HasPrefix(sk.Path, ownRoot+string(filepath.Separator))
-	}) {
+	}) || slices.ContainsFunc(result.Unresolved, func(un thread.Unresolved) bool { return un.ID == id && un.Reason == "skipped" }) {
 		return nil, false, errors.New("question obligation is ambiguous")
 	}
 	var found *thread.Obligation
