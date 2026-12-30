@@ -29,14 +29,26 @@ type wakeOwnerMarkRecord struct {
 // seat asked the owner. seen holds the settled versions of the seat's mail
 // folders from before the last good look: a look with no change reads
 // nothing. marked is the record as this process knows it. Each kind of
-// record error, and each skipped message file, is returned once per process;
-// later ones are quiet.
+// record error, and each skipped message file, is returned once per process.
+// A read or mark error is returned once until the next good look.
 type wakeOwnerMarks struct {
 	seen         *[3]fsq.FileVersion
 	marked       map[string]bool
 	skipped      map[string]bool
 	readFailed   bool
+	scanFailed   bool
+	emitFailed   bool
 	recordFailed bool
+}
+
+// logOnce returns err and sets *failed, or returns nil when *failed is
+// already set, so a fault that lasts gives one log line.
+func logOnce(failed *bool, err error) error {
+	if *failed {
+		return nil
+	}
+	*failed = true
+	return err
 }
 
 // wakeOwnerAsked reads the headers in me's own mailbox from the last 14 days.
@@ -86,11 +98,7 @@ func (m *wakeOwnerMarks) look(cfg *wakeConfig, agentDir *wakeAgentDir, now time.
 		marked, err := readWakeOwnerMarks(agentDir)
 		if err != nil {
 			// Nothing marks until the record is read, so no mark repeats.
-			if m.readFailed {
-				return nil
-			}
-			m.readFailed = true
-			return err
+			return logOnce(&m.readFailed, err)
 		}
 		m.marked = marked
 	}
@@ -99,7 +107,7 @@ func (m *wakeOwnerMarks) look(cfg *wakeConfig, agentDir *wakeAgentDir, now time.
 	// grows ~10x.
 	held, open, skipped, err := wakeOwnerAsked(cfg.root, cfg.session, cfg.me, now)
 	if err != nil {
-		return err
+		return logOnce(&m.scanFailed, err)
 	}
 	// The requests that were read still mark. A skipped file keeps the old
 	// folder versions, so the next tick reads it again.
@@ -119,9 +127,10 @@ func (m *wakeOwnerMarks) look(cfg *wakeConfig, agentDir *wakeAgentDir, now time.
 	if len(fresh) > 0 {
 		title, body := wakeHumanOwnerWaitNotice(cfg.humanAddress, len(fresh))
 		if err := emitWakeAttention(cfg, wakePayload{text: title + ": " + body, provenance: wakePayloadSystemFixed, humanTitle: title, humanBody: body}); err != nil {
-			return err
+			return logOnce(&m.emitFailed, err)
 		}
 	}
+	m.scanFailed, m.emitFailed = false, false
 	if stable {
 		m.seen = &versions
 	}
@@ -136,10 +145,9 @@ func (m *wakeOwnerMarks) look(cfg *wakeConfig, agentDir *wakeAgentDir, now time.
 	for _, id := range fresh {
 		m.marked[id] = true
 	}
-	if err := writeWakeOwnerMarks(agentDir, m.marked); err != nil && !m.recordFailed {
+	if err := writeWakeOwnerMarks(agentDir, m.marked); err != nil {
 		// The ids stay marked in this process, so no second mark follows.
-		m.recordFailed = true
-		return err
+		return logOnce(&m.recordFailed, err)
 	}
 	return nil
 }

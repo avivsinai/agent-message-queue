@@ -8,6 +8,7 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -79,6 +80,17 @@ func (s *ownerMarkSeat) requireMark(count string) {
 	}
 }
 
+// requireLoggedOnce runs 3 looks that must not mark, and wants an error at
+// the first look only.
+func (s *ownerMarkSeat) requireLoggedOnce(when string) {
+	s.t.Helper()
+	for tick := range 3 {
+		if writes, err := s.look(); (err == nil) != (tick > 0) || len(writes) != 0 {
+			s.t.Fatalf("look %d %s = %q, %v; want no mark and an error at the first look only", tick+1, when, writes, err)
+		}
+	}
+}
+
 func (s *ownerMarkSeat) requireNoMark(when string) {
 	s.t.Helper()
 	if writes, err := s.look(); err != nil || len(writes) != 0 {
@@ -135,17 +147,22 @@ func TestWakeOwnerMarkReplacedRequestMarksAgain(t *testing.T) {
 	seat.requireMark("1 request waits on you.")
 }
 
-// A mark that the terminal did not take records nothing, and the next tick
-// marks with no new mail.
+// A mark that the terminal did not take records nothing and is logged once.
+// The next tick marks with no new mail. After that good look, a new failure
+// is logged again.
 func TestWakeOwnerMarkEmitErrorRecordsNothing(t *testing.T) {
 	seat := newOwnerMarkSeat(t)
 	seat.askOwner("task/q1")
 	seat.fail = errors.New("terminal gone")
-	if writes, err := seat.look(); err == nil || len(writes) != 0 || len(seat.record()) != 0 {
-		t.Fatalf("look = %q, %v, record %v; want an error and no record", writes, err, seat.record())
+	seat.requireLoggedOnce("with a failing terminal")
+	if got := seat.record(); len(got) != 0 {
+		t.Fatalf("record = %v, want none", got)
 	}
 	seat.fail = nil
 	seat.requireMark("1 request waits on you.")
+	seat.askOwner("task/q2")
+	seat.fail = errors.New("terminal gone")
+	seat.requireLoggedOnce("with a failing terminal after a good look")
 }
 
 // A read error keeps the old folder versions, so the next tick reads again
@@ -166,6 +183,14 @@ func TestWakeOwnerMarkReadErrorRetries(t *testing.T) {
 	seat.requireMark("1 request waits on you.")
 	seat.chmod(other["id"].(string), 0)
 	seat.requireNoMark("with no folder change")
+	// A folder that cannot be listed fails the read: it is logged once, and
+	// each tick reads again.
+	sent := fsq.AgentOutboxSent(seat.root, seat.me)
+	if err := os.Chmod(sent, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sent, 0o700) })
+	seat.requireLoggedOnce("with an outbox/sent that cannot be listed")
 }
 
 // A marked request whose file cannot be read for one look is not gone: its
@@ -211,15 +236,21 @@ func TestWakeOwnerMarkNeedsItsRecord(t *testing.T) {
 	seat.askOwner("task/q2")
 	seat.requireMark("1 request waits on you.")
 	seat.marks = &wakeOwnerMarks{}
-	for tick := range 3 {
-		if writes, err := seat.look(); (err == nil) != (tick > 0) || len(writes) != 0 {
-			t.Fatalf("restart with an unreadable record, look %d = %q, %v; want no mark and an error at the first look only", tick+1, writes, err)
-		}
-	}
+	seat.requireLoggedOnce("after a restart with an unreadable record")
 	if err := os.Remove(record); err != nil {
 		t.Fatal(err)
 	}
 	seat.requireMark("2 requests wait on you.")
+	// A record over the size limit, as 1,700 open requests make, is refused
+	// before the install, so the last good record stays for a restart.
+	want := seat.record()
+	big := coopIDSet(want)
+	for i := range 1700 {
+		big[fmt.Sprintf("2026-12-30T08-00-00.000Z_pid12345_%016x", i)] = true
+	}
+	if err := writeWakeOwnerMarks(seat.dir, big); err == nil || !slices.Equal(seat.record(), want) {
+		t.Fatalf("record over the limit: %v, record has %d ids; want an error and the last good record %v", err, len(seat.record()), want)
+	}
 }
 
 // A request that the owner answered before the first look never marks. A
