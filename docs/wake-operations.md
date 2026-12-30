@@ -164,6 +164,30 @@ urgent` when only some are urgent), whether or not the harness is
 interrupted. Operator input (`--inject-cmd`, `--interrupt-notice`) changes
 only the harness input, not the person's notice.
 
+The same title and one notice also mark a tab whose seat waits on the owner:
+`AMQ: <address>` with "1 request waits on you." or "N requests wait on you.".
+They go through the same attention output, so a wake that writes to a log
+writes the line there. Wake finds the open requests that the seat asked `user`
+by the rule of `amq owner list`, from the headers in the seat's own
+`inbox/new`, `inbox/cur` and `outbox/sent` only, in files named in the last 14
+days. It looks at wake start and at each 30-second maintenance tick, after
+that tick's doorbell work, and reads the headers only when one of those
+folders changed. It reads the folder state before the headers, so a file that
+arrives during the read is seen at the next tick. A message file that cannot
+be read is skipped, as `amq owner list` skips it: the requests that were read
+still mark, the file is logged once, and the next tick reads again. After a
+folder that cannot be listed or a failed mark, it keeps the old folder state
+and tries again at each tick. It logs that error once, and again only after a
+good look. Each request marks once: `.wake-owner-marks.json` in the seat
+folder keeps a marked id while the request is in the seat's mail of the last
+14 days, also after the owner answers, and across a wake restart. A look that
+skipped a file drops no id. If the record cannot be read at wake start, the
+wake logs it once, marks nothing, and reads it again at each tick. If it
+cannot be written, the wake logs it once and marks those requests no more
+while it runs. A record over 64 KiB is not written, so the last good record
+stays. Wake never clears the title: the harness's next title write replaces
+it. A request to `buzz` or `amq-remote` does not mark, as in `amq owner list`.
+
 ## Doorbell retry after parking
 
 Fifteen minutes after a cohort parks, its first parked offer becomes one full
@@ -334,6 +358,7 @@ a dialog that an opted-in writer reports in the `.wake.dialog` marker:
 | Codex | `amq wake install-dialog-hook --harness codex`, then trust and enable **AMQ approval guard** in Codex `/hooks` |
 | Cursor | `amq wake install-dialog-hook --harness cursor` |
 | agy | `AGY_CLI_OSC7501=on` in the environment of `amq coop exec agy` |
+| Grok | Grok's own terminal status under `amq coop exec grok` ([below](#dialog-guard-grok-prompts)) |
 | pi | the AMQ pi extension, installed in pi |
 
 `amq coop exec` prints one line on stderr before it starts the harness:
@@ -347,8 +372,8 @@ than 10 minutes, dated in the future, unreadable, or behind an agent
 directory that is no longer canonical) holds input only while the AMQ dialog hook of the harness that
 wrote it is installed: Claude Code, Codex (trusted) or Cursor. A Claude
 Code hook marker names no harness; a marker that cannot be read falls back
-to the wake's `--harness`. No dialog hook is installed for agy or
-pi, so an agy or pi marker holds only while it proves an open prompt
+to the wake's `--harness`. No dialog hook is installed for agy, Grok or
+pi, so an agy, Grok or pi marker holds only while it proves an open prompt
 or turn. Otherwise the wake reads the marker as closed and rings, so no
 non-Startup hold outlasts 10 minutes without an installed hook. A plain agy launch, which
 runs no relay, removes an agy marker an earlier relay left. An open marker
@@ -1143,7 +1168,9 @@ and gets the plain doorbell.
   and ignores the Enter-only reminders, so without the turn hold the
   attempt budget ends while agy is busy and nothing rings when it is
   idle. agy reports `working` once when a turn starts and again after a
-  prompt is answered.
+  prompt is answered. Each `working` report writes the marker again, and a
+  repeated `blocked` report of the same prompt changes only its file time,
+  so its age is the time since agy last reported.
 - **Close.** `done` and `idle` close it, and so does agy's exit. Esc reports
   `idle`. The marker records the relay process (`amq coop exec`) as its
   host, so the wake removes a marker that a killed relay left once that
@@ -1152,11 +1179,66 @@ and gets the plain doorbell.
   quiet: it shows no desktop notice and no terminal attention, and the
   `.wake.log` hold line says the harness is busy. A permission or sign-in
   prompt shows the held notice at once.
-- **Not covered.** After 10 minutes the marker proves nothing and reads as
+- **Not covered.** A marker agy has not renewed for 10 minutes reads as
   closed, so the doorbell rings during a longer turn (agy queues it) or at a
   prompt still open after 10 minutes. Another `blocked` kind changes
-  nothing and is logged once. A plain launch removes a marker that a relay
+  nothing and is logged once. A record with an `id`, a child's, changes
+  nothing. A plain launch removes a marker that a relay
   killed during a turn left.
+
+## Dialog guard (Grok prompts)
+
+AMQ has no Grok dialog hook. Grok reports its prompts in the same terminal
+status (OSC 7501), but only after its terminal answers Grok's status query
+(`OSC 7501 ; ?`). tmux and most terminals do not answer it. So when stdin is a
+terminal, and stdout and stderr are terminals too, `amq coop exec grok` runs
+Grok on a pseudo-terminal and acts as Grok's terminal for this query: it
+answers with the states and kinds it reads, using the query's own
+terminator, and does not pass the query on, so the outer terminal cannot
+answer a second time. The answers go out on
+their own, so a Grok that does not read its input cannot stop its own
+output: one answer waits, and further ones are dropped. The first answer,
+and the first drop or failure, are logged in `.wake.log`. A Grok whose
+output goes to a file or a pipe starts directly, as before, and keeps the
+plain doorbell. The relay passes the rest of Grok's output through
+unchanged and keeps the marker in step with the status. A Grok that sends no
+status changes nothing: no marker is written and the doorbell stays plain.
+The startup line still says `dialog guard: plain`, because it cannot know
+whether Grok will report.
+
+- **Open.** `blocked` with kind `permission`, `question` or `auth` (sign-in)
+  opens the marker. Grok's `working` does not: a Grok turn keeps the plain
+  doorbell, as it has without the status. A record with an `id` is a
+  child's, such as a subagent's. Its prompt shows in the same terminal, so
+  its `blocked` holds too, also while Grok's own record says `working`.
+  A repeated `blocked` report of a prompt already held changes only the
+  marker's file time, so its age is the time since Grok last reported the
+  prompt, and the wake does not read a new prompt.
+- **Close.** Each record closes on its own: `working` (the prompt was
+  answered), `done`, `idle` or `error` for that record, or a `clear` of it
+  or of its parent. Grok's own `idle`, `done`, `error` or `clear` (no
+  `id`) closes all records: its turn ended, also for a subagent whose record
+  Grok never closed. So does Grok's exit. The marker stays while any record holds. The
+  marker records the relay process (`amq coop exec`) as its host, so the
+  wake removes a marker that a killed relay left once that process is gone.
+  The doorbell rings within 2 seconds of the last close.
+- **Not covered.** Another `blocked` kind changes nothing and is logged
+  once. A marker Grok has not renewed for 10 minutes reads as closed, also
+  while the prompt is still open: the doorbell can then answer it. A
+  status or query inside a DCS, SOS, PM or APC string, such as tmux's
+  passthrough wrapper, is the outer terminal's and is not read; CAN or SUB
+  ends such a string, as in a terminal, even inside tmux's wrapper, where
+  tmux may keep it as data. CAN or SUB inside a status or a query cancels
+  it, as in a terminal: it passes through unread, and the text after it
+  shows. A string that never ends hides
+  later statuses until an `ESC \`. A Grok that wraps its query for tmux
+  gets no answer, so its seat keeps the plain doorbell. Only the plain query
+  (`OSC 7501 ; ?`) is answered, not a form with parameters. While one
+  prompt closes and another stays open, the held notice can name the kind
+  of the closed one. A subagent prompt still open after Grok's own turn
+  ended would get the doorbell. Output Grok
+  shows as it is, such as a file's raw bytes, can carry a false status. A
+  managed launch and `amq coop exec --no-wake` run no relay.
 
 ## pi bridge doorbell
 

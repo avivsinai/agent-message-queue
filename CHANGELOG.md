@@ -8,6 +8,34 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.319.0](https://github.com/avivsinai/agent-message-queue/compare/v0.318.0...v0.319.0) (2026-12-30)
+
+
+### Features
+
+* **wake:** mark the tab of a seat that waits on the owner ([#3159](https://github.com/avivsinai/agent-message-queue/issues/3159)) ([0bed00f](https://github.com/avivsinai/agent-message-queue/commit/0bed00f30bbd4a6afd07dd32fd71b3c8fb304cac))
+
+## [0.318.0](https://github.com/avivsinai/agent-message-queue/compare/v0.317.0...v0.318.0) (2026-12-29)
+
+
+### Features
+
+* **coop:** hold the doorbell while Grok reports an open prompt ([#3103](https://github.com/avivsinai/agent-message-queue/issues/3103)) ([f5dc0f1](https://github.com/avivsinai/agent-message-queue/commit/f5dc0f1db91b204ef7d5adda8d20408b43e4523f))
+
+## [0.317.0](https://github.com/avivsinai/agent-message-queue/compare/v0.316.0...v0.317.0) (2026-12-29)
+
+
+### Features
+
+* **dispatch:** an epic or a blocked task does not stop the next task ([#3155](https://github.com/avivsinai/agent-message-queue/issues/3155)) ([a03a6b7](https://github.com/avivsinai/agent-message-queue/commit/a03a6b76daa256261dd3843a8067fc86c1a78a74))
+
+## [0.316.0](https://github.com/avivsinai/agent-message-queue/compare/v0.315.0...v0.316.0) (2026-12-29)
+
+
+### Features
+
+* **cli:** amq owner answer answers a question that waits on the owner ([#3152](https://github.com/avivsinai/agent-message-queue/issues/3152)) ([2184ba7](https://github.com/avivsinai/agent-message-queue/commit/2184ba70dc4b48dea7bad0f21adaa4caf1acb2f0))
+
 ## [0.315.0](https://github.com/avivsinai/agent-message-queue/compare/v0.314.0...v0.315.0) (2026-12-29)
 
 

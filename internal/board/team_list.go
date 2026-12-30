@@ -88,6 +88,9 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 			} else {
 				row.Doing = "No task"
 			}
+			if len(station.NotCounted) > 0 {
+				row.Doing += " · Not counted: " + clean(strings.Join(station.NotCounted, ", "))
+			}
 			if !station.LastActivity.IsZero() {
 				row.LastActivity = age(m.GeneratedAt.Sub(station.LastActivity)) + " ago"
 				row.LastAt = station.LastActivity.UTC().Format(time.RFC3339)

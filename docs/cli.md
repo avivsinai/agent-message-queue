@@ -2508,8 +2508,9 @@ Usage:
   amq dispatch next [--me <seat>] [--json]
 
 Claim a ready, unassigned Beads item labeled fleet. The project .amqrc must name dispatch.lead.
-Items are ordered by priority, then oldest. Exit 3 means no claimable item.
-Open todos and review requests in the default thread open window block a new claim.
+Items are ordered by priority, then oldest. Exit 3 means no claimable item. Epics are not offered.
+An assigned Beads item in progress blocks a claim unless it is an epic or has an open blocker.
+Other open todos and review requests in the default thread open window block a new claim.
 
 Options:
   -json
@@ -3120,11 +3121,17 @@ $ amq coop exec --help
 Usage:
   amq coop exec [options] <command> [-- <command-flags>]
 
-Set up co-op mode and exec into the agent (replaces this process).
+Set up co-op mode and exec into the agent (usually replaces this process).
 
 Sets AM_ROOT to the selected base or session root, and AM_ME,
 starts amq wake in background, then
 replaces itself with the given command via exec.
+When stdin is a terminal and this launch owns the agent's wake (not
+with --no-wake or a managed launch), Grok, and agy with
+AGY_CLI_OSC7501=on, run behind a terminal relay instead: coop exec
+stays as their terminal and reads their prompt status, so the
+doorbell waits while a prompt is open. Grok needs stdout and stderr
+to be terminals too; otherwise it starts directly.
 
 If neither --session nor --root is given, defaults to the declared
 default_session from .amq/launch.json, or collab when none is declared.

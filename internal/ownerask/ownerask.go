@@ -158,28 +158,40 @@ func Open(roots []thread.ScanRoot, cutoff time.Time, cache *Cache) Result {
 	if cache != nil {
 		cache.headers = kept
 	}
-	// The list counts a missing earlier message as settled, as the board
-	// counts what it pruned: a request whose earlier message is gone still
-	// waits unless a later message closed it. A follow-up whose first request
-	// is gone is listed until a message closes the follow-up itself. The
-	// unresolved messages come from a reduction without this rule, so the
-	// coverage still names each gap.
+	// The unresolved messages come from a reduction without the settled
+	// rule of Requests, so the coverage still names each gap.
 	red := thread.ReduceObligations(nil, entries, cutoff, nil)
-	settled := thread.ReduceObligations(nil, entries, cutoff, func(id string) bool { _, ok := at[id]; return !ok })
+	owner, ambiguous := Requests(entries, cutoff)
 	// Only a message to or from the owner can open or close an owner request.
 	apart := func(id, from string) bool {
 		return from != thread.HumanHandle && !slices.Contains(entries[at[id]].To, thread.HumanHandle)
 	}
-	owner := slices.DeleteFunc(settled.Obligations, func(ob *thread.Obligation) bool { return ob.Owner.Handle != thread.HumanHandle })
 	return Result{
 		Owner:      owner,
 		Owed:       slices.DeleteFunc(slices.Clone(owner), func(ob *thread.Obligation) bool { return ob.Closed }),
 		Skipped:    append(skipped, red.Skipped...),
 		Unresolved: slices.DeleteFunc(red.Unresolved, func(u thread.Unresolved) bool { return apart(u.ID, u.From) }),
-		Ambiguous:  slices.DeleteFunc(settled.Ambiguous, func(a thread.Ambiguous) bool { return apart(a.ID, a.From) }),
+		Ambiguous:  slices.DeleteFunc(ambiguous, func(a thread.Ambiguous) bool { return apart(a.ID, a.From) }),
 		Read:       read,
 		Opened:     opened,
 	}
+}
+
+// Requests returns the obligations of the owner handle in entries, open and
+// closed, and the ambiguous messages of the same reduction. It counts a
+// missing earlier message as settled, as the board counts what it pruned: a
+// request whose earlier message is gone still waits unless a later message
+// closed it. A follow-up whose first request is gone is listed until a
+// message closes the follow-up itself.
+func Requests(entries []thread.Entry, cutoff time.Time) ([]*thread.Obligation, []thread.Ambiguous) {
+	held := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		held[entry.ID] = true
+	}
+	red := thread.ReduceObligations(nil, entries, cutoff, func(id string) bool { return !held[id] })
+	return slices.DeleteFunc(red.Obligations, func(ob *thread.Obligation) bool {
+		return ob.Owner.Handle != thread.HumanHandle
+	}), red.Ambiguous
 }
 
 // Result is what Open found. Owner holds every obligation of the owner

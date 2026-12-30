@@ -994,6 +994,12 @@ other mailboxes fold into one dormant count per session. Presence notes
 older than the freshness window are hidden; `note_at` tracks text
 changes, not liveness.
 
+Epics and tasks with open blockers do not prevent a seat from taking a
+ready task. The Floor and the Teams list show each excluded Beads ID and
+the reason. Floor JSON includes `not_counted` on the station when this list
+has entries. Without a confirmed open blocker, an ordinary task in progress
+still counts.
+
 Seats whose mailbox sits directly under the base root (no session) form
 one group labelled "base root" and follow the same Floor rules as named
 sessions. In a project that also has named sessions, base-root mailboxes

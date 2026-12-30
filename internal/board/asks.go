@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -118,6 +119,7 @@ func (cfg Config) obligationCutoff(now time.Time) time.Time {
 type openWorkAsk struct {
 	root          string
 	inspect       string
+	taskRef       string
 	progress      *RequestProgress
 	progressKey   string
 	progressKnown bool
@@ -134,6 +136,14 @@ type openWorkAsk struct {
 	// These are per-notice facts, not public projection evidence.
 	BeadID    string
 	BeadTitle string
+}
+
+func taskRefFromContext(context map[string]any) string {
+	item, present, err := format.ParseTaskRef(context)
+	if err != nil || !present {
+		return ""
+	}
+	return item
 }
 
 // projectAsks records whether any recipient still owes on each opener,
@@ -209,6 +219,7 @@ func (s Snapshot) projectAsksAndDoorsAt(cfg Config, now, cutoff time.Time) (map[
 			}
 			openWork = append(openWork, openWorkAsk{
 				root:      root,
+				taskRef:   taskRefFromContext(m.Context),
 				Key:       key,
 				Kind:      m.Kind,
 				Subject:   m.Subject,
