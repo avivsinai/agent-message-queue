@@ -165,6 +165,20 @@ func TestOpenLinkChallengeAndAnswer(t *testing.T) {
 	if replay := f.answer(t, issued); replay.Code == http.StatusOK || strings.Contains(replay.Body.String(), "read-token") || f.keyReads.Load() != 1 {
 		t.Fatalf("replay HTTP %d body=%q key reads=%d", replay.Code, replay.Body.String(), f.keyReads.Load())
 	}
+	badIssued := f.issue(t)
+	badBody := f.answerBody(t, badIssued)
+	var fields map[string]string
+	if err := json.Unmarshal(badBody, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["signature"] = base64.RawURLEncoding.EncodeToString(make([]byte, 64))
+	badBody, _ = json.Marshal(fields)
+	if bad := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, badBody); bad.Code == http.StatusOK || strings.Contains(bad.Body.String(), "read-token") {
+		t.Fatalf("bad signature HTTP %d body=%q", bad.Code, bad.Body.String())
+	}
+	if retry := f.answer(t, badIssued); retry.Code != http.StatusOK {
+		t.Fatalf("valid retry after bad signature HTTP %d body=%q", retry.Code, retry.Body.String())
+	}
 }
 
 func TestOpenLinkRequestChecksPrecedeKeyReads(t *testing.T) {
