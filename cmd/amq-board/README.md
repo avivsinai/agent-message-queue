@@ -2152,10 +2152,10 @@ root; `started_at` is unambiguous Beads `started_at` evidence.
 `first_review_at`, `last_review_at`, and `review_rounds` join direct review
 responses to their exact request IDs in that root. A response without a typed
 verdict can establish these times, but never a verdict or approval.
-`merged_at` comes from the delivered record or an exact forge merge join;
-`released_at` comes from a recorded release after that merge and within the
-caller's clock. Missing or conflicting evidence stays null; delivery time is
-not a substitute.
+`merged_at` comes from the delivered record or an exact forge merge join.
+Missing or conflicting evidence stays null; delivery time is not a substitute.
+The repository's latest release is not evidence that it contains a change, so
+this report does not infer a release time for a row.
 
 `model`, `model_status`, and `model_reason` describe the delivering seat.
 Confirmed and declared-unconfirmed attribution use the Models history rules.

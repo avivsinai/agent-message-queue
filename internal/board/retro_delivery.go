@@ -52,7 +52,6 @@ type RetroDeliveryRow struct {
 	FirstReviewAt   *time.Time           `json:"first_review_at"`
 	LastReviewAt    *time.Time           `json:"last_review_at"`
 	MergedAt        *time.Time           `json:"merged_at"`
-	ReleasedAt      *time.Time           `json:"released_at"`
 	DeliveredAt     time.Time            `json:"delivered_at"`
 	Model           string               `json:"model,omitempty"`
 	ModelStatus     string               `json:"model_status"`
@@ -383,7 +382,6 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			if row.MergedAt == nil {
 				row.MergedAt = retroTimePointer(merge.mergedAt, time.Time{})
 			}
-			row.ReleasedAt = retroTimePointer(merge.releasedAt, time.Time{})
 		}
 		if event.sha == "" {
 			row.Reasons = append(row.Reasons, "sha_unavailable")

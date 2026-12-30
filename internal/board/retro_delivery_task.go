@@ -127,9 +127,8 @@ type retroDeliveryMergeKey struct {
 }
 
 type retroDeliveryMergeTimes struct {
-	sha        string
-	mergedAt   time.Time
-	releasedAt time.Time
+	sha      string
+	mergedAt time.Time
 }
 
 type retroDeliveryMergeIndex struct {
@@ -156,12 +155,6 @@ func newRetroDeliveryMergeIndex(s Snapshot, through time.Time) retroDeliveryMerg
 			times := retroDeliveryMergeTimes{mergedAt: item.Reason.Since.UTC(), sha: evidenceValue(item, "merge_sha")}
 			if times.mergedAt.After(through) {
 				continue
-			}
-			if evidenceValue(item, "default_base_merge") == "true" {
-				times.releasedAt = retroDeliveryReleaseTime(evidenceValue(item, "latest_release"), times.mergedAt)
-				if times.releasedAt.After(through) {
-					times.releasedAt = time.Time{}
-				}
 			}
 			sha := evidenceValue(item, "merge_sha")
 			if validModelSHA(sha) == nil {
@@ -212,18 +205,6 @@ func retroDeliveryForgeRef(id string) (string, int, bool) {
 	}
 	repository, ok := canonicalRetroRepository(strings.TrimPrefix(base, "github.com/"))
 	return repository, number, ok
-}
-
-func retroDeliveryReleaseTime(value string, mergedAt time.Time) time.Time {
-	_, raw, ok := strings.Cut(value, "@")
-	if !ok {
-		return time.Time{}
-	}
-	at, err := time.Parse(time.RFC3339Nano, raw)
-	if err != nil || at.Before(mergedAt) {
-		return time.Time{}
-	}
-	return at.UTC()
 }
 
 type retroDeliveryReviewKey struct {

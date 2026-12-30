@@ -2,6 +2,7 @@ package board
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -68,8 +69,8 @@ func TestRetroDeliveryRetainsDottedBeadsChildAndOmitsMalformedEvent(t *testing.T
 	if row.ReviewRounds == nil || *row.ReviewRounds != 2 || row.Model != "kimi-k3.1-pro" || row.ModelStatus != "observed" {
 		t.Fatalf("review/model = %+v", row)
 	}
-	if row.MergedAt != nil || row.ReleasedAt != nil {
-		t.Fatalf("old event gained unrecorded merge/release times: %+v", row)
+	if row.MergedAt != nil {
+		t.Fatalf("old event gained an unrecorded merge time: %+v", row)
 	}
 	history, err := state.ModelHistory(since, until)
 	if err != nil || history.Report.Window.Covered || history.Report.Window.UnknownCode != "invalid_event" || history.InvalidEvents != 1 {
@@ -86,11 +87,13 @@ func TestRetroDeliveryRetainsDottedBeadsChildAndOmitsMalformedEvent(t *testing.T
 	}
 }
 
-func TestRetroDeliveryUsesRecordedMergeAndReleaseTimes(t *testing.T) {
+// Regression from the PR #3171 review: latest_release is the repository's
+// newest release, not evidence that it contains this delivery's change.
+func TestRetroDeliveryUsesRecordedMergeTimeAndIgnoresLatestRelease(t *testing.T) {
 	since := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
 	mergedAt := since.Add(2 * time.Hour)
 	deliveredAt := mergedAt.Add(time.Minute)
-	releasedAt := mergedAt.Add(time.Hour)
+	latestReleaseAt := mergedAt.Add(3 * 7 * 24 * time.Hour)
 	sha := strings.Repeat("c", 40)
 	state := Snapshot{
 		HistoryBaseline: since, Messages: map[string]Message{},
@@ -98,22 +101,21 @@ func TestRetroDeliveryUsesRecordedMergeAndReleaseTimes(t *testing.T) {
 			{Name: "amq-history", Result: Result{Status: StatusOK}},
 			{Name: "github", Result: Result{Items: []Item{{
 				Ref: Ref{Kind: RefForge, ID: "github.com/octo-org/demo#7"}, Reason: Reason{Field: "mergedAt", Since: mergedAt.Add(-time.Second)},
-				Evidence: []Evidence{{Field: "merge_sha", Value: sha}, {Field: "default_base_merge", Value: "true"}, {Field: "latest_release", Value: "v1.2.3@" + releasedAt.Format(time.RFC3339Nano)}},
+				Evidence: []Evidence{{Field: "merge_sha", Value: sha}, {Field: "default_base_merge", Value: "true"}, {Field: "latest_release", Value: "v1.2.3@" + latestReleaseAt.Format(time.RFC3339Nano)}},
 			}}}},
 		}},
 	}
 	state.Messages["delivery"] = Message{Namespace: "models", Root: "/models", Key: "delivery", ID: "delivery", Kind: "status", Session: "session1", From: "worker", Created: deliveredAt.Format(time.RFC3339Nano), Labels: []string{"task:task-1"},
 		Context: map[string]any{"event": "delivered", "task": "task-1", "sha": sha, "size": "S", "pr": 7, "repository": "octo-org/demo", "merged_at": mergedAt.Format(time.RFC3339Nano)}}
-	report := state.deliveryHistory(since, since.Add(24*time.Hour), since.Add(24*time.Hour))
+	through := latestReleaseAt.Add(time.Hour)
+	report := state.deliveryHistory(since, through, through)
 	if len(report.Rows) != 1 {
 		t.Fatalf("rows = %+v", report.Rows)
 	}
 	assertRetroDeliveryTime(t, "merged", report.Rows[0].MergedAt, mergedAt)
-	assertRetroDeliveryTime(t, "released", report.Rows[0].ReleasedAt, releasedAt)
-	beforeRelease := mergedAt.Add(30 * time.Minute)
-	past := state.deliveryHistory(since, beforeRelease, beforeRelease)
-	if len(past.Rows) != 1 || past.Rows[0].ReleasedAt != nil {
-		t.Fatalf("future release entered the closed cohort: %+v", past.Rows)
+	encoded, err := json.Marshal(report.Rows[0])
+	if err != nil || strings.Contains(string(encoded), "released_at") {
+		t.Fatalf("latest repository release leaked into delivery %s, err=%v", encoded, err)
 	}
 }
 
