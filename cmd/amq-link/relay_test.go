@@ -312,6 +312,52 @@ func TestProxyRefusalIsNamed(t *testing.T) {
 	}
 }
 
+// Issue #3194: behind a proxy on the same computer every member has the same
+// address, and the limits for one address locked the other members out.
+func TestLoopbackRelayServesMoreMembersThanOneAddress(t *testing.T) {
+	var keys []crypto.PrivKey
+	var ids []peer.ID
+	for range 3 {
+		key, id := transportIdentity(t)
+		keys, ids = append(keys, key), append(ids, id)
+	}
+	bindPeers(t, ids...)
+	limits := defaultRelayLimits()
+	limits.ReservationsPerIP = 1
+	server, route := testRelay(t, limits, ids...)
+	for _, key := range keys {
+		atRelay(t, key, route)
+	}
+	for _, id := range ids {
+		if got := server.node.swarm.Connectedness(id); got != network.Connected {
+			t.Errorf("member %s: %s", id, got)
+		}
+	}
+}
+
+// The listen address alone decides the limits for one address.
+func TestOnlyALoopbackListenerSharesTheTotalsWithOneAddress(t *testing.T) {
+	for _, test := range []struct {
+		listen              string
+		conns, reservations int
+	}{
+		{"127.0.0.1:443", 320, 128},
+		{"[::1]:443", 320, 128},
+		{"0.0.0.0:443", 64, 32},
+		{"[::]:443", 64, 32},
+		{"192.0.2.1:443", 64, 32},
+	} {
+		addr, err := listenAddr(test.listen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := &relayConfig{listen: addr.Encapsulate(ma.StringCast("/tls/ws")), limits: defaultRelayLimits()}
+		if conns, reservations := config.perAddress(); conns != test.conns || reservations != test.reservations {
+			t.Errorf("%s: %d connections and %d reservations, want %d and %d", test.listen, conns, reservations, test.conns, test.reservations)
+		}
+	}
+}
+
 func checkRelayTLS(t *testing.T, route *relayRoute) {
 	t.Helper()
 	_, hostPort, err := manet.DialArgs(route.addr)

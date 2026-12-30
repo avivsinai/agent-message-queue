@@ -198,6 +198,11 @@ tokens of another service on that server.
 | `circuit_bytes` | 4 GiB | Most bytes in each direction of one circuit, encryption included. |
 | `memory_bytes` | 512 MiB | Memory for all buffers. |
 
+Behind a proxy on the same computer, listen on the loopback address, such as
+`127.0.0.1:8443`. The relay then lets one address use the totals, because every
+member comes from that address. The proxy must limit new connections for each
+client, because the relay cannot see the client address.
+
 A circuit that reaches a limit is cut without a warning, and both adapters see
 a lost connection, never a clean end. Set `circuit_bytes` and `circuit_seconds`
 above your largest transfer.
