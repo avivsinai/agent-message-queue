@@ -171,7 +171,7 @@ func TestPageClarityLogic(t *testing.T) {
 }
 
 func TestPageClarityRoundTwo(t *testing.T) {
-	if !strings.Contains(pageJS, `"Live, updated " + liveAge()`) || !strings.Contains(pageJS, `Date.now() - publishedAt`) {
+	if !strings.Contains(pageJS, `"Live · updated " + liveAge()`) || !strings.Contains(pageJS, `Date.now() - publishedAt`) {
 		t.Fatal("the live age must follow the publication clock while the banner holds confirmation freshness")
 	}
 	detail := "3 messages with unresolved lineage; 298 ambiguous replies; 30 requests sent to other projects"

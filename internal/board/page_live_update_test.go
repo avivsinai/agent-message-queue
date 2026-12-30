@@ -386,7 +386,7 @@ window.amqInbox.pending = function () { return holdPending; };
   deliveryBase += 1;
   await retryClick({target:{closest(){return {};}}});
   assert.strictEqual(fetches.length, deliveryBase + 1, "Try again did not run its normal check during a pending answer hold");
-  assert.strictEqual(statuses[statuses.length - 1], "Live, the next update waits while you work", "the pending update state was not visible");
+  assert.strictEqual(statuses[statuses.length - 1], "Paused · the next update waits while you work", "the pending update state was not visible");
   deliveryBase += 1;
   holdPending = false;
   await holdEnd();
