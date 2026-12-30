@@ -349,6 +349,21 @@ func TestOpenLinkChallengeUsesLengthPrefixedHMAC(t *testing.T) {
 	}
 }
 
+// Review finding: a signed one-way answer challenge could replace the open-link HMAC.
+func TestOpenLinkRefusesSignedAnswerChallenge(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	issued := f.issue(t)
+	challenge := SignoffChallenge("item", "go", "digest", issued.Nonce)
+	clientData, authData, signature := signoffAssertion(f.private, challenge, openLinkProxy, openLinkHost, 0x05)
+	body := openLinkAnswerBody(openLinkAnswer{Nonce: issued.Nonce, IssuedAt: issued.IssuedAt,
+		Challenge: base64.RawURLEncoding.EncodeToString(challenge), CredentialID: f.openKey.CredentialID,
+		ClientData: clientData, Authenticator: authData, Signature: signature})
+	response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body)
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "challenge invalid") || strings.Contains(response.Body.String(), "read-token") {
+		t.Fatalf("answer challenge HTTP %d body=%q", response.Code, response.Body.String())
+	}
+}
+
 func TestOpenLinkAndAnswerChallengesStaySeparate(t *testing.T) {
 	f := newOpenLinkFixture(t)
 	for range 100 {
