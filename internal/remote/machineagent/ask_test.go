@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/ownerask"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
@@ -57,7 +58,20 @@ func sessionQuestion(t *testing.T) (*standaloneFixture, string, format.Header) {
 func sessionDecisionQuestion(t *testing.T) (*standaloneFixture, string, format.Header) {
 	t.Helper()
 	f, root, h := sessionQuestion(t)
-	h.Context = map[string]any{"decision": map[string]any{
+	h.Context = decisionContext()
+	data, err := (format.Message{Header: h, Body: "Tomorrow?"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "user"), h.ID+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return f, root, h
+}
+
+// decisionContext is a valid one-way decision with the options Ship and Wait.
+func decisionContext() map[string]any {
+	return map[string]any{"decision": map[string]any{
 		"options": []any{
 			map[string]any{"label": "Ship", "summary": "Publish the candidate"},
 			map[string]any{"label": "Wait", "summary": "Keep it local"},
@@ -67,14 +81,6 @@ func sessionDecisionQuestion(t *testing.T) (*standaloneFixture, string, format.H
 		"blocking":    true,
 		"door":        format.DoorOneWay,
 	}}
-	data, err := (format.Message{Header: h, Body: "Tomorrow?"}).Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "user"), h.ID+".md"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return f, root, h
 }
 
 func rewriteDecisionOpener(t *testing.T, root string, h format.Header) {
@@ -477,6 +483,7 @@ func testAskDecisionPhonePickDuringCloseEdit(t *testing.T, rejectFirst bool) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	now = askStill()
 	if rejectFirst {
 		f.relay.RejectKind.Store(40003)
 	}
@@ -632,71 +639,6 @@ func settleSessionQuestionInChat(t *testing.T, root string, h format.Header) {
 	}
 }
 
-// Reconciling an unchanged mailbox must not reopen every retained header;
-// replacing a file with identical size and mtime must invalidate its cache.
-func TestAskHeaderCacheSkipsUnchangedAndReadsReplacement(t *testing.T) {
-	root := t.TempDir()
-	now := time.Now().Add(-time.Minute)
-	id, err := format.NewMessageID(now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	header := format.Header{Schema: format.CurrentSchema, ID: id, From: "claude", To: []string{"user"},
-		Thread: "p2p/claude__user", Kind: format.KindQuestion, Subject: "When do we ship?",
-		Created: now.UTC().Format(time.RFC3339Nano)}
-	raw, err := (format.Message{Header: header, Body: "Tomorrow?"}).Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(fsq.AgentInboxNew(root, "claude"), id+".md")
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	old := time.Now().Add(-2 * fsq.FileVersionSettle)
-	if err := os.Chtimes(path, old, old); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
-	var cache askHeaders
-	first, err := collectAskHeaders(root, []string{"claude"}, now, cache)
-	if err != nil || first.HeaderReads != 1 {
-		t.Fatalf("first scan reads = %d, err = %v; want one header", first.HeaderReads, err)
-	}
-	cache.remember(first, root)
-	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
-	second, err := collectAskHeaders(root, []string{"claude"}, now, cache)
-	if err != nil || second.HeaderReads != 0 {
-		t.Fatalf("unchanged scan reads = %d, err = %v; want zero headers", second.HeaderReads, err)
-	}
-	cache.remember(second, root)
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	replaced := header
-	replaced.Subject = "When do we stop?"
-	raw, err = (format.Message{Header: replaced, Body: "Tomorrow?"}).Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
-		t.Fatal(err)
-	}
-	third, err := collectAskHeaders(root, []string{"claude"}, now, cache)
-	if err != nil || third.HeaderReads != 1 {
-		t.Fatalf("replacement scan reads = %d, err = %v; want one header", third.HeaderReads, err)
-	}
-	if len(third.Entries) != 1 || third.Entries[0].Subject != replaced.Subject {
-		t.Fatalf("replacement scan = %+v, want subject %q", third.Entries, replaced.Subject)
-	}
-}
-
 // writeAskMsg plants one message in agent's inbox/new and returns its id.
 func writeAskMsg(t *testing.T, root, agent, id string, h format.Header) {
 	t.Helper()
@@ -717,10 +659,10 @@ func writeAskMsg(t *testing.T, root, agent, id string, h format.Header) {
 	}
 }
 
-// The ask scan reads only the mailboxes that can change a served obligation:
-// the user's and the bound handles'. A third agent's mailbox must be left
-// unread, and a bound handle's ask to the user is still found.
-func TestCollectAskHeadersScansOnlyBoundHandles(t *testing.T) {
+// The ask read covers only the mailboxes that can change a served request:
+// the owner's and the bound handles'. A third agent's mailbox is left unread,
+// and a bound handle's ask to the owner is still found.
+func TestAskRootsReadOnlyOwnerAndBoundHandles(t *testing.T) {
 	root := t.TempDir()
 	now := time.Now().Add(-time.Minute)
 	mkID := func() string {
@@ -736,35 +678,26 @@ func TestCollectAskHeadersScansOnlyBoundHandles(t *testing.T) {
 	writeAskMsg(t, root, "claude", askID, format.Header{Schema: format.CurrentSchema, ID: askID,
 		From: "claude", To: []string{"user"}, Thread: "p2p/claude__user", Kind: format.KindQuestion,
 		Subject: "ask", Created: now.UTC().Format(time.RFC3339Nano)})
-	// A message in the user's mailbox.
-	userID := mkID()
-	writeAskMsg(t, root, thread.HumanHandle, userID, format.Header{Schema: format.CurrentSchema, ID: userID,
-		From: thread.HumanHandle, To: []string{"claude"}, Thread: "p2p/claude__user", Kind: format.KindAnswer,
-		Subject: "answer", Created: now.UTC().Format(time.RFC3339Nano)})
-	// A third agent's message, which the scan must not read.
+	// A third agent's ask to the user, only in its own mailbox: the read
+	// must not find it.
 	otherID := mkID()
 	writeAskMsg(t, root, "other", otherID, format.Header{Schema: format.CurrentSchema, ID: otherID,
 		From: "other", To: []string{"user"}, Thread: "p2p/other__user", Kind: format.KindQuestion,
 		Subject: "unrelated", Created: now.UTC().Format(time.RFC3339Nano)})
 
-	scan, err := collectAskHeaders(root, []string{"claude"}, now, askHeaders{})
+	roots, seats, err := askRoots(root, []dialogTarget{{name: "a", binding: binding.Binding{Root: root, Handle: "claude"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	byFrom := map[string]bool{}
-	for _, e := range scan.Entries {
-		byFrom[e.From] = true
-		if e.From == "other" {
-			t.Fatalf("scan read third agent's message: %+v", e)
-		}
+	if len(roots) != 1 || !slices.Equal(roots[0].Agents, []string{thread.HumanHandle, "claude"}) {
+		t.Fatalf("roots = %+v, want the root read for user and claude", roots)
 	}
-	if !byFrom["claude"] {
-		t.Fatalf("bound handle's ask missing from scan: %+v", scan.Entries)
+	var found []string
+	for _, ob := range ownerask.Open(roots, time.Time{}, nil).Owner {
+		found = append(found, ob.Requester.Handle)
 	}
-	// Only the user's and the bound handle's files may be opened: two reads,
-	// not three.
-	if scan.HeaderReads != 2 {
-		t.Fatalf("HeaderReads = %d, want 2 (user + bound handle, not the third agent)", scan.HeaderReads)
+	if !slices.Equal(found, []string{"claude"}) || seats["a"] != (thread.Participant{Handle: "claude"}) {
+		t.Fatalf("requesters = %v, seats = %+v; want only claude", found, seats)
 	}
 }
 
@@ -776,7 +709,7 @@ func TestAskShowsSettledInChat(t *testing.T) {
 		t.Fatalf("got %d posts, want one question", len(posts))
 	}
 	settleSessionQuestionInChat(t, root, h)
-	f.s.askTick(time.Now())
+	f.s.askTick(askStill())
 	edits := f.agentEdits(machineChanA, posts[0].ID)
 	if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ settled in chat") {
 		t.Fatalf("edited question = %+v", edits)
@@ -832,7 +765,7 @@ func TestLateReplyToSettledAskUsesClosingReply(t *testing.T) {
 		t.Fatalf("got %d posts, want one question", len(posts))
 	}
 	settleSessionQuestionInChat(t, root, h)
-	f.s.askTick(time.Now())
+	f.s.askTick(askStill())
 	before := inboxPrompts(t, root)
 	quit := make(chan struct{})
 	f.s.owners.start(quit)
@@ -940,7 +873,7 @@ func TestAskDeliveryUnreadableTargetRefuses(t *testing.T) {
 		t.Fatalf("got %d posts, want one question", len(posts))
 	}
 	settleSessionQuestionInChat(t, root, h)
-	f.s.askTick(time.Now())
+	f.s.askTick(askStill())
 	if _, err := os.Stat(filepath.Join(f.s.askDir("alpha"), "done", h.ID+".json")); err != nil {
 		t.Fatalf("settled post did not move to done: %v", err)
 	}
@@ -1062,7 +995,7 @@ func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
 	if got := f.lastAgentPost(machineChanA); got != "Answered." {
 		t.Fatalf("acknowledgement = %q", got)
 	}
-	f.s.askTick(time.Now())
+	f.s.askTick(askStill())
 	if edits := f.agentEdits(machineChanA, posts[0].ID); len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Answered (Buzz)") {
 		t.Fatalf("edited question = %+v", edits)
 	}
@@ -1234,7 +1167,7 @@ func TestUnreadableAskRecordDoesNotBlockDialogReply(t *testing.T) {
 	if err := os.Chtimes(validPath, old, old); err != nil {
 		t.Fatal(err)
 	}
-	f.s.pruneAsks(time.Now())
+	f.s.pruneAsks(time.Now(), nil)
 	_, pruneErr := os.Stat(path)
 	if !ok || d.kind != decidedDialog {
 		t.Fatalf("dialog reply with unrelated corrupt ask = %+v, %t", d, ok)
