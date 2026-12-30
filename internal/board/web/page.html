@@ -15,14 +15,11 @@
 <a class="skip" href="#content">Skip to content</a>
 <div class="shell" id="app">
   <aside class="sidebar"><nav id="sidebar" class="sidebar-nav" aria-label="Main">
-    <div class="brand"><span class="project-name">AMQ board</span><span class="kit-name">{{.Project}}</span><button type="button" class="btn menu-toggle" aria-expanded="false" aria-controls="menu-items"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>Menu<span class="menu-count">{{range .PrimaryNav}}{{if and (eq .ID "inbox") .Count}}<span class="nav-count" aria-hidden="true">{{.Count}}</span><span class="sr-only">, {{.Count}} waiting in Inbox</span>{{end}}{{end}}</span></button></div>
-    <div class="menu-items" id="menu-items"><div class="nav-items">{{range .PrimaryNav}}{{template "nav-link" .}}{{end}}</div>
-    {{if .HasView "teams"}}<div class="team-heading">Teams</div>
-    <div class="team-items">{{range .Teams}}<a class="nav-item team-item" href="#{{.ID}}" data-view-link="teams"><span class="nav-main"><span>{{.Name}}</span></span></a>{{else}}<div class="team-empty">No teams yet</div>{{end}}</div>{{end}}</div>
+    <div class="brand"><span class="brand-name"><span class="brand-kit">AMQ board</span><span class="brand-project">{{.Project}}</span></span>{{if .Live}}<span class="bar-live" id="bar-live" hidden><span class="live-dot" aria-hidden="true"></span><span id="bar-live-text"></span></span>{{end}}<button type="button" class="btn menu-toggle" aria-expanded="false" aria-controls="menu-items"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>Menu<span class="menu-count">{{range .PrimaryNav}}{{if and (eq .ID "inbox") .Count}}<span class="nav-count" aria-hidden="true">{{.Count}}</span><span class="sr-only">, {{.Count}} waiting in Inbox</span>{{end}}{{end}}</span></button></div>
+    <div class="menu-items" id="menu-items"><div class="nav-items">{{range .PrimaryNav}}{{template "nav-link" .}}{{if and (eq .ID "teams") $.Teams}}<div class="team-items" role="group" aria-label="Teams">{{range $.Teams}}<a class="nav-item team-item" href="#{{.ID}}" data-view-link="teams">{{.Name}}</a>{{end}}</div>{{end}}{{end}}</div></div>
     <time id="live-time" class="sr-only"{{if .Generated}} datetime="{{.Generated}}"{{if .Confirmed}} data-confirmed="{{.Confirmed}}"{{end}}{{end}}>{{.Clock}}</time>
-    <div class="sidebar-spacer"></div>
     {{if or .Live .PasskeyText}}<div class="sidebar-footer">
-      {{if .Live}}<p class="live" id="live"><span class="live-dot" aria-hidden="true"></span><span id="live-text">Live</span></p>
+      {{if .Live}}<p class="live" id="live" hidden><span class="live-dot" aria-hidden="true"></span><span id="live-text"></span></p>
       <p class="live-fail" id="live-fail" hidden><span class="live-dot" aria-hidden="true"></span><span><span role="alert" id="live-fail-text"></span> <span class="muted" id="live-fail-age"></span> <button type="button" class="linkish" data-retry>Try again</button></span></p>{{end}}
       {{if .PasskeyText}}<p class="answer-note" data-passkey-status>{{.PasskeyText}}</p>{{end}}
     </div>{{end}}
@@ -39,7 +36,7 @@
 </body>
 </html>
 {{end}}
-{{define "nav-link"}}<a class="nav-item" href="#{{.ID}}" data-view-link="{{.ID}}"{{if .Count}} aria-label="{{.Title}}, {{.Count}}{{if .Waiting}} waiting{{else if .Warn}}{{if eq .Count 1}} agent needs a look{{else}} agents need a look{{end}}{{end}}"{{end}}><span class="nav-main">{{template "nav-icon" .ID}}<span>{{.Title}}</span></span>{{if .Count}}<span class="nav-count">{{.Count}}</span>{{end}}{{if .Dot}}<span class="state-dot" aria-hidden="true"></span><span class="sr-only">Needs a look</span>{{end}}</a>{{end}}
+{{define "nav-link"}}<a class="nav-item" href="#{{.ID}}" data-view-link="{{.ID}}"{{if .Count}} aria-label="{{.Title}}, {{.Count}} waiting"{{else if .Note}} aria-label="{{.Title}}, {{.Note}}"{{end}}><span class="nav-main">{{template "nav-icon" .ID}}<span>{{.Title}}</span></span>{{if .Count}}<span class="nav-count">{{.Count}}</span>{{else if .Note}}<span class="nav-count">{{.Note}}</span>{{end}}</a>{{end}}
 
 {{define "title"}}{{if .Prefix}}<span class="cc">{{.Prefix}}</span> {{end}}{{.Title}}{{end}}
-{{define "queue-mark"}}data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Crect%20width%3D%2216%22%20height%3D%2216%22%20rx%3D%223%22%20fill%3D%22%233455e1%22/%3E%3Cpath%20d%3D%22M3%203h10v2H3zm0%204h8v2H3zm0%204h6v2H3z%22%20fill%3D%22white%22/%3E%3C/svg%3E{{end}}
+{{define "queue-mark"}}data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Crect%20width%3D%2216%22%20height%3D%2216%22%20rx%3D%223%22%20fill%3D%22%231F1E1D%22/%3E%3Cpath%20d%3D%22M3%203h10v2H3z%22%20fill%3D%22%23C6613F%22/%3E%3Cpath%20d%3D%22M3%207h8v2H3zm0%204h6v2H3z%22%20fill%3D%22%23FAF9F5%22/%3E%3C/svg%3E{{end}}

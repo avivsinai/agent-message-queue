@@ -52,6 +52,8 @@ type RetroDeliveryRow struct {
 	FirstReviewAt   *time.Time           `json:"first_review_at"`
 	LastReviewAt    *time.Time           `json:"last_review_at"`
 	MergedAt        *time.Time           `json:"merged_at"`
+	ReleasedAt      *time.Time           `json:"released_at"`
+	ReleaseReason   string               `json:"release_reason,omitempty"`
 	DeliveredAt     time.Time            `json:"delivered_at"`
 	Model           string               `json:"model,omitempty"`
 	ModelStatus     string               `json:"model_status"`
@@ -380,11 +382,19 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			repository, repoReason = event.repository, ""
 		}
 		row.MergedAt = event.mergedAt
+		merge := retroDeliveryMergeTimes{}
 		if repository != "" {
 			row.Repository = modelStringPointer(repository)
-			merge := mergeTimes.lookup(repository, event.sha, event.pr)
+			merge = mergeTimes.lookup(repository, event.sha, event.pr)
 			if row.MergedAt == nil {
 				row.MergedAt = retroTimePointer(merge.mergedAt, time.Time{})
+			}
+		}
+		if row.MergedAt != nil {
+			row.ReleasedAt = retroTimePointer(merge.releasedAt, time.Time{})
+			row.ReleaseReason = merge.releaseReason
+			if row.ReleasedAt == nil && row.ReleaseReason == "" {
+				row.ReleaseReason = "release_unavailable"
 			}
 		}
 		if event.sha == "" {

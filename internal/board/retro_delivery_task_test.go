@@ -131,29 +131,37 @@ func TestRetroDeliveryWithoutAssignmentHasUnknownSeat(t *testing.T) {
 	}
 }
 
-// Regression from the PR #3171 review: latest_release is the repository's
-// newest release, not evidence that it contains this delivery's change.
-func TestRetroDeliveryUsesRecordedMergeTimeAndIgnoresLatestRelease(t *testing.T) {
-	since := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
-	mergedAt := since.Add(2 * time.Hour)
-	deliveredAt := mergedAt.Add(6 * time.Hour)
+func retroDeliveryReleaseState(since, mergedAt time.Time, releasedAt time.Time) Snapshot {
+	deliveredAt := mergedAt.Add(time.Minute)
 	latestReleaseAt := mergedAt.Add(3 * 7 * 24 * time.Hour)
 	sha := strings.Repeat("c", 40)
+	evidence := []Evidence{{Field: "merge_sha", Value: sha}, {Field: "default_base_merge", Value: "true"}, {Field: "latest_release", Value: "v1.2.3@" + latestReleaseAt.Format(time.RFC3339Nano)}}
+	if !releasedAt.IsZero() {
+		evidence = append(evidence, Evidence{Field: "released_at", Value: releasedAt.Format(time.RFC3339Nano)})
+	}
 	state := Snapshot{
 		HistoryBaseline: since, Messages: map[string]Message{},
 		Input: Input{Results: []NamedResult{
 			{Name: "amq-history", Result: Result{Status: StatusOK}},
 			{Name: "github", Result: Result{Items: []Item{{
-				Ref: Ref{Kind: RefForge, ID: "github.com/octo-org/demo#7"}, Reason: Reason{Field: "mergedAt", Since: mergedAt.Add(-time.Second)},
-				Evidence: []Evidence{{Field: "merge_sha", Value: sha}, {Field: "default_base_merge", Value: "true"}, {Field: "latest_release", Value: "v1.2.3@" + latestReleaseAt.Format(time.RFC3339Nano)}},
+				Ref: Ref{Kind: RefForge, ID: "github.com/octo-org/demo#7"}, Reason: Reason{Field: "mergedAt", Since: mergedAt.Add(-time.Second)}, Evidence: evidence,
 			}}}},
 		}},
 	}
 	state.Messages["delivery"] = Message{Namespace: "models", Root: "/models", Key: "delivery", ID: "delivery", Kind: "status", Session: "session1", From: "merge-lead", Created: deliveredAt.Format(time.RFC3339Nano), Labels: []string{"task:task-1"},
 		Context: map[string]any{"event": "delivered", "task": "task-1", "seat": "worker", "sha": sha, "size": "S", "pr": 7, "repository": "octo-org/demo", "merged_at": mergedAt.Format(time.RFC3339Nano)}}
-	through := latestReleaseAt.Add(time.Hour)
+	return state
+}
+
+// Regression from the PR #3171 review: latest_release is the repository's
+// newest release, not evidence that it contains this delivery's change.
+func TestRetroDeliveryUsesRecordedMergeTimeAndIgnoresLatestRelease(t *testing.T) {
+	since := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	mergedAt := since.Add(2 * time.Hour)
+	state := retroDeliveryReleaseState(since, mergedAt, time.Time{})
+	through := mergedAt.Add(3 * 7 * 24 * time.Hour)
 	until := mergedAt.Add(time.Minute)
-	report := state.deliveryHistory(since, until, through)
+	report := state.deliveryHistory(since, through, through)
 	if len(report.Rows) != 1 {
 		t.Fatalf("rows = %+v", report.Rows)
 	}
@@ -167,8 +175,63 @@ func TestRetroDeliveryUsesRecordedMergeTimeAndIgnoresLatestRelease(t *testing.T)
 		t.Fatalf("model history did not use assignee and merge time: tasks=%+v err=%v", history.Tasks, err)
 	}
 	encoded, err := json.Marshal(report.Rows[0])
-	if err != nil || strings.Contains(string(encoded), "released_at") {
-		t.Fatalf("latest repository release leaked into delivery %s, err=%v", encoded, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if raw, ok := fields["released_at"]; !ok || string(raw) != "null" {
+		t.Fatalf("latest repository release leaked into delivery %s", encoded)
+	}
+	if raw, ok := fields["release_reason"]; !ok || string(raw) != `"release_unavailable"` {
+		t.Fatalf("null release has no explicit reason: %s", encoded)
+	}
+}
+
+func TestRetroDeliveryReleasedAtAndComparisonCutoff(t *testing.T) {
+	since := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	mergedAt := since.Add(2 * time.Hour)
+	releasedAt := mergedAt.Add(2 * time.Hour)
+	for _, test := range []struct {
+		name         string
+		through      time.Time
+		wantReleased *time.Time
+		wantReason   string
+	}{
+		{name: "first containing release", through: releasedAt.Add(time.Hour), wantReleased: &releasedAt},
+		{name: "release after comparison window", through: releasedAt.Add(-time.Hour), wantReason: "released_after_window"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state := retroDeliveryReleaseState(since, mergedAt, releasedAt)
+			report := state.deliveryHistory(since, test.through, test.through)
+			if len(report.Rows) != 1 {
+				t.Fatalf("rows = %+v", report.Rows)
+			}
+			row := report.Rows[0]
+			if test.wantReleased == nil {
+				if row.ReleasedAt != nil {
+					t.Fatalf("released_at = %v, want null", row.ReleasedAt)
+				}
+			} else {
+				assertRetroDeliveryTime(t, "released", row.ReleasedAt, *test.wantReleased)
+			}
+			if row.ReleaseReason != test.wantReason {
+				t.Errorf("release_reason = %q, want %q", row.ReleaseReason, test.wantReason)
+			}
+			var text strings.Builder
+			if err := writeRetroDeliveryCohort(&text, report); err != nil {
+				t.Fatal(err)
+			}
+			want := "released=" + retroDeliveryTime(test.wantReleased)
+			if test.wantReason != "" {
+				want += " (" + test.wantReason + ")"
+			}
+			if !strings.Contains(text.String(), want) {
+				t.Errorf("text does not contain %q:\n%s", want, text.String())
+			}
+		})
 	}
 }
 
