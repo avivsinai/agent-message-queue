@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
@@ -36,9 +37,31 @@ type openLinkWire struct {
 	Signature     string `json:"signature"`
 }
 
+func openLinkPagePath(path string) bool {
+	id, found := strings.CutPrefix(path, "/open/")
+	if !found || len(id) > 128 {
+		return false
+	}
+	for index := range len(id) {
+		char := id[index]
+		letterOrDigit := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9'
+		if !letterOrDigit && (index == 0 || !strings.ContainsRune("._-", rune(char))) {
+			return false
+		}
+	}
+	return true
+}
+
 func (l *Live) handleOpenLink(w http.ResponseWriter, r *http.Request, token string) bool {
 	switch r.URL.EscapedPath() {
-	case "/open/":
+	case "/open-link/challenge":
+		l.handleOpenChallenge(w, r)
+	case "/open-link/answer":
+		l.handleOpenAnswer(w, r, token)
+	default:
+		if !openLinkPagePath(r.URL.EscapedPath()) {
+			return false
+		}
 		if r.Method != http.MethodGet || r.URL.RawQuery != "" || r.URL.ForceQuery {
 			http.NotFound(w, r)
 			return true
@@ -47,12 +70,6 @@ func (l *Live) handleOpenLink(w http.ResponseWriter, r *http.Request, token stri
 		w.Header().Set("Content-Security-Policy", fmt.Sprintf("default-src 'none'; script-src 'sha256-%s'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'", base64.StdEncoding.EncodeToString(sum[:])))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(openLinkPage))
-	case "/open-link/challenge":
-		l.handleOpenChallenge(w, r)
-	case "/open-link/answer":
-		l.handleOpenAnswer(w, r, token)
-	default:
-		return false
 	}
 	return true
 }

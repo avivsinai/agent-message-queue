@@ -107,15 +107,17 @@ func (f *openLinkFixture) answer(t *testing.T, issued openLinkIssued) *httptest.
 	return f.request(http.MethodPost, "/open-link/answer", openLinkProxy, f.answerBody(t, issued))
 }
 
+// Review finding: a valid request-id link must serve the same Inbox sign-in page.
 func TestOpenLinkPageIsStaticAndTokenless(t *testing.T) {
 	f := newOpenLinkFixture(t)
 	first := f.request(http.MethodGet, "/open/", "", nil)
 	second := f.request(http.MethodGet, "/open/", "", nil)
-	if first.Code != http.StatusOK || first.Body.String() != second.Body.String() {
-		t.Fatalf("open page HTTP %d and %d", first.Code, second.Code)
+	identified := f.request(http.MethodGet, "/open/request-id_1.2-test", "", nil)
+	if first.Code != http.StatusOK || identified.Code != http.StatusOK || first.Body.String() != second.Body.String() || first.Body.String() != identified.Body.String() {
+		t.Fatalf("open page HTTP %d and %d, id page %d", first.Code, second.Code, identified.Code)
 	}
 	body := first.Body.String()
-	for _, secret := range []string{"read-token", "private board page", "credential-open"} {
+	for _, secret := range []string{"read-token", "private board page", "credential-open", "request-id_1.2-test"} {
 		if strings.Contains(body, secret) {
 			t.Fatalf("open page contains %q", secret)
 		}
@@ -125,7 +127,7 @@ func TestOpenLinkPageIsStaticAndTokenless(t *testing.T) {
 			t.Errorf("CSP lacks %q: %q", want, first.Header().Get("Content-Security-Policy"))
 		}
 	}
-	for _, path := range []string{"/open", "/open/request-id", "/open//", "/open/../open/"} {
+	for _, path := range []string{"/open", "/open/-request", "/open/_request", "/open/.request", "/open/request!", "/open/request/more", "/open/%69d", "/open/" + strings.Repeat("a", 129), "/open//", "/open/../open/"} {
 		if response := f.request(http.MethodGet, path, "", nil); response.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404", path, response.Code)
 		}
@@ -141,6 +143,9 @@ func TestOpenLinkPageIsStaticAndTokenless(t *testing.T) {
 	withoutProxy.Handler("read-token", openLinkHost).ServeHTTP(response, httptest.NewRequest(http.MethodGet, openLinkProxy+"/open/", nil))
 	if response.Code != http.StatusNotFound || f.keyReads.Load() != 0 {
 		t.Errorf("no-proxy page = %d, key reads = %d", response.Code, f.keyReads.Load())
+	}
+	if response := f.answer(t, f.issue(t)); response.Code != http.StatusOK || response.Body.String() != "{\"target\":\"/read-token/#inbox\"}\n" {
+		t.Errorf("answer after id page HTTP %d body=%q", response.Code, response.Body.String())
 	}
 }
 
