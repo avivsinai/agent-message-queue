@@ -41,8 +41,11 @@ type ModelHistory struct {
 
 	// events retain exact native joins for delivery history without changing
 	// the frozen report, task, and finding JSON envelopes.
-	events           []modelEvent
-	deliveryAttempts []modelEvent
+	events []modelEvent
+	// Delivery history can retain valid rows when another typed event is
+	// malformed. Source gaps still make the whole cohort unknown.
+	deliveryCovered   bool
+	deliveryOmissions map[string]int
 	// reviewCycles is internal evidence for the optional retro review report.
 	// Findings has tagged finding-level rows and cannot represent an empty pass.
 	reviewCycles []retroReviewCycle

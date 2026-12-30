@@ -4,11 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 type modelEventKind uint8
@@ -38,6 +39,7 @@ type modelEvent struct {
 	pr         int
 	head       string
 	repository string
+	mergedAt   *time.Time
 	verdict    string
 	reviewer   string
 	round      int
@@ -60,6 +62,7 @@ type modelEventContext struct {
 	PR         *int                     `json:"pr"`
 	Head       string                   `json:"head"`
 	Repository string                   `json:"repository"`
+	MergedAt   string                   `json:"merged_at"`
 	Verdict    string                   `json:"verdict"`
 	Reviewer   string                   `json:"reviewer"`
 	Round      *int                     `json:"round"`
@@ -136,47 +139,6 @@ func exactTaskEvidence(m Message, task string) bool {
 		found = true
 	}
 	return found
-}
-
-// incompleteDeliveryEvent retains the cohort fact of a typed delivery even
-// when strict model-quality validation rejects it. A missing or invalid SHA
-// stays null downstream; this record never enters ModelHistory.Tasks.
-func incompleteDeliveryEvent(m Message) (modelEvent, bool) {
-	if m.ContextError != "" || m.Context["event"] != "delivered" || m.ID == "" || strings.TrimSpace(m.From) == "" {
-		return modelEvent{}, false
-	}
-	task, ok := m.Context["task"].(string)
-	if !ok || !validModelTaskID(task) {
-		return modelEvent{}, false
-	}
-	at, err := time.Parse(time.RFC3339Nano, m.Created)
-	if err != nil {
-		return modelEvent{}, false
-	}
-	event := modelEvent{
-		kind: modelEventDelivered, namespace: m.Namespace, task: task,
-		taskLink: exactTaskEvidence(m, task), messageID: m.ID, at: at.UTC(),
-		seat: usage.RosterKey{Session: m.Session, Handle: m.From},
-	}
-	if sha, ok := m.Context["sha"].(string); ok && validModelSHA(sha) == nil {
-		event.sha = sha
-	}
-	if head, ok := m.Context["head"].(string); ok && validModelSHA(head) == nil {
-		event.head = head
-	}
-	if repository, ok := m.Context["repository"].(string); ok {
-		if _, valid := canonicalRetroRepository(repository); valid {
-			event.repository = repository
-		}
-	}
-	if pr, ok := m.Context["pr"].(float64); ok && pr > 0 && pr == float64(int(pr)) {
-		event.pr = int(pr)
-	}
-	if size, ok := m.Context["size"].(string); ok && (size == "S" || size == "M" || size == "L") {
-		event.size = new(string)
-		*event.size = size
-	}
-	return event, true
 }
 
 func decodeModelEvent(m Message) (modelEvent, error) {
@@ -267,6 +229,15 @@ func decodeModelEvent(m Message) (modelEvent, error) {
 				result.repository = wire.Repository
 			}
 		}
+		if wire.MergedAt != "" {
+			mergedAt, parseErr := time.Parse(time.RFC3339Nano, wire.MergedAt)
+			if parseErr != nil {
+				err = errors.New("delivered merged_at must be an RFC3339 timestamp")
+			} else {
+				mergedAt = mergedAt.UTC()
+				result.mergedAt = &mergedAt
+			}
+		}
 	case "fix-of":
 		result.kind = modelEventFixOf
 	case "audited":
@@ -303,6 +274,9 @@ func decodeModelEvent(m Message) (modelEvent, error) {
 		if strings.TrimSpace(m.From) == "" {
 			return modelEvent{}, errors.New("model event has no sender seat")
 		}
+	}
+	if result.mergedAt != nil && result.mergedAt.After(result.at) {
+		return modelEvent{}, errors.New("delivered merged_at is after the delivery record")
 	}
 	if wire.Size != "" {
 		if wire.Size != "S" && wire.Size != "M" && wire.Size != "L" {
@@ -370,17 +344,8 @@ func modelEventTaskID(contextTask string, labels []string) (string, error) {
 }
 
 func validModelTaskID(id string) bool {
-	if id == "" || len(id) > 128 || id != strings.TrimSpace(id) {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || i > 0 && (c == '-' || c == '_') {
-			continue
-		}
-		return false
-	}
-	return true
+	_, _, err := format.ParseTaskRef(map[string]any{format.TaskRefKey: id})
+	return err == nil
 }
 
 func validModelSHA(sha string) error {

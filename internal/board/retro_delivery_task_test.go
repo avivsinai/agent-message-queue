@@ -1,0 +1,125 @@
+package board
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+)
+
+// Regression for agent-message-queue-mjjk: the published event below is a
+// valid Beads child, but the retro reader rejected its dot and hid every valid
+// delivery. A separately malformed task must be named without hiding it again.
+func TestRetroDeliveryRetainsDottedBeadsChildAndOmitsMalformedEvent(t *testing.T) {
+	const task = "agent-message-queue-9v4d.1"
+	const deliveryID = "2026-12-17T16-15-41.364Z_pid84314_eb4320ef"
+	since := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	until := since.Add(48 * time.Hour)
+	state := Snapshot{
+		BaseRoot: "/models", HistoryBaseline: since,
+		Input:    Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}},
+		Messages: map[string]Message{}, Facts: map[string]AliasFact{},
+	}
+	add := func(message Message) {
+		message.Namespace = "models"
+		message.Root = state.BaseRoot
+		message.Key = message.Namespace + "#" + message.ID
+		state.Messages[message.Key] = message
+	}
+	readyAt := time.Date(2026, 12, 17, 11, 28, 46, 217949000, time.UTC)
+	startedAt := time.Date(2026, 12, 17, 11, 28, 47, 0, time.UTC)
+	firstReviewAt := time.Date(2026, 12, 17, 13, 24, 8, 567447000, time.UTC)
+	lastReviewAt := time.Date(2026, 12, 17, 15, 53, 43, 193479000, time.UTC)
+	deliveredAt := time.Date(2026, 12, 17, 16, 15, 41, 364489000, time.UTC)
+	add(Message{ID: "dispatch", Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "session1", From: "amit2", To: []string{"amit14"}, Created: readyAt.Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task}})
+	state.Facts["bead"] = AliasFact{Fact: Item{Ref: Ref{Kind: RefBead, ID: task}, Evidence: []Evidence{{Field: "started_at", Value: startedAt.Format(time.RFC3339Nano), At: startedAt}}}}
+	for _, review := range []struct {
+		request, response     string
+		requestAt, responseAt time.Time
+	}{
+		{"request-1", "response-1", time.Date(2026, 12, 17, 13, 21, 15, 334599000, time.UTC), firstReviewAt},
+		{"request-2", "response-2", time.Date(2026, 12, 17, 15, 51, 18, 388845000, time.UTC), lastReviewAt},
+	} {
+		add(Message{ID: review.request, Kind: format.KindReviewRequest, Thread: "p2p/agy__amit14", Session: "session1", From: "amit14", To: []string{"agy"}, Created: review.requestAt.Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task}})
+		add(Message{ID: review.response, Kind: format.KindReviewResponse, Thread: "p2p/agy__amit14", Session: "session1", From: "agy", To: []string{"amit14"}, Refs: []string{review.request}, Created: review.responseAt.Format(time.RFC3339Nano)})
+	}
+	add(Message{ID: deliveryID, Kind: "status", Thread: format.DispatchThreadID(task), Session: "session1", From: "amit14",
+		Created: deliveredAt.Format(time.RFC3339Nano), Labels: []string{"done", "task:" + task},
+		Context: map[string]any{"event": "delivered", "sha": "babc32e06f225579d3298c8c0298d9bec9821621", "size": "M", "task": task}})
+	add(Message{ID: "malformed", Kind: "status", Session: "session1", From: "amit14", Created: deliveredAt.Add(time.Minute).Format(time.RFC3339Nano), Labels: []string{"task:bad task"},
+		Context: map[string]any{"event": "delivered", "sha": strings.Repeat("a", 40), "size": "S", "task": "bad task"}})
+	state.ModelObservations = []usage.ModelObservation{{Session: "session1", Handle: "amit14", At: startedAt.Add(time.Hour), Model: "kimi-k3.1-pro"}}
+
+	report := state.deliveryHistory(since, until, until)
+	if !report.HistoryCovered || report.OmittedTasks != 1 || report.OmittedReasons["invalid_task_id"] != 1 || len(report.Rows) != 1 {
+		t.Fatalf("delivery coverage = %+v", report)
+	}
+	row := report.Rows[0]
+	if row.Task != task || row.DeliveryEventID != deliveryID || row.Seat != "amit14" || row.Size == nil || *row.Size != "M" {
+		t.Fatalf("delivery identity = %+v", row)
+	}
+	assertRetroDeliveryTime(t, "ready", row.ReadyAt, readyAt)
+	assertRetroDeliveryTime(t, "started", row.StartedAt, startedAt)
+	assertRetroDeliveryTime(t, "first review", row.FirstReviewAt, firstReviewAt)
+	assertRetroDeliveryTime(t, "last review", row.LastReviewAt, lastReviewAt)
+	if row.ReviewRounds == nil || *row.ReviewRounds != 2 || row.Model != "kimi-k3.1-pro" || row.ModelStatus != "observed" {
+		t.Fatalf("review/model = %+v", row)
+	}
+	if row.MergedAt != nil || row.ReleasedAt != nil {
+		t.Fatalf("old event gained unrecorded merge/release times: %+v", row)
+	}
+	history, err := state.ModelHistory(since, until)
+	if err != nil || history.Report.Window.Covered || history.Report.Window.UnknownCode != "invalid_event" || history.InvalidEvents != 1 {
+		t.Fatalf("strict model history changed: history=%+v err=%v", history.Report, err)
+	}
+	var text bytes.Buffer
+	if err := state.WriteRetroText(&text, RetroView{Since: since, Delivery: &report}, "48h"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{task, "review_rounds=2", "ready=" + readyAt.Format(time.RFC3339Nano), "first_review=" + firstReviewAt.Format(time.RFC3339Nano), "Omitted task events: 1 (invalid_task_id=1)"} {
+		if !strings.Contains(text.String(), want) {
+			t.Fatalf("text does not contain %q:\n%s", want, text.String())
+		}
+	}
+}
+
+func TestRetroDeliveryUsesRecordedMergeAndReleaseTimes(t *testing.T) {
+	since := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	mergedAt := since.Add(2 * time.Hour)
+	deliveredAt := mergedAt.Add(time.Minute)
+	releasedAt := mergedAt.Add(time.Hour)
+	sha := strings.Repeat("c", 40)
+	state := Snapshot{
+		HistoryBaseline: since, Messages: map[string]Message{},
+		Input: Input{Results: []NamedResult{
+			{Name: "amq-history", Result: Result{Status: StatusOK}},
+			{Name: "github", Result: Result{Items: []Item{{
+				Ref: Ref{Kind: RefForge, ID: "github.com/octo-org/demo#7"}, Reason: Reason{Field: "mergedAt", Since: mergedAt.Add(-time.Second)},
+				Evidence: []Evidence{{Field: "merge_sha", Value: sha}, {Field: "default_base_merge", Value: "true"}, {Field: "latest_release", Value: "v1.2.3@" + releasedAt.Format(time.RFC3339Nano)}},
+			}}}},
+		}},
+	}
+	state.Messages["delivery"] = Message{Namespace: "models", Root: "/models", Key: "delivery", ID: "delivery", Kind: "status", Session: "session1", From: "worker", Created: deliveredAt.Format(time.RFC3339Nano), Labels: []string{"task:task-1"},
+		Context: map[string]any{"event": "delivered", "task": "task-1", "sha": sha, "size": "S", "pr": 7, "repository": "octo-org/demo", "merged_at": mergedAt.Format(time.RFC3339Nano)}}
+	report := state.deliveryHistory(since, since.Add(24*time.Hour), since.Add(24*time.Hour))
+	if len(report.Rows) != 1 {
+		t.Fatalf("rows = %+v", report.Rows)
+	}
+	assertRetroDeliveryTime(t, "merged", report.Rows[0].MergedAt, mergedAt)
+	assertRetroDeliveryTime(t, "released", report.Rows[0].ReleasedAt, releasedAt)
+	beforeRelease := mergedAt.Add(30 * time.Minute)
+	past := state.deliveryHistory(since, beforeRelease, beforeRelease)
+	if len(past.Rows) != 1 || past.Rows[0].ReleasedAt != nil {
+		t.Fatalf("future release entered the closed cohort: %+v", past.Rows)
+	}
+}
+
+func assertRetroDeliveryTime(t *testing.T, field string, got *time.Time, want time.Time) {
+	t.Helper()
+	if got == nil || !got.Equal(want) {
+		t.Fatalf("%s = %v, want %s", field, got, want.Format(time.RFC3339Nano))
+	}
+}

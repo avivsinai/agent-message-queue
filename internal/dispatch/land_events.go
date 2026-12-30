@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -44,6 +45,9 @@ func (o *operation) emitLandingEvents(pr DispatchPR, reviews []approval) {
 		}
 		if repository != "" {
 			delivered["repository"] = repository
+		}
+		if !pr.MergedAt.IsZero() {
+			delivered["merged_at"] = pr.MergedAt.UTC().Format(time.RFC3339Nano)
 		}
 		// Withhold the review until the delivery is durably recorded.
 		haveDelivered = o.sendTaskEvent("delivered", delivered)

@@ -22,7 +22,7 @@ func taskEventContext(t *testing.T, raw string) map[string]any {
 }
 
 func TestValidateTaskEvent(t *testing.T) {
-	validDelivered := `{"event":"delivered","task":"demo-1","sha":"` + taskEventSHA + `","size":"S"}`
+	validDelivered := `{"event":"delivered","task":"demo-1","sha":"` + taskEventSHA + `","size":"S","merged_at":"2026-12-30T12:00:00Z"}`
 	validReviewed := `{"event":"reviewed","task":"demo-1","verdict":"fix","round":1,"findings":[{"sev":"high","miss":"X1","in_brief":true}],"false_done":false}`
 	validAudited := `{"event":"audited","task":"demo-1","findings":[],"agrees_with_lead":true}`
 	withSummary := func(summary string) string {

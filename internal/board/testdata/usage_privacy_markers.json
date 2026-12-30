@@ -1326,7 +1326,22 @@
     "TeamConversation.pageMission.Message.Kind": false,
     "TeamConversation.pageMission.Message.Subject": false,
     "TeamConversation.pageMission.Message.To[0]": false,
-    "TeamConversation.pageMission.Text": true
+    "TeamConversation.pageMission.Text": true,
+    "Retro.View.Delivery.Rows[0].Model": true,
+    "Retro.View.Delivery.Rows[0].ModelStatus": true,
+    "Retro.View.Delivery.Rows[0].ModelReason": true,
+    "Retro.View.Delivery.Rows[1].Model": true,
+    "Retro.View.Delivery.Rows[1].ModelStatus": true,
+    "Retro.View.Delivery.Rows[1].ModelReason": true,
+    "Retro.Comparison.Current.Retro.Delivery.Rows[0].Model": true,
+    "Retro.Comparison.Current.Retro.Delivery.Rows[0].ModelStatus": true,
+    "Retro.Comparison.Current.Retro.Delivery.Rows[0].ModelReason": true,
+    "Retro.Comparison.Current.Retro.Delivery.Rows[1].Model": true,
+    "Retro.Comparison.Current.Retro.Delivery.Rows[1].ModelStatus": true,
+    "Retro.Comparison.Current.Retro.Delivery.Rows[1].ModelReason": true,
+    "RetroDelivery.Rows[0].Model": true,
+    "RetroDelivery.Rows[0].ModelStatus": true,
+    "RetroDelivery.Rows[0].ModelReason": true
   },
   "team_create_plan": {
     "Version": false,

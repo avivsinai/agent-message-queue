@@ -1,0 +1,351 @@
+package board
+
+import (
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+)
+
+// retroDeliveryTaskTimes retains recorded dispatch and tracker times. A
+// missing record stays nil; delivery time is never substituted for either.
+type retroDeliveryTaskTimeKey struct {
+	namespace string
+	root      string
+	task      string
+}
+
+type retroDeliveryTaskTimes struct {
+	ready   map[retroDeliveryTaskTimeKey]time.Time
+	started map[string]time.Time
+}
+
+func newRetroDeliveryTaskTimes(s Snapshot) retroDeliveryTaskTimes {
+	index := retroDeliveryTaskTimes{ready: map[retroDeliveryTaskTimeKey]time.Time{}, started: map[string]time.Time{}}
+	for _, message := range s.Messages {
+		if message.Kind != format.KindTodo || message.ContextError != "" {
+			continue
+		}
+		task, present, err := format.ParseTaskRef(message.Context)
+		if err != nil || !present || message.Thread != format.DispatchThreadID(task) {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err != nil {
+			continue
+		}
+		at = at.UTC()
+		key := retroDeliveryTaskTimeKey{namespace: message.Namespace, root: modelMessageRoot(message), task: task}
+		if previous, ok := index.ready[key]; !ok || at.Before(previous) {
+			index.ready[key] = at
+		}
+	}
+	startedConflict := map[string]bool{}
+	for _, alias := range s.Facts {
+		fact := alias.Fact
+		if fact.Ref.Kind != RefBead {
+			continue
+		}
+		for _, evidence := range fact.Evidence {
+			if evidence.Field != "started_at" {
+				continue
+			}
+			at, err := time.Parse(time.RFC3339Nano, evidence.Value)
+			if err != nil || at.IsZero() {
+				continue
+			}
+			at = at.UTC()
+			if previous, ok := index.started[fact.Ref.ID]; ok && !previous.Equal(at) {
+				startedConflict[fact.Ref.ID] = true
+			} else {
+				index.started[fact.Ref.ID] = at
+			}
+		}
+	}
+	for task := range startedConflict {
+		delete(index.started, task)
+	}
+	return index
+}
+
+func retroTimePointer(at time.Time, before time.Time) *time.Time {
+	if at.IsZero() || !before.IsZero() && at.After(before) {
+		return nil
+	}
+	return &at
+}
+
+// retroDeliveryModel prefers the established declaration join. Without a
+// declaration, a native observation inside this task's recorded work interval
+// is descriptive evidence only; it is not promoted to a confirmed declaration.
+func (s Snapshot) retroDeliveryModel(ctx modelAttributionContext, event modelEvent, ready, started *time.Time) ModelAttribution {
+	attribution := s.modelAtWithContext(ctx, event.seat, event.at)
+	if ModelAttributionUsable(attribution.Model, attribution.Status) ||
+		attribution.Reason == "model_conflict" || attribution.Reason == "model_mismatch" {
+		return attribution
+	}
+	lower := ready
+	if lower == nil {
+		lower = started
+	}
+	if lower == nil {
+		return attribution
+	}
+	var latest time.Time
+	model := ""
+	conflict := false
+	for _, observation := range s.ModelObservations {
+		if observation.Session != event.seat.Session || observation.Handle != event.seat.Handle ||
+			observation.At.Before(*lower) || observation.At.After(event.at) {
+			continue
+		}
+		observed := NormalizeModelID(observation.Model)
+		if observed == "" {
+			continue
+		}
+		if observation.At.Equal(latest) && observed != model {
+			conflict = true
+			continue
+		}
+		if observation.At.After(latest) {
+			latest, model, conflict = observation.At, observed, false
+		}
+	}
+	if conflict {
+		attribution.Model, attribution.Status, attribution.Reason = "", ModelUnknown, "model_conflict"
+	} else if !latest.IsZero() {
+		attribution.Model, attribution.Status, attribution.Reason = model, "observed", ""
+	}
+	return attribution
+}
+
+type retroDeliveryMergeKey struct {
+	repository string
+	sha        string
+	pr         int
+}
+
+type retroDeliveryMergeTimes struct {
+	sha        string
+	mergedAt   time.Time
+	releasedAt time.Time
+}
+
+type retroDeliveryMergeIndex struct {
+	bySHA       map[retroDeliveryMergeKey]retroDeliveryMergeTimes
+	byPR        map[retroDeliveryMergeKey]retroDeliveryMergeTimes
+	shaConflict map[retroDeliveryMergeKey]bool
+	prConflict  map[retroDeliveryMergeKey]bool
+}
+
+func newRetroDeliveryMergeIndex(s Snapshot, through time.Time) retroDeliveryMergeIndex {
+	index := retroDeliveryMergeIndex{
+		bySHA: map[retroDeliveryMergeKey]retroDeliveryMergeTimes{}, byPR: map[retroDeliveryMergeKey]retroDeliveryMergeTimes{},
+		shaConflict: map[retroDeliveryMergeKey]bool{}, prConflict: map[retroDeliveryMergeKey]bool{},
+	}
+	for _, result := range s.Input.Results {
+		for _, item := range result.Result.Items {
+			if item.Ref.Kind != RefForge || item.Reason.Field != "mergedAt" || item.Reason.Since.IsZero() {
+				continue
+			}
+			repository, number, ok := retroDeliveryForgeRef(item.Ref.ID)
+			if !ok {
+				continue
+			}
+			times := retroDeliveryMergeTimes{mergedAt: item.Reason.Since.UTC(), sha: evidenceValue(item, "merge_sha")}
+			if times.mergedAt.After(through) {
+				continue
+			}
+			if evidenceValue(item, "default_base_merge") == "true" {
+				times.releasedAt = retroDeliveryReleaseTime(evidenceValue(item, "latest_release"), times.mergedAt)
+				if times.releasedAt.After(through) {
+					times.releasedAt = time.Time{}
+				}
+			}
+			sha := evidenceValue(item, "merge_sha")
+			if validModelSHA(sha) == nil {
+				key := retroDeliveryMergeKey{repository: repository, sha: sha}
+				if previous, exists := index.bySHA[key]; exists && previous != times {
+					index.shaConflict[key] = true
+					delete(index.bySHA, key)
+				} else if !index.shaConflict[key] {
+					index.bySHA[key] = times
+				}
+			}
+			key := retroDeliveryMergeKey{repository: repository, pr: number}
+			if previous, exists := index.byPR[key]; exists && previous != times {
+				index.prConflict[key] = true
+				delete(index.byPR, key)
+			} else if !index.prConflict[key] {
+				index.byPR[key] = times
+			}
+		}
+	}
+	return index
+}
+
+func (i retroDeliveryMergeIndex) lookup(repository, sha string, pr int) retroDeliveryMergeTimes {
+	shaKey := retroDeliveryMergeKey{repository: repository, sha: sha}
+	if times, ok := i.bySHA[shaKey]; ok && sha != "" && !i.shaConflict[shaKey] {
+		return times
+	}
+	prKey := retroDeliveryMergeKey{repository: repository, pr: pr}
+	if i.prConflict[prKey] {
+		return retroDeliveryMergeTimes{}
+	}
+	times := i.byPR[prKey]
+	if sha != "" && times.sha != "" && times.sha != sha {
+		return retroDeliveryMergeTimes{}
+	}
+	return times
+}
+
+func retroDeliveryForgeRef(id string) (string, int, bool) {
+	base, rawNumber, ok := strings.Cut(id, "#")
+	if !ok {
+		return "", 0, false
+	}
+	number, err := strconv.Atoi(rawNumber)
+	if err != nil || number <= 0 {
+		return "", 0, false
+	}
+	repository, ok := canonicalRetroRepository(strings.TrimPrefix(base, "github.com/"))
+	return repository, number, ok
+}
+
+func retroDeliveryReleaseTime(value string, mergedAt time.Time) time.Time {
+	_, raw, ok := strings.Cut(value, "@")
+	if !ok {
+		return time.Time{}
+	}
+	at, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil || at.Before(mergedAt) {
+		return time.Time{}
+	}
+	return at.UTC()
+}
+
+type retroDeliveryReviewKey struct {
+	namespace string
+	root      string
+	taskRef   string
+}
+
+type retroDeliveryReviewResponse struct {
+	requestID  string
+	responseID string
+	at         time.Time
+}
+
+type retroDeliveryReviewIndex struct {
+	byTask map[retroDeliveryReviewKey][]retroDeliveryReviewResponse
+}
+
+type retroDeliveryReviewRequest struct {
+	id        string
+	thread    string
+	taskRef   string
+	namespace string
+	root      string
+	at        time.Time
+	to        map[string]bool
+}
+
+// newRetroDeliveryReviewIndex joins exact review responses to their requests.
+// A response without a typed verdict still proves a review time and round; it
+// never supplies a verdict or approval.
+func newRetroDeliveryReviewIndex(s Snapshot) retroDeliveryReviewIndex {
+	requests := map[string]retroDeliveryReviewRequest{}
+	invalidRequests := map[string]bool{}
+	for _, message := range s.Messages {
+		if message.Kind != format.KindReviewRequest || message.ID == "" || message.ContextError != "" {
+			continue
+		}
+		taskRef, present, err := format.ParseTaskRef(message.Context)
+		if err != nil || !present {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err != nil {
+			continue
+		}
+		to := map[string]bool{}
+		for _, handle := range message.To {
+			to[handle] = true
+		}
+		requestKey := message.Namespace + "\x00" + modelMessageRoot(message) + "\x00" + message.ID
+		if invalidRequests[requestKey] {
+			continue
+		}
+		candidate := retroDeliveryReviewRequest{
+			id: message.ID, thread: message.Thread, taskRef: taskRef,
+			namespace: message.Namespace, root: modelMessageRoot(message), at: at.UTC(), to: to,
+		}
+		if previous, exists := requests[requestKey]; exists {
+			same := previous.thread == candidate.thread && previous.taskRef == candidate.taskRef &&
+				previous.at.Equal(candidate.at) && len(previous.to) == len(candidate.to)
+			for handle := range previous.to {
+				same = same && candidate.to[handle]
+			}
+			if !same {
+				delete(requests, requestKey)
+				invalidRequests[requestKey] = true
+			}
+			continue
+		}
+		requests[requestKey] = candidate
+	}
+	index := retroDeliveryReviewIndex{byTask: map[retroDeliveryReviewKey][]retroDeliveryReviewResponse{}}
+	seen := map[string]bool{}
+	for _, message := range s.Messages {
+		if message.Kind != format.KindReviewResponse || message.ID == "" {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err != nil {
+			continue
+		}
+		for _, ref := range message.Refs {
+			requestKey := message.Namespace + "\x00" + modelMessageRoot(message) + "\x00" + ref
+			request, ok := requests[requestKey]
+			if !ok || message.Thread != request.thread || !request.to[message.From] || at.Before(request.at) {
+				continue
+			}
+			responseID := message.Namespace + "\x00" + message.ID
+			if seen[responseID+"\x00"+request.id] {
+				continue
+			}
+			seen[responseID+"\x00"+request.id] = true
+			key := retroDeliveryReviewKey{namespace: request.namespace, root: request.root, taskRef: request.taskRef}
+			index.byTask[key] = append(index.byTask[key], retroDeliveryReviewResponse{
+				requestID: request.id, responseID: message.ID, at: at.UTC(),
+			})
+		}
+	}
+	return index
+}
+
+// reviewTimes summarizes distinct review requests with a direct response in
+// this delivery's window. The response, not its request, supplies the time.
+func (idx retroDeliveryReviewIndex) reviewTimes(namespace, root, taskRef string, after, through time.Time) (first, last *time.Time, rounds *int) {
+	requests := map[string]bool{}
+	var firstAt, lastAt time.Time
+	for _, response := range idx.byTask[retroDeliveryReviewKey{namespace: namespace, root: root, taskRef: taskRef}] {
+		if !after.IsZero() && !response.at.After(after) || response.at.After(through) {
+			continue
+		}
+		requests[response.requestID] = true
+		if firstAt.IsZero() || response.at.Before(firstAt) {
+			firstAt = response.at
+		}
+		if lastAt.IsZero() || response.at.After(lastAt) {
+			lastAt = response.at
+		}
+	}
+	if len(requests) == 0 {
+		return nil, nil, nil
+	}
+	count := len(requests)
+	return &firstAt, &lastAt, &count
+}

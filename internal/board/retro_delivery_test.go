@@ -284,13 +284,13 @@ func TestRetroDeliveryRejectsWrongTaskNamespaceAndAmbiguousReviews(t *testing.T)
 			t.Errorf("%s review/reasons = %+v/%v, want null/%s", test.id, row.Review, row.Reasons, test.reason)
 		}
 	}
-	if report.HistoryCovered || report.HistoryReason != "invalid_event" {
-		t.Fatalf("missing verdict did not remain an invalid event: %+v", report)
+	if !report.HistoryCovered || report.OmittedTasks != 1 || report.OmittedReasons["invalid_event"] != 1 {
+		t.Fatalf("missing verdict was not excluded without hiding valid rows: %+v", report)
 	}
 	if len(report.Seats) != 1 || report.Seats[0].Reviews.Reasons["not_reviewed"] != 2 || report.Seats[0].Reviews.Reasons["ambiguous_review"] != 1 || report.Seats[0].Reviews.Reasons["task_link_unavailable"] != 1 {
 		t.Fatalf("review reason coverage = %+v", report.Seats)
 	}
-	if report.Seats[0].HistoryReason != "invalid_event" || report.Seats[0].CI.Reasons["repo_not_tracked"] != 4 {
+	if report.Seats[0].HistoryReason != "" || report.Seats[0].CI.Reasons["repo_not_tracked"] != 4 {
 		t.Fatalf("seat history/CI reason coverage = %+v", report.Seats[0])
 	}
 }
@@ -343,19 +343,8 @@ func TestRetroDeliveryPreservesMissingCIEvidence(t *testing.T) {
 	})
 	until := created.Add(90 * time.Minute)
 	report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
-	if len(report.Rows) != 6 {
-		t.Fatalf("rows = %d, want six including the invalid-SHA delivery", len(report.Rows))
-	}
-	missing := retroDeliveryRow(t, report, "d-missing-sha")
-	if missing.SHA != nil || missing.CI != nil || !slices.Contains(missing.Reasons, "sha_unavailable") || missing.Review == nil {
-		t.Fatalf("missing-SHA row = %+v", missing)
-	}
-	data, err := json.Marshal(missing)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(data, []byte(`"sha":null`)) || !bytes.Contains(data, []byte(`"ci":null`)) {
-		t.Fatalf("missing evidence is not explicit JSON null: %s", data)
+	if len(report.Rows) != 5 || report.OmittedTasks != 1 || report.OmittedReasons["invalid_sha"] != 1 {
+		t.Fatalf("rows/omissions = %d/%+v, want five valid rows and one invalid SHA", len(report.Rows), report.OmittedReasons)
 	}
 	for _, test := range []struct{ id, reason string }{
 		{"d-wrong-sha", "sha_not_observed"}, {"d-no-checks", "no_checks"},

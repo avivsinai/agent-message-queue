@@ -15,6 +15,7 @@ import (
 func TestLandEmitsDeliveredAndReviewedEvents(t *testing.T) {
 	commit := "1111111111111111111111111111111111111111"
 	head := "2222222222222222222222222222222222222222"
+	mergedAt := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	var delivered, reviewed map[string]any
 	o := operation{
 		Request: Request{Item: "work-123", Actor: "codex-lead"},
@@ -43,14 +44,14 @@ func TestLandEmitsDeliveredAndReviewedEvents(t *testing.T) {
 		}
 		return "event-id", nil
 	}
-	pr := DispatchPR{Number: 7, Repo: "owner/repo", Origin: "git@github.com:Owner/Repo.git", State: "MERGED", Commit: commit, Head: head, Additions: 307, Deletions: 28}
+	pr := DispatchPR{Number: 7, Repo: "owner/repo", Origin: "git@github.com:Owner/Repo.git", State: "MERGED", Commit: commit, Head: head, Additions: 307, Deletions: 28, MergedAt: mergedAt}
 	reviews := []approval{{response: thread.Entry{ID: "go-1", From: "agy", RawTime: time.Now()}}}
 	o.emitLandingEvents(pr, reviews)
 
 	if delivered["sha"] != commit || delivered["head"] != head || delivered["repository"] != "owner/repo" {
 		t.Fatalf("delivered = %+v", delivered)
 	}
-	if delivered["pr"] != 7 || delivered["task"] != "work-123" || delivered["size"] != "L" {
+	if delivered["pr"] != 7 || delivered["task"] != "work-123" || delivered["size"] != "L" || delivered["merged_at"] != mergedAt.Format(time.RFC3339Nano) {
 		t.Fatalf("delivered identity/size = %+v", delivered)
 	}
 	if reviewed["verdict"] != "pass" || reviewed["reviewer"] != "agy" || reviewed["round"] != 2 {
