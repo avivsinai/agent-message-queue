@@ -59,7 +59,7 @@ JSON as the snapshot line:
 ```sh
 #!/bin/sh
 # amq-owner.1m.sh: how many requests wait on the owner in one project.
-cd "$HOME/work/project" || exit 0
+cd "$HOME/work/project" || { echo "AMQ !"; exit 0; }
 json=$(amq owner list --json) || { echo "AMQ !"; exit 0; }
 printf '%s\n' "$json" | jq -r '
   (if .open == 0 then "AMQ" else "AMQ \(.open)" end)
@@ -88,7 +88,7 @@ cd "$HOME/work/project" && amq owner watch --json | while IFS= read -r line; do
   n=$(printf '%s\n' "$line" | jq -r '.open')
   if [ "$n" -gt "$last" ]; then
     curl -fsS -d "AMQ: $n wait on you. Answer on the board, the phone or the terminal." \
-      https://push.example.invalid/owner
+      https://push.example.invalid/owner || continue
   fi
   last=$n
 done
