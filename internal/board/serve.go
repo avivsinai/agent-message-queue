@@ -329,7 +329,6 @@ func (l *Live) runWindow(ctx context.Context, window string) liveView {
 		l.refreshDone = nil
 		l.mu.Unlock()
 	}()
-	start := time.Now()
 	window = historyWindowInput(window)
 	cfg := l.ReloadConfig()
 	if l.onRequest && l.ReadyBytes != nil {
@@ -392,9 +391,7 @@ func (l *Live) runWindow(ctx context.Context, window string) liveView {
 	l.key = buildKey{generation: m.Generation, bucket: l.Now().Unix() / int64(ServeEvery/time.Second), gateRevision: l.gateRevision, config: cfg.Board, window: window}
 	l.haveKey = true
 	l.mu.Unlock()
-	result := view.copy()
-	l.Logf("refresh took %s", time.Since(start).Round(time.Millisecond))
-	return result
+	return view.copy()
 }
 
 // ReloadConfig applies valid live edits and keeps the last accepted configuration.

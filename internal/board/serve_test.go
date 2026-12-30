@@ -52,6 +52,18 @@ func liveness(m Model) string {
 	return "absent"
 }
 
+// Field, 2026-12-30: serve printed one line for each good refresh, so its
+// terminal filled while nothing was wrong.
+func TestLiveGoodRefreshLogsNothing(t *testing.T) {
+	var logs []string
+	var builds int
+	l := liveFixture(t, filepath.Join(t.TempDir(), ConfigFile), &logs, &builds)
+	l.Refresh(t.Context())
+	if builds != 1 || len(logs) != 0 {
+		t.Fatalf("good refresh built %d times and logged %q", builds, logs)
+	}
+}
+
 // Design 13 row 7 and 8: serve re-reads board.json on every refresh; a
 // valid edit applies without a restart, and a refused edit keeps the last
 // good value (not the defaults) and is reported once.
