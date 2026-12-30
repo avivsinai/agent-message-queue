@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 // workPage is the Work page: each Flow card in one place, in the facts the
@@ -13,18 +15,49 @@ import (
 type workPage struct {
 	Lead, Rest string
 	// Unread says which card source the board did not read in full.
-	Unread           string
-	Blocked, Backlog []workCard
-	Columns          []workColumn
+	Unread string
+	// Why says, when no card is in work, which source gives no card.
+	Why     []string
+	Blocked []workBlocked
+	Backlog []workCard
+	// BlockedOmit and BacklogOmit say how many cards the lists leave out.
+	BlockedOmit, BacklogOmit string
+	Columns                  []workColumn
+	// NoCard is the work that no task records. It is above the columns
+	// when no card is in work, and below them when cards are.
+	NoCard      []workNoCard
+	NoCardFirst bool
+	NoCardNote  string
 }
 
 type workColumn struct {
-	ID, Title      string
-	Count, Omitted int
-	Numbered       bool
-	Cards, More    []workCard
-	// Notes are facts about the stage that are not cards.
-	Notes []string
+	ID, Title string
+	Count     int
+	Numbered  bool
+	Cards     []workCard
+	More      []workCard
+	// Notes are facts about the stage that are not cards. Omit says how
+	// many cards the list leaves out, and Empty says what puts a card in
+	// a stage that has none.
+	Notes       []string
+	Omit, Empty string
+}
+
+// workBlocked is a blocked card with what it waits for. Label and Text are
+// empty when the model holds no cause. ForYou says the wait is for the
+// owner, and Answer that the Inbox holds the item to answer.
+type workBlocked struct {
+	workCard
+	Label, Text    string
+	ForYou, Answer bool
+}
+
+// workNoCard is an agent that works on something no task records: a request
+// it holds, or a run with no card.
+type workNoCard struct {
+	Agent, State, Dot string
+	Stopped           bool
+	Request, Time     string
 }
 
 // workCard is one card. Time is the time in the stage, from the time the
@@ -33,21 +66,23 @@ type workColumn struct {
 // gets no time. Ref and Review are of the pull request that decides the
 // stage. Pulls are the card's other open pull requests that have failed
 // checks or requested changes. You says the card waits for the owner, and
-// Cause says what a blocked card waits for.
+// Inbox that the Inbox holds the item to answer.
 type workCard struct {
 	Headline, Ref       string
 	Agent, State, Dot   string
-	Stopped, You        bool
+	Stopped, You, Inbox bool
 	Time, Since, Review string
-	Cause               string
 	Pulls               []string
 }
 
 // workShippedRows is how many shipped cards the column lists before the fold.
 const workShippedRows = 4
 
-func buildWorkPage(m Model) workPage {
+// buildWorkPage builds the Work page. inboxLink says the page has an Inbox
+// to link to.
+func buildWorkPage(m Model, inboxLink bool) workPage {
 	cards := m.FlowCards()
+	now := m.GeneratedAt
 	seats := map[string][]Station{}
 	for _, st := range m.Stations {
 		seats[st.Handle] = append(seats[st.Handle], st)
@@ -57,7 +92,7 @@ func buildWorkPage(m Model) workPage {
 	var unreleased []string
 	for _, r := range m.Unreleased {
 		summary[unreleasedCardID(r.Repo)] = true
-		unreleased = append(unreleased, "Not released on "+clean(r.Repo)+": "+r.description(m.GeneratedAt))
+		unreleased = append(unreleased, "Not released on "+clean(r.Repo)+": "+r.description(now))
 	}
 	byTask := map[string]Card{}
 	for _, c := range cards {
@@ -67,69 +102,243 @@ func buildWorkPage(m Model) workPage {
 			}
 		}
 	}
+	inbox := map[string]bool{}
+	if inboxLink {
+		for _, it := range m.Inbox.Items {
+			inbox[it.ID] = true
+		}
+	}
+	var p workPage
 	// held are the sources that cards on the page come from.
 	held := map[string]bool{}
-	waitYou := 0
-	stage := func(id Stage) (StageView, []workCard) {
+	// A request that no task records is not a card of a stage: it goes to
+	// the list of work without a card.
+	var requests []Card
+	stage := func(id Stage) (StageView, []Card) {
 		v := flowStageView(m.Flow, id)
-		out := make([]workCard, 0, len(v.CardIDs))
+		out := make([]Card, 0, len(v.CardIDs))
 		for _, key := range v.CardIDs {
 			c, ok := cards[key]
-			if !ok || summary[key] {
-				continue
-			}
-			w := newWorkCard(c, seats, m.GeneratedAt)
-			if id == StageBlocked {
-				w.Cause = workCause(c, byTask)
-			}
-			if w.You {
-				waitYou++
-			}
-			for _, it := range c.Items {
-				switch it.Ref.Kind {
-				case RefBead:
-					held["beads"] = true
-				case RefForge:
-					held["github"] = true
+			switch {
+			case !ok || summary[key]:
+			case messageOnlyCard(c):
+				requests = append(requests, c)
+			default:
+				for _, it := range c.Items {
+					held[it.Source] = true
+					switch it.Ref.Kind {
+					case RefBead:
+						held["beads"] = true
+					case RefForge:
+						held["github"] = true
+					}
 				}
+				out = append(out, c)
 			}
-			out = append(out, w)
 		}
 		return v, out
 	}
-	var p workPage
-	inWork := 0
+	// The lead counts the cards that wait for the owner among the cards in
+	// work and the blocked cards, which are the cards it names.
+	waitYou := 0
+	faces := func(list []Card, count bool) []workCard {
+		out := make([]workCard, 0, len(list))
+		for _, c := range list {
+			w := newWorkCard(c, seats, now)
+			w.Inbox = w.You && inbox[c.ID]
+			if w.You && count {
+				waitYou++
+			}
+			out = append(out, w)
+		}
+		return out
+	}
+	window := workWindow(m.Config.ShippedWindow)
+	empty := map[Stage]string{
+		StageReady:      "A task that has an agent and has not started.",
+		StageInProgress: "A task that its agent started.",
+		StageInReview:   "A task with an open pull request.",
+		StageShipped:    "A task that was finished" + window + ".",
+	}
+	inWork, total := 0, 0
 	for _, id := range []Stage{StageReady, StageInProgress, StageInReview, StageShipped} {
 		v, list := stage(id)
-		col := workColumn{ID: "work-" + string(id), Title: v.Title, Count: len(list) + v.Omitted, Omitted: v.Omitted, Numbered: id == StageReady, Cards: list}
+		col := workColumn{ID: "work-" + string(id), Title: v.Title, Count: len(list) + v.Omitted, Numbered: id == StageReady, Cards: faces(list, id != StageShipped), Omit: workOmitted(v.Omitted, id == StageShipped)}
+		if col.Count == 0 {
+			col.Empty = empty[id]
+		}
 		if id == StageShipped {
 			col.Notes = unreleased
 			if len(list) > workShippedRows {
-				col.Cards, col.More = list[:workShippedRows], list[workShippedRows:]
+				col.Cards, col.More = col.Cards[:workShippedRows], col.Cards[workShippedRows:]
 			}
 		} else {
 			inWork += col.Count
 		}
+		total += col.Count
 		p.Columns = append(p.Columns, col)
 	}
-	_, p.Blocked = stage(StageBlocked)
-	// The lead counts the cards that wait for the owner among the cards in
-	// work and the blocked cards, which are the cards it names.
-	shown := waitYou
-	_, p.Backlog = stage(StageBacklog)
+	backlog, list := stage(StageBacklog)
+	p.Backlog, p.BacklogOmit = faces(list, false), workOmitted(backlog.Omitted, false)
+	total += len(list) + backlog.Omitted
+	blocked, list := stage(StageBlocked)
+	p.BlockedOmit = workOmitted(blocked.Omitted, false)
+	total += len(list) + blocked.Omitted
+	for i, w := range faces(list, true) {
+		row := workBlocked{workCard: w}
+		row.Label, row.Text, row.ForYou, row.Answer = workCause(list[i], byTask, inbox, now)
+		p.Blocked = append(p.Blocked, row)
+	}
+	// Work without a card is each open request that an agent holds and no
+	// card records, then each agent that runs and owns no card. The seat
+	// rule is the one that Flow uses: an agent that is off holds no work.
+	listed := map[string]bool{}
+	seated := map[[2]string]bool{}
+	for _, st := range m.Stations {
+		owner := Owner{Kind: OwnerAgent, Session: st.Session, Handle: st.Handle}
+		if !liveMessageWorkOwner(m.Roster, owner, m.Config, now) {
+			continue
+		}
+		for _, ask := range openWorkForSeat(m, st) {
+			// The cards of a published model name a message by its public key.
+			ask.Key, ask.obligationKey = m.PublicMessageKey(ask.Key), m.PublicMessageKey(ask.obligationKey)
+			if messageWorkRepresented(Card{}, ask, cards, nil) {
+				continue
+			}
+			listed[ask.obligationKey], seated[[2]string{st.Session, st.Handle}] = true, true
+			p.NoCard = append(p.NoCard, workRequest(owner, seats, ask.Kind, ask.Subject, ask.Requester, ask.Opened, now))
+		}
+	}
+	for _, c := range requests {
+		fact := c.Items[0]
+		if listed[fact.Ref.ID] {
+			continue
+		}
+		asker := ""
+		if r := fact.Requester; r != nil && r.Kind == OwnerHuman {
+			asker = reservedHuman
+		} else if r != nil {
+			asker = r.Handle
+		}
+		seated[[2]string{fact.Owner.Session, fact.Owner.Handle}] = true
+		// The since of a request is the time of its message: when it was asked.
+		p.NoCard = append(p.NoCard, workRequest(fact.Owner, seats, messageWorkKind(fact), c.Title, asker, c.StageSince, now))
+	}
+	for _, st := range m.Stations {
+		if st.State != StationWorking || len(st.Now) > 0 || seated[[2]string{st.Session, st.Handle}] {
+			continue
+		}
+		var row workNoCard
+		row.Agent, row.State, row.Dot, row.Stopped = workAgent(Owner{Kind: OwnerAgent, Session: st.Session, Handle: st.Handle}, seats[st.Handle])
+		p.NoCard = append(p.NoCard, row)
+	}
+	agents := map[string]bool{}
+	for _, row := range p.NoCard {
+		agents[row.Agent] = true
+	}
 	var read bool
 	p.Unread, read = workUnread(m, held)
-	p.Lead, p.Rest = workLead(inWork, len(p.Blocked), shown, read)
+	p.Lead, p.Rest = workLead(inWork, len(p.Blocked)+blocked.Omitted, waitYou, len(agents), total > 0, read)
+	p.NoCardFirst = inWork == 0
+	tracker := ""
+	for _, src := range m.Sources {
+		if !workCardSource(src) {
+			continue
+		}
+		if tracker == "" && src.Status == StatusOK && src.Name != "github" {
+			tracker = sourceDisplayName(src.Name)
+		}
+		// The line above the lists already names a source it covers.
+		if workUnreadSource(src) && sourceReadIncomplete(src, m.Config, now) {
+			continue
+		}
+		if why := workSourceWords(src, held[src.Name], now); why != "" && inWork == 0 {
+			p.Why = append(p.Why, why)
+		}
+	}
+	if len(p.Why) > 0 && total == 0 {
+		p.Why = append([]string{"The board makes a card from a tracker task or a pull request."}, p.Why...)
+	}
+	if len(p.NoCard) > 0 {
+		p.NoCardNote = "No task records this work, so it has no stage."
+		if tracker != "" {
+			p.NoCardNote += " A task for it in " + tracker + " puts it in a column."
+		}
+	}
 	return p
 }
 
-// workLead is the page's lead fact, from the stage counts alone. read says
-// the board read each card source in full: only then can the page say that
-// no card is in work.
-func workLead(inWork, blocked, waitYou int, read bool) (lead, rest string) {
+// workCardSource reports a source that makes cards: a task tracker, a
+// forge, or an external provider. The message sources make requests, and
+// the board's own records make no card.
+func workCardSource(src SourceView) bool {
+	switch src.Name {
+	case "beads", "github", "claude-tasks", "codex-goals":
+		return true
+	}
+	return strings.HasPrefix(src.Name, "ext:")
+}
+
+// workSourceWords says why a source gives the page no card: it is off, not
+// set up, not read, or it was read and holds none. A source with a card on
+// the page gets no words.
+func workSourceWords(src SourceView, fed bool, now time.Time) string {
+	name := sourceDisplayName(src.Name)
+	switch {
+	case src.Status == StatusDisabled:
+		return name + " is turned off in the board settings."
+	case statusAbsentTool(src):
+		return name + " is not set up."
+	case src.Status == StatusUnavailable || src.ReadFailed:
+		return "The board could not read " + name + "."
+	case src.Status == StatusDegraded || src.Partial:
+		return "The board read only a part of " + name + "."
+	case fed:
+		return ""
+	case src.ObservedAt.IsZero():
+		return "No card comes from " + name + "."
+	}
+	return "No card comes from " + name + ", read " + workAgo(now.Sub(src.ObservedAt)) + "."
+}
+
+// workWindow is the Shipped window in words: " in the last 7 days".
+func workWindow(d time.Duration) string {
+	switch day := 24 * time.Hour; {
+	case d <= 0:
+		return ""
+	case d == day:
+		return " in the last day"
+	case d%day == 0:
+		return " in the last " + strconv.Itoa(int(d/day)) + " days"
+	}
+	return " in the last " + age(d)
+}
+
+// workOmitted says that a list leaves cards out; older is for a list that
+// is newest first.
+func workOmitted(n int, older bool) string {
+	word := "more"
+	if older {
+		word = "older"
+	}
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return "1 " + word + " card is not on this page."
+	}
+	return strconv.Itoa(n) + " " + word + " cards are not on this page."
+}
+
+// workLead is the page's lead fact, from the counts alone. noCard is how
+// many agents work without a card. read says the board read each card
+// source in full: only then can the page say that no card is in work.
+func workLead(inWork, blocked, waitYou, noCard int, anyCard, read bool) (lead, rest string) {
 	switch {
 	case inWork == 0 && !read:
 		lead = "The board could not read every source."
+	case !anyCard:
+		lead = "No cards yet."
 	case inWork == 0:
 		lead = "No card is in work."
 	case inWork == 1:
@@ -156,7 +365,19 @@ func workLead(inWork, blocked, waitYou int, read bool) (lead, rest string) {
 	case waitYou > 1:
 		parts = append(parts, strconv.Itoa(waitYou)+" of these cards wait for you.")
 	}
+	switch {
+	case noCard == 1:
+		parts = append(parts, "1 agent has work that is not on a card.")
+	case noCard > 1:
+		parts = append(parts, strconv.Itoa(noCard)+" agents have work that is not on a card.")
+	}
 	return lead, strings.Join(parts, " ")
+}
+
+// workUnreadSource reports a source whose unread state the line above the
+// lists names: the tracker and the forge.
+func workUnreadSource(src SourceView) bool {
+	return src.Name == "beads" || src.Name == "github"
 }
 
 // workUnread says which card source the board did not read in full, in the
@@ -166,7 +387,7 @@ func workLead(inWork, blocked, waitYou int, read bool) (lead, rest string) {
 func workUnread(m Model, held map[string]bool) (note string, read bool) {
 	var causes, older []string
 	for _, src := range m.Sources {
-		if src.Name != "beads" && src.Name != "github" || !sourceReadIncomplete(src, m.Config, m.GeneratedAt) {
+		if !workUnreadSource(src) || !sourceReadIncomplete(src, m.Config, m.GeneratedAt) {
 			continue
 		}
 		name := sourceDisplayName(src.Name)
@@ -194,11 +415,16 @@ func workUnread(m Model, held map[string]bool) (note string, read bool) {
 	return note + ".", false
 }
 
-// workCause says what a blocked card waits for, from the open blockers the
-// tracker names: the title of the first card that blocks it, and whether
-// that card waits for the owner. A blocker the model holds no card for is
-// named by its reference. A card with no named blocker gets no words.
-func workCause(c Card, byTask map[string]Card) string {
+// workCause says what a blocked card waits for, from the facts the model
+// holds: the owner, a card that blocks it, or an agent. A card with none of
+// these facts gets no words. The card that blocks it is the first open
+// blocker the tracker names that the model holds a card for, with its stage
+// and, when a source records it, its time in that stage; a blocker with no
+// card is named by its reference. inbox holds the items the Inbox shows.
+func workCause(c Card, byTask map[string]Card, inbox map[string]bool, now time.Time) (label, text string, forYou, answer bool) {
+	if slices.Contains(c.Flags, FlagNeedsYou) {
+		return "Waits for you.", "", true, inbox[c.ID]
+	}
 	var ids []string
 	for _, it := range c.Items {
 		for _, e := range it.Evidence {
@@ -207,25 +433,72 @@ func workCause(c Card, byTask map[string]Card) string {
 			}
 		}
 	}
-	if len(ids) == 0 {
-		return ""
+	more := ""
+	switch len(ids) {
+	case 0, 1:
+	case 2:
+		more = ", and 1 more card"
+	default:
+		more = ", and " + strconv.Itoa(len(ids)-1) + " more cards"
 	}
-	text := clean(ids[0])
-	if b, ok := byTask[ids[0]]; ok {
-		if title := strings.TrimSuffix(cleanTitle(clean(b.Title)), "."); title != "" {
-			text = title
+	for _, id := range ids {
+		b, ok := byTask[id]
+		if !ok {
+			continue
 		}
+		text = strings.TrimSuffix(cleanTitle(clean(b.Title)), ".")
 		if slices.Contains(b.Flags, FlagNeedsYou) {
-			text += ", which waits for you"
+			return "Waits for you:", text + more + ".", true, inbox[b.ID]
+		}
+		text += ", " + workStageWords(b.Stage)
+		if !b.StageEntered.IsZero() {
+			text += " for " + age(now.Sub(b.StageEntered))
+		}
+		return "Waits for a card:", text + more + ".", false, false
+	}
+	if len(ids) > 0 {
+		return "Waits for a card:", clean(strings.Join(ids, ", ")) + ".", false, false
+	}
+	var names []string
+	for _, w := range c.WaitsOn {
+		if w.Kind == OwnerAgent && w.Handle != "" && (len(c.Owners) == 0 || w.Handle != c.Owners[0].Handle) && !slices.Contains(names, clean(w.Handle)) {
+			names = append(names, clean(w.Handle))
 		}
 	}
-	switch n := len(ids) - 1; {
-	case n == 1:
-		text += ", and 1 more card"
-	case n > 1:
-		text += ", and " + strconv.Itoa(n) + " more cards"
+	if len(names) > 0 {
+		return "Waits for an agent:", strings.Join(names, ", ") + ".", false, false
 	}
-	return "Waits for a card: " + text + "."
+	return "", "", false, false
+}
+
+func workStageWords(s Stage) string {
+	if s == StageBacklog {
+		return "in the backlog"
+	}
+	return strings.ToLower(s.Title())
+}
+
+// workRequest is the row of a request that no task records: who holds it,
+// its subject, who asked and when.
+func workRequest(owner Owner, seats map[string][]Station, kind, subject, asker string, opened, now time.Time) workNoCard {
+	var row workNoCard
+	row.Agent, row.State, row.Dot, row.Stopped = workAgent(owner, seats[owner.Handle])
+	what := "a task"
+	if kind == format.KindReviewRequest {
+		what = "a review request"
+	}
+	row.Request = "“" + cleanTitle(clean(subject)) + "”, " + what
+	switch asker {
+	case "":
+	case reservedHuman:
+		row.Request += " from you"
+	default:
+		row.Request += " from " + clean(asker)
+	}
+	if !opened.IsZero() {
+		row.Time = "asked " + workAgo(now.Sub(opened))
+	}
+	return row
 }
 
 func newWorkCard(c Card, seats map[string][]Station, now time.Time) workCard {

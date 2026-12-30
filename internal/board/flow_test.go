@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 // Every current card of a published snapshot lands in one Flow stage. A PR
@@ -107,12 +109,12 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := withoutEmbeddedAssets(out.String())
-	if n := strings.Count(html, `class="work-card"`) + strings.Count(html, `class="work-ship"`); n != len(want) {
+	if n := strings.Count(html, `class="work-card"`) + strings.Count(html, `class="work-ship"`) + strings.Count(html, `class="work-brow"`); n != len(want) {
 		t.Errorf("the Work page shows %d cards, want %d", n, len(want))
 	}
 	for _, text := range []string{
 		`<b>8 cards are in work.</b> 1 more is blocked. 3 of these cards wait for you.`,
-		`Blocked<span class="work-count">1</span>`, `<p class="work-cause">Waits for a card: demo-3.</p>`, `Backlog: 1 card</summary>`,
+		`Blocked<span class="work-count">1</span>`, `<p class="work-cause"><b>Waits for a card:</b> demo-3, ready.</p>`, `Backlog: 1 card</summary>`,
 		`<p class="work-unread">The board could not read Beads: some cards may be missing, and the Beads cards here may be from an earlier read.</p>`,
 	} {
 		if !strings.Contains(html, text) {
@@ -120,7 +122,7 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 		}
 	}
 	ready := sourceBlock(t, html, `<section id="work-ready"`, `</ol>`)
-	for _, text := range []string{`<h3>demo-3</h3>`, `<b>worker</b> · <span>running</span>`, `<h3>demo-9</h3>`, `<p class="work-you">Waits for you</p>`} {
+	for _, text := range []string{`<h3>demo-3</h3>`, `<b>worker</b> · <span>running</span>`, `<h3>demo-9</h3>`, `<p class="work-you">Waits for you · <a href="#inbox">Answer in Inbox</a></p>`} {
 		if !strings.Contains(ready, text) {
 			t.Errorf("the Ready column does not show %q:\n%s", text, ready)
 		}
@@ -131,13 +133,13 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 		t.Errorf("the Ready column shows a time that the tracker does not record:\n%s", ready)
 	}
 	progress2 := sourceBlock(t, html, `<section id="work-in_progress"`, `</section>`)
-	for _, text := range []string{`<h3>demo-7</h3>`, `<p class="work-time">In progress 2 h</p>`, `<h3>demo-8</h3>`, `<p class="work-you">Waits for you</p>`} {
+	for _, text := range []string{`<h3>demo-7</h3>`, `<p class="work-time">In progress 2 h</p>`, `<h3>demo-8</h3>`, `<p class="work-you">Waits for you · <a href="#inbox">Answer in Inbox</a></p>`} {
 		if !strings.Contains(progress2, text) {
 			t.Errorf("the In progress column does not show %q:\n%s", text, progress2)
 		}
 	}
 	review2 := sourceBlock(t, html, `<section id="work-in_review"`, `</section>`)
-	for _, text := range []string{`<p class="work-ref">PR #20 and 1 more</p>`, `<p>Changes requested · CI red</p><p>PR #2: CI red</p>`, `<p class="work-you">Waits for you</p>`} {
+	for _, text := range []string{`<p class="work-ref">PR #20 and 1 more</p>`, `<p>Changes requested · CI red</p><p>PR #2: CI red</p>`, `<p class="work-you">Waits for you · <a href="#inbox">Answer in Inbox</a></p>`} {
 		if !strings.Contains(review2, text) {
 			t.Errorf("the In review column does not show %q:\n%s", text, review2)
 		}
@@ -161,6 +163,39 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 	}
 	if empty := withoutEmbeddedAssets(out.String()); !strings.Contains(empty, `<b>The board could not read every source.</b>`) || strings.Contains(empty, `No card is in work`) {
 		t.Errorf("an empty Work page with an unread tracker does not say so: %s", sourceBlock(t, empty, `<section class="view view-work"`, `</section>`))
+	}
+}
+
+// A project with no cards says which source gives none, lists the agents
+// that work without a card, and says what puts a card in each column.
+func TestWorkPageWithNoCardsSaysWhy(t *testing.T) {
+	now := requestNow
+	todo := requestMessage("todo-work", format.KindTodo, "p2p/lead__builder", "lead", []string{"builder"}, "s1", now.Add(-2*time.Hour))
+	todo.Subject = "Retry a failed refund"
+	s := messageWorkSnapshot(now, todo)
+	s.Input.Results = append(s.Input.Results,
+		NamedResult{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now.Add(-4 * time.Minute)}},
+		NamedResult{Name: "github", Result: Result{Status: StatusDisabled, ObservedAt: now}})
+	// The store keeps no message as a task, so the request reaches the page
+	// as open work of its agent, not as a card.
+	m := s.Project(DefaultConfig(), now, "test")
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	page := withoutEmbeddedAssets(out.String())
+	for _, text := range []string{
+		`<b>No cards yet.</b> 1 agent has work that is not on a card.`,
+		`The board makes a card from a tracker task or a pull request. No card comes from Beads, read 4 min ago. GitHub is turned off in the board settings. <a href="#health">See the sources in Health</a>`,
+		`Work without a card<span class="work-count">1</span>`,
+		`<b>builder</b>`, `“Retry a failed refund”, a task from lead`, `asked 2 h ago`,
+		`A task for it in Beads puts it in a column.`,
+		`Ready<span class="work-count">0</span></h2>`, `A task that has an agent and has not started.`,
+		`A task that was finished in the last 7 days.`,
+	} {
+		if !strings.Contains(page, text) {
+			t.Errorf("the empty Work page does not say %q", text)
+		}
 	}
 }
 
