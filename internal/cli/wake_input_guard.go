@@ -13,12 +13,14 @@ import (
 // a submit stamp never shows what the editor holds: it only keeps the guard
 // armed and the terminal sampled. The same rule holds for Claude and Cursor.
 type wakeInputGuard struct {
-	submitTime   func() time.Time
-	sample       func() (ttyInputState, error)
-	installation func() string
-	plainAttempt bool // sampling failed during this attempt; use legacy behavior until its next retry
-	lastSubmit   time.Time
-	lastOwnRead  time.Time
+	submitTime      func() time.Time
+	sample          func() (ttyInputState, error)
+	installation    func() string
+	plainAttempt    bool // sampling failed during this attempt; use legacy behavior until its next retry
+	lastSubmit      time.Time
+	lastOwnRead     time.Time
+	factOwnRead     time.Time
+	factNeedsSample bool
 	// staleAt is when the read that held this attempt's doorbell turns
 	// stale; zero when the attempt was not held by a read.
 	staleAt time.Time
@@ -165,7 +167,7 @@ func (cfg *wakeConfig) observeArmedInput() {
 	}
 	// The read fact is kept for every managed macOS terminal, also when the
 	// doorbell's waiting policy is off. A submit only arms that policy.
-	if !cfg.inputGuard.lastOwnRead.IsZero() || cfg.guardedInputEnabled() && cfg.hasCurrentSubmit() {
+	if !cfg.inputGuard.factOwnRead.IsZero() || cfg.guardedInputEnabled() && cfg.hasCurrentSubmit() {
 		_, _ = cfg.inputGuard.sample()
 	}
 }
@@ -181,15 +183,18 @@ func (cfg *wakeConfig) inputReadFactForOS(goos string) string {
 		return "unavailable"
 	}
 	g := cfg.inputGuard
-	if g.lastOwnRead.IsZero() {
+	if cfg.inputDelivery.pending() || g.factNeedsSample {
+		return "unknown"
+	}
+	if g.factOwnRead.IsZero() {
 		return "no_own_write"
 	}
 	state, err := g.sample()
 	now := cfg.wakeDoorbellNow()
-	if err != nil || !state.hasLastRead || state.lastRead.IsZero() || state.lastRead.After(now) || g.lastOwnRead.After(now) {
+	if err != nil || !state.hasLastRead || state.lastRead.IsZero() || state.lastRead.After(now) || g.factOwnRead.After(now) {
 		return "unknown"
 	}
-	if state.pendingBytes > 0 || state.lastRead.After(g.lastOwnRead) {
+	if state.pendingBytes > 0 || state.lastRead.After(g.factOwnRead) {
 		return "changed"
 	}
 	return "clean_own"
@@ -306,7 +311,8 @@ func (cfg *wakeConfig) sampleOwnRead() {
 	}
 	state, err := cfg.inputGuard.sample()
 	if err == nil && state.pendingBytes == 0 && state.hasLastRead && !state.lastRead.IsZero() && !state.lastRead.After(cfg.wakeDoorbellNow()) {
-		cfg.inputGuard.lastOwnRead = state.lastRead
+		cfg.inputGuard.factOwnRead = state.lastRead
+		cfg.inputGuard.factNeedsSample = false
 	}
 }
 
