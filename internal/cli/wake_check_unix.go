@@ -1152,9 +1152,6 @@ func wakeCheckVersionImageStatus(running, current string) string {
 func applyWakeCheckHealth(decision *wakeCheckDecision, health wakeHealthDecision) {
 	decision.Health = health
 	decision.Wake.ReadFact = health.InputReadFact
-	if decision.Wake.ReadFact == "" {
-		decision.Wake.ReadFact = "unknown"
-	}
 	if health.Status == wakeHealthHealthy {
 		return
 	}
