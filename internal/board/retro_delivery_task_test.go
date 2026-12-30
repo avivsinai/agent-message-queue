@@ -36,8 +36,8 @@ func TestRetroDeliveryRetainsDottedBeadsChildAndOmitsMalformedEvent(t *testing.T
 	lastReviewAt := time.Date(2026, 12, 17, 15, 53, 43, 193479000, time.UTC)
 	deliveredAt := time.Date(2026, 12, 17, 16, 15, 41, 364489000, time.UTC)
 	add(Message{ID: "dispatch", Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "session1", From: "amit2", To: []string{"amit14"}, Created: readyAt.Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task}})
-	add(Message{ID: "move", Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "session1", From: "amit2", To: []string{"amit15"}, Created: readyAt.Add(30 * time.Minute).Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task, "predecessor": "dispatch"}})
-	add(Message{ID: "move-after-delivery", Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "session1", From: "amit2", To: []string{"amit16"}, Created: deliveredAt.Add(time.Hour).Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task, "predecessor": "move"}})
+	add(Message{ID: "move", Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "session1", From: "amit2", To: []string{"builder"}, Created: readyAt.Add(30 * time.Minute).Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task, "predecessor": "dispatch"}})
+	add(Message{ID: "move-after-delivery", Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "session1", From: "amit2", To: []string{"next-builder"}, Created: deliveredAt.Add(time.Hour).Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task, "predecessor": "move"}})
 	state.Facts["bead"] = AliasFact{Fact: Item{Namespace: "models", Ref: Ref{Kind: RefBead, ID: task}, Evidence: []Evidence{{Field: "started_at", Value: startedAt.Format(time.RFC3339Nano), At: startedAt}}}}
 	for _, review := range []struct {
 		request, response     string
@@ -54,14 +54,14 @@ func TestRetroDeliveryRetainsDottedBeadsChildAndOmitsMalformedEvent(t *testing.T
 		Context: map[string]any{"event": "delivered", "sha": "babc32e06f225579d3298c8c0298d9bec9821621", "size": "M", "task": task}})
 	add(Message{ID: "malformed", Kind: "status", Session: "session1", From: "amit14", Created: deliveredAt.Add(time.Minute).Format(time.RFC3339Nano), Labels: []string{"task:bad task"},
 		Context: map[string]any{"event": "delivered", "sha": strings.Repeat("a", 40), "size": "S", "task": "bad task"}})
-	state.ModelObservations = []usage.ModelObservation{{Session: "session1", Handle: "amit15", At: startedAt.Add(time.Hour), Model: "kimi-k3.1-pro"}}
+	state.ModelObservations = []usage.ModelObservation{{Session: "session1", Handle: "builder", At: startedAt.Add(time.Hour), Model: "kimi-k3.1-pro"}}
 
 	report := state.deliveryHistory(since, until, until)
 	if !report.HistoryCovered || report.OmittedTasks != 1 || report.OmittedReasons["invalid_task_id"] != 1 || len(report.Rows) != 1 {
 		t.Fatalf("delivery coverage = %+v", report)
 	}
 	row := report.Rows[0]
-	if row.Task != task || row.DeliveryEventID != deliveryID || row.Seat != "amit15" || row.Size == nil || *row.Size != "M" {
+	if row.Task != task || row.DeliveryEventID != deliveryID || row.Seat != "builder" || row.Size == nil || *row.Size != "M" {
 		t.Fatalf("delivery identity = %+v", row)
 	}
 	assertRetroDeliveryTime(t, "ready", row.ReadyAt, readyAt)

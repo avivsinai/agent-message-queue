@@ -98,7 +98,7 @@ func TestLandEventsAreReplaySafe(t *testing.T) {
 			o := operation{
 				Request: Request{Item: "work-1", Actor: "lead"},
 				Result:  &Result{Thread: "work/work-1"},
-				h:       history{messages: test.prior},
+				h:       history{events: taskEvents(test.prior, "work-1")},
 			}
 			var events []string
 			o.Send = func(threadID string, msg Message) (string, error) {

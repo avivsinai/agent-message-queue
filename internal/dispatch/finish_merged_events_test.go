@@ -2,6 +2,8 @@ package dispatch
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -83,7 +85,7 @@ func TestFinishMergedPREmitsAssigneeDeliveryAndVerifiedReview(t *testing.T) {
 		}
 		current.Closed = true
 		for _, context := range capture.events {
-			o.h.messages = append(o.h.messages, thread.Entry{Labels: []string{"task:work-123"}, Context: context})
+			o.h.events = append(o.h.events, thread.Entry{Labels: []string{"task:work-123"}, Context: context})
 		}
 		if err := o.finish(nil); err != nil {
 			t.Fatal(err)
@@ -117,6 +119,21 @@ func TestFinishMergedPREmitsAssigneeDeliveryAndVerifiedReview(t *testing.T) {
 		}
 	})
 
+	// Review of #3191: a seat that only reports the merge to the requester
+	// left the delivery unrecorded.
+	t.Run("another seat records the delivery", func(t *testing.T) {
+		current := finishEventAssignment(false)
+		capture := &finishEventCapture{}
+		o := mergedFinishEventOperation(current, capture, false)
+		o.Actor = "reviewer"
+		if err := o.finish(nil); err != nil {
+			t.Fatal(err)
+		}
+		if capture.settlements != 0 || o.Result.BusClosed || len(capture.events) != 1 || capture.events[0]["seat"] != "builder" {
+			t.Fatalf("settlements=%d closed=%v events=%+v", capture.settlements, o.Result.BusClosed, capture.events)
+		}
+	})
+
 	t.Run("disposition records no delivery", func(t *testing.T) {
 		current := finishEventAssignment(false)
 		capture := &finishEventCapture{}
@@ -141,4 +158,35 @@ func TestFinishMergedPREmitsAssigneeDeliveryAndVerifiedReview(t *testing.T) {
 			t.Fatalf("settlements=%d events=%+v", capture.settlements, capture.events)
 		}
 	})
+}
+
+// Review of #3191: a delivery that the builder reported on another thread was
+// recorded a second time.
+func TestHistoryFindsTaskEventOnAnotherThread(t *testing.T) {
+	const commit = "1111111111111111111111111111111111111111"
+	root := t.TempDir()
+	dir := filepath.Join(root, "agents", "lead", "inbox", "new")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	id := "2026-12-30T10-00-00.000Z_pid1_00000001"
+	data, err := (format.Message{Header: format.Header{
+		Schema: 1, ID: id, From: "builder", To: []string{"lead"}, Thread: "p2p/builder__lead", Kind: format.KindStatus,
+		Created: "2026-12-30T10:00:00Z", Labels: []string{"done", "task:work-123"},
+		Context: map[string]any{"event": "delivered", "task": "work-123", "sha": commit, "size": "S"},
+	}}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := loadHistory(thread.ScanRoot{Root: root}, "work/work-123", "work-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := operation{Request: Request{Item: "work-123"}, h: h}
+	if delivered, _ := o.recordedLandingEvents(commit); !delivered {
+		t.Fatalf("delivery on another thread is not found: %+v", h.events)
+	}
 }

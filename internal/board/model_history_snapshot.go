@@ -49,7 +49,7 @@ func (s Snapshot) modelHistoryEvents(since, until time.Time) (ModelHistory, erro
 		history.Report.Window.UnknownCode = "history_incomplete"
 	}
 	var events []modelEvent
-	assignments := s.deliveryAssignmentIndex()
+	var assignments deliveryAssignmentIndex
 	type messageIdentity struct {
 		namespace, root, id string
 	}
@@ -104,6 +104,9 @@ func (s Snapshot) modelHistoryEvents(since, until time.Time) (ModelHistory, erro
 		event.thread = message.Thread
 		event.taskLink = exactTaskEvidence(message, event.task)
 		if event.kind == modelEventDelivered && !event.seatExplicit {
+			if assignments == nil {
+				assignments = s.deliveryAssignmentIndex()
+			}
 			event.seat.Handle, event.seatReason = assignments.attribute(event)
 		}
 		events = append(events, event)

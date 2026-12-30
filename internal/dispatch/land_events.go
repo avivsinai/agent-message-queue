@@ -1,11 +1,13 @@
 package dispatch
 
 import (
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // emitLandingEvents records typed task events for a verified merged PR. Land
@@ -110,15 +112,12 @@ func (o *operation) reviewRound() int {
 }
 
 // recordedLandingEvents reports which of the delivered and reviewed events for
-// this exact merge commit are already recorded on the item thread. It keys on
+// this exact merge commit are already recorded on any thread. It keys on
 // the merge SHA so a retried land of the same PR+merge is idempotent while a
 // re-land of a new head records a fresh pair. Only typed task evidence for this
 // item counts: an unlabelled free-form context never suppresses emission.
 func (o *operation) recordedLandingEvents(mergeSHA string) (delivered, reviewed bool) {
-	for _, entry := range o.h.messages {
-		if entry.Context == nil || !hasTaskLabel(entry.Labels, o.Item) {
-			continue
-		}
+	for _, entry := range o.h.events {
 		if task, _ := entry.Context["task"].(string); task != o.Item {
 			continue
 		}
@@ -139,14 +138,16 @@ func (o *operation) recordedLandingEvents(mergeSHA string) (delivered, reviewed 
 	return delivered, reviewed
 }
 
-func hasTaskLabel(labels []string, item string) bool {
-	want := "task:" + item
-	for _, label := range labels {
-		if label == want {
-			return true
+// taskEvents keeps the typed events that carry the item's task label. A builder
+// may report its delivery on another thread than the item thread.
+func taskEvents(entries []thread.Entry, item string) []thread.Entry {
+	var events []thread.Entry
+	for _, entry := range entries {
+		if entry.Context["event"] != nil && slices.Contains(entry.Labels, "task:"+item) {
+			events = append(events, entry)
 		}
 	}
-	return false
+	return events
 }
 
 // sendTaskEvent emits a retro task event from the completing actor and reports
