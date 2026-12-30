@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,14 +29,43 @@ const (
 // of endsTLS are fixed for the life of a running door; the rest applies without
 // a restart.
 type config struct {
-	Origin            string `json:"origin"`
-	Listen            string `json:"listen"`
-	TLSCert           string `json:"tls_cert"`
-	TLSKey            string `json:"tls_key"`
-	Root              string `json:"root"`
-	AMQ               string `json:"amq"`
-	Path              string `json:"path"`
-	RequestsPerMinute int    `json:"requests_per_minute"`
+	Origin            string         `json:"origin"`
+	Listen            string         `json:"listen"`
+	TLSCert           string         `json:"tls_cert"`
+	TLSKey            string         `json:"tls_key"`
+	Root              string         `json:"root"`
+	AMQ               string         `json:"amq"`
+	Path              string         `json:"path"`
+	RequestsPerMinute int            `json:"requests_per_minute"`
+	OAuthClients      []staticClient `json:"oauth_clients,omitempty"`
+}
+
+// staticClient is an operator-configured OAuth 2.1 client for directories that
+// issue fixed credentials instead of using dynamic client registration. Only
+// the SHA-256 hex digest of the secret is stored; plaintext secrets are refused.
+type staticClient struct {
+	ClientID     string   `json:"client_id"`
+	SecretHash   string   `json:"client_secret_sha256,omitempty"`
+	AuthMethod   string   `json:"token_endpoint_auth_method,omitempty"`
+	RedirectURIs []string `json:"redirect_uris"`
+}
+
+func (sc staticClient) effectiveAuthMethod() string {
+	if sc.AuthMethod != "" {
+		return sc.AuthMethod
+	}
+	if sc.SecretHash != "" {
+		return "client_secret_basic"
+	}
+	return "none"
+}
+
+func validSHA256Hex(s string) bool {
+	if len(s) != 64 || s != strings.ToLower(s) {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
 }
 
 func (c *config) resource() string { return c.Origin + mcpPath }
@@ -95,6 +125,32 @@ func (c *config) validate() error {
 	}
 	if c.RequestsPerMinute < 1 {
 		return errors.New("requests_per_minute must be at least 1")
+	}
+	seenClients := map[string]bool{}
+	for i, sc := range c.OAuthClients {
+		if sc.ClientID == "" || len(sc.ClientID) > 200 || strings.ContainsAny(sc.ClientID, " \t\r\n\x00:") {
+			return fmt.Errorf("oauth_clients[%d]: client_id must be 1..200 non-whitespace characters without ':'", i)
+		}
+		if seenClients[sc.ClientID] {
+			return fmt.Errorf("oauth_clients[%d]: duplicate client_id %q", i, sc.ClientID)
+		}
+		seenClients[sc.ClientID] = true
+		if len(sc.RedirectURIs) == 0 || len(sc.RedirectURIs) > maxRedirects || !allValid(sc.RedirectURIs) {
+			return fmt.Errorf("oauth_clients[%d]: give 1 to %d valid redirect_uris", i, maxRedirects)
+		}
+		method := sc.effectiveAuthMethod()
+		switch method {
+		case "none":
+			if sc.SecretHash != "" {
+				return fmt.Errorf("oauth_clients[%d]: client_secret_sha256 must be empty when token_endpoint_auth_method is none", i)
+			}
+		case "client_secret_basic", "client_secret_post":
+			if !validSHA256Hex(sc.SecretHash) {
+				return fmt.Errorf("oauth_clients[%d]: client_secret_sha256 must be a 64-character lowercase hex SHA-256 digest", i)
+			}
+		default:
+			return fmt.Errorf("oauth_clients[%d]: unsupported token_endpoint_auth_method %q", i, sc.AuthMethod)
+		}
 	}
 	root, err := os.Stat(c.Root)
 	if err != nil {
