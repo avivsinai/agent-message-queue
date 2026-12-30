@@ -2611,7 +2611,7 @@ tokenless `/loopback-proof` nonce challenge and a static help page at the bare
 and 127.0.0.1 aliases and the exact `--proxy-origin` host (see
 [Private HTTPS proxy](#private-https-proxy)). Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
-and Origin; signoff routes require localhost or the exact proxy address. A
+and Origin; signoff routes require localhost or the exact proxy address.
 One-time `/passkey/` links, and the `/open/` sign-in pages with their two
 `/open-link/` POST routes, are the other tokenless routes. A `/passkey/` link
 works only while `amq-board passkey add --address` waits. The page opens on

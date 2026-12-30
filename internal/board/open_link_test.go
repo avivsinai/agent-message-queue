@@ -422,7 +422,7 @@ func TestOpenLinkFailureSummaryCountsKeyReads(t *testing.T) {
 	}
 }
 
-// Review finding: a key-file failure flood needs one summary that retains the last read error and path.
+// Review finding: a key-file flood needs one summary with its last error, and a repaired file must clear it.
 func TestOpenLinkKeyReadFailuresUseSummary(t *testing.T) {
 	f := newOpenLinkFixture(t)
 	f.live.SetSignoffKeys(func(string) ([]passkey.Registered, error) {
@@ -436,8 +436,30 @@ func TestOpenLinkKeyReadFailuresUseSummary(t *testing.T) {
 			t.Fatalf("answer HTTP %d", response.Code)
 		}
 	}
-	if logs.String() != "open-link sign-in failures: 1 (key file unreadable: 1, last error: /private/passkeys.json: read failed)\n" {
+	const first = "open-link sign-in failures: 1 (key file unreadable: 1, last error: /private/passkeys.json: read failed)\n"
+	if logs.String() != first {
 		t.Fatalf("logs=%q", logs.String())
+	}
+	f.now = f.now.Add(time.Minute)
+	body = f.answerBody(t, f.issue(t))
+	if response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body); response.Code != http.StatusForbidden {
+		t.Fatalf("flush answer HTTP %d", response.Code)
+	}
+	const second = "open-link sign-in failures: 201 (key file unreadable: 201, last error: /private/passkeys.json: read failed)\n"
+	f.now = f.now.Add(time.Minute)
+	f.live.SetSignoffKeys(signoffKeysOf(&f.key, &f.openKey))
+	body = f.answerBody(t, f.issue(t))
+	var fields map[string]string
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["signature"] = base64.RawURLEncoding.EncodeToString(make([]byte, 64))
+	body, _ = json.Marshal(fields)
+	if response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body); response.Code != http.StatusForbidden {
+		t.Fatalf("later answer HTTP %d", response.Code)
+	}
+	if logs.String() != first+second+"open-link sign-in failures: 1\n" {
+		t.Fatalf("summary kept an old key error: logs=%q", logs.String())
 	}
 }
 
