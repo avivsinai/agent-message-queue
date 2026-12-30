@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -201,7 +202,12 @@ func (o *operation) recordPull() error {
 		if o.card.Assignee != "" || o.card.Status != "open" || !slices.Contains(o.card.Labels, "fleet") || len(o.h.requests) != 0 {
 			return errClaimLost
 		}
-		claimed, err := o.claimPull()
+		var claimed bool
+		err := team.WithEnabledSeat(o.root, o.Actor, func() error {
+			var err error
+			claimed, err = o.claimPull()
+			return err
+		})
 		if err != nil {
 			return err
 		}

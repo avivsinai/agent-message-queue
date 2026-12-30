@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -182,6 +183,7 @@ func originalBody(e *thread.Entry) (string, error) {
 }
 
 type operation struct {
+	root *fsq.DeliveryRoot
 	Request
 	Services
 	Result              *Result
@@ -223,7 +225,7 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 		if err != nil {
 			return err
 		}
-		o := operation{Request: r, Services: svc, Result: &result, h: h}
+		o := operation{root: fs, Request: r, Services: svc, Result: &result, h: h}
 		if svc.Tracker != nil {
 			o.card, err = svc.Tracker.Resolve(r.Item)
 			if err != nil {
@@ -329,10 +331,17 @@ func (o *operation) todo(predecessor string) error {
 		ctx[boardcontract.DispatchMoveReason] = o.Reason
 	}
 	o.Result.Assignee = o.To
-	return o.send("todo", Message{
-		Kind: format.KindTodo, To: o.To, Subject: o.Subject, Body: o.Body,
-		Context: ctx,
-	}, &o.Result.Opener)
+	send := func() error {
+		return o.send("todo", Message{
+			Kind: format.KindTodo, To: o.To, Subject: o.Subject, Body: o.Body,
+			Context: ctx,
+		}, &o.Result.Opener)
+	}
+	// Pulls commit at claim time. A pending delivery must remain repairable.
+	if o.Action == "next" {
+		return send()
+	}
+	return team.WithEnabledSeat(o.root, o.To, send)
 }
 
 func (o *operation) assign() error {

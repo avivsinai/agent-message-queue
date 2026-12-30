@@ -21,6 +21,8 @@ func runTeam(args []string) error {
 		return runTeamDefaults(args[1:])
 	case "declare":
 		return runTeamDeclare(args[1:])
+	case "scale":
+		return runTeamScale(args[1:])
 	case "list":
 		return runTeamList(args[1:])
 	case "close":

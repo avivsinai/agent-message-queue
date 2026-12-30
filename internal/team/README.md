@@ -175,3 +175,69 @@ errors.
 also reports each invalid or unreadable file in `Skipped`. Reading never
 creates extension directories or repairs a record. See the
 [extension contract](../../docs/adr-layer-extensions.md) for layer ownership.
+
+## Scale dispatch eligibility
+
+An owner can opt in one launched session at a time. Supply a complete, fresh
+snapshot on stdin. Replace the example digest with the open team's
+`subject_digest` from `amq team list --json` and use the observation's actual
+RFC3339 time. The first apply fixes the pool membership and starts the dwell
+clocks with all listed seats enabled.
+
+```sh
+amq team scale --plan --json < snapshot.json
+amq team scale --apply < snapshot.json
+```
+
+```json
+{
+  "session": "alpha",
+  "subject_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "observed": "2026-12-30T12:00:00Z",
+  "review": {"k_r": 4, "q": 1, "p": 2},
+  "headroom": {"shared": [4, 3]},
+  "seats": [
+    {"handle": "alpha-1", "account": "shared", "status": "busy", "free": 1, "pinned": true},
+    {"handle": "alpha-2", "account": "shared", "status": "idle", "free": 1}
+  ],
+  "ready": [
+    {"id": "a", "kind": "build", "cost": {"alpha-2": [2, 2]}},
+    {"id": "b", "kind": "review", "cost": {"alpha-1": [1, 2]}}
+  ]
+}
+```
+
+The caller supplies review capacity, current review inventory and committed
+builds, plus a snapshot of spendable ledger headroom after guards and
+reservations. Use integer units per window in a consistent order. A task lists
+positive charges for compatible handles only. Planning spends a copy and
+makes no reservation or assignment. Here F = max(0, max(2, 4) − 1 − 2) = 1.
+The review spends [1, 2] first, leaving [3, 1]. The build needs 2 in the
+second window and cannot fit. Only the busy pinned seat counts toward D.
+
+Use at most 256 KiB, 128 distinct bound coders and 256 ready rows. Task IDs
+count once. Reviews, fixes and unblocks precede builds. Within each class,
+verified free parallel slots on busy seats precede idle seats, parked seats,
+then parked seats marked `reserve`. Input order breaks ties. A parked seat
+gets one initial slot. Each account, program, model and binding host group
+counts the union of pinned, busy, starting and selected handles.
+
+Only report `idle` for a clean, available seat with no running turn, open
+obligations or pending PRs. Report `busy` for active work and count only
+independent free workers in `free`. Status `starting`, `dirty` or `unmerged`
+holds eligibility unchanged. Withhold the snapshot if facts are uncertain.
+A parked busy seat drains existing work. A parked idle seat is drained.
+Report `exited` only with positive evidence of graceful exit. Retirement is
+informational. Quiet terminals supply no evidence. Scaling never launches,
+stops, types into a terminal, changes trust or removes a worktree.
+
+Preview writes nothing. Only an unpinned owner shell or the reserved user
+can apply. Supply a newer sample less than 60 seconds old every minute.
+Samples less than 60 seconds after an apply cannot advance timers. A gap of
+120 seconds resets consecutive confirmations and continuous idle evidence.
+Activation requires two funded samples, 15 minutes of dwell and at most one
+addition per session every five minutes. Parking requires 15 minutes of dwell
+and continuous idle surplus for 15 minutes. The child queue stores one locked,
+atomically replaced mode-0600 checkpoint in `extensions/amq-team/scale.json`.
+Parking blocks new dispatch assignments, moves to the seat and pull claims.
+Existing deliveries can finish. Ordinary mail and harnesses remain available.

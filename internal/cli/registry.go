@@ -58,6 +58,7 @@ func init() {
 				{Name: "defaults", Summary: "Save or reset owner team defaults"},
 				{Name: "declare", Summary: "Declare an existing fleet's seats and models"},
 				{Name: "list", Summary: "List valid and skipped team records"},
+				{Name: "scale", Summary: "Plan or apply dispatch eligibility within an approved team"},
 				{Name: "close", Summary: "Close a declared team record without touching agents"},
 				{Name: "open", Summary: "Open a declared team record without touching agents"},
 			},

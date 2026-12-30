@@ -49,6 +49,7 @@ options not repeated here.
 - [amq team defaults](#amq-team-defaults)
 - [amq team declare](#amq-team-declare)
 - [amq team list](#amq-team-list)
+- [amq team scale](#amq-team-scale)
 - [amq team close](#amq-team-close)
 - [amq team open](#amq-team-open)
 - [amq instruction list](#amq-instruction-list)
@@ -364,6 +365,7 @@ Subcommands:
   defaults  Save or reset owner team defaults
   declare   Declare an existing fleet's seats and models
   list      List valid and skipped team records
+  scale     Plan or apply dispatch eligibility within an approved team
   close     Close a declared team record without touching agents
   open      Open a declared team record without touching agents
 
@@ -1775,6 +1777,30 @@ Options:
         Emit JSON output
   -me string
         Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq team scale
+
+```text
+$ amq team scale --help
+Usage:
+  amq team scale (--plan | --apply) [--json] < snapshot.json
+
+Read one team observation from stdin. See internal/team/README.md for the snapshot format.
+
+Options:
+  -apply
+        Reconcile dispatch eligibility as owner
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -plan
+        Preview without advancing timers
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict
