@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sort"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -315,6 +317,11 @@ func (s Snapshot) WriteRetroText(w io.Writer, view RetroView, period string) err
 		if _, err := fmt.Fprintf(w, "Delivery cohort [%s, %s): %s\n", view.Delivery.Since.UTC().Format(time.RFC3339Nano), view.Delivery.Until.UTC().Format(time.RFC3339Nano), outcome); err != nil {
 			return err
 		}
+		if view.Delivery.HistoryCovered {
+			if err := writeRetroDeliveryCohort(w, *view.Delivery); err != nil {
+				return err
+			}
+		}
 	}
 	if err := WriteRetroEscapes(w, view.Escapes); err != nil {
 		return err
@@ -353,6 +360,54 @@ func (s Snapshot) WriteRetroText(w io.Writer, view RetroView, period string) err
 		return err
 	}
 	return nil
+}
+
+func writeRetroDeliveryCohort(w io.Writer, report RetroDeliveryReport) error {
+	for _, row := range report.Rows {
+		model := row.Model
+		if model == "" {
+			model = "unknown"
+		}
+		if row.ModelReason != "" {
+			model += " (" + row.ModelReason + ")"
+		}
+		rounds := "-"
+		if row.ReviewRounds != nil {
+			rounds = strconv.Itoa(*row.ReviewRounds)
+		}
+		size := "-"
+		if row.Size != nil {
+			size = *row.Size
+		}
+		if _, err := fmt.Fprintf(w, "%s · %s · model=%s · size=%s · review_rounds=%s\n",
+			row.Task, retroSeatLabel(row.Session, row.Seat, false), model, size, rounds); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "  ready=%s started=%s first_review=%s last_review=%s merged=%s delivered=%s\n",
+			retroDeliveryTime(row.ReadyAt), retroDeliveryTime(row.StartedAt),
+			retroDeliveryTime(row.FirstReviewAt), retroDeliveryTime(row.LastReviewAt),
+			retroDeliveryTime(row.MergedAt), row.DeliveredAt.UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	if report.OmittedTasks > 0 {
+		reasons := make([]string, 0, len(report.OmittedReasons))
+		for reason, count := range report.OmittedReasons {
+			reasons = append(reasons, fmt.Sprintf("%s=%d", reason, count))
+		}
+		sort.Strings(reasons)
+		if _, err := fmt.Fprintf(w, "Omitted task events: %d (%s)\n", report.OmittedTasks, strings.Join(reasons, ", ")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func retroDeliveryTime(at *time.Time) string {
+	if at == nil {
+		return "-"
+	}
+	return at.UTC().Format(time.RFC3339Nano)
 }
 
 // writeOwnerWait renders the one owner-wait line. Durations go through the

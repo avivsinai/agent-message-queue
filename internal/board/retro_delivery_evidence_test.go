@@ -683,14 +683,14 @@ func TestRetroDeliveryCopiedReviewSettlesOneDeliveryInStableOrder(t *testing.T) 
 	}
 }
 
-func TestRetroDeliveryIncompleteSHAKeepsSessionScope(t *testing.T) {
+func TestRetroDeliveryOmitsIncompleteSHAWithoutMovingReview(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	modelHistoryEvent(t, &state, created, "d-incomplete-a", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-incomplete", "short", "S"), "task:t-incomplete")
 	modelHistoryEvent(t, &state, created, "r-incomplete-b", "beta", "beta-lead", "review_response", 31, modelHistoryReview("t-incomplete", "pass", 1, false), "task:t-incomplete")
 	until := created.Add(90 * time.Minute)
-	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-incomplete-a")
-	if row.SHA != nil || row.Review != nil || !slices.Contains(row.Reasons, "sha_unavailable") || !slices.Contains(row.Reasons, "not_reviewed") {
-		t.Fatalf("invalid-SHA delivery crossed sessions: %+v", row)
+	report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
+	if len(report.Rows) != 0 || report.OmittedTasks != 1 || report.OmittedReasons["invalid_sha"] != 1 {
+		t.Fatalf("invalid-SHA delivery was not excluded: %+v", report)
 	}
 }
 

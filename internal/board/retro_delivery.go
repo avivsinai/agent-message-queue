@@ -18,6 +18,8 @@ type RetroDeliveryReport struct {
 	Until          time.Time           `json:"until"`
 	HistoryCovered bool                `json:"history_covered"`
 	HistoryReason  string              `json:"history_reason,omitempty"`
+	OmittedTasks   int                 `json:"omitted_tasks"`
+	OmittedReasons map[string]int      `json:"omitted_reasons,omitempty"`
 	Rows           []RetroDeliveryRow  `json:"rows"`
 	Seats          []RetroDeliverySeat `json:"seats"`
 	// ChangeRequests totals the typed changes-requested verdicts of rows with
@@ -45,7 +47,16 @@ type RetroDeliveryRow struct {
 	Repository      *string              `json:"repository"`
 	SHA             *string              `json:"sha"`
 	Size            *string              `json:"size"`
+	ReadyAt         *time.Time           `json:"ready_at"`
+	StartedAt       *time.Time           `json:"started_at"`
+	FirstReviewAt   *time.Time           `json:"first_review_at"`
+	LastReviewAt    *time.Time           `json:"last_review_at"`
+	MergedAt        *time.Time           `json:"merged_at"`
 	DeliveredAt     time.Time            `json:"delivered_at"`
+	Model           string               `json:"model,omitempty"`
+	ModelStatus     string               `json:"model_status"`
+	ModelReason     string               `json:"model_reason,omitempty"`
+	ReviewRounds    *int                 `json:"review_rounds"`
 	CI              *RetroDeliveryCI     `json:"ci"`
 	Review          *RetroDeliveryReview `json:"review"`
 	// ChangesRequested counts the delivery's review rounds with a typed
@@ -189,18 +200,29 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		report.HistoryReason = "history_unavailable"
 		return report
 	}
-	report.HistoryCovered = history.Report.Window.Covered
-	report.HistoryReason = history.Report.Window.UnknownCode
-	if !report.HistoryCovered && report.HistoryReason == "" {
-		report.HistoryReason = "history_incomplete"
+	report.HistoryCovered = history.deliveryCovered
+	report.OmittedReasons = history.deliveryOmissions
+	for _, count := range report.OmittedReasons {
+		report.OmittedTasks += count
 	}
+	if !report.HistoryCovered {
+		report.HistoryReason = history.Report.Window.UnknownCode
+		if report.HistoryReason == "" || report.HistoryReason == "invalid_event" {
+			report.HistoryReason = "history_incomplete"
+		}
+	}
+	taskTimes := newRetroDeliveryTaskTimes(s)
+	mergeTimes := newRetroDeliveryMergeIndex(s, through)
+	reviewTimes := newRetroDeliveryReviewIndex(s)
+	attribution := s.newModelAttributionContext()
 	ci := newRetroDeliveryCIIndex(s.Input.Results)
 	repoIndex := newRetroDeliveryRepoIndex(s)
 	repos := map[retroDeliveryRepoKey]retroDeliveryRepo{}
 	type deliveryRecord struct {
-		row    RetroDeliveryRow
-		event  modelEvent
-		review *retroDeliveryReviewState
+		row              RetroDeliveryRow
+		event            modelEvent
+		previousDelivery time.Time
+		review           *retroDeliveryReviewState
 	}
 	var records []*deliveryRecord
 	byClaim := map[retroDeliveryClaimKey]*deliveryRecord{}
@@ -209,7 +231,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 	lastDeliveries := map[retroDeliveryTaskKey]modelEvent{}
 	ambiguousDeliveries := map[retroDeliveryTaskKey]bool{}
 	seats := map[usage.RosterKey]*RetroDeliverySeat{}
-	events := append(append([]modelEvent(nil), history.events...), history.deliveryAttempts...)
+	events := append([]modelEvent(nil), history.events...)
 	sort.Slice(events, func(i, j int) bool {
 		a, b := events[i], events[j]
 		if !a.at.Equal(b.at) {
@@ -239,7 +261,8 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		}
 		claims[claim] = true
 		key := event.taskKey()
-		if previous, ok := lastDeliveries[key]; ok {
+		previous, hadPrevious := lastDeliveries[key]
+		if hadPrevious {
 			if !previous.at.Equal(event.at) {
 				ambiguousDeliveries[key] = false
 			} else if previous.sha != event.sha || previous.seat != event.seat {
@@ -253,7 +276,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		}
 		lastDeliveries[key] = event
 		joinable := event.taskLink && event.namespace != ""
-		record := &deliveryRecord{event: event, review: &retroDeliveryReviewState{
+		record := &deliveryRecord{event: event, previousDelivery: previous.at, review: &retroDeliveryReviewState{
 			joinable: joinable, ambiguousDelivery: ambiguousDeliveries[key], deliveredAt: event.at,
 			deliveryHead: event.head, namespace: event.namespace, task: event.task,
 			rounds: map[int]*retroDeliveryReviewRound{},
@@ -322,9 +345,16 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		if event.at.Before(since) || !event.at.Before(until) {
 			continue
 		}
+		timeKey := retroDeliveryTaskTimeKey{namespace: event.namespace, root: event.root, task: event.task}
+		readyAt := retroTimePointer(taskTimes.ready[timeKey], event.at)
+		startedKey := retroDeliveryStartedKey{namespace: event.namespace, task: event.task}
+		startedAt := retroTimePointer(taskTimes.started[startedKey], event.at)
+		model := s.retroDeliveryModel(attribution, event, readyAt, startedAt)
 		row := RetroDeliveryRow{
 			Task: event.task, DeliveryEventID: event.messageID, Session: event.seat.Session, Seat: event.seat.Handle,
 			Size: event.size, DeliveredAt: event.at, Reasons: []string{},
+			ReadyAt: readyAt, StartedAt: startedAt,
+			Model: model.Model, ModelStatus: model.Status, ModelReason: model.Reason,
 		}
 		if !event.taskLink {
 			row.Reasons = append(row.Reasons, "task_link_unavailable")
@@ -346,8 +376,13 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		if event.repository != "" {
 			repository, repoReason = event.repository, ""
 		}
+		row.MergedAt = event.mergedAt
 		if repository != "" {
 			row.Repository = modelStringPointer(repository)
+			merge := mergeTimes.lookup(repository, event.sha, event.pr)
+			if row.MergedAt == nil {
+				row.MergedAt = retroTimePointer(merge.mergedAt, time.Time{})
+			}
 		}
 		if event.sha == "" {
 			row.Reasons = append(row.Reasons, "sha_unavailable")
@@ -377,6 +412,23 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		row := record.row
 		review := record.review
 		review.approvals = approvals
+		row.FirstReviewAt, row.LastReviewAt, row.ReviewRounds = reviewTimes.reviewTimes(review.namespace, record.event.root, review.task, record.previousDelivery, record.event.at)
+		if len(review.rounds) > 0 {
+			count := len(review.rounds)
+			if row.ReviewRounds == nil || count > *row.ReviewRounds {
+				row.ReviewRounds = &count
+			}
+			for _, round := range review.rounds {
+				if row.FirstReviewAt == nil || round.at.Before(*row.FirstReviewAt) {
+					at := round.at
+					row.FirstReviewAt = &at
+				}
+				if row.LastReviewAt == nil || round.at.After(*row.LastReviewAt) {
+					at := round.at
+					row.LastReviewAt = &at
+				}
+			}
+		}
 		switch {
 		case review.ambiguousDelivery:
 			row.Reasons = append(row.Reasons, "ambiguous_delivery")
@@ -390,6 +442,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			row.Reasons = append(row.Reasons, "not_reviewed")
 		}
 		sort.Strings(row.Reasons)
+		record.row = row
 		key := usage.RosterKey{Session: row.Session, Handle: row.Seat}
 		seat := seats[key]
 		if seat == nil {

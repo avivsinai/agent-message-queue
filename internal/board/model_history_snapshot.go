@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -37,11 +38,13 @@ func (s Snapshot) modelHistoryEvents(since, until time.Time) (ModelHistory, erro
 			Window: ModelsWindow{Since: since.UTC(), Until: until.UTC()},
 		},
 		Tasks: []ModelTask{}, Findings: []ModelFinding{},
+		deliveryCovered: true, deliveryOmissions: map[string]int{},
 	}
 	if since.IsZero() || until.IsZero() || !since.Before(until) {
 		return history, errors.New("model history requires since < until")
 	}
 	baseline, covered := s.modelHistoryBaseline(since)
+	history.deliveryCovered = covered
 	if !covered {
 		history.Report.Window.UnknownCode = "history_incomplete"
 	}
@@ -62,6 +65,7 @@ func (s Snapshot) modelHistoryEvents(since, until time.Time) (ModelHistory, erro
 		if err != nil {
 			covered = false
 			if modelEventCandidate(message) {
+				history.deliveryCovered = false
 				history.InvalidEvents++
 				history.addModelHistoryIssue(message.ID, "invalid creation timestamp")
 			}
@@ -80,10 +84,8 @@ func (s Snapshot) modelHistoryEvents(since, until time.Time) (ModelHistory, erro
 		}
 		event, err := parseModelEvent(message)
 		if err != nil || !knownModelEventKind(event.kind) {
-			if delivery, ok := incompleteDeliveryEvent(message); ok && err != nil {
-				delivery.root = modelMessageRoot(message)
-				delivery.scopes = modelMessageScopes(message)
-				history.deliveryAttempts = append(history.deliveryAttempts, delivery)
+			if inWindow && typedModelEvent(message) {
+				history.deliveryOmissions[modelEventOmissionReason(err)]++
 			}
 			if inWindow {
 				unmatched++
@@ -106,6 +108,7 @@ func (s Snapshot) modelHistoryEvents(since, until time.Time) (ModelHistory, erro
 	}
 	if baseline.IsZero() || since.Before(baseline) {
 		covered = false
+		history.deliveryCovered = false
 	}
 	history.Report.Window.Covered = covered
 	if !covered && history.Report.Window.UnknownCode == "" {
@@ -129,6 +132,23 @@ func (s Snapshot) modelHistoryEvents(since, until time.Time) (ModelHistory, erro
 	})
 	history.events = events
 	return history, nil
+}
+
+func modelEventOmissionReason(err error) string {
+	if err == nil {
+		return "invalid_event"
+	}
+	reason := err.Error()
+	switch {
+	case strings.Contains(reason, "task ID"), strings.Contains(reason, "task labels"):
+		return "invalid_task_id"
+	case strings.Contains(reason, "sha"), strings.Contains(reason, "hexadecimal"):
+		return "invalid_sha"
+	case strings.Contains(reason, "timestamp"):
+		return "invalid_timestamp"
+	default:
+		return "invalid_event"
+	}
 }
 
 func (h *ModelHistory) addModelHistoryIssue(id, reason string) {

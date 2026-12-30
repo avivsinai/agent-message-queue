@@ -8,9 +8,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/team"
 )
 
-// ModelAttribution is the model in force for a seat at one time. Status is
-// confirmed, declared_unconfirmed, or unknown. Reason explains unknown data;
-// Team and Repo remain declared facts even when the model is unknown.
+// ModelAttribution is the model in force for a seat at one time. ModelAt uses
+// confirmed, declared_unconfirmed, or unknown; retro may use observed for
+// native evidence without a declaration. Reason explains unknown data; Team
+// and Repo remain declared facts even when the model is unknown.
 type ModelAttribution struct {
 	Model     string
 	Status    string

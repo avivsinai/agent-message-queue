@@ -5,6 +5,7 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -93,6 +94,12 @@ func validateTaskEvent(context map[string]any, labels []string) error {
 			name, _ := repository.(string)
 			if !validDeliveryRepository(name) {
 				return fmt.Errorf("context.repository: want a canonical owner/repo name")
+			}
+		}
+		if raw, present := context["merged_at"]; present {
+			value, _ := raw.(string)
+			if _, err := time.Parse(time.RFC3339Nano, value); err != nil {
+				return fmt.Errorf("context.merged_at: want an RFC3339 timestamp")
 			}
 		}
 	case "reviewed":

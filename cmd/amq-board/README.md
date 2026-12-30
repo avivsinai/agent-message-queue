@@ -2167,6 +2167,28 @@ timestamp, seat, and SHA count once; conflicting same-time SHAs or review
 verdicts stay unknown. Missing or malformed verdicts never become passes.
 Message bodies, native task namespaces, and checkout paths are not included.
 
+`ready_at` is the earliest exact dispatch `task_ref` opener in the delivery's
+root; `started_at` is unambiguous Beads `started_at` evidence.
+`first_review_at`, `last_review_at`, and `review_rounds` join direct review
+responses to their exact request IDs in that root. A response without a typed
+verdict can establish these times, but never a verdict or approval.
+`merged_at` comes from the delivered record or an exact forge merge join.
+Missing or conflicting evidence stays null; delivery time is not a substitute.
+The repository's latest release is not evidence that it contains a change, so
+this report does not infer a release time for a row.
+
+`model`, `model_status`, and `model_reason` describe the delivering seat.
+Confirmed and declared-unconfirmed attribution use the Models history rules.
+Without a declaration, `observed` means a native model observation exists
+between the task's ready/start time and delivery; it is not declaration
+confirmation. Otherwise the model is unknown with its reason.
+
+Malformed typed task events are excluded. `omitted_tasks` and
+`omitted_reasons` count them by `invalid_task_id`, `invalid_sha`,
+`invalid_timestamp`, or `invalid_event` without hiding other valid rows.
+Source gaps still set `history_covered=false`. This salvage does not weaken
+the strict Models report or its frozen JSON envelopes.
+
 `ci` comes only from the published GitHub projection at the same canonical
 repository and full SHA. `SUCCESS`, `FAILURE`, `ERROR`, and `PENDING` remain
 distinct; GitHub `EXPECTED` maps to `PENDING`. `retries` counts extra runs of
@@ -2196,8 +2218,8 @@ value. Review reasons include
 `task_namespace_unavailable`. Unknown CI or review objects are JSON null,
 never zero or passing values. Per-seat `ci` and `reviews` coverage objects
 contain `matched`, `total`, and a reason-to-count map. `history_covered`,
-`history_reason`, and each seat's `history_reason` expose incomplete or
-invalid retained history explicitly. Each row's `changes_requested` counts distinct review requests whose typed
+`history_reason`, and each seat's `history_reason` expose incomplete source
+history explicitly. Each row's `changes_requested` counts distinct review requests whose typed
 `changes_requested` reply binds to the delivered task and namespace within that
 delivery's chronological review window (0 when reviewed with none). A final
 model-history `pass` does not erase those replies, and `round - 1` is not used. The count is null when
