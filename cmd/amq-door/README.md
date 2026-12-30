@@ -54,6 +54,7 @@ Write `~/.amq/door/config.json` as the account of the door. The directory
 | `amq` | The program that each tool runs. |
 | `path` | The `PATH` of that program. Include the directory of `amq-bridge` when a mailbox writes to another machine. The default is `/usr/local/bin:/usr/bin:/bin`. |
 | `requests_per_minute` | The limit for one mailbox. The default is 120. |
+| `oauth_clients` | Optional list of pre-registered OAuth 2.1 clients for directories that issue fixed credentials instead of using dynamic client registration. Each entry sets `client_id`, `redirect_uris`, optional `token_endpoint_auth_method` (`none`, `client_secret_basic`, or `client_secret_post`), and `client_secret_sha256` (lowercase 64-character hex SHA-256 of the secret; plaintext secrets are refused). Changes apply on reload without a restart. |
 
 On Linux, an ordinary account may not open port 443 by default: let the service
 manager grant it, for example with `AmbientCapabilities=CAP_NET_BIND_SERVICE` in
@@ -211,13 +212,14 @@ The log goes to standard error. It names mailboxes and failures of `amq`, and
 it never holds a token, a login code, a webhook address or message text.
 
 Login follows the MCP authorization standard: protected resource metadata,
-authorization server metadata, dynamic client registration, and the
-authorization code flow with PKCE S256. Client ID metadata documents are not
-supported. An access token is valid for one hour. A refresh token is valid for
-90 days, and each use gives a new one. For one minute, the token that was used
-last gives the same new one again, for a client that lost the answer or
-refreshed twice. Any other old token of the login ends the login: two programs
-hold it. Remove and add the mailbox then.
+authorization server metadata (also served at `/.well-known/openid-configuration`),
+dynamic client registration, optional static `oauth_clients`, the `amq:mail`
+scope, and the authorization code flow with PKCE S256. Client ID metadata
+documents are not supported. An access token is valid for one hour. A refresh
+token is valid for 90 days, and each use gives a new one. For one minute, the
+token that was used last gives the same new one again, for a client that lost
+the answer or refreshed twice. Any other old token of the login ends the login:
+two programs hold it. Remove and add the mailbox then.
 
 ## Upgrade
 

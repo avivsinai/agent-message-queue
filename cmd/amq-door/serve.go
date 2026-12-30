@@ -74,7 +74,7 @@ func (d *door) verify(_ context.Context, token string, _ *http.Request) (*auth.T
 		return nil, errors.New("the door could not check the login")
 	}
 	d.bearers.accept(l)
-	return &auth.TokenInfo{UserID: name, Extra: map[string]any{loginExtra: l}}, nil
+	return &auth.TokenInfo{UserID: name, Scopes: []string{mailScope}, Extra: map[string]any{loginExtra: l}}, nil
 }
 
 // limiter counts requests for each key in windows of one minute.
@@ -259,6 +259,7 @@ func (d *door) handler(clientKey []byte) http.Handler {
 	mux.Handle(metadataPath, metadata)
 	mux.Handle(metadataPath+mcpPath, metadata)
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", login.serverMetadata)
+	mux.HandleFunc("GET /.well-known/openid-configuration", login.serverMetadata)
 	mux.Handle("GET "+authorizePath, public(login.authorize))
 	mux.Handle("POST "+authorizePath, http.NewCrossOriginProtection().Handler(public(login.authorize)))
 	mux.Handle("POST "+tokenPath, public(login.token))
