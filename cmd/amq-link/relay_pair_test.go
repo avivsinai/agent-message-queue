@@ -1,0 +1,323 @@
+//go:build darwin || linux
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
+	"github.com/creack/pty"
+	"github.com/libp2p/go-libp2p/core/peer"
+	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
+	ma "github.com/multiformats/go-multiaddr"
+)
+
+// Build the actual setup helpers. The bridge refuses scripts, test images,
+// programs on a relative PATH and helpers of another account.
+func buildPairTools(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	flags := []string{"build", "-o", bin + string(os.PathSeparator)}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, entry := range info.Settings {
+			if entry.Key == "-race" && entry.Value == "true" {
+				flags = append(flags, "-race")
+			}
+		}
+	}
+	for _, step := range []struct {
+		dir      string
+		packages []string
+	}{{"../..", []string{"./cmd/amq", "./cmd/amq-bridge"}}, {".", []string{"."}}} {
+		build := exec.CommandContext(t.Context(), "go", append(flags, step.packages...)...)
+		build.Dir = step.dir
+		if output, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build: %v\n%s", err, output)
+		}
+	}
+	return bin
+}
+
+type pairHome struct{ home, bin, link, root string }
+
+func testPairHome(t *testing.T, bin string) pairHome {
+	t.Helper()
+	home := socketHome(t)
+	dir := filepath.Join(home, ".amq", "link")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return pairHome{home, bin, dir, filepath.Join(home, ".agent-mail")}
+}
+
+func (h pairHome) cmd(ctx context.Context, name string, args ...string) *exec.Cmd {
+	c := exec.CommandContext(ctx, filepath.Join(h.bin, name), args...)
+	c.Dir = h.home
+	c.Env = []string{"HOME=" + h.home, "PATH=" + h.bin + ":/usr/bin:/bin", "AMQ_NO_UPDATE_CHECK=1", "GORACE=atexit_sleep_ms=0", "NO_PROXY=*"}
+	c.WaitDelay = time.Second
+	return c
+}
+
+func (h pairHome) run(t *testing.T, name string, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	data, err := h.cmd(ctx, name, args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %s: %v: %s", name, args[0], err, data)
+	}
+	return string(data)
+}
+
+type pairTerminal struct {
+	file   *os.File
+	reader *bufio.Reader
+	cmd    *exec.Cmd
+}
+
+func (h pairHome) terminal(t *testing.T, args ...string) *pairTerminal {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	cmd := h.cmd(ctx, "amq-bridge", append([]string{"link"}, args...)...)
+	f, err := pty.Start(cmd)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = f.Close()
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
+	})
+	return &pairTerminal{f, bufio.NewReader(f), cmd}
+}
+
+func (p *pairTerminal) until(t *testing.T, suffix string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	for buf.Len() < 32<<10 {
+		b, err := p.reader.ReadByte()
+		if err != nil {
+			before, _, _ := strings.Cut(buf.String(), "amq-join1.")
+			t.Fatalf("missing %q: %v: %s", suffix, err, before)
+		}
+		buf.WriteByte(b)
+		if bytes.HasSuffix(buf.Bytes(), []byte(suffix)) {
+			return buf.String()
+		}
+	}
+	t.Fatal("oversize terminal response")
+	return ""
+}
+
+func (p *pairTerminal) send(t *testing.T, s string) {
+	t.Helper()
+	if _, err := fmt.Fprintln(p.file, s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (p *pairTerminal) approve(t *testing.T) {
+	t.Helper()
+	p.until(t, "Type yes to continue: ")
+	p.send(t, "yes")
+}
+
+func (p *pairTerminal) finish(t *testing.T, wantSuccess bool) string {
+	t.Helper()
+	out, _ := io.ReadAll(io.LimitReader(p.reader, 32<<10))
+	if err := p.cmd.Wait(); (err == nil) != wantSuccess {
+		before, _, _ := strings.Cut(string(out), "amq-join1.")
+		t.Fatalf("success=%t, got %v: %s", wantSuccess, err, before)
+	}
+	return string(out)
+}
+
+func pairFile(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func (h pairHome) service(t *testing.T, name string, args ...string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	cmd := h.cmd(ctx, name, args...)
+	var log bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &log, &log
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = cmd.Wait()
+		if t.Failed() {
+			t.Logf("%s %s: %s", name, args[0], log.String())
+		}
+		if strings.Contains(log.String(), "DATA RACE") || strings.Contains(log.String(), "amq-join1.") {
+			t.Error("daemon race or credential disclosure")
+		}
+	})
+}
+
+func awaitCondition(t *testing.T, description string, check func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for !check() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timeout: %s", description)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestOneCommandRelayPairing(t *testing.T) {
+	bin := buildPairTools(t)
+	server := testPairHome(t, bin)
+	laptop := testPairHome(t, bin)
+	server.run(t, "amq", "init", "--root", server.root, "--agents", "hosted,private")
+	id := strings.TrimSpace(server.run(t, "amq-link", "identity", "--new"))
+	owner, err := parsePeer(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay, route := testRelay(t, defaultRelayLimits(), owner)
+	checkRelayTLS(t, route)
+	config := *relay.config
+	config.issuers = map[peer.ID]bool{owner: true}
+	relay.use(&config)
+	cert := pairFile(t, filepath.Join(config.dir, config.cert))
+	for _, h := range []pairHome{server, laptop} {
+		writeFile(t, filepath.Join(h.link, "ca.pem"), cert)
+	}
+	port, err := route.addr.ValueForProtocol(ma.P_TCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "wss://127.0.0.1:" + port
+	invite := server.terminal(t, "invite", "--project", "example", "--host", "east", "--allow", "hosted", "--laptop", "asker", "--relay", url, "--tls-name", route.name, "--relay-id", route.id.String(), "--ca-file", "ca.pem")
+	invite.approve(t)
+	invite.until(t, "amq-join1.")
+	token := "amq-join1." + strings.TrimSpace(invite.until(t, "\n"))
+	join := laptop.terminal(t, "join", "--host", "west", "--ca-file", "ca.pem")
+	join.until(t, "(hidden): ")
+	join.send(t, token)
+	join.approve(t)
+	if strings.Contains(join.finish(t, true), token) {
+		t.Fatal("join printed a credential")
+	}
+	invite.finish(t, true)
+	lid, err := parsePeer(strings.TrimSpace(laptop.run(t, "amq-link", "identity")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if relay.members.has(lid) || relay.members.admitted(lid) {
+		t.Fatal("pairing changed static admission or granted a disconnected guest")
+	}
+	var routes linkipc.Routes
+	if err := linkipc.DecodeStrict(pairFile(t, filepath.Join(laptop.link, "link.json")), &routes); err != nil || routes.Validate() != nil || !routes.RelayOnly || routes.Relay.URL != url || routes.Relay.TransportID != route.id.String() {
+		t.Fatal("laptop did not pin the single outbound relay")
+	}
+	for _, side := range []struct {
+		local       pairHome
+		host, allow string
+		remote      peer.ID
+	}{{server, "west", "hosted", lid}, {laptop, "east", "asker", owner}} {
+		b := pairFile(t, filepath.Join(side.local.link, "bindings.json"))
+		table, err := linkipc.ParseBindings(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound, ok := table.Find(linkipc.Mail, side.local.root, side.host)
+		if !ok || bound.TransportID != side.remote.String() || bound.Scope != "example" || bound.Invitation.Relay != route.id.String() || bound.Invitation.Issuer != (side.local == server) {
+			t.Fatal("bad recipient binding")
+		}
+		var allowed struct {
+			Allow []string `json:"allow_in"`
+		}
+		pin := pairFile(t, filepath.Join(side.local.root, "bridge", "peers", side.host+".json"))
+		if json.Unmarshal(pin, &allowed) != nil || len(allowed.Allow) != 1 || allowed.Allow[0] != side.allow {
+			t.Fatal("recipient set widened")
+		}
+		if bytes.Contains(b, []byte(token)) || bytes.Contains(pin, []byte(token)) {
+			t.Fatal("saved credential")
+		}
+	}
+	// Reuse the exact token on an already paired laptop. Matching pins must
+	// not count as successful redemption.
+	replay := laptop.terminal(t, "join", token)
+	replay.approve(t)
+	if strings.Contains(replay.finish(t, false), token) {
+		t.Fatal("credential in replay diagnostic")
+	}
+	server.service(t, "amq-link", "up")
+	awaitCondition(t, "server admits its guest", func() bool { return relay.members.admitted(lid) })
+	laptop.service(t, "amq-link", "up")
+	awaitCondition(t, "both outbound relay connections", func() bool { return len(relay.node.swarm.ConnsToPeer(lid)) > 0 })
+	for _, id := range []peer.ID{owner, lid} {
+		conns := relay.node.swarm.ConnsToPeer(id)
+		if len(conns) == 0 || conns[0].ConnState().Security != libp2ptls.ID {
+			t.Fatal("missing TLS transport")
+		}
+	}
+	server.service(t, "amq-bridge", "up", "--root", server.root, "--link", "--no-self-upgrade")
+	awaitCondition(t, "paired courier ready and scoped agent lookup", func() bool {
+		who := laptop.run(t, "amq", "who", "--root", laptop.root, "--me", "asker", "--all", "--json")
+		if strings.Contains(who, "private") {
+			t.Fatal("lookup disclosed a seat outside the invitation")
+		}
+		return strings.Contains(who, "hosted")
+	})
+	msg := rand.Text()
+	laptop.run(t, "amq", "send", "--root", laptop.root, "--me", "asker", "--to", "east/hosted", "--kind", "question", "--body", msg)
+	laptop.run(t, "amq-bridge", "sync", "--root", laptop.root, "--link", "--peer", "east")
+	if !strings.Contains(server.run(t, "amq", "drain", "--root", server.root, "--me", "hosted", "--include-body"), msg) {
+		t.Fatal("paired message did not arrive")
+	}
+	denied := rand.Text()
+	laptop.run(t, "amq", "send", "--root", laptop.root, "--me", "asker", "--to", "east/private", "--kind", "question", "--body", denied)
+	laptop.run(t, "amq-bridge", "sync", "--root", laptop.root, "--link", "--peer", "east")
+	status, err := laptop.cmd(t.Context(), "amq-bridge", "status", "--root", laptop.root).CombinedOutput()
+	if !bytes.Contains(status, []byte("reason=acl")) {
+		t.Fatalf("expected an ACL refusal, got %v: %s", err, status)
+	}
+	if strings.Contains(server.run(t, "amq", "drain", "--root", server.root, "--me", "private", "--include-body"), denied) {
+		t.Fatal("unauthorized message arrived")
+	}
+	// Removing and restoring issuer permission must not wait for the next
+	// half-hour reservation renewal or drop unrelated member circuits.
+	original := relay.node.swarm.ConnsToPeer(owner)[0]
+	relay.use(relay.config)
+	awaitCondition(t, "guest withdrawn on opt-out", func() bool {
+		return !relay.members.AllowReserve(lid, nil) && len(relay.node.swarm.ConnsToPeer(lid)) == 0
+	})
+	relay.use(&config)
+	awaitCondition(t, "guest restored on opt-in", func() bool { return relay.members.AllowReserve(lid, nil) && len(relay.node.swarm.ConnsToPeer(lid)) > 0 })
+	if original.IsClosed() {
+		t.Fatal("issuer policy change closed static connection")
+	}
+	server.run(t, "amq-bridge", "link", "remove", "--root", server.root, "--peer", "west")
+	awaitCondition(t, "unlink withdraws only the guest", func() bool {
+		return !relay.members.AllowReserve(lid, nil) && len(relay.node.swarm.ConnsToPeer(lid)) == 0 && len(relay.node.swarm.ConnsToPeer(owner)) > 0
+	})
+
+}

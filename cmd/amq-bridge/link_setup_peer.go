@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/link"
@@ -23,6 +24,7 @@ type setupChoices struct {
 	ca                   string
 	public               []string
 	routes               linkipc.Routes
+	invitation           linkipc.Invitation
 }
 
 func (c setupChoices) offer(l setupLocal) linkOffer {
@@ -40,9 +42,11 @@ func (c setupChoices) routeChange(l setupLocal, peer linkOffer) ([]byte, error) 
 	proposed.Direct = maps.Clone(proposed.Direct)
 	// A default follows later listener changes. Only an explicit
 	// override should outlive the address it was chosen for.
-	proposed.Share = c.public
-	if slices.Equal(proposed.Share, proposed.Listen) {
-		proposed.Share = nil
+	if c.invitation.Relay == "" {
+		proposed.Share = c.public
+		if slices.Equal(proposed.Share, proposed.Listen) {
+			proposed.Share = nil
+		}
 	}
 	changed := l.routes == "" || !slices.Equal(proposed.Share, c.routes.Share)
 	if len(peer.Direct) > 0 {
@@ -148,7 +152,7 @@ func (c setupChoices) pair(l setupLocal, text string) (setupPeer, error) {
 		return p, err
 	}
 	digest := line.Digest()
-	binding := linkipc.Binding{Host: line.Host.String(), TransportID: remote.TransportID, Pairing: hex.EncodeToString(digest[:]), Root: l.root.Path, RootID: l.root.ID, Scope: scope}
+	binding := linkipc.Binding{Invitation: c.invitation, Host: line.Host.String(), TransportID: remote.TransportID, Pairing: hex.EncodeToString(digest[:]), Root: l.root.Path, RootID: l.root.ID, Scope: scope}
 	ours, err := mine.encode()
 	if err != nil {
 		return p, err
@@ -192,11 +196,23 @@ func (p setupPeer) existing() (setupRecords, error) {
 
 // apply commits the reviewed plan. Keep the helper processes outside these
 // locks, and read both sides of the pairing again after any lock wait.
-func (p setupPeer) apply() error {
+func (p setupPeer) apply() error { return p.applyBefore(time.Time{}) }
+
+// The lifetime covers waits on both queue and binding locks. Recheck it
+// inside the final writer section, before creating any trust record.
+func (p setupPeer) applyBefore(expires time.Time) error {
+	deadline := time.Now().Add(link.Opening)
+	if !expires.IsZero() && expires.Before(deadline) {
+		deadline = expires
+	}
+	if !time.Now().Before(deadline) {
+		return errInvite
+	}
+
 	if err := p.choices.recheck(p.local.setupState); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), link.Opening)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	root := p.local.root
 	lease, err := zapgate.AcquireWriterLeaseContext(ctx, root.Path)
@@ -221,6 +237,9 @@ func (p setupPeer) apply() error {
 			}
 			if err := ctx.Err(); err != nil {
 				return nil, err
+			}
+			if !time.Now().Before(deadline) {
+				return nil, context.DeadlineExceeded
 			}
 			if !current.paired {
 				// A stop after saving the pin must never leave the first

@@ -9,6 +9,64 @@ the same `ApplyEnvelope` commit. Install the binary from the matching
 `amq-bridge_*_{linux,darwin}_{amd64,arm64}.tar.gz` release asset, or from
 the Homebrew `amq` formula. See [INSTALL.md](../../INSTALL.md).
 
+## Pair a laptop through a relay
+
+Use this when the laptop can make outbound connections but cannot accept
+inbound connections. Install matching versions of `amq`, `amq-bridge` and
+`amq-link` on both computers. The relay operator must
+[enable the server as an issuer](../amq-link/README.md#allow-invitations).
+Run both commands in owner terminals outside agent sessions, without
+redirection. Unset `AM_ROOT` and `AM_BASE_ROOT` first. The default queue
+is `.agent-mail` in the current directory. Use `--root PATH` to select
+another queue. Both queues must use the same session.
+
+On the server, use the relay operator's URL, TLS name and transport ID.
+If the server already has this relay configured, omit all three flags.
+
+```sh
+amq-bridge link invite --host east --project example \
+  --allow hosted,reviewer --laptop asker \
+  --relay wss://relay.example.org --tls-name relay.example.org --relay-id "$RELAY_ID"
+```
+
+Review the local changes and type `yes`. Send the single `amq-join1.` line
+privately to the intended laptop owner. Anyone with it can redeem the
+invitation. Leave the terminal open. The invitation accepts one attempt
+and expires after five minutes. Interrupt the command to cancel it.
+
+In the laptop's project directory run
+
+```sh
+amq-bridge link join
+```
+
+Paste the invitation at the hidden prompt. Check the server name,
+fingerprint, relay, project and recipient lists before typing `yes`.
+`link join TOKEN` also works, but the shell history and process list
+may expose the token. Use `--project example` to require that project and
+`--host west` to choose the local host name. For a private CA, each side
+can supply its own `--ca-file NAME` from its local `~/.amq/link/`.
+
+The laptop saves a relay-only route with the pinned relay ID. Each side
+pins the peer and saves its service bindings. The server accepts mail for
+`hosted` and `reviewer` and the laptop accepts mail for `asker`. Remote
+agent lookup follows those lists in that queue. An existing queue must
+already have the named mailboxes. A new one is initialized during setup.
+The pairing applies to all tools using that queue.
+
+If the services are not already running, start `amq-link up` and the
+printed `amq-bridge up --root PATH --link` command in separate terminals
+on each computer. To try the link, send mail to `east/hosted`.
+The server's companion must stay online for guest access.
+
+A failed join can leave local keys or a queue. A disconnect during the
+final confirmation can leave one side paired. Check both sides and use
+a fresh invitation with the same keys and recipients to finish. Conflicting
+pins, relay settings and recipient changes need separate owner action.
+To withdraw this link on the server, run
+`amq-bridge link remove --root PATH --peer HOST` with the laptop's public
+name. This keeps the queue and the existing trust record.
+
 ## Pair two computers
 
 On Linux or macOS put `amq`, `amq-bridge` and `amq-link` on PATH. The

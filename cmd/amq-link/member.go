@@ -37,7 +37,8 @@ var errStopping = errors.New("the companion is stopping")
 // rules is what this member may do now: its settings and its bound peers.
 type rules struct {
 	member
-	peers map[peer.ID]bool
+	peers     map[peer.ID]bool
+	relayOnly map[peer.ID]bool
 }
 
 // allows reports whether an exchange with id may use a direct connection, or
@@ -47,7 +48,7 @@ func (r *rules) allows(id, via peer.ID) bool {
 		return false
 	}
 	if via == "" {
-		return r.allowDirect
+		return r.allowDirect && !r.relayOnly[id]
 	}
 	return r.relay != nil && r.relay.id == via
 }
@@ -208,13 +209,24 @@ func bounds(conns, streams int, memory int64) rcmgr.ResourceLimits {
 // they no longer allow. It does so on every reading, changed or not, so no
 // difference can be missed.
 func (c *companion) apply(settings *member) {
-	next := &rules{member: *settings, peers: map[peer.ID]bool{}}
-	for _, text := range c.registry.Table().TransportIDs() {
+	next := &rules{member: *settings, peers: map[peer.ID]bool{}, relayOnly: map[peer.ID]bool{}}
+	table := c.registry.Table()
+	var guests []string
+	for _, text := range table.TransportIDs() {
 		id, err := peer.Decode(text)
 		if err != nil || next.relay != nil && id == next.relay.id {
 			// The relay carries circuits only. It never reaches a service.
 			c.once("transport_id", fmt.Errorf("transport ID %.16s is invalid or belongs to the relay", text))
 			continue
+		}
+		if policy := table.Invitation(text); policy.Relay != "" {
+			if next.relay == nil || policy.Relay != next.relay.id.String() {
+				continue
+			}
+			next.relayOnly[id] = true
+			if policy.Issuer {
+				guests = append(guests, text)
+			}
 		}
 		next.peers[id] = true
 	}
@@ -230,7 +242,13 @@ func (c *companion) apply(settings *member) {
 	for _, x := range lost {
 		x.cancel(linkipc.ErrRevoked)
 	}
-	c.once("relay", c.link.use(next.relay))
+	route := next.relay
+	if len(guests) > 0 {
+		copyRoute := *route
+		copyRoute.guests = guests
+		route = &copyRoute
+	}
+	c.once("relay", c.link.use(route))
 	c.node.sweep(c.gate)
 }
 

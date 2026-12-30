@@ -43,7 +43,8 @@ type relayRoute struct {
 	roots *x509.CertPool
 	// raw is the text of the setting and the certificate file, to tell a
 	// changed relay from an unchanged one.
-	raw string
+	raw    string
+	guests []string // Binding-scoped IDs to admit on this relay.
 }
 
 type memberFile linkipc.Routes
@@ -176,6 +177,7 @@ type relayConfig struct {
 	dir      string
 	listen   ma.Multiaddr
 	members  map[peer.ID]bool
+	issuers  map[peer.ID]bool
 	limits   relayLimits
 }
 
@@ -237,6 +239,7 @@ func loadRelay(path string) (*relayConfig, error) {
 		Key         string      `json:"key"`
 		Listen      string      `json:"listen"`
 		Members     []string    `json:"members"`
+		Issuers     []string    `json:"pairing_issuers"`
 		Limits      relayLimits `json:"limits"`
 	}{Limits: defaultRelayLimits()}
 	c := &relayConfig{dir: filepath.Clean(dir), members: map[peer.ID]bool{}}
@@ -267,6 +270,14 @@ func loadRelay(path string) (*relayConfig, error) {
 				return fmt.Errorf("member %s is listed twice", id)
 			}
 			c.members[id] = true
+		}
+		c.issuers = make(map[peer.ID]bool)
+		for _, text := range file.Issuers {
+			id, err := parsePeer(text)
+			if err != nil || !c.members[id] || c.issuers[id] {
+				return errors.New("pairing_issuers must name distinct listed members")
+			}
+			c.issuers[id] = true
 		}
 		c.limits = file.Limits
 		return c.limits.check()
