@@ -127,11 +127,7 @@ func Open(roots []thread.ScanRoot, cutoff time.Time, cache *Cache) Result {
 	read := 0
 	at := map[string]int{}
 	kept := map[string]thread.CachedHeader{}
-	if cache != nil {
-		cache.mu.Lock()
-		defer cache.mu.Unlock()
-	}
-	headerReads := 0
+	opened := 0
 	for _, root := range roots {
 		var headers thread.HeaderCache
 		if cache != nil {
@@ -146,7 +142,7 @@ func Open(roots []thread.ScanRoot, cutoff time.Time, cache *Cache) Result {
 			continue
 		}
 		read++
-		headerReads += scan.HeaderReads
+		opened += scan.HeaderReads
 		if cache != nil {
 			keep(kept, scan)
 		}
@@ -176,13 +172,13 @@ func Open(roots []thread.ScanRoot, cutoff time.Time, cache *Cache) Result {
 	}
 	owner := slices.DeleteFunc(settled.Obligations, func(ob *thread.Obligation) bool { return ob.Owner.Handle != thread.HumanHandle })
 	return Result{
-		Owner:       owner,
-		Owed:        slices.DeleteFunc(slices.Clone(owner), func(ob *thread.Obligation) bool { return ob.Closed }),
-		Skipped:     append(skipped, red.Skipped...),
-		Unresolved:  slices.DeleteFunc(red.Unresolved, func(u thread.Unresolved) bool { return apart(u.ID, u.From) }),
-		Ambiguous:   slices.DeleteFunc(settled.Ambiguous, func(a thread.Ambiguous) bool { return apart(a.ID, a.From) }),
-		Read:        read,
-		HeaderReads: headerReads,
+		Owner:      owner,
+		Owed:       slices.DeleteFunc(slices.Clone(owner), func(ob *thread.Obligation) bool { return ob.Closed }),
+		Skipped:    append(skipped, red.Skipped...),
+		Unresolved: slices.DeleteFunc(red.Unresolved, func(u thread.Unresolved) bool { return apart(u.ID, u.From) }),
+		Ambiguous:  slices.DeleteFunc(settled.Ambiguous, func(a thread.Ambiguous) bool { return apart(a.ID, a.From) }),
+		Read:       read,
+		Opened:     opened,
 	}
 }
 
@@ -190,16 +186,16 @@ func Open(roots []thread.ScanRoot, cutoff time.Time, cache *Cache) Result {
 // handle, and Owed the ones that are not closed. Skipped names what could not
 // be read or dated: a whole root by its directory, or one file. Unresolved and Ambiguous name each message to or from the owner
 // whose earlier message is missing, or whose effect cannot be decided. Read
-// counts the roots read. HeaderReads counts the files opened in the roots
-// that count reads.
+// counts the roots read, and Opened the files opened in the roots that count
+// reads.
 type Result struct {
-	Owner       []*thread.Obligation
-	Owed        []*thread.Obligation
-	Skipped     []thread.Skipped
-	Unresolved  []thread.Unresolved
-	Ambiguous   []thread.Ambiguous
-	Read        int
-	HeaderReads int
+	Owner      []*thread.Obligation
+	Owed       []*thread.Obligation
+	Skipped    []thread.Skipped
+	Unresolved []thread.Unresolved
+	Ambiguous  []thread.Ambiguous
+	Read       int
+	Opened     int
 }
 
 // Complete reports whether every root and file was read and every message

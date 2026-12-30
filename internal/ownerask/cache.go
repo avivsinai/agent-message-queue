@@ -2,7 +2,6 @@ package ownerask
 
 import (
 	"path/filepath"
-	"sync"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -11,9 +10,7 @@ import (
 // Cache keeps the headers that the last Open read, by file path, so the next
 // Open reads again only the files that changed. A kept header is used only
 // while its file has the same settled version. The zero value is empty.
-// Two Opens on one cache run one after the other.
 type Cache struct {
-	mu      sync.Mutex
 	headers map[string]thread.CachedHeader
 }
 

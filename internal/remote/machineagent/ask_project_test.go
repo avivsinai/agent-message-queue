@@ -89,6 +89,12 @@ func TestAskPostFollowsTheOwnerList(t *testing.T) {
 		if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Answered") {
 			t.Fatalf("edits = %+v, want the post answered", edits)
 		}
+		// The closed record is pruned, though its request stays in the read.
+		f.s.askTick(later.Add(25 * time.Hour))
+		route, _ := f.s.channelRoute(machineChanA)
+		if _, err := os.Lstat(filepath.Join(f.s.askDir(route.Name), "done", h.ID+".json")); !os.IsNotExist(err) {
+			t.Fatalf("closed record: %v, want it pruned", err)
+		}
 	})
 	t.Run("an unreadable request keeps its post open and unedited", func(t *testing.T) {
 		f, root, h := sessionQuestion(t)

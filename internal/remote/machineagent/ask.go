@@ -98,15 +98,13 @@ type askState struct {
 	denyArms        map[string]learningDenyArm
 }
 
-// askRead is what the last steps saw in one project. A full read runs once
-// a changed mail folder has been still for a second, at most every 2 s under
-// nonstop change, and a minute after a read that skipped a root or a file. A
-// step between reads uses the last one.
+// askRead is what the last steps saw in one project. A step between full
+// reads uses the last one.
 type askRead struct {
 	mail    map[string]fsq.FileVersion // mail folders before the last read; nil when one was not still
 	records map[string]fsq.FileVersion // record folders before the last step that finished every post
 	owner   []*thread.Obligation       // the connected seats' requests to the owner in the last read
-	roots   []thread.ScanRoot          // what the last read covered, so a pick reads the same with the cache
+	roots   []thread.ScanRoot          // the roots the last read covered
 	skipped []thread.Skipped           // the roots and files the last read could not read
 	retry   time.Time                  // after a read that skipped a root or a file: when to read again
 	waiting time.Time                  // when a step first found a changed mail folder that was not still
@@ -136,8 +134,6 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 			projects[base] = append(projects[base], t)
 		}
 	}
-	// A pick reads projects under asks.mu, while this step runs without it.
-	s.asks.mu.Lock()
 	if s.asks.projects == nil {
 		s.asks.projects = map[string]askRead{}
 	}
@@ -146,7 +142,6 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 			delete(s.asks.projects, base)
 		}
 	}
-	s.asks.mu.Unlock()
 	p.watch = s.sessionWatch()
 	for base, group := range projects {
 		roots, seats, err := askRoots(base, group)
@@ -164,9 +159,7 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 		}
 		p.watch = append(append(p.watch, mailDirs...), recordDirs...)
 		mail, records := askVersions(mailDirs, now), askVersions(recordDirs, now)
-		s.asks.mu.Lock()
 		q, seen := s.asks.projects[base]
-		s.asks.mu.Unlock()
 		read := !seen || !maps.Equal(mail, q.mail) || mail == nil || !q.retry.IsZero() && !now.Before(q.retry)
 		if mail != nil {
 			q.waiting = time.Time{}
@@ -183,7 +176,7 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 				q.cache = &ownerask.Cache{}
 			}
 			result := ownerask.Open(roots, now.Add(-thread.DefaultObligationMaxAge), q.cache)
-			s.asks.reads, s.asks.opened = s.asks.reads+1, s.asks.opened+result.HeaderReads
+			s.asks.reads, s.asks.opened = s.asks.reads+1, s.asks.opened+result.Opened
 			q = askRead{mail: mail, owner: askOwned(result.Owner, seats), roots: roots, skipped: result.Skipped, cache: q.cache}
 			if len(result.Skipped) > 0 {
 				q.retry = now.Add(sessionViewReconcile)
@@ -195,9 +188,7 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 				q.records = records
 			}
 		}
-		s.asks.mu.Lock()
 		s.asks.projects[base] = q
-		s.asks.mu.Unlock()
 		switch {
 		case !q.waiting.IsZero():
 			p.due(now.Add(fsq.FileVersionSettle))
@@ -210,7 +201,13 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 		}
 	}
 	if !now.Before(s.asks.pruneAt) {
-		s.asks.pruneAt = s.pruneAsks(now, s.askKeep(projects))
+		keep := map[string]bool{} // the requests in the last reads: their posts can still close
+		for _, q := range s.asks.projects {
+			for _, ob := range q.owner {
+				keep[ob.Opener.ID] = true
+			}
+		}
+		s.asks.pruneAt = s.pruneAsks(now, keep)
 	}
 	p.due(s.asks.pruneAt)
 	return p
@@ -254,30 +251,13 @@ func askOwned(owner []*thread.Obligation, seats map[string]thread.Participant) [
 	return kept
 }
 
-// askKeep names the record of each request in the last read of a connected
-// seat's project, open or closed: its post can still get its closing edit.
-func (s *Agent) askKeep(projects map[string][]dialogTarget) map[string]bool {
-	keep := map[string]bool{}
-	for base, group := range projects {
-		for _, t := range group {
-			for _, ob := range s.asks.projects[base].owner {
-				if ob.Requester.Handle == t.binding.Handle {
-					keep[filepath.Join(s.askDir(t.name), ob.Opener.ID+".json")] = true
-				}
-			}
-		}
-	}
-	return keep
-}
-
 // askRootOf is the index of root in roots, or -1.
 func askRootOf(roots []thread.ScanRoot, root string) int {
 	return slices.IndexFunc(roots, func(r thread.ScanRoot) bool { return binding.SameRoot(r.Root, root) })
 }
 
-// unread reports whether the read q may have missed request id, posted from
-// root: root was not read, or a skipped path is that root or the request's
-// own file.
+// unread reports whether q may have missed request id posted from root: q
+// did not read root, or skipped root or the request's own file.
 func (q askRead) unread(root, id string) bool {
 	i := askRootOf(q.roots, root)
 	return i < 0 || slices.ContainsFunc(q.skipped, func(sk thread.Skipped) bool {
@@ -296,11 +276,8 @@ func askBase(root string) string {
 
 // askRoots lists the roots of the project at base, each read only for the
 // owner and the connected handles in it, and the requester each target is.
-// A served request changes only by a message from the owner or its seat, and
-// each has a copy in one of those mailboxes. A target in a session that is
-// not canonical is read as a root of its own: amq owner list skips such a
-// session, and this is the one intended difference, because a connected
-// seat lives there.
+// A target in a session that is not canonical is read as a root of its own:
+// the one intended difference from amq owner list.
 func askRoots(base string, group []dialogTarget) ([]thread.ScanRoot, map[string]thread.Participant, error) {
 	roots, err := thread.ProjectRoots(base)
 	if err != nil {
@@ -324,10 +301,8 @@ func askRoots(base string, group []dialogTarget) ([]thread.ScanRoot, map[string]
 	return roots, seats, nil
 }
 
-// serveAsks posts each open owner request of a connected seat from its
-// current session and closes the posts of the requests that closed, in any
-// session, as the last read q saw them. It reports whether every post is
-// done.
+// serveAsks posts the open requests of each seat's current session, closes
+// the posts whose requests closed, and reports whether every post is done.
 func (s *Agent) serveAsks(targets []dialogTarget, seats map[string]thread.Participant, q askRead, now time.Time) bool {
 	settled := true
 	for _, t := range targets {
@@ -443,10 +418,9 @@ func readAskPosts(dir string) (map[string]askPost, error) {
 	return posts, readErr
 }
 
-// closeAsks edits the post of each request that closed and moves its record
-// to done. It finds the request by its id in the project read q, in any
-// session. A request older than the cutoff still waits, so its post stays.
-// So does the post of a missing request that q may have missed.
+// closeAsks edits the post of each request that closed, found by id in any
+// session of q, and moves its record to done. A post stays while its request
+// waits, also past the cutoff, or is missing but may be unread.
 func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, q askRead, now time.Time) bool {
 	dir := s.askDir(t.name)
 	doneDir := filepath.Join(dir, "done")
@@ -541,9 +515,9 @@ func (s *Agent) writeAskOrphanTombstone(path, event string, now time.Time) error
 }
 
 // Records outlive a disconnected binding, so retention covers every name.
-// Only a record in keep stays past it (see askKeep). A newly posted opener is
-// at most DefaultObligationMaxAge old and thus cannot need pruning in the
-// next day.
+// An open record stays past it while keep holds its request id. A newly
+// posted opener is at most DefaultObligationMaxAge old and thus cannot need
+// pruning in the next day.
 func (s *Agent) pruneAsks(now time.Time, keep map[string]bool) time.Time {
 	next := now.Add(24 * time.Hour)
 	root := filepath.Join(s.stateDir, "asks")
@@ -583,7 +557,7 @@ func (s *Agent) pruneAsks(now time.Time, keep map[string]bool) time.Time {
 		decodeErr := json.Unmarshal(raw, &record)
 		until := record.Created.Add(thread.DefaultObligationMaxAge + 24*time.Hour)
 		unreadable := readErr != nil || decodeErr != nil || record.Created.IsZero()
-		if !unreadable && keep[path] {
+		if !unreadable && filepath.Dir(parent) == root && keep[strings.TrimSuffix(e.Name(), ".json")] {
 			return nil
 		}
 		if unreadable {
@@ -971,7 +945,7 @@ func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 	if a.post.QuestionDigest == "" || askQuestionDigest(a.post.Text) != a.post.QuestionDigest {
 		return "Answer not sent: the question record changed. Answer in the terminal.", nil
 	}
-	opener, open, err := s.openAskOpener(a.post, a.id, time.Now())
+	opener, open, err := openAskOpener(a.post, a.id, time.Now())
 	if err != nil {
 		return "Answer not sent: the live question state is unreadable. Answer in the terminal.", err
 	}
@@ -1046,25 +1020,17 @@ func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 
 // openAskOpener reads the request by the read that posts it: every session
 // of the project, and open until a message closes it, also after the cutoff.
-// It uses the project's cache when the last read covered the seat. The
-// caller holds asks.mu, and the root reply lock across this check and
-// publication.
-func (s *Agent) openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, bool, error) {
-	base := askBase(record.Root)
-	q := s.asks.projects[base]
-	roots, cache := q.roots, q.cache
-	own := askRootOf(roots, record.Root)
-	if own < 0 || !slices.Contains(roots[own].Agents, record.From) {
-		var err error
-		if roots, _, err = askRoots(base, []dialogTarget{{binding: binding.Binding{Root: record.Root, Handle: record.From}}}); err != nil {
-			return nil, false, err
-		}
-		cache, own = nil, askRootOf(roots, record.Root)
+func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, bool, error) {
+	// The caller holds the root reply lock across this check and publication.
+	roots, _, err := askRoots(askBase(record.Root), []dialogTarget{{binding: binding.Binding{Root: record.Root, Handle: record.From}}})
+	if err != nil {
+		return nil, false, err
 	}
-	result := ownerask.Open(roots, now.Add(-thread.DefaultObligationMaxAge), cache)
+	result := ownerask.Open(roots, now.Add(-thread.DefaultObligationMaxAge), nil)
 	// An owner reply lands in the root of its request, so a root or a file
-	// elsewhere that could not be read does not refuse the pick.
-	ownRoot := roots[own].Root
+	// elsewhere that could not be read does not refuse the pick. askRoots
+	// lists the request's root.
+	ownRoot := roots[askRootOf(roots, record.Root)].Root
 	if len(result.Ambiguous) != 0 || slices.ContainsFunc(result.Skipped, func(sk thread.Skipped) bool {
 		return sk.Path == ownRoot || strings.HasPrefix(sk.Path, ownRoot+string(filepath.Separator))
 	}) {
