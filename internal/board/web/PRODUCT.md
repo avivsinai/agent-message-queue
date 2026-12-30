@@ -83,7 +83,11 @@ structured identity controls how source records are grouped.
 - The CLI-only Flow machine view (`--view flow`) shows every current card in one lifecycle stage:
   Backlog, Ready, In progress, In review, Blocked, or recently Shipped. Open
   GitHub pull requests and issues are Flow cards too; one joins a task card
-  when the tracker links the PR or the PR carries a matching Bead trailer. Needs you is a flag on
+  when the tracker links the PR or the PR carries a matching Bead trailer.
+  Open agent todos are In progress and open agent review requests are In
+  review, with their owner and request age. A message-only card requires a
+  live roster seat; dispatch, tracker, and PR links reuse the existing work
+  card, and the Floor names the same current work. Needs you is a flag on
   cards, not a stage. Each card says what it is (its record's "In plain
   words:" line), who owns it ("you" for the native human label, the agent's
   handle for an assignee, "no owner yet" for neither), and whether it can be
@@ -108,7 +112,8 @@ structured identity controls how source records are grouped.
   reply or none, with later thread messages as secondary context, or not
   assessed). The headline counts the Inbox items
   and links to the Inbox; the count for requests to agents stays in the
-  Requests view as the agents' bookkeeping, and is not unfinished work.
+  Requests view as request coverage, not owner-waiting work. Open agent
+  todos and review requests are counted separately in Flow.
   Every reply-by time reads in the viewer's local time and turns to an
   overdue warning once past.
 - Teams is a main navigation entry. Base-seat messaging stays on this page; seat usage is in the Usage By seat table. With no open team, the page gives `amq team new` with a Copy button. An index inside the Teams page lists declared teams, including closed teams with a managed resume. Each link selects one team; without JavaScript every team article remains available. A declared non-coordinator role makes a session a team, even without a lead. Unpaired seats stay under Not on a team. Human seats and coordinators never become member cards. Non-human, non-lead and non-coordinator roles are coder-class; a missing role is Unknown. Repo comes from the shared team record, falling back to the declared project name or root folder. The shared `internal/team` reader supplies the record's repository and open time. Closed teams are not listed unless their managed launch can be resumed. The existing launch preview puts Close team on the selected Team page and Resume team on a closed managed team. Adding a seat to an existing team is not a board action. Mission quotes the earliest verified coordinator-to-team-lead or owner-to-team-lead message, with cut-window and sender named. Only the optional creation date comes from the team record; an unavailable date or a closed team omits that header fact. A record-level read failure shows `record unreadable` on its own card and withholds its owner composer. Other teams remain usable. A failure to read the shared record directory affects the whole view.

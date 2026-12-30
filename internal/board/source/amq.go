@@ -178,7 +178,7 @@ func readDoctorFacts(ctx context.Context, env board.Env, sessions []sessionRow, 
 }
 
 // amqFeeds are the columns AMQ obligations can fill.
-var amqFeeds = []board.Column{board.ColumnWaiting, board.ColumnRequests}
+var amqFeeds = []board.Column{board.ColumnWaiting, board.ColumnRequests, board.ColumnInFlight}
 
 // BuildAMQ maps one AMQ capture into a result. It is pure.
 func BuildAMQ(c AMQCapture) (res board.Result) {
@@ -1052,8 +1052,11 @@ func parseThreadOpen(data []byte) ([]board.Item, board.Coverage, string, error) 
 		requester := toOwner(o.OwedTo)
 		created, _ := time.Parse(time.RFC3339Nano, o.Opener.Created)
 		state := board.StateRequested
-		if owner.Kind == board.OwnerHuman {
+		switch {
+		case owner.Kind == board.OwnerHuman:
 			state = board.StateNeedsHuman
+		case o.Opener.Kind == format.KindTodo || o.Opener.Kind == format.KindReviewRequest:
+			state = board.StateActive
 		}
 		title := o.Opener.Subject
 		if title == "" {
@@ -1105,8 +1108,12 @@ func parseThreadOpen(data []byte) ([]board.Item, board.Coverage, string, error) 
 		for _, tok := range board.BeadTokens(o.Thread) {
 			it.Mentions = append(it.Mentions, board.Mention{Token: tok, Basis: "thread name"})
 		}
+		relation := board.RelationRelated
+		if state == board.StateActive {
+			relation = board.RelationSameWork
+		}
 		for _, fr := range board.ForgeURLRefs(o.Opener.Subject) {
-			it.Relations = append(it.Relations, board.Relation{Kind: board.RelationRelated, To: fr, Basis: "subject mention", Inferred: true})
+			it.Relations = append(it.Relations, board.Relation{Kind: relation, To: fr, Basis: "subject mention", Inferred: true})
 		}
 		items = append(items, it)
 	}

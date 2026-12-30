@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 // Stage is where a card's work is in its life. It is derived for each view
@@ -98,7 +100,7 @@ const shippedShown = 12
 // finished work with no recorded close time inside the window and no open
 // pull request. The time is the deciding fact's since; zero means unknown.
 func flowStage(fact Item, linked []Item, shippedAfter time.Time) (Stage, time.Time, bool) {
-	var review, draft *Item
+	var review, draft, messageReview *Item
 	var shipped time.Time
 	members := append([]Item{fact}, linked...)
 	for i := range members {
@@ -112,6 +114,9 @@ func flowStage(fact Item, linked []Item, shippedAfter time.Time) (Stage, time.Ti
 				shipped = t
 			}
 			continue
+		}
+		if messageWorkKind(*it) == format.KindReviewRequest && messageReview == nil {
+			messageReview = it
 		}
 		if ForgeType(*it) != ForgePullRequest {
 			continue
@@ -130,6 +135,8 @@ func flowStage(fact Item, linked []Item, shippedAfter time.Time) (Stage, time.Ti
 		return StageInProgress, draft.Reason.Since, true
 	case !shipped.IsZero():
 		return StageShipped, shipped, true
+	case messageReview != nil:
+		return StageInReview, messageReview.Reason.Since, true
 	case fact.State == StateBlocked:
 		return StageBlocked, fact.Reason.Since, true
 	case fact.State == StateActive && ForgeType(fact) != ForgePullRequest:
@@ -347,6 +354,90 @@ func publishedForgeLinks(m *Model, forge []Item) map[string][]Item {
 	return linked
 }
 
+// messageWorkKind identifies the two agent obligations that are work. Other
+// obligations stay requests, and a retained requested fact never becomes work
+// merely because its opener has one of these kinds.
+func messageWorkKind(it Item) string {
+	if it.State != StateActive || it.Ref.Kind != RefObligation || it.Obligation == nil {
+		return ""
+	}
+	kind := evidenceValue(it, "kind")
+	if kind == format.KindTodo || kind == format.KindReviewRequest {
+		return kind
+	}
+	return ""
+}
+
+func messageOnlyCard(c Card) bool {
+	for _, it := range c.Items {
+		if it.Ref.Kind != RefObligation {
+			return false
+		}
+	}
+	return len(c.Items) != 0
+}
+
+// liveMessageWorkOwner uses the same process-gone evidence as the Floor. A
+// quiet seat can still hold work; a missing roster seat or an unrebutted dead
+// process cannot put a message-only card into an active column.
+func liveMessageWorkOwner(roster []RosterSession, owner Owner) bool {
+	for _, session := range roster {
+		for _, agents := range [][]RosterAgent{session.Agents, session.Quiet} {
+			for _, agent := range agents {
+				if agent.Session != owner.Session || agent.Handle != owner.Handle {
+					continue
+				}
+				return agent.Doorbell == nil || !agent.Doorbell.ProcessGone || processGoneRebutted(agent)
+			}
+		}
+	}
+	return false
+}
+
+// messageWorkRepresented reports whether an existing non-message card already
+// owns the opener. Explicit same-work PR links normally join before Flow; the
+// other relations cover dispatch cards and owner-attached messages without
+// turning every prose mention into a card merge.
+func messageWorkRepresented(c Card, ask openWorkAsk, cards map[string]Card) bool {
+	names := func(ref Ref) bool {
+		for _, token := range c.Related {
+			if token.Ref == ref {
+				return true
+			}
+		}
+		for _, it := range c.Items {
+			for _, relation := range it.Relations {
+				if relation.To == ref {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for id, other := range cards {
+		if id == c.ID || !other.current || messageOnlyCard(other) {
+			continue
+		}
+		for _, attachment := range other.Attachments {
+			if ask.Key != "" && attachment.Message.Key == ask.Key {
+				return true
+			}
+		}
+		for _, ref := range cardTaskRefs(other) {
+			if (ask.taskRef != "" && ask.taskRef == ref) || (ask.BeadID != "" && ask.BeadID == ref) ||
+				(ask.Thread != "" && ask.Thread == format.DispatchThreadID(ref)) {
+				return true
+			}
+		}
+		for _, it := range other.Items {
+			if it.Ref.Kind != RefObligation && names(it.Ref) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // buildFlow places every current card, and every forge item no current task
 // claims as the same work, into one stage. A forge item rides on a task card
 // through an explicit same_work relation in either direction; a pull request that only
@@ -357,11 +448,25 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 	published := publishedForgeLinks(m, forge)
 	claimed := map[Ref]bool{}
 	byStage := map[Stage][]*Card{}
+	cards := m.FlowCards()
+	openByObligation := map[string]openWorkAsk{}
+	for _, ask := range m.openWork {
+		openByObligation[ask.obligationKey] = ask
+	}
+	messageAdmitted := func(it Item) bool {
+		_, open := openByObligation[it.Ref.ID]
+		return (m.openWork == nil || open) && liveMessageWorkOwner(m.Roster, it.Owner)
+	}
 	place := func(c *Card) {
 		if !c.current || len(c.Items) == 0 {
 			return
 		}
 		fact := c.Items[0]
+		if messageWorkKind(fact) != "" && messageOnlyCard(*c) {
+			if !messageAdmitted(fact) || messageWorkRepresented(*c, openByObligation[fact.Ref.ID], cards) {
+				return
+			}
+		}
 		// An epic that has children is not a card on Flow (RATIFIED: epics are
 		// not cards); its children carry "Part of". An epic with no children is
 		// a card like any task.
@@ -373,10 +478,23 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		for _, it := range linked {
 			seen[it.Ref] = true
 		}
+		// A closed, expired, or off-seat obligation must not move an existing
+		// card. If it was the stored authority, stage the non-message member.
+		if messageWorkKind(fact) != "" && !messageAdmitted(fact) {
+			for _, it := range c.Items[1:] {
+				if it.Ref.Kind != RefObligation {
+					fact = it
+					break
+				}
+			}
+		}
 		// Every card item beyond the authority fact is a member however it
 		// joined (a relation on the fact, a Bead: body line of its own).
 		// The same member can appear twice when both hold; dedup by ref.
 		for _, it := range c.Items[1:] {
+			if messageWorkKind(it) != "" && !messageAdmitted(it) {
+				continue
+			}
 			if !seen[it.Ref] {
 				seen[it.Ref] = true
 				linked = append(linked, it)

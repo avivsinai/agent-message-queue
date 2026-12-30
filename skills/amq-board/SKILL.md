@@ -59,7 +59,7 @@ for configuration, trusted launch boundaries, relay/quality rules, and recovery.
 
 To feed Claude plan quotas in a status-line script, pipe the hook JSON with `amq-board statusline` (silent exit 0, no transcripts or credentials read).
 
-The Requests headline equals Needs you. The Requests section also reports requests to agents with no direct reply as the agents' bookkeeping: agents often answer with a new message instead of a reply.
+The Requests headline equals Needs you. The Requests section also reports requests to agents with no direct reply as request coverage: agents often answer with a new message instead of a reply. Open agent todos and review requests are work in Flow and Floor, not additional owner-waiting requests.
 
 ## Check the floor
 
@@ -73,4 +73,4 @@ The Requests headline equals Needs you. The Requests section also reports reques
 
 ## Completion check
 
-- Lead reports with owner requests (`Needs you`). Report agent-to-agent request counts separately as bookkeeping with coverage notes; never present either count as unfinished work.
+- Lead reports owner requests (`Needs you`) separately from open agent todos and review requests in Flow. Include request-coverage notes; never add the Requests headline and Flow work together.
