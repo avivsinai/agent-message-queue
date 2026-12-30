@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/dirwatch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/ownerask"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -225,7 +226,7 @@ func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResu
 		old, ok := rows[key]
 		// A copy that moved, for example when the owner reads it, changes
 		// nothing.
-		old.paths, row.paths = nil, nil
+		old.roots, row.roots = nil, nil
 		if !ok {
 			add(ownerWatchLine{Event: "opened", Request: &row}, nil, &row)
 		} else if !reflect.DeepEqual(old, row) {
@@ -236,12 +237,7 @@ func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResu
 		if _, ok := next[key]; ok {
 			continue
 		}
-		unread := slices.ContainsFunc(result.Coverage.Skipped, func(skipped thread.Skipped) bool {
-			return slices.ContainsFunc(row.paths, func(path string) bool { return pathWithinDirectory(path, skipped.Path) })
-		}) || slices.ContainsFunc(result.Coverage.UnresolvedLineage, func(lineage thread.Unresolved) bool {
-			return lineage.ID == key[1] && lineage.Reason == "skipped"
-		})
-		if unread {
+		if ownerask.Missed(result.Coverage.Skipped, result.Coverage.UnresolvedLineage, key[1], row.roots...) {
 			next[key] = row
 			continue
 		}

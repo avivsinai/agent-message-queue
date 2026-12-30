@@ -283,20 +283,22 @@ func (q askRead) unread(root string, copyRoots []string, id string) bool {
 	return askRootOf(q.roots, root) < 0 || askMissed(q.roots, q.skipped, q.lineage, id, copyRoots)
 }
 
-// askMissed reports whether a read that does not list request id may have
-// missed it, by the rule of ownerask.Missed: a skipped path is one of
-// copyRoots, the roots of the request's copies, or a file named for it, or
-// an earlier message of the request could not be read or dated.
+// askMissed reports whether a read over roots that does not list request id
+// may have missed it, by ownerask.Missed over copyRoots, the roots of the
+// request's copies. Missed compares roots as written, so each copy root is
+// passed as the read spells it: every root of the read that is the same
+// directory.
 func askMissed(roots []thread.ScanRoot, skipped []thread.Skipped, lineage []thread.Unresolved, id string, copyRoots []string) bool {
-	return slices.ContainsFunc(skipped, func(sk thread.Skipped) bool {
+	var held []string
+	for _, r := range roots {
 		// SHORTCUT: a record written before CopyRoots were kept has none, so
 		// any root of the read may hold its request. Remove this branch one
 		// release after this change ships, plus 30 days.
-		if len(copyRoots) == 0 && askRootOf(roots, sk.Path) >= 0 {
-			return true
+		if len(copyRoots) == 0 || slices.ContainsFunc(copyRoots, func(c string) bool { return binding.SameRoot(r.Root, c) }) {
+			held = append(held, r.Root)
 		}
-		return filepath.Base(sk.Path) == id+".md" || slices.ContainsFunc(copyRoots, func(r string) bool { return binding.SameRoot(sk.Path, r) })
-	}) || slices.ContainsFunc(lineage, func(un thread.Unresolved) bool { return un.ID == id && un.Reason == "skipped" })
+	}
+	return ownerask.Missed(skipped, lineage, id, held...)
 }
 
 // askCopyRoots are the roots in roots that hold a copy of opener.
@@ -488,9 +490,6 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, q 
 		if rec.From != t.binding.Handle {
 			continue
 		}
-		// SHORTCUT: owner_watch.go has a like rule for a request missing
-		// from a read (a skipped path, or a lineage with the reason skipped).
-		// A follow-up moves it into ownerask, so both share one copy.
 		if ob == nil && q.unread(rec.Root, rec.CopyRoots, id) {
 			continue
 		}
