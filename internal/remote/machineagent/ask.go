@@ -106,6 +106,7 @@ type askRead struct {
 	owner   []*thread.Obligation       // the connected seats' requests to the owner in the last read
 	roots   []thread.ScanRoot          // the roots the last read covered
 	skipped []thread.Skipped           // the roots and files the last read could not read
+	lineage []thread.Unresolved        // messages whose earlier message the last read could not find or read
 	retry   time.Time                  // after a read that skipped a root or a file: when to read again
 	waiting time.Time                  // when a step first found a changed mail folder that was not still
 	cache   *ownerask.Cache
@@ -178,7 +179,7 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 			}
 			result := ownerask.Open(roots, now.Add(-thread.DefaultObligationMaxAge), q.cache)
 			s.asks.reads, s.asks.opened = s.asks.reads+1, s.asks.opened+result.Opened
-			q = askRead{mail: mail, owner: askOwned(result.Owner, seats), roots: roots, skipped: result.Skipped, cache: q.cache}
+			q = askRead{mail: mail, owner: askOwned(result.Owner, seats), roots: roots, skipped: result.Skipped, lineage: result.Unresolved, cache: q.cache}
 			if len(result.Skipped) > 0 {
 				q.retry = now.Add(sessionViewReconcile)
 			}
@@ -259,12 +260,15 @@ func askRootOf(roots []thread.ScanRoot, root string) int {
 }
 
 // unread reports whether q may have missed request id posted from root: q
-// did not read root, or skipped root or the request's own file.
+// did not read root, skipped root or the request's own file, or could not
+// read an earlier message of the request. A missing earlier message is
+// decided as amq owner list does.
 func (q askRead) unread(root, id string) bool {
 	i := askRootOf(q.roots, root)
-	return i < 0 || slices.ContainsFunc(q.skipped, func(sk thread.Skipped) bool {
-		return sk.Path == q.roots[i].Root || filepath.Base(sk.Path) == id+".md"
-	})
+	return i < 0 || slices.ContainsFunc(q.lineage, func(un thread.Unresolved) bool { return un.ID == id && un.Reason == "skipped" }) ||
+		slices.ContainsFunc(q.skipped, func(sk thread.Skipped) bool {
+			return sk.Path == q.roots[i].Root || filepath.Base(sk.Path) == id+".md"
+		})
 }
 
 // askBase is the base root of root's project: root itself when root is a
@@ -552,8 +556,8 @@ func (s *Agent) pruneAsks(now time.Time, keep func(name, root, id string) bool) 
 		default:
 		}
 		var record struct {
-			Created     time.Time
-			Event, Root string
+			Created                    time.Time
+			Event, Root, Channel, Text string
 		}
 		raw, readErr := fsq.ReadRegularNoFollowBounded(path, maxAskPostSize)
 		decodeErr := json.Unmarshal(raw, &record)
@@ -575,6 +579,15 @@ func (s *Agent) pruneAsks(now time.Time, keep func(name, root, id string) bool) 
 		} else {
 			s.asks.mu.Lock()
 			defer s.asks.mu.Unlock()
+			// An open post ends as expired before its record goes, so no post
+			// stays open for good. Only a refusal lets the record go without it.
+			if !unreadable && filepath.Dir(parent) == root && record.Event != "" {
+				key := buzzop.Key("ask/" + filepath.Base(parent) + "/" + strings.TrimSuffix(e.Name(), ".json") + "/closed")
+				if out := s.posts.Edit(context.Background(), key, record.Channel, record.Event, record.Text+"\n\n"+askOutcome(nil)).Outcome; out == buzzop.NotSent || out == buzzop.Unknown {
+					next = earliest(next, now.Add(sessionViewReconcile))
+					return nil
+				}
+			}
 			if err := s.writeAskOrphanTombstone(path, record.Event, now); err != nil {
 				next = earliest(next, now.Add(sessionViewReconcile))
 			} else if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
