@@ -199,7 +199,7 @@ tokens of another service on that server.
 | `memory_bytes` | 512 MiB | Memory for all buffers. |
 
 Behind a proxy on the same computer, listen on the loopback address, such as
-`127.0.0.1:8443`. The relay then lets one address use the totals, because every
+`127.0.0.1:8443`. One address may then hold all `reservations`, because every
 member comes from that address. The proxy must limit new connections for each
 client, because the relay cannot see the client address.
 

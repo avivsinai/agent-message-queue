@@ -335,25 +335,22 @@ func TestLoopbackRelayServesMoreMembersThanOneAddress(t *testing.T) {
 	}
 }
 
-// The listen address alone decides the limits for one address.
-func TestOnlyALoopbackListenerSharesTheTotalsWithOneAddress(t *testing.T) {
-	for _, test := range []struct {
-		listen              string
-		conns, reservations int
-	}{
-		{"127.0.0.1:443", 320, 128},
-		{"[::1]:443", 320, 128},
-		{"0.0.0.0:443", 64, 32},
-		{"[::]:443", 64, 32},
-		{"192.0.2.1:443", 64, 32},
+// The listen address alone decides the limit for one address.
+func TestOnlyALoopbackListenerSharesTheTotalWithOneAddress(t *testing.T) {
+	for listen, want := range map[string]int{
+		"127.0.0.1:443": 128,
+		"[::1]:443":     128,
+		"0.0.0.0:443":   32,
+		"[::]:443":      32,
+		"192.0.2.1:443": 32,
 	} {
-		addr, err := listenAddr(test.listen)
+		addr, err := listenAddr(listen)
 		if err != nil {
 			t.Fatal(err)
 		}
 		config := &relayConfig{listen: addr.Encapsulate(ma.StringCast("/tls/ws")), limits: defaultRelayLimits()}
-		if conns, reservations := config.perAddress(); conns != test.conns || reservations != test.reservations {
-			t.Errorf("%s: %d connections and %d reservations, want %d and %d", test.listen, conns, reservations, test.conns, test.reservations)
+		if got := config.reservationsPerAddress(); got != want {
+			t.Errorf("%s: %d reservations, want %d", listen, got, want)
 		}
 	}
 }

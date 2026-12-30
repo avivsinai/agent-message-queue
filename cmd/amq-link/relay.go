@@ -140,8 +140,7 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 		},
 	}
 	l := config.limits
-	conns, reservations := config.perAddress()
-	s.node, err = newNode(key, s.gate, l.resources(), conns)
+	s.node, err = newNode(key, s.gate, l.resources(), int(2*l.ReservationsPerIP))
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +166,7 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 	resources.Limit = &relay.RelayLimit{Duration: time.Duration(l.CircuitSeconds) * time.Second, Data: l.CircuitBytes}
 	resources.ReservationTTL = time.Duration(l.ReservationSeconds) * time.Second
 	resources.MaxReservations = int(l.Reservations)
-	resources.MaxReservationsPerIP = reservations
+	resources.MaxReservationsPerIP = config.reservationsPerAddress()
 	resources.MaxReservationsPerASN = int(l.Reservations)
 	resources.MaxCircuits = int(l.CircuitsPerMember)
 	resources.BufferSize = copyBuffer
@@ -188,14 +187,15 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 	return s, nil
 }
 
-// perAddress bounds the connections and the reservations of one client address.
-// Behind a proxy on the same computer every client has the loopback address, so
-// on a loopback listener one address may use the totals.
-func (c *relayConfig) perAddress() (conns, reservations int) {
+// reservationsPerAddress bounds the reservations of one client address. Behind a
+// proxy on the same computer every client has the loopback address, so on a
+// loopback listener one address may use the total. The library already exempts
+// loopback clients from the connection limit of one address.
+func (c *relayConfig) reservationsPerAddress() int {
 	if manet.IsIPLoopback(c.listen) {
-		return int(c.limits.resources().System.Conns), int(c.limits.Reservations)
+		return int(c.limits.Reservations)
 	}
-	return int(2 * c.limits.ReservationsPerIP), int(c.limits.ReservationsPerIP)
+	return int(c.limits.ReservationsPerIP)
 }
 
 // resources gives the library's resource manager finite totals. A circuit has
