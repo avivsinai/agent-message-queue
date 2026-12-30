@@ -487,6 +487,26 @@ func TestAskPostFollowsTheOwnerList(t *testing.T) {
 			t.Fatalf("edits = %+v, want the post answered", edits)
 		}
 	})
+	t.Run("a refused closing edit never drops a record whose date cannot be read", func(t *testing.T) {
+		f, root, h := sessionQuestion(t)
+		f.s.askTick(time.Now())
+		rec := askRecordOpen(t, f, h.ID)
+		rec.Created = "not a date"
+		if err := f.s.writeAskPostState(f.s.askDir("alpha"), h.ID, rec); err != nil {
+			t.Fatal(err)
+		}
+		askOwnerAnswers(t, root, h)
+		f.relay.RejectKind.Store(40003)
+		f.s.askTick(askStill())
+		askRecordOpen(t, f, h.ID)
+		f.s.askTick(time.Now().Add(25 * time.Hour))
+		askRecordOpen(t, f, h.ID)
+		// The prune removes it 15 days after its file was last written.
+		f.s.askTick(time.Now().Add(askRetention + time.Hour))
+		if _, found, err := readAskPost(f.s.askDir("alpha"), h.ID); found || err != nil {
+			t.Fatalf("record found %v, err %v; want it pruned", found, err)
+		}
+	})
 	t.Run("a closing edit that the relay refuses for a day lets the record go after 15 days", func(t *testing.T) {
 		f, later, h := askAnsweredLate(t)
 		f.s.askTick(later.Add(time.Minute))

@@ -531,10 +531,13 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, q 
 		if rec.Event != "" {
 			result := s.posts.Edit(context.Background(), buzzop.Key("ask/"+t.name+"/"+id+"/closed"), rec.Channel, rec.Event,
 				rec.Text+"\n\n"+askOutcome(ob))
-			created, _ := time.Parse(time.RFC3339, rec.Created)
+			// A record whose date cannot be read is never dropped by a
+			// refusal: it backs off, and the prune removes it by the age of
+			// its file.
+			created, dateErr := time.Parse(time.RFC3339, rec.Created)
 			switch {
 			case result.Outcome == buzzop.Accepted:
-			case result.Outcome == buzzop.Rejected && now.After(created.Add(askRetention)):
+			case result.Outcome == buzzop.Rejected && dateErr == nil && now.After(created.Add(askRetention)):
 				if s.askFirstRefusal(path, now) {
 					continue
 				}
