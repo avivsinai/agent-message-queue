@@ -1024,6 +1024,7 @@
     var current = fresh();
     var paused = !liveError && (liveWaiting || !current || !!liveMessage);
     if (barLive && barLiveText) {
+      barLive.hidden = false;
       barLive.classList.toggle("is-failed", liveError);
       barLive.classList.toggle("is-paused", paused);
       barLiveText.textContent = liveError ? "Not updating" : liveMessage ? "Updating" : liveWaiting ? "Paused" : !current ? "Out of date" : "Live";

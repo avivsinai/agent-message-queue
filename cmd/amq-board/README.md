@@ -2175,8 +2175,33 @@ responses to their exact request IDs in that root. A response without a typed
 verdict can establish these times, but never a verdict or approval.
 `merged_at` comes from the delivered record or an exact forge merge join.
 Missing or conflicting evidence stays null; delivery time is not a substitute.
-The repository's latest release is not evidence that it contains a change, so
-this report does not infer a release time for a row.
+`released_at` is the publication time of the first stable release published
+strictly after the merge whose target contains the merge commit in local
+origin history. Adding a newer release does not move this attribution. Drafts,
+prereleases, and nodes without a publication time do not participate. A Git
+ancestry exit of 1 means that release does not contain the change; every other
+Git error keeps the time unknown. A shallow clone also keeps every unresolved
+attribution unknown instead of returning a false negative. The repository's
+latest release is never a substitute. Fresh and cached GitHub reads carry the
+same derived evidence. A proven first release is reused without new Git calls;
+unknown and negative answers are recomputed. One fresh fetch runs at most 100
+Git commands, including its single shallow-clone check, and defers the rest.
+GitHub returns the newest 100 merged pull requests, so an older delivery has
+`release_unavailable` until its release time is stored with the task.
+
+A merged row without a release time has `released_at: null` and one explicit
+`release_reason`: `non_default_branch`, `local_history_unavailable`,
+`no_containing_release`, `release_page_incomplete`,
+`release_check_budget_exhausted`,
+`default_branch_unavailable`, `merge_commit_unavailable`,
+`merge_time_unavailable`, `release_history_unavailable`,
+`release_time_unavailable`, `release_time_invalid`, `release_unavailable`, or
+`released_after_window`.
+`release_page_incomplete` means another release page exists and the merge is
+not newer than the oldest fetched stable publication (or no stable publication
+was fetched). `released_after_window` means the containing release was
+published after the comparison report's `through` time, so that window does
+not claim it. Text prints the same timestamp or `released=- (reason)`.
 
 `model`, `model_status`, and `model_reason` describe the delivering seat.
 Confirmed and declared-unconfirmed attribution use the Models history rules.
