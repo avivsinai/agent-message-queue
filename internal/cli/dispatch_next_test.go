@@ -72,6 +72,39 @@ func TestDispatchNextPrintsPRTrailer(t *testing.T) {
 	}
 }
 
+func TestDispatchNextReportsSizeAndPriority(t *testing.T) {
+	root := pullTestQueue(t)
+	cards := make(pullTestCards, 10)
+	for i := range cards {
+		estimate := 400
+		priority := 1
+		if i > 0 {
+			estimate = i * 10
+			priority = 2
+		}
+		cards[i] = dispatch.Card{ID: fmt.Sprintf("work-%03d", i), Title: "Parser", Status: "open", Priority: priority, EstimatedMinutes: &estimate, Labels: []string{"fleet"}}
+	}
+	run := func(argv []string) ([]byte, error) {
+		if slices.Contains(argv, "list") && slices.Contains(argv, "--all") && !slices.Contains(argv, "--id") {
+			return json.Marshal(cards)
+		}
+		return cards.run(argv)
+	}
+	stdout, stderr, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"next", "--root", root, "--me", "seat", "--json"}, run, syncSharedPR)
+	})
+	if err != nil {
+		t.Fatalf("dispatch next with outlier estimate: %v (%s; %s)", err, stdout, stderr)
+	}
+	var result dispatch.Result
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("dispatch result %q: %v", stdout, err)
+	}
+	if result.Item != "work-000" || result.Priority == nil || *result.Priority != 1 || result.EstimatedMinutes == nil || *result.EstimatedMinutes != 400 || !strings.Contains(stderr, "warning: work-000 has estimate 400 minutes, above 3x the project median (55 minutes); split oversized work at creation.") || strings.Count(stderr, "warning:") != 1 {
+		t.Fatalf("size result %+v, warnings %q", result, stderr)
+	}
+}
+
 func TestDispatchNextTriesAnotherItemAfterClaimRace(t *testing.T) {
 	root := pullTestQueue(t)
 	cards := pullTestCards{{ID: "work-123", Title: "First", Status: "open", Labels: []string{"fleet"}}, {ID: "work-456", Title: "Second", Status: "open", Labels: []string{"fleet"}}}

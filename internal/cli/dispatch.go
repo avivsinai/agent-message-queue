@@ -20,7 +20,15 @@ import (
 )
 
 func dispatchTool(argv []string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	return dispatchToolWithTimeout(argv, 30*time.Second)
+}
+
+func dispatchMedianTool(argv []string) ([]byte, error) {
+	return dispatchToolWithTimeout(argv, 2*time.Second)
+}
+
+func dispatchToolWithTimeout(argv []string, timeout time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.WaitDelay = time.Second
@@ -41,18 +49,34 @@ func readWorkspaceOrigin() (string, error) {
 	return workspace.OriginURL(ctx, ".")
 }
 
-func runDispatch(args []string) error {
-	return dispatchWithOrigin(args, dispatchTool, readWorkspaceOrigin, syncSharedPR)
+func writeDispatchSizeWarning(action string, medianRun func([]string) ([]byte, error), result dispatch.Result) error {
+	if result.Tracker != "beads" || (action != "assign" && action != "next") {
+		return nil
+	}
+	item := sanitizeForTTY(result.Item)
+	if result.EstimatedMinutes == nil {
+		return writeStderr("warning: %s has no estimate; run bd update %s --estimate <minutes>.\n", item, item)
+	}
+	median, ok := dispatch.ProjectEstimateMedian(medianRun)
+	if !ok || float64(*result.EstimatedMinutes) <= 3*median {
+		return nil
+	}
+	return writeStderr("warning: %s has estimate %d minutes, above 3x the project median (%s minutes); split oversized work at creation.\n",
+		item, *result.EstimatedMinutes, strconv.FormatFloat(median, 'f', -1, 64))
 }
 
-func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readOrigin func() (string, error), syncPR func(dispatch.DispatchPR) error) error {
+func runDispatch(args []string) error {
+	return dispatchWithOrigin(args, dispatchTool, dispatchMedianTool, readWorkspaceOrigin, syncSharedPR)
+}
+
+func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, error), readOrigin func() (string, error), syncPR func(dispatch.DispatchPR) error) error {
 
 	if len(args) == 0 || isHelp(args[0]) {
 		return printGroupUsage(findCommand("dispatch"))
 	}
 	action := args[0]
 	if action == "next" {
-		return dispatchNext(args[1:], run)
+		return dispatchNext(args[1:], run, medianRun)
 	}
 	if action != "assign" && action != "move" && action != "finish" && action != "land" {
 		return formatUnknownSubcommand("dispatch", action)
@@ -86,8 +110,12 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 		fs.StringVar(&r.Disposition, "disposition", "", "done, wontfix, or withdrawn")
 	}
 	tracker := fs.String("tracker", "auto", "auto, beads, or none")
+	description := "Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue."
+	if action == "assign" {
+		description += " Assign JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds."
+	}
 	help := usageWithFlags(fs, "amq dispatch "+action+" <work-item> [options]",
-		"Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.",
+		description,
 		"Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.")
 	args = args[1:]
 	if len(args) == 0 {
@@ -233,7 +261,13 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 		}
 		res, err := dispatch.Run(r, auth.deliveryFS, svc)
 		if common.JSON {
-			return errors.Join(err, writeJSON(os.Stdout, res))
+			if err != nil {
+				return errors.Join(err, writeJSON(os.Stdout, res))
+			}
+			if err := writeJSON(os.Stdout, res); err != nil {
+				return err
+			}
+			return writeDispatchSizeWarning(action, medianRun, res)
 		}
 		if res.Landing != nil && res.Landing.SyncError != "" {
 			if warnErr := writeStderr("warning: shared checkout sync failed: %s\n", sanitizeForTTY(res.Landing.SyncError)); warnErr != nil {
@@ -252,7 +286,10 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 		if action == "finish" {
 			return writeStdout("%s: finish recorded; request closed=%t. Worktree cleanup belongs to %s.\n", sanitizeForTTY(r.Item), res.BusClosed, res.Assignee)
 		}
-		return writeStdout("%s: assigned to %s (request %s, tracker %s)\n", sanitizeForTTY(r.Item), res.Assignee, res.Opener, res.Tracker)
+		if err := writeStdout("%s: assigned to %s (request %s, tracker %s)\n", sanitizeForTTY(r.Item), res.Assignee, res.Opener, res.Tracker); err != nil {
+			return err
+		}
+		return writeDispatchSizeWarning(action, medianRun, res)
 	})
 }
 

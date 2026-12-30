@@ -33,7 +33,7 @@ Check board freshness (`amq-board sync`) before dispatching; see `amq-board` and
 ## Briefs and bead minimum
 
 - **One brief, one scope:** two workers never get the same files. Cite ratified decisions so builders do not repeat settled research; name the reviewer when review is required.
-- **Bead minimum (4 fields):** owner (`human` label for owner tasks, else native `assignee`), door (`door:two-way` or `door:one-way`), `In plain words:` one-line summary, and observable acceptance criteria.
+- **Bead minimum (5 fields):** owner (`human` label for owner tasks, else native `assignee`), door (`door:two-way` or `door:one-way`), `In plain words:` one-line summary, observable acceptance criteria, and an estimate in minutes. Split an estimate above 3x the project median at creation into separately usable parts, each with its own user result.
 - Label work `fleet` to let idle seats pull it. Seats renew leases with `bd --actor <handle> heartbeat <id>`; use `bd reclaim` for expired leases.
 - Treat silence as acknowledgement; send non-actionable broadcasts with `--notify passive`.
 

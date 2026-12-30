@@ -48,6 +48,30 @@ func (b Beads) Resolve(item string) (*Card, error) {
 	return &rows[0], nil
 }
 
+// ProjectEstimateMedian reports the median positive estimate when at least ten
+// project cards have one. A read failure suppresses only the outlier warning.
+func ProjectEstimateMedian(run func([]string) ([]byte, error)) (float64, bool) {
+	rows, err := readCards(run, "bd", "--readonly", "--sandbox", "list", "--all", "--limit", "0", "--json")
+	if err != nil {
+		return 0, false
+	}
+	estimates := make([]int, 0, len(rows))
+	for _, row := range rows {
+		if row.EstimatedMinutes != nil && *row.EstimatedMinutes > 0 {
+			estimates = append(estimates, *row.EstimatedMinutes)
+		}
+	}
+	if len(estimates) < 10 {
+		return 0, false
+	}
+	slices.Sort(estimates)
+	middle := len(estimates) / 2
+	if len(estimates)%2 != 0 {
+		return float64(estimates[middle]), true
+	}
+	return (float64(estimates[middle-1]) + float64(estimates[middle])) / 2, true
+}
+
 // ReadyFleet returns the first three candidates in Beads priority order,
 // which breaks ties by creation time and then issue ID.
 func (b Beads) ReadyFleet() ([]Card, error) {
@@ -106,7 +130,11 @@ func (b Beads) ActiveFor(seat string) ([]Card, error) {
 }
 
 func (b Beads) cards(argv ...string) ([]Card, error) {
-	raw, err := b.Run(argv)
+	return readCards(b.Run, argv...)
+}
+
+func readCards(run func([]string) ([]byte, error), argv ...string) ([]Card, error) {
+	raw, err := run(argv)
 	if err != nil {
 		return nil, err
 	}

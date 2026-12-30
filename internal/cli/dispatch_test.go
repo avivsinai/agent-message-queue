@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +34,36 @@ func dispatchResult(t *testing.T, root string, run func([]string) ([]byte, error
 	return result
 }
 
+func TestDispatchSizeWarningSkipsNonBeadsTracker(t *testing.T) {
+	stdout, stderr, err := captureEnvOutput(t, func() error {
+		return writeDispatchSizeWarning("assign", nil, dispatch.Result{Item: "work-123", Tracker: "none"})
+	})
+	if err != nil || stdout != "" || stderr != "" {
+		t.Fatalf("non-Beads size warning: stdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+}
+
+func TestDispatchMedianToolBoundsRead(t *testing.T) {
+	if os.Getenv("AMQ_TEST_DISPATCH_MEDIAN_TIMEOUT") == "1" {
+		time.Sleep(5 * time.Second)
+		return
+	}
+	t.Setenv("AMQ_TEST_DISPATCH_MEDIAN_TIMEOUT", "1")
+	_, err := dispatchMedianTool([]string{os.Args[0], "-test.run=^TestDispatchMedianToolBoundsRead$"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("median read error = %v, want context deadline exceeded", err)
+	}
+	estimate := 400
+	stdout, stderr, warningErr := captureEnvOutput(t, func() error {
+		return writeDispatchSizeWarning("assign", func([]string) ([]byte, error) { return nil, err }, dispatch.Result{
+			Item: "work-123", Tracker: "beads", EstimatedMinutes: &estimate,
+		})
+	})
+	if warningErr != nil || stdout != "" || stderr != "" {
+		t.Fatalf("timed-out median warning: stdout=%q stderr=%q err=%v", stdout, stderr, warningErr)
+	}
+}
+
 func TestDispatchAssignStandaloneBrief(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "lead", "seat")
 	t.Setenv("PATH", t.TempDir())
@@ -52,7 +83,7 @@ func TestDispatchAssignStandaloneBrief(t *testing.T) {
 	}
 }
 
-func TestDispatchAssignHydratesAndUpdatesCard(t *testing.T) {
+func TestDispatchAssignHydratesUpdatesCardAndWarnsMissingEstimate(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "lead", "seat")
 	var updates [][]string
 	run := func(argv []string) ([]byte, error) {
@@ -60,7 +91,7 @@ func TestDispatchAssignHydratesAndUpdatesCard(t *testing.T) {
 		case slices.Contains(argv, "where"):
 			return []byte(`{"path":"/project/.beads"}`), nil
 		case slices.Contains(argv, "list"):
-			return []byte(`[{"id":"work-123","title":"Parser","description":"Implement the parser.","status":"open"}]`), nil
+			return []byte(`[{"id":"work-123","title":"Parser","description":"Implement the parser.","status":"open","priority":2}]`), nil
 		case argv[1] == "update":
 			updates = append(updates, argv)
 			return nil, nil
@@ -68,13 +99,22 @@ func TestDispatchAssignHydratesAndUpdatesCard(t *testing.T) {
 			return nil, fmt.Errorf("unexpected command %v", argv)
 		}
 	}
-	res := dispatchResult(t, root, run, "assign", "work-123", "--me", "lead", "--to", "seat", "--tracker", "beads")
+	stdout, stderr, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"assign", "work-123", "--me", "lead", "--to", "seat", "--tracker", "beads", "--root", root, "--json"}, run, syncSharedPR)
+	})
+	if err != nil {
+		t.Fatalf("assign with missing estimate: %v (%s; %s)", err, stdout, stderr)
+	}
+	var res dispatch.Result
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatalf("assignment result %q: %v", stdout, err)
+	}
 	m, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "seat"), res.Opener+".md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Tracker != "beads" || m.Header.Subject != "Parser" || strings.TrimSuffix(m.Body, "\n") != "Implement the parser.\n\nBead: work-123" || len(updates) != 1 || !slices.Equal(updates[0], []string{"bd", "update", "work-123", "--assignee", "seat", "--status", "in_progress", "--if-status", "open", "--if-assignee", ""}) {
-		t.Fatalf("card assignment %+v, message %+v, updates %v", res, m, updates)
+	if res.Tracker != "beads" || res.Priority == nil || *res.Priority != 2 || res.EstimatedMinutes != nil || !strings.Contains(stderr, "warning: work-123 has no estimate; run bd update work-123 --estimate <minutes>.") || strings.Count(stderr, "warning:") != 1 || m.Header.Subject != "Parser" || strings.TrimSuffix(m.Body, "\n") != "Implement the parser.\n\nBead: work-123" || len(updates) != 1 || !slices.Equal(updates[0], []string{"bd", "update", "work-123", "--assignee", "seat", "--status", "in_progress", "--if-status", "open", "--if-assignee", ""}) {
+		t.Fatalf("card assignment %+v, message %+v, updates %v, warnings %q", res, m, updates, stderr)
 	}
 }
 
