@@ -80,14 +80,7 @@ func TestAskPostFollowsTheOwnerList(t *testing.T) {
 		}
 		later := time.Now().Add(16 * 24 * time.Hour)
 		f.s.askTick(later)
-		id, err := format.NewMessageID(time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := publishPromptAt(root, id, time.Now(), mailprompt.Prompt{To: h.From, From: thread.HumanHandle,
-			Thread: h.Thread, Subject: "Re: " + h.Subject, Kind: format.KindAnswer, Refs: []string{h.ID}, Body: "Ship it."}); err != nil {
-			t.Fatal(err)
-		}
+		askOwnerAnswers(t, root, h)
 		f.s.askTick(later.Add(time.Minute))
 		edits := f.agentEdits(machineChanA, posts[0].ID)
 		if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Answered") {
@@ -175,20 +168,64 @@ func TestAskPostFollowsTheOwnerList(t *testing.T) {
 			t.Fatalf("posts = %+v, want none", posts)
 		}
 	})
-	t.Run("the record of a request that left the read is pruned after 15 days", func(t *testing.T) {
-		f, root, h := sessionQuestion(t)
-		f.s.askTick(time.Now())
-		dir := fsq.AgentInboxNew(root, thread.HumanHandle)
-		if _, err := fsq.WriteFileAtomicFollowLinks(dir, h.ID+".md", []byte("not a message\n"), 0o600); err != nil {
+	t.Run("the record of a request that left the read is pruned after 30 days", func(t *testing.T) {
+		f, h, post := askLeftTheRead(t)
+		prune := askRefusedPrune(t, f, h)
+		// A refusal at two daily prunes lets the record go without the edit,
+		// and says so.
+		logs := captureStderr(t, func() { f.s.askTick(prune.Add(24 * time.Hour)) })
+		if !strings.Contains(logs, "the relay refused its expired edit twice") {
+			t.Fatalf("logs = %q, want the open post logged", logs)
+		}
+		if _, found, err := readAskPost(f.s.askDir("alpha"), h.ID); found || err != nil || len(f.s.asks.refused) != 0 {
+			t.Fatalf("record found %v, err %v, refusals %v; want it pruned", found, err, f.s.asks.refused)
+		}
+		if edits := f.agentEdits(machineChanA, post.ID); len(edits) != 0 {
+			t.Fatalf("edits = %+v, want none", edits)
+		}
+	})
+	t.Run("a prune within the day does not try a refused expired edit again", func(t *testing.T) {
+		f, h, post := askLeftTheRead(t)
+		// A done record that ends an hour after the refusal runs the prune
+		// again then.
+		other, err := format.NewMessageID(time.Now())
+		if err != nil {
 			t.Fatal(err)
 		}
-		f.s.askTick(askStill())
-		askRecordOpen(t, f, h.ID)
-		// A refused closing edit does not keep the record.
+		done := filepath.Join(f.s.askDir("alpha"), "done")
+		if err := os.MkdirAll(done, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.writeAskPostState(done, other, askPost{Created: time.Now().Add(askRetention + 2*time.Hour).UTC().Format(time.RFC3339)}); err != nil {
+			t.Fatal(err)
+		}
 		f.relay.RejectKind.Store(40003)
-		f.s.askTick(time.Now().Add(thread.DefaultObligationMaxAge + 25*time.Hour))
-		route, _ := f.s.channelRoute(machineChanA)
-		if _, found, err := readAskPost(f.s.askDir(route.Name), h.ID); found || err != nil {
+		f.s.askTick(time.Now().Add(2*askRetention + time.Hour))
+		askRecordOpen(t, f, h.ID)
+		f.s.askTick(time.Now().Add(2*askRetention + 3*time.Hour))
+		if _, err := os.Stat(filepath.Join(done, other+".json")); !os.IsNotExist(err) {
+			t.Fatalf("done record: err %v, want it pruned by the second prune", err)
+		}
+		askRecordOpen(t, f, h.ID)
+		if edits := f.agentEdits(machineChanA, post.ID); len(edits) != 0 {
+			t.Fatalf("edits = %+v, want none", edits)
+		}
+	})
+	t.Run("an expired edit refused once lands at the next daily prune", func(t *testing.T) {
+		f, h, post := askLeftTheRead(t)
+		prune := askRefusedPrune(t, f, h)
+		f.relay.RejectKind.Store(0)
+		// The refused edit is not tried again before the next daily prune.
+		f.s.askTick(prune.Add(time.Hour))
+		if edits := f.agentEdits(machineChanA, post.ID); len(edits) != 0 {
+			t.Fatalf("edits = %+v, want none before the next prune", edits)
+		}
+		f.s.askTick(prune.Add(24 * time.Hour))
+		edits := f.agentEdits(machineChanA, post.ID)
+		if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Expired") {
+			t.Fatalf("edits = %+v, want the post expired", edits)
+		}
+		if _, found, err := readAskPost(f.s.askDir("alpha"), h.ID); found || err != nil {
 			t.Fatalf("record found %v, err %v; want it pruned", found, err)
 		}
 	})
@@ -200,10 +237,7 @@ func TestAskPostFollowsTheOwnerList(t *testing.T) {
 			t.Fatalf("posts = %d, want one", len(posts))
 		}
 		dir := fsq.AgentInboxNew(root, thread.HumanHandle)
-		if err := os.Chmod(dir, 0o000); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		askUnreadable(t, dir)
 		f.s.askTick(askStill())
 		if edits := f.agentEdits(machineChanA, posts[0].ID); len(edits) != 0 {
 			t.Fatalf("edits = %+v, want the post left open", edits)
@@ -218,23 +252,13 @@ func TestAskPostFollowsTheOwnerList(t *testing.T) {
 			t.Fatalf("posts = %d, want one", len(posts))
 		}
 		dir := fsq.AgentInboxNew(root, thread.HumanHandle)
-		if err := os.Chmod(dir, 0o000); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		askUnreadable(t, dir)
 		later := time.Now().Add(16 * 24 * time.Hour)
 		f.s.askTick(later)
 		if err := os.Chmod(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		id, err := format.NewMessageID(time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := publishPromptAt(root, id, time.Now(), mailprompt.Prompt{To: h.From, From: thread.HumanHandle,
-			Thread: h.Thread, Subject: "Re: " + h.Subject, Kind: format.KindAnswer, Refs: []string{h.ID}, Body: "Ship it."}); err != nil {
-			t.Fatal(err)
-		}
+		askOwnerAnswers(t, root, h)
 		f.s.askTick(later.Add(time.Minute))
 		edits := f.agentEdits(machineChanA, posts[0].ID)
 		if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Answered") {
@@ -292,6 +316,235 @@ func TestAskPostFollowsTheOwnerList(t *testing.T) {
 			t.Fatalf("edits = %+v, want the post left open", edits)
 		}
 		askRecordOpen(t, f, h.ID)
+	})
+	t.Run("a seat that connects while mail arrives keeps its post open", func(t *testing.T) {
+		f := standalone(t)
+		base := filepath.Join(canonicalTempDir(t), ".agent-mail")
+		claude := liveSessionAt(t, "claude", filepath.Join(base, "s1"))
+		codex := askSeatAs(t, "codex", filepath.Join(base, "s2"), "codex")
+		activeChannel(t, f.s, claude, machineChanA)
+		activeChannel(t, f.s, codex, machineChanB)
+		f.groupState(t, machineChanA)
+		f.groupState(t, machineChanB)
+		askQuestionTo(t, codex, codex.Root, nil)
+		f.s.askTick(time.Now())
+		posts := f.agentMessages(machineChanB)
+		if len(posts) != 1 {
+			t.Fatalf("posts = %d, want one", len(posts))
+		}
+		askDisconnect(t, f, "codex")
+		f.s.askTick(askStill())
+		activeChannel(t, f.s, codex, machineChanB)
+		askMailTo(t, claude)
+		f.s.askTick(time.Now())
+		if edits := f.agentEdits(machineChanB, posts[0].ID); len(edits) != 0 {
+			t.Fatalf("edits = %+v, want the post left open", edits)
+		}
+	})
+	t.Run("a request in another session keeps its post open while that session cannot be read", func(t *testing.T) {
+		f := standalone(t)
+		base := filepath.Join(canonicalTempDir(t), ".agent-mail")
+		b := liveSessionAt(t, "alpha", filepath.Join(base, "s1"))
+		activeChannel(t, f.s, b, machineChanA)
+		f.groupState(t, machineChanA)
+		other := filepath.Join(base, "s2")
+		askQuestionTo(t, b, other, decisionContext())
+		f.s.askTick(time.Now())
+		posts := f.agentMessages(machineChanA)
+		if len(posts) != 1 {
+			t.Fatalf("posts = %d, want one", len(posts))
+		}
+		dir := fsq.AgentInboxNew(other, thread.HumanHandle)
+		askUnreadable(t, dir)
+		f.s.askTick(askStill())
+		startAskOwner(t, f)
+		replyToDecisionPost(t, f, posts[0], "ship", time.Now())
+		if acks := f.agentMessages(machineChanA); len(acks) != 2 || !strings.Contains(acks[1].Content, "unreadable") {
+			t.Fatalf("acks = %+v, want the unreadable refusal", acks[1:])
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		f.s.askTick(askStill().Add(sessionViewReconcile))
+		if edits := f.agentEdits(machineChanA, posts[0].ID); len(edits) != 0 {
+			t.Fatalf("edits = %+v, want the post left open", edits)
+		}
+	})
+	t.Run("a request in another session keeps its record at the prune while that session cannot be read", func(t *testing.T) {
+		f := standalone(t)
+		base := filepath.Join(canonicalTempDir(t), ".agent-mail")
+		b := liveSessionAt(t, "alpha", filepath.Join(base, "s1"))
+		activeChannel(t, f.s, b, machineChanA)
+		f.groupState(t, machineChanA)
+		other := filepath.Join(base, "s2")
+		h := askQuestionTo(t, b, other, nil)
+		f.s.askTick(time.Now())
+		posts := f.agentMessages(machineChanA)
+		if len(posts) != 1 {
+			t.Fatalf("posts = %d, want one", len(posts))
+		}
+		dir := fsq.AgentInboxNew(other, thread.HumanHandle)
+		askUnreadable(t, dir)
+		later := time.Now().Add(16 * 24 * time.Hour)
+		f.s.askTick(later)
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		askOwnerAnswers(t, b.Root, h)
+		f.s.askTick(later.Add(time.Minute))
+		edits := f.agentEdits(machineChanA, posts[0].ID)
+		if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Answered") {
+			t.Fatalf("edits = %+v, want the post answered", edits)
+		}
+	})
+	t.Run("a missing request closes its post while a session that does not hold it cannot be read", func(t *testing.T) {
+		// The base root holds every session: a session in it that cannot be
+		// read still does not hold the request.
+		for _, seat := range []string{"s1", ""} {
+			f, _, post := askBrokenSession(t, seat)
+			startAskOwner(t, f)
+			replyToDecisionPost(t, f, post, "ship", time.Now())
+			if acks := f.agentMessages(machineChanA); len(acks) != 2 || !strings.Contains(acks[1].Content, "Already answered") {
+				t.Fatalf("seat %q: acks = %+v, want the request taken as answered", seat, acks[1:])
+			}
+			f.s.askTick(askStill())
+			edits := f.agentEdits(machineChanA, post.ID)
+			if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Expired") {
+				t.Fatalf("seat %q: edits = %+v, want the post expired", seat, edits)
+			}
+		}
+	})
+	t.Run("an older record without the roots of the request's copies ends its post when the keep runs out", func(t *testing.T) {
+		f, h, post := askBrokenSession(t, "s1")
+		rec := askRecordOpen(t, f, h.ID)
+		rec.CopyRoots = nil
+		if err := f.s.writeAskPostState(f.s.askDir("alpha"), h.ID, rec); err != nil {
+			t.Fatal(err)
+		}
+		// Any skipped root may hold the request of such a record.
+		f.s.askTick(askStill())
+		f.s.askTick(time.Now().Add(16 * 24 * time.Hour))
+		if edits := f.agentEdits(machineChanA, post.ID); len(edits) != 0 {
+			t.Fatalf("edits = %+v, want the post left open", edits)
+		}
+		f.s.askTick(time.Now().Add(2*askRetention + time.Hour))
+		edits := f.agentEdits(machineChanA, post.ID)
+		if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Expired") {
+			t.Fatalf("edits = %+v, want the post expired", edits)
+		}
+	})
+	t.Run("a post whose root stays unreadable ends as expired 30 days after the request", func(t *testing.T) {
+		f, root, _ := sessionQuestion(t)
+		f.s.askTick(time.Now())
+		posts := f.agentMessages(machineChanA)
+		if len(posts) != 1 {
+			t.Fatalf("posts = %d, want one", len(posts))
+		}
+		dir := fsq.AgentInboxNew(root, thread.HumanHandle)
+		askUnreadable(t, dir)
+		f.s.askTick(time.Now().Add(29 * 24 * time.Hour))
+		if edits := f.agentEdits(machineChanA, posts[0].ID); len(edits) != 0 {
+			t.Fatalf("edits = %+v, want the post left open", edits)
+		}
+		f.s.askTick(time.Now().Add(30*24*time.Hour + time.Hour))
+		edits := f.agentEdits(machineChanA, posts[0].ID)
+		if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Expired") {
+			t.Fatalf("edits = %+v, want the post expired", edits)
+		}
+	})
+	t.Run("a phone answer closes the post after the seat moved to another session", func(t *testing.T) {
+		f, b := askDecisionInSession(t)
+		f.s.askTick(time.Now())
+		posts := f.agentMessages(machineChanA)
+		if len(posts) != 1 {
+			t.Fatalf("posts = %d, want one", len(posts))
+		}
+		activeChannel(t, f.s, liveSessionAt(t, "alpha", filepath.Join(filepath.Dir(b.Root), "s2")), machineChanA)
+		f.s.askTick(askStill())
+		startAskOwner(t, f)
+		replyToDecisionPost(t, f, posts[0], "ship", time.Now())
+		if ids := inboxPrompts(t, b.Root); len(ids) != 1 {
+			t.Fatalf("answers = %v, want one", ids)
+		}
+		f.s.askTick(askStill().Add(time.Second))
+		edits := f.agentEdits(machineChanA, posts[0].ID)
+		if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Answered (Buzz)") {
+			t.Fatalf("edits = %+v, want the post answered", edits)
+		}
+	})
+	t.Run("a closing edit refused once lands when the relay accepts again", func(t *testing.T) {
+		f, later, h := askAnsweredLate(t)
+		if p := f.s.askTick(later.Add(time.Minute)); p.next.Before(later.Add(2 * time.Minute)) {
+			t.Fatalf("next step at %v, want none for a minute", p.next)
+		}
+		askRecordOpen(t, f, h.ID)
+		f.relay.RejectKind.Store(0)
+		// The refused edit waits for the next daily prune.
+		post := f.agentMessages(machineChanA)[0]
+		f.s.askTick(later.Add(time.Hour))
+		if edits := f.agentEdits(machineChanA, post.ID); len(edits) != 0 {
+			t.Fatalf("edits = %+v, want none before the next prune", edits)
+		}
+		f.s.askTick(later.Add(time.Minute + 24*time.Hour))
+		edits := f.agentEdits(machineChanA, post.ID)
+		if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Answered") {
+			t.Fatalf("edits = %+v, want the post answered", edits)
+		}
+	})
+	t.Run("a refused closing edit never drops a record whose date cannot be read", func(t *testing.T) {
+		f, root, h := sessionQuestion(t)
+		f.s.askTick(time.Now())
+		rec := askRecordOpen(t, f, h.ID)
+		rec.Created = "not a date"
+		if err := f.s.writeAskPostState(f.s.askDir("alpha"), h.ID, rec); err != nil {
+			t.Fatal(err)
+		}
+		askOwnerAnswers(t, root, h)
+		f.relay.RejectKind.Store(40003)
+		f.s.askTick(askStill())
+		askRecordOpen(t, f, h.ID)
+		f.s.askTick(time.Now().Add(25 * time.Hour))
+		askRecordOpen(t, f, h.ID)
+		// The prune removes it 15 days after its file was last written.
+		f.s.askTick(time.Now().Add(askRetention + time.Hour))
+		if _, found, err := readAskPost(f.s.askDir("alpha"), h.ID); found || err != nil {
+			t.Fatalf("record found %v, err %v; want it pruned", found, err)
+		}
+	})
+	t.Run("a closing edit that the relay refuses for a day lets the record go after 15 days", func(t *testing.T) {
+		f, later, h := askAnsweredLate(t)
+		f.s.askTick(later.Add(time.Minute))
+		askRecordOpen(t, f, h.ID)
+		logs := captureStderr(t, func() { f.s.askTick(later.Add(time.Minute + 24*time.Hour)) })
+		if !strings.Contains(logs, "the relay refused its closing edit twice") {
+			t.Fatalf("logs = %q, want the open post logged", logs)
+		}
+		if _, found, err := readAskPost(f.s.askDir("alpha"), h.ID); found || err != nil || len(f.s.asks.refused) != 0 {
+			t.Fatalf("record found %v, err %v, refusals %v; want it gone", found, err, f.s.asks.refused)
+		}
+	})
+	t.Run("a post closes at the prune after its seat name moves to another handle", func(t *testing.T) {
+		f := standalone(t)
+		s1 := filepath.Join(canonicalTempDir(t), ".agent-mail", "s1")
+		alpha := liveSessionAt(t, "alpha", s1)
+		activeChannel(t, f.s, alpha, machineChanA)
+		f.groupState(t, machineChanA)
+		askQuestionTo(t, alpha, s1, nil)
+		f.s.askTick(time.Now())
+		posts := f.agentMessages(machineChanA)
+		if len(posts) != 1 {
+			t.Fatalf("posts = %d, want one", len(posts))
+		}
+		// Another seat keeps the old handle, and alpha's name moves to a new one.
+		activeChannel(t, f.s, liveSessionAt(t, "beta", s1), machineChanB)
+		f.groupState(t, machineChanB)
+		activeChannel(t, f.s, askSeatAs(t, "alpha", s1, "other"), machineChanA)
+		f.s.askTick(askStill())
+		f.s.askTick(time.Now().Add(thread.DefaultObligationMaxAge + 25*time.Hour))
+		edits := f.agentEdits(machineChanA, posts[0].ID)
+		if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Expired") {
+			t.Fatalf("edits = %+v, want the post expired at the prune", edits)
+		}
 	})
 	t.Run("a request in a reference loop closes its post", func(t *testing.T) {
 		f, root, h := sessionQuestion(t)
@@ -521,6 +774,64 @@ func TestAskDecisionPickFollowsThePost(t *testing.T) {
 			t.Fatalf("edits = %+v, want none over the delivered answer", edits)
 		}
 	})
+	t.Run("a pick is refused only for an ambiguous message that names its request", func(t *testing.T) {
+		f, b := askDecisionInSession(t)
+		// Two older requests in the same thread, and an owner reply that could
+		// close either one.
+		for i, ctx := range []map[string]any{decisionContext(), nil} {
+			at := time.Now().Add(time.Duration(i-3) * time.Hour)
+			id, err := format.NewMessageID(at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeAskMsg(t, b.Root, thread.HumanHandle, id, format.Header{Schema: format.CurrentSchema, ID: id, From: b.Handle, To: []string{thread.HumanHandle},
+				Thread: "p2p/agent__user", Kind: format.KindQuestion, Subject: "Old question", Context: ctx, Created: at.UTC().Format(time.RFC3339Nano)})
+		}
+		at := time.Now().Add(-time.Hour)
+		id, err := format.NewMessageID(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeAskSent(t, b.Root, thread.HumanHandle, format.Header{Schema: format.CurrentSchema, ID: id, From: thread.HumanHandle, To: []string{b.Handle},
+			Thread: "p2p/agent__user", Kind: format.KindAnswer, Subject: "Re: Old question", Created: at.UTC().Format(time.RFC3339Nano)})
+		f.s.askTick(time.Now())
+		var newer, old nostr.Event
+		for _, post := range f.agentMessages(machineChanA) {
+			if strings.Contains(post.Content, "When do we ship?") {
+				newer = post
+			} else if strings.Contains(post.Content, "Old question") && strings.Contains(post.Content, "Ship") {
+				old = post
+			}
+		}
+		if newer.Content == "" || old.Content == "" {
+			t.Fatalf("posts = %+v, want both decision requests", f.agentMessages(machineChanA))
+		}
+		startAskOwner(t, f)
+		replyToDecisionPost(t, f, old, "ship", time.Now())
+		replyToDecisionPost(t, f, newer, "ship", time.Now())
+		if ids := inboxPrompts(t, b.Root); len(ids) != 1 {
+			t.Fatalf("answers = %v, want one for the newer request", ids)
+		}
+		acks := f.agentMessages(machineChanA)
+		if refused := acks[len(acks)-2]; !strings.Contains(refused.Content, "unreadable") {
+			t.Fatalf("ack = %q, want the older request refused", refused.Content)
+		}
+	})
+	t.Run("a pick from a seat in the base root is delivered while a file in a session cannot be read", func(t *testing.T) {
+		f := standalone(t)
+		base := filepath.Join(canonicalTempDir(t), ".agent-mail")
+		b := liveSessionAt(t, "alpha", base)
+		activeChannel(t, f.s, b, machineChanA)
+		f.groupState(t, machineChanA)
+		askQuestionTo(t, b, b.Root, decisionContext())
+		session := filepath.Join(base, "s1")
+		if err := fsq.EnsureAgentDirs(session, "agent"); err != nil {
+			t.Fatal(err)
+		}
+		askStray(t, session)
+		f.s.askTick(time.Now())
+		askPickDelivered(t, f, b.Root)
+	})
 	t.Run("a pick on a request older than 14 days is delivered", func(t *testing.T) {
 		f, root, h := sessionDecisionQuestion(t)
 		if err := os.Remove(filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), h.ID+".md")); err != nil {
@@ -618,6 +929,34 @@ func TestAskReadsMailOnlyAfterAFolderChangeOrASkip(t *testing.T) {
 		f.s.askTick(now.Add(sessionViewReconcile + time.Second))
 		if posts := f.agentMessages(machineChanA); len(posts) != 2 {
 			t.Fatalf("posts = %d after the minute, want the second request too", len(posts))
+		}
+	})
+	t.Run("a session whose owner folder cannot be read is read again a minute later", func(t *testing.T) {
+		f := standalone(t)
+		base := filepath.Join(canonicalTempDir(t), ".agent-mail")
+		b := liveSessionAt(t, "alpha", filepath.Join(base, "s1"))
+		activeChannel(t, f.s, b, machineChanA)
+		f.groupState(t, machineChanA)
+		user := filepath.Join(base, "s2", "agents", thread.HumanHandle)
+		if err := fsq.EnsureAgentDirs(filepath.Dir(filepath.Dir(user)), thread.HumanHandle); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(user, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(user, 0o700) })
+		now := askStill()
+		f.s.askTick(now)
+		reads := f.s.asks.reads
+		for _, step := range []time.Duration{5, 10, 20, 30, 50} {
+			f.s.askTick(now.Add(step * time.Second))
+		}
+		if f.s.asks.reads != reads {
+			t.Fatalf("reads = %d before the minute, want %d", f.s.asks.reads, reads)
+		}
+		f.s.askTick(now.Add(sessionViewReconcile + time.Second))
+		if f.s.asks.reads != reads+1 {
+			t.Fatalf("reads = %d after the minute, want %d", f.s.asks.reads, reads+1)
 		}
 	})
 	t.Run("a change is read once its folder is still", func(t *testing.T) {
@@ -730,6 +1069,145 @@ func askStray(t *testing.T, root string) {
 	if err := os.WriteFile(filepath.Join(fsq.AgentInboxCur(root, thread.HumanHandle), "stray.md"), []byte("not a message\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// askBrokenSession posts a request of a seat in the session folder seat of
+// the base root ("" for the base root itself) and then removes it, while the
+// owner's inbox in session s3 cannot be read.
+func askBrokenSession(t *testing.T, seat string) (*standaloneFixture, format.Header, nostr.Event) {
+	t.Helper()
+	f := standalone(t)
+	base := filepath.Join(canonicalTempDir(t), ".agent-mail")
+	b := liveSessionAt(t, "alpha", filepath.Join(base, seat))
+	activeChannel(t, f.s, b, machineChanA)
+	f.groupState(t, machineChanA)
+	h := askQuestionTo(t, b, b.Root, decisionContext())
+	broken := filepath.Join(base, "s3")
+	if err := fsq.EnsureAgentDirs(broken, thread.HumanHandle); err != nil {
+		t.Fatal(err)
+	}
+	askUnreadable(t, fsq.AgentInboxNew(broken, thread.HumanHandle))
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("posts = %d, want one", len(posts))
+	}
+	for _, dir := range []string{fsq.AgentInboxNew(b.Root, thread.HumanHandle), fsq.AgentOutboxSent(b.Root, b.Handle)} {
+		if err := os.Remove(filepath.Join(dir, h.ID+".md")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f, h, posts[0]
+}
+
+// askOwnerAnswers writes the owner's answer to h into root.
+func askOwnerAnswers(t *testing.T, root string, h format.Header) {
+	t.Helper()
+	id, err := format.NewMessageID(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishPromptAt(root, id, time.Now(), mailprompt.Prompt{To: h.From, From: thread.HumanHandle,
+		Thread: h.Thread, Subject: "Re: " + h.Subject, Kind: format.KindAnswer, Refs: []string{h.ID}, Body: "Ship it."}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// askUnreadable makes dir unreadable until the test ends.
+func askUnreadable(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Chmod(dir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+}
+
+// askLeftTheRead posts a request whose file then cannot be read. The prune
+// keeps its record 16 days later.
+func askLeftTheRead(t *testing.T) (*standaloneFixture, format.Header, nostr.Event) {
+	t.Helper()
+	f, root, h := sessionQuestion(t)
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("posts = %d, want one", len(posts))
+	}
+	dir := fsq.AgentInboxNew(root, thread.HumanHandle)
+	if _, err := fsq.WriteFileAtomicFollowLinks(dir, h.ID+".md", []byte("not a message\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.s.askTick(askStill())
+	f.s.askTick(time.Now().Add(askRetention + time.Hour))
+	askRecordOpen(t, f, h.ID)
+	return f, h, posts[0]
+}
+
+// askRefusedPrune runs the prune 30 days after request h while the relay
+// refuses edits. The record stays, and the refusal does not move the next
+// prune closer than a day.
+func askRefusedPrune(t *testing.T, f *standaloneFixture, h format.Header) time.Time {
+	t.Helper()
+	f.relay.RejectKind.Store(40003)
+	prune := time.Now().Add(2*askRetention + time.Hour)
+	f.s.askTick(prune)
+	askRecordOpen(t, f, h.ID)
+	if f.s.asks.pruneAt.Before(prune.Add(24 * time.Hour)) {
+		t.Fatalf("next prune at %v, want a day after %v", f.s.asks.pruneAt, prune)
+	}
+	return prune
+}
+
+// askAnsweredLate posts a request, and the owner answers it 16 days later
+// while the relay refuses edits.
+func askAnsweredLate(t *testing.T) (*standaloneFixture, time.Time, format.Header) {
+	t.Helper()
+	f, root, h := sessionQuestion(t)
+	f.s.askTick(time.Now())
+	if posts := f.agentMessages(machineChanA); len(posts) != 1 {
+		t.Fatalf("posts = %d, want one", len(posts))
+	}
+	later := time.Now().Add(16 * 24 * time.Hour)
+	f.s.askTick(later)
+	askOwnerAnswers(t, root, h)
+	f.relay.RejectKind.Store(40003)
+	return f, later, h
+}
+
+// askSeatAs binds name to handle in root.
+func askSeatAs(t *testing.T, name, root, handle string) binding.Binding {
+	t.Helper()
+	b := liveSessionAt(t, name, root)
+	if err := fsq.EnsureAgentDirs(root, handle); err != nil {
+		t.Fatal(err)
+	}
+	b.Handle = handle
+	if err := binding.WriteNamed(b); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// askDisconnect suspends the channel of seat name, so the phone no longer
+// serves it.
+func askDisconnect(t *testing.T, f *standaloneFixture, name string) {
+	t.Helper()
+	r := channelState(t, f.s, name)
+	r.Suspended = "test"
+	if err := f.s.save(&r, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// askMailTo writes a status from the owner to b's inbox now, so the folder
+// changed under a second ago.
+func askMailTo(t *testing.T, b binding.Binding) {
+	t.Helper()
+	id, err := format.NewMessageID(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAskMsg(t, b.Root, b.Handle, id, format.Header{Schema: format.CurrentSchema, ID: id, From: thread.HumanHandle, To: []string{b.Handle},
+		Thread: "p2p/agent__user", Kind: format.KindStatus, Subject: "FYI", Created: time.Now().UTC().Format(time.RFC3339Nano)})
 }
 
 // askRemovedSession posts a request of a seat in session s1, then moves the

@@ -61,6 +61,9 @@ type askPost struct {
 	Kind                 string           `json:"kind"`
 	Subject              string           `json:"subject"`
 	Created              string           `json:"created"`
+	// CopyRoots are the roots of the request's copies when it was posted. A
+	// record from before they were kept has none.
+	CopyRoots []string `json:"copy_roots,omitempty"`
 }
 
 // A record can repeat the entire subject in its post text. Each input byte
@@ -86,6 +89,7 @@ type askState struct {
 	release         func()
 	mu              sync.Mutex
 	edits           map[string]mirrorBackoff
+	refused         map[string]time.Time // ask record path -> first refusal of its closing edit past retention
 	projects        map[string]askRead
 	reads, opened   int               // full reads of the mail, and the files they opened: the cost rules
 	bases           map[string]string // binding root -> project base, worked out again each minute
@@ -101,14 +105,15 @@ type askState struct {
 // askRead is what the last steps saw in one project. A step between full
 // reads uses the last one.
 type askRead struct {
-	mail    map[string]fsq.FileVersion // mail folders before the last read; nil when one was not still
-	records map[string]fsq.FileVersion // record folders before the last step that finished every post
-	owner   []*thread.Obligation       // the connected seats' requests to the owner in the last read
-	roots   []thread.ScanRoot          // the roots the last read covered
-	skipped []thread.Skipped           // the roots and files the last read could not read
-	lineage []thread.Unresolved        // messages whose earlier message the last read could not find or read
-	retry   time.Time                  // after a read that skipped a root or a file: when to read again
-	waiting time.Time                  // when a step first found a changed mail folder that was not still
+	mail    map[string]fsq.FileVersion    // mail folders before the last read; nil when one was not still
+	records map[string]fsq.FileVersion    // record folders before the last step that finished every post
+	owner   []*thread.Obligation          // the connected seats' requests to the owner in the last read
+	roots   []thread.ScanRoot             // the roots the last read covered
+	skipped []thread.Skipped              // the roots and files the last read could not read
+	lineage []thread.Unresolved           // messages whose earlier message the last read could not find or read
+	retry   time.Time                     // after a read that skipped a root or a file: when to read again
+	waiting time.Time                     // when a step first found a changed mail folder that was not still
+	seats   map[string]thread.Participant // the seats whose requests owner holds
 	cache   *ownerask.Cache
 }
 
@@ -145,6 +150,8 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 		}
 	}
 	p.watch = s.sessionWatch()
+	// A closing edit that the relay refused waits for the next daily prune.
+	retryRefused := !now.Before(s.asks.pruneAt) && len(s.asks.refused) > 0
 	for base, group := range projects {
 		roots, seats, err := askRoots(base, group)
 		if err != nil {
@@ -155,8 +162,12 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 		for _, root := range roots {
 			mailDirs = append(mailDirs, fsq.AgentInboxNew(root.Root, thread.HumanHandle), fsq.AgentInboxCur(root.Root, thread.HumanHandle), fsq.AgentOutboxSent(root.Root, thread.HumanHandle))
 		}
+		for _, root := range roots {
+			for _, handle := range root.Agents[1:] {
+				mailDirs = append(mailDirs, fsq.AgentInboxNew(root.Root, handle))
+			}
+		}
 		for _, t := range group {
-			mailDirs = append(mailDirs, fsq.AgentInboxNew(t.binding.Root, t.binding.Handle))
 			recordDirs = append(recordDirs, s.askDir(t.name))
 		}
 		p.watch = append(append(p.watch, mailDirs...), recordDirs...)
@@ -165,7 +176,7 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 		read := !seen || !maps.Equal(mail, q.mail) || mail == nil || !q.retry.IsZero() && !now.Before(q.retry)
 		if mail != nil {
 			q.waiting = time.Time{}
-		} else if read && seen {
+		} else if read && seen && maps.Equal(seats, q.seats) {
 			// A mail folder changed under a second ago: read once it is
 			// still, so one change costs one read.
 			if q.waiting.IsZero() {
@@ -179,12 +190,12 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 			}
 			result := ownerask.Open(roots, now.Add(-thread.DefaultObligationMaxAge), q.cache)
 			s.asks.reads, s.asks.opened = s.asks.reads+1, s.asks.opened+result.Opened
-			q = askRead{mail: mail, owner: askOwned(result.Owner, seats), roots: roots, skipped: result.Skipped, lineage: result.Unresolved, cache: q.cache}
+			q = askRead{mail: mail, owner: askOwned(result.Owner, seats), roots: roots, skipped: result.Skipped, lineage: result.Unresolved, seats: seats, cache: q.cache}
 			if len(result.Skipped) > 0 {
 				q.retry = now.Add(sessionViewReconcile)
 			}
 		}
-		if read || records == nil || !maps.Equal(records, q.records) {
+		if read || records == nil || !maps.Equal(records, q.records) || retryRefused {
 			q.records = nil
 			if s.serveAsks(group, seats, q, now) {
 				q.records = records
@@ -203,13 +214,16 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 		}
 	}
 	if !now.Before(s.asks.pruneAt) {
-		s.asks.pruneAt = s.pruneAsks(now, func(name, root, id string) bool {
+		s.asks.pruneAt = s.pruneAsks(now, func(name, id string, created time.Time, rec askPost) bool {
 			// The post can still close while its request is in the last read,
-			// or the last read skipped the request's root.
+			// or, for one more retention time, while the last read may have
+			// missed it.
 			q := s.asks.projects[names[name]]
-			i := askRootOf(q.roots, root)
+			if q.seats[name].Handle != rec.From {
+				return false
+			}
 			return slices.ContainsFunc(q.owner, func(ob *thread.Obligation) bool { return ob.Opener.ID == id }) ||
-				i >= 0 && slices.ContainsFunc(q.skipped, func(sk thread.Skipped) bool { return sk.Path == q.roots[i].Root })
+				now.Before(created.Add(2*askRetention)) && askRootOf(q.roots, rec.Root) >= 0 && askMissed(q.roots, q.skipped, q.lineage, id, rec.CopyRoots)
 		})
 	}
 	p.due(s.asks.pruneAt)
@@ -217,12 +231,16 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 }
 
 // askVersions returns the version of each folder, or nil when one changed
-// under a second ago or cannot be read.
+// under a second ago. A folder that cannot be read counts as missing, so it
+// waits for the retry after the read that skipped it.
 func askVersions(dirs []string, now time.Time) map[string]fsq.FileVersion {
 	versions := make(map[string]fsq.FileVersion, len(dirs))
 	for _, dir := range dirs {
 		v, stable, err := fsq.LstatVersion(dir, now)
-		if !stable || err != nil {
+		if err != nil {
+			v, stable = fsq.FileVersion{}, true
+		}
+		if !stable {
 			return nil
 		}
 		versions[dir] = v
@@ -260,12 +278,36 @@ func askRootOf(roots []thread.ScanRoot, root string) int {
 }
 
 // unread reports whether q may have missed request id posted from root: q
-// did not read root, skipped root or the request's own file, or could not
-// read an earlier message of the request. A missing earlier message is
-// decided as amq owner list does.
-func (q askRead) unread(root, id string) bool {
-	i := askRootOf(q.roots, root)
-	return i < 0 || ownerask.Missed(q.skipped, q.lineage, id, q.roots[i].Root)
+// did not read root, or askMissed says so.
+func (q askRead) unread(root string, copyRoots []string, id string) bool {
+	return askRootOf(q.roots, root) < 0 || askMissed(q.roots, q.skipped, q.lineage, id, copyRoots)
+}
+
+// askMissed reports whether a read that does not list request id may have
+// missed it, by the rule of ownerask.Missed: a skipped path is one of
+// copyRoots, the roots of the request's copies, or a file named for it, or
+// an earlier message of the request could not be read or dated.
+func askMissed(roots []thread.ScanRoot, skipped []thread.Skipped, lineage []thread.Unresolved, id string, copyRoots []string) bool {
+	return slices.ContainsFunc(skipped, func(sk thread.Skipped) bool {
+		// SHORTCUT: a record written before CopyRoots were kept has none, so
+		// any root of the read may hold its request. Remove this branch one
+		// release after this change ships, plus 30 days.
+		if len(copyRoots) == 0 && askRootOf(roots, sk.Path) >= 0 {
+			return true
+		}
+		return filepath.Base(sk.Path) == id+".md" || slices.ContainsFunc(copyRoots, func(r string) bool { return binding.SameRoot(sk.Path, r) })
+	}) || slices.ContainsFunc(lineage, func(un thread.Unresolved) bool { return un.ID == id && un.Reason == "skipped" })
+}
+
+// askCopyRoots are the roots in roots that hold a copy of opener.
+func askCopyRoots(roots []thread.ScanRoot, opener *thread.Entry) []string {
+	var out []string
+	for _, o := range opener.Occurrences {
+		if i := slices.IndexFunc(roots, func(r thread.ScanRoot) bool { return r.Session == o.Session }); i >= 0 && !slices.Contains(out, roots[i].Root) {
+			out = append(out, roots[i].Root)
+		}
+	}
+	return out
 }
 
 // askBase is the base root of root's project: root itself when root is a
@@ -296,10 +338,16 @@ func askRoots(base string, group []dialogTarget) ([]thread.ScanRoot, map[string]
 			roots = append(roots, thread.ScanRoot{Session: filepath.Base(t.binding.Root), Root: t.binding.Root, Agents: []string{thread.HumanHandle}, CountReads: true})
 			i = len(roots) - 1
 		}
-		if !slices.Contains(roots[i].Agents, t.binding.Handle) {
-			roots[i].Agents = append(roots[i].Agents, t.binding.Handle)
-		}
 		seats[t.name] = thread.Participant{Session: roots[i].Session, Handle: t.binding.Handle}
+	}
+	// A seat keeps its name when it moves, and a phone answer to an earlier
+	// post lands in its inbox there, so each root is read for every handle.
+	for i := range roots {
+		for _, t := range group {
+			if !slices.Contains(roots[i].Agents, t.binding.Handle) {
+				roots[i].Agents = append(roots[i].Agents, t.binding.Handle)
+			}
+		}
 	}
 	return roots, seats, nil
 }
@@ -320,7 +368,7 @@ func (s *Agent) serveAsks(targets []dialogTarget, seats map[string]thread.Partic
 			default:
 			}
 			byID[ob.Opener.ID] = ob
-			if ob.Requester == seats[t.name] && ob.Open() && !s.postAsk(t, ob.Opener) {
+			if ob.Requester == seats[t.name] && ob.Open() && !s.postAsk(t, ob.Opener, askCopyRoots(q.roots, ob.Opener)) {
 				settled = false
 			}
 		}
@@ -336,7 +384,7 @@ func (s *Agent) serveAsks(targets []dialogTarget, seats map[string]thread.Partic
 
 // A claim, including one with an unknown event, prevents a second post.
 // Only a definite refusal allows the next scan to try again.
-func (s *Agent) postAsk(t dialogTarget, opener *thread.Entry) bool {
+func (s *Agent) postAsk(t dialogTarget, opener *thread.Entry, copyRoots []string) bool {
 	id := opener.ID
 	if fsq.ValidateMessageFilename(id+".md") != nil {
 		return true
@@ -355,7 +403,8 @@ func (s *Agent) postAsk(t dialogTarget, opener *thread.Entry) bool {
 	text, decision := askDecisionText(t.label, m.Header, m.Body)
 	taskRef, _ := m.Header.Context[format.TaskRefKey].(string)
 	rec := askPost{Channel: t.channel, Text: text, Decision: decision, Root: t.binding.Root, TaskRef: taskRef,
-		From: t.binding.Handle, Thread: opener.Thread, Kind: opener.Kind, Subject: opener.Subject, Created: opener.Created}
+		From: t.binding.Handle, Thread: opener.Thread, Kind: opener.Kind, Subject: opener.Subject, Created: opener.Created,
+		CopyRoots: copyRoots}
 	if decision != nil {
 		rec.QuestionDigest = askQuestionDigest(text)
 	}
@@ -439,7 +488,10 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, q 
 		if rec.From != t.binding.Handle {
 			continue
 		}
-		if ob == nil && q.unread(rec.Root, id) {
+		// SHORTCUT: owner_watch.go has a like rule for a request missing
+		// from a read (a skipped path, or a lineage with the reason skipped).
+		// A follow-up moves it into ownerask, so both share one copy.
+		if ob == nil && q.unread(rec.Root, rec.CopyRoots, id) {
 			continue
 		}
 		path := filepath.Join(dir, id+".json")
@@ -456,6 +508,9 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, q 
 					settled = false
 				}
 			}
+			continue
+		}
+		if s.askRefusalWaits(path, now) {
 			continue
 		}
 		if rec.Event != "" {
@@ -476,7 +531,18 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, q 
 		if rec.Event != "" {
 			result := s.posts.Edit(context.Background(), buzzop.Key("ask/"+t.name+"/"+id+"/closed"), rec.Channel, rec.Event,
 				rec.Text+"\n\n"+askOutcome(ob))
-			if result.Outcome != buzzop.Accepted {
+			// A record whose date cannot be read is never dropped by a
+			// refusal: it backs off, and the prune removes it by the age of
+			// its file.
+			created, dateErr := time.Parse(time.RFC3339, rec.Created)
+			switch {
+			case result.Outcome == buzzop.Accepted:
+			case result.Outcome == buzzop.Rejected && dateErr == nil && now.After(created.Add(askRetention)):
+				if s.askFirstRefusal(path, now) {
+					continue
+				}
+				fmt.Fprintf(os.Stderr, "machine agent: ask record %q leaves its post open: the relay refused its closing edit twice: %s\n", path, result.Reason)
+			default:
 				backOffEdit(&s.asks.edits, path, now)
 				settled = false
 				continue
@@ -484,6 +550,7 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, q 
 		}
 		s.asks.mu.Lock()
 		delete(s.asks.edits, path)
+		delete(s.asks.refused, path)
 		if os.MkdirAll(doneDir, 0o700) != nil || os.Rename(path, filepath.Join(doneDir, id+".json")) != nil {
 			settled = false
 		}
@@ -508,11 +575,14 @@ func (s *Agent) writeAskOrphanTombstone(path, event string, now time.Time) error
 	return err
 }
 
+// askRetention is how long a record stays after its request was created.
+const askRetention = thread.DefaultObligationMaxAge + 24*time.Hour
+
 // Records outlive a disconnected binding, so retention covers every name.
 // An open record of a connected seat stays past it while keep says so. A newly
 // posted opener is at most DefaultObligationMaxAge old and thus cannot need
 // pruning in the next day.
-func (s *Agent) pruneAsks(now time.Time, keep func(name, root, id string) bool) time.Time {
+func (s *Agent) pruneAsks(now time.Time, keep func(name, id string, created time.Time, rec askPost) bool) time.Time {
 	next := now.Add(24 * time.Hour)
 	root := filepath.Join(s.stateDir, "asks")
 	err := filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
@@ -543,15 +613,13 @@ func (s *Agent) pruneAsks(now time.Time, keep func(name, root, id string) bool) 
 			return filepath.SkipAll
 		default:
 		}
-		var record struct {
-			Created                    time.Time
-			Event, Root, Channel, Text string
-		}
+		var record askPost
 		raw, readErr := fsq.ReadRegularNoFollowBounded(path, maxAskPostSize)
 		decodeErr := json.Unmarshal(raw, &record)
-		until := record.Created.Add(thread.DefaultObligationMaxAge + 24*time.Hour)
-		unreadable := readErr != nil || decodeErr != nil || record.Created.IsZero()
-		if !unreadable && filepath.Dir(parent) == root && keep != nil && keep(filepath.Base(parent), record.Root, strings.TrimSuffix(e.Name(), ".json")) {
+		created, timeErr := time.Parse(time.RFC3339, record.Created)
+		until := created.Add(askRetention)
+		unreadable := readErr != nil || decodeErr != nil || timeErr != nil || created.IsZero()
+		if !unreadable && filepath.Dir(parent) == root && keep != nil && keep(filepath.Base(parent), strings.TrimSuffix(e.Name(), ".json"), created, record) {
 			return nil
 		}
 		if unreadable {
@@ -560,17 +628,20 @@ func (s *Agent) pruneAsks(now time.Time, keep func(name, root, id string) bool) 
 				next = earliest(next, now.Add(sessionViewReconcile))
 				return nil
 			}
-			until = info.ModTime().Add(thread.DefaultObligationMaxAge + 24*time.Hour)
+			until = info.ModTime().Add(askRetention)
 		}
 		if !now.After(until) {
 			next = earliest(next, until)
 		} else {
 			// An open post ends as expired, outside asks.mu, before its record
-			// goes. Closing refuses a pick while the edit is out. Only a refusal
-			// or an answer claim lets the record go without the edit.
+			// goes. Closing refuses a pick while the edit is out. Only a second
+			// refusal or an answer claim lets the record go without the edit.
 			if !unreadable && filepath.Dir(parent) == root && record.Event != "" {
 				if until := s.asks.edits[path].until; now.Before(until) {
 					next = earliest(next, until)
+					return nil
+				}
+				if s.askRefusalWaits(path, now) {
 					return nil
 				}
 				id := strings.TrimSuffix(e.Name(), ".json")
@@ -580,6 +651,12 @@ func (s *Agent) pruneAsks(now time.Time, keep func(name, root, id string) bool) 
 					r = buzzop.Result{Outcome: buzzop.NotSent, Reason: err.Error()}
 				} else if found && fresh.Answer == nil {
 					r = s.posts.Edit(context.Background(), key, record.Channel, record.Event, record.Text+"\n\n"+askOutcome(nil))
+				}
+				if r.Outcome == buzzop.Rejected {
+					if s.askFirstRefusal(path, now) {
+						return nil
+					}
+					fmt.Fprintf(os.Stderr, "machine agent: ask record %q leaves its post open: the relay refused its expired edit twice: %s\n", path, r.Reason)
 				}
 				if r.Outcome == buzzop.NotSent || r.Outcome == buzzop.Unknown {
 					if s.asks.edits[path].step == 0 {
@@ -598,6 +675,7 @@ func (s *Agent) pruneAsks(now time.Time, keep func(name, root, id string) bool) 
 				next = earliest(next, now.Add(sessionViewReconcile))
 			} else {
 				delete(s.asks.edits, path)
+				delete(s.asks.refused, path)
 				if unreadable && record.Event == "" {
 					fmt.Fprintf(os.Stderr, "machine agent: pruned unreadable ask record %q; replies in its thread will not be refused\n", path)
 				}
@@ -611,6 +689,29 @@ func (s *Agent) pruneAsks(now time.Time, keep func(name, root, id string) bool) 
 		return now.Add(sessionViewReconcile)
 	}
 	return next
+}
+
+// askFirstRefusal notes a refusal of the closing edit of the record at path,
+// past its retention, and reports whether it is the first. One refusal can be
+// short, for example a rate limit, so the edit is not backed off: it waits for
+// the next daily prune, and a second refusal there lets the record go. The
+// note is kept in memory only: a restart starts it again.
+func (s *Agent) askFirstRefusal(path string, now time.Time) bool {
+	if _, ok := s.asks.refused[path]; ok {
+		return false
+	}
+	if s.asks.refused == nil {
+		s.asks.refused = map[string]time.Time{}
+	}
+	s.asks.refused[path] = now
+	return true
+}
+
+// askRefusalWaits reports whether the closing edit of the record at path was
+// refused less than a day ago.
+func (s *Agent) askRefusalWaits(path string, now time.Time) bool {
+	at, ok := s.asks.refused[path]
+	return ok && now.Before(at.Add(24*time.Hour))
 }
 
 func askOutcome(ob *thread.Obligation) string {
@@ -1050,8 +1151,10 @@ func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, boo
 	// elsewhere that could not be read does not refuse the pick. askRoots
 	// lists the request's root.
 	ownRoot := roots[askRootOf(roots, record.Root)].Root
-	if len(result.Ambiguous) != 0 || slices.ContainsFunc(result.Skipped, func(sk thread.Skipped) bool {
-		return sk.Path == ownRoot || strings.HasPrefix(sk.Path, ownRoot+string(filepath.Separator))
+	if slices.ContainsFunc(result.Ambiguous, func(am thread.Ambiguous) bool {
+		return am.ID == id || slices.ContainsFunc(am.Candidates, func(key string) bool { return strings.HasSuffix(key, "/"+id+"/"+thread.HumanHandle) })
+	}) || slices.ContainsFunc(result.Skipped, func(sk thread.Skipped) bool {
+		return sk.Path == ownRoot || strings.HasPrefix(sk.Path, filepath.Join(ownRoot, "agents")+string(filepath.Separator))
 	}) || slices.ContainsFunc(result.Unresolved, func(un thread.Unresolved) bool { return un.ID == id && un.Reason == "skipped" }) {
 		return nil, false, errors.New("question obligation is ambiguous")
 	}
@@ -1064,6 +1167,9 @@ func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, boo
 			return nil, false, errors.New("question obligation is duplicated")
 		}
 		found = ob
+	}
+	if found == nil && askMissed(roots, result.Skipped, result.Unresolved, id, record.CopyRoots) {
+		return nil, false, errors.New("a session of the project could not be read")
 	}
 	if found == nil || found.Closed {
 		return nil, false, nil

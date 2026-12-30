@@ -17,6 +17,8 @@ syntax comes from the [generated CLI reference](cli.md).
   for irreversible tool calls.
 - [Permission learning](permission-learning.md) — sanitized permission-prompt
   grouping and owner-consented `autoMode.allow` rules.
+- [Outside channels](owner-channels.md) — show the owner, in a menu bar or a
+  push app, how many requests wait, without answering them.
 - [Owner instruction evidence](owner-instructions.md) — configure native
   terminal capture, inspect immutable message provenance and lifecycle, and
   apply retention without changing instruction permission.
