@@ -14,7 +14,7 @@ const (
 )
 
 // wakeControlExitRequest asks the wake that owns the seat's terminal to prove
-// whether the provider's own exit command is safe. Part B is read-only.
+// whether the provider's own exit command is safe. This request is read-only.
 type wakeControlExitRequest struct {
 	Operation                  string                `json:"operation"`
 	Generation                 string                `json:"generation"`

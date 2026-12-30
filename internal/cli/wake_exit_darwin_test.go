@@ -12,12 +12,36 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	remoteClaude "github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
+func installWakeExitTestHooks(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := dialogguard.ClaudeVersion{2, 1, 358}
+	if err := remoteClaude.InstallCommandHooks(home, dialogguard.ClaudeHooks(bin, dialogguard.ClaudeEventsFor(version, true))); err != nil {
+		t.Fatal(err)
+	}
+	if check := dialogguard.CheckClaudeAt(remoteClaude.SettingsPath(home), version, true); check.State != dialogguard.OK {
+		t.Fatalf("install test dialog hooks: %+v at %s", check, remoteClaude.SettingsPath(home))
+	}
+}
+
 func newWakeExitTest(t *testing.T) (*wakeHoldHarness, wakeControlExitRequest) {
+	t.Helper()
+	return newWakeExitTestWithHooks(t, true)
+}
+
+func newWakeExitTestWithHooks(t *testing.T, installHooks bool) (*wakeHoldHarness, wakeControlExitRequest) {
 	t.Helper()
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	self, err := launch.HolderOf(os.Getpid())
@@ -28,19 +52,8 @@ func newWakeExitTest(t *testing.T) (*wakeHoldHarness, wakeControlExitRequest) {
 	h.cfg.wakeOwner = &wakeOwner{PID: self.PID, ProcessStart: self.ProcessStart, BootID: self.BootID}
 	h.cfg.terminalGeneration = "wake-gen"
 	h.cfg.dialogSource = func(time.Time) (wakeDialogState, error) { return wakeDialogClosed, nil }
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	bin, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	version, known := dialogguard.InstalledClaudeVersion()
-	if err := remoteClaude.InstallCommandHooks(home, dialogguard.ClaudeHooks(bin, dialogguard.ClaudeEventsFor(version, known))); err != nil {
-		t.Fatal(err)
-	}
-	if check := dialogguard.CheckClaudeAt(remoteClaude.SettingsPath(home), version, known); check.State != dialogguard.OK {
-		t.Fatalf("install test dialog hooks: %+v at %s", check, remoteClaude.SettingsPath(home))
+	if installHooks {
+		installWakeExitTestHooks(t)
 	}
 	h.cfg.inspectTerminalGeneration = func() wakeLockInspection {
 		return wakeLockInspection{Exists: true, Status: wakeLockValid, IdentityConfirmed: true,
@@ -58,12 +71,15 @@ func newWakeExitTest(t *testing.T) (*wakeHoldHarness, wakeControlExitRequest) {
 		Provider: launch.ClaudeProvider, ProviderExecutable: "/bin/claude", SessionID: "claude-session",
 		NotAfter: h.now.Add(time.Minute),
 	}
-	oldProbe, oldExecutable := probeClaudeSeatIdle, validateClaudeExitExecutable
+	oldProbe, oldExecutable, oldVersion := probeClaudeSeatIdle, validateClaudeExitExecutable, probeClaudeExitVersion
 	t.Cleanup(func() {
-		probeClaudeSeatIdle, validateClaudeExitExecutable = oldProbe, oldExecutable
+		probeClaudeSeatIdle, validateClaudeExitExecutable, probeClaudeExitVersion = oldProbe, oldExecutable, oldVersion
 	})
 	probeClaudeSeatIdle = func(context.Context, wakeControlExitRequest) (string, error) { return "", nil }
 	validateClaudeExitExecutable = func(wakeControlExitRequest) error { return nil }
+	probeClaudeExitVersion = func(context.Context) (dialogguard.ClaudeVersion, bool, error) {
+		return dialogguard.ClaudeVersion{2, 1, 358}, true, nil
+	}
 	return h, request
 }
 
@@ -79,6 +95,7 @@ func TestParseClaudeSeatIdleCapturedShapes(t *testing.T) {
 		]`},
 		{name: "interactive busy", body: `[{"pid":42,"sessionId":"wanted","kind":"interactive","status":"busy"}]`, reason: "seat_busy_in_turn"},
 		{name: "changed session", body: `[{"pid":42,"sessionId":"other","kind":"interactive","status":"idle"}]`, reason: "stop_preconditions_unproven"},
+		{name: "same session under another pid", body: `[{"pid":43,"sessionId":"wanted","kind":"interactive","status":"idle"}]`, reason: "stop_preconditions_unproven"},
 		{name: "background with same numeric pid", body: `[{"pid":42,"sessionId":"wanted","kind":"background","status":"idle"}]`, reason: "stop_preconditions_unproven"},
 		{name: "duplicate exact seat", body: `[
 			{"pid":42,"sessionId":"wanted","kind":"interactive","status":"idle"},
@@ -212,10 +229,13 @@ func TestDarwinWakeExitClientBackstop(t *testing.T) {
 		Provider: launch.ClaudeProvider, ProviderExecutable: "/bin/claude", SessionID: "session",
 		NotAfter: time.Now().Add(40 * time.Millisecond),
 	}
+	oldBackstop := wakeExitReplyBackstop
+	wakeExitReplyBackstop = 50 * time.Millisecond
+	t.Cleanup(func() { wakeExitReplyBackstop = oldBackstop })
 	started := time.Now()
 	reason, err := requestWakeSeatExit(root, agent, request)
 	elapsed := time.Since(started)
-	if err == nil || reason != "stop_indeterminate" || elapsed < 15*time.Second || elapsed > 17*time.Second {
+	if err == nil || reason != "stop_indeterminate" || elapsed < 40*time.Millisecond || elapsed > 2*time.Second {
 		t.Fatalf("reason=%q err=%v elapsed=%s", reason, err, elapsed)
 	}
 }
@@ -243,6 +263,20 @@ func TestWakeSeatExitPreflightIsReadOnly(t *testing.T) {
 	}
 }
 
+// Review finding: the version probe must use the exit request deadline.
+func TestWakeSeatExitVersionProbeUsesRequestDeadline(t *testing.T) {
+	h, request := newWakeExitTest(t)
+	var deadline time.Time
+	probeClaudeExitVersion = func(ctx context.Context) (dialogguard.ClaudeVersion, bool, error) {
+		deadline, _ = ctx.Deadline()
+		return dialogguard.ClaudeVersion{2, 1, 358}, true, nil
+	}
+	response := serveWakeSeatExit(h.cfg, request)
+	if response.Outcome != wakeExitReady || !deadline.Equal(request.NotAfter) {
+		t.Fatalf("response=%+v deadline=%s want %s", response, deadline, request.NotAfter)
+	}
+}
+
 func TestWakeSeatExitWithoutOwnDoorbellRefuses(t *testing.T) {
 	h, request := newWakeExitTest(t)
 	h.cfg.inputGuard.factOwnRead = time.Time{}
@@ -266,8 +300,43 @@ func TestWakeSeatExitFocusReadRefusesWithExactRemedy(t *testing.T) {
 	}
 }
 
+// Review finding: the wake loop must route exit requests to the read-only preflight.
+func TestWakeLoopRoutesExitPreflight(t *testing.T) {
+	h, request := newWakeExitTest(t)
+	stop := make(chan struct{})
+	h.cfg.controlStop = stop
+	requests := make(chan wakeHealthRequest)
+	h.cfg.healthRequests = requests
+	loop := &wakeLoop{cfg: *h.cfg, inboxNew: fsq.AgentInboxNew(h.root, "codex"), watcher: idleWakeEventWatcher{},
+		preconditionCheck: func(*wakeConfig) error { return nil }}
+	t.Cleanup(loop.stopTimers)
+	done := make(chan error, 1)
+	go func() { done <- loop.run(nil, nil) }()
+	reply := make(chan wakeControlExitResponse, 1)
+	requests <- wakeHealthRequest{exit: &request, exitReply: reply}
+	var response wakeControlExitResponse
+	select {
+	case response = <-reply:
+	case <-time.After(2 * time.Second):
+		t.Fatal("wake loop did not answer the exit request")
+	}
+	close(stop)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("wake loop did not stop")
+	}
+	if response.Outcome != wakeExitReady || len(h.injected) != 0 {
+		t.Fatalf("response=%+v writes=%q", response, h.injected)
+	}
+}
+
 // Review finding: every safety rule needs a row that fails when that rule is removed.
 func TestWakeSeatExitRefusalsNameSeatAndWriteNothing(t *testing.T) {
+	installWakeExitTestHooks(t)
 	for _, tc := range []struct {
 		name   string
 		reason string
@@ -291,8 +360,32 @@ func TestWakeSeatExitRefusalsNameSeatAndWriteNothing(t *testing.T) {
 		{name: "loop owner changed", reason: "stale_epoch", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
 			h.cfg.wakeOwner.PID++
 		}},
-		{name: "stale generation", reason: "stale_epoch", setup: func(_ *testing.T, _ *wakeHoldHarness, request *wakeControlExitRequest) {
-			request.Generation = "old-generation"
+		{name: "owner process start changed", reason: "stale_epoch", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
+			h.cfg.wakeOwner.ProcessStart = "different-start"
+		}},
+		{name: "owner boot changed", reason: "stale_epoch", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
+			h.cfg.wakeOwner.BootID = "different-boot"
+		}},
+		{name: "terminal lock missing", reason: "stale_epoch", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
+			h.cfg.inspectTerminalGeneration = func() wakeLockInspection { return wakeLockInspection{} }
+		}},
+		{name: "terminal identity unconfirmed", reason: "stale_epoch", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
+			h.cfg.inspectTerminalGeneration = func() wakeLockInspection {
+				return wakeLockInspection{Exists: true, Status: wakeLockValid, Lock: wakeLock{Generation: "wake-gen"}}
+			}
+		}},
+		{name: "terminal status invalid", reason: "stale_epoch", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
+			h.cfg.inspectTerminalGeneration = func() wakeLockInspection {
+				return wakeLockInspection{Exists: true, Status: wakeLockStale, IdentityConfirmed: true, Lock: wakeLock{Generation: "wake-gen"}}
+			}
+		}},
+		{name: "lock generation changed", reason: "stale_epoch", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
+			h.cfg.inspectTerminalGeneration = func() wakeLockInspection {
+				return wakeLockInspection{Exists: true, Status: wakeLockValid, IdentityConfirmed: true, Lock: wakeLock{Generation: "other"}}
+			}
+		}},
+		{name: "wake generation changed", reason: "stale_epoch", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
+			h.cfg.terminalGeneration = "other"
 		}},
 		{name: "generation cannot be inspected", reason: "stop_preconditions_unproven", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
 			h.cfg.inspectTerminalGeneration = nil
@@ -302,6 +395,9 @@ func TestWakeSeatExitRefusalsNameSeatAndWriteNothing(t *testing.T) {
 		}},
 		{name: "unsupported provider", reason: "stop_preconditions_unproven", setup: func(_ *testing.T, _ *wakeHoldHarness, request *wakeControlExitRequest) {
 			request.Provider = launch.PiProvider
+		}},
+		{name: "wake harness changed", reason: "stop_preconditions_unproven", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
+			h.cfg.harness = harness.Codex
 		}},
 		{name: "relative executable", reason: "stop_preconditions_unproven", setup: func(_ *testing.T, _ *wakeHoldHarness, request *wakeControlExitRequest) {
 			request.ProviderExecutable = "claude"
@@ -315,6 +411,9 @@ func TestWakeSeatExitRefusalsNameSeatAndWriteNothing(t *testing.T) {
 		{name: "inject via", reason: "stop_preconditions_unproven", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
 			h.cfg.injectVia = "tmux"
 		}},
+		{name: "inject via hook", reason: "stop_preconditions_unproven", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
+			h.cfg.injectViaHook = func(string) (string, error) { return "", nil }
+		}},
 		{name: "unsupported inject mode", reason: "stop_preconditions_unproven", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
 			h.cfg.injectMode = wakeInjectModeNone
 		}},
@@ -323,6 +422,9 @@ func TestWakeSeatExitRefusalsNameSeatAndWriteNothing(t *testing.T) {
 		}},
 		{name: "pending terminal input", reason: "seat_dirty_editor", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
 			h.cfg.inputDelivery.phase = wakeInputPayloadPending
+		}},
+		{name: "pending doorbell", reason: "seat_dirty_editor", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
+			h.cfg.doorbell.phase = wakeDoorbellRetrying
 		}},
 		{name: "typing owner command", reason: "seat_dirty_editor", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
 			h.cfg.commands = &wakeCommands{}
@@ -336,7 +438,7 @@ func TestWakeSeatExitRefusalsNameSeatAndWriteNothing(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, request := newWakeExitTest(t)
+			h, request := newWakeExitTestWithHooks(t, false)
 			tc.setup(t, h, &request)
 			response := serveWakeSeatExit(h.cfg, request)
 			if response.Outcome != wakeExitRefused || response.Reason != tc.reason || len(h.injected) != 0 {

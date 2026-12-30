@@ -69,12 +69,19 @@ var validateClaudeExitExecutable = func(request wakeControlExitRequest) error {
 	})
 }
 
+var probeClaudeExitVersion = dialogguard.ProbeClaudeVersionContext
+
 var checkClaudeExitHooks = func(cfg *wakeConfig, request wakeControlExitRequest) (string, error) {
 	home, err := harness.UserClaudeConfigDir()
 	if err != nil {
 		return "stop_preconditions_unproven", errors.New("claude's settings directory is unavailable")
 	}
-	version, known := dialogguard.InstalledClaudeVersion()
+	versionCtx, cancel := context.WithDeadline(context.Background(), request.NotAfter)
+	defer cancel()
+	version, known, err := probeClaudeExitVersion(versionCtx)
+	if err != nil {
+		return "stop_preconditions_unproven", errors.New("claude's version is unavailable")
+	}
 	if check := dialogguard.CheckClaudeAt(filepath.Join(home, "settings.json"), version, known); check.State != dialogguard.OK {
 		return "stop_preconditions_unproven", errors.New("claude's complete dialog hooks are not installed")
 	}
@@ -92,7 +99,6 @@ func handleDarwinWakeExitControl(
 	requests chan<- wakeHealthRequest,
 ) {
 	respond := func(response wakeControlExitResponse) {
-		response.Generation = request.Generation
 		_ = json.NewEncoder(conn).Encode(response)
 	}
 	reply := make(chan wakeControlExitResponse, 1)
@@ -168,19 +174,47 @@ func serveWakeSeatExit(cfg *wakeConfig, request wakeControlExitRequest) wakeCont
 	if err == nil {
 		return wakeControlExitResponse{Generation: request.Generation, Outcome: wakeExitReady}
 	}
-	if reason == "" {
-		reason = "stop_preconditions_unproven"
-	}
 	if reason == "seat_dirty_editor" {
 		return newWakeExitRefusal(request, reason, fmt.Sprintf("AMQ cannot prove that the input box of %s is empty. Press Ctrl-C in it or exit it yourself.", cfg.me))
 	}
 	return newWakeExitRefusal(request, reason, fmt.Sprintf("seat %s: %v", cfg.me, err))
 }
 
+var wakeExitReplyBackstop = 15 * time.Second
+
 var requestWakeSeatExit = func(root, handle string, request wakeControlExitRequest) (string, error) {
-	response, err := exchangeWakeSeatExit(root, handle, request)
+	deadline := request.NotAfter
+	if deadline.IsZero() {
+		return "stop_indeterminate", fmt.Errorf("seat %s: exit request has no deadline", handle)
+	}
+	agentDir, err := openWakeAgentDir(root, handle)
 	if err != nil {
 		return "stop_indeterminate", fmt.Errorf("seat %s: %v", handle, err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	name, err := darwinControlSocketName(agentDir, wakeControlSocketPath(root, handle, request.Generation))
+	if err != nil {
+		return "stop_indeterminate", fmt.Errorf("seat %s: %v", handle, err)
+	}
+	connect := time.Second
+	if remaining := time.Until(deadline); remaining < connect {
+		connect = remaining
+	}
+	conn, err := dialDarwinUnixAt(agentDir, name, connect)
+	if err != nil {
+		return "stale_epoch", fmt.Errorf("seat %s: the wake control socket is unavailable before the request", handle)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(deadline)
+	if json.NewEncoder(conn).Encode(request) != nil {
+		return "stop_indeterminate", fmt.Errorf("seat %s: could not send the exit request", handle)
+	}
+	// The loop's reply remains authoritative. The backstop only bounds a lost
+	// reply after the loop accepted the request.
+	_ = conn.SetDeadline(deadline.Add(wakeExitReplyBackstop))
+	var response wakeControlExitResponse
+	if json.NewDecoder(conn).Decode(&response) != nil || response.Generation != request.Generation {
+		return "stop_indeterminate", fmt.Errorf("seat %s: the wake returned an invalid exit response", handle)
 	}
 	if response.Outcome == wakeExitReady {
 		return "", nil
@@ -189,41 +223,4 @@ var requestWakeSeatExit = func(root, handle string, request wakeControlExitReque
 		return response.Reason, errors.New(response.Detail)
 	}
 	return "stop_indeterminate", errors.New("claude's exit preflight returned an invalid outcome")
-}
-
-func exchangeWakeSeatExit(root, handle string, request wakeControlExitRequest) (wakeControlExitResponse, error) {
-	deadline := request.NotAfter
-	if deadline.IsZero() {
-		return wakeControlExitResponse{}, errors.New("exit request has no deadline")
-	}
-	agentDir, err := openWakeAgentDir(root, handle)
-	if err != nil {
-		return wakeControlExitResponse{}, err
-	}
-	defer func() { _ = agentDir.Close() }()
-	name, err := darwinControlSocketName(agentDir, wakeControlSocketPath(root, handle, request.Generation))
-	if err != nil {
-		return wakeControlExitResponse{}, err
-	}
-	connect := time.Second
-	if remaining := time.Until(deadline); remaining < connect {
-		connect = remaining
-	}
-	conn, err := dialDarwinUnixAt(agentDir, name, connect)
-	if err != nil {
-		return newWakeExitRefusal(request, "stale_epoch", fmt.Sprintf("seat %s: the wake control socket is unavailable before the request", handle)), nil
-	}
-	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(deadline)
-	if json.NewEncoder(conn).Encode(request) != nil {
-		return wakeControlExitResponse{}, errors.New("could not send the exit request")
-	}
-	// The loop's reply remains authoritative. The backstop only bounds a lost
-	// reply after the loop accepted the request.
-	_ = conn.SetDeadline(deadline.Add(15 * time.Second))
-	var response wakeControlExitResponse
-	if json.NewDecoder(conn).Decode(&response) != nil || response.Generation != request.Generation {
-		return wakeControlExitResponse{}, errors.New("the wake returned an invalid exit response")
-	}
-	return response, nil
 }

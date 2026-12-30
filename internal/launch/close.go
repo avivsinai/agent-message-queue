@@ -146,10 +146,6 @@ const StopSeamPiBridge = "pi_bridge_shutdown"
 // stop plan asks to run /exit through its verified terminal wake.
 const StopSeamClaudeTerminal = "claude_terminal_exit"
 
-func stopSeamStopsLiveSeat(seam string) bool {
-	return seam == StopSeamPiBridge || seam == StopSeamClaudeTerminal
-}
-
 // stopVacancyPoll spaces the vacancy checks between a seat's exit and the
 // terminal's own report of it.
 const stopVacancyPoll = 50 * time.Millisecond
@@ -519,7 +515,7 @@ func (req LayoutCloseRequest) runStopPhases(binding BindingRecord, backend Backe
 	}
 	stopping := map[string]bool{}
 	for id, i := range indices {
-		if stopSeamStopsLiveSeat(r.Targets[i].StopSeam) {
+		if r.Targets[i].StopSeam != "" && r.Targets[i].StopSeam != "none" {
 			stopping[id] = true
 		}
 	}
@@ -533,7 +529,7 @@ func (req LayoutCloseRequest) runStopPhases(binding BindingRecord, backend Backe
 		return nil, nil, false
 	}
 	for i, t := range r.Targets {
-		if stopSeamStopsLiveSeat(t.StopSeam) && t.Outcome == "absent" {
+		if t.StopSeam != "" && t.StopSeam != "none" && t.Outcome == "absent" {
 			r.Targets[i].StopState = "still_running"
 			r.Targets[i].Outcome = "refused"
 			r.refuse("seat_ownership_unverified", fmt.Sprintf("the live seat %s runs outside its bound terminal; exit it, then retry", t.Handle))

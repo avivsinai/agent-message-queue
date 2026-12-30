@@ -65,6 +65,13 @@ func InstalledClaudeVersion() (ClaudeVersion, bool) {
 // executable is a known-unavailable version with its lookup error. An installed
 // executable that fails or prints no readable release returns the probe cause.
 func ProbeClaudeVersion() (ClaudeVersion, bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return ProbeClaudeVersionContext(ctx)
+}
+
+// ProbeClaudeVersionContext applies the caller's deadline to the version probe.
+func ProbeClaudeVersionContext(ctx context.Context) (ClaudeVersion, bool, error) {
 	path, err := exec.LookPath("claude")
 	if errors.Is(err, exec.ErrNotFound) {
 		return ClaudeVersion{}, false, err
@@ -72,8 +79,6 @@ func ProbeClaudeVersion() (ClaudeVersion, bool, error) {
 	if err != nil {
 		return ClaudeVersion{}, false, fmt.Errorf("find claude: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	out, err := harness.ProbeVersion(ctx, path)
 	if err != nil {
 		return ClaudeVersion{}, false, fmt.Errorf("claude --version: %w", err)

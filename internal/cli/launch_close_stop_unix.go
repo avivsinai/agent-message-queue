@@ -144,9 +144,6 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			if !launch.HasConditionalStopSeam(ticket.Provider) || !req.StopLive {
 				return nil, record.Me, launch.StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet (%s); exit it gracefully, then retry", ticket.Provider, record.Me, why)
 			}
-			if ticket.Provider == launch.ClaudeProvider && !req.DryRun {
-				return nil, record.Me, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build", record.Me)
-			}
 			if holder := closeStopSeatHolder(ticket); holder == nil || *holder != record.Holder {
 				return nil, record.Me, "seat_ownership_unverified", fmt.Errorf("live %s seat %s does not match its launch execution holder", ticket.Provider, record.Me)
 			}
@@ -178,9 +175,6 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			t.StopState = "still_running"
 			if !launch.HasConditionalStopSeam(ticket.Provider) {
 				return nil, t.Handle, launch.StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet (%s); exit it gracefully, then retry", ticket.Provider, t.Handle, why)
-			}
-			if ticket.Provider == launch.ClaudeProvider && !req.DryRun {
-				return nil, t.Handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build", t.Handle)
 			}
 			holder := closeStopSeatHolder(ticket)
 			if holder == nil {
@@ -249,41 +243,54 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 		}
 		items = append(items, item)
 	}
+	// A real read-only close refuses after classification, so its target fields
+	// match dry-run, but before any provider request or seat stop.
+	if !req.DryRun {
+		for _, item := range items {
+			if item.holder.PID != 0 && item.ticket.Provider == launch.ClaudeProvider {
+				req.Targets[item.index].StopState = "still_running"
+				req.Targets[item.index].Outcome = "refused"
+				return nil, item.handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build", item.handle)
+			}
+		}
+	}
 	// Dry-run uses the same conditional preflight without typing anything.
 	wait := req.Wait
 	if wait <= 0 {
 		wait = launch.DefaultCloseStopWait
 	}
-	for _, item := range items {
-		if item.holder.PID == 0 {
-			continue
-		}
-		var reason string
-		var err error
-		switch item.ticket.Provider {
-		case launch.PiProvider:
-			_, reason, err = preflightPiSeat(root, item.handle, item.holder)
-		case launch.ClaudeProvider:
-			reason, _ = requestWakeSeatExit(root, item.handle, claudeExitRequest(item, time.Now().Add(wait)))
-			req.Targets[item.index].StopPreflight = reason
-			if reason == "" {
-				req.Targets[item.index].StopPreflight = "ready"
+	for _, provider := range []string{launch.ClaudeProvider, launch.PiProvider} {
+		for _, item := range items {
+			if item.holder.PID == 0 || item.ticket.Provider != provider {
+				continue
 			}
-			req.Targets[item.index].StopState = "still_running"
-			req.Targets[item.index].Outcome = "refused"
-			return nil, item.handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build", item.handle)
-		}
-		if reason != "" {
-			return nil, item.handle, reason, err
-		}
-		if req.DryRun {
-			t := &req.Targets[item.index]
-			t.StopState = "would_stop"
-			switch item.kind {
-			case closeStopWakeEndsWithSeat:
-				t.WakeState = "would_exit_with_seat"
-			case closeStopWakeRecoverStaleOwner:
-				t.WakeState = "would_recover_after_exit"
+			var reason string
+			var err error
+			switch item.ticket.Provider {
+			case launch.PiProvider:
+				_, reason, err = preflightPiSeat(root, item.handle, item.holder)
+			case launch.ClaudeProvider:
+				reason, _ = requestWakeSeatExit(root, item.handle, claudeExitRequest(item, time.Now().Add(wait)))
+				req.Targets[item.index].StopPreflight = reason
+				if reason == "" {
+					req.Targets[item.index].StopPreflight = "ready"
+				}
+				req.Targets[item.index].StopState = "still_running"
+				req.Targets[item.index].Outcome = "refused"
+				return nil, item.handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build", item.handle)
+			}
+			if reason != "" {
+				return nil, item.handle, reason, err
+			}
+			if req.DryRun {
+				t := &req.Targets[item.index]
+				t.StopState = "would_stop"
+				switch item.kind {
+				case closeStopWakeEndsWithSeat:
+					t.WakeState = "would_exit_with_seat"
+				case closeStopWakeRecoverStaleOwner:
+					t.WakeState = "would_recover_after_exit"
+				}
 			}
 		}
 	}
@@ -520,10 +527,10 @@ func classifyCloseStopWake(root, handle string, ticket *launch.ExecutionTicket, 
 		if classifyPersistedWakeClaim(wake) != wakeClaimAuthoritative || wake.Lock.Owner == nil || wake.Lock.Generation == "" {
 			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("owner-bound wake for %s is unverified; inspect %s", handle, wakeInspectRemedy(root, handle))
 		}
-		if closeStopSeatHolder(ticket) == nil {
+		if ticket == nil || ticket.SeatExecHolder() == nil {
 			return closeStopWakeItem{}, "wake_foreign_owner", fmt.Errorf("owner-bound wake for %s has no matching launch execution ticket", handle)
 		}
-		holder := closeStopSeatHolder(ticket)
+		holder := ticket.SeatExecHolder()
 		owner := *wake.Lock.Owner
 		if wakelock.ValidateAuthoritativeOwner(owner) != nil ||
 			owner.PID != holder.PID ||

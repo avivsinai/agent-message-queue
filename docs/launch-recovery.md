@@ -436,7 +436,7 @@ not refusal reasons. A live pi seat is stopped only in tmux or Rex, and only
 when AMQ recorded the seat's own terminal process: a launch does so with
 `recover_exited_seats`, and `amq launch seat replace` always does. Otherwise it
 stays refused. On macOS, `--stop --dry-run` also runs the read-only Claude
-preflight and reports `stop_preflight: ready` or its refusal reason per seat.
+preflight and reports `stop_preflight: ready` or its refusal reason for the first refused seat.
 A real `--stop` still refuses a live Claude seat during planning, before any
 seat stops. Other live providers remain refused until they expose a native
 conditional stop seam. Seats stop one after another, so an earlier seat can
