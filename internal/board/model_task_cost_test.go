@@ -1085,7 +1085,7 @@ func TestModelTaskCostRequiresExplicitDeliveryTask(t *testing.T) {
 	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
 	key := f.state.BaseRoot + "#t-cost-delivery"
 	message := f.state.Messages[key]
-	message.Context = map[string]any{"event": "delivered", "sha": strings.Repeat("a", 40), "size": "S"}
+	message.Context = map[string]any{"event": "delivered", "sha": strings.Repeat("a", 40), "size": "S", "seat": "alpha-1"}
 	message.Labels = []string{"done", "task:t-cost"}
 	f.state.Messages[key] = message
 	f.row("native-worker-private", 6, modelTaskCostPrice(2))
@@ -1142,7 +1142,9 @@ func TestModelTaskCostUsesRecipientCopySession(t *testing.T) {
 		}
 	}
 	cross("cross-open", beta, alpha, "beta-lead", "status", 5, map[string]any{"event": "assigned", "task": "t-cross"}, "alpha-1")
-	cross("cross-delivery", alpha, beta, "alpha-1", "handoff", 10, modelHistoryDelivery("t-cross", strings.Repeat("a", 40), "S"), "beta-lead")
+	delivery := modelHistoryDelivery("t-cross", strings.Repeat("a", 40), "S")
+	delivery["seat"] = "alpha-1"
+	cross("cross-delivery", alpha, beta, "alpha-1", "handoff", 10, delivery, "beta-lead")
 	cross("cross-review", beta, alpha, "beta-lead", "review_response", 12, modelHistoryReview("t-cross", "pass", 1, false), "alpha-1")
 	f.conversation("alpha", "alpha-1", "native-cross-worker-private")
 	f.conversation("beta", "beta-lead", "native-cross-lead-private")
