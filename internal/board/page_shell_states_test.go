@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"regexp"
 	"slices"
 	"strings"
@@ -178,8 +179,23 @@ func cssCascadeValue(css, query, selector, name string) string {
 	return value
 }
 
-// The footer agrees with the stale notice at the top: an out-of-date board never reads
-// as live in the footer.
+// Review finding (#3187): a page with no script never updates, but it was
+// served with a green light beside the word Live, also when it was out of date.
+func TestServedPageHidesLiveLightUntilScriptRuns(t *testing.T) {
+	var out bytes.Buffer
+	if err := WriteLiveHTML(&out, Model{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"live", "bar-live"} {
+		if !strings.Contains(out.String(), `id="`+id+`" hidden>`) {
+			t.Errorf("the served page shows #%s before the script runs", id)
+		}
+	}
+}
+
+// The footer and the bar of a narrow screen agree with the stale notice at
+// the top: an out-of-date board never reads as live, and the light is green
+// only beside the word Live.
 func TestFooterAgreesWithStaleNotice(t *testing.T) {
 	block := pageScriptBlock(t, "  var liveNode = document.getElementById(\"live\");", "  function stateText(value)")
 	harness := `
@@ -188,9 +204,10 @@ function node() {
   const names = new Set();
   return {hidden: false, textContent: "", classList: {toggle(name, on) { if (on) { names.add(name); } else { names.delete(name); } }, contains(name) { return names.has(name); }}};
 }
-const nodes = {"live": node(), "live-text": node(), "live-fail": node(), "live-fail-text": node(), "live-fail-age": node()};
+const nodes = {"live": node(), "live-text": node(), "live-fail": node(), "live-fail-text": node(), "live-fail-age": node(), "bar-live": node(), "bar-live-text": node()};
 const now = Date.parse("2026-12-23T10:00:00Z");
 let current = false;
+nodes.live.hidden = nodes["bar-live"].hidden = true; // as served
 const context = {
   document: {getElementById(id) { return nodes[id] || null; }},
   Date: {now() { return now; }},
@@ -201,19 +218,30 @@ const context = {
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
 context.syncLiveStatus();
-assert.strictEqual(nodes["live-text"].textContent, "Out of date, waiting for new data", "the footer reads as live on an out-of-date board");
-assert.ok(nodes.live.classList.contains("is-paused"), "the out-of-date footer keeps the live dot");
-assert.ok(!nodes.live.hidden && nodes["live-fail"].hidden, "an out-of-date board is not a failed update");
+assert.strictEqual(nodes["live-text"].textContent, "Out of date · waiting for new data", "the footer reads as live on an out-of-date board");
+assert.ok(nodes.live.classList.contains("is-paused"), "the out-of-date footer keeps the green light");
+assert.strictEqual(nodes["bar-live-text"].textContent, "Out of date", "the bar reads as live on an out-of-date board");
+assert.ok(nodes["bar-live"].classList.contains("is-paused"), "the out-of-date bar keeps the green light");
+assert.ok(!nodes.live.hidden && !nodes["bar-live"].hidden, "the script does not show the light");
+assert.ok(nodes["live-fail"].hidden, "an out-of-date board is not a failed update");
 // A held update is newer data the page already has: its line stays.
 context.liveWaiting = true;
 context.syncLiveStatus();
-assert.strictEqual(nodes["live-text"].textContent, "Live, the next update waits while you work");
+assert.strictEqual(nodes["live-text"].textContent, "Paused · the next update waits while you work");
+assert.strictEqual(nodes["bar-live-text"].textContent, "Paused");
 context.liveWaiting = false;
 current = true;
 context.confirmedAt = now - 15000;
 context.syncLiveStatus();
-assert.strictEqual(nodes["live-text"].textContent, "Live, updated 15 s ago");
+assert.strictEqual(nodes["live-text"].textContent, "Live · updated 15 s ago");
 assert.ok(!nodes.live.classList.contains("is-paused"), "a current board keeps the paused dot");
+assert.strictEqual(nodes["bar-live-text"].textContent, "Live");
+assert.ok(!nodes["bar-live"].classList.contains("is-paused") && !nodes["bar-live"].classList.contains("is-failed"), "a current board's bar does not show the green light");
+// A failed update: the bar says so in its one word, and its light is not green.
+context.liveError = true;
+context.syncLiveStatus();
+assert.strictEqual(nodes["bar-live-text"].textContent, "Not updating");
+assert.ok(nodes["bar-live"].classList.contains("is-failed") && !nodes["bar-live"].classList.contains("is-paused"), "a failed update keeps the bar's green light");
 `
 	runPageScript(t, harness, block)
 }
@@ -294,8 +322,11 @@ func TestFailedUpdateShowsRoundDotInline(t *testing.T) {
 	if !strings.Contains(html, `<p class="live-fail" id="live-fail" hidden><span class="live-dot" aria-hidden="true"></span><span><span role="alert" id="live-fail-text"></span> <span class="muted" id="live-fail-age"></span> <button type="button" class="linkish" data-retry>Try again</button></span></p>`) {
 		t.Error("the failed update line is not a round dot beside one block of words")
 	}
-	if got := cssRuleDeclarations(pageCSS, ".live-dot"); got["border-radius"] != "50%" {
-		t.Errorf("the live dot is not round: %v", got)
+	if got := cssRuleDeclarations(pageCSS, ".live-dot"); got["border-radius"] != "50%" || got["background"] != "var(--good)" {
+		t.Errorf("the live dot is not a round green light: %v", got)
+	}
+	if got := cssRuleDeclarations(pageCSS, ".is-paused > .live-dot"); got["background"] != "transparent" {
+		t.Errorf("the light stays green while the page waits or is out of date: %v", got)
 	}
 	if got := cssRuleDeclarations(pageCSS, ".live-fail .live-dot"); got["background"] != "var(--danger)" {
 		t.Errorf("the failed update dot is not in the danger colour: %v", got)
