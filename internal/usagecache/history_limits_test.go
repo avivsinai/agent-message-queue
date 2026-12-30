@@ -1,6 +1,7 @@
 package usagecache
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
@@ -29,6 +30,25 @@ func TestHistoryWriteLimitPreservesReadableIndex(t *testing.T) {
 	index, err := store.LoadIndex()
 	if err != nil || index.Revision != 7 || index.Files[path].Cwd != file.Cwd {
 		t.Fatalf("last readable index was replaced: revision=%d cwd=%q err=%v", index.Revision, index.Files[path].Cwd, err)
+	}
+}
+
+func TestModelCostHistoryMaximumSizeRoundTrip(t *testing.T) {
+	store, err := newHistoryStore(filepath.Join(t.TempDir(), "history"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := bytes.Repeat([]byte{' '}, maxHistoryIndex-1)
+	data[0], data[len(data)-1] = '[', ']'
+	if err := store.SaveModelCostHistory(data); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := store.LoadModelCostHistory(); !found {
+		t.Fatal("a maximum-size publication cannot be loaded")
+	}
+	data = append(data, ' ')
+	if err := store.SaveModelCostHistory(data); !errors.Is(err, edge.ErrHistoryLimit) {
+		t.Fatalf("JSON whose newline exceeds the byte ceiling: %v", err)
 	}
 }
 
