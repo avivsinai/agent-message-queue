@@ -943,7 +943,7 @@ type flowSummary struct {
 }
 
 func summarizeFlow(c Card, now time.Time) flowSummary {
-	s := flowSummary{Owner: "no owner yet", Age: "age unknown", CI: c.CI.Text()}
+	s := flowSummary{Owner: "no owner yet", CI: c.CI.Text()}
 	if len(c.Owners) > 0 {
 		var names []string
 		for _, o := range c.Owners {
@@ -954,8 +954,10 @@ func summarizeFlow(c Card, now time.Time) flowSummary {
 	if cardDoor(c) == DoorOneWay {
 		s.Door = DoorOneWay
 	}
-	if !c.StageSince.IsZero() {
-		s.Age = age(now.Sub(c.StageSince))
+	// Age is the time in the stage. A card with no recorded entry time has
+	// none: its StageSince can be the last edit of the task.
+	if !c.StageEntered.IsZero() {
+		s.Age = age(now.Sub(c.StageEntered))
 	}
 	for _, it := range c.Items {
 		if it.Ref.Kind == RefForge && it.State != StateDone && ForgeType(it) == ForgePullRequest {

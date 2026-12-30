@@ -142,6 +142,17 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 			t.Errorf("the In review column does not show %q:\n%s", text, review2)
 		}
 	}
+	// The text view prints the same times: none for the task that is not
+	// started, and the time since the recorded start.
+	var text strings.Builder
+	if err := WriteViewText(&text, m, "flow"); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"    demo-3 · worker\n", "    demo-7 · worker · 2 h\n"} {
+		if !strings.Contains(text.String(), line) {
+			t.Errorf("the flow text view does not print %q:\n%s", line, text.String())
+		}
+	}
 	// With no card and an unread tracker the page does not say that no card
 	// is in work.
 	out.Reset()
