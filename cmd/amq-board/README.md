@@ -738,12 +738,15 @@ Flow places each current card in one stage, first match wins:
   `review_request` asks an agent to review the work.
 - **Blocked** — the tracker records a blocker.
 - **In progress** — the tracker says started, the only open PR is a draft,
-  or an open `todo` assigns the work to an agent.
+  or an open `todo` assigns the work to an agent. Started work that waits
+  for the owner stays here.
 - **Shipped** — done or merged within `shipped_window` with a recorded
   close time; beads use `closed_at`. Codex goals and Claude tasks record no
   close time, so their finished work stays in History.
-- **Ready** — assigned, not started.
-- **Backlog** — everything else that is current.
+- **Ready** — assigned, not started; or not started and waiting for the
+  owner, such as an open decision.
+- **Backlog** — everything else that is current. A card that waits for the
+  owner is never Backlog.
 
 Open agent todos and review requests are work, with their subject, owner,
 and request age. A message-only card requires a live roster seat; human
@@ -756,8 +759,11 @@ Recorded `in_progress` is tracker state, not proof of execution. Source
 disappearance never completes a task; the card moves to History outside
 current work counts and Next. `--json` carries `flow` (stage, title, card
 IDs, omitted count) and `forge_cards`; each card carries `stage`,
-`stage_since`, `flags` and `ci` (`CI green`, `CI red`, `CI running`, or
-no CI). Pane task rows carry `stage`.
+`stage_since`, `stage_entered`, `flags` and `ci` (`CI green`, `CI red`,
+`CI running`, or no CI). `stage_since` orders a stage: for a task that is
+not started and not closed it is the last edit, not a time in the stage.
+`stage_entered` is present only when a source records when the card
+entered its stage. Pane task rows carry `stage`.
 
 An unjoined PR with one `Bead:` trailer names the unresolved ID. A complete
 tracker read makes the card say the bead is not in the tracker and to edit the

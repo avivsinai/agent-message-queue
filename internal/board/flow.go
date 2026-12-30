@@ -99,9 +99,21 @@ const shippedShown = 12
 // bead's own stage. It reports false when the card is not on Flow:
 // finished work with no recorded close time inside the window and no open
 // pull request. The time is the deciding fact's since; zero means unknown.
-func flowStage(fact Item, linked []Item, shippedAfter time.Time) (Stage, time.Time, bool) {
-	var review, draft, messageReview *Item
+//
+// entered says that the time is when the card entered the stage: a pull
+// request's own time, a close, a review request, or the tracker's recorded
+// start. Every other tracker time is the item's last edit, which orders the
+// stage and is not a time in it.
+//
+// A card that waits for the owner stays where the owner sees it: started
+// work stays In progress, and work that is not started stands in Ready. It
+// is never Backlog, which a face can fold away.
+func flowStage(fact Item, linked []Item, shippedAfter time.Time) (stage Stage, since time.Time, entered, ok bool) {
+	var messageReview *Item
 	var shipped time.Time
+	// waits says an open member waits for the owner; cardFlags reads the
+	// same fact for the card's flag.
+	waits := false
 	members := append([]Item{fact}, linked...)
 	for i := range members {
 		it := &members[i]
@@ -115,38 +127,75 @@ func flowStage(fact Item, linked []Item, shippedAfter time.Time) (Stage, time.Ti
 			}
 			continue
 		}
+		waits = waits || needsHuman(*it)
 		if messageWorkKind(*it) == format.KindReviewRequest && messageReview == nil {
 			messageReview = it
 		}
-		if ForgeType(*it) != ForgePullRequest {
+	}
+	pull, _ := stagePull(members)
+	started := evidenceAt(fact, "started_at")
+	switch {
+	case pull != nil && !isDraft(*pull):
+		return StageInReview, pull.Reason.Since, true, true
+	case pull != nil:
+		return StageInProgress, pull.Reason.Since, true, true
+	case !shipped.IsZero():
+		return StageShipped, shipped, true, true
+	case messageReview != nil:
+		return StageInReview, messageReview.Reason.Since, true, true
+	case fact.State == StateBlocked:
+		return StageBlocked, fact.Reason.Since, false, true
+	case fact.State == StateNeedsHuman && evidenceValue(fact, "status") == "in_progress":
+		return StageInProgress, fact.Reason.Since, false, true
+	case fact.State == StateActive && ForgeType(fact) != ForgePullRequest:
+		return StageInProgress, fact.Reason.Since, !started.IsZero() && started.Equal(fact.Reason.Since), true
+	case fact.State == StateDone:
+		return "", time.Time{}, false, false
+	case fact.State == StateQueued, waits:
+		return StageReady, fact.Reason.Since, false, true
+	}
+	return StageBacklog, fact.Reason.Since, false, true
+}
+
+// stageEntered is a card's entry time: since when it is one, else zero.
+func stageEntered(since time.Time, entered bool) time.Time {
+	if entered {
+		return since
+	}
+	return time.Time{}
+}
+
+// stagePull is the open pull request that decides a card's stage, and how
+// many other open pull requests the members hold. A pull request that is
+// not a draft decides before a draft; among equals the first member does.
+// members are the card's deciding fact and then its other members in
+// reference order.
+func stagePull(members []Item) (pull *Item, others int) {
+	open := 0
+	seen := map[Ref]bool{}
+	for i := range members {
+		it := &members[i]
+		if it.State == StateDone || ForgeType(*it) != ForgePullRequest || evidenceValue(*it, "default_base_merge") == "false" || seen[it.Ref] {
 			continue
 		}
-		switch {
-		case !isDraft(*it) && review == nil:
-			review = it
-		case isDraft(*it) && draft == nil:
-			draft = it
+		seen[it.Ref] = true
+		open++
+		if pull == nil || isDraft(*pull) && !isDraft(*it) {
+			pull = it
 		}
 	}
-	switch {
-	case review != nil:
-		return StageInReview, review.Reason.Since, true
-	case draft != nil:
-		return StageInProgress, draft.Reason.Since, true
-	case !shipped.IsZero():
-		return StageShipped, shipped, true
-	case messageReview != nil:
-		return StageInReview, messageReview.Reason.Since, true
-	case fact.State == StateBlocked:
-		return StageBlocked, fact.Reason.Since, true
-	case fact.State == StateActive && ForgeType(fact) != ForgePullRequest:
-		return StageInProgress, fact.Reason.Since, true
-	case fact.State == StateDone:
-		return "", time.Time{}, false
-	case fact.State == StateQueued:
-		return StageReady, fact.Reason.Since, true
+	return pull, max(open-1, 0)
+}
+
+// cardMembers are a placed card's items in the order the stage table reads
+// them: the deciding fact, then the other members in reference order.
+func cardMembers(c Card) []Item {
+	if len(c.Items) == 0 {
+		return nil
 	}
-	return StageBacklog, fact.Reason.Since, true
+	members := slices.Clone(c.Items)
+	sort.SliceStable(members[1:], func(i, j int) bool { return members[1+i].Ref.ID < members[1+j].Ref.ID })
+	return members
 }
 
 // itemsHave reports whether items already holds ref; refsHave the same for
@@ -527,7 +576,7 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 			}
 		}
 		sort.Slice(linked, func(i, j int) bool { return linked[i].Ref.ID < linked[j].Ref.ID })
-		stage, since, ok := flowStage(fact, linked, shippedAfter)
+		stage, since, entered, ok := flowStage(fact, linked, shippedAfter)
 		if !ok {
 			return
 		}
@@ -562,7 +611,7 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 			c.Facts = append(c.Facts, line)
 		}
 		noteUnresolvedTrailer(c, in)
-		c.Stage, c.StageSince = stage, since
+		c.Stage, c.StageSince, c.StageEntered = stage, since, stageEntered(since, entered)
 		c.OpenedAt = openedAt(c.Items)
 		if c.Summary == "" {
 			c.Summary = cardSummary(c.Items)
@@ -607,7 +656,7 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 			continue
 		}
 		items := ResolveMentions([]Item{it}, in.Known)
-		stage, since, ok := flowStage(items[0], items, shippedAfter)
+		stage, since, entered, ok := flowStage(items[0], items, shippedAfter)
 		if !ok {
 			continue
 		}
@@ -616,7 +665,7 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 			idx = 0
 		}
 		c := buildCard(group{items: items}, col, idx, in, observed, nil, nil, nil)
-		c.Stage, c.StageSince, c.current = stage, since, true
+		c.Stage, c.StageSince, c.StageEntered, c.current = stage, since, stageEntered(since, entered), true
 		c.OpenedAt = openedAt(c.Items)
 		if ForgeType(it) == ForgePullRequest && it.State != StateDone {
 			c.CI = ciOf(it)

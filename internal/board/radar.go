@@ -516,7 +516,7 @@ func radarUnblockedCards(m Model) []Problem {
 			if seen := emittedCards[c.ID]; seen {
 				continue
 			}
-			if !c.current || c.Historical || !nowStagesIncludes(c.Stage) {
+			if _, seatWork := seatWorkRank(c); !c.current || c.Historical || !seatWork {
 				continue
 			}
 			owner := radarBuilder(c)
@@ -569,11 +569,6 @@ func radarUnblockedCards(m Model) []Problem {
 		}
 	}
 	return out
-}
-
-func nowStagesIncludes(stage Stage) bool {
-	_, included := nowStages[stage]
-	return included
 }
 
 // unreleasedCardID is the Shipped card that carries a repository's

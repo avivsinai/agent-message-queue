@@ -23,6 +23,17 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 		if state == StateDone {
 			fact.Evidence = []Evidence{{Field: "closed_at", At: since}}
 		}
+		if id == "demo-2" {
+			fact.Evidence = []Evidence{{Field: "open_blocker", Value: "demo-3"}}
+		}
+		if id == "demo-7" {
+			// The tracker recorded when this task was started.
+			fact.Evidence = []Evidence{{Field: "started_at", At: since}}
+		}
+		if id == "demo-8" {
+			// Started, and marked as the owner's to do.
+			fact.Owner, fact.Evidence = Owner{Kind: OwnerHuman, Display: "you"}, []Evidence{{Field: "status", Value: "in_progress"}}
+		}
 		s.Tasks[task] = Task{ID: task, Title: id, Authority: alias, Aliases: []string{alias}}
 		s.Facts[alias] = AliasFact{Alias: alias, Fact: fact, ObservedAt: now}
 	}
@@ -35,6 +46,10 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 	draft := pr(11, StateActive, Evidence{Field: "isDraft", Value: "true"})
 	review := pr(12, StateNeedsHuman)
 	review.WaitsOn = []Owner{{Kind: OwnerHuman, Display: "owner"}}
+	// One task with two open pull requests: the draft is first in reference
+	// order, and the one that is not a draft decides the stage.
+	second := pr(2, StateActive, Evidence{Field: "isDraft", Value: "true"})
+	deciding := pr(20, StateActive, Evidence{Field: "reviewDecision", Value: "CHANGES_REQUESTED"})
 
 	bead("task-progress", "demo-1", StateActive, now.Add(-time.Hour), Relation{Kind: RelationSameWork, To: linked.Ref, Basis: "external_ref"})
 	bead("task-blocked", "demo-2", StateBlocked, now.Add(-time.Hour))
@@ -42,7 +57,12 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 	bead("task-unowned", "demo-4", StateOpenUnowned, now.Add(-time.Hour))
 	bead("task-recent", "demo-5", StateDone, now.Add(-48*time.Hour))
 	bead("task-old", "demo-6", StateDone, now.Add(-30*24*time.Hour))
-	s.Input.Results = []NamedResult{{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{linked, draft, review}}}}
+	bead("task-started", "demo-7", StateActive, now.Add(-2*time.Hour))
+	bead("task-yours", "demo-8", StateNeedsHuman, now.Add(-time.Hour))
+	bead("task-decision", "demo-9", StateNeedsHuman, now.Add(-time.Hour))
+	bead("task-pulls", "demo-10", StateActive, now.Add(-time.Hour),
+		Relation{Kind: RelationSameWork, To: second.Ref, Basis: "external_ref"}, Relation{Kind: RelationSameWork, To: deciding.Ref, Basis: "external_ref"})
+	s.Input.Results = []NamedResult{{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{linked, draft, review, second, deciding}}}}
 
 	m := s.Project(DefaultConfig(), now, "test")
 	stages := map[string]Stage{}
@@ -55,6 +75,10 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 		"task-progress": StageInReview, "task-blocked": StageBlocked, "task-queued": StageReady,
 		"task-unowned": StageBacklog, "task-recent": StageShipped,
 		draft.Ref.String(): StageInProgress, review.Ref.String(): StageInReview,
+		// A card that waits for the owner is never in the backlog: started
+		// work stays In progress, and work that is not started is Ready.
+		"task-started": StageInProgress, "task-yours": StageInProgress, "task-decision": StageReady,
+		"task-pulls": StageInReview,
 	}
 	if len(stages) != len(want) {
 		t.Errorf("Flow holds %v, want %v", stages, want)
@@ -74,7 +98,10 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 	}
 	// The Work page shows each of these cards once, in the column of its
 	// stage, with its agent, the agent's state and its time in the stage.
+	// The tracker was not read in this pass, so its cards are older.
 	m.Stations = []Station{{Handle: "worker", State: StationWorking}}
+	unread := SourceView{Name: "beads", Status: StatusDegraded, ReadFailed: true, ObservedAt: now}
+	m.Sources = append(m.Sources, unread)
 	var out strings.Builder
 	if err := WriteHTML(&out, m, ""); err != nil {
 		t.Fatal(err)
@@ -83,16 +110,46 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 	if n := strings.Count(html, `class="work-card"`) + strings.Count(html, `class="work-ship"`); n != len(want) {
 		t.Errorf("the Work page shows %d cards, want %d", n, len(want))
 	}
-	for _, text := range []string{`<b>4 cards are in work.</b> 1 more is blocked.`, `Blocked<span class="work-count">1</span>`, `Backlog: 1 card</summary>`} {
+	for _, text := range []string{
+		`<b>8 cards are in work.</b> 1 more is blocked. 3 of these cards wait for you.`,
+		`Blocked<span class="work-count">1</span>`, `<p class="work-cause">Waits for a card: demo-3.</p>`, `Backlog: 1 card</summary>`,
+		`<p class="work-unread">The board could not read Beads: some cards may be missing, and the Beads cards here may be from an earlier read.</p>`,
+	} {
 		if !strings.Contains(html, text) {
 			t.Errorf("the Work page does not say %q", text)
 		}
 	}
 	ready := sourceBlock(t, html, `<section id="work-ready"`, `</ol>`)
-	for _, text := range []string{`<h3>demo-3</h3>`, `<b>worker</b> · <span>running</span>`, `<p class="work-time">Ready 1 h</p>`} {
+	for _, text := range []string{`<h3>demo-3</h3>`, `<b>worker</b> · <span>running</span>`, `<h3>demo-9</h3>`, `<p class="work-you">Waits for you</p>`} {
 		if !strings.Contains(ready, text) {
 			t.Errorf("the Ready column does not show %q:\n%s", text, ready)
 		}
+	}
+	// A task that is not started holds its last edit and no time of entry
+	// into Ready: the column prints no time for it.
+	if strings.Contains(ready, `class="work-time"`) {
+		t.Errorf("the Ready column shows a time that the tracker does not record:\n%s", ready)
+	}
+	progress2 := sourceBlock(t, html, `<section id="work-in_progress"`, `</section>`)
+	for _, text := range []string{`<h3>demo-7</h3>`, `<p class="work-time">In progress 2 h</p>`, `<h3>demo-8</h3>`, `<p class="work-you">Waits for you</p>`} {
+		if !strings.Contains(progress2, text) {
+			t.Errorf("the In progress column does not show %q:\n%s", text, progress2)
+		}
+	}
+	review2 := sourceBlock(t, html, `<section id="work-in_review"`, `</section>`)
+	for _, text := range []string{`<p class="work-ref">PR #20 and 1 more</p>`, `<p>Changes requested · CI red</p><p>PR #2: CI red</p>`, `<p class="work-you">Waits for you</p>`} {
+		if !strings.Contains(review2, text) {
+			t.Errorf("the In review column does not show %q:\n%s", text, review2)
+		}
+	}
+	// With no card and an unread tracker the page does not say that no card
+	// is in work.
+	out.Reset()
+	if err := WriteHTML(&out, Model{GeneratedAt: now, Sources: []SourceView{unread}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if empty := withoutEmbeddedAssets(out.String()); !strings.Contains(empty, `<b>The board could not read every source.</b>`) || strings.Contains(empty, `No card is in work`) {
+		t.Errorf("an empty Work page with an unread tracker does not say so: %s", sourceBlock(t, empty, `<section class="view view-work"`, `</section>`))
 	}
 }
 
@@ -104,7 +161,7 @@ func TestFlowInReviewPRShowsOpenAgeNotStageAge(t *testing.T) {
 	created := time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC)
 	pr := Item{Ref: ref, State: StateActive, Reason: Reason{Field: "reviewDecision", Text: "checks failing"}, Evidence: []Evidence{
 		{Field: "type", Value: ForgePullRequest}, {Field: "createdAt", At: created}}}
-	stage, since, ok := flowStage(pr, []Item{pr}, created.Add(-time.Hour))
+	stage, since, _, ok := flowStage(pr, []Item{pr}, created.Add(-time.Hour))
 	if !ok || stage != StageInReview || !since.IsZero() || !openedAt([]Item{pr}).Equal(created) {
 		t.Fatalf("stage=%s since=%v opened=%v ok=%v, want In review, unknown stage time, opened at createdAt", stage, since, openedAt([]Item{pr}), ok)
 	}

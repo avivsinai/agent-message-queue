@@ -4,6 +4,7 @@
   <p class="lead"><b>{{.Lead}}</b>{{with .Rest}} {{.}}{{end}}</p>
   <div class="tabs" role="navigation" aria-label="{{$.Title}}"><a href="#{{$.Route}}" aria-current="page">Board</a></div>
   <nav class="work-jump" aria-label="Stages">{{if .Blocked}}<a class="chip" href="#work-blocked">Blocked {{len .Blocked}}</a>{{end}}{{range .Columns}}<a class="chip" href="#{{.ID}}">{{.Title}} {{.Count}}</a>{{end}}</nav>
+  {{with .Unread}}<p class="work-unread">{{.}}</p>{{end}}
   {{if .Blocked}}<section id="work-blocked" aria-labelledby="work-blocked-h">
     <h2 class="work-head" id="work-blocked-h"><i class="work-mark is-work-blocked" aria-hidden="true"></i>Blocked<span class="work-count">{{len .Blocked}}</span></h2>
     <div class="work-row">{{range .Blocked}}{{template "work-card" .}}{{end}}</div>
@@ -22,6 +23,6 @@
   </div>
 </section>
 {{end}}
-{{define "work-card"}}<article class="work-card"><h3>{{.Headline}}</h3>{{with .Ref}}<p class="work-ref">{{.}}</p>{{end}}{{template "work-who" .}}{{with .Time}}<p class="work-time">{{.}}</p>{{end}}{{with .Review}}<p class="work-review">{{.}}</p>{{end}}</article>{{end}}
+{{define "work-card"}}<article class="work-card"><h3>{{.Headline}}</h3>{{with .Ref}}<p class="work-ref">{{.}}</p>{{end}}{{template "work-who" .}}{{if .You}}<p class="work-you">Waits for you</p>{{end}}{{with .Cause}}<p class="work-cause">{{.}}</p>{{end}}{{with .Time}}<p class="work-time">{{.}}</p>{{end}}{{if or .Review .Pulls}}<div class="work-review">{{with .Review}}<p>{{.}}</p>{{end}}{{range .Pulls}}<p>{{.}}</p>{{end}}</div>{{end}}</article>{{end}}
 {{define "work-who"}}{{if .Agent}}<p class="work-who">{{if .Dot}}<i class="work-dot is-{{.Dot}}{{if .Stopped}} is-stopped{{end}}" aria-hidden="true"></i>{{end}}<span><b>{{.Agent}}</b>{{with .State}} · <span{{if $.Stopped}} class="work-stop"{{end}}>{{.}}</span>{{end}}</span></p>{{end}}{{end}}
 {{define "work-shipped"}}<div class="work-ship"><h3>{{.Headline}}</h3>{{if or .Agent .Time}}<p>{{.Agent}}{{if and .Agent .Time}} · {{end}}{{with .Time}}<time datetime="{{$.Since}}">{{.}}</time>{{end}}</p>{{end}}</div>{{end}}

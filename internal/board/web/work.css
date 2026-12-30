@@ -21,7 +21,11 @@
 .work-card .work-ref { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .work-card .work-who { display: flex; margin-top: 4px; }
 .work-who b { color: var(--ink); font-weight: 600; }
-.work-card .work-review { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--row-line); color: var(--body); }
+.work-card .work-review { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--row-line); }
+.work-card .work-review p, .work-card .work-cause { color: var(--body); }
+/* The wait ink marks a card that waits for the owner and a source the board did not read in full. */
+.work-card .work-you { color: var(--wait-ink); font-weight: 600; }
+.work-unread { margin: 12px 0 0; color: var(--wait-ink); }
 /* Ready is numbered in the order of the list. */
 ol.work-stack > li { counter-increment: work; }
 ol.work-stack .work-card { padding-left: 38px; }

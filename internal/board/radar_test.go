@@ -378,7 +378,7 @@ func TestNotifyCardTransitionsDeliverOnce(t *testing.T) {
 	stackedMerge := model.Forge[0].Items[0]
 	stackedMerge.State = StateDone
 	stackedMerge.Evidence = append(stackedMerge.Evidence, Evidence{Field: "default_base_merge", Value: "false"})
-	if _, _, acceptable := flowStage(stackedMerge, nil, radarNow.Add(-time.Hour)); acceptable {
+	if _, _, _, acceptable := flowStage(stackedMerge, nil, radarNow.Add(-time.Hour)); acceptable {
 		t.Fatal("stack base merge became a shipped card")
 	}
 	base := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-dep"}, State: StateDone, Reason: Reason{Since: radarNow.Add(-time.Minute)}}
