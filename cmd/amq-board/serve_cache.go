@@ -24,7 +24,8 @@ const reloadFailedDetail = "Published snapshot could not be reloaded"
 
 // serveSnapshot retains the current rendered model and small read caches.
 // Each changed generation, owner revision or clock bucket reads the published
-// facts on demand; those facts are released when the projection returns.
+// facts on demand; those facts are released when the projection returns. Only
+// the decoded message bodies stay, in evidence.
 type serveSnapshot struct {
 	store *board.Store
 	now   func() time.Time
