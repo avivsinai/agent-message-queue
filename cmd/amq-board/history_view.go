@@ -23,14 +23,16 @@ import (
 // merge needs to stay incremental. restore and save carry them between
 // processes.
 type historyPublisher struct {
-	started       time.Time // of the child; it dates the collection attempt
-	hasLast       bool
-	lastRawHash   [32]byte
-	lastPriceHash string
-	lastSchema    int
-	lastStats     boardusage.HistoryMergeStats
-	lastCodes     []string
-	merger        *boardusage.HistoryMerger
+	started             time.Time // of the child; it dates the collection attempt
+	modelCostFilter     *boardusage.HistoryResponseFilter
+	modelCostFilterHash string
+	hasLast             bool
+	lastRawHash         [32]byte
+	lastPriceHash       string
+	lastSchema          int
+	lastStats           boardusage.HistoryMergeStats
+	lastCodes           []string
+	merger              *boardusage.HistoryMerger
 }
 
 func (p *historyPublisher) setLast(rawHash [32]byte, priceHash string, snap boardusage.HistoryViewSnapshot) {
@@ -136,6 +138,13 @@ func historyViewUnchanged(previous *boardusage.HistoryViewSnapshot, next boardus
 		slices.Equal(previous.ErrorCodes, next.ErrorCodes)
 }
 
+func (p *historyPublisher) mergeListPrices(merger *boardusage.HistoryMerger, prices boardusage.Prices) (boardusage.HistoryMerge, error) {
+	if p.modelCostFilter == nil {
+		return merger.MergeListPricesLocked(prices)
+	}
+	return merger.MergeListPricesWithResponsesLocked(prices, *p.modelCostFilter)
+}
+
 // publishHistoryView runs one history-only collection and one merge, then
 // atomically publishes their bounded derived view. It preserves the readable
 // previous merge while the index is pending or a new merge cannot be built.
@@ -220,10 +229,16 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		// replaced views are always detected and repaired.
 		indexUnchanged = indexErr == nil && priceErr == nil && p.indexMatchesLast(index, priceHash)
 	}
+	_, hasModelCostPublication := store.(modelCostHistoryPersistence)
+	hasModelCostPublication = hasModelCostPublication && p.modelCostFilter != nil
+	modelCostCurrent := !hasModelCostPublication
 	if verifiedOnDisk && indexUnchanged && journalErr == nil {
+		if hasModelCostPublication {
+			_, modelCostCurrent, _ = readPublishedModelCostHistory(store, *p.modelCostFilter, priceHash)
+		}
 		pass := journal.History
 		codes := historyPublicationCodes(pass, nil, nil, nil)
-		if slices.Equal(p.lastCodes, codes) {
+		if modelCostCurrent && slices.Equal(p.lastCodes, codes) {
 			p.commitMerger(p.lastStats.Revision)
 			return recordHistoryPublishAttempt(store, journal, nil, at, nil)
 		}
@@ -264,7 +279,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 			previous = &decoded
 		}
 	}
-	if verifiedOnDisk && indexUnchanged {
+	if verifiedOnDisk && indexUnchanged && modelCostCurrent {
 		// Only error codes changed; the verified view on disk
 		// already carries the exact list-priced merge for this index and price
 		// table, so avoid rescanning history-v1 records.
@@ -272,7 +287,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		if previous != nil && previousErr == nil {
 			merge = previous.Merge
 		} else {
-			merge, mergeErr = boardusage.NewHistoryMerger(store).MergeListPricesLocked(cfg.Prices)
+			merge, mergeErr = p.mergeListPrices(boardusage.NewHistoryMerger(store), cfg.Prices)
 		}
 	} else {
 		// Only a hash-verified previous view can supply unchanged buckets, and
@@ -293,7 +308,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 			p.merger = boardusage.NewHistoryMerger(store)
 		}
 		if prepareErr == nil {
-			merge, mergeErr = p.merger.MergeListPricesLocked(cfg.Prices)
+			merge, mergeErr = p.mergeListPrices(p.merger, cfg.Prices)
 		} else {
 			mergeErr = prepareErr
 		}
@@ -334,6 +349,12 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		SourceTime: at,
 		ErrorCodes: historyPublicationCodes(pass, mergeErr, journalErr, previousErr),
 	}
+	publishModelCost := func() error {
+		if modelCostCurrent || mergeErr != nil || merge.Responses == nil {
+			return nil
+		}
+		return publishModelCostHistory(store, modelCostHistoryFromMerge(merge), *p.modelCostFilter, priceHash)
+	}
 	if historyViewUnchanged(previous, next) {
 		if viewReadErr == nil && viewFound && previousErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
 			// The decoded view equals this merge, and existingRawHash is the
@@ -342,8 +363,9 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 			p.commitMerger(next.Merge.Stats.Revision)
 			p.save(store)
 		}
+		modelCostErr := publishModelCost()
 		attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, nil)
-		return errors.Join(previousErr, attemptErr)
+		return errors.Join(previousErr, attemptErr, modelCostErr)
 	}
 	previous = nil
 	var writtenHash [32]byte
@@ -378,7 +400,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 			// requires a hash-verified previous view at a different revision, so
 			// the full fallback never needs to re-decode the previous view.
 			p.merger.ReleaseBuckets()
-			merge, mergeErr = p.merger.MergeListPricesLocked(cfg.Prices)
+			merge, mergeErr = p.mergeListPrices(p.merger, cfg.Prices)
 			merge.Delta = nil
 			if mergeErr == nil && merge.Delta != nil {
 				mergeErr = errors.New("history view: splice fallback stayed incremental")
@@ -410,13 +432,17 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	}
 	// Preserve the verified journal contents, including its last pass. A
 	// write failure records only a normalized code and never replaces data.
+	var modelCostErr error
+	if writeErr == nil {
+		modelCostErr = publishModelCost()
+	}
 	attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, writeErr)
 	if writeErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
 		p.setLast(writtenHash, priceHash, next)
 		p.commitMerger(next.Merge.Stats.Revision)
 		p.save(store)
 	}
-	return errors.Join(writeErr, attemptErr, previousErr)
+	return errors.Join(writeErr, attemptErr, previousErr, modelCostErr)
 }
 
 func recordHistoryPublishAttempt(store edge.HistoryViewPersistence, journal edge.Journal, journalErr error, at time.Time, writeErr error) error {

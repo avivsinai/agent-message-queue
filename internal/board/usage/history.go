@@ -70,6 +70,12 @@ func (f *HistoryResponseFilter) includes(ref SessionRef, at time.Time) bool {
 	return false
 }
 
+// HistoryResponseFilterHash identifies a response selection across the
+// background publisher and the read-only models command.
+func HistoryResponseFilterHash(filter HistoryResponseFilter) string {
+	return historyResponseFilterHash(&filter)
+}
+
 func historyResponseFilterHash(filter *HistoryResponseFilter) string {
 	if filter == nil {
 		return ""
@@ -187,6 +193,12 @@ func (m *HistoryMerger) MergeListPrices(prices Prices) (HistoryMerge, error) {
 // m.store.TryLock() for a serialized read/merge/publish cycle.
 func (m *HistoryMerger) MergeListPricesLocked(prices Prices) (HistoryMerge, error) {
 	return m.mergeLocked(prices, true, nil)
+}
+
+// MergeListPricesWithResponsesLocked also retains exact response rows for the
+// background model-cost publication. Ordinary list-price merges stay bounded.
+func (m *HistoryMerger) MergeListPricesWithResponsesLocked(prices Prices, filter HistoryResponseFilter) (HistoryMerge, error) {
+	return m.mergeLockedRetain(prices, true, &filter, true)
 }
 
 // Commit records that the view of the merge at revision is written and
@@ -452,6 +464,10 @@ func loadHistoryIndexMeta(store edge.HistoryPersistence) (edge.HistoryIndex, err
 // ordinary merge limits is retried as a full merge, so callers never see
 // errHistoryIncrementalLimit.
 func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
+	return m.mergeLockedRetain(prices, listPrices, responseFilter, false)
+}
+
+func (m *HistoryMerger) mergeLockedRetain(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter, retainResponses bool) (HistoryMerge, error) {
 	store := m.store
 	if rooter, ok := store.(edge.HistoryRecordRooter); ok {
 		rooted, release, err := rooter.OpenRecordRoot()
@@ -461,7 +477,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		defer release()
 		store = rooted
 	}
-	merged, err := m.mergeOnce(store, prices, listPrices, responseFilter)
+	merged, err := m.mergeOnceRetain(store, prices, listPrices, responseFilter, retainResponses)
 	if !errors.Is(err, errHistoryIncrementalLimit) {
 		return merged, err
 	}
@@ -470,7 +486,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 	// result when the new index revision happens to be unchanged.
 	m.cacheValid = false
 	m.buckets, m.responses = nil, nil
-	return m.mergeOnce(store, prices, listPrices, responseFilter)
+	return m.mergeOnceRetain(store, prices, listPrices, responseFilter, retainResponses)
 }
 
 // loadMergeIndex reads the index for one merge. A merge that runs an armed
@@ -497,7 +513,7 @@ func (m *HistoryMerger) loadMergeIndex(store edge.HistoryPersistence, priceHash 
 	return store.LoadIndex()
 }
 
-func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
+func (m *HistoryMerger) mergeOnceRetain(store edge.HistoryPersistence, prices Prices, listPrices bool, responseFilter *HistoryResponseFilter, retainResponses bool) (HistoryMerge, error) {
 	filterHash := historyResponseFilterHash(responseFilter)
 	priceHash, priceErr := historyPriceHash(prices)
 	index, err := m.loadMergeIndex(store, priceHash, listPrices, responseFilter)
@@ -582,7 +598,7 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 	var responseCompact []historyResponseRow
 	responseReuseBudget := historyMaxResponseReuse
 	responseReuseRowBudget := historyMaxResponseReuseRows
-	if responseFilter != nil {
+	if responseFilter != nil && !retainResponses {
 		responseReuse = make([]historyResponseReuse, len(paths))
 		responseCompact = make([]historyResponseRow, 0, min(historyMaxResponseReuseRows, len(paths)*64))
 	}
@@ -698,7 +714,7 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 		}
 		return f
 	}
-	responseOnly := responseFilter != nil
+	responseOnly := responseFilter != nil && !retainResponses
 	var groupIndex map[historyBucketKey]int
 	var buckets []HistoryBucket
 	// Bucket costs add exactly, so rows that reach a bucket in a different
@@ -733,7 +749,7 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 	}
 
 	var responses map[SessionRef][]edge.HistoryLine
-	if responseFilter != nil {
+	if responseFilter != nil || retainResponses {
 		responses = map[SessionRef][]edge.HistoryLine{}
 	}
 	accumulate := func(sel historySelection, resolveAlias bool) {
@@ -772,11 +788,22 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 			counts, _ = prices.price(event{model: model, prompt: sel.prompt, Counts: historyCosts})
 		}
 		at := time.Unix(0, sel.at).UTC()
-		if responseFilter != nil {
+		if responses != nil {
+			responseCounts := counts
+			if listPrices && sel.hasCost && !sel.unknownVersion {
+				cost := sel.cost
+				responseCounts.Cost = &cost
+				switch sel.costKind {
+				case 1:
+					responseCounts.CostKind = "catalog estimate"
+				case 2:
+					responseCounts.CostKind = "provider-billed"
+				}
+			}
 			ref := SessionRef{Harness: harness, ID: session}
-			if responseFilter.includes(ref, at) {
+			if responseFilter == nil || responseFilter.includes(ref, at) {
 				responses[ref] = append(responses[ref], edge.HistoryLine{Session: session, At: at, Model: model,
-					Counts: historyCounts(counts), UnknownVersion: sel.unknownVersion})
+					Counts: historyCounts(responseCounts), UnknownVersion: sel.unknownVersion})
 			}
 		}
 		if responseOnly {
@@ -891,13 +918,17 @@ func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, 
 							confirm(row.hash, previous.path, entry.path)
 							if row.at > previous.at || row.at == previous.at && entry.path > previous.path {
 								dupSelected[row.hash] = selection
-								dupOmit[row.hash] = !selected
+								if responseOnly {
+									dupOmit[row.hash] = !selected
+								}
 							}
 							continue
 						}
 						if len(dupSelected) < historyMaxDupCandidates {
 							dupSelected[row.hash] = selection
-							dupOmit[row.hash] = !selected
+							if responseOnly {
+								dupOmit[row.hash] = !selected
+							}
 						} else {
 							dupOverflow = true
 							dupSelected = nil
