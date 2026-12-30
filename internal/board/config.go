@@ -445,7 +445,7 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			raw.Pages = nil
 		}
 	}
-	if raw.LandingView != nil && (removedPage(*raw.LandingView) || raw.Pages != nil && workLandingOutsidePages(*raw.Pages, *raw.LandingView)) {
+	if raw.LandingView != nil && removedPage(*raw.LandingView) {
 		raw.LandingView = nil
 	}
 	landingFitsPages := false
@@ -465,6 +465,10 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			}
 			cfg.Board.Pages = append([]string(nil), (*raw.Pages)...)
 		}
+	}
+	if raw.LandingView != nil && workLandingOutsidePages(cfg.Board.Pages, *raw.LandingView) {
+		cfg.Deprecations = append(cfg.Deprecations, path+`: landing_view names the Work page, and pages does not list it; landing_view is ignored. Add "flow" to pages to show Work`)
+		raw.LandingView = nil
 	}
 	if raw.LandingView != nil {
 		if err := validateLandingView(cfg.Board.Pages, *raw.LandingView); err != nil {
@@ -562,11 +566,12 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 var removedPages = map[string]bool{"newteam": true}
 
 // workLandingOutsidePages reports a landing_view that names the Work page
-// beside a pages list that leaves Work out. A release without the Work page
-// accepted that file, so the reader skips the key without a warning.
+// when the pages list in force leaves Work out. A release without the Work
+// page accepted that file, so the reader skips the key and says so in one
+// notice: a warning would refuse every owner action on that file.
 func workLandingOutsidePages(pages []string, landing string) bool {
 	view, _ := migrateRetiredPage(landing)
-	return view == "flow" && !slices.Contains(pages, "flow")
+	return view == "flow" && len(pages) > 0 && !slices.Contains(pages, "flow")
 }
 
 // removedPage reports whether a page name a board.json may hold, retired IDs

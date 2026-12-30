@@ -361,7 +361,9 @@ navigation choice has no effect. Machine faces keep their registered IDs:
 their own. `flow` is the ID of the Work page, `cost` the ID of the Usage page
 and `team` the ID of the Teams page. In `pages` and `landing_view`, `floor`
 selects Teams, `home` selects Inbox, and `projects`, `roadmap` and `history`
-select Work. A `pages` list that does not name `flow` has no Work page.
+select Work. A `pages` list that does not name `flow` has no Work page; a
+`landing_view` of Work beside such a list is ignored, and the board says so
+in one line when it starts, without refusing the file.
 A `board.json` from before this menu can name the removed page `newteam` in
 `pages` or `landing_view`. The board skips that name without a warning, so
 owner actions and `amq-board query` keep working.

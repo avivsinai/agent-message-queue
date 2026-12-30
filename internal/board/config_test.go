@@ -190,12 +190,13 @@ func TestLoadConfigTeamRootsAreUserOwned(t *testing.T) {
 // Review finding: every amq-board call repeated the retired-page migration warning.
 func TestLoadConfigMapsRetiredPages(t *testing.T) {
 	// Retired IDs map in silence: projects, roadmap and history name the
-	// Work page. The reader skips the removed New team page, and a landing
-	// view that names Work beside a pages list without it. Only another
+	// Work page. The reader skips the removed New team page. A landing
+	// view that names Work beside a pages list without it is skipped with
+	// one notice and no warning, so the file is not refused. Only another
 	// view with no HTML page gets one drop warning that names it as written.
 	for _, test := range []struct {
 		name, body, pages, landing, dropped string
-		mail                                bool
+		mail, notice                        bool
 	}{
 		{name: "main example", body: `{"pages":["home","decisions","inbox","coders","floor","projects","roadmap","history","models","sources"],"landing_view":"home","retro_mail":true}`, pages: "inbox,team,flow,cost,status", landing: "inbox", mail: true},
 		{name: "owner instructions", body: `{"pages":["inbox","instructions","orders"],"landing_view":"instructions"}`, pages: "inbox,orders", landing: "orders"},
@@ -204,9 +205,9 @@ func TestLoadConfigMapsRetiredPages(t *testing.T) {
 		// was refused.
 		{name: "Work page and removed New team page", body: `{"pages":["newteam","inbox","flow","roadmap","orders"],"landing_view":"flow"}`, pages: "inbox,flow,orders", landing: "flow"},
 		{name: "only removed pages", body: `{"pages":["newteam"],"landing_view":"newteam"}`},
-		{name: "landing view projects", body: `{"pages":["inbox","orders"],"landing_view":"projects"}`, pages: "inbox,orders"},
-		{name: "landing view roadmap", body: `{"pages":["inbox","orders"],"landing_view":"roadmap"}`, pages: "inbox,orders"},
-		{name: "landing view history", body: `{"pages":["inbox","orders"],"landing_view":"history"}`, pages: "inbox,orders"},
+		{name: "landing view projects", body: `{"pages":["inbox","orders"],"landing_view":"projects"}`, pages: "inbox,orders", notice: true},
+		{name: "landing view roadmap", body: `{"pages":["inbox","orders"],"landing_view":"roadmap"}`, pages: "inbox,orders", notice: true},
+		{name: "landing view history", body: `{"pages":["inbox","orders"],"landing_view":"history"}`, pages: "inbox,orders", notice: true},
 		{name: "removed page beside another view with no HTML page", body: `{"pages":["newteam","next","inbox"]}`, pages: "inbox", dropped: "next"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -224,6 +225,9 @@ func TestLoadConfigMapsRetiredPages(t *testing.T) {
 			}
 			if strings.Join(cfg.Board.Pages, ",") != test.pages || cfg.Board.LandingView != test.landing || cfg.Board.RetroMail != test.mail {
 				t.Fatalf("migrated config = %+v", cfg.Board)
+			}
+			if got := len(cfg.Deprecations) == 1 && strings.Contains(cfg.Deprecations[0], "landing_view names the Work page"); got != test.notice || !test.notice && len(cfg.Deprecations) != 0 {
+				t.Fatalf("notices = %q, want a Work landing notice: %v", cfg.Deprecations, test.notice)
 			}
 		})
 	}
