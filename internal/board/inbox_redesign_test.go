@@ -387,6 +387,15 @@ func TestInboxRoutesAndFiltersOnThePage(t *testing.T) {
   assert.strictEqual(visible(), "1111", "All did not show every card");
   assert.ok(late.every(c => c.hidden) && !more.hidden, "All did not keep the row limit and its More line");
   assert.ok(list.every(c => c.reads === 0), "a card's text was read with no search");
+  // Review finding: an addressed card beyond the row limit stayed hidden (PR 3205 review).
+  let addressedScrolls = 0;
+  late[0].scrollIntoView = function () { addressedScrolls++; };
+  go("#" + late[0].id);
+  assert.ok(!late[0].hidden, "the addressed card stayed beyond the row limit");
+  assert.ok(addressedScrolls > 0, "the addressed card did not scroll into view");
+  assert.ok(late.slice(1).every(c => c.hidden), "an address showed unrelated cards beyond the row limit");
+  go("#inbox");
+  assert.ok(late.every(c => c.hidden), "leaving the card address kept later cards visible");
 
   address("?kind=review");
   type("collab-review");

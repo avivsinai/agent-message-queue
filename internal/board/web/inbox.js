@@ -53,7 +53,7 @@
     rows.forEach(function (row) {
       var visible = (route.kind === "all" || row.dataset.inboxKind === route.kind) &&
         (route.team === null || row.dataset.inboxTeam === route.team) &&
-        (narrowed || row.dataset.inboxBeyondLimit !== "true") &&
+        (narrowed || row.dataset.inboxBeyondLimit !== "true" || "#" + row.id === window.location.hash) &&
         (!query || inboxSearchText(row).indexOf(query) !== -1);
       row.hidden = !visible;
       if (visible) { shown++; }

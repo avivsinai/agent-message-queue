@@ -2895,9 +2895,11 @@ link stops working; a self-refresh keeps it. The passkey stays.
 #### Owner link
 
 `https://my-mac.example.ts.net/open/<request id>` opens that request's card
-after passkey sign-in. `/open/` opens the Inbox. A closed or unknown request,
-or one the current page does not show yet, opens the Inbox with a short
-notice. These links carry no page token and read no board data before sign-in.
+after passkey sign-in when the fresh board view has exactly one matching
+card. Duplicate matches open the Inbox. A closed or unknown request, or one
+the current page does not show, opens the Inbox with a short notice. `/open/`
+opens the Inbox. These links carry no page token and read no board data
+before sign-in.
 
 The proxy origin must serve only the board. A passkey for that address now
 opens the whole page, including from devices where it syncs. Removing a

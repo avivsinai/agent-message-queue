@@ -29,9 +29,8 @@ const (
 
 type openLinkFixture struct {
 	*signoffFixture
-	openKey    passkey.Key
-	keyReads   atomic.Int32
-	ownerReads atomic.Int32
+	openKey  passkey.Key
+	keyReads atomic.Int32
 }
 
 type openLinkIssued struct {
@@ -60,10 +59,6 @@ func newOpenLinkFixture(t *testing.T) *openLinkFixture {
 		f.keyReads.Add(1)
 		return keys(host)
 	})
-	f.live.OwnerOpen = func(context.Context) ([]byte, error) {
-		f.ownerReads.Add(1)
-		return []byte(`{"coverage":{"complete":true},"requests":[]}`), nil
-	}
 	return f
 }
 
@@ -173,6 +168,7 @@ func TestOpenLinkPageExplainsOlderPasskeyReplacement(t *testing.T) {
 }
 
 // Review finding: unsupported browsers lost the Safari or Chrome instruction, and discovery had no timeout.
+// Review finding: a missing-card notice redirected before it could be read (PR 3205 review).
 func TestOpenLinkPageBrowserSupportAndTimeout(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -185,7 +181,8 @@ var window = globalThis;
 var location = {origin:"https://board.example.test", pathname:"/open/", target:"", replace(target){this.target=target;}};
 var posts = 0, getRequests = [];
 Object.defineProperty(globalThis, "navigator", {value:{credentials:{get:async function(request){getRequests.push(request);if(!window.PublicKeyCredential)throw Error("unsupported");return {id:"credential",response:{clientDataJSON:new Uint8Array([1]).buffer,authenticatorData:new Uint8Array([2]).buffer,signature:new Uint8Array([3]).buffer}};}}}, configurable:true});
-function fetch(path){posts++;if(path === "/open-link/challenge")return Promise.resolve({ok:true,json:async()=>({challenge:"AAAA",nonce:"nonce",issued_at:"now",rp_id:"board.example.test"})});return Promise.resolve({ok:true,json:async()=>({target:"/read-token/#inbox"})});}
+var answer = {target:"/read-token/#inbox"};
+function fetch(path){posts++;if(path === "/open-link/challenge")return Promise.resolve({ok:true,json:async()=>({challenge:"AAAA",nonce:"nonce",issued_at:"now",rp_id:"board.example.test"})});return Promise.resolve({ok:true,json:async()=>answer});}
 ` + openLinkScript + `
 (async function(){
   await nodes.button.onclick();
@@ -197,6 +194,12 @@ function fetch(path){posts++;if(path === "/open-link/challenge")return Promise.r
   assert.strictEqual(getRequests.length, 1);
   assert.strictEqual(getRequests[0].publicKey.timeout, 60000);
   assert.strictEqual(location.target, "/read-token/#inbox");
+  answer = {target:"/read-token/#inbox",notice:"The board does not show this request now. It may be answered already."};
+  var redirectDelay = 0;
+  globalThis.setTimeout = function(fn, ms){redirectDelay=ms;fn();};
+  await nodes.button.onclick();
+  assert.strictEqual(nodes.error.textContent, answer.notice);
+  assert.strictEqual(redirectDelay, 4000);
 })().catch(function(error){console.error(error);process.exit(1);});
 `
 	cmd := exec.Command(node, "-")
@@ -243,55 +246,52 @@ func TestOpenLinkChallengeAndAnswer(t *testing.T) {
 	}
 }
 
-func openLinkPublicItems(items ...OwnerItem) []OwnerItem {
-	model := Model{labelKey: testLabelKey, Inbox: Inbox{Items: items}}
-	publicMessageReferences(&model)
-	return model.Inbox.Items
-}
-
-// Review finding: card anchors must use public item IDs, and unreadable lists must not claim a closed request.
+// Review finding: an idle board served a stale model instead of the new request card (PR 3205 review).
 func TestOpenLinkFindsRequestCard(t *testing.T) {
 	const id = "request-id"
-	open := `{"coverage":{"complete":true},"requests":[{"id":"request-id"}]}`
-	incomplete := `{"coverage":{"complete":false},"requests":[{"id":"request-id"}]}`
-	card := openLinkPublicItems(OwnerItem{ID: "/root#request-id", messageKey: "/root#request-id"})
+	card := requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow)
+	otherRoot := requestMessageAtRoot(requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow), "/other/root")
 	for _, tc := range []struct {
-		name, list, target, notice string
-		items                      []OwnerItem
-		err                        error
+		name     string
+		messages []Message
+		wantCard bool
+		notice   string
 	}{
-		{name: "open card", list: open, items: card, target: inboxAnchor(card[0].ID)},
-		{name: "closed or unknown", list: `{"coverage":{"complete":true},"requests":[]}`, target: "inbox/answered", notice: "No open request has this link. It may be answered already."},
-		{name: "board view is stale", list: open, target: "inbox", notice: "This request reaches the board within about a minute."},
-		{name: "duplicate cards", list: open, items: openLinkPublicItems(OwnerItem{ID: "/one#request-id", messageKey: "/one#request-id"}, OwnerItem{ID: "/two#request-id", messageKey: "/two#request-id"}), target: "inbox"},
-		{name: "incomplete list", list: incomplete, items: card, target: inboxAnchor(card[0].ID), notice: "The board could not read every request."},
-		{name: "list read failed", err: errors.New("read failed"), target: "inbox", notice: "The board could not read every request."},
-		{name: "empty list output", target: "inbox", notice: "The board could not read every request."},
-		{name: "bad list JSON", list: `{"coverage":`, target: "inbox", notice: "The board could not read every request."},
+		{name: "one card", messages: []Message{card}, wantCard: true},
+		{name: "two cards", messages: []Message{card, otherRoot}},
+		{name: "no card", notice: "The board does not show this request now. It may be answered already."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newOpenLinkFixture(t)
-			f.live.model.Inbox.Items = tc.items
-			f.live.OwnerOpen = func(context.Context) ([]byte, error) {
-				f.ownerReads.Add(1)
-				return []byte(tc.list), tc.err
+			model := requestSnapshot().Project(DefaultConfig(), requestNow, "test")
+			builds := 0
+			f.live.Ctx = t.Context()
+			f.live.Load = func() (FileConfig, []string) { return DefaultFileConfig(), nil }
+			f.live.Build = func(context.Context, FileConfig) Model { builds++; return model }
+			f.live.Logf = func(string, ...any) {}
+			f.live.ReadRequests()
+			if !f.live.Refresh(t.Context()) {
+				t.Fatal("initial refresh did not run")
 			}
+			// The request arrives after the last page read, while the board is idle.
+			model = requestSnapshot(tc.messages...).Project(DefaultConfig(), requestNow, "test")
 			response := f.answer(t, f.issueID(t, id))
+			target := "inbox"
+			if tc.wantCard {
+				if len(model.Inbox.Items) != 1 {
+					t.Fatalf("fresh model cards = %d, want 1", len(model.Inbox.Items))
+				}
+				target = inboxAnchor(model.Inbox.Items[0].ID)
+			}
 			var got struct{ Target, Notice string }
 			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
 				t.Fatal(err)
 			}
-			if response.Code != http.StatusOK || got.Target != "/read-token/#"+tc.target || got.Notice != tc.notice || f.ownerReads.Load() != 1 {
-				t.Fatalf("HTTP %d target=%q notice=%q owner reads=%d", response.Code, got.Target, got.Notice, f.ownerReads.Load())
+			if response.Code != http.StatusOK || got.Target != "/read-token/#"+target || got.Notice != tc.notice || builds != 2 {
+				t.Fatalf("HTTP %d target=%q notice=%q builds=%d", response.Code, got.Target, got.Notice, builds)
 			}
-			if strings.HasPrefix(tc.target, "inbox-") {
-				var page bytes.Buffer
-				if err := writeLiveHTML(&page, f.live.model, "read-token", ""); err != nil {
-					t.Fatal(err)
-				}
-				if !strings.Contains(page.String(), `id="`+tc.target+`"`) {
-					t.Fatalf("target %q is not on the rendered page", tc.target)
-				}
+			if tc.wantCard && !strings.Contains(string(f.live.currentView().page), `id="`+target+`"`) {
+				t.Fatalf("target %q is not on the rendered page", target)
 			}
 		})
 	}
@@ -330,53 +330,6 @@ func TestOpenLinkRefusalsAreUniform(t *testing.T) {
 				t.Fatalf("HTTP %d body=%q", response.Code, response.Body.String())
 			}
 		})
-	}
-}
-
-// Review finding: a blocked owner list must end at its context deadline and return the Inbox fallback.
-func TestOpenLinkOwnerListDeadlineFallback(t *testing.T) {
-	f := newOpenLinkFixture(t)
-	f.live.OwnerOpen = func(ctx context.Context) ([]byte, error) {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
-	body := f.answerBody(t, f.issueID(t, "request-id"))
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	req := httptest.NewRequest(http.MethodPost, openLinkProxy+"/open-link/answer", bytes.NewReader(body)).WithContext(ctx)
-	req.Header.Set("Origin", openLinkProxy)
-	response := httptest.NewRecorder()
-	start := time.Now()
-	f.live.Handler("read-token", "localhost:1234").ServeHTTP(response, req)
-	var got struct{ Target, Notice string }
-	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Target != "/read-token/#inbox" || got.Notice != "The board could not read every request." || time.Since(start) > 2*time.Second {
-		t.Fatalf("target=%q notice=%q elapsed=%s", got.Target, got.Notice, time.Since(start))
-	}
-}
-
-// Review finding: an owner list needs a bounded context even when the request has no deadline.
-func TestOpenLinkOwnerListAddsDeadline(t *testing.T) {
-	f := newOpenLinkFixture(t)
-	f.live.OwnerOpen = func(ctx context.Context) ([]byte, error) {
-		deadline, ok := ctx.Deadline()
-		if !ok {
-			return []byte(`{"coverage":{"complete":true},"requests":[]}`), nil
-		}
-		if remaining := time.Until(deadline); remaining <= 0 || remaining > 10*time.Second {
-			t.Errorf("owner-list deadline is %s away", remaining)
-		}
-		return nil, context.DeadlineExceeded
-	}
-	response := f.answer(t, f.issueID(t, "request-id"))
-	var got struct{ Target, Notice string }
-	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Target != "/read-token/#inbox" || got.Notice != "The board could not read every request." {
-		t.Fatalf("target=%q notice=%q", got.Target, got.Notice)
 	}
 }
 
@@ -537,7 +490,7 @@ func TestOpenLinkRequestChecksPrecedeKeyReads(t *testing.T) {
 	}
 }
 
-// Review finding: a changed request id must fail before any owner-list lookup.
+// Review finding: a changed request id must fail before key reads.
 func TestOpenLinkChallengeBindingAndExpiry(t *testing.T) {
 	f := newOpenLinkFixture(t)
 	issued := f.issue(t)
@@ -555,8 +508,8 @@ func TestOpenLinkChallengeBindingAndExpiry(t *testing.T) {
 	if response := f.answer(t, issued); response.Code == http.StatusOK {
 		t.Fatal("expired challenge succeeded")
 	}
-	if f.keyReads.Load() != 0 || f.ownerReads.Load() != 0 {
-		t.Fatalf("invalid challenges read keys %d times and owner lists %d times", f.keyReads.Load(), f.ownerReads.Load())
+	if f.keyReads.Load() != 0 {
+		t.Fatalf("invalid challenges read keys %d times", f.keyReads.Load())
 	}
 }
 
@@ -589,7 +542,7 @@ func TestOpenLinkExpiryCheckedAfterReplayLock(t *testing.T) {
 	}
 }
 
-// Review finding: an oversized signed answer must stop before key and owner-list reads.
+// Review finding: an oversized signed answer must stop before key reads.
 func TestOpenLinkOversizedBodiesDoNotReadKeys(t *testing.T) {
 	t.Run("challenge", func(t *testing.T) {
 		f := newOpenLinkFixture(t)
@@ -604,29 +557,34 @@ func TestOpenLinkOversizedBodiesDoNotReadKeys(t *testing.T) {
 		body := f.answerBody(t, f.issueID(t, "request-id"))
 		body = append(body, bytes.Repeat([]byte(" "), answerRequestMaxBytes)...)
 		response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body)
-		if response.Code == http.StatusOK || f.keyReads.Load() != 0 || f.ownerReads.Load() != 0 {
-			t.Fatalf("HTTP %d key reads=%d owner reads=%d", response.Code, f.keyReads.Load(), f.ownerReads.Load())
+		if response.Code == http.StatusOK || f.keyReads.Load() != 0 {
+			t.Fatalf("HTTP %d key reads=%d", response.Code, f.keyReads.Load())
 		}
 	})
 }
 
-// Review finding: owner-list reads must run after the replay lock is released.
-func TestOpenLinkOwnerListOutsideLock(t *testing.T) {
+// Review finding: model refreshes must run after the replay lock is released.
+func TestOpenLinkRefreshOutsideLock(t *testing.T) {
 	f := newOpenLinkFixture(t)
-	f.live.OwnerOpen = func(context.Context) ([]byte, error) {
-		f.ownerReads.Add(1)
+	builds := 0
+	f.live.Ctx = t.Context()
+	f.live.Load = func() (FileConfig, []string) { return DefaultFileConfig(), nil }
+	f.live.Build = func(context.Context, FileConfig) Model {
+		builds++
 		if !f.live.openLinkMu.TryLock() {
-			t.Error("owner list ran under the open-link lock")
+			t.Error("model refresh ran under the open-link lock")
 		} else {
 			f.live.openLinkMu.Unlock()
 		}
-		return []byte(`{"coverage":{"complete":true},"requests":[]}`), nil
+		return requestSnapshot().Project(DefaultConfig(), requestNow, "test")
 	}
+	f.live.Logf = func(string, ...any) {}
+	f.live.ReadRequests()
 	if response := f.answer(t, f.issueID(t, "request-id")); response.Code != http.StatusOK {
 		t.Fatalf("answer HTTP %d body=%q", response.Code, response.Body.String())
 	}
-	if f.ownerReads.Load() != 1 {
-		t.Fatalf("owner list ran %d times", f.ownerReads.Load())
+	if builds != 1 {
+		t.Fatalf("model refreshed %d times", builds)
 	}
 }
 
@@ -646,10 +604,6 @@ func TestOpenLinkConcurrentReplay(t *testing.T) {
 		return keys(host)
 	})
 	f.live.model.Inbox.Items = []OwnerItem{{messageKey: "root#request-id"}}
-	f.live.OwnerOpen = func(context.Context) ([]byte, error) {
-		f.ownerReads.Add(1)
-		return []byte(`{"coverage":{"complete":true},"requests":[{"id":"request-id"}]}`), nil
-	}
 	body := f.answerBody(t, f.issueID(t, "request-id"))
 	start := make(chan struct{})
 	responses := make(chan *httptest.ResponseRecorder, 2)
@@ -670,8 +624,8 @@ func TestOpenLinkConcurrentReplay(t *testing.T) {
 			succeeded++
 		}
 	}
-	if succeeded != 1 || f.keyReads.Load() > 1 || f.ownerReads.Load() > 1 {
-		t.Fatalf("successes=%d key reads=%d owner reads=%d", succeeded, f.keyReads.Load(), f.ownerReads.Load())
+	if succeeded != 1 || f.keyReads.Load() > 1 {
+		t.Fatalf("successes=%d key reads=%d", succeeded, f.keyReads.Load())
 	}
 }
 

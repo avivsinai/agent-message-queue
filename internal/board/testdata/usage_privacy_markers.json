@@ -22,9 +22,7 @@
     "openLinkWire.CredentialID",
     "openLinkWire.ClientData",
     "openLinkWire.Authenticator",
-    "openLinkWire.Signature",
-    "openLinkTarget.list.Coverage.Complete",
-    "openLinkTarget.list.Requests.ID"
+    "openLinkWire.Signature"
   ],
   "paths": {
     "InboxTriage.Label": true,

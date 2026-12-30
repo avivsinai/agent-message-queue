@@ -1,7 +1,6 @@
 package board
 
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,7 +22,7 @@ const openLinkScript = `const dec=s=>Uint8Array.from(atob(s.replaceAll("-","+").
 const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
 const post=async(p,x)=>{const r=await fetch(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(x)});if(!r.ok)throw Error();return r.json()};
 document.querySelector("#add").textContent="amq-board passkey add --address "+location.origin;
-document.querySelector("button").onclick=async()=>{const b=document.querySelector("button");if(!window.PublicKeyCredential)return;b.disabled=true;const id=location.pathname.slice(6);try{const c=await post("/open-link/challenge",{id});const a=await navigator.credentials.get({publicKey:{challenge:dec(c.challenge),rpId:c.rp_id,allowCredentials:[],userVerification:"required",timeout:60000}});const r=a.response;const out=await post("/open-link/answer",{id,nonce:c.nonce,issued_at:c.issued_at,challenge:c.challenge,credential_id:a.id,client_data_json:enc(r.clientDataJSON),authenticator_data:enc(r.authenticatorData),signature:enc(r.signature)});if(!/^\/[A-Za-z0-9_-]+\/#[A-Za-z0-9/_-]*$/.test(out.target))throw Error();if(out.notice){document.querySelector("#error").textContent=out.notice;setTimeout(()=>location.replace(out.target),1500)}else location.replace(out.target)}catch(e){document.querySelector("#error").textContent="Sign-in did not work. Try again."}finally{b.disabled=false}};
+document.querySelector("button").onclick=async()=>{const b=document.querySelector("button");if(!window.PublicKeyCredential)return;b.disabled=true;const id=location.pathname.slice(6);try{const c=await post("/open-link/challenge",{id});const a=await navigator.credentials.get({publicKey:{challenge:dec(c.challenge),rpId:c.rp_id,allowCredentials:[],userVerification:"required",timeout:60000}});const r=a.response;const out=await post("/open-link/answer",{id,nonce:c.nonce,issued_at:c.issued_at,challenge:c.challenge,credential_id:a.id,client_data_json:enc(r.clientDataJSON),authenticator_data:enc(r.authenticatorData),signature:enc(r.signature)});if(!/^\/[A-Za-z0-9_-]+\/#[A-Za-z0-9/_-]*$/.test(out.target))throw Error();if(out.notice){document.querySelector("#error").textContent=out.notice;setTimeout(()=>location.replace(out.target),4000)}else location.replace(out.target)}catch(e){document.querySelector("#error").textContent="Sign-in did not work. Try again."}finally{b.disabled=false}};
 if(!window.PublicKeyCredential)document.querySelector("#error").textContent="Open this link in Safari or Chrome.";`
 
 const openLinkPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>AMQ Board sign in</title></head><body><main><h1>Sign in to AMQ Board</h1><button type="button">Sign in</button><p id="error" role="alert"></p><p>If this phone has no passkey for this address, add one with <code id="add"></code>.</p><p>If an older passkey cannot sign in, remove it with <code>amq-board passkey remove &lt;name&gt;</code>, then add it again.</p></main><script>` + openLinkScript + `</script></body></html>`
@@ -181,20 +180,8 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 	failed = false
 	target, notice := "inbox", ""
 	if wire.ID != "" {
-		var raw []byte
-		var err error
-		if l.OwnerOpen != nil {
-			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-			raw, err = l.OwnerOpen(ctx)
-			cancel()
-		}
-		if err != nil && l.Logf != nil {
-			l.Logf("open-link owner list: %v", err)
-		}
-		l.mu.Lock()
-		model := l.model
-		l.mu.Unlock()
-		target, notice = openLinkTarget(raw, model, wire.ID)
+		model := l.beforeRead("").model
+		target, notice = openLinkTarget(model, wire.ID)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	reply := map[string]string{"target": "/" + token + "/#" + target}
@@ -204,54 +191,30 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 	_ = json.NewEncoder(w).Encode(reply)
 }
 
-func openLinkTarget(raw []byte, model Model, id string) (target, notice string) {
-	var list struct {
-		Coverage struct {
-			Complete bool `json:"complete"`
-		} `json:"coverage"`
-		Requests []struct {
-			ID string `json:"id"`
-		} `json:"requests"`
+func openLinkTarget(model Model, id string) (string, string) {
+	items := model.Inbox.Items
+	if model.Inbox.Older != nil {
+		items = append(slices.Clone(items), model.Inbox.Older.Owner...)
 	}
-	valid := json.Unmarshal(raw, &list) == nil
-	if !valid {
-		return "inbox", "The board could not read every request."
-	}
-	target, notice = "inbox/answered", "No open request has this link. It may be answered already."
-	for _, request := range list.Requests {
-		if request.ID == id {
-			target, notice = "inbox", ""
-			items := model.Inbox.Items
-			if model.Inbox.Older != nil {
-				items = append(slices.Clone(items), model.Inbox.Older.Owner...)
-			}
-			matches, anchor := 0, ""
-			for _, item := range items {
-				key := item.messageKey
-				if key == "" {
-					key = item.ID
-				}
-				if strings.HasSuffix(key, "#"+id) {
-					matches++
-					anchor = inboxAnchor(item.ID)
-				}
-			}
-			switch matches {
-			case 1:
-				target = anchor
-			case 0:
-				notice = "This request reaches the board within about a minute."
-			}
-			break
+	matches, anchor := 0, ""
+	for _, item := range items {
+		key := item.messageKey
+		if key == "" {
+			key = item.ID
+		}
+		if strings.HasSuffix(key, "#"+id) {
+			matches++
+			anchor = inboxAnchor(item.ID)
 		}
 	}
-	if !list.Coverage.Complete {
-		if notice != "" {
-			notice += " "
-		}
-		notice += "The board could not read every request."
+	switch matches {
+	case 1:
+		return anchor, ""
+	case 0:
+		return "inbox", "The board does not show this request now. It may be answered already."
+	default:
+		return "inbox", ""
 	}
-	return target, notice
 }
 
 // SHORTCUT: a quiet burst's final count waits for the next failure; a timer would flush it.
