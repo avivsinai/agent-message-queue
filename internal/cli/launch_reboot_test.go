@@ -764,6 +764,70 @@ func seedResumeTestWake(t *testing.T, root string) {
 	writeWakeLockForTest(t, root, "claude", wakeLock{PID: 4242, TTY: "/dev/ttys005", Started: time.Now().UTC().Format(time.RFC3339), ProcessStart: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq", WakeMode: wakeInjectModeRaw, Generation: "resume-ready"})
 }
 
+func TestLaunchResumeAllSameBootRequiresExplicitRecovery(t *testing.T) {
+	project, _ := launchCLIFixture(t, "crash", "closed", "untrusted")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+	}
+	backend := &rebootFixtureBackend{}
+	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+	_, conversationID := prepareRebootSession(t, project, "crash", "current")
+	prepareRebootSession(t, project, "untrusted", "current")
+	seedResumeTestWake(t, filepath.Join(project, defaultCoopRoot, "crash"))
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
+	})
+	// A coordinator can restore the exact saved plans, but cannot confirm the changed one.
+	t.Setenv("CLAUDECODE", "1")
+	created := backend.created
+	for _, step := range []struct {
+		name, crashStatus string
+		args              []string
+		wantCreates       int
+	}{
+		{name: "default refuses", crashStatus: "action_required", args: []string{"resume", "--all", "--json"}},
+		{name: "dry run", crashStatus: "eligible", args: []string{"resume", "--all", "--same-boot", "--dry-run", "--json"}},
+		{name: "reopen", crashStatus: "started", args: []string{"resume", "--all", "--same-boot", "--json"}, wantCreates: 1},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			out, _, err := captureEnvOutput(t, func() error { return runLaunch(step.args) })
+			var report struct{ Sessions []resumeRow }
+			if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 3 {
+				t.Fatalf("resume = %s, %v", out, err)
+			}
+			rows := map[string]resumeRow{}
+			for _, row := range report.Sessions {
+				rows[row.Session] = row
+			}
+			if row := rows["crash"]; row.Status != step.crashStatus {
+				t.Fatal(row)
+			}
+			if row := rows["closed"]; row.Status != "skipped" || row.Reason != "no_binding" {
+				t.Fatalf("closed binding = %+v", row)
+			}
+			if step.name == "default refuses" {
+				if row := rows["crash"]; row.Reason != "layout_absent_same_boot" || !strings.Contains(row.Remedy, "amq launch resume --all --same-boot") {
+					t.Fatalf("default same-boot refusal = %+v", row)
+				}
+			} else if row := rows["untrusted"]; row.Status != "action_required" || row.Reason != "untrusted_config_digest" {
+				t.Fatalf("changed trust = %+v", row)
+			}
+			if backend.created != created+step.wantCreates {
+				t.Fatalf("created %d layouts, want %d", backend.created-created, step.wantCreates)
+			}
+			created = backend.created
+		})
+	}
+	if got := backend.conversationIDs[len(backend.conversationIDs)-1]; got != conversationID {
+		t.Fatalf("resumed conversation = %q, want saved %q", got, conversationID)
+	}
+}
+
 func TestLaunchResumeAllReopensPreviousBootSessions(t *testing.T) {
 	one, _ := launchCLIFixture(t, "first")
 	two, _ := launchCLIFixture(t, "second", "closed", "legacy", "untrusted", "sibling")

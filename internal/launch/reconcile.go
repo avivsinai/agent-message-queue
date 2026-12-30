@@ -99,7 +99,8 @@ type ReconcileRequest struct {
 	// keep-conversation replacement's exact target-only resume plan.
 	RetainedConversationCarrier bool
 	AllowFreshFallback          bool
-	RebootGeneration            string // Revalidate this prior-boot layout under the session lease before creating.
+	RebootGeneration            string // Revalidate this absent layout under the session lease before creating.
+	AllowSameBootResume         bool   // Explicitly admit an open binding's absent current-boot layout.
 	// RecoveryGeneration limits reconciliation to the previous-boot Ghostty seats
 	// admitted by InspectReboot. It is revalidated under each seat lease.
 	RecoveryGeneration string
@@ -563,7 +564,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, nil
 	}
 	if preview {
-		state := InspectReboot(request.Root, request.HostIdentity, request.Backends)
+		state := InspectRebootWithOptions(request.Root, request.HostIdentity, request.Backends, RebootInspectOptions{AllowSameBoot: request.AllowSameBootResume})
 		if state.Status != "eligible" || state.Generation != request.RebootGeneration {
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "binding_changed"
 			return result, nil
@@ -716,7 +717,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "binding_changed"
 			return result, nil
 		}
-		state := InspectReboot(request.Root, request.HostIdentity, request.Backends)
+		state := InspectRebootWithOptions(request.Root, request.HostIdentity, request.Backends, RebootInspectOptions{AllowSameBoot: request.AllowSameBootResume})
 		if state.Status != "eligible" || state.Generation != request.RebootGeneration {
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, state.Reason
 			return result, nil

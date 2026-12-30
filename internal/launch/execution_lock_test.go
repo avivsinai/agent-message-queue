@@ -155,12 +155,33 @@ func TestTeamNeedsProofForEachBoundSeat(t *testing.T) {
 func TestLockChangesNothingInItsOwnBootAndNamespace(t *testing.T) {
 	f := newExecutionFixture(t)
 	held := startLockedSeat(t, f)
+	ticket, err := LoadExecutionTicket(f.root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.ExecutionProcess = &holder
+	writeSeatTicket(t, f, ticket)
+	if state := inspectLockedTeam(t, f, "", "claude"); state.Reason != "layout_absent_same_boot" {
+		t.Errorf("live seat = %+v, want layout_absent_same_boot", state)
+	}
+	options := RebootInspectOptions{AllowSameBoot: true}
+	backends := map[string]Backend{"test": absentLayoutBackend{&reconcileBackend{name: "test", inspect: InspectAbsent}}}
+	if state := InspectRebootWithOptions(f.root, "host:test", backends, options); state.Reason != "seat_live_or_unverified" {
+		t.Errorf("opt-in live seat = %+v, want seat_live_or_unverified", state)
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
 	recordSeatProcess(t, f, false)
-	for _, name := range []string{"held by a surviving child", "free"} {
-		if state := inspectLockedTeam(t, f, "", "claude"); state.Reason != "layout_absent_same_boot" {
-			t.Errorf("lock %s = %+v, want layout_absent_same_boot", name, state)
-		}
-		_ = held.Close()
+	if state := inspectLockedTeam(t, f, "", "claude"); state.Reason != "layout_absent_same_boot" {
+		t.Errorf("ended seat = %+v, want layout_absent_same_boot", state)
+	}
+	if state := InspectRebootWithOptions(f.root, "host:test", backends, options); state.Status != "eligible" || state.Reason != "same_boot_layout_absent" {
+		t.Errorf("opt-in ended seat = %+v, want same-boot recovery", state)
 	}
 }
 

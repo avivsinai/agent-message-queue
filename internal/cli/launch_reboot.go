@@ -48,13 +48,17 @@ func runLaunchResumeAll(args []string) error {
 	generation := fs.String("if-generation", "", "Require this exact prior-boot binding generation with --session")
 	dry := fs.Bool("dry-run", false, "Report eligibility without launching sessions")
 	asJSON := fs.Bool("json", false, "Emit per-session results")
-	usage := usageWithFlags(fs, "amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]", "Restore sessions after a proven host reboot and report per-seat readiness with --all.", "Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.", "With an enrolled AMQ Remote machine-agent credential, live seats get owner mailbox bindings and phone link results as amq launch does: --all emits phone_link on each seat, and --session emits phone_links on the session. Without it, phone files and output stay unchanged.")
+	sameBoot := fs.Bool("same-boot", false, "With --all, restore open bindings after crash or hand-closed terminals on the current boot")
+	usage := usageWithFlags(fs, "amq launch resume (--all [--same-boot] | --session NAME --if-generation NONCE) [--dry-run] [--json]", "Restore sessions after a proven host reboot and report per-seat readiness with --all.", "With --all --same-boot, also restore crash or hand-closed terminals only when their open binding, absent layout and terminals, and ended seats are proven. A window closed by hand looks the same as a crash, so this explicit flag is required. Sessions closed with amq launch close stay skipped. Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.", "With an enrolled AMQ Remote machine-agent credential, live seats get owner mailbox bindings and phone link results as amq launch does: --all emits phone_link on each seat, and --session emits phone_links on the session. Without it, phone files and output stay unchanged.")
 	if handled, err := parseFlags(fs, args, usage); handled || err != nil {
 		return err
 	}
 	targeted := *session != ""
 	if *all == targeted || fs.NArg() != 0 || targeted && strings.TrimSpace(*generation) == "" || !targeted && *generation != "" {
 		return UsageError("launch resume requires --all, or --session NAME with --if-generation NONCE")
+	}
+	if *sameBoot && !*all {
+		return UsageError("launch resume --same-boot requires --all")
 	}
 	if targeted {
 		if err := validateSessionName(*session); err != nil {
@@ -107,7 +111,7 @@ func runLaunchResumeAll(args []string) error {
 	backends := launchBackends()
 	for _, h := range hints {
 		row := resumeRow{Root: h.Root, Session: h.Session}
-		resumed, err := resumeRegistered(h, *dry, strings.TrimSpace(*generation), backends)
+		resumed, err := resumeRegistered(h, *dry, strings.TrimSpace(*generation), backends, *sameBoot)
 		state := resumed.state
 		if err != nil {
 			state = launch.RebootState{Status: "action_required", Reason: "resume_failed", Remedy: err.Error()}
@@ -279,7 +283,7 @@ func selectLaunchResumeRoot(hints []launch.LaunchRoot, session string) (launch.L
 	return selected, nil
 }
 
-func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, backends map[string]launch.Backend) (registeredResume, error) {
+func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, backends map[string]launch.Backend, allowSameBoot bool) (registeredResume, error) {
 	var out registeredResume
 	if h.Problem != "" {
 		return out, errors.New(h.Problem)
@@ -364,7 +368,8 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 		}
 	}
 	host, _ := launchHostname()
-	out.state = launch.InspectReboot(root, host, backends)
+	options := launch.RebootInspectOptions{AllowSameBoot: allowSameBoot}
+	out.state = launch.InspectRebootWithOptions(root, host, backends, options)
 	needsHeal := false
 	if !dry {
 		needsHeal = launch.NeedsRecoveredBootHeal(root, host)
@@ -388,7 +393,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 			return out, err
 		}
 		if healed {
-			out.state = launch.InspectReboot(root, host, backends)
+			out.state = launch.InspectRebootWithOptions(root, host, backends, options)
 		}
 	}
 	if out.state.Status != "eligible" {
@@ -423,6 +428,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 	}
 	req.Admission = admission
 	req.ResumeOnly = true
+	req.AllowSameBootResume = allowSameBoot
 	req.Launcher = launch.LauncherAuto
 	if delegated && dry {
 		req.RebootGeneration = out.state.Generation

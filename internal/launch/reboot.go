@@ -35,7 +35,16 @@ func SeatRecoveryUnavailableRemedy(session string) string {
 	return fmt.Sprintf("AMQ cannot bring back only the ended seat here; exit the other seats of the team and close their terminals, then from a terminal outside the team run amq launch close --session %s, then amq launch --session %s --resume-only to bring the whole team back", shellQuote(session), shellQuote(session))
 }
 
+// RebootInspectOptions controls explicit recovery after same-boot terminal loss.
+type RebootInspectOptions struct {
+	AllowSameBoot bool
+}
+
 func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Backend) RebootState {
+	return InspectRebootWithOptions(root, host, backends, RebootInspectOptions{})
+}
+
+func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[string]Backend, options RebootInspectOptions) RebootState {
 	refuse := func(reason string) RebootState {
 		return RebootState{Status: "action_required", Reason: reason, Remedy: "Inspect the session, then run amq launch --session " + filepath.Base(root.Base()) + " --resume-only from its project."}
 	}
@@ -139,11 +148,15 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 		state.Remedy = err.Error() + ". " + state.Remedy
 		return state
 	}
-	if !team.elsewhere {
-		return refuse("layout_absent_same_boot")
+	sameBoot := !team.elsewhere
+	if sameBoot && !options.AllowSameBoot {
+		state := refuse("layout_absent_same_boot")
+		state.Remedy = "Run amq launch resume --all --same-boot to restore crash or hand-closed terminals after proving every seat ended."
+		return state
 	}
 	if b.Backend == LauncherGhostty {
-		if handle, reason := ghosttyAbsentLayoutRefusal(root, b, holder.BootID); reason != "" {
+		// Explicit same-boot recovery includes terminals the owner closed by hand.
+		if handle, reason := ghosttyAbsentLayoutRefusal(root, b, holder.BootID); reason != "" && (!options.AllowSameBoot || reason != "current_boot_seat_closed") {
 			state := refuse(reason)
 			switch reason {
 			case "current_boot_seat_closed":
@@ -158,6 +171,9 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	}
 	refused := team.live
 	if refused == nil {
+		refused = team.local
+	}
+	if refused == nil {
 		refused = team.unproven
 	}
 	if refused != nil {
@@ -165,7 +181,11 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 		state.Remedy = refused.refusal()
 		return state
 	}
-	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration(), Remedy: rebootResumeRemedy}
+	reason := "previous_boot_layout_absent"
+	if sameBoot {
+		reason = "same_boot_layout_absent"
+	}
+	return RebootState{Status: "eligible", Reason: reason, Generation: b.EffectiveGeneration(), Remedy: rebootResumeRemedy}
 }
 
 func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, currentBoot string) (string, string) {

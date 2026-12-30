@@ -18,6 +18,14 @@ without creating a layout. On `outside_session_pin` or
 (`context mismatch`). Each session uses its normal resume policy and requires a
 trusted launch plan.
 
+After a terminal crash or hand-closed terminals without a host reboot, run
+**`amq launch resume --all --same-boot`**. This explicit mode also restores
+terminals the owner closed by hand. It never restores a session closed with
+`amq launch close`, and it never creates a session, deletes state, or asks for
+new trust. A coordinator may run it because it opens only saved teams whose
+exact plans are already trusted. Add `--dry-run` and `--json` for the same
+per-session preview rows as reboot recovery; only `eligible` rows would open.
+
 Each session confirms its launch declaration independently. Confirmation covers
 the generated fresh and resume commands for the declared seats. Editing the
 declaration requires confirmation once in each session that uses it. A change
@@ -30,9 +38,12 @@ subject and returns `untrusted_config_digest` until that session's plan is
 trusted through the normal launch flow.
 
 
-A session qualifies when its binding records a different boot UUID on this
-host and the backend confirms the layout and every bound terminal are absent.
-AMQ then reopens the layout with each seat's normal resume policy. Rex can
+A session normally qualifies when its binding records a different boot UUID
+on this host. With `--same-boot`, an open binding from the current boot also
+qualifies. In both cases the backend must confirm the layout and every bound
+terminal are absent, and every seat process must be proven ended. A live or
+unverified seat refuses. AMQ then reopens the layout with each seat's normal
+resume policy. Rex can
 restore pane IDs across server restarts, so its layouts require manual
 inspection after a reboot. A tmux window or split placed inside an existing
 session needs an operator to select its parent. A tmux layout created in its
@@ -54,7 +65,7 @@ layout, and launch again with recovery enabled. An unverified holder has the
 same reason, but a retry may clear a transient inspection failure. Otherwise
 the refusal repeats until relaunch. Mixed stale holders from different boots
 return `mixed_boot_stale_seats`; `amq launch --session NAME --resume-only` is the explicit
-remedy and also restarts the other stale seat. A holder from the current boot is
+remedy and also restarts the other stale seat. A live current-boot holder is
 never revived by `launch resume`. A second resume after recovery is a no-op.
 Dry-run returns `recovery_not_previewed` for this path and does not claim
 `would_recover` or `would_attach`. Apply revalidates the binding generation
@@ -80,8 +91,9 @@ any requested generation check complete before this write. The generation is
 rechecked under the lease, whose binding also supplies the handle set. A
 session that needs no write stays skipped without taking admission. An
 absent layout with any holder recorded on the current boot returns
-`current_boot_seat_closed`, whether that holder is live, stale, or
-unverified. A holder-less replacement ticket with a new recovery nonce gets
+`current_boot_seat_closed` without `--same-boot`, whether that holder is live,
+stale, or unverified. The explicit flag admits the hand-closed terminal only
+after the separate process checks prove every seat ended. A holder-less replacement ticket with a new recovery nonce gets
 the same refusal. A pending joined ticket with no terminal yet, anchored to
 the binding, instead returns `joined_seat_never_started` with the relaunch
 remedy. True legacy absence with no holder evidence can reopen on
@@ -105,9 +117,9 @@ that binding and are not detected. Close those old tabs by hand. A future
 read-only Ghostty inventory step could name them; resume does not claim to do
 so today.
 
-A session closed with `amq launch close` has no binding. An unresolved
-journal, missing boot ID, uncertain inventory, or absent layout on the same
-boot requires operator action. The batch continues through other sessions
+A session closed with `amq launch close` has no binding and stays skipped. An
+unresolved journal, missing boot ID, uncertain inventory, or same-boot absence
+without `--same-boot` requires operator action. The batch continues through other sessions
 and exits 6 if any session requires attention.
 
 AMQ discovers previously launched session roots through private per-user

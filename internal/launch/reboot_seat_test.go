@@ -242,6 +242,7 @@ func TestPartialRecoveryDoesNotRecreateCurrentBootClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	ticket.GhosttySeat.Holder.ProcessStart = "first seat closed on recovery boot"
+	ticket.ExecutionProcess = ticket.GhosttySeat.Holder
 	raw, err := json.Marshal(ticket)
 	if err != nil {
 		t.Fatal(err)
@@ -257,6 +258,11 @@ func TestPartialRecoveryDoesNotRecreateCurrentBootClose(t *testing.T) {
 	state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
 	if state.Status != "action_required" || state.Reason != "current_boot_seat_closed" {
 		t.Fatalf("partial current-boot close = %+v; want current_boot_seat_closed", state)
+		return
+	}
+	state = InspectRebootWithOptions(f.request.Root, f.request.HostIdentity, f.request.Backends, RebootInspectOptions{AllowSameBoot: true})
+	if state.Status != "eligible" {
+		t.Fatalf("explicit current-boot reopen = %+v; want eligible", state)
 		return
 	}
 	f.request.RecoveryGeneration = ""
