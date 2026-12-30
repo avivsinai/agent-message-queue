@@ -228,16 +228,28 @@ func TestOpenLinkChallengeBindingAndExpiry(t *testing.T) {
 }
 
 func TestOpenLinkOversizedBodiesDoNotReadKeys(t *testing.T) {
-	for _, path := range []string{"/open-link/challenge", "/open-link/answer"} {
-		t.Run(path, func(t *testing.T) {
-			f := newOpenLinkFixture(t)
-			body := bytes.Repeat([]byte(" "), answerRequestMaxBytes+1)
-			response := f.request(http.MethodPost, path, openLinkProxy, body)
-			if response.Code == http.StatusOK || f.keyReads.Load() != 0 {
-				t.Fatalf("HTTP %d key reads=%d", response.Code, f.keyReads.Load())
-			}
-		})
-	}
+	t.Run("challenge", func(t *testing.T) {
+		f := newOpenLinkFixture(t)
+		body := append([]byte(`{"id":""}`), bytes.Repeat([]byte(" "), answerRequestMaxBytes)...)
+		response := f.request(http.MethodPost, "/open-link/challenge", openLinkProxy, body)
+		if response.Code == http.StatusOK || f.keyReads.Load() != 0 {
+			t.Fatalf("HTTP %d key reads=%d", response.Code, f.keyReads.Load())
+		}
+	})
+	t.Run("answer", func(t *testing.T) {
+		f := newOpenLinkFixture(t)
+		body := f.answerBody(t, f.issue(t))
+		var fields map[string]string
+		if err := json.Unmarshal(body, &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["signature"] = strings.Repeat("A", answerRequestMaxBytes)
+		body, _ = json.Marshal(fields)
+		response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body)
+		if response.Code == http.StatusOK || f.keyReads.Load() != 0 {
+			t.Fatalf("HTTP %d key reads=%d", response.Code, f.keyReads.Load())
+		}
+	})
 }
 
 // Issue #3174: nonce verification and consumption are one atomic operation.
