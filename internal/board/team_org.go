@@ -535,7 +535,7 @@ type teamOrgFact struct{ Key, Value string }
 func buildTeamOrgChart(org *TeamOrgPage) teamOrgChart {
 	chart := teamOrgChart{Column: teamOrgColumn}
 	if org == nil {
-		chart.Summary = "No teams yet. No one waits for you."
+		chart.Summary = "No teams yet."
 		return chart
 	}
 	seen := map[string]bool{}
@@ -585,21 +585,20 @@ func buildTeamOrgChart(org *TeamOrgPage) teamOrgChart {
 		text = pluralize(len(seen), "agent") + " in " + pluralize(n, "team") + ". "
 	}
 	chart.Waiting = append(chart.Waiting, org.noTeamWaiting...)
+	// Every chip has its count, in the legend's order, so the counts add up
+	// to the agent total. The seats that wait but are not in the chart are
+	// counted apart. A count of zero is left out.
+	var more []string
 	switch len(chart.Waiting) {
 	case 0:
-		text += "No one waits for you"
 	case 1:
-		text += "1 waits for you"
+		more = append(more, "1 waits for you")
 	default:
-		text += fmt.Sprintf("%d wait for you", len(chart.Waiting))
+		more = append(more, fmt.Sprintf("%d wait for you", len(chart.Waiting)))
 	}
 	if len(org.noTeamWaiting) > 0 {
-		text += fmt.Sprintf(" (%d not in the chart)", len(org.noTeamWaiting))
+		more[0] += fmt.Sprintf(" (%d not in the chart)", len(org.noTeamWaiting))
 	}
-	// Every chip but waits has its count, in the legend's order, so the
-	// counts add up to the agent total. The seats that wait but are not in
-	// the chart are counted apart.
-	var more []string
 	for _, part := range []struct{ chip, one, many string }{
 		{"running", "running", "running"}, {"idle", "idle", "idle"}, {"look", "needs a look", "need a look"},
 		{"off", "off", "off"}, {"unknown", "no signal", "no signal"},
@@ -612,10 +611,10 @@ func buildTeamOrgChart(org *TeamOrgPage) teamOrgChart {
 			more = append(more, fmt.Sprintf("%d %s", n, part.many))
 		}
 	}
+	chart.Summary = strings.TrimSpace(text + strings.Join(more, ", "))
 	if len(more) > 0 {
-		text += ", " + strings.Join(more, ", ")
+		chart.Summary += "."
 	}
-	chart.Summary = text + "."
 	// The bar is measured in half columns: column i spans [2i, 2i+2], its
 	// centre is 2i+1, and the coordinator's stub lands on n, the middle.
 	onPath := func(from, to int) bool {

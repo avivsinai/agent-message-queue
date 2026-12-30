@@ -32,9 +32,9 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 		{Session: "base", Handle: "coordinator", State: StationQuiet},
 		{Session: "alpha", Handle: "lead", State: StationQuiet},
 		{Session: "alpha", Handle: "coder", State: StationStalled},
-		{Session: "", Handle: "base-coder", Role: "coder", State: StationWorking},
+		{Session: "", Handle: "base-coder", Role: "coder", State: StationWorking, LastActivity: now.Add(-6 * 24 * time.Hour)},
 		{Session: "", Handle: "lead", State: StationOff},
-		{Session: "solo", Handle: "helper", State: StationWorking},
+		{Session: "solo", Handle: "helper", State: StationWorking, LastActivity: now.Add(-8 * 24 * time.Hour)},
 	}}
 	m.Asks = []Ask{{Key: "q", Kind: "question", Human: true, From: Participant{Session: "alpha", Handle: "coder"}, Opened: now}}
 	m.Inbox.Items = []OwnerItem{{ID: "q", Kind: "question"}}
@@ -126,6 +126,13 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	html := withoutEmbeddedAssets(out.String())
 	if !strings.Contains(html, `data-org-open="solo/helper" aria-expanded="false" aria-controls="`+solo.PanelID+`">helper</button>`) || !strings.Contains(html, `<span class="muted">Not on a team</span>`) {
 		t.Error("Teams List lacks the non-team row that opens its side panel")
+	}
+	// An agent last seen 7 days ago or more folds into one line under the
+	// table; an agent seen 6 days ago keeps its table row.
+	fold := sourceBlock(t, html, `<details class="list-old" data-team-list-old>`, "</details>")
+	if !strings.Contains(fold, `<summary>1 agent not seen for 7 days</summary>`) || !strings.Contains(fold, `<li id="`+solo.ID+`" data-team-list-row data-team-list-groups="working">`) ||
+		!strings.Contains(fold, `>8 d ago</time>`) || !strings.Contains(html, `<tr id="`+byHandle["base-coder"].ID+`" data-team-list-row`) {
+		t.Errorf("the List does not fold only the agent not seen for 7 days: %s", fold)
 	}
 	// A non-team seat has no chart card and no team page to open. Without a
 	// doorbell state its side panel offers no wake check.

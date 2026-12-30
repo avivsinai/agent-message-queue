@@ -39,6 +39,22 @@ type TeamListRow struct {
 	Message    *Action
 	// OwnerSend marks a base-root seat the live page can message with a form.
 	OwnerSend bool
+	// Old marks an agent last seen 7 days ago or more that nothing waits on.
+	// The List folds these rows into one line.
+	Old bool
+}
+
+const teamListOldAfter = 7 * 24 * time.Hour
+
+// OldListRows are the List rows that fold into one line.
+func (page TeamViewPage) OldListRows() []TeamListRow {
+	var old []TeamListRow
+	for _, row := range page.ListRows {
+		if row.Old {
+			old = append(old, row)
+		}
+	}
+	return old
 }
 
 type TeamListFilter struct {
@@ -75,25 +91,19 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		if coordinator {
 			row.PanelID = "team-coordinator"
 		}
-		if row.Model == "" {
-			row.Model = "model not recorded"
-		}
-		row.Doing = "not recorded"
-		row.LastActivity = "not recorded"
 		if measured {
 			row.Harness = pageHarnessLabel(station.Harness)
 			row.Why = station.StateWhy
 			if len(station.Now) > 0 {
 				row.Doing = doingWords(station.Now, cards)
-			} else {
-				row.Doing = "No task"
 			}
 			if len(station.NotCounted) > 0 {
-				row.Doing += " · Not counted: " + clean(strings.Join(station.NotCounted, ", "))
+				row.Doing = strings.TrimPrefix(row.Doing+" · Not counted: "+clean(strings.Join(station.NotCounted, ", ")), " · ")
 			}
 			if !station.LastActivity.IsZero() {
 				row.LastActivity = age(m.GeneratedAt.Sub(station.LastActivity)) + " ago"
 				row.LastAt = station.LastActivity.UTC().Format(time.RFC3339)
+				row.Old = len(node.questions) == 0 && m.GeneratedAt.Sub(station.LastActivity) >= teamListOldAfter
 			}
 		}
 		state := StationState(node.State)
@@ -160,7 +170,6 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		row := &rows[len(rows)-1]
 		row.NoTeam = true
 		row.PanelID = row.ID + "-panel"
-		row.UnreadMail = "not counted"
 		if known {
 			row.UnreadMail = teamOrgSeatMail(seat)
 			row.HasUnread = seat.Counted && seat.CountError == "" && seat.UnreadCount > 0

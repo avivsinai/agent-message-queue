@@ -1,8 +1,7 @@
 /* Teams: the reference Org view. The coordinator on top, a column per team, coders under their team lead,
    consultants beside their team lead. The rules below are the reference ones; AMQ additions follow them. */
 .org-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px 24px; }
-.org-head h1 { font-size: 34px; font-weight: 400; line-height: 1.1; }
-.org-summary { margin: 6px 0 0; color: var(--body); }
+.org-summary { margin: 8px 0 0; max-width: 66ch; color: var(--body); font-size: 17px; line-height: 1.45; }
 .waits-pill { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 16px 4px 12px; border: 0; border-radius: 999px; background: var(--wait); color: #FFFFFF; font-size: 14px; font-weight: 600; }
 .waits-pill:hover { background: var(--wait-ink); }
 .pill-dot { width: 8px; height: 8px; border-radius: 50%; background: #FFFFFF; }
@@ -76,7 +75,8 @@
 /* The handle never shrinks or breaks; a long model text wraps onto its own line inside the card */
 .coder-head .node-handle { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .no-coders { margin: 0; padding: 8px 4px 0 14px; color: #5E5C56; font-size: 12px; }
-.org-empty { max-width: 46ch; margin: 28px auto 4px; color: var(--muted); text-align: center; }
+.org-empty { max-width: 66ch; margin: 24px 0 4px; color: var(--muted); }
+.org-top .org-empty { text-align: center; }
 .org-chip { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px 1px 6px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.5; }
 .org-dot, .legend-dot { width: 7px; height: 7px; border-radius: 50%; }
 .legend-dot { flex: none; width: 8px; height: 8px; }
@@ -95,7 +95,6 @@
 .legend-item { display: inline-flex; align-items: center; gap: 6px; }
 .legend-item.waits { color: var(--wait-ink); font-weight: 600; }
 .legend-path { width: 18px; border-top: 2px solid var(--wait); }
-.legend-note { flex: 1 1 260px; color: #5E5C56; text-align: right; }
 .org-hint { flex-basis: 100%; color: #5E5C56; }
 /* The List hides the chart, so it hides the legend's chart lines and the
    drag hint too. */
@@ -123,7 +122,6 @@ a.ask-link:hover { background: var(--wait-ink); color: #FFFFFF; }
 @keyframes org-ping { 0% { box-shadow: 0 0 0 0 rgba(180, 83, 47, .55); } 80%, 100% { box-shadow: 0 0 0 7px rgba(180, 83, 47, 0); } }
 @media (max-width: 860px) {
   .org-body.with-detail { grid-template-columns: minmax(0, 1fr); }
-  .legend-note { text-align: left; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .org-node .org-chip.s-waits, .lead-card .org-chip.s-waits { animation: org-ping 1.8s ease-out infinite; }
@@ -148,6 +146,18 @@ a.ask-link:hover { background: var(--wait-ink); color: #FFFFFF; }
 .org-list .chips { margin-top: 0; }
 .org-list .cell-sub { margin-top: 3px; font-size: 12px; }
 .org-list tr:has(button[aria-expanded="true"]) { background: var(--active); }
+.agent-table :is(th, td):last-child { white-space: nowrap; }
+/* The state word of an agent that waits for the owner is in the wait ink. */
+.agent-table tr[data-team-list-groups~="you"] td[data-label="State"] { color: var(--wait-ink); font-weight: 600; }
+.agent-table td[data-label]::before { font-weight: 400; }
+/* Agents not seen for 7 days fold into one line under the table. */
+.list-old { border-top: 1px solid var(--row-line); padding: 0 16px; color: var(--body); font-size: 14px; }
+.list-old ul { margin: 0; padding: 0 0 8px; list-style: none; }
+.list-old li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; padding: 8px 0; }
+.list-old li > :first-child { flex: 1 1 12ch; font-weight: 600; }
+.list-old time { color: var(--muted); font-size: 13px; }
+@media (max-width: 600px) { .agent-table td:empty { display: none; } }
+@media (pointer: coarse) { .org-list .linkish { display: inline-flex; align-items: center; min-height: 44px; } }
 /* Below the chart: seats on no team and closed teams. */
 .team-other-seat h3 { margin: 0 0 4px; font-size: 16px; }
 .team-other-seat > p { margin: 0; color: var(--body); }
