@@ -302,9 +302,21 @@ func TestOpenLinkOversizedBodiesDoNotReadKeys(t *testing.T) {
 	})
 }
 
-// Issue #3174: nonce verification and consumption are one atomic operation.
+// Review finding: start-only synchronization let a split replay lock pass intermittently.
 func TestOpenLinkConcurrentReplay(t *testing.T) {
 	f := newOpenLinkFixture(t)
+	secondRead := make(chan struct{})
+	keys := signoffKeysOf(&f.key, &f.openKey)
+	f.live.SetSignoffKeys(func(host string) ([]passkey.Registered, error) {
+		if f.keyReads.Add(1) == 2 {
+			close(secondRead)
+		}
+		select {
+		case <-secondRead:
+		case <-time.After(25 * time.Millisecond):
+		}
+		return keys(host)
+	})
 	body := f.answerBody(t, f.issue(t))
 	start := make(chan struct{})
 	responses := make(chan *httptest.ResponseRecorder, 2)
