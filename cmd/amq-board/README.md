@@ -2185,6 +2185,8 @@ latest release is never a substitute. Fresh and cached GitHub reads carry the
 same derived evidence. A proven first release is reused without new Git calls;
 unknown and negative answers are recomputed. One fresh fetch runs at most 100
 Git commands, including its single shallow-clone check, and defers the rest.
+GitHub returns the newest 100 merged pull requests, so an older delivery has
+`release_unavailable` until its release time is stored with the task.
 
 A merged row without a release time has `released_at: null` and one explicit
 `release_reason`: `non_default_branch`, `local_history_unavailable`,
