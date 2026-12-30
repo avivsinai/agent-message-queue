@@ -110,6 +110,7 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 			at.Add(time.Duration(i)*time.Second).UTC().Format(time.RFC3339Nano), i, i, i)
 	}
 	responseFilter := boardusage.HistoryResponseFilter{Windows: map[boardusage.SessionRef][]boardusage.HistoryWindow{}}
+	parentOriginal := line(5)
 	for i := 0; i < n; i++ {
 		responseFilter.Windows[boardusage.SessionRef{Harness: boardusage.Claude, ID: fmt.Sprintf("s%03d", i)}] = []boardusage.HistoryWindow{{}}
 		path := filepath.Join(source, "projects", "projA", fmt.Sprintf("s%03d.jsonl", i))
@@ -120,6 +121,7 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	responseFilter.Windows[boardusage.SessionRef{Harness: boardusage.Claude, ID: "s120"}] = []boardusage.HistoryWindow{{}}
 	store := &steadyCountingStore{HistoryViewPersistence: base, recordsSettled: true}
 	fx := edge.Effects{Clock: func() time.Time { return at }, Command: func(context.Context, edge.Command) edge.CommandReply { return edge.CommandReply{} },
 		Store: root, History: boardusage.NewHistoryDecoder()}
@@ -176,8 +178,35 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	if store.recordLoads > 12 {
 		t.Fatalf("subagent-copy pass loaded %d records; a full merge would load %d", store.recordLoads, n)
 	}
+	// Round 2 review: a delta can add a cross-session duplicate holder. Both
+	// holders enter this delta, so the sidecar must retain one global winner
+	// and the changed session's unique rows without rebuilding other sessions.
+	secondExtra := fmt.Sprintf(`{"type":"assistant","timestamp":"%s","sessionId":"s005","cwd":"/work/demo","version":"2.1.300","requestId":"r9001","message":{"id":"m9001","model":"claude-sonnet-4-6","usage":{"input_tokens":1200,"output_tokens":100}}}`+"\n",
+		at.Add(time.Minute).UTC().Format(time.RFC3339Nano))
+	f, err = os.OpenFile(parentPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(secondExtra); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	crossPath := filepath.Join(source, "projects", "projA", "s120.jsonl")
+	if err := os.WriteFile(crossPath, []byte(parentOriginal), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(6 * time.Minute)
+	store.recordLoads = 0
+	if err := (&historyPublisher{modelCostFilter: &responseFilter}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		t.Fatal(err)
+	}
+	if store.recordLoads > 12 {
+		t.Fatalf("cross-session duplicate pass loaded %d records; a full merge would load %d", store.recordLoads, n)
+	}
 	view, err := loadHistoryView(base)
-	if err != nil || view == nil || view.Merge.Stats.Rows != n+1 {
+	if err != nil || view == nil || view.Merge.Stats.Rows != n+2 {
 		t.Fatalf("view after both passes = %+v, %v", view, err)
 	}
 	priceHash, err := boardusage.HistoryPriceHash(cfg.Prices)
@@ -190,8 +219,9 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	}
 	changed := published.rows[boardusage.SessionRef{Harness: boardusage.Claude, ID: "s005"}]
 	unchanged := published.rows[boardusage.SessionRef{Harness: boardusage.Claude, ID: "s000"}]
-	if len(changed) != 2 || len(unchanged) != 1 {
-		t.Fatalf("incremental sidecar changed=%d unchanged=%d rows; want 2 and 1", len(changed), len(unchanged))
+	crossSession := published.rows[boardusage.SessionRef{Harness: boardusage.Claude, ID: "s120"}]
+	if len(changed) != 3 || len(unchanged) != 1 || len(crossSession) != 0 {
+		t.Fatalf("incremental sidecar changed=%d unchanged=%d cross-session=%d rows; want 3, 1 and 0", len(changed), len(unchanged), len(crossSession))
 	}
 
 	state := filepath.Join(home, "usage", "history-v1", "merge.state")
@@ -213,5 +243,26 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	}
 	if full.Merge.Stats.Rows != view.Merge.Stats.Rows || !reflect.DeepEqual(full.Merge.Buckets, view.Merge.Buckets) {
 		t.Fatalf("damaged state changed the figures:\n%+v\nwant\n%+v", full.Merge.Buckets, view.Merge.Buckets)
+	}
+	rebuilt, found, err := readPublishedModelCostHistory(store, responseFilter, priceHash)
+	if err != nil || !found || !reflect.DeepEqual(rebuilt.rows, published.rows) {
+		t.Fatalf("full sidecar rebuild differs from incremental splice: found %t, err %v", found, err)
+	}
+
+	// Round 2 review: durable state restored by a new publisher is bound to
+	// its response filter. A different filter must not reuse the old delta.
+	narrowFilter := boardusage.HistoryResponseFilter{Windows: map[boardusage.SessionRef][]boardusage.HistoryWindow{
+		{Harness: boardusage.Claude, ID: "s000"}: {{}},
+	}}
+	store.recordLoads = 0
+	if err := (&historyPublisher{modelCostFilter: &narrowFilter}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		t.Fatal(err)
+	}
+	if store.recordLoads < n {
+		t.Fatalf("changed filter after restore loaded %d records, want a full merge", store.recordLoads)
+	}
+	narrow, found, err := readPublishedModelCostHistory(store, narrowFilter, priceHash)
+	if err != nil || !found || len(narrow.rows) != 1 || len(narrow.rows[boardusage.SessionRef{Harness: boardusage.Claude, ID: "s000"}]) != 1 {
+		t.Fatalf("changed-filter publication = %+v, found %t, err %v", narrow.rows, found, err)
 	}
 }
