@@ -116,9 +116,8 @@ type mirrorState struct {
 }
 
 type mirrorBackoff struct {
-	until   time.Time
-	step    time.Duration
-	refused time.Time // the first refusal of an ask record's closing edit
+	until time.Time
+	step  time.Duration
 }
 
 // mirrorSeen is the inputs of a binding's tick that read its transcript to
