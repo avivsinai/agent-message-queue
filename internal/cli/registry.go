@@ -97,10 +97,11 @@ func init() {
 		},
 		{
 			Name:    "owner",
-			Summary: "List and answer what waits on the owner",
+			Summary: "List, watch and answer what waits on the owner",
 			Handler: runOwner,
 			Children: []CommandInfo{
 				{Name: "list", Summary: "List open requests owed by the owner in every session"},
+				{Name: "watch", Summary: "Print the owner's open requests, then a line for each change"},
 				{Name: "answer", Summary: "Answer a question or review request by option number, label or text"},
 			},
 		},

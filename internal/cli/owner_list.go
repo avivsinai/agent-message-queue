@@ -57,6 +57,7 @@ type ownerRequestRow struct {
 	Recommended string                  `json:"recommended,omitempty"`
 	NotValid    string                  `json:"not_valid,omitempty"`
 	Older       bool                    `json:"older"`
+	paths       []string                // the files that hold a copy
 }
 
 func runOwner(args []string) error {
@@ -65,6 +66,8 @@ func runOwner(args []string) error {
 		return printGroupUsage(findCommand("owner"))
 	case args[0] == "list":
 		return runOwnerList(args[1:])
+	case args[0] == "watch":
+		return runOwnerWatch(args[1:])
 	case args[0] == "answer":
 		return runOwnerAnswer(args[1:])
 	}
@@ -74,7 +77,7 @@ func runOwner(args []string) error {
 func runOwnerList(args []string) error {
 	fs := flag.NewFlagSet("owner list", flag.ContinueOnError)
 	common := addCommonFlags(fs)
-	maxAgeFlag := fs.String("max-age", fmt.Sprintf("%dd", thread.DefaultObligationMaxAge/(24*time.Hour)), "Mark requests older than this as older (e.g. 14d, 36h; 0 = none)")
+	maxAgeFlag := ownerMaxAgeFlag(fs)
 	usage := usageWithFlags(fs, "amq owner list [--max-age <dur>] [options]",
 		"List the open requests that wait on the owner (handle user) in the base root and every session.",
 		"A reply or settlement in any session closes a request. An older request stays listed.",
@@ -90,9 +93,30 @@ func runOwnerList(args []string) error {
 	if err != nil {
 		return err
 	}
-	roots, err := projectScanRoots(base)
+	result, err := ownerRequests(base, maxAge)
 	if err != nil {
 		return err
+	}
+	if common.JSON {
+		return writeJSON(os.Stdout, result)
+	}
+	return writeStdout("%s", ownerRequestsText(result))
+}
+
+// ownerMaxAgeFlag adds the --max-age flag of amq owner list and watch.
+func ownerMaxAgeFlag(fs *flag.FlagSet) *string {
+	return fs.String("max-age", fmt.Sprintf("%dd", thread.DefaultObligationMaxAge/(24*time.Hour)), "Mark requests older than this as older (e.g. 14d, 36h; 0 = none)")
+}
+
+// countsBlocking reports whether the row counts as blocking. As on the board,
+// an older request is counted as older only.
+func (row ownerRequestRow) countsBlocking() bool { return row.Blocking && !row.Older }
+
+// ownerRequests reads the base root and every session under base once.
+func ownerRequests(base string, maxAge time.Duration) (ownerRequestsResult, error) {
+	roots, err := projectScanRoots(base)
+	if err != nil {
+		return ownerRequestsResult{}, err
 	}
 	var cutoff time.Time
 	if maxAge > 0 {
@@ -106,18 +130,14 @@ func runOwnerList(args []string) error {
 		MaxAgeSeconds: int64(maxAge / time.Second), Skipped: skipped, UnresolvedLineage: found.Unresolved, Ambiguous: found.Ambiguous,
 	}}
 	for _, row := range result.Requests {
-		// As on the board, an older request is counted as older only.
-		if row.Blocking && !row.Older {
+		if row.countsBlocking() {
 			result.Blocking++
 		}
 		if row.Older {
 			result.Older++
 		}
 	}
-	if common.JSON {
-		return writeJSON(os.Stdout, result)
-	}
-	return writeStdout("%s", ownerRequestsText(result))
+	return result, nil
 }
 
 // unreadSessionFolders lists each folder under base, other than the base's
@@ -180,6 +200,9 @@ func ownerRequestRows(owed []*thread.Obligation, roots []thread.ScanRoot) []owne
 			}
 		} else if why != "" {
 			row.NotValid = format.DecisionNotValidSentence(format.DecisionKey, why)
+		}
+		for _, occurrence := range opener.Occurrences {
+			row.paths = append(row.paths, occurrence.Path)
 		}
 		rows = append(rows, row)
 	}

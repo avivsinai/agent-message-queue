@@ -5,7 +5,7 @@
 // seconds. ErrOverflow reports a full change queue, or a kernel queue overflow
 // on Linux. Other platforms return errors.ErrUnsupported.
 //
-// The board watches queue directories that can hold many files. On macOS this
+// The board and amq owner watch watch queue directories that can hold many files. On macOS this
 // package holds one descriptor per directory plus three; fsnotify also opens
 // one per child entry. Linux holds three descriptors in total. One
 // implementation serves both platforms. amq-bridge uses fsnotify because it

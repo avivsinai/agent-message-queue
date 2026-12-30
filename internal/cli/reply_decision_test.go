@@ -51,7 +51,7 @@ func TestReplyRefusesSecondDecisionAnswer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root, id, answer := decisionQuestionForTest(t)
 			if tc.phone {
-				phoneAnswerForTest(t, root, id)
+				phoneAnswerForTest(t, root, "alpha", id)
 			} else if _, err := answer(); err != nil {
 				t.Fatalf("first answer: %v", err)
 			}
@@ -90,7 +90,7 @@ func TestReplyRefusesSecondDecisionAnswer(t *testing.T) {
 
 // phoneAnswerForTest publishes the answer as the phone does: into the
 // requester's inbox only.
-func phoneAnswerForTest(t *testing.T, root, question string) {
+func phoneAnswerForTest(t *testing.T, root, requester, question string) {
 	t.Helper()
 	identity, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
@@ -106,8 +106,8 @@ func phoneAnswerForTest(t *testing.T, root, question string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := mailprompt.Publish(deliveryRoot, id, now, mailprompt.Prompt{To: "alpha", From: thread.HumanHandle,
-		Thread: "p2p/alpha__user", Kind: format.KindAnswer, Refs: []string{question}, Body: "yes"}); err != nil {
+	if err := mailprompt.Publish(deliveryRoot, id, now, mailprompt.Prompt{To: requester, From: thread.HumanHandle,
+		Thread: "p2p/" + requester + "__" + thread.HumanHandle, Kind: format.KindAnswer, Refs: []string{question}, Body: "yes"}); err != nil {
 		t.Fatal(err)
 	}
 }
