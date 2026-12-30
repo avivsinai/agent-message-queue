@@ -29,15 +29,16 @@ const (
 // of endsTLS are fixed for the life of a running door; the rest applies without
 // a restart.
 type config struct {
-	Origin            string         `json:"origin"`
-	Listen            string         `json:"listen"`
-	TLSCert           string         `json:"tls_cert"`
-	TLSKey            string         `json:"tls_key"`
-	Root              string         `json:"root"`
-	AMQ               string         `json:"amq"`
-	Path              string         `json:"path"`
-	RequestsPerMinute int            `json:"requests_per_minute"`
-	OAuthClients      []staticClient `json:"oauth_clients,omitempty"`
+	Origin                     string         `json:"origin"`
+	Listen                     string         `json:"listen"`
+	TLSCert                    string         `json:"tls_cert"`
+	TLSKey                     string         `json:"tls_key"`
+	Root                       string         `json:"root"`
+	AMQ                        string         `json:"amq"`
+	Path                       string         `json:"path"`
+	RequestsPerMinute          int            `json:"requests_per_minute"`
+	OAuthClients               []staticClient `json:"oauth_clients,omitempty"`
+	DisableDynamicRegistration bool           `json:"disable_dynamic_registration,omitempty"`
 }
 
 // staticClient is an operator-configured OAuth 2.1 client for directories that
