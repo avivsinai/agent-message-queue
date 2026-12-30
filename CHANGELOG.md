@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.324.0](https://github.com/avivsinai/agent-message-queue/compare/v0.323.0...v0.324.0) (2026-12-30)
+
+
+### Features
+
+* **board:** report first containing release ([#3189](https://github.com/avivsinai/agent-message-queue/issues/3189)) ([129c86a](https://github.com/avivsinai/agent-message-queue/commit/129c86a2c64594e21cccc92453512988ad0882e0))
+* **board:** show a green Live light and one menu frame on every page ([#3187](https://github.com/avivsinai/agent-message-queue/issues/3187)) ([38085bb](https://github.com/avivsinai/agent-message-queue/commit/38085bbb25207a53c7a279edee733223b93a2cc4))
+
+
+### Bug Fixes
+
+* **board:** accept wrapped non-ancestor exits ([#3190](https://github.com/avivsinai/agent-message-queue/issues/3190)) ([82d5cc8](https://github.com/avivsinai/agent-message-queue/commit/82d5cc8be5d5ab260f57fbc1e20ca70d9a9889b7))
+
 ## [0.323.0](https://github.com/avivsinai/agent-message-queue/compare/v0.322.0...v0.323.0) (2026-12-30)
 
 
