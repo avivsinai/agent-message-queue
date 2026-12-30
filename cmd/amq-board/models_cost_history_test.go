@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -369,8 +370,13 @@ func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
 	var evidence [][]byte
 	var messages []board.Message
 	add := func(id, kind string, at time.Time, context map[string]any) {
+		to := []string{"fixture-coop-lead"}
+		if kind == "handoff" {
+			// Model attribution distinguishes a builder handoff from a self-recorder event.
+			to = []string{"fixture-reviewer"}
+		}
 		raw, err := json.Marshal(thread.Entry{ID: id, Thread: "fixture", From: "fixture-coop-lead",
-			To: []string{"fixture-coop-lead"}, Kind: kind, Created: at.Format(time.RFC3339Nano), Context: context})
+			To: to, Kind: kind, Created: at.Format(time.RFC3339Nano), Context: context})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -468,6 +474,222 @@ func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
 			cost = degraded.Models.Models[0].CostPerAccepted
 			if cost.Status != "unavailable" || cost.Reason != "usage_history_incomplete" {
 				t.Fatalf("failed cost read lost its coverage reason: %#v", cost)
+			}
+		})
+	}
+}
+
+type modelCostHistoryCountingStore struct {
+	edge.HistoryViewPersistence
+	concrete *usagecache.HistoryStore
+	dir      string
+	loads    int
+}
+
+func (s *modelCostHistoryCountingStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
+	s.loads++
+	return s.HistoryViewPersistence.LoadRecord(path)
+}
+
+func (s *modelCostHistoryCountingStore) LoadRecordVersion(path string) (edge.HistoryRecord, bool, edge.HistoryRecordVersion, error) {
+	s.loads++
+	return s.concrete.LoadRecordVersion(path)
+}
+
+func (s *modelCostHistoryCountingStore) LoadModelCostHistory() ([]byte, bool) {
+	data, err := os.ReadFile(filepath.Join(s.dir, "history-v1", "model-cost.json"))
+	return data, err == nil
+}
+
+func (s *modelCostHistoryCountingStore) SaveModelCostHistory(data []byte) error {
+	return os.WriteFile(filepath.Join(s.dir, "history-v1", "model-cost.json"), data, 0o600)
+}
+
+func (s *modelCostHistoryCountingStore) LoadIndexMeta() (edge.HistoryIndex, error) {
+	return s.concrete.LoadIndexMeta()
+}
+
+// Regression for agent-message-queue-hip3i: a current published answer keeps
+// the exact merge content and opens no compact response records.
+// One unbounded claude/modelCostNativeFixture window. A literal keeps the
+// regression runnable against the pre-sidecar implementation.
+const modelCostFixtureFilterHash = "f77c1a5e59351ab65788c756b998becdd9d618472b52e6e1ed8bc4ad830bd257"
+
+func writeModelCostFixtureSidecar(t *testing.T, dir string, rows map[boardusage.SessionRef][]edge.HistoryLine) {
+	t.Helper()
+	type line struct {
+		At             time.Time          `json:"at"`
+		Model          string             `json:"model"`
+		Counts         edge.HistoryCounts `json:"counts"`
+		UnknownVersion bool               `json:"unknown_version,omitempty"`
+	}
+	type sessionLines struct {
+		Ref   int    `json:"ref"`
+		Lines []line `json:"lines"`
+	}
+	document := struct {
+		Schema     int            `json:"schema"`
+		Revision   uint64         `json:"revision"`
+		FilterHash string         `json:"filter_hash"`
+		PriceHash  string         `json:"price_hash"`
+		Partial    bool           `json:"partial"`
+		Rows       []sessionLines `json:"rows"`
+	}{Schema: 1, Revision: 1, FilterHash: modelCostFixtureFilterHash, Rows: []sessionLines{}}
+	var err error
+	document.PriceHash, err = boardusage.HistoryPriceHash(boardusage.Prices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lines := range rows {
+		row := sessionLines{Lines: make([]line, 0, len(lines))}
+		for _, source := range lines {
+			row.Lines = append(row.Lines, line{At: source.At, Model: source.Model, Counts: source.Counts, UnknownVersion: source.UnknownVersion})
+		}
+		document.Rows = append(document.Rows, row)
+	}
+	data, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "history-v1", "model-cost.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Regression for agent-message-queue-hip3i: the models read must use the
+// background answer instead of reopening every compact record.
+func TestAttachModelCostHistoryReadsPublishedAnswer(t *testing.T) {
+	store, dir, _ := modelCostHistoryFixture(t)
+	want, err := readModelCostHistoryForTest(store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeModelCostFixtureSidecar(t, dir, want.rows)
+	counting := &modelCostHistoryCountingStore{HistoryViewPersistence: store, concrete: store.(*usagecache.HistoryStore), dir: dir}
+	ref := boardusage.SessionRef{Harness: boardusage.Claude, ID: modelCostNativeFixture}
+	filter := boardusage.HistoryResponseFilter{Windows: map[boardusage.SessionRef][]boardusage.HistoryWindow{ref: {{}}}}
+	if _, _, err := attachFilteredCostHistory(board.Snapshot{}, counting, boardusage.Prices{}, boardusage.NewHistoryMerger(counting), filter, nil); err != nil {
+		t.Fatal(err)
+	}
+	if counting.loads != 0 {
+		t.Fatalf("published read opened %d compact records", counting.loads)
+	}
+}
+
+func TestPublishedModelCostHistoryValidationAndFallback(t *testing.T) {
+	store, dir, _ := modelCostHistoryFixture(t)
+	want, err := readModelCostHistoryForTest(store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, locked, err := store.TryLock()
+	if err != nil || !locked {
+		t.Fatalf("lock history: locked=%v err=%v", locked, err)
+	}
+	ref := boardusage.SessionRef{Harness: boardusage.Claude, ID: modelCostNativeFixture}
+	filter := boardusage.HistoryResponseFilter{Windows: map[boardusage.SessionRef][]boardusage.HistoryWindow{ref: {{}}}}
+	background, mergeErr := boardusage.NewHistoryMerger(store).MergeListPricesWithResponsesLocked(boardusage.Prices{}, filter)
+	release()
+	if mergeErr != nil {
+		t.Fatal(mergeErr)
+	}
+	priceHash, err := boardusage.HistoryPriceHash(boardusage.Prices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishedHistory := modelCostHistoryFromMerge(background)
+	if !reflect.DeepEqual(publishedHistory.rows, want.rows) {
+		t.Fatalf("background response costs differ from the exact read:\ngot  %#v\nwant %#v", publishedHistory.rows, want.rows)
+	}
+	if err := publishModelCostHistory(store, publishedHistory, filter, priceHash); err != nil {
+		t.Fatal(err)
+	}
+	counting := &modelCostHistoryCountingStore{HistoryViewPersistence: store, concrete: store.(*usagecache.HistoryStore), dir: dir}
+	got, published, err := readPublishedModelCostHistory(counting, filter, priceHash)
+	if err != nil || !published {
+		t.Fatalf("published read: published=%v err=%v", published, err)
+	}
+	if !reflect.DeepEqual(got.rows, want.rows) || got.partial != want.partial || got.revision != want.revision {
+		t.Fatalf("published history differs:\ngot  %#v\nwant %#v", got, want)
+	}
+	if counting.loads != 0 {
+		t.Fatalf("published read opened %d compact records", counting.loads)
+	}
+
+	path := filepath.Join(dir, "history-v1", "model-cost.json")
+	valid, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(valid, []byte(modelCostNativeFixture)) {
+		t.Fatal("published sidecar persists a native session ID")
+	}
+	otherFilter := boardusage.HistoryResponseFilter{Windows: map[boardusage.SessionRef][]boardusage.HistoryWindow{
+		{Harness: boardusage.Claude, ID: "another-session"}: {{}},
+	}}
+	rewrite := func(t *testing.T, mutate func(*modelCostHistoryDocument)) {
+		t.Helper()
+		var document modelCostHistoryDocument
+		if err := json.Unmarshal(valid, &document); err != nil {
+			t.Fatal(err)
+		}
+		mutate(&document)
+		data, err := json.Marshal(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, test := range []struct {
+		name      string
+		filter    boardusage.HistoryResponseFilter
+		priceHash string
+		prepare   func(t *testing.T)
+	}{
+		{name: "missing", filter: filter, priceHash: priceHash, prepare: func(t *testing.T) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "corrupt", filter: filter, priceHash: priceHash, prepare: func(t *testing.T) {
+			if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "invalid schema", filter: filter, priceHash: priceHash, prepare: func(t *testing.T) {
+			rewrite(t, func(document *modelCostHistoryDocument) { document.Schema++ })
+		}},
+		{name: "stale revision", filter: filter, priceHash: priceHash, prepare: func(t *testing.T) {
+			rewrite(t, func(document *modelCostHistoryDocument) { document.Revision++ })
+		}},
+		{name: "null rows", filter: filter, priceHash: priceHash, prepare: func(t *testing.T) {
+			rewrite(t, func(document *modelCostHistoryDocument) { document.Rows = nil })
+		}},
+		{name: "filter mismatch", filter: otherFilter, priceHash: priceHash, prepare: func(t *testing.T) {
+			if err := os.WriteFile(path, valid, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "price mismatch", filter: filter, priceHash: "another-price", prepare: func(t *testing.T) {
+			if err := os.WriteFile(path, valid, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			test.prepare(t)
+			counting.loads = 0
+			if _, published, err := readPublishedModelCostHistory(counting, test.filter, test.priceHash); err != nil || published {
+				t.Fatalf("invalid publication used: published=%v err=%v", published, err)
+			}
+			if counting.loads != 0 {
+				t.Fatalf("publication validation opened %d compact records", counting.loads)
+			}
+			fallback, err := readModelCostHistoryForTest(counting, nil)
+			if err != nil || !reflect.DeepEqual(fallback.rows, want.rows) || counting.loads == 0 {
+				t.Fatalf("exact fallback: history=%#v loads=%d err=%v", fallback, counting.loads, err)
 			}
 		})
 	}

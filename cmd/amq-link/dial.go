@@ -107,6 +107,9 @@ func (c *companion) connect(ctx context.Context, id peer.ID) (transport.CapableC
 	rules := c.rules.Load()
 	var direct []attempt
 	for _, addr := range rules.direct[id] {
+		if rules.relayOnly[id] {
+			break
+		}
 		direct = append(direct, func(ctx context.Context) (transport.CapableConn, peer.ID, error) {
 			return c.dialDirect(ctx, addr, id)
 		})
@@ -148,7 +151,7 @@ func tcpAddr(ip netip.Addr, port string) (ma.Multiaddr, error) {
 }
 
 func (c *companion) dialRelay(ctx context.Context, id peer.ID) (transport.CapableConn, peer.ID, error) {
-	route, err := c.link.ready(ctx)
+	route, err := c.link.ready(ctx, id)
 	if err != nil {
 		return nil, "", err
 	}

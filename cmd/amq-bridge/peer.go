@@ -169,6 +169,7 @@ func (p peerPin) store() error {
 	host := p.peer.Host().String()
 	trustPath := bridge.TrustedPath(p.root, host)
 	oldTrust, oldErr := os.ReadFile(trustPath)
+	_, peerErr := xferv3.LoadPeer(p.root, p.peer.Host())
 	write := bridge.WriteTrusted
 	if p.replace {
 		write = bridge.ReplaceTrusted
@@ -181,6 +182,10 @@ func (p peerPin) store() error {
 			_ = os.WriteFile(trustPath, oldTrust, 0o600)
 		} else if errors.Is(oldErr, os.ErrNotExist) {
 			_ = bridge.DeleteTrusted(p.root, host)
+		}
+		// The record can be in place although its write reported a failure.
+		if errors.Is(peerErr, xferv3.ErrNoPeer) {
+			_ = xferv3.RemovePeer(p.root, p.peer.Host())
 		}
 		return err
 	}
