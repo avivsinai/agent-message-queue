@@ -46,3 +46,16 @@ func TestMissedCountsOnlyTheRequestOfAnUndatedEarlierMessage(t *testing.T) {
 		t.Fatalf("unresolved = %+v, want the other request not missed", found.Unresolved)
 	}
 }
+
+func TestMissedMatchesOnlyTheSameRoot(t *testing.T) {
+	base := t.TempDir()
+	skipped := func(path string) []thread.Skipped { return []thread.Skipped{{Path: path, Error: "permission denied"}} }
+	// A root kept by an earlier read can be spelled another way.
+	if !Missed(skipped(base+string(filepath.Separator)), nil, "id", base) {
+		t.Fatal("a skipped root spelled with a trailing separator is not taken as the same root")
+	}
+	// Every session lives inside the base root, so a session is not the base.
+	if Missed(skipped(filepath.Join(base, "s1")), nil, "id", base) {
+		t.Fatal("a skipped session inside the root is taken as the root")
+	}
+}
