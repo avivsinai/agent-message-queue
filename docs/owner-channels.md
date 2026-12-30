@@ -23,8 +23,9 @@ starts a channel and never calls it.
 ## A link to the board
 
 When the board has a private HTTPS proxy origin, a channel may add a tokenless
-link. For one request, use `/open/<request id>` with the `id` from the watch
-line; after passkey sign-in it opens that request's card. For several requests,
+link. For one request, use `/open/<request id>` with the `id` that
+`amq owner list` and `amq owner watch` print; after passkey sign-in it opens
+that request's card. For several requests,
 `/open/` opens the Inbox. For example, with a made-up address:
 
 `AMQ: 1 waits on you. https://board.example.invalid/open/2000-01-01T00-00-00.000Z_pid1_example`
