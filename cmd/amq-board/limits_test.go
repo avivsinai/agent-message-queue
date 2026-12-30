@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -45,6 +46,26 @@ func TestLimitsRequestUsesConfiguredHarnessHomes(t *testing.T) {
 	}
 }
 
+func TestTranscriptRequestModelCostFilterJSONRoundTrip(t *testing.T) {
+	since := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	ref := boardusage.SessionRef{Harness: boardusage.Claude, ID: "native-private"}
+	want := &boardusage.HistoryResponseFilter{Windows: map[boardusage.SessionRef][]boardusage.HistoryWindow{
+		ref: {{Since: since}, {Until: since.Add(time.Hour)}},
+	}}
+	data, err := json.Marshal(transcriptRequest{ModelCostFilter: newTranscriptModelCostFilter(want)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request transcriptRequest
+	if err := json.Unmarshal(data, &request); err != nil {
+		t.Fatal(err)
+	}
+	got := request.ModelCostFilter.usageFilter()
+	if got == nil || boardusage.HistoryResponseFilterHash(*got) != boardusage.HistoryResponseFilterHash(*want) {
+		t.Fatalf("filter round trip = %#v, want %#v", got, want)
+	}
+}
+
 func TestHistoryPassDoesNotRunFactsCommands(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -71,7 +92,7 @@ func TestHistoryPassDoesNotRunFactsCommands(t *testing.T) {
 	}
 	t.Setenv("PATH", bin)
 	t.Setenv("HOME", home)
-	if err := publishHistory(context.Background(), boardusage.Config{Homes: map[string][]string{"claude": {transcriptHome}}}, time.Now()); err != nil {
+	if err := publishHistory(context.Background(), boardusage.Config{Homes: map[string][]string{"claude": {transcriptHome}}}, time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if calls, err := os.ReadFile(marker); !os.IsNotExist(err) {

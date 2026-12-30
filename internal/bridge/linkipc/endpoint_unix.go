@@ -236,6 +236,7 @@ type Listener struct {
 	path     string
 	info     os.FileInfo
 	owner    *os.File
+	guard    *os.File
 	closing  sync.Once
 	err      error
 }
@@ -248,7 +249,24 @@ func listen(name string) (_ *Listener, err error) {
 	if err != nil {
 		return nil, err
 	}
-	owner, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	suffix := ".lock"
+	var guard *os.File
+	if name == companionSocket {
+		guard, err = tryCompanionGuard(path)
+		if err != nil {
+			return nil, err
+		}
+		if guard == nil {
+			return nil, fmt.Errorf("%s already has a listener: %w", path, syscall.EADDRINUSE)
+		}
+		defer func() {
+			if err != nil {
+				_ = guard.Close()
+			}
+		}()
+		suffix = companionOwner
+	}
+	owner, err := os.OpenFile(path+suffix, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open link socket lock: %w", err)
 	}
@@ -302,7 +320,7 @@ func listen(name string) (_ *Listener, err error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Listener{listener: listener, path: path, info: info, owner: owner}, nil
+	return &Listener{listener: listener, path: path, info: info, owner: owner, guard: guard}, nil
 }
 
 // Accept returns the next caller that runs as the same user. It closes any
@@ -329,6 +347,9 @@ func (l *Listener) Close() error {
 			l.err = errors.Join(l.err, os.Remove(l.path))
 		}
 		l.err = errors.Join(l.err, l.owner.Close())
+		if l.guard != nil {
+			l.err = errors.Join(l.err, l.guard.Close())
+		}
 	})
 	return l.err
 }

@@ -55,14 +55,15 @@ type historyRetained struct {
 }
 
 type historyIncrementalResult struct {
-	revision      uint64
-	priceHash     string
-	selectedFiles map[string]edge.HistoryFile
-	sessions      map[SessionRef]struct{}
-	retained      *historyRetained
-	selectedState map[string]historyRetainedFile
-	newHashes     []uint64
-	oldRows       int
+	revision           uint64
+	priceHash          string
+	responseFilterHash string
+	selectedFiles      map[string]edge.HistoryFile
+	sessions           map[SessionRef]struct{}
+	retained           *historyRetained
+	selectedState      map[string]historyRetainedFile
+	newHashes          []uint64
+	oldRows            int
 }
 
 // historyRetainedBloomBits sizes the retained filter for the rows of a full
@@ -181,7 +182,9 @@ func sortHistoryBuckets(buckets []HistoryBucket) {
 // that shares a repeated row with them. previousRevision is the verified view
 // revision of the last Commit. It arms only when the selection provably yields
 // the same view as a full merge: no row of the selection is in a record left
-// out, and no row left the store. It reports whether it armed.
+// out, and no row left the store. A response-retaining merge returns the
+// replaced sessions' response rows for the publisher to splice into its
+// verified previous response document. It reports whether it armed.
 //
 // A declined preparation hands the index it read to the next merge, which
 // reuses it while the revision is unchanged. ReleaseBuckets drops it.
@@ -191,7 +194,7 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 	}
 	m.pendingIncremental, m.preparedIndex = nil, nil
 	state := m.incremental
-	if !m.committed || state == nil || m.responseFilterHash != "" || previousRevision != state.revision {
+	if !m.committed || state == nil || previousRevision != state.revision {
 		return false, nil
 	}
 	index, err := m.store.LoadIndex()
@@ -351,7 +354,7 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 			return false, nil
 		}
 	}
-	result := &historyIncrementalResult{revision: index.Revision, priceHash: priceHash, sessions: sessions,
+	result := &historyIncrementalResult{revision: index.Revision, priceHash: priceHash, responseFilterHash: m.responseFilterHash, sessions: sessions,
 		retained: state, selectedFiles: make(map[string]edge.HistoryFile, len(selected)),
 		selectedState: make(map[string]historyRetainedFile, len(selected))}
 	for path := range selected {

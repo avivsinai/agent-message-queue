@@ -20,6 +20,7 @@ var version = "dev"
 
 const usage = `usage:
   amq-link up                              run the companion of this user
+  amq-link pair                            exchange a pairing request with the local bridge
   amq-link relay --config FILE             run a private relay on a server
   amq-link identity [--new] [--file FILE]  show or create a transport identity
   amq-link --version

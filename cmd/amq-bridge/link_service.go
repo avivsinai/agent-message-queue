@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/link"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
+	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/inventory"
 )
 
@@ -147,9 +149,25 @@ func (s *linkServices) receive(service linkipc.Service, pending *linkipc.Pending
 		return err
 	}
 	local := inventory.Local{Base: s.p.Base, Binding: binding}
-	if err := local.Answer(x.Session, x.State.LocalKey, time.Now); err != nil {
+	err = xferv3.AnswerWho(x.Session, x.State.LocalKey, binding, func() (xferv3.WhoCard, error) {
+		card, err := local.Card(time.Now())
+		if err == nil && x.Binding.Invitation.Relay != "" {
+			restrictCard(&card, binding.Scope.Session(), x.State.Snap.AllowIn)
+		}
+		return card, err
+	})
+	if err != nil {
 		x.Reset()
 		return err
 	}
 	return x.Finish()
+}
+
+// An invitation may expose only the seats that can receive mail on this
+// binding. In particular a project lookup must not enumerate child sessions.
+func restrictCard(card *xferv3.WhoCard, session string, seats []xferv3.Handle) {
+	card.Agents = slices.DeleteFunc(card.Agents, func(a xferv3.WhoAgent) bool {
+		h, err := xferv3.ParseHandle(a.Handle)
+		return err != nil || a.Session != session || !slices.Contains(seats, h)
+	})
 }
