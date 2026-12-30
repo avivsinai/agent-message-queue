@@ -319,7 +319,7 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 	}
 	// The figure is dollars, never a state word or a mark for a missing
 	// total; the sentence beside it says what the dollars are. A history that
-	// is still being read prints neither.
+	// is still being read says so, with no stand-in for the total.
 	switch {
 	case !history.Enabled:
 		page.TotalText = "Usage history is off in the board settings."
@@ -341,6 +341,7 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 		page.Prices = pricesSentence(history.PricesAsOf, m.GeneratedAt)
 		page.Components = fmt.Sprintf("%s input · %s output · %s cache reads · %s cache writes · %s fresh tokens.", machineTokens(history.TokenTotal.Input), machineTokens(history.TokenTotal.Output), machineTokens(history.TokenTotal.CacheRead), machineTokens(history.TokenTotal.CacheWrite), machineTokens(history.TokenTotal.Fresh))
 	case history.State == "reading" || history.State == "pending":
+		page.TotalText = "Reading the usage history. The machine total shows when the first read ends."
 	case history.State == "failed" || history.State == "stale":
 		page.TotalText = "No usage history is saved yet."
 	default:

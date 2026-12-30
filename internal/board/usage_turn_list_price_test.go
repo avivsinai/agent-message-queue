@@ -70,7 +70,7 @@ func TestRecordedCostFacesKeepNativeTurnsAndUsePublicCoverage(t *testing.T) {
 				view.FleetByKind = []FleetKind{{Kind: tc.kind, Usage: rows}}
 			}
 			page := buildCostPage(view, now)
-			face := fmt.Sprint(page.Headline, page.Kinds, page.Notes)
+			face := fmt.Sprint(page.Headline, page.Kinds, page.Notes, page.About)
 			if !strings.Contains(face, "$200.00") || !strings.Contains(face, "1.0M tokens") {
 				t.Errorf("public fleet coverage lost table-unpriced tokens: %q; %v", page.Headline, page.Notes)
 			}

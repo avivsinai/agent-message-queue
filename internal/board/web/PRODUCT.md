@@ -122,7 +122,8 @@ structured identity controls how source records are grouped.
 - Usage leads with what is left in each plan and its reset time, then cost.
   When the snapshot identifies billing kinds, the fleet figures show
   subscription estimates, metered charges, internal tokens and unknown usage
-  separately. The agent, model and alert-turn tables follow.
+  separately. The agent, model and alert-turn tables follow; context and cache
+  readings by agent and the notes on how the figures are counted are folded.
 - Usage → Models compares delivered-task quality, cost, coverage, and finding examples
   by model, team, task size, and window. Null measurements stay unavailable.
 - Work categories distinguish needs-you items, declared in-progress work, blocked work, and backlog. A source

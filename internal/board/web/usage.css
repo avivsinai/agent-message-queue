@@ -7,6 +7,8 @@
 .usage-head .chips { margin: 0; }
 /* The machine total is a lead sentence: the dollars in ink, the words after it. */
 .usage-total-line { margin: 0; color: var(--body); font-size: 17px; line-height: 1.45; }
+/* A sentence with no figure, such as a history that is still being read, is body text. */
+.usage-total-line:not(:has(.usage-big)) { font-size: 15px; }
 .usage-big { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .usage-tokens { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
 /* One account: its name, then one line for each reading with the meter of
@@ -18,10 +20,15 @@
 .usage-limit > .usage-limit-text { grid-column: 1; color: var(--body); overflow-wrap: anywhere; }
 .usage-limit-text.alert { color: var(--wait-ink); font-weight: 600; }
 .usage-limit > .usage-meter { grid-column: 2; }
+/* An account with no reading of what is left: its name, then the reason, on one line. */
+.usage-limit.is-plain { grid-template-columns: minmax(0, 16rem) minmax(0, 1fr); align-items: baseline; }
+.usage-limit.is-plain > .usage-limit-who { grid-column: 1; }
+.usage-limit.is-plain > .usage-limit-text { grid-column: 2; }
 .usage-meter { display: block; width: 100%; height: 4px; overflow: hidden; border-radius: 2px; background: var(--line); }
 .usage-meter rect { fill: var(--ink); }
 @media (max-width: 600px) {
-  .usage-limit { grid-template-columns: minmax(0, 1fr); }
+  .usage-limit, .usage-limit.is-plain { grid-template-columns: minmax(0, 1fr); }
+  .usage-limit.is-plain > .usage-limit-text { grid-column: 1; }
   .usage-limit > .usage-meter { grid-column: 1; margin-bottom: 4px; }
 }
 .usage-meter.alert rect { fill: var(--wait); }
@@ -64,6 +71,8 @@
 details.usage-disclosure > summary::before { margin: 0 2px; }
 .usage-details { margin-top: 8px; }
 .usage-details > summary { color: var(--muted); font-weight: 600; }
+/* A folded table under the table of its group has no second rule above it. */
+.usage-groups .usage-details { margin-top: 4px; border-top: 0; }
 .usage-history-note[data-state="partial"], .usage-warning { color: var(--wait-ink); }
 .usage-history-note[data-state="failed"], .usage-history-note[data-state="stale"] { color: var(--danger); }
 .usage-total-row th, .usage-total-row td { font-weight: 600; }

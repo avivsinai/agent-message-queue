@@ -24,10 +24,13 @@ type pageCost struct {
 	Headline string
 	// Prices is the page's one prices sentence; the page shows it when
 	// the machine total does not carry its own.
-	Prices        string
-	FleetTokens   string
-	Kinds         []pageCostKind
-	Notes         []string
+	Prices      string
+	FleetTokens string
+	Kinds       []pageCostKind
+	// Notes are the lines that qualify the reading itself and stay in view.
+	// About holds the sentences on how the figures are counted; the page
+	// folds them under the lead sentence.
+	Notes, About  []string
 	Window        string
 	Models, Seats []pageCostRow
 	Limits        []pageCostLimit
@@ -80,15 +83,118 @@ type pageTurnTotal struct {
 
 // pageCostRow is one table row. Meta is a seat row's session and harness
 // line. Share is the row's part of its table's priced total, empty for a row
-// with no price. OrMore marks the row's cost a lower bound; the headline
-// said the uncertainty once, so the cell only adds the two words.
+// with no price. Cost and Cost5h are one figure each; CostNotes and
+// Cost5hNotes are the muted lines that qualify it. OrMore marks a cost a
+// lower bound and becomes one of those lines. Context, CacheShare and
+// CacheWrites are the row's line in the folded context and cache table.
 type pageCostRow struct {
 	Name, Meta, Harness, Cost, Share string
 	Fresh, Cached, Output            string
 	Cost5h, Context, CacheShare      string
-	CacheWrites                      string
+	ContextAge, CacheWrites          string
+	CostNotes, Cost5hNotes           []string
+	CacheNotes                       []string
 	OrMore, OrMore5h                 bool
 	Other                            bool
+}
+
+// pageLowerBound is the muted line under a figure that counts only the
+// session files the snapshot read.
+const pageLowerBound = "or more: some files not read"
+
+// pageCostParts splits a cost figure of the text face into the one amount
+// and the plain-word lines that qualify it: the kind of a figure that is not
+// a list price, tokens with no price, a lower bound, and the amount that the
+// program recorded itself.
+func pageCostParts(figure string, orMore bool) (string, []string) {
+	figure, recorded, _ := strings.Cut(figure, " · recorded ")
+	if rest, ok := strings.CutSuffix(figure, " or more"); ok {
+		figure, orMore = rest, true
+	}
+	var notes []string
+	if rest, tokens, ok := strings.Cut(figure, " + "); ok && strings.HasSuffix(tokens, " tokens unpriced") {
+		figure = rest
+		notes = append(notes, strings.TrimSuffix(tokens, " unpriced")+" have no price")
+	}
+	if amount, kind, ok := strings.Cut(figure, " "); ok && strings.HasPrefix(strings.TrimPrefix(amount, "-"), "$") {
+		figure = amount
+		notes = append([]string{costKindWords(kind)}, notes...)
+	}
+	if orMore {
+		notes = append(notes, pageLowerBound)
+	}
+	if amount, kind, ok := strings.Cut(recorded, " "); ok {
+		notes = append(notes, amount+" "+costKindWords(kind))
+	} else if recorded != "" {
+		notes = append(notes, "recorded "+recorded)
+	}
+	return figure, notes
+}
+
+// costKindWords says in plain words what a figure that is not a list price is.
+func costKindWords(kind string) string {
+	switch kind {
+	case "catalog estimate":
+		return "at catalog prices"
+	case "provider-billed":
+		return "billed by the provider"
+	}
+	return kind
+}
+
+// pageCacheWrites is a row's cache-write tokens: the total, and one line for
+// each cache lifetime only where the record names a lifetime.
+func pageCacheWrites(u Usage, kind usage.AccountKind) (string, []string) {
+	w5m, w1h, unknown := cacheWriteBreakdown(u)
+	if w5m+w1h+unknown == 0 {
+		return "", nil
+	}
+	var notes []string
+	if w5m+w1h > 0 {
+		for _, part := range strings.Split(strings.TrimSuffix(cacheWriteSplitText(u, kind), " or more"), " · ") {
+			for _, name := range [][2]string{{"5m ", "kept 5 min: "}, {"1h ", "kept 1 h: "}, {"unknown TTL ", "time not recorded: "}} {
+				if rest, ok := strings.CutPrefix(part, name[0]); ok {
+					part = name[1] + rest
+					break
+				}
+			}
+			notes = append(notes, clean(part))
+		}
+	}
+	if u.Partial {
+		notes = append(notes, pageLowerBound)
+	}
+	return si(w5m + w1h + unknown), notes
+}
+
+// CacheRows are the agent rows that have a context or cache reading.
+func (p pageCost) CacheRows() []pageCostRow {
+	var rows []pageCostRow
+	for _, r := range p.Seats {
+		if r.Context != "" || r.CacheShare != "" || r.CacheWrites != "" {
+			rows = append(rows, r)
+		}
+	}
+	return rows
+}
+
+// NoSpend says the snapshot was read and holds no spend for a table: the
+// page then shows one empty block in place of its tables.
+func (p pageCost) NoSpend() bool {
+	return p.HasUsage && len(p.Seats) == 0 && len(p.Models) == 0 && !p.Machine.ShowTotals
+}
+
+// AboutLines are the sentences under "About these figures": what the tables
+// count, the price date, and what the lead figure leaves out.
+func (p pageCost) AboutLines() []string {
+	var lines []string
+	if p.ProjectSource != "" && (len(p.Seats)+len(p.Models) > 0 || p.Machine.ShowTotals) {
+		lines = append(lines, p.ProjectSource)
+	}
+	if p.Prices != "" && !p.Machine.ShowTotals {
+		lines = append(lines, p.Prices)
+	}
+	return append(lines, p.About...)
 }
 
 // pageCostLimit is one account in the total card: its page name, plan and
@@ -103,6 +209,10 @@ type pageCostLimit struct {
 	// set only while the kind is unknown. The page puts it in a Copy button.
 	KindKey string
 }
+
+// Plain says the account has no reading of what is left: the page prints
+// its name and the reason on one line.
+func (l pageCostLimit) Plain() bool { return !hasRemaining(l) }
 
 type pageLimitLine struct {
 	Remaining *quotaRemaining
@@ -157,10 +267,10 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		if len(names) > 0 {
 			note = "this snapshot did not read every " + strings.Join(names, ", ") + " session file"
 		}
-		p.Notes = append(p.Notes, "Lower bounds: "+note+". Figures marked “or more” count only the files it read.")
+		p.About = append(p.About, "Lower bounds: "+note+". Figures marked “or more” count only the files it read.")
 	}
 	if n := listPriceUsage(longest).Unpriced; n > 0 && len(p.Kinds) == 0 {
-		p.Notes = append(p.Notes, si(n)+" tokens of a model with no price are not counted.")
+		p.About = append(p.About, si(n)+" tokens of a model with no price are not counted.")
 	}
 
 	var models []Usage
@@ -172,7 +282,6 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		}
 		row := pageCostRow{Name: clean(modelName(mu.Model)), Harness: pageHarnessLabel(mu.Harness), Fresh: si(w.Fresh), Cached: si(w.CacheRead), Output: si(w.Out)}
 		if mu.kind != "" || splitsUsageKinds(u) {
-			row.Harness += " · " + kindPhrase(mu.kind)
 			if mu.kind == usage.KindMetered {
 				row.Cost = clean(costRowForKind(mu.kind, w, false))
 				row.OrMore = w.Partial && w.CostUSD != nil
@@ -186,6 +295,13 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		models = append(models, w)
 		modelKinds = append(modelKinds, mu.kind)
 		p.Models = append(p.Models, row)
+	}
+	// A billing kind that every model row shares is not repeated in the
+	// rows: the card above the tables says it once.
+	if kinds := slices.Compact(slices.Sorted(slices.Values(modelKinds))); len(kinds) > 1 {
+		for i := range p.Models {
+			p.Models[i].Harness += " · " + kindPhrase(modelKinds[i])
+		}
 	}
 	if splitsUsageKinds(u) {
 		setKindShares(p.Models, models, modelKinds)
@@ -236,7 +352,8 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		if splitsUsageKinds(u) {
 			meta += " · " + kindPhrase(s.kind) + " · " + s.account
 		}
-		row := pageCostRow{Name: clean(s.key.Handle), Meta: meta, CacheWrites: clean(cacheWriteSplitText(w, s.kind)), OrMore: w.Partial && w.CostUSD != nil && (!usesListPrice(s.kind) || !hasRecordedCost(w))}
+		row := pageCostRow{Name: clean(s.key.Handle), Meta: meta, OrMore: w.Partial && w.CostUSD != nil && (!usesListPrice(s.kind) || !hasRecordedCost(w))}
+		row.CacheWrites, row.CacheNotes = pageCacheWrites(w, s.kind)
 		if s.kind == usage.KindInternal && splitsUsageKinds(u) {
 			row.Cost = tokenFigure(s.usage)
 			row.OrMore = false
@@ -255,7 +372,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 				row.OrMore5h = w5.Partial && w5.CostUSD != nil && (!usesListPrice(s.kind) || !hasRecordedCost(w5))
 			}
 			if !w5.LastAt.IsZero() && w5.LastContextTokens > 0 {
-				row.Context = si(w5.LastContextTokens) + ", " + age(now.Sub(w5.LastAt)) + " ago"
+				row.Context, row.ContextAge = si(w5.LastContextTokens), age(now.Sub(w5.LastAt))+" ago"
 			}
 			row.CacheShare, _ = cacheReadShare(w5)
 		}
@@ -270,7 +387,8 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		w, _ := windowOf(a.Other, longest.Window)
 		// The harness word stays in the row: accounts of different harnesses
 		// are otherwise indistinguishable lines of "N sessions".
-		row := pageCostRow{Name: "Other sessions", Meta: pageHarnessLabel(a.Harness) + " · " + pluralize(a.OtherSessions, "session"), Cost: costRowForKind(a.Kind, w, true), CacheWrites: clean(cacheWriteSplitText(w, a.Kind)), OrMore: w.Partial && w.CostUSD != nil && (!usesListPrice(a.Kind) || !hasRecordedCost(w)), Other: true}
+		row := pageCostRow{Name: "Other sessions", Meta: pageHarnessLabel(a.Harness) + " · " + pluralize(a.OtherSessions, "session"), Cost: costRowForKind(a.Kind, w, true), OrMore: w.Partial && w.CostUSD != nil && (!usesListPrice(a.Kind) || !hasRecordedCost(w)), Other: true}
+		row.CacheWrites, row.CacheNotes = pageCacheWrites(w, a.Kind)
 		if a.Kind == usage.KindInternal {
 			row.Cost = "tokens only"
 			row.Cost5h = "tokens only"
@@ -306,6 +424,12 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		setShares(p.Seats, seatUsage)
 	}
 	p.SeatsEmpty = "No spend is recorded for an agent in this snapshot."
+	for _, rows := range [][]pageCostRow{p.Models, p.Seats} {
+		for i := range rows {
+			rows[i].Cost, rows[i].CostNotes = pageCostParts(rows[i].Cost, rows[i].OrMore)
+			rows[i].Cost5h, rows[i].Cost5hNotes = pageCostParts(rows[i].Cost5h, rows[i].OrMore5h)
+		}
+	}
 
 	buildTurnsTable(&p, u, pageHarnessLabel)
 	return p
@@ -377,7 +501,7 @@ func accountHome(a AccountUsage) (string, bool) {
 
 // vendorNames are the page names of the provider keys that name a vendor
 // (usage.ProviderForHarness); every other provider key is a harness key.
-var vendorNames = map[string]string{"anthropic": "Anthropic", "openai": "OpenAI"}
+var vendorNames = map[string]string{"anthropic": "Anthropic", "openai": "OpenAI", "openrouter": "OpenRouter"}
 
 // providerLabel names a provider on a page: a vendor by its name, a
 // harness as HarnessLabel names it, never a lowercase key.

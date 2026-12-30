@@ -2,6 +2,7 @@ package board
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -403,7 +404,7 @@ func TestRenamedPiBuildMeasuredViaRecordedSessionFile(t *testing.T) {
 		Roster:        []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
 	}, rep, mapping)
 	page := buildCostPage(m.Usage, now)
-	if len(page.Seats) != 1 || page.Seats[0].Name != "worker" || page.Seats[0].Cost != "not priced (1.5K tokens) · recorded $1.25 provider-billed" {
+	if len(page.Seats) != 1 || page.Seats[0].Name != "worker" || page.Seats[0].Cost != "not priced (1.5K tokens)" || fmt.Sprint(page.Seats[0].CostNotes) != "[$1.25 billed by the provider]" {
 		t.Fatalf("Cost seats = %+v, want separate list-price and recorded figures", page.Seats)
 	}
 
@@ -500,13 +501,13 @@ func TestCostSaysItsUncertaintyOnce(t *testing.T) {
 		t.Fatalf("headline says at least %d times, want once: %q", got, page.Headline)
 	}
 	var lowerNote string
-	for _, n := range page.Notes {
+	for _, n := range page.About {
 		if strings.Contains(n, "Lower bounds") {
 			lowerNote = n
 		}
 	}
 	if lowerNote == "" {
-		t.Fatalf("notes %v lack the one lower-bounds note", page.Notes)
+		t.Fatalf("notes %v lack the one lower-bounds note", page.About)
 	}
 	for _, row := range append(append([]pageCostRow{}, page.Models...), page.Seats...) {
 		if !row.OrMore {

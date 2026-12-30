@@ -875,6 +875,7 @@ func TestAccountPageNameHasNoPath(t *testing.T) {
 		{codex, "OpenAI · codex"},
 		{team, "OpenAI #team"},
 		{AccountUsage{Key: "agy@/home/owner/.gemini", Provider: "agy", Harness: usage.Agy}, "Gemini"},
+		{AccountUsage{Key: "openrouter@/home/owner/.pi", Provider: "openrouter", Harness: usage.Pi}, "OpenRouter"},
 		{AccountUsage{Key: "anthropic@/home/owner/.claude", Label: "Work plan"}, "Work plan"},
 	} {
 		if got := accountPageName(test.account, all); got != test.want || strings.ContainsAny(got, "/~") {
