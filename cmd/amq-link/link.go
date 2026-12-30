@@ -59,7 +59,10 @@ func (d *relayDialer) use(n *node, route *relayRoute) error {
 	ws, err := libp2pws.New(n.upgrader, n.limits, nil,
 		libp2pws.WithHandshakeTimeout(openLimit),
 		libp2pws.WithTLSClientConfig(&tls.Config{
-			MinVersion: tls.VersionTLS12, ServerName: route.name, RootCAs: route.roots,
+			MinVersion:       tls.VersionTLS13,
+			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+			ServerName:       route.name,
+			RootCAs:          route.roots,
 		}))
 	if err != nil {
 		return err

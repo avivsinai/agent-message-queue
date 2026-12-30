@@ -399,9 +399,7 @@ func runUp(ctx context.Context, stderr io.Writer, noUpgrade bool) error {
 			ErrorLog:          log.New(io.Discard, "", 0),
 			ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 			WriteTimeout: toolTimeout + 30*time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10,
-			TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-				return certificate.Load(), nil
-			}},
+			TLSConfig: doorTLSConfig(&certificate),
 		}
 		listener, err := net.Listen("tcp", cfg.Listen)
 		if err != nil {
@@ -441,6 +439,18 @@ func runUp(ctx context.Context, stderr io.Writer, noUpgrade bool) error {
 		} else if err := refresh.Replace(now, os.Args, os.Environ()); err != nil {
 			changed.report("upgrade", err)
 		}
+	}
+}
+
+// doorTLSConfig requires TLS 1.3 and prefers hybrid post-quantum key exchange
+// (X25519MLKEM768) so direct HTTPS listeners cannot be downgraded to TLS 1.2.
+func doorTLSConfig(certificate *atomic.Pointer[tls.Certificate]) *tls.Config {
+	return &tls.Config{
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return certificate.Load(), nil
+		},
 	}
 }
 

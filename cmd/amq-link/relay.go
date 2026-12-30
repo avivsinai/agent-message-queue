@@ -148,8 +148,9 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 	ws, err := websocket.New(s.node.upgrader, s.node.limits, nil,
 		websocket.WithHandshakeTimeout(openLimit),
 		websocket.WithTLSConfig(&tls.Config{
-			MinVersion:     tls.VersionTLS12,
-			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return s.members.cert.Load(), nil },
+			MinVersion:       tls.VersionTLS13,
+			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+			GetCertificate:   func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return s.members.cert.Load(), nil },
 		}))
 	if err != nil {
 		return nil, err

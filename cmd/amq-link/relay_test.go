@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -25,8 +26,14 @@ import (
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/sec"
+	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
+	"github.com/libp2p/go-libp2p/p2p/net/upgrader"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/proto"
+	"github.com/libp2p/go-libp2p/p2p/security/noise"
+	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 	ma "github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 )
 
 // certificate returns a certificate for relay.test that signs itself, and its
@@ -304,3 +311,120 @@ func TestProxyRefusalIsNamed(t *testing.T) {
 		}
 	}
 }
+
+func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
+	aKey, aID := transportIdentity(t)
+	bKey, bID := transportIdentity(t)
+	_, route := testRelay(t, defaultRelayLimits(), aID, bID)
+
+	_, hostPort, err := manet.DialArgs(route.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Negative case: relay outer TLS must reject TLS 1.2 clients.
+	tls12Conn, err := tls.Dial("tcp", hostPort, &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		MaxVersion: tls.VersionTLS12,
+		ServerName: route.name,
+		RootCAs:    route.roots,
+	})
+	if err == nil {
+		_ = tls12Conn.Close()
+		t.Fatal("expected relay TLS 1.2 handshake to be rejected, but it succeeded")
+	}
+
+	// 2. Positive case: relay outer TLS negotiates TLS 1.3 + X25519MLKEM768.
+	tls13Conn, err := tls.Dial("tcp", hostPort, &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		ServerName: route.name,
+		RootCAs:    route.roots,
+	})
+	if err != nil {
+		t.Fatalf("relay TLS 1.3 handshake failed: %v", err)
+	}
+	st := tls13Conn.ConnectionState()
+	_ = tls13Conn.Close()
+	if st.Version != tls.VersionTLS13 {
+		t.Fatalf("relay TLS version = %#x, want TLS 1.3 (%#x)", st.Version, tls.VersionTLS13)
+	}
+	if st.CurveID != tls.X25519MLKEM768 {
+		t.Fatalf("relay TLS CurveID = %v, want X25519MLKEM768 (%v)", st.CurveID, tls.X25519MLKEM768)
+	}
+
+	// 3. Peer-to-peer libp2p security transport prefers /tls/1.0.0 (TLS 1.3 +
+	// Go's native X25519MLKEM768) over classical Noise on member->relay and
+	// end-to-end member<->member connections.
+	a := atRelay(t, aKey, route)
+	conns := a.node.swarm.ConnsToPeer(route.id)
+	if len(conns) == 0 {
+		t.Fatal("member has no connection to relay")
+	}
+	if got := conns[0].ConnState().Security; got != libp2ptls.ID {
+		t.Fatalf("member->relay security = %q, want %q", got, libp2ptls.ID)
+	}
+
+	// 4. Rolling-upgrade compatibility: a legacy Noise-only peer still upgrades cleanly.
+	aOpen, err := newNode(aKey, nil, memberLimits(), 4*maxPerPeer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = aOpen.Close() })
+	bNoise, err := noise.New(noise.ID, bKey, []upgrader.StreamMuxer{{ID: yamux.ID, Muxer: yamux.DefaultTransport}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bUpgrader, err := upgrader.New([]sec.SecureTransport{bNoise}, []upgrader.StreamMuxer{{ID: yamux.ID, Muxer: yamux.DefaultTransport}}, nil, aOpen.limits, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1, c2 := net.Pipe()
+	t.Cleanup(func() { _ = c1.Close(); _ = c2.Close() })
+	maddr := ma.StringCast("/ip4/127.0.0.1/tcp/1234")
+	outScope, err := aOpen.limits.OpenConnection(network.DirOutbound, false, maddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(outScope.Done)
+	inScope, err := aOpen.limits.OpenConnection(network.DirInbound, false, maddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(inScope.Done)
+	type upgradeRes struct {
+		sec string
+		err error
+	}
+	ch := make(chan upgradeRes, 1)
+	go func() {
+		conn, err := bUpgrader.Upgrade(t.Context(), nil, &pipeManetConn{c2, maddr}, network.DirOutbound, aID, outScope)
+		if err != nil {
+			ch <- upgradeRes{err: err}
+			return
+		}
+		secID := string(conn.ConnState().Security)
+		_ = conn.Close()
+		ch <- upgradeRes{sec: secID}
+	}()
+	inConn, err := aOpen.upgrader.Upgrade(t.Context(), nil, &pipeManetConn{c1, maddr}, network.DirInbound, "", inScope)
+	if err != nil {
+		t.Fatalf("inbound upgrade from legacy Noise peer failed: %v", err)
+	}
+	gotIn := inConn.ConnState().Security
+	_ = inConn.Close()
+	outRes := <-ch
+	if outRes.err != nil {
+		t.Fatalf("outbound upgrade from legacy Noise peer failed: %v", outRes.err)
+	}
+	if gotIn != noise.ID || outRes.sec != string(noise.ID) {
+		t.Fatalf("legacy Noise fallback security = (%q, %q), want %q", gotIn, outRes.sec, noise.ID)
+	}
+}
+
+type pipeManetConn struct {
+	net.Conn
+	addr ma.Multiaddr
+}
+
+func (c *pipeManetConn) LocalMultiaddr() ma.Multiaddr  { return c.addr }
+func (c *pipeManetConn) RemoteMultiaddr() ma.Multiaddr { return c.addr }
