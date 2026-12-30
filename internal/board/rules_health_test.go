@@ -332,7 +332,7 @@ func TestHealthCopiesNoFixWithAPlaceholder(t *testing.T) {
 	}
 	withdraw := `<span class="status-row-meta health-copy">` + withdrawWords + `</span>`
 	live := health("notifier_live")
-	if !strings.Contains(live, "Silent seat") || !strings.Contains(live, withdraw) || strings.Contains(live, "data-command") {
+	if !strings.Contains(live, "Silent agent") || !strings.Contains(live, withdraw) || strings.Contains(live, "data-command") {
 		t.Errorf("the withdrawal is copied with its placeholder, or its sentence is missing:\n%s", live)
 	}
 	dark := health("")

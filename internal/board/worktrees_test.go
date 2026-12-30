@@ -307,8 +307,9 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("WriteHTML: %v", err)
 	}
 	html := htmlBuf.String()
-	// The page names the worktree by its own folder: no path (owner rule: no code on the page).
-	if !strings.Contains(html, `<span class="worktree-name">`+wantPath+`</span>`) || strings.Contains(html, `>`+wantLabel+`<`) || !strings.Contains(html, "added by agy") || !strings.Contains(html, wantCmd) {
+	// Health names the worktree once, by its own folder: no path (owner rule: no code on the page).
+	health := viewHTML(t, html, `<section class="view view-status"`)
+	if !strings.Contains(health, `<span class="worktree-name">`+wantPath+`</span>`) || strings.Count(html, `class="worktree-name"`) != 1 || strings.Contains(html, `>`+wantLabel+`<`) || !strings.Contains(health, "added by agy") || !strings.Contains(html, wantCmd) {
 		t.Fatalf("floor HTML missing removable worktree details")
 	}
 	if strings.Contains(html, wtMergedDirty) || strings.Contains(html, wtUnmerged) {

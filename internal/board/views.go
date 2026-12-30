@@ -310,7 +310,6 @@ func buildTeamHTMLViewPage(m Model) TeamViewPage {
 	compatibility := baseCompatibilityMailboxes(m)
 	cards := m.FlowCards()
 	floor := buildFloorPage(m, m.GeneratedAt, cards)
-	page.RemovableWorktrees = floor.RemovableWorktrees
 	stations := map[teamOrgSeatKey]*pageStation{}
 	var owners []*pageStation
 	for _, session := range floor.Sessions {

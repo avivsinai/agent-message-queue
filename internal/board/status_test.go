@@ -372,7 +372,7 @@ func TestStatusViewMatchesFacesAndLeavesMissingDataExplicit(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := html.String()
-	for _, text := range []string{"Problems the coordinator should fix", "Sources", "This computer", "seat_silent_on_work", "The board read part of this source.", "1 of 3 live"} {
+	for _, text := range []string{"for the coordinator to fix", "Sources", "This computer", "seat_silent_on_work", "The board read part of this source.", "1 of 3 live"} {
 		if !strings.Contains(page, text) {
 			t.Errorf("Status HTML lacks %q", text)
 		}
@@ -449,7 +449,7 @@ func TestStatusOnlyPageSetHasNoCrossViewLinks(t *testing.T) {
 			t.Errorf("Status-only page set retains cross-view link %q", link)
 		}
 	}
-	if !strings.Contains(status, "Problems the coordinator should fix") {
+	if !strings.Contains(status, "for the coordinator to fix") {
 		t.Error("Status problems disappeared with their links")
 	}
 	assertNoDanglingFragments(t, page)

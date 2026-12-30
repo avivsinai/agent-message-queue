@@ -265,6 +265,8 @@ type statusPage struct {
 	// mailbox names AMQ does not accept. The text and JSON faces keep
 	// their own words.
 	Mailboxes []statusMailbox
+	// RemovableWorktrees are the merged, clean worktrees the owner can remove.
+	RemovableWorktrees []pageRemovableWorktree
 }
 
 // statusMailbox is one mailbox row on Health. Action is a read-only
@@ -382,7 +384,7 @@ func statusViewPage(page *pageData, m Model) any {
 		}
 	}
 	// Readable ages only. The version is in Snapshot details, not here.
-	boardDetail := "Publish time not known"
+	boardDetail := ""
 	if !m.PublishedAt.IsZero() {
 		boardDetail = "Published " + age(m.GeneratedAt.Sub(m.PublishedAt)) + " ago"
 		if !m.ConfirmedAt.IsZero() {
@@ -399,10 +401,9 @@ func statusViewPage(page *pageData, m Model) any {
 			live++
 		}
 	}
-	p.Wake = statusSource{Name: "AMQ wake", Detail: "Agents that wake up when a message arrives"}
-	if len(m.Stations) == 0 {
-		p.Wake.State = "no recent agents"
-	} else {
+	// With no agent the row has no fact, and the page leaves it out.
+	p.Wake = statusSource{Name: "Message delivery", Detail: "Agents that get a message when one arrives"}
+	if len(m.Stations) > 0 {
 		p.Wake.State = fmt.Sprintf("%d of %d live", live, len(m.Stations))
 		p.Wake.Partial = live < len(m.Stations)
 	}
@@ -410,9 +411,6 @@ func statusViewPage(page *pageData, m Model) any {
 		absentTool := statusAbsentTool(src)
 		if src.Status != StatusDisabled && !absentTool {
 			p.SourcesTotal++
-		}
-		if src.Status == StatusOK && !src.Partial && !src.ReadFailed {
-			p.SourcesFull++
 		}
 		alert := statusSourceAlert(src)
 		sourceWords := sourceGap(src)
@@ -458,6 +456,10 @@ func statusViewPage(page *pageData, m Model) any {
 		failed := alert && (src.Status != StatusDegraded || src.ReadFailed || src.Detail != "")
 		stale := sourceStale(src, m.Config, m.GeneratedAt)
 		row.State, row.Note = statusSourceWords(row, src.Status == StatusDisabled, absentTool, failed, stale, unboundNote)
+		// The lead fact counts what the State column says.
+		if row.State == "Read" {
+			p.SourcesFull++
+		}
 		var noStep bool
 		row.Steps, noStep = ownerSteps(src)
 		// A partly read source with no owner step says so in plain words.
@@ -472,6 +474,7 @@ func statusViewPage(page *pageData, m Model) any {
 		p.Limits = accountLimitPages(m.Usage, m.GeneratedAt)
 	}
 	p.Mailboxes = statusMailboxes(m)
+	p.RemovableWorktrees = pageRemovableWorktrees(m)
 	return p
 }
 

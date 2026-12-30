@@ -146,7 +146,10 @@ structured identity controls how source records are grouped.
   permission questions stay in Inbox → Waiting. Forget uses the existing
   `amq permissions forget` command and is unavailable for unresolved or
   non-rule rows.
-- Health shows Problems, Sources, and This computer. Problems contain only the
+- Health opens with one lead fact: the count of problems for the coordinator
+  and how many sources the board reads in full. It shows Problems, Sources,
+  This computer, and Removable worktrees; a part with no fact, such as message
+  delivery in a project with no agent, is left out. Problems contain only the
   status projection's lead problems. Partly read sources remain in Sources,
   and navigation needs-attention state continues to use the broader health
   projection. A source that this project or computer does not use, such as

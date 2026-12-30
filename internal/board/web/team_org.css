@@ -148,13 +148,7 @@ a.ask-link:hover { background: var(--wait-ink); color: #FFFFFF; }
 .org-list .chips { margin-top: 0; }
 .org-list .cell-sub { margin-top: 3px; font-size: 12px; }
 .org-list tr:has(button[aria-expanded="true"]) { background: var(--active); }
-/* Below the chart: seats on no team, closed teams and removable worktrees. */
+/* Below the chart: seats on no team and closed teams. */
 .team-other-seat h3 { margin: 0 0 4px; font-size: 16px; }
 .team-other-seat > p { margin: 0; color: var(--body); }
 .team-closed-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
-.removable-worktrees > p { margin: 0; color: var(--body); }
-.worktree-list { margin: 8px 0 0; padding: 0; list-style: none; }
-.worktree-list > li { padding: 8px 0; border-top: 1px solid var(--row-line); font-size: 14px; overflow-wrap: anywhere; }
-.worktree-name { font-weight: 600; }
-.worktree-seat, .worktree-note { color: var(--muted); }
-.worktree-list .copy { margin-left: 8px; }
