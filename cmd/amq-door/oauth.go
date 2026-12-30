@@ -25,6 +25,7 @@ const (
 	authorizePath = "/authorize"
 	tokenPath     = "/token"
 	registerPath  = "/register"
+	mailScope     = "amq:mail"
 	maxFormBytes  = 16 << 10
 	maxRedirects  = 5
 	maxRedirect   = 512
@@ -66,18 +67,60 @@ func (o *oauthServer) sign(payload string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// client returns the redirects of a client id that this door signed.
-func (o *oauthServer) client(id string) (clientRecord, bool) {
+type resolvedClient struct {
+	Redirects  []string
+	AuthMethod string
+	SecretHash string
+}
+
+// client resolves either an operator-configured static OAuth client or a
+// client id that this door signed during dynamic registration.
+func (o *oauthServer) client(id string) (resolvedClient, bool) {
+	if id == "" {
+		return resolvedClient{}, false
+	}
+	for _, sc := range o.door.config.Load().OAuthClients {
+		if sc.ClientID == id {
+			return resolvedClient{
+				Redirects:  sc.RedirectURIs,
+				AuthMethod: sc.effectiveAuthMethod(),
+				SecretHash: sc.SecretHash,
+			}, true
+		}
+	}
 	payload, signature, ok := strings.Cut(id, ".")
 	if !ok || !hmac.Equal([]byte(o.sign(payload)), []byte(signature)) {
-		return clientRecord{}, false
+		return resolvedClient{}, false
 	}
 	data, err := base64.RawURLEncoding.DecodeString(payload)
 	if err != nil {
-		return clientRecord{}, false
+		return resolvedClient{}, false
 	}
 	var c clientRecord
-	return c, json.Unmarshal(data, &c) == nil
+	if json.Unmarshal(data, &c) != nil {
+		return resolvedClient{}, false
+	}
+	return resolvedClient{Redirects: c.Redirects, AuthMethod: "none"}, true
+}
+
+// validScope accepts an omitted scope (defaulting to amq:mail) or explicit
+// amq:mail tokens, and rejects duplicate or unknown scopes fail-closed.
+func validScope(values []string) bool {
+	if len(values) == 0 {
+		return true
+	}
+	if len(values) > 1 {
+		return false
+	}
+	if strings.TrimSpace(values[0]) == "" {
+		return true
+	}
+	for _, tok := range strings.Fields(values[0]) {
+		if tok != mailScope {
+			return false
+		}
+	}
+	return true
 }
 
 func (o *oauthServer) resourceMetadata() *oauthex.ProtectedResourceMetadata {
@@ -85,6 +128,7 @@ func (o *oauthServer) resourceMetadata() *oauthex.ProtectedResourceMetadata {
 	return &oauthex.ProtectedResourceMetadata{
 		Resource:               cfg.resource(),
 		AuthorizationServers:   []string{cfg.Origin},
+		ScopesSupported:        []string{mailScope},
 		BearerMethodsSupported: []string{"header"},
 		ResourceName:           "AMQ mailbox",
 	}
@@ -98,10 +142,11 @@ func (o *oauthServer) serverMetadata(w http.ResponseWriter, _ *http.Request) {
 		"authorization_endpoint":                         origin + authorizePath,
 		"token_endpoint":                                 origin + tokenPath,
 		"registration_endpoint":                          origin + registerPath,
+		"scopes_supported":                               []string{mailScope},
 		"response_types_supported":                       []string{"code"},
 		"response_modes_supported":                       []string{"query"},
 		"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
-		"token_endpoint_auth_methods_supported":          []string{"none"},
+		"token_endpoint_auth_methods_supported":          []string{"none", "client_secret_basic", "client_secret_post"},
 		"code_challenge_methods_supported":               []string{"S256"},
 		"authorization_response_iss_parameter_supported": true,
 	})
@@ -246,6 +291,9 @@ func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
 	case len(q["resource"]) != 1 || q.Get("resource") != cfg.resource():
 		refuse("invalid_target", "resource must be "+cfg.resource())
 		return
+	case !validScope(q["scope"]):
+		refuse("invalid_scope", "scope must be "+mailScope)
+		return
 	}
 	if r.Method != http.MethodPost {
 		renderLogin(w, http.StatusOK, redirect, "")
@@ -289,6 +337,83 @@ func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
 // validVerifier matches a PKCE verifier: 43 to 128 unreserved characters.
 var validVerifier = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
 
+// authenticateTokenClient authenticates the OAuth client on POST /token using
+// HTTP Basic Auth (client_secret_basic), form secret (client_secret_post), or
+// public PKCE (none), strictly enforcing the client's registered auth method.
+func (o *oauthServer) authenticateTokenClient(w http.ResponseWriter, r *http.Request, form url.Values) (string, bool) {
+	hasAuthHeader := r.Header.Get("Authorization") != ""
+	basicID, basicSecret, hasBasic := r.BasicAuth()
+	if hasAuthHeader && !hasBasic {
+		w.Header().Set("WWW-Authenticate", `Basic realm="amq-door"`)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client", "error_description": "invalid Authorization header"})
+		return "", false
+	}
+	if hasBasic {
+		var err error
+		if basicID, err = url.QueryUnescape(basicID); err != nil {
+			w.Header().Set("WWW-Authenticate", `Basic realm="amq-door"`)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client", "error_description": "invalid Basic client_id encoding"})
+			return "", false
+		}
+		if basicSecret, err = url.QueryUnescape(basicSecret); err != nil {
+			w.Header().Set("WWW-Authenticate", `Basic realm="amq-door"`)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client", "error_description": "invalid Basic client_secret encoding"})
+			return "", false
+		}
+	}
+	if len(form["client_id"]) > 1 || len(form["client_secret"]) > 1 {
+		oauthError(w, "invalid_request", "duplicate client parameter")
+		return "", false
+	}
+	formID := form.Get("client_id")
+	_, hasFormSecret := form["client_secret"]
+	if hasBasic && hasFormSecret {
+		oauthError(w, "invalid_request", "use only one client authentication method")
+		return "", false
+	}
+	if hasBasic && formID != "" && formID != basicID {
+		oauthError(w, "invalid_request", "client_id in Authorization header and body do not match")
+		return "", false
+	}
+	clientID := formID
+	if hasBasic {
+		clientID = basicID
+	}
+	rec, ok := o.client(clientID)
+	if !ok {
+		if hasBasic {
+			w.Header().Set("WWW-Authenticate", `Basic realm="amq-door"`)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client", "error_description": "the client is not registered"})
+			return "", false
+		}
+		oauthError(w, "invalid_client", "the client is not registered")
+		return "", false
+	}
+	switch rec.AuthMethod {
+	case "none":
+		if hasBasic || hasFormSecret {
+			oauthError(w, "invalid_client", "this client does not use a client_secret")
+			return "", false
+		}
+	case "client_secret_basic":
+		if !hasBasic || basicSecret == "" || !equalHash(rec.SecretHash, hashSecret(basicSecret)) {
+			w.Header().Set("WWW-Authenticate", `Basic realm="amq-door"`)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client", "error_description": "invalid client credentials"})
+			return "", false
+		}
+	case "client_secret_post":
+		formSecret := form.Get("client_secret")
+		if hasBasic || !hasFormSecret || formSecret == "" || !equalHash(rec.SecretHash, hashSecret(formSecret)) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client", "error_description": "invalid client credentials"})
+			return "", false
+		}
+	default:
+		oauthError(w, "invalid_client", "unsupported client authentication method")
+		return "", false
+	}
+	return clientID, true
+}
+
 // token changes an authorization code or a refresh token into new tokens.
 func (o *oauthServer) token(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
@@ -298,15 +423,19 @@ func (o *oauthServer) token(w http.ResponseWriter, r *http.Request) {
 	}
 	form := r.PostForm
 	cfg := o.door.config.Load()
-	if _, ok := o.client(form.Get("client_id")); !ok {
-		oauthError(w, "invalid_client", "the client is not registered")
+	clientID, ok := o.authenticateTokenClient(w, r, form)
+	if !ok {
 		return
 	}
 	if resource, given := form["resource"]; given && !slices.Equal(resource, []string{cfg.resource()}) {
 		oauthError(w, "invalid_target", "resource must be "+cfg.resource())
 		return
 	}
-	client := hashSecret(form.Get("client_id"))
+	if !validScope(form["scope"]) {
+		oauthError(w, "invalid_scope", "scope must be "+mailScope)
+		return
+	}
+	client := hashSecret(clientID)
 	var presented, access, refresh string
 	var redeem func(s *seat, now time.Time) error
 	ended := false
@@ -365,7 +494,7 @@ func (o *oauthServer) token(w http.ResponseWriter, r *http.Request) {
 	default:
 		o.door.bearers.accept(login{name: name, hash: hashSecret(access)})
 		writeJSON(w, http.StatusOK, map[string]any{
-			"access_token": access, "token_type": "Bearer", "expires_in": int(accessLife.Seconds()), "refresh_token": refresh,
+			"access_token": access, "token_type": "Bearer", "expires_in": int(accessLife.Seconds()), "refresh_token": refresh, "scope": mailScope,
 		})
 	}
 }
