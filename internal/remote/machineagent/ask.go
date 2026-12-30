@@ -123,7 +123,7 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 	if !now.Before(s.asks.basesAt) {
 		s.asks.bases, s.asks.basesAt = map[string]string{}, now.Add(sessionViewReconcile)
 	}
-	projects := map[string][]dialogTarget{}
+	projects, names := map[string][]dialogTarget{}, map[string]string{}
 	for _, t := range s.dialogTargets() {
 		if t.binding.Mailbox() {
 			base, ok := s.asks.bases[t.binding.Root]
@@ -132,6 +132,7 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 				s.asks.bases[t.binding.Root] = base
 			}
 			projects[base] = append(projects[base], t)
+			names[t.name] = base
 		}
 	}
 	if s.asks.projects == nil {
@@ -201,13 +202,14 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 		}
 	}
 	if !now.Before(s.asks.pruneAt) {
-		keep := map[string]bool{} // the requests in the last reads: their posts can still close
-		for _, q := range s.asks.projects {
-			for _, ob := range q.owner {
-				keep[ob.Opener.ID] = true
-			}
-		}
-		s.asks.pruneAt = s.pruneAsks(now, keep)
+		s.asks.pruneAt = s.pruneAsks(now, func(name, root, id string) bool {
+			// The post can still close while its request is in the last read,
+			// or the last read skipped the request's root.
+			q := s.asks.projects[names[name]]
+			i := askRootOf(q.roots, root)
+			return slices.ContainsFunc(q.owner, func(ob *thread.Obligation) bool { return ob.Opener.ID == id }) ||
+				i >= 0 && slices.ContainsFunc(q.skipped, func(sk thread.Skipped) bool { return sk.Path == q.roots[i].Root })
+		})
 	}
 	p.due(s.asks.pruneAt)
 	return p
@@ -515,10 +517,10 @@ func (s *Agent) writeAskOrphanTombstone(path, event string, now time.Time) error
 }
 
 // Records outlive a disconnected binding, so retention covers every name.
-// An open record stays past it while keep holds its request id. A newly
+// An open record of a connected seat stays past it while keep says so. A newly
 // posted opener is at most DefaultObligationMaxAge old and thus cannot need
 // pruning in the next day.
-func (s *Agent) pruneAsks(now time.Time, keep map[string]bool) time.Time {
+func (s *Agent) pruneAsks(now time.Time, keep func(name, root, id string) bool) time.Time {
 	next := now.Add(24 * time.Hour)
 	root := filepath.Join(s.stateDir, "asks")
 	err := filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
@@ -550,14 +552,14 @@ func (s *Agent) pruneAsks(now time.Time, keep map[string]bool) time.Time {
 		default:
 		}
 		var record struct {
-			Created time.Time
-			Event   string
+			Created     time.Time
+			Event, Root string
 		}
 		raw, readErr := fsq.ReadRegularNoFollowBounded(path, maxAskPostSize)
 		decodeErr := json.Unmarshal(raw, &record)
 		until := record.Created.Add(thread.DefaultObligationMaxAge + 24*time.Hour)
 		unreadable := readErr != nil || decodeErr != nil || record.Created.IsZero()
-		if !unreadable && filepath.Dir(parent) == root && keep[strings.TrimSuffix(e.Name(), ".json")] {
+		if !unreadable && filepath.Dir(parent) == root && keep != nil && keep(filepath.Base(parent), record.Root, strings.TrimSuffix(e.Name(), ".json")) {
 			return nil
 		}
 		if unreadable {

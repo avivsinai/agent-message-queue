@@ -201,6 +201,59 @@ func TestAskPostFollowsTheOwnerList(t *testing.T) {
 		}
 		askRecordOpen(t, f, h.ID)
 	})
+	t.Run("a post closes after its root could not be read at the prune", func(t *testing.T) {
+		f, root, h := sessionQuestion(t)
+		f.s.askTick(time.Now())
+		posts := f.agentMessages(machineChanA)
+		if len(posts) != 1 {
+			t.Fatalf("posts = %d, want one", len(posts))
+		}
+		dir := fsq.AgentInboxNew(root, thread.HumanHandle)
+		if err := os.Chmod(dir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		later := time.Now().Add(16 * 24 * time.Hour)
+		f.s.askTick(later)
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		id, err := format.NewMessageID(time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := publishPromptAt(root, id, time.Now(), mailprompt.Prompt{To: h.From, From: thread.HumanHandle,
+			Thread: h.Thread, Subject: "Re: " + h.Subject, Kind: format.KindAnswer, Refs: []string{h.ID}, Body: "Ship it."}); err != nil {
+			t.Fatal(err)
+		}
+		f.s.askTick(later.Add(time.Minute))
+		edits := f.agentEdits(machineChanA, posts[0].ID)
+		if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Answered") {
+			t.Fatalf("edits = %+v, want the post answered", edits)
+		}
+	})
+	t.Run("a missing request whose root is not in the read keeps its post open", func(t *testing.T) {
+		f, root, h := sessionQuestion(t)
+		f.s.askTick(time.Now())
+		posts := f.agentMessages(machineChanA)
+		if len(posts) != 1 {
+			t.Fatalf("posts = %d, want one", len(posts))
+		}
+		route, _ := f.s.channelRoute(machineChanA)
+		rec := askRecordOpen(t, f, h.ID)
+		rec.Root = t.TempDir()
+		if err := f.s.writeAskPostState(f.s.askDir(route.Name), h.ID, rec); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), h.ID+".md")); err != nil {
+			t.Fatal(err)
+		}
+		f.s.askTick(askStill())
+		if edits := f.agentEdits(machineChanA, posts[0].ID); len(edits) != 0 {
+			t.Fatalf("edits = %+v, want the post left open", edits)
+		}
+		askRecordOpen(t, f, h.ID)
+	})
 	t.Run("a missing request closes its post while another file cannot be read", func(t *testing.T) {
 		f, root, h := sessionQuestion(t)
 		f.s.askTick(time.Now())
