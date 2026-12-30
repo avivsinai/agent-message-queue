@@ -3,12 +3,14 @@ package source
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
 
 type releaseTestExit int
@@ -39,7 +41,7 @@ func (r *releaseHistoryRunner) Run(_ context.Context, _ string, argv []string) (
 	if r.contains[argv[3]+"/"+argv[4]] {
 		return nil, nil
 	}
-	return nil, releaseTestExit(1)
+	return nil, exitcode.WithExitCode(1, errors.New("git: warning"))
 }
 
 func (r *releaseHistoryRunner) RunLimited(ctx context.Context, dir string, argv []string, _ int) ([]byte, error) {
@@ -113,6 +115,7 @@ func TestGitHubFirstContainingReleaseIsStable(t *testing.T) {
 		releaseTestRelease("v1.1.0-rc.1", merge1At.Add(60*time.Hour), targetPre),
 		releaseTestRelease("v1.1.0-draft", merge1At.Add(48*time.Hour), targetDraft),
 		releaseTestRelease("v1.0.0", merge1At.Add(24*time.Hour), target1),
+		releaseTestRelease("v0.9.0", merge1At.Add(12*time.Hour), strings.Repeat("0", 40)),
 	}
 	releases[2].IsPrerelease = true
 	releases[3].IsDraft = true

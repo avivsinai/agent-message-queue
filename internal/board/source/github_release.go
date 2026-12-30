@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
 
 const (
@@ -334,7 +335,14 @@ func githubReleaseContains(ctx context.Context, env board.Env, merge, target str
 		return true, nil
 	}
 	var exit processExitCoder
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+	if errors.As(err, &exit) {
+		if exit.ExitCode() == 1 {
+			return false, nil
+		}
+		return false, err
+	}
+	var coded *exitcode.ExitCodeError
+	if errors.As(err, &coded) && coded.Code == 1 {
 		return false, nil
 	}
 	return false, err
