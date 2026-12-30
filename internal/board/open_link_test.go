@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -282,8 +283,12 @@ func TestOpenLinkOwnerListDeadlineFallback(t *testing.T) {
 func TestOpenLinkOwnerListAddsDeadline(t *testing.T) {
 	f := newOpenLinkFixture(t)
 	f.live.OwnerOpen = func(ctx context.Context) ([]byte, error) {
-		if _, ok := ctx.Deadline(); !ok {
+		deadline, ok := ctx.Deadline()
+		if !ok {
 			return []byte(`{"coverage":{"complete":true},"requests":[]}`), nil
+		}
+		if remaining := time.Until(deadline); remaining <= 0 || remaining > 10*time.Second {
+			t.Errorf("owner-list deadline is %s away", remaining)
 		}
 		return nil, context.DeadlineExceeded
 	}
@@ -294,6 +299,48 @@ func TestOpenLinkOwnerListAddsDeadline(t *testing.T) {
 	}
 	if got.Target != "/read-token/#inbox" || got.Notice != "The board could not read every request." {
 		t.Fatalf("target=%q notice=%q", got.Target, got.Notice)
+	}
+}
+
+// Review finding: the throttled summary must separate unreadable key files from other sign-in failures.
+func TestOpenLinkFailureSummaryCountsKeyReads(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	var logs []string
+	f.live.Logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+	unreadable := func(string) ([]passkey.Registered, error) {
+		return nil, errors.New("/private/passkeys.json: read failed")
+	}
+	keyBody := f.answerBody(t, f.issue(t))
+	otherBody := f.answerBody(t, f.issue(t))
+	var fields map[string]string
+	if err := json.Unmarshal(otherBody, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["signature"] = base64.RawURLEncoding.EncodeToString(make([]byte, 64))
+	otherBody, _ = json.Marshal(fields)
+	answer := func(body []byte) {
+		t.Helper()
+		if response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body); response.Code != http.StatusForbidden {
+			t.Fatalf("answer HTTP %d body=%q", response.Code, response.Body.String())
+		}
+	}
+	f.live.SetSignoffKeys(unreadable)
+	answer(keyBody)
+	answer(keyBody)
+	f.live.SetSignoffKeys(signoffKeysOf(&f.key, &f.openKey))
+	answer(otherBody)
+	f.now = f.now.Add(time.Minute)
+	keyBody = f.answerBody(t, f.issue(t))
+	f.live.SetSignoffKeys(unreadable)
+	answer(keyBody)
+	if len(logs) == 0 {
+		t.Fatal("no failure logs")
+	}
+	if logs[len(logs)-1] != "open-link sign-in failures: 3 (key file unreadable: 2)" {
+		t.Fatalf("last log=%q, all logs=%q", logs[len(logs)-1], logs)
+	}
+	if strings.Contains(logs[len(logs)-1], "/private/passkeys.json") {
+		t.Fatalf("summary contains key path: %q", logs[len(logs)-1])
 	}
 }
 
@@ -419,6 +466,7 @@ func TestOpenLinkOversizedBodiesDoNotReadKeys(t *testing.T) {
 func TestOpenLinkOwnerListOutsideLock(t *testing.T) {
 	f := newOpenLinkFixture(t)
 	f.live.OwnerOpen = func(context.Context) ([]byte, error) {
+		f.ownerReads.Add(1)
 		if !f.live.openLinkMu.TryLock() {
 			t.Error("owner list ran under the open-link lock")
 		} else {
@@ -426,8 +474,11 @@ func TestOpenLinkOwnerListOutsideLock(t *testing.T) {
 		}
 		return []byte(`{"coverage":{"complete":true},"requests":[]}`), nil
 	}
-	if response := f.answer(t, f.issue(t)); response.Code != http.StatusOK {
+	if response := f.answer(t, f.issueID(t, "request-id")); response.Code != http.StatusOK {
 		t.Fatalf("answer HTTP %d body=%q", response.Code, response.Body.String())
+	}
+	if f.ownerReads.Load() != 1 {
+		t.Fatalf("owner list ran %d times", f.ownerReads.Load())
 	}
 }
 

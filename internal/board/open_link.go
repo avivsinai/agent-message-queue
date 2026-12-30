@@ -128,10 +128,10 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 	if !l.openLinkAuthorized(w, r, "/open-link/answer") {
 		return
 	}
-	failed := true
+	failed, keyReadFailure := true, false
 	defer func() {
 		if failed {
-			l.noteOpenLinkFailure()
+			l.noteOpenLinkFailure(keyReadFailure)
 		}
 	}()
 	var wire openLinkWire
@@ -159,7 +159,7 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 		writeSignoffError(w, http.StatusForbidden, "open-link challenge already used")
 		return
 	}
-	key, refused := l.signoffKey(l.ProxyOrigin, wire.CredentialID)
+	key, refused, keyReadFailure := l.signoffKey(l.ProxyOrigin, wire.CredentialID)
 	if refused == "" {
 		refused = "open-link signature invalid"
 		if passkey.VerifyAssertion(key.Key(), challenge, func(origin string) bool { return origin == l.ProxyOrigin }, wire.Authenticator, wire.ClientData, wire.Signature) == nil {
@@ -254,15 +254,22 @@ func openLinkTarget(raw []byte, model Model, id string) (target, notice string) 
 }
 
 // SHORTCUT: a quiet burst's final count waits for the next failure; a timer would flush it.
-func (l *Live) noteOpenLinkFailure() {
+func (l *Live) noteOpenLinkFailure(keyReadFailure bool) {
 	l.openLinkMu.Lock()
 	defer l.openLinkMu.Unlock()
 	l.openLinkFailures++
+	if keyReadFailure {
+		l.openLinkKeyFailures++
+	}
 	if l.Now().Sub(l.openLinkFailureLog) < time.Minute {
 		return
 	}
 	if l.Logf != nil {
-		l.Logf("open-link sign-in failures: %d", l.openLinkFailures)
+		if l.openLinkKeyFailures > 0 {
+			l.Logf("open-link sign-in failures: %d (key file unreadable: %d)", l.openLinkFailures, l.openLinkKeyFailures)
+		} else {
+			l.Logf("open-link sign-in failures: %d", l.openLinkFailures)
+		}
 	}
-	l.openLinkFailures, l.openLinkFailureLog = 0, l.Now()
+	l.openLinkFailures, l.openLinkKeyFailures, l.openLinkFailureLog = 0, 0, l.Now()
 }
