@@ -55,6 +55,7 @@ Write `~/.amq/door/config.json` as the account of the door. The directory
 | `path` | The `PATH` of that program. Include the directory of `amq-bridge` when a mailbox writes to another machine. The default is `/usr/local/bin:/usr/bin:/bin`. |
 | `requests_per_minute` | The limit for one mailbox. The default is 120. |
 | `oauth_clients` | Optional list of pre-registered OAuth 2.1 clients for directories that issue fixed credentials instead of using dynamic client registration. Each entry sets `client_id`, `redirect_uris`, optional `token_endpoint_auth_method` (`none`, `client_secret_basic`, or `client_secret_post`), and `client_secret_sha256` (lowercase 64-character hex SHA-256 of the secret; plaintext secrets are refused). Changes apply on reload without a restart. |
+| `disable_dynamic_registration` | Optional boolean (default `false`). When `true`, `POST /register` returns `404` and `registration_endpoint` is omitted from `/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration`, while pre-registered `oauth_clients` and fixed `--token` logins continue to work. Changes apply on reload without a restart. |
 
 On Linux, an ordinary account may not open port 443 by default: let the service
 manager grant it, for example with `AmbientCapabilities=CAP_NET_BIND_SERVICE` in
@@ -184,6 +185,10 @@ One request holds at most 1 MiB. One mailbox runs at most 8 requests at a
 time, and calls that change it run one after the other. The door runs at most
 four `amq` programs at a time, each for at most 30 seconds.
 
+The door tracks OAuth endpoint rate limits separately for `/authorize`, `/token`,
+and `/register` with bounded LRU eviction so bursts on one endpoint cannot lock
+out another.
+
 After 30 refused bearer tokens in one minute, the door answers 429 to each token
 that it does not know, without a look at its files. It knows the last tokens
 that it issued or accepted since its start, so an agent that works continues. An
@@ -202,7 +207,8 @@ redirect and refuses a private or local destination.
 ## Operation
 
 `up` reads the settings again every five seconds. A valid change of the
-certificate, `amq`, `path` or `requests_per_minute` applies without a restart.
+certificate, `amq`, `path`, `requests_per_minute`, `oauth_clients`, or
+`disable_dynamic_registration` applies without a restart.
 A refused edit keeps the last good settings and prints one line. A change of
 `origin`, `listen` or `root`, or between a certificate and a proxy, needs a
 restart. `add` and `remove` apply at once.
