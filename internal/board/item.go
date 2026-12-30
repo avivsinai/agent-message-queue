@@ -86,25 +86,23 @@ type Item struct {
 	BeadCards *BeadCards `json:"bead_cards,omitempty"`
 }
 
-// DispatchCardHeld reports the tracker state that prevents a seat from
-// pulling another dispatch card. The board's active state represents the
-// tracker's in_progress status; no other work stage makes the seat idle.
-// Both dispatch's ActiveFor validation and the floor's idle check use this
-// rule so they cannot disagree about held work.
-func DispatchCardHeld(status, assignee, seat string) bool {
-	return boardcontract.DispatchCardHeld(status, assignee, seat)
-}
-
-// TrackerItemHeld applies DispatchCardHeld to a source-shaped tracker item.
-func TrackerItemHeld(item Item, seat string) bool {
+// trackerItemCounts uses the tracker status even when a linked PR changes
+// the projected stage. A blocked stage alone does not prove an open dependency.
+func trackerItemCounts(item Item, seat string) (bool, string) {
 	if item.Source != "beads" || item.Ref.Kind != RefBead || item.Owner.Kind != OwnerAgent {
-		return false
+		return false, ""
 	}
 	status := evidenceValue(item, "status")
 	if status == "" && item.State == StateActive {
 		status = "in_progress"
 	}
-	return DispatchCardHeld(status, item.Owner.Handle, seat)
+	var blockers []string
+	for _, e := range item.Evidence {
+		if e.Field == "open_blocker" && e.Value != "" {
+			blockers = append(blockers, e.Value)
+		}
+	}
+	return boardcontract.DispatchCardCounts(status, item.Owner.Handle, seat, evidenceValue(item, "issue_type"), blockers)
 }
 
 // Ref is a canonical identity; build it only with the constructors in ref.go.

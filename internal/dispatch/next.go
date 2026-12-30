@@ -76,10 +76,26 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 		if err != nil {
 			return err
 		}
-		if len(active) > 0 {
-			return exitcode.ActionRequiredError("%s already holds %s", r.Actor, active[0].ID)
+		var counted, excluded []string
+		excludedIDs := map[string]bool{}
+		for _, card := range active {
+			if card.excludedReason == "" {
+				counted = append(counted, card.ID)
+			} else {
+				excluded = append(excluded, fmt.Sprintf("%s (%s)", card.ID, card.excludedReason))
+				excludedIDs[card.ID] = true
+			}
 		}
-		if err := checkIdleRequests(r); err != nil {
+		if len(counted) > 0 {
+			slices.Sort(counted)
+			held := strings.Join(counted, ", ")
+			if len(excluded) > 0 {
+				slices.Sort(excluded)
+				held += "; not counted: " + strings.Join(excluded, ", ")
+			}
+			return exitcode.ActionRequiredError("%s already holds %s", r.Actor, held)
+		}
+		if err := checkIdleRequests(r, excludedIDs); err != nil {
 			return err
 		}
 		cards, err := beads.ReadyFleet()
@@ -121,7 +137,7 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 	return result, err
 }
 
-func checkIdleRequests(r Request) error {
+func checkIdleRequests(r Request, excluded map[string]bool) error {
 	cutoff := time.Now().Add(-thread.DefaultObligationMaxAge)
 	_, red, err := thread.ScanObligations([]thread.ScanRoot{r.Root}, cutoff, nil)
 	if err != nil {
@@ -131,6 +147,13 @@ func checkIdleRequests(r Request) error {
 	var blockers []string
 	for _, ob := range red.Obligations {
 		if !ob.Open() || ob.Owner != owner || (ob.Opener.Kind != format.KindTodo && ob.Opener.Kind != format.KindReviewRequest) {
+			continue
+		}
+		item, _, parseErr := format.ParseTaskRef(ob.Opener.Context)
+		if parseErr != nil {
+			item = ""
+		}
+		if boardcontract.ExcludedDispatchTodo(ob.Opener.Kind, item, ob.Opener.Thread, excluded) {
 			continue
 		}
 		// The actor can close only its own requests under a pinned AM_ME.

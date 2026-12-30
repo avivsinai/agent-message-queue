@@ -476,6 +476,11 @@ func installWakeMetadataAt(
 	maxBytes int,
 	durable bool,
 ) error {
+	// Data over the limit is refused before the install, so the last good file
+	// stays: a reader refuses a file over the same limit.
+	if len(data) > maxBytes {
+		return fmt.Errorf("%s is %d bytes, over the limit of %d", label, len(data), maxBytes)
+	}
 	if err := validateWakeRepairMetadataDestinationAt(dirfd, agentDir, name, label); err != nil {
 		return err
 	}

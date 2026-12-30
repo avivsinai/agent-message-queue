@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -448,7 +449,7 @@ func describeDeliveryHold(m wakeDialogMarker, state wakeDialogState, since, now 
 		h.OpenedAt = since.UTC().Format(time.RFC3339Nano)
 	}
 	h.Kind, h.Cause, h.Release = deliveryHoldCause(m)
-	if h.Harness == harness.Agy || h.Harness == harness.Pi {
+	if h.Harness == harness.Agy || h.Harness == harness.Grok || h.Harness == harness.Pi {
 		h.Release += " For this harness the wake also releases the marker after ten minutes."
 	}
 	if h.Harness == harness.Codex && m.Event == "PermissionRequest" {
@@ -492,6 +493,8 @@ func deliveryHoldCause(m wakeDialogMarker) (kind, cause, release string) {
 		return "turn", "an Antigravity working turn", "The harness reporting done or idle, or exiting, releases this hold."
 	case m.Harness == harness.Agy && (m.Kind == "permission" || m.Kind == "auth"):
 		return m.Kind, "an Antigravity " + m.Kind + " prompt", "The harness reporting done or idle, or exiting, releases this hold."
+	case m.Harness == harness.Grok && m.Event == osc7501DialogEvent && slices.Contains(grokStatus.holds, m.Kind):
+		return m.Kind, "a Grok " + m.Kind + " prompt", "The harness reporting that the prompt closed (working, done, idle, error or clear), or exiting, releases this hold."
 	case m.Harness == harness.Pi && m.Event == "project_trust":
 		return "project_trust", "a pi project trust prompt", "The pi session starting or shutting down releases this hold."
 	case m.Harness == harness.Pi && m.Event == "ui_prompt":

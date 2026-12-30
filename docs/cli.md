@@ -67,6 +67,7 @@ options not repeated here.
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
 - [amq owner list](#amq-owner-list)
+- [amq owner watch](#amq-owner-watch)
 - [amq owner answer](#amq-owner-answer)
 - [amq gate check](#amq-gate-check)
 - [amq gate status](#amq-gate-status)
@@ -143,7 +144,7 @@ Commands:
   read         Read a message by id
   instruction  Read owner instructions and terminal evidence
   thread       View a thread
-  owner        List and answer what waits on the owner
+  owner        List, watch and answer what waits on the owner
   trace        Join current evidence for a message
   gate         Classify one-way tool calls
   permissions  Inspect and decide permission-learning patterns
@@ -603,10 +604,11 @@ Options:
 
 ```text
 $ amq owner --help
-amq owner - List and answer what waits on the owner
+amq owner - List, watch and answer what waits on the owner
 
 Subcommands:
   list    List open requests owed by the owner in every session
+  watch   Print the owner's open requests, then a line for each change
   answer  Answer a question or review request by option number, label or text
 
 Use "amq owner <subcommand> --help" for details.
@@ -2353,6 +2355,39 @@ Options:
         Error on unknown handles (default: send and reply warn)
 ```
 
+## amq owner watch
+
+```text
+$ amq owner watch --help
+Usage:
+  amq owner watch --json [--max-age <dur>] [--interval <dur>] [--recheck <dur>] [--heartbeat <dur>] [options]
+
+Print what amq owner list --json prints, then a line for each change: opened, changed or
+closed. It watches the owner's new and sent mail in each root, and computes the list after
+a change and every --recheck. A phone answer is written only to the requester's inbox, so
+it closes its request at the next recheck. A request that is no longer read because its
+root or its file could not be read is kept, not closed. When the list cannot be computed,
+it keeps the last list and marks it incomplete. It stops when its output closes. Read-only.
+
+Options:
+  -heartbeat duration
+        Print a heartbeat line with the counts this often (default 1m0s)
+  -interval duration
+        After a folder change, compute the list at most once per this time (default 10s)
+  -json
+        Emit JSON output
+  -max-age string
+        Mark requests older than this as older (e.g. 14d, 36h; 0 = none) (default "14d")
+  -me string
+        Agent handle (or AM_ME)
+  -recheck duration
+        Compute the list this often also when no folder changed (default 5m0s)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
 ## amq owner answer
 
 ```text
@@ -2508,8 +2543,9 @@ Usage:
   amq dispatch next [--me <seat>] [--json]
 
 Claim a ready, unassigned Beads item labeled fleet. The project .amqrc must name dispatch.lead.
-Items are ordered by priority, then oldest. Exit 3 means no claimable item.
-Open todos and review requests in the default thread open window block a new claim.
+Items are ordered by priority, then oldest. Exit 3 means no claimable item. Epics are not offered.
+An assigned Beads item in progress blocks a claim unless it is an epic or has an open blocker.
+Other open todos and review requests in the default thread open window block a new claim.
 
 Options:
   -json
@@ -3120,11 +3156,17 @@ $ amq coop exec --help
 Usage:
   amq coop exec [options] <command> [-- <command-flags>]
 
-Set up co-op mode and exec into the agent (replaces this process).
+Set up co-op mode and exec into the agent (usually replaces this process).
 
 Sets AM_ROOT to the selected base or session root, and AM_ME,
 starts amq wake in background, then
 replaces itself with the given command via exec.
+When stdin is a terminal and this launch owns the agent's wake (not
+with --no-wake or a managed launch), Grok, and agy with
+AGY_CLI_OSC7501=on, run behind a terminal relay instead: coop exec
+stays as their terminal and reads their prompt status, so the
+doorbell waits while a prompt is open. Grok needs stdout and stderr
+to be terminals too; otherwise it starts directly.
 
 If neither --session nor --root is given, defaults to the declared
 default_session from .amq/launch.json, or collab when none is declared.

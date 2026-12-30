@@ -36,6 +36,7 @@ type wakeLoop struct {
 	ordinaryInboxDir       *wakeInboxDir
 	startupBaselineWatcher wakeEventWatcher
 	watcher                wakeEventWatcher
+	ownerMarks             wakeOwnerMarks
 
 	debounceTimer               *time.Timer
 	pendingNotify               bool
@@ -172,6 +173,7 @@ func runWakeLoop(cfg wakeConfig) (err error) {
 	// Notify if messages already exist
 	err = l.attemptNotification()
 	if err == nil {
+		l.markOwnerWait()
 		err = l.run(maintenanceTicks, settingsTicks)
 	}
 	if errors.Is(err, errWakeDirectoryRevoked) {
@@ -932,6 +934,7 @@ func (l *wakeLoop) run(maintenanceTicks, settingsTicks <-chan time.Time) error {
 			if err := l.maintain(); err != nil {
 				return err
 			}
+			l.markOwnerWait()
 		}
 	}
 }

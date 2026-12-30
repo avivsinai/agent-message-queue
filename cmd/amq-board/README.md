@@ -819,9 +819,12 @@ The Inbox is what waits on the owner, by one rule:
 board: the same decision facts and order, and every root or file it could not
 read. Its window is not `obligation_max_age`: it is `--max-age`, 14 d by
 default, and a request older than it is marked `older`. A dismissal on the
-board does not hide a request there. `amq owner answer <id> <option>` answers
-a listed question by option number or label, as on the phone, through
-`amq reply --me user`.
+board does not hide a request there. `amq owner watch --json` prints the same
+list, then one line for each request that opens, changes or closes. It
+watches the owner's new and sent mail, so an answer from the phone, which is
+written only to the requester's inbox, shows at its next recheck (5 min).
+`amq owner answer <id> <option>` answers a listed question by option number or
+label, as on the phone, through `amq reply --me user`.
 
 The text header, the Flow strip, the pane's `waiting_total` and the
 Requests headline all count these items. Items are listed blocking first,
@@ -993,6 +996,12 @@ an open `todo` or `review_request` names it;
 other mailboxes fold into one dormant count per session. Presence notes
 older than the freshness window are hidden; `note_at` tracks text
 changes, not liveness.
+
+Epics and tasks with open blockers do not prevent a seat from taking a
+ready task. The Floor and the Teams list show each excluded Beads ID and
+the reason. Floor JSON includes `not_counted` on the station when this list
+has entries. Without a confirmed open blocker, an ordinary task in progress
+still counts.
 
 Seats whose mailbox sits directly under the base root (no session) form
 one group labelled "base root" and follow the same Floor rules as named

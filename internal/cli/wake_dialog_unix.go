@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -81,7 +82,7 @@ type wakeDialogMarker struct {
 	AgentTranscriptPath string `json:"agent_transcript_path,omitempty"`
 	// Host is the process whose dialog this is: the Claude Code process the
 	// opening hook ran under, the Codex process that ran the Codex hook, or
-	// the agy relay. Its dialog cannot outlive it, so a host proven gone
+	// the agy or Grok relay. Its dialog cannot outlive it, so a host proven gone
 	// closes the marker.
 	Host *launch.HolderIdentity `json:"host,omitempty"`
 	// TurnID is the Codex turn that asked, for diagnosis.
@@ -677,6 +678,37 @@ func replaceWakeDialogMarkerUnlessDurableAt(dirfd int, agentDir *wakeAgentDir, d
 	return nil
 }
 
+// touchWakeDialogMarkerIf sets the marker's modification time to now, and
+// changes nothing else, when its bytes equal want; the read and the change
+// share the marker lock. It reports whether it did.
+func touchWakeDialogMarkerIf(dirfd int, agentDir *wakeAgentDir, want []byte) (bool, error) {
+	const label = "wake dialog marker"
+	touched := false
+	err := withWakeDialogMarkerLock(dirfd, func() error {
+		slotFD, slot := dirfd, wakeDialogFileName
+		dir, entries, err := openWakeDialogEntriesAt(dirfd, agentDir.path)
+		if err != nil {
+			return err
+		}
+		if entries {
+			defer func() { _ = dir.Close() }()
+			slotFD, slot = int(dir.Fd()), wakeDialogLegacyEntry
+		}
+		current, _, exists, err := readWakeRepairMetadataAt(slotFD, slot, label,
+			filepath.Join(agentDir.path, slot), maxWakeMetadataFileBytes)
+		if err != nil || !exists || !bytes.Equal(current, want) {
+			return err
+		}
+		now := unix.NsecToTimespec(time.Now().UnixNano())
+		if err := unix.UtimesNanoAt(slotFD, slot, []unix.Timespec{now, now}, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return fmt.Errorf("touch %s: %w", label, err)
+		}
+		touched = true
+		return nil
+	})
+	return touched, err
+}
+
 // wakeDialogLockFileName serializes every change of the dialog marker.
 const wakeDialogLockFileName = ".wake.dialog.lock"
 
@@ -1082,9 +1114,9 @@ func claudeDialogHookCheck(version dialogguard.ClaudeVersion, known bool) (docto
 // name is installed, which is the opt-in that lets a marker that proves no
 // open dialog keep holding input: in full with its amq binary present, and
 // for Codex trusted and enabled in /hooks. Only Claude Code, Codex and
-// Cursor have one. The agy relay (an opt-in through AGY_CLI_OSC7501=on) and
-// the pi extension are not visible to the wake, so their markers hold only
-// while they prove an open prompt or turn. It starts no process.
+// Cursor have one. The agy and Grok status relays and the pi extension are
+// not visible to the wake, so their markers hold only while they prove an
+// open prompt or turn. It starts no process.
 func dialogGuardEnabled(name string) bool {
 	var check func() (doctorCheck, bool)
 	switch name {
