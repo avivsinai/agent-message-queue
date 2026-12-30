@@ -26,6 +26,7 @@ import (
 // connect for them, and for nobody else. Without a certificate it serves
 // nobody.
 type relayMembers struct {
+	admission
 	current atomic.Pointer[relayConfig]
 	cert    atomic.Pointer[tls.Certificate]
 }
@@ -34,9 +35,11 @@ func (m *relayMembers) has(id peer.ID) bool {
 	return m.cert.Load() != nil && m.current.Load().members[id]
 }
 
-func (m *relayMembers) AllowReserve(id peer.ID, _ ma.Multiaddr) bool { return m.has(id) }
+func (m *relayMembers) AllowReserve(id peer.ID, _ ma.Multiaddr) bool {
+	return m.has(id) || m.admitted(id)
+}
 func (m *relayMembers) AllowConnect(from peer.ID, _ ma.Multiaddr, to peer.ID) bool {
-	return m.has(from) && m.has(to)
+	return m.has(from) && m.has(to) || m.permits(from, to) || m.permits(to, from)
 }
 
 // runRelay serves until ctx ends. It reads the files beside its configuration
@@ -80,7 +83,7 @@ func runRelay(ctx context.Context, path string, say *reporter) error {
 				err = fmt.Errorf("the changed listen address or limits do not work: %w", failed)
 				// The members of the edit still apply.
 				last := *server.config
-				last.members = next.members
+				last.members, last.issuers = next.members, next.issuers
 				if replacement, failed = startRelay(&last, say); failed != nil {
 					return failed
 				}
@@ -132,7 +135,7 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 		dial:   func(peer.ID, ma.Multiaddr) bool { return false },
 		accept: func(ma.Multiaddr) bool { return true },
 		keep: func(way network.Direction, id peer.ID, remote ma.Multiaddr) bool {
-			return way == network.DirInbound && viaRelay(remote) == "" && s.members.has(id)
+			return way == network.DirInbound && viaRelay(remote) == "" && (s.members.has(id) || s.members.admitted(id) || s.members.waiting(id))
 		},
 	}
 	l := config.limits
@@ -166,12 +169,16 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 	resources.MaxReservationsPerASN = int(l.Reservations)
 	resources.MaxCircuits = int(l.CircuitsPerMember)
 	resources.BufferSize = copyBuffer
-	s.relay, err = relay.New(stopHost{s.node.host, openLimit}, relay.WithResources(resources), relay.WithACL(s.members),
+	s.relay, err = relay.New(stopHost{s.node.host, openLimit, s.members}, relay.WithResources(resources), relay.WithACL(s.members),
 		// A member knows the relay's address from its own settings.
 		relay.WithReservationAddressFilter(func(ma.Multiaddr) bool { return false }))
 	if err != nil {
 		return nil, err
 	}
+	s.node.host.SetStreamHandler(guestsProtocol, s.setGuests)
+	s.node.host.SetStreamHandler(inviteProtocol, s.invite)
+	s.node.host.SetStreamHandler(joinProtocol, s.join)
+	s.node.swarm.Notify(&network.NotifyBundle{DisconnectedF: func(_ network.Network, c network.Conn) { s.members.forget(c) }})
 	if err := s.node.swarm.Listen(config.listen); err != nil {
 		return nil, fmt.Errorf("cannot listen: %w", err)
 	}
@@ -245,6 +252,9 @@ func (s *relayServer) reload(next *relayConfig) error {
 // allowed, which ends its reservation and its circuits.
 func (s *relayServer) use(config *relayConfig) {
 	s.members.current.Store(config)
+	for _, g := range s.members.revoke() {
+		s.endGrant(g, nil)
+	}
 	s.node.sweep(s.gate)
 }
 

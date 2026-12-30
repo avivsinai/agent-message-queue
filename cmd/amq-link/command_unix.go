@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 
 	"github.com/libp2p/go-libp2p/gologshim"
@@ -31,6 +32,11 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			return err
 		}
 		return runMember(ctx, say)
+	case "pair":
+		if err := parse(flags, args[1:]); err != nil {
+			return err
+		}
+		return runPair(ctx, os.Stdin, stdout)
 	case "relay":
 		config := flags.String("config", "", "relay configuration file")
 		if err := parse(flags, args[1:]); err != nil {

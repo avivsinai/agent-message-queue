@@ -97,9 +97,12 @@ checks need the matching macOS application. The Pi clean-host proof only reads
 OS process identity and requires a host with no running Pi; it starts and stops
 no process. The chat-watch proof is different:
 it starts only a private native fake reader and needs none of those external
-providers or credentials.
+providers or credentials. The relay pairing proof builds three binaries and
+uses temporary homes, two local terminals and a loopback relay. It requires
+no public server or account.
 
 ```bash
+AMQ_RELAY_PAIR_LIVE=1 go -C cmd/amq-link test -race -run '^TestOneCommandRelayPairing$' -count=1 -v
 AMQ_CMUX_LIVE=1 go test ./internal/keepalive/adapter -run '^TestCmuxLiveDiscoverProbe$' -count=1 -v
 AMQ_GHOSTTY_LIVE=1 go test ./internal/keepalive/adapter -run '^TestGhosttyLiveDiscoverProbe$' -count=1 -v
 AMQ_GHOSTTY_LIVE=1 AMQ_GHOSTTY_LIVE_GITSTATUS="<path-to-gitstatus>" go test ./internal/launch -run '^TestGhosttyLiveInteractiveShellRecovery$' -count=1 -v
