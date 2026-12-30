@@ -221,3 +221,12 @@ func (r Result) Complete() bool {
 	}
 	return len(r.Skipped)+len(r.Ambiguous) == 0
 }
+
+// Missed reports whether a read that no longer lists request id may have
+// missed it, so the request may still wait: a skipped path holds the request,
+// as holds decides, or an earlier message of the request could not be read or
+// dated. A missing earlier message does not count: the list decides that.
+func Missed(skipped []thread.Skipped, unresolved []thread.Unresolved, id string, holds func(path string) bool) bool {
+	return slices.ContainsFunc(skipped, func(sk thread.Skipped) bool { return holds(sk.Path) }) ||
+		slices.ContainsFunc(unresolved, func(un thread.Unresolved) bool { return un.ID == id && un.Reason == "skipped" })
+}

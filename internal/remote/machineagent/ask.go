@@ -265,10 +265,9 @@ func askRootOf(roots []thread.ScanRoot, root string) int {
 // decided as amq owner list does.
 func (q askRead) unread(root, id string) bool {
 	i := askRootOf(q.roots, root)
-	return i < 0 || slices.ContainsFunc(q.lineage, func(un thread.Unresolved) bool { return un.ID == id && un.Reason == "skipped" }) ||
-		slices.ContainsFunc(q.skipped, func(sk thread.Skipped) bool {
-			return sk.Path == q.roots[i].Root || filepath.Base(sk.Path) == id+".md"
-		})
+	return i < 0 || ownerask.Missed(q.skipped, q.lineage, id, func(path string) bool {
+		return path == q.roots[i].Root || filepath.Base(path) == id+".md"
+	})
 }
 
 // askBase is the base root of root's project: root itself when root is a
@@ -442,9 +441,6 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, q 
 		if rec.From != t.binding.Handle {
 			continue
 		}
-		// SHORTCUT: owner_watch.go has the same rule for a request missing
-		// from a read (a skipped path, or a lineage with the reason skipped).
-		// A follow-up moves it into ownerask, so both share one copy.
 		if ob == nil && q.unread(rec.Root, id) {
 			continue
 		}
