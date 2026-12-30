@@ -415,6 +415,22 @@ func TestOpenLinkOversizedBodiesDoNotReadKeys(t *testing.T) {
 	})
 }
 
+// Review finding: owner-list reads must run after the replay lock is released.
+func TestOpenLinkOwnerListOutsideLock(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	f.live.OwnerOpen = func(context.Context) ([]byte, error) {
+		if !f.live.openLinkMu.TryLock() {
+			t.Error("owner list ran under the open-link lock")
+		} else {
+			f.live.openLinkMu.Unlock()
+		}
+		return []byte(`{"coverage":{"complete":true},"requests":[]}`), nil
+	}
+	if response := f.answer(t, f.issue(t)); response.Code != http.StatusOK {
+		t.Fatalf("answer HTTP %d body=%q", response.Code, response.Body.String())
+	}
+}
+
 // Review finding: start-only synchronization let a split replay lock pass intermittently.
 func TestOpenLinkConcurrentReplay(t *testing.T) {
 	f := newOpenLinkFixture(t)
@@ -433,11 +449,6 @@ func TestOpenLinkConcurrentReplay(t *testing.T) {
 	f.live.model.Inbox.Items = []OwnerItem{{messageKey: "root#request-id"}}
 	f.live.OwnerOpen = func(context.Context) ([]byte, error) {
 		f.ownerReads.Add(1)
-		if f.live.openLinkMu.TryLock() {
-			f.live.openLinkMu.Unlock()
-		} else {
-			t.Error("owner list ran under the open-link lock")
-		}
 		return []byte(`{"coverage":{"complete":true},"requests":[{"id":"request-id"}]}`), nil
 	}
 	body := f.answerBody(t, f.issueID(t, "request-id"))
