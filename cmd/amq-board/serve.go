@@ -148,6 +148,11 @@ func runServe(args []string) int {
 	}
 	host := ""
 	build := serveBuilder(cache, time.Now, logf, stop)
+	openLinkKey := make([]byte, 32)
+	if _, err := rand.Read(openLinkKey); err != nil {
+		_, _ = fmt.Fprintln(log, "amq-board: could not initialize open-link challenges")
+		return exitGeneral
+	}
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
 		Build: func(ctx context.Context, cfg board.FileConfig) board.Model {
@@ -161,6 +166,7 @@ func runServe(args []string) int {
 		},
 		ReadyBytes:  cache.ready,
 		ProxyOrigin: network.proxyOrigin,
+		OpenLinkKey: openLinkKey,
 		RootID:      store.BaseRootID,
 	}
 	live.AnswerNotice = ownerAnswerNotice(pinned)
