@@ -171,7 +171,7 @@ func TestSilentMemberDoesNotHoldACircuit(t *testing.T) {
 	bindPeers(t, id)
 	server, route := testRelay(t, defaultRelayLimits(), id)
 	silent := atRelay(t, key, route)
-	relay := stopHost{server.node.host, 50 * time.Millisecond}
+	relay := stopHost{server.node.host, 50 * time.Millisecond, server.members}
 
 	silent.node.host.SetStreamHandler(proto.ProtoIDv2Stop, func(s network.Stream) { _, _ = io.Copy(io.Discard, s) })
 	s, err := relay.NewStream(t.Context(), id, proto.ProtoIDv2Stop)
@@ -312,17 +312,57 @@ func TestProxyRefusalIsNamed(t *testing.T) {
 	}
 }
 
-func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
-	aKey, aID := transportIdentity(t)
-	bKey, bID := transportIdentity(t)
-	_, route := testRelay(t, defaultRelayLimits(), aID, bID)
+// Issue #3194: behind a proxy on the same computer every member has the same
+// address, and the limits for one address locked the other members out.
+func TestLoopbackRelayServesMoreMembersThanOneAddress(t *testing.T) {
+	var keys []crypto.PrivKey
+	var ids []peer.ID
+	for range 3 {
+		key, id := transportIdentity(t)
+		keys, ids = append(keys, key), append(ids, id)
+	}
+	bindPeers(t, ids...)
+	limits := defaultRelayLimits()
+	limits.ReservationsPerIP = 1
+	server, route := testRelay(t, limits, ids...)
+	for _, key := range keys {
+		atRelay(t, key, route)
+	}
+	for _, id := range ids {
+		if got := server.node.swarm.Connectedness(id); got != network.Connected {
+			t.Errorf("member %s: %s", id, got)
+		}
+	}
+}
 
+// The listen address alone decides the limit for one address.
+func TestOnlyALoopbackListenerSharesTheTotalWithOneAddress(t *testing.T) {
+	for listen, want := range map[string]int{
+		"127.0.0.1:443": 128,
+		"[::1]:443":     128,
+		"0.0.0.0:443":   32,
+		"[::]:443":      32,
+		"192.0.2.1:443": 32,
+	} {
+		addr, err := listenAddr(listen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := &relayConfig{listen: addr.Encapsulate(ma.StringCast("/tls/ws")), limits: defaultRelayLimits()}
+		if got := config.reservationsPerAddress(); got != want {
+			t.Errorf("%s: %d reservations, want %d", listen, got, want)
+		}
+	}
+}
+
+func checkRelayTLS(t *testing.T, route *relayRoute) {
+	t.Helper()
 	_, hostPort, err := manet.DialArgs(route.addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. Negative case: relay outer TLS must reject TLS 1.2 clients.
+	// Relay outer TLS must reject TLS 1.2 clients.
 	tls12Conn, err := tls.Dial("tcp", hostPort, &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		MaxVersion: tls.VersionTLS12,
@@ -334,7 +374,7 @@ func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
 		t.Fatal("expected relay TLS 1.2 handshake to be rejected, but it succeeded")
 	}
 
-	// 2. Positive case: relay outer TLS negotiates TLS 1.3 + X25519MLKEM768.
+	// Relay outer TLS negotiates TLS 1.3 + X25519MLKEM768.
 	tls13Conn, err := tls.Dial("tcp", hostPort, &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		ServerName: route.name,
@@ -351,8 +391,16 @@ func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
 	if st.CurveID != tls.X25519MLKEM768 {
 		t.Fatalf("relay TLS CurveID = %v, want X25519MLKEM768 (%v)", st.CurveID, tls.X25519MLKEM768)
 	}
+}
 
-	// 3. Peer-to-peer libp2p security transport prefers /tls/1.0.0 (TLS 1.3 +
+func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
+	aKey, aID := transportIdentity(t)
+	bKey, bID := transportIdentity(t)
+	_, route := testRelay(t, defaultRelayLimits(), aID, bID)
+
+	checkRelayTLS(t, route)
+
+	// Peer-to-peer libp2p security transport prefers /tls/1.0.0 (TLS 1.3 +
 	// Go's native X25519MLKEM768) over classical Noise on member->relay and
 	// end-to-end member<->member connections.
 	a := atRelay(t, aKey, route)
@@ -364,7 +412,7 @@ func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
 		t.Fatalf("member->relay security = %q, want %q", got, libp2ptls.ID)
 	}
 
-	// 4. Rolling-upgrade compatibility: a legacy Noise-only peer still upgrades cleanly.
+	// Rolling-upgrade compatibility: a legacy Noise-only peer still upgrades cleanly.
 	aOpen, err := newNode(aKey, nil, memberLimits(), 4*maxPerPeer)
 	if err != nil {
 		t.Fatal(err)

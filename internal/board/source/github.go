@@ -22,7 +22,7 @@ import (
 
 // GitHubQuerySchema versions the query and its cache entries: a cache entry
 // written for another schema is a miss.
-const GitHubQuerySchema = "amq/board-github/v8"
+const GitHubQuerySchema = "amq/board-github/v9"
 
 // maxGitHubRepos bounds the aliases in the one query.
 const maxGitHubRepos = 10
@@ -113,6 +113,7 @@ func (g GitHub) Read(ctx context.Context, env board.Env) (res board.Result) {
 		defer cancel()
 	}
 	repos, repositoryRoots, absent := g.repositorySet(ctx, env)
+	localRepo := repositoryRoots[filepath.Clean(env.Dir)]
 	defer func() { res.RepositoryRoots = repositoryRoots }()
 	if len(repos) == 0 {
 		return board.Result{Status: board.StatusUnavailable, HomeAbsent: absent, Detail: "no github.com origin remote and no forges.github.repos"}
@@ -122,7 +123,7 @@ func (g GitHub) Read(ctx context.Context, env board.Env) (res board.Result) {
 	}
 	key := CacheKey{Host: "github.com", Repos: repos, Schema: GitHubQuerySchema}
 	if g.Cache == nil {
-		res, _ := g.fetch(ctx, env, repos)
+		res, _ := g.fetch(ctx, env, repos, localRepo, nil)
 		return res
 	}
 	// The configured login, known before any gh call that reads the token,
@@ -135,7 +136,7 @@ func (g GitHub) Read(ctx context.Context, env board.Env) (res board.Result) {
 		login.Account = githubAccount(ctx, env)
 	}
 	if login.Account == "" {
-		return g.refresh(ctx, env, repos, key, false)
+		return g.refresh(ctx, env, repos, localRepo, key, false)
 	}
 	if res, ok := g.cached(login, repos, env.Now()); ok {
 		return res
@@ -151,7 +152,7 @@ func (g GitHub) Read(ctx context.Context, env board.Env) (res board.Result) {
 		if res, ok = g.failedRecently(login, repos, env.Now()); ok {
 			return nil
 		}
-		res = g.refresh(ctx, env, repos, login, true)
+		res = g.refresh(ctx, env, repos, localRepo, login, true)
 		return nil
 	})
 	switch {
@@ -162,7 +163,7 @@ func (g GitHub) Read(ctx context.Context, env board.Env) (res board.Result) {
 	default:
 		// No lock to take (a platform without advisory locks, an unusable
 		// cache directory): refresh unlocked, as a read without a cache does.
-		return g.refresh(ctx, env, repos, login, true)
+		return g.refresh(ctx, env, repos, localRepo, login, true)
 	}
 }
 
@@ -272,9 +273,15 @@ func (g GitHub) lastAs(login CacheKey, repos []string, now time.Time, detail str
 // names. With record set, login is the configured login: a success records
 // login's viewer, and a failure is recorded for refreshFailureHold and shows
 // the last entry when the failed read has no items of its own.
-func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, login CacheKey, record bool) board.Result {
+func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, localRepo string, login CacheKey, record bool) board.Result {
 	now := env.Now()
-	res, out := g.fetch(ctx, env, repos)
+	var previous []byte
+	if g.Cache != nil {
+		if key, ok := g.entryKey(login); ok {
+			previous, _, _ = g.Cache.Last(key)
+		}
+	}
+	res, out := g.fetch(ctx, env, repos, localRepo, previous)
 	if res.Status != board.StatusOK {
 		if !record {
 			return res
@@ -313,13 +320,14 @@ func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, logi
 }
 
 // fetch runs the query and its review-request pages.
-func (g GitHub) fetch(ctx context.Context, env board.Env, repos []string) (board.Result, []byte) {
+func (g GitHub) fetch(ctx context.Context, env board.Env, repos []string, localRepo string, previous []byte) (board.Result, []byte) {
 	now := env.Now()
 	out, err := env.Run.Run(ctx, env.Dir, GitHubQueryArgv(repos))
 	if err != nil {
 		return g.Build(nil, repos, now, err), nil
 	}
 	out, pageErr := githubAttentionPages(ctx, env, repos, out)
+	out = githubAttachReleaseEvidence(ctx, env, repos, localRepo, previous, out)
 	res := g.Build(out, repos, now, nil)
 	if pageErr != nil && res.Status == board.StatusOK {
 		res.Status, res.Detail = board.StatusDegraded, board.PublicCommandDetail("review request search failed", pageErr)
@@ -395,6 +403,10 @@ func GitHubQueryArgv(repos []string) []string {
       nodes { number title body url updatedAt closedAt stateReason }
     }
     latestRelease { tagName publishedAt }
+    releases(first: 100, orderBy: {field: CREATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage }
+      nodes { tagName publishedAt isDraft isPrerelease tagCommit { oid } }
+    }
     defaultBranchRef { name }
   }`, i, i, i, githubPRFields, githubHeadChecks)
 		argv = append(argv, "-f", fmt.Sprintf("owner%d=%s", i, owner), "-f", fmt.Sprintf("name%d=%s", i, name))
@@ -523,11 +535,12 @@ type ghPR struct {
 	MergeCommit       struct {
 		OID string `json:"oid"`
 	} `json:"mergeCommit"`
-	CreatedAt      string   `json:"createdAt"`
-	UpdatedAt      string   `json:"updatedAt"`
-	MergedAt       string   `json:"mergedAt"`
-	BaseRefName    string   `json:"baseRefName"`
-	Author         *ghLogin `json:"author"`
+	Release        *ghReleaseEvidence `json:"amqRelease,omitempty"`
+	CreatedAt      string             `json:"createdAt"`
+	UpdatedAt      string             `json:"updatedAt"`
+	MergedAt       string             `json:"mergedAt"`
+	BaseRefName    string             `json:"baseRefName"`
+	Author         *ghLogin           `json:"author"`
 	ReviewRequests struct {
 		TotalCount int `json:"totalCount"`
 		Nodes      []struct {
@@ -607,6 +620,7 @@ type ghRepo struct {
 		TagName     string `json:"tagName"`
 		PublishedAt string `json:"publishedAt"`
 	} `json:"latestRelease"`
+	Releases         *ghReleaseConnection `json:"releases"`
 	DefaultBranchRef *struct {
 		Name string `json:"name"`
 	} `json:"defaultBranchRef"`
@@ -1039,6 +1053,10 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 	fact("defaultBranch", m.defaultBranch)
 	fact("mergeStateStatus", pr.MergeStateStatus)
 	fact("merge_sha", pr.MergeCommit.OID)
+	if pr.Release != nil {
+		fact("released_at", pr.Release.ReleasedAt)
+		fact("release_reason", pr.Release.Reason)
+	}
 	fact("reviewRequests", strconv.Itoa(pr.ReviewRequests.TotalCount))
 	submittedReviews := 0
 	var attributedReviews []string

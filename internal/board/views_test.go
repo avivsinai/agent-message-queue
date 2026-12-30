@@ -60,11 +60,13 @@ func TestViewNamesKeepTheReleaseOrder(t *testing.T) {
 	}
 }
 
-// With no page list the sidebar follows the menu order: Inbox, Teams,
-// Rules, Usage, Health, then the team rows. Inbox is the landing page.
+// With no page list the sidebar follows the menu order: Inbox, Teams with
+// the open teams under it, Rules, Usage, Health. Inbox is the landing page.
 func TestDefaultSidebarFollowsTheMenuOrder(t *testing.T) {
 	var out strings.Builder
-	if err := WriteHTML(&out, Model{Config: DefaultConfig()}, ""); err != nil {
+	m := Model{Config: DefaultConfig()}
+	m.TeamPage.Sessions = []TeamSessionPage{{Session: "alpha", ID: "team/alpha", Name: "alpha"}}
+	if err := WriteHTML(&out, m, ""); err != nil {
 		t.Fatal(err)
 	}
 	html := out.String()
@@ -76,15 +78,12 @@ func TestDefaultSidebarFollowsTheMenuOrder(t *testing.T) {
 		t.Error("the board still has a Home page")
 	}
 	last := -1
-	for _, id := range []string{"inbox", "teams", "rules", "usage", "health"} {
-		at := strings.Index(sidebar, `data-view-link="`+id+`"`)
+	for _, entry := range []string{`href="#inbox"`, `href="#teams"`, `<a class="nav-item team-item" href="#team%2falpha" data-view-link="teams">alpha</a>`, `href="#rules"`, `href="#usage"`, `href="#health"`} {
+		at := strings.Index(sidebar, entry)
 		if at <= last {
-			t.Fatalf("sidebar has %s out of order", id)
+			t.Fatalf("sidebar has %s out of order", entry)
 		}
 		last = at
-	}
-	if at := strings.Index(sidebar, `<div class="team-heading">Teams</div>`); at <= last {
-		t.Error("the Teams heading with the team rows is not under the pages")
 	}
 }
 
@@ -99,7 +98,7 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	html := out.String()
 	markup := withoutEmbeddedAssets(html)
 	for _, want := range []string{
-		`data-default-view="teams"`, `<div class="brand"><span class="project-name">AMQ board</span>`,
+		`data-default-view="teams"`, `<div class="brand"><span class="brand-name"><span class="brand-kit">AMQ board</span>`,
 		`aria-label="Inbox, 2 waiting"`, `data-view="teams"`, `data-view="inbox"`, `data-view="rules"`,
 	} {
 		if !strings.Contains(html, want) {
@@ -167,27 +166,29 @@ func TestPageSetOmitsInboxAttentionArrow(t *testing.T) {
 	assertNoDanglingFragments(t, html)
 }
 
-func TestHealthNavigationDotOnlyWithProblems(t *testing.T) {
-	m := healthFixture(time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC))
-	var out strings.Builder
-	if err := WriteHTML(&out, m, ""); err != nil {
-		t.Fatal(err)
+// Health shows words in the menu only when something needs a look, and the
+// Inbox count is the only number there: an agent that needs a look puts no
+// number on Teams.
+func TestHealthMenuWordsOnlyWithProblems(t *testing.T) {
+	menu := func(m Model) string {
+		t.Helper()
+		var out strings.Builder
+		if err := WriteHTML(&out, m, ""); err != nil {
+			t.Fatal(err)
+		}
+		return sourceBlock(t, out.String(), `<nav id="sidebar"`, `</nav>`)
 	}
-	if !strings.Contains(out.String(), `class="state-dot"`) {
-		t.Error("Health does not mark a problem that needs a look")
+	problems := menu(healthFixture(time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)))
+	if !strings.Contains(problems, `aria-label="Health, 2 need a look"`) || !strings.Contains(problems, `<span>Health</span></span><span class="nav-count">2 need a look</span></a>`) {
+		t.Error("Health does not say how many problems need a look")
 	}
-	out.Reset()
-	if err := WriteHTML(&out, Model{Sources: []SourceView{{Name: "amq", Status: StatusOK, Partial: true}}}, ""); err != nil {
-		t.Fatal(err)
+	if !strings.Contains(problems, `<span>Teams</span></span></a>`) || strings.Count(problems, `class="nav-count"`) != 1 {
+		t.Error("the menu has a number that is not the Inbox count")
 	}
-	if !strings.Contains(out.String(), `class="state-dot"`) {
+	if partial := menu(Model{Sources: []SourceView{{Name: "amq", Status: StatusOK, Partial: true}}}); !strings.Contains(partial, `<span class="nav-count">1 needs a look</span>`) {
 		t.Error("Health does not mark a partly read source")
 	}
-	out.Reset()
-	if err := WriteHTML(&out, Model{}, ""); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out.String(), `class="state-dot"`) {
+	if quiet := menu(Model{}); strings.Contains(quiet, `class="nav-count"`) || strings.Contains(quiet, "a look") {
 		t.Error("Health marks a problem without evidence")
 	}
 }
@@ -310,7 +311,7 @@ func TestConfiguredDisplayTitleDoesNotChangeProjectIdentity(t *testing.T) {
 	if err := WriteHTML(&out, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`<title>Team board · AMQ board</title>`, `<span class="project-name">AMQ board</span><span class="kit-name">Team board</span>`} {
+	for _, want := range []string{`<title>Team board · AMQ board</title>`, `<span class="brand-kit">AMQ board</span><span class="brand-project">Team board</span>`} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("configured display page lacks %q", want)
 		}

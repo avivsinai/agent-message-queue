@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/link"
@@ -23,6 +24,7 @@ type setupChoices struct {
 	ca                   string
 	public               []string
 	routes               linkipc.Routes
+	invitation           linkipc.Invitation
 }
 
 func (c setupChoices) offer(l setupLocal) linkOffer {
@@ -40,9 +42,11 @@ func (c setupChoices) routeChange(l setupLocal, peer linkOffer) ([]byte, error) 
 	proposed.Direct = maps.Clone(proposed.Direct)
 	// A default follows later listener changes. Only an explicit
 	// override should outlive the address it was chosen for.
-	proposed.Share = c.public
-	if slices.Equal(proposed.Share, proposed.Listen) {
-		proposed.Share = nil
+	if c.invitation.Relay == "" {
+		proposed.Share = c.public
+		if slices.Equal(proposed.Share, proposed.Listen) {
+			proposed.Share = nil
+		}
 	}
 	changed := l.routes == "" || !slices.Equal(proposed.Share, c.routes.Share)
 	if len(peer.Direct) > 0 {
@@ -148,7 +152,7 @@ func (c setupChoices) pair(l setupLocal, text string) (setupPeer, error) {
 		return p, err
 	}
 	digest := line.Digest()
-	binding := linkipc.Binding{Host: line.Host.String(), TransportID: remote.TransportID, Pairing: hex.EncodeToString(digest[:]), Root: l.root.Path, RootID: l.root.ID, Scope: scope}
+	binding := linkipc.Binding{Invitation: c.invitation, Host: line.Host.String(), TransportID: remote.TransportID, Pairing: hex.EncodeToString(digest[:]), Root: l.root.Path, RootID: l.root.ID, Scope: scope}
 	ours, err := mine.encode()
 	if err != nil {
 		return p, err
@@ -192,22 +196,27 @@ func (p setupPeer) existing() (setupRecords, error) {
 
 // apply commits the reviewed plan. Keep the helper processes outside these
 // locks, and read both sides of the pairing again after any lock wait.
-func (p setupPeer) apply() error {
+func (p setupPeer) apply() error { return p.applyBefore(context.Background(), time.Time{}) }
+
+// The lifetime covers waits on both queue and binding locks. Recheck it
+// inside the final writer section, before creating any trust record.
+func (p setupPeer) applyBefore(parent context.Context, expires time.Time) error {
+	deadline := time.Now().Add(link.Opening)
+	if !expires.IsZero() && expires.Before(deadline) {
+		deadline = expires
+	}
+	if !time.Now().Before(deadline) {
+		return errInvite
+	}
+
 	if err := p.choices.recheck(p.local.setupState); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), link.Opening)
+	ctx, cancel := context.WithDeadline(parent, deadline)
 	defer cancel()
 	root := p.local.root
-	lease, err := zapgate.AcquireWriterLeaseContext(ctx, root.Path)
-	if err != nil {
-		return err
-	}
-	defer lease.Release()
-	if err := root.VerifyRoot(); err != nil {
-		return err
-	}
-	return xferv3.WithPairingWriteContext(ctx, root.Path, p.line.Host, func() error {
+	stored := false
+	err := p.withPairingWriter(ctx, func() error {
 		return root.Enroll(ctx, p.binding, func() ([]byte, error) {
 			if err := p.choices.recheck(p.local.setupState); err != nil {
 				return nil, err
@@ -222,6 +231,9 @@ func (p setupPeer) apply() error {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			if !time.Now().Before(deadline) {
+				return nil, context.DeadlineExceeded
+			}
 			if !current.paired {
 				// A stop after saving the pin must never leave the first
 				// courier unable to start on a queue with local mail.
@@ -233,6 +245,7 @@ func (p setupPeer) apply() error {
 				if err := p.pin.store(); err != nil {
 					return nil, err
 				}
+				stored = true
 			} else if p.changeRecipients() {
 				if err := xferv3.StorePeer(root.Path, p.pin.peer); err != nil {
 					return nil, err
@@ -240,6 +253,54 @@ func (p setupPeer) apply() error {
 			}
 			return p.routes, nil
 		})
+	})
+	// The pin can succeed before the private map is published.
+	if err != nil && stored && p.binding.Invitation.Relay != "" {
+		return p.unconfirmed(err)
+	}
+	return err
+}
+
+func (p setupPeer) withPairingWriter(ctx context.Context, run func() error) error {
+	root := p.local.root
+	lease, err := zapgate.AcquireWriterLeaseContext(ctx, root.Path)
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+	if err := root.VerifyRoot(); err != nil {
+		return err
+	}
+	return xferv3.WithPairingWriteContext(ctx, root.Path, p.line.Host, run)
+}
+
+// rollback removes only what this invitation published. Reacquire the
+// locks in commit order and refuse to remove a changed pin or binding.
+// A matching pin that predated this invitation still belongs to the owner.
+func (p setupPeer) rollback() error {
+	ctx, cancel := context.WithTimeout(context.Background(), link.Opening)
+	defer cancel()
+	root := p.local.root
+	return p.withPairingWriter(ctx, func() error {
+		state, err := p.existing()
+		if err != nil {
+			return err
+		}
+		if !state.paired {
+			return nil
+		}
+		if state.recipients != recipientSet(p.pin.allowIn) {
+			return errSetupChanged
+		}
+		if state.bound {
+			if err := root.Configure(ctx, p.line.Host, "", "", false); err != nil {
+				return err
+			}
+		}
+		if p.before.paired {
+			return nil
+		}
+		return removePairing(root.Path, p.line.Host)
 	})
 }
 

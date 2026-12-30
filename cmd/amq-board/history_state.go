@@ -54,7 +54,9 @@ func (p *historyPublisher) restore(store edge.HistoryViewPersistence) {
 			return
 		}
 	}
-	*p = historyPublisher{hasLast: true, lastRawHash: state.RawHash, lastPriceHash: state.PriceHash, lastSchema: state.Schema,
+	started, filter := p.started, p.modelCostFilter
+	*p = historyPublisher{started: started, modelCostFilter: filter,
+		hasLast: true, lastRawHash: state.RawHash, lastPriceHash: state.PriceHash, lastSchema: state.Schema,
 		lastStats: state.Stats, lastCodes: state.Codes, merger: merger}
 }
 

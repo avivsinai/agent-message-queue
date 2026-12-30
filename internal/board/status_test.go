@@ -569,8 +569,8 @@ func TestStatusOptionalAbsentToolIsNotAnAlert(t *testing.T) {
 	if len(page.Sources) != 2 || page.Sources[1].Alert || !page.Sources[1].Muted || page.Sources[1].State != "Not set up" {
 		t.Fatalf("absent optional tool presentation = %+v", page.Sources)
 	}
-	// It is no part of the source count and puts no dot on Health.
-	if page.SourcesFull != 1 || page.SourcesTotal != 1 || healthNeedsLook(m, StatusView{}) {
+	// It is no part of the source count and adds no words to Health in the menu.
+	if page.SourcesFull != 1 || page.SourcesTotal != 1 || healthLookCount(m, StatusView{}) != 0 {
 		t.Fatalf("absent optional tool counts as a problem: %d of %d sources", page.SourcesFull, page.SourcesTotal)
 	}
 	if row := page.Sources[1]; strings.Contains(row.Note+row.Gap, "/private/example") {
@@ -595,11 +595,11 @@ func TestStatusOptionalAbsentToolIsNotAnAlert(t *testing.T) {
 	if !statusForModel(m).CoverageIncomplete || statusAbsentTool(m.Sources[1]) || !statusViewPage(&pageData{}, m).(statusPage).Sources[1].Alert {
 		t.Fatalf("legacy English detail is still deciding absence: %+v", m.Sources[1])
 	}
-	// Review of bead agent-message-queue-olnb: a source that failed had no dot
-	// on Health when no other source was read in part.
+	// Review of bead agent-message-queue-olnb: a source that failed did not
+	// mark Health in the menu when no other source was read in part.
 	m.Sources[1].Partial = false
-	if !healthNeedsLook(m, StatusView{}) {
-		t.Fatalf("a failed source puts no dot on Health: %+v", m.Sources[1])
+	if healthLookCount(m, StatusView{}) == 0 {
+		t.Fatalf("a failed source adds no words to Health in the menu: %+v", m.Sources[1])
 	}
 }
 

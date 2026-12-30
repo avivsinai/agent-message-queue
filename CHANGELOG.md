@@ -8,6 +8,53 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.326.0](https://github.com/avivsinai/agent-message-queue/compare/v0.325.0...v0.326.0) (2026-12-30)
+
+
+### Bug Fixes
+
+* **board:** publish model quality history ([#3184](https://github.com/avivsinai/agent-message-queue/issues/3184)) ([ad9d465](https://github.com/avivsinai/agent-message-queue/commit/ad9d4659fd41eb94a4fd7ceb32948f373fe4be16))
+
+## [0.325.0](https://github.com/avivsinai/agent-message-queue/compare/v0.324.0...v0.325.0) (2026-12-30)
+
+
+### Features
+
+* **bridge:** pair a laptop through a pinned relay with one invitation ([#3185](https://github.com/avivsinai/agent-message-queue/issues/3185)) ([ba4aa3e](https://github.com/avivsinai/agent-message-queue/commit/ba4aa3ea5a193a99c6fa3c0be65302ac438d1f84))
+
+## [0.324.0](https://github.com/avivsinai/agent-message-queue/compare/v0.323.0...v0.324.0) (2026-12-30)
+
+
+### Features
+
+* **board:** report first containing release ([#3189](https://github.com/avivsinai/agent-message-queue/issues/3189)) ([129c86a](https://github.com/avivsinai/agent-message-queue/commit/129c86a2c64594e21cccc92453512988ad0882e0))
+* **board:** show a green Live light and one menu frame on every page ([#3187](https://github.com/avivsinai/agent-message-queue/issues/3187)) ([38085bb](https://github.com/avivsinai/agent-message-queue/commit/38085bbb25207a53c7a279edee733223b93a2cc4))
+
+
+### Bug Fixes
+
+* **board:** accept wrapped non-ancestor exits ([#3190](https://github.com/avivsinai/agent-message-queue/issues/3190)) ([82d5cc8](https://github.com/avivsinai/agent-message-queue/commit/82d5cc8be5d5ab260f57fbc1e20ca70d9a9889b7))
+
+## [0.323.0](https://github.com/avivsinai/agent-message-queue/compare/v0.322.0...v0.323.0) (2026-12-30)
+
+
+### Features
+
+* **door:** add static OAuth clients, scope support, and MCP tool annotations ([#3183](https://github.com/avivsinai/agent-message-queue/issues/3183)) ([ca23a67](https://github.com/avivsinai/agent-message-queue/commit/ca23a67862b7c7706c6ffc77a8edf93a7491f90f))
+
+## [0.322.0](https://github.com/avivsinai/agent-message-queue/compare/v0.321.0...v0.322.0) (2026-12-30)
+
+
+### Features
+
+* **dispatch:** expose task priority and estimate warnings ([#3179](https://github.com/avivsinai/agent-message-queue/issues/3179)) ([e22eb8f](https://github.com/avivsinai/agent-message-queue/commit/e22eb8f908812c7219ea1b37f9d065b84969cfee))
+* **link:** enforce TLS 1.3 with X25519MLKEM768 in amq-door and amq-link ([#3178](https://github.com/avivsinai/agent-message-queue/issues/3178)) ([69ececa](https://github.com/avivsinai/agent-message-queue/commit/69ececa997efcab59f2c99c1d844204fb473f176))
+
+
+### Bug Fixes
+
+* **board:** retain valid retro delivery history ([#3171](https://github.com/avivsinai/agent-message-queue/issues/3171)) ([efdaaac](https://github.com/avivsinai/agent-message-queue/commit/efdaaacf4159b4d5ae38e66d60866d8c7aee7938))
+
 ## [0.321.0](https://github.com/avivsinai/agent-message-queue/compare/v0.320.3...v0.321.0) (2026-12-30)
 
 

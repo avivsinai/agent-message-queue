@@ -118,11 +118,11 @@ func linkOwnerTerminal(action string) error {
 	if pinned || sessionguard.InAgentSession() {
 		return fmt.Errorf("run link %s in an unpinned owner terminal outside an agent session", action)
 	}
-	if action == "setup" {
+	if action == "setup" || action == "invite" || action == "join" {
 		_, root := os.LookupEnv(sessionpin.EnvRoot)
 		_, base := os.LookupEnv(sessionpin.EnvBaseRoot)
 		if root || base {
-			return errors.New("link setup needs an unpinned owner terminal; run unset AM_ROOT AM_BASE_ROOT before amq-bridge link setup")
+			return fmt.Errorf("link %s needs an unpinned owner terminal; run unset AM_ROOT AM_BASE_ROOT before amq-bridge link %s", action, action)
 		}
 	}
 	in, err := os.Stdin.Stat()
@@ -346,12 +346,16 @@ func (c setupChoices) review(l setupLocal) error {
 		show("Initialize agents, threads, meta, meta/config.json and meta/config.lock.")
 		show("Create mailboxes under agents for %s and %s with %v.", c.allow, thread.HumanHandle, fsq.RequiredMailboxLeaves())
 	}
-	if l.root.Path == l.root.Base {
+	if c.invitation.Relay != "" {
+		show("Agent lookup and incoming mail are limited to %s in this queue.", c.allow)
+	} else if l.root.Path == l.root.Base {
 		show("Agent lookup covers the base and all valid child sessions.")
 	} else {
 		show("Agent lookup covers only session %q.", l.root.Scope.Session())
 	}
-	show("Visible agents: %s. Incoming mail allowed for: %s.", visible, c.allow)
+	if c.invitation.Relay == "" {
+		show("Visible agents: %s. Incoming mail allowed for: %s.", visible, c.allow)
+	}
 	action := func(existing string) string {
 		if existing != "" {
 			return "Reuse"
@@ -374,7 +378,11 @@ func (c setupChoices) review(l setupLocal) error {
 			show("Use local CA file %q only on this computer.", r.CAFile)
 		}
 	}
-	show("Only after fingerprint approval: bridge/trusted/PEER, bridge/peers/PEER.json,")
+	if c.invitation.Relay != "" {
+		show("After invitation verification: bridge/trusted/PEER, bridge/peers/PEER.json,")
+	} else {
+		show("Only after fingerprint approval: bridge/trusted/PEER, bridge/peers/PEER.json,")
+	}
 	show("bridge/pairing/PEER.lock, link.json and bindings.json. Use bindings.lock in %s.", dir)
 	show("Use %s and %s for queue write admission.", filepath.Join(l.root.Base, "meta", zapgate.WritersLockName), filepath.Join(l.root.Base, "meta", zapgate.RegisterLockName))
 	if l.needsAck {

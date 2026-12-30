@@ -149,8 +149,6 @@
     if (!chosen) { return; }
     current = chosen.dataset.view;
     root.setAttribute("data-view", current);
-    var column = document.getElementById("page");
-    if (column) { column.classList.toggle("wide", current === "teams"); }
     views.forEach(function (view) { view.hidden = view !== chosen; });
     if (current === "inbox" && window.amqInbox) { window.amqInbox.route(chosen); }
     if (current === "teams" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
@@ -981,6 +979,9 @@
   var liveFail = document.getElementById("live-fail");
   var liveFailText = document.getElementById("live-fail-text");
   var liveFailAge = document.getElementById("live-fail-age");
+  // The bar of a narrow screen says the same state in one word.
+  var barLive = document.getElementById("bar-live");
+  var barLiveText = document.getElementById("bar-live-text");
   var liveMessage = "", liveError = false, liveWaiting = false;
   // A failed update says what kind of failure it was, in plain words. The
   // kind comes from what the page can tell apart; a raw error message never
@@ -1015,16 +1016,24 @@
     liveNode.hidden = liveError;
     liveFail.hidden = !liveError;
     liveFailAge.textContent = "Showing data from " + liveAge() + ".";
+    // The light is green only beside the word Live. An out-of-date board
+    // never reads as live: the footer agrees with the stale notice at the
+    // top of the page. A held update is newer data the page already has, so
+    // its line stays.
+    var current = fresh();
+    var paused = !liveError && (liveWaiting || !current);
+    if (barLive && barLiveText) {
+      barLive.hidden = false;
+      barLive.classList.toggle("is-failed", liveError);
+      barLive.classList.toggle("is-paused", paused);
+      barLiveText.textContent = liveError ? "Not updating" : liveWaiting ? "Paused" : !current ? "Out of date" : "Live";
+    }
     if (liveError) {
       liveFailText.textContent = "Could not load new data." + (liveFailReason ? " " + liveFailReason : "");
       return;
     }
-    // An out-of-date board never reads as live: the footer agrees with the
-    // stale notice at the top of the page. A held update is newer data the
-    // page already has, so its line stays.
-    var current = fresh();
-    liveNode.classList.toggle("is-paused", liveWaiting || !current);
-    liveText.textContent = liveMessage || (liveWaiting ? "Live, the next update waits while you work" : !current ? "Out of date, waiting for new data" : "Live, updated " + liveAge());
+    liveNode.classList.toggle("is-paused", paused);
+    liveText.textContent = liveMessage || (liveWaiting ? "Paused · the next update waits while you work" : !current ? "Out of date · waiting for new data" : "Live · updated " + liveAge());
   }
   function stateText(value) { liveMessage = value; syncLiveStatus(); }
   function stateError(value, kind, detail) {
@@ -1095,9 +1104,10 @@
       if (notice) { notice.replaceWith(nextNotice); }
       else { document.getElementById("page").prepend(nextNotice); }
     } else if (notice) { notice.remove(); }
-    // The sidebar's page list, team list and Menu button carry counts and
-    // teams; the live status in its footer stays, since the script holds its nodes.
-    ["#sidebar .nav-items", "#sidebar .team-items", "#sidebar .menu-count"].forEach(function (selector) {
+    // The sidebar's page list, with the teams in it, and the Menu button
+    // carry counts and teams; the live status in the bar and the footer
+    // stays, since the script holds its nodes.
+    ["#sidebar .nav-items", "#sidebar .menu-count"].forEach(function (selector) {
       var before = document.querySelector(selector), after = page.document.querySelector(selector);
       if (before && after) { before.replaceWith(after); }
     });
