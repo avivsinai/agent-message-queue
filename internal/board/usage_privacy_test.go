@@ -342,7 +342,7 @@ func fixtureNativeSnapshot() Snapshot {
 				Labels:  []string{"task:privacy-model-task"},
 				Context: map[string]any{
 					"event": "delivered", "task": "privacy-model-task",
-					"sha": strings.Repeat("a", 40), "size": "S",
+					"sha": strings.Repeat("a", 40), "size": "S", "seat": "fixture-coop-1",
 				},
 			},
 			"history-unattributed-fixture": {
@@ -457,6 +457,7 @@ func retroDeliveryPrivacySnapshot(t *testing.T) Snapshot {
 	message.Namespace = "fixture-native-namespace"
 	message.Root = snapshot.BaseRoot
 	message.From = record.Lead.Handle
+	message.Context["seat"] = record.Lead.Handle
 	snapshot.Messages[message.Key] = message
 	modelHistoryEvent(t, &snapshot, created, "fixture-model-review", "fixture-coop", record.Lead.Handle, "review_response", 55, modelHistoryReview("privacy-model-task", "pass", 1, false), "task:privacy-model-task")
 	review := snapshot.Messages[snapshot.BaseRoot+"#fixture-model-review"]
