@@ -159,6 +159,7 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 	_ = json.NewEncoder(w).Encode(map[string]string{"target": "/" + token + "/#inbox"})
 }
 
+// SHORTCUT: a quiet burst's final count waits for the next failure; a timer would flush it.
 func (l *Live) noteOpenLinkFailure() {
 	l.openLinkMu.Lock()
 	defer l.openLinkMu.Unlock()
