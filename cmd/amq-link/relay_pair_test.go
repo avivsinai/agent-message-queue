@@ -30,7 +30,10 @@ import (
 func buildPairTools(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
-	flags := []string{"build", "-o", bin + string(os.PathSeparator)}
+	// CI run 52785644865: in a full clone Go stamped only the root
+	// command with a module version. Use the installer's linker flag for
+	// all three binaries and exercise the real companion version check.
+	flags := []string{"build", "-ldflags", "-X main.version=" + linkipc.MinimumCompanionVersion, "-o", bin + string(os.PathSeparator)}
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, entry := range info.Settings {
 			if entry.Key == "-race" && entry.Value == "true" {
@@ -280,8 +283,14 @@ func TestOneCommandRelayPairing(t *testing.T) {
 		}
 	}
 	server.service(t, "amq-bridge", "up", "--root", server.root, "--link", "--no-self-upgrade")
+	var who string
+	defer func() {
+		if t.Failed() && !strings.Contains(who, "hosted") {
+			t.Logf("last agent lookup: %s", who)
+		}
+	}()
 	awaitCondition(t, "paired courier ready and scoped agent lookup", func() bool {
-		who := laptop.run(t, "amq", "who", "--root", laptop.root, "--me", "asker", "--all", "--json")
+		who = laptop.run(t, "amq", "who", "--root", laptop.root, "--me", "asker", "--all", "--json")
 		if strings.Contains(who, "private") {
 			t.Fatal("lookup disclosed a seat outside the invitation")
 		}
@@ -319,5 +328,4 @@ func TestOneCommandRelayPairing(t *testing.T) {
 	awaitCondition(t, "unlink withdraws only the guest", func() bool {
 		return !relay.members.AllowReserve(lid, nil) && len(relay.node.swarm.ConnsToPeer(lid)) == 0 && len(relay.node.swarm.ConnsToPeer(owner)) > 0
 	})
-
 }
