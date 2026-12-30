@@ -431,6 +431,45 @@ func signPermlearnWriteHTTP(t *testing.T, f *answerFixture, apply func(*fsq.Deli
 	return signedHTTPPost(t, live.Handler("fixture-write-authority", "localhost:1234"), private, fields)
 }
 
+// Review finding: a board write whose choice was recorded and whose rule was
+// not written answered with a plain refusal, and the page showed "Not sent ...
+// Nothing reached" about a saved choice. The reply names the saved choice and
+// says that a new passkey step can finish it; that retry writes the rule and
+// closes the question.
+func TestPermlearnBoardWriteSavedButNotAppliedSaysSo(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
+	failed := signPermlearnWriteHTTP(t, f, func(*fsq.DeliveryRoot, string, ...func() (time.Time, error)) error {
+		return errors.New("settings could not be read")
+	})
+	var reply struct {
+		Reason, Outcome      string
+		Retry, Indeterminate bool
+	}
+	if err := json.Unmarshal(failed.Body.Bytes(), &reply); err != nil {
+		t.Fatalf("reply = %s: %v", failed.Body.String(), err)
+	}
+	if failed.Code != http.StatusConflict || reply.Outcome != board.OutcomeChoiceSaved || !reply.Retry || reply.Indeterminate || !strings.HasPrefix(reply.Reason, "Choice remembered.") {
+		t.Fatalf("write with a failed apply = %d %s", failed.Code, failed.Body.String())
+	}
+	learningStore, err := openBoardLearningStore(f.rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := learningStore.ShowDeliveredQuestion(f.opener)
+	if closeErr := learningStore.Close(); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	if record.Decision == nil || record.Decision.Kind != permlearn.KindWrite || record.Decision.Applied || permlearnCloseMarkers(t, f.rootDir, f.opener) != 0 {
+		t.Fatalf("decision after the failed apply = %+v", record.Decision)
+	}
+	if retried := signPermlearnWriteHTTP(t, f, claude.ApplyLearningAutoAllow); retried.Code != http.StatusOK {
+		t.Fatalf("retry of the saved write = %d %s", retried.Code, retried.Body.String())
+	}
+	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 1 {
+		t.Fatalf("close markers after the retry = %d, want 1", closed)
+	}
+}
+
 // Bead agent-message-queue-e4lw.1 review finding: retry expiry after earlier intent must remain indeterminate without new writes.
 func TestPermlearnBoardRetryExpiresBeforeFirstNewWrite(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
@@ -539,7 +578,8 @@ func TestPermlearnBoardRetryRefusesForgetBeforeApply(t *testing.T) {
 		return claude.ApplyLearningAutoAllow(root, questionID)
 	}
 	result := submitPermlearnWriteForTest(t, f, apply)
-	if result.OK || result.Reason != permlearn.AutoAllowForgottenMessage {
+	// The choice stays recorded, and no retry can finish a forgotten rule.
+	if result.OK || result.Reason != permlearn.AutoAllowForgottenMessage || result.Outcome != board.OutcomeChoiceSaved || result.Retry {
 		t.Fatalf("forgotten-write retry = %+v", result)
 	}
 	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 0 {

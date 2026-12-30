@@ -676,14 +676,5 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, origi
 		name, fingerprint := q.SignoffKey()
 		l.Logf("board signoff receipt=%s item_digest=%s option=%s key=%q fingerprint=%s at=%s", result.ID, binding.Digest, q.Option, name, fingerprint, l.Now().UTC().Format(time.RFC3339))
 	}
-	status := http.StatusOK
-	// An unknown result comes first: the page reads each 4xx as "not sent".
-	if result.Indeterminate || result.CheckThread != "" {
-		status = http.StatusBadGateway
-	} else if result.forbidden || result.Outcome == "owner_proof_refused" {
-		status = http.StatusForbidden
-	} else if !result.OK && result.ID == "" {
-		status = http.StatusConflict
-	}
-	writeSignoffResult(w, status, result)
+	writeSignoffResult(w, answerStatus(result), result)
 }

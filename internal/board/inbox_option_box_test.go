@@ -448,10 +448,16 @@ func TestRefusedAnswerOffersTryAgainAndOneCopy(t *testing.T) {
 
 // After an uncertain result the answer may have reached the agent: the card
 // says so, offers the thread, and has no control that sends again.
+//
+// Review finding: the card read the HTTP status before the reply, so an
+// unknown result that came with 403 or 409 showed "Not sent ... Nothing
+// reached" and offered Try again after the server had saved something. An
+// unknown reply is unknown with every status.
 func TestUnconfirmedAnswerOffersNoSecondSend(t *testing.T) {
 	s := newServedInbox(t)
-	runServedPage(t, s.page(t), answerCardJS+`
-  respond = () => ({status: 502, body: {indeterminate: true, check_thread: "amq thread --id p2p/lead__user", reason: "the reply command did not finish"}});
+	for _, status := range []int{http.StatusBadGateway, http.StatusForbidden, http.StatusConflict} {
+		runServedPage(t, s.page(t), answerCardJS+`
+  respond = () => ({status: `+strconv.Itoa(status)+`, body: {indeterminate: true, check_thread: "amq thread --id p2p/lead__user", reason: "the reply command did not finish"}});
   const row = card(`+strconv.Quote(s.item)+`), to = row.dataset.answerTo;
   await press(row);
   assert.strictEqual(answers().length, 1, "the bar button did not post once");
@@ -473,6 +479,43 @@ func TestUnconfirmedAnswerOffersNoSecondSend(t *testing.T) {
   assert.strictEqual(answers().length, 1, "an answer went out again after an uncertain result");
   assert.strictEqual(row.dataset.delivery, "unconfirmed");
 `)
+	}
+}
+
+// Review finding: a permission write recorded the owner's choice, could not
+// write the rule, and answered with a plain 409, so the card said "Not sent
+// ... Nothing reached" about a saved choice. The server names that result,
+// and the card shows it as its own state: the title "Saved, not finished",
+// the server's reason, and Try again only when the reply says that a retry is
+// right. The options stay open for another choice. The reply here is the one
+// that the server gives for such a write; the card reads it the same way for
+// every answer.
+func TestSavedChoiceThatIsNotFinishedIsNotShownAsNotSent(t *testing.T) {
+	s := newServedInbox(t)
+	for _, retry := range []bool{true, false} {
+		runServedPage(t, s.page(t), answerCardJS+`
+  const again = `+strconv.FormatBool(retry)+`;
+  respond = () => ({status: 409, body: {reason: "Choice remembered. Auto-mode rule was not verified", outcome: "choice_saved", retry: again}});
+  const row = card(`+strconv.Quote(s.item)+`);
+  await press(row);
+  assert.strictEqual(row.dataset.delivery, "saved");
+  const notice = row.querySelector("[data-answer-state]");
+  assert.ok(shown(notice) && notice.classList.contains("is-warning") && !notice.classList.contains("is-error"), "a saved choice shows as an error");
+  assert.strictEqual(row.querySelector(".answer-state-title").textContent, "Saved, not finished");
+  assert.strictEqual(notice.querySelector(".answer-result").textContent, "Choice remembered. Auto-mode rule was not verified.");
+  assert.ok(!notice.textContent.includes("Nothing reached") && !notice.textContent.includes("Not sent"), "a saved choice reads as not sent: " + notice.textContent);
+  const retry = row.querySelector("[data-answer-retry]");
+  assert.strictEqual(shown(retry), again, "Try again does not follow the server's word");
+  fire("click", retry);
+  await settle(); await settle();
+  assert.strictEqual(answers().length, again ? 2 : 1, "Try again did not follow the server's word");
+  assert.strictEqual(row.dataset.delivery, "saved");
+  // Another choice starts again from the bar.
+  assert.ok(row.querySelectorAll("[data-option]").every(n => !n.disabled), "a saved choice locked the options");
+  choose(pick(row, "Small fix"));
+  assert.ok(row.dataset.delivery === undefined && notice.hidden && shown(row.querySelector("[data-answer]")), "another choice did not return the card to its bar");
+`)
+	}
 }
 
 // Copy buttons show no command. When a browser cannot copy (a LAN address

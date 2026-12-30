@@ -906,6 +906,9 @@ closes the question. `Remember and write user rule` uses passkey signoff with
 a separate action-specific digest and has no hold. The digest binds the
 question, exact rule, settings path, link route, and file identity. An apply
 failure leaves the question open; fix settings and confirm again to retry.
+The reply for a recorded choice whose rule is not written carries `outcome:
+choice_saved`, and `retry: true` when a new passkey step can finish it; the
+page shows it as "Saved, not finished", not as an answer that was not sent.
 If a settings replacement blocks that retry, `Keep blocked` replaces the
 unapplied write and closes the question. An applied write cannot be replaced.
 If write intent exists or the rule may already be present, Block refuses and
