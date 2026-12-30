@@ -303,6 +303,27 @@ func TestOwnerWatchClosesARequestWhileAnotherRootIsUnread(t *testing.T) {
 	}
 }
 
+// The base root's own mail cannot be read. A request in a session that was
+// read and answered still closes: sessions live inside the base folder, but
+// the base root does not hold their mail.
+func TestOwnerWatchClosesARequestWhileTheBaseRootIsUnread(t *testing.T) {
+	payments := ownerListSession(t)
+	base := filepath.Dir(payments)
+	id := sendOwnerWatchQuestion(t, payments, "Keep the old retry table?")
+	next := startOwnerWatch(t, base, 0, time.Hour, 800*time.Millisecond)
+	if first := next(); first.Event != "snapshot" || first.Open != 1 {
+		t.Fatalf("first line = %+v", first)
+	}
+	breakOwnerListSession(t, base)
+	answerOwnerWatchQuestion(t, payments, id)
+	for i := 0; i < 3; i++ {
+		if line := next(); line.Event == "closed" && line.ID == id {
+			return
+		}
+	}
+	t.Fatal("no closed line for a request answered in a session that was read")
+}
+
 // In a session with no owner mailbox yet, the watch watches its agents
 // folder, so the first question to the owner there is seen.
 func TestOwnerWatchSeesTheFirstQuestionOfASessionWithNoOwnerMailbox(t *testing.T) {

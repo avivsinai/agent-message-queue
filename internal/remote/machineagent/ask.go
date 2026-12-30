@@ -265,9 +265,7 @@ func askRootOf(roots []thread.ScanRoot, root string) int {
 // decided as amq owner list does.
 func (q askRead) unread(root, id string) bool {
 	i := askRootOf(q.roots, root)
-	return i < 0 || ownerask.Missed(q.skipped, q.lineage, id, func(path string) bool {
-		return path == q.roots[i].Root || filepath.Base(path) == id+".md"
-	})
+	return i < 0 || ownerask.Missed(q.skipped, q.lineage, id, q.roots[i].Root)
 }
 
 // askBase is the base root of root's project: root itself when root is a

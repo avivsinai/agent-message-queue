@@ -226,7 +226,7 @@ func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResu
 		old, ok := rows[key]
 		// A copy that moved, for example when the owner reads it, changes
 		// nothing.
-		old.paths, row.paths = nil, nil
+		old.roots, row.roots = nil, nil
 		if !ok {
 			add(ownerWatchLine{Event: "opened", Request: &row}, nil, &row)
 		} else if !reflect.DeepEqual(old, row) {
@@ -237,9 +237,7 @@ func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResu
 		if _, ok := next[key]; ok {
 			continue
 		}
-		if ownerask.Missed(result.Coverage.Skipped, result.Coverage.UnresolvedLineage, key[1], func(skipped string) bool {
-			return slices.ContainsFunc(row.paths, func(path string) bool { return pathWithinDirectory(path, skipped) })
-		}) {
+		if ownerask.Missed(result.Coverage.Skipped, result.Coverage.UnresolvedLineage, key[1], row.roots...) {
 			next[key] = row
 			continue
 		}

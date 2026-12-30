@@ -57,7 +57,7 @@ type ownerRequestRow struct {
 	Recommended string                  `json:"recommended,omitempty"`
 	NotValid    string                  `json:"not_valid,omitempty"`
 	Older       bool                    `json:"older"`
-	paths       []string                // the files that hold a copy
+	roots       []string                // the roots that hold a copy
 }
 
 func runOwner(args []string) error {
@@ -202,7 +202,7 @@ func ownerRequestRows(owed []*thread.Obligation, roots []thread.ScanRoot) []owne
 			row.NotValid = format.DecisionNotValidSentence(format.DecisionKey, why)
 		}
 		for _, occurrence := range opener.Occurrences {
-			row.paths = append(row.paths, occurrence.Path)
+			row.roots = append(row.roots, rootOf[occurrence.Session])
 		}
 		rows = append(rows, row)
 	}

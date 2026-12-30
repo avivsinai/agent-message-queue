@@ -39,11 +39,10 @@ func TestMissedCountsOnlyTheRequestOfAnUndatedEarlierMessage(t *testing.T) {
 	undated := write(format.KindQuestion, now, write(format.KindStatus, "not a time"))
 	other := write(format.KindQuestion, now)
 	found := Open([]thread.ScanRoot{{Root: root, Agents: []string{thread.HumanHandle}}}, time.Time{}, nil)
-	held := func(string) bool { return false }
-	if !Missed(found.Skipped, found.Unresolved, undated, held) {
+	if !Missed(found.Skipped, found.Unresolved, undated) {
 		t.Fatalf("unresolved = %+v, want the request of the undated message missed", found.Unresolved)
 	}
-	if Missed(found.Skipped, found.Unresolved, other, held) {
+	if Missed(found.Skipped, found.Unresolved, other) {
 		t.Fatalf("unresolved = %+v, want the other request not missed", found.Unresolved)
 	}
 }
