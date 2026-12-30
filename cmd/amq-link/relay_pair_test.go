@@ -16,6 +16,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
@@ -25,6 +26,32 @@ import (
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 	ma "github.com/multiformats/go-multiaddr"
 )
+
+// Review of #3185: a failed final read was treated as a clean close,
+// allowing the laptop to claim success after the server rolled back.
+func TestJoinNeedsCleanCloseAfterReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  io.Reader
+		ok   bool
+	}{
+		{"clean", strings.NewReader(""), true},
+		{"broken", iotest.ErrReader(io.ErrUnexpectedEOF), false},
+		{"extra", strings.NewReader("x"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent bytes.Buffer
+			remote := struct {
+				io.Reader
+				io.Writer
+			}{io.MultiReader(strings.NewReader("ready\n"), tc.end), &sent}
+			err := exchangeFrames(remote, bufio.NewReader(strings.NewReader("offer\nready\n")), io.Discard, false)
+			if (err == nil) != tc.ok || sent.String() != "offer\n\x01" {
+				t.Fatalf("sent %q, got %v", sent.String(), err)
+			}
+		})
+	}
+}
 
 // Build the actual setup helpers. The bridge refuses scripts, test images,
 // programs on a relative PATH and helpers of another account.
@@ -221,10 +248,22 @@ func TestOneCommandRelayPairing(t *testing.T) {
 		t.Fatal(err)
 	}
 	url := "wss://127.0.0.1:" + port
-	invite := server.terminal(t, "invite", "--project", "example", "--host", "east", "--allow", "hosted", "--laptop", "asker", "--relay", url, "--tls-name", route.name, "--relay-id", route.id.String(), "--ca-file", "ca.pem")
+	open := func(t *testing.T) *pairTerminal {
+		return server.terminal(t, "invite", "--project", "example", "--host", "east", "--allow", "hosted", "--laptop", "asker", "--relay", url, "--tls-name", route.name, "--relay-id", route.id.String(), "--ca-file", "ca.pem")
+	}
+	invite := open(t)
 	invite.approve(t)
 	invite.until(t, "amq-join1.")
 	token := "amq-join1." + strings.TrimSpace(invite.until(t, "\n"))
+	// Review of #3185: two invites for this queue could race the first
+	// rollback against the second success. Do not issue another token.
+	t.Run("one-invitation", func(t *testing.T) {
+		second := open(t)
+		second.approve(t)
+		if out := second.finish(t, false); !strings.Contains(out, "another invitation is open") || strings.Contains(out, "amq-join1.") {
+			t.Error("did not reject a concurrent invitation")
+		}
+	})
 	join := laptop.terminal(t, "join", "--host", "west", "--ca-file", "ca.pem")
 	join.until(t, "(hidden): ")
 	join.send(t, token)
@@ -278,7 +317,8 @@ func TestOneCommandRelayPairing(t *testing.T) {
 	}
 	// Review: a laptop that could not save its link left a trusted guest on
 	// the server. Exercise the lost receipt with a real locked second home.
-	t.Run("unconfirmed", func(t *testing.T) {
+	unconfirmed := func(t *testing.T, interrupt bool) {
+		t.Helper()
 		other := testPairHome(t, bin)
 		writeFile(t, filepath.Join(other.link, "ca.pem"), cert)
 		attempt := server.terminal(t, "invite", "--project", "example", "--allow", "hosted", "--laptop", "asker")
@@ -297,8 +337,27 @@ func TestOneCommandRelayPairing(t *testing.T) {
 			t.Fatal("cannot hold laptop binding lock")
 		}
 		guest.approve(t)
-		guest.finish(t, false)
+		if interrupt {
+			// Review of #3185: interrupt the server after its commit, while the
+			// laptop cannot publish its binding and send the receipt.
+			awaitCondition(t, "server commit", func() bool {
+				data, err := os.ReadFile(filepath.Join(server.link, "bindings.json"))
+				if err != nil {
+					return false
+				}
+				table, err := linkipc.ParseBindings(data)
+				if err != nil {
+					return false
+				}
+				_, ok := table.Find(linkipc.Mail, server.root, "other")
+				return ok
+			})
+			if err := attempt.cmd.Process.Signal(os.Interrupt); err != nil {
+				t.Fatal(err)
+			}
+		}
 		msg := attempt.finish(t, false)
+		guest.finish(t, false)
 		for _, name := range []string{"trusted/other", "peers/other.json"} {
 			if _, err := os.Lstat(filepath.Join(server.root, "bridge", name)); !os.IsNotExist(err) {
 				t.Errorf("unconfirmed trust remains at %s", name)
@@ -314,10 +373,14 @@ func TestOneCommandRelayPairing(t *testing.T) {
 		if _, exists := table.Find(linkipc.Mail, server.root, "west"); !exists {
 			t.Error("existing peer lost")
 		}
-		if !strings.Contains(msg, "rolled back") || strings.Contains(msg, line) {
-			t.Error("server did not report rollback")
+		if strings.Contains(msg, line) {
+			t.Error("server revealed the invitation")
+		} else if !strings.Contains(msg, "rolled back") {
+			t.Errorf("server did not report rollback: %q", msg)
 		}
-	})
+	}
+	t.Run("unconfirmed", func(t *testing.T) { unconfirmed(t, false) })
+	t.Run("interrupted", func(t *testing.T) { unconfirmed(t, true) })
 	// Reuse the exact token on an already paired laptop. Matching pins must
 	// not count as successful redemption.
 	replay := laptop.terminal(t, "join")

@@ -32,7 +32,8 @@ amq-bridge link invite --host east --project example \
 Review the local changes and type `yes`. Send the single `amq-join1.` line
 privately to the intended laptop owner. Anyone with it can redeem the
 invitation. Leave the terminal open. The invitation accepts one attempt
-and expires after five minutes. Interrupt the command to cancel it.
+and expires after five minutes. Only one invitation can be open per queue.
+Interrupt the command to cancel it.
 
 In the laptop's project directory run
 
@@ -64,10 +65,11 @@ already used, ask the server owner to check who joined. Check the clocks
 on both hosts before requesting another invitation.
 
 A failed join can leave a queue, local keys or relay settings. If the
-confirmation fails, the terminal tries to remove the new binding and any
-trust it just added. It preserves earlier pairings. A crash or a lost final
-receipt can leave the two sides in different states. Check both sides. If
-rollback failed, check the peer and use the printed removal command.
+confirmation fails, the server tries to remove the new binding and any
+trust it just added. It preserves earlier pairings. If the laptop saved
+the link but missed the server's confirmation, check both computers
+before using it. A crash can also leave the two sides in different states.
+If rollback failed, check the peer and use the printed removal command.
 Conflicting pins and recipient changes need separate owner action.
 To withdraw this link on the server, run
 `amq-bridge link remove --root PATH --peer HOST` with the laptop's public
@@ -78,7 +80,7 @@ invitation to restore guest access. `link add` alone cannot restore it.
 
 On Linux or macOS put `amq`, `amq-bridge` and `amq-link` on PATH. The
 Homebrew `amq` formula installs all three. Without it, use the
-matching `amq` and `amq-bridge` release and `amq-link` 0.324.0 or newer.
+matching `amq` and `amq-bridge` release and `amq-link` 0.325.0 or newer.
 Choose a direct route each side can reach or a private relay supplied by
 the operator. Have a separate trusted channel open with the other operator.
 Use an owner terminal outside any managed agent session. If it has queue
@@ -483,7 +485,7 @@ After a miss, look for `silent_since` beside the last valid list, or
 are up. Opening and authentication have at most five seconds within the
 exchange timeout (one minute by default).
 
-`amq-bridge up --link` needs `amq-link` 0.324.0 or later on PATH.
+`amq-bridge up --link` needs `amq-link` 0.325.0 or later on PATH.
 Between releases you can also use the matching companion from the same
 `make build` run.
 A bridge upgrade can keep an older companion that speaks the same IPC

@@ -14,7 +14,7 @@ import (
 // MinimumCompanionVersion is the first compatible companion release.
 // Raise it for an incompatible IPC change or a new field in link.json or
 // bindings.json. Older companions reject fields they do not recognize.
-const MinimumCompanionVersion = "0.324.0"
+const MinimumCompanionVersion = "0.325.0"
 
 const (
 	version    = 1

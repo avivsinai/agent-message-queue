@@ -145,7 +145,18 @@ func pairExchange(ctx context.Context, route *relayRoute, req linkipc.PairOpen, 
 	if _, err := fmt.Fprintln(out, id); err != nil {
 		return err
 	}
-	return exchangeFrames(remote, in, out, expected == "")
+	issuer := expected == ""
+	if err := exchangeFrames(remote, in, out, issuer); err != nil {
+		return err
+	}
+	if issuer && remote.CloseWrite() == nil {
+		// The receipt already confirmed the laptop's save. Keep the muxer
+		// alive until it consumes our TLS close or disconnects. Tearing the
+		// session down immediately can reset a successful join.
+		var drain [1]byte
+		_, _ = remote.Read(drain[:])
+	}
+	return nil
 }
 
 // A muxed stream has no socket addresses. TLS authenticates the transport
@@ -208,7 +219,7 @@ func exchangeFrames(remote io.ReadWriter, in *bufio.Reader, out io.Writer, issue
 	// the issuer consumes the receipt and closes its side. There is no next
 	// application frame. A second byte stream here is a protocol error.
 	var extra [1]byte
-	if n, _ := peerIn.Read(extra[:]); n != 0 {
+	if n, err := peerIn.Read(extra[:]); n != 0 || err != io.EOF { //nolint:errorlint // A wrapped EOF can be a lost session.
 		return errPair
 	}
 	return nil

@@ -196,11 +196,11 @@ func (p setupPeer) existing() (setupRecords, error) {
 
 // apply commits the reviewed plan. Keep the helper processes outside these
 // locks, and read both sides of the pairing again after any lock wait.
-func (p setupPeer) apply() error { return p.applyBefore(time.Time{}) }
+func (p setupPeer) apply() error { return p.applyBefore(context.Background(), time.Time{}) }
 
 // The lifetime covers waits on both queue and binding locks. Recheck it
 // inside the final writer section, before creating any trust record.
-func (p setupPeer) applyBefore(expires time.Time) error {
+func (p setupPeer) applyBefore(parent context.Context, expires time.Time) error {
 	deadline := time.Now().Add(link.Opening)
 	if !expires.IsZero() && expires.Before(deadline) {
 		deadline = expires
@@ -212,7 +212,7 @@ func (p setupPeer) applyBefore(expires time.Time) error {
 	if err := p.choices.recheck(p.local.setupState); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	ctx, cancel := context.WithDeadline(parent, deadline)
 	defer cancel()
 	root := p.local.root
 	stored := false

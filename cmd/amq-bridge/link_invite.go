@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -8,13 +9,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/term"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 const (
@@ -114,10 +119,24 @@ func runRelayPair(action string, args []string) error {
 	if err := c.validate(ready); err != nil {
 		return err
 	}
+	// Let the bridge finish or retract its publication when the terminal
+	// interrupts the transport. Rollback has its own bounded context.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
 	if issuer {
-		err = c.invite(ready, o.laptop)
+		// The guest is unknown until redemption. Keep one invitation per
+		// queue from before token creation through receipt or rollback.
+		release, ok, lockErr := lock.TryExclusive(filepath.Join(ready.root.Path, "bridge", "invite.lock"))
+		if lockErr != nil {
+			return lockErr
+		}
+		if !ok {
+			return errors.New("another invitation is open for this queue. Finish or cancel it first")
+		}
+		defer release()
+		err = c.invite(ctx, ready, o.laptop)
 	} else {
-		err = c.join(ready, i, token)
+		err = c.join(ctx, ready, i, token)
 	}
 	if err != nil {
 		return err
@@ -166,14 +185,14 @@ func (o pairOptions) choices(l setupLocal, issuer bool) (setupChoices, error) {
 	return c, c.validate(l)
 }
 
-func (c setupChoices) invite(l setupLocal, laptop string) error {
+func (c setupChoices) invite(ctx context.Context, l setupLocal, laptop string) error {
 	token, req, err := newInvitation(c.offer(l), c.allow, laptop, time.Now())
 	if err != nil {
 		return err
 	}
 	req.Relay = *c.routes.Relay
 	digest := sha256.Sum256([]byte(token))
-	return withPairPipe(req, func(pipe *pairPipe) error {
+	return withPairPipe(ctx, req, func(pipe *pairPipe) error {
 		msg, err := pipe.read()
 		if err != nil || string(msg) != linkipc.PairReady {
 			return errors.New("relay refused the invitation; check the pinned relay, paired versions and pairing_issuers")
@@ -203,11 +222,11 @@ func (c setupChoices) invite(l setupLocal, laptop string) error {
 		if p.binding.TransportID != id || p.changeRecipients() {
 			return errInvite
 		}
-		return pipe.confirm(p, req.Expires)
+		return pipe.confirm(ctx, p, req.Expires)
 	})
 }
 
-func (c setupChoices) join(l setupLocal, i invitation, token string) error {
+func (c setupChoices) join(ctx context.Context, l setupLocal, i invitation, token string) error {
 	server, err := i.Server.encode()
 	if err != nil {
 		return err
@@ -224,7 +243,7 @@ func (c setupChoices) join(l setupLocal, i invitation, token string) error {
 		return err
 	}
 	req := linkipc.PairOpen{Local: l.transport, Relay: *c.routes.Relay, GuestSeed: i.Seed, Issuer: i.Server.TransportID, Expires: i.Expires}
-	return withPairPipe(req, func(pipe *pairPipe) error {
+	return withPairPipe(ctx, req, func(pipe *pairPipe) error {
 		remote, err := pipe.read()
 		if err != nil || string(remote) != p.binding.TransportID {
 			return errInvite
@@ -236,6 +255,6 @@ func (c setupChoices) join(l setupLocal, i invitation, token string) error {
 		if err != nil || string(reply) != linkipc.PairReady {
 			return errInvite
 		}
-		return pipe.confirm(p, req.Expires)
+		return pipe.confirm(ctx, p, req.Expires)
 	})
 }
