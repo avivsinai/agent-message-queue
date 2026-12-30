@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.323.0](https://github.com/avivsinai/agent-message-queue/compare/v0.322.0...v0.323.0) (2026-12-30)
+
+
+### Features
+
+* **door:** add static OAuth clients, scope support, and MCP tool annotations ([#3183](https://github.com/avivsinai/agent-message-queue/issues/3183)) ([ca23a67](https://github.com/avivsinai/agent-message-queue/commit/ca23a67862b7c7706c6ffc77a8edf93a7491f90f))
+
 ## [0.322.0](https://github.com/avivsinai/agent-message-queue/compare/v0.321.0...v0.322.0) (2026-12-30)
 
 
