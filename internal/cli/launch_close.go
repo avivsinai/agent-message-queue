@@ -274,15 +274,18 @@ func checkCloseRuntime(root *fsq.DeliveryRoot, targets []launch.LayoutCloseTarge
 	}
 	for _, entry := range entries {
 		record := entry.Record
-		if !handles[record.Me] || !fsq.SamePersistedTreeIdentity(rootID, record.RootID) {
+		if !handles[record.Me] {
+			continue
+		}
+		observation := launch.InspectRegisteredExec(record, rootID)
+		if observation.State == launch.ManagedExecNotRunning {
 			continue
 		}
 		if launch.RunsUnderProcess(record.Holder) {
 			return record.Me, "caller_in_target_session", errors.New("run close from outside the targeted seat")
 		}
-		if state, why := launch.InspectHolder(record.Holder); state != launch.LeaseStale {
-			return record.Me, "seat_live_or_unverified", launch.SeatExitRefusal(record.Me, record.Holder, why)
-		}
+		_, why := launch.InspectHolder(record.Holder)
+		return record.Me, "seat_live_or_unverified", launch.SeatExitRefusal(record.Me, record.Holder, why)
 	}
 	return "", "", nil
 }

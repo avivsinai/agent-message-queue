@@ -565,7 +565,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	}
 	if preview {
 		state := InspectRebootWithOptions(request.Root, request.HostIdentity, request.Backends, RebootInspectOptions{AllowSameBoot: request.AllowSameBootResume})
-		if state.Status != "eligible" || state.Generation != request.RebootGeneration {
+		if state.Status != "eligible" {
+			result.AggregateCode, result.Outcome, result.Reason, result.Remedy = 6, OutcomeActionRequired, state.Reason, state.Remedy
+			return result, nil
+		}
+		if state.Generation != request.RebootGeneration {
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "binding_changed"
 			return result, nil
 		}

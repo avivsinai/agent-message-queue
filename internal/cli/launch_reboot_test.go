@@ -900,6 +900,9 @@ func TestLaunchResumeAllSameBootRequiresExplicitRecovery(t *testing.T) {
 						t.Fatalf("%s seat = %+v", session, row)
 					}
 				}
+				if row := rows["missing"]; !strings.Contains(row.Remedy, "amq launch --session missing --launcher tmux --resume-only") {
+					t.Fatalf("missing-ticket remedy = %+v", row)
+				}
 			}
 			if backend.created != created+step.wantCreates {
 				t.Fatalf("created %d layouts, want %d", backend.created-created, step.wantCreates)
@@ -958,6 +961,39 @@ func TestLaunchResumeAllSameBootGhosttyEndedSeat(t *testing.T) {
 	}
 	if backend.created != created+1 || backend.conversationIDs[len(backend.conversationIDs)-1] != conversationID {
 		t.Fatalf("created=%d conversations=%v, want one saved conversation", backend.created-created, backend.conversationIDs)
+	}
+}
+
+// Review finding: a missing ticket needs a working single-session recovery route.
+func TestLaunchResumeOnlyAllowsMissingTicket(t *testing.T) {
+	project, _ := launchCLIFixture(t, "missing")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+	}
+	backend := &rebootFixtureBackend{}
+	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+	prepareRebootSession(t, project, "missing", "current")
+	if err := os.Remove(filepath.Join(project, defaultCoopRoot, "missing", "meta", "launch", "executions", "claude.json")); err != nil {
+		t.Fatal(err)
+	}
+	seedResumeTestWake(t, filepath.Join(project, defaultCoopRoot, "missing"))
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
+	})
+	created := backend.created
+	t.Setenv("TERM_PROGRAM", "tmux")
+	if _, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "missing", "--launcher", "tmux", "--resume-only", "--dry-run"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if backend.created != created {
+		t.Fatalf("missing-ticket dry-run created %d layouts", backend.created-created)
 	}
 }
 

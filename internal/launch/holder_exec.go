@@ -65,6 +65,16 @@ func LiveSeatHolder(root *fsq.DeliveryRoot, handle string) (HolderIdentity, erro
 	return LiveManagedSeatExecHolder(ticket, root.Base())
 }
 
+// InspectRegisteredExec applies the shared queue-identity match and holder
+// check used by close and same-boot recovery. A record for another root is not
+// evidence about this seat.
+func InspectRegisteredExec(record harnessidentity.ExecRecord, rootID string) ManagedExecObservation {
+	if !fsq.SamePersistedTreeIdentity(rootID, record.RootID) {
+		return ManagedExecObservation{State: ManagedExecNotRunning}
+	}
+	return inspectManagedExecHolder(record.Holder)
+}
+
 func inspectManagedExecHolder(holder HolderIdentity) ManagedExecObservation {
 	state, reason := InspectHolder(holder)
 	switch state {

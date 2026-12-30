@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -92,19 +93,17 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 	// one recorded before a reboot.
 	team := inspectTeamEnd(root, &b, false)
 	sameBoot := !team.elsewhere
-	if options.AllowSameBoot {
-		dir, dirErr := closeStateDir(root)
-		if dirErr != nil {
-			return refuse("close_record_unreadable")
-		}
-		closed, closeErr := readLastClose(dir)
-		_ = dir.Close()
-		if closeErr != nil && !errors.Is(closeErr, os.ErrNotExist) {
-			return refuse("close_record_unreadable")
-		}
-		if closeErr == nil && closed.Generation != "" && closed.Generation == b.EffectiveGeneration() {
-			return RebootState{Status: "skipped", Reason: "closed_generation", Generation: b.EffectiveGeneration()}
-		}
+	dir, dirErr := closeStateDir(root)
+	if dirErr != nil {
+		return refuse("close_record_unreadable")
+	}
+	closed, closeErr := readLastClose(dir)
+	_ = dir.Close()
+	if closeErr != nil && !errors.Is(closeErr, os.ErrNotExist) {
+		return refuse("close_record_unreadable")
+	}
+	if closeErr == nil && closed.Generation != "" && closed.Generation == b.EffectiveGeneration() {
+		return RebootState{Status: "skipped", Reason: "closed_generation", Generation: b.EffectiveGeneration()}
 	}
 	if team.elsewhere {
 		switch backend.(type) {
@@ -123,7 +122,9 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 		ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 		defer cancel()
 		if _, err := ghostty.run(ctx, "app-generation"); err != nil {
-			return refuse("backend_unavailable")
+			state := refuse("backend_unavailable")
+			state.Remedy = "Open Ghostty, then run the same command again."
+			return state
 		}
 	}
 	inspected, err := backend.Inspect(InspectRequest{Root: root, Binding: b})
@@ -163,12 +164,7 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 		state.Remedy = err.Error() + ". " + state.Remedy
 		return state
 	}
-	if sameBoot && !options.AllowSameBoot {
-		state := refuse("layout_absent_same_boot")
-		state.Remedy = "Run amq launch resume --all --same-boot to restore crash or hand-closed terminals after proving every seat ended."
-		return state
-	}
-	if sameBoot && options.AllowSameBoot {
+	if sameBoot {
 		switch backend.(type) {
 		case *RexBackend:
 			return refuse("rex_restored_panes_require_inspection")
@@ -177,6 +173,11 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 				return refuse("tmux_parent_placement_requires_operator")
 			}
 		}
+	}
+	if sameBoot && !options.AllowSameBoot {
+		state := refuse("layout_absent_same_boot")
+		state.Remedy = "Run amq launch resume --all --same-boot to restore crash or hand-closed terminals after proving every seat ended."
+		return state
 	}
 	if b.Backend == LauncherGhostty {
 		if handle, reason := ghosttyAbsentLayoutRefusal(root, b, holder.BootID, options.AllowSameBoot); reason != "" {
@@ -210,10 +211,44 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 	if refused != nil {
 		state := refuse("seat_live_or_unverified")
 		state.Remedy = refused.refusal()
-		if sameBoot && refused.state != LeaseValid {
+		if sameBoot && refused.state == LeaseMissing {
+			state.Remedy = "Seat " + refused.handle + " has no execution ticket. Run amq launch --session " + shellQuote(filepath.Base(root.Base())) + " --launcher " + shellQuote(b.Backend) + " --resume-only from its project to inspect and resume this session directly."
+		} else if sameBoot && refused.state != LeaseValid {
 			state.Remedy = refused.sameBootRefusal()
 		}
 		return state
+	}
+	if sameBoot && options.AllowSameBoot {
+		rootID, idErr := fsq.StableTreeIdentity(root.Base())
+		if idErr != nil || rootID == "" {
+			return refuse("runtime_unverified")
+		}
+		entries, listErr := harnessidentity.ExecList()
+		if listErr != nil {
+			state := refuse("runtime_unverified")
+			state.Remedy = listErr.Error()
+			return state
+		}
+		handles := map[string]bool{}
+		for _, handle := range bindingAgentHandles(b) {
+			handles[handle] = true
+		}
+		for _, entry := range entries {
+			record := entry.Record
+			if !handles[record.Me] {
+				continue
+			}
+			observation := InspectRegisteredExec(record, rootID)
+			if observation.State != ManagedExecNotRunning {
+				state := refuse("seat_live_or_unverified")
+				why := observation.Reason
+				if why == "" {
+					why = "holder identity confirmed"
+				}
+				state.Remedy = "AMQ coop exec still has seat " + record.Me + " running or unverified (" + why + "). Exit that seat, then run the same command again."
+				return state
+			}
+		}
 	}
 	reason := "previous_boot_layout_absent"
 	remedy := rebootResumeRemedy

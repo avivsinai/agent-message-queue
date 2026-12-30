@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
 
 const previousRebootBootID = "00000000-0000-0000-0000-000000000000"
@@ -273,6 +276,113 @@ func TestPartialRecoveryDoesNotRecreateCurrentBootClose(t *testing.T) {
 	result, err := Reconcile(f.request)
 	if err != nil || result.Outcome != OutcomeActionRequired || f.fake.windowCount() != windows || len(f.dispatched) != 0 {
 		t.Fatalf("partial current-boot close recreated layout = %+v, %v; windows=%d dispatched=%v", result, err, f.fake.windowCount(), f.dispatched)
+	}
+}
+
+// Review finding: the main crash scenario needs an action the owner can take.
+func TestSameBootGhosttyClosedNamesReopen(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "first")
+	run := f.backend.run
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if args[0] == "app-generation" {
+			return "", errors.New("Ghostty is closed")
+		}
+		return run(ctx, args...)
+	}
+	state := InspectRebootWithOptions(f.request.Root, f.request.HostIdentity, f.request.Backends, RebootInspectOptions{AllowSameBoot: true})
+	if state.Reason != "backend_unavailable" || state.Remedy != "Open Ghostty, then run the same command again." {
+		t.Fatalf("closed Ghostty = %+v", state)
+	}
+}
+
+// Review finding: a hand-restarted coop exec seat was invisible to ticket-only recovery.
+func TestSameBootReconcileRefusesRegisteredExec(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := newPartialRecoveryOnCurrentBoot(t)
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := f.binding(t)
+	binding.BootID = holder.BootID
+	writeGhosttyMissingSeatBinding(t, f.request, binding)
+	for _, handle := range []string{"first", "second"} {
+		ticket, err := LoadExecutionTicket(f.request.Root, handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket.GhosttySeat.Holder.PID = 2147483647
+		ticket.GhosttySeat.Holder.BootID = holder.BootID
+		ticket.GhosttySeat.Holder.ProcessStart = "ended"
+		ticket.ProviderProcess = nil
+		ticket.ExecutionProcess = ticket.GhosttySeat.Holder
+		raw, err := json.Marshal(ticket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.request.Root.WriteFileAtomic(executionDirectory, handle+".json", raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.closeSeatTerminal(t, handle)
+	}
+	command := exec.Command("sleep", "30")
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = command.Process.Kill()
+		_, _ = command.Process.Wait()
+	})
+	registeredHolder, err := HolderOf(command.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := ProcessStartUnix(registeredHolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootID, err := fsq.StableTreeIdentity(f.request.Root.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+		Harness: ClaudeProvider, Holder: registeredHolder, StartUnix: start,
+		Root: f.request.Root.Base(), BaseRoot: f.request.Root.Base(), Session: "collab", Me: "second", RootID: rootID, BaseRootID: rootID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run := f.backend.run
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if args[0] == "send-key-enter" {
+			f.dispatched = append(f.dispatched, "new-layout")
+			return "", nil
+		}
+		return run(ctx, args...)
+	}
+	f.request.RecoveryGeneration = ""
+	f.request.RebootGeneration = binding.EffectiveGeneration()
+	f.request.AllowSameBootResume = true
+	for _, preview := range []bool{true, false} {
+		name := "apply"
+		if preview {
+			name = "preview"
+		}
+		t.Run(name, func(t *testing.T) {
+			f.dispatched = nil
+			windows := f.fake.windowCount()
+			var result ReconcileResult
+			if preview {
+				result, err = PreviewReboot(f.request)
+			} else {
+				result, err = Reconcile(f.request)
+			}
+			if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "seat_live_or_unverified" {
+				t.Fatalf("preview=%t registered exec = %+v, %v", preview, result, err)
+			}
+			if f.fake.windowCount() != windows || len(f.dispatched) != 0 {
+				t.Fatalf("preview=%t created layout: windows=%d dispatched=%v", preview, f.fake.windowCount(), f.dispatched)
+			}
+		})
 	}
 }
 

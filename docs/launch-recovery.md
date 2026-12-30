@@ -42,11 +42,15 @@ A session normally qualifies when its binding records a different boot UUID
 on this host. With `--same-boot`, an open binding from the current boot also
 qualifies. In both cases the backend must confirm the layout and every bound
 terminal are absent, and every seat process must be proven ended. A live or
-unverified seat refuses. AMQ then reopens the layout with each seat's normal
-resume policy. Rex can
-restore pane IDs across server restarts, so its layouts require manual
-inspection after a reboot or same-boot terminal loss. A tmux window or split placed inside an existing
-session needs an operator to select its parent. A tmux layout created in its
+unverified seat refuses. On the current boot, AMQ also checks the coop exec
+registry for a hand-restarted seat. A live or unverified registry holder
+refuses. A wake left after a terminal crash does not block recovery. If
+Ghostty is closed, open it and run the same command again. A missing execution
+ticket names the single-session `--resume-only` route with the recorded
+launcher. AMQ then reopens the layout with each seat's normal resume policy.
+Rex can restore pane IDs across server restarts, so its layouts require manual
+inspection after a reboot or same-boot terminal loss. A tmux window or split
+placed inside an existing session needs an operator to select its parent. A tmux layout created in its
 own session can reopen automatically.
 
 A present Ghostty layout, or a strict subset with named missing seats, can
@@ -81,7 +85,7 @@ Closing a pane does not retire its seat. Remove the seat declaration and use
 close-and-relaunch workflow. Recovering the last
 previous-boot seat advances the binding to the recovery boot under the
 publication lease. A later same-boot close therefore cannot authorize a new
-layout, and holders that exit on the recovery boot remain eligible on the
+layout without `--same-boot`, and holders that exit on the recovery boot remain eligible on the
 next boot. If the final seat fails before publication, journal cleanup does
 not lose that transition: a later apply heals the binding under the session
 and handle leases when no journal remains and every bound holder is valid or
@@ -119,7 +123,7 @@ so today.
 
 A session closed with `amq launch close` has no binding and stays skipped. If
 a crash leaves the binding after the close record commits, the matching
-closed generation also stays skipped with `--same-boot`. An unresolved
+closed generation also stays skipped, with or without `--same-boot`. An unresolved
 journal, missing boot ID, uncertain inventory, or same-boot absence without
 `--same-boot` requires
 operator action. The batch continues through other sessions

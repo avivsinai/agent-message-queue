@@ -182,6 +182,11 @@ func TestLockChangesNothingInItsOwnBootAndNamespace(t *testing.T) {
 	if state := InspectRebootWithOptions(f.root, "host:test", backends, options); state.Reason != "seat_live_or_unverified" {
 		t.Errorf("opt-in live seat = %+v, want seat_live_or_unverified", state)
 	}
+	// Review finding: a surviving child may hold the lock after the recorded process ended.
+	recordSeatProcess(t, f, false)
+	if state := InspectRebootWithOptions(f.root, "host:test", backends, options); state.Status != "eligible" {
+		t.Errorf("held lock with ended recorded process = %+v, want eligible", state)
+	}
 	if err := held.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -430,8 +435,15 @@ func TestSameBootRequiresProofForEveryBoundSeat(t *testing.T) {
 				}
 				return
 			}
-			if state.Status != "action_required" || state.Reason != "seat_live_or_unverified" || !strings.Contains(state.Remedy, "on this computer") {
+			if state.Status != "action_required" || state.Reason != "seat_live_or_unverified" {
 				t.Fatalf("unproven team = %+v", state)
+			}
+			if strings.Contains(state.Remedy, "no execution ticket") {
+				if !strings.Contains(state.Remedy, "--resume-only") {
+					t.Fatalf("missing-ticket route = %+v", state)
+				}
+			} else if !strings.Contains(state.Remedy, "on this computer") {
+				t.Fatalf("unproven-seat remedy = %+v", state)
 			}
 			if tc.second == "unverified" && (!strings.Contains(state.Remedy, "Seat second may still run on this computer") || !strings.Contains(state.Remedy, "start time unavailable")) {
 				t.Fatalf("unverified seat remedy = %q", state.Remedy)
@@ -490,11 +502,17 @@ func TestSameBootSkipsGenerationCommittedClosed(t *testing.T) {
 			t.Fatalf("committed close on boot %q = %+v", boot, state)
 		}
 	}
+	if state := inspectLockedTeam(t, f, previousRebootBootID, "claude"); state.Status != "skipped" || state.Reason != "closed_generation" {
+		t.Fatalf("plain reboot resume reopened a closed generation = %+v", state)
+	}
 	if _, err := writeLastClose(dir, "older-generation", binding); err != nil {
 		t.Fatal(err)
 	}
 	if state := inspectLockedTeamWithOptions(t, f, "", options, "claude"); state.Status != "eligible" {
 		t.Fatalf("older close record blocked a newer binding = %+v", state)
+	}
+	if state := inspectLockedTeam(t, f, previousRebootBootID, "claude"); state.Status != "eligible" {
+		t.Fatalf("older close record blocked plain reboot resume = %+v", state)
 	}
 	if _, err := dir.WriteFileAtomic(".", lastCloseFilename, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
@@ -581,6 +599,9 @@ func TestSameBootRunningRexSkipsPresentLayout(t *testing.T) {
 	state = InspectRebootWithOptions(create.Root, created.Binding.HostIdentity, map[string]Backend{LauncherRex: backend}, RebootInspectOptions{AllowSameBoot: true})
 	if state.Reason != "rex_restored_panes_require_inspection" {
 		t.Fatalf("absent Rex = %+v", state)
+	}
+	if state := InspectReboot(create.Root, created.Binding.HostIdentity, map[string]Backend{LauncherRex: backend}); state.Reason != "rex_restored_panes_require_inspection" {
+		t.Fatalf("absent Rex without opt-in = %+v", state)
 	}
 }
 

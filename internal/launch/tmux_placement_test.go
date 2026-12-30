@@ -255,6 +255,9 @@ func TestSameBootRunningTmuxParentSkipsPresentLayout(t *testing.T) {
 	if state.Reason != "tmux_parent_placement_requires_operator" {
 		t.Fatalf("absent tmux parent = %+v", state)
 	}
+	if state := InspectReboot(root, created.Binding.HostIdentity, map[string]Backend{LauncherTMux: backend}); state.Reason != "tmux_parent_placement_requires_operator" {
+		t.Fatalf("absent tmux parent without opt-in = %+v", state)
+	}
 }
 
 func TestTmuxPlacementNewWindowCloseLeavesHostSession(t *testing.T) {
