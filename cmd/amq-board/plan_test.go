@@ -17,6 +17,7 @@ func TestSyncPlanStoresWorldAndComputedPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	run.syncPlan(t.Context(), state, run.loader.ReloadConfig().Board)
+	run.stopPlans()
 	world, computed, err := planstore.Read(run.store.BaseRoot, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +53,7 @@ func TestSyncPlanFailureLogsOnceAndLeavesLastGood(t *testing.T) {
 		lines = append(lines, format)
 	}
 	run.syncPlan(t.Context(), state, run.loader.ReloadConfig().Board)
+	run.stopPlans()
 	if len(lines) != 1 || !strings.Contains(lines[0], "plan projection failed") {
 		t.Fatalf("log lines = %q", lines)
 	}

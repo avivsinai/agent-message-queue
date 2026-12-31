@@ -397,6 +397,14 @@ func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
 		if got := items["#47"]; got.Holder != "" || !got.HolderUnknown {
 			t.Errorf("offline duplicate holders were not disclosed: %#v", got)
 		}
+		if got, want := items["#42"].Authors, []string{"host/s1/builder", "host/s2/builder"}; !slices.Equal(got, want) {
+			t.Errorf("session-less duplicate authors = %v, want every matching seat %v", got, want)
+		}
+		for _, move := range plan.Compute(world).Moves {
+			if move.Item == "#42" && move.Verb == plan.Inspect && strings.HasSuffix(move.Seat, "/builder") {
+				t.Errorf("a duplicate-handle author could review their own work: %#v", move)
+			}
+		}
 		found := false
 		for _, unknown := range plan.Compute(world).Unknown {
 			found = found || unknown.Field == "holder" && unknown.Item == "#47"

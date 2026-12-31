@@ -308,13 +308,14 @@ func (c *computer) refusal(si, seat int) (Reason, bool) {
 		if len(item.Asked) > 0 && !slices.Contains(item.Asked, id) {
 			askedLive := false
 			for _, asked := range item.Asked {
-				if at := c.seatIndex(asked); at >= 0 && c.seats[at].live() {
+				if at := c.seatIndex(asked); at >= 0 && c.seats[at].live() &&
+					!slices.Contains(item.Read, asked) && !slices.Contains(item.Working, asked) && !slices.Contains(item.Authors, asked) {
 					askedLive = true
 					break
 				}
 			}
 			if askedLive {
-				return Reason{Code: ReasonHardRule, Text: "a requested reviewer is running"}, true
+				return Reason{Code: ReasonHardRule, Text: "a requested reviewer has not reviewed and is running"}, true
 			}
 		}
 		duplicate := slices.Contains(item.Authors, id) || slices.Contains(item.Read, id) || slices.Contains(item.Working, id)
@@ -499,6 +500,12 @@ func (c *computer) moves() []Move {
 		}
 		if s.verb == Inspect && len(item.Asked) > 0 && !slices.Contains(item.Asked, c.seats[s.seat].id()) {
 			reason.Text = "every requested reviewer is offline"
+			for _, asked := range item.Asked {
+				if at := c.seatIndex(asked); at >= 0 && c.seats[at].live() {
+					reason.Text = "every requested reviewer is offline or already accounted for"
+					break
+				}
+			}
 		}
 		if s.verb == Repair && c.seats[s.seat].id() == item.Holder {
 			reason = because(ReasonBuilder, reason.Numbers)

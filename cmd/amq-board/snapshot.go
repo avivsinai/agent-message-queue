@@ -357,6 +357,10 @@ type syncRun struct {
 	projection             *serveSnapshot
 	retroWarning           string
 	metricsOmission        string // last omission logged; a repeat is not logged
+	planMu                 sync.Mutex
+	planRequests           chan planRequest
+	planWG                 sync.WaitGroup
+	planStopped            bool
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a

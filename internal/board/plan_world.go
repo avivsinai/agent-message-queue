@@ -434,11 +434,19 @@ func (identity planSeatIdentity) workID(session, handle string) (string, bool) {
 func planCardAuthors(card Card, identity planSeatIdentity) []string {
 	var out []string
 	for _, owner := range card.Owners {
-		if owner.Kind == OwnerAgent {
+		if owner.Kind != OwnerAgent || strings.TrimSpace(owner.Handle) == "" {
+			continue
+		}
+		if owner.Session != "" {
 			if id := identity.id(owner.Session, owner.Handle); id != "" {
 				out = append(out, id)
 			}
+			continue
 		}
+		// Authorship is a safety exclusion, not a capacity assignment. When
+		// several sessions use one handle, every matching seat may be the
+		// author; resolving none would let the author review their own work.
+		out = append(out, identity.byHandle[strings.TrimSpace(owner.Handle)]...)
 	}
 	return out
 }

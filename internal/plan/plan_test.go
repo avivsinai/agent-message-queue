@@ -240,6 +240,30 @@ func TestRequestedReviewersAndOfflineFallback(t *testing.T) {
 	if len(moves) != 1 || moves[0].Seat != "h/other/other" || moves[0].Because.Text != "every requested reviewer is offline" {
 		t.Fatalf("all requested reviewers offline did not disclose fallback: %#v", p.Moves)
 	}
+
+	review.Asked = []string{"h/strict/strict", "h/offline/offline"}
+	review.Reviews = 2
+	baseAuthors := slices.Clone(review.Authors)
+	for _, tc := range []struct {
+		name                   string
+		read, working, authors []string
+	}{
+		{name: "verdict recorded", read: []string{"h/strict/strict"}},
+		{name: "review in progress", working: []string{"h/strict/strict"}},
+		{name: "requested seat is an author", authors: []string{"h/author/author", "h/strict/strict"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			review.Read, review.Working, review.Authors = tc.read, tc.working, baseAuthors
+			if tc.authors != nil {
+				review.Authors = tc.authors
+			}
+			p = Compute(testWorld([]Item{review}, seats...))
+			moves = actionMoves(p, Inspect)
+			if len(moves) != 1 || moves[0].Seat != "h/other/other" || moves[0].Because.Text != "every requested reviewer is offline or already accounted for" {
+				t.Fatalf("an accounted-for live request blocked the offline fallback: %#v", p.Moves)
+			}
+		})
+	}
 }
 
 func TestReworkWaitsForOutsideAuthor(t *testing.T) {
