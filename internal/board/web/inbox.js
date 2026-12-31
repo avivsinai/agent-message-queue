@@ -316,9 +316,9 @@
     // address that shows this page. The board's computer has its own key, and
     // the private address has another.
     var passkey = page.passkey ? page.passkey() : null;
-    var onThisComputer = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname || "localhost");
-    function passkeyHere() { return !passkey ? "" : onThisComputer ? passkey.state || "" : passkey.proxy || ""; }
-    function passkeySetup() { return "amq-board passkey add" + (onThisComputer ? "" : " --address " + window.location.origin); }
+    function onThisComputer() { return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname || "localhost"); }
+    function passkeyHere() { return !passkey ? "" : onThisComputer() ? passkey.state || "" : passkey.proxy || ""; }
+    function passkeySetup() { return "amq-board passkey add" + (onThisComputer() ? "" : " --address " + window.location.origin); }
     // A one-way door on an address with no passkey cannot send from the page:
     // the card says so before the owner chooses.
     function needsPasskey(row) { return row.dataset.oneWay === "true" && passkeyHere() === "unregistered"; }
