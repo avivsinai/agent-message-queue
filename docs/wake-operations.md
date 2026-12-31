@@ -555,11 +555,11 @@ own last write. `amq wake check --json` reports this as `input_read_fact`
 - `changed`: input arrived after that read, or bytes are still waiting.
 - `unknown`: a delivery is incomplete, a read is still owed, or the terminal cannot be checked safely.
 - `no_own_write`: this wake process has not typed a doorbell, including after a self-upgrade or after only an interrupt key.
-- `unavailable`: the platform cannot provide the fact.
+- `unavailable`: this platform or wake mode cannot provide the fact.
 
-An older wake, or one that does not answer, gives `unknown`. A key read while
-AMQ's own bytes drain counts as AMQ's read. After a completed doorbell or
-bare-Enter reminder, the wake waits one 10 ms poll before recording its read;
+An older wake, or one that does not answer, gives `unknown`. A key read during
+the drain or the 10 ms wait after it counts as AMQ's read. After a completed
+doorbell or bare-Enter reminder, the wake waits one 10 ms poll before recording its read;
 health reporting takes one sample and adds no wait. Turning `input_guard` on
 or off changes only whether a doorbell waits. Turn it on for one seat with
 `amq wake config --input-guard=true`, or for every seat of the user with

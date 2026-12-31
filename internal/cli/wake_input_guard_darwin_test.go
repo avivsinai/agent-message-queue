@@ -802,32 +802,27 @@ func TestGuardOffFullDoorbellReadFact(t *testing.T) {
 			})
 			var slept []time.Duration
 			lastRead := h.now.Add(-time.Minute)
-			editorReadPending := false
+			markedRead := time.Time{}
 			oldSleep := rawInjectSleep
 			rawInjectSleep = func(delay time.Duration) {
 				slept = append(slept, delay)
 				h.now = h.now.Add(delay)
-				if delay == rawInjectDrainPollInterval {
-					// The queue is empty before the editor records its read.
-					editorReadPending = false
-					lastRead = h.now
-				}
 			}
 			t.Cleanup(func() { rawInjectSleep = oldSleep })
 			h.cfg.inputGuard = &wakeInputGuard{sample: func() (ttyInputState, error) {
 				samples++
-				pendingBytes := 0
-				if editorReadPending {
-					pendingBytes = 1
+				if !markedRead.IsZero() && !markedRead.After(h.now) {
+					lastRead = markedRead
 				}
-				return ttyInputState{hasLastRead: true, lastRead: lastRead, pendingBytes: pendingBytes}, nil
+				return ttyInputState{hasLastRead: true, lastRead: lastRead}, nil
 			}}
 			h.cfg.terminalWrite = func(chunk string, before func() error) error {
 				if err := before(); err != nil {
 					return err
 				}
 				h.injected = append(h.injected, chunk)
-				editorReadPending = true
+				// The input queue is empty now; the editor marks its read 5 ms later.
+				markedRead = h.now.Add(5 * time.Millisecond)
 				return nil
 			}
 			h.cfg.beginInputAttempt()
@@ -838,9 +833,11 @@ func TestGuardOffFullDoorbellReadFact(t *testing.T) {
 			if samples != 1 {
 				t.Fatalf("samples after complete delivery=%d, want one final sample", samples)
 			}
+			// Let the final write's delayed read become visible to the health check.
+			h.now = h.now.Add(5 * time.Millisecond)
 			if tc.laterKey {
 				h.now = h.now.Add(time.Millisecond)
-				lastRead = h.now
+				markedRead = h.now
 			}
 			if got := h.cfg.inputReadFact(); got != tc.want {
 				t.Fatalf("fact=%q, want %q; writes=%q ownRead=%s lastRead=%s", got, tc.want, h.injected, h.cfg.inputGuard.factOwnRead, lastRead)
@@ -923,6 +920,36 @@ func TestInputReadFactClockSetBack(t *testing.T) {
 	if got := h.cfg.inputReadFact(); got != "changed" {
 		t.Fatalf("fact after clock rollback=%q, want changed", got)
 	}
+}
+
+func TestInterruptKeyReadFact(t *testing.T) {
+	t.Run("interrupt key only keeps no own write", func(t *testing.T) {
+		h, _ := newReadFactDeliveryHarness(t)
+		wrote, err := writeTerminalChunk(h.cfg, "\x03", wakeTerminalWriteInterrupt)
+		if !wrote || err != nil {
+			t.Fatalf("interrupt: wrote=%v err=%v", wrote, err)
+		}
+		if got := h.cfg.inputReadFact(); got != "no_own_write" {
+			t.Fatalf("interrupt-only fact=%q, want no_own_write", got)
+		}
+	})
+
+	t.Run("interrupt after doorbell is changed", func(t *testing.T) {
+		h, _ := newReadFactDeliveryHarness(t)
+		h.cfg.beginInputAttempt()
+		accepted, err := injectTerminalNotification(h.cfg, wakeInjectModeRaw, ": AMQ doorbell test", false, true)
+		if !accepted || err != nil {
+			t.Fatalf("doorbell: accepted=%v err=%v", accepted, err)
+		}
+		h.now = h.now.Add(time.Millisecond)
+		wrote, err := writeTerminalChunk(h.cfg, "\x03", wakeTerminalWriteInterrupt)
+		if !wrote || err != nil {
+			t.Fatalf("interrupt: wrote=%v err=%v", wrote, err)
+		}
+		if got := h.cfg.inputReadFact(); got != "changed" {
+			t.Fatalf("doorbell-then-interrupt fact=%q, want changed", got)
+		}
+	})
 }
 
 func newReadFactDeliveryHarness(t *testing.T) (*wakeHoldHarness, *time.Time) {
