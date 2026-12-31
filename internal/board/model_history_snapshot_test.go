@@ -39,6 +39,16 @@ func modelHistoryFixture(t *testing.T) (Snapshot, time.Time) {
 
 func modelHistoryEvent(t *testing.T, state *Snapshot, created time.Time, id, session, from, kind string, minute int, context map[string]any, labels ...string) {
 	t.Helper()
+	if context["event"] == "delivered" {
+		if _, explicit := context["seat"]; !explicit {
+			typed := make(map[string]any, len(context)+1)
+			for key, value := range context {
+				typed[key] = value
+			}
+			typed["seat"] = from
+			context = typed
+		}
+	}
 	key := state.BaseRoot + "#" + id
 	if _, exists := state.Messages[key]; exists {
 		t.Fatalf("duplicate fixture key %q", key)

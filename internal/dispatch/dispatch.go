@@ -105,6 +105,8 @@ type history struct {
 	requests []*thread.Obligation
 	messages []thread.Entry
 	reviews  []thread.Entry
+	// events holds this item's typed task events from every thread.
+	events []thread.Entry
 }
 
 func loadHistory(root thread.ScanRoot, threadID, item string) (history, error) {
@@ -122,6 +124,7 @@ func loadHistory(root thread.ScanRoot, threadID, item string) (history, error) {
 			h.messages = append(h.messages, e)
 		}
 	}
+	h.events = taskEvents(scan.Entries, item)
 	red := thread.ReduceObligations(roots, h.messages, time.Time{}, nil)
 	for _, ob := range red.Obligations {
 		if ob.Opener.Kind != format.KindTodo {
@@ -575,8 +578,16 @@ func (o *operation) finish(landed *DispatchPR) error {
 	if outcome == "" {
 		outcome = fmt.Sprintf("gh-%d", pr.Number)
 	}
+	recordEvents := func() {
+		if landed == nil && o.Disposition == "" {
+			o.emitFinishEvents(current, pr)
+		}
+	}
 	if current.Closed {
+		// Replay also backfills missing delivery evidence. It does not settle
+		// or change the tracker again.
 		o.Result.BusCommitted = true
+		recordEvents()
 		if inherited && (o.recordedFinish(current) || (current.ClosedBy != nil && current.ClosedBy.From == seat)) {
 			return o.notifyOwnerOfFinish(current, outcome)
 		}
@@ -594,9 +605,14 @@ func (o *operation) finish(landed *DispatchPR) error {
 		o.Result.Notice = o.h.notice(m.Ref, "", requester, m.Label, m.Subject)
 		if o.Result.Notice != "" {
 			o.Result.BusCommitted = true
+			recordEvents()
 			return nil
 		}
-		return o.send("completion_notice", m, &o.Result.Notice)
+		if err := o.send("completion_notice", m, &o.Result.Notice); err != nil {
+			return err
+		}
+		recordEvents()
+		return nil
 	}
 	if o.Disposition == "withdrawn" || o.Disposition == "wontfix" {
 		m.Label = "withdrawn"
@@ -608,6 +624,9 @@ func (o *operation) finish(landed *DispatchPR) error {
 	}
 	err = o.send("settle", m, &o.Result.Settlement)
 	o.Result.BusClosed = o.Result.Settlement != ""
+	if err == nil {
+		recordEvents()
+	}
 	if err == nil && inherited {
 		return o.notifyOwnerOfFinish(current, outcome)
 	}
