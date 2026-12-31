@@ -325,9 +325,15 @@ type Card struct {
 	Actions   []Action  `json:"actions"`
 	Items     []Item    `json:"items"`
 	UpdatedAt time.Time `json:"updated_at"`
-	// Stage, StageSince, Flags and CI are the card's Flow facts; see flow.go.
-	Stage      Stage     `json:"stage,omitempty"`
-	StageSince time.Time `json:"stage_since,omitzero"`
+	// Stage, StageSince, StageEntered, Flags and CI are the card's Flow
+	// facts; see flow.go. StageSince orders the stage: it is the deciding
+	// fact's since, which for a task that is not started and not closed is
+	// its last edit, and for a pull request its creation when the source
+	// has no later fact. StageEntered is when the card entered the stage, and is
+	// zero when no source records that time; only it is a time in the stage.
+	Stage        Stage     `json:"stage,omitempty"`
+	StageSince   time.Time `json:"stage_since,omitzero"`
+	StageEntered time.Time `json:"stage_entered,omitzero"`
 	// OpenedAt is when the card's open pull request was created. It is not
 	// the time in stage and never orders or ranks a card.
 	OpenedAt time.Time `json:"opened_at,omitzero"`

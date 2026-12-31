@@ -60,8 +60,8 @@ func TestViewNamesKeepTheReleaseOrder(t *testing.T) {
 	}
 }
 
-// With no page list the sidebar follows the menu order: Inbox, Teams with
-// the open teams under it, Rules, Usage, Health. Inbox is the landing page.
+// With no page list the sidebar follows the menu order: Inbox, Work, Teams
+// with the open teams under it, Rules, Usage, Health. Inbox is the landing page.
 func TestDefaultSidebarFollowsTheMenuOrder(t *testing.T) {
 	var out strings.Builder
 	m := Model{Config: DefaultConfig()}
@@ -78,7 +78,7 @@ func TestDefaultSidebarFollowsTheMenuOrder(t *testing.T) {
 		t.Error("the board still has a Home page")
 	}
 	last := -1
-	for _, entry := range []string{`href="#inbox"`, `href="#teams"`, `<a class="nav-item team-item" href="#team%2falpha" data-view-link="teams">alpha</a>`, `href="#rules"`, `href="#usage"`, `href="#health"`} {
+	for _, entry := range []string{`href="#inbox"`, `href="#work"`, `href="#teams"`, `<a class="nav-item team-item" href="#team%2falpha" data-view-link="teams">alpha</a>`, `href="#rules"`, `href="#usage"`, `href="#health"`} {
 		at := strings.Index(sidebar, entry)
 		if at <= last {
 			t.Fatalf("sidebar has %s out of order", entry)

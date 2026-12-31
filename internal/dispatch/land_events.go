@@ -1,32 +1,22 @@
 package dispatch
 
 import (
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-// emitLandingEvents records the typed delivered and reviewed task events for a
-// verified land so the board retro joins CI and review without a hand-typed
-// delivery event. It is best-effort: the PR is already merged and settled, so a
-// failed retro event must not fail the land. The review is recorded only once
-// its delivery is recorded or sent, so a review never precedes its delivery.
-// Old readers ignore the new optional fields and new readers treat events
-// without them as before.
+// emitLandingEvents records typed task events for a verified merged PR. Land
+// supplies a verified GO; finish may supply none and still records delivery.
+// It is best-effort: the PR is already merged and settled, so failed derived
+// evidence must not fail completion. Review is recorded only after delivery.
 func (o *operation) emitLandingEvents(pr DispatchPR, reviews []approval) {
-	if len(reviews) == 0 || pr.Number == 0 || !format.IsValidCommitOID(pr.Commit) {
+	if pr.Number == 0 || !format.IsValidCommitOID(pr.Commit) {
 		return
-	}
-	chosen := reviews[0]
-	if o.Result.Landing != nil {
-		for _, review := range reviews {
-			if review.response.ID == o.Result.Landing.Review {
-				chosen = review
-				break
-			}
-		}
 	}
 	repository := ""
 	if repo, ok := boardcontract.GitHubRemoteRepo(pr.Origin); ok {
@@ -49,11 +39,23 @@ func (o *operation) emitLandingEvents(pr DispatchPR, reviews []approval) {
 		if !pr.MergedAt.IsZero() {
 			delivered["merged_at"] = pr.MergedAt.UTC().Format(time.RFC3339Nano)
 		}
+		if o.Result.Assignee != "" {
+			delivered["seat"] = o.Result.Assignee
+		}
 		// Withhold the review until the delivery is durably recorded.
 		haveDelivered = o.sendTaskEvent("delivered", delivered)
 	}
-	if !haveDelivered || haveReviewed {
+	if !haveDelivered || haveReviewed || len(reviews) == 0 {
 		return
+	}
+	chosen := reviews[0]
+	if o.Result.Landing != nil {
+		for _, review := range reviews {
+			if review.response.ID == o.Result.Landing.Review {
+				chosen = review
+				break
+			}
+		}
 	}
 
 	reviewed := map[string]any{
@@ -110,15 +112,12 @@ func (o *operation) reviewRound() int {
 }
 
 // recordedLandingEvents reports which of the delivered and reviewed events for
-// this exact merge commit are already recorded on the item thread. It keys on
+// this exact merge commit are already recorded on any thread. It keys on
 // the merge SHA so a retried land of the same PR+merge is idempotent while a
 // re-land of a new head records a fresh pair. Only typed task evidence for this
 // item counts: an unlabelled free-form context never suppresses emission.
 func (o *operation) recordedLandingEvents(mergeSHA string) (delivered, reviewed bool) {
-	for _, entry := range o.h.messages {
-		if entry.Context == nil || !hasTaskLabel(entry.Labels, o.Item) {
-			continue
-		}
+	for _, entry := range o.h.events {
 		if task, _ := entry.Context["task"].(string); task != o.Item {
 			continue
 		}
@@ -139,20 +138,21 @@ func (o *operation) recordedLandingEvents(mergeSHA string) (delivered, reviewed 
 	return delivered, reviewed
 }
 
-func hasTaskLabel(labels []string, item string) bool {
-	want := "task:" + item
-	for _, label := range labels {
-		if label == want {
-			return true
+// taskEvents keeps the typed events that carry the item's task label. A builder
+// may report its delivery on another thread than the item thread.
+func taskEvents(entries []thread.Entry, item string) []thread.Entry {
+	var events []thread.Entry
+	for _, entry := range entries {
+		if entry.Context["event"] != nil && slices.Contains(entry.Labels, "task:"+item) {
+			events = append(events, entry)
 		}
 	}
-	return false
+	return events
 }
 
-// sendTaskEvent emits a retro task event from the landing actor and reports
-// whether it was durably recorded. A failure is not fatal to the land: the PR
-// already committed, and the retro is derived evidence a later land or backfill
-// can re-record.
+// sendTaskEvent emits a retro task event from the completing actor and reports
+// whether it was durably recorded. A failure is not fatal to completion: the PR
+// already committed, and a later land or finish can re-record derived evidence.
 func (o *operation) sendTaskEvent(event string, context map[string]any) bool {
 	if o.Send == nil {
 		return false

@@ -1,6 +1,6 @@
 ---
 name: amq-lead
-version: 0.325.0 # x-release-please-version
+version: 0.329.0 # x-release-please-version
 description: "Lead an AMQ fleet when assigning work, checking stalled seats, reviewing a worker result, deciding whether to merge, running a retrospective, or escalating a decision to the owner. Not for sending one message (use amq-cli) or for reading the board alone (use amq-board)."
 metadata:
   short-description: The lead's loop for a fleet of agents on AMQ
@@ -60,7 +60,7 @@ cannot give a useful summary; older findings do not need it.
 - **Model diversity:** Prefer a reviewer on another model.
 - **Merge authority:** Name at most one merge seat per fleet. When a merge seat is named, only that seat merges fleet and contributor PRs: the reviewer sends the merge seat its GO with the exact head, and the merge seat lands after required checks are green (`amq dispatch land <item> --pr <number> --head <full-commit> --json` for dispatched items; a checkout sync failure is reported and finish still runs). When no merge seat is named and the project delegates landing to its exact-head reviewer, that reviewer merges after GO on the unchanged head with green required checks; otherwise return the verdict to the lead. A builder never merges its own PR. Any changed head returns to review; disagreement or owner-visible risk returns to the lead; release PRs follow release policy. A general "go" is never a merge order.
 - **Acting against owner words:** write the decision record first, then act.
-- **Done = user path verified**, not merely a passing test. Close merged items with `amq dispatch finish` (or `--disposition done --reason <text>` without a PR; if `bus_closed: false`, requester or owner runs `finish` to close the open request).
+- **Done = user path verified**, not merely a passing test. Close merged items with `amq dispatch finish` (or `--disposition done --reason <text>` without a PR; if `bus_closed: false`, requester or owner runs `finish` to close the open request). Land and merged-PR finish record delivery at merge time for the assignee, add review only for an exact-head AMQ GO, and backfill missing events on replay; a disposition records no delivery.
 
 ## Measure a template quality change
 

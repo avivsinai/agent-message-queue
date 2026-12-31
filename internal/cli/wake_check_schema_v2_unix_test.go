@@ -134,6 +134,25 @@ func TestWakeCheckV2AdvertisedStartRevalidatesChangedWakeState(t *testing.T) {
 	}
 }
 
+// Review finding: schema 2 serialized the read fact under health as well as
+// wake (PR 3209 review).
+func TestWakeCheckSchema2HealthOmitsReadFact(t *testing.T) {
+	data, err := json.Marshal(renderWakeCheckV2(wakeCheckDecision{
+		Health: wakeHealthDecision{Status: wakeHealthHealthy, InputReadFact: "clean_own"},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	health := requireJSONObject(t, got, "health")
+	if value, present := health["input_read_fact"]; present {
+		t.Fatalf("health.input_read_fact = %#v, want omitted", value)
+	}
+}
+
 func requireJSONObject(t *testing.T, object map[string]any, key string) map[string]any {
 	t.Helper()
 	value, ok := object[key].(map[string]any)

@@ -86,6 +86,9 @@ func retroTimePointer(at time.Time, before time.Time) *time.Time {
 // declaration, a native observation inside this task's recorded work interval
 // is descriptive evidence only; it is not promoted to a confirmed declaration.
 func (s Snapshot) retroDeliveryModel(ctx modelAttributionContext, event modelEvent, ready, started *time.Time) ModelAttribution {
+	if event.seatReason != "" {
+		return ModelAttribution{Status: ModelUnknown, Reason: event.seatReason}
+	}
 	attribution := s.modelAtWithContext(ctx, event.seat, event.at)
 	if ModelAttributionUsable(attribution.Model, attribution.Status) ||
 		attribution.Reason == "model_conflict" || attribution.Reason == "model_mismatch" {

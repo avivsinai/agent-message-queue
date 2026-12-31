@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -782,8 +783,8 @@ func TestHeldReminderFollowsAChangedStaleTime(t *testing.T) {
 	}
 }
 
-// Review finding: later chunks clear an early own-read sample. Record the
-// read after the complete delivery, with no extra drain or settle sleep.
+// Review finding: the editor can mark its read after the input queue empties;
+// wait one poll before the final sample (PR 3209 review).
 func TestGuardOffFullDoorbellReadFact(t *testing.T) {
 	for _, tc := range []struct {
 		name, want string
@@ -800,23 +801,33 @@ func TestGuardOffFullDoorbellReadFact(t *testing.T) {
 				return 0, true, nil
 			})
 			var slept []time.Duration
+			lastRead := h.now.Add(-time.Minute)
+			editorReadPending := false
 			oldSleep := rawInjectSleep
 			rawInjectSleep = func(delay time.Duration) {
 				slept = append(slept, delay)
 				h.now = h.now.Add(delay)
+				if delay == rawInjectDrainPollInterval {
+					// The queue is empty before the editor records its read.
+					editorReadPending = false
+					lastRead = h.now
+				}
 			}
 			t.Cleanup(func() { rawInjectSleep = oldSleep })
-			lastRead := h.now.Add(-time.Minute)
 			h.cfg.inputGuard = &wakeInputGuard{sample: func() (ttyInputState, error) {
 				samples++
-				return ttyInputState{hasLastRead: true, lastRead: lastRead}, nil
+				pendingBytes := 0
+				if editorReadPending {
+					pendingBytes = 1
+				}
+				return ttyInputState{hasLastRead: true, lastRead: lastRead, pendingBytes: pendingBytes}, nil
 			}}
 			h.cfg.terminalWrite = func(chunk string, before func() error) error {
 				if err := before(); err != nil {
 					return err
 				}
 				h.injected = append(h.injected, chunk)
-				lastRead = h.now // the fake terminal reads every chunk at once
+				editorReadPending = true
 				return nil
 			}
 			h.cfg.beginInputAttempt()
@@ -834,8 +845,8 @@ func TestGuardOffFullDoorbellReadFact(t *testing.T) {
 			if got := h.cfg.inputReadFact(); got != tc.want {
 				t.Fatalf("fact=%q, want %q; writes=%q ownRead=%s lastRead=%s", got, tc.want, h.injected, h.cfg.inputGuard.factOwnRead, lastRead)
 			}
-			if plainCalls == 0 || !slices.Equal(slept, []time.Duration{rawInjectSettleDelay, rawInjectSettleDelay}) {
-				t.Fatalf("plain drains=%d sleeps=%v, want the old doorbell calls", plainCalls, slept)
+			if plainCalls == 0 || !reflect.DeepEqual(slept, []time.Duration{rawInjectSettleDelay, rawInjectSettleDelay, rawInjectDrainPollInterval}) {
+				t.Fatalf("plain drains=%d sleeps=%v, want two settle waits and one final read wait", plainCalls, slept)
 			}
 		})
 	}
@@ -853,6 +864,64 @@ func TestInputReadFactPendingNeedsNoSleep(t *testing.T) {
 	slept := stubRawInjectSleep(t)
 	if got := h.cfg.inputReadFact(); got != "changed" || samples != 1 || len(*slept) != 0 {
 		t.Fatalf("fact=%q samples=%d sleeps=%v", got, samples, *slept)
+	}
+}
+
+// Review finding: a resumed delivery that wrote no primary Enter recorded a
+// user's draft as AMQ's own read (PR 3209 review).
+func TestNotifyNewMessagesResumedRescueDoesNotSampleDraft(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	lastRead := h.now.Add(-time.Minute)
+	h.cfg.inputGuard = &wakeInputGuard{sample: func() (ttyInputState, error) {
+		return ttyInputState{hasLastRead: true, lastRead: lastRead}, nil
+	}}
+	h.cfg.terminalWrite = func(chunk string, before func() error) error {
+		if err := before(); err != nil {
+			return err
+		}
+		h.injected = append(h.injected, chunk)
+		return nil
+	}
+	drains := 0
+	stubRawInputDrained(t, func(time.Duration, time.Duration) (time.Duration, bool, error) {
+		drains++
+		return 0, drains != 3, nil // retain the rescue Enter after its write
+	})
+	h.send("first", "normal")
+	h.scan(h.cfg)
+	if h.cfg.inputDelivery.phase != wakeInputRawRescueQueued {
+		t.Fatalf("delivery phase=%v, want rescue queued", h.cfg.inputDelivery.phase)
+	}
+	if got := h.cfg.inputReadFact(); got != "unknown" {
+		t.Fatalf("pending delivery fact=%q, want unknown", got)
+	}
+
+	// The harness reads the retained Enter, then the user reads in a draft.
+	h.now = h.now.Add(time.Second)
+	lastRead = h.now
+	h.send("second", "normal")
+	h.now = h.deadline()
+	lastRead = h.now
+	h.scan(h.cfg)
+	if got := h.cfg.inputReadFact(); got != "unknown" {
+		t.Fatalf("resumed empty delivery fact=%q, want unknown; writes=%q", got, h.injected)
+	}
+}
+
+// Review finding: a clock set back made a later user read look equal to or
+// older than AMQ's own read (PR 3209 review).
+func TestInputReadFactClockSetBack(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	ownRead := h.now
+	userRead := ownRead.Add(-3 * time.Second)
+	h.cfg.inputGuard = &wakeInputGuard{
+		factOwnRead: ownRead,
+		sample: func() (ttyInputState, error) {
+			return ttyInputState{hasLastRead: true, lastRead: userRead}, nil
+		},
+	}
+	if got := h.cfg.inputReadFact(); got != "changed" {
+		t.Fatalf("fact after clock rollback=%q, want changed", got)
 	}
 }
 
