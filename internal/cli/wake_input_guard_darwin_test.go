@@ -244,6 +244,28 @@ func TestClockStepBackDoesNotTypeDoorbellIntoDraft(t *testing.T) {
 	}
 }
 
+// A future read stamp is valid evidence of a draft, so the full doorbell holds.
+func TestFutureDraftReadDoesNotTypeDoorbell(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	ownRead := h.now.Add(-2 * time.Second)
+	userRead := h.now.Add(2 * time.Second)
+	h.cfg.settings = defaultWakeSettings()
+	h.cfg.settings.inputGuard = true
+	h.cfg.inputGuard = &wakeInputGuard{
+		lastOwnRead:  ownRead,
+		installation: func() string { return inputGuardProper },
+		submitTime:   func() time.Time { return time.Time{} },
+		sample: func() (ttyInputState, error) {
+			return ttyInputState{hasLastRead: true, lastRead: userRead}, nil
+		},
+	}
+	h.send("pending", "normal")
+	h.scan(h.cfg)
+	if len(h.injected) != 0 {
+		t.Fatalf("future draft read typed %q into the draft", h.injected)
+	}
+}
+
 // Review finding: a retained Enter could be sent after user input when a
 // clock step back reordered its read timestamp (PR 3209 review).
 func TestResumeWakeInputDeliveryClockStepHoldsEnter(t *testing.T) {
@@ -759,6 +781,17 @@ func TestDoorbellSubmitsWhenTheTerminalCannotBeSampled(t *testing.T) {
 	h.scan(h.cfg)
 	if !slices.Equal(h.injected, []string{coopWakeDoorbell, "\r", "\r"}) {
 		t.Fatalf("wrote %q, want the doorbell and its Enter", h.injected)
+	}
+}
+
+// With a real submit hook, an unreadable sample keeps the plain quiet-wait path.
+func TestHookedDoorbellSubmitsWhenTheTerminalCannotBeSampled(t *testing.T) {
+	h, _, quietWaits := guardedClaudeDoorbell(t)
+	h.cfg.inputGuard.sample = func() (ttyInputState, error) { return ttyInputState{}, os.ErrInvalid }
+	h.send("pending", "normal")
+	h.scan(h.cfg)
+	if !reflect.DeepEqual(h.injected, []string{coopWakeDoorbell, "\r", "\r"}) || *quietWaits == 0 {
+		t.Fatalf("wrote %q with %d quiet waits, want the plain doorbell after a quiet wait", h.injected, *quietWaits)
 	}
 }
 
