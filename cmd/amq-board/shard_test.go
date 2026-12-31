@@ -19,12 +19,17 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"testing"
 )
 
 // shardTests runs a full test run in shards and returns its exit code. It
 // reports false when this process must run the tests itself: a selected,
 // listing, profiled or shuffled run, or a failure to prepare the shards.
 func shardTests() (int, bool) {
+	// Each shard would report its own share of the coverage.
+	if testing.CoverMode() != "" {
+		return 0, false
+	}
 	flag.Parse()
 	value := func(name string) string { return flag.Lookup(name).Value.String() }
 	for _, name := range []string{"test.run", "test.list", "test.bench", "test.fuzz", "test.coverprofile",
