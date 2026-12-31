@@ -8,6 +8,22 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.338.0](https://github.com/avivsinai/agent-message-queue/compare/v0.337.0...v0.338.0) (2026-12-31)
+
+
+### Features
+
+* **session:** bring an archived session back with one command ([#3282](https://github.com/avivsinai/agent-message-queue/issues/3282)) ([4be4bef](https://github.com/avivsinai/agent-message-queue/commit/4be4befa3a2de9549dfa21c58a6dcc76132c5896))
+* **setup:** give a new coordinator its rules at start and resume ([#3283](https://github.com/avivsinai/agent-message-queue/issues/3283)) ([e0065d4](https://github.com/avivsinai/agent-message-queue/commit/e0065d465929959231543d35dd538ea8eec5180c))
+* **setup:** make the board of a new coordinator hub so it can request its first team ([#3280](https://github.com/avivsinai/agent-message-queue/issues/3280)) ([8c504f8](https://github.com/avivsinai/agent-message-queue/commit/8c504f8a4b5e0ff6c6e9714ee3a23f3bc2114271))
+
+
+### Bug Fixes
+
+* **board:** refresh stale cost and model views ([#3277](https://github.com/avivsinai/agent-message-queue/issues/3277)) ([0dc1d99](https://github.com/avivsinai/agent-message-queue/commit/0dc1d993d2b8b399aeda992a92d328d7ecf04041))
+* **wake:** stop reporting Codex requests that Codex reviews itself ([#3272](https://github.com/avivsinai/agent-message-queue/issues/3272)) ([5894faa](https://github.com/avivsinai/agent-message-queue/commit/5894faaa19c4e68b6f0095a6098a6daea756905e))
+* **wake:** tell external participants how a Claude Code chat gets woken ([#3278](https://github.com/avivsinai/agent-message-queue/issues/3278)) ([0a8d235](https://github.com/avivsinai/agent-message-queue/commit/0a8d235cff20950a171a78dc67a07c16680b14e6))
+
 ## [0.337.0](https://github.com/avivsinai/agent-message-queue/compare/v0.336.2...v0.337.0) (2026-12-31)
 
 
