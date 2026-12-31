@@ -262,6 +262,28 @@ func TestAgentResumeRemedyPreservesApprovePi(t *testing.T) {
 	}
 }
 
+// Review finding: the printed resume command opened a different terminal than the coordinator requested.
+func TestAgentResumeRemedyPreservesExplicitLauncher(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	markResumeTestConversationReady(t, project)
+	approveResumeTestPlan(t)
+	cfg := readResumeTestConfig(t, project)
+	cfg.Agents[0].Command = []string{"claude", "--model", "new-model"}
+	writeResumeTestConfig(t, project, cfg)
+	t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
+	stdout, _, runErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab", "--resume-only", "--launcher", launch.LauncherTMux, "--json"})
+	})
+	var result launch.ReconcileResult
+	if GetExitCode(runErr) != ExitActionRequired || json.Unmarshal([]byte(stdout), &result) != nil || result.Reason != "untrusted_config_digest" {
+		t.Fatalf("resume = exit %d, %v, %s", GetExitCode(runErr), runErr, stdout)
+	}
+	want := "from an owner terminal in the team's project folder, run: amq launch --session collab --resume-only --launcher tmux"
+	if result.Remedy != want {
+		t.Fatalf("remedy = %q, want %q", result.Remedy, want)
+	}
+}
+
 // Review finding: the early declaration refusal hid the real missing-conversation cause.
 func TestAgentResumeWithoutApprovalOrConversationReportsMissingConversation(t *testing.T) {
 	launchCLIFixture(t, "collab")

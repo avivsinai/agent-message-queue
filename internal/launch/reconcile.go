@@ -196,6 +196,9 @@ func namedSessionTrustRemedy(request ReconcileRequest, result ReconcileResult) s
 	if request.ApprovePi {
 		remedy += " --approve-pi"
 	}
+	if request.Launcher != "" && request.Launcher != LauncherAuto {
+		remedy += " --launcher " + request.Launcher
+	}
 	return remedy
 }
 
