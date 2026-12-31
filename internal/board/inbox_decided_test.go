@@ -128,7 +128,9 @@ func TestHTMLInboxShowsDecidedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := out.String()
-	for _, want := range []string{"Decided without you", "chose", "Three retries", "Not chosen:", "To undo: change the setting back", "Overrule: choose One retry", ">Copy overrule: One retry</button>", ">Copy read exact thread</button>"} {
+	// The row says until when the owner can overrule.
+	until := `You can overrule until <time datetime="` + m.Inbox.Decided[0].overruleUntil.Format(time.RFC3339) + `">`
+	for _, want := range []string{"Decided without you", "chose", "Three retries", "Not chosen:", "To undo: change the setting back", until, "Overrule: choose One retry", ">Copy overrule: One retry</button>", ">Copy read exact thread</button>"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("page lacks %q", want)
 		}

@@ -68,13 +68,17 @@ func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
 	if err := WriteHTML(&staticPage, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	// The row is the Tab stop of an item. The item itself takes focus only
-	// from the page's keys, and a page that cannot answer has none.
-	focusable := regexp.MustCompile(`<article class="owner-item"[^>]* tabindex="-1"`)
-	if !focusable.MatchString(page.String()) {
-		t.Error("the live Inbox item cannot take focus from the keys")
+	// The row line is the one Tab stop of an item: the item takes no focus
+	// of its own, on a page that can answer and on one that cannot.
+	if !strings.Contains(page.String(), `<summary class="item-row">`) {
+		t.Error("the live Inbox item has no row line to Tab to")
 	}
-	if focusable.MatchString(staticPage.String()) || strings.Contains(staticPage.String(), `tabindex="0"`) {
+	for name, html := range map[string]string{"live": page.String(), "read-only": staticPage.String()} {
+		if regexp.MustCompile(`<article class="owner-item"[^>]* tabindex=`).MatchString(html) {
+			t.Errorf("the %s Inbox item takes focus beside its row line", name)
+		}
+	}
+	if strings.Contains(staticPage.String(), `tabindex="0"`) {
 		t.Error("read-only Inbox cards add dead Tab stops")
 	}
 }
@@ -119,9 +123,10 @@ func publishedPermissionQuestion(t *testing.T) format.Message {
 	return published
 }
 
-// The card keys choose and move; no key sends an answer. 1-9 choose an
-// option, e chooses "Answer in your own words" and goes to its text box,
-// Enter on the card goes to the bar button, z and Escape undo a hold. A hold
+// The options are one native radio group: a press on an option chooses it,
+// and the browser's own keys do the rest. The page adds two keys and neither
+// sends: Enter on the row line of the open item goes to the bar button, and
+// Escape stops a hold. A letter or a digit is no key of the page. A hold
 // that the owner leaves is sent with keepalive only for an allow answer;
 // every other answer is cancelled. An out-of-date page sends nothing.
 func TestInboxKeyboardAnswerFlow(t *testing.T) {
@@ -133,59 +138,41 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
 	html := s.page(t)
 	runServedPage(t, html, answerCardJS+`
   const row = card(`+strconv.Quote(s.item)+`), send = row.querySelector("[data-answer]"), say = row.querySelector("[data-answer-say]");
+  const line = row.querySelector(".item-open > summary");
   const ended = [];
   window.dispatchEvent = event => ended.push(event.type);
   context.Event = function (type) { this.type = type; };
-  const key = (name, target) => fire("keydown", target || row, {key: name});
-  row.focus();
-  // A digit chooses; a digit with no option changes nothing.
-  key("2");
-  assert.ok(pick(row, "Deny deploy").checked && send.textContent === "Send answer B", "2 did not choose the second option");
-  key("9");
-  assert.ok(pick(row, "Deny deploy").checked, "a digit with no option changed the choice");
-  // A key with Meta, Alt or Ctrl belongs to the browser: the card takes none.
-  for (const held of ["metaKey", "altKey", "ctrlKey"]) {
-    let taken = false;
-    fire("keydown", row, {key: "1", [held]: true, preventDefault() { taken = true; }});
-    assert.ok(pick(row, "Deny deploy").checked && !taken, "a digit with " + held + " chose an option or took the browser's key");
-  }
-  // Enter on the card goes to the bar button. It sends nothing.
+  const key = (name, target) => { let taken = false; fire("keydown", target || line, {key: name, preventDefault() { taken = true; }}); return taken; };
+  // A press on an option of the radio group chooses it.
+  choose(pick(row, "Deny deploy"));
+  assert.ok(pick(row, "Deny deploy").checked && send.textContent === "Send answer B", "a press did not choose the second option");
+  // Enter on the row line of the open item goes to the bar button. It sends nothing.
   const mark = timers.length;
-  key("Enter");
+  line.focus();
+  assert.ok(key("Enter"), "Enter on the open item's row line closed the item");
   runTimers(mark);
   await settle();
-  assert.ok(document.activeElement === send && answers().length === 0 && row.dataset.delivery === undefined, "Enter on the card started an answer");
-  // The move keys leave the focus on the item's row line: Enter there does the same.
-  const line = row.querySelector(".item-open > summary");
-  let closed = true;
-  line.focus();
-  fire("keydown", line, {key: "Enter", preventDefault() { closed = false; }});
-  assert.ok(document.activeElement === send && !closed && answers().length === 0, "Enter on the open item's row line did not go to the send button");
-  // e chooses the owner's own words and goes to the text box; keys typed
-  // there are text.
-  key("e");
-  const own = row.querySelector("[data-own-words]"), field = own.closest(".option").querySelector("textarea");
-  assert.ok(own.checked && document.activeElement === field, "e did not go to the text box");
-  assert.ok(send.disabled && say.textContent === "Write your answer first.", "the bar can send empty words: " + say.textContent);
-  key("1", field);
-  assert.ok(own.checked, "a digit typed in the text box chose an option");
-  key("1");
-  assert.ok(pick(row, "Go").checked && !send.disabled, "1 did not choose the first option");
+  assert.ok(document.activeElement === send && answers().length === 0 && row.dataset.delivery === undefined, "Enter on the row line started an answer");
+  // The owner's own words: the bar waits for the words.
+  const own = row.querySelector("[data-own-words]");
+  pick(row, "Deny deploy").checked = false;
+  choose(own);
+  assert.ok(own.checked && send.disabled && say.textContent === "Write your answer first.", "the bar can send empty words: " + say.textContent);
+  own.checked = false;
+  choose(pick(row, "Go"));
+  assert.ok(pick(row, "Go").checked && !send.disabled, "a press did not choose the first option");
 
-  // z and Escape undo a hold; the keys change nothing while the clock runs.
-  for (const undo of ["z", "Escape"]) {
-    const held = timers.length;
-    fire("click", send);
-    assert.strictEqual(row.dataset.delivery, "holding");
-    key("2"); key("Enter");
-    assert.ok(pick(row, "Go").checked, "a digit changed the held answer");
-    key(undo);
-    runTimers(held);
-    await settle();
-    assert.ok(answers().length === 0 && row.dataset.delivery === undefined && !row.querySelector(".answer-hold"), undo + " did not stop the answer");
-    assert.strictEqual(say.textContent, "Stopped. Nothing was sent.");
-  }
-  assert.deepStrictEqual(ended, ["amq-hold-end", "amq-hold-end"], "the page was not told that the hold ended");
+  // Escape stops a hold; Enter changes nothing while the clock runs.
+  const held = timers.length;
+  fire("click", send);
+  assert.strictEqual(row.dataset.delivery, "holding");
+  key("Enter");
+  assert.ok(key("Escape"), "Escape did not reach the hold");
+  runTimers(held);
+  await settle();
+  assert.ok(answers().length === 0 && row.dataset.delivery === undefined && !row.querySelector(".answer-hold"), "Escape did not stop the answer");
+  assert.strictEqual(say.textContent, "Stopped. Nothing was sent.");
+  assert.deepStrictEqual(ended, ["amq-hold-end"], "the page was not told that the hold ended");
 
   // The page goes out of date while the clock runs: nothing is sent. The
   // notice offers the update in the place of Try again, and Try again sends
@@ -204,7 +191,8 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
   assert.strictEqual(answers().length, 0, "an out-of-date page sent an answer");
   // The old page keeps the choice open, so the owner loses no words; only
   // its send is off.
-  key("2");
+  pick(row, "Go").checked = false;
+  choose(pick(row, "Deny deploy"));
   assert.ok(pick(row, "Deny deploy").checked && row.dataset.delivery === undefined, "an out-of-date page took no new choice");
   assert.ok(send.disabled && shown(row.querySelector("[data-answer-bar] [data-answer-update]")), "an out-of-date page can send");
   assert.strictEqual(say.textContent, "This page is out of date. Update it, then answer. Your choice and your words stay.");
@@ -414,7 +402,7 @@ func TestLiveUpdateKeepsTheAnswerCard(t *testing.T) {
 	const none = `
   await press(row());
   fire("click", row().querySelector("[data-answer-retry]"));
-  fire("keydown", row(), {key: "Enter"});
+  fire("keydown", row().querySelector(".item-open > summary"), {key: "Enter"});
   await settle(); await settle();
   assert.strictEqual(sent.length, 1, "an answer went out a second time");
 `
@@ -532,38 +520,6 @@ func TestLiveUpdateKeepsTheAnswerCard(t *testing.T) {
   assert.strictEqual(sent[1].option, "Full rewrite");
 `)
 	})
-}
-
-// j and k move between the cards that the Inbox shows: a card that the search
-// hides is not a stop.
-func TestInboxMoveKeysSkipCardsThatTheFilterHides(t *testing.T) {
-	var asks []Message
-	for i, subject := range []string{"Keep the old index", "Drop the old index", "Keep the printed guide"} {
-		ask := requestMessage("ask-"+strconv.Itoa(i), "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Duration(3-i)*time.Hour))
-		ask.Subject = subject
-		asks = append(asks, ask)
-	}
-	m := requestSnapshot(asks...).Project(DefaultConfig(), requestNow, "test")
-	m.GeneratedAt, m.PublishedAt = requestNow, requestNow
-	var page strings.Builder
-	if err := writeLiveHTML(&page, m, "live-token", ""); err != nil {
-		t.Fatal(err)
-	}
-	runServedPage(t, page.String(), `
-  const view = document.getElementById("inbox");
-  const titled = text => view.querySelectorAll("[data-question]").find(c => c.textContent.includes(text));
-  const first = titled("Keep the old index"), hiddenCard = titled("Drop the old index"), last = titled("Keep the printed guide");
-  const search = view.querySelector(".view-search");
-  search.value = "keep"; fire("input", search);
-  assert.ok(!first.hidden && hiddenCard.hidden && !last.hidden, "the search did not hide the middle card");
-  first.focus();
-  fire("keydown", first, {key: "j"});
-  // The focus goes to the row of the item, the control that opens it.
-  const focused = () => document.activeElement.closest("[data-question]");
-  assert.strictEqual(focused(), last, "j stopped on a hidden card");
-  fire("keydown", document.activeElement, {key: "k"});
-  assert.strictEqual(focused(), first, "k stopped on a hidden card");
-`)
 }
 
 // A live update draws every item again, with the first one open. The item
