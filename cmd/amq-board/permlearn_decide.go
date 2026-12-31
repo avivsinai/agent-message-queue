@@ -96,16 +96,29 @@ func boardPermlearnWriteDigestForRecord(learningStore *permlearn.Store, root str
 	return hex.EncodeToString(digest[:]), nil
 }
 
-func permlearnAlreadyDecidedReason(decision *permlearn.Decision) string {
-	if decision != nil && decision.Kind == permlearn.KindWrite && !decision.Applied &&
-		(decision.RuleWritePending || decision.RuleAddIntent || decision.RuleAdded) {
-		return "the rule may already be in settings; retry with the board passkey"
+// permlearnAlreadyDecided is the result of an answer that the store refused
+// because the pattern already has another decision. An answer is recorded, so
+// the result is never a plain refusal, which the page shows as "nothing was
+// sent" with a second try. showErr is the failure to read that decision.
+func permlearnAlreadyDecided(decision *permlearn.Decision, showErr error) board.AnswerResult {
+	if showErr != nil || decision == nil {
+		return board.AnswerResult{Indeterminate: true, Reason: "an answer is already recorded; the board could not read it"}
+	}
+	if decision.Kind == permlearn.KindWrite && !decision.Applied {
+		// The recorded write is not finished, and only its own answer with a
+		// new passkey step finishes it: this answer has no second try.
+		reason := "An earlier answer to allow this is recorded and not finished."
+		if decision.RuleWritePending || decision.RuleAddIntent || decision.RuleAdded {
+			reason += " The rule may already be in settings."
+		}
+		return board.AnswerResult{Reason: reason + " Choose \"" + permlearn.WriteDecisionLabel() + "\" and confirm it with your passkey.",
+			Outcome: board.OutcomeChoiceSaved}
 	}
 	kind := "unknown"
-	if decision != nil && decision.Kind != "" {
+	if decision.Kind != "" {
 		kind = string(decision.Kind)
 	}
-	return fmt.Sprintf("permission-learning question was already decided: recorded kind %s", kind)
+	return board.RefusedAnswer(board.QuestionClosed(fmt.Sprintf("permission-learning question was already decided: recorded kind %s", kind)))
 }
 
 func submitPermlearnDecision(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest,
@@ -208,11 +221,11 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 			if !errors.Is(err, permlearn.ErrDecisionExists) {
 				return refuse(err.Error())
 			}
-			record, showErr := learningStore.Show(record.Key)
+			current, showErr := learningStore.Show(record.Key)
 			if showErr != nil {
-				return refuse(showErr.Error())
+				log.Printf("amq-board: permission decision %s: read the recorded decision: %v", record.Question.ID, showErr)
 			}
-			return refuse(permlearnAlreadyDecidedReason(record.Decision))
+			return permlearnAlreadyDecided(current.Decision, showErr)
 		}
 	}
 	if decision.Kind == permlearn.KindWrite {
