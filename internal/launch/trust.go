@@ -254,10 +254,16 @@ func (store *TrustStore) removeFiles(names ...string) error {
 		return fmt.Errorf("missing trust store")
 	}
 	identity, err := fsq.SnapshotDeliveryRoot(store.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	root, err := fsq.OpenDeliveryRoot(store.dir, identity)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

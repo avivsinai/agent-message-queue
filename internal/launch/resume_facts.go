@@ -1,8 +1,6 @@
 package launch
 
 import (
-	"errors"
-	"os"
 	"slices"
 	"strings"
 )
@@ -73,24 +71,20 @@ func splitResumeModelArgs(provider string, args []string) (model, static []strin
 	return splitModelArgs(provider, normalized)
 }
 
-// CheckResumeDeclaration compares a coordinator's declaration with facts saved
-// by the owner. Missing or legacy facts keep the existing full-digest path.
-func CheckResumeDeclaration(request ReconcileRequest) (bool, *ReconcileResult) {
+// changedDeclarationAreas compares the current declaration with facts linked
+// to the saved authority record. The full digest remains the only authority
+// check; absent, stale, or unreadable facts provide no diagnostic area.
+func changedDeclarationAreas(request ReconcileRequest) []string {
 	if request.TrustStore == nil {
-		return false, nil
+		return nil
 	}
 	record, _, err := request.TrustStore.readWithLegacyFallback()
-	if errors.Is(err, os.ErrNotExist) {
-		result := resumeDeclarationRefusal(request.Session, nil)
-		result.Detail = "no owner-approved plan for this session"
-		return false, &result
-	}
 	if err != nil {
-		return false, nil
+		return nil
 	}
 	approved, err := request.TrustStore.readFacts()
 	if err != nil || approved == nil || approved.SemanticDigest != record.SemanticDigest {
-		return false, nil
+		return nil
 	}
 	current := declarationTrustFacts(request)
 	differences := make([]string, 0, 4)
@@ -112,17 +106,5 @@ func CheckResumeDeclaration(request ReconcileRequest) (bool, *ReconcileResult) {
 			}
 		}
 	}
-	if len(differences) == 0 {
-		return true, nil
-	}
-	result := resumeDeclarationRefusal(request.Session, differences)
-	return false, &result
-}
-
-func resumeDeclarationRefusal(session string, areas []string) ReconcileResult {
-	return ReconcileResult{
-		Session: session, Outcome: OutcomeActionRequired, AggregateCode: 6,
-		Reason: "untrusted_config_digest", Remedy: launchTrustRemedy, TrustAreas: areas,
-		Detail: "declaration differs from approved plan: " + strings.Join(areas, ", "),
-	}
+	return differences
 }

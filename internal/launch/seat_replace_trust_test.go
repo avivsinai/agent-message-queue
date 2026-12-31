@@ -52,9 +52,8 @@ func TestRestoreSeatReplaceTrustDropsUnlinkedPreviousFacts(t *testing.T) {
 	if err != nil || factsAfter != nil {
 		t.Fatalf("rollback relinked old facts = %#v, %v", factsAfter, err)
 	}
-	matched, refusal := CheckResumeDeclaration(requestB)
-	if matched || refusal != nil {
-		t.Fatalf("exact restored plan refused = matched %v, %#v", matched, refusal)
+	if areas := changedDeclarationAreas(requestB); len(areas) != 0 {
+		t.Fatalf("rollback used unlinked facts = %v", areas)
 	}
 }
 

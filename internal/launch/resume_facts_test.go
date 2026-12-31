@@ -36,7 +36,7 @@ func TestTrustFactsDoNotRetainDeclarationValues(t *testing.T) {
 	}
 }
 
-func TestCheckResumeDeclarationNamesChangedAreas(t *testing.T) {
+func TestChangedDeclarationAreasNamesChangedAreas(t *testing.T) {
 	tests := []struct {
 		name   string
 		mutate func(*ReconcileRequest)
@@ -68,23 +68,20 @@ func TestCheckResumeDeclarationNamesChangedAreas(t *testing.T) {
 				t.Fatal(err)
 			}
 			test.mutate(&request)
-			matched, result := CheckResumeDeclaration(request)
-			if matched || result == nil || result.Reason != "untrusted_config_digest" || result.Detail != "declaration differs from approved plan: "+test.want {
-				t.Fatalf("refusal = matched %v, %#v, want %s", matched, result, test.want)
-			}
-			if len(result.TrustAreas) != 1 || result.TrustAreas[0] != test.want {
-				t.Fatalf("JSON areas = %v, want %s", result.TrustAreas, test.want)
+			areas := changedDeclarationAreas(request)
+			if len(areas) != 1 || areas[0] != test.want {
+				t.Fatalf("areas = %v, want %s", areas, test.want)
 			}
 			for _, secret := range []string{"model-secret", "flag-secret", "environment-secret", "path-secret", "new-model-secret", "new-environment-secret"} {
-				if strings.Contains(result.Detail, secret) {
-					t.Fatalf("refusal retains %q: %s", secret, result.Detail)
+				if strings.Contains(strings.Join(areas, ","), secret) {
+					t.Fatalf("areas retain %q: %v", secret, areas)
 				}
 			}
 		})
 	}
 }
 
-func TestCheckResumeDeclarationExactMissingAndLegacyRecords(t *testing.T) {
+func TestChangedDeclarationAreasIgnoresExactMissingAndLegacyRecords(t *testing.T) {
 	t.Run("exact", func(t *testing.T) {
 		request := resumeFactsRequest(t.TempDir())
 		store, err := OpenTrustStore(t.TempDir(), request.ProjectRoot)
@@ -96,9 +93,8 @@ func TestCheckResumeDeclarationExactMissingAndLegacyRecords(t *testing.T) {
 		if err := store.ReplaceWithFacts(TrustRecord{SemanticDigest: "sha256:" + strings.Repeat("a", 64)}, &facts); err != nil {
 			t.Fatal(err)
 		}
-		matched, result := CheckResumeDeclaration(request)
-		if !matched || result != nil {
-			t.Fatalf("exact declaration = matched %v, %#v", matched, result)
+		if areas := changedDeclarationAreas(request); len(areas) != 0 {
+			t.Fatalf("exact declaration areas = %v", areas)
 		}
 		record, err := os.ReadFile(store.Path())
 		if err != nil {
@@ -115,9 +111,8 @@ func TestCheckResumeDeclarationExactMissingAndLegacyRecords(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.TrustStore = store
-		matched, result := CheckResumeDeclaration(request)
-		if matched || result == nil || result.Detail != "no owner-approved plan for this session" || len(result.TrustAreas) != 0 {
-			t.Fatalf("missing approval = matched %v, %#v", matched, result)
+		if areas := changedDeclarationAreas(request); len(areas) != 0 {
+			t.Fatalf("missing approval areas = %v", areas)
 		}
 	})
 	t.Run("older approval leaves stale facts unused", func(t *testing.T) {
@@ -135,9 +130,8 @@ func TestCheckResumeDeclarationExactMissingAndLegacyRecords(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.Config.Agents[0].Command[2] = "changed-by-older-owner"
-		matched, result := CheckResumeDeclaration(request)
-		if matched || result != nil {
-			t.Fatalf("stale facts = matched %v, %#v", matched, result)
+		if areas := changedDeclarationAreas(request); len(areas) != 0 {
+			t.Fatalf("stale fact areas = %v", areas)
 		}
 	})
 	t.Run("legacy mismatch uses full digest path", func(t *testing.T) {
@@ -151,9 +145,8 @@ func TestCheckResumeDeclarationExactMissingAndLegacyRecords(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.Config.Agents[0].Command[2] = "changed"
-		matched, result := CheckResumeDeclaration(request)
-		if matched || result != nil {
-			t.Fatalf("legacy declaration = matched %v, %#v", matched, result)
+		if areas := changedDeclarationAreas(request); len(areas) != 0 {
+			t.Fatalf("legacy declaration areas = %v", areas)
 		}
 	})
 }

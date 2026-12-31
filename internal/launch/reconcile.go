@@ -186,6 +186,13 @@ type AgentReconcileResult struct {
 
 const launchTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal"
 
+func namedSessionTrustRemedy(session string) string {
+	if session == "" {
+		return launchTrustRemedy
+	}
+	return "from an owner terminal in the team's project folder, run: amq launch --session " + session + " --resume-only"
+}
+
 const seatReplaceTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch seat replace from an owner terminal outside an agent session and confirm it"
 
 type ReconcileResult struct {
@@ -543,7 +550,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		markPlannedAgents(&result, planned, 6, reason)
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, err.Error()
 		if reason == "trust_confirmation_unavailable" {
-			result.Remedy = launchTrustRemedy
+			result.Remedy = namedSessionTrustRemedy(request.Session)
 		}
 		return result, nil
 	}
@@ -552,7 +559,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.AggregateCode = 6
 		result.Outcome = OutcomeActionRequired
 		result.Reason = "untrusted_config_digest"
-		result.Remedy = launchTrustRemedy
+		result.Remedy = namedSessionTrustRemedy(request.Session)
+		result.TrustAreas = changedDeclarationAreas(request)
+		if len(result.TrustAreas) != 0 {
+			result.Detail = "declaration differs from approved plan: " + strings.Join(result.TrustAreas, ", ")
+		}
 		return result, nil
 	}
 
@@ -2233,8 +2244,12 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool
 	if !confirmed {
 		return false, "", nil
 	}
-	facts := declarationTrustFacts(request)
-	return true, "trust_state_unreadable", request.TrustStore.ReplaceWithFacts(TrustRecord{SemanticDigest: trust.current}, &facts)
+	var facts *TrustFacts
+	if request.TrustDeclaration {
+		current := declarationTrustFacts(request)
+		facts = &current
+	}
+	return true, "trust_state_unreadable", request.TrustStore.ReplaceWithFacts(TrustRecord{SemanticDigest: trust.current}, facts)
 }
 
 func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, foreignJournal, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {

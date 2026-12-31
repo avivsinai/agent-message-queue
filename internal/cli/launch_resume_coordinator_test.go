@@ -14,62 +14,43 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
-// Issue #3200: a coordinator sees changed areas, never declaration values or runtime writes.
+// Review finding: a coordinator sees changed areas, never declaration values or runtime writes.
 func TestAgentResumeRefusalNamesOnlySavedFactAreas(t *testing.T) {
 	tests := []struct {
-		name     string
-		mutate   func(*launch.ProjectConfig)
-		extraArg []string
-		want     string
+		name   string
+		mutate func(*launch.ProjectConfig)
+		want   string
 	}{
 		{"seats", func(cfg *launch.ProjectConfig) {
 			cfg.Agents = append(cfg.Agents, launch.ProjectAgentConfig{Handle: "coder", Adapter: launch.ClaudeProvider, Command: []string{"claude"}, ResumePolicy: launch.ResumeEnabled})
-		}, nil, "seats"},
-		{"harness", func(cfg *launch.ProjectConfig) {
-			cfg.Agents[0].Adapter = launch.CodexProvider
-			cfg.Agents[0].Command[0] = "codex"
-		}, nil, "harness"},
+		}, "seats"},
 		{"models", func(cfg *launch.ProjectConfig) {
 			cfg.Agents[0].Command = []string{"claude", "--model", "new-model-secret"}
-		}, nil, "models"},
+		}, "models"},
 		{"flags", func(cfg *launch.ProjectConfig) {
 			cfg.Agents[0].Env = map[string]string{"TOKEN": "new-environment-secret"}
-		}, nil, "flags"},
+		}, "flags"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			project, state := launchCLIFixture(t, "collab")
-			launchIsTerminal = func() bool { return true }
-			launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
-			_, _, approveErr := captureEnvOutput(t, func() error {
-				return runLaunch([]string{"--session", "collab", "--launcher", launch.LauncherCommands})
-			})
-			if GetExitCode(approveErr) != ExitActionRequired || !strings.Contains(approveErr.Error(), "execute the emitted commands") {
-				t.Fatalf("owner approval = exit %d, %v", GetExitCode(approveErr), approveErr)
-			}
+			markResumeTestConversationReady(t, project)
+			approveResumeTestPlan(t)
 
-			configPath := filepath.Join(project, setupConfigPath)
-			data, err := os.ReadFile(configPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := launch.ParseProjectConfig(configPath, data)
-			if err != nil {
-				t.Fatal(err)
-			}
+			cfg := readResumeTestConfig(t, project)
 			test.mutate(&cfg)
-			data, err = launch.MarshalProjectConfig(cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(configPath, data, 0o600); err != nil {
-				t.Fatal(err)
+			writeResumeTestConfig(t, project, cfg)
+			for _, agent := range cfg.Agents {
+				if err := fsq.EnsureAgentDirs(filepath.Join(project, defaultCoopRoot, "collab"), agent.Handle); err != nil {
+					t.Fatal(err)
+				}
 			}
 			beforeProject := snapshotLaunchTree(t, project)
 			beforeState := snapshotLaunchTree(t, state)
 			t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
-			args := append([]string{"--session", "collab", "--resume-only", "--json"}, test.extraArg...)
-			stdout, stderr, runErr := captureEnvOutput(t, func() error { return runLaunch(args) })
+			stdout, stderr, runErr := captureEnvOutput(t, func() error {
+				return runLaunch([]string{"--session", "collab", "--resume-only", "--json"})
+			})
 			if GetExitCode(runErr) != ExitActionRequired {
 				t.Fatalf("agent resume = exit %d, %v\n%s", GetExitCode(runErr), runErr, stdout)
 			}
@@ -99,35 +80,206 @@ func TestAgentResumeRefusalNamesOnlySavedFactAreas(t *testing.T) {
 	}
 }
 
-func TestAgentResumeLauncherAndProgramRefusals(t *testing.T) {
-	t.Run("explicit approved backend is not a declaration change", func(t *testing.T) {
-		project, _ := launchCLIFixture(t, "collab")
-		markResumeTestConversationReady(t, project)
-		approveResumeTestPlan(t)
-		t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
-		stdout, _, runErr := captureEnvOutput(t, func() error {
-			return runLaunch([]string{"--session", "collab", "--resume-only", "--launcher", launch.LauncherCommands, "--json"})
-		})
-		var result launch.ReconcileResult
-		if json.Unmarshal([]byte(stdout), &result) != nil || result.Reason != "execute the emitted commands to complete launch" || len(result.TrustAreas) != 0 {
-			t.Fatalf("explicit launcher = %v, %s", runErr, stdout)
-		}
+func TestAgentResumeExplicitApprovedBackendIsNotDeclarationChange(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	markResumeTestConversationReady(t, project)
+	approveResumeTestPlan(t)
+	t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
+	stdout, _, runErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab", "--resume-only", "--launcher", launch.LauncherCommands, "--json"})
 	})
-	t.Run("installed program identity names programs", func(t *testing.T) {
-		project, _ := launchCLIFixture(t, "collab")
-		markResumeTestConversationReady(t, project)
-		approveResumeTestPlan(t)
-		launchAMQPath = func() string { return "/usr/bin/true" }
-		t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
-		stdout, _, runErr := captureEnvOutput(t, func() error {
-			return runLaunch([]string{"--session", "collab", "--resume-only", "--json"})
+	var result launch.ReconcileResult
+	if json.Unmarshal([]byte(stdout), &result) != nil || result.Reason != "execute the emitted commands to complete launch" || len(result.TrustAreas) != 0 {
+		t.Fatalf("explicit launcher = %v, %s", runErr, stdout)
+	}
+}
+
+// Review finding: an unchanged program was blamed for declaration, mailbox,
+// and session-state refusals.
+func TestAgentResumeDoesNotInventProgramArea(t *testing.T) {
+	tests := []struct {
+		name            string
+		before          func(*launch.ProjectConfig)
+		mutate          func(*testing.T, string, *launch.ProjectConfig)
+		wantMissingSeat string
+	}{
+		{
+			name: "approved seat has no saved conversation",
+			before: func(cfg *launch.ProjectConfig) {
+				cfg.Agents = append(cfg.Agents, launch.ProjectAgentConfig{Handle: "coder", Adapter: launch.ClaudeProvider, Command: []string{"claude"}, ResumePolicy: launch.ResumeEnabled})
+			},
+			mutate: func(t *testing.T, project string, _ *launch.ProjectConfig) {
+				if err := os.Remove(filepath.Join(project, defaultCoopRoot, "collab", "meta", "launch", "conversations", "coder.json")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantMissingSeat: "coder",
+		},
+		{
+			name: "command flags change place",
+			before: func(cfg *launch.ProjectConfig) {
+				cfg.Agents[0].Command = []string{"claude", "--verbose", "--model", "approved-model"}
+			},
+			mutate: func(_ *testing.T, _ string, cfg *launch.ProjectConfig) {
+				cfg.Agents[0].Command = []string{"claude", "--model", "approved-model", "--verbose"}
+			},
+		},
+		{
+			name: "session folder is created again",
+			mutate: func(t *testing.T, project string, _ *launch.ProjectConfig) {
+				root := filepath.Join(project, defaultCoopRoot, "collab")
+				if err := os.RemoveAll(root); err != nil {
+					t.Fatal(err)
+				}
+				if err := fsq.EnsureRootDirs(root); err != nil {
+					t.Fatal(err)
+				}
+				if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
+					t.Fatal(err)
+				}
+				markResumeTestConversationReady(t, project)
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			project, _ := launchCLIFixture(t, "collab")
+			if test.before != nil {
+				cfg := readResumeTestConfig(t, project)
+				test.before(&cfg)
+				writeResumeTestConfig(t, project, cfg)
+			}
+			cfg := readResumeTestConfig(t, project)
+			for _, agent := range cfg.Agents {
+				if err := fsq.EnsureAgentDirs(filepath.Join(project, defaultCoopRoot, "collab"), agent.Handle); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(cfg.Agents) > 1 {
+				markResumeTestConversationReady(t, project, "claude", "coder")
+			} else {
+				markResumeTestConversationReady(t, project)
+			}
+			approveResumeTestPlan(t)
+			cfg = readResumeTestConfig(t, project)
+			test.mutate(t, project, &cfg)
+			writeResumeTestConfig(t, project, cfg)
+			t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
+			stdout, _, runErr := captureEnvOutput(t, func() error {
+				return runLaunch([]string{"--session", "collab", "--resume-only", "--json"})
+			})
+			var result launch.ReconcileResult
+			if GetExitCode(runErr) != ExitActionRequired || json.Unmarshal([]byte(stdout), &result) != nil || result.Reason != "untrusted_config_digest" {
+				t.Fatalf("resume = exit %d, %v, %s; want untrusted_config_digest", GetExitCode(runErr), runErr, stdout)
+			}
+			if test.wantMissingSeat != "" {
+				found := false
+				for _, agent := range result.Agents {
+					if agent.Handle == test.wantMissingSeat && agent.Reason == "no_saved_conversation" {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("seat reasons = %+v, want %s with no_saved_conversation", result.Agents, test.wantMissingSeat)
+				}
+			}
+			if len(result.TrustAreas) != 0 {
+				t.Fatalf("areas = %v, want none", result.TrustAreas)
+			}
+			if strings.Contains(stdout+runErr.Error(), "programs") || strings.Contains(stdout+runErr.Error(), "installed programs changed") {
+				t.Fatalf("resume invented a program change: %s, %v", stdout, runErr)
+			}
 		})
-		var result launch.ReconcileResult
-		if json.Unmarshal([]byte(stdout), &result) != nil || result.Reason != "untrusted_config_digest" ||
-			len(result.TrustAreas) != 1 || result.TrustAreas[0] != "programs" || !strings.Contains(runErr.Error(), "installed programs changed (amq or a seat program)") {
-			t.Fatalf("program refusal = %v, %s", runErr, stdout)
-		}
+	}
+}
+
+// Review finding: the early declaration refusal hid the real missing-conversation cause.
+func TestAgentResumeWithoutApprovalOrConversationReportsMissingConversation(t *testing.T) {
+	launchCLIFixture(t, "collab")
+	t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
+	stdout, _, runErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab", "--resume-only", "--json"})
 	})
+	var result launch.ReconcileResult
+	if GetExitCode(runErr) != ExitActionRequired || json.Unmarshal([]byte(stdout), &result) != nil ||
+		result.Reason != "no_saved_conversation" || len(result.TrustAreas) != 0 || result.Detail != "" {
+		t.Fatalf("resume = exit %d, %v, %s", GetExitCode(runErr), runErr, stdout)
+	}
+}
+
+// Review finding: a hub declaration must not hide the team's approval or the missing mailbox.
+func TestAgentResumeFromHubNamesMissingDeclaredMailbox(t *testing.T) {
+	team, _ := launchCLIFixture(t, "collab")
+	markResumeTestConversationReady(t, team)
+	approveResumeTestPlan(t)
+
+	hub := t.TempDir()
+	rootData, err := json.Marshal(map[string]string{"root": filepath.Join(team, defaultCoopRoot)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hub, ".amqrc"), rootData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(hub, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hubConfig, err := launch.MarshalProjectConfig(launch.ProjectConfig{
+		Schema: launch.ProjectConfigSchema, DefaultSession: "collab", Layout: launch.LayoutIntent{Type: launch.LayoutColumns},
+		Agents: []launch.ProjectAgentConfig{{Handle: "coordinator", Adapter: launch.ClaudeProvider, Command: []string{"claude"}, ResumePolicy: launch.ResumeEnabled}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hub, setupConfigPath), hubConfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(hub)
+	t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
+	stdout, _, runErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab", "--resume-only", "--json"})
+	})
+	if runErr == nil || !strings.Contains(runErr.Error(), `mailbox for "coordinator" is missing at root`) || strings.Contains(runErr.Error(), "no owner-approved plan") {
+		t.Fatalf("hub resume = %v, %s", runErr, stdout)
+	}
+}
+
+// Review finding: agent dry-run must print the plan instead of returning an early refusal.
+func TestAgentResumeDryRunPrintsPlan(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	markResumeTestConversationReady(t, project)
+	t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
+	stdout, _, runErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab", "--resume-only", "--dry-run"})
+	})
+	if GetExitCode(runErr) != ExitActionRequired || !strings.Contains(runErr.Error(), "untrusted_config_digest") ||
+		!strings.Contains(stdout, "Launch plan (dry-run,") || !strings.Contains(stdout, `"/usr/bin/true"`) {
+		t.Fatalf("agent dry-run = exit %d, %v\n%s", GetExitCode(runErr), runErr, stdout)
+	}
+}
+
+func readResumeTestConfig(t *testing.T, project string) launch.ProjectConfig {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(project, setupConfigPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := launch.ParseProjectConfig(filepath.Join(project, setupConfigPath), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func writeResumeTestConfig(t *testing.T, project string, cfg launch.ProjectConfig) {
+	t.Helper()
+	data, err := launch.MarshalProjectConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, setupConfigPath), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func approveResumeTestPlan(t *testing.T) {
@@ -142,9 +294,12 @@ func approveResumeTestPlan(t *testing.T) {
 	}
 }
 
-func markResumeTestConversationReady(t *testing.T, project string) {
+func markResumeTestConversationReady(t *testing.T, project string, handles ...string) {
 	t.Helper()
 	const nativeID = "11111111-1111-4111-8111-111111111111"
+	if len(handles) == 0 {
+		handles = []string{"claude"}
+	}
 	root := filepath.Join(project, defaultCoopRoot, "collab")
 	identity, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
@@ -158,19 +313,22 @@ func markResumeTestConversationReady(t *testing.T, project string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lease.LockHandles("claude"); err != nil {
+	if err := lease.LockHandles(handles...); err != nil {
 		t.Fatal(err)
 	}
-	record := launch.ConversationRecord{
-		Version: launch.ConversationVersion, Handle: "claude", State: launch.CaptureReady, LaunchNonce: nativeID,
-		Identity: launch.ConversationIdentity{Provider: launch.ClaudeProvider, ID: nativeID},
-		ExecutionEvidence: &launch.ConversationExecutionEvidence{
-			Backend: launch.LauncherCommands, Profile: launch.CommandsProfile().Identity(), Outcome: launch.OutcomeCreated,
-			LaunchNonce: nativeID, ConversationID: nativeID,
-		},
-	}
-	if err := launch.WriteConversation(deliveryRoot, lease, record); err != nil {
-		t.Fatal(err)
+	for i, handle := range handles {
+		conversationID := strings.Repeat(string(rune('1'+i)), 8) + "-1111-4111-8111-111111111111"
+		record := launch.ConversationRecord{
+			Version: launch.ConversationVersion, Handle: handle, State: launch.CaptureReady, LaunchNonce: nativeID,
+			Identity: launch.ConversationIdentity{Provider: launch.ClaudeProvider, ID: conversationID},
+			ExecutionEvidence: &launch.ConversationExecutionEvidence{
+				Backend: launch.LauncherCommands, Profile: launch.CommandsProfile().Identity(), Outcome: launch.OutcomeCreated,
+				LaunchNonce: nativeID, ConversationID: conversationID,
+			},
+		}
+		if err := launch.WriteConversation(deliveryRoot, lease, record); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)

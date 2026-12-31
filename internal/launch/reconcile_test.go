@@ -1478,7 +1478,7 @@ func TestReconcileUntrustedAndRosterDriftAreStructured(t *testing.T) {
 		t.Fatalf("untrusted result=%#v", result)
 	}
 	// Keep the documented machine cause in reason; tell a person how to decide in remedy.
-	if result.Reason != "untrusted_config_digest" || result.Remedy != "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal" {
+	if result.Reason != "untrusted_config_digest" || result.Remedy != namedSessionTrustRemedy(req.Session) {
 		t.Fatalf("untrusted result=%#v", result)
 	}
 	req.Adapters["claude"] = reconcileAdapter{name: "claude", mode: AdapterModeMint, reason: "executable_not_found"}
