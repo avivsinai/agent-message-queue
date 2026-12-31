@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.329.0](https://github.com/avivsinai/agent-message-queue/compare/v0.328.0...v0.329.0) (2026-12-31)
+
+
+### Features
+
+* **board:** show the Work page with each card in the column of its stage ([#3193](https://github.com/avivsinai/agent-message-queue/issues/3193)) ([0a7b9a2](https://github.com/avivsinai/agent-message-queue/commit/0a7b9a21b89f54e5ebd50648d3ec840304bf990e))
+
 ## [0.328.0](https://github.com/avivsinai/agent-message-queue/compare/v0.327.0...v0.328.0) (2026-12-30)
 
 
