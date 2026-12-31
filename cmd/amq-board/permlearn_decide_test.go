@@ -470,6 +470,45 @@ func TestPermlearnBoardWriteSavedButNotAppliedSaysSo(t *testing.T) {
 	}
 }
 
+// Review finding: the decision file was in place and the sync of its
+// directory failed. The board answered with a plain refusal, so the page said
+// "Not sent ... Nothing reached" about a choice that the store holds. The
+// result is unknown: the page says "Not confirmed" and offers no second send.
+func TestPermlearnBoardDecisionWrittenButNotConfirmedIsNotARefusal(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
+	state := filepath.Join(f.rootDir, "extensions", "permlearn", "state.json")
+	before, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The directory sync fails only after the new decision file is in place.
+	restore := fsq.SetPackageSyncDirFaultForTest(func(dir string) error {
+		if after, err := os.ReadFile(state); filepath.Clean(dir) == filepath.Dir(state) && err == nil && !bytes.Equal(after, before) {
+			return errors.New("directory sync failed")
+		}
+		return nil
+	})
+	result := submitPermlearnWriteForTest(t, f, func(*fsq.DeliveryRoot, string, ...func() (time.Time, error)) error {
+		t.Error("the rule write ran after an unconfirmed decision write")
+		return nil
+	})
+	restore()
+	if !result.Indeterminate || result.OK || result.ID != "" || result.Outcome != "" {
+		t.Fatalf("decision with an unconfirmed write = %+v", result)
+	}
+	learningStore, err := openBoardLearningStore(f.rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := learningStore.ShowDeliveredQuestion(f.opener)
+	if closeErr := learningStore.Close(); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	if record.Decision == nil || record.Decision.Kind != permlearn.KindWrite {
+		t.Fatalf("the store does not hold the decision: %+v", record.Decision)
+	}
+}
+
 // Bead agent-message-queue-e4lw.1 review finding: retry expiry after earlier intent must remain indeterminate without new writes.
 func TestPermlearnBoardRetryExpiresBeforeFirstNewWrite(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)

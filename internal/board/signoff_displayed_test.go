@@ -117,7 +117,8 @@ func TestSignoffRefusesQuestionThatChangedAfterDisplay(t *testing.T) {
 				}
 			}
 			tc.change(item)
-			if code, body := challenge(); code != http.StatusConflict || !strings.Contains(body, "changed") {
+			// The outcome code, not the words, tells the page to offer no Try again.
+			if code, body := challenge(); code != http.StatusConflict || !strings.Contains(body, `"outcome":"changed"`) {
 				t.Fatalf("changed question: HTTP %d %s", code, body)
 			}
 		})

@@ -138,7 +138,11 @@ const inbox = {dataset:{writeToken:"t"}, querySelectorAll(){return [];}, contain
 const content = {addEventListener(name, fn){if (listeners[name]) listeners[name].push(fn);}, querySelectorAll(){return [row];}};
 const page = {token(){return "t";}, say(){}, fresh(){return true;},
   validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";}};
-const context = {page, navigator:{onLine:true}, Event:function(type){this.type = type;},
+// The clock stands still until a step moves it: Undo and Send now take no
+// press in the first half second of a hold.
+let clock = 0;
+class Clock extends Date { static now() { return clock; } }
+const context = {page, Date: Clock, navigator:{onLine:true}, Event:function(type){this.type = type;},
   document:{body:{dataset:{answerHoldMs:"15000"}}, addEventListener(){}, getElementById(s){return s === "inbox" ? inbox : s === "content" ? content : null;},
     createElement:element, createTextNode(text){return {textContent:text};}},
   window:{setInterval(){}, clearInterval(){}, addEventListener(){}, dispatchEvent(){}, setTimeout(fn){const id = nextTimer++; timers.set(id, fn); return id;}, clearTimeout(id){timers.delete(id);}},
@@ -151,7 +155,7 @@ vm.createContext(context);
   async function settle(){for(let i=0;i<8;i++) await Promise.resolve();}
   function tick(){const pending = Array.from(timers.values()); timers.clear(); pending.forEach(function(fn){fn();});}
   function key(value){let prevented = false; listeners.keydown[0]({key:value, target:row, preventDefault(){prevented = true;}}); if(!prevented) throw new Error(value + " was not handled");}
-  async function undoClick(){const line = controls.children[controls.children.length - 1]; const undo = line && line.children[3] && line.children[3].children[0]; if(!undo || undo.textContent !== "Undo") throw new Error("Undo button missing"); for(const fn of listeners.click) await fn({target:undo, preventDefault(){}});}
+  async function undoClick(){clock += 500; const line = controls.children[controls.children.length - 1]; const undo = line && line.children[3] && line.children[3].children[0]; if(!undo || undo.textContent !== "Undo") throw new Error("Undo button missing"); for(const fn of listeners.click) await fn({target:undo, preventDefault(){}});}
 
   await answer({target:button});
   if (requests.length !== 0 || row.dataset.delivery !== "holding") throw new Error("dialog answer did not wait in the undo hold");

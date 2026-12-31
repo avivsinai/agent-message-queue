@@ -899,6 +899,15 @@ Hiding the page flushes a hold with a typed `allow` effect once with
 cancel instead. New holds use the latest
 `answer_hold` after a live update.
 Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
+The Undo and Send now buttons ignore a press in the first half second of a
+hold, because the hold takes the place of the button that started it and the
+second press of a double press lands there. `z` and `Esc` cancel at once.
+
+An answer that the board refuses because the question or its options are not
+the ones on the page carries `outcome: changed`. The page then says "The
+question changed. Reload the page." and offers no second send of the same
+answer. An answer to a question that is already closed carries `outcome:
+closed`.
 
 Permission-learning cards keep the generic answer action refused. `Keep
 blocked` takes two clicks on the same live card, records board proof, and

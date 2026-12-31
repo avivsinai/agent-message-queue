@@ -44,6 +44,35 @@ func TestOneWayAnswerUsesSignoffWithoutClientHold(t *testing.T) {
 `)
 }
 
+// Review finding: a one-way question that changed after the page drew it
+// kept Try again, which could never work. The passkey challenge refuses it
+// with the outcome "changed", and the card says "The question changed.
+// Reload the page." with no Try again and no command for the old answer.
+func TestOneWayAnswerToAChangedQuestionOffersNoSecondTry(t *testing.T) {
+	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+	if err := json.Unmarshal([]byte(`{"decision":{"recommended":"Go","options":[{"label":"Go"},{"label":"Not yet"}],"door":"one-way","blocking":true}}`), &ask.Context); err != nil {
+		t.Fatal(err)
+	}
+	s := newServedInboxWith(t, ask)
+	// This browser has a passkey; the board refuses the challenge.
+	const browser = `
+window.PublicKeyCredential = function () {};
+context.navigator.credentials = {get() { throw new Error("the prompt opened for a refused challenge"); }};
+`
+	runServedPageIn(t, s.page(t), browser, answerCardJS+`
+  respond = () => ({status: 409, body: {reason: "the question changed after it was displayed; reload the page", outcome: "changed"}});
+  const row = card(`+strconv.Quote(s.item)+`);
+  choose(pick(row, "Go"));
+  fire("click", row.querySelector("[data-answer]"));
+  await settle(); await settle();
+  assert.deepStrictEqual(posts.map(p => p.url), ["signoff/challenge"]);
+  assert.strictEqual(row.dataset.delivery, "refused");
+  assert.strictEqual(row.querySelector(".answer-state-title").textContent, "Not sent");
+  assert.strictEqual(row.querySelector("[data-answer-state] .answer-result").textContent, "The question changed. Reload the page.");
+  assert.ok(!shown(row.querySelector("[data-answer-retry]")) && !shown(row.querySelector("[data-answer-copy]")), "a changed question offers the old answer again");
+`)
+}
+
 // Maintainer #2549 11:26 UTC; agent-message-queue-e4lw.1: a live refresh must keep the active passkey row through the prompt and release it on completion.
 func TestSignoffPageSendsOnceAndSurvivesRefresh(t *testing.T) {
 	node, err := exec.LookPath("node")
@@ -109,8 +138,8 @@ function refresh() {
   // The page shows the terminal answer when the board can sign nothing.
   var unavailable = [];
   var refused = amqSignoffFlow({credentials: {get() {}}, fetch: async function () { return {ok: false, status: 403, json: async function () { return {reason: "no passkey"}; }}; }});
-  assert.strictEqual(await refused(row, {action: "answer"}, function (message, error, flag) { unavailable.push(message, error, flag); }), null);
-  assert.deepStrictEqual(unavailable, ["Not sent: no passkey.", true, true]);
+  assert.strictEqual(await refused(row, {action: "answer"}, function (message, error, flag, outcome) { unavailable.push(message, error, flag, outcome); }), null);
+  assert.deepStrictEqual(unavailable, ["Not sent: no passkey.", true, true, undefined]);
   assert(!lost.reports.some(function (message) { return message.includes("Not sent"); }), lost.reports.join("|"));
 })().catch(function (err) { console.error(err); process.exit(1); });
 `
