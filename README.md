@@ -117,6 +117,9 @@ For a participant that runs outside the terminal, add `--external mayor` to
 setup or include `"external": ["mayor"]` at the top level of the fleet file.
 Setup creates the mailbox and lists it in the roster. `amq who` shows the
 handle. `amq launch` lists it as skipped and never starts a seat for it.
+For mail to wake a Claude Code chat, run `amq coop install-hooks` once, then
+in a new chat run `amq coop join --me mayor --session <name>`. This is proved
+for Claude Code; with other harnesses the participant reads its mail itself.
 Keep at least one agent in `agents`. Each external handle must be unique
 and separate from agents, consultants and the reserved `user` handle.
 On a setup rerun without a fleet file, omit `--external` to keep the list

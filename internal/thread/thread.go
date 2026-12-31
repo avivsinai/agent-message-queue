@@ -98,6 +98,11 @@ type ScanRoot struct {
 	Agents []string
 	// CountReads enables the HeaderReads operational count.
 	CountReads bool `json:"-"`
+	// SkipUnread gives a mailbox folder that cannot be listed to onError,
+	// as a file whose header cannot be read, and scans the others. Without it
+	// such a folder aborts the scan: only a caller that reports the gap, and
+	// never takes a missing message as proof, sets it.
+	SkipUnread bool `json:"-"`
 }
 
 // ScanResult is the result of CollectAll.
@@ -238,7 +243,8 @@ const scanReadConcurrency = 16
 // copy it saw. A file whose name starts with an id stamp older than cutoff is
 // counted in Pruned and never opened; a zero cutoff reads every file. Bodies
 // are never decoded. onError is called for a file whose header cannot be
-// read; returning a non-nil error aborts the scan.
+// read, and for a folder that cannot be listed in a root with SkipUnread;
+// returning a non-nil error aborts the scan.
 // With known entries, standard-named regular copies supply just the listing
 // fields. Only observed copies enter the result. Full-header consumers pass nil.
 func CollectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry, onError func(path string, err error) error) (ScanResult, error) {
@@ -357,7 +363,13 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 					if os.IsNotExist(err) {
 						continue
 					}
-					return ScanResult{}, err
+					if !scanRoot.SkipUnread || onError == nil {
+						return ScanResult{}, err
+					}
+					if cbErr := onError(dir, err); cbErr != nil {
+						return ScanResult{}, cbErr
+					}
+					continue
 				}
 				for _, file := range files {
 					name := file.Name()

@@ -8,6 +8,20 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.337.0](https://github.com/avivsinai/agent-message-queue/compare/v0.336.2...v0.337.0) (2026-12-31)
+
+
+### Features
+
+* **board:** show the Inbox as rows with one open item ([#3275](https://github.com/avivsinai/agent-message-queue/issues/3275)) ([e0ee45e](https://github.com/avivsinai/agent-message-queue/commit/e0ee45e9b039abdff0e45a185212cf9180b7b35a))
+* **launch:** preflight Claude exit during close ([#3231](https://github.com/avivsinai/agent-message-queue/issues/3231)) ([ed45213](https://github.com/avivsinai/agent-message-queue/commit/ed452139040c71bf332f936ade2c564040d66601))
+
+
+### Bug Fixes
+
+* **board:** accept owner actions after a failed amq version read at start ([#3274](https://github.com/avivsinai/agent-message-queue/issues/3274)) ([5860a7c](https://github.com/avivsinai/agent-message-queue/commit/5860a7c561bb461fb15eacd24df93724123a7eee))
+* **push:** notify for new requests when one mailbox folder cannot be read ([#3273](https://github.com/avivsinai/agent-message-queue/issues/3273)) ([7cbd9ef](https://github.com/avivsinai/agent-message-queue/commit/7cbd9ef47024363ff494543cdc8ad4819687ca21))
+
 ## [0.336.2](https://github.com/avivsinai/agent-message-queue/compare/v0.336.1...v0.336.2) (2026-12-31)
 
 

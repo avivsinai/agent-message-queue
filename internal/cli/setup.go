@@ -888,6 +888,9 @@ func printSetupPreview(preview setupPreview) error {
 		if err := writeStdout("External mailboxes (no launch): %s\n", strings.Join(preview.External, ", ")); err != nil {
 			return err
 		}
+		if err := writeStdoutLine(launch.ClaudeJoinAdvice("", preview.External...)); err != nil {
+			return err
+		}
 	}
 	for _, role := range preview.Roles {
 		if err := writeStdout("Role %s (%s): %s\n", role.Name, role.Scope, role.Path); err != nil {

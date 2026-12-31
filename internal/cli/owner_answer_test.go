@@ -2,7 +2,9 @@ package cli
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -162,6 +164,28 @@ func TestOwnerAnswerRefusesASecondDecisionAnswer(t *testing.T) {
 		if after := len(mustReadDir(t, fsq.AgentInboxNew(root, "alpha"))); after != before {
 			t.Fatalf("the refused answer was sent: %d messages, then %d", before, after)
 		}
+	}
+}
+
+// The only copy of a phone answer is in the requester's inbox. When that
+// folder cannot be read, the request looks open: no second answer is sent.
+func TestOwnerAnswerRefusesWhenAFolderWasNotRead(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs Unix permissions that apply to this user")
+	}
+	payments := ownerListSession(t)
+	id := ownerAnswerQuestion(t, payments, ownerAnswerKeepOrDrop)
+	cur := fsq.AgentInboxCur(payments, "builder")
+	if err := os.Chmod(cur, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(cur, 0o700) })
+	_, err := runOwnerAnswerForTest(t, filepath.Dir(payments), id, "Keep")
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), cur) {
+		t.Fatalf("answer with an unread folder = %v, want a refusal that names %s", err, cur)
+	}
+	if got := ownerAnswersReceived(t, payments); len(got) != 0 {
+		t.Fatalf("answers = %q, want none", got)
 	}
 }
 

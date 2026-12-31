@@ -36,28 +36,54 @@ func ReadExternalMailboxes(base string) ExternalMailboxes {
 	return ExternalMailboxes{handles: cfg.External}
 }
 
+// Unwoken returns the declared external handles for which woken is false.
+func (m ExternalMailboxes) Unwoken(woken func(handle string) bool) []string {
+	return slices.DeleteFunc(slices.Clone(m.handles), woken)
+}
+
 // ClaudeJoinHint names only the external handles in a wake notice.
 func (m ExternalMailboxes) ClaudeJoinHint(session string, handles ...string) string {
 	// Projects sharing the queue can have different defaults.
 	if session != "" && !route.CanonicalName(session) {
 		return ""
 	}
-	var commands []string
+	var matched []string
 	for _, handle := range handles {
-		if !slices.Contains(m.handles, handle) {
-			continue
-		}
-		if session == "" {
-			commands = append(commands, "`amq wake check --me "+handle+" --session <name>`")
-		} else {
-			commands = append(commands, "`amq coop join --me "+handle+" --session "+session+"`")
+		if slices.Contains(m.handles, handle) {
+			matched = append(matched, handle)
 		}
 	}
-	if len(commands) == 0 {
+	if len(matched) == 0 {
 		return ""
 	}
 	if session == "" {
+		var commands []string
+		for _, handle := range matched {
+			commands = append(commands, "`amq wake check --me "+handle+" --session <name>`")
+		}
 		return " A Claude Code chat joins a named session, so the operator can check that session with " + strings.Join(commands, " or ") + "."
 	}
-	return " For a Claude Code chat, the operator can run `amq coop install-hooks` once, start a new session in this project, then run " + strings.Join(commands, " or ") + " inside the chat."
+	return " For a Claude Code chat, the operator can " + claudeJoinSteps(session, matched) + "."
+}
+
+// ClaudeJoinAdvice says how mail comes to wake a Claude Code chat that uses an
+// external mailbox. An empty session means that none is chosen yet. Several
+// handles share one sentence with a placeholder.
+func ClaudeJoinAdvice(session string, handles ...string) string {
+	if len(handles) > 1 {
+		handles = []string{"<handle>"}
+	}
+	lead := "For a Claude Code chat to be woken by mail"
+	if session == "" {
+		session, lead = "<name>", lead+" in a named session"
+	}
+	return lead + ", " + claudeJoinSteps(session, handles) + "."
+}
+
+func claudeJoinSteps(session string, handles []string) string {
+	var commands []string
+	for _, handle := range handles {
+		commands = append(commands, "`amq coop join --me "+handle+" --session "+session+"`")
+	}
+	return "run `amq coop install-hooks` once, start a new session in this project, then run " + strings.Join(commands, " or ") + " inside the chat"
 }
