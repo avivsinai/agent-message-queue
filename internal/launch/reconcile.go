@@ -101,7 +101,8 @@ type ReconcileRequest struct {
 	// keep-conversation replacement's exact target-only resume plan.
 	RetainedConversationCarrier bool
 	AllowFreshFallback          bool
-	RebootGeneration            string // Revalidate this prior-boot layout under the session lease before creating.
+	RebootGeneration            string // Revalidate this absent layout under the session lease before creating.
+	AllowSameBootResume         bool   // Explicitly admit an open binding's absent current-boot layout.
 	// RecoveryGeneration limits reconciliation to the previous-boot Ghostty seats
 	// admitted by InspectReboot. It is revalidated under each seat lease.
 	RecoveryGeneration string
@@ -616,8 +617,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, nil
 	}
 	if preview {
-		state := InspectReboot(request.Root, request.HostIdentity, request.Backends)
-		if state.Status != "eligible" || state.Generation != request.RebootGeneration {
+		state := InspectRebootWithOptions(request.Root, request.HostIdentity, request.Backends, RebootInspectOptions{AllowSameBoot: request.AllowSameBootResume, PlannedHandles: plannedAgentHandles(planned)})
+		if state.Status != "eligible" {
+			result.AggregateCode, result.Outcome, result.Reason, result.Remedy = 6, OutcomeActionRequired, state.Reason, state.Remedy
+			return result, nil
+		}
+		if state.Generation != request.RebootGeneration {
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "binding_changed"
 			return result, nil
 		}
@@ -754,6 +759,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if pendingHandle, pendingErr := unresolvedFreshSeatReplace(request.Root, binding, ""); pendingErr != nil {
 			markPlannedAgents(&result, planned, 6, "ticket_unverified")
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, pendingErr.Error()
+			if request.RebootGeneration != "" {
+				result.Reason = "ticket_unverified"
+				result.Remedy = rebootInspectRemedy(request.Root)
+			}
 			return result, nil
 		} else if pendingHandle != "" {
 			markPlannedAgents(&result, planned, 6, "seat_replace_unresolved")
@@ -769,9 +778,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "binding_changed"
 			return result, nil
 		}
-		state := InspectReboot(request.Root, request.HostIdentity, request.Backends)
+		state := InspectRebootWithOptions(request.Root, request.HostIdentity, request.Backends, RebootInspectOptions{AllowSameBoot: request.AllowSameBootResume, PlannedHandles: plannedAgentHandles(planned)})
 		if state.Status != "eligible" || state.Generation != request.RebootGeneration {
-			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, state.Reason
+			result.AggregateCode, result.Outcome, result.Reason, result.Remedy = 6, OutcomeActionRequired, state.Reason, state.Remedy
 			return result, nil
 		}
 		// Use the bound backend and the ordinary session resume path.

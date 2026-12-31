@@ -5,9 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
 
 const previousRebootBootID = "00000000-0000-0000-0000-000000000000"
@@ -242,6 +247,7 @@ func TestPartialRecoveryDoesNotRecreateCurrentBootClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	ticket.GhosttySeat.Holder.ProcessStart = "first seat closed on recovery boot"
+	ticket.ExecutionProcess = ticket.GhosttySeat.Holder
 	raw, err := json.Marshal(ticket)
 	if err != nil {
 		t.Fatal(err)
@@ -259,6 +265,11 @@ func TestPartialRecoveryDoesNotRecreateCurrentBootClose(t *testing.T) {
 		t.Fatalf("partial current-boot close = %+v; want current_boot_seat_closed", state)
 		return
 	}
+	state = InspectRebootWithOptions(f.request.Root, f.request.HostIdentity, f.request.Backends, RebootInspectOptions{AllowSameBoot: true})
+	if state.Status != "eligible" {
+		t.Fatalf("explicit current-boot reopen = %+v; want eligible", state)
+		return
+	}
 	f.request.RecoveryGeneration = ""
 	f.request.RebootGeneration = f.binding(t).LaunchNonce
 	f.dispatched = nil
@@ -266,6 +277,357 @@ func TestPartialRecoveryDoesNotRecreateCurrentBootClose(t *testing.T) {
 	result, err := Reconcile(f.request)
 	if err != nil || result.Outcome != OutcomeActionRequired || f.fake.windowCount() != windows || len(f.dispatched) != 0 {
 		t.Fatalf("partial current-boot close recreated layout = %+v, %v; windows=%d dispatched=%v", result, err, f.fake.windowCount(), f.dispatched)
+	}
+}
+
+// Review finding: the main crash scenario needs an action the owner can take.
+func TestSameBootGhosttyClosedNamesReopen(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "first")
+	run := f.backend.run
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if args[0] == "app-generation" {
+			return "", errors.New("Ghostty is closed")
+		}
+		return run(ctx, args...)
+	}
+	state := InspectRebootWithOptions(f.request.Root, f.request.HostIdentity, f.request.Backends, RebootInspectOptions{AllowSameBoot: true})
+	if state.Reason != "backend_unavailable" || state.Remedy != "Open Ghostty, then run the same command again." {
+		t.Fatalf("closed Ghostty = %+v", state)
+	}
+}
+
+// Review finding: a hand-restarted coop exec seat was invisible to ticket-only recovery.
+func TestSameBootReconcileRefusesRegisteredExec(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := newPartialRecoveryOnCurrentBoot(t)
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := f.binding(t)
+	binding.BootID = holder.BootID
+	writeGhosttyMissingSeatBinding(t, f.request, binding)
+	for _, handle := range []string{"first", "second"} {
+		ticket, err := LoadExecutionTicket(f.request.Root, handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket.GhosttySeat.Holder.PID = 2147483647
+		ticket.GhosttySeat.Holder.BootID = holder.BootID
+		ticket.GhosttySeat.Holder.ProcessStart = "ended"
+		ticket.ProviderProcess = nil
+		ticket.ExecutionProcess = ticket.GhosttySeat.Holder
+		raw, err := json.Marshal(ticket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.request.Root.WriteFileAtomic(executionDirectory, handle+".json", raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.closeSeatTerminal(t, handle)
+	}
+	command := exec.Command("sleep", "30")
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = command.Process.Kill()
+		_, _ = command.Process.Wait()
+	})
+	registeredHolder, err := HolderOf(command.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := ProcessStartUnix(registeredHolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootID, err := fsq.StableTreeIdentity(f.request.Root.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.request.RecoveryGeneration = ""
+	f.request.RebootGeneration = binding.EffectiveGeneration()
+	f.request.AllowSameBootResume = true
+	before, err := PreviewReboot(f.request)
+	if err != nil || before.Outcome != OutcomeWouldCreate {
+		t.Fatalf("preview before registry publication = %+v, %v", before, err)
+	}
+	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+		Harness: ClaudeProvider, Holder: registeredHolder, StartUnix: start,
+		Root: f.request.Root.Base(), BaseRoot: f.request.Root.Base(), Session: "collab", Me: "second", RootID: rootID, BaseRootID: rootID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run := f.backend.run
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if args[0] == "send-key-enter" {
+			f.dispatched = append(f.dispatched, "new-layout")
+			return "", nil
+		}
+		return run(ctx, args...)
+	}
+	for _, preview := range []bool{true, false} {
+		name := "apply"
+		if preview {
+			name = "preview"
+		}
+		t.Run(name, func(t *testing.T) {
+			f.dispatched = nil
+			windows := f.fake.windowCount()
+			var result ReconcileResult
+			if preview {
+				result, err = PreviewReboot(f.request)
+			} else {
+				result, err = Reconcile(f.request)
+			}
+			if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "seat_live_or_unverified" {
+				t.Fatalf("preview=%t registered exec = %+v, %v", preview, result, err)
+			}
+			if !preview && !strings.Contains(result.Remedy, "exit the harness") {
+				t.Fatalf("lease refusal lost its remedy = %+v", result)
+			}
+			if f.fake.windowCount() != windows || len(f.dispatched) != 0 {
+				t.Fatalf("preview=%t created layout: windows=%d dispatched=%v", preview, f.fake.windowCount(), f.dispatched)
+			}
+		})
+	}
+	registeredHolder.PIDNamespace = "another-container"
+	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+		Harness: ClaudeProvider, Holder: registeredHolder, StartUnix: start,
+		Root: f.request.Root.Base(), BaseRoot: f.request.Root.Base(), Session: "collab", Me: "second", RootID: rootID, BaseRootID: rootID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := PreviewReboot(f.request)
+	if err != nil || foreign.Reason != "seat_live_or_unverified" || !strings.Contains(foreign.Remedy, "another container or PID namespace") {
+		t.Fatalf("foreign registry holder = %+v, %v", foreign, err)
+	}
+}
+
+// Review finding: coop exec cannot see uncovered providers or wrapped seats.
+func TestSameBootReconcileRefusesProviderOutsideExecRegistry(t *testing.T) {
+	if !ExecRegistryCoversProvider(CodexProvider) {
+		t.Fatal("Codex lost exec registry coverage")
+	}
+	for _, tc := range []struct {
+		name, provider, detail string
+		wrapped                bool
+	}{
+		{name: "uncovered provider", provider: PiProvider, detail: "(pi) was restarted by hand through amq coop exec"},
+		{name: "wrapped provider", provider: ClaudeProvider, detail: "(claude) behind a wrapper was restarted by hand through amq coop exec", wrapped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			f := newPartialRecoveryOnCurrentBoot(t)
+			holder, err := currentHolder()
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding := f.binding(t)
+			binding.BootID = holder.BootID
+			writeGhosttyMissingSeatBinding(t, f.request, binding)
+			for _, handle := range []string{"first", "second"} {
+				ticket, err := LoadExecutionTicket(f.request.Root, handle)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ticket.GhosttySeat.Holder.PID = 2147483647
+				ticket.GhosttySeat.Holder.BootID = holder.BootID
+				ticket.GhosttySeat.Holder.ProcessStart = "ended"
+				ticket.ProviderProcess = nil
+				ticket.ExecutionProcess = ticket.GhosttySeat.Holder
+				if handle == "second" {
+					ticket.Provider = tc.provider
+					if tc.wrapped {
+						ticket.Wrapper = &Wrapper{Executable: "/usr/bin/env"}
+						ticket.WrapperExecutableIdentity = "test-wrapper"
+						ticket.TargetArgv = append([]string{"/usr/bin/env"}, ticket.TargetArgv...)
+						for i := range ticket.DynamicArgv {
+							ticket.DynamicArgv[i].Index++
+						}
+					}
+				}
+				lease, err := AcquireLease(f.request.Root, ticket.LaunchNonce)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := lease.LockHandles(handle); err != nil {
+					t.Fatal(err)
+				}
+				if err := WriteExecutionTicket(f.request.Root, lease, ticket); err != nil {
+					t.Fatal(err)
+				}
+				if err := lease.Release(); err != nil {
+					t.Fatal(err)
+				}
+				f.closeSeatTerminal(t, handle)
+			}
+			run := f.backend.run
+			f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+				if args[0] == "send-key-enter" {
+					f.dispatched = append(f.dispatched, "new-layout")
+					return "", nil
+				}
+				return run(ctx, args...)
+			}
+			f.request.RecoveryGeneration = ""
+			f.request.RebootGeneration = binding.EffectiveGeneration()
+			f.request.AllowSameBootResume = true
+			session := filepath.Base(f.request.Root.Base())
+			plain := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
+			if plain.Reason != "seat_live_or_unverified" || !strings.Contains(plain.Remedy, tc.detail) {
+				t.Fatalf("no-flag provider refusal = %+v", plain)
+			}
+			for _, preview := range []bool{true, false} {
+				name := "apply"
+				if preview {
+					name = "preview"
+				}
+				t.Run(name, func(t *testing.T) {
+					f.dispatched = nil
+					windows := f.fake.windowCount()
+					var result ReconcileResult
+					if preview {
+						result, err = PreviewReboot(f.request)
+					} else {
+						result, err = Reconcile(f.request)
+					}
+					if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "seat_live_or_unverified" {
+						t.Fatalf("preview=%t provider = %+v, %v", preview, result, err)
+					}
+					if !strings.Contains(result.Remedy, tc.detail) || !strings.Contains(result.Remedy, "amq launch --session "+session+" --launcher ghostty --resume-only from its project") {
+						t.Fatalf("provider remedy = %+v", result)
+					}
+					if f.fake.windowCount() != windows || len(f.dispatched) != 0 {
+						t.Fatalf("preview=%t created layout: windows=%d dispatched=%v", preview, f.fake.windowCount(), f.dispatched)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Review finding: an unverified second seat must not authorize a replacement layout.
+func TestSameBootReconcileRefusesUnverifiedSecondSeat(t *testing.T) {
+	f := newPartialRecoveryOnCurrentBoot(t)
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := f.binding(t)
+	binding.BootID = holder.BootID
+	writeGhosttyMissingSeatBinding(t, f.request, binding)
+	first, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.GhosttySeat.Holder.BootID = holder.BootID
+	first.GhosttySeat.Holder.ProcessStart = "first seat ended"
+	first.ProviderProcess = nil
+	first.ExecutionProcess = first.GhosttySeat.Holder
+	raw, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.request.Root.WriteFileAtomic(executionDirectory, "first.json", raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("sleep", "30")
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = command.Process.Kill()
+		_, _ = command.Process.Wait()
+	})
+	secondHolder, err := HolderOf(command.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := LoadExecutionTicket(f.request.Root, "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.GhosttySeat.Holder = &secondHolder
+	second.ProviderProcess = nil
+	second.ExecutionProcess = &secondHolder
+	raw, err = json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.request.Root.WriteFileAtomic(executionDirectory, "second.json", raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	original := inspectProcess
+	inspectProcess = func(pid int) processInfo {
+		info := original(pid)
+		if pid == secondHolder.PID {
+			info.StartToken = ""
+			info.InspectError = errors.New("start token unavailable")
+		}
+		return info
+	}
+	t.Cleanup(func() { inspectProcess = original })
+	f.closeSeatTerminal(t, "first")
+	f.closeSeatTerminal(t, "second")
+	run := f.backend.run
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if args[0] == "send-key-enter" {
+			f.dispatched = append(f.dispatched, "new-layout")
+			return "", nil
+		}
+		return run(ctx, args...)
+	}
+	f.request.RecoveryGeneration = ""
+	f.request.RebootGeneration = binding.LaunchNonce
+	f.request.AllowSameBootResume = true
+	f.dispatched = nil
+	windows := f.fake.windowCount()
+	result, err := Reconcile(f.request)
+	if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "seat_live_or_unverified" {
+		t.Fatalf("unverified second seat = %+v, %v", result, err)
+	}
+	if f.fake.windowCount() != windows || len(f.dispatched) != 0 {
+		t.Fatalf("second layout created: windows=%d dispatched=%v", f.fake.windowCount(), f.dispatched)
+	}
+}
+
+// Review finding: admitting one hand-closed seat must not hide later evidence failures.
+func TestSameBootGhosttyChecksLaterSeatEvidence(t *testing.T) {
+	f := newPartialRecoveryOnCurrentBoot(t)
+	first, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.GhosttySeat.Holder.ProcessStart = "first seat ended"
+	first.ExecutionProcess = first.GhosttySeat.Holder
+	raw, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.request.Root.WriteFileAtomic(executionDirectory, "first.json", raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second, err := LoadExecutionTicket(f.request.Root, "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.GhosttySeat.Holder.BootID = "1700000000.000000"
+	raw, err = json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.request.Root.WriteFileAtomic(executionDirectory, "second.json", raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.closeSeatTerminal(t, "first")
+	f.closeSeatTerminal(t, "second")
+	if state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends); state.Reason != "current_boot_seat_closed" {
+		t.Fatalf("flag off = %+v", state)
+	}
+	if state := InspectRebootWithOptions(f.request.Root, f.request.HostIdentity, f.request.Backends, RebootInspectOptions{AllowSameBoot: true}); state.Reason != "boot_identity_uncertain" {
+		t.Fatalf("later seat evidence = %+v, want boot_identity_uncertain", state)
 	}
 }
 
