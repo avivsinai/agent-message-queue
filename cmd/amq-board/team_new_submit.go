@@ -229,6 +229,9 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 			return exitcode.ActionRequiredError("saved team action could not be validated: %v", err)
 		}
 	}
+	// Keep the private token for a request journal, but never expose it in
+	// the agent-facing preview or plan output.
+	requestPreview := preview
 	if options.agentNotice != "" {
 		preview.TrustToken, preview.PreviewContext, preview.agentNotice = "", "agent_session", options.agentNotice
 		if options.plan {
@@ -238,7 +241,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	requested := false
 	var teamRequest *board.TeamRequest
 	if options.request {
-		record, created, err := requestTeamNew(store, preview, hooks.now())
+		record, created, err := requestTeamNew(store, requestPreview, hooks.now())
 		if err != nil {
 			return err
 		}

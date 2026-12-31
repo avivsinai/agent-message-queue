@@ -49,9 +49,19 @@ func teamRequestInbox(s Snapshot, now time.Time) (items []OwnerItem, answered []
 				teamRequest:     &record,
 				displayedDigest: request.PlanDigest,
 			}
+			if request.TrustRequired {
+				item.Summary = teamRequestTrustLine(*request)
+				item.Notes = teamRequestTrustNotes(*request)
+			}
 			if teamRequestPending(record) {
 				item.ReplyBy = &request.ExpiresAt
 				item.teamRequestPrevious = priorTeamRequestDenial(records, record)
+			} else if record.State == TeamRequestLaunchPrepared {
+				item.Title = "Team request " + request.Request.Name + " — Approved, start not confirmed"
+				if !request.TrustRequired {
+					item.Summary = "The approval was saved. The start outcome is not confirmed."
+				}
+				item.Options = []OwnerOption{{Label: TeamRequestCheckAgain, Effect: format.DecisionEffectAllow, Summary: "Run the same approved request again."}}
 			} else {
 				item.Title = "Team request " + request.Request.Name + " needs recovery"
 				item.Summary = "The approved request reached " + record.State + ". No additional launch choice is available on this card."
@@ -75,6 +85,26 @@ func teamRequestInbox(s Snapshot, now time.Time) (items []OwnerItem, answered []
 
 func teamRequestPending(record OwnerActionRecord) bool {
 	return !record.Terminal && record.State == OwnerActionPending
+}
+
+func teamRequestAnswerable(record OwnerActionRecord) bool {
+	return !record.Terminal && (record.State == OwnerActionPending || record.State == TeamRequestLaunchPrepared)
+}
+
+func teamRequestTrustLine(request TeamRequest) string {
+	return fmt.Sprintf("This also trusts exactly this launch: %s, %d seats", request.TrustProjectRoot, len(request.TrustSeats))
+}
+
+func teamRequestTrustNotes(request TeamRequest) []Action {
+	notes := make([]Action, 0, len(request.TrustSeats))
+	for _, seat := range request.TrustSeats {
+		line := seat.Handle + ": " + Quote(seat.Argv)
+		if len(seat.BypassArgs) > 0 {
+			line += " (bypass arguments: " + Quote(seat.BypassArgs) + ")"
+		}
+		notes = append(notes, Action{Command: line})
+	}
+	return notes
 }
 
 func teamRequestCreated(record OwnerActionRecord) time.Time {

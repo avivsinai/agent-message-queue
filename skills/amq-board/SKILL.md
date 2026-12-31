@@ -49,6 +49,15 @@ it saves the exact public plan and requester, creates nothing, and reuses an
 unexpired identical request without extending its lifetime. The owner sees a
 decision card in Inbox, expands the exact JSON, and chooses Approve or Decline;
 the existing passkey flow then re-previews the saved plan before any creation.
+A request can contain only trust-confirmation launch actions. Its card states
+"This also trusts exactly this launch" with the folder and seat count, and its
+details show every seat command line, including bypass arguments. A changed
+trust subject or any other launch action closes an unstarted request as
+`changed`; remove the cause and request again. If that drift appears during
+Check again, the prepared launch stays indeterminate and recoverable instead
+of recording a false terminal outcome. If an approved start is not confirmed,
+the card says "Approved, start not confirmed" and its Check again choice
+repeats that same signed request; it does not create a second team.
 The requester can withdraw its own open request with `--withdraw A-...`.
 A value or folder name with a control
 character other than newline and tab is refused. After launch and a fresh

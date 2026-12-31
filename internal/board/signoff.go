@@ -380,7 +380,7 @@ func decodeSignoff(w http.ResponseWriter, r *http.Request, invalid string) (sign
 		}
 	case ActionTeamCreate:
 		if !validOwnerActionID(wire.ActionID) || wire.Item != wire.ActionID ||
-			wire.Option != TeamRequestApprove && wire.Option != TeamRequestDecline || wire.Text != "" || !validSHA256Digest(wire.Expect) {
+			wire.Option != TeamRequestApprove && wire.Option != TeamRequestDecline && wire.Option != TeamRequestCheckAgain || wire.Text != "" || !validSHA256Digest(wire.Expect) {
 			return signoffWire{}, invalid
 		}
 	default:
@@ -399,7 +399,7 @@ func SetSignoffUnavailable(model *Model, reason string) {
 	refuse := func(items []OwnerItem) []OwnerItem {
 		items = slices.Clone(items)
 		for index := range items {
-			if items[index].teamRequest != nil && teamRequestPending(*items[index].teamRequest) {
+			if items[index].teamRequest != nil && teamRequestAnswerable(*items[index].teamRequest) {
 				items[index].signoffUnavailable = true
 				items[index].NoAnswer = reason
 				items[index].Options = nil

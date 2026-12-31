@@ -39,7 +39,7 @@ func submitTeamRequestAnswer(ctx context.Context, store board.Store, env board.E
 	if record.Terminal {
 		return replayTeamRequestResult(ctx, store, env, record, q, request)
 	}
-	if record.State != board.OwnerActionPending {
+	if record.State != board.OwnerActionPending && record.State != board.TeamRequestLaunchPrepared {
 		result.Reason = "team creation has started; refresh the request"
 		result.Indeterminate = true
 		return result
@@ -62,13 +62,13 @@ func submitTeamRequestAnswer(ctx context.Context, store board.Store, env board.E
 		return result
 	}
 	q.Payload = string(payload)
-	if !record.TeamRequest.ExpiresAt.After(env.Now()) {
+	if record.State == board.OwnerActionPending && !record.TeamRequest.ExpiresAt.After(env.Now()) {
 		return finishTeamRequest(ctx, store, env, q, record, "expired", "the request expired before the owner answered")
 	}
-	if q.Option == board.TeamRequestDecline {
+	if q.Option == board.TeamRequestDecline && record.State == board.OwnerActionPending {
 		return finishTeamRequest(ctx, store, env, q, record, "declined", "the owner declined this team request")
 	}
-	if q.Option != board.TeamRequestApprove {
+	if q.Option != board.TeamRequestApprove && (record.State != board.TeamRequestLaunchPrepared || q.Option != board.TeamRequestCheckAgain) {
 		result.Reason = "invalid team request decision"
 		return result
 	}
@@ -88,7 +88,29 @@ func submitTeamRequestAnswer(ctx context.Context, store board.Store, env board.E
 		return result
 	}
 	if fresh.PlanDigest != record.TeamRequest.PlanDigest {
-		return finishTeamRequest(ctx, store, env, q, record, "changed", "the plan changed after it was requested; ask again")
+		return changeTeamRequest(ctx, store, env, q, record, "the plan changed after it was requested; ask again")
+	}
+	savedTrustToken := record.TeamRequest.TrustToken
+	if savedTrustToken == "" {
+		savedTrustToken = plan.TrustToken
+	}
+	trustChanged := fresh.TrustToken != savedTrustToken || fresh.trustConfirmation && !record.TeamRequest.TrustRequired
+	nonTrustReason := ""
+	for _, action := range fresh.Prepared.RequiredActions {
+		if action.Kind != launchapi.RequiredActionTrustConfirmation {
+			reason := action.ReasonCode
+			if reason == "" {
+				reason = fresh.Reason
+			}
+			nonTrustReason = fmt.Sprintf("launch requires %s (%s); the saved request cannot continue", action.Kind, reason)
+			break
+		}
+	}
+	if nonTrustReason != "" {
+		return changeTeamRequest(ctx, store, env, q, record, nonTrustReason)
+	}
+	if trustChanged {
+		return changeTeamRequest(ctx, store, env, q, record, "the launch trust subject changed after it was requested; ask again")
 	}
 	if err := q.CheckSignoffGuard(ctx); err != nil || !versionMatches(ctx) {
 		result.MarkForbidden()
@@ -100,7 +122,7 @@ func submitTeamRequestAnswer(ctx context.Context, store board.Store, env board.E
 		return prepared, err
 	}
 	operations := teamCreateOperations{prepare: prepareOne, prepareDetailed: prepare, apply: apply,
-		expectedTrust: &fresh.Expected, repository: fresh.repository, confirmedTrust: fresh.trustConfirmation,
+		expectedTrust: &fresh.Expected, repository: fresh.repository, confirmedTrust: fresh.trustConfirmation && record.TeamRequest.TrustRequired,
 		afterLaunchCommit: fresh.afterCommit, afterUndo: fresh.afterUndo}
 	creationAnswer := q
 	creationAnswer.Item, creationAnswer.Option, creationAnswer.Expect = "", "", ""
@@ -114,7 +136,7 @@ func submitTeamRequestAnswer(ctx context.Context, store board.Store, env board.E
 		result.OK = false
 		result.Outcome = "indeterminate"
 		result.Indeterminate = true
-		result.Reason = "launch requires an additional non-trust decision; resume with amq team new --action-id " + q.ActionID + " in the owner terminal"
+		result.Reason = "launch requires an additional non-trust decision; the start is not confirmed. Check again or resume with amq team new --action-id " + q.ActionID + " in the owner terminal"
 	}
 	latest, found, readErr := store.ReadOwnerAction(q.ActionID)
 	if readErr == nil && found && latest.Terminal && latest.State == teamComplete {
@@ -159,6 +181,18 @@ func replayTeamRequestResult(ctx context.Context, store board.Store, env board.E
 		}
 	}
 	return result
+}
+
+// changeTeamRequest terminalizes only an unstarted pending request. A
+// launch-prepared request may already have session/setup side effects; keep
+// its recovery state intact and report an indeterminate change instead.
+func changeTeamRequest(ctx context.Context, store board.Store, env board.Env, q board.AnswerRequest,
+	record board.OwnerActionRecord, reason string) board.AnswerResult {
+	if record.State == board.OwnerActionPending {
+		return finishTeamRequest(ctx, store, env, q, record, "changed", reason)
+	}
+	return board.AnswerResult{ActionID: q.ActionID, Session: record.TeamRequest.Request.Name, Outcome: "changed",
+		Reason: reason + "; the prepared launch remains recoverable; Check again or resume in the owner terminal", Indeterminate: true}
 }
 
 func finishTeamRequest(ctx context.Context, store board.Store, env board.Env, q board.AnswerRequest,

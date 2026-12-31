@@ -29,7 +29,8 @@ func TestTeamRequestInboxShowsPublicPlanWithoutPrivatePayload(t *testing.T) {
 	}
 	newID := fmt.Sprintf("A-%08x-abcdefabcdef", now.Unix()/60)
 	query := AnswerRequest{Action: ActionTeamCreate, ActionID: newID, Payload: string(public)}
-	if _, created, err := store.RequestTeamCreate(query, requester, "sha256:"+strings.Repeat("b", 64), now.Add(time.Hour), private, now); err != nil || !created {
+	trust := TeamRequestTrust{TrustRequired: true, TrustProjectRoot: "/work/demo", TrustSeats: []TeamRequestSeat{{Handle: "claude", Argv: []string{"claude", "--dangerously-skip-permissions"}, BypassArgs: []string{"--dangerously-skip-permissions"}}}}
+	if _, created, err := store.RequestTeamCreate(query, requester, "sha256:"+strings.Repeat("b", 64), now.Add(time.Hour), private, now, trust); err != nil || !created {
 		t.Fatalf("new request: created=%t err=%v", created, err)
 	}
 	items, answered, err := teamRequestInbox(Snapshot{BaseRoot: store.BaseRoot, labelKey: store.labelKey}, now)
@@ -46,6 +47,19 @@ func TestTeamRequestInboxShowsPublicPlanWithoutPrivatePayload(t *testing.T) {
 	}
 	if page.TeamRequestJSON != string(public) {
 		t.Fatalf("public request changed:\n%s\n%s", page.TeamRequestJSON, public)
+	}
+	if !strings.Contains(page.Summary, "This also trusts exactly this launch: /work/demo, 1 seats") || len(page.Notes) != 1 || !strings.Contains(page.Notes[0].Command, "--dangerously-skip-permissions") {
+		t.Fatalf("trust subject = %+v", page)
+	}
+	var text strings.Builder
+	writeInbox(&text, Inbox{Items: items}, now, true)
+	if !strings.Contains(text.String(), "This also trusts exactly this launch: /work/demo, 1 seats") || !strings.Contains(text.String(), "claude: claude --dangerously-skip-permissions") {
+		t.Fatalf("text trust subject = %s", text.String())
+	}
+	var concise strings.Builder
+	writeInbox(&concise, Inbox{Items: items}, now, false)
+	if !strings.Contains(concise.String(), "This also trusts exactly this launch: /work/demo, 1 seats") {
+		t.Fatalf("concise team request text hides the trust subject: %s", concise.String())
 	}
 	encoded, err := json.Marshal(page)
 	if err != nil {
@@ -65,7 +79,7 @@ func TestTeamRequestInboxShowsPublicPlanWithoutPrivatePayload(t *testing.T) {
 	if err := writeLiveHTML(&html, model, "write-token", ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`data-team-request="true"`, `data-answer-action="team.create"`, "Exact saved request (JSON)", newID, "Previous request " + oldID} {
+	for _, want := range []string{`data-team-request="true"`, `data-answer-action="team.create"`, "Exact saved request (JSON)", newID, "Previous request " + oldID, "This also trusts exactly this launch: /work/demo, 1 seats", "--dangerously-skip-permissions", "bypass arguments"} {
 		if !strings.Contains(html.String(), want) {
 			t.Errorf("rendered team request lacks %q", want)
 		}
@@ -73,9 +87,19 @@ func TestTeamRequestInboxShowsPublicPlanWithoutPrivatePayload(t *testing.T) {
 	if strings.Contains(html.String(), "never-render-this") || strings.Contains(html.String(), "trust_token") {
 		t.Fatal("private team request payload reached rendered HTML")
 	}
+	if strings.Contains(html.String(), "data-own-words autocomplete") {
+		t.Fatal("team request exposes a free-text answer instead of its signed choices")
+	}
 }
 
-func TestTeamRequestInboxShowsRecoveryWithoutAnswerControls(t *testing.T) {
+func TestTeamRequestTrustNotesPreserveArgumentBoundaries(t *testing.T) {
+	notes := teamRequestTrustNotes(TeamRequest{TeamRequestTrust: TeamRequestTrust{TrustSeats: []TeamRequestSeat{{Handle: "claude", Argv: []string{"claude", "--model", "a b"}, BypassArgs: []string{"--allow", "a b"}}}}})
+	if len(notes) != 1 || notes[0].Command != "claude: claude --model 'a b' (bypass arguments: --allow 'a b')" {
+		t.Fatalf("quoted trust command = %+v", notes)
+	}
+}
+
+func TestTeamRequestInboxShowsRecoveryWithCheckAgain(t *testing.T) {
 	store, _ := acquisitionTestStore(t)
 	now := time.Now().UTC()
 	request := TeamCreateRequest{SchemaVersion: 1, Name: "alpha", Repository: "demo", Mission: "Do the work.", Coders: []TeamCreateCoder{{Model: "standard"}}}
@@ -99,7 +123,7 @@ func TestTeamRequestInboxShowsRecoveryWithoutAnswerControls(t *testing.T) {
 	}
 	item := items[0]
 	page := buildInboxItem(item, now)
-	if page.QuestionKey != "" || len(page.Options) != 0 || !strings.Contains(page.NoAnswer, "amq team new --action-id "+id) || !strings.Contains(page.Summary, "launch-prepared") {
+	if page.QuestionKey != id || len(page.Options) != 1 || page.Options[0].Label != TeamRequestCheckAgain || page.NoAnswer != "" || !strings.Contains(page.Title, "Approved, start not confirmed") {
 		t.Fatalf("recovery card = %+v", page)
 	}
 	model := Model{GeneratedAt: now, Config: DefaultConfig()}
@@ -108,11 +132,14 @@ func TestTeamRequestInboxShowsRecoveryWithoutAnswerControls(t *testing.T) {
 	if err := writeLiveHTML(&html, model, "write-token", ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(html.String(), "needs recovery") || !strings.Contains(html.String(), "No further board approval is available") {
+	if !strings.Contains(html.String(), "Approved, start not confirmed") || !strings.Contains(html.String(), "Check again") {
 		t.Fatal("recovery instructions are not rendered")
 	}
-	if strings.Contains(html.String(), `data-question-key="`+id+`"`) {
-		t.Fatal("recovery card still has an answer binding")
+	if !strings.Contains(html.String(), `data-question="`+id+`"`) {
+		t.Fatal("recovery card has no answer binding")
+	}
+	if strings.Contains(html.String(), "data-own-words autocomplete") {
+		t.Fatal("team request recovery exposes a second free-text answer path")
 	}
 }
 

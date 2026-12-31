@@ -100,6 +100,12 @@ func TestTeamNewAgentRequestSavesPlanAndReusesIt(t *testing.T) {
 	if err := json.Unmarshal(record.Payload, &plan); err != nil || plan.Request.Name != "alpha" || plan.Request.Mission != "" || plan.Repository.Name != "alpha" {
 		t.Fatalf("private plan: %+v err=%v", plan, err)
 	}
+	if record.TeamRequest.TrustToken == "" || plan.TrustToken != record.TeamRequest.TrustToken {
+		t.Fatalf("agent request lost its private trust token: request=%q plan=%q", record.TeamRequest.TrustToken, plan.TrustToken)
+	}
+	if strings.Contains(stdout, record.TeamRequest.TrustToken) || strings.Contains(stderr, record.TeamRequest.TrustToken) {
+		t.Fatal("the private request trust token reached agent-facing output")
+	}
 	if _, err := os.Stat(filepath.Join(fixture.base, "alpha")); !os.IsNotExist(err) {
 		t.Fatalf("request created a team session: %v", err)
 	}

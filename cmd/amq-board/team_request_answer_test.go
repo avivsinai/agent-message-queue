@@ -29,7 +29,7 @@ func newTeamRequestAnswerFixture(t *testing.T) teamRequestAnswerFixture {
 	return newTeamRequestAnswerFixtureWithPlan(t, "", time.Hour)
 }
 
-func newTeamRequestAnswerFixtureWithPlan(t *testing.T, displayedDigest string, lifetime time.Duration) teamRequestAnswerFixture {
+func newTeamRequestAnswerFixtureWithPlan(t *testing.T, displayedDigest string, lifetime time.Duration, prepareOverride ...func(string) teamNewDetailedPrepareFunc) teamRequestAnswerFixture {
 	t.Helper()
 	f, repository, request := teamNewPreviewFixture(t)
 	f.request = request
@@ -40,6 +40,9 @@ func newTeamRequestAnswerFixtureWithPlan(t *testing.T, displayedDigest string, l
 	f.answer.Payload = string(publicRequest)
 	ops := readyTeamRequestOperations(t, f.base, &f.applyCall)
 	detailed := fakeTeamNewPrepare(f.project)
+	if len(prepareOverride) > 0 {
+		detailed = prepareOverride[0](f.project)
+	}
 	cfg, warnings := loadConfig(f.env.Dir)
 	if len(warnings) != 0 {
 		t.Fatal(warnings)
@@ -57,11 +60,12 @@ func newTeamRequestAnswerFixtureWithPlan(t *testing.T, displayedDigest string, l
 	if !expires.After(requestNow) {
 		requestNow = expires.Add(-time.Hour)
 	}
+	trust := bindTeamRequestTrust(&preview)
 	privatePlan, err := json.Marshal(preview.Plan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, _, err := f.store.RequestTeamCreate(f.answer, requester, displayedDigest, expires, privatePlan, requestNow)
+	record, _, err := f.store.RequestTeamCreate(f.answer, requester, displayedDigest, expires, privatePlan, requestNow, trust)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,23 +165,108 @@ func TestTeamRequestApproveCreatesOnceAndNotifiesOnce(t *testing.T) {
 	}
 }
 
-func TestTeamRequestPasskeyConfirmsTrustOnlyLaunchActions(t *testing.T) {
+func TestTeamRequestLaunchPreparedCheckAgainResumesSameRequest(t *testing.T) {
 	f := newTeamRequestAnswerFixture(t)
+	plan, err := decodeTeamCreatePlan(f.record.Payload, f.request, f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, _, err = createTeamSession(context.Background(), f.store, f.env, plan, f.ops)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.SubjectDigest = "sha256:" + strings.Repeat("4", 64)
+	payload, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.CommitOwnerAction(f.answer, board.OwnerActionPending, teamLaunchPrepared, board.AnswerResult{Indeterminate: true}, payload, false); err != nil {
+		t.Fatal(err)
+	}
+	applyCalls := 0
+	apply := f.ops.apply
+	f.ops.apply = func(ctx context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+		applyCalls++
+		return apply(ctx, request)
+	}
+	f.q.Option = board.TeamRequestCheckAgain
+	signed := f.sign(t)
+	result := f.submit(signed)
+	if !result.OK || result.Outcome != "created" || result.Indeterminate || applyCalls != 1 {
+		t.Fatalf("check again = %+v, applies = %d", result, applyCalls)
+	}
+	replay := f.submit(signed)
+	if !replay.OK || !replay.Replayed || replay.Outcome != "created" || applyCalls != 1 {
+		t.Fatalf("check again replay = %+v, applies = %d", replay, applyCalls)
+	}
+}
+
+func TestTeamRequestLaunchPreparedDriftStaysRecoverable(t *testing.T) {
+	f := newTeamRequestAnswerFixture(t)
+	plan, err := decodeTeamCreatePlan(f.record.Payload, f.request, f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, _, err = createTeamSession(context.Background(), f.store, f.env, plan, f.ops)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.SubjectDigest = "sha256:" + strings.Repeat("4", 64)
+	payload, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.CommitOwnerAction(f.answer, board.OwnerActionPending, teamLaunchPrepared, board.AnswerResult{Indeterminate: true}, payload, false); err != nil {
+		t.Fatal(err)
+	}
 	prepare := f.detailed
+	f.detailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+		prepared, detailed, err := prepare(ctx, request)
+		prepared.PlanDigest = "sha256:" + strings.Repeat("f", 64)
+		return prepared, detailed, err
+	}
+	f.q.Option = board.TeamRequestCheckAgain
+	result := f.submit(f.sign(t))
+	if result.OK || !result.Indeterminate || result.Outcome != "changed" || f.applyCall != 0 {
+		t.Fatalf("recovery drift = %+v, applies = %d", result, f.applyCall)
+	}
+	saved, found, err := f.store.ReadOwnerAction(f.q.ActionID)
+	if err != nil || !found || saved.Terminal || saved.State != teamLaunchPrepared {
+		t.Fatalf("recovery drift terminalized the launch: %+v, %t, %v", saved, found, err)
+	}
+}
+
+func TestTeamRequestCreationRefusesNonTrustActions(t *testing.T) {
+	f := newTeamRequestAnswerFixture(t)
+	t.Setenv("AM_ME", "claude")
+	t.Setenv("AM_ROOT", f.base)
+	t.Setenv("AM_ROOT_ID", f.store.BaseRootID)
+	t.Setenv("AM_SESSION", "")
+	preview := teamNewPreview{ActionID: f.answer.ActionID, Request: f.request, PlanDigest: "sha256:" + strings.Repeat("b", 64), Prepared: launchapi.PrepareResultV1{Outcome: launchapi.PrepareOutcomeActionRequired,
+		RequiredActions: []launchapi.RequiredActionV1{{Kind: launchapi.RequiredActionStaleConversation, ReasonCode: "stale_conversation"}}}}
+	if _, _, err := requestTeamNew(f.store, preview, f.env.Now()); err == nil || !strings.Contains(err.Error(), string(launchapi.RequiredActionStaleConversation)) {
+		t.Fatalf("non-trust request error = %v", err)
+	}
+}
+
+func TestTeamRequestPasskeyConfirmsTrustOnlyLaunchActions(t *testing.T) {
 	trust := launchapi.RequiredActionV1{
 		ActionID:         "sha256:" + strings.Repeat("1", 64),
 		Kind:             launchapi.RequiredActionTrustConfirmation,
 		ReasonCode:       "trust_confirmation_required",
 		AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject, launchapi.DecisionDeny},
 	}
-	f.detailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
-		prepared, detailed, err := prepare(ctx, request)
-		if err == nil {
-			prepared.Outcome = launchapi.PrepareOutcomeActionRequired
-			prepared.RequiredActions = []launchapi.RequiredActionV1{trust}
+	f := newTeamRequestAnswerFixtureWithPlan(t, "", time.Hour, func(project string) teamNewDetailedPrepareFunc {
+		prepare := fakeTeamNewPrepare(project)
+		return func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+			prepared, detailed, err := prepare(ctx, request)
+			if err == nil {
+				prepared.Outcome = launchapi.PrepareOutcomeActionRequired
+				prepared.RequiredActions = []launchapi.RequiredActionV1{trust}
+			}
+			return prepared, detailed, err
 		}
-		return prepared, detailed, err
-	}
+	})
 	applyCalls := 0
 	apply := f.ops.apply
 	f.ops.apply = func(ctx context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
@@ -198,7 +287,29 @@ func TestTeamRequestPasskeyConfirmsTrustOnlyLaunchActions(t *testing.T) {
 	}
 }
 
-func TestTeamRequestNonTrustChoicesRequireOwnerTerminal(t *testing.T) {
+func TestTeamRequestTrustAppearingAfterRequestIsChanged(t *testing.T) {
+	f := newTeamRequestAnswerFixture(t)
+	prepare := f.detailed
+	f.detailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+		prepared, detailed, err := prepare(ctx, request)
+		if err == nil {
+			prepared.Outcome = launchapi.PrepareOutcomeActionRequired
+			prepared.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
+				ReasonCode: "trust_confirmation_required", AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject, launchapi.DecisionDeny}}}
+		}
+		return prepared, detailed, err
+	}
+	result := f.submit(f.sign(t))
+	if !result.OK || result.Outcome != "changed" || result.Indeterminate || f.applyCall != 0 {
+		t.Fatalf("new trust approval = %+v, applies = %d", result, f.applyCall)
+	}
+	saved, found, err := f.store.ReadOwnerAction(f.q.ActionID)
+	if err != nil || !found || !saved.Terminal || saved.Result.Outcome != "changed" {
+		t.Fatalf("new trust saved state = %+v, %t, %v", saved, found, err)
+	}
+}
+
+func TestTeamRequestNonTrustChoicesAreChanged(t *testing.T) {
 	f := newTeamRequestAnswerFixture(t)
 	prepare := f.detailed
 	f.detailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
@@ -215,12 +326,12 @@ func TestTeamRequestNonTrustChoicesRequireOwnerTerminal(t *testing.T) {
 		return prepared, detailed, err
 	}
 	result := f.submit(f.sign(t))
-	if result.OK || !result.Indeterminate || result.Outcome != "indeterminate" || len(result.Choices) != 0 ||
-		!strings.Contains(result.Reason, "additional non-trust decision") || !strings.Contains(result.Reason, f.q.ActionID) {
+	if !result.OK || result.Indeterminate || result.Outcome != "changed" || len(result.Choices) != 0 ||
+		!strings.Contains(result.Reason, string(launchapi.RequiredActionStaleConversation)) || f.applyCall != 0 {
 		t.Fatalf("non-trust approval = %+v", result)
 	}
 	saved, found, err := f.store.ReadOwnerAction(f.q.ActionID)
-	if err != nil || !found || saved.Terminal || saved.State != teamLaunchPrepared {
+	if err != nil || !found || !saved.Terminal || saved.State != teamRefused || saved.Result.Outcome != "changed" {
 		t.Fatalf("non-trust saved state = %+v, %t, %v", saved, found, err)
 	}
 }
