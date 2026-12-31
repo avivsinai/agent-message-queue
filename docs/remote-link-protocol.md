@@ -3,7 +3,7 @@
 `amq.remote.link/1` is the WebSocket an `amq-remote` endpoint dials to a
 linked server, a server the user signs tasks in. The machine dials the
 server; the server never connects in. Operator commands are in
-[the amq-remote reference](../cmd/amq-remote/README.md#link).
+[the amq-remote linked-server guide](remote/link.md).
 
 The frame schema is [remote-link-v1.schema.json](../schemas/remote-link-v1.schema.json).
 The golden [contract fixtures](../testdata/link/README.md) pin the bytes: a

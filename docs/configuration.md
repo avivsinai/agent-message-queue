@@ -566,7 +566,7 @@ computer whose entry it cannot find. See
 ## Machine agent credential
 
 The AMQ Remote machine agent that runs inside `amq-remote serve` (see
-[Machine agent](../cmd/amq-remote/README.md#machine-agent))
+[Machine agent](remote/machine-agent.md))
 keeps its credential in the user scope, in
 `~/.amq/remote/machine/<agent pubkey>/` (mode 0700):
 
