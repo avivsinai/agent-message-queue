@@ -395,6 +395,8 @@ func TestInboxRoutesAndFiltersOnThePage(t *testing.T) {
 	writeTeamRecordAt(t, state.BaseRoot, "quiet", "", "2026-12-01T09:00:00Z")
 	model := state.Project(DefaultConfig(), requestNow, "test")
 	state.fillTeam(&model)
+	// One decision of an agent is a row of Answered too.
+	model.Inbox.Decided = append(model.Inbox.Decided, DecidedRecord{ID: "decided-one", Title: "subject decided-one", From: "lead00", Decided: "Keep", Since: requestNow.Add(-time.Hour)})
 	var out strings.Builder
 	if err := WriteHTML(&out, model, ""); err != nil {
 		t.Fatal(err)
@@ -497,8 +499,8 @@ func TestInboxRoutesAndFiltersOnThePage(t *testing.T) {
 
   // Review finding: a search did nothing on Answered and Between agents (lead review of the four-tab Inbox).
   const part = name => view.querySelector('[data-inbox-panel="' + name + '"]');
-  const subject = row => row.textContent.match(/subject (\S+)/)[1];
-  const left = name => part(name).querySelectorAll(".answered-row, .between-row").filter(r => !r.hidden).map(subject).join();
+  const subject = row => row.querySelector("h3").textContent.match(/subject (\S+)/)[1];
+  const left = name => part(name).querySelectorAll(".decided-row, .answered-row, .between-row").filter(r => !r.hidden).map(subject).join();
   const none = name => part(name).querySelector("[data-inbox-search-empty]");
   const older = view.querySelector(".answered-more"), answers = view.querySelector("#inbox-answers").closest("section");
   go("#inbox/answered");
@@ -510,6 +512,10 @@ func TestInboxRoutesAndFiltersOnThePage(t *testing.T) {
   type("ask-00");
   assert.strictEqual(left("answered"), "ask-00", "the search did not move to an open answer");
   assert.ok(older.hidden && !older.open && !answers.hidden, "Show more stayed open with no match in it");
+  type("decided-one");
+  assert.strictEqual(left("answered"), "decided-one", "the search did not narrow to the decision");
+  assert.ok(answers.hidden && none("answered").hidden, "a matching decision did not stand alone");
+  type("ask-00");
   go("#inbox/between");
   type("peer-review");
   assert.strictEqual(left("between"), "peer-review", "the search did not narrow the requests between agents");
@@ -518,7 +524,7 @@ func TestInboxRoutesAndFiltersOnThePage(t *testing.T) {
   assert.ok(!none("between").hidden, "Between agents did not say that no request matches");
   fire("click", none("between").querySelector(".clear-search"));
   assert.strictEqual(left("between"), "peer-question,peer-review", "Show all did not show every request");
-  assert.strictEqual(left("answered").split(",").length, 7, "Show all did not show every answer");
+  assert.strictEqual(left("answered").split(",").length, 8, "Show all did not show the decision and every answer");
   assert.strictEqual(answers.querySelector(".inbox-group-count").textContent, "7", "Show all did not give the list its count again");
   assert.ok(none("between").hidden && none("answered").hidden && !older.open && !older.hidden && !answers.hidden, "Show all left a search state");
 `)
