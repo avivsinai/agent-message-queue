@@ -22,6 +22,7 @@ import (
 // matches. More counts the rows hidden only from that default.
 type pageInbox struct {
 	More          string
+	MoreCount     int
 	GateWarning   string
 	DialogWarning string
 	Count         int
@@ -473,6 +474,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	}
 	if n := max(0, len(inbox.Items)-viewLimit); n > 0 {
 		// The page names no command: a kind or team chip shows the rest.
+		p.MoreCount = n
 		p.More = pluralize(n, "more item") + " not shown here. Choose a kind or a team above to see them."
 	}
 	for _, it := range inbox.Answered {

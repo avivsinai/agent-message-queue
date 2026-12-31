@@ -137,6 +137,12 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
   assert.ok(pick(row, "Deny deploy").checked && send.textContent === "Send answer B", "2 did not choose the second option");
   key("9");
   assert.ok(pick(row, "Deny deploy").checked, "a digit with no option changed the choice");
+  // A key with Meta, Alt or Ctrl belongs to the browser: the card takes none.
+  for (const held of ["metaKey", "altKey", "ctrlKey"]) {
+    let taken = false;
+    fire("keydown", row, {key: "1", [held]: true, preventDefault() { taken = true; }});
+    assert.ok(pick(row, "Deny deploy").checked && !taken, "a digit with " + held + " chose an option or took the browser's key");
+  }
   // Enter on the card goes to the bar button. It sends nothing.
   const mark = timers.length;
   key("Enter");
@@ -428,11 +434,26 @@ func TestLiveUpdateKeepsTheAnswerCard(t *testing.T) {
     assert.ok(!show.hidden && show.textContent === "Show the answer", "the closed card has no way to the answer after " + when);
     if (when === "the reply") assert.ok(await update(), "the update did not replace the closed card");
   }` + none},
-		{"not sent", `
-  await reply(409, {reason: "the question changed"});
+		// Review finding: a question that changed on the server kept Try again,
+		// which could never work. The server names that refusal, and the card
+		// says what to do, with no way to send the old answer again.
+		{"question changed", `
+  await reply(409, {reason: "answer does not match the current options", outcome: "changed"});
   for (const when of ["the reply", "the next update"]) {
     assert.strictEqual(row().dataset.delivery, "refused", "after " + when);
-    assert.ok(row().querySelector("[data-answer-state] .answer-result").textContent.startsWith("The question changed. Nothing reached "), "the reason is lost after " + when);
+    assert.strictEqual(row().querySelector(".answer-state-title").textContent, "Not sent", "after " + when);
+    assert.strictEqual(row().querySelector("[data-answer-state] .answer-result").textContent, "The question changed. Reload the page.", "after " + when);
+    assert.ok(!shown(row().querySelector("[data-answer-retry]")) && !shown(row().querySelector("[data-answer-copy]")), "a changed question offers the old answer again after " + when);
+    if (when === "the reply") assert.ok(await update(), "the update did not replace the card");
+  }
+  fire("click", row().querySelector("[data-answer-retry]"));
+  await settle(); await settle();
+  assert.strictEqual(sent.length, 1, "the old answer went out again");`},
+		{"not sent", `
+  await reply(409, {reason: "owner mailbox route changed"});
+  for (const when of ["the reply", "the next update"]) {
+    assert.strictEqual(row().dataset.delivery, "refused", "after " + when);
+    assert.ok(row().querySelector("[data-answer-state] .answer-result").textContent.startsWith("Owner mailbox route changed. Nothing reached "), "the reason is lost after " + when);
     assert.ok(shown(row().querySelector("[data-answer-retry]")) && shown(row().querySelector("[data-answer-copy]")), "Try again or the copy button is lost after " + when);
     assert.ok(pick(row(), "Small fix").checked && !pick(row(), "Small fix").disabled, "the refused choice is lost or locked after " + when);
     if (when === "the reply") assert.ok(await update(), "the update did not replace the refused card");
@@ -447,6 +468,34 @@ func TestLiveUpdateKeepsTheAnswerCard(t *testing.T) {
 	} {
 		t.Run(outcome.name, func(t *testing.T) { runServedPage(t, first.String(), sending+outcome.script) })
 	}
+
+	// Review finding: a press on the option that is already chosen is a choice
+	// too. The browser fires no change for it, so the page kept nothing, and an
+	// update that moved the recommendation moved the owner's answer.
+	t.Run("pressed default", func(t *testing.T) {
+		moved := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+		moved.Body = "The login page fails on Safari. Which scope?"
+		if err := json.Unmarshal([]byte(`{"decision":{"recommended":"Small fix","options":[{"label":"Small fix"},{"label":"Full rewrite"}]}}`), &moved.Context); err != nil {
+			t.Fatal(err)
+		}
+		next := requestSnapshot(moved).Project(DefaultConfig(), requestNow, "test")
+		next.Generation, next.GeneratedAt, next.PublishedAt = s.model.Generation+1, requestNow, requestNow
+		var page strings.Builder
+		if err := writeLiveHTML(&page, next, "live-token", ""); err != nil {
+			t.Fatal(err)
+		}
+		pane, err := PaneJSON(next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runServedPage(t, first.String(), prelude+`
+  pages[0] = `+strconv.Quote(page.String())+`; panes[0] = `+string(pane)+`;
+  fire("click", pick(row(), "Full rewrite"));
+  assert.ok(await update(), "the update did not replace the card");
+  assert.ok(row().textContent.includes("Small fix") && pick(row(), "Full rewrite").checked && !pick(row(), "Small fix").checked, "the update moved the answer that the owner pressed");
+  assert.strictEqual(bar().textContent, "Send answer B");
+`)
+	})
 
 	// "Tell ... you saw it" sends a status and leaves the question open. An
 	// update does not offer it a second time.
@@ -471,4 +520,34 @@ func TestLiveUpdateKeepsTheAnswerCard(t *testing.T) {
   assert.strictEqual(sent[1].option, "Full rewrite");
 `)
 	})
+}
+
+// j and k move between the cards that the Inbox shows: a card that the search
+// hides is not a stop.
+func TestInboxMoveKeysSkipCardsThatTheFilterHides(t *testing.T) {
+	var asks []Message
+	for i, subject := range []string{"Keep the old index", "Drop the old index", "Keep the printed guide"} {
+		ask := requestMessage("ask-"+strconv.Itoa(i), "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Duration(3-i)*time.Hour))
+		ask.Subject = subject
+		asks = append(asks, ask)
+	}
+	m := requestSnapshot(asks...).Project(DefaultConfig(), requestNow, "test")
+	m.GeneratedAt, m.PublishedAt = requestNow, requestNow
+	var page strings.Builder
+	if err := writeLiveHTML(&page, m, "live-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	runServedPage(t, page.String(), `
+  const view = document.getElementById("inbox");
+  const titled = text => view.querySelectorAll("[data-question]").find(c => c.textContent.includes(text));
+  const first = titled("Keep the old index"), hiddenCard = titled("Drop the old index"), last = titled("Keep the printed guide");
+  const search = view.querySelector(".view-search");
+  search.value = "keep"; fire("input", search);
+  assert.ok(!first.hidden && hiddenCard.hidden && !last.hidden, "the search did not hide the middle card");
+  first.focus();
+  fire("keydown", first, {key: "j"});
+  assert.strictEqual(document.activeElement, last, "j stopped on a hidden card");
+  fire("keydown", last, {key: "k"});
+  assert.strictEqual(document.activeElement, first, "k stopped on a hidden card");
+`)
 }

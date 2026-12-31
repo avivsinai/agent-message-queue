@@ -198,6 +198,13 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 				result.MarkOwnerIdentityRefusal()
 				return result
 			}
+			// The decision file is in place and its directory sync failed: the
+			// choice may be recorded, so the result is not a refusal.
+			var committed *fsq.CommittedDurabilityError
+			if errors.As(err, &committed) {
+				log.Printf("amq-board: permission decision %s: %v", record.Question.ID, err)
+				return board.AnswerResult{Indeterminate: true, Reason: "the choice was written; the board could not confirm that it is stored"}
+			}
 			if !errors.Is(err, permlearn.ErrDecisionExists) {
 				return refuse(err.Error())
 			}

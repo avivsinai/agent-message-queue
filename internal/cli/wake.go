@@ -2581,6 +2581,9 @@ func writeTerminalChunk(cfg *wakeConfig, chunk string, kind wakeTerminalWriteKin
 		}
 		if cfg.inputGuard != nil {
 			cfg.inputGuard.lastOwnRead = time.Time{}
+			if kind == wakeTerminalWriteDoorbell {
+				cfg.inputGuard.factNeedsSample = true
+			}
 		}
 		return nil
 	}
@@ -2860,8 +2863,13 @@ func injectTerminalSubmitOnly(cfg *wakeConfig, mode string, guardInput bool) (bo
 	return resumeWakeInputDelivery(cfg)
 }
 
-func resumeWakeInputDelivery(cfg *wakeConfig) (bool, error) {
+func resumeWakeInputDelivery(cfg *wakeConfig) (accepted bool, retErr error) {
 	primaryWritten := false
+	defer func() {
+		if accepted && retErr == nil && primaryWritten {
+			cfg.sampleOwnRead()
+		}
+	}()
 	state := &cfg.inputDelivery
 	for state.pending() {
 		switch state.phase {

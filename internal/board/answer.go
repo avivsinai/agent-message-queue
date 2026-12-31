@@ -62,6 +62,34 @@ type questionClosed string
 func (e questionClosed) Error() string      { return string(e) }
 func (questionClosed) Is(target error) bool { return target == ErrQuestionClosed }
 
+// ErrQuestionChanged refuses an answer to a question that is open and is no
+// longer what the page showed: its words or its options changed after the
+// page was drawn.
+var ErrQuestionChanged = errors.New("the question changed")
+
+// QuestionChanged is ErrQuestionChanged in its own words.
+func QuestionChanged(reason string) error { return questionChanged(reason) }
+
+type questionChanged string
+
+func (e questionChanged) Error() string      { return string(e) }
+func (questionChanged) Is(target error) bool { return target == ErrQuestionChanged }
+
+// RefusedAnswer is the result of an answer that the board refused before it
+// wrote anything. Two refusals name their outcome, because the same answer
+// must not be offered again: a closed question would be answered twice, and
+// a changed question cannot match until the owner reads the page again.
+func RefusedAnswer(err error) AnswerResult {
+	result := AnswerResult{Reason: err.Error()}
+	switch {
+	case errors.Is(err, ErrQuestionClosed):
+		result.Outcome = "closed"
+	case errors.Is(err, ErrQuestionChanged):
+		result.Outcome = "changed"
+	}
+	return result
+}
+
 func validSHA256Digest(digest string) bool {
 	if len(digest) != len("sha256:")+64 || !strings.HasPrefix(digest, "sha256:") {
 		return false
@@ -280,7 +308,7 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 			return *match.question, option.Label, nil
 		}
 	}
-	return QuestionPlan{}, "", errors.New("answer does not match the current options")
+	return QuestionPlan{}, "", QuestionChanged("answer does not match the current options")
 }
 
 // The two review answers the page offers besides the owner's own words.

@@ -35,7 +35,7 @@ amq-board recover                   # inspect an interrupted publication
 amq-board recover --yes             # complete a verified interrupted publication
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
-amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json] [--metrics-out FILE]  # active and finished tasks (schema amq/board-tasks/v1)
+amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json] [--metrics-out FILE] [--request-refresh-after DUR]  # active and finished tasks (schema amq/board-tasks/v1)
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
@@ -59,6 +59,18 @@ amq-board tasks --json --out tasks.json --metrics-out board.prom
 Use `--metrics-out` to collect [Prometheus metrics](#export-metrics) and tasks
 from one published snapshot. Both reports share the same clock and `--since`
 window. Only tasks use the local usage history, `--limit` and `--json`.
+
+A periodic collector can ask an existing watcher to check the sources before
+the next export. For example, add `--request-refresh-after 3m` to request a
+pass once the current publication or its latest confirmation is three minutes
+old. Omit the option or set it to `0` to disable requests. A confirmation
+only counts for the current generation.
+
+The export finishes first and keeps its measured age and stale flag. The
+command sends the same request as a board view and returns without waiting.
+The watcher coalesces requests. Without a watcher the board stays unchanged.
+If writing the request fails, the command warns on stderr and keeps the
+successful export.
 
 In one directory, choose names that differ by more than letter case or
 Unicode normalization. The command replaces the metrics file first, then
@@ -896,26 +908,39 @@ With live answer controls, the focused Inbox card supports these keys:
 
 | Key | Action |
 | --- | --- |
-| `j`, `k`, or arrow keys | Move between cards. |
-| `1`–`9` | Arm an option. A digit never sends by itself. |
-| `Enter` | Send the armed option. On an ordinary question with nothing armed, send the recommendation. A one-way door, a denial, or an option without `effect: allow` requires an explicit digit. |
-| `e` | Open an answer in your own words. |
+| `j`, `k`, or arrow keys | Move between the cards that the Inbox shows. |
+| `1`–`9` | Choose an option. |
+| `e` | Choose "Answer in your own words" and go to its text box. |
+| `Enter` | Go to the send button of the card, when the card has an answer to send. |
 | `z` or `Esc` | Cancel a held answer before it sends. |
-| `?` | Show the key summary. Keys never act inside a text field. |
+| `?` | Show the key summary. |
+
+No card key sends an answer: only the send button sends, by a click or by a
+key press on the button itself. Keys never act inside a text field or
+together with Ctrl, Alt, or Meta.
 
 Ordinary answers wait for `answer_hold` (default 15 s) before the page posts
 them. `z`, `Esc`, or Undo cancels the hold without posting an answer. A signed
 one-way answer has no hold: the board sends it after the passkey prompt.
 The ordinary hold names the answer, including a denial. Until it expires,
 nothing is sent, and Undo needs no retract message. Snapshot replacement waits so the
-hold stays visible; owner-instruction overlays still clear on the next poll. Live updates preserve an unchanged armed option; a changed
-option requires reselection and never falls back to the recommendation.
-Focusing a control clears the armed option. When focus moves because the focused card left, the next card needs a digit before Enter sends.
+hold stays visible; owner-instruction overlays still clear on the next poll. A live update keeps the option that the owner chose and
+each typed text. When that option is gone, the card has no option chosen:
+the page never chooses another one for the owner.
 Hiding the page flushes a hold with a typed `allow` effect once with
 `keepalive`; one-way-door, denial, missing-effect, and unknown-effect holds
 cancel instead. New holds use the latest
 `answer_hold` after a live update.
 Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
+The Undo and Send now buttons ignore a press in the first half second of a
+hold, because the hold takes the place of the button that started it and the
+second press of a double press lands there. `z` and `Esc` cancel at once.
+
+An answer that the board refuses because the question or its options are not
+the ones on the page carries `outcome: changed`. The page then says "The
+question changed. Reload the page." and offers no second send of the same
+answer. An answer to a question that is already closed carries `outcome:
+closed`.
 
 Permission-learning cards keep the generic answer action refused. `Keep
 blocked` takes two clicks on the same live card, records board proof, and
@@ -2669,7 +2694,7 @@ selectable command field. The live page polls `pane.json` every
 15 seconds and applies a newer publication or confirmed read-clock
 projection in place when the page is idle. It keeps the current view,
 drafts, delivery state, focus and scroll position. Replacement waits for
-armed or held answers, running actions, focused controls, open dialogs,
+held answers, running actions, focused controls, open dialogs,
 dirty inputs, selections and recent pointer, wheel or keyboard activity.
 A deferred publication waits and applies after the interaction ends. A hidden tab keeps only the newest publication and
 applies it when visible. Visible changes use at most one polite
@@ -2909,8 +2934,24 @@ is still refused against DNS rebinding. `--port` refuses a port in use.
 Everyone who can reach the proxy and has the token URL has the authority of
 the page, which includes ordinary answers and owner messages. Keep the proxy
 private: do not publish it with `tailscale funnel`. A one-way answer there
-needs a passkey of that address. The token changes at each start, so a saved
-link stops working after a restart; the passkey stays.
+needs a passkey of that address. A cold start changes the token, so a saved
+link stops working; a self-refresh keeps it. The passkey stays.
+
+#### Owner link
+
+`https://my-mac.example.ts.net/open/<request id>` opens that request's card
+after passkey sign-in when the fresh board view has exactly one matching
+card. Duplicate matches open the Inbox. A closed or unknown request, or one
+the fresh board view does not show, opens the Inbox with a short notice. `/open/`
+opens the Inbox. These links carry no page token and read no board data
+before sign-in.
+
+The proxy origin must serve only the board. A passkey for that address now
+opens the whole page, including from devices where it syncs. Removing a
+passkey stops new sign-ins, but pages already open keep their token until a
+cold start. `amq-board passkey remove NAME` prints this reminder. Run
+`amq-board service restart`, or stop and start `amq-board serve`, to end that
+access; a self-refresh is not a cold start.
 
 ### Login service
 

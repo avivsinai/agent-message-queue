@@ -153,7 +153,7 @@ func OneWayAnswerDigest(q AnswerRequest, inbox Inbox, rootID string) (digest str
 		q.Item = match.messageKey
 	}
 	if q.Expect != "" && subtle.ConstantTimeCompare([]byte(q.Expect), []byte(displayedQuestionDigest(*match, plan))) != 1 {
-		return "", true, errors.New("the question changed after it was displayed; reload the page")
+		return "", true, QuestionChanged("the question changed after it was displayed; reload the page")
 	}
 	raw, err := json.Marshal(signoffDigestDocument{Request: q, Question: plan, Door: match.Door, Options: match.Options})
 	if err != nil {
@@ -512,7 +512,7 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, or
 	}
 	binding, err := l.signoffDigest(r.Context(), wire.request())
 	if err != nil {
-		writeSignoffError(w, http.StatusConflict, err.Error())
+		writeSignoffResult(w, http.StatusConflict, RefusedAnswer(err))
 		return
 	}
 	nonceRaw := make([]byte, 32)
@@ -631,13 +631,7 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, origi
 	}
 	binding, err := l.signoffDigest(r.Context(), wire.request())
 	if err != nil {
-		result := AnswerResult{Reason: err.Error()}
-		// The page offers no terminal answer for a closed question: that
-		// would answer it twice.
-		if errors.Is(err, ErrQuestionClosed) {
-			result.Outcome = "closed"
-		}
-		writeSignoffResult(w, http.StatusConflict, result)
+		writeSignoffResult(w, http.StatusConflict, RefusedAnswer(err))
 		return
 	}
 	now := l.Now()

@@ -527,6 +527,114 @@ func TestSavedChoiceThatIsNotFinishedIsNotShownAsNotSent(t *testing.T) {
 	}
 }
 
+// Review finding: after "Saved, not finished", a Try again that failed said
+// "Not sent ... Nothing reached" about a choice that the board holds. A try
+// that starts from the saved state stays "Saved, not finished": a refusal of
+// the server or of the page gives the new reason and keeps Try again, and a
+// changed question gives its own sentence and no Try again.
+func TestFailedRetryOfASavedChoiceStaysSaved(t *testing.T) {
+	s := newServedInbox(t)
+	runServedPage(t, s.page(t), answerCardJS+`
+  respond = () => ({status: 409, body: {reason: "Choice remembered. Auto-mode rule was not verified", outcome: "choice_saved", retry: true}});
+  const row = card(`+strconv.Quote(s.item)+`), notice = row.querySelector("[data-answer-state]"), retry = row.querySelector("[data-answer-retry]");
+  const line = () => notice.querySelector(".answer-result").textContent;
+  await press(row);
+  assert.strictEqual(row.dataset.delivery, "saved");
+  async function again(why, text, offered, posted) {
+    fire("click", retry);
+    await settle(); await settle();
+    assert.strictEqual(answers().length, posted, why + ": posts");
+    assert.strictEqual(row.dataset.delivery, "saved", why + ": the saved choice left its state");
+    assert.strictEqual(row.querySelector(".answer-state-title").textContent, "Saved, not finished", why);
+    assert.strictEqual(line(), text, why);
+    assert.ok(!notice.textContent.includes("Nothing reached") && !notice.classList.contains("is-error"), why + ": a saved choice reads as not sent: " + notice.textContent);
+    assert.strictEqual(shown(retry), offered, why + ": Try again");
+  }
+  respond = () => ({status: 403, body: {reason: "passkey challenge expired"}});
+  await again("a refused retry", "Passkey challenge expired.", true, 2);
+  context.navigator.onLine = false;
+  await again("a retry with no network", "The board server did not answer.", true, 2);
+  context.navigator.onLine = true;
+  respond = () => ({status: 409, body: {reason: "answer does not match the current options", outcome: "changed"}});
+  await again("a retry on a changed question", "The question changed. Reload the page.", false, 3);
+`)
+}
+
+// Review finding: the browser's Back put an earlier choice into the form
+// after the page drew the bar, with no event. The bar named one answer and
+// its button sent another. The button sends only what the bar names: when the
+// form holds another answer, the press draws the bar again and sends nothing.
+// The page draws the bars again when it is shown, and the answer inputs ask
+// the browser not to put values back.
+func TestBarButtonSendsOnlyTheAnswerThatTheBarNames(t *testing.T) {
+	s := newServedInbox(t)
+	html := s.page(t)
+	radios := strings.Split(html, `<input type="radio" `)[1:]
+	if len(radios) == 0 {
+		t.Fatal("the served Inbox has no answer radio")
+	}
+	for _, radio := range radios {
+		if tag, _, _ := strings.Cut(radio, ">"); !strings.Contains(tag, ` autocomplete="off"`) {
+			t.Errorf("an answer radio lets the browser put its value back: %s", tag)
+		}
+	}
+	if strings.Contains(html, `<textarea rows="3" aria-label`) {
+		t.Error("an answer text box lets the browser put its value back")
+	}
+	runServedPage(t, html, answerCardJS+`
+  const row = card(`+strconv.Quote(s.item)+`), send = row.querySelector("[data-answer]"), say = row.querySelector("[data-answer-say]");
+  const small = pick(row, "Small fix"), rewrite = pick(row, "Full rewrite");
+  // The browser puts back an earlier choice. It fires no event.
+  const restore = () => { small.checked = true; rewrite.checked = false; };
+  restore();
+  assert.strictEqual(send.textContent, "Send answer B");
+  const mark = timers.length;
+  fire("click", send);
+  runTimers(mark);
+  await settle(); await settle();
+  assert.strictEqual(answers().length, 0, "the button sent an answer that the bar did not name");
+  assert.ok(row.dataset.delivery === undefined && !row.querySelector(".answer-hold"), "the press started an answer");
+  assert.ok(send.textContent === "Send answer A" && say.textContent.startsWith("Sends Small fix to "), "the bar does not name what the form holds: " + send.textContent);
+  // The next press sends what the bar names now.
+  await press(row);
+  assert.strictEqual(answers().length, 1);
+  assert.strictEqual(JSON.parse(answers()[0].options.body).option, "Small fix");
+`)
+	runServedPage(t, html, answerCardJS+`
+  const row = card(`+strconv.Quote(s.item)+`), send = row.querySelector("[data-answer]");
+  pick(row, "Small fix").checked = true; pick(row, "Full rewrite").checked = false;
+  (windowListeners.pageshow || []).forEach(fn => fn({type: "pageshow", persisted: false}));
+  assert.strictEqual(send.textContent, "Send answer A", "the shown page does not draw the bar from the form");
+`)
+}
+
+// Review finding: at a phone width the clock takes the place of the bar, so
+// the second press of a double press on "Send answer" landed on "Send now"
+// or on "Undo". Both ignore a press in the first half second of the clock,
+// and work after it.
+func TestHoldIgnoresTheSecondPressOfADoublePress(t *testing.T) {
+	s := newServedInbox(t)
+	runServedPage(t, s.page(t), answerCardJS+`
+  const row = card(`+strconv.Quote(s.item)+`);
+  fire("click", row.querySelector("[data-answer]"));
+  const undo = row.querySelector("[data-undo-answer]"), sendNow = row.querySelector("[data-send-now]");
+  fire("click", sendNow);
+  await settle(); await settle();
+  assert.strictEqual(answers().length, 0, "the second press of a double press sent the answer at once");
+  fire("click", undo);
+  assert.ok(row.dataset.delivery === "holding" && row.querySelector(".answer-hold"), "the second press of a double press stopped the answer");
+  now += 499;
+  fire("click", sendNow);
+  await settle(); await settle();
+  assert.strictEqual(answers().length, 0, "Send now took a press before the half second ended");
+  now += 1;
+  fire("click", sendNow);
+  await settle(); await settle();
+  assert.strictEqual(answers().length, 1, "Send now does not send after the half second");
+  assert.strictEqual(row.dataset.delivery, "sent");
+`)
+}
+
 // Copy buttons show no command. When a browser cannot copy (a LAN address
 // has no clipboard), and only then, the command shows, selected in one field under its button, with one plain
 // sentence; a second failure reuses that field, and another button gets
@@ -625,6 +733,7 @@ func TestServedInboxSendsTheChosenAnswerFromTheBar(t *testing.T) {
   assert.ok(undo && row.querySelector("[data-send-now]") && document.activeElement === undo, "the hold has no Undo and Send now, or Undo has no focus");
   assert.ok(row.querySelector("[data-answer-bar]").hidden && small.disabled, "the bar or the options stay open during the hold");
   // Undo stops it: nothing is sent when the clock would have ended.
+  now += 500;
   fire("click", undo);
   runTimers(held);
   await settle();

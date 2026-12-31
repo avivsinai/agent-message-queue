@@ -49,7 +49,9 @@ function amqSignoffFlow(deps) {
       }
       var challenge = await challengeResponse.json().catch(function () { return null; });
       if (!challengeResponse.ok || !challenge) {
-        report("Not sent: " + ((challenge && challenge.reason) || "the board refused the passkey challenge") + ".", true, challengeResponse.status === 403);
+        // The fourth value is the server's outcome code of a refusal, when it
+        // names one.
+        report("Not sent: " + ((challenge && challenge.reason) || "the board refused the passkey challenge") + ".", true, challengeResponse.status === 403, challenge && challenge.outcome);
         return null;
       }
       if (signal && signal.aborted) { return null; }

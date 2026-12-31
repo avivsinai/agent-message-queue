@@ -47,8 +47,10 @@ label.option, .option-pick { position: relative; display: grid; grid-template-co
 .view-inbox .check-thread { margin-top: 10px; }
 
 /* The foot of an answer card shows one state at a time: the bar, the hold
-   clock, or a notice. Each spans the card and ends it. The bar stays at the
-   bottom of the window while its card is longer than the window. */
+   clock, or a notice. Each spans the card and ends it. The answer block holds
+   the options and the foot: the bar stays at the bottom of the window only
+   while the options are in view, so it never names an answer under a
+   question that is out of view. */
 .answer-foot:not([hidden]) { display: contents; }
 /* The stake of a one-way door stands above its options. */
 .door-stake { margin: 12px 0 10px; color: var(--body); }
@@ -60,7 +62,7 @@ label.option, .option-pick { position: relative; display: grid; grid-template-co
 .answer-bar .btn.primary { min-height: 40px; padding: 5px 18px; font-weight: 600; }
 .answer-bar .btn.primary:disabled { border-color: var(--line); background: var(--tint); color: var(--muted); opacity: 1; }
 .answer-bar > .btn:not(.primary) { min-height: 40px; padding: 5px 16px; }
-.answer-say { flex: 1 1 280px; margin: 0; color: var(--body); font-size: 13px; }
+.answer-say { flex: 1 1 280px; margin: 0; color: var(--body); font-size: 13px; overflow-wrap: anywhere; }
 .answer-say strong, .answer-receipt-line strong { color: var(--ink); font-weight: 600; }
 
 /* The hold: a clock that runs down in a straight line, then Undo and Send
