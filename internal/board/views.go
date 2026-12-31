@@ -66,7 +66,8 @@ var boardViews = viewRegistry{
 		fields:  decisionFields,
 	},
 	{
-		ID: "flow", Title: "Work", nav: cliOnly,
+		ID: "flow", Title: "Work", route: "work", nav: primaryNav,
+		page:   func(_ *pageData, m Model) any { return buildWorkPage(m) },
 		text:   func(b *strings.Builder, m Model) { writeFlow(b, m, m.GeneratedAt) },
 		fields: flowViewFields,
 	},
@@ -176,7 +177,7 @@ func ViewNames() []string {
 // defaultPages is the menu order when the config names no pages. Inbox is
 // first, so it is the landing page. The registry keeps the release order,
 // which the CLI prints as its view list.
-var defaultPages = []string{"inbox", "team", "orders", "cost", "status"}
+var defaultPages = []string{"inbox", "flow", "team", "orders", "cost", "status"}
 
 func viewsForConfig(cfg Config) viewRegistry {
 	pages := cfg.Pages
