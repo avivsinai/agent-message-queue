@@ -19,17 +19,17 @@ type TrustFacts struct {
 	Flags          map[string]string `json:"flags"`
 }
 
-func declarationTrustFacts(request ReconcileRequest) TrustFacts {
+func declarationTrustFacts(config ProjectConfig) *TrustFacts {
 	facts := TrustFacts{
 		Version: trustFactsVersion, Harness: map[string]string{},
 		Models: map[string]string{}, Flags: map[string]string{},
 	}
 	// These values contain only JSON-supported declaration fields.
 	digest := func(value any) string { sum, _ := digestCanonical(value); return sum }
-	seats := make([]string, 0, len(request.Config.Agents))
-	flags := request.Config.executionDeclaration()
+	seats := make([]string, 0, len(config.Agents))
+	flags := config.executionDeclaration()
 	flags.Agents = slices.Clone(flags.Agents)
-	for i, agent := range request.Config.Agents {
+	for i, agent := range config.Agents {
 		seats = append(seats, agent.Handle)
 		program := ""
 		args := []string{}
@@ -53,7 +53,7 @@ func declarationTrustFacts(request ReconcileRequest) TrustFacts {
 	// The empty key holds project flags and cannot collide with a valid handle.
 	facts.Flags[""] = digest(flags)
 	facts.Seats = digest(seats)
-	return facts
+	return &facts
 }
 
 func splitResumeModelArgs(provider string, args []string) (model, static []string, ok bool) {
@@ -86,7 +86,7 @@ func changedDeclarationAreas(request ReconcileRequest) []string {
 	if err != nil || approved == nil || approved.SemanticDigest != record.SemanticDigest {
 		return nil
 	}
-	current := declarationTrustFacts(request)
+	current := declarationTrustFacts(request.Config)
 	differences := make([]string, 0, 4)
 	if approved.Seats != current.Seats {
 		differences = append(differences, "seats")

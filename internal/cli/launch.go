@@ -305,10 +305,6 @@ func runLaunchEngine(args []string) error {
 	if result.AggregateCode == ExitSuccess {
 		return nil
 	}
-	return launchResultError(result)
-}
-
-func launchResultError(result launch.ReconcileResult) error {
 	reason := result.Reason
 	if reason == "" {
 		reason = "launch did not complete"

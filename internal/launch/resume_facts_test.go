@@ -24,7 +24,7 @@ func resumeFactsRequest(project string) ReconcileRequest {
 }
 
 func TestTrustFactsDoNotRetainDeclarationValues(t *testing.T) {
-	facts := declarationTrustFacts(resumeFactsRequest(t.TempDir()))
+	facts := declarationTrustFacts(resumeFactsRequest(t.TempDir()).Config)
 	data, err := json.Marshal(facts)
 	if err != nil {
 		t.Fatal(err)
@@ -63,8 +63,8 @@ func TestChangedDeclarationAreasNamesChangedAreas(t *testing.T) {
 				t.Fatal(err)
 			}
 			request.TrustStore = store
-			facts := declarationTrustFacts(request)
-			if err := store.ReplaceWithFacts(TrustRecord{SemanticDigest: "sha256:" + strings.Repeat("a", 64)}, &facts); err != nil {
+			facts := declarationTrustFacts(request.Config)
+			if err := store.ReplaceWithFacts(TrustRecord{SemanticDigest: "sha256:" + strings.Repeat("a", 64)}, facts); err != nil {
 				t.Fatal(err)
 			}
 			test.mutate(&request)
@@ -89,8 +89,8 @@ func TestChangedDeclarationAreasIgnoresExactMissingAndLegacyRecords(t *testing.T
 			t.Fatal(err)
 		}
 		request.TrustStore = store
-		facts := declarationTrustFacts(request)
-		if err := store.ReplaceWithFacts(TrustRecord{SemanticDigest: "sha256:" + strings.Repeat("a", 64)}, &facts); err != nil {
+		facts := declarationTrustFacts(request.Config)
+		if err := store.ReplaceWithFacts(TrustRecord{SemanticDigest: "sha256:" + strings.Repeat("a", 64)}, facts); err != nil {
 			t.Fatal(err)
 		}
 		if areas := changedDeclarationAreas(request); len(areas) != 0 {
@@ -122,8 +122,8 @@ func TestChangedDeclarationAreasIgnoresExactMissingAndLegacyRecords(t *testing.T
 			t.Fatal(err)
 		}
 		request.TrustStore = store
-		facts := declarationTrustFacts(request)
-		if err := store.ReplaceWithFacts(TrustRecord{SemanticDigest: "sha256:" + strings.Repeat("a", 64)}, &facts); err != nil {
+		facts := declarationTrustFacts(request.Config)
+		if err := store.ReplaceWithFacts(TrustRecord{SemanticDigest: "sha256:" + strings.Repeat("a", 64)}, facts); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.Replace(TrustRecord{SemanticDigest: "sha256:" + strings.Repeat("b", 64)}); err != nil {
@@ -134,7 +134,7 @@ func TestChangedDeclarationAreasIgnoresExactMissingAndLegacyRecords(t *testing.T
 			t.Fatalf("stale fact areas = %v", areas)
 		}
 	})
-	t.Run("legacy mismatch uses full digest path", func(t *testing.T) {
+	t.Run("record without facts", func(t *testing.T) {
 		request := resumeFactsRequest(t.TempDir())
 		store, err := OpenTrustStore(t.TempDir(), request.ProjectRoot)
 		if err != nil {
@@ -153,9 +153,9 @@ func TestChangedDeclarationAreasIgnoresExactMissingAndLegacyRecords(t *testing.T
 
 func TestSeatReplaceTrustFactsUpdateWithoutValues(t *testing.T) {
 	request := resumeFactsRequest(t.TempDir())
-	before := declarationTrustFacts(request)
+	before := declarationTrustFacts(request.Config)
 	request.Config.Agents[0].Command[2] = "replacement-model-secret"
-	facts := seatReplaceTrustFacts(SeatReplaceRequest{ProjectRoot: request.ProjectRoot, Config: request.Config})
+	facts := declarationTrustFacts(request.Config)
 	if facts == nil || facts.Models["claude"] == before.Models["claude"] {
 		t.Fatalf("seat replacement facts = %#v", facts)
 	}

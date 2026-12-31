@@ -489,7 +489,7 @@ func replaceSeatOrRollBack(req SeatReplaceRequest) SeatReplaceResult {
 	if declarationKept {
 		if r.trustApproval != nil && r.trustApproval.needsWrite && !r.trustApproval.writeAttempted {
 			r.trustApproval.writeAttempted = true
-			if err := req.TrustStore.ReplaceWithFacts(TrustRecord{SemanticDigest: r.trustApproval.digest}, seatReplaceTrustFacts(req)); err != nil {
+			if err := req.TrustStore.ReplaceWithFacts(TrustRecord{SemanticDigest: r.trustApproval.digest}, declarationTrustFacts(req.Config)); err != nil {
 				r.refuse("trust_state_unwritable", "the seat was replaced, but its trust record was not saved; run amq launch from the project directory and confirm trust: "+err.Error())
 			} else {
 				r.trustApproval.needsWrite = false
@@ -2877,18 +2877,13 @@ func resolveExecutableInPath(name, projectRoot string) (string, error) {
 	return resolveLaunchAMQExecutable(name, projectRoot)
 }
 
-func seatReplaceTrustFacts(req SeatReplaceRequest) *TrustFacts {
-	facts := declarationTrustFacts(ReconcileRequest{ProjectRoot: req.ProjectRoot, Config: req.Config})
-	return &facts
-}
-
 func writeSeatReplaceTrust(req SeatReplaceRequest, r *SeatReplaceResult) bool {
 	approval := r.trustApproval
 	if approval == nil || !approval.needsWrite {
 		return true
 	}
 	approval.writeAttempted = true
-	if err := req.TrustStore.ReplaceWithFacts(TrustRecord{SemanticDigest: approval.digest}, seatReplaceTrustFacts(req)); err != nil {
+	if err := req.TrustStore.ReplaceWithFacts(TrustRecord{SemanticDigest: approval.digest}, declarationTrustFacts(req.Config)); err != nil {
 		r.refuse("trust_state_unwritable", "the trust record could not be written; confirm trust before the next launch and retry: "+err.Error())
 		return false
 	}

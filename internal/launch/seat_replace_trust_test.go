@@ -23,9 +23,9 @@ func TestRestoreSeatReplaceTrustDropsUnlinkedPreviousFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	requestA.TrustStore = store
-	factsA := declarationTrustFacts(requestA)
+	factsA := declarationTrustFacts(requestA.Config)
 	recordA := TrustRecord{SemanticDigest: testDigest('a')}
-	if err := store.ReplaceWithFacts(recordA, &factsA); err != nil {
+	if err := store.ReplaceWithFacts(recordA, factsA); err != nil {
 		t.Fatal(err)
 	}
 	recordB := TrustRecord{SemanticDigest: testDigest('b')}

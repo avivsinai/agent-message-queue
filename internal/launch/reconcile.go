@@ -186,11 +186,13 @@ type AgentReconcileResult struct {
 
 const launchTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal"
 
-func namedSessionTrustRemedy(session string) string {
-	if session == "" {
+func namedSessionTrustRemedy(request ReconcileRequest, result ReconcileResult) string {
+	if request.Session == "" || !request.ResumeOnly || slices.ContainsFunc(result.Agents, func(agent AgentReconcileResult) bool {
+		return agent.Reason == ReasonNoSavedConversation
+	}) {
 		return launchTrustRemedy
 	}
-	return "from an owner terminal in the team's project folder, run: amq launch --session " + session + " --resume-only"
+	return "from an owner terminal in the team's project folder, run: amq launch --session " + request.Session + " --resume-only"
 }
 
 const seatReplaceTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch seat replace from an owner terminal outside an agent session and confirm it"
@@ -550,7 +552,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		markPlannedAgents(&result, planned, 6, reason)
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, err.Error()
 		if reason == "trust_confirmation_unavailable" {
-			result.Remedy = namedSessionTrustRemedy(request.Session)
+			result.Remedy = namedSessionTrustRemedy(request, result)
 		}
 		return result, nil
 	}
@@ -559,7 +561,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.AggregateCode = 6
 		result.Outcome = OutcomeActionRequired
 		result.Reason = "untrusted_config_digest"
-		result.Remedy = namedSessionTrustRemedy(request.Session)
+		result.Remedy = namedSessionTrustRemedy(request, result)
 		result.TrustAreas = changedDeclarationAreas(request)
 		if len(result.TrustAreas) != 0 {
 			result.Detail = "declaration differs from approved plan: " + strings.Join(result.TrustAreas, ", ")
@@ -2246,8 +2248,7 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool
 	}
 	var facts *TrustFacts
 	if request.TrustDeclaration {
-		current := declarationTrustFacts(request)
-		facts = &current
+		facts = declarationTrustFacts(request.Config)
 	}
 	return true, "trust_state_unreadable", request.TrustStore.ReplaceWithFacts(TrustRecord{SemanticDigest: trust.current}, facts)
 }

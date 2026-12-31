@@ -17,19 +17,20 @@ import (
 // Review finding: a coordinator sees changed areas, never declaration values or runtime writes.
 func TestAgentResumeRefusalNamesOnlySavedFactAreas(t *testing.T) {
 	tests := []struct {
-		name   string
-		mutate func(*launch.ProjectConfig)
-		want   string
+		name       string
+		mutate     func(*launch.ProjectConfig)
+		want       string
+		wantRemedy string
 	}{
 		{"seats", func(cfg *launch.ProjectConfig) {
 			cfg.Agents = append(cfg.Agents, launch.ProjectAgentConfig{Handle: "coder", Adapter: launch.ClaudeProvider, Command: []string{"claude"}, ResumePolicy: launch.ResumeEnabled})
-		}, "seats"},
+		}, "seats", "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal"},
 		{"models", func(cfg *launch.ProjectConfig) {
 			cfg.Agents[0].Command = []string{"claude", "--model", "new-model-secret"}
-		}, "models"},
+		}, "models", "from an owner terminal in the team's project folder, run: amq launch --session collab --resume-only"},
 		{"flags", func(cfg *launch.ProjectConfig) {
 			cfg.Agents[0].Env = map[string]string{"TOKEN": "new-environment-secret"}
-		}, "flags"},
+		}, "flags", "from an owner terminal in the team's project folder, run: amq launch --session collab --resume-only"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -60,6 +61,9 @@ func TestAgentResumeRefusalNamesOnlySavedFactAreas(t *testing.T) {
 			}
 			if len(result.TrustAreas) != 1 || result.TrustAreas[0] != test.want {
 				t.Fatalf("JSON areas = %v, want %s", result.TrustAreas, test.want)
+			}
+			if result.Remedy != test.wantRemedy {
+				t.Fatalf("remedy = %q, want %q", result.Remedy, test.wantRemedy)
 			}
 			want := "declaration differs from approved plan: " + test.want
 			if !strings.Contains(runErr.Error(), want) {

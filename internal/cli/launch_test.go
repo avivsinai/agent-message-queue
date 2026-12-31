@@ -313,6 +313,7 @@ func TestOutputLaunchResultSaysWhereANewLayoutOpens(t *testing.T) {
 	}
 }
 
+// Review finding: a plain first launch must keep the general trust remedy.
 func TestLaunchNonInteractiveUntrustedIsExit6AndNoRuntimeWrites(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
 	root := filepath.Join(project, defaultCoopRoot, "collab")
@@ -321,7 +322,7 @@ func TestLaunchNonInteractiveUntrustedIsExit6AndNoRuntimeWrites(t *testing.T) {
 		t.Fatalf("exit=%d err=%v output=%s", GetExitCode(err), err, stdout)
 	}
 	var result launch.ReconcileResult
-	if json.Unmarshal([]byte(stdout), &result) != nil || result.AggregateCode != ExitActionRequired || result.Reason != "untrusted_config_digest" || result.Remedy != "from an owner terminal in the team's project folder, run: amq launch --session collab --resume-only" {
+	if json.Unmarshal([]byte(stdout), &result) != nil || result.AggregateCode != ExitActionRequired || result.Reason != "untrusted_config_digest" || result.Remedy != "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal" {
 		t.Fatalf("result=%s", stdout)
 	}
 	if _, err := os.Stat(filepath.Join(root, "meta", "launch", "conversations", "claude.json")); !os.IsNotExist(err) {

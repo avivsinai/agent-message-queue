@@ -245,10 +245,6 @@ func (store *TrustStore) remove() error {
 	return store.removeFiles("trust.json", "facts.json")
 }
 
-func (store *TrustStore) removeFacts() error {
-	return store.removeFiles("facts.json")
-}
-
 func (store *TrustStore) removeFiles(names ...string) error {
 	if store == nil {
 		return fmt.Errorf("missing trust store")
@@ -282,13 +278,10 @@ func (store *TrustStore) removeFiles(names ...string) error {
 // rollback drops unlinked facts instead of linking them to a different record.
 func (store *TrustStore) ReplaceWithFacts(record TrustRecord, facts *TrustFacts) error {
 	if facts == nil || facts.SemanticDigest != "" && facts.SemanticDigest != record.SemanticDigest {
-		if err := store.removeFacts(); err != nil {
+		if err := store.removeFiles("facts.json"); err != nil {
 			return err
 		}
 		return store.Replace(record)
-	}
-	if facts.Version != trustFactsVersion {
-		return fmt.Errorf("unsupported trust facts version %d", facts.Version)
 	}
 	facts.SemanticDigest = record.SemanticDigest
 	if err := store.writeStateJSON("facts.json", facts); err != nil {
