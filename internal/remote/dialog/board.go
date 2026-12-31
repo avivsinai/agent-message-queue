@@ -175,6 +175,10 @@ func BoardServes(bound binding.Binding, req Request) bool {
 	return state == binding.Live && launch.ProcessRunsUnder(req.PID, bound.Holder)
 }
 
+// HookGone reports that the hook that waits on req is proven dead, so no answer
+// can reach it. A request without a pid is not proof.
+func HookGone(req Request) bool { return req.PID > 0 && !boardPIDAlive(req.PID) }
+
 // WriteBoardAnswer is the only ordinary board-answer seam. The request read,
 // phase checks, digest comparison, option validation, and exclusive create all
 // use the same pinned dialog directory. Permission Allow and every gate or
@@ -277,7 +281,7 @@ func WriteBoardAnswer(dir, actionDigest string, answer Answer, now time.Time) er
 	if bindingErr != nil || BoardActionDigest(RequestDigest(raw), current) != actionDigest || !BoardServes(bound, req) {
 		return fmt.Errorf("dialog binding differs or is unavailable: %w", ErrBoardDialogChanged)
 	}
-	if now.IsZero() || req.PID > 0 && !boardPIDAlive(req.PID) {
+	if now.IsZero() || HookGone(req) {
 		return fmt.Errorf("waiting seam is gone: %w", ErrBoardDialogGone)
 	}
 	if err := answers.WriteFileWholeExclusive(".", answer.ID+".json", encoded, 0o600); err != nil {

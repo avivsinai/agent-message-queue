@@ -175,7 +175,7 @@ func TestPermissionHookAppliesBoardDenyOfLaunchedSeat(t *testing.T) {
 				t.Fatal(err)
 			}
 			stdin, _ := json.Marshal(map[string]any{
-				"session_id": tc.session, "hook_event_name": "PermissionRequest", "tool_use_id": "call-1",
+				"session_id": tc.session, "hook_event_name": "PermissionRequest",
 				"tool_name": "Bash", "tool_input": map[string]any{"command": "rm -rf node_modules"},
 			})
 			var out bytes.Buffer
@@ -196,12 +196,12 @@ func TestPermissionHookAppliesBoardDenyOfLaunchedSeat(t *testing.T) {
 			}
 			// A gated request of the same seat has its approval card only.
 			gated := req
-			gated.ID, gated.PromptID, gated.ApprovalRequest, gated.ToolCallID = dialog.NewID(), "", "g-0123456789abcdef0123456789abcdef", "call-2"
+			gated.ID, gated.ApprovalRequest, gated.ToolCallID = dialog.NewID(), "g-0123456789abcdef0123456789abcdef", "call-2"
 			if err := dialog.Open(dir, gated); err != nil {
 				t.Fatal(err)
 			}
 			now := time.Now().UTC().Add(10 * time.Minute)
-			model := launchedSeatModel(base, req.PromptID, now)
+			model := launchedSeatModel(base, &board.RosterDialog{State: "open", What: "Bash", OpenedAt: req.OpenedAt.Format(time.RFC3339)}, now)
 			approvals := board.CanonicalToolApprovals([]actiongate.Request{{ID: gated.ApprovalRequest, ToolCallID: gated.ToolCallID, Actor: bound.Handle, Status: actiongate.Pending}})
 			approvals[0].Route = &board.ToolApprovalRoute{}
 			board.AttachToolApprovals(&model, board.ReadToolApprovals(func(time.Time) ([]board.ToolApproval, error) { return approvals, nil }, now))

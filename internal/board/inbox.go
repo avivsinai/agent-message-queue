@@ -53,10 +53,11 @@ type OwnerItem struct {
 	toolApprovalID string
 	ToolApproval   *InboxToolApproval  `json:"-"`
 	Permission     *PermissionQuestion `json:"permission,omitempty"`
-	// dialog is the private ordinary-dialog write route. dialogPromptID joins
-	// the older terminal-only prompt card to its replacement.
+	// dialog is the private ordinary-dialog write route. dialogPromptID and
+	// dialogTool join the older terminal-only prompt card to its replacement.
 	dialog         *InboxDialog
 	dialogPromptID string
+	dialogTool     string
 	ID             string               `json:"id"`   // the card or request it links to
 	Kind           string               `json:"kind"` // question, permission, review_request, todo, bead, task
 	Bead           string               `json:"bead,omitempty"`
@@ -897,6 +898,7 @@ func dialogOwnerItem(sessionRoot string, a RosterAgent, now time.Time, cfg Confi
 	it := OwnerItem{
 		ID:             "dialog/" + a.Session + "/" + a.Handle,
 		dialogPromptID: d.PromptID,
+		dialogTool:     d.What,
 		Kind:           "prompt",
 		Title:          title,
 		Summary:        summary,

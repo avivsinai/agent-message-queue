@@ -15,7 +15,8 @@ import (
 
 // dialogCards enumerates bindings whose physical root passes the board's
 // verified membership check. A mailbox binding also needs its seat on the
-// roster, and its gated requests stay out because each has an approval card.
+// roster. The caller attaches the tool approvals first: a gated request that
+// they hold is shown there and gets no dialog card.
 // OpenDialogs owns per-record corruption isolation; a failed binding leaves
 // healthy cards and a fixed incomplete-reading notice.
 func dialogCards(ctx context.Context, m *board.Model, now time.Time) error {
@@ -63,11 +64,13 @@ func dialogCards(ctx context.Context, m *board.Model, now time.Time) error {
 		}
 		if mailbox {
 			rows = slices.DeleteFunc(rows, func(row board.DialogItem) bool {
-				return row.Request.ApprovalRequest != "" || row.Request.ToolCallID != ""
+				// A signed-owner request has no terminal prompt to answer.
+				return dialog.HookGone(row.Request) || m.ToolApprovals.Holds(row.Request) || dialog.ExternalCommand(row.Request) != ""
 			})
 		}
 		for i := range rows {
 			rows[i].Binding = name
+			rows[i].Mailbox = mailbox
 			rows[i].Route = bound.proof
 			rows[i].SeatSession = bound.queueSession
 			rows[i].SeatHandle = seatHandle

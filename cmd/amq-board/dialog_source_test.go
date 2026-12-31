@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -261,13 +262,12 @@ func launchedSeat(t *testing.T) (base string, bound binding.Binding) {
 	return base, bound
 }
 
-// launchedSeatModel is a board whose roster has alice waiting on promptID.
-func launchedSeatModel(base, promptID string, now time.Time) board.Model {
+// launchedSeatModel is a board whose roster has alice with the prompt marker.
+func launchedSeatModel(base string, marker *board.RosterDialog, now time.Time) board.Model {
 	model := board.Build(board.Input{Config: board.DefaultConfig(), Now: now, Results: []board.NamedResult{{Name: "amq", Result: board.Result{
 		Status: board.StatusOK, ObservedAt: now,
-		AMQ: &board.AMQContext{BaseRoot: base, Sessions: []board.SessionInfo{{Name: "sess", Path: filepath.Join(base, "sess")}}},
-		Roster: []board.RosterEntry{{Session: "sess", Handle: "alice", ValidHandle: true, Counted: true,
-			Dialog: &board.RosterDialog{State: "open", OpenedAt: now.Add(-10 * time.Minute).Format(time.RFC3339), PromptID: promptID}}},
+		AMQ:    &board.AMQContext{BaseRoot: base, Sessions: []board.SessionInfo{{Name: "sess", Path: filepath.Join(base, "sess")}}},
+		Roster: []board.RosterEntry{{Session: "sess", Handle: "alice", ValidHandle: true, Counted: true, Dialog: marker}},
 	}}}})
 	model.BaseRoot = base
 	return model
@@ -282,22 +282,33 @@ func agentDialogs(model board.Model) (cards []board.OwnerItem) {
 	return cards
 }
 
-// A launched seat's prompt without the process proof has a terminal-only card
-// and no answer route.
-func TestDialogCardsLaunchedSeatWithoutProofIsTerminalOnly(t *testing.T) {
+// A launched seat's prompt that the board cannot answer has no answer route. It
+// has a terminal-only card when the seat has no prompt card, and no card when
+// its hook is dead or it has no terminal prompt.
+func TestDialogCardsLaunchedSeatPromptWithoutAnswerRoute(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		change func(*binding.Binding, *dialog.Request)
+		name    string
+		change  func(*binding.Binding, *dialog.Request)
+		hidden  bool
+		refusal error
 	}{
-		{"holder gone", func(b *binding.Binding, _ *dialog.Request) { b.Holder.ProcessStart = "1" }},
-		{"holder unknown", func(b *binding.Binding, _ *dialog.Request) { b.Holder = launch.HolderIdentity{} }},
+		{"holder gone", func(b *binding.Binding, _ *dialog.Request) { b.Holder.ProcessStart = "1" }, false, dialog.ErrBoardDialogChanged},
+		{"holder unknown", func(b *binding.Binding, _ *dialog.Request) { b.Holder = launch.HolderIdentity{} }, false, dialog.ErrBoardDialogChanged},
 		{"request outside the holder", func(b *binding.Binding, req *dialog.Request) {
 			req.PID = b.Holder.PID
 			b.Holder, _ = launch.HolderOf(os.Getpid())
-		}},
+		}, false, dialog.ErrBoardDialogChanged},
 		{"codex seat", func(b *binding.Binding, req *dialog.Request) {
 			b.Harness, req.Harness, req.Tool = "codex", "codex", "exec"
-		}},
+		}, false, dialog.ErrBoardDialogChanged},
+		{"gated request without its approval", func(_ *binding.Binding, req *dialog.Request) {
+			req.ApprovalRequest, req.ToolCallID = "g-0123456789abcdef0123456789abcdef", "call-1"
+		}, false, dialog.ErrBoardApprovalRequired},
+		{"signed-owner request without its approval", func(_ *binding.Binding, req *dialog.Request) {
+			req.ApprovalRequest, req.ToolCallID, req.PID = "g-0123456789abcdef0123456789abcdef", "call-1", 0
+			req.Text = dialog.ExternalCommandText(*req, "run ls")
+		}, true, dialog.ErrBoardApprovalRequired},
+		{"hook gone", func(_ *binding.Binding, req *dialog.Request) { req.PID = math.MaxInt32 }, true, dialog.ErrBoardDialogChanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base, bound := launchedSeat(t)
@@ -316,16 +327,27 @@ func TestDialogCardsLaunchedSeatWithoutProofIsTerminalOnly(t *testing.T) {
 			if err := dialog.Open(dir, req); err != nil {
 				t.Fatal(err)
 			}
-			model := launchedSeatModel(base, "", now)
+			model := launchedSeatModel(base, &board.RosterDialog{State: "open", What: "Bash", OpenedAt: now.Add(-10 * time.Minute).Format(time.RFC3339)}, now)
+			if err := dialogCards(t.Context(), &model, now); err != nil {
+				t.Fatal(err)
+			}
+			if len(model.Inbox.Items) != 1 || model.Inbox.Items[0].ID != "dialog/sess/alice" {
+				t.Fatalf("items = %+v; want the seat's prompt card only", model.Inbox.Items)
+			}
+			model = launchedSeatModel(base, nil, now)
 			if err := dialogCards(t.Context(), &model, now); err != nil {
 				t.Fatal(err)
 			}
 			cards := agentDialogs(model)
-			if len(cards) != 1 || cards[0].From != "alice" || cards[0].NoAnswer != board.DialogTerminalReason || len(cards[0].Options) != 0 {
+			if tc.hidden {
+				if len(cards) != 0 {
+					t.Fatalf("cards = %+v; want none", cards)
+				}
+			} else if len(cards) != 1 || cards[0].From != "alice" || cards[0].NoAnswer != board.DialogTerminalReason || len(cards[0].Options) != 0 {
 				t.Fatalf("cards = %+v; want one terminal-only card from alice", cards)
 			}
-			if _, ok := board.SelectDialog(model, cards[0].ID); ok {
-				t.Fatal("a prompt without the process proof has a board write route")
+			if _, ok := board.SelectDialog(model, "agent-dialog/"+req.ID); ok {
+				t.Fatal("a prompt that the board cannot answer has a board write route")
 			}
 			items, err := board.OpenDialogs(dir, now)
 			if err != nil || len(items) != 1 {
@@ -335,8 +357,8 @@ func TestDialogCardsLaunchedSeatWithoutProofIsTerminalOnly(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := dialog.WriteBoardAnswer(dir, dialog.BoardActionDigest(items[0].Digest, proof), dialog.Answer{ID: req.ID, Option: 2}, now); !errors.Is(err, dialog.ErrBoardDialogChanged) {
-				t.Fatalf("WriteBoardAnswer = %v; want changed", err)
+			if err := dialog.WriteBoardAnswer(dir, dialog.BoardActionDigest(items[0].Digest, proof), dialog.Answer{ID: req.ID, Option: 2}, now); !errors.Is(err, tc.refusal) {
+				t.Fatalf("WriteBoardAnswer = %v; want %v", err, tc.refusal)
 			}
 		})
 	}
