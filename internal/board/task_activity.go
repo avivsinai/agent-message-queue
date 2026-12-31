@@ -888,7 +888,7 @@ func (c taskActivityCosts) of(row taskActivityRow) ModelCost {
 		}
 		combined := combineModelCostIntervals(parts)
 		if c.partial {
-			combined = modelTaskCostWithPartialHistory(combined)
+			combined = modelTaskCostWithPartialHistory(combined, modelCostReasonHistoryPartial)
 		}
 		cost = modelCostFromResult(combined)
 	}

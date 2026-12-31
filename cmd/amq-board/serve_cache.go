@@ -45,7 +45,6 @@ type serveSnapshot struct {
 
 	history              func() (edge.HistoryViewPersistence, error)
 	historyStore         edge.HistoryViewPersistence
-	modelCostMerger      *boardusage.HistoryMerger
 	historyChecked       bool
 	historyStamp         historyViewStamp
 	historyJournalStamp  historyViewStamp
@@ -313,11 +312,11 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	var modelCostErr error
 	if c.history != nil && cfg.Usage.Enabled {
 		store, _, err := c.currentHistoryView()
-		if err == nil {
-			state, c.modelCostMerger, err = attachModelCostHistory(state, store, cfg.Usage.Config.Prices, c.modelCostMerger, at)
-		}
-		modelCostErr = err
-		if err != nil {
+		// No usage store exists before the first collection.
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			state = attachModelCostHistory(state, store, cfg.Usage.Config.Prices, at)
+		} else {
+			modelCostErr = err
 			state = state.WithModelCostHistory(nil, true)
 		}
 	}

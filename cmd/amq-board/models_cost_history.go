@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -17,16 +18,15 @@ import (
 const modelCostHistorySchema = 2
 
 type modelCostHistory struct {
-	rows     map[boardusage.SessionRef][]edge.HistoryLine
-	partial  bool
-	revision uint64
-	merger   *boardusage.HistoryMerger
+	rows    map[boardusage.SessionRef][]edge.HistoryLine
+	partial bool
 }
 
 // modelCostHistoryPersistence keeps one usage answer for each project.
 type modelCostHistoryPersistence interface {
 	LoadModelCostHistory(project string) ([]byte, bool)
 	SaveModelCostHistory(project string, data []byte) error
+	AskModelCostHistory(project string) error
 }
 
 // modelCostRequest asks a history pass for the usage answer of one project.
@@ -149,26 +149,22 @@ func (d modelCostHistoryDocument) answer(refs []boardusage.SessionRef, prices bo
 }
 
 func modelCostHistoryFromMerge(merge boardusage.HistoryMerge) modelCostHistory {
-	return modelCostHistory{rows: merge.Responses, revision: merge.Stats.Revision,
+	return modelCostHistory{rows: merge.Responses,
 		partial: merge.Stats.Pending || merge.Stats.More || merge.Stats.Full || merge.Stats.UnindexedFiles > 0}
 }
 
 // readModelCostHistory reads only the durable local index, compact response
 // records, and journal. It never collects transcripts or writes history state.
-func readModelCostHistory(store edge.HistoryPersistence, prices boardusage.Prices, merger *boardusage.HistoryMerger, filter boardusage.HistoryResponseFilter) (modelCostHistory, error) {
-	result := modelCostHistory{partial: true, merger: merger}
+func readModelCostHistory(store edge.HistoryPersistence, prices boardusage.Prices, filter boardusage.HistoryResponseFilter) (modelCostHistory, error) {
+	result := modelCostHistory{partial: true}
 	if store == nil {
 		return result, errors.New("history store unavailable")
 	}
-	if result.merger == nil {
-		result.merger = boardusage.NewHistoryMerger(store)
-	}
-	merge, err := result.merger.MergeResponsesReadOnly(prices, filter)
+	merge, err := boardusage.NewHistoryMerger(store).MergeResponsesReadOnly(prices, filter)
 	if err != nil {
 		return result, err
 	}
-	read := modelCostHistoryFromMerge(merge)
-	result.rows, result.revision, result.partial = read.rows, read.revision, read.partial
+	result = modelCostHistoryFromMerge(merge)
 	journal, err := store.LoadJournal()
 	if err != nil {
 		result.partial = true
@@ -185,15 +181,18 @@ func modelCostHistoryPassIncomplete(pass *edge.HistoryPass) bool {
 }
 
 // attachModelCostHistory takes the stored answer of this board's project, of
-// any age. Only a project without an answer reads the whole history.
-func attachModelCostHistory(state board.Snapshot, store edge.HistoryPersistence, prices boardusage.Prices, merger *boardusage.HistoryMerger, now time.Time) (board.Snapshot, *boardusage.HistoryMerger, error) {
-	if document, ok := loadModelCostHistoryDocument(store, modelCostProject(state.BaseRootID, state.ProjectID)); ok {
-		return state.WithModelCostReading(document.answer(board.ModelCostConversations(state), prices, now)), merger, nil
+// any age. Without one the usage is not read yet: a report never merges the
+// history itself, because that can take longer than its time limit. It asks the
+// writer to keep the next answer of this project.
+func attachModelCostHistory(state board.Snapshot, store edge.HistoryPersistence, prices boardusage.Prices, now time.Time) board.Snapshot {
+	project := modelCostProject(state.BaseRootID, state.ProjectID)
+	if document, ok := loadModelCostHistoryDocument(store, project); ok {
+		return state.WithModelCostReading(document.answer(board.ModelCostConversations(state), prices, now))
 	}
-	filter, err := board.ModelCostHistoryFilter(state)
-	if err != nil {
-		return state.WithModelCostHistory(nil, true), merger, err
+	if persistence, ok := store.(modelCostHistoryPersistence); ok {
+		if err := persistence.AskModelCostHistory(project); err != nil {
+			log.Printf("amq-board: task cost history: %v", err)
+		}
 	}
-	history, err := readModelCostHistory(store, prices, merger, filter)
-	return state.WithModelCostHistory(history.rows, history.partial), history.merger, err
+	return state.WithModelCostReading(nil, board.ModelCostReading{Now: now})
 }

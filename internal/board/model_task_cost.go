@@ -17,6 +17,7 @@ import (
 const (
 	modelCostReasonPartialCoverage       = "partial_coverage"
 	modelCostReasonHistoryPartial        = "usage_history_incomplete"
+	modelCostReasonNotRead               = "not_read_yet"
 	modelCostReasonStartUnknown          = "start_unknown"
 	modelCostReasonEndUnknown            = "end_unknown"
 	modelCostReasonTakeoverUnmeasured    = "takeover_unmeasured"
@@ -35,10 +36,11 @@ func (s Snapshot) WithModelCostHistory(rows map[usage.SessionRef][]edge.HistoryL
 
 // ModelCostReading describes a stored usage answer: when the transcripts were
 // read for it, and which times of which conversations it holds. Its rows can
-// miss a conversation that became a part of a settled task after that.
+// miss a conversation that became a part of a settled task after that. A
+// project without a stored answer has a reading with only Now.
 type ModelCostReading struct {
-	// ReadAt is the start of the transcript reading. Now is the clock of the
-	// report, which gives the age.
+	// ReadAt is the start of the transcript reading, zero before the first.
+	// Now is the clock of the report, which gives the age.
 	ReadAt, Now time.Time
 	// Incomplete reports a reading that ended before all transcripts.
 	Incomplete bool
@@ -50,6 +52,9 @@ type ModelCostReading struct {
 // WithModelCostReading attaches the rows of a stored answer. A task cost is
 // then partial only when the task needs usage that the answer does not hold.
 func (s Snapshot) WithModelCostReading(rows map[usage.SessionRef][]edge.HistoryLine, reading ModelCostReading) Snapshot {
+	if rows == nil {
+		rows = map[usage.SessionRef][]edge.HistoryLine{}
+	}
 	s = s.WithModelCostHistory(rows, reading.Incomplete)
 	s.modelCostReading = &reading
 	return s
@@ -75,6 +80,9 @@ func (r *ModelCostReading) covers(ref usage.SessionRef, window usage.HistoryWind
 
 // note states the age of the reading and what it does not hold.
 func (r *ModelCostReading) note(unread int) string {
+	if r.ReadAt.IsZero() {
+		return "The usage of this project is not read yet. The next usage pass of amq-board sync --watch fills it."
+	}
 	text := "The usage history is " + age(max(r.Now.Sub(r.ReadAt), 0)) + " old"
 	switch {
 	case unread == 1:
@@ -870,8 +878,11 @@ func (h *ModelHistory) attachModelTaskCostsWithIndex(s Snapshot, mapping usage.M
 		if leadKnown && !selfLed {
 			read = readInTime(leadSeat, leadIntervals) && read
 		}
-		if s.modelCostHistoryPartial || !read {
-			composed = modelTaskCostWithPartialHistory(composed)
+		switch {
+		case !read:
+			composed = modelTaskCostWithPartialHistory(composed, modelCostReasonNotRead)
+		case s.modelCostHistoryPartial:
+			composed = modelTaskCostWithPartialHistory(composed, modelCostReasonHistoryPartial)
 		}
 		task.Cost = modelCostFromResult(composed)
 		if (!workerIntervals.Valid || leadInvalid) && task.Cost.Status != taskcost.StatusUnavailable {
@@ -1020,16 +1031,16 @@ func modelCostForSeatSpan(seat usage.RosterKey, span taskcost.Span, mapping map[
 	return result
 }
 
-func modelTaskCostWithPartialHistory(result taskcost.TaskCostResult) taskcost.TaskCostResult {
+func modelTaskCostWithPartialHistory(result taskcost.TaskCostResult, reason string) taskcost.TaskCostResult {
 	if result.TokenStatus == taskcost.TokenStatusOK {
 		result.TokenStatus = taskcost.TokenStatusPartial
 	}
 	if result.Status == taskcost.StatusUnavailable {
-		result.Reason = modelCostReasonHistoryPartial
+		result.Reason = reason
 		return result
 	}
 	result.Status = taskcost.StatusPartial
-	result.Reason = modelCostReasonHistoryPartial
+	result.Reason = reason
 	return result
 }
 
@@ -1049,6 +1060,10 @@ func mergeModelCostReason(a, b string) string {
 	}
 	if b == "" || a == b {
 		return a
+	}
+	if a == modelCostReasonNotRead || b == modelCostReasonNotRead {
+		// The next usage pass changes the sum, so this reason comes first.
+		return modelCostReasonNotRead
 	}
 	return modelCostReasonPartialCoverage
 }
@@ -1098,6 +1113,8 @@ func modelCostTextReason(reason string) string {
 		return "no priced usage"
 	case modelCostReasonHistoryPartial:
 		return "usage history incomplete"
+	case modelCostReasonNotRead:
+		return "not read yet"
 	case modelCostReasonPartialCoverage:
 		return "partial cost coverage"
 	case modelCostReasonStartUnknown:

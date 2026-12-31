@@ -2,7 +2,6 @@ package main
 
 import (
 	"testing"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
@@ -24,9 +23,4 @@ func storeModelCostAnswer(t *testing.T, store edge.HistoryPersistence, state boa
 	if err := publisher.publishModelCost(store, prices, journal.History); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func attachModelCostAnswer(state board.Snapshot, store edge.HistoryPersistence, prices boardusage.Prices, now time.Time) (board.Snapshot, error) {
-	attached, _, err := attachModelCostHistory(state, store, prices, nil, now)
-	return attached, err
 }

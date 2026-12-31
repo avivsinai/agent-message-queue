@@ -92,25 +92,22 @@ func modelCostTree(t *testing.T, root string) map[string]string {
 	return out
 }
 
-func readModelCostHistoryForTest(store edge.HistoryPersistence, merger *boardusage.HistoryMerger) (modelCostHistory, error) {
+func readModelCostHistoryForTest(store edge.HistoryPersistence) (modelCostHistory, error) {
 	ref := boardusage.SessionRef{Harness: boardusage.Claude, ID: modelCostNativeFixture}
 	filter := boardusage.HistoryResponseFilter{Windows: map[boardusage.SessionRef][]boardusage.HistoryWindow{ref: {{}}}}
-	return readModelCostHistory(store, boardusage.Prices{}, merger, filter)
+	return readModelCostHistory(store, boardusage.Prices{}, filter)
 }
 
 func TestReadModelCostHistoryUsesExactRowsWithoutWriting(t *testing.T) {
 	store, dir, at := modelCostHistoryFixture(t)
 	before := modelCostTree(t, dir)
-	history, err := readModelCostHistoryForTest(store, nil)
-	if err != nil || history.partial || history.merger == nil {
+	history, err := readModelCostHistoryForTest(store)
+	if err != nil || history.partial {
 		t.Fatalf("history = %#v, %v", history, err)
 	}
 	rows := history.rows[boardusage.SessionRef{Harness: boardusage.Claude, ID: modelCostNativeFixture}]
 	if len(rows) != 1 || !rows[0].At.Equal(at) || rows[0].Counts.Cost == nil || *rows[0].Counts.Cost != 1.25 || rows[0].Counts.CostKind != "provider-billed" {
 		t.Fatalf("exact rows = %+v", rows)
-	}
-	if _, err := readModelCostHistoryForTest(store, history.merger); err != nil {
-		t.Fatal(err)
 	}
 	if after := modelCostTree(t, dir); !reflect.DeepEqual(before, after) {
 		t.Fatal("read-only history adapter changed stored files")
@@ -128,7 +125,7 @@ func TestReadModelCostHistoryMarksIncompleteEvidence(t *testing.T) {
 		if err := store.SaveIndex(index); err != nil {
 			t.Fatal(err)
 		}
-		history, err := readModelCostHistoryForTest(store, nil)
+		history, err := readModelCostHistoryForTest(store)
 		if err != nil || !history.partial || len(history.rows) != 0 {
 			t.Fatalf("pending history = %#v, %v", history, err)
 		}
@@ -138,7 +135,7 @@ func TestReadModelCostHistoryMarksIncompleteEvidence(t *testing.T) {
 		if err := store.SaveJournal(edge.Journal{History: &edge.HistoryPass{State: "partial", StartedAt: at.Add(-time.Second), FinishedAt: at, ErrorCodes: []string{}}}); err != nil {
 			t.Fatal(err)
 		}
-		history, err := readModelCostHistoryForTest(store, nil)
+		history, err := readModelCostHistoryForTest(store)
 		if err != nil || !history.partial || len(history.rows) != 1 {
 			t.Fatalf("partial-pass history = %#v, %v", history, err)
 		}
@@ -153,13 +150,13 @@ func TestReadModelCostHistoryMarksIncompleteEvidence(t *testing.T) {
 		if err := store.SaveIndex(index); err != nil {
 			t.Fatal(err)
 		}
-		history, err := readModelCostHistoryForTest(store, nil)
+		history, err := readModelCostHistoryForTest(store)
 		if err != nil || !history.partial {
 			t.Fatalf("capacity-limited history = %#v, %v", history, err)
 		}
 	})
 	t.Run("missing store", func(t *testing.T) {
-		history, err := readModelCostHistoryForTest(nil, nil)
+		history, err := readModelCostHistoryForTest(nil)
 		if err == nil || !history.partial || history.rows != nil {
 			t.Fatalf("missing history = %#v, %v", history, err)
 		}
@@ -315,7 +312,7 @@ func TestModelCostHistoryPricesRealCLIProtocol(t *testing.T) {
 	historyStore := modelCostHistoryForNativeRows(t, map[string][]usagecache.HistoryRow{
 		workerNative: {row(workerNative, workerAt, 2)},
 		leadNative:   {row(leadNative, leadAt, 1), row(leadNative, finalReviewAt, 100)},
-	}, reviewedAt)
+	}, reviewedAt.Add(time.Minute))
 
 	state.HistoryBaseline = openedAt.Add(-time.Second)
 	state.Input.Results = []board.NamedResult{{Result: board.Result{
@@ -329,10 +326,8 @@ func TestModelCostHistoryPricesRealCLIProtocol(t *testing.T) {
 		{Handle: "worker", Harness: boardusage.Claude, ConversationID: workerNative, At: workerAt, Model: "fixture-model"},
 		{Handle: "lead", Harness: boardusage.Claude, ConversationID: leadNative, At: leadAt, Model: "fixture-model"},
 	}
-	state, _, err = attachModelCostHistory(state, historyStore, boardusage.Prices{}, nil, time.Now())
-	if err != nil {
-		t.Fatalf("native history: %v", err)
-	}
+	storeModelCostAnswer(t, historyStore, state, boardusage.Prices{})
+	state = attachModelCostHistory(state, historyStore, boardusage.Prices{}, time.Now())
 	report, err := state.ModelHistory(openedAt.Add(-time.Second), reviewedAt.Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
@@ -425,12 +420,40 @@ func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
 		Messages: messages, ModelObservations: state.ModelObservations, Evidence: evidence}, initial, func() time.Time { return at.Add(-8 * 24 * time.Hour) }); err != nil {
 		t.Fatal(err)
 	}
+	published, err := facts.ReadContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := historyStore.SaveJournal(edge.Journal{History: &edge.HistoryPass{State: "complete", StartedAt: at.Add(30 * time.Minute), FinishedAt: at.Add(31 * time.Minute), ErrorCodes: []string{}}}); err != nil {
+		t.Fatal(err)
+	}
 	now := at.Add(time.Hour)
-	cache := &serveSnapshot{store: &facts, now: func() time.Time { return now }, generation: state.Generation, retro: retroSchedulerForFixture(facts),
-		history: func() (edge.HistoryViewPersistence, error) { return historyStore, nil }}
+	newCache := func() *serveSnapshot {
+		return &serveSnapshot{store: &facts, now: func() time.Time { return now }, generation: state.Generation, retro: retroSchedulerForFixture(facts),
+			history: func() (edge.HistoryViewPersistence, error) { return historyStore, nil }}
+	}
 	cfg := board.DefaultFileConfig()
 	cfg.Usage.Enabled = true
-	model := cache.load(context.Background(), cfg, t.Logf, func() { t.Fatal("unexpected stop") })
+	unread := newCache().load(context.Background(), cfg, t.Logf, func() { t.Fatal("unexpected stop") })
+	unreadJSON, err := json.Marshal(unread.Models)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unreadText, unreadPage strings.Builder
+	if err := errors.Join(board.WriteModelsText(&unreadText, unread), board.WriteHTML(&unreadPage, unread, "fixture")); err != nil {
+		t.Fatal(err)
+	}
+	for _, face := range []struct{ name, got, cell string }{
+		{"JSON", string(unreadJSON), `"cost_per_accepted":{"status":"unavailable","usd":null,"reason":"not_read_yet"`},
+		{"text", unreadText.String(), "Cost per accepted task: not read yet"},
+		{"HTML", unreadPage.String(), ">not read yet<"},
+	} {
+		if !strings.Contains(face.got, face.cell) || !strings.Contains(face.got, modelCostNextPass) {
+			t.Errorf("%s before the first usage pass lacks %q or the next-pass line", face.name, face.cell)
+		}
+	}
+	storeModelCostAnswer(t, historyStore, published, boardusage.Prices{})
+	model := newCache().load(context.Background(), cfg, t.Logf, func() { t.Fatal("unexpected stop") })
 	if model.Models == nil || len(model.Models.Models) != 1 {
 		t.Fatalf("server model quality = %#v", model.Models)
 	}
@@ -453,28 +476,17 @@ func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
 		t.Fatal("server exposed a native conversation ID")
 	}
 
-	for _, failure := range []struct {
-		name     string
-		indexErr error
-		statErr  error
-	}{
-		{name: "index read", indexErr: errors.New("cost index unavailable")},
-		{name: "history view stat", statErr: errors.New("history stat unavailable")},
-	} {
-		t.Run(failure.name, func(t *testing.T) {
-			failedCache := &serveSnapshot{store: &facts, now: func() time.Time { return now }, generation: state.Generation, retro: retroSchedulerForFixture(facts),
-				history: func() (edge.HistoryViewPersistence, error) {
-					return &historyCostErrorStore{HistoryViewPersistence: historyStore, indexErr: failure.indexErr, statErr: failure.statErr}, nil
-				}}
-			degraded := failedCache.load(context.Background(), cfg, t.Logf, func() { t.Error("unexpected stop") })
-			if degraded.Models == nil || len(degraded.Models.Models) != 1 {
-				t.Fatalf("degraded server model quality = %#v", degraded.Models)
-			}
-			cost = degraded.Models.Models[0].CostPerAccepted
-			if cost.Status != "unavailable" || cost.Reason != "usage_history_incomplete" {
-				t.Fatalf("failed cost read lost its coverage reason: %#v", cost)
-			}
-		})
+	failedCache := &serveSnapshot{store: &facts, now: func() time.Time { return now }, generation: state.Generation, retro: retroSchedulerForFixture(facts),
+		history: func() (edge.HistoryViewPersistence, error) {
+			return &historyCostErrorStore{HistoryViewPersistence: historyStore, statErr: errors.New("history stat unavailable")}, nil
+		}}
+	degraded := failedCache.load(context.Background(), cfg, t.Logf, func() { t.Error("unexpected stop") })
+	if degraded.Models == nil || len(degraded.Models.Models) != 1 {
+		t.Fatalf("degraded server model quality = %#v", degraded.Models)
+	}
+	cost = degraded.Models.Models[0].CostPerAccepted
+	if cost.Status != "unavailable" || cost.Reason != "usage_history_incomplete" {
+		t.Fatalf("failed cost read lost its coverage reason: %#v", cost)
 	}
 }
 
@@ -593,10 +605,7 @@ func TestModelCostHistoryAnswersAfterTheIndexAndTheBoardMovedOn(t *testing.T) {
 	}
 	store.loads = 0
 	// The new price table also applies: the answer holds tokens, not list prices.
-	state, err := attachModelCostAnswer(settledCostState(t, at, "one", "two"), store, settledCostPrices(3), at.Add(64*time.Minute))
-	if err != nil {
-		t.Fatal(err)
-	}
+	state := attachModelCostHistory(settledCostState(t, at, "one", "two"), store, settledCostPrices(3), at.Add(64*time.Minute))
 	if store.loads != 0 {
 		t.Fatalf("the report opened %d transcript records of the history", store.loads)
 	}
@@ -604,7 +613,7 @@ func TestModelCostHistoryAnswersAfterTheIndexAndTheBoardMovedOn(t *testing.T) {
 	if one := costs["t-one"]; one.USD == nil || *one.USD != 3 || one.Status != "ok" {
 		t.Fatalf("cost of the task in the answer = %+v", one)
 	}
-	if two := costs["t-two"]; two.USD != nil || two.Status != "unavailable" || two.Reason != "usage_history_incomplete" {
+	if two := costs["t-two"]; two.USD != nil || two.Status != "unavailable" || two.Reason != "not_read_yet" {
 		t.Fatalf("cost of the task after the answer = %+v", two)
 	}
 	if want := "The usage history is 4 min old; usage of 2 conversations is not read yet."; !strings.Contains(text, want) {
@@ -619,26 +628,35 @@ func TestModelCostHistoryAnswersAfterTheIndexAndTheBoardMovedOn(t *testing.T) {
 	}
 }
 
-// A project without a usable answer still gets its costs from the full merge.
-func TestModelCostHistoryReadsTheHistoryWithoutAUsableAnswer(t *testing.T) {
+const modelCostNextPass = "The usage of this project is not read yet. The next usage pass of amq-board sync --watch fills it."
+
+// Field defect: a project without a stored answer merged the whole history in
+// the report, so each report of it ended with "board read timed out".
+func TestModelsReportWithoutAStoredAnswerSaysNotReadYet(t *testing.T) {
 	at := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
 	state := settledCostState(t, at, "one")
 	project := modelCostProject(state.BaseRootID, state.ProjectID)
 	for _, test := range []struct{ name, stored string }{{name: "missing"}, {"damaged", `{"schema":2,"read_at":"no"}`}, {"other schema", `{"schema":1,"rows":[]}`}} {
 		t.Run(test.name, func(t *testing.T) {
-			store, _ := settledCostStore(t, at, "one")
+			store, dir := settledCostStore(t, at, "one")
 			if test.stored != "" {
 				if err := store.SaveModelCostHistory(project, []byte(test.stored)); err != nil {
 					t.Fatal(err)
 				}
 			}
-			attached, _, err := attachModelCostHistory(state, store, settledCostPrices(1), nil, at.Add(2*time.Hour))
-			if err != nil || store.loads == 0 {
-				t.Fatalf("full merge: %d records, %v", store.loads, err)
+			attached := attachModelCostHistory(state, store, settledCostPrices(1), at.Add(2*time.Hour))
+			if store.loads != 0 {
+				t.Fatalf("the report opened %d transcript records of the history", store.loads)
 			}
 			costs, text := settledCostReport(t, attached, at)
-			if one := costs["t-one"]; one.USD == nil || *one.USD != 1 || strings.Contains(text, "The usage history is") {
-				t.Fatalf("cost = %+v\n%s", one, text)
+			if one := costs["t-one"]; one.USD != nil || one.Status != "unavailable" || one.Reason != "not_read_yet" {
+				t.Fatalf("cost = %+v", one)
+			}
+			if !strings.Contains(text, modelCostNextPass) {
+				t.Fatalf("report text:\n%s", text)
+			}
+			if asked, err := filepath.Glob(filepath.Join(dir, "history-v1", "model-cost-*.asked")); err != nil || len(asked) != 1 {
+				t.Fatalf("requests for the next answer = %v, %v", asked, err)
 			}
 		})
 	}

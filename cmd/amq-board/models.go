@@ -47,10 +47,10 @@ func runModels(args []string) int {
 	}
 	if cfg.Usage.Enabled {
 		store, historyErr := readHistoryViewStore()
-		if historyErr == nil {
-			state, _, historyErr = attachModelCostHistory(state, store, cfg.Usage.Config.Prices, nil, time.Now())
-		}
-		if historyErr != nil {
+		// No usage store exists before the first collection.
+		if historyErr == nil || errors.Is(historyErr, os.ErrNotExist) {
+			state = attachModelCostHistory(state, store, cfg.Usage.Config.Prices, time.Now())
+		} else {
 			state = state.WithModelCostHistory(nil, true)
 			fmt.Fprintln(os.Stderr, "amq-board models: exact usage history is unavailable; task cost coverage is incomplete")
 		}

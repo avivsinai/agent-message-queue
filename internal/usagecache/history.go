@@ -3,6 +3,7 @@ package usagecache
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,7 +33,9 @@ const (
 	historyStateFile = "merge.state"
 	// Each project has one file of this name: model-cost-<hash>.json.
 	historyModelCostName = "model-cost"
-	historyLockHolder    = "collector.holder"
+	// A report without an answer leaves model-cost-<hash>.asked.
+	historyAskedSuffix = ".asked"
+	historyLockHolder  = "collector.holder"
 	// maxModelCostProjects bounds the stored answers of one machine.
 	maxModelCostProjects = 16
 	maxHistoryIndex      = edge.HistoryIndexLimit
@@ -408,8 +412,27 @@ func (s *HistoryStore) LoadModelCostHistory(project string) ([]byte, bool) {
 	return data, true
 }
 
-// SaveModelCostHistory atomically replaces the answer of project and keeps the
-// answers of the projects that wrote last. The caller holds the history lock.
+// AskModelCostHistory records that a report of project found no answer, so
+// that the bound of SaveModelCostHistory keeps the next one. It needs no lock
+// and does nothing before the first history pass made the directory.
+func (s *HistoryStore) AskModelCostHistory(project string) error {
+	if _, err := os.Lstat(s.dir); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err := s.ensureDir(); err != nil {
+		return err
+	}
+	_, err := fsq.WriteStateFile(s.dir, askedModelCostHistory(modelCostHistoryFile(project)), nil, 0o600)
+	return err
+}
+
+func askedModelCostHistory(name string) string {
+	return strings.TrimSuffix(name, ".json") + historyAskedSuffix
+}
+
+// SaveModelCostHistory atomically replaces the answer of project. It keeps the
+// answers of a fixed number of projects: first those that a report asked for,
+// then those that wrote last. The caller holds the history lock.
 func (s *HistoryStore) SaveModelCostHistory(project string, data []byte) error {
 	name := modelCostHistoryFile(project)
 	if len(data) == 0 || !json.Valid(data) {
@@ -428,38 +451,48 @@ func (s *HistoryStore) SaveModelCostHistory(project string, data []byte) error {
 	return s.pruneModelCostHistory(name)
 }
 
+// pruneModelCostHistory keeps the file that was written now and the best of the
+// other projects. A project can have an answer, a request, or both.
 func (s *HistoryStore) pruneModelCostHistory(written string) error {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return err
 	}
-	type answer struct {
-		name string
-		at   time.Time
-	}
-	var others []answer
+	type project struct{ asked, wrote time.Time }
+	others := map[string]project{}
 	for _, entry := range entries {
-		if entry.Name() == written || !entry.Type().IsRegular() || !isModelCostHistory(entry.Name()) {
+		name, asked := entry.Name(), strings.HasSuffix(entry.Name(), historyAskedSuffix)
+		if asked {
+			name = strings.TrimSuffix(name, historyAskedSuffix) + ".json"
+		}
+		if name == written || !entry.Type().IsRegular() || !isModelCostHistory(name) {
 			continue
 		}
 		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
-		at := info.ModTime()
-		if entry.Name() == historyModelCostName+".json" {
-			at = time.Time{} // the shared file of older releases has no reader
+		other := others[name]
+		if asked {
+			other.asked = info.ModTime()
+		} else {
+			other.wrote = info.ModTime()
 		}
-		others = append(others, answer{entry.Name(), at})
+		others[name] = other
 	}
-	slices.SortFunc(others, func(a, b answer) int { return b.at.Compare(a.at) })
+	names := slices.SortedFunc(maps.Keys(others), func(a, b string) int {
+		return cmp.Or(others[b].asked.Compare(others[a].asked), others[b].wrote.Compare(others[a].wrote), strings.Compare(a, b))
+	})
 	var failed error
-	for i, other := range others {
-		if i < maxModelCostProjects-1 && !other.at.IsZero() {
+	for i, name := range names {
+		// The shared file of older releases has no reader.
+		if i < maxModelCostProjects-1 && name != historyModelCostName+".json" {
 			continue
 		}
-		if err := os.Remove(filepath.Join(s.dir, other.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			failed = errors.Join(failed, err)
+		for _, file := range []string{name, askedModelCostHistory(name)} {
+			if err := os.Remove(filepath.Join(s.dir, file)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				failed = errors.Join(failed, err)
+			}
 		}
 	}
 	return failed

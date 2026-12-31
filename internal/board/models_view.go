@@ -365,7 +365,9 @@ func modelsMissRate(rate *float64, settled int) string {
 func modelsCost(cost ModelCost) modelMetric {
 	metric := modelMetric{Value: "unavailable"}
 	if cost.USD == nil || cost.Status == "unavailable" {
-		if cost.Reason != "" {
+		if cost.Reason == modelCostReasonNotRead {
+			metric.Value = modelCostTextReason(cost.Reason)
+		} else if cost.Reason != "" {
 			metric.Detail = modelCostTextReason(cost.Reason)
 		}
 	} else {
