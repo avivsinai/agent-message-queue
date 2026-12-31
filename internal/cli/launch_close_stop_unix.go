@@ -282,7 +282,7 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 				req.Targets[item.index].StopState = "still_running"
 				req.Targets[item.index].Outcome = "refused"
 				if err != nil {
-					return nil, item.handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: %v. Exit the seat yourself, then run close again", item.handle, err)
+					return nil, item.handle, "stop_preconditions_unproven", err
 				}
 				return nil, item.handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build. Exit the seat yourself, then run close again", item.handle)
 			}

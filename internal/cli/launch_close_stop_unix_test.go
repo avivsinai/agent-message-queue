@@ -506,12 +506,14 @@ func TestLaunchCloseStopStopsLivePiSeatOnce(t *testing.T) {
 func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason string
+		detail       string
 		refuse       bool
 		fresh        bool
 		noWake       bool
 	}{
 		{name: "ready"},
-		{name: "draft", reason: "seat_dirty_editor", refuse: true},
+		{name: "draft", reason: "seat_dirty_editor", detail: "AMQ cannot prove that the input box of coder is empty. Exit it yourself, or press Ctrl-C in it and retry after its next AMQ doorbell.", refuse: true},
+		{name: "wake detail", reason: "stale_epoch", detail: "seat coder: the seat process changed before the exit request", refuse: true},
 		{name: "fresh execution process", fresh: true},
 		{name: "live seat without wake", reason: "wake_unverified", refuse: true, noWake: true},
 	} {
@@ -545,7 +547,7 @@ func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
 				}
 				asked++
 				if tc.refuse {
-					return tc.reason, errors.New("draft present")
+					return tc.reason, errors.New(tc.detail)
 				}
 				return "", nil
 			}
@@ -569,8 +571,8 @@ func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
 				got.Targets[0].StopSeam != launch.StopSeamClaudeTerminal || asked != wantAsked || backend.closed != 0 {
 				t.Fatalf("dry-run: err=%v asked=%d result=%+v", err, asked, got)
 			}
-			if tc.reason == "seat_dirty_editor" && !strings.Contains(err.Error(), "draft present") {
-				t.Fatalf("close dropped wake refusal detail: %v", err)
+			if tc.detail != "" && (got.Remedy == nil || *got.Remedy != tc.detail) {
+				t.Fatalf("close changed wake refusal detail: remedy=%v err=%v", got.Remedy, err)
 			}
 			realOut, _, realErr := captureEnvOutput(t, func() error {
 				return runLaunch([]string{"close", "--session", "collab", "--stop", "--json"})
