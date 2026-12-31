@@ -97,10 +97,14 @@ func (source CodexGoals) Read(ctx context.Context, env board.Env) board.Result {
 	db := filepath.Join(home, "goals_1.sqlite")
 	fresh, _, err := codexGoalsReadable(db)
 	if os.IsNotExist(err) {
+		// A Codex home that holds no goals store has no goal to read: the
+		// source is not set up here. A store of another version is one this
+		// reader cannot read, and that is a failed read.
 		res.Status, res.Detail = board.StatusUnavailable, "goals_1.sqlite not found"
+		res.HomeAbsent = true
 		res.Coverage.Unresolved++
 		if versions, _ := filepath.Glob(filepath.Join(home, "goals_*.sqlite")); len(versions) > 0 {
-			res.ReadFailed = true
+			res.ReadFailed, res.HomeAbsent = true, false
 			res.Status, res.Detail = board.StatusDegraded, board.CodexGoalsUnsupportedFormat(versions[0])
 		}
 		return res

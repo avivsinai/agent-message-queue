@@ -2,8 +2,9 @@
 
 `amq-board` reads published tasks for one AMQ project. An explicit `sync`
 reads sources. Ordinary views read only the published snapshot. Model quality
-and the served Usage view also read the durable local history index, compact
-response records, and journal for exact cost. `--view cost` and
+and the served Usage view also read the project's stored usage answer for exact
+cost. Without one they read the durable local history index, compact response
+records, and journal. `--view cost` and
 the full `--json` output also read the saved usage history. Exact response rows are limited
 to settled-task seats and exclusive work windows. Unknown boundaries retain the
 relevant conversation. Ordinary Usage hour buckets are unchanged. Response-only
@@ -235,7 +236,10 @@ a security key as a spare.
 identity, and input or output that is not a terminal. `list` and `status` only
 read. A running board reads the keys for each signature, so a new key works and
 a removed key stops without a restart. When no key is registered, the page
-names `amq-board passkey add`. Deny and terminal answers work without a key.
+names `amq-board passkey add`, and a one-way card says so before the owner
+chooses: in the place of its send button it shows the setup command, the
+terminal command of the chosen answer, and `Check again`, which reads the
+passkey state from the board. Deny and terminal answers work without a key.
 
 The keys are in `~/.amq/passkeys.json` with mode 0600. The file holds public
 data only: name, host, credential ID, public key, algorithm, backup-eligibility
@@ -388,6 +392,8 @@ full-width column.
 
 The Work page shows each current card in the column of its stage, and
 `amq-board --view flow` prints the same cards and recently shipped work.
+Its Done tab (`#work-done`) lists every card shipped in the Shipped window,
+newest first.
 Retro has no board page. Retro measures request and owner-wait
 facts from the previous seven days, and `amq-board retro --since 7d` shows
 them. Its schedule runs every Sunday at 06:30 in the owner's time zone, on the first
@@ -767,8 +773,10 @@ Flow places each current card in one stage, first match wins:
   owner is never Backlog.
 
 Open agent todos and review requests are work, with their subject, owner,
-and request age ("Asked 3 h ago" on a todo card, the time in review on a
-review request). A message-only card requires a live roster seat; human
+and request age. On the Work page a request that no task records is a row
+of "Work without a card" that says when it was asked ("asked 3 h ago"); a
+request whose subject names a pull request on the board by its address or as
+`owner/repo#12` is the work of that card and has no row. A message-only card requires a live roster seat; human
 requests, expired or closed obligations, and Off seats stay out. Dispatch
 threads, task refs, explicit same-work links, and linked PRs reuse an
 existing card instead of opening a duplicate. The same Flow cards supply
@@ -929,26 +937,44 @@ With live answer controls, the focused Inbox card supports these keys:
 
 | Key | Action |
 | --- | --- |
-| `j`, `k`, or arrow keys | Move between cards. |
-| `1`–`9` | Arm an option. A digit never sends by itself. |
-| `Enter` | Send the armed option. On an ordinary question with nothing armed, send the recommendation. A one-way door, a denial, or an option without `effect: allow` requires an explicit digit. |
-| `e` | Open an answer in your own words. |
+| `j`, `k`, or arrow keys | Move between the cards that the Inbox shows. |
+| `1`–`9` | Choose an option. |
+| `e` | Choose "Answer in your own words" and go to its text box. |
+| `Enter` | Go to the send button of the card, when the card has an answer to send. |
 | `z` or `Esc` | Cancel a held answer before it sends. |
-| `?` | Show the key summary. Keys never act inside a text field. |
+| `?` | Show the key summary. |
+
+No card key sends an answer: only the send button sends, by a click or by a
+key press on the button itself. Keys never act inside a text field or
+together with Ctrl, Alt, or Meta.
 
 Ordinary answers wait for `answer_hold` (default 15 s) before the page posts
 them. `z`, `Esc`, or Undo cancels the hold without posting an answer. A signed
 one-way answer has no hold: the board sends it after the passkey prompt.
+While the prompt is open the card says that it waits and that nothing is sent;
+`Cancel` closes the prompt and returns to the chosen answer with nothing sent.
+A page that is out of date sends no answer. Its card keeps the choice and the
+typed words open, says that the page is out of date, and offers `Update the
+page`, which runs the live update and keeps both.
 The ordinary hold names the answer, including a denial. Until it expires,
 nothing is sent, and Undo needs no retract message. Snapshot replacement waits so the
-hold stays visible; owner-instruction overlays still clear on the next poll. Live updates preserve an unchanged armed option; a changed
-option requires reselection and never falls back to the recommendation.
-Focusing a control clears the armed option. When focus moves because the focused card left, the next card needs a digit before Enter sends.
+hold stays visible; owner-instruction overlays still clear on the next poll. A live update keeps the option that the owner chose and
+each typed text. When that option is gone, the card has no option chosen:
+the page never chooses another one for the owner.
 Hiding the page flushes a hold with a typed `allow` effect once with
 `keepalive`; one-way-door, denial, missing-effect, and unknown-effect holds
 cancel instead. New holds use the latest
 `answer_hold` after a live update.
 Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
+The Undo and Send now buttons ignore a press in the first half second of a
+hold, because the hold takes the place of the button that started it and the
+second press of a double press lands there. `z` and `Esc` cancel at once.
+
+An answer that the board refuses because the question or its options are not
+the ones on the page carries `outcome: changed`. The page then says "The
+question changed. Reload the page." and offers no second send of the same
+answer. An answer to a question that is already closed carries `outcome:
+closed`.
 
 Permission-learning cards keep the generic answer action refused. `Keep
 blocked` takes two clicks on the same live card, records board proof, and
@@ -956,10 +982,17 @@ closes the question. `Remember and write user rule` uses passkey signoff with
 a separate action-specific digest and has no hold. The digest binds the
 question, exact rule, settings path, link route, and file identity. An apply
 failure leaves the question open; fix settings and confirm again to retry.
+The reply for a recorded choice whose rule is not written carries `outcome:
+choice_saved`, and `retry: true` when a new passkey step can finish it; the
+page shows it as "Saved, not finished", not as an answer that was not sent.
 If a settings replacement blocks that retry, `Keep blocked` replaces the
 unapplied write and closes the question. An applied write cannot be replaced.
-If write intent exists or the rule may already be present, Block refuses and
-asks for passkey retry. Board passkey retry completes the same question and
+If write intent exists or the rule may already be present, Block is not
+recorded: its reply carries `outcome: choice_saved` with no `retry`, because
+an answer to allow is recorded and not finished, and it names the answer to
+confirm with the passkey. An answer that meets any other recorded decision
+carries `outcome: closed`. When the board cannot read the recorded decision,
+the reply is `indeterminate`. Board passkey retry completes the same question and
 rule from any device, including a phone-recorded pending write. A mid-apply
 crash followed by an editor-style replace still needs a manual settings fix.
 Retry finishes only apply and close. The terminal keeps Block only.
@@ -1667,8 +1700,9 @@ Each model's top miss types
 open inline with task, commit, verdict, severity, and brief-coverage examples.
 Repository examples show only the directory label, never a machine-local path.
 The window's coverage and the unmatched-message rate stay visible above the
-table. A null rate or unavailable cost displays **unavailable**, never zero;
-a partial cost is marked as a lower bound.
+table. A null rate or unavailable cost displays **unavailable**, or **not read
+yet** for usage that the next pass reads, never zero; a partial cost is marked
+as a lower bound.
 
 Task JSON carries these facts in `cost`; aggregate rows carry them in
 `cost_per_accepted`. Both have `status`, `usd`, `reason`, `priced_rows`,
@@ -1678,11 +1712,19 @@ Task JSON carries these facts in `cost`; aggregate rows carry them in
 that have no price, while `tokens` still counts them. Aggregates add
 `covered_tasks` and `accepted_tasks`. Status is `ok`, `partial`, or `unavailable`. Reason codes are
 `no_rows`, `unpriced_rows`, `worker_only`, `not_exclusive`, `partial_coverage`,
-`usage_history_incomplete`, `start_unknown`, `end_unknown`,
+`usage_history_incomplete`, `not_read_yet`, `start_unknown`, `end_unknown`,
 `takeover_unmeasured`, and `lead_history_unavailable`. Cost kind distinguishes `provider-billed`, `catalog
 estimate`, and `mixed estimates and billed`. A mixed sum is labeled wherever
 it is displayed. An exact-cost read failure makes only cost unavailable; a
-valid published Usage history view remains available. Open work stays
+valid published Usage history view remains available. The watch stores the
+responses of the settled tasks in each history pass. A report uses this stored
+answer at any age, prices it with the current table, and prints one line such
+as "The usage history is 4 min old; usage of 2 conversations is not read yet."
+A task whose usage is not read yet has the reason `not_read_yet` until the next
+history pass; the other tasks keep their cost. A project without a stored
+answer gets its report at once: each cost displays **not read yet**, and one
+line says that the next usage pass of `amq-board sync --watch` fills it. The
+report never reads the whole history itself. Open work stays
 overlapping until a close proves it ended. A later assignment never proves
 abandonment, so later close evidence cannot change an earlier `ok` answer.
 An idle lead needs a mapped conversation on a harness the history reader
@@ -2591,7 +2633,8 @@ acquisition. The board never changes source records.
 Roster, usage, GitHub and configured provider coverage are secondary
 facts. Codex goals are read with `sqlite3` read-only, without writing
 to the Codex home; a live WAL database needs its `-wal` and `-shm`
-files. Active status records source progress, never observed
+files. A Codex home that holds no goals store is a source that is not
+set up, not a failed read. Active status records source progress, never observed
 execution. Codex goal aliases combine the canonical `CODEX_HOME` and
 the native goal UUID; the thread UUID is container context, never
 identity. A replacement goal keeps a distinct permanent task.
@@ -2730,7 +2773,7 @@ selectable command field. The live page polls `pane.json` every
 15 seconds and applies a newer publication or confirmed read-clock
 projection in place when the page is idle. It keeps the current view,
 drafts, delivery state, focus and scroll position. Replacement waits for
-armed or held answers, running actions, focused controls, open dialogs,
+held answers, running actions, focused controls, open dialogs,
 dirty inputs, selections and recent pointer, wheel or keyboard activity.
 A deferred publication waits and applies after the interaction ends. A hidden tab keeps only the newest publication and
 applies it when visible. Visible changes use at most one polite
@@ -2960,7 +3003,8 @@ amq-board passkey add --address https://my-mac.example.ts.net   # prints a QR co
 2. Type the 6-digit code of the phone in the terminal.
 3. On the phone, open `https://my-mac.example.ts.net/<token>/`, with the token of the
    localhost link from `amq-board serve` or `amq-board service status`.
-4. Tap the answer of a one-way question and confirm with Face ID.
+4. Tap the answer of a one-way question, tap **Confirm … with your passkey**,
+   and confirm with Face ID.
 
 The board still listens on localhost only, and AMQ does not run or configure
 the proxy. The proxy must keep the original `Host` header. `--proxy-origin`

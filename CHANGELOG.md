@@ -8,6 +8,34 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.334.0](https://github.com/avivsinai/agent-message-queue/compare/v0.333.0...v0.334.0) (2026-12-31)
+
+
+### Features
+
+* **board:** show the passkey step of a one-way answer before and while it runs ([#3246](https://github.com/avivsinai/agent-message-queue/issues/3246)) ([4ff9e03](https://github.com/avivsinai/agent-message-queue/commit/4ff9e0325f961d5ca5bbb3742f181fb157d36346))
+* **push:** notify owners of waiting AMQ requests ([#3228](https://github.com/avivsinai/agent-message-queue/issues/3228)) ([8d1f9a9](https://github.com/avivsinai/agent-message-queue/commit/8d1f9a9b9bbe5f6c76197c3427543eeed39833fd))
+
+
+### Performance Improvements
+
+* **board:** answer model reports from a stored usage reading ([#3245](https://github.com/avivsinai/agent-message-queue/issues/3245)) ([18dabff](https://github.com/avivsinai/agent-message-queue/commit/18dabff26e9987687b33c3609f0f42364b933c5a))
+
+## [0.333.0](https://github.com/avivsinai/agent-message-queue/compare/v0.332.0...v0.333.0) (2026-12-31)
+
+
+### Features
+
+* **board:** choose an answer first, then send it with one button ([#3198](https://github.com/avivsinai/agent-message-queue/issues/3198)) ([8ed0c0b](https://github.com/avivsinai/agent-message-queue/commit/8ed0c0bd76c35d3c47e491d96258dbfd4cf683de))
+* **board:** deny permission prompts of launched Claude seats ([#3220](https://github.com/avivsinai/agent-message-queue/issues/3220)) ([507a24d](https://github.com/avivsinai/agent-message-queue/commit/507a24d89ee81b1593ce3e88e97e077015a153fd))
+* **board:** name the model that did and reviewed each task ([#3239](https://github.com/avivsinai/agent-message-queue/issues/3239)) ([cc9687b](https://github.com/avivsinai/agent-message-queue/commit/cc9687b2f5e03c15863922ac4b4aa09571598d04))
+* **board:** say on Work why the page is empty and list shipped cards in a Done tab ([#3235](https://github.com/avivsinai/agent-message-queue/issues/3235)) ([d57233d](https://github.com/avivsinai/agent-message-queue/commit/d57233d4804feb58a8cb0bf92247239f8f0b0766))
+
+
+### Bug Fixes
+
+* **wake:** explain how external Claude Code chats can receive mail alerts ([#3240](https://github.com/avivsinai/agent-message-queue/issues/3240)) ([9aa23c4](https://github.com/avivsinai/agent-message-queue/commit/9aa23c41d327a338745339704eceea6d06bbd792))
+
 ## [0.332.0](https://github.com/avivsinai/agent-message-queue/compare/v0.331.0...v0.332.0) (2026-12-31)
 
 

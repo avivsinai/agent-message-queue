@@ -111,6 +111,11 @@ var boundedContexts = []boundedContext{
 		private:   `internal/usagecache usage/collect`,
 	},
 	{
+		name:     "Owner notifications",
+		programs: `cmd/amq-push`,
+		private:  `internal/push`,
+	},
+	{
 		name:     "Chat watch",
 		programs: `cmd/amq-chatwatch`,
 		private:  `internal/chatwatch`,

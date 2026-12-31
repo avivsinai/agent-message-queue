@@ -149,17 +149,26 @@ func (p pageData) HasView(id string) bool {
 }
 
 // pageModel is the part of the model the page script reads: publication
-// identity and the owner item count. Message bodies, evidence and the task
-// catalogue stay in --json and model.json, so the page size does not grow
-// with history.
+// identity, the owner item count and the passkey state. Message bodies,
+// evidence and the task catalogue stay in --json and model.json, so the page
+// size does not grow with history.
 type pageModel struct {
 	Inbox       pageOwnerInbox `json:"inbox"`
+	Passkey     *pagePasskey   `json:"passkey,omitempty"`
 	Dir         string         `json:"dir"`
 	GeneratedAt time.Time      `json:"generated_at"`
 	PublishedAt time.Time      `json:"published_at,omitempty"`
 	ConfirmedAt time.Time      `json:"confirmed_at,omitzero"`
 	Generation  uint64         `json:"generation,omitempty"`
 	Overlay     string         `json:"overlay_revision,omitempty"`
+}
+
+// pagePasskey is the passkey state per address of the board: State for this
+// computer, Proxy for the private address. A one-way card reads it, so that
+// it names the setup before the owner chooses.
+type pagePasskey struct {
+	State string `json:"state"`
+	Proxy string `json:"proxy,omitempty"`
 }
 
 type pageOwnerInbox struct {
@@ -173,25 +182,28 @@ type pageOwnerNotice struct {
 }
 
 // passkeyText is the footer's passkey line in plain words, so the owner
-// knows before a one-way answer whether sign-off can work. A state the board
-// does not know shows nothing.
+// knows before a one-way answer that it cannot be confirmed here. A passkey
+// that is ready shows no line, and so does a state the board does not know.
 func passkeyText(m Model) string {
 	if m.Passkey == nil {
 		return ""
 	}
-	text := passkeyStateText(m.Passkey.State)
-	if proxy := passkeyStateText(m.Passkey.Proxy); text != "" && proxy != "" && proxy != text {
-		return text + " on localhost. " + proxy + " on the private address"
+	here, proxy := passkeyStateText(m.Passkey.State), passkeyStateText(m.Passkey.Proxy)
+	switch {
+	case m.Passkey.Proxy == "" || here == proxy:
+		return here
+	case here == "":
+		return proxy + " on the private address"
+	case proxy == "":
+		return here + " on this computer"
 	}
-	return text
+	return here + " on this computer. " + proxy + " on the private address"
 }
 
 func passkeyStateText(state string) string {
 	switch state {
-	case "ready":
-		return "Passkey ready"
 	case "unregistered":
-		return "Passkey not set up"
+		return "Passkey approval is off"
 	case "unavailable":
 		return "Passkey could not be read"
 	}
@@ -218,7 +230,11 @@ func confirmationTime(m Model) time.Time {
 }
 
 func buildPageModel(m Model) pageModel {
-	return pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Overlay: m.OverlayRevision, Inbox: buildPageOwnerInbox(m.Inbox)}
+	page := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Overlay: m.OverlayRevision, Inbox: buildPageOwnerInbox(m.Inbox)}
+	if m.Passkey != nil {
+		page.Passkey = &pagePasskey{State: m.Passkey.State, Proxy: m.Passkey.Proxy}
+	}
+	return page
 }
 
 // buildPageOwnerInbox names the blocking items among the rendered cards (the

@@ -288,6 +288,10 @@ follows `bindings.json` instead. `amq-chatwatch run` reads subscriptions and con
 each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](../cmd/amq-chatwatch/README.md).
+`amq-push serve` reloads the private `~/.amq/push/details` file each scan.
+Only `true` enables subjects and sender handles. Missing means off. A refused
+edit keeps the previous value. The queue, origins and listener are fixed at
+startup. See [Owner notifications](../cmd/amq-push/README.md).
 `amq-link up` follows `link.json`, `bindings.json` and the relay's CA file, and
 `amq-link relay` follows its configuration and its certificate, each within a
 second. A malformed edit of a trusted file keeps the last good value. A missing or
@@ -370,6 +374,7 @@ replace them in the background.
 | `amq coop exec` and `amq __terminal-relay` | They are short-lived before `exec`, except a relay that owns terminal raw mode and the child harness PTY. |
 | `amq coop hook wait` and `codex-wait` | The harness owns the async hook lifecycle and exit-code doorbell; the next turn uses the new binary. |
 | `amq-link up` and `amq-link relay` | A replacement would cut every open exchange, and each circuit through the relay. The operator or its service manager restarts it. |
+| `amq-push serve` | The operator or service manager restarts the private listener between pushes to avoid interrupting subscription writes and deliveries. |
 | `amq owner watch` | The program that reads its output owns it. It keeps no state, so a restart prints a new snapshot from the new binary. |
 
 ## The per-user home
@@ -471,6 +476,16 @@ remote snapshot. Transcript history lives under `history-v1/`:
   what changed. It is a cache: a missing, damaged or older-format file, or one
   that does not describe the present `view.json`, costs one full merge and
   changes no figure.
+- `model-cost-<project hash>.json` (mode `0600`, capped at 32 MiB) is the
+  stored usage answer of one project: the time of the transcript read, and the
+  response tokens of the settled tasks by conversation digest. The child writes
+  it in each history pass, and a read uses it at any age. It holds no session ID
+  and no list price. 16 projects keep their answer, keeping the most recently
+  written. A report without a usable answer shows "not read yet".
+- One lock serves all projects of the machine. A child waits for it until 30
+  seconds before its own time limit, then logs the process that holds it, and
+  the next child tries again. A collection that reaches its time limit is still
+  published, and the stored answer says that it was not complete.
 - The child validates and atomically publishes `view.json` from the deduplicated
   history and current effective list prices. Serving retains the pinned
   history store after its first successful open, then reads this bounded,

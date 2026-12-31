@@ -2,6 +2,7 @@ package board
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -155,6 +156,25 @@ func BeadCandidates(token string) []string {
 		t = t[:i]
 	}
 	return out
+}
+
+// forgeShortRe finds the short form of a GitHub pull request or issue in
+// free text: owner/repo#N. A bare #N names no repository and is no ref.
+var forgeShortRe = regexp.MustCompile(`(?:^|[^A-Za-z0-9_./-])([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#([0-9]+)\b`)
+
+// forgeShortRefs returns the forge refs that text names as owner/repo#N.
+func forgeShortRefs(text string) []Ref {
+	var refs []Ref
+	for _, m := range forgeShortRe.FindAllStringSubmatch(text, -1) {
+		n, err := strconv.Atoi(m[3])
+		if err != nil {
+			continue
+		}
+		if ref, ok := ForgeItem("github.com", m[1], m[2], n); ok && !slices.Contains(refs, ref) {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
 }
 
 // ForgeURLRefs returns the forge refs of GitHub URLs in text.

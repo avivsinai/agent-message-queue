@@ -131,7 +131,7 @@ func runTasks(args []string) int {
 	if cfg.Usage.Enabled {
 		store, historyErr := readHistoryViewStore()
 		if historyErr == nil {
-			history, historyErr = readModelCostHistory(store, cfg.Usage.Config.Prices, nil, projection.HistoryFilter())
+			history, historyErr = readModelCostHistory(store, cfg.Usage.Config.Prices, projection.HistoryFilter())
 		}
 		if historyErr != nil {
 			history.rows = nil

@@ -135,6 +135,9 @@
     var node = id ? document.getElementById(id) : null;
     return node && !node.matches(".view") && node.closest(".view") ? node : null;
   }
+  // The address of the tab panel that selectView opened at the top of the
+  // page, "" when the address names a view or a record.
+  var panelAddress = "";
   function selectView(focus, preserveScroll) {
     var requested = "";
     try { requested = decodeURIComponent(window.location.hash.slice(1)); } catch (e) { /* use the default view */ }
@@ -150,6 +153,20 @@
     current = chosen.dataset.view;
     root.setAttribute("data-view", current);
     views.forEach(function (view) { view.hidden = view !== chosen; });
+    // A view can hold tab panels. The panel that the address names, or that
+    // holds the named record, shows; with neither, the first one shows. A
+    // panel address opens at the top of the page, as a view address does.
+    panelAddress = "";
+    if (chosen.querySelector("[data-tab-panel]")) {
+      var panels = Array.prototype.slice.call(chosen.querySelectorAll("[data-tab-panel]"));
+      var panel = panels.find(function (one) { return target && one.contains(target); }) || panels[0];
+      panels.forEach(function (one) { one.hidden = one !== panel; });
+      Array.prototype.forEach.call(chosen.querySelectorAll("[data-tab]"), function (tab) {
+        if (tab.dataset.tab === panel.id) { tab.setAttribute("aria-current", "page"); }
+        else { tab.removeAttribute("aria-current"); }
+      });
+      if (target === panel) { target = null; panelAddress = "#" + panel.id; }
+    }
     if (current === "inbox" && window.amqInbox) { window.amqInbox.route(chosen); }
     if (current === "teams" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
     // A link is current when it names the requested route, else when it
@@ -301,9 +318,9 @@
   });
   window.addEventListener("popstate", function () { selectView(true); });
   window.addEventListener("hashchange", function () { selectView(true); });
-  // The browser scrolls to the fragment after load, so the view opens from
-  // the top once that scroll has happened.
-  window.addEventListener("load", function () { window.setTimeout(function () { if (window.location.hash === "#" + current) { window.scrollTo(0, 0); document.body.setAttribute("tabindex", "-1"); document.body.focus({preventScroll: true}); document.body.removeAttribute("tabindex"); } }, 0); });
+  // The browser scrolls to the fragment after load, so a view or a tab
+  // panel opens from the top once that scroll has happened.
+  window.addEventListener("load", function () { window.setTimeout(function () { if (window.location.hash === "#" + current || panelAddress && window.location.hash === panelAddress) { window.scrollTo(0, 0); document.body.setAttribute("tabindex", "-1"); document.body.focus({preventScroll: true}); document.body.removeAttribute("tabindex"); } }, 0); });
   document.addEventListener("toggle", function (event) { if (event.target.matches(".item-details")) { save(); } }, true);
 
   // A command that runs from the project folder says so only once it is
@@ -362,10 +379,11 @@
   // No bound from the server means no client timer: the page must not guess one.
   var freshnessWindow = freshnessNode ? Number(freshnessNode.textContent) : Infinity;
   // fresh says whether the shown snapshot is still current. An unknown or
-  // invalid confirmation time counts as out of date. An out-of-date page asks
-  // for a reload: it has no update control, and its automatic update waits
-  // while the owner works. Session storage keeps a draft or a chosen model
-  // across the reload.
+  // invalid confirmation time counts as out of date. The automatic update
+  // waits while the owner works, so an out-of-date Inbox answer card offers
+  // the manual update, which keeps the choice and the typed words. Other
+  // cards ask for a reload; session storage keeps a draft or a chosen model
+  // across it.
   function fresh() {
     var elapsed = Date.now() - confirmedAt;
     return Number.isFinite(elapsed) && elapsed <= freshnessWindow * 1000;
@@ -972,7 +990,9 @@
     var inbox = document.getElementById("inbox");
     if (!inbox || !inbox.dataset.writeToken) { return; }
     var answers = window.amqInbox.start({say: say, token: function () { return writeToken; }, signoff: signoff,
-      newActionId: newActionId, validActionId: validActionId, fresh: fresh, storageKey: storageKey});
+      newActionId: newActionId, validActionId: validActionId, fresh: fresh, storageKey: storageKey,
+      // update runs one manual live update; passkey is the published passkey state.
+      update: function () { return check(false); }, passkey: function () { return snapshot.passkey || null; }});
     restoreReplacedInbox = answers.restore;
     captureInbox = answers.capture;
   });
@@ -1198,7 +1218,7 @@
     if (window.amqInbox.pending()) { return true; }
     var rows = document.querySelectorAll("#inbox [data-question], #inbox [data-overrule], #inbox [data-tool-approval], #inbox [data-dialog-item]");
     if (Array.prototype.some.call(rows, function (row) {
-      return row.dataset.armedOption || row.dataset.reselectRequired || row.dataset.dialogConfirm || row.dataset.gateConfirm || row.dataset.delivery === "holding" || row.dataset.delivery === "sending" ||
+      return row.dataset.dialogConfirm || row.dataset.gateConfirm || row.dataset.delivery === "holding" || row.dataset.delivery === "sending" ||
         (!row.dataset.delivery && !!row.querySelector('[data-audit-disposition][aria-pressed="true"]'));
     })) { return true; }
     return !!document.querySelector('[aria-busy="true"]');

@@ -733,7 +733,9 @@ func checkDeadWakes(m Model, prior []Problem, cfg Config, now time.Time) []Probl
 		return st.Handle
 	}
 	wakeCheck := func(st Station) string { return wakeCheckCommand(st.Session, st.Handle) }
-	remedy := func(st Station) string { return wakeRemedy("Run", wakeCheck(st)) }
+	remedy := func(st Station) string {
+		return wakeRemedy("Run", wakeCheck(st)) + m.externalMailboxes.ClaudeJoinHint(st.Session, st.Handle)
+	}
 	// A seat whose silence or stall problem already alerts keeps that one
 	// notice, enriched with the wake remedy; the rest aggregate per session.
 	var problems []Problem
@@ -782,11 +784,12 @@ func checkDeadWakes(m Model, prior []Problem, cfg Config, now time.Time) []Probl
 		slices.Sort(names)
 		words := fmt.Sprintf("%s: %d seats lost their wakes together (%s) and show no recent activity; the fleet cannot act until wakes are restored.",
 			session, len(seats), strings.Join(names, ", "))
+		text := words + " " + wakeRemedy("Diagnose each with", wakeCheckCommand(session, "<handle>"))
 		problems = append(problems, Problem{
 			Kind:    ProblemSeatWakeDead,
 			Session: session,
 			Handle:  strings.Join(names, ","),
-			Text:    words + " " + wakeRemedy("Diagnose each with", wakeCheckCommand(session, "<handle>")),
+			Text:    text + m.externalMailboxes.ClaudeJoinHint(session, names...),
 			words:   words,
 			fix:     wakeCheckCommand(session, "<handle>"),
 			manual:  "The coordinator checks the wake of each seat.",
@@ -836,17 +839,26 @@ func openWorkForSeat(m Model, st Station) []openWorkAsk {
 			}
 		}
 	}
+	// A published model names an ask by its public key and keeps the raw
+	// key of open work, so one message is one entry under its public key.
+	// A model with no label key was not published: its asks have raw keys.
+	public := func(key string) string {
+		if len(m.labelKey) != boardLabelKeySize {
+			return key
+		}
+		return m.PublicMessageKey(key)
+	}
 	seen := map[string]bool{}
 	var out []openWorkAsk
 	for _, ask := range m.openWork {
 		if !participantMatchesSeat(ask.Owner, st) {
 			continue
 		}
-		if ask.Key != "" {
-			if seen[ask.Key] {
+		if key := public(ask.Key); key != "" {
+			if seen[key] {
 				continue
 			}
-			seen[ask.Key] = true
+			seen[key] = true
 		}
 		if boardcontract.ExcludedDispatchTodo(ask.Kind, ask.taskRef, ask.Thread, excluded) {
 			continue
@@ -857,11 +869,11 @@ func openWorkForSeat(m Model, st Station) []openWorkAsk {
 		if !ask.isOpenAgentWork() || !participantMatchesSeat(ask.Owner, st) {
 			continue
 		}
-		if ask.Key != "" {
-			if seen[ask.Key] {
+		if key := public(ask.Key); key != "" {
+			if seen[key] {
 				continue
 			}
-			seen[ask.Key] = true
+			seen[key] = true
 		}
 		out = append(out, openWorkAsk{
 			Key:     ask.Key,

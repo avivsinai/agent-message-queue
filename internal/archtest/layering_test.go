@@ -98,6 +98,7 @@ func TestAMQCLIDoesNotImportNostrOrRelay(t *testing.T) {
 		"cmd/amq-keepalive",
 		"cmd/amq-bridge",
 		"cmd/amq-chatwatch",
+		"cmd/amq-push",
 	} {
 		cmdPkg := module + "/" + cmd
 		for _, forbidden := range []string{

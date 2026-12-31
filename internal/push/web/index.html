@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="apple-mobile-web-app-title" content="AMQ">
+<title>AMQ notifications</title>
+<link rel="manifest" href="app.webmanifest">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<main>
+  <h1 id="title">Loading…</h1>
+  <ul id="list"></ul>
+  <a id="board" target="_blank" rel="noopener">Open the board</a>
+  <section>
+    <h2>Notifications on this device</h2>
+    <p id="state" role="status"></p>
+    <button id="toggle" hidden></button>
+  </section>
+</main>
+<script src="target.js"></script>
+<script src="app.js"></script>
+</html>

@@ -29,7 +29,7 @@ func TestWatchTimingKeepsTheEventWindowAndSlowFloor(t *testing.T) {
 	if got := s.next(); !got.Equal(base.Add(watchEventGap)) {
 		t.Fatalf("burst timing %s", got)
 	}
-	s.lastEventPass = base.Add(-watchEventGap)
+	s = watchTiming{lastEventPass: base.Add(-watchEventGap)}
 	s.changed(base, false)
 	if !s.ready(base.Add(watchDebounce)) || !s.next().Equal(base.Add(watchDebounce)) {
 		t.Fatal("a quiet event did not request its debounced pass")
@@ -72,7 +72,7 @@ func TestWatchDirectoriesMarksOnlyOwnerInboxes(t *testing.T) {
 	}
 }
 
-// An owner burst waits one debounce; a following ordinary event keeps its gap.
+// An owner burst joins the debounce of the first pending event; a following ordinary event keeps its gap.
 func TestWatchTimingOwnerMailSkipsOnlyEventGap(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
@@ -80,10 +80,10 @@ func TestWatchTimingOwnerMailSkipsOnlyEventGap(t *testing.T) {
 	timing.changed(base.Add(time.Second), false)
 	timing.ownerChanged(base.Add(2 * time.Second))
 	timing.ownerChanged(base.Add(3 * time.Second))
-	if timing.ready(base.Add(7*time.Second)) || !timing.next().Equal(base.Add(8*time.Second)) {
+	if timing.ready(base.Add(5*time.Second)) || !timing.next().Equal(base.Add(6*time.Second)) {
 		t.Fatal("owner burst bypassed its debounce")
 	}
-	if !timing.ready(base.Add(8 * time.Second)) {
+	if !timing.ready(base.Add(6 * time.Second)) {
 		t.Fatal("owner event retained the ordinary event gap")
 	}
 	timing.pending, timing.ownerFast, timing.lastEventPass = false, false, base.Add(8*time.Second)

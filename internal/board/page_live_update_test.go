@@ -45,16 +45,18 @@ function sendForm(view, handle) {
   return element({view, dataset:{ownerSend:"", session:"", handle}, text, kind,
     querySelector(s){if (s === "[data-owner-send-text]") return text; if (s === "[data-owner-send-kind]") return kind; return null;}});
 }
+// inboxRow is a card with no answer bar: it keeps its result in its own
+// lines, as a review audit card does.
 function inboxRow(id, labels) {
-  const controls = element(), optionsNode = element(), copies = element();
+  const controls = element(), copies = element();
   const result = element(), note = element();
-  const buttons = (labels || ["Ship it", "Hold"]).map(label => ({dataset:{option:label}, disabled:false, classList:{toggle(){}}, setAttribute(){}}));
+  const buttons = (labels || ["Ship it", "Hold"]).map(label => ({dataset:{auditDisposition:label}, disabled:false, classList:{toggle(){}}, setAttribute(){}}));
   const checkButton = {dataset:{}, textContent:""};
   const check = element({hidden:true, querySelector(s){return s === "button" ? checkButton : null;}});
-  return element({id:id || "question-1", dataset:{question:id || "question-1"}, staleCalls:0, optionsNode, copies,
+  return element({id:id || "question-1", dataset:{question:id || "question-1"}, staleCalls:0, copies,
     closest(s){return s === ".view" ? this.view : null;},
     querySelector(s){if (s === ".answer-controls") return controls; if (s === ".answer-result") {this.staleCalls++; return result;} if (s === ".answer-note") return note; if (s === ".check-thread") return check; return null;},
-    querySelectorAll(s){if (s.includes("[data-option]")) return buttons; if (s.split(", ").includes(".options")) return [optionsNode]; if (s === "[data-terminal-fallback]") return [copies]; return [];}});
+    querySelectorAll(s){if (s.includes("[data-audit-disposition]")) return buttons; if (s === "[data-terminal-fallback]") return [copies]; return [];}});
 }
 function toolRow(id) {
   const row = inboxRow(id);
@@ -224,7 +226,6 @@ vm.runInContext(SOURCE, context);
 window.amqInbox.pending = function () { return holdPending; };
 (async function(){
   inbox.search.value = "needle";
-  row.dataset.armedOption = "2";
   activeElement = oldView.button;
   assert.strictEqual(typeof poll, "function", "live poll was not registered");
   await retryClick({target:{closest(){return {};}}});
@@ -235,8 +236,6 @@ window.amqInbox.pending = function () { return holdPending; };
   assert.strictEqual(nextInbox.search.value, "needle", "search was not restored");
   assert.strictEqual(newView.openDetails.open, true, "open disclosure was closed");
   assert.strictEqual(activeElement, newView.button, "ordinary focused button was not restored");
-  assert.strictEqual(nextInbox.rows[0].dataset.armedOption, "2", "the armed option was lost on replacement");
-  assert.strictEqual(nextInbox.rows[1].dataset.armedOption, undefined, "an option armed a different question");
   assert.strictEqual(document.body.dataset.answerHoldMs, "20000", "the open page kept the old answer hold");
   activeElement = newView.details.summary;
   nextModel.generation = 3;
@@ -245,7 +244,6 @@ window.amqInbox.pending = function () { return holdPending; };
   assert.strictEqual(currentViews[0], thirdView, "second generation did not replace the card");
   assert.strictEqual(document.title, "demo · AMQ", "live title retained a zero Inbox count");
   assert.strictEqual(activeElement, currentViews[0].details.summary, "focused summary was not restored");
-  assert.strictEqual(thirdInbox.rows[1].dataset.reselectRequired, "true", "a changed option did not require reselection");
   activeElement = newView.details.summary;
   newView.openDetails.open = false;
   newView.details.open = false;
@@ -259,10 +257,8 @@ window.amqInbox.pending = function () { return holdPending; };
   assert.strictEqual(reloads, 0, "the update reloaded the page");
   assert.strictEqual(newView.launch.launchBound, 1, "first replacement launch control was not bound");
   assert.strictEqual(thirdView.launch.launchBound, 2, "second replacement launch control was not rebound");
-  delete thirdInbox.rows[1].dataset.reselectRequired;
-  // The restored option writes its status line once, then the stale check
-  // clears it once.
-  assert.strictEqual(nextInbox.rows[0].staleCalls, 2, "first replacement inbox row was not restored");
+  // The stale check clears the status line of each replaced row once.
+  assert.strictEqual(nextInbox.rows[0].staleCalls, 1, "first replacement inbox row was not restored");
   assert.strictEqual(thirdInbox.rows[0].staleCalls, 2, "second replacement inbox row was not restored again");
   assert.strictEqual(thirdView.sameSend.text.value, "same target draft", "owner draft was lost without storage");
   assert.strictEqual(thirdView.sameSend.dataset.actionId, "A-01234567-abcdef012345", "exact owner retry ID was lost");
@@ -412,24 +408,17 @@ window.amqInbox.pending = function () { return holdPending; };
   assert.strictEqual(fetches.length, deliveryBase + 4, "the pending hold did not stop the page fetch");
   deliveryBase -= 1;
   holdPending = false;
-  delete thirdInbox.rows[1].dataset.reselectRequired;
-  thirdInbox.rows[1].dataset.armedOption = "1";
-  thirdInbox.rows[2].dataset.armedOption = "2";
   activeElement = thirdInbox.rows[1];
   nextModel.generation = 6;
   await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(currentViews[1], fourthInbox, "the settled card was not removed");
   assert.strictEqual(activeElement, fourthInbox.rows[1], "focus stayed on the removed answered card");
-  assert.strictEqual(fourthInbox.rows[1].dataset.reselectRequired, "true", "focus carried an armed answer to another question");
-  assert.strictEqual(fourthInbox.rows[1].dataset.armedOption, undefined, "focus reselection kept an armed answer");
   assert.strictEqual(fetches.length, deliveryBase + 7, "the settled-card update did not finish");
   nextModel.generation = 7;
   await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
-  assert.strictEqual(fifthInbox.rows[1].dataset.reselectRequired, "true", "a later update cleared reselection");
-  assert.strictEqual(fifthInbox.rows[1].dataset.armedOption, undefined, "a later update re-armed the reselected card");
-  assert.strictEqual(fetches.length, deliveryBase + 9, "the reselection update did not finish");
+  assert.strictEqual(fetches.length, deliveryBase + 9, "the next update did not finish");
   for (const [index, state] of ["sending", "sent", "unconfirmed"].entries()) {
     const before = currentViews[1].rows[1];
     activeElement = before;
@@ -450,10 +439,7 @@ window.amqInbox.pending = function () { return holdPending; };
     assert.strictEqual(restored.dataset.delivery, state, state + " state was lost on replacement");
     assert.strictEqual(restored.querySelector(".answer-result").textContent, state + " result", state + " result was lost");
     assert.strictEqual(restored.querySelector(".answer-note").textContent, state + " note", state + " note was lost");
-    assert.ok(restored.querySelectorAll("[data-option]").every(button => button.disabled), state + " controls were re-enabled");
-    // The option boxes carry the question's choices: a sent answer keeps
-    // them visible and disabled, with the chosen box marked.
-    if (state === "sent") assert.strictEqual(restored.optionsNode.hidden, false, "sent option boxes were hidden");
+    assert.ok(restored.querySelectorAll("[data-audit-disposition]").every(button => button.disabled), state + " controls were re-enabled");
     // The server shows the copy buttons of an answerable card, so a page
     // without script has a way to answer;
     // the live page hides them on every card it can answer itself.
@@ -469,38 +455,6 @@ window.amqInbox.pending = function () { return holdPending; };
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, assetText(t, "inbox.js")+"\n"+assetText(t, "page.js"))
-}
-
-func TestPageScriptFocusMoveRequiresNewSelection(t *testing.T) {
-	block := pageScriptBlock(t, "    function restore(snapshot, savedFocus) {", "    restore();\n") + "\nthis.restoreFocusMove = restore;"
-	harness := `const vm = require("vm");
-const assert = require("assert");
-[
-  {name:"two armed", leavingArmed:true, nextArmed:true},
-  {name:"only next armed", leavingArmed:false, nextArmed:true},
-  {name:"neither armed", leavingArmed:false, nextArmed:false}
-].forEach(function(item){
-  let reselected = 0;
-  const next = {id:"next", dataset:{question:"next", armedOption:item.nextArmed ? "2" : undefined}, focus(){}};
-  const inbox = {querySelectorAll(){return [next];}};
-  const context = {
-    cards(){return [];}, restoreAwayControls(){},
-    document:{getElementById(id){return id === "inbox" ? inbox : null;}},
-    requireReselect(row){
-      reselected++; delete row.dataset.armedOption; row.dataset.reselectRequired = "true";
-    }
-  };
-  vm.createContext(context); vm.runInContext(SOURCE, context);
-  const armed = new Map();
-  if (item.leavingArmed) armed.set("leaving", "Allow");
-  if (item.nextArmed) armed.set("next", "Deny");
-  context.restoreFocusMove({focusIndex:0, armed, deliveries:null}, "leaving");
-  assert.strictEqual(reselected, 1, item.name + " did not require reselection");
-  assert.strictEqual(next.dataset.reselectRequired, "true", item.name + " lost reselection");
-  assert.strictEqual(next.dataset.armedOption, undefined, item.name + " kept an armed answer");
-});
-`
-	runPageScript(t, harness, block)
 }
 
 // A replacement must not turn an indeterminate dispatch into a new action ID.
@@ -620,7 +574,6 @@ idle();
 assert.strictEqual(context.snapshotUpdateBlocked(), false, "an idle page was blocked");
 const cases = [
   ["hidden tab", () => {hidden = true;}],
-  ["armed answer", () => {rows = [row({armedOption:"1"})];}],
   ["held answer", () => {held = true;}],
   ["in-flight answer", () => {rows = [row({delivery:"sending"})];}],
   ["dialog denial confirm", () => {rows = [row({dialogConfirm:"deny"})];}],

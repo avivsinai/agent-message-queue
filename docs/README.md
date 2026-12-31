@@ -56,6 +56,7 @@ syntax comes from the [generated CLI reference](cli.md).
   directly or through a private relay.
 - [Team records](../internal/team/README.md) — persist completed launch
   declarations for board team views.
+- [Owner notifications](../cmd/amq-push/README.md) — subscribe a browser to owner request counts.
 - [Chat watch companion](../cmd/amq-chatwatch/README.md) — deliver selected conversation
   replies through an external read-only command.
 - [Adapter contract](adapter-contract.md) — convert external events into messages.

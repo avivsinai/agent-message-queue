@@ -62,6 +62,34 @@ type questionClosed string
 func (e questionClosed) Error() string      { return string(e) }
 func (questionClosed) Is(target error) bool { return target == ErrQuestionClosed }
 
+// ErrQuestionChanged refuses an answer to a question that is open and is no
+// longer what the page showed: its words or its options changed after the
+// page was drawn.
+var ErrQuestionChanged = errors.New("the question changed")
+
+// QuestionChanged is ErrQuestionChanged in its own words.
+func QuestionChanged(reason string) error { return questionChanged(reason) }
+
+type questionChanged string
+
+func (e questionChanged) Error() string      { return string(e) }
+func (questionChanged) Is(target error) bool { return target == ErrQuestionChanged }
+
+// RefusedAnswer is the result of an answer that the board refused before it
+// wrote anything. Two refusals name their outcome, because the same answer
+// must not be offered again: a closed question would be answered twice, and
+// a changed question cannot match until the owner reads the page again.
+func RefusedAnswer(err error) AnswerResult {
+	result := AnswerResult{Reason: err.Error()}
+	switch {
+	case errors.Is(err, ErrQuestionClosed):
+		result.Outcome = "closed"
+	case errors.Is(err, ErrQuestionChanged):
+		result.Outcome = "changed"
+	}
+	return result
+}
+
 func validSHA256Digest(digest string) bool {
 	if len(digest) != len("sha256:")+64 || !strings.HasPrefix(digest, "sha256:") {
 		return false
@@ -166,6 +194,7 @@ type AnswerResult struct {
 	ActionID             string             `json:"action_id,omitempty"`
 	Reason               string             `json:"reason,omitempty"`
 	Outcome              string             `json:"outcome,omitempty"`
+	Retry                bool               `json:"retry,omitempty"`
 	Channel              string             `json:"channel,omitempty"`
 	DeviationID          string             `json:"deviation_id,omitempty"`
 	CheckThread          string             `json:"check_thread,omitempty"`
@@ -182,6 +211,27 @@ type AnswerResult struct {
 	LogCause             string             `json:"-"`
 	forbidden            bool
 	ownerIdentityRefusal bool
+}
+
+// OutcomeChoiceSaved marks a result that came after the owner's choice was
+// recorded and before the work was finished. Something was saved, so the
+// result is not "nothing was sent"; Retry says that the same request, sent
+// again, can finish the work.
+const OutcomeChoiceSaved = "choice_saved"
+
+// answerStatus is the HTTP status of an answer result, on every route that
+// returns one. An unknown result comes first: a page reads a 4xx as "not
+// sent", and that is false when the board may have saved or sent something.
+func answerStatus(result AnswerResult) int {
+	switch {
+	case result.Indeterminate || result.CheckThread != "":
+		return http.StatusBadGateway
+	case result.forbidden || result.Outcome == "owner_proof_refused":
+		return http.StatusForbidden
+	case !result.OK && result.ID == "":
+		return http.StatusConflict
+	}
+	return http.StatusOK
 }
 
 // MarkOwnerIdentityRefusal selects HTTP 403 without exposing internal roots
@@ -258,7 +308,7 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 			return *match.question, option.Label, nil
 		}
 	}
-	return QuestionPlan{}, "", errors.New("answer does not match the current options")
+	return QuestionPlan{}, "", QuestionChanged("answer does not match the current options")
 }
 
 // The two review answers the page offers besides the owner's own words.
@@ -471,15 +521,7 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, origin strin
 	if result.ownerIdentityRefusal && l.Logf != nil {
 		l.Logf("owner-proof action=%s op=%s cause=agent-identity", request.ActionID, request.Action)
 	}
-	status := http.StatusOK
-	if result.forbidden || result.Outcome == "owner_proof_refused" {
-		status = http.StatusForbidden
-	} else if result.Indeterminate || result.CheckThread != "" {
-		status = http.StatusBadGateway
-	} else if !result.OK && result.ID == "" {
-		status = http.StatusConflict
-	}
-	write(status, result)
+	write(answerStatus(result), result)
 }
 
 func uniqueJSONKeys(raw []byte) bool {

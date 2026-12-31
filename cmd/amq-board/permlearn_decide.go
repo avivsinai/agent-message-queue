@@ -57,7 +57,7 @@ func boardLearningRecord(state board.Snapshot, item string) (board.Message, perm
 	record, err := learningStore.ShowDeliveredQuestion(message.ID)
 	if err != nil {
 		_ = learningStore.Close()
-		return board.Message{}, permlearn.PatternState{}, nil, errors.New("permission-learning question is no longer open")
+		return board.Message{}, permlearn.PatternState{}, nil, board.QuestionClosed("permission-learning question is no longer open")
 	}
 	return message, record, learningStore, nil
 }
@@ -96,24 +96,43 @@ func boardPermlearnWriteDigestForRecord(learningStore *permlearn.Store, root str
 	return hex.EncodeToString(digest[:]), nil
 }
 
-func permlearnAlreadyDecidedReason(decision *permlearn.Decision) string {
-	if decision != nil && decision.Kind == permlearn.KindWrite && !decision.Applied &&
-		(decision.RuleWritePending || decision.RuleAddIntent || decision.RuleAdded) {
-		return "the rule may already be in settings; retry with the board passkey"
+// permlearnAlreadyDecided is the result of an answer that the store refused
+// because the pattern already has another decision. An answer is recorded, so
+// the result is never a plain refusal, which the page shows as "nothing was
+// sent" with a second try. showErr is the failure to read that decision.
+func permlearnAlreadyDecided(decision *permlearn.Decision, showErr error) board.AnswerResult {
+	if showErr != nil || decision == nil {
+		return board.AnswerResult{Indeterminate: true, Reason: "an answer is already recorded; the board could not read it"}
+	}
+	if decision.Kind == permlearn.KindWrite && !decision.Applied {
+		// The recorded write is not finished, and only its own answer with a
+		// new passkey step finishes it: this answer has no second try.
+		reason := "An earlier answer to allow this is recorded and not finished."
+		if decision.RuleWritePending || decision.RuleAddIntent || decision.RuleAdded {
+			reason += " The rule may already be in settings."
+		}
+		return board.AnswerResult{Reason: reason + " Choose \"" + permlearn.WriteDecisionLabel() + "\" and confirm it with your passkey.",
+			Outcome: board.OutcomeChoiceSaved}
 	}
 	kind := "unknown"
-	if decision != nil && decision.Kind != "" {
+	if decision.Kind != "" {
 		kind = string(decision.Kind)
 	}
-	return fmt.Sprintf("permission-learning question was already decided: recorded kind %s", kind)
+	return board.RefusedAnswer(board.QuestionClosed(fmt.Sprintf("permission-learning question was already decided: recorded kind %s", kind)))
 }
 
 func submitPermlearnDecision(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest,
 	apply func(*fsq.DeliveryRoot, string, ...func() (time.Time, error)) error, versionMatches func(context.Context) bool) board.AnswerResult {
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
+	// saved is the result when the owner's choice is recorded and its rule is
+	// not written. retry says that a new passkey step can finish the write.
+	saved := func(reason string, retry bool) board.AnswerResult {
+		return board.AnswerResult{Reason: reason, Outcome: board.OutcomeChoiceSaved, Retry: retry}
+	}
 	message, record, learningStore, err := boardLearningRecord(state, q.Item)
 	if err != nil {
-		return refuse(err.Error())
+		// A question that is no longer open carries the outcome "closed".
+		return board.RefusedAnswer(err)
 	}
 	defer func() { _ = learningStore.Close() }()
 	if !versionMatches(ctx) {
@@ -160,7 +179,7 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 		return result
 	}
 	if decision.Kind == permlearn.KindWrite && record.Decision != nil && record.Decision.AutoAllowForgotten {
-		return refuse(permlearn.AutoAllowForgottenMessage)
+		return saved(permlearn.AutoAllowForgottenMessage, false)
 	}
 	sameDecision := false
 	if record.Decision != nil {
@@ -193,14 +212,21 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 				result.MarkOwnerIdentityRefusal()
 				return result
 			}
+			// The decision file is in place and its directory sync failed: the
+			// choice may be recorded, so the result is not a refusal.
+			var committed *fsq.CommittedDurabilityError
+			if errors.As(err, &committed) {
+				log.Printf("amq-board: permission decision %s: %v", record.Question.ID, err)
+				return board.AnswerResult{Indeterminate: true, Reason: "the choice was written; the board could not confirm that it is stored"}
+			}
 			if !errors.Is(err, permlearn.ErrDecisionExists) {
 				return refuse(err.Error())
 			}
-			record, showErr := learningStore.Show(record.Key)
+			current, showErr := learningStore.Show(record.Key)
 			if showErr != nil {
-				return refuse(showErr.Error())
+				log.Printf("amq-board: permission decision %s: read the recorded decision: %v", record.Question.ID, showErr)
 			}
-			return refuse(permlearnAlreadyDecidedReason(record.Decision))
+			return permlearnAlreadyDecided(current.Decision, showErr)
 		}
 	}
 	if decision.Kind == permlearn.KindWrite {
@@ -208,21 +234,26 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 			log.Printf("amq-board: permission write %s: apply auto-mode rule: %v", record.Question.ID, err)
 			if errors.Is(err, board.ErrSignoffDeadline) {
 				result := refuse(err.Error())
-				result.MarkOwnerIdentityRefusal()
 				current, showErr := learningStore.Show(record.Key)
-				if showErr != nil {
+				switch {
+				case showErr != nil:
 					result.Indeterminate = true
 					result.Reason = "passkey challenge expired; auto-mode settings outcome could not be confirmed"
-				} else if current.Decision != nil && (current.Decision.RuleWritePending || current.Decision.RuleAdded || current.Decision.Applied) {
+				case current.Decision != nil && (current.Decision.RuleWritePending || current.Decision.RuleAdded || current.Decision.Applied):
 					result.Indeterminate = true
 					result.Reason = "passkey challenge expired after auto-mode write intent; settings may already contain the rule. Retry with a fresh board passkey."
+				default:
+					// The choice is recorded and no write began: a new passkey
+					// step finishes it.
+					result = saved(err.Error(), true)
 				}
+				result.MarkOwnerIdentityRefusal()
 				return result
 			}
 			if errors.Is(err, permlearn.ErrAutoAllowForgotten) {
-				return refuse(permlearn.AutoAllowForgottenMessage)
+				return saved(permlearn.AutoAllowForgottenMessage, false)
 			}
-			return refuse("Choice remembered. Auto-mode rule was not verified. Fix settings and retry with the board passkey, or choose Keep blocked.")
+			return saved("Choice remembered. Auto-mode rule was not verified. Fix settings and retry with the board passkey, or choose Keep blocked.", true)
 		}
 	}
 	closeErr := learningStore.CloseQuestion(*record.Question, "The owner answered on the board.", authorize)

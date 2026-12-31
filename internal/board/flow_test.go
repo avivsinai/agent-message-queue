@@ -1,9 +1,12 @@
 package board
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 // Every current card of a published snapshot lands in one Flow stage. A PR
@@ -125,12 +128,14 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := withoutEmbeddedAssets(out.String())
-	if n := strings.Count(html, `class="work-card"`) + strings.Count(html, `class="work-ship"`); n != len(want) {
-		t.Errorf("the Work page shows %d cards, want %d", n, len(want))
+	// The Board tab holds each card once; the Done tab lists the shipped ones again.
+	board, _, _ := strings.Cut(html, `<section id="work-done"`)
+	if n := strings.Count(board, `class="work-card"`) + strings.Count(board, `class="work-ship"`) + strings.Count(board, `class="work-brow"`); n != len(want) {
+		t.Errorf("the Work board shows %d cards, want %d", n, len(want))
 	}
 	for _, text := range []string{
 		`<b>8 cards are in work.</b> 1 more is blocked. 3 of these cards wait for you.`,
-		`Blocked<span class="work-count">1</span>`, `<p class="work-cause">Waits for a card: demo-3.</p>`, `Backlog: 1 card</summary>`,
+		`Blocked<span class="work-count">1</span>`, `<p class="work-cause"><b>Waits for a card:</b> demo-3, ready.</p>`, `Backlog: 1 card</summary>`,
 		`<p class="work-unread">The board could not read Beads: some cards may be missing, and the Beads cards here may be from an earlier read.</p>`,
 	} {
 		if !strings.Contains(html, text) {
@@ -138,7 +143,7 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 		}
 	}
 	ready := sourceBlock(t, html, `<section id="work-ready"`, `</ol>`)
-	for _, text := range []string{`<h3>demo-3</h3>`, `<b>worker</b> · <span>running</span>`, `<h3>demo-9</h3>`, `<p class="work-you">Waits for you</p>`} {
+	for _, text := range []string{`<h3>demo-3</h3>`, `<b>worker</b> · <span>running</span>`, `<h3>demo-9</h3>`, `<p class="work-you">Waits for you · <a href="#inbox">Answer in Inbox</a></p>`} {
 		if !strings.Contains(ready, text) {
 			t.Errorf("the Ready column does not show %q:\n%s", text, ready)
 		}
@@ -149,13 +154,13 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 		t.Errorf("the Ready column shows a time that the tracker does not record:\n%s", ready)
 	}
 	progress2 := sourceBlock(t, html, `<section id="work-in_progress"`, `</section>`)
-	for _, text := range []string{`<h3>demo-7</h3>`, `<p class="work-time">In progress 2 h</p>`, `<h3>demo-8</h3>`, `<p class="work-you">Waits for you</p>`} {
+	for _, text := range []string{`<h3>demo-7</h3>`, `<p class="work-time">In progress 2 h</p>`, `<h3>demo-8</h3>`, `<p class="work-you">Waits for you · <a href="#inbox">Answer in Inbox</a></p>`} {
 		if !strings.Contains(progress2, text) {
 			t.Errorf("the In progress column does not show %q:\n%s", text, progress2)
 		}
 	}
 	review2 := sourceBlock(t, html, `<section id="work-in_review"`, `</section>`)
-	for _, text := range []string{`<p class="work-ref">PR #20 and 1 more</p>`, `<p class="work-time">PR open 3 d</p>`, `<p>Changes requested · CI red</p><p>PR #2: CI red</p>`, `<p class="work-you">Waits for you</p>`} {
+	for _, text := range []string{`<p class="work-ref">PR #20 and 1 more</p>`, `<p class="work-time">PR open 3 d</p>`, `<p>Changes requested · CI red</p><p>PR #2: CI red</p>`, `<p class="work-you">Waits for you · <a href="#inbox">Answer in Inbox</a></p>`} {
 		if !strings.Contains(review2, text) {
 			t.Errorf("the In review column does not show %q:\n%s", text, review2)
 		}
@@ -171,8 +176,29 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 			t.Errorf("the flow text view does not print %q:\n%s", line, text.String())
 		}
 	}
-	// With no card the page says that no card is in work only when it read
-	// every card source. A forge read that is complete but for the merged
+	// A review found that the Blocked heading and its chip counted only the
+	// listed cards when the lead counted the cards left out too.
+	cut := m
+	cut.Flow = slices.Clone(m.Flow)
+	for i, stage := range cut.Flow {
+		if stage.ID == StageBlocked || stage.ID == StageBacklog {
+			cut.Flow[i].Omitted = 2
+		}
+	}
+	out.Reset()
+	if err := WriteHTML(&out, cut, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{
+		`3 more are blocked.`, `href="#work-blocked">Blocked 3</a>`, `Blocked<span class="work-count">3</span>`,
+		`<p class="work-foot">2 more cards are not on this page.</p>`, `Backlog: 3 cards</summary>`,
+	} {
+		if !strings.Contains(withoutEmbeddedAssets(out.String()), text) {
+			t.Errorf("the Work page with cards left out does not say %q", text)
+		}
+	}
+	// With no card the page says that the board has no card only when it
+	// read every card source. A forge read that is complete but for the merged
 	// pull requests older than its floor misses no open card; a cut list of
 	// open pull requests and a failed read of a task list do.
 	for _, row := range []struct {
@@ -186,20 +212,144 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 		{name: "open pull requests cut", source: SourceView{Name: "github", Status: StatusOK, ObservedAt: now, Partial: true,
 			Coverage: Coverage{Truncated: 59}}, unread: "read part of GitHub"},
 		{name: "task list not read", source: SourceView{Name: "codex-goals", Status: StatusDegraded, ReadFailed: true, ObservedAt: now}, unread: "could not read Codex goals"},
+		// A review found "No cards yet." beside a provider or a task list
+		// that the board did not read in full.
+		{name: "provider not read", source: SourceView{Name: "ext:tickets", Status: StatusDegraded, ReadFailed: true, ObservedAt: now}, unread: "could not read Tickets"},
+		{name: "task list read in part", source: SourceView{Name: "claude-tasks", Status: StatusDegraded, ObservedAt: now}, unread: "read part of Claude tasks"},
 	} {
 		out.Reset()
 		if err := WriteHTML(&out, Model{GeneratedAt: now, Sources: []SourceView{row.source}}, ""); err != nil {
 			t.Fatal(err)
 		}
 		empty := sourceBlock(t, withoutEmbeddedAssets(out.String()), `<section class="view view-work"`, `</section>`)
-		want := `<b>No card is in work.</b>`
+		want := `<b>No cards yet.</b>`
 		if row.unread != "" {
 			want = `<b>The board could not read every source.</b>`
 		}
 		if !strings.Contains(empty, want) || strings.Contains(empty, `class="work-unread"`) != (row.unread != "") ||
-			row.unread != "" && !strings.Contains(empty, `The board `+row.unread+`: some cards may be missing.`) {
+			row.unread != "" && !strings.Contains(empty, `The board `+row.unread+`: some cards may be missing.`) ||
+			row.unread == "" && !strings.Contains(empty, `No card comes from GitHub, read `) {
 			t.Errorf("%s: an empty Work page does not say %q with the cause %q: %s", row.name, want, row.unread, empty)
 		}
+	}
+}
+
+// A project with no cards says which source gives none, lists the agents
+// that work without a card, and says what puts a card in each column.
+func TestWorkPageWithNoCardsSaysWhy(t *testing.T) {
+	now := requestNow
+	todo := requestMessage("todo-work", format.KindTodo, "p2p/lead__builder", "lead", []string{"builder"}, "s1", now.Add(-2*time.Hour))
+	todo.Subject = "Retry a failed refund"
+	// A review found a request with a reply deadline twice in the list: the
+	// published page names it by its public key and by its raw key.
+	todo.ReplyBy = now.Add(time.Hour).Format(time.RFC3339Nano)
+	s := messageWorkSnapshot(now, todo)
+	s.Input.Results = append(s.Input.Results,
+		NamedResult{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now.Add(-4 * time.Minute)}},
+		NamedResult{Name: "github", Result: Result{Status: StatusDisabled, ObservedAt: now}})
+	// The store keeps no message as a task, so the request reaches the page
+	// as open work of its agent, not as a card.
+	m := s.Project(DefaultConfig(), now, "test")
+	publicMessageReferences(&m)
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	page := withoutEmbeddedAssets(out.String())
+	for _, text := range []string{
+		`<b>No cards yet.</b> 1 agent has work that is not on a card.`,
+		`The board makes a card from a tracker task or a pull request. No card comes from Beads, read 4 min ago. No card comes from GitHub: turned off in the board settings. <a href="#health">See the sources in Health</a>`,
+		`Work without a card<span class="work-count">1</span>`,
+		`<b>builder</b>`, `“Retry a failed refund”, a task from lead`, `asked 2 h ago`,
+		`A task for it in Beads puts it in a column.`,
+		`Ready<span class="work-count">0</span></h2>`, `A task that has an agent and has not started.`,
+		`A task that was finished in the last 7 days.`,
+	} {
+		if !strings.Contains(page, text) {
+			t.Errorf("the empty Work page does not say %q", text)
+		}
+	}
+	if n := strings.Count(sourceBlock(t, page, `id="work-nocard"`, `</section>`), "Retry a failed refund"); n != 1 {
+		t.Errorf("the request with a reply deadline is listed %d times, want 1", n)
+	}
+	// A review found "No cards yet." and "No card comes from Beads" on a
+	// project whose only cards were finished before the Shipped window.
+	ref, _ := Bead("demo-old")
+	closed := now.Add(-30 * 24 * time.Hour)
+	alias := "beads:/work/.beads:demo-old"
+	s.Tasks["task-old"] = Task{ID: "task-old", Title: "demo-old", Authority: alias, Aliases: []string{alias}}
+	s.Facts[alias] = AliasFact{Alias: alias, ObservedAt: now, Fact: Item{Source: "beads", Namespace: "/work/.beads", Ref: ref, Title: "demo-old", State: StateDone, Structural: true,
+		Owner: Owner{Kind: OwnerAgent, Handle: "worker"}, Reason: Reason{Field: "status", Since: closed}, Evidence: []Evidence{{Field: "closed_at", At: closed}}}}
+	out.Reset()
+	if err := WriteHTML(&out, s.Project(DefaultConfig(), now, "test"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if page = withoutEmbeddedAssets(out.String()); !strings.Contains(page, `<b>No card is in work.</b>`) || strings.Contains(page, `No card comes from Beads`) {
+		t.Errorf("the Work page of a project with only old finished cards says that it has no card: %s", sourceBlock(t, page, `<section class="view view-work"`, `<div class="tabs"`))
+	}
+}
+
+// The Done tab lists every card shipped in the window, newest first: the
+// cards the Shipped stage lists and the older ones it leaves out.
+func TestWorkDoneTabListsEveryShippedCard(t *testing.T) {
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	s := Snapshot{Tasks: map[string]Task{}, Facts: map[string]AliasFact{}, Messages: map[string]Message{}}
+	const shipped = shippedShown
+	var want []string
+	for i := range shipped {
+		id := "done-" + string(rune('a'+i))
+		ref, _ := Bead(id)
+		closed := now.Add(-time.Duration(i+1) * time.Hour)
+		alias := "beads:/work/.beads:" + id
+		s.Tasks[id] = Task{ID: id, Title: id, Authority: alias, Aliases: []string{alias}}
+		s.Facts[alias] = AliasFact{Alias: alias, ObservedAt: now, Fact: Item{Source: "beads", Namespace: "/work/.beads", Ref: ref, Title: id, State: StateDone, Structural: true,
+			Owner: Owner{Kind: OwnerAgent, Handle: "worker"}, Reason: Reason{Field: "status", Since: closed}, Evidence: []Evidence{{Field: "closed_at", At: closed}}}}
+		want = append(want, "<h3>"+id+"</h3>")
+	}
+	// A review found "No card comes from ..." for a source whose cards are
+	// only among the older ones that Done lists: the two oldest shipped
+	// cards are merged pull requests.
+	var merged []Item
+	for i := range 2 {
+		ref, _ := GitHubRepoRef("acme/app", 40+i)
+		title := "pull-" + string(rune('a'+i))
+		at := now.Add(-time.Duration(shipped+i+1) * time.Hour)
+		merged = append(merged, Item{Ref: ref, Title: title, State: StateDone, Structural: true, Owner: Owner{Kind: OwnerAgent, Handle: "worker"},
+			Reason: Reason{Field: "mergedAt", Since: at}, Evidence: []Evidence{{Field: "type", Value: ForgePullRequest}, {Field: "mergedAt", At: at}}})
+		want = append(want, "<h3>"+title+"</h3>")
+	}
+	// The forge read reached back two days of the seven: both lists end
+	// with the time from which the merged pull requests are read.
+	floor := now.Add(-48 * time.Hour)
+	s.Input.Results = []NamedResult{{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: merged, Coverage: Coverage{Window: forgeShippedWindow + floor.Format(time.RFC3339)}}}}
+	var out strings.Builder
+	if err := WriteHTML(&out, s.Project(DefaultConfig(), now, "test"), ""); err != nil {
+		t.Fatal(err)
+	}
+	page := withoutEmbeddedAssets(out.String())
+	if strings.Contains(page, `No card comes from GitHub`) {
+		t.Errorf("the Work page says that no card comes from GitHub, and Done lists two of its cards")
+	}
+	for _, text := range []string{`<a href="#work-done" data-tab="work-done">Done<span class="tab-count">14</span></a>`, `<a href="#work-done">All 14 in Done</a>`, `Shipped in the last 7 days, newest first.`} {
+		if !strings.Contains(page, text) {
+			t.Errorf("the Work page does not show %q", text)
+		}
+	}
+	if line := `<p class="work-foot">Shows merged pull requests since ` + pageTime(floor) + `; older ones are not read.</p>`; strings.Count(page, line) != 2 {
+		t.Errorf("the Shipped column and the Done list do not each end with %q", line)
+	}
+	_, done, ok := strings.Cut(page, `<section id="work-done"`)
+	if !ok {
+		t.Fatal("the Work page has no Done part")
+	}
+	done, _, _ = strings.Cut(done, "</section>")
+	at := 0
+	for _, row := range want {
+		i := strings.Index(done[at:], row)
+		if i < 0 {
+			t.Fatalf("Done does not list %s after the newer cards:\n%s", row, done)
+		}
+		at += i
 	}
 }
 

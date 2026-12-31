@@ -1,8 +1,10 @@
 package board
 
 import (
+	"errors"
 	"slices"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
@@ -15,6 +17,7 @@ import (
 const (
 	modelCostReasonPartialCoverage       = "partial_coverage"
 	modelCostReasonHistoryPartial        = "usage_history_incomplete"
+	modelCostReasonNotRead               = "not_read_yet"
 	modelCostReasonStartUnknown          = "start_unknown"
 	modelCostReasonEndUnknown            = "end_unknown"
 	modelCostReasonTakeoverUnmeasured    = "takeover_unmeasured"
@@ -29,6 +32,68 @@ func (s Snapshot) WithModelCostHistory(rows map[usage.SessionRef][]edge.HistoryL
 	s.modelCostHistory = rows
 	s.modelCostHistoryPartial = partial
 	return s
+}
+
+// ModelCostReading describes a stored usage answer: when the transcripts were
+// read for it, and which times of which conversations it holds. Its rows can
+// miss a conversation that became a part of a settled task after that. A
+// project without a stored answer has a reading with only Now.
+type ModelCostReading struct {
+	// ReadAt is the start of the transcript reading, zero before the first.
+	// Now is the clock of the report, which gives the age.
+	ReadAt, Now time.Time
+	// Incomplete reports a reading that ended before all transcripts.
+	Incomplete bool
+	// Covered has one entry for each conversation of the answer. Its windows
+	// are sorted, do not touch and end at ReadAt.
+	Covered map[usage.SessionRef][]usage.HistoryWindow
+}
+
+// WithModelCostReading attaches the rows of a stored answer. A task cost is
+// then partial only when the task needs usage that the answer does not hold.
+func (s Snapshot) WithModelCostReading(rows map[usage.SessionRef][]edge.HistoryLine, reading ModelCostReading) Snapshot {
+	if rows == nil {
+		rows = map[usage.SessionRef][]edge.HistoryLine{}
+	}
+	s = s.WithModelCostHistory(rows, reading.Incomplete)
+	s.modelCostReading = &reading
+	return s
+}
+
+// ModelCostConversations lists the conversations that a stored usage answer
+// can name for this board.
+func ModelCostConversations(s Snapshot) []usage.SessionRef {
+	return mappedSessionRefs(UsageMapping(s.nativeConversations()))
+}
+
+// covers reports whether the answer holds every response of ref in window. A
+// window without an end stops at the reading.
+func (r *ModelCostReading) covers(ref usage.SessionRef, window usage.HistoryWindow) bool {
+	until := window.Until
+	if until.IsZero() {
+		until = r.ReadAt
+	}
+	return slices.ContainsFunc(r.Covered[ref], func(held usage.HistoryWindow) bool {
+		return (held.Since.IsZero() || !window.Since.IsZero() && !window.Since.Before(held.Since)) && !until.After(held.Until)
+	})
+}
+
+// note states the age of the reading and what it does not hold.
+func (r *ModelCostReading) note(unread int) string {
+	if r.ReadAt.IsZero() {
+		return "The usage of this project is not read yet. The next usage pass of amq-board sync --watch fills it."
+	}
+	text := "The usage history is " + age(max(r.Now.Sub(r.ReadAt), 0)) + " old"
+	switch {
+	case unread == 1:
+		text += "; usage of 1 conversation is not read yet"
+	case unread > 1:
+		text += "; usage of " + strconv.Itoa(unread) + " conversations is not read yet"
+	}
+	if r.Incomplete {
+		text += "; its last read was not complete"
+	}
+	return text + "."
 }
 
 type modelCostTaskKey struct {
@@ -547,12 +612,20 @@ func (cache modelCostIntervalCache) forSeat(index modelCostEventIndex, seat mode
 	return byTask
 }
 
+// ErrModelCostEvidence reports a snapshot that keeps no message rows, such as
+// the compact one of a watch. Its settled tasks are not known, which is not the
+// same as no settled task.
+var ErrModelCostEvidence = errors.New("the settled tasks need the messages of the published board")
+
 // ModelCostHistoryFilter bounds native responses to every retained settled
 // task, independent of the later report window. Exact task intervals are used
 // where known; incomplete interval evidence conservatively retains that seat's
 // conversation so the existing unknown/partial reason remains truthful.
 func ModelCostHistoryFilter(s Snapshot) (usage.HistoryResponseFilter, error) {
 	empty := usage.HistoryResponseFilter{Windows: map[usage.SessionRef][]usage.HistoryWindow{}}
+	if s.watch != nil {
+		return empty, ErrModelCostEvidence
+	}
 	var first, last time.Time
 	for _, message := range s.Messages {
 		at, err := time.Parse(time.RFC3339Nano, message.Created)
@@ -579,6 +652,21 @@ func ModelCostHistoryFilter(s Snapshot) (usage.HistoryResponseFilter, error) {
 	return modelCostHistoryFilter(mapping, index, history.Tasks, history.Report.Window, modelCostIntervalCache{}), nil
 }
 
+// modelCostWindows are the times in which the responses of a seat count for
+// one task. One unbounded window stands for a task whose times are not known.
+func modelCostWindows(result taskcost.IntervalResult) []usage.HistoryWindow {
+	if !result.Valid || result.StartUnknown || result.EndUnknown {
+		return []usage.HistoryWindow{{}}
+	}
+	windows := []usage.HistoryWindow{}
+	for i, span := range result.Spans {
+		if i < len(result.Exclusive) && result.Exclusive[i] {
+			windows = append(windows, usage.HistoryWindow{Since: span.Start, Until: span.End})
+		}
+	}
+	return windows
+}
+
 func modelCostHistoryFilter(mapping usage.Mapping, index modelCostEventIndex, tasks []ModelTask, window ModelsWindow, intervals modelCostIntervalCache) usage.HistoryResponseFilter {
 	filter := usage.HistoryResponseFilter{Windows: map[usage.SessionRef][]usage.HistoryWindow{}}
 	refs := map[usage.RosterKey][]usage.SessionRef{}
@@ -588,20 +676,12 @@ func modelCostHistoryFilter(mapping usage.Mapping, index modelCostEventIndex, ta
 		}
 	}
 	add := func(seat modelCostSeatKey, taskID string) {
-		result := intervals.forTask(index, seat, taskID)
+		windows := modelCostWindows(intervals.forTask(index, seat, taskID))
 		for _, ref := range refs[seat.seat] {
-			if !result.Valid || result.StartUnknown || result.EndUnknown {
-				filter.Windows[ref] = []usage.HistoryWindow{{}}
-				continue
-			}
 			if _, found := filter.Windows[ref]; !found {
 				filter.Windows[ref] = []usage.HistoryWindow{}
 			}
-			for i, span := range result.Spans {
-				if i < len(result.Exclusive) && result.Exclusive[i] {
-					filter.Windows[ref] = append(filter.Windows[ref], usage.HistoryWindow{Since: span.Start, Until: span.End})
-				}
-			}
+			filter.Windows[ref] = append(filter.Windows[ref], windows...)
 		}
 	}
 	for _, task := range SettledModelTasks(tasks, window) {
@@ -705,6 +785,26 @@ func (h *ModelHistory) attachModelTaskCostsWithIndex(s Snapshot, mapping usage.M
 			costRows[ref] = selected
 		}
 	}
+	unread := map[usage.SessionRef]bool{}
+	// readInTime reports whether the answer holds the usage that a seat has in
+	// a task, and collects the conversations where it does not.
+	readInTime := func(seat modelCostSeatKey, intervals taskcost.IntervalResult) bool {
+		if s.modelCostReading == nil {
+			return true
+		}
+		held := true
+		for _, ref := range refs {
+			if mapping[ref] != seat.seat || !usage.HistoryReadsHarness(ref.Harness) {
+				continue
+			}
+			for _, window := range modelCostWindows(intervals) {
+				if !s.modelCostReading.covers(ref, window) {
+					unread[ref], held = true, false
+				}
+			}
+		}
+		return held
+	}
 	accepted := map[modelCostTaskKey]bool{}
 	for _, task := range SettledModelTasks(h.Tasks, h.Report.Window) {
 		accepted[modelCostTaskKey{root: task.seatRoot, id: task.Task}] = true
@@ -774,8 +874,15 @@ func (h *ModelHistory) attachModelTaskCostsWithIndex(s Snapshot, mapping usage.M
 			parts = append(parts, taskcost.ComposeTaskCost(worker, lead, workerIntervals.Exclusive[i], leadExclusive))
 		}
 		composed := combineModelCostIntervals(parts)
-		if s.modelCostHistoryPartial {
-			composed = modelTaskCostWithPartialHistory(composed)
+		read := readInTime(workerSeat, workerIntervals)
+		if leadKnown && !selfLed {
+			read = readInTime(leadSeat, leadIntervals) && read
+		}
+		switch {
+		case !read:
+			composed = modelTaskCostWithPartialHistory(composed, modelCostReasonNotRead)
+		case s.modelCostHistoryPartial:
+			composed = modelTaskCostWithPartialHistory(composed, modelCostReasonHistoryPartial)
 		}
 		task.Cost = modelCostFromResult(composed)
 		if (!workerIntervals.Valid || leadInvalid) && task.Cost.Status != taskcost.StatusUnavailable {
@@ -798,6 +905,9 @@ func (h *ModelHistory) attachModelTaskCostsWithIndex(s Snapshot, mapping usage.M
 				task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonEndUnknown
 			}
 		}
+	}
+	if s.modelCostReading != nil {
+		h.usageNote = s.modelCostReading.note(len(unread))
 	}
 }
 
@@ -921,16 +1031,16 @@ func modelCostForSeatSpan(seat usage.RosterKey, span taskcost.Span, mapping map[
 	return result
 }
 
-func modelTaskCostWithPartialHistory(result taskcost.TaskCostResult) taskcost.TaskCostResult {
+func modelTaskCostWithPartialHistory(result taskcost.TaskCostResult, reason string) taskcost.TaskCostResult {
 	if result.TokenStatus == taskcost.TokenStatusOK {
 		result.TokenStatus = taskcost.TokenStatusPartial
 	}
 	if result.Status == taskcost.StatusUnavailable {
-		result.Reason = modelCostReasonHistoryPartial
+		result.Reason = reason
 		return result
 	}
 	result.Status = taskcost.StatusPartial
-	result.Reason = modelCostReasonHistoryPartial
+	result.Reason = reason
 	return result
 }
 
@@ -950,6 +1060,10 @@ func mergeModelCostReason(a, b string) string {
 	}
 	if b == "" || a == b {
 		return a
+	}
+	if a == modelCostReasonNotRead || b == modelCostReasonNotRead {
+		// The next usage pass changes the sum, so this reason comes first.
+		return modelCostReasonNotRead
 	}
 	return modelCostReasonPartialCoverage
 }
@@ -999,6 +1113,8 @@ func modelCostTextReason(reason string) string {
 		return "no priced usage"
 	case modelCostReasonHistoryPartial:
 		return "usage history incomplete"
+	case modelCostReasonNotRead:
+		return "not read yet"
 	case modelCostReasonPartialCoverage:
 		return "partial cost coverage"
 	case modelCostReasonStartUnknown:

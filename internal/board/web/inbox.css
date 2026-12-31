@@ -12,13 +12,31 @@
 .view-inbox .question-text { white-space: pre-wrap; }
 .view-inbox .question-body > summary { margin: 0 0 8px; font-size: 14px; }
 
-/* An option box is the answer button. It waits disabled until the live page
-   enables it, and while the board is out of date. Its words keep full ink:
-   the shared faded look of a disabled button does not apply to it. */
-button.option:disabled { color: var(--ink); opacity: 1; }
+/* The answer card. The shared stylesheet has no tokens for the chosen fill
+   and the good and error washes: the Inbox names its own here. */
+.view-inbox { --inbox-chosen: #F7F5EF; --inbox-good-wash: #DCEFE2; --inbox-error-wash: #F6DCD6; }
+
+/* On a page that can answer, the options are one native radio group. A press
+   on a row chooses it and sends nothing. The input stays in the page for the
+   keys and for a screen reader; the ring draws it. A row that takes the
+   owner's words holds its text box under the row's label. */
+.view-inbox .options[role="radiogroup"] { gap: 8px; margin-top: 14px; }
+label.option, .option-pick { position: relative; display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 4px 12px; align-items: start; cursor: pointer; }
+.option.has-words { padding: 0; }
+.option-pick { padding: 12px 14px; }
+.option input[type="radio"] { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
+.option:has(input:checked) { border-color: var(--ink); background: var(--inbox-chosen); box-shadow: 0 0 0 1px var(--ink); }
+.option:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 3px; }
+.option:has(input:disabled) :is(label, .option-pick), label.option:has(input:disabled) { cursor: default; }
+.option:has(input:disabled:not(:checked)) { border-color: var(--line); }
+.option-ring { display: grid; place-items: center; width: 24px; height: 24px; border: 1.5px solid var(--field); border-radius: 50%; background: var(--card); font-size: 12px; font-weight: 600; line-height: 1; }
+.option:has(input:checked) .option-ring { border-color: var(--ink); background: var(--ink); color: var(--ground); }
+.option-what { min-width: 0; }
+.option .pros-cons { grid-column: 2; }
+.option-what .recommended { margin-left: 8px; padding: 2px 9px; border-radius: 999px; background: var(--inbox-good-wash); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.option.has-words > textarea { display: none; width: calc(100% - 64px); min-height: 76px; margin: 0 14px 12px 50px; padding: 10px 12px; border: 1px solid var(--field); border-radius: 10px; background: var(--card); resize: vertical; }
+.option.has-words:has(input:checked) > textarea { display: block; }
 .pros-cons-part { display: block; min-width: 0; }
-.option-state { display: block; margin-top: 8px; color: var(--accent-text); font-size: 13px; font-weight: 600; }
-.option-state:empty { display: none; }
 .option-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 
 .view-inbox .own-words .actions { margin-top: 12px; }
@@ -26,8 +44,76 @@ button.option:disabled { color: var(--ink); opacity: 1; }
 .view-inbox .answer-result { margin: 10px 0 0; color: var(--good); font-size: 14px; font-weight: 600; }
 .view-inbox .answer-result.answer-error { color: var(--danger); }
 .view-inbox .answer-note { margin: 4px 0 0; font-size: 14px; }
-.answer-hold { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 0; font-size: 14px; }
 .view-inbox .check-thread { margin-top: 10px; }
+
+/* The foot of an answer card shows one state at a time: the bar, the hold
+   clock, or a notice. Each spans the card and ends it. The answer block holds
+   the options and the foot: the bar stays at the bottom of the window only
+   while the options are in view, so it never names an answer under a
+   question that is out of view. */
+.answer-foot:not([hidden]) { display: contents; }
+/* The stake of a one-way door stands above its options. */
+.door-stake { margin: 12px 0 10px; color: var(--body); }
+.door-stake strong { color: var(--ink); font-weight: 600; }
+.answer-ack { margin: 10px 0 0; color: var(--muted); font-size: 13px; }
+.owner-item[data-delivery] .answer-ack { display: none; }
+.answer-bar, .answer-foot > .answer-hold, .answer-state { margin: 14px -20px -18px; padding: 14px 20px 16px; border-radius: 0 0 13px 13px; }
+.answer-bar { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-bottom: 14px; border-top: 1px solid var(--line); background: var(--card); }
+.answer-bar .btn.primary { min-height: 40px; padding: 5px 18px; font-weight: 600; }
+.answer-bar .btn.primary:disabled { border-color: var(--line); background: var(--tint); color: var(--muted); opacity: 1; }
+.answer-bar > .btn:not(.primary) { min-height: 40px; padding: 5px 16px; }
+.answer-say { flex: 1 1 280px; margin: 0; color: var(--body); font-size: 13px; overflow-wrap: anywhere; }
+.answer-say strong, .answer-receipt-line strong { color: var(--ink); font-weight: 600; }
+
+/* The hold: a clock that runs down in a straight line, then Undo and Send
+   now. A row with no bar shows it as a box in its place. */
+.answer-hold { margin-top: 12px; padding: 14px 16px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--inbox-chosen); }
+.answer-foot > .answer-hold { border-width: 1px 0 0; }
+.answer-hold-meter { height: 4px; margin-bottom: 12px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.answer-hold-meter > span { display: block; height: 100%; border-radius: 2px; background: var(--ink); }
+.answer-hold-title, .answer-state-title, .answer-receipt-title { margin: 0; font: 600 15px/1.45 var(--font-ui); }
+.answer-hold > p { margin: 2px 0 0; }
+.answer-hold-actions, .answer-state-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.answer-hold-actions .btn, .answer-state-actions .btn { min-height: 40px; padding: 5px 16px; }
+.answer-hold-actions .btn.primary, .answer-state-actions .btn.primary { font-weight: 600; }
+@keyframes answer-hold-run { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: no-preference) {
+  /* With motion, the bar runs for the whole hold. Without it, the width the
+     page sets each second moves it one step at a time. */
+  .answer-hold-meter > span { width: 100% !important; transform-origin: left; animation: answer-hold-run linear both; }
+}
+
+/* A notice says what happened and gives the one way on: not sent on the
+   error wash, not confirmed on the warning wash. */
+.answer-state.is-error { background: var(--inbox-error-wash); }
+.answer-state.is-warning { background: var(--warning-bg); }
+.answer-state.is-error .answer-state-title { color: var(--error); }
+.answer-state.is-warning .answer-state-title { color: var(--warning); }
+.view-inbox .answer-state .answer-result { max-width: 66ch; margin: 2px 0 0; color: var(--ink); font-size: 15px; font-weight: 400; }
+.answer-state code { padding: 1px 5px; border-radius: 5px; background: var(--card); font: 13px/1.4 var(--font-code); }
+.view-inbox .answer-state .answer-note { margin: 8px 0 0; color: var(--body); font-size: 13px; }
+.view-inbox .answer-state .check-thread { display: contents; }
+
+/* A sent answer, and one answered in another place, fold the card to one
+   receipt row. */
+.owner-item.is-folded { padding: 0; }
+.owner-item.is-folded > :not(.answer-receipt) { display: none; }
+.answer-receipt { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 2px 12px; align-items: start; padding: 12px 20px; }
+.answer-receipt > div { grid-column: 2; }
+.answer-receipt > .btn { grid-column: 3; }
+.answer-receipt-title { color: var(--body); font-weight: 500; }
+.answer-receipt-line { margin: 0; color: var(--muted); font-size: 13px; }
+.answer-check { width: 12px; height: 7px; margin: 6px 0 0 2px; border-bottom: 2px solid var(--good); border-left: 2px solid var(--good); transform: rotate(-45deg); }
+
+@media (max-width: 600px) {
+  .answer-bar .btn.primary { width: 100%; min-height: 48px; }
+  .answer-bar > .btn:not(.primary) { width: 100%; min-height: 44px; }
+  .answer-say { flex-basis: 100%; }
+  .answer-hold-actions .btn, .answer-state-actions .btn { min-height: 44px; }
+  .option.has-words > textarea { width: calc(100% - 28px); margin-left: 14px; }
+  .answer-receipt { grid-template-columns: 18px minmax(0, 1fr); padding-right: 16px; padding-left: 16px; }
+  .answer-receipt > .btn { grid-column: 2; justify-self: start; min-height: 44px; margin-top: 6px; }
+}
 
 /* Thread, details and copy buttons: one quiet line at the end of the card.
    An open disclosure takes the full width below that line. */
