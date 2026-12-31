@@ -74,7 +74,7 @@ func (s *server) scan() (bool, error) {
 	d := s.store.snapshot()
 	unavailable := func(cause string) (bool, error) {
 		if cause != d.Problem {
-			if err := s.store.record(d.Pending, cause, false); err != nil {
+			if err := s.store.record(d.Pending, cause, nil); err != nil {
 				return false, err
 			}
 		}
@@ -110,7 +110,7 @@ func (s *server) scan() (bool, error) {
 		}
 	}
 	unread := func(session string) bool {
-		return slices.ContainsFunc(found.Skipped, func(sk thread.Skipped) bool { return sk.Path == rootOf[session] })
+		return slices.ContainsFunc(found.Skipped, func(sk thread.Skipped) bool { return ownerask.NotRead(sk, rootOf[session]) })
 	}
 	pending := map[string]sessions{}
 	judged := map[string]bool{}
@@ -121,7 +121,7 @@ func (s *server) scan() (bool, error) {
 		if ob.Closed || ob.Expired {
 			continue
 		}
-		// A session that was not read may still hold its copy.
+		// A session that was not read in full may still hold its copy.
 		held := slices.DeleteFunc(slices.Clone(d.Pending[m.ID]), func(session string) bool { return !unread(session) })
 		for _, copied := range m.Occurrences {
 			held = append(held, copied.Session)
@@ -140,10 +140,10 @@ func (s *server) scan() (bool, error) {
 			pending[id] = held
 		}
 	}
-	fresh := false
+	fresh := make(map[string]bool)
 	for id := range pending {
 		if _, known := d.Pending[id]; !known {
-			fresh = true
+			fresh[id] = true
 		}
 	}
 	problem := gaps(found)
@@ -159,7 +159,7 @@ func (s *server) scan() (bool, error) {
 	s.mu.Lock()
 	s.waiting, s.count, s.partial = waiting, len(pending), problem != ""
 	s.mu.Unlock()
-	return fresh, nil
+	return len(fresh) > 0, nil
 }
 
 // gaps says why a list may miss a request, in counts only: a path, an id or
@@ -179,7 +179,7 @@ func gaps(found ownerask.Result) string {
 		what  string
 		count int
 	}{
-		{"files or sessions not read", len(found.Skipped)},
+		{"files, folders or sessions not read", len(found.Skipped)},
 		{"messages without a readable earlier message", lineage},
 		{"answers that fit no single request", len(found.Ambiguous)},
 	} {
@@ -190,7 +190,7 @@ func gaps(found ownerask.Result) string {
 	return "owner request list has gaps (" + strings.Join(parts, ", ") + "); amq owner list --json names them"
 }
 
-func (s *server) poll(ctx context.Context) error {
+func (s *server) startPoll(ctx context.Context, sends *sync.WaitGroup, report func(error)) error {
 	_, err := s.scan()
 	s.mu.Lock()
 	s.available = err == nil
@@ -198,12 +198,26 @@ func (s *server) poll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.store.deliver(ctx, s.client)
+	due, err := s.store.claim(time.Now())
+	if err != nil {
+		return err
+	}
+	for _, endpoint := range due {
+		sends.Go(func() {
+			gone, err := s.store.send(ctx, s.client, endpoint)
+			if err := s.store.settle(endpoint, gone, ctx.Err() != nil, err); err != nil {
+				report(browserError(endpoint, err))
+			}
+		})
+	}
+	return nil
 }
 
 func (s *server) watch(ctx context.Context) {
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
+	var sends sync.WaitGroup
+	defer sends.Wait() // finish writing results before Serve releases its lock
 	var refused bool
 	var last string
 	for {
@@ -213,7 +227,7 @@ func (s *server) watch(ctx context.Context) {
 		}
 		refused = err != nil
 		text := ""
-		if err := s.poll(ctx); err != nil {
+		if err := s.startPoll(ctx, &sends, func(err error) { log.Print(err) }); err != nil {
 			text = err.Error()
 		}
 		if text != "" && text != last {

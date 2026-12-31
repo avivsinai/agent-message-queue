@@ -1,5 +1,5 @@
-/* Inbox: title, one line, the search box, one chip row, then one card per
-   item. The page column, chips, search box, buttons and textarea come from
+/* Inbox: title, one line, the search box, one chip row, then the two lists
+   of Waiting with one item open. The page column, chips, search box, buttons and textarea come from
    the shared stylesheet; this file holds only what the Inbox adds. */
 
 /* An option box fills its row. */
@@ -10,9 +10,70 @@
 
 /* Message text keeps its line breaks. */
 .view-inbox .question-text { white-space: pre-wrap; }
-.view-inbox .question-body > summary { margin: 0 0 8px; font-size: 14px; }
+
 .view-inbox .team-request-plan { margin: 12px 0; }
 .view-inbox .team-request-plan pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--font-code); }
+
+/* Waiting is two lists: what blocks work, then what can wait. Each list is
+   one surface, and its rows part with a hairline. */
+.inbox-group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 24px 0 8px; font: 600 15px/1.5 var(--font-ui); }
+.inbox-group:first-child > .inbox-group-head { margin-top: 20px; }
+.inbox-group-head.is-blocking { color: var(--wait-ink); }
+.inbox-group-head .mark-flag { align-self: center; margin-right: 0; color: var(--accent); }
+.inbox-group-count { color: var(--muted); font-size: 13px; font-weight: 400; }
+.inbox-list { border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: clip; }
+.inbox-list > .owner-item:not([hidden]) ~ .owner-item { border-top: 1px solid var(--row-line); }
+.inbox-group + .owner-message { margin-top: 24px; }
+
+/* An item is a row of 64 px that opens in place: a title, one line that says
+   who asks, for how long and what the answer takes, a pill for a one-way
+   door, and a chevron. Open, the same line is the title and the byline, and
+   the text and the options follow with no motion. */
+.owner-item { --item-pad: 20px; }
+.item-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 12px; align-items: center; gap: 4px 14px; width: auto; min-height: 64px; padding: 11px var(--item-pad); font-size: 15px; transition: background-color 140ms ease; }
+.item-row:hover { text-decoration: none; }
+.item-open:not([open]) > .item-row:hover { background: var(--inbox-chosen); }
+.item-open > .item-row::before { display: none; }
+.item-row:focus-visible { outline-offset: -3px; border-radius: 13px; }
+.item-row-text { display: block; min-width: 0; }
+.item-row .question-title { margin: 0; font: 600 15px/1.4 var(--font-ui); overflow-wrap: anywhere; }
+.item-byline { display: block; color: var(--muted); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.item-byline time, .item-wait { white-space: nowrap; }
+.item-byline strong { font-weight: inherit; }
+.item-wait { color: var(--wait-ink); font-weight: 600; }
+.item-door { color: var(--ink); }
+.item-row > .item-door { grid-column: 2; }
+.item-chevron { grid-column: 3; justify-self: center; width: 8px; height: 8px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); }
+.item-open:not([open]) .when-open, .item-open[open] > .item-row .when-closed { display: none; }
+.item-open[open] > .item-row { align-items: start; min-height: 0; padding: var(--item-pad) var(--item-pad) 0; }
+.item-open[open] > .item-row .question-title { max-width: 760px; font: 500 24px/1.25 Newsreader, Georgia, serif; }
+.item-open[open] > .item-row .item-byline { margin-top: 4px; }
+.item-open[open] > .item-row .item-from strong { color: var(--ink); font-weight: 600; }
+.item-open[open] > .item-row .item-door { margin-top: 4px; }
+.item-open[open] > .item-row .item-chevron { margin-top: 8px; transform: rotate(45deg); }
+.item-body { padding: 12px var(--item-pad) var(--item-pad); }
+.item-body > .question-text { max-width: 66ch; margin: 0; }
+.item-body > .question-text + .question-text { margin-top: 12px; }
+.question-cut { margin: 6px 0 0; font-size: 13px; }
+.item-stake { max-width: 66ch; margin: 12px 0 0; color: var(--body); }
+.item-stake strong { color: var(--ink); font-weight: 600; }
+.question-links + .item-stake { margin-top: 8px; }
+.item-body > .owner-link { margin: 12px 0 0; }
+
+/* A long question shows four lines. Two quiet links stand under it: the
+   whole text and the thread. An open one takes the full width, and the whole
+   text takes the place of the four lines. */
+.question-lede { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
+.question-lede:has(~ .question-links > .question-body[open]) { display: none; }
+.question-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 18px; margin-top: 2px; font-size: 13px; }
+.question-links > details[open] { flex-basis: 100%; }
+.question-links > details > summary { min-height: 0; padding-block: 4px; color: var(--ink); font-size: inherit; text-decoration: underline; text-decoration-color: var(--field); text-underline-offset: .2em; }
+.question-links > details > summary:hover { text-decoration-color: currentColor; }
+.question-links > details > summary::before { display: none; }
+.question-links .question-text { max-width: 66ch; margin: 4px 0 8px; }
+@media (pointer: coarse) {
+  .question-links > details > summary { min-height: 2.75rem; padding-block: .6875rem; }
+}
 
 /* The answer card. The shared stylesheet has no tokens for the chosen fill
    and the good and error washes: the Inbox names its own here. */
@@ -22,8 +83,31 @@
    on a row chooses it and sends nothing. The input stays in the page for the
    keys and for a screen reader; the ring draws it. A row that takes the
    owner's words holds its text box under the row's label. */
-.view-inbox .options[role="radiogroup"] { gap: 8px; margin-top: 14px; }
+.view-inbox .options { gap: 8px; margin-top: 14px; }
 label.option, .option-pick { position: relative; display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 4px 12px; align-items: start; cursor: pointer; }
+/* For and Against stand in two columns beside the option, under the two
+   words that head the list once. The agent's reason is part of the option it
+   recommends. On a phone each side is a line under the option, with its word. */
+.options.has-sides > label.option, .options-head { grid-template-columns: 24px minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr); column-gap: 16px; }
+.options-head { display: grid; padding: 0 15px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.options-head > span:first-child { grid-column: 3; }
+label.option > .pros-cons { display: contents; }
+.option .pros-cons-part { margin: 0; color: var(--body); font-size: 13px; font-weight: 400; line-height: 1.5; }
+.has-sides > label.option .pros-cons-part.is-for { grid-column: 3; }
+.has-sides > label.option .pros-cons-part.is-against { grid-column: 4; }
+.option .pros-cons-list { margin: 0; padding: 0; }
+.option .pros-cons-item { display: block; }
+.options.has-sides .pros-cons-head { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+.option-why { grid-column: 2 / -1; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--row-line); color: var(--body); font-size: 13px; font-weight: 400; line-height: 1.5; }
+.option-why strong { color: var(--ink); font-weight: 600; }
+div.option > .option-why { display: block; }
+@media (max-width: 600px) {
+  .options-head { display: none; }
+  .options.has-sides > label.option { grid-template-columns: 24px minmax(0, 1fr); column-gap: 12px; }
+  .has-sides > label.option .pros-cons-part.is-for, .has-sides > label.option .pros-cons-part.is-against { display: grid; grid-column: 2; grid-template-columns: 54px minmax(0, 1fr); }
+  .options.has-sides .pros-cons-head { position: static; width: auto; height: auto; overflow: visible; clip: auto; color: var(--muted); font-size: 12px; font-weight: 600; line-height: 1.625; }
+  .option-why { grid-column: 2; }
+}
 .option.has-words { padding: 0; }
 .option-pick { padding: 12px 14px; }
 .option input[type="radio"] { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
@@ -33,9 +117,12 @@ label.option, .option-pick { position: relative; display: grid; grid-template-co
 .option:has(input:disabled:not(:checked)) { border-color: var(--line); }
 .option-ring { display: grid; place-items: center; width: 24px; height: 24px; border: 1.5px solid var(--field); border-radius: 50%; background: var(--card); font-size: 12px; font-weight: 600; line-height: 1; }
 .option:has(input:checked) .option-ring { border-color: var(--ink); background: var(--ink); color: var(--ground); }
-.option-what { min-width: 0; }
-.option .pros-cons { grid-column: 2; }
-.option-what .recommended { margin-left: 8px; padding: 2px 9px; border-radius: 999px; background: var(--inbox-good-wash); font-size: 12px; font-weight: 600; white-space: nowrap; }
+/* The pill stands 8px after the option's name. On a line of its own it starts
+   at the left edge of the option text. */
+.option-what { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; min-width: 0; }
+.option-what > .option-head { min-width: 0; }
+.option-what > .description { flex-basis: 100%; }
+.option-what .recommended { margin-left: 0; padding: 2px 9px; border-radius: 999px; background: var(--inbox-good-wash); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .option.has-words > textarea { display: none; width: calc(100% - 64px); min-height: 76px; margin: 0 14px 12px 50px; padding: 10px 12px; border: 1px solid var(--field); border-radius: 10px; background: var(--card); resize: vertical; }
 .option.has-words:has(input:checked) > textarea { display: block; }
 .pros-cons-part { display: block; min-width: 0; }
@@ -57,9 +144,9 @@ label.option, .option-pick { position: relative; display: grid; grid-template-co
 /* The stake of a one-way door stands above its options. */
 .door-stake { margin: 12px 0 10px; color: var(--body); }
 .door-stake strong { color: var(--ink); font-weight: 600; }
-.answer-ack { margin: 10px 0 0; color: var(--muted); font-size: 13px; }
+.answer-ack { margin: 12px 0 0; color: var(--muted); font-size: 13px; }
 .owner-item[data-delivery] .answer-ack { display: none; }
-.answer-bar, .answer-foot > .answer-hold, .answer-state { margin: 14px -20px -18px; padding: 14px 20px 16px; border-radius: 0 0 13px 13px; }
+.answer-bar, .answer-foot > .answer-hold, .answer-state { margin: 14px calc(-1 * var(--item-pad)) calc(-1 * var(--item-pad)); padding: 14px var(--item-pad) 16px; }
 .answer-bar { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-bottom: 14px; border-top: 1px solid var(--line); background: var(--card); }
 .answer-bar .btn.primary { min-height: 40px; padding: 5px 18px; font-weight: 600; }
 .answer-bar .btn.primary:disabled { border-color: var(--line); background: var(--tint); color: var(--muted); opacity: 1; }
@@ -70,7 +157,7 @@ label.option, .option-pick { position: relative; display: grid; grid-template-co
 /* The hold: a clock that runs down in a straight line, then Undo and Send
    now. A row with no bar shows it as a box in its place. */
 .answer-hold { margin-top: 12px; padding: 14px 16px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--inbox-chosen); }
-.answer-foot > .answer-hold { border-width: 1px 0 0; }
+.answer-foot > .answer-hold { border-width: 1px 0 0; border-radius: 0; }
 .answer-hold-meter { height: 4px; margin-bottom: 12px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .answer-hold-meter > span { display: block; height: 100%; border-radius: 2px; background: var(--ink); }
 .answer-hold-title, .answer-state-title, .answer-receipt-title { margin: 0; font: 600 15px/1.45 var(--font-ui); }
@@ -98,7 +185,6 @@ label.option, .option-pick { position: relative; display: grid; grid-template-co
 
 /* A sent answer, and one answered in another place, fold the card to one
    receipt row. */
-.owner-item.is-folded { padding: 0; }
 .owner-item.is-folded > :not(.answer-receipt) { display: none; }
 .answer-receipt { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 2px 12px; align-items: start; padding: 12px 20px; }
 .answer-receipt > div { grid-column: 2; }
@@ -108,6 +194,10 @@ label.option, .option-pick { position: relative; display: grid; grid-template-co
 .answer-check { width: 12px; height: 7px; margin: 6px 0 0 2px; border-bottom: 2px solid var(--good); border-left: 2px solid var(--good); transform: rotate(-45deg); }
 
 @media (max-width: 600px) {
+  .owner-item { --item-pad: 16px; }
+  .item-row { grid-template-columns: minmax(0, 1fr) 12px; }
+  .item-row > .item-chevron { grid-column: 2; grid-row: 1; }
+  .item-row > .item-door { grid-column: 1; grid-row: 2; justify-self: start; margin-top: 4px; }
   .answer-bar .btn.primary { width: 100%; min-height: 48px; }
   .answer-bar > .btn:not(.primary) { width: 100%; min-height: 44px; }
   .answer-say { flex-basis: 100%; }
@@ -117,10 +207,12 @@ label.option, .option-pick { position: relative; display: grid; grid-template-co
   .answer-receipt > .btn { grid-column: 2; justify-self: start; min-height: 44px; margin-top: 6px; }
 }
 
-/* Thread, details and copy buttons: one quiet line at the end of the card.
-   An open disclosure takes the full width below that line. */
+/* Details and copy buttons: one quiet line in the item. An open disclosure
+   takes the full width below that line. */
 .card-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; margin-top: 14px; font-size: 14px; }
 .card-links > details[open] { flex-basis: 100%; }
+/* A line whose only part waits hidden takes no room. */
+.card-links:not(:has(> :not([hidden]))) { display: none; }
 .card-links > details > summary { color: var(--muted); font-size: inherit; }
 .card-links > details > summary:hover, .card-links .linkish:hover { color: var(--accent-text); }
 .card-links .linkish { color: var(--muted); text-decoration: none; }

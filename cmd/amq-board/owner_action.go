@@ -138,7 +138,7 @@ func ownerDispatchRefusal(ctx context.Context, runner execRunner, versionMatches
 		if ctx.Err() != nil {
 			return "request ended before dispatch"
 		}
-		return "owner mailbox identity changed"
+		return amqChanged
 	}
 	if ctx.Err() != nil {
 		return "request ended before dispatch"

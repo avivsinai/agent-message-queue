@@ -362,6 +362,11 @@ func TestMain(m *testing.M) {
 		if endpoint := os.Getenv("AMQ_BOARD_TEST_QUESTION_OPEN"); endpoint != "" && os.Args[1] == "thread" && os.Args[2] == "open" {
 			notify(endpoint)
 		}
+		if marker := os.Getenv("AMQ_BOARD_TEST_VERSION_FAILS"); marker != "" && os.Args[1] == "--version" {
+			if _, err := os.Stat(marker); err == nil {
+				os.Exit(1)
+			}
+		}
 		cmd := exec.Command(amq, os.Args[1:]...)
 		if replace := os.Getenv("AMQ_BOARD_TEST_SEAT_REPLACE"); replace != "" && len(os.Args) > 3 && slices.Equal(os.Args[1:4], []string{"launch", "seat", "replace"}) {
 			cmd = exec.Command("/bin/sh", append([]string{"-c", replace, "amq"}, os.Args[1:]...)...)

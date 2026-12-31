@@ -1576,7 +1576,7 @@ Usage:
 
 Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.
 A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).
-With --stop, AMQ first asks each live idle pi seat to exit through its bridge; a busy turn, unsent editor text, an open extension prompt, or a seat process or terminal that AMQ cannot verify refuses the stop, and live seats of other providers stay refused. Seats stop one after another, so an earlier seat can already be stopped when a later one refuses; the layout then stays open, and a second run continues with the seats that still run. Leftover wakes of exited seats are retired or recovered under exact generation/owner CAS before closing.
+With --stop, AMQ checks every live Claude seat's own session record and terminal wake without typing in this read-only build, and asks each live idle pi seat to exit through its bridge. A busy turn, changed conversation, unsent editor text, an open prompt, or a seat process or terminal that AMQ cannot verify refuses the stop. A ready dry-run reports would_close; a real close still refuses live Claude seats in this read-only build. Seats stop one after another, so an earlier seat can already be stopped when a later one refuses; the layout then stays open, and a second run continues with the seats that still run. Leftover wakes of exited seats are retired or recovered under exact generation/owner CAS before closing.
 With --remove-worktrees, seat worktrees are audited after a successful close. Only merged, clean, unlocked linked worktrees are removed without force; kept paths and reasons are reported without changing the close result.
 
 Options:
@@ -1593,7 +1593,7 @@ Options:
   -session string
         Existing session under the current project
   -stop
-        Ask live idle pi seats to exit, and retire or recover leftover wakes of exited seats, before closing; other live seats stay refused
+        Check Claude session records during dry-run and ask live idle pi seats to exit; Claude close stays read-only in this build
   -wait duration
         Wait deadline for --stop seat exit, wake retirement and recovery (1s..120s) (default 15s)
 ```
@@ -2375,8 +2375,9 @@ Print what amq owner list --json prints, then a line for each change: opened, ch
 closed. It watches the owner's new and sent mail in each root, and computes the list after
 a change and every --recheck. A phone answer is written only to the requester's inbox, so
 it closes its request at the next recheck. A request that is no longer read because its
-root or its file could not be read is kept, not closed. When the list cannot be computed,
-it keeps the last list and marks it incomplete. It stops when its output closes. Read-only.
+root, a mail folder of it or its file could not be read is kept, not closed. When the list
+cannot be computed, it keeps the last list and marks it incomplete. It stops when its
+output closes. Read-only.
 
 Options:
   -heartbeat duration

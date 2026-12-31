@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
@@ -38,16 +41,14 @@ func ownerAnswerNotice(env board.Env) string {
 }
 
 func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.SubmitAnswer {
-	installedVersion := func(ctx context.Context) string {
-		out, err := env.Run.Run(ctx, env.Dir, []string{"amq", "--version"})
-		if err != nil {
-			return ""
-		}
-		return strings.TrimSpace(string(out))
-	}
-	startVersion := installedVersion(ctx)
-	versionMatches := func(ctx context.Context) bool { return startVersion != "" && installedVersion(ctx) == startVersion }
+	start := startAMQ(ctx, env)
 	return func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
+		var unread error
+		versionMatches := func(ctx context.Context) bool {
+			var matches bool
+			matches, unread = start.matches(ctx, env)
+			return matches
+		}
 		if result, done := ownerAnswerPreflight(store, env, q); done {
 			return result
 		}
@@ -69,8 +70,86 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 		if err != nil {
 			return board.AnswerResult{Reason: "the published board or action lock is unavailable"}
 		}
+		if unread != nil && result.Reason == amqChanged {
+			logAMQVersionFailure(unread)
+			reason := board.PublicCommandDetail("amq --version failed", unread)
+			// The text of a system error number holds no path or argument.
+			var number syscall.Errno
+			if reason == "amq --version failed" && errors.As(unread, &number) {
+				reason += ": " + number.Error()
+			}
+			result.Reason = reason + "; try again"
+		}
 		return result
 	}
+}
+
+// amqAtStart is what the board knows about its amq program from its start.
+// Owner actions run only while the installed program is still that one.
+type amqAtStart struct {
+	program os.FileInfo // nil when the program file could not be read
+	mu      sync.Mutex
+	version string // empty until one read succeeds
+}
+
+func startAMQ(ctx context.Context, env board.Env) *amqAtStart {
+	start := &amqAtStart{program: amqProgramFile(env)}
+	version, err := readAMQVersion(ctx, env)
+	if err != nil {
+		logAMQVersionFailure(err)
+	}
+	start.version = version
+	return start
+}
+
+// matches reports whether the installed amq is the program of the board's
+// start. When the read at the start failed, the first later read supplies the
+// version, but only from an unchanged program file: a program that was
+// replaced since the start must not become the start version. The error says
+// that the version could not be read now.
+func (a *amqAtStart) matches(ctx context.Context, env board.Env) (bool, error) {
+	current, err := readAMQVersion(ctx, env)
+	if err != nil {
+		return false, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.version == "" {
+		now := amqProgramFile(env)
+		if a.program == nil || now == nil || !os.SameFile(a.program, now) || a.program.Size() != now.Size() || !a.program.ModTime().Equal(now.ModTime()) {
+			return false, nil
+		}
+		a.version = current
+	}
+	return current == a.version, nil
+}
+
+func readAMQVersion(ctx context.Context, env board.Env) (string, error) {
+	out, err := env.Run.Run(ctx, env.Dir, []string{"amq", "--version"})
+	version := strings.TrimSpace(string(out))
+	if err != nil {
+		return "", err
+	}
+	if version == "" {
+		return "", errors.New("no version in the output")
+	}
+	return version, nil
+}
+
+func logAMQVersionFailure(err error) {
+	log.Printf("amq-board: amq --version failed: %q", err)
+}
+
+func amqProgramFile(env board.Env) os.FileInfo {
+	path := env.Run.(execRunner).amqExe
+	if path == "" {
+		path, _ = env.LookPath("amq")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	return info
 }
 
 func guardBoardOwnerWrite(store board.Store) error {

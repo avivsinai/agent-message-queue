@@ -192,7 +192,7 @@ func TestBoardHasNoRetroRunRoute(t *testing.T) {
 		Build: func(context.Context, board.FileConfig) board.Model { return board.Model{Config: board.DefaultConfig()} },
 		Logf:  func(string, ...any) {},
 	}
-	wireOwnerActions(t.Context(), live, store, board.Env{Run: execRunner{}})
+	wireOwnerActions(t.Context(), live, store, newEnv(t.TempDir(), execRunner{}))
 	if live.Submit == nil {
 		t.Fatal("the serve wiring gave the page server no owner writes")
 	}

@@ -10,7 +10,9 @@ async function refresh() {
     const res = await fetch("waiting");
     if (!res.ok) throw new Error();
     const v = await res.json();
-    $("title").textContent = (v.partial ? "At least " : "") + (v.count === 1 ? "1 request waiting" : v.count + " requests waiting");
+    $("title").textContent = v.partial && v.count === 0
+      ? "No known requests waiting. The list is incomplete."
+      : (v.partial ? "At least " : "") + (v.count === 1 ? "1 request waiting" : v.count + " requests waiting");
     $("list").replaceChildren(...(v.details || []).map((text) => {
       const li = document.createElement("li");
       li.textContent = text;
