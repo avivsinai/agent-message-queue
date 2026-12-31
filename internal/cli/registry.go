@@ -140,10 +140,11 @@ func init() {
 		{Name: "monitor", Summary: "Combined watch+drain for co-op mode", Handler: runMonitor},
 		{Name: "reply", Summary: "Reply to a message (auto thread/refs)", Handler: runReply},
 		{
-			Name: "dispatch", Summary: "Assign, move, land, or finish a local work item",
+			Name: "dispatch", Summary: "Plan, assign, move, land, or finish local work items",
 			Description: "Manage assignments in one local queue. The current project supplies Beads and GitHub evidence.",
 			Handler:     runDispatch,
 			Children: []CommandInfo{
+				{Name: "plan", Summary: "Show what limits the project and what each free seat does next"},
 				{Name: "next", Summary: "Claim the next ready fleet item for an idle seat"},
 				{Name: "assign", Summary: "Send a brief and assign its optional tracker card"},
 				{Name: "move", Summary: "Replace an assignment and notify the former seat"},

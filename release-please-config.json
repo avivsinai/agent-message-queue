@@ -34,7 +34,27 @@
         },
         {
           "type": "json",
+          "path": ".claude-plugin/marketplace.json",
+          "jsonpath": "$.metadata.version"
+        },
+        {
+          "type": "json",
+          "path": ".claude-plugin/marketplace.json",
+          "jsonpath": "$.plugins[0].version"
+        },
+        {
+          "type": "json",
+          "path": ".claude-plugin/marketplace.json",
+          "jsonpath": "$.plugins[1].version"
+        },
+        {
+          "type": "json",
           "path": ".codex-plugin/plugin.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "plugins/amq-cli/.claude-plugin/plugin.json",
           "jsonpath": "$.version"
         },
         {
@@ -44,39 +64,43 @@
         },
         {
           "type": "generic",
-          "path": "skills/amq-cli/SKILL.md"
+          "path": "plugins/amq-cli/skills/amq-cli/SKILL.md"
         },
         {
           "type": "generic",
-          "path": "skills/amq-spec/SKILL.md"
+          "path": "plugins/amq-cli/skills/amq-spec/SKILL.md"
         },
         {
           "type": "generic",
-          "path": "skills/amq-remote/SKILL.md"
+          "path": "plugins/amq-cli/skills/amq-remote/SKILL.md"
         },
         {
           "type": "generic",
-          "path": "skills/amq-board/SKILL.md"
+          "path": "plugins/amq-cli/skills/amq-board/SKILL.md"
         },
         {
           "type": "generic",
-          "path": "skills/amq-lead/SKILL.md"
+          "path": "plugins/amq-cli/skills/amq-hosts/SKILL.md"
         },
         {
           "type": "generic",
-          "path": "skills/amq-builder/SKILL.md"
+          "path": "plugins/amq-cli/skills/amq-lead/SKILL.md"
         },
         {
           "type": "generic",
-          "path": "skills/amq-reviewer/SKILL.md"
+          "path": "plugins/amq-cli/skills/amq-builder/SKILL.md"
         },
         {
           "type": "generic",
-          "path": "skills/amq-quality-audit/SKILL.md"
+          "path": "plugins/amq-cli/skills/amq-reviewer/SKILL.md"
         },
         {
           "type": "generic",
-          "path": "skills/amq-quality-tuner/SKILL.md"
+          "path": "plugins/amq-cli/skills/amq-quality-audit/SKILL.md"
+        },
+        {
+          "type": "generic",
+          "path": "plugins/amq-cli/skills/amq-quality-tuner/SKILL.md"
         }
       ]
     }

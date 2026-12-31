@@ -1920,15 +1920,17 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		}
 		retainDialogs := lostDialogCandidate(previousRoster, nextRoster)
 		var delivered map[deliveredEntry]time.Time
-		var mergedUsage *UsageView
+		// The manual sync publishes next's view beside the watch's stored
+		// one. mergePublishedUsage picks the published spend side,
+		// using the watch's last confirmed time for the held
+		// generation as the freshness bound's clock.
+		mergedUsage := mergePublishedUsage(held.Usage, a.Usage, held.SourceObservedAt(s.Freshness()), a.Input.Now)
 		if retainDialogs {
 			var deliveredErr error
 			delivered, deliveredErr = s.readDelivered()
 			if deliveredErr != nil {
 				return deliveredErr
 			}
-			confirmedAt := held.SourceObservedAt(s.Freshness())
-			mergedUsage = mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
 		}
 		for i := range a.Input.Results {
 			if a.Input.Results[i].Name != "amq" {
@@ -1946,15 +1948,11 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			if retainDialogs {
 				retainDialogIncidents(previousRoster, mergedUsage, roster, delivered, observedAt)
 			}
+			keepDialogClearTimes(previousRoster, mergedUsage, roster, observedAt)
 			a.Input.Results[i].Result.Roster = roster
 		}
 		state.Input = a.Input
-		// The manual sync publishes next's view beside the watch's stored
-		// one. mergePublishedUsage picks the published spend side,
-		// using the watch's last confirmed time for the held
-		// generation as the freshness bound's clock.
-		confirmedAt := held.SourceObservedAt(s.Freshness())
-		state.Usage = mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
+		state.Usage = mergedUsage
 		// Observations belong to the same read as the selected usage view. A
 		// held read keeps its confirmations; a deliberate clear drops both.
 		if state.Usage == a.Usage {
@@ -2376,6 +2374,7 @@ const (
 	summaryProjection
 	checkProjection
 	taskProjection
+	planProjection
 )
 
 // ProjectSummary omits request classification digests from displays that
@@ -2592,8 +2591,8 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 			if strings.HasPrefix(alias, "beads:") {
 				fact := s.Facts[alias].Fact
 				card.Refs = append(card.Refs, fact.Ref)
-				if mode == taskProjection {
-					continue // The export only needs the bead ID.
+				if mode == taskProjection || mode == planProjection {
+					continue // Task and plan projections only need the bead ID.
 				}
 				if !beadDatabaseOK || !validBeadDatabase(fact, beadDatabase) {
 					if !slices.Contains(card.Marks, beadDatabaseActionRefused) {
@@ -2636,7 +2635,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 			}
 			message.Derived = nil
 			card.Attachments = append(card.Attachments, Attachment{Message: message, Cancelled: s.ActionCancelled[key]})
-			if mode == taskProjection {
+			if mode == taskProjection || mode == planProjection {
 				continue
 			}
 			card.Actions = append(card.Actions, messageActionsCached(message, identities)...)
@@ -2726,7 +2725,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 			m.Instructions[i].Overdue = ownerInstructionIsOverdue(m.Instructions[i], now)
 		}
 	}
-	if mode == taskProjection {
+	if mode == taskProjection || mode == planProjection {
 		// Flow checks whether another card already represents an open
 		// obligation. Only its opener can supply that message link.
 		var openers []Message
@@ -2775,6 +2774,15 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	}
 	if mode == taskProjection {
 		// The task report consumes staged cards and source health only.
+		publicReferences(&m, checkOnly)
+		return m
+	}
+	if mode == planProjection {
+		// The stored plan also consumes verified review outcomes and live
+		// stations, without adding the board's other display projections.
+		m.Requests = s.requestViewWithMemoConfig(cfg, now, open, memo, false, obligations, identities)
+		attachCardReviewVerdicts(&m)
+		buildFloor(&m, measurements["amq"], cfg, now, s.NotifierHandle)
 		publicReferences(&m, checkOnly)
 		return m
 	}

@@ -306,6 +306,20 @@ type pageLimitLine struct {
 	Reached   bool
 }
 
+// planLeft is the first reading of what is left in a plan, in the order of
+// the page: the account, then the figure the page prints on its meter. It is
+// "" when no account has a reading.
+func (p pageCost) planLeft() string {
+	for _, limit := range p.Limits {
+		for _, line := range limit.Lines {
+			if line.Remaining != nil {
+				return limit.Account + ": " + line.Remaining.Label()
+			}
+		}
+	}
+	return ""
+}
+
 // noUsageNote says why a face has no token usage to show.
 func noUsageNote(u *UsageView) string {
 	if u != nil && u.NotReadWhy != "" {
