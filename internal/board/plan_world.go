@@ -392,7 +392,7 @@ func planHistory(s Snapshot, model Model, activity TaskActivityReport, requests 
 			size := planHistorySize(row.Size)
 			if row.Review != nil && !row.Review.ReviewedAt.IsZero() {
 				if pass, known := planPass(row.Review.Verdict); known {
-					reviewer := row.Review.Reviewer
+					reviewer := planHistoryReviewer(s.HostID, row.Session, row.Review.Reviewer, seats)
 					rows = append(rows, plan.HistoryRow{
 						Kind: plan.Inspect, Size: size, HoursUnknown: true, StartedAt: row.Review.ReviewedAt.UTC(), FinishedAt: row.Review.ReviewedAt.UTC(),
 						Reviews: 1, Round: row.Review.Round, Reviewer: reviewer, Pass: &pass,
@@ -411,6 +411,35 @@ func planHistory(s Snapshot, model Model, activity TaskActivityReport, requests 
 		rows = rows[:planHistoryLimit]
 	}
 	return rows
+}
+
+// planHistoryReviewer resolves a delivery review's bare handle against the
+// capacity seats. The delivery row's session belongs to its builder, so it is
+// only a hint; an ambiguous reviewer handle has no per-seat estimate.
+func planHistoryReviewer(host, session, handle string, seats []plan.Seat) string {
+	handle = strings.TrimSpace(handle)
+	if handle == "" {
+		return ""
+	}
+	if session != "" {
+		for _, seat := range seats {
+			if seat.Host == host && seat.Session == session && seat.Handle == handle {
+				return plan.SeatID(host, session, handle)
+			}
+		}
+	}
+	resolved := ""
+	for _, seat := range seats {
+		if seat.Host != host || seat.Handle != handle {
+			continue
+		}
+		id := plan.SeatID(host, seat.Session, seat.Handle)
+		if resolved != "" && resolved != id {
+			return ""
+		}
+		resolved = id
+	}
+	return resolved
 }
 
 func planHasForgeHistory(s Snapshot) bool {

@@ -116,3 +116,47 @@ func TestPlanCardStageKeepsUnknownBlocker(t *testing.T) {
 		t.Fatalf("stage = %q blocked=%v", stage, blocked)
 	}
 }
+
+func TestPlanDeliveryHistoryReviewerFeedsRejectionEstimate(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	state.HostID = "host"
+	sha := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	modelHistoryEvent(t, &state, created, "d-plan", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-plan", sha, "S"), "task:t-plan")
+	modelHistoryEvent(t, &state, created, "r-plan", "alpha", "agy", "review_response", 31, modelHistoryReview("t-plan", "pass", 1, false), "task:t-plan")
+	retroDeliveryAddGitHub(t, &state, created, []CommitChecks{{Repository: "octo-org/demo", SHA: sha, Verdict: "SUCCESS"}})
+	state.Input.Results = append(state.Input.Results, NamedResult{Result: Result{Items: []Item{{Ref: Ref{Kind: RefForge, ID: "octo-org/demo#1"}}}}})
+	until := created.Add(90 * time.Minute)
+	builder := plan.Seat{Host: "host", Session: "alpha", Handle: "alpha-1", Workers: 1}
+	reviewer := plan.Seat{Host: "host", Session: "reviewers", Handle: "agy", Workers: 1}
+	seats := []plan.Seat{builder, reviewer}
+	rows := planHistory(state, Model{}, TaskActivityReport{}, nil, seats, until)
+	wantReviewer := "host/reviewers/agy"
+	gotReviewer := ""
+	for _, row := range rows {
+		if row.Kind == plan.Inspect {
+			gotReviewer = row.Reviewer
+		}
+	}
+	if gotReviewer != wantReviewer {
+		t.Errorf("delivery reviewer = %q, want %q", gotReviewer, wantReviewer)
+	}
+	// Make the project fallback nonzero so the expected zero can come only
+	// from the delivery review joined to this reviewer seat.
+	failed := false
+	rows = append(rows, plan.HistoryRow{Kind: plan.Inspect, Reviewer: "host/reviewers/other", Size: plan.Small, HoursUnknown: true, Pass: &failed})
+	computed := plan.Compute(plan.World{
+		Project: "project", Host: "host", Now: until, Generation: 1,
+		Items: []plan.Item{{ID: "review", Stage: plan.Review, Holder: "host/alpha/alpha-1", Authors: []string{"host/alpha/alpha-1"}, Class: plan.Small, Since: created}},
+		Seats: seats, History: rows,
+	})
+	for _, move := range computed.Moves {
+		if move.Verb != plan.Inspect || move.Seat != wantReviewer {
+			continue
+		}
+		rate, ok := move.Because.Numbers["reviewer_rejection_rate"]
+		if ok && rate == 0 {
+			return
+		}
+	}
+	t.Fatalf("delivery review did not supply the reviewer's rejection estimate: %#v", computed.Moves)
+}
