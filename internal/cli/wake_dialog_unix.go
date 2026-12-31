@@ -41,6 +41,9 @@ type wakeDialogHookInput struct {
 	ToolUseID      string `json:"tool_use_id"`
 	TranscriptPath string `json:"transcript_path"`
 	Cwd            string `json:"cwd"`
+	// ToolInput is read only for the kind of a Codex request; no marker
+	// carries its text.
+	ToolInput json.RawMessage `json:"tool_input"`
 	// AgentID and AgentType name the subagent a Claude Code or Codex hook
 	// fires in; both are absent on the main thread.
 	AgentID             string `json:"agent_id"`
@@ -99,6 +102,9 @@ type wakeDialogMarker struct {
 	// Launch is the provider process after coop exec or the managed wrapper
 	// execs it. Its exact start identity prevents PID-reuse cleanup.
 	Launch *launch.HolderIdentity `json:"launch,omitempty"`
+	// Approvals are the Codex permission requests this marker stands for
+	// (codexSelfReview); the hold does not read them.
+	Approvals []codexApproval `json:"approvals,omitempty"`
 }
 
 // wakeDialogSourceInDir is the running wake of harnessName's dialog source.
@@ -608,72 +614,122 @@ func replaceStartupDialogMarkerUnlessAt(dirfd int, agentDir *wakeAgentDir, data 
 }
 
 func replaceWakeDialogMarkerUnlessDurableAt(dirfd int, agentDir *wakeAgentDir, data []byte, keep func(current []byte) bool, durable bool) error {
-	const label = "wake dialog marker"
-	var nonce [12]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return fmt.Errorf("generate %s temp name: %w", label, err)
-	}
-	temp := fmt.Sprintf(".%s.tmp.%d.%s", strings.TrimLeft(wakeDialogFileName, "."), os.Getpid(), hex.EncodeToString(nonce[:]))
-	fd, err := unix.Openat(dirfd, temp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	temp, err := createWakeDialogTemp(dirfd)
 	if err != nil {
-		return fmt.Errorf("create %s temp: %w", label, err)
+		return err
 	}
-	file := os.NewFile(uintptr(fd), temp)
-	tempPresent := true
-	defer func() {
-		_ = file.Close()
-		if tempPresent {
-			_ = wakeUnlinkAt(dirfd, temp, 0)
-		}
-	}()
-	if n, err := file.Write(data); err != nil {
-		return fmt.Errorf("write %s temp: %w", label, err)
-	} else if n != len(data) {
-		return fmt.Errorf("write %s temp: %w", label, io.ErrShortWrite)
+	defer temp.discard()
+	if err := temp.write(data, durable); err != nil {
+		return err
 	}
-	if durable {
-		if err := file.Sync(); err != nil {
-			return fmt.Errorf("sync %s temp: %w", label, err)
-		}
+	return withWakeDialogMarkerLock(dirfd, func() error {
+		return temp.install(agentDir, keep, durable)
+	})
+}
+
+// updateWakeDialogMarkerUnlessAt is replaceWakeDialogMarkerUnlessAt for a
+// marker that carries facts of the present ones: build makes the new bytes
+// from the present entries under the marker lock, so no marker that another
+// hook installs in between is lost.
+func updateWakeDialogMarkerUnlessAt(dirfd int, agentDir *wakeAgentDir, build func(present []wakeDialogEntry) ([]byte, error), keep func(current []byte) bool) error {
+	temp, err := createWakeDialogTemp(dirfd)
+	if err != nil {
+		return err
 	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("close %s temp: %w", label, err)
-	}
-	if err := withWakeDialogMarkerLock(dirfd, func() error {
-		slotFD, slot := dirfd, wakeDialogFileName
-		dir, entries, err := openWakeDialogEntriesAt(dirfd, agentDir.path)
+	defer temp.discard()
+	return withWakeDialogMarkerLock(dirfd, func() error {
+		data, err := build(readWakeDialogEntriesAt(dirfd, agentDir.path))
 		if err != nil {
 			return err
 		}
-		if entries {
-			defer func() { _ = dir.Close() }()
-			slotFD, slot = int(dir.Fd()), wakeDialogLegacyEntry
-		}
-		if err := validateWakeRepairMetadataDestinationAt(slotFD, agentDir, slot, label); err != nil {
+		if err := temp.write(data, false); err != nil {
 			return err
 		}
-		if keep != nil {
-			current, _, exists, err := readWakeRepairMetadataAt(slotFD, slot, label,
-				filepath.Join(agentDir.path, slot), maxWakeMetadataFileBytes)
-			if err != nil {
-				return err
-			}
-			if exists && keep(current) {
-				return nil
-			}
+		return temp.install(agentDir, keep, false)
+	})
+}
+
+const wakeDialogMarkerLabel = "wake dialog marker"
+
+// wakeDialogTemp is the exclusive temp file of one marker replacement.
+type wakeDialogTemp struct {
+	dirfd     int
+	name      string
+	file      *os.File
+	installed bool
+}
+
+func createWakeDialogTemp(dirfd int) (*wakeDialogTemp, error) {
+	var nonce [12]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, fmt.Errorf("generate %s temp name: %w", wakeDialogMarkerLabel, err)
+	}
+	name := fmt.Sprintf(".%s.tmp.%d.%s", strings.TrimLeft(wakeDialogFileName, "."), os.Getpid(), hex.EncodeToString(nonce[:]))
+	fd, err := unix.Openat(dirfd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("create %s temp: %w", wakeDialogMarkerLabel, err)
+	}
+	return &wakeDialogTemp{dirfd: dirfd, name: name, file: os.NewFile(uintptr(fd), name)}, nil
+}
+
+// discard closes the temp file and removes it unless it was installed.
+func (t *wakeDialogTemp) discard() {
+	_ = t.file.Close()
+	if !t.installed {
+		_ = wakeUnlinkAt(t.dirfd, t.name, 0)
+	}
+}
+
+func (t *wakeDialogTemp) write(data []byte, durable bool) error {
+	if n, err := t.file.Write(data); err != nil {
+		return fmt.Errorf("write %s temp: %w", wakeDialogMarkerLabel, err)
+	} else if n != len(data) {
+		return fmt.Errorf("write %s temp: %w", wakeDialogMarkerLabel, io.ErrShortWrite)
+	}
+	if durable {
+		if err := t.file.Sync(); err != nil {
+			return fmt.Errorf("sync %s temp: %w", wakeDialogMarkerLabel, err)
 		}
-		if err := wakeRenameAt(dirfd, temp, slotFD, slot); err != nil {
-			return fmt.Errorf("install %s: %w", label, err)
-		}
-		tempPresent = false
-		if durable {
-			if err := unix.Fsync(slotFD); err != nil {
-				return fmt.Errorf("sync %s directory: %w", label, err)
-			}
-		}
-		return nil
-	}); err != nil {
+	}
+	if err := t.file.Close(); err != nil {
+		return fmt.Errorf("close %s temp: %w", wakeDialogMarkerLabel, err)
+	}
+	return nil
+}
+
+// install renames the written temp file to the marker under the caller's
+// marker lock, unless keep accepts the present marker's bytes.
+func (t *wakeDialogTemp) install(agentDir *wakeAgentDir, keep func(current []byte) bool, durable bool) error {
+	slotFD, slot := t.dirfd, wakeDialogFileName
+	dir, entries, err := openWakeDialogEntriesAt(t.dirfd, agentDir.path)
+	if err != nil {
 		return err
+	}
+	if entries {
+		defer func() { _ = dir.Close() }()
+		slotFD, slot = int(dir.Fd()), wakeDialogLegacyEntry
+	}
+	if err := validateWakeRepairMetadataDestinationAt(slotFD, agentDir, slot, wakeDialogMarkerLabel); err != nil {
+		return err
+	}
+	if keep != nil {
+		current, _, exists, err := readWakeRepairMetadataAt(slotFD, slot, wakeDialogMarkerLabel,
+			filepath.Join(agentDir.path, slot), maxWakeMetadataFileBytes)
+		if err != nil {
+			return err
+		}
+		if exists && keep(current) {
+			return nil
+		}
+	}
+	if err := wakeRenameAt(t.dirfd, t.name, slotFD, slot); err != nil {
+		return fmt.Errorf("install %s: %w", wakeDialogMarkerLabel, err)
+	}
+	t.installed = true
+	if durable {
+		if err := unix.Fsync(slotFD); err != nil {
+			return fmt.Errorf("sync %s directory: %w", wakeDialogMarkerLabel, err)
+		}
 	}
 	return nil
 }
