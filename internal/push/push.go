@@ -39,7 +39,9 @@ func vapid(key *ecdsa.PrivateKey, endpoint string, now time.Time) (string, error
 		return "", err
 	}
 	claims, err := json.Marshal(map[string]any{
-		"aud": u.Scheme + "://" + u.Host, "exp": now.Add(12 * time.Hour).Unix(), "sub": "https://example.invalid",
+		"aud": u.Scheme + "://" + u.Host,
+		"exp": now.Add(12 * time.Hour).Unix(),
+		"sub": "https://github.com/avivsinai/agent-message-queue",
 	})
 	if err != nil {
 		return "", err

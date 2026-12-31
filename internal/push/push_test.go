@@ -3,6 +3,8 @@
 package push
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -221,5 +223,75 @@ func TestEmptyPushOnceAcrossRestart(t *testing.T) {
 	}
 	if calls.Load() != 1 || len(st.snapshot().Subscriptions) != 1 {
 		t.Fatal("expected one push and a retained subscription")
+	}
+}
+
+func sessionQuestion(t *testing.T, s *server, name string) string {
+	t.Helper()
+	dir := filepath.Join(s.root, name)
+	if err := fsq.EnsureAgentDirs(dir, thread.HumanHandle); err != nil {
+		t.Fatal(err)
+	}
+	question(t, dir)
+	return dir
+}
+
+// Review finding: an archived session with a pending request blocked all
+// future notifications, even after the companion restarted.
+func TestArchivedSessionAllowsNewNotifications(t *testing.T) {
+	s := fixture(t)
+	demo := sessionQuestion(t, s, "demo")
+	if err := s.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(demo, filepath.Join(t.TempDir(), "archive")); err != nil {
+		t.Fatal(err)
+	}
+	sessionQuestion(t, s, "other")
+	st, err := load(s.store.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := &server{root: s.root, store: st}
+	if fresh, err := again.scan(); err != nil || !fresh {
+		t.Fatalf("new request after archive: fresh=%t, err=%v", fresh, err)
+	}
+	pending := st.snapshot().Pending
+	if len(pending) != 1 {
+		t.Fatal("expected one pending request")
+	}
+	for _, session := range pending {
+		if session != "other" {
+			t.Fatal("expected only the new session's request")
+		}
+	}
+}
+
+func TestMissingAgentsInExistingSessionKeepsPending(t *testing.T) {
+	s := fixture(t)
+	demo := sessionQuestion(t, s, "demo")
+	if err := s.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(demo, "agents"), filepath.Join(t.TempDir(), "offline")); err != nil {
+		t.Fatal(err)
+	}
+	if s.poll(t.Context()) == nil || get(s, "waiting").Code != 503 || len(s.store.snapshot().Pending) != 1 {
+		t.Fatal("incomplete session was treated as removed")
+	}
+}
+
+// Review finding: the push provider received a placeholder contact.
+func TestPushUsesPublicProjectContact(t *testing.T) {
+	token, err := vapid(fixture(t).store.key, "https://example.invalid/device", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, payload, _ := strings.Cut(token, ".")
+	payload, _, _ = strings.Cut(payload, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(payload)
+	var claims struct{ Sub string }
+	if err != nil || json.Unmarshal(raw, &claims) != nil || claims.Sub != "https://github.com/avivsinai/agent-message-queue" {
+		t.Fatal("missing public VAPID contact")
 	}
 }

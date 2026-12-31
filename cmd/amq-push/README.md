@@ -11,6 +11,7 @@ Use distinct private HTTPS origins for the subscription page and
 origin. Forward the entire origin to `127.0.0.1:8787`, preserving the original
 Host and Origin headers. Restrict access to your private network and disable
 request path logging because the subscription URL contains a secret.
+If the full link returns 404, check whether the proxy rewrites the Host header.
 
 Run the board with its own `--proxy-origin`. Register a passkey for that
 origin with `amq-board passkey add --address https://board.example.invalid`.
@@ -57,7 +58,9 @@ same age window as `amq owner list`. Requests found together produce one
 signal per device. The companion records pending IDs before sending, so a
 restart does not repeat a notification. If a send fails or the process stops
 during delivery, that signal may be lost. An incomplete scan preserves the
-previous records and the page reports the count as unavailable.
+previous records and the page reports the count as unavailable. Archiving
+a session with `amq session remove` clears its requests on the next complete
+scan. Other sessions continue to receive notifications.
 
 The browser's push service receives an empty request with delivery metadata
 and a signature. Only Apple, Google, Microsoft and Mozilla push endpoints

@@ -87,10 +87,18 @@ func (s *server) scan() (bool, error) {
 		pending[m.ID] = m.Occurrences[0].Session
 		waiting = append(waiting, ob.Requester.Handle+" — "+m.Subject)
 	}
-	// ProjectRoots omits inaccessible sessions. Do not mistake a lost
-	// session for an answer, even after the watcher restarts.
+	// ProjectRoots omits both archived and inaccessible sessions. Only a
+	// missing session directory means removal. A missing agents directory
+	// or a dangling link leaves the previous request unresolved.
+	scanned := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		scanned[root.Session] = true
+	}
 	for key, session := range d.Pending {
-		if _, exists := pending[key]; !exists && session != "" && route.ValidateSessionRoot(filepath.Join(s.root, session)) != nil {
+		if _, stillPending := pending[key]; stillPending || scanned[session] {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(s.root, session)); !errors.Is(err, os.ErrNotExist) {
 			return false, errors.New("previously observed session unavailable")
 		}
 	}
