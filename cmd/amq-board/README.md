@@ -826,11 +826,22 @@ resolution is terminal-only and does not hide other dialogs. Board models omit t
 private roots and raw request digests. Mirrored posts show a fixed Board
 outcome without answer text.
 
-Dialog cards use the same verified native membership as tool approvals. An
-unreadable dialog directory adds an incomplete-reading notice instead of
-claiming the Inbox is empty. A binding that cannot be read is skipped; healthy
-siblings remain visible. Dialog changes advance the opaque overlay revision
-that refreshes an already-open tab.
+Dialog cards use the same verified queue-root membership as tool approvals. A
+Claude seat that `amq launch` started gets an answerable card for an ordinary
+prompt while the waiting hook runs under the seat's recorded live Claude
+process, also after `/clear`. That card replaces the seat's own prompt item
+when both show the same prompt: the same prompt ID or, when neither has one,
+the same tool opened within 5 seconds with one such card only. After you decide
+a prompt on the board, the seat's item for that prompt also goes, unless a
+request that ended with no decision can be the same prompt. Without the
+process proof the seat's prompt item stays, or a terminal-only card shows when
+there is none. A gated request of a launched seat gets no dialog card while its
+tool approval is pending or after it is decided; when the approval expires, a
+prompt that still waits shows as terminal-only. A prompt whose hook process is
+dead gets no card, for native sessions too. An unreadable dialog directory adds
+an incomplete-reading notice instead of claiming the Inbox is empty. A binding
+that cannot be read is skipped; healthy siblings remain visible. Dialog changes
+advance the opaque overlay revision that refreshes an already-open tab.
 
 Pending one-way tool approvals use the same owner-action controls as other
 Inbox items, but never turn agent text into authority. The board derives
