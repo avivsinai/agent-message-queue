@@ -1,6 +1,7 @@
 package board
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -345,6 +346,69 @@ func (idx retroDeliveryReviewIndex) reviewTimes(namespace, root, taskRef string,
 	}
 	count := len(requests)
 	return &firstAt, &lastAt, &count
+}
+
+// history retains the same direct responses used by reviewTimes and joins
+// their typed round and verdict when the response itself carried that event.
+// Conflicting typed verdicts remove outcomes, not the measured timings.
+func (idx retroDeliveryReviewIndex) history(review *retroDeliveryReviewState, root string, after, through time.Time) []retroDeliveryReviewHistory {
+	responses := idx.byTask[retroDeliveryReviewKey{namespace: review.namespace, root: root, taskRef: review.task}]
+	out := make([]retroDeliveryReviewHistory, 0, len(responses)+len(review.rounds))
+	matched := map[string]bool{}
+	for _, response := range responses {
+		if !after.IsZero() && !response.at.After(after) || response.at.After(through) {
+			continue
+		}
+		entry := retroDeliveryReviewHistory{
+			reviewer: response.reviewer, session: response.session,
+			requestID: response.requestID, responseID: response.responseID,
+			requestedAt: response.requestedAt, reviewedAt: response.at,
+		}
+		if !review.ambiguous {
+			for round, cycle := range review.rounds {
+				found := false
+				for _, id := range cycle.ids {
+					if id == response.responseID {
+						found = true
+						break
+					}
+				}
+				if found {
+					entry.round, entry.verdict = round, cycle.verdict
+					matched[response.responseID] = true
+					break
+				}
+			}
+		}
+		out = append(out, entry)
+	}
+	if !review.ambiguous {
+		for _, cycle := range review.rounds {
+			for _, event := range cycle.events {
+				if matched[event.responseID] {
+					continue
+				}
+				out = append(out, event)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.round != b.round {
+			return a.round < b.round
+		}
+		if !a.reviewedAt.Equal(b.reviewedAt) {
+			return a.reviewedAt.Before(b.reviewedAt)
+		}
+		if a.reviewer != b.reviewer {
+			return a.reviewer < b.reviewer
+		}
+		if a.requestID != b.requestID {
+			return a.requestID < b.requestID
+		}
+		return a.responseID < b.responseID
+	})
+	return out
 }
 
 // reviewerModel is the model that a reviewer used between the review request

@@ -67,6 +67,21 @@ type RetroDeliveryRow struct {
 	// changes-requested verdict. It is null when review data is unknown.
 	ChangesRequested *int     `json:"changes_requested"`
 	Reasons          []string `json:"reasons"`
+
+	// historyReviews retains the already joined review timings for the planner.
+	// It is private projection data, not another retro output contract.
+	historyReviews []retroDeliveryReviewHistory
+}
+
+type retroDeliveryReviewHistory struct {
+	round       int
+	verdict     string
+	reviewer    string
+	session     string
+	requestID   string
+	responseID  string
+	requestedAt time.Time
+	reviewedAt  time.Time
 }
 
 // RetroDeliveryCI is an exact repository-and-SHA CI match. Retries is null
@@ -193,6 +208,7 @@ type retroDeliveryReviewRound struct {
 	session  string
 	at       time.Time
 	ids      []string
+	events   []retroDeliveryReviewHistory
 }
 
 // deliveryHistory selects deliveries in [since, until) but retains their
@@ -431,6 +447,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		review := record.review
 		review.approvals = approvals
 		row.FirstReviewAt, row.LastReviewAt, row.ReviewRounds = reviewTimes.reviewTimes(review.namespace, record.event.root, review.task, record.previousDelivery, record.event.at)
+		row.historyReviews = reviewTimes.history(review, record.event.root, record.previousDelivery, record.event.at)
 		if len(review.rounds) > 0 {
 			count := len(review.rounds)
 			if row.ReviewRounds == nil || count > *row.ReviewRounds {
@@ -579,16 +596,20 @@ func (r *retroDeliveryReviewState) add(event modelEvent) {
 		r.ambiguous = true
 	}
 	cycle.verdict = event.verdict
-	if !event.at.Before(cycle.at) {
-		reviewer, session := event.seat.Handle, event.seat.Session
-		if event.reviewer != "" {
-			reviewer = event.reviewer
-			if reviewer != event.seat.Handle {
-				// A third-party record names the reviewer but not the reviewer's
-				// session. The direct response supplies it below when unambiguous.
-				session = ""
-			}
+	reviewer, session := event.seat.Handle, event.seat.Session
+	if event.reviewer != "" {
+		reviewer = event.reviewer
+		if reviewer != event.seat.Handle {
+			// A third-party record names the reviewer but not the reviewer's
+			// session. The direct response supplies it below when unambiguous.
+			session = ""
 		}
+	}
+	cycle.events = append(cycle.events, retroDeliveryReviewHistory{
+		round: event.round, verdict: event.verdict, reviewer: reviewer, session: session,
+		responseID: event.messageID, reviewedAt: event.at,
+	})
+	if !event.at.Before(cycle.at) {
 		cycle.at, cycle.reviewer, cycle.session = event.at, reviewer, session
 	}
 	cycle.ids = append(cycle.ids, event.messageID)
