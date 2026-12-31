@@ -116,7 +116,7 @@ contract-check:
 		go build -o "$$candidate_dir/amq" ./cmd/amq; \
 		bash scripts/check-keepalive-amq-contract.sh "$$candidate_dir/amq"
 
-# Skill integrity: skills/ is canonical; .claude, .agents, and .grok skills are symlinks.
+# Skill integrity: plugins/amq-cli/skills/ is canonical; skills, .claude, .agents, and .grok skills are symlinks.
 # Negative fixtures run first so fail-open checkers cannot hide behind a later live pass.
 check-skills:
 	@bash scripts/test_check_skills.sh
@@ -126,6 +126,7 @@ check-skills:
 		trap 'rm -rf "$$scratch"' EXIT; \
 		AMQ_SCRATCH="$$scratch" LOGNAME=example HOME="$$scratch" python3 scripts/test_check_public_source_git.py
 	@bash scripts/check-skills.sh
+	@python3 scripts/check-plugins.py
 	@set -eu; \
 		tmp_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/amq-skill-commands.XXXXXX")"; \
 		trap 'rm -rf "$$tmp_dir"' EXIT; \

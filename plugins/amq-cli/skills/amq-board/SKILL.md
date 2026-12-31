@@ -1,10 +1,10 @@
 ---
 name: amq-board
 version: 0.338.0 # x-release-please-version
-description: "Read the AMQ fleet board when asked for current work, check the floor for stalled seats, or measure request history in a retrospective."
+description: "Read the AMQ fleet board when asked for current work, check the floor for stalled seats, or measure request history in a retrospective. Not for assigning work or deciding merges (use amq-lead) or ordinary messaging (use amq-cli)."
 metadata:
   short-description: Fleet board
-  compatibility: claude-code, codex-cli
+  compatibility: claude-code, codex-cli, grok-cli, antigravity-cli
 ---
 
 # AMQ board

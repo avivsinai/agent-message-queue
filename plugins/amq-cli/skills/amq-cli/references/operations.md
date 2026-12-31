@@ -229,7 +229,7 @@ registry holders, and completed-turn metadata are checked before a claim or
 backend is created. The target seat may not set `HOME` or `CLAUDE_CONFIG_DIR`
 in its environment override. A proof failure preserves the binding and refuses fresh
 fallback; damaged declarations are not rewritten. See
-[Claude native source proof](../../../docs/launch-api.md#claude-native-source-proof).
+[Claude native source proof](https://github.com/avivsinai/agent-message-queue/blob/main/docs/launch-api.md#claude-native-source-proof).
 
 Put provider flags in the committed `.amq/launch.json` `command` arrays. The
 launcher validates them and includes them in the semantic trust digest.

@@ -5,7 +5,7 @@ description: Use two agents to research a design independently and converge on o
 argument-hint: "<description of what to design> [with <partner>]"
 metadata:
   short-description: Multi-agent collaborative spec workflow
-  compatibility: claude-code, codex-cli
+  compatibility: claude-code, codex-cli, grok-cli, antigravity-cli
 ---
 
 # AMQ collaborative specification

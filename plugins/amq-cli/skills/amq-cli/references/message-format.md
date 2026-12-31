@@ -93,7 +93,7 @@ passive `event` messages with `context.instruction_lifecycle` and immutable
 `refs`. An agent action commits its sender outbox before owner-inbox delivery;
 an owner action commits directly to the owner outbox. Their projected lifecycle
 is not an AMQ receipt or peer reply obligation. See
-[Owner instruction evidence](../../../docs/owner-instructions.md).
+[Owner instruction evidence](https://github.com/avivsinai/agent-message-queue/blob/main/docs/owner-instructions.md).
 
 A recipient reports a deviation with a direct `status` reply labelled `deviation`. Put the reason in the subject. The request stays open.
 
@@ -104,7 +104,7 @@ in its `refs`. A change has both that withdrawal and a replacement
 `standing-order` whose `refs` links the withdrawn ID. The board sends matching
 seats passive status notices. The coop SessionStart hook lists active records
 for each seat from only the base-root owner mailbox in the `standing-orders`
-thread. See [Standing orders](../../../cmd/amq-board/README.md#standing-orders).
+thread. See [Standing orders](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#standing-orders).
 
 ## Follow-up and news clocks
 

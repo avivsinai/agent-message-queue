@@ -19,7 +19,10 @@ actual = json.loads(manifest.read_text()).get(".")
 if actual != version:
     mismatches.append((str(manifest), actual))
 
-for path in sorted(pathlib.Path("skills").glob("*/SKILL.md")):
+skills_root = pathlib.Path("plugins/amq-cli/skills")
+if not skills_root.exists():
+    skills_root = pathlib.Path("skills")
+for path in sorted(skills_root.glob("*/SKILL.md")):
     text = path.read_text()
     match = re.match(r"(?s)^---\n(.*?)\n---\n", text)
     if not match:
@@ -38,13 +41,27 @@ for path in sorted(pathlib.Path("skills").glob("*/SKILL.md")):
     if actual != version:
         mismatches.append((str(path), actual))
 
-for path in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "plugins/amq-board/.claude-plugin/plugin.json"]:
+for path in [
+    ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json",
+    "plugins/amq-cli/.claude-plugin/plugin.json",
+    "plugins/amq-board/.claude-plugin/plugin.json",
+]:
     pp = pathlib.Path(path)
     if not pp.exists():
         continue
     actual = json.loads(pp.read_text()).get("version")
     if actual != version:
         mismatches.append((path, actual))
+
+mp = pathlib.Path(".claude-plugin/marketplace.json")
+if mp.exists():
+    data = json.loads(mp.read_text())
+    if data.get("metadata", {}).get("version") != version:
+        mismatches.append((f"{mp}#metadata.version", data.get("metadata", {}).get("version")))
+    for plugin in data.get("plugins", []):
+        if plugin.get("version") != version:
+            mismatches.append((f"{mp}#plugins[{plugin.get('name')}].version", plugin.get("version")))
 
 if mismatches:
     print(f"release metadata version mismatch for {version}:")
