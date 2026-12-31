@@ -119,7 +119,7 @@ func ProjectPane(model Model) PaneModel {
 			break
 		}
 		if card, ok := cardByID[it.ID]; ok {
-			strip := PaneStrip{TaskID: paneText(card.ID, 256), Title: paneText(card.Title, 160), Summary: paneText(card.Summary, 160), Reason: paneText(card.Reason.Text, 160), Since: card.Reason.Since, Stage: card.Stage}
+			strip := PaneStrip{TaskID: paneText(card.ID, 256), Title: paneText(card.Title, 160), Summary: paneText(cardSentence(card), 160), Reason: paneText(card.Reason.Text, 160), Since: card.Reason.Since, Stage: card.Stage}
 			for _, action := range card.Actions {
 				if action.Purpose != ActionContext || !paneCommand(action.Command) {
 					continue

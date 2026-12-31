@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
@@ -86,5 +88,30 @@ func TestGitHubAuthorWords(t *testing.T) {
 	}
 	if it := readGitHubItem(t, edit, "github.com/octo-org/demo#11"); it.Owner.Display != "your account" {
 		t.Errorf("the viewer's own PR reads %q, want your account", it.Owner.Display)
+	}
+}
+
+// Seen in 0.329.0: agents push with the owner's account, and two open pull
+// requests with failed checks said "Waits for you". Failed checks (#15) and
+// requested changes (#16) are the builder's work whatever account pushed; a
+// review requested from the owner (#14) still waits for the owner.
+func TestOwnerAccountPullRequestWaitsForTheOwnerOnlyWhenAsked(t *testing.T) {
+	for _, tc := range []struct {
+		number int
+		column board.Column
+		flags  []board.Flag
+	}{
+		{number: 14, column: board.ColumnWaiting, flags: []board.Flag{board.FlagNeedsYou}},
+		{number: 15, column: board.ColumnInFlight},
+		{number: 16, column: board.ColumnInFlight},
+	} {
+		r := fakeRunner{t: t, outputs: githubOutputs(), edit: map[string]func(string) string{
+			"gh api graphql": func(string) string { return withPRAuthor(t, tc.number, "octo-owner") },
+		}}
+		m := board.Build(board.Acquire(context.Background(), githubEnv(r), []board.Source{demoGitHub()}, board.DefaultConfig(), "test"))
+		card := cardsByRef(m)["forge:github.com/octo-org/demo#"+strconv.Itoa(tc.number)]
+		if card.Column != tc.column || !slices.Equal(card.Flags, tc.flags) {
+			t.Errorf("#%d (%s) is in %q with flags %v, want %q with %v", tc.number, card.Reason.Text, card.Column, card.Flags, tc.column, tc.flags)
+		}
 	}
 }

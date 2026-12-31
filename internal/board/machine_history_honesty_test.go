@@ -17,7 +17,9 @@ func renderedMachineHistory(t *testing.T, model Model) string {
 		t.Fatal(err)
 	}
 	html := page.String()
-	start := strings.Index(html, `id="machine-history"`)
+	// The total card holds the machine block; a history with no total and
+	// no sentence to print has no machine block in it.
+	start := strings.Index(html, `class="card usage-total"`)
 	end := strings.Index(html, `id="usage-models"`)
 	if start < 0 || end < 0 || end <= start {
 		t.Fatalf("machine section missing from page")
@@ -87,7 +89,7 @@ func TestMachineHistoryPriceLabels(t *testing.T) {
 
 	page := buildMachineHistoryPage(Model{MachineHistory: &unpriced})
 	// The big figure is a dash, never a word; the sentence beside it names the tokens.
-	if page.Total != "—" || page.TotalText != "21k tokens with no price" || strings.Contains(page.Total, "$0.00") {
+	if page.Total != "" || page.TotalText != "21k tokens with no price" || strings.Contains(page.Total, "$0.00") {
 		t.Fatalf("unpriced-only headline = %q, no-price note = %q", page.Total, page.TotalText)
 	}
 	html := renderedMachineHistory(t, Model{MachineHistory: &unpriced})

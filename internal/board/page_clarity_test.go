@@ -78,9 +78,9 @@ func TestPageClarityLogic(t *testing.T) {
 	t.Run("CostOmitsEmptyTurnsAndOrdersSeatLimitsModels", func(t *testing.T) {
 		// Defect 1: an empty turn box; defect 9: By model pushed actable tables below the fold.
 		// The account limits sit inside the total card, as the
-		// reference page has them, and By seat and By model follow side by side in one group.
+		// reference page has them, and By agent and By model follow side by side in one group.
 		html := renderClarityPage(t, usageModel)
-		if strings.Contains(html, "Turns a mail alert started") || strings.Contains(html, "No seat has prompt records") {
+		if strings.Contains(html, "Turns a mail alert started") || strings.Contains(html, "No agent has prompt records") {
 			t.Fatal("empty turn block rendered")
 		}
 		cost := viewHTML(t, html, `<section class="view view-cost"`)
@@ -91,7 +91,7 @@ func TestPageClarityLogic(t *testing.T) {
 		if css := assetText(t, "usage.css"); !strings.Contains(css, ".usage-total > .usage-disclosure { margin-top: 12px; }") {
 			t.Fatal("the fleet disclosure touches the last account limit")
 		}
-		positions := []string{`class="card usage-total"`, `<div class="usage-limit`, `class="usage-groups"`, "By seat, 7 d", "By model, 7 d"}
+		positions := []string{`class="card usage-total"`, `<div class="usage-limit`, `class="usage-groups"`, "By agent, 7 d", "By model, 7 d"}
 		at := -1
 		for _, want := range positions {
 			next := strings.Index(cost[at+1:], want)

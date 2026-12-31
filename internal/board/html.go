@@ -394,6 +394,9 @@ func commitPrefix(title string) (string, string) {
 // lowercase word; a first word with digits, dots, or dashes is an identifier
 // and keeps its case.
 func sentenceCase(s string) string {
+	if s == "" {
+		return s
+	}
 	word, _, _ := strings.Cut(s, " ")
 	for _, r := range word {
 		if r < 'a' || r > 'z' {
