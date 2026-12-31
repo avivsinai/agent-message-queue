@@ -7,10 +7,11 @@
 {{define "usage-figure"}}{{if eq . "no use"}}<span class="usage-idle">no use</span>{{else}}{{.}}{{end}}{{end}}
 {{define "usage-bar"}}{{if .}}<svg class="usage-track" aria-hidden="true" focusable="false"><rect class="usage-fill" width="{{if eq . "all"}}100%{{else}}{{.}}{{end}}" height="100%"></rect></svg>{{else}}<svg class="usage-track" aria-hidden="true" focusable="false"></svg>{{end}}{{end}}
 {{define "machine-history"}}{{if and .Visible (or .Total .TotalText .FullLabel .Age)}}<div class="usage-machine" id="machine-history">
-  <h2 class="usage-h">All usage on this machine</h2>
+  <h2 class="usage-h">All usage on {{.Scope}}</h2>
   {{with .FullLabel}}<p class="usage-limit-text alert">{{.}}</p>{{end}}
   {{if or .Total .TotalText}}<p class="usage-total-line">{{with .Total}}<span class="usage-big">{{.}}</span> {{end}}{{with .TotalText}}<span class="usage-total-text">{{.}}</span>{{end}}</p>{{end}}
   {{if or .ShowTotals .Age}}<p class="usage-tokens">{{if .ShowTotals}}{{.Tokens}} · {{.WindowLabel}}.{{end}}{{with .Prices}} {{.}}{{end}}{{with .Age}} {{.}}{{end}}</p>{{end}}
+  {{range .HostWarnings}}<p class="note usage-warning">{{.}}</p>{{end}}
 </div>{{end}}{{end}}
 {{define "machine-history-note"}}{{with .Note}}<p class="note usage-history-note" data-state="{{$.Status}}">{{.}}</p>{{end}}{{end}}
 {{define "machine-history-groups"}}{{if .ShowTotals}}
@@ -27,7 +28,7 @@
       {{if not .Teams}}<div class="usage-none">No declared team seats.</div>{{end}}
       <div class="usage-line"><span>This project, not a team seat</span>{{template "machine-money" .ProjectCost}}</div>
       <details class="usage-disclosure item-details" id="history-other-machine">
-        <summary><span class="usage-row-label">Other on this machine{{with .Other.Meta}}<span class="usage-row-note">{{.}}</span>{{end}}</span><span class="usage-money">{{.Other.Cost}}</span></summary>
+        <summary><span class="usage-row-label">Other on {{.Scope}}{{with .Other.Meta}}<span class="usage-row-note">{{.}}</span>{{end}}</span><span class="usage-money">{{.Other.Cost}}</span></summary>
         {{if .Other.Projects}}{{range .Other.Projects}}<div class="usage-line" data-project-id="{{.ID}}"><span class="usage-row-label">{{.Name}}<span class="usage-row-note">{{.Tokens}}</span></span><span class="usage-money">{{.Cost}}</span></div>{{end}}
         {{else}}<div class="usage-none">No other projects.</div>{{end}}
       </details>
@@ -56,12 +57,13 @@
   </table></div>
 </details>{{end}}
 {{if .Hosts}}<section aria-labelledby="machine-hosts-title">
-  <h2 class="usage-h" id="machine-hosts-title">By host</h2>
-  {{range .HostWarnings}}<p class="note usage-warning">{{.}}</p>{{end}}
-  <div class="status-table-wrap" tabindex="0" role="region" aria-label="Usage by host"><table class="status-table usage-table">
-    <thead><tr><th scope="col">Host</th><th scope="col">Status</th><th scope="col" class="usage-num">Tokens</th><th scope="col" class="usage-num">Cost</th></tr></thead>
-    <tbody>{{range .Hosts}}<tr><th scope="row">{{.Name}}</th><td{{if .Alert}} class="alert"{{end}}>{{.Status}}{{with .Age}} · {{.}}{{end}}{{with .Error}} ({{.}}){{end}}</td><td class="usage-num">{{.Tokens}}</td><td class="usage-num">{{.Cost}}</td></tr>{{end}}</tbody>
+  <h2 class="usage-h" id="machine-hosts-title">By computer</h2>
+  <div class="status-table-wrap" tabindex="0" role="region" aria-label="Usage by computer"><table class="status-table usage-table">
+    <caption class="sr-only">The part of the total that each computer gives</caption>
+    <thead><tr><th scope="col">Computer</th><th scope="col">Reading</th><th scope="col" class="usage-num">Tokens in the total</th><th scope="col" class="usage-num">Cost in the total</th></tr></thead>
+    <tbody>{{range .Hosts}}<tr><th scope="row">{{.Name}}</th><td{{if .Alert}} class="alert"{{end}}>{{.Status}}</td><td class="usage-num">{{.Tokens}}</td><td class="usage-num">{{.Cost}}</td></tr>{{end}}</tbody>
   </table></div>
+  <p class="note">{{.HostNote}}</p>
 </section>{{end}}
 {{end}}{{end}}
 {{define "usage-turns"}}

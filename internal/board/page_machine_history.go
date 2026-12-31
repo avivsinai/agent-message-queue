@@ -231,6 +231,26 @@ func validMachineHistoryWindow(window string) bool {
 	return NormalizeHistoryWindow(window) != ""
 }
 
+// machineHistoryStart is the first hour of a window that ends at now, or nil
+// for the whole history.
+func machineHistoryStart(window string, now time.Time) *time.Time {
+	duration := 7 * 24 * time.Hour
+	switch window {
+	case "all":
+		return nil
+	case "5h":
+		duration = 5 * time.Hour
+	case "30d":
+		duration = 30 * 24 * time.Hour
+	}
+	return machineHistoryTime(now.Add(-duration).Truncate(time.Hour))
+}
+
+func inMachineHistoryWindow(at time.Time, start *time.Time, now time.Time) bool {
+	hour := at.Truncate(time.Hour)
+	return start == nil || !hour.Before(*start) && !hour.After(now.Truncate(time.Hour))
+}
+
 func machineHistoryTime(value time.Time) *time.Time {
 	if value.IsZero() {
 		return nil
@@ -373,18 +393,8 @@ func projectMachineHistory(merge usage.HistoryMerge, pass *edge.HistoryPass, now
 	now = now.UTC()
 	out.To = machineHistoryTime(now)
 	currentHour := now.Truncate(time.Hour)
-	var start *time.Time
-	if out.Window != "all" {
-		duration := 5 * time.Hour
-		switch out.Window {
-		case "7d":
-			duration = 7 * 24 * time.Hour
-		case "30d":
-			duration = 30 * 24 * time.Hour
-		}
-		start = machineHistoryTime(now.Add(-duration).Truncate(time.Hour))
-		out.From = start
-	}
+	start := machineHistoryStart(out.Window, now)
+	out.From = start
 	selectedBuckets := 0
 	type modelRow struct {
 		model, harness string
@@ -402,7 +412,7 @@ func projectMachineHistory(merge usage.HistoryMerge, pass *edge.HistoryPass, now
 	projectRecorded, otherRecorded := false, false
 	for _, bucket := range merge.Buckets {
 		hour := bucket.Time.UTC().Truncate(time.Hour)
-		if start != nil && (hour.Before(*start) || hour.After(currentHour)) {
+		if !inMachineHistoryWindow(hour, start, now) {
 			continue
 		}
 		if out.Window == "all" && (out.From == nil || hour.Before(*out.From)) {

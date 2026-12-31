@@ -34,8 +34,7 @@ func machineHistoryForModel(m Model, window string) MachineHistory {
 	if m.MachineHistoryData == nil {
 		return emptyMachineHistory(window)
 	}
-	view := projectMachineHistory(m.MachineHistoryData.Merge, m.MachineHistoryData.Pass,
-		m.MachineHistoryData.SourceTime, window, UsageMapping(m.Conversations), readTeam(m.Roster, m.Stations, nil), m.Dir, m.labelKey)
+	view := joinedMachineHistory(m, window)
 	if m.Usage != nil {
 		view.PricesAsOf = m.Usage.PricesAsOf
 	}
@@ -47,7 +46,6 @@ func machineHistoryForModel(m Model, window string) MachineHistory {
 		}
 	}
 	markMachineHistoryFreshness(m, &view)
-	applyRemoteUsageHosts(&view, m.MachineHistoryData, m.RemoteUsage, m.GeneratedAt, view.Window)
 	return view
 }
 
@@ -100,8 +98,7 @@ func WithMachineHistoryWindow(m Model, window string) Model {
 		history := machineHistoryForModel(m, window)
 		m.MachineHistory = &history
 	} else if m.MachineHistory != nil {
-		history := *m.MachineHistory
-		history.Window = window
+		history := remoteOnlyHistory(m, *m.MachineHistory, window)
 		m.MachineHistory = &history
 	}
 	markMachineHistoryFreshness(m, m.MachineHistory)
@@ -136,10 +133,24 @@ func WithMachineHistoryStatus(m Model, enabled, failed bool) Model {
 			history.ErrorCodes = []string{"collection_error"}
 			history.Pass.ErrorCodes = []string{"collection_error"}
 		}
+		history = remoteOnlyHistory(m, history, history.Window)
 	}
 	m.MachineHistory = &history
 	markMachineHistoryFreshness(m, m.MachineHistory)
 	return m
+}
+
+// remoteOnlyHistory shows the readings of the other computers while this
+// computer has no saved history. The state stays the one of this computer.
+func remoteOnlyHistory(m Model, history MachineHistory, window string) MachineHistory {
+	history.Window = window
+	if !history.Enabled || len(m.RemoteUsage) == 0 {
+		return history
+	}
+	joined := joinedMachineHistory(m, window)
+	joined.State, joined.Pass, joined.ErrorCodes, joined.unsaved = history.State, history.Pass, history.ErrorCodes, history.unsaved
+	joined.Hosts[0].Status = history.State
+	return joined
 }
 
 // WithMachineHistoryPublication attaches validated publication metadata and

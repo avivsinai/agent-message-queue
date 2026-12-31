@@ -47,6 +47,11 @@ type pageMachineOther struct {
 // dollar total, empty when the history has none; TotalText is the sentence
 // beside it. Prices is the page's one prices sentence when the machine total
 // carries it.
+type pageMachineHost struct {
+	Name, Status, Tokens, Cost string
+	Alert                      bool
+}
+
 type pageMachineHistory struct {
 	Visible, Enabled, ShowTotals            bool
 	Total, TotalText, Tokens, Components    string
@@ -56,6 +61,7 @@ type pageMachineHistory struct {
 	Choices                                 []machineWindowChoice
 	Models                                  []pageMachineRow
 	Hosts                                   []pageMachineHost
+	Scope, HostNote                         string
 	HostWarnings                            []string
 	Teams                                   []pageMachineTeam
 	Other                                   pageMachineOther
@@ -309,8 +315,17 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 		Status: history.State, ShowTotals: history.Enabled && history.MergeHasData(),
 	}
 	page.Models = machineModelRows(history.Models)
-	page.Hosts = machineHostPages(history.Hosts)
-	page.HostWarnings = history.HostWarnings
+	page.Scope, page.HostWarnings = history.scope(), history.HostWarnings
+	for _, host := range history.Hosts {
+		row := pageMachineHost{Name: host.Host, Status: host.statusText(), Alert: host.Status != string(StatusOK), Tokens: "—", Cost: "—"}
+		if host.Usage.Tokens != nil {
+			row.Tokens, row.Cost = machineTokens(host.Usage.Tokens.Total), machineMoneyWithUnpriced(host.Usage.CostUSD, *host.Usage.Unpriced)
+		}
+		page.Hosts = append(page.Hosts, row)
+	}
+	if len(page.Hosts) > 0 {
+		page.HostNote = remoteLoginNote
+	}
 	page.Teams = machineTeamPages(history.Teams, m.Roster, m.Stations)
 	page.ProjectCost = machineNonTeamProjectMoney(history.ProjectNotOnTeam)
 	page.Other = pageMachineOther{Cost: machinePartCost(history.OtherOnMachine.Usage), Projects: machineProjectPages(history.OtherOnMachine.Projects)}
@@ -328,10 +343,7 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 	case !history.Enabled:
 		page.TotalText = "Usage history is off in the board settings."
 	case history.MergeHasData():
-		lowerBound := ""
-		if len(history.HostWarnings) > 0 {
-			lowerBound = "at least "
-		}
+		lowerBound := history.lowerBound()
 		page.TotalText = machineKindLabel(history.CostKind)
 		if history.CostUSD != nil {
 			page.Total = lowerBound + machineMoney(history.CostUSD)
@@ -411,6 +423,56 @@ func (m MachineHistory) MergeHasData() bool {
 	return m.TokenTotal != nil
 }
 
+// scope names what the totals count.
+func (m MachineHistory) scope() string {
+	if len(m.Hosts) > 0 {
+		return "your computers"
+	}
+	return "this machine"
+}
+
+func (m MachineHistory) textTitle() string {
+	if len(m.Hosts) > 0 {
+		return "All your computers"
+	}
+	return "Whole machine"
+}
+
+func (m MachineHistory) lowerBound() string {
+	if len(m.HostWarnings) > 0 {
+		return "at least "
+	}
+	return ""
+}
+
+func (h MachineHistoryHost) statusText() string {
+	text := h.Status
+	if h.AgeSeconds != nil {
+		text += ", " + machineAge(*h.AgeSeconds) + " old"
+	}
+	if h.Error != "" {
+		text += " (" + h.Error + ")"
+	}
+	return text
+}
+
+func writeMachineHosts(b *strings.Builder, history MachineHistory) {
+	if len(history.Hosts) == 0 {
+		return
+	}
+	b.WriteString("  By computer, the part of the total:\n")
+	for _, h := range history.Hosts {
+		figures := "no reading"
+		if h.Usage.Tokens != nil {
+			figures = machineTokens(h.Usage.Tokens.Total) + " tokens; " + machineMoneyWithUnpriced(h.Usage.CostUSD, *h.Usage.Unpriced)
+		}
+		fmt.Fprintf(b, "    %s: %s; %s\n", h.Host, figures, h.statusText())
+	}
+	for _, warning := range append(slices.Clone(history.HostWarnings), remoteLoginNote) {
+		fmt.Fprintf(b, "    %s\n", warning)
+	}
+}
+
 func writeMachineHistory(b *strings.Builder, history MachineHistory) {
 	if !history.Enabled {
 		b.WriteString("Whole machine: history disabled\n")
@@ -418,19 +480,17 @@ func writeMachineHistory(b *strings.Builder, history MachineHistory) {
 	}
 	if !history.MergeHasData() {
 		if history.unsaved {
-			fmt.Fprintf(b, "Whole machine, %s: %s; no history is saved yet, amq-board sync --watch collects it\n", machineWindowLabel(history.Window), history.State)
+			fmt.Fprintf(b, "%s, %s: %s; no history is saved yet, amq-board sync --watch collects it\n", history.textTitle(), machineWindowLabel(history.Window), history.State)
 		} else {
-			fmt.Fprintf(b, "Whole machine, %s: no totals recorded; %s\n", machineWindowLabel(history.Window), history.State)
+			fmt.Fprintf(b, "%s, %s: no totals recorded; %s\n", history.textTitle(), machineWindowLabel(history.Window), history.State)
 		}
+		writeMachineHosts(b, history)
 		writeMachinePublication(b, history)
 		writeMachineFullWarning(b, history)
 		return
 	}
-	lowerBound := ""
-	if len(history.HostWarnings) > 0 {
-		lowerBound = "at least "
-	}
-	fmt.Fprintf(b, "Whole machine, %s: %s%s tokens; %s%s (%s); %s\n", machineWindowLabel(history.Window), lowerBound, machineTokens(history.TokenTotal.Total), lowerBound, machineMoneyWithUnpriced(history.CostUSD, *history.UnpricedTokens), machineKindLabel(history.CostKind), history.State)
+	lowerBound := history.lowerBound()
+	fmt.Fprintf(b, "%s, %s: %s%s tokens; %s%s (%s); %s\n", history.textTitle(), machineWindowLabel(history.Window), lowerBound, machineTokens(history.TokenTotal.Total), lowerBound, machineMoneyWithUnpriced(history.CostUSD, *history.UnpricedTokens), machineKindLabel(history.CostKind), history.State)
 	priceDate := history.PricesAsOf
 	if priceDate == "" {
 		priceDate = "unknown"
@@ -462,7 +522,7 @@ func writeMachineHistory(b *strings.Builder, history MachineHistory) {
 	if history.OtherOnMachine.Sessions != nil {
 		sessions = " (" + pluralize(*history.OtherOnMachine.Sessions, "session") + ")"
 	}
-	fmt.Fprintf(b, "    Other on this machine%s: %s\n", sessions, machinePartCost(history.OtherOnMachine.Usage))
+	fmt.Fprintf(b, "    Other on %s%s: %s\n", history.scope(), sessions, machinePartCost(history.OtherOnMachine.Usage))
 	for _, project := range history.OtherOnMachine.Projects {
 		fmt.Fprintf(b, "      %s: %s tokens; %s\n", project.Label, machineTokens(project.Tokens.Total), machineMoneyWithUnpriced(project.CostUSD, project.Unpriced))
 	}
@@ -477,33 +537,7 @@ func writeMachineHistory(b *strings.Builder, history MachineHistory) {
 			fmt.Fprintf(b, "    %s: %s tokens; %s\n", project.Label, machineTokens(project.Tokens.Total), machineMoneyWithUnpriced(project.CostUSD, project.Unpriced))
 		}
 	}
-	if len(history.Hosts) > 0 {
-		b.WriteString("  By host:\n")
-		for _, h := range history.Hosts {
-			if h.Status == "unreachable" && h.Tokens.Total == 0 {
-				if h.Error != "" {
-					fmt.Fprintf(b, "    %s: unreachable (%s)\n", h.Host, h.Error)
-				} else {
-					fmt.Fprintf(b, "    %s: unreachable\n", h.Host)
-				}
-				continue
-			}
-			extra := ""
-			if h.AgeSeconds != nil {
-				extra = " (" + machineAge(*h.AgeSeconds) + " old"
-				if h.Status != "ok" {
-					extra += ", " + h.Status
-				}
-				extra += ")"
-			} else if h.Status != "ok" {
-				extra = " (" + h.Status + ")"
-			}
-			fmt.Fprintf(b, "    %s: %s tokens; %s%s\n", h.Host, machineTokens(h.Tokens.Total), machineMoneyWithUnpriced(h.CostUSD, h.Unpriced), extra)
-		}
-		for _, w := range history.HostWarnings {
-			fmt.Fprintf(b, "  %s\n", w)
-		}
-	}
+	writeMachineHosts(b, history)
 	b.WriteString("  History status:\n")
 	fmt.Fprintf(b, "    input %s; output %s; cache reads %s; cache writes %s; fresh %s; unpriced %s\n",
 		machineTokens(history.TokenTotal.Input), machineTokens(history.TokenTotal.Output), machineTokens(history.TokenTotal.CacheRead), machineTokens(history.TokenTotal.CacheWrite), machineTokens(history.TokenTotal.Fresh), machineTokens(*history.UnpricedTokens))

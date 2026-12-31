@@ -41,7 +41,7 @@ amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tune
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
 amq-board query <reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
-amq-board usage-snapshot [--window 5h|7d|30d|all] [--host NAME] [--json]  # compact per-host usage rollup for multi-host Cost aggregation
+amq-board usage-snapshot --json [--window 5h|7d|30d|all]  # usage of this computer, for a board on another one
 ```
 
 ## Export tasks
@@ -1591,40 +1591,47 @@ program, so an upgrade of the file on disk does not matter. When a watch runs
 directly from a file that was replaced, on Windows or on macOS without its
 private copy, the log says that the watch must be restarted.
 
-### Multi-host usage aggregation
+### Usage of several computers
 
-To aggregate usage across multiple machines in `amq-board --view cost`, export
-a compact per-host rollup on each remote host with `amq-board usage-snapshot`
-and list the remote pull commands under `usage.hosts` in `~/.amq/board.json`
-(only the user file may declare host commands, and `command` must be a list of
-arguments run without a shell):
+The Cost view can count the usage of all your computers. On each other
+computer, keep `amq-board sync --watch` running: it collects the usage history
+that `amq-board usage-snapshot --json` prints. On this computer, list the
+command that gets that output in `~/.amq/board.json`:
 
 ```json
 {
   "usage": {
     "hosts": [
       {
-        "name": "worker-1",
-        "command": ["ssh", "worker-1", "amq-board", "usage-snapshot", "--window", "7d", "--json"],
-        "timeout": "15s",
-        "max_age": "30m"
+        "name": "laptop",
+        "command": ["ssh", "-o", "BatchMode=yes", "laptop", "amq-board", "usage-snapshot", "--json"]
       }
     ]
   }
 }
 ```
 
-The snapshot travels over the operator's own authenticated channel (such as
-`ssh`); AMQ adds no separate key file, signature scheme, or network listener.
-Each bucket carries counts only, keyed by an opaque SHA-256 hash of
-`(harness, session_id)` and a basename project label (never raw transcript text,
-native session IDs, or filesystem paths). `amq-board sync` pulls a host at most
-once every 5 minutes after a good reading and backs off exponentially up to
-30 minutes after failures. An older snapshot never replaces a newer one; when a
-session was copied between hosts, the entry with the larger token count for that
-hour wins. Unreachable or stale hosts keep their last-good snapshot marked
-`stale` with its last-reading age, never silently show zero, and prefix fleet
-totals with `at least`.
+`amq-board sync` runs the command without a shell and stores the reading for all
+boards of this computer. A command that asks a question gets no answer, and one
+that takes more than 15 seconds is stopped. A watch reads each computer at most
+every five minutes. After a failure it waits longer, up to 30 minutes; an
+`amq-board sync` that you start tries again at once. A view runs no command.
+A project's `.amq/board.json` cannot name computers.
+
+A snapshot has the token counts and list prices of each hour, model, session and
+project. It names a session by a hash and a project by its label, and has no
+message text and no path. It covers 30 days; `--window` changes that.
+
+"By computer" shows the part of the total that each computer gives. A session
+that was copied to a second computer counts once, on the computer with the
+larger count for that hour. The total says `at least`, and names the computer,
+when a computer gave no reading, its reading is late or not complete, or the
+window starts before the time that its snapshot covers. A failed read keeps the
+last good reading. The page shows a fixed reason and the exit code; run the
+command by hand to see its own error.
+
+The login lines come from this computer only: a login that several computers use
+counts only this computer's part there.
 
 ## Status
 

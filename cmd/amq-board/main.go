@@ -61,6 +61,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board metrics [--since DUR] [--format prom|json] [--out FILE]
        amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json] [--metrics-out FILE] [--request-refresh-after DUR]
        amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]
+       amq-board usage-snapshot --json [--window 5h|7d|30d|all]
        amq-board team roots add <path> --name NAME --harness PROVIDER [--harness PROVIDER ...] --launcher LAUNCHER --model ALIAS=MODEL [--model HARNESS:ALIAS=MODEL ...] [--default-coder ALIAS] [--base REF]
        (the first provider is the legacy primary; later providers use harness_models)
        amq-board retro --gate owner-audit --json
@@ -88,6 +89,8 @@ have permanent task IDs. The configured trackers carry task facts.
 Owner commands make scoped local corrections; they never write sources.
 statusline reads Claude Code's documented status-line JSON from stdin and
 silently records plan-limit readings; the owner wires it in their own script.
+usage-snapshot prints the saved token use of this computer for a board on
+another computer of the same owner.
 `
 
 func main() {
@@ -309,8 +312,7 @@ type sourceOptions struct {
 	claudeLists map[string]board.ClaudeListBinding
 	// transcripts is the watch's usage source; nil reads the transcripts in
 	// this process.
-	transcripts     *transcriptWatch
-	prevRemoteUsage []boardusage.RemoteHostRecord
+	transcripts *transcriptWatch
 }
 
 // acquireBoard reads every source cfg enables, under its own deadline, and
@@ -378,17 +380,13 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 	input := board.Acquire(ctx, env, sources, cfg.Board, version)
 	m := board.Build(input)
 	var state string
-	var remoteUsage []boardusage.RemoteHostRecord
 	if !cfg.Usage.Enabled {
 		state = board.UsageOff
 	} else {
 		m = withUsage(ctx, m, env, cfg.Usage, limits, opt.transcripts)
-		if len(cfg.Usage.Hosts) > 0 {
-			remoteUsage = fetchRemoteUsageHosts(ctx, cfg.Usage.Hosts, opt.prevRemoteUsage, env.Now(), nil)
-		}
 	}
 	return board.Acquisition{Input: input, Usage: m.Usage,
-		ModelObservations: m.Usage.ModelObservations(), ModelUses: m.Usage.ModelUses(), RemoteUsage: remoteUsage, UsageState: state}
+		ModelObservations: m.Usage.ModelObservations(), ModelUses: m.Usage.ModelUses(), UsageState: state}
 }
 
 // writePage writes the static page to stdout, or to out through a temporary

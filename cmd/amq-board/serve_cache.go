@@ -54,6 +54,8 @@ type serveSnapshot struct {
 	historyVerifiedAt    time.Time
 	historySnapshot      *boardusage.HistoryViewSnapshot
 	historyUnavailable   bool
+	remote               []board.RemoteUsage
+	remoteStamp          historyViewStamp
 	historyProblem       string
 
 	retroDir     string
@@ -122,7 +124,7 @@ func (c *serveSnapshot) historyMatches() bool {
 		return false
 	}
 	publication, err := historyPublicationStamp(store)
-	return err == nil && c.historyChecked && c.historyStamp == current && c.historyJournalStamp == publication
+	return err == nil && c.historyChecked && c.historyStamp == current && c.historyJournalStamp == publication && c.remoteStamp == remoteUsageStamp(store)
 }
 
 func (c *serveSnapshot) reportHistoryProblem(logf func(string, ...any), err error) {
@@ -183,11 +185,19 @@ func (c *serveSnapshot) ready(ctx context.Context, cfg board.Config, generation 
 	return current == generation && c.fresh == fresh && ownerRevision == c.ownerRevision && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && reflect.DeepEqual(cfg, c.cfg) && c.historyMatches()
 }
 
-// attachSavedHistory joins the saved history view with its collection journal
-// and attaches the result to model. Page and one-shot reads share it, so every
-// face reports the same state. It only reads: it starts no collection and
-// writes nothing.
-func (c *serveSnapshot) attachSavedHistory(model board.Model) (board.Model, error) {
+type savedHistory struct {
+	store       edge.HistoryViewPersistence
+	stamp       historyViewStamp
+	snapshot    *boardusage.HistoryViewSnapshot // the last good view when docErr is set
+	publication *edge.HistoryPublishAttempt
+	docErr      error // of the view
+	journalErr  error
+}
+
+// readSavedHistory joins the saved history view with its collection journal,
+// which dates the last check of a view that did not change. It only reads: it
+// starts no collection and writes nothing.
+func (c *serveSnapshot) readSavedHistory() savedHistory {
 	store, stamp, docErr := c.currentHistoryView()
 	if errors.Is(docErr, os.ErrNotExist) {
 		// No usage store exists before the first collection. That is an empty
@@ -244,7 +254,22 @@ func (c *serveSnapshot) attachSavedHistory(model board.Model) (board.Model, erro
 		}
 		snapshot = &joined
 	}
-	historyErr := errors.Join(docErr, publicationErr)
+	return savedHistory{store, stamp, snapshot, publication, docErr, publicationErr}
+}
+
+// attachSavedHistory attaches the saved history and the last readings of the
+// other computers to model. Page and one-shot reads share it, so every face
+// reports the same state.
+func (c *serveSnapshot) attachSavedHistory(model board.Model) (board.Model, error) {
+	saved := c.readSavedHistory()
+	store, publication, docErr, publicationErr := saved.store, saved.publication, saved.docErr, saved.journalErr
+	var remoteErr error
+	if stamp := remoteUsageStamp(store); stamp != c.remoteStamp {
+		c.remote, remoteErr = loadRemoteUsage(store)
+		c.remoteStamp = stamp
+	}
+	model.RemoteUsage = c.remote
+	historyErr := errors.Join(docErr, publicationErr, remoteErr)
 	c.historyUnavailable = historyErr != nil
 	// historyVerifiedAt anchors the shallow snapshot copy at the last
 	// healthy publication read alongside a valid document, so a failed
@@ -253,7 +278,7 @@ func (c *serveSnapshot) attachSavedHistory(model board.Model) (board.Model, erro
 	// view.json source_time. A failed document read still marks the model
 	// failed before applying publication metadata so a newer journal cannot
 	// advance past historyVerifiedAt.
-	model = applyHistoryView(model, snapshot, docErr)
+	model = applyHistoryView(model, saved.snapshot, docErr)
 	if publication != nil {
 		model = board.WithMachineHistoryPublication(model, publication.At, publication.ErrorCode)
 	} else {
@@ -263,7 +288,7 @@ func (c *serveSnapshot) attachSavedHistory(model board.Model) (board.Model, erro
 		model = board.WithMachineHistoryStatus(model, model.UsageState != board.UsageOff, true)
 	}
 	c.historyChecked = store != nil
-	c.historyStamp = stamp
+	c.historyStamp = saved.stamp
 	c.historyJournalStamp, _ = historyPublicationStamp(store)
 	return model, historyErr
 }

@@ -355,9 +355,9 @@ func projectFactsSourceNote(localModels bool) string {
 
 // pageProjectFactsNote says which figures count this project's agents when
 // the machine total is on the same page.
-func pageProjectFactsNote(localModels bool) string {
+func pageProjectFactsNote(localModels bool, scope string) string {
 	if localModels {
-		return "This project: By agent counts its agents; By model counts all usage on this machine."
+		return "This project: By agent counts its agents; By model counts all usage on " + scope + "."
 	}
 	return "This project: By agent and By model count its agents."
 }
@@ -389,7 +389,7 @@ func costViewPage(p *pageData, m Model) any {
 	cost.WindowNotice = notice
 	cost.Machine = buildMachineHistoryPage(m)
 	if window != "" && m.MachineHistory != nil && m.MachineHistory.Enabled && cost.HasUsage {
-		cost.ProjectSource = pageProjectFactsNote(cost.Machine.ShowTotals)
+		cost.ProjectSource = pageProjectFactsNote(cost.Machine.ShowTotals, cost.Machine.Scope)
 	}
 	if notice != "" {
 		cost.Headline = ""

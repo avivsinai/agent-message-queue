@@ -414,8 +414,9 @@ cancels the active dialog and clears pending popups.
 ## Usage state
 
 `~/.amq/usage` contains local plan facts, collection coordination, and the
-derived transcript history cache. They never enter a project queue root or a
-remote snapshot. Transcript history lives under `history-v1/`:
+derived transcript history cache. They never enter a project queue root.
+`amq-board usage-snapshot --json` prints sums of the history without paths or
+session IDs. Transcript history lives under `history-v1/`:
 
 - `collector.lock` and `journal.json` belong only to history collection.
   They are separate from the plan-facts lock and journal. Completed attempts
@@ -482,6 +483,9 @@ remote snapshot. Transcript history lives under `history-v1/`:
   it in each history pass, and a read uses it at any age. It holds no session ID
   and no list price. 16 projects keep their answer, keeping the most recently
   written. A report without a usable answer shows "not read yet".
+- `remote-usage.json` (mode `0600`, capped at 64 MiB) holds the last reading of
+  each computer in `usage.hosts`, for all projects. `amq-board sync` writes it
+  under its own `remote-usage.lock`. It goes away with the last entry.
 - One lock serves all projects of the machine. A child waits for it until 30
   seconds before its own time limit, then logs the process that holds it, and
   the next child tries again. A collection that reaches its time limit is still
@@ -536,6 +540,18 @@ remote snapshot. Transcript history lives under `history-v1/`:
   The next watch pass rebuilds it from surviving source transcripts, capped as
   above. This reset permanently discards retained history for deleted
   transcripts. There is no automatic deletion of those records.
+
+### Other computers
+
+`usage.hosts` in `~/.amq/board.json` lists the owner's other computers. Each
+entry has a `name` (`a-z`, `0-9`, `.`, `_`, `-`) and a `command`, the list of a
+program and its arguments that prints the output of `amq-board usage-snapshot
+--json` from that computer. The project file `.amq/board.json` cannot set it.
+`sync --watch` applies an edit on its next pass. It refuses an edit with an
+invalid entry, says so in its log and keeps the last good configuration. A sync
+that starts with an invalid entry warns, and keeps the last reading of each
+computer whose entry it cannot find. See
+[Usage of several computers](../cmd/amq-board/README.md#usage-of-several-computers).
 
 ## Machine agent credential
 

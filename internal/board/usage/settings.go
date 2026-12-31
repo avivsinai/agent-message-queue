@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,11 +21,46 @@ import (
 type Settings struct {
 	Enabled bool
 	Config  Config
-	// Hosts lists optional remote hosts to pull usage snapshots from during
-	// amq-board sync. Only the user file may define host commands.
-	Hosts []RemoteHostConfig
-	// Warnings name the refused price, account, or host entries, which are ignored.
+	// Hosts are the owner's other computers, whose usage joins the totals.
+	// HostsRefused says that one or more entries are missing here because they
+	// are refused, so a missing host is not a removed one.
+	Hosts        []Host
+	HostsRefused bool
+	// Warnings name the refused price, account and host entries, which are
+	// ignored.
 	Warnings []string
+}
+
+// Host is another computer and the command that prints its usage snapshot.
+type Host struct {
+	Name    string   `json:"name"`
+	Command []string `json:"command"`
+}
+
+var hostName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+func (st *Settings) addHosts(path string, raw json.RawMessage) {
+	refuse := func(entry, why string) {
+		st.HostsRefused = true
+		st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.hosts%s: %s; ignored", path, entry, why))
+	}
+	var entries []json.RawMessage
+	if len(raw) > 0 && json.Unmarshal(raw, &entries) != nil {
+		refuse("", "not a list")
+	}
+	for i, entry := range entries {
+		var host Host
+		at := fmt.Sprintf("[%d]", i)
+		if json.Unmarshal(entry, &host) != nil || len(host.Command) == 0 || host.Command[0] == "" {
+			refuse(at, `want "name" and "command", a list of the program and its arguments`)
+		} else if !hostName.MatchString(host.Name) {
+			refuse(at, fmt.Sprintf("invalid name %q (want a-z, 0-9, '.', '_' and '-')", host.Name))
+		} else if slices.ContainsFunc(st.Hosts, func(h Host) bool { return h.Name == host.Name }) {
+			refuse(at, fmt.Sprintf("a second host %q", host.Name))
+		} else {
+			st.Hosts = append(st.Hosts, host)
+		}
+	}
 }
 
 // LoadSettings reads the "usage" key of the board configuration at path.
@@ -56,12 +92,7 @@ func LoadSettings(path, home string) (Settings, error) {
 			} `json:"budget"`
 			Prices   json.RawMessage            `json:"prices"`
 			Accounts map[string]json.RawMessage `json:"accounts"`
-			Hosts    []struct {
-				Name    string          `json:"name"`
-				Command json.RawMessage `json:"command"`
-				Timeout string          `json:"timeout"`
-				MaxAge  string          `json:"max_age"`
-			} `json:"hosts"`
+			Hosts    json.RawMessage            `json:"hosts"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
@@ -71,13 +102,14 @@ func LoadSettings(path, home string) (Settings, error) {
 	if u == nil {
 		return st, nil
 	}
+	st.addHosts(path, u.Hosts)
 	st.Config.Accounts = make(map[string]AccountConfig, len(u.Accounts))
 	if u.Enabled != nil {
 		st.Enabled = *u.Enabled
 	}
 	if len(u.Prices) > 0 {
 		user, families, warnings := userPrices(path, u.Prices)
-		st.Warnings = warnings
+		st.Warnings = append(st.Warnings, warnings...)
 		st.Config.Prices = st.Config.Prices.with(user, families)
 	}
 	for _, key := range slices.Sorted(maps.Keys(u.Accounts)) {
@@ -155,48 +187,6 @@ func LoadSettings(path, home string) (Settings, error) {
 			}
 			st.Config.BudgetBytes = n
 		}
-	}
-	seenHosts := map[string]bool{}
-	for i, rawHost := range u.Hosts {
-		name := strings.TrimSpace(rawHost.Name)
-		if !ValidRemoteHostName(name) {
-			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.hosts[%d]: invalid host name %q; ignored", path, i, rawHost.Name))
-			continue
-		}
-		if seenHosts[name] {
-			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.hosts[%d]: duplicate host %q; ignored", path, i, name))
-			continue
-		}
-		var argv []string
-		if err := json.Unmarshal(rawHost.Command, &argv); err != nil || len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
-			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.hosts[%q]: command must be a non-empty list of arguments; ignored", path, name))
-			continue
-		}
-		timeout := DefaultRemoteHostTimeout
-		if rawHost.Timeout != "" {
-			d, err := time.ParseDuration(rawHost.Timeout)
-			if err != nil || d <= 0 || d > MaxRemoteHostTimeout {
-				st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.hosts[%q]: timeout %q must be >0 and <=%s; ignored", path, name, rawHost.Timeout, MaxRemoteHostTimeout))
-				continue
-			}
-			timeout = d
-		}
-		maxAge := DefaultRemoteHostMaxAge
-		if rawHost.MaxAge != "" {
-			d, err := time.ParseDuration(rawHost.MaxAge)
-			if err != nil || d <= 0 {
-				st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.hosts[%q]: max_age %q must be a positive duration; ignored", path, name, rawHost.MaxAge))
-				continue
-			}
-			maxAge = d
-		}
-		seenHosts[name] = true
-		st.Hosts = append(st.Hosts, RemoteHostConfig{
-			Name:    name,
-			Command: argv,
-			Timeout: timeout,
-			MaxAge:  maxAge,
-		})
 	}
 	return st, nil
 }
