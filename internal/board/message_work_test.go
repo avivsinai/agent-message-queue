@@ -43,6 +43,14 @@ func TestMessageWorkFlowAndFloor(t *testing.T) {
 				t.Errorf("text does not contain %q:\n%s", want, text.String())
 			}
 		}
+		// The flow text view prints when the todo was sent, as the page does.
+		var flow bytes.Buffer
+		if err := WriteViewText(&flow, full, "flow"); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(flow.String(), "Implement message work · builder in s1 · asked 2 h\n") {
+			t.Errorf("the flow text view does not print when the todo was sent:\n%s", flow.String())
+		}
 		encoded, err := json.Marshal(full)
 		if err != nil {
 			t.Fatal(err)
@@ -57,7 +65,7 @@ func TestMessageWorkFlowAndFloor(t *testing.T) {
 		if err := WriteHTML(&page, full, ""); err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"Implement message work", "Review message work"} {
+		for _, want := range []string{"Implement message work", "Review message work", `<p class="work-age">asked 2 h ago</p>`, `<p class="work-age">asked 1 h ago</p>`} {
 			if !strings.Contains(page.String(), want) {
 				t.Errorf("HTML does not contain %q", want)
 			}

@@ -279,7 +279,7 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 			tracker = sourceDisplayName(src.Name)
 		}
 		// The line above the lists already names a source it covers.
-		if workUnreadSource(src) && sourceReadIncomplete(src, m.Config, now) {
+		if cause, _ := workUnreadCause(m, src); cause != "" {
 			continue
 		}
 		if why := workSourceWords(src, held[src.Name], now); why != "" && inWork == 0 {
@@ -404,35 +404,55 @@ func workLead(inWork, blocked, waitYou, noCard int, anyCard, read bool) (lead, r
 	return lead, strings.Join(parts, " ")
 }
 
-// workUnreadSource reports a source whose unread state the line above the
-// lists names: the tracker and the forge.
-func workUnreadSource(src SourceView) bool {
-	return src.Name == "beads" || src.Name == "github"
+// workUnreadCause says in what way the board misses cards of a source, in
+// the words Health has for it, or "" when it misses none. old says that
+// the cards the board holds from the source may be from an earlier read.
+//
+// The tracker and the forge count with any gap. A forge read whose only gap
+// is the age floor of its merged and closed items misses no open card, so
+// it does not count. Agent messages and the native task lists count when
+// their read failed: a read that skipped a record still holds the others,
+// and a task list that the project does not use is not a gap.
+func workUnreadCause(m Model, src SourceView) (cause string, old bool) {
+	if statusAbsentTool(src) {
+		return "", false
+	}
+	name := sourceDisplayName(src.Name)
+	switch src.Name {
+	case "beads", "github":
+		failed := src.ReadFailed || src.Status == StatusUnavailable || src.Status == StatusDegraded && src.Detail != ""
+		stale := sourceStale(src, m.Config, m.GeneratedAt)
+		gaps := src.Coverage.Truncated + src.Coverage.Skipped + src.Coverage.Unresolved
+		switch {
+		case failed:
+			return "could not read " + name, true
+		case stale && !src.Partial:
+			return "has not read " + name + " recently", true
+		case stale, src.Status == StatusDegraded, gaps > 0:
+			return "read part of " + name, stale
+		}
+	case "amq", "claude-tasks", "codex-goals":
+		if src.ReadFailed {
+			return "could not read " + name, true
+		}
+	}
+	return "", false
 }
 
-// workUnread says which card source the board did not read in full, in the
-// words Health has for it, and that the cards of a source with no current
-// read may be older. held names the sources that cards on the page come
-// from. read is false when the board misses facts of a card source.
+// workUnread is the line for the card sources that the board did not read
+// in full, and says that the cards of a source with no current read may be
+// older. held names the sources that cards on the page come from. read is
+// false when the board misses cards of a source.
 func workUnread(m Model, held map[string]bool) (note string, read bool) {
 	var causes, older []string
 	for _, src := range m.Sources {
-		if !workUnreadSource(src) || !sourceReadIncomplete(src, m.Config, m.GeneratedAt) {
+		cause, old := workUnreadCause(m, src)
+		if cause == "" {
 			continue
 		}
-		name := sourceDisplayName(src.Name)
-		failed := src.ReadFailed || src.Status == StatusUnavailable || src.Status == StatusDegraded && src.Detail != ""
-		stale := sourceStale(src, m.Config, m.GeneratedAt)
-		switch {
-		case failed:
-			causes = append(causes, "could not read "+name)
-		case stale && !src.Partial:
-			causes = append(causes, "has not read "+name+" recently")
-		default:
-			causes = append(causes, "read part of "+name)
-		}
-		if (failed || stale) && held[src.Name] {
-			older = append(older, name)
+		causes = append(causes, cause)
+		if old && held[src.Name] {
+			older = append(older, sourceDisplayName(src.Name))
 		}
 	}
 	if len(causes) == 0 {

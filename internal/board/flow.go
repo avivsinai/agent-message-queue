@@ -220,21 +220,30 @@ func refsHave(refs []Ref, ref Ref) bool {
 	return false
 }
 
-// openedAt is when the first open pull request among items was created, or
-// zero when none is open or no creation time was read. It is the PR's open
-// age, not the time in stage: a reviewer can be asked long after it opened.
-func openedAt(items []Item) time.Time {
-	for _, it := range items {
-		if it.Ref.Kind != RefForge || it.State == StateDone || ForgeType(it) != ForgePullRequest {
-			continue
-		}
-		for _, e := range it.Evidence {
-			if e.Field == "createdAt" && !e.At.IsZero() {
-				return e.At
-			}
+// openedAt is when the pull request that decides the stage of members was
+// created, or zero when no pull request is open or its creation time was
+// not read. It is the open age of the pull request that the card names, not
+// a time in the stage: a reviewer can be asked long after it opened.
+func openedAt(members []Item) time.Time {
+	pull, _ := stagePull(members)
+	if pull == nil {
+		return time.Time{}
+	}
+	for _, e := range pull.Evidence {
+		if e.Field == "createdAt" && !e.At.IsZero() {
+			return e.At
 		}
 	}
 	return time.Time{}
+}
+
+// askedAt is when an agent was sent the todo that a message-only card
+// stands for, or zero for any other card. The message records it.
+func askedAt(c Card) time.Time {
+	if len(c.Items) == 0 || !messageOnlyCard(c) || messageWorkKind(c.Items[0]) != format.KindTodo {
+		return time.Time{}
+	}
+	return c.Items[0].Reason.Since
 }
 
 // closeTime is when finished work finished, or zero when no source records
@@ -613,7 +622,7 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		}
 		noteUnresolvedTrailer(c, in)
 		c.Stage, c.StageSince, c.StageEntered = stage, since, stageEntered(since, entered)
-		c.OpenedAt = openedAt(c.Items)
+		c.OpenedAt = openedAt(cardMembers(*c))
 		if c.Summary == "" {
 			c.Summary = cardSummary(c.Items)
 		}
@@ -667,7 +676,7 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		}
 		c := buildCard(group{items: items}, col, idx, in, observed, nil, nil, nil)
 		c.Stage, c.StageSince, c.StageEntered, c.current = stage, since, stageEntered(since, entered), true
-		c.OpenedAt = openedAt(c.Items)
+		c.OpenedAt = openedAt(cardMembers(c))
 		if ForgeType(it) == ForgePullRequest && it.State != StateDone {
 			c.CI = ciOf(it)
 		}

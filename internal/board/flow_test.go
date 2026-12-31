@@ -50,8 +50,10 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 	review.WaitsOn = []Owner{{Kind: OwnerHuman, Display: "owner"}}
 	// One task with two open pull requests: the draft is first in reference
 	// order, and the one that is not a draft decides the stage.
-	second := pr(2, StateActive, Evidence{Field: "isDraft", Value: "true"})
-	deciding := pr(20, StateActive, Evidence{Field: "reviewDecision", Value: "CHANGES_REQUESTED"})
+	// The draft is also the older one: the card shows the open age of the
+	// pull request that it names.
+	second := pr(2, StateActive, Evidence{Field: "isDraft", Value: "true"}, Evidence{Field: "createdAt", At: now.Add(-5 * 24 * time.Hour)})
+	deciding := pr(20, StateActive, Evidence{Field: "reviewDecision", Value: "CHANGES_REQUESTED"}, Evidence{Field: "createdAt", At: now.Add(-3 * 24 * time.Hour)})
 
 	bead("task-progress", "demo-1", StateActive, now.Add(-time.Hour), Relation{Kind: RelationSameWork, To: linked.Ref, Basis: "external_ref"})
 	bead("task-blocked", "demo-2", StateBlocked, now.Add(-time.Hour))
@@ -141,7 +143,7 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 		}
 	}
 	review2 := sourceBlock(t, html, `<section id="work-in_review"`, `</section>`)
-	for _, text := range []string{`<p class="work-ref">PR #20 and 1 more</p>`, `<p>Changes requested · CI red</p><p>PR #2: CI red</p>`, `<p class="work-you">Waits for you · <a href="#inbox">Answer in Inbox</a></p>`} {
+	for _, text := range []string{`<p class="work-ref">PR #20 and 1 more</p>`, `<p class="work-time">PR open 3 d</p>`, `<p>Changes requested · CI red</p><p>PR #2: CI red</p>`, `<p class="work-you">Waits for you · <a href="#inbox">Answer in Inbox</a></p>`} {
 		if !strings.Contains(review2, text) {
 			t.Errorf("the In review column does not show %q:\n%s", text, review2)
 		}
@@ -157,14 +159,35 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 			t.Errorf("the flow text view does not print %q:\n%s", line, text.String())
 		}
 	}
-	// With no card and an unread tracker the page does not say that no card
-	// is in work.
-	out.Reset()
-	if err := WriteHTML(&out, Model{GeneratedAt: now, Sources: []SourceView{unread}}, ""); err != nil {
-		t.Fatal(err)
-	}
-	if empty := withoutEmbeddedAssets(out.String()); !strings.Contains(empty, `<b>The board could not read every source.</b>`) || strings.Contains(empty, `No card is in work`) {
-		t.Errorf("an empty Work page with an unread tracker does not say so: %s", sourceBlock(t, empty, `<section class="view view-work"`, `</section>`))
+	// With no card the page says that the board has no card only when it
+	// read every card source. A forge read that is complete but for the merged
+	// pull requests older than its floor misses no open card; a cut list of
+	// open pull requests and a failed read of a task list do.
+	for _, row := range []struct {
+		name   string
+		source SourceView
+		unread string
+	}{
+		{name: "unread tracker", source: unread, unread: "could not read Beads"},
+		{name: "old merges not read", source: SourceView{Name: "github", Status: StatusOK, ObservedAt: now, Partial: true,
+			Coverage: Coverage{Window: "merged PRs and closed issues since 2026-01-01T00:00:00Z"}}},
+		{name: "open pull requests cut", source: SourceView{Name: "github", Status: StatusOK, ObservedAt: now, Partial: true,
+			Coverage: Coverage{Truncated: 59}}, unread: "read part of GitHub"},
+		{name: "task list not read", source: SourceView{Name: "codex-goals", Status: StatusDegraded, ReadFailed: true, ObservedAt: now}, unread: "could not read Codex goals"},
+	} {
+		out.Reset()
+		if err := WriteHTML(&out, Model{GeneratedAt: now, Sources: []SourceView{row.source}}, ""); err != nil {
+			t.Fatal(err)
+		}
+		empty := sourceBlock(t, withoutEmbeddedAssets(out.String()), `<section class="view view-work"`, `</section>`)
+		want := `<b>No cards yet.</b>`
+		if row.unread != "" {
+			want = `<b>The board could not read every source.</b>`
+		}
+		if !strings.Contains(empty, want) || strings.Contains(empty, `class="work-unread"`) != (row.unread != "") ||
+			row.unread != "" && !strings.Contains(empty, `The board `+row.unread+`: some cards may be missing.`) {
+			t.Errorf("%s: an empty Work page does not say %q with the cause %q: %s", row.name, want, row.unread, empty)
+		}
 	}
 }
 
