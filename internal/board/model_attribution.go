@@ -36,7 +36,6 @@ func (a ModelAttribution) usableModel() string {
 type modelAttributionContext struct {
 	listing     team.ListResult
 	readErr     error
-	mapping     map[usage.SessionRef]usage.RosterKey
 	started     map[usage.RosterKey]time.Time
 	conflicting map[usage.RosterKey]bool
 	useMapping  map[usage.SessionRef]usage.RosterKey
@@ -44,10 +43,9 @@ type modelAttributionContext struct {
 
 func (s Snapshot) publishedAttribution() modelAttributionContext {
 	started, conflicting := seatStartTimes(s.Input.Results)
-	conversations := s.nativeConversations()
 	return modelAttributionContext{
-		mapping: UsageMapping(conversations), useMapping: ModelUseMapping(conversations),
-		started: started, conflicting: conflicting,
+		useMapping: ModelUseMapping(s.nativeConversations()),
+		started:    started, conflicting: conflicting,
 	}
 }
 
@@ -83,25 +81,6 @@ func modelSeatDeclarationAt(listing team.ListResult, seat usage.RosterKey, at ti
 		}
 	}
 	return team.Record{}, team.Seat{}, false, missingHistory
-}
-
-// ModelAt returns the declared model in the team record open at at, then asks
-// the existing usage history for confirmation through an exact conversation
-// binding. Missing confirmation never erases the declaration. A different
-// reported model is unknown, never replaced with the declared model.
-func (s Snapshot) ModelAt(seat usage.RosterKey, at time.Time) ModelAttribution {
-	if at.IsZero() || s.BaseRoot == "" || seat.Handle == "" {
-		return ModelAttribution{Status: ModelUnknown, Reason: "model_history_missing"}
-	}
-	return s.modelAtWithContext(s.newModelAttributionContext(), seat, at)
-}
-
-func (s Snapshot) modelAtWithContext(ctx modelAttributionContext, seat usage.RosterKey, at time.Time) ModelAttribution {
-	result, since := s.declaredModelAt(ctx, seat, at)
-	if result.Status != ModelDeclaredUnconfirmed || s.Usage == nil {
-		return result
-	}
-	return s.confirmModel(ctx, result, seat, at, since)
 }
 
 // declaredModelAt returns the declaration in force at at, never confirmed,
@@ -147,51 +126,6 @@ func (s Snapshot) declaredModelAt(ctx modelAttributionContext, seat usage.Roster
 		return ModelAttribution{Model: declared, Status: ModelDeclaredUnconfirmed}, since
 	}
 	return unknown("seat_not_declared")
-}
-
-func (s Snapshot) confirmModel(ctx modelAttributionContext, result ModelAttribution, seat usage.RosterKey, at, declaredSince time.Time) ModelAttribution {
-	if ctx.conflicting[seat] {
-		return result
-	}
-	earliest := declaredSince
-	if earliest.Before(ctx.started[seat]) {
-		earliest = ctx.started[seat]
-	}
-	var latest time.Time
-	var model string
-	conflictingTime := false
-	for _, observation := range s.ModelObservations {
-		if mapped, ok := ctx.mapping[usage.SessionRef{Harness: observation.Harness, ID: observation.ConversationID}]; !ok || mapped != seat {
-			continue
-		}
-		if observation.At.IsZero() || observation.At.After(at) || observation.At.Before(earliest) {
-			continue
-		}
-		observed := NormalizeModelID(observation.Model)
-		if observation.At.Equal(latest) && observed != model {
-			conflictingTime = true
-			continue
-		}
-		if observation.At.After(latest) {
-			latest, model = observation.At, observed
-			conflictingTime = false
-		}
-	}
-	if conflictingTime {
-		result.Model, result.Status, result.Reason = "", ModelUnknown, "model_conflict"
-		return result
-	}
-	if latest.IsZero() || model == "" {
-		return result
-	}
-	if !SameModel(result.Model, model) {
-		result.Model, result.Status, result.Reason = "", ModelUnknown, "model_mismatch"
-		return result
-	}
-	// A short declaration gains precision from its matching full native ID.
-	result.Model = model
-	result.Status = ModelConfirmed
-	return result
 }
 
 // modelDeclarationSince uses team.ModelAt's selected declaration and returns

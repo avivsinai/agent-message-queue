@@ -76,7 +76,12 @@ func joinUses(uses []ModelUse, count func(earlier, later ModelUse) int) []ModelU
 	return joined
 }
 
+// add records one response. A response that names no model is not evidence of
+// one, so it is left out.
 func (uses ModelUses) add(seat RosterKey, ref SessionRef, model string, subagent bool, at time.Time) {
+	if model == "" {
+		return
+	}
 	at = at.UTC()
 	uses[seat.UseKey()] = append(uses[seat.UseKey()], ModelUse{
 		Harness: ref.Harness, ConversationID: ref.ID, Model: model, Subagent: subagent, From: at, To: at, Uses: 1,

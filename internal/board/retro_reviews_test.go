@@ -107,7 +107,7 @@ func TestRetroReviewsDeduplicatesUnknownSHACycles(t *testing.T) {
 	if err := WriteRetroReviewText(&text, report); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(text.String(), "unknown (seat_not_declared)") {
+	if !strings.Contains(text.String(), "unknown (conversation_unknown)") {
 		t.Fatalf("review text lacks the reviewer-specific reason: %s", text.String())
 	}
 }

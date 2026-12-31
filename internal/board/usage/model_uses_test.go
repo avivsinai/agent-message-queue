@@ -16,7 +16,7 @@ func TestModelUsesNameEachIntervalOfASeat(t *testing.T) {
 
 	report := Report{Accounts: []Account{{Sessions: []Session{{Harness: Codex, ID: "thread", events: []event{
 		{at: at(0), model: "model-a"}, {at: at(30), model: "model-a"}, {at: at(61), model: "model-a"},
-		{at: at(5), model: "model-h", nonNative: true},
+		{at: at(5), model: "model-h", nonNative: true}, {at: at(6)},
 	}}}}}}
 	read := report.ModelUses(mapping)
 

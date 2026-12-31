@@ -849,7 +849,7 @@ func TestRetroDeliveryRefusesAmbiguousRepository(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	sha := strings.Repeat("a", 40)
 	modelHistoryEvent(t, &state, created, "d-ambiguous-repo", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-ambiguous-repo", sha, "S"), "task:t-ambiguous-repo")
-	alpha := state.ModelAt(usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
+	alpha, _ := state.declaredModelAt(state.newModelAttributionContext(), usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
 	for i, repository := range []string{"octo-org/demo", "octo-org/other"} {
 		state.Input.Results = append(state.Input.Results, NamedResult{Name: "github-" + repository, Result: Result{
 			Status: StatusOK, RepositoryRoots: map[string]string{*alpha.Repo: repository},
@@ -878,7 +878,7 @@ func TestRetroDeliveryRejectsCredentialedRepositoryEvidence(t *testing.T) {
 	sha := strings.Repeat("a", 40)
 	modelHistoryEvent(t, &state, created, "d-private-a", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-private-a", sha, "S"), "task:t-private-a")
 	modelHistoryEvent(t, &state, created, "d-private-b", "beta", "beta-1", "handoff", 31, modelHistoryDelivery("t-private-b", sha, "S"), "task:t-private-b")
-	alpha := state.ModelAt(usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
+	alpha, _ := state.declaredModelAt(state.newModelAttributionContext(), usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
 	remote := "https://usr:fixture-secret-token@github.com/octo-org/demo"
 	state.Input.Results = append(state.Input.Results, NamedResult{Name: "github", Result: Result{
 		Status: StatusOK, RepositoryRoots: map[string]string{*alpha.Repo: remote, "/fixture/planted-home": "octo-org/demo"},

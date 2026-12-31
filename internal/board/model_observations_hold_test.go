@@ -42,8 +42,8 @@ func TestPublishPassKeepsModelEvidenceDuringUsageHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := seed.ModelAt(seat, at).Status; got != ModelConfirmed {
-		t.Fatalf("seed attribution = %q, want %q", got, ModelConfirmed)
+	if got := len(seed.ModelObservations); got != 1 {
+		t.Fatalf("seed observations = %d, want 1", got)
 	}
 
 	partial := Acquisition{
@@ -61,8 +61,8 @@ func TestPublishPassKeepsModelEvidenceDuringUsageHold(t *testing.T) {
 	if len(held.Usage.Fleet) != 1 || held.Usage.Fleet[0].Fresh != 80 || held.Usage.HeldSince.IsZero() {
 		t.Fatalf("fixture did not take the usage hold: %+v", held.Usage)
 	}
-	if got := held.ModelAt(seat, partial.Input.Now).Status; got != ModelConfirmed {
-		t.Fatalf("attribution after usage hold = %q, want %q", got, ModelConfirmed)
+	if got := len(held.ModelObservations); got != 1 {
+		t.Fatalf("observations after usage hold = %d, want 1", got)
 	}
 
 	clear := Acquisition{ProjectID: projectID, Input: held.Input, UsageState: "off"}

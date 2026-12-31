@@ -47,8 +47,7 @@ func (s Snapshot) modelsUsed(seat usage.RosterKey, from, to time.Time) (own, hel
 // reportModelAt is the model of a report row: the one model that the seat
 // used between from and to, else the declaration in force at to, else unknown
 // with its cause. An observed model wins over a different declaration. More
-// than one model stays unknown and is listed, never weighted. ModelAt keeps
-// its own contract, which dispatch land relies on.
+// than one model stays unknown and is listed, never weighted.
 func (s Snapshot) reportModelAt(ctx modelAttributionContext, seat usage.RosterKey, from, to time.Time) ModelAttribution {
 	result, _ := s.declaredModelAt(ctx, seat, to)
 	if to.IsZero() || seat.Handle == "" {
