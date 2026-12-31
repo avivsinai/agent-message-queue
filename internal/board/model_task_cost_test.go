@@ -796,6 +796,36 @@ func TestModelTaskCostLandDeliveryIsParticipantEvidence(t *testing.T) {
 	}
 }
 
+// Regresses the third-party finish found in the review of #3191: a seat that is
+// neither builder nor requester records the merge while the assignment is
+// open, and its event counted as a second worker of the task.
+func TestModelTaskCostThirdPartyFinishIsParticipantEvidence(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.conversation("alpha", "alpha-1", "native-worker-private")
+	f.conversation("alpha", "alpha-lead", "native-lead-private")
+	f.event("work-todo", "alpha", "alpha-lead", "todo", 5, map[string]any{"task_ref": "t-cost"}, "alpha-1")
+	merge := strings.Repeat("f", 40)
+	f.event("finish-delivered", "alpha", "alpha-owner", "status", 10, map[string]any{
+		"event": "delivered", "task": "t-cost", "seat": "alpha-1", "sha": merge, "size": "S",
+	}, "alpha-owner")
+	f.event("finish-reviewed", "alpha", "alpha-owner", "status", 11, map[string]any{
+		"event": "reviewed", "task": "t-cost", "verdict": "pass", "round": 1, "reviewer": "alpha-lead", "sha": merge, "false_done": false, "findings": []any{},
+	}, "alpha-owner")
+	f.event("work-settled", "alpha", "alpha-lead", "decision", 12, nil, "alpha-1")
+	key := f.state.BaseRoot + "#work-settled"
+	settled := f.state.Messages[key]
+	settled.Refs, settled.Labels = []string{"work-todo"}, []string{"settled-through"}
+	f.state.Messages[key] = settled
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 7, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	cost := modelHistoryTasksByID(history.Tasks)["t-cost"].Cost
+	if cost.Status != taskcost.StatusOK || cost.Reason != "" {
+		t.Fatalf("third-party finish changed the cost: %#v", cost)
+	}
+	requireModelTaskCostUSD(t, cost, 3)
+}
+
 func TestModelCostHistoryFilterUsesExactSettledWindows(t *testing.T) {
 	at := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
 	root := "/root"

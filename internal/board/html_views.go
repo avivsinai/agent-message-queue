@@ -36,10 +36,9 @@ type pageFloor struct {
 	SetupNote string
 	// Unreachable is one sentence per requester project the board cannot
 	// answer, above the state rules like the other coverage notes.
-	Unreachable        []string
-	DormantBy          []string
-	Sessions           []pageFloorSession
-	RemovableWorktrees []pageRemovableWorktree
+	Unreachable []string
+	DormantBy   []string
+	Sessions    []pageFloorSession
 }
 
 type pageCount struct {
@@ -64,6 +63,16 @@ type pageProblem struct {
 // never shown; without one the page copies the command that lists worktrees.
 type pageRemovableWorktree struct {
 	Name, Seat, Command string
+}
+
+// pageRemovableWorktrees is the model's removable worktrees as Health lists them.
+func pageRemovableWorktrees(m Model) []pageRemovableWorktree {
+	names := worktreeFolderNames(m.RemovableWorktrees)
+	rows := make([]pageRemovableWorktree, 0, len(names))
+	for i, wt := range m.RemovableWorktrees {
+		rows = append(rows, pageRemovableWorktree{Name: clean(names[i]), Seat: clean(wt.Seat), Command: clean(wt.RemoveCommand)})
+	}
+	return rows
 }
 
 // worktreeFolderNames names each worktree by the last folder of its public
@@ -165,10 +174,15 @@ func sourceDisplayName(name string) string {
 // such a command would run it with the placeholder as the value.
 var fixPlaceholder = regexp.MustCompile(`<[A-Za-z][A-Za-z0-9-]*>`)
 
+// pageProblemLabel says a problem kind in the page's words: an agent, and
+// what the owner sees of a wake. The text face keeps problemLabel.
+var pageProblemLabel = strings.NewReplacer("Stalled seat", "Stalled agent", "Silent seat", "Silent agent",
+	"Seat at limit", "Agent at limit", "Dead wake", "Gets no messages")
+
 func buildFloorProblem(m Model, p Problem, now time.Time) pageProblem {
 	row := pageProblem{
 		Kind:      string(p.Kind),
-		KindLabel: problemLabel(p.Kind),
+		KindLabel: pageProblemLabel.Replace(problemLabel(p.Kind)),
 		Text:      clean(p.plainWords()),
 		Command:   p.fix,
 		Manual:    p.manual,
@@ -325,14 +339,6 @@ func buildFloorPage(m Model, now time.Time, cards map[string]Card) pageFloor {
 		last.Stations = append(last.Stations, ps)
 	}
 	f.SetupNote = notMeasuredSetupNote(setupKeys)
-	names := worktreeFolderNames(m.RemovableWorktrees)
-	for i, wt := range m.RemovableWorktrees {
-		f.RemovableWorktrees = append(f.RemovableWorktrees, pageRemovableWorktree{
-			Name:    clean(names[i]),
-			Seat:    clean(wt.Seat),
-			Command: clean(wt.RemoveCommand),
-		})
-	}
 	for i := range f.Sessions {
 		f.Sessions[i].Count = pluralize(len(f.Sessions[i].Stations), "seat")
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -121,7 +122,8 @@ type Model struct {
 	// it from the owner's project folder instead of exposing its absolute path.
 	BaseRoot string `json:"-"`
 
-	baseRootInput string
+	baseRootInput     string
+	externalMailboxes launch.ExternalMailboxes
 
 	// Known contains resolved bead statuses so stopped-seat notices can
 	// draft moves only for work a bead source proves is still open.

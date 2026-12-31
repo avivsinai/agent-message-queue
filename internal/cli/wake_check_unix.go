@@ -148,6 +148,17 @@ func runWakeCheck(args []string) error {
 	}
 
 	decision := inspectWakeCheckDecision(root, me)
+	if decision.Action.ReasonCode == wakeReasonOwningTerminalRequired {
+		base, session := decision.Root, ""
+		if parent := classifyRoot(decision.Root); parent != "" {
+			base, session = parent, sessionName(decision.Root)
+		}
+		if hint := launch.ReadExternalMailboxes(base).ClaudeJoinHint(session, me); hint != "" {
+			// The inspection has already captured the v1 next_action.
+			decision.legacyActionMessage += "." + hint
+			decision.Action.Message += "." + hint
+		}
+	}
 	holds := inspectWakeHolds(root, me, time.Now(), recipientHoldView)
 	if holds.doorbell != nil && *sessionFlag != "" {
 		holds.doorbell.Inspect = "amq wake check --me " + me + " --session " + *sessionFlag

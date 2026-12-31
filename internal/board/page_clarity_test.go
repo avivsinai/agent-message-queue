@@ -107,7 +107,7 @@ func TestPageClarityLogic(t *testing.T) {
 		// problem boundary, not any matching class in the embedded stylesheet.
 		m := healthFixture(now)
 		m.Config.DialogWait = 0
-		m.Stations = []Station{{Session: "s1", Handle: "held", ActivitySource: "read mail", Dialog: &SeatDialog{State: "open", What: "tool", OpenedAt: now.Add(-time.Minute)}}}
+		m.Stations = []Station{{Session: "s1", Handle: "held", State: StationDialog, ActivitySource: "read mail", Dialog: &SeatDialog{State: "open", What: "tool", OpenedAt: now.Add(-time.Minute)}}}
 		m.Asks = nil
 		probs, err := healthProblems(m, now)
 		if err != nil || len(probs) != 1 || probs[0].Kind != ProblemSeatWaitsOnDialog {
@@ -123,6 +123,42 @@ func TestPageClarityLogic(t *testing.T) {
 		html := renderClarityPage(t, m)
 		if !strings.Contains(html, `<b class="problem-kind">Waiting prompt</b>`) {
 			t.Fatal("waiting prompt lacks its shared plain label")
+		}
+		// Review finding: Teams said the agent waits for the owner, and
+		// Health gave its prompt to the coordinator and said that the owner
+		// does not need to act.
+		health := viewHTML(t, html, `<section class="view view-status"`)
+		if !strings.Contains(health, `<p class="lead"><b>1 prompt</b> waits for you.`) || strings.Contains(health, "for the coordinator to fix") || strings.Contains(health, "You do not need to act") {
+			t.Errorf("Health does not say that the prompt waits for the owner: %s", sourceBlock(t, health, `<p class="lead">`, `<section`))
+		}
+		// Beside the coordinator's problems the prompt is counted apart.
+		mixed := healthFixture(now)
+		mixed.Config.DialogWait = 0
+		mixed.Stations = append(mixed.Stations, m.Stations...)
+		health = viewHTML(t, renderClarityPage(t, mixed), `<section class="view view-status"`)
+		if !strings.Contains(health, `<p class="lead"><b>1 prompt</b> waits for you. <b>2 problems</b> for the coordinator to fix.</p>`) || !strings.Contains(health, `<p class="status-row-meta health-foot">Send a nudge if the coordinator has not seen them.</p>`) {
+			t.Errorf("Health does not count the prompt apart from the coordinator's problems: %s", sourceBlock(t, health, `<p class="lead">`, `<section`))
+		}
+		// Review finding: Teams says "waits for you" when a prompt opens, and
+		// Health said "No problems found" until the prompt wait passed. Health
+		// counts the prompt from the same moment, in its lead fact and in the
+		// menu; the problem row still comes after the wait. With no prompt,
+		// Health does not say that the owner has nothing to do.
+		m.Config.DialogWait = DialogWaitDefault
+		young := renderClarityPage(t, m)
+		health = viewHTML(t, young, `<section class="view view-status"`)
+		if rows := buildTeamHTMLViewPage(m).ListRows; len(rows) != 1 || rows[0].Groups != "you" {
+			t.Errorf("fixture: Teams does not say that the agent waits for the owner: %+v", rows)
+		}
+		if !strings.Contains(health, `<p class="lead"><b>1 prompt</b> waits for you.</p>`) || strings.Contains(health, "problem-seat_waits_on_dialog") {
+			t.Errorf("Health does not count a prompt from the moment Teams does: %s", sourceBlock(t, health, `<p class="lead">`, `<section`))
+		}
+		if !strings.Contains(young, `aria-label="Health, 1 needs a look"`) {
+			t.Error("the menu does not count the prompt that Health names")
+		}
+		health = viewHTML(t, renderClarityPage(t, healthFixture(now)), `<section class="view view-status"`)
+		if strings.Contains(health, "You do not need to act") || !strings.Contains(health, `<p class="status-row-meta health-foot">Send a nudge if the coordinator has not seen them.</p>`) {
+			t.Errorf("Health tells the owner not to act: %s", sourceBlock(t, health, `<p class="lead">`, `<section`))
 		}
 	})
 

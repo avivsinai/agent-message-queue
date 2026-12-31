@@ -1,10 +1,70 @@
 package board
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+// Issue #3232: a dead-wake notice gave an external chat only the terminal
+// remedy. Review found that a new chat can have a different default session.
+// A base mailbox cannot be joined at all.
+func TestDeadWakeOffersClaudeJoinOnlyForExternalHandles(t *testing.T) {
+	project := t.TempDir()
+	base := filepath.Join(project, ".agent-mail")
+	if err := os.MkdirAll(filepath.Join(base, "work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(project, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	decl := `{"schema":1,"default_session":"work","agents":[{"handle":"claude","command":["claude"]}],"external":["mayor"]}`
+	if err := os.WriteFile(filepath.Join(project, ".amq", "launch.json"), []byte(decl), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 11, 6, 40, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	for _, tc := range []struct{ handle, session string }{
+		{"claude", "work"}, {"mayor", "work"}, {"claude", ""}, {"mayor", ""},
+	} {
+		handle := tc.handle
+		s := Snapshot{BaseRoot: base, Generation: 1, PublishedAt: now}
+		s.Input.Results = []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now,
+			AMQ:    &AMQContext{Sessions: []SessionInfo{{Name: tc.session}}},
+			Roster: []RosterEntry{{Session: tc.session, Handle: handle, ValidHandle: true, Counted: true, UnreadCount: 1}},
+		}}}
+		problems, err := Check(s.ProjectCheck(cfg, now, Freshness{}), cfg, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var notice string
+		for _, p := range problems {
+			if p.Kind == ProblemSeatWakeDead && p.Handle == handle {
+				notice = p.Text
+			}
+		}
+		if !strings.Contains(notice, wakeCheckCommand(tc.session, handle)) {
+			t.Fatalf("%s: missing wake check in %+v", handle, problems)
+		}
+		hints := []string{"Claude Code", "amq coop install-hooks", "new session", "amq coop join --me mayor --session work"}
+		if tc.session == "" {
+			if strings.Contains(notice, "amq coop join") {
+				t.Fatalf("cannot join a base mailbox: %s", notice)
+			}
+			hints = []string{"Claude Code", "the operator", "named session", "amq wake check --me mayor --session <name>"}
+		}
+		for _, hint := range hints {
+			if strings.Contains(notice, hint) != (handle == "mayor") {
+				t.Fatalf("%s: unexpected guidance for %q: %s", handle, hint, notice)
+			}
+		}
+	}
+}
 
 // Field regression, 2026-12-11: one SIGTERM killed every seat wake in
 // session1 at 03:05Z and the fleet sat dark for 3.5 hours with no owner

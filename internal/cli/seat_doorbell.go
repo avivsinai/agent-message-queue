@@ -27,6 +27,7 @@ type seatDoorbellRead struct {
 	ringer          seatDoorbell
 	hookPublished   bool
 	optIn           bool
+	canOptIn        bool // no live wake, attended setting or refused settings file
 }
 
 // decideSeatDoorbell selects the sender of the automatic mail notification.

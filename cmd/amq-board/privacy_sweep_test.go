@@ -411,6 +411,9 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	acquisition.ModelObservations = []boardusage.ModelObservation{
 		{Session: "owner", Handle: "worker", Harness: "pi", ConversationID: nativeSession, Model: "privacy-model", At: now.Add(-time.Minute)},
 	}
+	acquisition.ModelUses = boardusage.ModelUses{"owner/worker": {
+		{Harness: "pi", ConversationID: nativeSession, Model: "privacy-model", From: now.Add(-time.Minute), To: now.Add(-time.Minute), Uses: 1},
+	}}
 	acquisition.Input.Now = now
 	boundResult.ObservedAt = now
 	boundResult.Version = legacyClaudeVersion

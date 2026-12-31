@@ -36,8 +36,8 @@ func TestObservedModelIsBoardEvidenceOnly(t *testing.T) {
 	if !ok || observed.Model != "provider/model-a" || observed.Source != "native_observation" || !observed.At.Equal(at.Add(-time.Minute)) {
 		t.Fatalf("observed model = %#v, %t", observed, ok)
 	}
-	if got := state.ModelAt(seat, at); got.Status != ModelUnknown || got.Reason != "seat_not_declared" {
-		t.Fatalf("native-only display changed land confirmation: %#v", got)
+	if got, _ := state.declaredModelAt(state.newModelAttributionContext(), seat, at); got.Status != ModelUnknown || got.Reason != "seat_not_declared" {
+		t.Fatalf("native-only display changed the declaration: %#v", got)
 	}
 
 	model := Model{GeneratedAt: at, Roster: []RosterSession{{Session: seat.Session, Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: seat.Session, Handle: seat.Handle, Role: "coder", StartedAt: started}}}}}}

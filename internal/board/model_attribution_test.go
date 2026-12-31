@@ -75,47 +75,7 @@ func modelAttributionFixture(t *testing.T, history []team.SeatModel, closed time
 	}, created
 }
 
-func TestModelAtConfirmsOnlyExactNativeBinding(t *testing.T) {
-	state, created := modelAttributionFixture(t, nil, time.Time{})
-	seat := usage.RosterKey{Session: "alpha", Handle: "alpha-1"}
-	query := created.Add(time.Hour)
-	got := state.ModelAt(seat, query)
-	if got.Model != "model-a" || got.Status != ModelConfirmed || got.Reason != "" || got.Team != "alpha" || got.RepoLabel != "repo" {
-		t.Fatalf("confirmed attribution = %#v", got)
-	}
-	state.ModelObservations = append(state.ModelObservations, usage.ModelObservation{
-		Harness: "native-harness", ConversationID: "unbound", At: created.Add(3 * time.Minute), Model: "different-model",
-	})
-	if got = state.ModelAt(seat, query); got.Status != ModelConfirmed {
-		t.Fatalf("another conversation changed the attribution: %#v", got)
-	}
-	state.ModelObservations[0].Model = "different-model"
-	got = state.ModelAt(seat, query)
-	if got.Model != "" || got.Status != ModelUnknown || got.Reason != "model_mismatch" {
-		t.Fatalf("mismatch = %#v", got)
-	}
-}
-
-func TestModelAtKeepsDeclarationWhenConfirmationIsUnavailable(t *testing.T) {
-	state, created := modelAttributionFixture(t, nil, time.Time{})
-	seat := usage.RosterKey{Session: "alpha", Handle: "alpha-1"}
-	for name, observations := range map[string][]usage.ModelObservation{
-		"no rows":     nil,
-		"empty model": {{Harness: "native-harness", ConversationID: "native-1", At: created.Add(time.Minute)}},
-		"before seat start": {{Harness: "native-harness", ConversationID: "native-1",
-			At: created.Add(-time.Minute), Model: "different-model"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			state.ModelObservations = observations
-			got := state.ModelAt(seat, created.Add(time.Hour))
-			if got.Model != "model-a" || got.Status != ModelDeclaredUnconfirmed {
-				t.Fatalf("attribution = %#v", got)
-			}
-		})
-	}
-}
-
-func TestModelAtUsesDeclaredModelAtEventTime(t *testing.T) {
+func TestDeclaredModelUsesDeclaredModelAtEventTime(t *testing.T) {
 	changed := time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC)
 	history := []team.SeatModel{
 		{Model: "model-a", Since: "2026-01-02T03:00:00Z"},
@@ -123,35 +83,29 @@ func TestModelAtUsesDeclaredModelAtEventTime(t *testing.T) {
 	}
 	state, created := modelAttributionFixture(t, history, time.Time{})
 	seat := usage.RosterKey{Session: "alpha", Handle: "alpha-1"}
-	before := state.ModelAt(seat, created.Add(30*time.Minute))
-	if before.Model != "model-a" || before.Status != ModelConfirmed {
+	before, _ := state.declaredModelAt(state.newModelAttributionContext(), seat, created.Add(30*time.Minute))
+	if before.Model != "model-a" || before.Status != ModelDeclaredUnconfirmed {
 		t.Fatalf("before change = %#v", before)
 	}
-	state.ModelObservations = append(state.ModelObservations, usage.ModelObservation{
-		Harness: "native-harness", ConversationID: "native-1", At: changed.Add(time.Minute), Model: "model-b",
-	})
-	after := state.ModelAt(seat, changed.Add(time.Hour))
-	if after.Model != "model-b" || after.Status != ModelConfirmed {
+	after, _ := state.declaredModelAt(state.newModelAttributionContext(), seat, changed.Add(time.Hour))
+	if after.Model != "model-b" || after.Status != ModelDeclaredUnconfirmed {
 		t.Fatalf("after change = %#v", after)
 	}
 }
 
-func TestModelAtIncludesDeclaredLead(t *testing.T) {
+func TestDeclaredModelIncludesDeclaredLead(t *testing.T) {
 	state, created := modelAttributionFixture(t, nil, time.Time{})
-	state.ModelObservations = append(state.ModelObservations, usage.ModelObservation{
-		Harness: "native-harness", ConversationID: "native-lead", At: created.Add(time.Minute), Model: "lead-model",
-	})
-	got := state.ModelAt(usage.RosterKey{Session: "alpha", Handle: "alpha-lead"}, created.Add(time.Hour))
-	if got.Model != "lead-model" || got.Status != ModelConfirmed {
+	got, _ := state.declaredModelAt(state.newModelAttributionContext(), usage.RosterKey{Session: "alpha", Handle: "alpha-lead"}, created.Add(time.Hour))
+	if got.Model != "lead-model" || got.Status != ModelDeclaredUnconfirmed {
 		t.Fatalf("lead attribution = %#v", got)
 	}
 }
 
-func TestModelAtUsesHalfOpenRecordInterval(t *testing.T) {
+func TestDeclaredModelUsesHalfOpenRecordInterval(t *testing.T) {
 	state, created := modelAttributionFixture(t, nil, time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC).Add(2*time.Hour))
 	seat := usage.RosterKey{Session: "alpha", Handle: "alpha-1"}
 	for _, at := range []time.Time{created.Add(-time.Second), created.Add(2 * time.Hour)} {
-		got := state.ModelAt(seat, at)
+		got, _ := state.declaredModelAt(state.newModelAttributionContext(), seat, at)
 		if got.Status != ModelUnknown || got.Model != "" || got.Reason != "model_history_missing" {
 			t.Fatalf("at %s: %#v", at, got)
 		}

@@ -74,6 +74,7 @@ type ModelQuality struct {
 	Seat                 string          `json:"seat,omitempty"`
 	Size                 string          `json:"size"`
 	ConfirmedN           *int            `json:"confirmed_n"`
+	ObservedN            int             `json:"observed_n,omitempty"`
 	DeclaredUnconfirmedN *int            `json:"declared_unconfirmed_n"`
 	Tasks                ModelTaskCounts `json:"tasks"`
 	Rates                ModelRates      `json:"rates"`
@@ -309,13 +310,17 @@ func modelsAttribution(model ModelQuality) modelMetric {
 		return modelMetric{Value: "attribution not recorded"}
 	}
 	confirmed, declared := *model.ConfirmedN, *model.DeclaredUnconfirmedN
-	if n < 0 || confirmed < 0 || declared < 0 || confirmed > n-declared {
+	if n < 0 || confirmed < 0 || declared < 0 || model.ObservedN < 0 || confirmed > n-declared-model.ObservedN {
 		return modelMetric{Value: "attribution unknown", Detail: "inconsistent counts"}
 	}
-	return modelMetric{
+	metric := modelMetric{
 		Value:  fmt.Sprintf("%d of %d confirmed", confirmed, n),
 		Detail: fmt.Sprintf("%d declared unconfirmed", declared),
 	}
+	if model.ObservedN > 0 {
+		metric.Detail = fmt.Sprintf("%d observed · %s", model.ObservedN, metric.Detail)
+	}
+	return metric
 }
 
 func modelsRate(rate *float64, tasks ModelTaskCounts, detail string) modelMetric {
