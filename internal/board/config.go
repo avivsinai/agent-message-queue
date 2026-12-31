@@ -47,6 +47,7 @@ type FileConfig struct {
 	SourceGitHub       bool
 	GitHubRepos        []string // owner/repo
 	GitHubTTL          time.Duration
+	FollowOwnItemsIn   string // project whose watch follows the account's own outside items; empty is off
 	TokenOnce          bool
 	ReadyToMergeWaitsH bool
 	Providers          []Provider
@@ -136,6 +137,7 @@ type rawGitHub struct {
 	Repos                    []string          `json:"repos"`
 	TTL                      *string           `json:"ttl"`
 	TokenOnce                *bool             `json:"token_once"`
+	FollowOwnItemsIn         *string           `json:"follow_own_items_in"`
 	ReadyToMergeWaitsOnHuman *bool             `json:"ready_to_merge_waits_on_human"`
 }
 
@@ -347,6 +349,13 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 	if g := githubOf(raw); g != nil && g.TokenOnce != nil {
 		cfg.TokenOnce = *g.TokenOnce
 	}
+	if g := githubOf(raw); g != nil && g.FollowOwnItemsIn != nil {
+		if dir := *g.FollowOwnItemsIn; dir == "" || filepath.IsAbs(dir) {
+			cfg.FollowOwnItemsIn = dir
+		} else {
+			warn("%s: forges.github.follow_own_items_in %q is not an absolute project path; ignored", path, dir)
+		}
+	}
 	if g := githubOf(raw); g != nil && g.TTL != nil {
 		if d, err := ParseDuration(*g.TTL); err == nil && d > 0 {
 			cfg.GitHubTTL = d
@@ -411,6 +420,9 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 		}
 		if g.TokenOnce != nil {
 			warn("%s: forges.github.token_once may be set only in the user file; ignored", path)
+		}
+		if g.FollowOwnItemsIn != nil {
+			warn("%s: forges.github.follow_own_items_in may be set only in the user file; ignored", path)
 		}
 		if g.TTL != nil {
 			warn("%s: forges.github.ttl may be set only in the user file; ignored", path)

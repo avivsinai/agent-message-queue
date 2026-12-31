@@ -230,6 +230,15 @@ observer session's outbox: moving a watch to another session on the same day
 can send a second digest. The watch reloads this setting on
 each refresh; a refused edit keeps the last good value.
 
+## Board: follow own items elsewhere
+
+`forges.github.follow_own_items_in` in `~/.amq/board.json` is the absolute path
+of the one project whose `amq-board sync --watch` reports news on the issues and
+pull requests that the user's GitHub account opened in public repositories
+outside the board. Unset or empty is off. The project file cannot set it. The
+watch reloads this setting on each refresh; a refused edit keeps the last good
+value. See the [board README](../cmd/amq-board/README.md).
+
 ## Board Retro mail
 
 `retro_mail` in `~/.amq/board.json` or `.amq/board.json` controls owner mail

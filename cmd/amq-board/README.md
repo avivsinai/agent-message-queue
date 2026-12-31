@@ -2222,6 +2222,39 @@ drained messages. If delivery cannot be established, inspect the named
 review thread before assigning the work manually. This route only sends
 AMQ mail. It requires neither a forge review assignment nor a forge write.
 
+To follow the issues and pull requests that your own GitHub account opened in
+public repositories outside the board, name one project in the user's
+`~/.amq/board.json`:
+
+```json
+{"forges":{"github":{"follow_own_items_in":"/path/to/project"}}}
+```
+
+The items belong to the account and not to a project, so only the watch of the
+named project reads and reports them. The setting is off by default; then the
+watch makes no extra request. It needs `--as` and `--notify`. A project file
+cannot set it, and `sources.github: false` also turns it off.
+
+At most every ten minutes the watch makes one read-only GitHub call for up to
+50 open and 50 recently closed items. News arrives about 10 to 20 minutes after
+the event. The call excludes private repositories, the account's own ones and
+those of the board, and each result is checked again. It asks for no title,
+comment text or review text.
+
+The `--notify` handles get one passive `status` message labeled `followed` with
+each new reply or review, and each close or merge: who, when and a link. It asks
+for no action. These items never become cards, and no floor rule reads them.
+Your own activity is not reported. Bots alone cause no message, but automation
+that uses a normal user account looks like a person. Activity from before the
+first read is not listed, and replies after an item closed can be missed.
+
+A failed read is never shown as no news. After three failed reads in a row one
+message says so, and the next good read lists what happened since. A message
+also says when a cut list or a long history can hide news. `followed.json` in
+the board's store keeps identities and times, without logins or text. It is
+written after the message is sent, so a crash between the two can repeat one
+message. Switching the setting off removes it.
+
 Next and Shipped show one unreleased summary per repository with the count
 of known default-branch merges since GitHub's latest published release, its
 tag, and the age of the oldest such merge. The release owner chooses when
