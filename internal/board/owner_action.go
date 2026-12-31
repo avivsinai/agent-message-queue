@@ -338,7 +338,17 @@ const TeamRequestWithdrawn = "withdrawn"
 // WithdrawTeamRequest lets only its original requester end an open request.
 // Repeating a completed withdrawal is idempotent; every other terminal state
 // belongs to the owner or the creation flow and cannot be rewritten here.
-func (s Store) WithdrawTeamRequest(actionID string, requester TeamRequester, now time.Time) (OwnerActionRecord, bool, error) {
+func (s Store) WithdrawTeamRequest(actionID string, requester TeamRequester, now time.Time) (record OwnerActionRecord, changed bool, err error) {
+	// Approval holds this lock across its state check and the creation flow.
+	// Recheck the journal under the same lock so withdrawal cannot overtake it.
+	err = lock.WithExclusiveFileLock(filepath.Join(s.Dir, "owner-answer.lock"), func() error {
+		record, changed, err = s.withdrawTeamRequest(actionID, requester, now)
+		return err
+	})
+	return record, changed, err
+}
+
+func (s Store) withdrawTeamRequest(actionID string, requester TeamRequester, now time.Time) (OwnerActionRecord, bool, error) {
 	record, found, err := s.ReadOwnerAction(actionID)
 	if err != nil || !found {
 		return OwnerActionRecord{}, false, errors.New("team request is unavailable")

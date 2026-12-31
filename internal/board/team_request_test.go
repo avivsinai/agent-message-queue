@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"encoding/json"
 	"sync"
 	"testing"
@@ -59,6 +60,87 @@ func TestTeamCreateRequestReusesOnlyTheSameOpenRequesterAndPlan(t *testing.T) {
 	fourth, created, err := store.RequestTeamCreate(q, requester, first.TeamRequest.PlanDigest, expires.Add(time.Hour), first.Payload, expires.Add(time.Second))
 	if err != nil || !created || fourth.ActionID == first.ActionID {
 		t.Fatalf("expired request was renewed: %+v created=%v err=%v", fourth, created, err)
+	}
+}
+
+func TestTeamRequestWithdrawalCannotOvertakeCreation(t *testing.T) {
+	// Regression for the PR #3260 review: withdrawal must not overtake creation.
+	store, _ := acquisitionTestStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	request := TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "alpha", Mission: "Read the project.",
+		Launcher: "ghostty", Seats: []TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"}}}
+	payload, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := AnswerRequest{Action: ActionTeamCreate, ActionID: ownerSendStoreActionID("0123456789ab"), Payload: string(payload)}
+	requester := TeamRequester{Handle: "coordinator", Session: "ops", Root: "/private/ops", RootID: "root-id"}
+	record, created, err := store.RequestTeamCreate(q, requester, "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", now.Add(time.Hour), json.RawMessage(`{"version":2}`), now)
+	if err != nil || !created {
+		t.Fatalf("save request: created=%v err=%v", created, err)
+	}
+
+	approvalStarted := make(chan struct{})
+	finishApproval := make(chan struct{})
+	approvalDone := make(chan error, 1)
+	var creationCommit error
+	go func() {
+		approvalDone <- store.WithAnswerSnapshot(context.Background(), func(Snapshot) {
+			close(approvalStarted)
+			<-finishApproval
+			// This is the journal transition immediately before amq session create.
+			creationCommit = store.CommitOwnerAction(q, OwnerActionPending, "session-create", AnswerResult{}, record.Payload, false)
+		})
+	}()
+	select {
+	case <-approvalStarted:
+	case err := <-approvalDone:
+		t.Fatalf("approval lock failed before creation: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("approval did not acquire the answer lock")
+	}
+
+	type withdrawalResult struct {
+		record  OwnerActionRecord
+		changed bool
+		err     error
+	}
+	withdrawalDone := make(chan withdrawalResult, 1)
+	withdrawalStarted := make(chan struct{})
+	go func() {
+		close(withdrawalStarted)
+		withdrawn, changed, err := store.WithdrawTeamRequest(q.ActionID, requester, now)
+		withdrawalDone <- withdrawalResult{record: withdrawn, changed: changed, err: err}
+	}()
+	<-withdrawalStarted
+
+	var early *withdrawalResult
+	select {
+	case result := <-withdrawalDone:
+		early = &result
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(finishApproval)
+	approvalErr := <-approvalDone
+	if early != nil {
+		t.Fatalf("withdrawal completed while creation held the answer lock: %+v; approval=%v commit=%v", *early, approvalErr, creationCommit)
+	}
+	if approvalErr != nil || creationCommit != nil {
+		t.Fatalf("creation transition: approval=%v commit=%v", approvalErr, creationCommit)
+	}
+
+	var withdrawn withdrawalResult
+	select {
+	case withdrawn = <-withdrawalDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("withdrawal did not re-check the request after creation released the lock")
+	}
+	if withdrawn.err == nil || withdrawn.changed {
+		t.Fatalf("withdrawal after creation started = %+v, want refusal", withdrawn)
+	}
+	saved, found, err := store.ReadOwnerAction(q.ActionID)
+	if err != nil || !found || saved.Terminal || saved.State != "session-create" {
+		t.Fatalf("creation journal after refused withdrawal = %+v found=%v err=%v", saved, found, err)
 	}
 }
 
