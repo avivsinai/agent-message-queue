@@ -10,11 +10,13 @@ permissions:
   contents: read
 
 concurrency:
+  # A PR reuses refs/pull/N/merge, so a new push cancels its older run.
+  # A main push uses its unique commit SHA, so it never cancels another main run.
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:
-  build:
+  static:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -36,7 +38,6 @@ jobs:
         run: make fmt-check
       - name: Vet
         run: make vet
-      # Lint runs before the tests so a lint failure ends the job in minutes.
       - name: Lint
         uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
@@ -50,26 +51,21 @@ jobs:
       # retried; a release tag then never gets created.
       - name: Workflow syntax
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -pyflakes=
-      - name: Cross-platform build
-        run: |
-          GOOS=windows GOARCH=amd64 go vet ./...
-          GOOS=windows go build ./...
-          GOOS=freebsd go build ./...
-          # amq-link refuses to run on these systems, and still builds.
-          GOOS=windows GOARCH=amd64 go -C cmd/amq-link vet ./...
-          GOOS=windows go -C cmd/amq-link build -o /dev/null .
-          GOOS=freebsd go -C cmd/amq-link build -o /dev/null .
-          # A syscall.Mkfifo in a test file compiles under vet but not as a
-          # Windows test binary; fail fast here instead of in the windows leg.
-          GOOS=windows go test -c ./internal/cli -o /dev/null
-      # The release build stops at a module without a license file. Find it here.
-      - name: Third-party licenses
-        run: ./scripts/third-party-licenses.py
-      - name: Govulncheck
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          govulncheck ./...
-          govulncheck -C cmd/amq-link ./...
+      - name: Module, contract, and hook checks
+        run: make mod-tidy-check contract-check hook-env-check
+
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
       - name: Native team close/reopen proof
         run: |
           go test ./cmd/amq-board -run '^TestBoardCloseThenResumePreservesNativeConversationID$' -count=1 -v | tee native-proof.log && grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' native-proof.log
@@ -79,6 +75,19 @@ jobs:
           go -C cmd/amq-link test ./...
       - name: Handoff-check fixture
         run: make check-handoff
+
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
       - name: Race tests
         # TestNativeEnqueueAndConsumerRunConcurrently is a data-race regression: it can
         # only fail under -race.
@@ -103,8 +112,58 @@ jobs:
           npm test
       - name: Smoke test
         run: make smoke
-      - name: Module, contract, and hook checks
-        run: make mod-tidy-check contract-check hook-env-check
+
+  cross:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Cross-platform build
+        run: |
+          GOOS=windows GOARCH=amd64 go vet ./...
+          GOOS=windows go build ./...
+          GOOS=freebsd go build ./...
+          # amq-link refuses to run on these systems, and still builds.
+          GOOS=windows GOARCH=amd64 go -C cmd/amq-link vet ./...
+          GOOS=windows go -C cmd/amq-link build -o /dev/null .
+          GOOS=freebsd go -C cmd/amq-link build -o /dev/null .
+          # A syscall.Mkfifo in a test file compiles under vet but not as a
+          # Windows test binary; fail fast here instead of in the windows leg.
+          GOOS=windows go test -c ./internal/cli -o /dev/null
+      # The release build stops at a module without a license file. Find it here.
+      - name: Third-party licenses
+        run: ./scripts/third-party-licenses.py
+      - name: Govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          govulncheck ./...
+          govulncheck -C cmd/amq-link ./...
+
+  # Keep the required check name while its independent parts run in parallel.
+  # always() makes cancellation or a skipped dependency visible here; only four
+  # exact success results allow this job to pass.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    needs: [static, unit, runtime, cross]
+    if: always()
+    steps:
+      - name: Verify parallel jobs
+        env:
+          STATIC: ${{ needs.static.result }}
+          UNIT: ${{ needs.unit.result }}
+          RUNTIME: ${{ needs.runtime.result }}
+          CROSS: ${{ needs.cross.result }}
+        run: |
+          printf 'static=%s unit=%s runtime=%s cross=%s\n' "$STATIC" "$UNIT" "$RUNTIME" "$CROSS"
+          [ "$STATIC" = success ] && [ "$UNIT" = success ] && [ "$RUNTIME" = success ] && [ "$CROSS" = success ]
 
   # Native Windows leg for the exclusive drain-claim contract (issue #485).
   # Cross-compilation cannot exercise the bug: os.Root.Rename on Windows is
@@ -158,11 +217,28 @@ jobs:
       - name: The same folder under two paths
         run: go test ./internal/route ./internal/cli -run '^(TestTreeRelationUsesPhysicalIdentity|TestSetupWithoutAnAmqrcUsesTheGitRepository|TestSetupWithoutProjectRootFlagResolvesParentWorktreeTop|TestPinnedSessionReadsItsMailInItsOwnProject|TestRootLocalAmqrcCanDeclareLegitimateCustomBase|TestSend_CrossSessionStampsReplyTo|TestDoctorAcceptsTheRootAsItsOwnBaseRoot)$' -count=1 -v
 
-  # Darwin test leg. Linux + a windows claim job run elsewhere; this gates the
-  # defect class where a test passes on Linux but fails on macOS (e.g. macOS
-  # resolves /var -> /private/var). Live/PTY/cmux/ghostty paths are env-gated
-  # (AMQ_*_LIVE) and skip by default, so plain `go test ./...` is sufficient.
-  macos-test:
+  # Darwin uses a fixed package partition, never a diff-selected test set.
+  # Together the two workers run exactly the packages from the former single
+  # `go test ./...` step. Two workers leave three of the account's five macOS
+  # slots available to other changes instead of making a second PR queue.
+  macos_cli:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install tmux for the isolated launch end-to-end test
+        run: command -v tmux >/dev/null || brew install tmux
+      - name: Test internal/cli
+        run: go test ./internal/cli
+
+  macos_rest:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -186,9 +262,10 @@ jobs:
       - name: Native team close/reopen proof
         run: |
           go test ./cmd/amq-board -run '^TestBoardCloseThenResumePreservesNativeConversationID$' -count=1 -v | tee native-proof.log && grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' native-proof.log
-      - name: Test
+      - name: Test remaining packages
         run: |
-          go test ./...
+          packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/internal/cli$')"
+          go test $packages
           go -C cmd/amq-link test ./...
       - name: Handoff-check fixture
         run: make check-handoff
@@ -206,3 +283,19 @@ jobs:
         run: |
           AMQ_HOOK_SCRIPT_TESTS=1 go test -p 1 -count=1 ./internal/keepalive/hookinstall/
           AMQ_WAKE_PROCESS_TESTS=1 go test -p 1 -count=1 -run '^(TestStartWakeWaitsForReadyFileAndPassesTarget|TestStartWakeDoesNotInheritCoopOwnerToken|TestStartWakeRefreshesOnlyConclusivelyDifferentLiveImages|TestStartWakeFailsWhenProcessExitsBeforeReady|TestStartWakePreservesAlreadyTextWithoutRelabelingFailure|TestStartWakeCancelAfterReadyDoesNotKillEstablishedWake|TestStartWakeTimesOutWhenReadyFileNeverAppears|TestStartWakeDrainSurvivesLauncherProcessExit|TestRetireWakeEmitsExactArgvAndParsesRetired)$' ./internal/keepalive/amq/
+
+  # Preserve the second required check name with the same exact-success rule
+  # as build. A failed, cancelled, or skipped macOS worker cannot pass it.
+  macos-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    needs: [macos_cli, macos_rest]
+    if: always()
+    steps:
+      - name: Verify parallel jobs
+        env:
+          CLI: ${{ needs.macos_cli.result }}
+          REST: ${{ needs.macos_rest.result }}
+        run: |
+          printf 'cli=%s rest=%s\n' "$CLI" "$REST"
+          [ "$CLI" = success ] && [ "$REST" = success ]
