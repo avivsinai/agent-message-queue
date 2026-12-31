@@ -314,7 +314,7 @@ func seatRole(root, seat string) string {
 func rulesChangeSteps(role, version string) string {
 	skills := "your role skill and the amq-cli skill"
 	switch role {
-	case "lead":
+	case "lead", "coordinator":
 		skills = "the amq-lead and amq-cli skills"
 	case "builder", "coder":
 		skills = "the amq-builder and amq-cli skills"

@@ -374,7 +374,7 @@ func PublishedCoordinator(state Snapshot, cfg Config, now time.Time, version str
 		return TeamCoordinator{}, 0, errors.New("published AMQ sources are unavailable or degraded")
 	}
 	if err := CheckFreshnessAt(state, cfg, now, fresh); err != nil {
-		return TeamCoordinator{}, 0, errors.New("update first: the published view is stale")
+		return TeamCoordinator{}, 0, errors.New("update first: the published view is stale; run amq-board sync, then try again")
 	}
 	roster := state.ProjectFresh(cfg, now, version, fresh).Roster
 	coordinator, count := TeamCoordinatorFromRoster(roster)

@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 	"golang.org/x/term"
 )
@@ -187,10 +188,13 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		err = teamNewHostIDMissing(env)
 	}
 	// An owner run refreshes the board before the preview reads it, or makes
-	// a missing board after a question. An agent session runs only previews,
-	// and a preview writes nothing.
-	if options.actionID == "" && !options.dryRun && !options.plan && options.agentNotice == "" &&
-		(err == nil || errors.Is(err, board.ErrBoardDirectoryMissing) || errors.Is(err, errBoardHostIDMissing)) {
+	// a missing board after a question. A request from an agent session
+	// refreshes a board that exists, so the saved plan holds the coordinator
+	// route that the approval checks, and it never makes one. A preview
+	// writes nothing.
+	refresh := err == nil && (options.agentNotice == "" || options.request)
+	missing := options.agentNotice == "" && (errors.Is(err, board.ErrBoardDirectoryMissing) || errors.Is(err, errBoardHostIDMissing))
+	if options.actionID == "" && !options.dryRun && !options.plan && (refresh || missing) {
 		if err = teamNewUpdateBoard(env, err, !options.yes, input, hooks, stdout); err == nil {
 			store, env, state, err = teamNewResolve(cwd, resolve)
 		}
@@ -321,7 +325,9 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 
 // teamNewHostIDMissing names the way out on a computer with no board host
 // identity. sync --init makes a board for a queue with no board folder, and
-// it refuses a board folder from another computer or another AMQ home.
+// it refuses a board folder from another computer or another AMQ home. The
+// first board of a computer is the owner's step, so the error names the
+// folder and the command for the owner.
 func teamNewHostIDMissing(env board.Env) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -330,7 +336,14 @@ func teamNewHostIDMissing(env board.Env) error {
 		return err
 	}
 	if _, err := os.Lstat(boardStoreStateDir(queue.BaseRoot)); errors.Is(err, os.ErrNotExist) {
-		return errBoardHostIDMissing
+		folder := filepath.Dir(queue.BaseRoot)
+		if rc, err := (route.Walker{}).FindAmqrcForRoot(queue.BaseRoot); err == nil && rc.Dir != "" {
+			folder = rc.Dir
+		}
+		if err := checkTeamNewOwnerText("the hub folder", folder); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w in %s, in a terminal that runs no agent; then run team new again", errBoardHostIDMissing, quoteTeamNewFolder(folder))
 	} else if err != nil {
 		return err
 	}

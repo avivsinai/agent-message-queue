@@ -170,7 +170,7 @@ func validateKeepConversationInputs(ticket ExecutionTicket, current ProjectAgent
 	// Legacy tickets without declared_inputs remain readable for ordinary
 	// operations, but cannot prove equality of both supported prompt fields
 	// (including absence), so --keep-conversation refuses them.
-	if supportsResumeInput(ticket.Provider) {
+	if SupportsResumeInput(ticket.Provider) {
 		return fmt.Errorf("prior execution ticket lacks declared_inputs evidence; cannot verify unchanged prompt/initial_input")
 	}
 	if ticket.Provider == GrokProvider {

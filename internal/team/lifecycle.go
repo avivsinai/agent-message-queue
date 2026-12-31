@@ -156,6 +156,17 @@ func checkDeclaredLaunchBinding(root *fsq.DeliveryRoot, session string) error {
 // OpenDeclaredRecord reopens a closed declaration under the records lock. It
 // changes only state and closure time and keeps unknown schema-1 fields.
 func OpenDeclaredRecord(rootPath, session string) (Record, error) {
+	return openRecord(rootPath, session, reopenDeclared)
+}
+
+// OpenRestoredRecord reopens the record of a removed session, declared or
+// launched. Only the session restore calls it, before it moves the session
+// folder back from the archive, so the folder can be absent.
+func OpenRestoredRecord(rootPath, session string) (Record, error) {
+	return openRecord(rootPath, session, reopenRestored)
+}
+
+func openRecord(rootPath, session string, intent recordIntent) (Record, error) {
 	if err := validName(session); err != nil {
 		return Record{}, err
 	}
@@ -171,6 +182,7 @@ func OpenDeclaredRecord(rootPath, session string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
+	record := Record{Name: session, Session: session, State: "open"}
 	err = withRecordsLock(teams, func() error {
 		stored, _, err := readRecordRaw(teams, session+".json")
 		if err != nil {
@@ -179,9 +191,10 @@ func OpenDeclaredRecord(rootPath, session string) (Record, error) {
 		if stored.Name != session {
 			return fmt.Errorf("%w: file name does not match record name", ErrRecordUnreadable)
 		}
-		if stored.Origin != OriginDeclared {
+		if stored.Origin != OriginDeclared && intent != reopenRestored {
 			return launchedOpenError(stored)
 		}
+		record.Origin = stored.Origin
 		return nil
 	})
 	closeErr := errors.Join(layer.Close(), teams.Close())
@@ -191,8 +204,7 @@ func OpenDeclaredRecord(rootPath, session string) (Record, error) {
 	if closeErr != nil {
 		return Record{}, closeErr
 	}
-	record := Record{Name: session, Session: session, Origin: OriginDeclared, State: "open"}
-	if err := writeRecordIntent(root, record, true); err != nil {
+	if err := writeRecordIntent(root, record, intent); err != nil {
 		return Record{}, err
 	}
 	return readNamedRecord(root, session)

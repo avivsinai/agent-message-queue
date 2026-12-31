@@ -324,9 +324,13 @@ type RosterEntry struct {
 	// RetainedDialog records that the marker disappeared without later seat
 	// activity. Projection keeps its incident explicitly unconfirmed.
 	RetainedDialog bool `json:"retained_dialog,omitempty"`
-	// DialogLostAt is the first observation that found the marker absent.
+	// DialogLostAt is the first observation that found a marker absent.
 	// Recovery requires activity after this time, not merely after OpenedAt.
+	// It outlives a newer prompt on the seat until such activity.
 	DialogLostAt time.Time `json:"dialog_lost_at,omitzero"`
+	// DialogClearedAt is the AMQ read that last found the seat's dialog state
+	// to be none after another state; see keepDialogClearTimes.
+	DialogClearedAt time.Time `json:"dialog_cleared_at,omitzero"`
 	// Note is the agent's own presence note: a self-report, never a fact
 	// about its work.
 	Note string `json:"note,omitempty"`
@@ -356,6 +360,9 @@ type RosterDialog struct {
 	Harness    string  `json:"harness,omitempty"`
 	What       string  `json:"what,omitempty"`
 	PromptID   string  `json:"prompt_id,omitempty"`
+	// SelfReviewStalled reports a request that Codex is set to review
+	// itself and that did not move on.
+	SelfReviewStalled bool `json:"self_review_stalled,omitempty"`
 }
 
 // dialogHoldsSeat is the one predicate for "this dialog keeps a seat off

@@ -478,13 +478,23 @@ func withRecordsLock(teams *fsq.DeliveryRoot, fn func() error) error {
 	return fn()
 }
 
+// recordIntent says whether a write may reopen a closed record.
+type recordIntent int
+
+const (
+	keepLifecycle  recordIntent = iota
+	reopenDeclared              // a declaration whose session folder exists
+	reopenRestored              // either origin; the session folder can still be in the archive
+)
+
 // writeRecord preserves every non-model difference and unreadable record.
 // The layer lock closes creation and model-history update races.
 func writeRecord(root *fsq.DeliveryRoot, record Record, outer ...*zapgate.Handle) error {
-	return writeRecordIntent(root, record, false, outer...)
+	return writeRecordIntent(root, record, keepLifecycle, outer...)
 }
 
-func writeRecordIntent(root *fsq.DeliveryRoot, record Record, reopen bool, outer ...*zapgate.Handle) error {
+func writeRecordIntent(root *fsq.DeliveryRoot, record Record, intent recordIntent, outer ...*zapgate.Handle) error {
+	reopen := intent != keepLifecycle
 	if record.Origin == OriginDeclared && record.DeclarationFact == "" {
 		record.DeclarationFact = launch.DeclaredFactPath
 	}
@@ -523,7 +533,7 @@ func writeRecordIntent(root *fsq.DeliveryRoot, record Record, reopen bool, outer
 			if stored.Name != record.Name {
 				return fmt.Errorf("%w: file name does not match record name", ErrRecordUnreadable)
 			}
-			if stored.Origin != OriginDeclared {
+			if stored.Origin != OriginDeclared && intent != reopenRestored {
 				return launchedOpenError(stored)
 			}
 			record = stored
@@ -615,9 +625,9 @@ func writeRecordIntent(root *fsq.DeliveryRoot, record Record, reopen bool, outer
 				locked, err = lockDeclaredLaunch(root, record.Session, outer...)
 			} else {
 				locked, err = acquireDeclaredSessionLease(root, record.Session, outer...)
-				if errors.Is(err, fs.ErrNotExist) {
-					locked, err = nil, nil
-				}
+			}
+			if errors.Is(err, fs.ErrNotExist) && (record.State == "closed" || intent == reopenRestored) {
+				locked, err = nil, nil
 			}
 			if err != nil {
 				return err

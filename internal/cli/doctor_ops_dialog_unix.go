@@ -145,6 +145,9 @@ type opsAgentDialog struct {
 	// PromptID is the waiting marker's lowercase canonical RFC 4122 UUID
 	// prompt_id, when present and valid.
 	PromptID string `json:"prompt_id,omitempty"`
+	// SelfReviewStalled reports a Codex request that Codex is set to review
+	// itself and that did not move on (codexSelfReview).
+	SelfReviewStalled bool `json:"self_review_stalled,omitempty"`
 }
 
 // dialogAssessed says whether this harness's dialog state is measured at
@@ -170,6 +173,8 @@ func dialogAssessed(name string) bool {
 // markers are prompts the owner must answer (dialogPromptMarker), and the
 // none rules (a guardless Claude Code or Codex seat, a pi seat without a
 // live bridge heartbeat, a markerless agy seat, a guardless Cursor seat).
+// A Codex request that Codex reviews itself is no wait while
+// codexSelfReview keeps it quiet.
 // Fresh proves open; past the quiet hold the marker still exists, so the
 // state is unconfirmed. What the wake holds, the board shows: an
 // unprovable launch or an unmatched acknowledgement holds the wake, so it
@@ -236,6 +241,11 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 			}
 			continue
 		}
+		review, stalledSince := codexSelfReview(marker, now)
+		if review.quiet() {
+			sourceOn = true
+			continue
+		}
 		modTime := time.Time{}
 		if entry.info != nil {
 			modTime = entry.info.ModTime()
@@ -246,7 +256,11 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 		} else if t, err := time.Parse(time.RFC3339, marker.OpenedAt); err == nil {
 			openedAt = t
 		}
-		sum := &dialogWait{openedAt: openedAt, harness: marker.Harness, what: dialogWhat(marker), promptID: markerPromptID(marker)}
+		stalled := review == codexReviewStalled
+		if stalled {
+			openedAt = stalledSince
+		}
+		sum := &dialogWait{openedAt: openedAt, harness: marker.Harness, what: dialogWhat(marker), promptID: markerPromptID(marker), selfReviewStalled: stalled}
 		if sum.harness == "" {
 			sum.harness = identityHarness
 		}
@@ -334,6 +348,8 @@ type dialogWait struct {
 	harness  string
 	what     string
 	promptID string
+	// selfReviewStalled is opsAgentDialog.SelfReviewStalled.
+	selfReviewStalled bool
 }
 
 // report renders the wait as the doctor dialog object.
@@ -344,6 +360,8 @@ func (w *dialogWait) report(state string, now time.Time) opsAgentDialog {
 		Harness:  w.harness,
 		What:     w.what,
 		PromptID: w.promptID,
+
+		SelfReviewStalled: w.selfReviewStalled,
 	}
 	age := now.Sub(w.openedAt).Seconds()
 	if age < 0 {
@@ -525,6 +543,9 @@ func dialogRowNote(a opsAgent, now time.Time) string {
 		if t, err := time.Parse(time.RFC3339, a.Dialog.OpenedAt); err == nil {
 			age = fmt.Sprintf(", opened %.0fs ago", now.Sub(t).Seconds())
 		}
+	}
+	if a.Dialog.SelfReviewStalled {
+		age += ", Codex is set to review it itself but nothing moved"
 	}
 	if a.Dialog.State == dialogStateUnconfirmed {
 		return ", dialog unconfirmed" + what + age

@@ -46,7 +46,8 @@ When the queue has no board, it asks once on a terminal; Enter makes the
 board and prints "Board: created for <queue>", and end of input or any other
 answer makes nothing. Without a terminal on stdin and stdout, it asks nothing
 and makes no board. If the queue had a board, stop and restore
-<queue>/extensions/board instead. amq-board sync --init also makes a board.
+<queue>/extensions/board instead. amq-board sync --init also makes a board,
+and so does the owner's amq setup --coordinator for a new hub queue.
 A board folder on a computer with no board host identity stops every run:
 use the board on the computer that made it, or restore board-host-id in the
 AMQ home.
@@ -74,7 +75,9 @@ Its preview has no trust token. The text names the folder and the command the
 owner runs there, and the JSON has "preview_context": "agent_session" and no
 trust_token. To ask for creation instead, use --request. It saves the exact
 plan and requester for an owner passkey decision in the board Inbox, creates
-nothing, and reuses the same unexpired open request. Its lifetime is the
+no team, and reuses the same unexpired open request. It brings a board that
+exists up to date first and never makes one; without a board on the computer,
+the refusal names the command for the owner. Its lifetime is the
 board's ordinary owner-question lifetime. --withdraw A-... lets the same
 coordinator withdraw its own open request. A value or a folder name with a
 control character other than newline and tab is refused. Any other call from

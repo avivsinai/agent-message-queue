@@ -537,6 +537,9 @@ the AMQ home.
 them with the `amq-board sync --init` hint, and a stale board stops the
 previews. An agent session may run only this plain preview: it has no
 trust token and names the folder and the command that the owner runs there.
+It may also ask for the team with `--request`, which brings a board that
+exists up to date first and never makes one: on a computer with no board, the
+refusal names the hub folder and the command for the owner.
 Scripted creation uses `--yes --trust sha256:<TrustToken>`.
 The token covers the versioned trust question, plan, executable, wrapper,
 reviewer, terminal-only trust facts, the coordinator route, and the identity of
@@ -1072,6 +1075,15 @@ work, blocking, overdue, or floor alerts merely because they appear here.
 
 After the items, the owner's unread mail is one line per session with
 count, oldest age and the `amq drain` command. Mail is not an item.
+
+A `seat_waits_on_dialog` notice leaves the page's message list and its counts
+when its prompt is over: a read after the prompt opened found the seat's
+dialog state `none`, and the seat was active after the notice and after the
+board saw the prompt disappear. Without that proof the notice stays. If the
+board loses the proof, for example because a read missed the seat, the notice
+returns until a new proof. The message stays in the mailbox, and the unread
+count per session still includes it. The page has no list of these hidden
+notices.
 
 ## Decisions
 
@@ -1947,7 +1959,9 @@ The board never edits the template.
   person must answer. The prompt markers are the Claude Code and
   agy permission and question dialogs, the Codex permission requests,
   the pi prompts, and the coop exec Startup markers of Claude Code,
-  Codex and Cursor.
+  Codex and Cursor. A request that Codex is set to review itself
+  (`approvals_reviewer = "auto_review"`) counts only when the Codex
+  session shows no progress for two minutes, and the notice says so.
 
 The Floor and plain-text `amq-board check` group `seat_silent_on_work`
 incidents into one bounded dormant summary when the obligation itself and the
@@ -2026,6 +2040,7 @@ exact prompt, the owner's notice also offers a one-step answer: the Buzz
 channel name, the remote dialog id, and the exact answer hint, alongside the
 `--locate-seat` inspection command. Notices to the other listed recipients, and
 prompts without that explicit dialog linkage, keep `--locate-seat` only.
+Each `seat_waits_on_dialog` notice names its prompt in `context.floor_incident`.
 The configured `dialog_wait` still controls notices to the listed recipients.
 - `fleet_stalled`: at least three counted seats whose last activity is past
   `liveness_window` stop inside a two-minute window. Their separate
@@ -3041,7 +3056,11 @@ added directory watch reacts to it while the root is reachable. This request
 file is evidence-free and does not change the viability contract. A fatal
 read-only error on a command still exits nonzero. The page meanwhile probes the written generation and renders
 the current view. The panel retains its existing `pane.json` polls and runs
-no acquisition, initialization or worker.
+no acquisition, initialization or worker. Cost and model reads give an
+installed watch up to two seconds to publish the requested pass; they never
+acquire sources themselves. A publication that remains stale names the
+missing or stopped service, or the last failed source, and its repair command.
+Their JSON `refresh` object carries the same `state`, `reason` and `repair`.
 
 ### Private HTTPS proxy
 
@@ -3212,7 +3231,10 @@ keep it on one host's local filesystem.
 
 Initialization is explicit. A read of a project with no board directory
 names `amq-board sync --init` in its error. `amq-board sync --init` makes a
-board, and the owner's run of `amq team new` makes one after a question. An
+board, the owner's `amq setup --coordinator` makes one for a new hub queue, and
+the owner's run of `amq team new` makes one after a question. A new board
+names `amq-board serve` and, without a registered passkey, `amq-board passkey
+add`. An
 existing directory, missing initialized state, invalid identity, or
 interrupted publication requires recovery. The board never
 allocates replacement IDs from a cache miss or automatically restores a backup.
