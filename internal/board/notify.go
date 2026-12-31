@@ -864,7 +864,15 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 		}
 	}
 	argv := []string{"amq", "send", "--me", plan.Sender, "--to", recipient,
-		"--kind", "status", "--labels", "floor", "--notify", "wake", "--subject", "Floor: " + string(problem.Kind), "--body", "-"}
+		"--kind", "status", "--labels", "floor", "--notify", "wake", "--subject", floorNoticeSubject(problem.Kind), "--body", "-"}
+	if problem.Kind == ProblemSeatWaitsOnDialog {
+		// Dialogs only: other incident keys can name an account.
+		raw, err := json.Marshal(map[string]string{floorIncidentKey: problem.Incident()})
+		if err != nil {
+			return err
+		}
+		argv = append(argv, "--context", string(raw))
+	}
 	if problem.Kind == ProblemPRUnreviewed && problem.Handle == recipient && problem.Session != "" && problem.Session != plan.Session {
 		argv = append(argv, "--session", problem.Session)
 	}
@@ -879,6 +887,8 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 	}
 	return nil
 }
+
+func floorNoticeSubject(kind ProblemKind) string { return "Floor: " + string(kind) }
 
 func (plan NotifyPlan) deliveredPair(incident, recipient string) deliveredEntry {
 	return deliveredEntry{Incident: incident, To: recipient, Session: plan.Session}

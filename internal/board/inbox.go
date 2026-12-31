@@ -516,7 +516,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 		inbox.Mail = append(inbox.Mail, mail)
 	}
 	foldOldMail(&inbox, cfg)
-	inbox.messages, inbox.mailMore = ownerMessages(s, m.Gates, inbox)
+	inbox.messages, inbox.mailMore = ownerMessages(s, m, inbox)
 	for _, rs := range m.Roster {
 		for _, a := range rs.Agents {
 			if d := dialogOwnerItem(sessionRoot(a.Session), a, now, cfg); d != nil {
@@ -616,7 +616,11 @@ func answeredItems(messages map[string]Message, receipts map[string]AnswerReceip
 // the session stand for the unread ones; drain reads oldest first, so this
 // holds unless the owner read single messages out of order. Upgrade: a list
 // of unread message ids from amq doctor.
-func ownerMessages(s Snapshot, gates []Gate, inbox Inbox) ([]OwnerMessage, map[string]int) {
+//
+// A floor notice whose prompt is proven over is neither listed nor counted
+// here. It is dropped after the newest unread ones are picked, so no message
+// the owner already read takes its place. The mailbox and its count keep it.
+func ownerMessages(s Snapshot, model *Model, inbox Inbox) ([]OwnerMessage, map[string]int) {
 	carded := map[string]bool{}
 	cards := inbox.Items
 	if inbox.Older != nil {
@@ -626,7 +630,7 @@ func ownerMessages(s Snapshot, gates []Gate, inbox Inbox) ([]OwnerMessage, map[s
 		carded[publicMessageKey(it.ID, s.labelKey)] = true
 	}
 	unread := map[string]int{}
-	for _, g := range gates {
+	for _, g := range model.Gates {
 		unread[g.Session] += g.OpenCount
 	}
 	type dated struct {
@@ -659,6 +663,9 @@ func ownerMessages(s Snapshot, gates []Gate, inbox Inbox) ([]OwnerMessage, map[s
 		})
 		for _, d := range messages[:min(len(messages), unread[session])] {
 			m := d.message
+			if dialogNoticeEnded(m, model.Roster, model.Usage) {
+				continue
+			}
 			if slices.Contains(thread.OpenerKinds, m.Kind) || m.Kind == format.KindDecision || m.From == reservedHuman {
 				if !carded[publicMessageKey(m.Key, s.labelKey)] {
 					more[session]++

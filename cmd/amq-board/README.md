@@ -1076,6 +1076,15 @@ work, blocking, overdue, or floor alerts merely because they appear here.
 After the items, the owner's unread mail is one line per session with
 count, oldest age and the `amq drain` command. Mail is not an item.
 
+A `seat_waits_on_dialog` notice leaves the page's message list and its counts
+when its prompt is over: a read after the prompt opened found the seat's
+dialog state `none`, and the seat was active after the notice and after the
+board saw the prompt disappear. Without that proof the notice stays. If the
+board loses the proof, for example because a read missed the seat, the notice
+returns until a new proof. The message stays in the mailbox, and the unread
+count per session still includes it. The page has no list of these hidden
+notices.
+
 ## Decisions
 
 Run `amq-board --view decisions` for the read-only history.
@@ -2031,6 +2040,7 @@ exact prompt, the owner's notice also offers a one-step answer: the Buzz
 channel name, the remote dialog id, and the exact answer hint, alongside the
 `--locate-seat` inspection command. Notices to the other listed recipients, and
 prompts without that explicit dialog linkage, keep `--locate-seat` only.
+Each `seat_waits_on_dialog` notice names its prompt in `context.floor_incident`.
 The configured `dialog_wait` still controls notices to the listed recipients.
 - `fleet_stalled`: at least three counted seats whose last activity is past
   `liveness_window` stop inside a two-minute window. Their separate
