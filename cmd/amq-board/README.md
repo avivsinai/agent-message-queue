@@ -352,19 +352,21 @@ The default view fits each row to the terminal width and prints whole rows
 when piped. Use `--view inbox` or `--task ID` for the full card and copyable
 commands.
 
-The HTML menu is Inbox, Teams, Rules, Usage, and Health. Inbox opens first.
+The HTML menu is Inbox, Work, Teams, Rules, Usage, and Health. Inbox opens first.
 At 861 px and above the menu is a sidebar. At 860 px and below it sits above
 the page, and with JavaScript its links fold under a Menu button that shows the
 Inbox count. There is no Navigation control, and an old browser-local
 navigation choice has no effect. Machine faces keep their registered IDs:
-`flow`, `newteam`, `home` and `floor` are machine views with no HTML page of
-their own. `cost` is the ID of the Usage page and `team` the ID of the Teams
-page. In `pages` and `landing_view`, `floor` selects Teams and `home` selects
-Inbox.
-A `board.json` from before this menu can name the removed pages `flow`,
-`newteam`, `projects`, `roadmap` or `history` in `pages` or `landing_view`.
-The board skips those names without a warning, so owner actions and
-`amq-board query` keep working.
+`newteam`, `home` and `floor` are machine views with no HTML page of
+their own. `flow` is the ID of the Work page, `cost` the ID of the Usage page
+and `team` the ID of the Teams page. In `pages` and `landing_view`, `floor`
+selects Teams, `home` selects Inbox, and `projects`, `roadmap` and `history`
+select Work. A `pages` list that does not name `flow` has no Work page; a
+`landing_view` of Work beside such a list is ignored, and the board says so
+in one line when it starts, without refusing the file.
+A `board.json` from before this menu can name the removed page `newteam` in
+`pages` or `landing_view`. The board skips that name without a warning, so
+owner actions and `amq-board query` keep working.
 An index inside the Teams page lists each admitted team,
 including closed teams with a managed resume. `/<token>/#team/<session>`
 selects one team on the protected page. Without JavaScript, every team article
@@ -372,8 +374,9 @@ remains available through its index link. No tokenless path gives a
 token-bearing address, except `/open/` after a verified passkey. Print removes navigation and gives every view a
 full-width column.
 
-Work and Retro have no board page. `amq-board --view flow` prints the
-current cards and recently shipped work. Retro measures request and owner-wait
+The Work page shows each current card in the column of its stage, and
+`amq-board --view flow` prints the same cards and recently shipped work.
+Retro has no board page. Retro measures request and owner-wait
 facts from the previous seven days, and `amq-board retro --since 7d` shows
 them. Its schedule runs every Sunday at 06:30 in the owner's time zone, on the first
 production sync or board read after the slot. The first Sunday after a stored
@@ -735,15 +738,19 @@ Flow places each current card in one stage, first match wins:
   `review_request` asks an agent to review the work.
 - **Blocked** — the tracker records a blocker.
 - **In progress** — the tracker says started, the only open PR is a draft,
-  or an open `todo` assigns the work to an agent.
+  or an open `todo` assigns the work to an agent. Started work that waits
+  for the owner stays here.
 - **Shipped** — done or merged within `shipped_window` with a recorded
   close time; beads use `closed_at`. Codex goals and Claude tasks record no
   close time, so their finished work stays in History.
-- **Ready** — assigned, not started.
-- **Backlog** — everything else that is current.
+- **Ready** — assigned, not started; or not started and waiting for the
+  owner, such as an open decision.
+- **Backlog** — everything else that is current. A card that waits for the
+  owner is never Backlog.
 
 Open agent todos and review requests are work, with their subject, owner,
-and request age. A message-only card requires a live roster seat; human
+and request age ("Asked 3 h ago" on a todo card, the time in review on a
+review request). A message-only card requires a live roster seat; human
 requests, expired or closed obligations, and Off seats stay out. Dispatch
 threads, task refs, explicit same-work links, and linked PRs reuse an
 existing card instead of opening a duplicate. The same Flow cards supply
@@ -753,8 +760,18 @@ Recorded `in_progress` is tracker state, not proof of execution. Source
 disappearance never completes a task; the card moves to History outside
 current work counts and Next. `--json` carries `flow` (stage, title, card
 IDs, omitted count) and `forge_cards`; each card carries `stage`,
-`stage_since`, `flags` and `ci` (`CI green`, `CI red`, `CI running`, or
-no CI). Pane task rows carry `stage`.
+`stage_since`, `stage_entered`, `flags` and `ci` (`CI green`, `CI red`,
+`CI running`, or no CI). `stage_since` orders a stage: for a task that is
+not started and not closed it is the last edit, and for an open pull
+request it is at best the creation, not a time in the stage.
+`stage_entered` is present only when a source records when the card
+entered its stage: the recorded start of a task, a review request between
+agents, or the close. Pane task rows carry `stage`. A card line of
+`--view flow` ends with the time in the stage only when `stage_entered` is
+present; a card with an open pull request and no such time shows
+`open <age>`, the open age of the pull request that decides its stage; a
+card that stands for an open agent todo shows `asked <age>`, the age of
+the request; any other card shows no age.
 
 An unjoined PR with one `Bead:` trailer names the unresolved ID. A complete
 tracker read makes the card say the bead is not in the tracker and to edit the
@@ -2652,8 +2669,8 @@ and Origin; signoff routes require localhost or the exact proxy address.
 One-time `/passkey/` links, and the `/open/` sign-in pages with their two
 `/open-link/` POST routes, are the other tokenless routes. A `/passkey/` link
 works only while `amq-board passkey add --address` waits. The page opens on
-Inbox. Its HTML routes are Inbox, Teams, Rules, Health,
-and Usage. Work is the CLI flow view only. Rules contains
+Inbox. Its HTML routes are Inbox, Work, Teams, Rules, Health,
+and Usage. Rules contains
 standing rules and owner instructions. Usage contains
 cost and model outcomes. Every figure comes from the published model. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a

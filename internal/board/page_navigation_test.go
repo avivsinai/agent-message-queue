@@ -86,8 +86,8 @@ context.selectView(false);
 if (context.current !== "inbox" || root.attributes["data-view"] !== "inbox" || inbox.hidden || !teams.hidden) {
   throw new Error("hidden saved view did not select configured landing: " + context.current);
 }
-// A route the page does not have, such as an old #work, #new-team or #home
-// link, lands on the default view even when the last view read exists; an
+// A route the page does not have, such as an old #new-team or #home link, or
+// #work when the page list leaves Work out, lands on the default view even when the last view read exists; an
 // empty route returns to the last view read, and with none, to the default.
 const rules = {dataset:{view:"rules"}, hidden:false, querySelector(){return null;}};
 context.views = [rules, inbox];
