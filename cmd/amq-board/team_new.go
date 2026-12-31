@@ -815,9 +815,13 @@ func teamNewAgentNotice(flags *flag.FlagSet) (string, error) {
 			words = append(words, "--"+f.Name+"="+value)
 		}
 	})
-	// The folder is always quoted, so the colon after it is not read as part
-	// of the path.
-	return "Agent preview: no trust token. To create this team, the owner runs in '" + strings.ReplaceAll(folder, "'", `'\''`) + "': " + board.Quote(words), err
+	return "Agent preview: no trust token. To create this team, the owner runs in " + quoteTeamNewFolder(folder) + ": " + board.Quote(words), err
+}
+
+// quoteTeamNewFolder always quotes the folder of an owner command, so the
+// colon after it is not read as part of the path.
+func quoteTeamNewFolder(folder string) string {
+	return "'" + strings.ReplaceAll(folder, "'", `'\''`) + "'"
 }
 
 // checkTeamNewOwnerText refuses agent text for the command that the owner

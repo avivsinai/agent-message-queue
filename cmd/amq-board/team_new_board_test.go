@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // teamNewBoardInit makes the board as amq-board sync --init does: the host
@@ -183,11 +184,46 @@ func TestTeamNewOwnerRunRefreshesTheBoardBeforeThePreview(t *testing.T) {
 	}
 }
 
+// Issue #3200: a request right after the coordinator's start saved a plan
+// with no coordinator route, or stopped on a stale board. The approval then
+// refused the changed route. The request now brings the board up to date.
+func TestTeamNewAgentRequestRefreshesTheBoardBeforeThePlan(t *testing.T) {
+	newTeamNewCommandFixture(t, "claude", "claude")
+	hub := enterHubQueueForTest(t)
+	office := filepath.Join(hub.BaseRoot, "office")
+	if err := fsq.EnsureRootDirs(office); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(office)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{"AM_ROOT": office, "AM_ROOT_ID": identity, "AM_BASE_ROOT": hub.BaseRoot,
+		"AM_BASE_ROOT_ID": hub.BaseRootID, "AM_SESSION": "office", "AM_ME": "coordinator"} {
+		t.Setenv(name, value)
+	}
+	hooks := quietTeamNewHooks(t)
+	hooks.now = time.Now
+	hooks.refresh = func(context.Context) int {
+		publishHubCoordinatorSeat(t, hub, "office", "coordinator")
+		return 0
+	}
+	var stdout bytes.Buffer
+	options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission, request: true, agentNotice: "Agent request: no trust token."}
+	if err := runTeamNewWithHooks(options, strings.NewReader(""), &stdout, resolveTeamNewPreviewContext(true), hooks); err != nil {
+		t.Fatalf("team request: %v\n%s", err, stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "\nCoordinator: coordinator in session office;") || !strings.Contains(stdout.String(), " saved; expires ") {
+		t.Fatalf("team request output:\n%s", stdout.String())
+	}
+}
+
 // A preview writes no board: --dry-run, --plan and an agent preview on a
 // queue with no board, on a computer with no board host identity, ask
 // nothing, run no board creation and no board sync, and leave no board
 // folder and no host identity, also on a terminal. The agent notice keeps the
-// board as it is also without --dry-run.
+// board as it is also without --dry-run, and so does an agent request. The
+// error names the folder and the command for the owner.
 func TestTeamNewPreviewsWriteNoBoard(t *testing.T) {
 	notice := "Agent preview: no trust token."
 	for _, test := range []struct {
@@ -198,6 +234,7 @@ func TestTeamNewPreviewsWriteNoBoard(t *testing.T) {
 		{"plan", teamNewOptions{plan: true}},
 		{"agent preview", teamNewOptions{dryRun: true, agentNotice: notice}},
 		{"agent notice alone", teamNewOptions{agentNotice: notice}},
+		{"agent request", teamNewOptions{request: true, agentNotice: notice}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			newTeamNewCommandFixture(t, "claude", "claude")
@@ -221,7 +258,8 @@ func TestTeamNewPreviewsWriteNoBoard(t *testing.T) {
 			options.repo, options.coders, options.mission = "alpha", -1, teamNewDefaultMission
 			var stdout bytes.Buffer
 			err := runTeamNewWithHooks(options, strings.NewReader(""), &stdout, resolveTeamNewPreviewContext(agent), hooks)
-			if err == nil || inits != 0 || refreshes != 0 || strings.Contains(stdout.String(), "No board in") {
+			want := "this computer has no board; the owner runs amq-board sync --init in '" + filepath.Dir(hub.BaseRoot) + "', in a terminal that runs no agent; then run team new again"
+			if err == nil || err.Error() != want || inits != 0 || refreshes != 0 || strings.Contains(stdout.String(), "No board in") {
 				t.Fatalf("preview on a queue with no board = %v; board creations %d, syncs %d\nstdout:\n%s", err, inits, refreshes, stdout.String())
 			}
 			for _, path := range []string{hub.Dir, hostID} {
