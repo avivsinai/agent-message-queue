@@ -144,7 +144,7 @@ jobs:
           if [ "$REFRESH_PR_CACHE" = true ]; then
             go clean -testcache
           fi
-          scripts/test_shards.py ./internal/cli 4 -- -v
+          scripts/test_shards.py ./internal/cli 8
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -352,7 +352,7 @@ jobs:
           if [ "$REFRESH_PR_CACHE" = true ]; then
             go clean -testcache
           fi
-          scripts/test_shards.py ./internal/cli 4 -- -v
+          scripts/test_shards.py ./internal/cli 8
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -384,7 +384,7 @@ jobs:
           if [ "$REFRESH_PR_CACHE" = true ]; then
             go clean -testcache
           fi
-          scripts/test_shards.py ./cmd/amq-board 4 -- -v | tee test.log
+          scripts/test_shards.py ./cmd/amq-board 8 -- -v | tee test.log
           go test -v ./internal/launch | tee -a test.log
           grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
       - name: Save Go build cache from main
