@@ -38,9 +38,10 @@ type state struct {
 	RootID, Origin, Board, Secret string
 	Key                           []byte
 	Subscriptions                 []string
-	Pending                       map[string]sessions // opener ID to the sessions holding a copy
-	Problem                       string              `json:",omitempty"` // why the last scan may miss a request
-	Owed                          map[string]signal   `json:",omitempty"` // subscription to the push it did not get yet
+	Pending                       map[string]sessions  // opener ID to the sessions holding a copy
+	Problem                       string               `json:",omitempty"` // why the last scan may miss a request
+	Owed                          map[string]signal    `json:",omitempty"` // subscription to the push it did not get yet
+	GaveUp                        map[string]time.Time `json:",omitempty"`
 }
 
 type sessions []string
@@ -57,8 +58,10 @@ func (s *sessions) UnmarshalJSON(raw []byte) error {
 
 // signal counts the sends that started and names the time of the next one.
 type signal struct {
-	Tries int
-	Next  time.Time
+	IDs    map[string]bool `json:",omitempty"`
+	Legacy bool            `json:",omitempty"` // an older signal had no request IDs
+	Tries  int
+	Next   time.Time
 }
 
 const (
@@ -74,10 +77,11 @@ func (o signal) pause() time.Duration {
 // Store binds a subscription set to one queue and pair of private origins.
 // Only serve writes it, under a lifetime lock. Other commands read snapshots.
 type Store struct {
-	dir  string
-	key  *ecdsa.PrivateKey
-	mu   sync.Mutex
-	data state
+	dir    string
+	key    *ecdsa.PrivateKey
+	mu     sync.Mutex
+	data   state
+	active map[string]*signal // claimed sends, nil if the subscription was removed
 }
 
 func privateDir() (string, error) {
@@ -237,6 +241,10 @@ func (s *Store) snapshot() state {
 func (s *Store) subscribe(endpoint string, add bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.subscribeLocked(endpoint, add)
+}
+
+func (s *Store) subscribeLocked(endpoint string, add bool) error {
 	next := s.data
 	i := slices.Index(next.Subscriptions, endpoint)
 	if add == (i >= 0) {
@@ -248,36 +256,70 @@ func (s *Store) subscribe(endpoint string, add bool) error {
 			return errors.New("device limit reached")
 		}
 		next.Subscriptions = append(subs, endpoint)
+		if len(next.Pending) > 0 {
+			ids := make(map[string]bool, len(next.Pending))
+			for id := range next.Pending {
+				ids[id] = true
+			}
+			next.Owed = make(map[string]signal, len(s.data.Owed)+1)
+			maps.Copy(next.Owed, s.data.Owed)
+			next.Owed[endpoint] = signal{IDs: ids}
+		}
 	} else {
 		next.Subscriptions = slices.Delete(subs, i, i+1)
 		next.Owed = maps.Clone(next.Owed)
 		delete(next.Owed, endpoint)
+		next.GaveUp = maps.Clone(next.GaveUp)
+		delete(next.GaveUp, endpoint)
 	}
-	return s.commit(next)
+	if err := s.commit(next); err != nil {
+		return err
+	}
+	if !add && s.active[endpoint] != nil {
+		// Reserve the slot until the old send ends, but ignore its result
+		// even if the browser registers the same address again.
+		s.active[endpoint] = nil
+	}
+	return nil
 }
 
-// record saves a scan. A new request owes each browser a signal, in the same
-// write, so neither a failed send nor a restart can lose it or announce the
-// request twice. When nothing waits, nothing is owed.
-func (s *Store) record(pending map[string]sessions, problem string, fresh bool) error {
+// record saves pending requests and the notices they create together.
+// Previously published maps are immutable, including those held by a send.
+func (s *Store) record(pending map[string]sessions, problem string, fresh map[string]bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.data
 	next.Pending, next.Problem = pending, problem
+	next.Owed = make(map[string]signal)
 	if len(pending) == 0 {
-		next.Owed = nil
-	} else if fresh {
-		next.Owed = make(map[string]signal, len(next.Subscriptions))
-		for _, endpoint := range next.Subscriptions {
-			next.Owed[endpoint] = signal{}
+		return s.commit(next)
+	}
+	for _, endpoint := range next.Subscriptions {
+		owed, ok := s.data.Owed[endpoint]
+		// Keep an untracked notice even if a newer request comes and goes.
+		if ok && len(owed.IDs) == 0 {
+			owed.Legacy = true
+		}
+		ids := make(map[string]bool, len(owed.IDs)+len(fresh))
+		for id := range owed.IDs {
+			if _, waits := pending[id]; waits {
+				ids[id] = true
+			}
+		}
+		if len(fresh) > 0 {
+			maps.Copy(ids, fresh)
+			owed.Tries, owed.Next = 0, time.Time{}
+		}
+		if len(ids) > 0 || owed.Legacy {
+			owed.IDs = ids
+			next.Owed[endpoint] = owed
 		}
 	}
 	return s.commit(next)
 }
 
-// claim returns the subscriptions whose signal is due. It saves each try
-// before the send, so a send whose result cannot be saved is not repeated on
-// every scan.
+// Save each try before sending. Removed browsers still occupy a slot while
+// their requests finish, so churn cannot grow the number of active sends.
 func (s *Store) claim(now time.Time) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -285,8 +327,11 @@ func (s *Store) claim(now time.Time) ([]string, error) {
 	next.Owed = maps.Clone(next.Owed)
 	var due []string
 	for _, endpoint := range next.Subscriptions {
+		if len(s.active)+len(due) >= maxSubscriptions {
+			break
+		}
 		owed, ok := next.Owed[endpoint]
-		if !ok || owed.Next.After(now) {
+		if _, busy := s.active[endpoint]; busy || !ok || owed.Next.After(now) {
 			continue
 		}
 		owed.Tries++
@@ -297,27 +342,77 @@ func (s *Store) claim(now time.Time) ([]string, error) {
 	if len(due) == 0 {
 		return nil, nil
 	}
-	return due, s.commit(next)
+	if err := s.commit(next); err != nil {
+		return nil, err
+	}
+	if s.active == nil {
+		s.active = make(map[string]*signal)
+	}
+	for _, endpoint := range due {
+		sent := next.Owed[endpoint]
+		s.active[endpoint] = &sent
+	}
+	return due, nil
 }
 
-// settle ends the signal of one subscription after a send. A failed send
-// stays owed until its last try.
-func (s *Store) settle(endpoint string, sendErr error) error {
+// A send can finish after a scan added requests and reset the retry budget.
+// Only the requests in that send can be delivered or given up.
+func (s *Store) settle(endpoint string, gone, cancelled bool, sendErr error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	owed, ok := s.data.Owed[endpoint]
-	if !ok {
-		return sendErr
+	sent := s.active[endpoint]
+	delete(s.active, endpoint)
+	if sent == nil {
+		return nil
 	}
+	if gone {
+		return s.subscribeLocked(endpoint, false)
+	}
+	next := s.data
+	owed, ok := next.Owed[endpoint]
 	if sendErr != nil {
-		if owed.Tries < maxTries {
-			return fmt.Errorf("%w, next try in %s", sendErr, owed.pause())
+		if !ok {
+			return nil
+		}
+		// Shutdown is not a delivery failure, even on the last try.
+		if cancelled {
+			if owed.Tries == 0 {
+				return nil
+			}
+			next.Owed = maps.Clone(next.Owed)
+			owed.Tries--
+			owed.Next = time.Time{}
+			next.Owed[endpoint] = owed
+			return s.commit(next)
+		}
+		if sent.Tries < maxTries {
+			if owed.Tries == 0 {
+				return sendErr
+			}
+			return fmt.Errorf("%w, next try in %s", sendErr, sent.pause())
 		}
 		sendErr = fmt.Errorf("%w, no more tries for this notice", sendErr)
 	}
-	next := s.data
+	next.GaveUp = maps.Clone(next.GaveUp)
+	if sendErr == nil {
+		delete(next.GaveUp, endpoint)
+	} else {
+		if next.GaveUp == nil {
+			next.GaveUp = make(map[string]time.Time)
+		}
+		next.GaveUp[endpoint] = time.Now().UTC()
+	}
 	next.Owed = maps.Clone(next.Owed)
-	delete(next.Owed, endpoint)
+	owed.IDs = maps.Clone(owed.IDs)
+	for id := range sent.IDs {
+		delete(owed.IDs, id)
+	}
+	if len(owed.IDs) == 0 {
+		delete(next.Owed, endpoint)
+	} else {
+		owed.Legacy = false
+		next.Owed[endpoint] = owed
+	}
 	return errors.Join(sendErr, s.commit(next))
 }
 
@@ -347,6 +442,9 @@ func (s *Store) Status() string {
 	}
 	for _, endpoint := range d.Subscriptions {
 		status += "\n" + browserID(endpoint) + " at " + pushService(endpoint)
+		if at, ok := d.GaveUp[endpoint]; ok {
+			status += fmt.Sprintf(", gave up at %s after %d tries", at.UTC().Format(time.RFC3339), maxTries)
+		}
 		if owed, ok := d.Owed[endpoint]; ok {
 			status += fmt.Sprintf(", notice not delivered yet, tries %d", owed.Tries)
 		}

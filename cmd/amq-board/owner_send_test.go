@@ -278,7 +278,7 @@ func TestOwnerSendGuardRefusals(t *testing.T) {
 		change     func(*board.Snapshot, *board.Store)
 		matches    func(context.Context) bool
 	}{
-		{name: "installed AMQ changed", want: "identity changed", matches: func(context.Context) bool { return false }},
+		{name: "installed AMQ changed", want: amqChanged, matches: func(context.Context) bool { return false }},
 		{name: "degraded AMQ source", want: "unavailable or degraded", change: func(s *board.Snapshot, _ *board.Store) {
 			s.Input.Results[0].Result.Status = board.StatusDegraded
 		}},

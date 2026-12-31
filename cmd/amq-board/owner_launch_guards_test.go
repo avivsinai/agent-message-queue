@@ -170,7 +170,7 @@ func TestSubmitOwnerLaunchChecksOwnerPrivilegesAndPinnedSession(t *testing.T) {
 	if got := check("A-000000000001", func(_ *board.Snapshot, q *board.AnswerRequest, _ *board.Store) { q.Session = "missing" }, currentVersion); got.Reason != "session is not in the published project" {
 		t.Fatalf("unpublished session = %+v", got)
 	}
-	if got := check("A-000000000002", func(_ *board.Snapshot, _ *board.AnswerRequest, _ *board.Store) {}, func(context.Context) bool { return false }); got.Reason != "owner mailbox identity changed" {
+	if got := check("A-000000000002", func(_ *board.Snapshot, _ *board.AnswerRequest, _ *board.Store) {}, func(context.Context) bool { return false }); got.Reason != amqChanged {
 		t.Fatalf("changed AMQ = %+v", got)
 	}
 	if got := check("A-000000000003", func(s *board.Snapshot, _ *board.AnswerRequest, _ *board.Store) {
