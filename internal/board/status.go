@@ -279,23 +279,13 @@ func (p statusPage) SourcesNotFull() int { return p.SourcesTotal - p.SourcesFull
 // CoordinatorProblems counts the problems that the coordinator fixes.
 func (p statusPage) CoordinatorProblems() int { return p.ProblemCount - p.Prompts }
 
-// healthPromptCount counts the problems of an agent that waits on a prompt
+// ownerPrompt says that a problem is a prompt of an agent that waits on it
 // by the rule of the Teams page, so Health does not give the coordinator a
 // prompt that Teams says waits for the owner.
-func healthPromptCount(m Model, problems []Problem) int {
-	n := 0
-	for _, problem := range problems {
-		if problem.Kind != ProblemSeatWaitsOnDialog {
-			continue
-		}
-		for _, station := range m.Stations {
-			if station.Session == problem.Session && station.Handle == problem.Handle && waitsOnPrompt(station.State) {
-				n++
-				break
-			}
-		}
-	}
-	return n
+func (v StatusView) ownerPrompt(problem Problem) bool {
+	return problem.Kind == ProblemSeatWaitsOnDialog && slices.ContainsFunc(v.Seats, func(seat StatusSeat) bool {
+		return seat.Station.Session == problem.Session && seat.Station.Handle == problem.Handle && waitsOnPrompt(seat.Station.State)
+	})
 }
 
 // statusMailbox is one mailbox row on Health. Action is a read-only
@@ -396,7 +386,11 @@ func statusViewPage(page *pageData, m Model) any {
 	}
 	visible, hidden := buildHealthProblems(v)
 	p.ProblemCount = len(visible) + len(hidden)
-	p.Prompts = healthPromptCount(m, v.Problems)
+	for _, problem := range v.Problems {
+		if v.ownerPrompt(problem) {
+			p.Prompts++
+		}
+	}
 	for _, rows := range []struct {
 		items []HealthProblem
 		to    *[]pageProblem

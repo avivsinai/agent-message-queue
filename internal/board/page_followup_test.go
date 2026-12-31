@@ -46,8 +46,8 @@ func TestConfiguredCutoffAndCostLimitOwnership(t *testing.T) {
 	}
 }
 
-// Health caps visible problems at five in
-// Check's severity order, keeps machine text and check uncapped, folds failed-source
+// Health puts a prompt for the owner first, caps the other visible problems at
+// five in Check's severity order, keeps machine text and check uncapped, folds failed-source
 // command/timestamps into Details; machine Floor retains measurement reasons.
 func TestHealthProblemCapSeverityAndFloorText(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
@@ -120,14 +120,15 @@ func TestHealthProblemCapSeverityAndFloorText(t *testing.T) {
 			}
 		}
 
-		// Health caps the top list at 5 and puts the rest in one closed disclosure.
+		// Health puts the prompt for the owner first, caps the other rows of
+		// the top list at 5 and puts the rest in one closed disclosure.
 		html := renderClarityPage(t, m)
 		floor := viewHTML(t, html, `<section class="view view-status"`)
 		topStart := before(floor, `<ul class="health-problems status-problems"`)
 		topEnd := topStart + before(floor[topStart:], `</ul>`)
 		topList := floor[topStart:topEnd]
-		if got := strings.Count(topList, `<li class="status-row problem `); got != 5 {
-			t.Fatalf("top Health problem list has %d rows, want 5:\n%s", got, topList)
+		if got := strings.Count(topList, `<li class="status-row problem `); got != 6 {
+			t.Fatalf("top Health problem list has %d rows, want the prompt and 5 more:\n%s", got, topList)
 		}
 		moreStart := before(floor, `<details class="health-more">`)
 		if moreStart < 0 {
@@ -138,19 +139,21 @@ func TestHealthProblemCapSeverityAndFloorText(t *testing.T) {
 		}
 		moreEnd := moreStart + before(floor[moreStart:], `</details>`)
 		moreBlock := floor[moreStart:moreEnd]
-		if !strings.Contains(moreBlock, `<summary>3 more problems</summary>`) {
+		if !strings.Contains(moreBlock, `<summary>2 more problems</summary>`) {
 			t.Fatalf("disclosure summary mismatch:\n%s", moreBlock)
 		}
-		if got := strings.Count(moreBlock, `<li class="status-row problem `); got != 3 {
-			t.Fatalf("more-problems disclosure has %d rows, want 3:\n%s", got, moreBlock)
+		if got := strings.Count(moreBlock, `<li class="status-row problem `); got != 2 {
+			t.Fatalf("more-problems disclosure has %d rows, want 2:\n%s", got, moreBlock)
 		}
-		// Order across top 5 and disclosure matches Check's severity order.
+		// After the prompt, the order across the top list and the disclosure
+		// matches Check's severity order.
 		at := -1
 		for i, want := range []string{
+			`problem-seat_waits_on_dialog`,
 			`problem-door_without_go`,
 			`problem-source_failed`,
-			`problem-seat_waits_on_dialog`,
 			`problem-seat_at_limit`,
+			`problem-seat_stalled`,
 			`problem-seat_stalled`,
 		} {
 			next := strings.Index(topList[at+1:], want)
@@ -159,17 +162,17 @@ func TestHealthProblemCapSeverityAndFloorText(t *testing.T) {
 			}
 			at += next + 1
 		}
-		for _, want := range []string{`problem-seat_stalled`, `problem-reply_overdue`, `problem-news_overdue`} {
+		for _, want := range []string{`problem-reply_overdue`, `problem-news_overdue`} {
 			if !strings.Contains(moreBlock, want) {
 				t.Errorf("more-problems disclosure missing %s", want)
 			}
 		}
 
-		// Exactly 6 problems uses singular "1 more problem".
-		m.Asks = nil
-		htmlSix := renderClarityPage(t, m)
-		if !strings.Contains(htmlSix, `<summary>1 more problem</summary>`) {
-			t.Errorf("6 problems should use singular summary '1 more problem'")
+		// The prompt and exactly 6 other problems use singular "1 more problem".
+		m.Asks = m.Asks[:1]
+		htmlSeven := renderClarityPage(t, m)
+		if !strings.Contains(htmlSeven, `<summary>1 more problem</summary>`) {
+			t.Errorf("the prompt and 6 other problems should use singular summary '1 more problem'")
 		}
 	})
 
