@@ -18,6 +18,14 @@ without creating a layout. On `outside_session_pin` or
 (`context mismatch`). Each session uses its normal resume policy and requires a
 trusted launch plan.
 
+After a terminal crash or hand-closed terminals without a host reboot, run
+**`amq launch resume --all --same-boot`**. This explicit mode also restores
+terminals the owner closed by hand. It never restores a session closed with
+`amq launch close`, and it never creates a session, deletes state, or asks for
+new trust. A coordinator may run it because it opens only saved teams whose
+exact plans are already trusted. Add `--dry-run` and `--json` for the same
+per-session preview rows as reboot recovery; only `eligible` rows would open.
+
 Each session confirms its launch declaration independently. Confirmation covers
 the generated fresh and resume commands for the declared seats. Editing the
 declaration requires confirmation once in each session that uses it. A change
@@ -30,12 +38,47 @@ subject and returns `untrusted_config_digest` until that session's plan is
 trusted through the normal launch flow.
 
 
-A session qualifies when its binding records a different boot UUID on this
-host and the backend confirms the layout and every bound terminal are absent.
-AMQ then reopens the layout with each seat's normal resume policy. Rex can
-restore pane IDs across server restarts, so its layouts require manual
-inspection after a reboot. A tmux window or split placed inside an existing
-session needs an operator to select its parent. A tmux layout created in its
+A session normally qualifies when its binding records a different boot UUID
+on this host. With `--same-boot`, an open binding from the current boot also
+qualifies. In both cases the backend must confirm the layout and every bound
+terminal are absent, and every seat process must be proven ended. A live or
+unverified seat refuses. In both cases AMQ checks the coop exec registry for
+a hand-restarted seat. On a host, a record from an older boot reads as ended.
+After a reboot or a move to another container, AMQ skips a record from
+another PID namespace only when its process is from another boot or is the
+ticket's own seat process. A current
+hand restart in that namespace still refuses. Same-container recovery on the
+current boot, and close, also refuse an unverified record from that namespace.
+AMQ also reads the last coop exec identity of every bound or declared seat in
+the cases below, including a declared seat absent from the saved layout.
+After a reboot, a wrapped or uncovered identity refuses only when observed
+after the boot. An older identity passes. In the same container on the
+current boot, any such identity refuses. An unreadable identity refuses
+whenever the check runs. The registry covers Claude, Codex and Agy. In the same container
+on the current boot, teams with a Pi, Grok, Cursor Agent, OpenCode or ACP
+seat are not restored because AMQ cannot see whether a seat was restarted by
+hand. Wrapped seats are not restored in that case either. A seat started by
+hand outside `amq coop exec` is not seen. A live or unverified registry
+holder refuses, except a record skipped as above. A damaged or newer-schema
+record also refuses close and resume. The record can belong to any project.
+Inspect it first. Upgrade AMQ if the record comes from a newer version. If no
+running session uses it, repair or move it, then retry. A wake left after a
+terminal crash does not block recovery. If
+Ghostty is closed, open it and run the same command again. A bound seat's
+missing execution ticket names the single-session `--resume-only` route with
+the recorded launcher. Exit every seat of that team before using this route. A declared
+seat outside the binding with no ticket is treated as never started. Its
+registry record is still checked. The identity check applies in the cases
+described above. AMQ then reopens the layout with each seat's normal resume policy.
+After a move to another container on the same host boot, the identity check
+does not run. A Pi, Grok, Cursor Agent, OpenCode, ACP or wrapped seat started
+by hand there is not seen, and resume can open the layout beside it. The after-reboot identity check compares
+wall-clock times. A forward clock step after boot can hide a hand start from
+that check. A boot ID or start time in `identity.json` would remove both
+limits in a later change.
+Rex can restore pane IDs across server restarts, so its layouts require manual
+inspection after a reboot or same-boot terminal loss. A tmux window or split
+placed inside an existing session needs an operator to select its parent. A tmux layout created in its
 own session can reopen automatically.
 
 A present Ghostty layout, or a strict subset with named missing seats, can
@@ -54,7 +97,7 @@ layout, and launch again with recovery enabled. An unverified holder has the
 same reason, but a retry may clear a transient inspection failure. Otherwise
 the refusal repeats until relaunch. Mixed stale holders from different boots
 return `mixed_boot_stale_seats`; `amq launch --session NAME --resume-only` is the explicit
-remedy and also restarts the other stale seat. A holder from the current boot is
+remedy and also restarts the other stale seat. A live current-boot holder is
 never revived by `launch resume`. A second resume after recovery is a no-op.
 Dry-run returns `recovery_not_previewed` for this path and does not claim
 `would_recover` or `would_attach`. Apply revalidates the binding generation
@@ -70,7 +113,7 @@ Closing a pane does not retire its seat. Remove the seat declaration and use
 close-and-relaunch workflow. Recovering the last
 previous-boot seat advances the binding to the recovery boot under the
 publication lease. A later same-boot close therefore cannot authorize a new
-layout, and holders that exit on the recovery boot remain eligible on the
+layout without `--same-boot`, and holders that exit on the recovery boot remain eligible on the
 next boot. If the final seat fails before publication, journal cleanup does
 not lose that transition: a later apply heals the binding under the session
 and handle leases when no journal remains and every bound holder is valid or
@@ -80,8 +123,9 @@ any requested generation check complete before this write. The generation is
 rechecked under the lease, whose binding also supplies the handle set. A
 session that needs no write stays skipped without taking admission. An
 absent layout with any holder recorded on the current boot returns
-`current_boot_seat_closed`, whether that holder is live, stale, or
-unverified. A holder-less replacement ticket with a new recovery nonce gets
+`current_boot_seat_closed` without `--same-boot`, whether that holder is live,
+stale, or unverified. The explicit flag admits the hand-closed terminal only
+after the separate process checks prove every seat ended. A holder-less replacement ticket with a new recovery nonce gets
 the same refusal. A pending joined ticket with no terminal yet, anchored to
 the binding, instead returns `joined_seat_never_started` with the relaunch
 remedy. True legacy absence with no holder evidence can reopen on
@@ -105,9 +149,12 @@ that binding and are not detected. Close those old tabs by hand. A future
 read-only Ghostty inventory step could name them; resume does not claim to do
 so today.
 
-A session closed with `amq launch close` has no binding. An unresolved
-journal, missing boot ID, uncertain inventory, or absent layout on the same
-boot requires operator action. The batch continues through other sessions
+A session closed with `amq launch close` has no binding and stays skipped. If
+a crash leaves the binding after the close record commits, the matching
+closed generation also stays skipped, with or without `--same-boot`. An unresolved
+journal, missing boot ID, uncertain inventory, or same-boot absence without
+`--same-boot` requires
+operator action. The batch continues through other sessions
 and exits 6 if any session requires attention.
 
 AMQ discovers previously launched session roots through private per-user

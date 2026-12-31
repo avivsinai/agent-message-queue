@@ -17,6 +17,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func linkCurrentProcessImage(t *testing.T, path string) {
@@ -127,11 +128,11 @@ func main() {
 			t.Setenv("PATH", path)
 		}
 	}
-	cmd := exec.Command("go", "build", "-o", path, "-ldflags", "-X main.version="+version, source)
-	cmd.Dir = dir
-	cmd.Env = env
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build versioned candidate: %v: %s", err, output)
+	if err := testenv.BuildGoProgram(context.Background(), testenv.GoBuildOptions{
+		Dir: dir, Env: env, Output: path,
+		BuildArgs: []string{"-ldflags", "-X main.version=" + version}, Packages: []string{source},
+	}); err != nil {
+		t.Fatalf("build versioned candidate: %v", err)
 	}
 }
 

@@ -8,6 +8,29 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.336.1](https://github.com/avivsinai/agent-message-queue/compare/v0.336.0...v0.336.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **board:** accept stale derived summaries after upgrades ([#3267](https://github.com/avivsinai/agent-message-queue/issues/3267)) ([48d6348](https://github.com/avivsinai/agent-message-queue/commit/48d6348e503ff07f1aac6833c30cfbe4b606dc2d))
+
+## [0.336.0](https://github.com/avivsinai/agent-message-queue/compare/v0.335.0...v0.336.0) (2026-12-31)
+
+
+### Features
+
+* **board:** aggregate multi-host usage snapshots in Cost view ([#3236](https://github.com/avivsinai/agent-message-queue/issues/3236)) ([#3242](https://github.com/avivsinai/agent-message-queue/issues/3242)) ([9e524d6](https://github.com/avivsinai/agent-message-queue/commit/9e524d60369dded6494d54fadcca3a089b1bbb12))
+* **board:** approve saved team requests from inbox ([#3260](https://github.com/avivsinai/agent-message-queue/issues/3260)) ([a9d062c](https://github.com/avivsinai/agent-message-queue/commit/a9d062c3cf83470ebe0c5bd85ffe1a90033d4780))
+* **launch:** restore saved teams after a terminal crash ([#3208](https://github.com/avivsinai/agent-message-queue/issues/3208)) ([a5ad79f](https://github.com/avivsinai/agent-message-queue/commit/a5ad79f6487498acc6bdd4e832c10395c7d1e2a0))
+* **launch:** resume an approved team from the coordinator ([#3207](https://github.com/avivsinai/agent-message-queue/issues/3207)) ([41fece4](https://github.com/avivsinai/agent-message-queue/commit/41fece450ee933c33fd0f255f6ab309b0ca5e837))
+
+
+### Bug Fixes
+
+* **board:** serialize team request withdrawal with approval ([#3263](https://github.com/avivsinai/agent-message-queue/issues/3263)) ([ae87348](https://github.com/avivsinai/agent-message-queue/commit/ae87348d02e40d168ef191c3910dd74f01b362c3))
+* **wake:** ring the reminder on time after the clock is set back ([#3255](https://github.com/avivsinai/agent-message-queue/issues/3255)) ([cfe079e](https://github.com/avivsinai/agent-message-queue/commit/cfe079eda7e2eeac1a32eac808d5ed09e20e4481))
+
 ## [0.335.0](https://github.com/avivsinai/agent-message-queue/compare/v0.334.0...v0.335.0) (2026-12-31)
 
 

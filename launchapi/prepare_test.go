@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func TestPrepareIsZeroWriteAndDeterministic(t *testing.T) {
@@ -541,10 +541,12 @@ func main() {
 		name += ".exe"
 	}
 	executable := filepath.Join(dir, name)
-	command := exec.Command("go", "build", "-o", executable, source)
-	if output, err := command.CombinedOutput(); err != nil {
+	if err := testenv.BuildGoProgram(context.Background(), testenv.GoBuildOptions{
+		Output:   executable,
+		Packages: []string{source},
+	}); err != nil {
 		_ = os.RemoveAll(dir)
-		return "", fmt.Errorf("build provider helper: %w\n%s", err, output)
+		return "", fmt.Errorf("build provider helper: %w", err)
 	}
 	return executable, nil
 }

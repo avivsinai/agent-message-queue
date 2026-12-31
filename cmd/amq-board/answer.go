@@ -22,6 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
 const amqChanged = "installed amq changed or is unavailable; restart the board"
@@ -59,7 +60,11 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 				result.MarkOwnerIdentityRefusal()
 				return
 			}
-			result = submitAnswer(ctx, store, env, state, q, versionMatches)
+			if q.Action == board.ActionTeamCreate {
+				result = submitTeamRequestAnswer(ctx, store, env, state, q, launchapi.PrepareDetailed, launchapi.Apply, versionMatches)
+			} else {
+				result = submitAnswer(ctx, store, env, state, q, versionMatches)
+			}
 		})
 		if err != nil {
 			return board.AnswerResult{Reason: "the published board or action lock is unavailable"}
@@ -128,6 +133,17 @@ func savedResultPrecedesOwnerProof(action string) bool {
 }
 
 func savedOwnerResultBeforeProof(store board.Store, q board.AnswerRequest) (board.AnswerResult, bool) {
+	if q.Action == board.ActionTeamCreate {
+		saved, found, lookupErr := store.ReadOwnerAction(q.ActionID)
+		if lookupErr == nil && found && saved.TeamRequest != nil {
+			if replay, ok := board.TeamRequestReplay(q, saved); ok {
+				return replay, true
+			}
+			// Pending team requests are looked up by action ID below. Their
+			// signed wire request intentionally has no private payload.
+			return board.AnswerResult{}, false
+		}
+	}
 	saved, found, lookupErr := store.LookupOwnerAction(q)
 	if errors.Is(lookupErr, board.ErrOwnerActionConflict) {
 		result := board.AnswerResult{ActionID: q.ActionID, Reason: "action id already names another request"}

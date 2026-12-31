@@ -6,6 +6,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 type ManagedExecState int
@@ -63,6 +64,81 @@ func LiveSeatHolder(root *fsq.DeliveryRoot, handle string) (HolderIdentity, erro
 		}
 	}
 	return LiveManagedSeatExecHolder(ticket, root.Base())
+}
+
+// ExecRegistryCoversProvider reports which providers coop exec records.
+func ExecRegistryCoversProvider(provider string) bool {
+	switch provider {
+	case ClaudeProvider, CodexProvider, AgyProvider:
+		return true
+	default:
+		return false
+	}
+}
+
+const execRegistryReadRemedy = "The record can belong to any project on this computer. Inspect it first: a record from a newer amq needs an amq upgrade. If no running session uses it, repair or move it, then retry."
+
+// InspectRegisteredExecs finds the first live or unverified record for one of
+// handles in this exact queue root. A stale record, another handle, or another
+// root does not block recovery.
+func InspectRegisteredExecs(root *fsq.DeliveryRoot, handles map[string]bool) (harnessidentity.ExecRecord, ManagedExecObservation, error) {
+	return inspectRegisteredExecs(root, handles, false)
+}
+
+// InspectRegisteredExecsForReboot ignores an other-namespace record after a
+// reboot only when its process is from another boot or is the ticket's own
+// seat process. Close and current-boot recovery still refuse those records.
+func InspectRegisteredExecsForReboot(root *fsq.DeliveryRoot, handles map[string]bool, sameBoot bool) (harnessidentity.ExecRecord, ManagedExecObservation, error) {
+	return inspectRegisteredExecs(root, handles, !sameBoot)
+}
+
+func inspectRegisteredExecs(root *fsq.DeliveryRoot, handles map[string]bool, skipOtherNamespace bool) (harnessidentity.ExecRecord, ManagedExecObservation, error) {
+	entries, err := harnessidentity.ExecListStrict()
+	if err != nil {
+		return harnessidentity.ExecRecord{}, ManagedExecObservation{}, fmt.Errorf("%w. %s", err, execRegistryReadRemedy)
+	}
+	rootID, err := route.TreeIdentityTokenInfo(root.FileInfo())
+	if err != nil || rootID == "" {
+		return harnessidentity.ExecRecord{}, ManagedExecObservation{}, errors.New("session identity is unavailable")
+	}
+	for _, entry := range entries {
+		record := entry.Record
+		if !handles[record.Me] {
+			continue
+		}
+		if skipOtherNamespace && HolderFromOtherNamespace(record.Holder) &&
+			(holderFromOtherBoot(record.Holder) || registeredExecIsTicketProcess(root, record)) {
+			continue
+		}
+		observation := InspectRegisteredExec(record, rootID)
+		if observation.State != ManagedExecNotRunning {
+			return record, observation, nil
+		}
+	}
+	return harnessidentity.ExecRecord{}, ManagedExecObservation{State: ManagedExecNotRunning}, nil
+}
+
+func registeredExecIsTicketProcess(root *fsq.DeliveryRoot, record harnessidentity.ExecRecord) bool {
+	ticket, err := LoadExecutionTicket(root, record.Me)
+	if err != nil {
+		return false
+	}
+	for _, holder := range ticket.seatProcesses() {
+		if sameProcessHolder(holder, record.Holder) {
+			return true
+		}
+	}
+	return false
+}
+
+// InspectRegisteredExec applies the shared queue-identity match and holder
+// check used by close and same-boot recovery. A record for another root is not
+// evidence about this seat.
+func InspectRegisteredExec(record harnessidentity.ExecRecord, rootID string) ManagedExecObservation {
+	if !fsq.SamePersistedTreeIdentity(rootID, record.RootID) {
+		return ManagedExecObservation{State: ManagedExecNotRunning}
+	}
+	return inspectManagedExecHolder(record.Holder)
 }
 
 func inspectManagedExecHolder(holder HolderIdentity) ManagedExecObservation {

@@ -85,6 +85,60 @@ func TestReadWatchStateVerifiesEffectiveJournalRows(t *testing.T) {
 	}
 }
 
+// Regression test for agent-message-queue-8a6h4: an upgrade changed how the
+// first sentence is cut, and each background sync then refused the board
+// because a stored summary no longer matched its message.
+func TestReadsReplaceDerivedTextOfAnOlderVersion(t *testing.T) {
+	ctx := t.Context()
+	store, _ := acquisitionTestStore(t)
+	base, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := thread.Entry{ID: "ask", Thread: "work", From: "worker", To: []string{"user"}, Subject: "Review", Body: "Close the helpers (e.g. the prompt). Then report.", Kind: "question"}
+	blob, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.saveEvidence(ctx, [][]byte{blob}, nil); err != nil {
+		t.Fatal(err)
+	}
+	msg := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, evidenceDigest(blob))
+	msg.Body = ""
+	msg.Derived = &MessageDerived{Summary: "Close the helpers (e.g."}
+	base.Messages = map[string]Message{msg.Key: msg}
+	base.Observations = map[string]MessageObservation{msg.Key: {FirstSeen: time.Unix(10, 0).UTC()}}
+	raw, err := snapshotBytes(&base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, "snapshot.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	watch, err := store.ReadWatchState(ctx, Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.verifyMessages(ctx, &full, nil); err != nil {
+		t.Fatal(err)
+	}
+	want := derivedFromEntry(entry).Summary
+	if got := full.messageDerived(msg.Key).Summary; got != want {
+		t.Errorf("full read gives summary %q, want %q", got, want)
+	}
+	loaded, err := watch.HistoryLoad(ctx, msg.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.derivedFields().Summary; got != want {
+		t.Errorf("watch read gives summary %q, want %q", got, want)
+	}
+}
+
 // Regression test for agent-message-queue-2677:
 // compact watchIndex rows preserve exact Created/FirstSeen/EvidenceHash
 // round-trips, bytewise full-key order across differing prefixes, and stable

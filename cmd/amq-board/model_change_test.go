@@ -282,14 +282,15 @@ func newModelReplacementFixture(t *testing.T, replace string) *answerFixture {
 	}
 	f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
 	runner := f.env.Run.(execRunner)
-	wrapper := filepath.Join(t.TempDir(), "amq")
-	script := "#!/bin/sh\n" +
-		"if [ \"$1\" = launch ] && [ \"$2\" = seat ] && [ \"$3\" = replace ]; then " + replace + "; fi\n" +
-		"exec " + shellQuote(runner.amqExe) + " \"$@\"\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+	// CI run 52942092705: this fixture wrote a wrapper script and started it at
+	// once. A concurrent fork could still hold its write descriptor (ETXTBSY).
+	// The shared test binary is never open for writing here.
+	exe, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	runner.amqExe = wrapper
+	runner.amqEnv = append(slices.Clone(runner.amqEnv), "AMQ_BOARD_TEST_FORWARD_TO="+runner.amqExe, "AMQ_BOARD_TEST_SEAT_REPLACE="+replace, "GORACE=atexit_sleep_ms=0")
+	runner.amqExe = exe
 	f.env.Run = runner
 	live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(f.env), Submit: ownerAnswer(t.Context(), f.store, f.env),
 		Gate: ownerGate(t.Context(), f.store, f.env, nil), Now: time.Now,

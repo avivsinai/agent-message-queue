@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
@@ -39,6 +40,10 @@ const (
 	maxHistoryIndex      = edge.HistoryIndexLimit
 	maxHistoryRecord     = 128 << 20
 	maxHistoryState      = 64 << 20
+	// The readings of the owner's other computers, for all projects.
+	historyRemoteFile = "remote-usage.json"
+	historyRemoteLock = "remote-usage.lock"
+	maxHistoryRemote  = 64 << 20
 )
 
 type HistoryCursor = edge.HistoryCursor
@@ -408,6 +413,60 @@ func (s *HistoryStore) LoadModelCostHistory(project string) ([]byte, bool) {
 		return nil, false
 	}
 	return data, true
+}
+
+// LoadRemoteUsage returns the readings of the other computers, or nil when none
+// is stored.
+func (s *HistoryStore) LoadRemoteUsage() ([]byte, error) {
+	f, err := os.Open(filepath.Join(s.dir, historyRemoteFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := readBoundedFile(f, f, maxHistoryRemote)
+	if err == nil && len(data) > maxHistoryRemote {
+		err = fmt.Errorf("%s: %w", historyRemoteFile, edge.ErrHistoryLimit)
+	}
+	return data, err
+}
+
+// SaveRemoteUsage atomically replaces the readings of the other computers. Nil
+// removes them. The caller holds the lock of TryLockRemoteUsage.
+func (s *HistoryStore) SaveRemoteUsage(data []byte) error {
+	if data == nil {
+		err := os.Remove(filepath.Join(s.dir, historyRemoteFile))
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if len(data) > maxHistoryRemote {
+		return fmt.Errorf("%s: %w", historyRemoteFile, edge.ErrHistoryLimit)
+	}
+	_, err := fsq.WriteStateFile(s.dir, historyRemoteFile, data, 0o600)
+	return err
+}
+
+// StatRemoteUsage cheaply detects changed readings of the other computers.
+func (s *HistoryStore) StatRemoteUsage() (int64, int64, error) {
+	info, err := os.Lstat(filepath.Join(s.dir, historyRemoteFile))
+	if err != nil {
+		return 0, 0, err
+	}
+	return info.Size(), info.ModTime().UnixNano(), nil
+}
+
+// TryLockRemoteUsage lets one process of this computer at a time run the
+// commands of the other computers. It is not the history lock, which one
+// collection can hold for minutes.
+func (s *HistoryStore) TryLockRemoteUsage() (func(), bool, error) {
+	if err := s.ensureDir(); err != nil {
+		return nil, false, err
+	}
+	return lock.TryExclusive(filepath.Join(s.dir, historyRemoteLock))
 }
 
 // SaveModelCostHistory atomically replaces the answer of project. It keeps the

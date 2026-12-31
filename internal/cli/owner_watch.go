@@ -196,9 +196,10 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 
 // ownerWatchDiff returns the lines that turn rows into the result, each with
 // the counts after it, and the new rows. A request that is gone is closed,
-// unless no message closed it and a root or a file that holds it, or an earlier message it refers to,
-// was not read: then it may still wait, so it is kept and counted. A request
-// whose earlier message is missing is decided by the list.
+// unless no message closed it and a root or a file that holds it, or an
+// earlier message it refers to, was not read: then it may still wait, so it is
+// kept and counted. A request whose earlier message is missing is decided by
+// the list.
 func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResult) ([]ownerWatchLine, map[[2]string]ownerRequestRow) {
 	var lines []ownerWatchLine
 	open, blocking := len(rows), ownerWatchBlocking(rows)

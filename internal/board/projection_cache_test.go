@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -31,6 +32,7 @@ func TestStoredProjectionRoundTrip(t *testing.T) {
 	}
 	cfg := DefaultFileConfig()
 	cfg.Board.TeamRoots = []TeamRepository{{Name: "demo", ProjectRoot: "/work/demo"}}
+	cfg.Usage.Hosts = []usage.Host{{Name: "laptop", Command: []string{"fetch-usage", "private-value"}}}
 	initial, err := store.Read()
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +57,10 @@ func TestStoredProjectionRoundTrip(t *testing.T) {
 	}
 	if bytes.Contains(data, []byte(base)) {
 		t.Fatal("stored public projection contains the private base root")
+	}
+	// Review finding: the command of another computer can hold a private value.
+	if bytes.Contains(data, []byte("private-value")) {
+		t.Fatal("stored public projection contains the command of another computer")
 	}
 }
 

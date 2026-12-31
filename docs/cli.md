@@ -1601,10 +1601,10 @@ Options:
 ```text
 $ amq launch resume --help
 Usage:
-  amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]
+  amq launch resume (--all [--same-boot] | --session NAME --if-generation NONCE) [--dry-run] [--json]
 
 Restore sessions after a proven host reboot and report per-seat readiness with --all.
-Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.
+With --all --same-boot, also restore crash or hand-closed terminals only when their open binding, absent layout and terminals, and ended seats are proven. A window closed by hand looks the same as a crash, so this explicit flag is required. Only Claude, Codex and Agy teams are covered. Teams with a Pi, Grok, Cursor Agent, OpenCode or ACP seat are not restored yet because coop exec cannot see a hand-restarted seat. Wrapped seats are not restored either. A seat started by hand outside amq coop exec is not seen. Sessions closed with amq launch close stay skipped. Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.
 With an enrolled AMQ Remote machine-agent credential, live seats get owner mailbox bindings and phone link results as amq launch does: --all emits phone_link on each seat, and --session emits phone_links on the session. Without it, phone files and output stay unchanged.
 
 Options:
@@ -1616,6 +1616,8 @@ Options:
         Require this exact prior-boot binding generation with --session
   -json
         Emit per-session results
+  -same-boot
+        With --all, restore open bindings after crash or hand-closed terminals on the current boot
   -session string
         Inspect one current-project session with --if-generation
 ```
@@ -1646,8 +1648,9 @@ Usage:
                [--harness HARNESS] [--coder-model MODEL]
                [--coder harness:model ...]
                [--consultant harness:model] [--launcher LAUNCHER]
-               [--name NAME] [--mission TEXT] [--dry-run|--plan]
+               [--name NAME] [--mission TEXT] [--dry-run|--plan|--request]
   amq team new --yes --trust sha256:TRUST_TOKEN [options]
+  amq team new --withdraw A-...
   amq team new --action-id A-... [--choice ITEM=OPTION] [--mission TEXT]
 
 Preview a schema-2 team for a Git worktree, then press Enter once to create
@@ -1696,9 +1699,13 @@ An agent session may run a plain preview, for example:
   amq team new --dry-run ~/src/repo-a
 Its preview has no trust token. The text names the folder and the command the
 owner runs there, and the JSON has "preview_context": "agent_session" and no
-trust_token. A value or a folder name with a control character other than
-newline and tab is refused. Any other call from an agent session is refused as
-before.
+trust_token. To ask for creation instead, use --request. It saves the exact
+plan and requester for an owner passkey decision in the board Inbox, creates
+nothing, and reuses the same unexpired open request. Its lifetime is the
+board's ordinary owner-question lifetime. --withdraw A-... lets the same
+coordinator withdraw its own open request. A value or a folder name with a
+control character other than newline and tab is refused. Any other call from
+an agent session is refused as before.
 --yes requires the exact preview Trust token, covering the plan and trust
 facts. The token also covers the identity of the repository folder on disk.
 If that folder is moved away and another folder takes its path, the token
