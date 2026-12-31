@@ -1,0 +1,184 @@
+package plan
+
+import (
+	"fmt"
+	"math"
+	"time"
+)
+
+type startValues struct {
+	build, review, repair float64
+	first, later          float64
+}
+
+var starts = [3]startValues{
+	{.77, .10, .31, .83, .89},
+	{1.45, .09, .41, .69, .78},
+	{2.51, .16, .98, .53, .63},
+}
+
+type durationStat struct {
+	sum time.Duration
+	n   int
+}
+
+type passStat struct {
+	pass, n int
+}
+
+type estimates struct {
+	build, review, repair [3]durationStat
+	first, later          [3]passStat
+	twoFirst, twoLater    [3]passStat
+	twoDuration           [3]durationStat
+	end                   durationStat
+	builds                [3][]time.Duration
+	reject                map[string]passStat
+	projectReject         passStat
+}
+
+func readEstimates(history []HistoryRow) estimates {
+	e := estimates{reject: map[string]passStat{}}
+	for _, row := range history {
+		z := sizeOf(row.Size)
+		d := time.Duration(row.Hours * float64(time.Hour))
+		switch row.Kind {
+		case Build:
+			e.build[z].add(d)
+			e.builds[z] = append(e.builds[z], d)
+		case Inspect:
+			e.review[z].add(d)
+			if row.Reviews >= 2 {
+				e.twoDuration[z].add(d)
+			}
+			if row.Pass == nil {
+				continue
+			}
+			passed := 0
+			if *row.Pass {
+				passed = 1
+			}
+			rate := &e.first[z]
+			if row.Round > 1 {
+				rate = &e.later[z]
+			}
+			if row.Reviews >= 2 {
+				rate = &e.twoFirst[z]
+				if row.Round > 1 {
+					rate = &e.twoLater[z]
+				}
+			}
+			rate.add(passed)
+			if row.Reviewer != "" {
+				r := e.reject[row.Reviewer]
+				r.add(1 - passed)
+				e.reject[row.Reviewer] = r
+				e.projectReject.add(1 - passed)
+			}
+		case Repair:
+			e.repair[z].add(d)
+		case Release:
+			e.end.add(d)
+		}
+	}
+	return e
+}
+
+func (s *durationStat) add(d time.Duration) { s.sum += d; s.n++ }
+func (s *passStat) add(n int)               { s.pass += n; s.n++ }
+
+func (s durationStat) value(fallback float64) float64 {
+	if s.n < 5 {
+		return fallback
+	}
+	return s.sum.Hours() / float64(s.n)
+}
+
+func (s passStat) value(fallback float64) float64 {
+	if s.n < 5 {
+		return fallback
+	}
+	return float64(s.pass) / float64(s.n)
+}
+
+func sizeOf(s Size) int {
+	if s == Small {
+		return 0
+	}
+	if s == Large {
+		return 2
+	}
+	return 1
+}
+
+type classEstimate struct {
+	build, review, repair float64
+	first, later          float64
+}
+
+func (e estimates) values(item Item) classEstimate {
+	z, start := sizeOf(item.Class), starts[sizeOf(item.Class)]
+	v := classEstimate{
+		build: e.build[z].value(start.build), review: e.review[z].value(start.review),
+		repair: e.repair[z].value(start.repair), first: e.first[z].value(start.first), later: e.later[z].value(start.later),
+	}
+	if item.reviews() >= 2 {
+		v.review = e.twoDuration[z].value(1.5 * v.review)
+		v.first = e.twoFirst[z].value(v.first)
+		v.later = e.twoLater[z].value(v.later)
+	}
+	return v
+}
+
+func (e estimates) remaining(item Item, elapsed, ownerWait float64) float64 {
+	v := e.values(item)
+	if item.Stage == Building {
+		used := time.Duration(max(0, elapsed) * float64(time.Hour))
+		var left durationStat
+		for _, d := range e.builds[sizeOf(item.Class)] {
+			if d > used {
+				left.add(d - used)
+			}
+		}
+		v.build = left.value(v.build)
+	}
+	after := (v.repair + v.review) / math.Max(v.later, .05)
+	end := e.end.value(.57)
+	switch item.Stage {
+	case Review:
+		p := v.first
+		if item.Round > 1 {
+			p = v.later
+		}
+		return v.review + (1-p)*after + end + ownerWait
+	case Rework:
+		return after + end + ownerWait
+	default:
+		return v.build + v.review + (1-v.first)*after + end + ownerWait
+	}
+}
+
+func (e estimates) rejection(reviewer string) float64 {
+	if r := e.reject[reviewer]; r.n > 0 {
+		return float64(r.pass) / float64(r.n)
+	}
+	if e.projectReject.n > 0 {
+		return float64(e.projectReject.pass) / float64(e.projectReject.n)
+	}
+	return -1
+}
+
+func (e estimates) report() []Estimate {
+	var out []Estimate
+	for z, size := range []Size{Small, Medium, Large} {
+		start := starts[z]
+		for _, row := range []struct {
+			name     string
+			stat     durationStat
+			fallback float64
+		}{{"build", e.build[z], start.build}, {"review", e.review[z], start.review}, {"rework", e.repair[z], start.repair}} {
+			out = append(out, Estimate{Name: fmt.Sprintf("%s:%s", row.name, size), Hours: row.stat.value(row.fallback), Samples: row.stat.n})
+		}
+	}
+	return append(out, Estimate{Name: "land+release", Hours: e.end.value(.57), Samples: e.end.n})
+}
