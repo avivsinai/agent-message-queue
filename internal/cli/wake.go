@@ -63,6 +63,9 @@ type wakeConfig struct {
 	baselineInherited         bool
 	baselineExisting          map[string]wakeFileIdentity
 	inputDelivery             wakeInputDeliveryState
+	activeSeatExit            *wakeExitAttempt
+	ownTextPending            bool
+	ownSubmitPending          bool
 	inputGuard                *wakeInputGuard
 	reportedInputGuard        string
 	inputRecoveryRequired     bool
@@ -1725,7 +1728,7 @@ func dischargeWakeInputRecoveryAfterProgress(
 	cfg *wakeConfig,
 	currentPending map[string]os.FileInfo,
 ) bool {
-	if cfg == nil || !cfg.inputRecoveryRequired {
+	if cfg == nil || !cfg.inputRecoveryRequired || cfg.ownSubmitPending {
 		return false
 	}
 	progressed := len(currentPending) == 0
@@ -2556,6 +2559,18 @@ func authorizeTerminalWrite(cfg *wakeConfig) (bool, error) {
 	if state, _ := cfg.dialogState(); state != wakeDialogClosed {
 		return false, nil
 	}
+	if cfg.activeSeatExit != nil {
+		reason, err := validateWakeSeatExit(cfg, cfg.activeSeatExit.request)
+		if reason != "" {
+			cfg.activeSeatExit.reason = reason
+			return false, &wakeTerminalAuthorityError{err: err}
+		}
+		reason, err = preflightClaudeExit(cfg.activeSeatExit.request)
+		if reason != "" {
+			cfg.activeSeatExit.reason = reason
+			return false, &wakeTerminalAuthorityError{err: err}
+		}
+	}
 	return true, nil
 }
 
@@ -2587,8 +2602,26 @@ func writeTerminalChunk(cfg *wakeConfig, chunk string, kind wakeTerminalWriteKin
 		}
 		return nil
 	}
+	checkedInput := func() error {
+		if err := beforeInput(); err != nil {
+			return err
+		}
+		if cfg.activeSeatExit != nil {
+			cfg.activeSeatExit.writeAttempted = true
+		}
+		if kind == wakeTerminalWriteDoorbell && chunk != "\r" {
+			cfg.ownTextPending = true
+			cfg.ownSubmitPending = cfg.ownSubmitPending || cfg.inputDelivery.oneSubmit
+		}
+		return nil
+	}
 	if cfg.terminalWrite != nil {
-		if err := cfg.terminalWrite(chunk, beforeInput); err != nil {
+		err := cfg.terminalWrite(chunk, checkedInput)
+		if kind == wakeTerminalWriteDoorbell && chunk == "\r" && err == nil {
+			cfg.ownTextPending = false
+			cfg.ownSubmitPending = false
+		}
+		if err != nil {
 			if isWakeDispatchRefusal(err) || errors.Is(err, errWakePiBridgeWriteHeld) {
 				return false, err
 			}
@@ -2603,10 +2636,15 @@ func writeTerminalChunk(cfg *wakeConfig, chunk string, kind wakeTerminalWriteKin
 		}
 		return true, nil
 	}
-	if err := beforeInput(); err != nil {
+	if err := checkedInput(); err != nil {
 		return false, err
 	}
-	return true, tiocstiInject(chunk)
+	err = tiocstiInject(chunk)
+	if kind == wakeTerminalWriteDoorbell && chunk == "\r" && err == nil {
+		cfg.ownTextPending = false
+		cfg.ownSubmitPending = false
+	}
+	return true, err
 }
 
 func writePendingWakeInputChunk(
@@ -2966,6 +3004,11 @@ func resumeWakeInputDelivery(cfg *wakeConfig) (accepted bool, retErr error) {
 			} else {
 				// Hold the submit CR past the TUI's paste-burst window.
 				rawInjectSleep(rawInjectSettleDelay)
+			}
+			if cfg.activeSeatExit != nil {
+				// The existing settle delay lets the drained payload's read become
+				// visible. Credit that read once; every later read refuses Enter.
+				cfg.sampleOwnRead()
 			}
 			if state.oneSubmit && !ownerCommandMaySubmit(cfg) {
 				// The owner's command no longer verifies: its Enter is never

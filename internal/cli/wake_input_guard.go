@@ -176,11 +176,15 @@ func (cfg *wakeConfig) inputReadFact() string {
 }
 
 func (cfg *wakeConfig) inputReadFactForOS(goos string) string {
+	return cfg.inputReadFactForOSWithPending(goos, false)
+}
+
+func (cfg *wakeConfig) inputReadFactForOSWithPending(goos string, ownExitPending bool) string {
 	if goos != "darwin" || cfg.inputGuard == nil {
 		return "unavailable"
 	}
 	g := cfg.inputGuard
-	if cfg.inputDelivery.pending() || g.factNeedsSample {
+	if !ownExitPending && (cfg.inputDelivery.pending() || g.factNeedsSample) {
 		return "unknown"
 	}
 	if g.factOwnRead.IsZero() {

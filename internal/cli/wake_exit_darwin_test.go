@@ -73,6 +73,8 @@ func newWakeExitTestWithHooks(t *testing.T, installHooks bool) (*wakeHoldHarness
 		NotAfter: h.now.Add(time.Minute),
 	}
 	writeClaudeExitRecord(t, request, "idle")
+	oldPreflight := preflightClaudeExit
+	t.Cleanup(func() { preflightClaudeExit = oldPreflight })
 	return h, request
 }
 
@@ -162,7 +164,7 @@ func TestDarwinWakeExitHandlerReadsBusySessionRecord(t *testing.T) {
 	defer cleanup()
 	request.Generation = lock.Generation
 	request.NotAfter = time.Now().Add(time.Second)
-	reason, err := requestWakeSeatExit(root, agent, request)
+	reason, err := requestWakeSeatExit(root, agent, request, true)
 	if reason != "seat_busy_in_turn" || err == nil {
 		t.Fatalf("reason=%q err=%v", reason, err)
 	}
@@ -254,7 +256,7 @@ func TestDarwinWakeExitReadyReplyRechecksRecord(t *testing.T) {
 				writeClaudeExitRecord(t, changed, tc.status)
 				queued.exitReply <- wakeControlExitResponse{Generation: queued.exit.Generation, Outcome: wakeExitReady}
 			}()
-			reason, err := requestWakeSeatExit(root, agent, request)
+			reason, err := requestWakeSeatExit(root, agent, request, true)
 			if reason != tc.reason || err == nil {
 				t.Fatalf("reason=%q err=%v", reason, err)
 			}
@@ -285,7 +287,7 @@ func TestDarwinWakeExitLateReplyIsTimeout(t *testing.T) {
 	request := wakeControlExitRequest{Operation: wakeControlExitOperation, Generation: lock.Generation,
 		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
 		Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(100 * time.Millisecond)}
-	reason, err := requestWakeSeatExit(root, agent, request)
+	reason, err := requestWakeSeatExit(root, agent, request, true)
 	if reason != "stop_timed_out" || err == nil || strings.Contains(err.Error(), "older") {
 		t.Fatalf("reason=%q err=%v", reason, err)
 	}
@@ -298,7 +300,7 @@ func TestDarwinWakeExitExpiredDeadlineRefusesBeforeDial(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := wakeControlExitRequest{Generation: "generation", NotAfter: time.Now().Add(-time.Millisecond)}
-	reason, err := requestWakeSeatExit(root, "claude", request)
+	reason, err := requestWakeSeatExit(root, "claude", request, true)
 	if reason != "stop_timed_out" || err == nil || !strings.Contains(err.Error(), "deadline expired before the wake request") {
 		t.Fatalf("reason=%q err=%v", reason, err)
 	}
@@ -327,7 +329,7 @@ func TestDarwinWakeExitSlowHandlerEOFIsTimeout(t *testing.T) {
 	request := wakeControlExitRequest{Operation: wakeControlExitOperation, Generation: lock.Generation,
 		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
 		Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(100 * time.Millisecond)}
-	reason, err := requestWakeSeatExit(root, agent, request)
+	reason, err := requestWakeSeatExit(root, agent, request, true)
 	if reason != "stop_timed_out" || err == nil || strings.Contains(err.Error(), "older") {
 		t.Fatalf("reason=%q err=%v", reason, err)
 	}
@@ -364,7 +366,7 @@ func TestDarwinWakeExitReplyWinsLoopStopRace(t *testing.T) {
 		request := wakeControlExitRequest{Operation: wakeControlExitOperation, Generation: lock.Generation,
 			Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
 			Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(time.Second)}
-		reason, err := requestWakeSeatExit(root, agent, request)
+		reason, err := requestWakeSeatExit(root, agent, request, true)
 		cleanup()
 		if reason != "" || err != nil {
 			lost++
@@ -395,7 +397,7 @@ func TestDarwinWakeExitHandlerCapsQueuedDeadline(t *testing.T) {
 		request := wakeControlExitRequest{Operation: wakeControlExitOperation, Generation: lock.Generation,
 			Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
 			Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(time.Hour)}
-		_, _ = requestWakeSeatExit(root, agent, request)
+		_, _ = requestWakeSeatExit(root, agent, request, true)
 		close(done)
 	}()
 	queued := <-requests
@@ -430,8 +432,36 @@ func TestDarwinWakeExitControlForwardsExactRequest(t *testing.T) {
 		Provider: launch.ClaudeProvider, SessionID: "session",
 		NotAfter: time.Now().Add(2 * time.Second),
 	}
-	reason, err := requestWakeSeatExit(root, agent, request)
+	reason, err := requestWakeSeatExit(root, agent, request, true)
 	if err != nil || reason != "" {
+		t.Fatalf("reason=%q err=%v", reason, err)
+	}
+}
+
+// Review finding: a read-only ready reply is invalid for a typed exit request.
+func TestDarwinWakeExitTypedRequestRejectsReadyReply(t *testing.T) {
+	stubWakeExitRecordPreflight(t)
+	root, agent, owner, lock, _ := testDarwinWakeRestartControlLock(t)
+	agentDir, err := openWakeAgentDir(root, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	requests := make(chan wakeHealthRequest)
+	cleanup, _, _, err := startWakeControlListenerInDirWithRestart(agentDir, root, agent, lock, nil, requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	go func() {
+		request := <-requests
+		request.exitReply <- wakeControlExitResponse{Generation: request.exit.Generation, Outcome: wakeExitReady}
+	}()
+	request := wakeControlExitRequest{Operation: wakeControlExitOperation, Generation: lock.Generation,
+		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
+		Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(time.Second)}
+	reason, err := requestWakeSeatExit(root, agent, request, false)
+	if err == nil || reason != "stop_indeterminate" || err.Error() != "the wake returned an invalid exit outcome" {
 		t.Fatalf("reason=%q err=%v", reason, err)
 	}
 }
@@ -463,7 +493,7 @@ func TestDarwinWakeExitControlLetsLoopRejectStaleGeneration(t *testing.T) {
 		request.exitReply <- wakeControlExitResponse{Generation: request.exit.Generation, Outcome: wakeExitRefused,
 			Reason: "stale_epoch", Detail: "seat codex: generation changed"}
 	}()
-	reason, err := requestWakeSeatExit(root, agent, request)
+	reason, err := requestWakeSeatExit(root, agent, request, true)
 	if err == nil || reason != "stale_epoch" || !strings.Contains(err.Error(), agent) {
 		t.Fatalf("reason=%q err=%v", reason, err)
 	}
@@ -494,7 +524,7 @@ func TestDarwinWakeExitClientRejectsReplyGeneration(t *testing.T) {
 		Provider: launch.ClaudeProvider, SessionID: "session",
 		NotAfter: time.Now().Add(time.Second),
 	}
-	reason, err := requestWakeSeatExit(root, agent, request)
+	reason, err := requestWakeSeatExit(root, agent, request, true)
 	if err == nil || reason != "stop_indeterminate" || !strings.Contains(err.Error(), "invalid exit response") {
 		t.Fatalf("reason=%q err=%v", reason, err)
 	}
@@ -523,7 +553,7 @@ func TestDarwinWakeExitReplyAfterTwoSeconds(t *testing.T) {
 	request := wakeControlExitRequest{Operation: wakeControlExitOperation, Generation: lock.Generation,
 		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
 		Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(4 * time.Second)}
-	reason, err := requestWakeSeatExit(root, agent, request)
+	reason, err := requestWakeSeatExit(root, agent, request, true)
 	if err != nil || reason != "" {
 		t.Fatalf("reason=%q err=%v", reason, err)
 	}
@@ -557,7 +587,7 @@ func TestDarwinWakeExitQueuedRequestReleasesOnLoopStop(t *testing.T) {
 		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
 		Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(10 * time.Second)}
 	done := make(chan string, 1)
-	go func() { reason, _ := requestWakeSeatExit(root, agent, request); done <- reason }()
+	go func() { reason, _ := requestWakeSeatExit(root, agent, request, true); done <- reason }()
 	select {
 	case reason := <-done:
 		completed = true
@@ -597,7 +627,7 @@ func TestDarwinWakeExitUnacceptedRequestReleasesOnLoopStop(t *testing.T) {
 		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
 		Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(10 * time.Second)}
 	done := make(chan string, 1)
-	go func() { reason, _ := requestWakeSeatExit(root, agent, request); done <- reason }()
+	go func() { reason, _ := requestWakeSeatExit(root, agent, request, true); done <- reason }()
 	select {
 	case reason := <-done:
 		completed = true
@@ -609,7 +639,7 @@ func TestDarwinWakeExitUnacceptedRequestReleasesOnLoopStop(t *testing.T) {
 	}
 }
 
-// Review finding: an old wake closing the connection needs a restart remedy.
+// A read-only preflight can still identify an old wake: it never types exit.
 func TestDarwinWakeExitOlderWakeRemedy(t *testing.T) {
 	stubWakeExitRecordPreflight(t)
 	root, agent, owner, lock, _ := testDarwinWakeRestartControlLock(t)
@@ -639,10 +669,47 @@ func TestDarwinWakeExitOlderWakeRemedy(t *testing.T) {
 	request := wakeControlExitRequest{Operation: wakeControlExitOperation, Generation: lock.Generation,
 		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
 		Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(time.Second)}
-	reason, err := requestWakeSeatExit(root, agent, request)
+	reason, err := requestWakeSeatExit(root, agent, request, true)
 	if reason != "stale_epoch" || err == nil || !strings.Contains(err.Error(), "older") ||
 		!strings.Contains(err.Error(), "in seat "+agent) || !strings.Contains(err.Error(), wakeRestartRemedy(root, agent).String()) || !strings.Contains(err.Error(), root) {
 		t.Fatalf("reason=%q err=%v", reason, err)
+	}
+}
+
+// PR #3292 maintainer finding: a typed request can write exit before its wake dies.
+func TestDarwinWakeExitTypedRequestWithoutReplyIsIndeterminate(t *testing.T) {
+	stubWakeExitRecordPreflight(t)
+	root, agent, owner, lock, _ := testDarwinWakeRestartControlLock(t)
+	agentDir, err := openWakeAgentDir(root, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	name, err := darwinControlSocketName(agentDir, wakeControlSocketPath(root, agent, lock.Generation))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := listenDarwinUnixAt(agentDir, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	go func() {
+		conn, acceptErr := listener.AcceptUnix()
+		if acceptErr != nil {
+			return
+		}
+		buffer := make([]byte, 4096)
+		_, _ = conn.Read(buffer)
+		_ = conn.Close() // the wake may have typed exit before it died
+	}()
+	request := wakeControlExitRequest{Operation: wakeControlExitOperation, Generation: lock.Generation,
+		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
+		Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(time.Second)}
+	reason, err := requestWakeSeatExit(root, agent, request, false)
+	want := "seat " + agent + ": the exit command may have been typed; exit or restart the seat yourself"
+	if reason != "stop_indeterminate" || err == nil || err.Error() != want {
+		t.Fatalf("reason=%q err=%v, want %q", reason, err, want)
 	}
 }
 
@@ -671,7 +738,7 @@ func TestDarwinWakeExitControlWaitsForAcceptedLoopReply(t *testing.T) {
 		Provider: launch.ClaudeProvider, SessionID: "session",
 		NotAfter: time.Now().Add(time.Second),
 	}
-	reason, err := requestWakeSeatExit(root, agent, request)
+	reason, err := requestWakeSeatExit(root, agent, request, true)
 	if err != nil || reason != "" {
 		t.Fatalf("accepted loop reply raced a second deadline: reason=%q err=%v", reason, err)
 	}
@@ -702,7 +769,7 @@ func TestDarwinWakeExitHandlerTimesOutUnansweredRequest(t *testing.T) {
 	done := make(chan result, 1)
 	started := time.Now()
 	go func() {
-		reason, err := requestWakeSeatExit(root, agent, request)
+		reason, err := requestWakeSeatExit(root, agent, request, true)
 		done <- result{reason: reason, err: err}
 	}()
 	var got result
@@ -758,7 +825,7 @@ func TestDarwinWakeExitClientBackstop(t *testing.T) {
 	done := make(chan reply, 1)
 	started := time.Now()
 	go func() {
-		reason, err := requestWakeSeatExit(root, agent, request)
+		reason, err := requestWakeSeatExit(root, agent, request, true)
 		done <- reply{reason: reason, err: err}
 	}()
 	var got reply
@@ -784,6 +851,7 @@ func TestClaudeExitHookRefusalNamesInstallCommand(t *testing.T) {
 func TestWakeSeatExitBootIDComparison(t *testing.T) {
 	h, request := newWakeExitTest(t)
 	h.cfg.wakeOwner.BootID = strings.ToLower(h.cfg.wakeOwner.BootID)
+	request.Preflight = true
 	response := serveWakeSeatExit(h.cfg, request)
 	if response.Outcome != wakeExitReady {
 		t.Fatalf("response=%+v", response)
@@ -792,6 +860,7 @@ func TestWakeSeatExitBootIDComparison(t *testing.T) {
 
 func TestWakeSeatExitPreflightIsReadOnly(t *testing.T) {
 	h, request := newWakeExitTest(t)
+	request.Preflight = true
 	response := serveWakeSeatExit(h.cfg, request)
 	if response.Outcome != wakeExitReady || len(h.injected) != 0 {
 		t.Fatalf("response=%+v writes=%q", response, h.injected)
@@ -801,6 +870,7 @@ func TestWakeSeatExitPreflightIsReadOnly(t *testing.T) {
 func TestWakeSeatExitWithoutOwnDoorbellRefuses(t *testing.T) {
 	h, request := newWakeExitTest(t)
 	h.cfg.inputGuard.factOwnRead = time.Time{}
+	request.Preflight = true
 	response := serveWakeSeatExit(h.cfg, request)
 	if response.Reason != "seat_dirty_editor" || len(h.injected) != 0 {
 		t.Fatalf("response=%+v writes=%q", response, h.injected)
@@ -814,10 +884,23 @@ func TestWakeSeatExitFocusReadRefusesWithExactRemedy(t *testing.T) {
 	h.cfg.inputGuard.sample = func() (ttyInputState, error) {
 		return ttyInputState{hasLastRead: true, lastRead: lastRead}, nil
 	}
+	request.Preflight = true
 	response := serveWakeSeatExit(h.cfg, request)
-	want := "AMQ cannot prove that the input box of codex is empty. Send the seat a message, wait until it is idle, then try again; or exit it yourself."
+	want := "AMQ cannot prove that the input box of codex is empty. Exit it yourself, or press Ctrl-C in it and retry after its next AMQ doorbell."
 	if response.Outcome != wakeExitRefused || response.Reason != "seat_dirty_editor" || response.Detail != want || len(h.injected) != 0 {
 		t.Fatalf("response=%+v writes=%q, want exact draft refusal", response, h.injected)
+	}
+}
+
+// Review finding: paste has no Ctrl-C retry that proves an empty editor.
+func TestWakeSeatExitPasteRefusalText(t *testing.T) {
+	h, request := newWakeExitTest(t)
+	h.cfg.injectMode = wakeInjectModePaste
+	request.Preflight = false
+	response := serveWakeSeatExit(h.cfg, request)
+	want := "AMQ cannot prove that the input box of codex is empty. Exit it yourself."
+	if response.Reason != "seat_dirty_editor" || response.Detail != want || len(h.injected) != 0 {
+		t.Fatalf("response=%+v writes=%q", response, h.injected)
 	}
 }
 
@@ -840,6 +923,7 @@ func TestWakeLoopRoutesExitPreflight(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- loop.run(nil, nil) }()
 	reply := make(chan wakeControlExitResponse, 1)
+	request.Preflight = true
 	requests <- wakeHealthRequest{exit: &request, exitReply: reply}
 	var response wakeControlExitResponse
 	select {
@@ -933,11 +1017,11 @@ func TestWakeSeatExitRefusalsNameSeatAndWriteNothing(t *testing.T) {
 		{name: "deadline", reason: "stop_timed_out", setup: func(_ *testing.T, h *wakeHoldHarness, request *wakeControlExitRequest) {
 			request.NotAfter = h.now
 		}},
-		{name: "pending terminal input", reason: "seat_dirty_editor", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
-			h.cfg.inputDelivery.phase = wakeInputPayloadPending
-		}},
 		{name: "pending doorbell", reason: "seat_dirty_editor", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
 			h.cfg.doorbell.phase = wakeDoorbellRetrying
+		}},
+		{name: "pending terminal input", reason: "seat_dirty_editor", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
+			h.cfg.inputDelivery.phase = wakeInputPayloadPending
 		}},
 		{name: "typing owner command", reason: "seat_dirty_editor", setup: func(_ *testing.T, h *wakeHoldHarness, _ *wakeControlExitRequest) {
 			h.cfg.commands = &wakeCommands{}
@@ -953,6 +1037,7 @@ func TestWakeSeatExitRefusalsNameSeatAndWriteNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, request := newWakeExitTestWithHooks(t, false)
 			tc.setup(t, h, &request)
+			request.Preflight = true
 			response := serveWakeSeatExit(h.cfg, request)
 			if response.Outcome != wakeExitRefused || response.Reason != tc.reason || len(h.injected) != 0 {
 				t.Fatalf("response=%+v writes=%q", response, h.injected)

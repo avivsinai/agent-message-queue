@@ -482,17 +482,27 @@ input, and editor prompts; built-in pi selectors hold no session work and are
 not refusal reasons. A live pi seat is stopped only in tmux or Rex, and only
 when AMQ recorded the seat's own terminal process: a launch does so with
 `recover_exited_seats`, and `amq launch seat replace` always does. Otherwise it
-stays refused. `--stop --dry-run` reads every live Claude seat's own
-`sessions/<pid>.json` record through its connection handler and reports each
-`stop_preflight: ready` or refusal reason. Ready needs an idle interactive
-session, the ticket's conversation, and the exact pid and process start. No
-Claude child process runs. A real `--stop` still refuses a live Claude seat
-during planning, before any seat stops. Other live providers remain refused
-until they expose a native conditional stop seam. Seats stop one after another, so an earlier seat can
+stays refused. A Claude Code seat on macOS exits through its terminal wake
+only when Claude's own session record proves the exact interactive process,
+conversation, process start, and idle status, the dialog hooks prove no question
+or permission dialog is open, and the terminal's
+last read was AMQ's own completed write. That read fact is kept even while the
+`input_guard` waiting policy is off. A seat with no AMQ doorbell since its wake
+started, AMQ's own unsubmitted text, or an earlier incomplete delivery refuses.
+The wake types `/exit` once, with no rescue Enter and no signal. A later read
+(including a focus report), an unusable read time, Linux, or any missing proof
+refuses and names the seat and reason. Only the read sampled after the raw
+`/exit` settle and one 10 ms poll (about 160 ms) is credited to AMQ. A key between the drain and
+that sample counts as AMQ's own, as for the doorbell guard; a read first visible
+after the sample fails closed. Any later read, including one during the final
+Claude check, refuses. Close refuses on paste seats; Claude uses raw delivery by
+default. Dry-run reports `stop_preflight: ready` or its refusal reason for
+every live Claude seat. Other live providers remain refused. Seats stop one
+after another, so an earlier seat can
 already be stopped when a later one refuses. The layout then stays open, and a
 second run continues with the seats that still run. `--wait` is one absolute deadline shared by every seat for wake
 retirement, stop dispatch, exit observation, and owner-bound wake recovery. The wake's connection handler caps each Claude request at 30 seconds.
-If the wake accepts a Claude preflight but never replies, the handler returns `stop_timed_out` at the request deadline. The client backstop only matters when the handler itself is slow before its timer answers.
+If the wake accepts a Claude preflight but never replies, the handler returns `stop_timed_out` at the request deadline.
 AMQ closes the layout and releases the binding only after every seat has
 exited and every wake is absent, retired, or recovered.
 

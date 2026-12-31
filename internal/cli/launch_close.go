@@ -19,7 +19,7 @@ func runLaunchClose(args []string) error {
 	session := fs.String("session", "", "Existing session under the current project")
 	root := fs.String("root", "", "Existing named session root under the current project")
 	dry := fs.Bool("dry-run", false, "Inspect without locking or closing terminals")
-	stop := fs.Bool("stop", false, "Check Claude session records during dry-run and ask live idle pi seats to exit; Claude close stays read-only in this build")
+	stop := fs.Bool("stop", false, "Check Claude session records and ask live idle pi and Claude seats to exit; other live seats stay refused")
 	removeWorktrees := fs.Bool("remove-worktrees", false, "Remove merged, clean seat worktrees after closing; never force removal")
 	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop seat exit, wake retirement and recovery (1s..120s)")
 	nonce := fs.String("if-generation", "", "Require this exact binding generation")
@@ -27,7 +27,7 @@ func runLaunchClose(args []string) error {
 	usage := usageWithFlags(fs, "amq launch close (--session NAME | --root PATH) [--stop] [--wait DURATION] [--remove-worktrees] [--dry-run] [--if-generation NONCE] [--json]",
 		"Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.",
 		"A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).",
-		"With --stop, AMQ checks every live Claude seat's own session record and terminal wake without typing in this read-only build, and asks each live idle pi seat to exit through its bridge. A busy turn, changed conversation, unsent editor text, an open prompt, or a seat process or terminal that AMQ cannot verify refuses the stop. A ready dry-run reports would_close; a real close still refuses live Claude seats in this read-only build. Seats stop one after another, so an earlier seat can already be stopped when a later one refuses; the layout then stays open, and a second run continues with the seats that still run. Leftover wakes of exited seats are retired or recovered under exact generation/owner CAS before closing.",
+		"With --stop, AMQ checks every live Claude seat's own session record and types /exit once through its verified terminal wake when idle and proven safe, and asks each live idle pi seat to exit through its bridge. A busy turn, changed conversation, unsent editor text, an open prompt, or a seat process or terminal that AMQ cannot verify refuses the stop. Dry-run prints every Claude result. Seats stop one after another, so an earlier seat can already be stopped when a later one refuses; the layout then stays open, and a second run continues with the seats that still run. Leftover wakes of exited seats are retired or recovered under exact generation/owner CAS before closing.",
 		"With --remove-worktrees, seat worktrees are audited after a successful close. Only merged, clean, unlocked linked worktrees are removed without force; kept paths and reasons are reported without changing the close result.")
 	// FlagSet also calls Usage on parse errors. Only an explicit help request
 	// prints usage to stdout; JSON errors must remain a single document.
