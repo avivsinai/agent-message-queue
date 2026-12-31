@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
@@ -72,6 +71,33 @@ type inboxTemplateItem struct {
 	pageInboxItem
 	WriteToken  string
 	BeyondLimit bool
+	// Open marks the one item the page shows open: the first. The others
+	// are rows that open on a press.
+	Open bool
+}
+
+// pageInboxGroup is one list of Waiting: the items that block work, then the
+// items that can wait. Count is every item of the group, shown or not.
+type pageInboxGroup struct {
+	Key, Label string
+	Blocking   bool
+	Count      int
+	Items      []inboxTemplateItem
+}
+
+// Groups splits the items into the two lists of Waiting and keeps their
+// order. A group with no item has no list.
+func (p pageInbox) Groups() []pageInboxGroup {
+	groups := []pageInboxGroup{{Key: "blocks", Label: "Blocks work", Blocking: true}, {Key: "wait", Label: "Can wait"}}
+	for _, item := range p.Items {
+		g := &groups[1]
+		if item.Blocking {
+			g = &groups[0]
+		}
+		g.Items = append(g.Items, item)
+		g.Count++
+	}
+	return slices.DeleteFunc(groups, func(g pageInboxGroup) bool { return g.Count == 0 })
 }
 
 type pageOlderObligations struct {
@@ -157,6 +183,20 @@ type pageInboxItem struct {
 	ID, Prefix, Title, Summary       string
 	Body                             string
 	BodyCut, BodyLong                bool
+	// BodyLede is the start of a long body: the card shows four lines of it
+	// and opens the whole text on a press.
+	BodyLede string
+	// KindWord names the kind in the byline of an item that is not a question.
+	KindWord string
+	// Wait takes the place of the age past a day: "waits 6 days", in the
+	// colour of stopped work.
+	Wait string
+	// Gist is the end of the closed row: what the agent recommends, or the
+	// answers the item takes.
+	Gist string
+	// Sides says that an option has a For or an Against line: the options
+	// then stand in columns under those two words.
+	Sides bool
 	// ReadButton copies the command that reads the whole message; the
 	// page offers it only for a body the board cut.
 	ReadButton                                 *pageButton
@@ -197,10 +237,20 @@ type pageInboxItem struct {
 }
 
 // AnswerTo names the agent that gets the answer in the sentences of the
-// answer bar: the handle alone. The label line of the card says the team.
+// answer bar: the handle alone. The byline of the card says the team.
 func (p pageInboxItem) AnswerTo() string {
 	handle, _, _ := strings.Cut(p.From, " ")
 	return handle
+}
+
+// FromTeam is what the byline says after the agent's handle: " in <team>".
+func (p pageInboxItem) FromTeam() string {
+	return strings.TrimPrefix(p.From, p.AnswerTo())
+}
+
+// ThreadCount counts the messages of the thread, the ones not shown too.
+func (p pageInboxItem) ThreadCount() string {
+	return pluralize(len(p.Thread)+p.ThreadOlder, "message")
 }
 
 type pageOption struct {
@@ -223,8 +273,9 @@ type pageOption struct {
 	ProjectFolder bool
 	// NeedsWords sends the owner's own words with the option.
 	NeedsWords bool
-	Why        string
-	Pros, Cons []string
+	// Why is the agent's reason, inside the recommended option under WhyLabel.
+	Why, WhyLabel string
+	Pros, Cons    []string
 }
 
 // pageButton is a copy button. ProjectFolder says its command runs from the
@@ -470,6 +521,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	for i, it := range inbox.Items {
 		item := newInboxTemplateItem(it, now)
 		item.BeyondLimit = i >= viewLimit
+		item.Open = i == 0
 		p.Items = append(p.Items, item)
 	}
 	if n := max(0, len(inbox.Items)-viewLimit); n > 0 {
@@ -575,7 +627,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	if it.Door == DoorOneWay {
 		pi.Door = DoorOneWay
 	}
-	pi.BodyLong = it.BodyCut || utf8.RuneCountInString(it.Body) > 700 || strings.Count(it.Body, "\n") >= 10
+	pi.BodyLede, pi.BodyLong = questionLede(it.Body)
 	for _, message := range it.Thread {
 		pi.Thread = append(pi.Thread, pageOwnerThreadMessage{From: clean(message.From), Kind: kindWord(clean(message.Kind), false), Created: cmp.Or(clockText(message.Created), message.Created), CreatedAt: message.Created, Body: message.Body, BodyCut: message.BodyCut})
 	}
@@ -641,7 +693,17 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	}
 	pi.Age = "age unknown"
 	if !it.Since.IsZero() {
-		pi.Age, pi.AgeAt = age(now.Sub(it.Since))+" ago", it.Since.Format(time.RFC3339)
+		waited := now.Sub(it.Since)
+		pi.Age, pi.AgeAt = age(waited)+" ago", it.Since.Format(time.RFC3339)
+		// Past a day the age is a wait: work stands still for it.
+		if waited > 24*time.Hour {
+			pi.Wait = "waits " + strings.Replace(age(waited), " d", " days", 1)
+		}
+	}
+	// A question needs no kind word: the title asks. Any other kind says
+	// what it is.
+	if pi.Kind != "Question" {
+		pi.KindWord = pi.Kind
 	}
 	pi.Unconfirmed = it.Kind == "prompt" && !it.Blocking
 	if it.ReplyBy != nil {
@@ -686,7 +748,9 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		signedDialog := it.dialog != nil && it.dialog.ApprovalText != "" && it.dialog.ApprovalTool != "" && dialogOption != 0 && strconv.Itoa(dialogOption) == it.dialog.ApprovalOption && o.Label == it.dialog.ApprovalLabel
 		po := pageOption{DialogOption: dialogOption, DialogSignoff: signedDialog, Letter: optionLetter(i), Label: label, Effect: effect, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, PermissionWrite: it.permissionLearning && o.Label == permlearn.WriteDecisionLabel()}
 		if po.Recommended {
-			po.Why = clean(it.Why)
+			if po.Why = clean(it.Why); po.Why != "" {
+				po.WhyLabel = "Why " + cmp.Or(pi.AnswerTo(), "the agent") + " recommends it:"
+			}
 			po.Default = pi.Door != DoorOneWay
 		}
 		if a, ok := answers["answer "+o.Label]; ok {
@@ -698,6 +762,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		for _, s := range o.Cons {
 			po.Cons = append(po.Cons, clean(s))
 		}
+		pi.Sides = pi.Sides || len(po.Pros)+len(po.Cons) > 0
 		pi.Options = append(pi.Options, po)
 	}
 	for _, o := range ordered {
@@ -729,7 +794,67 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		}
 		pi.ReadButton = &read
 	}
+	pi.Gist = inboxGist(pi)
 	return pi
+}
+
+// inboxGist is the end of a closed row: the option the agent recommends, the
+// two answers of a two-option item, the count of a longer list, or the
+// item's own sentence when it has no option.
+func inboxGist(pi pageInboxItem) string {
+	options := pi.Options
+	if len(options) == 0 {
+		options = pi.ReviewOptions
+	}
+	for _, o := range options {
+		if o.Recommended {
+			return "recommends " + o.Letter + ", " + o.Label
+		}
+	}
+	switch {
+	case len(options) == 2:
+		return options[0].Label + " or " + options[1].Label
+	case len(options) > 2:
+		return pluralize(len(options), "option") + ", no recommendation"
+	case pi.Free != nil:
+		return "asks for your words"
+	default:
+		return pi.Summary
+	}
+}
+
+// questionLineRunes is the length of one line of question text on the page,
+// and questionLedeLines the lines an item shows before "Read the whole
+// question".
+const (
+	questionLineRunes = 80
+	questionLedeLines = 4
+)
+
+// questionLede returns the first lines of a body that is longer than the item
+// shows at first, and true. A body that fits returns "" and false. The lede
+// ends at the end of a line when it has two lines or more by then, and it
+// never ends with a heading that has no text under it.
+func questionLede(body string) (string, bool) {
+	left := questionLedeLines
+	var lede []string
+	for line := range strings.SplitSeq(body, "\n") {
+		runes := []rune(line)
+		need := max(1, (len(runes)+questionLineRunes-1)/questionLineRunes)
+		if need <= left {
+			lede = append(lede, line)
+			left -= need
+			continue
+		}
+		if questionLedeLines-left < 2 {
+			return strings.Join(append(lede, strings.TrimRight(string(runes[:left*questionLineRunes]), " ")+"…"), "\n"), true
+		}
+		for len(lede) > 1 && (strings.TrimSpace(lede[len(lede)-1]) == "" || strings.HasPrefix(lede[len(lede)-1], "#")) {
+			lede = lede[:len(lede)-1]
+		}
+		return strings.Join(lede, "\n"), true
+	}
+	return "", false
 }
 
 func triageEffortWords(effort string) string {

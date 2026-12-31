@@ -3,6 +3,7 @@ package board
 import (
 	"encoding/json"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,7 +46,6 @@ func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
 	}
 	for _, want := range []string{
 		`data-door="one-way"`,
-		`tabindex="0"`,
 		// Each option is a radio input that carries its effect: only an
 		// exact "allow" lets a hold send when the owner leaves the page.
 		`<input type="radio" name="answer-`,
@@ -68,7 +68,13 @@ func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
 	if err := WriteHTML(&staticPage, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(staticPage.String(), `tabindex="0"`) {
+	// The row is the Tab stop of an item. The item itself takes focus only
+	// from the page's keys, and a page that cannot answer has none.
+	focusable := regexp.MustCompile(`<article class="owner-item"[^>]* tabindex="-1"`)
+	if !focusable.MatchString(page.String()) {
+		t.Error("the live Inbox item cannot take focus from the keys")
+	}
+	if focusable.MatchString(staticPage.String()) || strings.Contains(staticPage.String(), `tabindex="0"`) {
 		t.Error("read-only Inbox cards add dead Tab stops")
 	}
 }
@@ -546,8 +552,50 @@ func TestInboxMoveKeysSkipCardsThatTheFilterHides(t *testing.T) {
   assert.ok(!first.hidden && hiddenCard.hidden && !last.hidden, "the search did not hide the middle card");
   first.focus();
   fire("keydown", first, {key: "j"});
-  assert.strictEqual(document.activeElement, last, "j stopped on a hidden card");
-  fire("keydown", last, {key: "k"});
-  assert.strictEqual(document.activeElement, first, "k stopped on a hidden card");
+  // The focus goes to the row of the item, the control that opens it.
+  const focused = () => document.activeElement.closest("[data-question]");
+  assert.strictEqual(focused(), last, "j stopped on a hidden card");
+  fire("keydown", document.activeElement, {key: "k"});
+  assert.strictEqual(focused(), first, "k stopped on a hidden card");
+`)
+}
+
+// A live update draws every item again, with the first one open. The item
+// that the owner opened stays the open one.
+func TestLiveUpdateKeepsTheOpenItemOpen(t *testing.T) {
+	var asks []Message
+	for i, subject := range []string{"Keep the old index", "Keep the printed guide"} {
+		ask := requestMessage("ask-"+strconv.Itoa(i), "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Duration(2-i)*time.Hour))
+		ask.Subject = subject
+		asks = append(asks, ask)
+	}
+	m := requestSnapshot(asks...).Project(DefaultConfig(), requestNow, "test")
+	m.Generation, m.GeneratedAt, m.PublishedAt = 1, requestNow, requestNow
+	var first, second strings.Builder
+	if err := writeLiveHTML(&first, m, "live-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	m.Generation++
+	if err := writeLiveHTML(&second, m, "live-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	pane, err := PaneJSON(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runServedPage(t, first.String(), `
+  const next = `+strconv.Quote(second.String())+`, pane = `+string(pane)+`;
+  context.DOMParser = function () { this.parseFromString = source => parse(source); };
+  context.fetch = url => Promise.resolve(url === "pane.json" ? {ok: true, status: 200, json: async () => pane} : {ok: true, status: 200, text: async () => next});
+  const folds = () => document.getElementById("inbox").querySelectorAll(".item-open");
+  const open = () => folds().filter(fold => fold.open).map(fold => fold.querySelector(".question-title").textContent).join();
+  assert.strictEqual(open(), "Keep the old index", "the first item does not start open");
+  // The owner opens the second row; the browser closes the first.
+  const before = folds();
+  before[0].open = false; before[1].open = true;
+  fire("click", document.querySelector("#live-fail [data-retry]"));
+  for (let i = 0; i < 10; i++) await settle();
+  assert.notStrictEqual(folds()[1], before[1], "the update did not replace the items");
+  assert.strictEqual(open(), "Keep the printed guide", "the update moved the open item");
 `)
 }

@@ -738,13 +738,13 @@ func TestInboxReviewCardReadsThePublishedStore(t *testing.T) {
 	if err := WriteHTML(&out, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	cards := regexp.MustCompile(`(?s)<article class="card owner-item" data-inbox-kind="review".*?</article>`).FindAllString(out.String(), -1)
+	cards := regexp.MustCompile(`(?s)<article class="owner-item" data-inbox-kind="review".*?</article>`).FindAllString(out.String(), -1)
 	if len(cards) != 1 {
 		t.Fatalf("review cards = %q, want one", cards)
 	}
 	// The request text sits above the folded thread, which repeats it. The
 	// summary shows only its first sentence.
-	head, thread, folded := strings.Cut(cards[0], `<details class="question-thread">`)
+	head, thread, folded := strings.Cut(cards[0], `<details class="item-details question-thread"`)
 	if !strings.Contains(head, "The backoff doubles each time.") {
 		t.Errorf("the review card shows no request text above Approve: %s", cards[0])
 	}
