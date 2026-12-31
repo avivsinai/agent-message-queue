@@ -80,6 +80,23 @@ func TestBeadCardsReadsTheMinimum(t *testing.T) {
 	}
 }
 
+// Seen in 0.329.0: a description that names its owner before the plain words
+// in one paragraph lost its sentence, and the card read "Agent.". A label in
+// bold was not read at all.
+func TestBeadPlainLineCanFollowASentence(t *testing.T) {
+	for _, label := range []string{"Owner: agent. In plain words:", "Owner: agent.\n\n**In plain words:**", "**In plain words**:"} {
+		out, err := json.Marshal([]map[string]any{{"id": "demo-1", "title": "Close teams", "status": "open", "updated_at": "2026-12-31T00:00:00Z",
+			"description": label + " the owner tells the coordinator to close a team.\n\nMore prose."}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := source.Beads{}.Build(out, nil, time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC))
+		if len(res.Items) != 1 || res.Items[0].BeadCards == nil || res.Items[0].BeadCards.PlainLine != "the owner tells the coordinator to close a team." {
+			t.Errorf("%q: result = %+v, want the sentence after the label", label, res)
+		}
+	}
+}
+
 func TestBeadsRecordsLeaseExpiryForInProgressBeads(t *testing.T) {
 	now := time.Date(2026, 12, 8, 21, 30, 0, 0, time.UTC)
 	leaseExp := now.Add(-5 * time.Minute)

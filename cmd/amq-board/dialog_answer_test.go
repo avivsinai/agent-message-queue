@@ -53,7 +53,7 @@ func newDialogHTTPFixture(t *testing.T, kind string) dialogHTTPFixture {
 	if err := dialog.Open(dir, req); err != nil {
 		t.Fatal(err)
 	}
-	items, err := board.OpenDialogs(dir, now)
+	items, _, err := board.OpenDialogs(dir, now)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("OpenDialogs = %+v, %v", items, err)
 	}

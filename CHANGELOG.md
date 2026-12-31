@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.332.0](https://github.com/avivsinai/agent-message-queue/compare/v0.331.0...v0.332.0) (2026-12-31)
+
+
+### Features
+
+* **board:** make Health and Teams say who must act ([#3221](https://github.com/avivsinai/agent-message-queue/issues/3221)) ([06f8faa](https://github.com/avivsinai/agent-message-queue/commit/06f8faaeed925168be094201c5b7b9fcb2f1a6fc))
+* **board:** show what is left in each plan first and one row per rule ([#3215](https://github.com/avivsinai/agent-message-queue/issues/3215)) ([9e8c4f6](https://github.com/avivsinai/agent-message-queue/commit/9e8c4f670aa8ff34c4f71f4fab1db3ccc379cdbb))
+
+
+### Bug Fixes
+
+* **board:** say "Waits for you" only when the owner must act ([#3238](https://github.com/avivsinai/agent-message-queue/issues/3238)) ([6100c57](https://github.com/avivsinai/agent-message-queue/commit/6100c57885943436b0360a31b9cbbd084377dace))
+
 ## [0.331.0](https://github.com/avivsinai/agent-message-queue/compare/v0.330.0...v0.331.0) (2026-12-31)
 
 

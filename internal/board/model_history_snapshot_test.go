@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 )
 
@@ -34,6 +35,9 @@ func modelHistoryFixture(t *testing.T) (Snapshot, time.Time) {
 	state.Input.Results = append(state.Input.Results, NamedResult{Name: "amq-history", Result: Result{Status: StatusOK}})
 	state.HistoryBaseline = created
 	state.Messages = map[string]Message{}
+	state.ModelUses = usage.ModelUses{"alpha/alpha-1": {{
+		Harness: "native-harness", ConversationID: "native-1", Model: "model-a", From: created.Add(2 * time.Minute), To: created.Add(time.Hour), Uses: 1,
+	}}}
 	return state, created
 }
 

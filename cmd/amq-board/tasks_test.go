@@ -54,8 +54,8 @@ func TestExportTasksAtomicOutAndPrivacy(t *testing.T) {
 	}
 	s, err := store.CommitState(t.Context(), board.Acquisition{
 		ProjectID: initial.ProjectID,
-		ModelObservations: []boardusage.ModelObservation{
-			{Session: "s1", Handle: "worker", Harness: boardusage.Claude, ConversationID: "41111111-2222-4333-8444-555555555555", Model: "claude-opus-4-6", At: now.Add(-time.Minute)},
+		ModelUses: boardusage.ModelUses{
+			"s1/worker": {{Harness: boardusage.Claude, ConversationID: "41111111-2222-4333-8444-555555555555", Model: "claude-opus-4-6", From: now.Add(-time.Minute), To: now.Add(-time.Minute), Uses: 1}},
 		},
 		Input: board.Input{
 			Now: now,

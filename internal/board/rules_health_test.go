@@ -130,8 +130,8 @@ assert.ok(p.push.hidden && p.remove.hidden && !p.permissions.hidden && !p.bar.hi
 assert.strictEqual(p.view.permissionChips[2].attrs["aria-pressed"], "true", "the chosen permission chip is not pressed");
 context.permissionFilter = "all";
 
-// With no decided tool permission, Rules shows only "No tool permissions yet.",
-// not "No tool permissions match." or a row of zero filters.
+// With no decided tool permission, Rules shows the explainer and its one
+// line, not "No tool permissions match." or a row of zero filters.
 const noneBar = {hidden:true}, noneEmpty = {hidden:true};
 context.filterRules(rulesView([group([], {"[data-permission-filters]": noneBar, "[data-permission-empty]": noneEmpty})], ""));
 assert.ok(noneBar.hidden && noneEmpty.hidden, "Rules with no permissions shows the filter bar or the no-match note");
@@ -226,12 +226,15 @@ func TestHealthMarkupMatchesItsRules(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	m := Build(Input{Config: DefaultConfig(), Now: now})
 	m.Sources = []SourceView{{Name: "beads", Status: StatusOK, ObservedAt: now}}
+	m.RemovableWorktrees = []RemovableWorktree{{Path: "merged-wt", Label: "merged-wt"}}
 	var out strings.Builder
 	if err := WriteHTML(&out, m, ""); err != nil {
 		t.Fatal(err)
 	}
 	html := withoutEmbeddedAssets(out.String())
-	for _, hook := range []string{`<table class="status-table health-sources">`, `<tbody><tr><th scope="row" class="status-team">Beads</th><td>`} {
+	for _, hook := range []string{`<table class="status-table health-sources">`, `<tbody><tr><th scope="row" class="status-team"><span class="health-source-name">Beads</span></th><td>`,
+		// Review finding: a worktree with no recorded author lost its "seat unknown".
+		`<span class="worktree-name">merged-wt</span><span class="status-machine-detail">seat unknown</span>`} {
 		if !strings.Contains(html, hook) {
 			t.Errorf("page lacks the markup its rules target: %s", hook)
 		}
@@ -319,7 +322,7 @@ func TestHealthCopiesNoFixWithAPlaceholder(t *testing.T) {
 	}
 	withdraw := `<span class="status-row-meta health-copy">` + withdrawWords + `</span>`
 	live := health("notifier_live")
-	if !strings.Contains(live, "Silent seat") || !strings.Contains(live, withdraw) || strings.Contains(live, "data-command") {
+	if !strings.Contains(live, "Silent agent") || !strings.Contains(live, withdraw) || strings.Contains(live, "data-command") {
 		t.Errorf("the withdrawal is copied with its placeholder, or its sentence is missing:\n%s", live)
 	}
 	dark := health("")
@@ -383,8 +386,8 @@ func TestRulesToolPermissionErrorReadsWithoutAProject(t *testing.T) {
 }
 
 // Rules is the reference standing orders page: a header, one search box, one chip row,
-// then cards; New standing rule is a button that opens its form, and a
-// settled instruction counts only in All.
+// then one row for each rule; New standing rule is a button that opens its
+// form, and a settled instruction counts only in All.
 func TestRulesPageHasSearchChipsAndCards(t *testing.T) {
 	m, stamp := rulesFixture(t)
 	m.Orders = []StandingOrder{{Key: "base#o1", ID: "o1", Sender: "user", Created: stamp(time.Hour), Body: "Run the full test suite before you push.", Audience: "All seats in this project"}}
@@ -403,15 +406,22 @@ func TestRulesPageHasSearchChipsAndCards(t *testing.T) {
 		`<input type="search" class="search view-search" id="rules-search" placeholder="Search rules" autocomplete="off" spellcheck="false" data-view-state>`,
 		`<button type="button" class="chip" data-rules-filter="active" aria-pressed="true">Active 3</button><button type="button" class="chip" data-rules-filter="all" aria-pressed="false">All 4</button>`,
 		`<h2 class="list-heading" id="rules-standing-heading">Standing rules · 1</h2>`,
+		// Review of the Rules page: a fold with no id closed at each new
+		// snapshot. page.js keeps the state of an .item-details with an id.
+		`<details class="note rules-explain item-details" id="rules-standing-about"><summary>What a standing rule is</summary>`,
 		`<details class="rules-new"><summary class="btn">New standing rule</summary><form class="card rules-add" data-add-order hidden>`,
-		`<article class="card" data-rules-card>`,
-		`<span class="order-status active">active</span>`,
+		`<div class="list rules-list"><article class="row" data-rules-card>`,
 		`<p class="order-text order-body">Run the full test suite before you push.</p>`,
-		`<p class="note">From you · added <time datetime="2026-12-19T11:00:00Z">Dec 19, 11:00 UTC</time></p>`,
+		// The page says agents where the record says seats.
+		`<span>All agents in this project</span><span>From you · added <time datetime="2026-12-19T11:00:00Z">Dec 19, 11:00 UTC</time></span>`,
+		`<span class="order-status active">active</span>`,
 		`data-change-order="base#o1"`, `data-withdraw-order="base#o1"`,
-		`<article class="card" data-rules-card id="instruction-open-1">`,
-		`<article class="card closed" data-rules-card id="instruction-accepted-1">`,
-		`<article class="card" data-rules-card data-permission-kind="rule">`,
+		`<details class="note rules-explain item-details" id="rules-instructions-about"><summary>What a one-time instruction is</summary>`,
+		`<article class="row" data-rules-card id="instruction-open-1">`,
+		`<details class="rules-words item-details" id="instruction-open-1-words"><summary>Your exact words</summary>`,
+		`<article class="row closed" data-rules-card id="instruction-accepted-1">`,
+		`<details class="note rules-explain item-details" id="rules-permissions-about"><summary>How tool permissions work</summary>`,
+		`<article class="row" data-rules-card data-permission-kind="rule">`,
 	} {
 		i := strings.Index(rules[at:], want)
 		if i < 0 {
@@ -439,6 +449,35 @@ func TestRulesPageHasSearchChipsAndCards(t *testing.T) {
 	}
 }
 
+// A project with no rule of any kind shows one left-aligned block that names
+// the next steps, not three empty groups under a search box and zero chips.
+// A finger gets 44px on the disclosure lines of Rules and Usage.
+func TestRulesPageWithNoRulesIsOneEmptyBlock(t *testing.T) {
+	m, _ := rulesFixture(t)
+	m.ToolPermissions = &ToolPermissions{}
+	var out strings.Builder
+	if err := writeLiveHTML(&out, m, "write-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	rules := viewHTML(t, withoutEmbeddedAssets(out.String()), `<section class="view" id="rules"`)
+	if strings.Count(rules, `class="empty"`) != 1 || !strings.Contains(rules, `<div class="empty" data-owner-instructions><h2>No rules yet</h2><p>`) || !strings.Contains(rules, `<summary class="btn">New standing rule</summary>`) {
+		t.Errorf("Rules with no rule is not one empty block with its next step:\n%s", rules)
+	}
+	for _, extra := range []string{`class="chips"`, `class="search`, "data-rules-card", `id="rules-instructions-heading"`, `id="rules-permissions-heading"`} {
+		if strings.Contains(rules, extra) {
+			t.Errorf("Rules with no rule shows %q", extra)
+		}
+	}
+	touch := "(pointer: coarse), (max-width: 860px)"
+	for file, selectors := range map[string][]string{"rules.css": {".rules-explain > summary", ".rules-words > summary"}, "usage.css": {".usage-disclosure > summary"}} {
+		for _, selector := range selectors {
+			if got := cssCascadeValue(assetText(t, file), touch, selector, "min-height"); got != "44px" {
+				t.Errorf("%s on a touch or narrow screen is %q tall, want 44px", selector, got)
+			}
+		}
+	}
+}
+
 // Rules shows no codes: a history error is one plain red line, an overdue
 // promise is sentence case with a readable due time, a permission read error
 // names no code, and a permission pattern is card text, not a code font.
@@ -462,6 +501,8 @@ func TestRulesCardsShowNoCodes(t *testing.T) {
 		`<p>Promise #2 · <span class="rules-overdue">Overdue</span> · due Dec 19, 11:59 UTC · open: Ship it</p>`,
 		`<p class="read-error">Tool permissions for beta could not be read.</p>`,
 		`<p class="order-text">git push</p>`,
+		// A group with no row says so in one line.
+		`<p class="note rules-line">No standing rules.</p>`,
 		// The overdue clock, the accepted change and the re-date show no stored
 		// keys or record ids.
 		`<p class="note rules-line">No progress yet. It is overdue 24 h after it was given.</p>`,

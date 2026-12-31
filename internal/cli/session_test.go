@@ -417,6 +417,13 @@ func TestPiLiveBridgeNamesSeatConversation(t *testing.T) {
 	if !reflect.DeepEqual(out, wantDropped) {
 		t.Fatalf("over-length session_file conversations = %#v, want %#v", out, wantDropped)
 	}
+
+	// The heartbeat ended: the seat keeps its last conversation as stopped.
+	out = (conversationSources{now: now.Add(time.Hour)}).forSession(root, []string{"alice"})
+	wantStopped := []sessionConversation{{Handle: "alice", Provider: launch.PiProvider, ID: id, State: conversationStopped, Source: "pi-bridge"}}
+	if !reflect.DeepEqual(out, wantStopped) {
+		t.Fatalf("stopped seat conversations = %#v, want %#v", out, wantStopped)
+	}
 }
 
 func makeSessionBase(t *testing.T) string {

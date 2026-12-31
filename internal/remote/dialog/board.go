@@ -16,6 +16,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 )
 
@@ -124,7 +125,7 @@ func boardDisplayLabel(label string) string {
 	}, label)
 }
 
-// BoardBinding is the exact private native identity rendered with an action.
+// BoardBinding is the exact private binding identity rendered with an action.
 type BoardBinding struct {
 	RootID      string
 	Target      string
@@ -132,14 +133,14 @@ type BoardBinding struct {
 }
 
 // BoardActionDigest binds the originally rendered action to its request and
-// exact native binding. JSON framing prevents ambiguous field concatenation.
+// exact binding. JSON framing prevents ambiguous field concatenation.
 func BoardActionDigest(requestDigest string, route BoardBinding) string {
 	raw, _ := json.Marshal([5]string{"amq-board-dialog-v1", requestDigest, route.RootID, route.Target, route.Incarnation})
 	sum := sha256.Sum256(raw)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// ReadBoardBinding returns the native record and exact identity from one fresh read.
+// ReadBoardBinding returns the binding record and exact identity from one fresh read.
 func ReadBoardBinding(name string) (BoardBinding, binding.Binding, error) {
 	bound, incarnation, err := binding.ReadNamedIncarnation(name)
 	if err != nil {
@@ -154,6 +155,29 @@ func ReadBoardBinding(name string) (BoardBinding, binding.Binding, error) {
 	}
 	return BoardBinding{RootID: rootID, Target: bound.Target, Incarnation: incarnation}, bound, nil
 }
+
+// BoardServes reports whether bound proves that its session asks req. Drawing
+// and writing both call it. A native binding names the exact conversation. A
+// mailbox binding is a seat, which keeps its binding across conversations, so
+// the proof is the process: the waiting hook runs under the live Claude process
+// the binding records. An unknown process state is a refusal.
+func BoardServes(bound binding.Binding, req Request) bool {
+	if bound.Removed != "" || req.Session == "" || bound.Harness != req.Harness {
+		return false
+	}
+	if !bound.Mailbox() {
+		return bound.NativeSession == req.Session
+	}
+	if bound.Harness != "claude" || bound.Handle == "" {
+		return false
+	}
+	state, _ := bound.Liveness()
+	return state == binding.Live && launch.ProcessRunsUnder(req.PID, bound.Holder)
+}
+
+// HookGone reports that the hook that waits on req is proven dead, so no answer
+// can reach it. A request without a pid is not proof.
+func HookGone(req Request) bool { return req.PID > 0 && !boardPIDAlive(req.PID) }
 
 // WriteBoardAnswer is the only ordinary board-answer seam. The request read,
 // phase checks, digest comparison, option validation, and exclusive create all
@@ -254,12 +278,10 @@ func WriteBoardAnswer(dir, actionDigest string, answer Answer, now time.Time) er
 		return fmt.Errorf("encoded answer exceeds %d bytes: %w", maxFileBytes, ErrBoardNoSuchChoice)
 	}
 	current, bound, bindingErr := ReadBoardBinding(filepath.Base(dir))
-	if req.Session == "" || bindingErr != nil || BoardActionDigest(RequestDigest(raw), current) != actionDigest || bound.Removed != "" ||
-		bound.Carrier != "" && bound.Carrier != binding.CarrierNative ||
-		bound.Harness != req.Harness || bound.NativeSession != req.Session {
+	if bindingErr != nil || BoardActionDigest(RequestDigest(raw), current) != actionDigest || !BoardServes(bound, req) {
 		return fmt.Errorf("dialog binding differs or is unavailable: %w", ErrBoardDialogChanged)
 	}
-	if now.IsZero() || req.PID > 0 && !boardPIDAlive(req.PID) {
+	if now.IsZero() || HookGone(req) {
 		return fmt.Errorf("waiting seam is gone: %w", ErrBoardDialogGone)
 	}
 	if err := answers.WriteFileWholeExclusive(".", answer.ID+".json", encoded, 0o600); err != nil {

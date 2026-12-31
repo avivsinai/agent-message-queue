@@ -268,6 +268,17 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		}
 	})
 
+	// Review finding: a dropped long name left the board no tool to match.
+	t.Run("a long MCP tool name stays whole", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "alice", harness.Claude)
+		tool := "mcp__server__" + strings.Repeat("x", 128-len("mcp__server__"))
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: "PermissionRequest", Tool: tool, OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
+		if d := dialogOf(t, root, "alice"); d == nil || d.What != tool {
+			t.Fatalf("dialog = %+v, want the whole tool name", d)
+		}
+	})
+
 	t.Run("a hostile what reads empty in the JSON and the row", func(t *testing.T) {
 		root := seed(t)
 		seat(t, root, "alice", harness.Claude)

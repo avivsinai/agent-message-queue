@@ -12,8 +12,9 @@ import (
 
 // emitLandingEvents records typed task events for a verified merged PR. Land
 // supplies a verified GO; finish may supply none and still records delivery.
-// It is best-effort: the PR is already merged and settled, so failed derived
-// evidence must not fail completion. Review is recorded only after delivery.
+// It is best-effort: the PR is already merged, so failed derived evidence must
+// not fail completion. The assignment can still be open, because a seat other
+// than its requester can finish it. Review is recorded only after delivery.
 func (o *operation) emitLandingEvents(pr DispatchPR, reviews []approval) {
 	if pr.Number == 0 || !format.IsValidCommitOID(pr.Commit) {
 		return

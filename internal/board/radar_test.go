@@ -347,6 +347,10 @@ func TestUnreleasedMergeShowsSummaryWithoutReleasePrompt(t *testing.T) {
 	if !strings.Contains(health, "Unreleased demo/project") || !strings.Contains(health, "since v1.0.0.") {
 		t.Error("Health misses the release summary")
 	}
+	// Merges that wait for a release are a normal state, not stopped work.
+	if !strings.Contains(health, `<span class="status-machine-state quiet">not released</span>`) {
+		t.Error("Health marks the unreleased merges as stopped work")
+	}
 	if strings.Contains(html.String(), "scripts/release.sh") {
 		t.Error("page prompted for a release")
 	}
