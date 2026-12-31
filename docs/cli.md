@@ -119,6 +119,7 @@ options not repeated here.
 - [amq session create](#amq-session-create)
 - [amq session list](#amq-session-list)
 - [amq session remove](#amq-session-remove)
+- [amq session restore](#amq-session-restore)
 - [amq route explain](#amq-route-explain)
 - [amq route peers](#amq-route-peers)
 - [amq launch seat add](#amq-launch-seat-add)
@@ -162,7 +163,7 @@ Commands:
   coop         Co-op mode setup (init, exec, join, hooks)
   swarm        Claude Code Agent Teams integration (join, tasks, bridge)
   receipts     Message delivery receipts
-  session      Create, list, and remove named AMQ sessions
+  session      Create, list, remove, and restore named AMQ sessions
   who          Show sessions and agents in current project
   route        Explain canonical routing
   doctor       Verify installation and configuration
@@ -1396,11 +1397,13 @@ amq session - Named session lifecycle
 session create provisions a canonical named session and its roster mailboxes.
 session list reports canonical sessions and safe legacy roots.
 session remove archives a finished session after every seat has exited: it withdraws local requests, moves the queue to the archive, and closes its team record.
+session restore moves an archived session back and opens its team record again. It starts no seat.
 
 Subcommands:
-  create  Create a named session and its roster mailboxes
-  list    List sessions under the base root
-  remove  Archive a finished session after every seat has exited
+  create   Create a named session and its roster mailboxes
+  list     List sessions under the base root
+  remove   Archive a finished session after every seat has exited
+  restore  Bring an archived session back
 
 Examples:
   amq session create feature-x
@@ -3799,13 +3802,38 @@ Usage:
   amq session remove <name> [--dry-run] [--confirm-exited HANDLES] [--json]
 
 Withdraw local requests, archive a finished coop session, and close its team record.
-Run from an unpinned owner terminal. Every live seat must be exited in its terminal first. Managed layouts use amq launch close. No mail is deleted.
+Run from an unpinned owner terminal. Every live seat must be exited in its terminal first. Managed layouts use amq launch close. No mail is deleted; amq session restore brings the session back.
 
 Options:
   -confirm-exited string
         Comma-separated unknown seats the owner confirms exited (no 'all')
   -dry-run
         Inspect without withdrawing requests or archiving
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq session restore
+
+```text
+$ amq session restore --help
+Usage:
+  amq session restore <name> [--archive UTC-TIMESTAMP] [--dry-run] [--json]
+
+Bring an archived session back: its mail, seats and saved conversations. Open its team record again.
+Run from an unpinned owner terminal. No seat is started; the output names the next command. Requests that the removal withdrew stay withdrawn.
+
+Options:
+  -archive string
+        UTC timestamp of the archive to restore (default: the newest)
+  -dry-run
+        Inspect without opening the team record or moving the archive
   -json
         Emit JSON output
   -me string

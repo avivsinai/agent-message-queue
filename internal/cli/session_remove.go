@@ -27,7 +27,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
-const sessionRemoveSchema = "amq/session-remove/v1"
+const (
+	sessionRemoveSchema = "amq/session-remove/v1"
+	// sessionArchiveTime names one archive of a session: its time in UTC.
+	sessionArchiveTime = "20060102T150405.000000000Z"
+)
 
 var beforeSessionRemoveArchive = func() {}
 var afterSessionRemoveRename = func() {}
@@ -108,7 +112,7 @@ func runSessionRemove(args []string) error {
 	confirmExited := fs.String("confirm-exited", "", "Comma-separated unknown seats the owner confirms exited (no 'all')")
 	usage := usageWithFlags(fs, "amq session remove <name> [--dry-run] [--confirm-exited HANDLES] [--json]",
 		"Withdraw local requests, archive a finished coop session, and close its team record.",
-		"Run from an unpinned owner terminal. Every live seat must be exited in its terminal first. Managed layouts use amq launch close. No mail is deleted.")
+		"Run from an unpinned owner terminal. Every live seat must be exited in its terminal first. Managed layouts use amq launch close. No mail is deleted; amq session restore brings the session back.")
 	name, flagArgs, peelErr := peelSessionCreateName(fs, args)
 	if peelErr != nil {
 		flagArgs = args
@@ -125,30 +129,13 @@ func runSessionRemove(args []string) error {
 	}
 	err := runSessionRemoveOperation(&result, common, name, *confirmExited)
 	if err != nil {
-		var refusal *sessionRemoveRefusal
-		if errors.As(err, &refusal) {
-			result.ExitCode, result.Reason, result.Remedy = refusal.code, refusal.reason, refusal.remedy
-			result.BlockedSeat = refusal.seat
-		} else {
-			result.ExitCode = GetExitCode(err)
-			result.Reason = map[int]string{ExitUsage: "invalid_invocation", ExitNotFound: "session_not_found", ExitContextMismatch: "context_mismatch", ExitActionRequired: "action_required"}[result.ExitCode]
-			if result.Reason == "" {
-				result.Reason = "local_error"
-			}
-			result.Remedy = err.Error()
-		}
+		refusal := sessionRefusal(err)
+		result.ExitCode, result.Reason, result.Remedy = refusal.code, refusal.reason, refusal.remedy
+		result.BlockedSeat = refusal.seat
 		if result.archived {
 			result.Outcome = "archived"
 		}
-		if common.JSON {
-			if writeErr := writeJSON(os.Stdout, result); writeErr != nil {
-				return errors.Join(err, writeErr)
-			}
-		}
-		if GetExitCode(err) == result.ExitCode {
-			return err
-		}
-		return WithExitCode(result.ExitCode, err)
+		return reportSessionRefusal(common.JSON, result, refusal.code, err)
 	}
 	result.ExitCode = ExitSuccess
 	if common.JSON {
@@ -179,9 +166,43 @@ func runSessionRemove(args []string) error {
 		verb, name, exited, neverStarted, confirmed, len(need), strings.Join(need, ","), withdrew, requestCount, len(result.Withdrawals), result.UserUnread, result.DeadLetters, result.ArmedFollowUps, result.ArchivePath, result.TeamRecord)
 }
 
+// sessionRefusal gives each error of a removal or a restore its reason.
+func sessionRefusal(err error) *sessionRemoveRefusal {
+	var refusal *sessionRemoveRefusal
+	if errors.As(err, &refusal) {
+		return refusal
+	}
+	code := GetExitCode(err)
+	reason := map[int]string{ExitUsage: "invalid_invocation", ExitNotFound: "session_not_found", ExitContextMismatch: "context_mismatch", ExitActionRequired: "action_required"}[code]
+	if reason == "" {
+		reason = "local_error"
+	}
+	return &sessionRemoveRefusal{code: code, reason: reason, remedy: err.Error()}
+}
+
+func reportSessionRefusal(asJSON bool, result any, code int, err error) error {
+	if asJSON {
+		if writeErr := writeJSON(os.Stdout, result); writeErr != nil {
+			return errors.Join(err, writeErr)
+		}
+	}
+	if GetExitCode(err) == code {
+		return err
+	}
+	return WithExitCode(code, err)
+}
+
 func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags, name, confirmExited string) error {
+	return withSessionArchiveBase("remove", common, name, result.DryRun, func(baseRoot *fsq.DeliveryRoot, base string) error {
+		return runSessionRemoveAtBase(result, baseRoot, base, name, confirmExited)
+	})
+}
+
+// withSessionArchiveBase runs a removal or a restore at the base root. Only an
+// unpinned owner terminal passes, and both commands take one lock per session.
+func withSessionArchiveBase(verb string, common *commonFlags, name string, dryRun bool, operation func(*fsq.DeliveryRoot, string) error) error {
 	if runtime.GOOS == "windows" {
-		return sessionRemoveRefuse(ExitUsage, "unsupported_platform", "amq session remove is not supported on native Windows. Run it in WSL.")
+		return sessionRemoveRefuse(ExitUsage, "unsupported_platform", "amq session %s is not supported on native Windows. Run it in WSL.", verb)
 	}
 	if err := validateSessionName(name); err != nil {
 		return UsageError("invalid session: %v", err)
@@ -191,7 +212,7 @@ func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags,
 		return err
 	}
 	if common.Me != "" && common.Me != reservedHumanHandle {
-		return ContextMismatchError("amq session remove: only an unpinned owner terminal may remove a session")
+		return ContextMismatchError("amq session %s: only an unpinned owner terminal may %s a session", verb, verb)
 	}
 	if err := guardOwnerProofWrite(base, reservedHumanHandle); err != nil {
 		return err
@@ -205,17 +226,15 @@ func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags,
 		return err
 	}
 	defer func() { _ = baseRoot.Close() }()
-	if result.DryRun {
-		return runSessionRemoveAtBase(result, baseRoot, base, name, confirmExited)
+	if dryRun {
+		return operation(baseRoot, base)
 	}
 	lockFile, err := baseRoot.OpenLockFile(filepath.Join("meta", "session-remove"), name+".lock", 0o600)
 	if err != nil {
-		return sessionRemoveRefuse(ExitActionRequired, "remove_lock_unavailable", "Serialize removal of session %q: %v", name, err)
+		return sessionRemoveRefuse(ExitActionRequired, "remove_lock_unavailable", "Lock session %q to %s it: %v", name, verb, err)
 	}
 	defer func() { _ = lockFile.Close() }()
-	return fsq.WithExclusiveFileLock(lockFile, func() error {
-		return runSessionRemoveAtBase(result, baseRoot, base, name, confirmExited)
-	})
+	return fsq.WithExclusiveFileLock(lockFile, func() error { return operation(baseRoot, base) })
 }
 
 func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryRoot, base, name, confirmExited string) (err error) {
@@ -254,7 +273,7 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 		return err
 	}
 	defer admission.Release()
-	result.ArchivePath = filepath.Join(base, "meta", "session-archive", name, time.Now().UTC().Format("20060102T150405.000000000Z"))
+	result.ArchivePath = filepath.Join(base, "meta", "session-archive", name, time.Now().UTC().Format(sessionArchiveTime))
 	archiveParent, err := prepareSessionRemoveArchiveParent(baseRoot, child, name, result.DryRun)
 	if err != nil {
 		return err
@@ -725,6 +744,10 @@ func sessionRemoveUndecidedHistory(roots []thread.ScanRoot, scan thread.ScanResu
 	return nil
 }
 
+func sessionRemoveWithdrawalReason(name string) string {
+	return fmt.Sprintf("removal of session %s started", name)
+}
+
 func sessionRemoveUnread(root, handle, name string) ([]sessionRemoveMail, error) {
 	dir := fsq.AgentInboxNew(root, handle)
 	entries, err := os.ReadDir(dir)
@@ -747,7 +770,7 @@ func sessionRemoveUnread(root, handle, name string) ([]sessionRemoveMail, error)
 		for _, to := range header.To {
 			recipient = recipient || to == handle
 		}
-		if ownWithdrawal && recipient && withdrawal.Reason == fmt.Sprintf("removal of session %s started", name) &&
+		if ownWithdrawal && recipient && withdrawal.Reason == sessionRemoveWithdrawalReason(name) &&
 			header.Notify == format.NotifyPassive && header.Priority == format.PriorityLow && strings.TrimSuffix(entry.Name(), ".md") == header.ID {
 			continue
 		}
@@ -758,7 +781,7 @@ func sessionRemoveUnread(root, handle, name string) ([]sessionRemoveMail, error)
 
 func withdrawSessionRemoveRequests(result *sessionRemoveResult, root, base, name string, plan sessionRemoveRequestPlan, roots []thread.ScanRoot) error {
 	for _, owner := range plan.owners {
-		args := []string{"--root", root, "--me", reservedHumanHandle, "--owed-by", owner, "--all-requesters", "--older-than", "0", "--reason", fmt.Sprintf("removal of session %s started", name)}
+		args := []string{"--root", root, "--me", reservedHumanHandle, "--owed-by", owner, "--all-requesters", "--older-than", "0", "--reason", sessionRemoveWithdrawalReason(name)}
 		if result.DryRun {
 			args = append(args, "--dry-run")
 		} else {
@@ -877,34 +900,20 @@ func recoverSessionRemove(result *sessionRemoveResult, baseRoot *fsq.DeliveryRoo
 	if declarationErr != nil && !errors.Is(declarationErr, fs.ErrNotExist) {
 		return sessionRemoveRefuse(ExitActionRequired, "recovery_unverified", "Read the declaration for archived session %q: %v", name, declarationErr)
 	}
-	named, err := openSessionRemoveArchiveAncestor(baseRoot, name)
+	named, candidates, err := openSessionArchives(baseRoot, base, name)
 	if err != nil {
-		return NotFoundError("session %q not found under %s", name, base)
+		return err
 	}
 	defer func() { _ = named.Close() }()
-	if named.Base() != filepath.Join(base, "meta", "session-archive", name) {
-		return NotFoundError("session %q not found under %s", name, base)
-	}
-	entries, err := os.ReadDir(named.Base())
-	if err != nil {
-		return sessionRemoveRefuse(ExitActionRequired, "recovery_unverified", "Read archives for session %q: %v", name, err)
-	}
-	candidates := []string{}
-	for _, entry := range entries {
-		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			return sessionRemoveRefuse(ExitActionRequired, "recovery_unverified", "Archive %s under session %q is not a plain directory.", entry.Name(), name)
-		}
-		candidates = append(candidates, entry.Name())
-	}
 	if declarationErr == nil {
 		created, _ := time.Parse(time.RFC3339Nano, declaration.CreatedUTC)
-		candidates = candidates[sort.SearchStrings(candidates, created.Format("20060102T150405.000000000Z")):]
+		candidates = candidates[sort.SearchStrings(candidates, created.Format(sessionArchiveTime)):]
 	}
 	if len(candidates) == 0 || (declarationErr != nil && len(candidates) != 1) {
 		return NotFoundError("session %q is not active; archives: %s", name, strings.Join(candidates, ", "))
 	}
 	selected := candidates[len(candidates)-1]
-	if _, err := time.Parse("20060102T150405.000000000Z", selected); err != nil {
+	if _, err := time.Parse(sessionArchiveTime, selected); err != nil {
 		return sessionRemoveRefuse(ExitActionRequired, "recovery_unverified", "Archive name %s for session %q is invalid.", selected, name)
 	}
 	result.ArchivePath = filepath.Join(named.Base(), selected)
@@ -924,6 +933,33 @@ func recoverSessionRemove(result *sessionRemoveResult, baseRoot *fsq.DeliveryRoo
 		result.TeamRecord = "closed"
 	}
 	return nil
+}
+
+// openSessionArchives opens the archive folder of a session and names its
+// archives, oldest first.
+func openSessionArchives(baseRoot *fsq.DeliveryRoot, base, name string) (*fsq.DeliveryRoot, []string, error) {
+	named, err := openSessionRemoveArchiveAncestor(baseRoot, name)
+	if err != nil {
+		return nil, nil, NotFoundError("session %q not found under %s", name, base)
+	}
+	if named.Base() != filepath.Join(base, "meta", "session-archive", name) {
+		_ = named.Close()
+		return nil, nil, NotFoundError("session %q not found under %s", name, base)
+	}
+	entries, err := os.ReadDir(named.Base())
+	if err != nil {
+		_ = named.Close()
+		return nil, nil, sessionRemoveRefuse(ExitActionRequired, "recovery_unverified", "Read archives for session %q: %v", name, err)
+	}
+	archives := []string{}
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			_ = named.Close()
+			return nil, nil, sessionRemoveRefuse(ExitActionRequired, "recovery_unverified", "Archive %s under session %q is not a plain directory.", entry.Name(), name)
+		}
+		archives = append(archives, entry.Name())
+	}
+	return named, archives, nil
 }
 
 func openSessionRemoveArchiveAncestor(baseRoot *fsq.DeliveryRoot, name string) (*fsq.DeliveryRoot, error) {
@@ -954,14 +990,19 @@ func prepareSessionRemoveArchiveParent(baseRoot, child *fsq.DeliveryRoot, name s
 	if err != nil {
 		return nil, sessionRemoveRefuse(ExitActionRequired, "archive_parent_unavailable", "Inspect archive parent for session %q before withdrawal: %v", name, err)
 	}
-	childID, _ := treeIdentityTokens(child.Base(), baseRoot.Base())
-	parentID, _ := treeIdentityTokens(parent.Base(), baseRoot.Base())
-	childParts, parentParts := strings.Split(childID, ":"), strings.Split(parentID, ":")
-	if len(childParts) != 4 || len(parentParts) != 4 || childParts[2] != parentParts[2] {
+	if !sameSessionFilesystem(child.Base(), parent.Base()) {
 		_ = parent.Close()
 		return nil, sessionRemoveRefuse(ExitActionRequired, "archive_parent_cross_device", "Archive parent for session %q is on another filesystem; no requests were withdrawn.", name)
 	}
 	return parent, nil
+}
+
+// sameSessionFilesystem reports whether a rename can move one folder beside the
+// other. An unknown filesystem is not the same.
+func sameSessionFilesystem(a, b string) bool {
+	aID, bID := treeIdentityTokens(a, b)
+	left, right := strings.Split(aID, ":"), strings.Split(bID, ":")
+	return len(left) == 4 && len(right) == 4 && left[2] == right[2]
 }
 
 func openSessionRemoveArchiveParent(base *fsq.DeliveryRoot, name string) (*fsq.DeliveryRoot, error) {
