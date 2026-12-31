@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -326,7 +327,8 @@ func publishExecIdentityChild(t *testing.T, harness string, identity harnessiden
 			t.Fatal(err)
 		}
 	}
-	for range 200 {
+	// Review finding: a real coop exec child exceeded the one-second ready budget under load.
+	for range 1000 {
 		if _, err := os.Stat(ready); err == nil {
 			return
 		}
@@ -1114,6 +1116,178 @@ func writeRecoveryWrapperTicket(t *testing.T, rootPath, executable string) {
 	}
 }
 
+func writeContainerSeatTicket(t *testing.T, rootPath string, holder launch.HolderIdentity) {
+	t.Helper()
+	id, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	held, err := launch.AcquireExecutionLock(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(rootPath, "meta", "launch", "executions", "claude.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockIdentity, err := fsq.StableFileIdentityInfo(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := launch.LoadExecutionTicket(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holder.BootID == "" {
+		holder.BootID = binding.BootID
+	}
+	ticket.ProviderProcess = nil
+	ticket.ExecutionProcess = &holder
+	ticket.ExecutionLock = lockIdentity
+	if ticket.TmuxPane != nil {
+		ticket.TmuxPane.Exec = holder
+	}
+	lease, err := launch.AcquireLease(root, binding.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Review finding: a same-boot container move is not a reboot, and a ticket process is not a hand restart.
+func TestLaunchResumeContainerSameBootChecks(t *testing.T) {
+	for _, ticketOwned := range []bool{false, true} {
+		name := "managed Pi identity"
+		if ticketOwned {
+			name = "ticket-owned registry record"
+		}
+		t.Run(name, func(t *testing.T) {
+			project, _ := launchCLIFixture(t, "crash")
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			binary := filepath.Join(bin, "pi")
+			if ticketOwned {
+				binary = filepath.Join(bin, "claude")
+			}
+			if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+				return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+			}
+			backend := &rebootFixtureBackend{}
+			launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+			prepareRebootSession(t, project, "crash", "current")
+			endRebootSessionProcess(t, project, "crash")
+			rootPath := filepath.Join(project, defaultCoopRoot, "crash")
+			rootID, err := fsq.StableTreeIdentity(rootPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			harnessName := "pi"
+			if ticketOwned {
+				harnessName = launch.ClaudeProvider
+			}
+			identity := harnessidentity.Identity{Root: rootPath, BaseRoot: rootPath, Session: "crash", Me: "claude", RootID: rootID, BaseRootID: rootID}
+			publishExecIdentityChild(t, harnessName, identity, false, binary, "", "coop")
+			holder := launch.HolderIdentity{PID: 2147483647, ProcessStart: "ended", PIDNamespace: "4026531999"}
+			if ticketOwned {
+				entries, err := harnessidentity.ExecList()
+				if err != nil || len(entries) != 1 {
+					t.Fatalf("ticket-owned fixture records = %d, %v", len(entries), err)
+				}
+				record := entries[0].Record
+				record.Holder.PIDNamespace = "4026531999"
+				if err := harnessidentity.ExecPublish(record); err != nil {
+					t.Fatal(err)
+				}
+				holder = record.Holder
+			} else if entries, err := harnessidentity.ExecList(); err != nil || len(entries) != 0 {
+				t.Fatalf("managed Pi wrote %d registry records, %v", len(entries), err)
+			}
+			writeContainerSeatTicket(t, rootPath, holder)
+			id, err := fsq.SnapshotDeliveryRoot(rootPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := fsq.OpenDeliveryRoot(rootPath, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			cfg, _, err := loadProjectLaunchConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := sessionLaunchRequest(project, "crash", root, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding, err := launch.LoadBinding(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.ResumeOnly = true
+			req.Launcher = launch.LauncherAuto
+			req.RebootGeneration = binding.EffectiveGeneration()
+			created := backend.created
+			admission, err := admitZapGate(root.Base())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer admission.Release()
+			req.Admission = admission
+			for _, preview := range []bool{true, false} {
+				mode := "apply"
+				if preview {
+					mode = "preview"
+				}
+				t.Run(mode, func(t *testing.T) {
+					var result launch.ReconcileResult
+					if preview {
+						result, err = launch.PreviewReboot(req)
+					} else {
+						result, err = launch.Reconcile(req)
+					}
+					want := launch.OutcomeCreated
+					if preview {
+						want = launch.OutcomeWouldCreate
+					}
+					if err != nil || result.Outcome != want {
+						t.Fatalf("%s %s = %+v, %v", name, mode, result, err)
+					}
+				})
+			}
+			if backend.created != created+1 {
+				t.Fatalf("%s created %d layouts", name, backend.created-created)
+			}
+		})
+	}
+}
+
 // Review finding: another container's old registry record must not block reboot recovery.
 func TestLaunchResumePreviousBootSkipsOtherNamespaceRegistryRecord(t *testing.T) {
 	project, _ := launchCLIFixture(t, "crash")
@@ -1202,6 +1376,327 @@ func TestLaunchResumePreviousBootSkipsOtherNamespaceRegistryRecord(t *testing.T)
 	}
 	if backend.created != created+1 {
 		t.Fatalf("container record created %d layouts", backend.created-created)
+	}
+}
+
+// Review finding: only a wrapped or uncovered identity observed after reboot blocks recovery.
+func TestLaunchResumePreviousBootChecksIdentityObservedAfterBoot(t *testing.T) {
+	for _, afterBoot := range []bool{true, false} {
+		name := "before boot"
+		if afterBoot {
+			name = "after boot"
+		}
+		t.Run(name, func(t *testing.T) {
+			project, _ := launchCLIFixture(t, "crash")
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			binary := filepath.Join(bin, "pi")
+			if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+				return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+			}
+			backend := &rebootFixtureBackend{}
+			launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+			prepareRebootSession(t, project, "crash", "f1421125-ef57-4914-b4e9-4bf2d1d08950")
+			endRebootSessionProcess(t, project, "crash")
+			rootPath := filepath.Join(project, defaultCoopRoot, "crash")
+			rootID, err := fsq.StableTreeIdentity(rootPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			identity := harnessidentity.Identity{Root: rootPath, BaseRoot: rootPath, Session: "crash", Me: "claude", RootID: rootID, BaseRootID: rootID}
+			publishExecIdentityChild(t, "pi", identity, false, binary, "", "coop")
+			if entries, err := harnessidentity.ExecList(); err != nil || len(entries) != 0 {
+				t.Fatalf("Pi identity wrote %d registry records, %v", len(entries), err)
+			}
+			id, err := fsq.SnapshotDeliveryRoot(rootPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := fsq.OpenDeliveryRoot(rootPath, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			if !afterBoot {
+				record, err := agentidentity.ReadPinned(root, "claude")
+				if err != nil {
+					t.Fatal(err)
+				}
+				bootAt, err := launch.CurrentBootTime()
+				if err != nil {
+					t.Fatal(err)
+				}
+				record.ObservedAt = bootAt.Add(-time.Hour).UTC().Format(time.RFC3339Nano)
+				if err := agentidentity.Publish(root, record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, _, err := loadProjectLaunchConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := sessionLaunchRequest(project, "crash", root, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding, err := launch.LoadBinding(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.ResumeOnly = true
+			req.Launcher = launch.LauncherAuto
+			req.RebootGeneration = binding.EffectiveGeneration()
+			created := backend.created
+			admission, err := admitZapGate(root.Base())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer admission.Release()
+			req.Admission = admission
+			for _, preview := range []bool{true, false} {
+				mode := "apply"
+				if preview {
+					mode = "preview"
+				}
+				t.Run(mode, func(t *testing.T) {
+					var result launch.ReconcileResult
+					if preview {
+						result, err = launch.PreviewReboot(req)
+					} else {
+						result, err = launch.Reconcile(req)
+					}
+					if afterBoot {
+						if err != nil || result.Reason != "seat_live_or_unverified" || !strings.Contains(result.Remedy, "last started as pi") {
+							t.Fatalf("post-boot Pi %s = %+v, %v", mode, result, err)
+						}
+						if backend.created != created {
+							t.Fatalf("post-boot Pi %s created %d layouts", mode, backend.created-created)
+						}
+						return
+					}
+					want := launch.OutcomeCreated
+					if preview {
+						want = launch.OutcomeWouldCreate
+					}
+					if err != nil || result.Outcome != want {
+						t.Fatalf("pre-boot Pi %s = %+v, %v", mode, result, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Review finding: a current-boot hand restart must not use the container skip.
+func TestLaunchResumePreviousBootRefusesCurrentOtherNamespaceHandRestart(t *testing.T) {
+	project, _ := launchCLIFixture(t, "crash")
+	bin := t.TempDir()
+	binary := filepath.Join(bin, "claude")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+	}
+	backend := &rebootFixtureBackend{}
+	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+	prepareRebootSession(t, project, "crash", "f1421125-ef57-4914-b4e9-4bf2d1d08950")
+	endRebootSessionProcess(t, project, "crash")
+	rootPath := filepath.Join(project, defaultCoopRoot, "crash")
+	rootID, err := fsq.StableTreeIdentity(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := harnessidentity.Identity{Root: rootPath, BaseRoot: rootPath, Session: "crash", Me: "claude", RootID: rootID, BaseRootID: rootID}
+	publishExecIdentityChild(t, launch.ClaudeProvider, identity, true, binary, "", "coop")
+	entries, err := harnessidentity.ExecList()
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("current container fixture records = %d, %v", len(entries), err)
+	}
+	record := entries[0].Record
+	record.Holder.PIDNamespace = "4026531999"
+	if err := harnessidentity.ExecPublish(record); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = harnessidentity.ExecList()
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("current container replacement records = %d, %v", len(entries), err)
+	}
+	id, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	cfg, _, err := loadProjectLaunchConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := sessionLaunchRequest(project, "crash", root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ResumeOnly = true
+	req.Launcher = launch.LauncherAuto
+	req.RebootGeneration = binding.EffectiveGeneration()
+	created := backend.created
+	admission, err := admitZapGate(root.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admission.Release()
+	req.Admission = admission
+	for _, preview := range []bool{true, false} {
+		name := "apply"
+		if preview {
+			name = "preview"
+		}
+		t.Run(name, func(t *testing.T) {
+			var result launch.ReconcileResult
+			if preview {
+				result, err = launch.PreviewReboot(req)
+			} else {
+				result, err = launch.Reconcile(req)
+			}
+			if err != nil || result.Reason != "seat_live_or_unverified" || !strings.Contains(result.Remedy, "another container or PID namespace") {
+				t.Fatalf("current container hand restart %s = %+v, %v", name, result, err)
+			}
+			if backend.created != created {
+				t.Fatalf("current container hand restart %s created %d layouts", name, backend.created-created)
+			}
+		})
+	}
+}
+
+// Review finding: an unbound fresh seat with no ticket never ran, unless a hand start says otherwise.
+func TestLaunchResumeSameBootAllowsNeverStartedDeclaredSeat(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		name := "never started"
+		if live {
+			name = "live by hand"
+		}
+		t.Run(name, func(t *testing.T) {
+			project, _ := launchCLIFixture(t, "crash")
+			bin := t.TempDir()
+			binary := filepath.Join(bin, "claude")
+			if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+				return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+			}
+			backend := &rebootFixtureBackend{}
+			launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+			prepareRebootSession(t, project, "crash", "current")
+			endRebootSessionProcess(t, project, "crash")
+			cfg, _, err := loadProjectLaunchConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Agents = append(cfg.Agents, launch.ProjectAgentConfig{Handle: "helper", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: launch.ResumeFresh})
+			data, err := launch.MarshalProjectConfig(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(project, setupConfigPath), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rootPath := filepath.Join(project, defaultCoopRoot, "crash")
+			if err := fsq.EnsureAgentDirs(rootPath, "helper"); err != nil {
+				t.Fatal(err)
+			}
+			rootID, err := fsq.StableTreeIdentity(rootPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if live {
+				identity := harnessidentity.Identity{Root: rootPath, BaseRoot: rootPath, Session: "crash", Me: "helper", RootID: rootID, BaseRootID: rootID}
+				publishExecIdentityChild(t, launch.ClaudeProvider, identity, true, binary, "", "coop")
+			}
+			id, err := fsq.SnapshotDeliveryRoot(rootPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := fsq.OpenDeliveryRoot(rootPath, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			if _, err := launch.LoadExecutionTicket(root, "helper"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("helper ticket = %v", err)
+			}
+			binding, err := launch.LoadBinding(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := sessionLaunchRequest(project, "crash", root, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.ResumeOnly = true
+			req.AllowSameBootResume = true
+			req.Launcher = launch.LauncherAuto
+			req.RebootGeneration = binding.EffectiveGeneration()
+			untrusted, err := launch.PreviewReboot(req)
+			if err != nil || untrusted.Reason != "untrusted_config_digest" {
+				t.Fatalf("fresh helper trust = %+v, %v", untrusted, err)
+			}
+			if err := req.TrustStore.Replace(launch.TrustRecord{SemanticDigest: untrusted.SemanticDigest}); err != nil {
+				t.Fatal(err)
+			}
+			created := backend.created
+			admission, err := admitZapGate(root.Base())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer admission.Release()
+			req.Admission = admission
+			for _, preview := range []bool{true, false} {
+				mode := "apply"
+				if preview {
+					mode = "preview"
+				}
+				t.Run(mode, func(t *testing.T) {
+					var result launch.ReconcileResult
+					if preview {
+						result, err = launch.PreviewReboot(req)
+					} else {
+						result, err = launch.Reconcile(req)
+					}
+					if live {
+						if err != nil || result.Reason != "seat_live_or_unverified" || !strings.Contains(result.Remedy, "exit the harness for helper") {
+							t.Fatalf("live fresh helper %s = %+v, %v", mode, result, err)
+						}
+						if backend.created != created {
+							t.Fatalf("live fresh helper %s created %d layouts", mode, backend.created-created)
+						}
+						return
+					}
+					want := launch.OutcomeCreated
+					if preview {
+						want = launch.OutcomeWouldCreate
+					}
+					if err != nil || result.Outcome != want {
+						t.Fatalf("never-started helper %s = %+v, %v", mode, result, err)
+					}
+				})
+			}
+		})
 	}
 }
 

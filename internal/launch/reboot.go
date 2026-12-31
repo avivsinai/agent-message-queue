@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -176,9 +177,11 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 		}
 	}
 	handles := map[string]bool{}
+	boundHandles := map[string]bool{}
 	seatHandles := bindingAgentHandles(b)
 	for _, handle := range seatHandles {
 		handles[handle] = true
+		boundHandles[handle] = true
 	}
 	for _, handle := range options.PlannedHandles {
 		if !handles[handle] {
@@ -229,7 +232,11 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 			if refused != nil {
 				break
 			}
-			if seat := inspectSeatEnd(root, handle); seat.state != LeaseStale {
+			seat := inspectSeatEnd(root, handle)
+			if seat.state == LeaseMissing && !boundHandles[handle] {
+				continue
+			}
+			if seat.state != LeaseStale {
 				refused = &seat
 			}
 		}
@@ -259,7 +266,7 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 		state.Remedy = SeatExitRefusal(record.Me, record.Holder, why).Error()
 		return state
 	}
-	if sameBoot && options.AllowSameBoot {
+	if boot == BootIDMismatch || sameBoot && options.AllowSameBoot {
 		for _, handle := range seatHandles {
 			identity, identityErr := agentidentity.ReadPinned(root, handle)
 			if errors.Is(identityErr, os.ErrNotExist) {
@@ -272,6 +279,23 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 			}
 			if identity.Wrapper == "" && ExecRegistryCoversProvider(identity.Harness) {
 				continue
+			}
+			if boot == BootIDMismatch {
+				observed, observedErr := time.Parse(time.RFC3339Nano, identity.ObservedAt)
+				bootAt, bootErr := CurrentBootTime()
+				if observedErr != nil {
+					identityErr = observedErr
+				} else if bootErr != nil {
+					identityErr = bootErr
+				}
+				if identityErr != nil {
+					state := refuse("runtime_unverified")
+					state.Remedy = "AMQ cannot compare the last coop exec identity for seat " + handle + " with the boot time: " + identityErr.Error() + ". Exit every seat of this team, then run: amq launch --session " + shellQuote(filepath.Base(root.Base())) + " --launcher " + shellQuote(b.Backend) + " --resume-only from its project."
+					return state
+				}
+				if !observed.After(bootAt) {
+					continue
+				}
 			}
 			detail := identity.Harness
 			if detail == "other" && identity.Wrapper == "" {

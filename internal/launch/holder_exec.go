@@ -85,9 +85,9 @@ func InspectRegisteredExecs(root *fsq.DeliveryRoot, handles map[string]bool) (ha
 	return inspectRegisteredExecs(root, handles, false)
 }
 
-// InspectRegisteredExecsForReboot ignores other-namespace records after a
-// reboot, where the execution lock supplies the exit proof. Close and
-// current-boot recovery still refuse those records as unverified.
+// InspectRegisteredExecsForReboot ignores an other-namespace record after a
+// reboot only when its process is from another boot or is the ticket's own
+// seat process. Close and current-boot recovery still refuse those records.
 func InspectRegisteredExecsForReboot(root *fsq.DeliveryRoot, handles map[string]bool, sameBoot bool) (harnessidentity.ExecRecord, ManagedExecObservation, error) {
 	return inspectRegisteredExecs(root, handles, !sameBoot)
 }
@@ -103,7 +103,11 @@ func inspectRegisteredExecs(root *fsq.DeliveryRoot, handles map[string]bool, ski
 	}
 	for _, entry := range entries {
 		record := entry.Record
-		if !handles[record.Me] || skipOtherNamespace && HolderFromOtherNamespace(record.Holder) {
+		if !handles[record.Me] {
+			continue
+		}
+		if skipOtherNamespace && HolderFromOtherNamespace(record.Holder) &&
+			(holderFromOtherBoot(record.Holder) || registeredExecIsTicketProcess(root, record)) {
 			continue
 		}
 		observation := InspectRegisteredExec(record, rootID)
@@ -112,6 +116,19 @@ func inspectRegisteredExecs(root *fsq.DeliveryRoot, handles map[string]bool, ski
 		}
 	}
 	return harnessidentity.ExecRecord{}, ManagedExecObservation{State: ManagedExecNotRunning}, nil
+}
+
+func registeredExecIsTicketProcess(root *fsq.DeliveryRoot, record harnessidentity.ExecRecord) bool {
+	ticket, err := LoadExecutionTicket(root, record.Me)
+	if err != nil {
+		return false
+	}
+	for _, holder := range ticket.seatProcesses() {
+		if sameProcessHolder(holder, record.Holder) {
+			return true
+		}
+	}
+	return false
 }
 
 // InspectRegisteredExec applies the shared queue-identity match and holder
