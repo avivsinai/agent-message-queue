@@ -50,6 +50,7 @@ func TestValidateTaskEvent(t *testing.T) {
 		{name: "a later event version can add fields", context: strings.Replace(validDelivered, `,"size"`, `,"extra":true,"size"`, 1)},
 		{name: "delivered needs a full commit", context: strings.Replace(validDelivered, taskEventSHA, "0123456", 1), want: "context.sha"},
 		{name: "delivered size", context: strings.Replace(validDelivered, `"S"`, `"XS"`, 1), want: "context.size"},
+		{name: "delivered seat is a handle", context: strings.Replace(validDelivered, `"size"`, `"seat":"Bad Seat","size"`, 1), want: "context.seat"},
 		{name: "task id syntax", context: strings.Replace(validDelivered, `"demo-1"`, `"not a task"`, 1), want: "context.task"},
 		{name: "reviewed verdict", context: strings.Replace(validReviewed, `"fix"`, `"retry"`, 1), want: "context.verdict"},
 		{name: "reviewed round is positive", context: strings.Replace(validReviewed, `"round":1`, `"round":0`, 1), want: "context.round"},

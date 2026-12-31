@@ -189,25 +189,26 @@ func TestLoadConfigTeamRootsAreUserOwned(t *testing.T) {
 
 // Review finding: every amq-board call repeated the retired-page migration warning.
 func TestLoadConfigMapsRetiredPages(t *testing.T) {
-	// Retired IDs map in silence. So do the removed Work and New team pages
-	// (flow, newteam, and projects, roadmap and history that map to flow):
-	// the reader skips them. Only another view with no HTML page gets one
-	// drop warning that names it as written.
+	// Retired IDs map in silence: projects, roadmap and history name the
+	// Work page. The reader skips the removed New team page. A landing
+	// view that names Work beside a pages list without it is skipped with
+	// one notice and no warning, so the file is not refused. Only another
+	// view with no HTML page gets one drop warning that names it as written.
 	for _, test := range []struct {
 		name, body, pages, landing, dropped string
-		mail                                bool
+		mail, notice                        bool
 	}{
-		{name: "main example", body: `{"pages":["home","decisions","inbox","coders","floor","projects","roadmap","history","models","sources"],"landing_view":"home","retro_mail":true}`, pages: "inbox,team,cost,status", landing: "inbox", mail: true},
+		{name: "main example", body: `{"pages":["home","decisions","inbox","coders","floor","projects","roadmap","history","models","sources"],"landing_view":"home","retro_mail":true}`, pages: "inbox,team,flow,cost,status", landing: "inbox", mail: true},
 		{name: "owner instructions", body: `{"pages":["inbox","instructions","orders"],"landing_view":"instructions"}`, pages: "inbox,orders", landing: "orders"},
 		// Review finding: a board.json the last release accepted, with the
 		// Work and New team pages, gave a warning, and every owner answer
 		// was refused.
-		{name: "removed Work and New team pages", body: `{"pages":["newteam","inbox","flow","roadmap","orders"],"landing_view":"flow"}`, pages: "inbox,orders"},
-		{name: "only removed pages", body: `{"pages":["projects","newteam"],"landing_view":"newteam"}`},
-		{name: "landing view projects", body: `{"pages":["inbox","orders"],"landing_view":"projects"}`, pages: "inbox,orders"},
-		{name: "landing view roadmap", body: `{"pages":["inbox","orders"],"landing_view":"roadmap"}`, pages: "inbox,orders"},
-		{name: "landing view history", body: `{"pages":["inbox","orders"],"landing_view":"history"}`, pages: "inbox,orders"},
-		{name: "removed page beside another view with no HTML page", body: `{"pages":["flow","next","inbox"]}`, pages: "inbox", dropped: "next"},
+		{name: "Work page and removed New team page", body: `{"pages":["newteam","inbox","flow","roadmap","orders"],"landing_view":"flow"}`, pages: "inbox,flow,orders", landing: "flow"},
+		{name: "only removed pages", body: `{"pages":["newteam"],"landing_view":"newteam"}`},
+		{name: "landing view projects", body: `{"pages":["inbox","orders"],"landing_view":"projects"}`, pages: "inbox,orders", notice: true},
+		{name: "landing view roadmap", body: `{"pages":["inbox","orders"],"landing_view":"roadmap"}`, pages: "inbox,orders", notice: true},
+		{name: "landing view history", body: `{"pages":["inbox","orders"],"landing_view":"history"}`, pages: "inbox,orders", notice: true},
+		{name: "removed page beside another view with no HTML page", body: `{"pages":["newteam","next","inbox"]}`, pages: "inbox", dropped: "next"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "board.json")
@@ -224,6 +225,39 @@ func TestLoadConfigMapsRetiredPages(t *testing.T) {
 			}
 			if strings.Join(cfg.Board.Pages, ",") != test.pages || cfg.Board.LandingView != test.landing || cfg.Board.RetroMail != test.mail {
 				t.Fatalf("migrated config = %+v", cfg.Board)
+			}
+			if got := len(cfg.Deprecations) == 1 && strings.Contains(cfg.Deprecations[0], "landing_view names the Work page"); got != test.notice || !test.notice && len(cfg.Deprecations) != 0 {
+				t.Fatalf("notices = %q, want a Work landing notice: %v", cfg.Deprecations, test.notice)
+			}
+		})
+	}
+}
+
+// Review finding on #3193: a landing view that names Work in one file and a
+// pages list without Work in the other gave a warning, which refuses every
+// owner action, and dropped the pages list.
+func TestLoadConfigIgnoresWorkLandingAcrossFiles(t *testing.T) {
+	const pages, landing = `{"pages":["inbox","team"]}`, `{"landing_view":"projects"}`
+	for _, test := range []struct{ name, user, project string }{
+		{"landing in the user file", landing, pages},
+		{"landing in the project file", pages, landing},
+		{"landing in both files", landing, `{"pages":["inbox","team"],"landing_view":"flow"}`},
+		{"user file with Work listed", `{"pages":["inbox","flow"],"landing_view":"flow"}`, pages},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			user, project := filepath.Join(dir, "user.json"), filepath.Join(dir, "project.json")
+			for path, body := range map[string]string{user: test.user, project: test.project} {
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, warnings := LoadConfig(user, project)
+			if len(warnings) != 0 || len(cfg.Deprecations) != 1 {
+				t.Fatalf("warnings = %q, notices = %q; want one notice only", warnings, cfg.Deprecations)
+			}
+			if got := strings.Join(cfg.Board.Pages, ","); got != "inbox,team" || cfg.Board.LandingView != "" {
+				t.Fatalf("pages = %s, landing = %q", got, cfg.Board.LandingView)
 			}
 		})
 	}
@@ -257,9 +291,9 @@ func TestLoadConfigDropsCLIOnlyPages(t *testing.T) {
 // left after the drop.
 func TestLoadConfigPagesErrorNamesTheWrittenEntry(t *testing.T) {
 	for _, test := range []struct{ name, body, want string }{
-		{"repeat after a dropped entry", `{"pages":["flow","inbox","inbox"]}`, `entry 2 repeats view "inbox"`},
+		{"repeat after a dropped entry", `{"pages":["newteam","inbox","inbox"]}`, `entry 2 repeats view "inbox"`},
 		{"unknown after a retired entry", `{"pages":["projects","inbox","bogus"]}`, `entry 2: `},
-		{"only views with no HTML page", `{"pages":["flow","next"]}`, `entry 1: view "next" has no HTML page`},
+		{"only views with no HTML page", `{"pages":["newteam","next"]}`, `entry 1: view "next" has no HTML page`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "board.json")

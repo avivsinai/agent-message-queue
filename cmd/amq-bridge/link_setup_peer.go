@@ -215,7 +215,7 @@ func (p setupPeer) applyBefore(parent context.Context, expires time.Time) error 
 	ctx, cancel := context.WithDeadline(parent, deadline)
 	defer cancel()
 	root := p.local.root
-	stored := false
+	saving := false
 	err := p.withPairingWriter(ctx, func() error {
 		return root.Enroll(ctx, p.binding, func() ([]byte, error) {
 			if err := p.choices.recheck(p.local.setupState); err != nil {
@@ -234,6 +234,7 @@ func (p setupPeer) applyBefore(parent context.Context, expires time.Time) error 
 			if !time.Now().Before(deadline) {
 				return nil, context.DeadlineExceeded
 			}
+			saving = true
 			if !current.paired {
 				// A stop after saving the pin must never leave the first
 				// courier unable to start on a queue with local mail.
@@ -245,7 +246,6 @@ func (p setupPeer) applyBefore(parent context.Context, expires time.Time) error 
 				if err := p.pin.store(); err != nil {
 					return nil, err
 				}
-				stored = true
 			} else if p.changeRecipients() {
 				if err := xferv3.StorePeer(root.Path, p.pin.peer); err != nil {
 					return nil, err
@@ -254,12 +254,18 @@ func (p setupPeer) applyBefore(parent context.Context, expires time.Time) error 
 			return p.routes, nil
 		})
 	})
-	// The pin can succeed before the private map is published.
-	if err != nil && stored && p.binding.Invitation.Relay != "" {
-		return p.unconfirmed(err)
+	// The pin or the private map can stay after a failed write.
+	if err != nil && saving && p.binding.Invitation.Relay != "" {
+		return saveError{p.unconfirmed(err)}
 	}
 	return err
 }
+
+// saveError reports a failure after the save began. Its text says
+// what remains on this computer, so no caller may replace it.
+type saveError struct{ error }
+
+func (e saveError) Unwrap() error { return e.error }
 
 func (p setupPeer) withPairingWriter(ctx context.Context, run func() error) error {
 	root := p.local.root

@@ -34,7 +34,7 @@ var (
 // once. Only the work that needs a later file (the Inbox routing and answer
 // controls in inbox.js) waits for DOMContentLoaded. team.js and rules.js
 // start themselves; team.js waits for DOMContentLoaded too.
-var pageAssets = []string{"signoff", "page", "team", "team_org", "usage", "rules", "health", "inbox"}
+var pageAssets = []string{"signoff", "page", "team", "team_org", "usage", "rules", "health", "inbox", "work"}
 
 var (
 	pageCSS = joinAssets(".css")

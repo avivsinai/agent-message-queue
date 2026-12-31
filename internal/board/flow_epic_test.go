@@ -109,8 +109,7 @@ func cardText(t *testing.T, m Model, c Card) string {
 	return sheet.String()
 }
 
-// flowText renders the CLI flow view, the face that shows flow cards now
-// that the web board has no Work page.
+// flowText renders the CLI flow view, the text face of the flow cards.
 func flowText(t *testing.T, m Model) string {
 	t.Helper()
 	var text strings.Builder
