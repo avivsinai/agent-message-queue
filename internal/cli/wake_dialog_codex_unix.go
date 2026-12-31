@@ -128,15 +128,18 @@ func adoptCodexHookIdentity(sessionID string) error {
 // ran the hook, so the wake releases it once that process is gone.
 func writeTurnDialogMarker(dirfd int, agentDir *wakeAgentDir, in wakeDialogHookInput, harness string) error {
 	turnID := in.TurnID
+	openedAt := time.Now().UTC().Format(time.RFC3339)
 	var host *launch.HolderIdentity
+	var approvals []codexApproval
 	if harness == "cursor" {
 		turnID = in.GenerationID
 	} else {
 		host = codexHookHost()
+		approvals = codexApprovalsWith(agentDir, openCodexApproval(in, openedAt))
 	}
 	raw, err := json.Marshal(wakeDialogMarker{
 		Schema: 1, Event: in.Event, Harness: harness, Tool: in.Tool, TurnID: turnID,
-		SessionID: in.SessionID, OpenedAt: time.Now().UTC().Format(time.RFC3339), Host: host,
+		SessionID: in.SessionID, OpenedAt: openedAt, Host: host, Approvals: approvals,
 	})
 	if err != nil {
 		return err

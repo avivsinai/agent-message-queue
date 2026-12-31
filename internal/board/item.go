@@ -356,6 +356,9 @@ type RosterDialog struct {
 	Harness    string  `json:"harness,omitempty"`
 	What       string  `json:"what,omitempty"`
 	PromptID   string  `json:"prompt_id,omitempty"`
+	// SelfReviewStalled reports a request that Codex is set to review
+	// itself and that did not move on.
+	SelfReviewStalled bool `json:"self_review_stalled,omitempty"`
 }
 
 // dialogHoldsSeat is the one predicate for "this dialog keeps a seat off

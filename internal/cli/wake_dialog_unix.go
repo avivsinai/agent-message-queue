@@ -41,6 +41,9 @@ type wakeDialogHookInput struct {
 	ToolUseID      string `json:"tool_use_id"`
 	TranscriptPath string `json:"transcript_path"`
 	Cwd            string `json:"cwd"`
+	// ToolInput is read only for the kind of a Codex request; no marker
+	// carries its text.
+	ToolInput json.RawMessage `json:"tool_input"`
 	// AgentID and AgentType name the subagent a Claude Code or Codex hook
 	// fires in; both are absent on the main thread.
 	AgentID             string `json:"agent_id"`
@@ -99,6 +102,9 @@ type wakeDialogMarker struct {
 	// Launch is the provider process after coop exec or the managed wrapper
 	// execs it. Its exact start identity prevents PID-reuse cleanup.
 	Launch *launch.HolderIdentity `json:"launch,omitempty"`
+	// Approvals are the Codex permission requests this marker stands for
+	// (codexSelfReview); the hold does not read them.
+	Approvals []codexApproval `json:"approvals,omitempty"`
 }
 
 // wakeDialogSourceInDir is the running wake of harnessName's dialog source.
