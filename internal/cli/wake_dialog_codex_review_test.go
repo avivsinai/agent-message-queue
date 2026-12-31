@@ -35,10 +35,13 @@ func TestCodexSelfReviewedRequestWaitsForAPersonOnlyWhenNothingMoves(t *testing.
 		stalled   = "Codex is set to review this request itself, but nothing moved for 3 min; look at the terminal."
 		person    = "Check the seat's terminal and resolve any pending prompt."
 	)
-	// earlierRequest is a request of the same thread, in turn, that opened gap
-	// before the row's own; lines reach the session file between the two.
+	// earlierRequest is a request of the same thread that opened gap before the
+	// row's own; lines reach the session file between the two. turn and
+	// ownTurn are the turns that the two name. The session is in t-1; t-0 is
+	// an ended turn whose script still runs.
 	type earlierRequest struct {
 		turn        string
+		ownTurn     string
 		description string
 		gap         time.Duration
 		lines       []string
@@ -61,11 +64,13 @@ func TestCodexSelfReviewedRequestWaitsForAPersonOnlyWhenNothingMoves(t *testing.
 		{"session file unreadable", "auto_review", []string{execCall}, nil, 30 * time.Second, true, dialogStateOpen, person, nil},
 		{"the clock was set back", "auto_review", []string{execCall}, nil, -time.Hour, false, dialogStateOpen, person, nil},
 		{"a network request outlives its call", "auto_review", []string{execCall}, []string{sideDone}, 3 * time.Minute, false, dialogStateOpen, stalled,
-			&earlierRequest{"t-1", "network-access https://example.com:443", 0, []string{done, sideCall}}},
+			&earlierRequest{"t-1", "t-1", "network-access https://example.com:443", 0, []string{done, sideCall}}},
 		{"a script waits while later requests are reviewed", "auto_review", []string{execCall}, []string{sideDone}, 100 * time.Second, false, dialogStateOpen, stalled,
-			&earlierRequest{"t-1", "", 100 * time.Second, []string{yielded, sideCall}}},
-		{"a request of an ended turn waits for nobody", "auto_review", []string{execCall}, nil, 30 * time.Second, false, dialogStateNone, reviewing,
-			&earlierRequest{"t-0", "", 10 * time.Minute, []string{sideCall}}},
+			&earlierRequest{"t-1", "t-1", "", 100 * time.Second, []string{yielded, sideCall}}},
+		{"a script of an ended turn waits, then a request is reviewed", "auto_review", nil, []string{sideDone}, 3 * time.Minute, false, dialogStateOpen, stalled,
+			&earlierRequest{"t-0", "t-1", "", 0, []string{sideCall}}},
+		{"a request waits, then a script of an ended turn asks", "auto_review", []string{sideCall}, nil, 100 * time.Second, false, dialogStateOpen, stalled,
+			&earlierRequest{"t-1", "t-0", "", 100 * time.Second, nil}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clearSendMailboxTestEnv(t)
@@ -97,11 +102,15 @@ func TestCodexSelfReviewedRequestWaitsForAPersonOnlyWhenNothingMoves(t *testing.
 				write(`{"type":"event_msg","payload":{"type":"task_started","turn_id":"`+turn+`"}}`,
 					`{"type":"turn_context","payload":{"turn_id":"`+turn+`","approvals_reviewer":"`+tc.reviewer+`"}}`)
 			}
-			turn := "t-1"
-			if tc.earlier != nil {
-				turn = tc.earlier.turn
+			earlier, ownTurn := tc.earlier, "t-1"
+			if earlier != nil {
+				ownTurn = earlier.ownTurn
+				if earlier.turn == "t-0" || ownTurn == "t-0" {
+					startTurn("t-0")
+					write(execCall, yielded)
+				}
 			}
-			startTurn(turn)
+			startTurn("t-1")
 			write(tc.before...)
 			marker := filepath.Join(fsq.AgentBase(root, "codex"), wakeDialogFileName)
 			open := func(turn, description string) {
@@ -117,15 +126,12 @@ func TestCodexSelfReviewedRequestWaitsForAPersonOnlyWhenNothingMoves(t *testing.
 					t.Fatal(err)
 				}
 			}
-			if tc.earlier != nil {
-				open(turn, tc.earlier.description)
-				ageCodexMarker(t, marker, tc.earlier.gap)
-				if turn != "t-1" {
-					startTurn("t-1")
-				}
-				write(tc.earlier.lines...)
+			if earlier != nil {
+				open(earlier.turn, earlier.description)
+				ageCodexMarker(t, marker, earlier.gap)
+				write(earlier.lines...)
 			}
-			open("t-1", "")
+			open(ownTurn, "")
 			write(tc.after...)
 			if tc.remove {
 				if err := os.Remove(session); err != nil {

@@ -167,17 +167,11 @@ func codexNetworkRequest(input json.RawMessage) bool {
 // subagents beside the main thread and one marker holds them all, so a
 // request of one thread must not hide a prompt of another.
 //
-// An undecided request of next's own thread becomes part of next. It keeps its
-// opening time, so later requests do not start its limit again. It can also
-// come from a process that outlived its call, which next.OpenCalls does not
-// name; then no result proves the two decided. The reviewer can change inside
-// a turn, and a person's request stays one.
-//
-// Each Codex thread writes its own session file, runs one turn at a time and
-// drops the requests of a turn that ends. So a request of the same file from
-// another known turn waits for nobody and leaves the marker here: no hook
-// closes it when a subagent's turn ends. Without both turn ids nothing
-// proves that, and the request stays.
+// An undecided request of next's own thread becomes part of next, of whatever
+// turn: a Code Mode cell can outlive its turn, and its request names the turn
+// that started it. The oldest opening time stays, so later requests do not
+// start the limit again. A result proves both decided only when the calls of
+// both are known and of one turn. A person's request stays one.
 func codexApprovalsWith(present []wakeDialogEntry, next codexApproval) []codexApproval {
 	var out []codexApproval
 	for _, entry := range present {
@@ -189,21 +183,15 @@ func codexApprovalsWith(present []wakeDialogEntry, next codexApproval) []codexAp
 			continue
 		}
 		for _, old := range codexMarkerApprovals(marker) {
-			sameThread := old.Transcript == next.Transcript
-			turnsKnown := old.TurnID != "" && next.TurnID != ""
-			sameTurn := turnsKnown && old.TurnID == next.TurnID
-			if sameThread && old.Transcript != "" && turnsKnown && !sameTurn {
-				continue
-			}
 			if _, decided := old.evidence(); decided {
 				continue
 			}
-			if !sameThread {
+			if old.Transcript != next.Transcript {
 				out = append(out, old)
 				continue
 			}
 			next.OpenedAt = min(old.OpenedAt, next.OpenedAt)
-			next.CallsKnown = next.CallsKnown && old.CallsKnown && sameTurn
+			next.CallsKnown = next.CallsKnown && old.CallsKnown && next.TurnID != "" && old.TurnID == next.TurnID
 			if old.Reviewer != "" && !codexSelfReviewer(old.Reviewer) {
 				next.Reviewer = old.Reviewer
 			}
