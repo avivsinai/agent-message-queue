@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 )
@@ -37,6 +39,9 @@ var Message string
 		}
 	}
 	binary := filepath.Join(dir, "cacheprobe")
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := BuildGoProgram(ctx, GoBuildOptions{
@@ -50,5 +55,23 @@ var Message string
 	}
 	if got, want := string(output), "transitive input"; got != want {
 		t.Fatalf("built program output = %q, want %q", got, want)
+	}
+}
+
+func TestSourceDirectoriesTrackNewPackageAndEmbedFiles(t *testing.T) {
+	// PR #3257 review: fixed checkout directory mtimes must not hide new files.
+	root := filepath.Join(string(filepath.Separator), "module")
+	pkg := goPackageInputs{Dir: filepath.Join(root, "dep"), EmbedFiles: []string{
+		filepath.Join(root, "dep", "web", "index.html"),
+		filepath.Join(root, "dep", "web", "nested", "asset.txt"),
+	}}
+	got := pkg.sourceDirectories()
+	want := []string{
+		filepath.Join(root, "dep"),
+		filepath.Join(root, "dep", "web"),
+		filepath.Join(root, "dep", "web", "nested"),
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("sourceDirectories() = %q, want %q", got, want)
 	}
 }

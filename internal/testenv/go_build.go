@@ -53,6 +53,7 @@ func BuildGoProgram(ctx context.Context, options GoBuildOptions) error {
 
 	decoder := json.NewDecoder(&listOutput)
 	statted := make(map[string]struct{})
+	readDirs := make(map[string]struct{})
 	for decoder.More() {
 		var pkg goPackageInputs
 		if err := decoder.Decode(&pkg); err != nil {
@@ -70,6 +71,15 @@ func BuildGoProgram(ctx context.Context, options GoBuildOptions) error {
 				return fmt.Errorf("stat Go program input %s: %w", path, err)
 			}
 			statted[path] = struct{}{}
+		}
+		for _, dir := range pkg.sourceDirectories() {
+			if _, ok := readDirs[dir]; ok {
+				continue
+			}
+			if _, err := os.ReadDir(dir); err != nil {
+				return fmt.Errorf("read Go program input directory %s: %w", dir, err)
+			}
+			readDirs[dir] = struct{}{}
 		}
 	}
 	return nil
@@ -90,6 +100,22 @@ type goPackageInputs struct {
 	SwigCXXFiles    []string
 	SysoFiles       []string
 	EmbedFiles      []string
+}
+
+func (pkg goPackageInputs) sourceDirectories() []string {
+	var directories []string
+	if pkg.Dir != "" {
+		directories = append(directories, pkg.Dir)
+	}
+	for _, name := range pkg.EmbedFiles {
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(pkg.Dir, name)
+		}
+		if dir := filepath.Dir(name); dir != "" && dir != "." {
+			directories = append(directories, dir)
+		}
+	}
+	return directories
 }
 
 func (pkg goPackageInputs) sourceFiles() []string {
