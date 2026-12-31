@@ -312,6 +312,13 @@ the STALE sentence `Every number below is from then.` Both JSON faces carry
 `stale` and `published_age_seconds`. A stale publication is never
 silently refreshed.
 
+`sync --watch` leaves an atomic public projection for the next cold `serve`.
+The server can render that copy immediately with its measured age while its
+first fresh projection runs. The copy is bound to the queue and effective
+configuration; it grants no freshness or write authority, and owner actions
+recheck current state. Without a usable copy, startup waits for the first
+fresh projection as before.
+
 `retro` refuses old input and exits 1; `check` exits 6 on floor problems.
 A `source_failed` problem means the applicable source's `read_failed` fact
 is true for this pass; the source's name is the incident identity. The
