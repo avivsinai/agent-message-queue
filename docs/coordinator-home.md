@@ -21,6 +21,7 @@ Some steps run only in the owner's own terminal, outside every agent session:
 | Step | Why |
 | --- | --- |
 | `amq setup` without `-y` | It asks its questions in a terminal. |
+| `amq setup --coordinator` of a new hub, to make its board | In an agent session, setup makes no board and names the command for the owner. |
 | The first `amq launch` in the hub folder | It asks the owner to trust the launch, which needs owner proof. In an agent session on a terminal it exits with code 5. Without a terminal it exits with code 6. |
 | `amq-board team roots add` (optional) | It writes owner configuration and needs owner proof. |
 | `amq team new` | It needs owner proof, then Enter or `--yes --trust sha256:<TrustToken>`. Only a plain preview works without it (see below). |
@@ -31,9 +32,11 @@ In an agent session or a launched seat, such as the coordinator, the
 owner-proof commands refuse, and the refusal names an `unpinned owner
 terminal`. So the coordinator can pass work only to teams that exist.
 
-One exception: the coordinator may preview a team with `amq team new
+Two exceptions: the coordinator may preview a team with `amq team new
 <repository> --dry-run` or `--plan`. The preview has no trust token. It names the folder
-and the command that the owner runs there to create the team.
+and the command that the owner runs there to create the team. And it may ask
+for the team with `amq team new <repository> --request`: the exact plan goes to
+the board Inbox, and the owner approves it there with a passkey.
 
 ## Layout
 
@@ -97,6 +100,13 @@ adds AMQ entries to `.gitignore`, and makes the coordinator session
 `"root_source": "project_amqrc"` and the hub queue as `base_root`. At the end
 setup prints the command of the next step.
 
+When setup makes a new hub queue in an owner terminal, it also makes the
+board. It prints how to open the board, `amq-board serve`, and how to add the
+passkey that approves team requests, `amq-board passkey add`. In an agent
+session, or when the queue is older than this setup and has no board, setup
+makes no board and prints the command for the owner: `amq-board sync --init` in
+the hub folder.
+
 A new hub folder's declaration sets `recover_exited_seats`, so a later
 `amq launch` resumes a coordinator that exited. See
 [Launch recovery](launch-recovery.md) for the limits.
@@ -147,7 +157,8 @@ command.` means that this hub queue has no coordinator in its published
 roster: the role name is wrong, the board has not seen the launch yet, or the
 command runs in the wrong folder. Fix that first. A stale board stops
 `--dry-run` and `--plan` with `update first: the published view is stale`;
-run `amq-board sync`. If the route changes after the preview, creation stops
+run `amq-board sync`. A `--request` brings a board that exists up to date
+itself. If the route changes after the preview, creation stops
 with `coordinator route changed` before it writes anything. Run `amq team new` again.
 
 ## How work flows

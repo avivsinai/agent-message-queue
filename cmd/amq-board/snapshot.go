@@ -22,6 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 )
 
 func readPublishedSnapshot(runCtx context.Context) (board.Snapshot, board.Store, board.FileConfig, board.Freshness, error) {
@@ -268,7 +269,25 @@ func runSyncWithContext(parent context.Context, args []string) int {
 		sched.refresh = &boardRefreshDriver{ctrl: ctrl, process: "watch", logf: logf, now: time.Now}
 		return sched.await(ctx)
 	}
-	return watchLoop(ctx, false, run.pass, nil, func(context.Context) bool { return true }, log)
+	code := watchLoop(ctx, false, run.pass, nil, func(context.Context) bool { return true }, log)
+	if *init && code == 0 && ctx.Err() == nil {
+		printNewBoardSteps(os.Stdout)
+	}
+	return code
+}
+
+const boardInitCommand = "amq-board sync --init"
+
+// printNewBoardSteps says how the owner opens a new board and, when the
+// account has no passkey, how to add the one that signs approvals.
+func printNewBoardSteps(stdout io.Writer) {
+	_, _ = fmt.Fprintln(stdout, "To open the board, run: amq-board serve")
+	if file, err := passkey.OwnerFile(); err == nil {
+		if keys, err := file.Keys(); err == nil && len(keys) != 0 {
+			return
+		}
+	}
+	_, _ = fmt.Fprintf(stdout, "To approve team requests on the board, add a passkey in your own terminal: %s\n", passkeyAddCommand)
 }
 
 // watchRecipients validates the arguments both ways of starting a watch accept.
