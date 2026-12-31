@@ -273,6 +273,23 @@ Without a record it names the end commands too, but only when the `.amqrc` of th
 project selects that session. An `.amqrc` that also has other fields is kept, and
 the refusal names the change that its root needs.
 
-The result counts dead letters, armed follow-ups, user unread mail, and late
+`amq session restore <name>` brings an archived session back from the same kind
+of terminal. It restores the newest archive, or the one that
+`--archive <UTC timestamp>` names. The archive moves back to `<base>/<name>` as
+the same folder, so its mail, seats and saved conversations are there again. The
+team record opens again, unless it was already closed when the session was
+archived. No seat starts: the output names the next command, for a launched team
+`amq launch --session <name> --resume-only` in its project. Requests that the
+removal withdrew stay withdrawn, and the output counts them.
+
+A restore refuses before it changes anything when a session of that name exists,
+when the archive is older than the team record or on another filesystem, and,
+for a launched team, when another open launched team holds the project or its
+`.amq/launch.json` declares another team. It opens the record before it moves
+the folder. A stop between the two leaves an open record without a folder, as a
+stopped removal does: a second restore finishes the restore, and a removal
+finishes the removal.
+
+The result of a removal counts dead letters, armed follow-ups, user unread mail, and late
 activity. A sender whose pinned root moved into the archive gets a typed
 `DeliveredToArchiveError`, not a false delivery success.
