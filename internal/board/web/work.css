@@ -1,7 +1,7 @@
 /* Work: the cards of each stage in one column. Four columns, two at 1240 px and below, one on a phone. */
 .page > .view-work { max-width: none; }
 .work-jump { display: none; }
-.work-cols, .work-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 20px; align-items: start; }
+.work-cols { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 20px; align-items: start; }
 .work-cols { margin-top: 28px; }
 .view-work section { min-width: 0; scroll-margin-top: 16px; }
 .work-head { display: flex; align-items: center; gap: 8px; margin: 24px 0 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); font: 600 15px/1.5 var(--ui); }
@@ -16,13 +16,13 @@
 .work-mark.is-work-blocked { width: 10px; height: 10px; border-radius: 2px; }
 .work-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 0; padding: 0; list-style: none; counter-reset: work; }
 .work-card { position: relative; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
-.work-card h3, .work-ship h3 { margin: 0; color: var(--ink); font: 500 15px/1.45 var(--ui); overflow-wrap: anywhere; }
-.work-card p, .work-ship p, .work-foot { margin: 0; color: var(--muted); font-size: 13px; }
-.work-card .work-ref { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.work-card .work-who { display: flex; margin-top: 4px; }
+.work-card h3, .work-ship h3, .work-brow h3 { margin: 0; color: var(--ink); font: 500 15px/1.45 var(--ui); overflow-wrap: anywhere; }
+.work-card p, .work-ship p, .work-brow p, .work-nrow p, .work-foot, .work-note { margin: 0; color: var(--muted); font-size: 13px; }
+.work-ref { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.view-work .work-who { display: flex; margin-top: 4px; }
 .work-who b { color: var(--ink); font-weight: 600; }
 .work-card .work-review { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--row-line); }
-.work-card .work-review p, .work-card .work-cause { color: var(--body); }
+.work-card .work-review p { color: var(--body); }
 /* The wait ink marks a card that waits for the owner and a source the board did not read in full. */
 .work-card .work-you { color: var(--wait-ink); font-weight: 600; }
 .work-unread { margin: 12px 0 0; color: var(--wait-ink); }
@@ -39,13 +39,28 @@ ol.work-stack .work-card::before { content: counter(work); position: absolute; l
 .work-list > * + *, .work-fold > .work-ship { border-top: 1px solid var(--row-line); }
 .work-ship, .work-foot, .work-list > .work-fold > summary { padding: 10px 14px; }
 .work-fold > .work-stack { margin-top: 4px; }
+/* Done is the second tab. With no script both parts show, Done below the board. */
+#work-done { max-width: 760px; margin-top: 28px; }
+.work-foot a { color: var(--ink); }
+.work-note { margin: 0 0 10px; }
+.work-stack + .work-note, .work-list + .work-note { margin-top: 10px; }
+.view-work .work-why { max-width: 72ch; margin: 8px 0 0; color: var(--body); }
+/* A blocked card and what it waits for, side by side. Work without a card: the agent, the request, its age. */
+.work-brow { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 4px 24px; padding: 12px 14px; }
+.view-work .work-cause { color: var(--body); font-size: 14px; overflow-wrap: anywhere; }
+.work-cause b { color: var(--ink); font-weight: 600; }
+.work-cause b.work-stop { color: var(--wait-ink); }
+.work-nrow { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr) auto; gap: 2px 20px; align-items: baseline; padding: 10px 14px; }
+.view-work .work-nrow .work-who { margin-top: 0; font-size: 14px; }
+.view-work .work-req { color: var(--body); font-size: 14px; overflow-wrap: anywhere; }
 @media (max-width: 1240px) {
-  .work-cols, .work-row { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 28px; }
-  .work-row { row-gap: 10px; }
+  .work-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 28px; }
 }
 @media (max-width: 860px) {
   .work-jump { display: flex; gap: 8px; margin: 14px -16px 0 0; padding-right: 16px; overflow-x: auto; scrollbar-width: none; }
   .work-jump .chip { white-space: nowrap; }
-  .work-cols, .work-row { grid-template-columns: minmax(0, 1fr); }
+  .work-cols, .work-brow { grid-template-columns: minmax(0, 1fr); }
+  .work-nrow { grid-template-columns: minmax(0, 1fr) auto; }
+  .work-nrow .work-req { grid-column: 1 / -1; grid-row: 2; }
   .work-cols { margin-top: 20px; }
 }

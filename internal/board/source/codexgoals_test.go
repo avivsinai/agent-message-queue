@@ -281,6 +281,11 @@ func TestCodexAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 	if result.Detail != "codex home is absent" || strings.Contains(result.Detail, missing) {
 		t.Fatalf("absence detail %q does not name the configured path %q", result.Detail, missing)
 	}
+	// A review found that a Codex home with no goals store read as a source
+	// that the board could not read: nothing failed, it is not set up.
+	if result = (CodexGoals{Home: t.TempDir()}).Read(context.Background(), env); result.Status != board.StatusUnavailable || result.ReadFailed || !result.HomeAbsent {
+		t.Fatalf("home with no goals store: status=%s readFailed=%v homeAbsent=%v detail=%q", result.Status, result.ReadFailed, result.HomeAbsent, result.Detail)
+	}
 	// A review found that a computer without sqlite3 reported a failed source
 	// also when it had no Codex home. A home that exists still needs sqlite3.
 	// The next review found that a home that is a broken link was called absent.

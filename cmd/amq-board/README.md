@@ -388,6 +388,8 @@ full-width column.
 
 The Work page shows each current card in the column of its stage, and
 `amq-board --view flow` prints the same cards and recently shipped work.
+Its Done tab (`#work-done`) lists every card shipped in the Shipped window,
+newest first.
 Retro has no board page. Retro measures request and owner-wait
 facts from the previous seven days, and `amq-board retro --since 7d` shows
 them. Its schedule runs every Sunday at 06:30 in the owner's time zone, on the first
@@ -767,8 +769,10 @@ Flow places each current card in one stage, first match wins:
   owner is never Backlog.
 
 Open agent todos and review requests are work, with their subject, owner,
-and request age ("Asked 3 h ago" on a todo card, the time in review on a
-review request). A message-only card requires a live roster seat; human
+and request age. On the Work page a request that no task records is a row
+of "Work without a card" that says when it was asked ("asked 3 h ago"); a
+request whose subject names a pull request on the board by its address or as
+`owner/repo#12` is the work of that card and has no row. A message-only card requires a live roster seat; human
 requests, expired or closed obligations, and Off seats stay out. Dispatch
 threads, task refs, explicit same-work links, and linked PRs reuse an
 existing card instead of opening a duplicate. The same Flow cards supply
@@ -2611,7 +2615,8 @@ acquisition. The board never changes source records.
 Roster, usage, GitHub and configured provider coverage are secondary
 facts. Codex goals are read with `sqlite3` read-only, without writing
 to the Codex home; a live WAL database needs its `-wal` and `-shm`
-files. Active status records source progress, never observed
+files. A Codex home that holds no goals store is a source that is not
+set up, not a failed read. Active status records source progress, never observed
 execution. Codex goal aliases combine the canonical `CODEX_HOME` and
 the native goal UUID; the thread UUID is container context, never
 identity. A replacement goal keeps a distinct permanent task.
