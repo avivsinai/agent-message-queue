@@ -56,15 +56,20 @@ func dialogCards(ctx context.Context, m *board.Model, now time.Time) error {
 			log.Printf("amq-board: dialog binding=%q skipped: %q", name, err)
 			continue
 		}
-		rows, decided, err := board.OpenDialogs(dir, now)
+		rows, ended, err := board.OpenDialogs(dir, now)
 		if err != nil {
 			unavailable = true
 			log.Printf("amq-board: dialog binding=%q skipped: %q", name, err)
 			continue
 		}
 		rows = slices.DeleteFunc(rows, func(row board.DialogItem) bool {
+			if dialog.HookGone(row.Request) {
+				row.Ended = true
+				ended = append(ended, row)
+				return true
+			}
 			// A signed-owner request has no terminal prompt to answer.
-			return dialog.HookGone(row.Request) || mailbox && (m.ToolApprovals.Holds(row.Request) || dialog.ExternalCommand(row.Request) != "")
+			return mailbox && (m.ToolApprovals.Holds(row.Request) || dialog.ExternalCommand(row.Request) != "")
 		})
 		for i := range rows {
 			rows[i].Binding = name
@@ -77,7 +82,7 @@ func dialogCards(ctx context.Context, m *board.Model, now time.Time) error {
 			}
 		}
 		items = append(items, rows...)
-		for _, row := range decided {
+		for _, row := range ended {
 			row.SeatSession, row.SeatHandle = bound.queueSession, seatHandle
 			items = append(items, row)
 		}

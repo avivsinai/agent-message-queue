@@ -50,8 +50,11 @@ type DialogItem struct {
 	Request        dialog.Request
 	Digest         string
 	TerminalReason string
-	// DecidedAt marks a prompt that the owner decided at the board. It draws
-	// no card; it only hides the seat's own prompt card of the same prompt.
+	// Ended marks a request that no longer waits for an answer. It draws no
+	// card; it only tells which prompt the seat's own prompt card can show.
+	Ended bool
+	// DecidedAt is when the owner decided an ended request at the board. An
+	// ended request without it can still wait in the terminal.
 	DecidedAt time.Time
 }
 
@@ -153,8 +156,8 @@ func SelectDialogApprovalReplay(m Model, requestID, toolCallID string) (InboxDia
 // OpenDialogs strictly reads open requests. A corrupt request, answer, or
 // resolution produces one terminal-only item with a fixed reason; it never
 // suppresses a readable sibling. Only a requests-directory failure is fatal.
-// decided are the requests that a board decision ended or is about to end.
-func OpenDialogs(dir string, now time.Time) (open, decided []DialogItem, err error) {
+// ended are the readable requests that no longer wait for an answer.
+func OpenDialogs(dir string, now time.Time) (open, ended []DialogItem, err error) {
 	entries, err := os.ReadDir(filepath.Join(dir, "requests"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
@@ -176,12 +179,13 @@ func OpenDialogs(dir string, now time.Time) (open, decided []DialogItem, err err
 			terminal()
 			continue
 		}
-		if answer != nil && answer.By == dialog.ByBoard && !answer.At.IsZero() &&
-			(phase == dialog.PhaseAnswered && !dialog.HookGone(req) || phase == dialog.PhaseResolved && resolved.By == dialog.ByBoard) {
-			decided = append(decided, DialogItem{ID: id, Request: req, DecidedAt: answer.At})
-			continue
-		}
 		if phase != dialog.PhaseOpen {
+			item := DialogItem{ID: id, Request: req, Ended: true}
+			if answer != nil && answer.By == dialog.ByBoard &&
+				(phase == dialog.PhaseAnswered && !dialog.HookGone(req) || phase == dialog.PhaseResolved && resolved.By == dialog.ByBoard) {
+				item.DecidedAt = answer.At
+			}
+			ended = append(ended, item)
 			continue
 		}
 		raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, "requests", id+".json"), boardDialogFileMax)
@@ -195,6 +199,7 @@ func OpenDialogs(dir string, now time.Time) (open, decided []DialogItem, err err
 			continue
 		}
 		if !req.ExpiresAt.IsZero() && !now.Before(req.ExpiresAt) {
+			ended = append(ended, DialogItem{ID: id, Request: req, Ended: true})
 			continue
 		}
 		items = append(items, DialogItem{ID: id, Request: req, Digest: dialog.RequestDigest(raw)})
@@ -205,7 +210,7 @@ func OpenDialogs(dir string, now time.Time) (open, decided []DialogItem, err err
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	return items, decided, nil
+	return items, ended, nil
 }
 
 // AttachDialogs replaces terminal-only prompt cards with verified open
@@ -220,13 +225,14 @@ func AttachDialogs(m *Model, items []DialogItem) {
 	}
 	handleCounts := map[string]int{}
 	for _, item := range items {
-		if item.DecidedAt.IsZero() {
+		if !item.Ended {
 			handleCounts[item.SeatHandle]++
 		}
 	}
 	cards := make([]OwnerItem, 0, len(items))
 	replaceIDs := map[string]bool{}
 	samePrompts := map[string]int{}
+	decided, undecided := map[string]bool{}, map[string]bool{}
 	type terminalCard struct {
 		seat string
 		card OwnerItem
@@ -240,9 +246,20 @@ func AttachDialogs(m *Model, items []DialogItem) {
 		if !item.DecidedAt.IsZero() {
 			// A prompt that opened after the decision is a newer one. A
 			// marker has whole seconds.
-			if hasSeat && seatPrompt.Since.Before(item.DecidedAt.Truncate(time.Second)) && (exactSeat || samePromptEvent(seatPrompt, item.Request)) {
-				replaceIDs[seat] = true
+			if hasSeat && seatPrompt.Since.Before(item.DecidedAt.Truncate(time.Second)) {
+				if exactSeat {
+					replaceIDs[seat] = true
+				} else if samePromptEvent(seatPrompt, item.Request) {
+					decided[seat] = true
+				}
 			}
+			continue
+		}
+		sameEvent := hasSeat && samePromptEvent(seatPrompt, item.Request)
+		if sameEvent {
+			undecided[seat] = true
+		}
+		if item.Ended {
 			continue
 		}
 		if dialog.External(item.Request) && !item.Mailbox {
@@ -270,7 +287,7 @@ func AttachDialogs(m *Model, items []DialogItem) {
 			}
 		} else if exactSeat {
 			replaceIDs[seat] = true
-		} else if hasSeat && samePromptEvent(seatPrompt, item.Request) {
+		} else if sameEvent {
 			samePrompts[seat]++
 		}
 		if item.SeatSession != "" && handleCounts[item.SeatHandle] > 1 {
@@ -284,6 +301,13 @@ func AttachDialogs(m *Model, items []DialogItem) {
 	}
 	for seat, matches := range samePrompts {
 		if matches == 1 {
+			replaceIDs[seat] = true
+		}
+	}
+	// A request that ended with no decision can still wait in the terminal, so
+	// a decided one hides the seat's prompt only when it is the only match.
+	for seat := range decided {
+		if !undecided[seat] {
 			replaceIDs[seat] = true
 		}
 	}

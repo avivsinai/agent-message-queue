@@ -381,3 +381,62 @@ func TestDialogCardsLaunchedSeatPromptWithoutAnswerRoute(t *testing.T) {
 		})
 	}
 }
+
+// Review finding: after a Deny, the item of a second prompt that opened 1 s
+// later went too, although its hook ended with no decision and it still waits.
+func TestDialogCardsKeepsUndecidedPromptAfterDenyOfAnother(t *testing.T) {
+	now := time.Now().UTC()
+	for name, end := range map[string]func(*dialog.Request){
+		"hook gone": func(req *dialog.Request) { req.PID = math.MaxInt32 },
+		"expired":   func(req *dialog.Request) { req.ExpiresAt = now.Add(-time.Minute) },
+		"timed out": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, bound := launchedSeat(t)
+			if err := binding.WriteNamed(bound); err != nil {
+				t.Fatal(err)
+			}
+			dir, err := dialog.DirFor(bound.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			denied := dialog.Request{ID: dialog.NewID(), Harness: "claude", Session: "s-1", Kind: dialog.HistoryKindPermission, Tool: "Bash", Text: "run ls",
+				OpenedAt: now.Add(-10 * time.Minute), PID: os.Getpid(),
+				Options: []dialog.Option{{N: 1, Label: "Allow once", Value: "allow", Scope: dialog.ScopeOnce}, {N: 2, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
+			if err := dialog.Open(dir, denied); err != nil {
+				t.Fatal(err)
+			}
+			model := launchedSeatModel(base, nil, now)
+			if err := dialogCards(t.Context(), &model, now); err != nil {
+				t.Fatal(err)
+			}
+			selected, ok := board.SelectDialog(model, "agent-dialog/"+denied.ID)
+			if !ok {
+				t.Fatalf("items = %+v; want a Deny card", model.Inbox.Items)
+			}
+			if err := dialog.WriteBoardAnswer(dir, selected.Digest, dialog.Answer{ID: denied.ID, Option: 2}, now); err != nil {
+				t.Fatal(err)
+			}
+			waiting := denied
+			waiting.ID, waiting.OpenedAt = dialog.NewID(), denied.OpenedAt.Add(time.Second)
+			if end != nil {
+				end(&waiting)
+			}
+			if err := dialog.Open(dir, waiting); err != nil {
+				t.Fatal(err)
+			}
+			if end == nil {
+				if _, err := dialog.Resolve(dir, dialog.Resolved{ID: waiting.ID, Outcome: dialog.OutcomeExpired, By: dialog.ByTimeout, At: now}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			model = launchedSeatModel(base, &board.RosterDialog{State: "open", What: "Bash", OpenedAt: waiting.OpenedAt.Format(time.RFC3339)}, now)
+			if err := dialogCards(t.Context(), &model, now); err != nil {
+				t.Fatal(err)
+			}
+			if len(model.Inbox.Items) != 1 || model.Inbox.Items[0].ID != "dialog/sess/alice" {
+				t.Fatalf("items = %+v; want the seat's prompt card", model.Inbox.Items)
+			}
+		})
+	}
+}

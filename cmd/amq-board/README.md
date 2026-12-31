@@ -826,7 +826,8 @@ prompt while the waiting hook runs under the seat's recorded live Claude
 process, also after `/clear`. That card replaces the seat's own prompt item
 when both show the same prompt: the same prompt ID or, when neither has one,
 the same tool opened within 5 seconds with one such card only. After you decide
-a prompt on the board, the seat's item for that prompt also goes. Without the
+a prompt on the board, the seat's item for that prompt also goes, unless a
+request that ended with no decision can be the same prompt. Without the
 process proof the seat's prompt item stays, or a terminal-only card shows when
 there is none. A gated request of a launched seat gets no dialog card while its
 tool approval is pending or after it is decided; when the approval expires, a
