@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,7 +24,6 @@ const (
 	usageSnapshotMaxCount = 1 << 53
 	usageSnapshotMaxAhead = 5 * time.Minute
 	remoteUsageInterval   = 5 * time.Minute
-	remoteUsageMaxWait    = 30 * time.Minute
 	remoteUsageStaleAfter = 30 * time.Minute
 )
 
@@ -62,26 +63,26 @@ type UsageSnapshotRow struct {
 type RemoteUsage struct {
 	Name          string         `json:"name"`
 	Error         string         `json:"error,omitempty"`
-	Failures      int            `json:"failures,omitempty"`
 	NextAttemptAt time.Time      `json:"next_attempt_at"`
 	Snapshot      *UsageSnapshot `json:"snapshot,omitempty"`
 }
 
 // Due says whether to run the command of this computer now. Only an unattended
-// caller obeys the growing wait after a failure.
+// caller waits after a failure.
 func (r RemoteUsage) Due(now time.Time, unattended bool) bool {
-	return !now.Before(r.NextAttemptAt) || r.NextAttemptAt.Sub(now) > remoteUsageMaxWait || r.Failures > 0 && !unattended
+	return !now.Before(r.NextAttemptAt) || r.NextAttemptAt.Sub(now) > remoteUsageInterval || r.Error != "" && !unattended
 }
 
 // Record returns r after an attempt at now. A failed attempt keeps the last
 // good reading.
 func (r RemoteUsage) Record(snapshot *UsageSnapshot, err error, now time.Time) RemoteUsage {
+	r.Error, r.NextAttemptAt = "", now.Add(remoteUsageInterval)
 	if err != nil {
-		r.Error, r.Failures = err.Error(), r.Failures+1
-		r.NextAttemptAt = now.Add(min(remoteUsageInterval<<min(r.Failures, 3), remoteUsageMaxWait))
-		return r
+		r.Error = err.Error()
+	} else {
+		r.Snapshot = snapshot
 	}
-	return RemoteUsage{Name: r.Name, Snapshot: snapshot, NextAttemptAt: now.Add(remoteUsageInterval)}
+	return r
 }
 
 // usageSessionHash hides a session id. It has no key, because two computers
@@ -92,6 +93,29 @@ func usageSessionHash(harness, session string) string {
 	}
 	sum := sha256.Sum256([]byte("amq-usage-session\x00" + harness + "\x00" + session))
 	return hex.EncodeToString(sum[:8])
+}
+
+var (
+	// homeFolder matches the home folder of any user, whose name is a user name.
+	homeFolder  = regexp.MustCompile(`(?i)^(/?[^/]+){0,2}/(users|home)/[^/]+$|^(/var)?/root$`)
+	addressLike = regexp.MustCompile(`[^\s@]@[^\s@]`)
+)
+
+// lastPart is what one computer tells another of a path: its last part.
+func lastPart(label string) string {
+	label = path.Base(clean(strings.ReplaceAll(label, "\\", "/")))
+	if label == "." || label == ".." || label == "/" {
+		return ""
+	}
+	return label
+}
+
+// sharedProject is the project label that leaves a computer or enters one.
+func sharedProject(label string) string {
+	if label = lastPart(label); label == "" || addressLike.MatchString(label) {
+		return "Other projects"
+	}
+	return label
 }
 
 // NewUsageSnapshot sums the saved history of this computer for window. It holds
@@ -119,7 +143,10 @@ func NewUsageSnapshot(view usage.HistoryViewSnapshot, window string) (UsageSnaps
 		}
 		project, ok := projects[bucket.Cwd]
 		if !ok {
-			project = historyProjectBase(bucket.Cwd, labelKey)
+			project = "Home"
+			if !homeFolder.MatchString(path.Clean(strings.ReplaceAll(bucket.Cwd, "\\", "/"))) {
+				project = sharedProject(historyProjectBase(bucket.Cwd, labelKey))
+			}
 			projects[bucket.Cwd] = project
 		}
 		id := [2]string{bucket.Harness, bucket.Session}
@@ -128,7 +155,7 @@ func NewUsageSnapshot(view usage.HistoryViewSnapshot, window string) (UsageSnaps
 			session = usageSessionHash(bucket.Harness, bucket.Session)
 			sessions[id] = session
 		}
-		key := UsageSnapshotRow{Time: hour, Harness: bucket.Harness, Model: bucket.Model, Session: session, Subagent: bucket.Subagent, Project: project}
+		key := UsageSnapshotRow{Time: hour, Harness: bucket.Harness, Model: lastPart(bucket.Model), Session: session, Subagent: bucket.Subagent, Project: project}
 		i, ok := index[key]
 		if !ok {
 			i = len(out.Rows)
@@ -169,6 +196,9 @@ func DecodeUsageSnapshot(data []byte, now time.Time) (*UsageSnapshot, error) {
 	var cost float64
 	for i := range out.Rows {
 		row := &out.Rows[i]
+		if row.Time.Sub(now) > usageSnapshotMaxAhead {
+			return nil, errors.New("the answer has usage of a future hour")
+		}
 		for _, n := range []int64{row.Input, row.Output, row.CacheRead, row.CacheWrite, row.Unpriced} {
 			if n < 0 || n > usageSnapshotMaxCount-sum {
 				return nil, errors.New("the answer has counts that cannot be added")
@@ -181,10 +211,11 @@ func DecodeUsageSnapshot(data []byte, now time.Time) (*UsageSnapshot, error) {
 				return nil, errors.New("the answer has costs that cannot be added")
 			}
 		}
-		row.Harness, row.Model = clean(row.Harness), clean(row.Model)
-		if row.Project = path.Base(clean(strings.ReplaceAll(row.Project, "\\", "/"))); row.Project == "." || row.Project == "/" {
-			row.Project = "Other projects"
+		tokens := row.Input + row.Output + row.CacheRead + row.CacheWrite
+		if row.Unpriced > tokens || tokens > 0 && row.Unpriced == 0 && row.CostUSD == nil {
+			return nil, errors.New("the answer has costs that do not match its tokens")
 		}
+		row.Harness, row.Model, row.Project = clean(row.Harness), lastPart(row.Model), sharedProject(row.Project)
 	}
 	return &out, nil
 }
@@ -230,7 +261,8 @@ func mergeUsage(computers [][]usage.HistoryBucket) [][]usage.HistoryBucket {
 		tokens   int64
 	}
 	keyOf := func(b usage.HistoryBucket) key {
-		return key{b.Time.UTC().Truncate(time.Hour), b.Harness, b.Model, b.Session, b.Subagent}
+		// The other computers send the last part of a model name.
+		return key{b.Time.UTC().Truncate(time.Hour), b.Harness, lastPart(b.Model), b.Session, b.Subagent}
 	}
 	winners := map[key]best{}
 	for i, rows := range computers {
@@ -288,6 +320,12 @@ func joinedMachineHistory(m Model, window string) MachineHistory {
 	for _, b := range local.Merge.Buckets {
 		sessions[usageSessionHash(b.Harness, b.Session)] = b.Session
 	}
+	own := RemoteUsage{Name: thisComputer}
+	if m.MachineHistoryData != nil {
+		stats := local.Merge.Stats
+		own.Snapshot = &UsageSnapshot{SourceTime: local.SourceTime, Partial: stats.More || stats.Pending || stats.Full}
+	}
+	readings := append([]RemoteUsage{own}, m.RemoteUsage...)
 	now := local.SourceTime
 	computers := [][]usage.HistoryBucket{local.Merge.Buckets}
 	for _, r := range m.RemoteUsage {
@@ -298,47 +336,40 @@ func joinedMachineHistory(m Model, window string) MachineHistory {
 	}
 	winners := mergeUsage(computers)
 	merge := local.Merge
-	merge.Buckets = nil
-	for _, rows := range winners {
-		merge.Buckets = append(merge.Buckets, rows...)
-	}
+	merge.Buckets = slices.Concat(winners...)
 	out := project(merge, now)
 	out.SourceTime = machineHistoryTime(local.SourceTime)
-	start := machineHistoryStart(window, now)
-	part := func(rows []usage.HistoryBucket, recorded bool) MachineHistoryPart {
+	start, latest := machineHistoryStart(window, now), m.GeneratedAt
+	if now.After(latest) {
+		latest = now
+	}
+	for i, r := range readings {
 		var sum machineAggregate
-		for _, b := range rows {
+		for _, b := range winners[i] {
 			if inMachineHistoryWindow(b.Time, start, now) {
 				sum.add(b)
 			}
 		}
-		return machinePart(sum, recorded)
-	}
-	own := MachineHistoryHost{Host: thisComputer, Status: string(StatusOK), Usage: part(winners[0], m.MachineHistoryData != nil)}
-	if m.MachineHistoryData == nil {
-		out.HostWarnings = append(out.HostWarnings, "This computer has no saved usage history yet.")
-	}
-	out.Hosts = append(out.Hosts, own)
-	for i, r := range m.RemoteUsage {
-		row := MachineHistoryHost{Host: r.Name, Status: string(StatusOK), Error: r.Error, Usage: part(winners[i+1], r.Snapshot != nil)}
+		row := MachineHistoryHost{Host: r.Name, Status: string(StatusOK), Error: r.Error, Usage: machinePart(sum, r.Snapshot != nil)}
+		warn := func(text string) { out.HostWarnings = append(out.HostWarnings, r.Name+": "+text) }
 		if r.Snapshot == nil {
 			row.Status = "unreachable"
-			out.HostWarnings = append(out.HostWarnings, r.Name+" gave no reading yet.")
+			warn("no usage is stored yet.")
 			out.Hosts = append(out.Hosts, row)
 			continue
 		}
-		age := max(0, m.GeneratedAt.Sub(r.Snapshot.SourceTime))
+		age := latest.Sub(r.Snapshot.SourceTime)
 		seconds := int64(age / time.Second)
 		row.AgeSeconds = &seconds
 		if r.Error != "" || age > remoteUsageStaleAfter {
 			row.Status = "stale"
-			out.HostWarnings = append(out.HostWarnings, fmt.Sprintf("The reading of %s is %s old.", r.Name, machineAge(seconds)))
+			warn("the reading is " + machineAge(seconds) + " old.")
 		}
 		if since := r.Snapshot.CoversSince; since != nil && (start == nil || start.Before(*since)) {
-			out.HostWarnings = append(out.HostWarnings, fmt.Sprintf("%s covers only the time since %s.", r.Name, pageTime(*since)))
+			warn("the reading covers only the time since " + pageTime(*since) + ".")
 		}
 		if r.Snapshot.Partial {
-			out.HostWarnings = append(out.HostWarnings, r.Name+" has not read all its session files.")
+			warn("not all session files are read yet.")
 		}
 		out.Hosts = append(out.Hosts, row)
 	}

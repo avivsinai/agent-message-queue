@@ -113,6 +113,54 @@ func TestSyncStoresTheComputersThatChanged(t *testing.T) {
 		}
 		settings.Hosts = nil
 	}
+	// A damaged file must not look like no configured computer.
+	if err := store.(remoteUsagePersistence).SaveRemoteUsage([]byte("null")); err != nil {
+		t.Fatal(err)
+	}
+	if model, _ := (&serveSnapshot{history: readHistoryViewStore}).attachSavedHistory(board.Model{}); len(model.RemoteUsage) != 1 || model.RemoteUsage[0].Error == "" {
+		t.Fatalf("a view shows %+v, want an error", model.RemoteUsage)
+	}
+}
+
+// smallRemoteStore refuses more than limit bytes, as the store does at 64 MiB.
+type smallRemoteStore struct {
+	remoteUsagePersistence
+	limit int
+	saved []board.RemoteUsage
+}
+
+func (s *smallRemoteStore) SaveRemoteUsage(data []byte) error {
+	if len(data) > s.limit {
+		return edge.ErrHistoryLimit
+	}
+	return json.Unmarshal(data, &s.saved)
+}
+
+// Review finding: when all readings together were too large, none was stored,
+// no view named a computer, and each pass ran all commands again.
+func TestSyncStoresTheReadingsThatFit(t *testing.T) {
+	now := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
+	reading := func(name string, rows int) board.RemoteUsage {
+		return board.RemoteUsage{Name: name}.Record(&board.UsageSnapshot{Schema: 1, SourceTime: now, Rows: make([]board.UsageSnapshotRow, rows)}, nil, now)
+	}
+	held := []board.RemoteUsage{reading("grown", 2), reading("small", 1)}
+	next := []board.RemoteUsage{reading("grown", 100), reading("small", 3), reading("added", 90)}
+	store := &smallRemoteStore{limit: 3000}
+	if err := saveRemoteUsage(store, held, next, now, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.saved) != 3 {
+		t.Fatalf("stored %d records, want one for each computer", len(store.saved))
+	}
+	for i, wantRows := range []int{2, 3, -1} {
+		r, rows := store.saved[i], -1
+		if r.Snapshot != nil {
+			rows = len(r.Snapshot.Rows)
+		}
+		if rows != wantRows || (r.Error != "") != (r.Name != "small") || r.Due(now.Add(time.Minute), true) {
+			t.Errorf("%s has %d rows, error %q, next attempt %s; want %d rows and a wait", r.Name, rows, r.Error, r.NextAttemptAt, wantRows)
+		}
+	}
 }
 
 // Review findings: the time limit stopped the command and not its children, so

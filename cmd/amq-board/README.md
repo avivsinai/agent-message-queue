@@ -1621,8 +1621,8 @@ command that gets that output in `~/.amq/board.json`:
 `amq-board sync` runs the command without a shell and stores the reading for all
 boards of this computer. A command that asks a question gets no answer, and one
 that takes more than 15 seconds is stopped. A watch reads each computer at most
-every five minutes. After a failure it waits longer, up to 30 minutes; an
-`amq-board sync` that you start tries again at once. A view runs no command.
+every five minutes, also after a failure; an `amq-board sync` that you start
+tries a failed one again at once. A view runs no command.
 A project's `.amq/board.json` cannot name computers.
 
 A snapshot has the token counts and list prices of each hour, model, session and
@@ -1631,11 +1631,13 @@ message text and no path. It covers 30 days; `--window` changes that.
 
 "By computer" shows the part of the total that each computer gives. A session
 that was copied to a second computer counts once, on the computer with the
-larger count for that hour. The total says `at least`, and names the computer,
-when a computer gave no reading, its reading is late or not complete, or the
-window starts before the time that its snapshot covers. A failed read keeps the
-last good reading. The page shows a fixed reason and the exit code; run the
-command by hand to see its own error.
+larger count for that hour; a session that continues on both computers in the
+same hour counts the larger copy. The total says `at least`, and names the
+computer, when a computer, also this one, gave no reading, its reading is more
+than 30 minutes old or not complete, or the window starts before the time that
+its snapshot covers. A failed read keeps the last good reading. So does a new
+reading that does not fit: all readings together can have 64 MiB. The page shows
+a fixed reason and the exit code; run the command by hand to see its own error.
 
 The login lines come from this computer only: a login that several computers use
 counts only this computer's part there.

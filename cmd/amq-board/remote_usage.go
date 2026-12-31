@@ -41,7 +41,7 @@ func loadRemoteUsage(store edge.HistoryViewPersistence) ([]board.RemoteUsage, er
 		return nil, nil
 	}
 	var out []board.RemoteUsage
-	if err != nil || json.Unmarshal(data, &out) != nil {
+	if err != nil || json.Unmarshal(data, &out) != nil || out == nil {
 		return nil, errors.New("their stored readings cannot be read")
 	}
 	return out, nil
@@ -79,8 +79,8 @@ func remoteUsageStore(settings boardusage.Settings) (remoteUsagePersistence, err
 }
 
 // refreshRemoteUsage runs the command of each configured computer that is due
-// and stores the readings. A watch is unattended: it obeys the growing wait
-// after failures and leaves the work to another process that already does it.
+// and stores the readings. A watch is unattended: it waits
+// after a failure and leaves the work to another process that already does it.
 func refreshRemoteUsage(ctx context.Context, settings boardusage.Settings, now time.Time, unattended bool, logf func(string, ...any)) error {
 	if !settings.Enabled {
 		return nil
@@ -109,11 +109,45 @@ func refreshRemoteUsage(ctx context.Context, settings boardusage.Settings, now t
 	if len(next) == 0 {
 		return store.SaveRemoteUsage(nil)
 	}
-	data, err := json.Marshal(next)
-	if err != nil {
-		return err
+	return saveRemoteUsage(store, held, next, now, logf)
+}
+
+// saveRemoteUsage stores next. While it is too large, the largest new reading
+// gives way to the stored one, and then the largest of all is dropped. The
+// record says so and waits as after any failed attempt.
+func saveRemoteUsage(store remoteUsagePersistence, held, next []board.RemoteUsage, now time.Time, logf func(string, ...any)) error {
+	stored := map[string]*board.UsageSnapshot{}
+	for _, r := range held {
+		stored[r.Name] = r.Snapshot
 	}
-	return store.SaveRemoteUsage(data)
+	for {
+		data, err := json.Marshal(next)
+		if err != nil {
+			return err
+		}
+		err = store.SaveRemoteUsage(data)
+		if !errors.Is(err, edge.ErrHistoryLimit) {
+			return err
+		}
+		pick, pickNew := -1, false
+		for i, r := range next {
+			isNew := r.Snapshot != stored[r.Name]
+			if r.Snapshot == nil || pick >= 0 && (pickNew && !isNew || pickNew == isNew && len(r.Snapshot.Rows) <= len(next[pick].Snapshot.Rows)) {
+				continue
+			}
+			pick, pickNew = i, isNew
+		}
+		if pick < 0 {
+			return err
+		}
+		r := next[pick]
+		r.Snapshot = nil
+		if pickNew {
+			r.Snapshot = stored[r.Name]
+		}
+		next[pick] = r.Record(nil, errors.New("its reading does not fit in the store of this computer; give usage-snapshot a shorter --window"), now)
+		logf("usage of %s not stored: %s", r.Name, next[pick].Error)
+	}
 }
 
 // nextRemoteUsage returns one record for each configured computer, and keeps
@@ -149,7 +183,7 @@ func nextRemoteUsage(ctx context.Context, settings boardusage.Settings, held []b
 	if settings.HostsRefused {
 		for _, r := range held {
 			if !slices.ContainsFunc(next, func(n board.RemoteUsage) bool { return n.Name == r.Name }) {
-				r.Error, r.Failures, r.NextAttemptAt = "an entry of usage.hosts in ~/.amq/board.json is refused; amq-board sync names it", 0, time.Time{}
+				r.Error, r.NextAttemptAt = "an entry of usage.hosts in ~/.amq/board.json is refused; amq-board sync names it", time.Time{}
 				next = append(next, r)
 			}
 		}

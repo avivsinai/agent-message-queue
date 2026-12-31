@@ -89,7 +89,7 @@ func TestCostViewCountsTheUsageOfSeveralComputers(t *testing.T) {
 	local := usageHistory(usageRow("copied", "/work/alpha", 1000, 1), usageRow("local", "/work/alpha", 200, 0.25))
 	got := readJoinedUsage(t, &local, "7d",
 		remoteUsageOf(t, "laptop", "30d", usageRow("copied", "/home/me/alpha", 3000, 1.5), usageRow("remote", "/home/me/beta", 5000, 2.5)),
-		RemoteUsage{Name: "worker", Error: "no answer in 15 s", Failures: 1})
+		RemoteUsage{Name: "worker", Error: "no answer in 15 s"})
 	if got.Total == nil || got.Total.Total != 8200 || got.Cost == nil || math.Abs(*got.Cost-4.25) > 1e-9 {
 		t.Fatalf("total = %+v, cost %v; want 8200 tokens and $4.25", got.Total, got.Cost)
 	}
@@ -104,7 +104,7 @@ func TestCostViewCountsTheUsageOfSeveralComputers(t *testing.T) {
 			t.Errorf("text lacks %q:\n%s", want, got.text)
 		}
 	}
-	for _, want := range []string{"All usage on your computers", "By computer", "unreachable (no answer in 15 s)", "worker gave no reading yet."} {
+	for _, want := range []string{"All usage on your computers", "By computer", "unreachable (no answer in 15 s)", "worker: no usage is stored yet."} {
 		if !strings.Contains(got.page, want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -141,14 +141,14 @@ func TestJoinedUsageTotals(t *testing.T) {
 		{name: "a snapshot that starts after the window is named",
 			local:  []usage.HistoryBucket{usageRow("s", "/work/alpha", 100, 1)},
 			remote: []usage.HistoryBucket{usageRow("other", "/work/alpha", 10, 1), old}, snapshot: "7d",
-			tokens: 110, cost: 2, kind: "list_price_equivalent", text: "laptop covers only the time since Dec 2"},
+			tokens: 110, cost: 2, kind: "list_price_equivalent", text: "laptop: the reading covers only the time since Dec 2"},
 		{name: "a shared login counts this computer only",
 			local:  []usage.HistoryBucket{usageRow("s", "/work/alpha", 100, 1)},
 			remote: []usage.HistoryBucket{usageRow("other", "/work/alpha", 10, 1)}, snapshot: "30d",
 			tokens: 110, cost: 2, kind: "list_price_equivalent", text: "counts only this computer's part in the login lines"},
 		{name: "a computer without its own history shows the others",
 			remote: []usage.HistoryBucket{usageRow("other", "/work/alpha", 10, 1)}, snapshot: "30d",
-			tokens: 10, cost: 1, kind: "list_price_equivalent", text: "This computer has no saved usage history yet."},
+			tokens: 10, cost: 1, kind: "list_price_equivalent", text: "This computer: no usage is stored yet."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var local *usage.HistoryViewSnapshot
@@ -182,14 +182,58 @@ func TestJoinedUsageTotals(t *testing.T) {
 	}
 }
 
+// Review finding: this computer was always "ok", so a history that ended before
+// the window counted nothing and the total looked complete.
+func TestThisComputerCanBeLate(t *testing.T) {
+	early := usageRow("s", "/work/alpha", 100, 6)
+	early.Time = early.Time.Add(-10 * time.Hour)
+	local := usageHistory(early)
+	local.SourceTime = remoteTestNow.Add(-10 * time.Hour)
+	got := readJoinedUsage(t, &local, "5h", remoteUsageOf(t, "laptop", "30d", usageRow("other", "/work/alpha", 10, 10.5)))
+	for _, want := range []string{"at least $10.50", "This computer: 0 tokens; $0.00; stale, 10 h old", "This computer: the reading is 10 h old."} {
+		if !strings.Contains(got.text, want) {
+			t.Errorf("text lacks %q:\n%s", want, got.text)
+		}
+	}
+	if !strings.Contains(got.page, "at least $10.50") {
+		t.Error("the page shows a complete total")
+	}
+}
+
+// Review finding: a path in a model name, the user name of a home folder and a
+// folder with the name of an address left the computer.
+func TestUsageSnapshotLabelsHidePrivateNames(t *testing.T) {
+	for _, tc := range []struct{ cwd, model, wantProject, wantModel string }{
+		{"/work/alpha", "/Users/someone/models/y.gguf", "alpha", "y.gguf"},
+		{"/work/alpha", `C:\Users\someone\y.gguf`, "alpha", "y.gguf"},
+		{"/Users/someone", "m", "Home", "m"},
+		{"/home/someone/", "m", "Home", "m"},
+		{`C:\Users\someone`, "m", "Home", "m"},
+		{"/root", "m", "Home", "m"},
+		{"/home/someone/work", "m", "work", "m"},
+		{"/work/someone@example.com", "m", "Other projects", "m"},
+		{"/work/..", "m", "Other projects", "m"},
+	} {
+		row := usageRow("s", tc.cwd, 1, 1)
+		row.Model = tc.model
+		got := remoteUsageOf(t, "laptop", "30d", row).Snapshot
+		if got == nil || len(got.Rows) != 1 || got.Rows[0].Project != tc.wantProject || got.Rows[0].Model != tc.wantModel {
+			t.Errorf("%s and %s gave %+v, want %q and %q", tc.cwd, tc.model, got, tc.wantProject, tc.wantModel)
+		}
+	}
+}
+
 // Review findings: a reading from the future was "0 s old, ok" and blocked good
 // ones, and counts near the integer limit gave a negative total.
 func TestUsageSnapshotRefusals(t *testing.T) {
 	const row = `{"time":"2026-12-31T08:00:00Z","harness":"claude","session":"s","project":"private-name",`
 	for _, tc := range []struct{ name, data, want string }{
 		{"future", `{"schema":1,"source_time":"2026-12-31T09:36:00Z","rows":[]}`, "its clock is 6m0s ahead of this computer"},
-		{"overflow", `{"schema":1,"source_time":"2026-12-31T09:00:00Z","rows":[` + row + `"input":9007199254740992},` + row + `"input":1}]}`, "the answer has counts that cannot be added"},
+		{"overflow", `{"schema":1,"source_time":"2026-12-31T09:00:00Z","rows":[` + row + `"input":9007199254740992,"cost_usd":1},` + row + `"input":1}]}`, "the answer has counts that cannot be added"},
 		{"negative", `{"schema":1,"source_time":"2026-12-31T09:00:00Z","rows":[` + row + `"output":-1}]}`, "the answer has counts that cannot be added"},
+		{"future hour", `{"schema":1,"source_time":"2026-12-31T09:00:00Z","rows":[{"time":"2026-12-31T10:00:00Z","input":1,"cost_usd":1}]}`, "the answer has usage of a future hour"},
+		{"more without a price than used", `{"schema":1,"source_time":"2026-12-31T09:00:00Z","rows":[` + row + `"input":1,"unpriced":2}]}`, "the answer has costs that do not match its tokens"},
+		{"no word on the price", `{"schema":1,"source_time":"2026-12-31T09:00:00Z","rows":[` + row + `"input":1}]}`, "the answer has costs that do not match its tokens"},
 		{"newer format", `{"schema":2,"source_time":"2026-12-31T09:00:00Z"}`, "the answer has format 2 and this computer reads format 1; use the same AMQ release on both"},
 		{"other text", "private-name: Permission denied", "the answer is not a usage snapshot"},
 	} {

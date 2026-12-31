@@ -11,7 +11,8 @@
   {{with .FullLabel}}<p class="usage-limit-text alert">{{.}}</p>{{end}}
   {{if or .Total .TotalText}}<p class="usage-total-line">{{with .Total}}<span class="usage-big">{{.}}</span> {{end}}{{with .TotalText}}<span class="usage-total-text">{{.}}</span>{{end}}</p>{{end}}
   {{if or .ShowTotals .Age}}<p class="usage-tokens">{{if .ShowTotals}}{{.Tokens}} · {{.WindowLabel}}.{{end}}{{with .Prices}} {{.}}{{end}}{{with .Age}} {{.}}{{end}}</p>{{end}}
-  {{range .HostWarnings}}<p class="note usage-warning">{{.}}</p>{{end}}
+  {{- range .HostWarnings}}
+  <p class="note usage-warning">{{.}}</p>{{end}}
 </div>{{end}}{{end}}
 {{define "machine-history-note"}}{{with .Note}}<p class="note usage-history-note" data-state="{{$.Status}}">{{.}}</p>{{end}}{{end}}
 {{define "machine-history-groups"}}{{if .ShowTotals}}
@@ -56,12 +57,13 @@
     <tbody>{{range .Projects}}<tr data-project-id="{{.ID}}"><th scope="row">{{.Name}}</th><td class="usage-num">{{.Tokens}}</td><td class="usage-num">{{.Cost}}</td><td>{{.CostBasis}}</td></tr>{{end}}</tbody>
   </table></div>
 </details>{{end}}
-{{if .Hosts}}<section aria-labelledby="machine-hosts-title">
+{{- if .Hosts}}
+<section class="usage-hosts" aria-labelledby="machine-hosts-title">
   <h2 class="usage-h" id="machine-hosts-title">By computer</h2>
-  <div class="status-table-wrap" tabindex="0" role="region" aria-label="Usage by computer"><table class="status-table usage-table">
+  <div class="table-wrap"><table class="stack usage-table">
     <caption class="sr-only">The part of the total that each computer gives</caption>
-    <thead><tr><th scope="col">Computer</th><th scope="col">Reading</th><th scope="col" class="usage-num">Tokens in the total</th><th scope="col" class="usage-num">Cost in the total</th></tr></thead>
-    <tbody>{{range .Hosts}}<tr><th scope="row">{{.Name}}</th><td{{if .Alert}} class="alert"{{end}}>{{.Status}}</td><td class="usage-num">{{.Tokens}}</td><td class="usage-num">{{.Cost}}</td></tr>{{end}}</tbody>
+    <thead><tr><th scope="col">Computer</th><th scope="col">Reading</th><th scope="col" class="r">Tokens in the total</th><th scope="col" class="r">Cost in the total</th></tr></thead>
+    <tbody>{{range .Hosts}}<tr><th scope="row">{{.Name}}</th><td data-label="Reading">{{if .Alert}}<span class="usage-limit-text alert">{{.Status}}</span>{{else}}{{.Status}}{{end}}</td><td class="r" data-label="Tokens in the total">{{.Tokens}}</td><td class="r" data-label="Cost in the total">{{.Cost}}</td></tr>{{end}}</tbody>
   </table></div>
   <p class="note">{{.HostNote}}</p>
 </section>{{end}}
