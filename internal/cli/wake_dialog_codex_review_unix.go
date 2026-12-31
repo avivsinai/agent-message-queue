@@ -194,7 +194,7 @@ func codexApprovalsWith(present []wakeDialogEntry, next codexApproval) []codexAp
 			}
 			next.OpenedAt = min(old.OpenedAt, next.OpenedAt)
 			next.CallsKnown = next.CallsKnown && old.CallsKnown && next.TurnID != "" && old.TurnID == next.TurnID
-			if !self && (old.Reviewer != "" || codexSelfReviewer(next.Reviewer)) {
+			if !self && !codexSelfReviewer(old.Reviewer) && (old.Reviewer != "" || codexSelfReviewer(next.Reviewer)) {
 				// An empty reviewer is looked up again by its own turn.
 				next.Reviewer, next.TurnID = old.Reviewer, old.TurnID
 			}
