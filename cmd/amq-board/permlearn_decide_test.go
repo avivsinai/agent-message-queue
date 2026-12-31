@@ -341,6 +341,12 @@ func TestPermlearnBoardBlockRefusesMidApplyWrite(t *testing.T) {
 		!strings.Contains(response.Body.String(), "passkey") {
 		t.Fatalf("block after mid-apply write = %d %s", response.Code, response.Body.String())
 	}
+	// Review finding: this reply was a plain refusal, and the card said "Not
+	// sent ... Nothing reached" with Try again about a recorded answer.
+	var refused board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &refused); err != nil || refused.Outcome != board.OutcomeChoiceSaved || refused.Retry || refused.Indeterminate {
+		t.Fatalf("block after mid-apply write is not a saved choice with no second try: %+v, %v", refused, err)
+	}
 	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 0 {
 		t.Fatalf("mid-apply block closed the question: %d", closed)
 	}
@@ -372,6 +378,10 @@ func TestPermlearnBoardRetryCompletesPhoneWrite(t *testing.T) {
 	response := f.serve(f.request(`{"action":"permlearn.block","item":"$ITEM","option":"Keep blocked"}`))
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "passkey") {
 		t.Fatalf("block after phone write = %d %s", response.Code, response.Body.String())
+	}
+	var refused board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &refused); err != nil || refused.Outcome != board.OutcomeChoiceSaved || refused.Retry || refused.Indeterminate {
+		t.Fatalf("block after phone write is not a saved choice with no second try: %+v, %v", refused, err)
 	}
 	if result := submitPermlearnWriteForTest(t, f, claude.ApplyLearningAutoAllow); !result.OK {
 		t.Fatalf("board retry of phone write = %+v", result)
@@ -700,6 +710,12 @@ func TestPermlearnBoardBlockDoesNotRetryDifferentDecision(t *testing.T) {
 	response := f.serve(f.request(`{"action":"permlearn.block","item":"$ITEM","option":"Keep blocked"}`))
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "recorded kind block") {
 		t.Fatalf("different-decision response = %d %s", response.Code, response.Body.String())
+	}
+	// The question is answered in another place: the page must not offer this
+	// answer again.
+	var refused board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &refused); err != nil || refused.Outcome != "closed" || refused.Retry || refused.Indeterminate {
+		t.Fatalf("different-decision outcome = %+v, %v", refused, err)
 	}
 	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 0 {
 		t.Fatalf("different decision closed the question: %d markers", closed)

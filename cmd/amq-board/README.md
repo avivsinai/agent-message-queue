@@ -962,8 +962,12 @@ choice_saved`, and `retry: true` when a new passkey step can finish it; the
 page shows it as "Saved, not finished", not as an answer that was not sent.
 If a settings replacement blocks that retry, `Keep blocked` replaces the
 unapplied write and closes the question. An applied write cannot be replaced.
-If write intent exists or the rule may already be present, Block refuses and
-asks for passkey retry. Board passkey retry completes the same question and
+If write intent exists or the rule may already be present, Block is not
+recorded: its reply carries `outcome: choice_saved` with no `retry`, because
+an answer to allow is recorded and not finished, and it names the answer to
+confirm with the passkey. An answer that meets any other recorded decision
+carries `outcome: closed`. When the board cannot read the recorded decision,
+the reply is `indeterminate`. Board passkey retry completes the same question and
 rule from any device, including a phone-recorded pending write. A mid-apply
 crash followed by an editor-style replace still needs a manual settings fix.
 Retry finishes only apply and close. The terminal keeps Block only.
