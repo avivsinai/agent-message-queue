@@ -171,7 +171,8 @@ func codexNetworkRequest(input json.RawMessage) bool {
 // turn: a Code Mode cell can outlive its turn, and its request names the turn
 // that started it. The oldest opening time stays, so later requests do not
 // start the limit again. A result proves both decided only when the calls of
-// both are known and of one turn. A person's request stays one.
+// both are known and of one turn. A request without proof of a self-review
+// setting stays one that a person decides.
 func codexApprovalsWith(present []wakeDialogEntry, next codexApproval) []codexApproval {
 	var out []codexApproval
 	for _, entry := range present {
@@ -183,7 +184,8 @@ func codexApprovalsWith(present []wakeDialogEntry, next codexApproval) []codexAp
 			continue
 		}
 		for _, old := range codexMarkerApprovals(marker) {
-			if _, decided := old.evidence(); decided {
+			self, decided := old.evidence()
+			if decided {
 				continue
 			}
 			if old.Transcript != next.Transcript {
@@ -192,8 +194,9 @@ func codexApprovalsWith(present []wakeDialogEntry, next codexApproval) []codexAp
 			}
 			next.OpenedAt = min(old.OpenedAt, next.OpenedAt)
 			next.CallsKnown = next.CallsKnown && old.CallsKnown && next.TurnID != "" && old.TurnID == next.TurnID
-			if old.Reviewer != "" && !codexSelfReviewer(old.Reviewer) {
-				next.Reviewer = old.Reviewer
+			if !self && (old.Reviewer != "" || codexSelfReviewer(next.Reviewer)) {
+				// An empty reviewer is looked up again by its own turn.
+				next.Reviewer, next.TurnID = old.Reviewer, old.TurnID
 			}
 		}
 	}

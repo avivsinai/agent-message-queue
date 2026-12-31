@@ -71,6 +71,8 @@ func TestCodexSelfReviewedRequestWaitsForAPersonOnlyWhenNothingMoves(t *testing.
 			&earlierRequest{"t-0", "t-1", "", 0, []string{sideCall}}},
 		{"a request waits, then a script of an ended turn asks", "auto_review", []string{sideCall}, nil, 100 * time.Second, false, dialogStateOpen, stalled,
 			&earlierRequest{"t-1", "t-0", "", 100 * time.Second, nil}},
+		{"a request with no known reviewer waits, then a request is reviewed", "auto_review", []string{execCall}, nil, 30 * time.Second, false, dialogStateOpen, person,
+			&earlierRequest{"t-unread", "t-1", "", 0, nil}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clearSendMailboxTestEnv(t)
