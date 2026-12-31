@@ -136,7 +136,7 @@ var boardViews = viewRegistry{
 	{
 		ID: "orders", Title: "Rules", route: "rules", nav: primaryNav,
 		page: func(_ *pageData, m Model) any {
-			return rulesViewPage{Orders: m.Orders, Instructions: buildInstructionPage(m), Permissions: m.ToolPermissions}
+			return rulesViewPage{Orders: rulesPageOrders(m.Orders), Instructions: buildInstructionPage(m), Permissions: m.ToolPermissions}
 		},
 		text:    writeOrders,
 		fields:  func(m Model) map[string]any { return map[string]any{"orders": m.Orders} },
@@ -368,6 +368,26 @@ func clockText(value string) string {
 		return ""
 	}
 	return clockWords(at)
+}
+
+// rulesPageOrders gives the page its own word for a rule that names nobody:
+// the record says seats, the page says agents.
+func rulesPageOrders(orders []StandingOrder) []StandingOrder {
+	orders = slices.Clone(orders)
+	for i := range orders {
+		if orders[i].Audience == "All seats in this project" {
+			orders[i].Audience = "All agents in this project"
+		}
+	}
+	return orders
+}
+
+// Empty reports a Rules page with no rule of any kind and nothing unread:
+// the page then shows one block in place of three empty groups.
+func (p rulesViewPage) Empty() bool {
+	in := p.Instructions
+	return p.AllCount() == 0 && in.Read && in.ReadError == "" && in.Untracked == "" && in.Truncated == 0 &&
+		(p.Permissions == nil || len(p.Permissions.Errors) == 0)
 }
 
 // AllCount counts every card on Rules. ActiveCount leaves out the settled

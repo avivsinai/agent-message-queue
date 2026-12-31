@@ -309,6 +309,8 @@
   // A command that runs from the project folder says so only once it is
   // copied, or when copying fails.
   function folderNote(button) { return button.hasAttribute("data-project-folder") ? " Run it from the project folder." : ""; }
+  // A Copy button holds a command, unless it says that it holds other text.
+  function copyNoun(button) { return button.hasAttribute("data-copy-text") ? "text" : "command"; }
   // Copying fails where the page has no clipboard (a LAN address is not a
   // secure context). Only then the command appears, selected in a field
   // under its button, with one sentence that says why; a second failure
@@ -326,8 +328,8 @@
       text.readOnly = true;
       text.rows = 3;
       text.spellcheck = false;
-      text.setAttribute("aria-label", "Command to copy");
-      label.append("This browser cannot copy here. Select the command and copy it yourself." + folderNote(button), text);
+      text.setAttribute("aria-label", copyNoun(button) === "text" ? "Text to copy" : "Command to copy");
+      label.append("This browser cannot copy here. Select the " + copyNoun(button) + " and copy it yourself." + folderNote(button), text);
       fallback.append(label);
       button.after(fallback);
     }
@@ -335,7 +337,7 @@
     field.value = command;
     field.focus();
     field.select();
-    say("Copy did not work in this browser. The command is selected.");
+    say("Copy did not work in this browser. The " + copyNoun(button) + " is selected.");
   }
   document.addEventListener("click", function (event) {
     var button = event.target.closest("button.copy");
@@ -347,7 +349,7 @@
     navigator.clipboard.writeText(command).then(function () {
       var where = folderNote(button);
       button.classList.remove("is-failed"); button.textContent = where ? "Copied." + where : "Copied";
-      say("Command copied. Paste it in your terminal." + where);
+      say(copyNoun(button) === "text" ? "Copied." : "Command copied. Paste it in your terminal." + where);
       window.setTimeout(function () { button.textContent = label; }, 1500);
     }, function () { manualCopy(button, command); });
   });

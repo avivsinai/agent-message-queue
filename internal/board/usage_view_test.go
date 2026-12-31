@@ -2,8 +2,10 @@ package board
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -403,7 +405,7 @@ func TestRenamedPiBuildMeasuredViaRecordedSessionFile(t *testing.T) {
 		Roster:        []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
 	}, rep, mapping)
 	page := buildCostPage(m.Usage, now)
-	if len(page.Seats) != 1 || page.Seats[0].Name != "worker" || page.Seats[0].Cost != "not priced (1.5K tokens) · recorded $1.25 provider-billed" {
+	if len(page.Seats) != 1 || page.Seats[0].Name != "worker" || page.Seats[0].Cost != "not priced (1.5K tokens)" || fmt.Sprint(page.Seats[0].CostNotes) != "[recorded $1.25 billed by the provider]" {
 		t.Fatalf("Cost seats = %+v, want separate list-price and recorded figures", page.Seats)
 	}
 
@@ -864,17 +866,20 @@ func TestPerSeatCacheWriteTTLSplitAcrossFaces(t *testing.T) {
 	for _, r := range page.Seats {
 		rowByName[r.Name] = r
 	}
-	if rowByName["alpha"].CacheWrites != "5m 1.0M ($2.00 + 600.0K not priced) · 1h 600.0K ($4.80)" {
-		t.Errorf("web alpha CacheWrites = %q", rowByName["alpha"].CacheWrites)
-	}
-	if rowByName["beta"].CacheWrites != "unknown TTL 250.0K" {
-		t.Errorf("web beta CacheWrites = %q", rowByName["beta"].CacheWrites)
-	}
-	if rowByName["gamma"].CacheWrites != "5m 200.0K (not priced)" {
-		t.Errorf("web gamma CacheWrites = %q", rowByName["gamma"].CacheWrites)
-	}
-	if rowByName["epsilon"].CacheWrites != "1h 600.0K ($4.80 list price) · unknown TTL 400.0K" {
-		t.Errorf("web epsilon CacheWrites = %q", rowByName["epsilon"].CacheWrites)
+	// A row is the total and one line for each cache lifetime that the
+	// record names; a row with no named lifetime is the total alone.
+	for _, want := range []struct {
+		name, total string
+		notes       []string
+	}{
+		{"alpha", "1.6M", []string{"kept 5 min: 1.0M ($2.00 + 600.0K not priced)", "kept 1 h: 600.0K ($4.80)"}},
+		{"beta", "250.0K", nil},
+		{"gamma", "200.0K", []string{"kept 5 min: 200.0K (not priced)"}},
+		{"epsilon", "1.0M", []string{"kept 1 h: 600.0K ($4.80 list price)", "time not recorded: 400.0K"}},
+	} {
+		if row := rowByName[want.name]; row.CacheWrites != want.total || !slices.Equal(row.CacheNotes, want.notes) {
+			t.Errorf("web %s cache writes = %q %q, want %q %q", want.name, row.CacheWrites, row.CacheNotes, want.total, want.notes)
+		}
 	}
 	var htmlBuf strings.Builder
 	if err := WriteHTML(&htmlBuf, m, ""); err != nil {
@@ -882,15 +887,33 @@ func TestPerSeatCacheWriteTTLSplitAcrossFaces(t *testing.T) {
 	}
 	html := htmlBuf.String()
 	for _, want := range []string{
-		// The seat row names each figure next to its value.
-		"cache writes (5m / 1h) 5m 1.0M ($2.00 &#43; 600.0K not priced) · 1h 600.0K ($4.80)",
-		"unknown TTL 250.0K",
-		"5m 200.0K (not priced)",
-		"1h 600.0K ($4.80 list price) · unknown TTL 400.0K",
+		// The folded table names the column; the cell is the total and its lines.
+		`data-label="Cache writes, 7 d">1.6M<span class="cell-sub">kept 5 min: 1.0M ($2.00 &#43; 600.0K not priced)</span><span class="cell-sub">kept 1 h: 600.0K ($4.80)</span></td>`,
+		`data-label="Cache writes, 7 d">250.0K</td>`,
+		`data-label="Cache writes, 7 d">200.0K<span class="cell-sub">kept 5 min: 200.0K (not priced)</span></td>`,
+		`data-label="Cache writes, 7 d">1.0M<span class="cell-sub">kept 1 h: 600.0K ($4.80 list price)</span><span class="cell-sub">time not recorded: 400.0K</span></td>`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("HTML missing %q", want)
 		}
+	}
+	// The split is in the folded table. What makes a cost a lower bound stays
+	// in view: the tokens with no price, in the agent's row and under the
+	// lead figure.
+	inView := withoutFolds(viewHTML(t, html, `<section class="view view-cost"`))
+	for _, want := range []string{
+		`data-label="Cost, 7 d">$9.20<span class="cell-sub">600.0K tokens have no price</span></td>`,
+		`data-label="Cost, 7 d">not priced (202.0K tokens)</td>`,
+		`<p class="note">802.0K tokens of a model with no price are not counted.</p>`,
+	} {
+		if !strings.Contains(inView, want) {
+			t.Errorf("HTML does not show %q outside a fold", want)
+		}
+	}
+	// beta has no line of its own: one sentence says what a row with no
+	// split means.
+	if want := "Where no split is shown, the program did not record how long the cache is kept."; !strings.Contains(html, want) {
+		t.Errorf("HTML missing %q", want)
 	}
 }
 

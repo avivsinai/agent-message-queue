@@ -365,31 +365,35 @@ func hasRecordedCost(u Usage) bool {
 	return u.CostUSD != nil && (u.CostKind == "catalog estimate" || u.CostKind == "provider-billed" || u.CostKind == "mixed estimates and billed")
 }
 
-// costRowForKind renders one face. For public comparisons the lower-bound
-// marker follows the list-price figure, before the separate recorded figure.
-// The caller's raw Usage stays unchanged; roster chips do not use this helper.
-func costRowForKind(kind usage.AccountKind, u Usage, seat bool) string {
+// costFaceUsage is the usage whose figure a face shows for an account of this
+// kind: the recorded one for a metered or internal account, the list-price
+// projection for every other kind.
+func costFaceUsage(kind usage.AccountKind, u Usage) Usage {
 	if !usesListPrice(kind) {
-		if seat {
-			return seatCostFigure(u)
-		}
-		return costFigure(u)
+		return u
 	}
 	public := listPriceUsage(u)
 	// Legacy untagged rows stored table-derived dollars without a cost kind.
 	// Keep that fallback, but never reinterpret a tagged harness figure.
 	if u.ListPriceUSD == nil && u.CostKind == "" {
 		if kind == usage.KindUnknown {
-			public = u
-		} else {
-			public.CostKind = kindPhrase(kind)
+			return u
 		}
+		public.CostKind = kindPhrase(kind)
 	}
+	return public
+}
+
+// costRowForKind renders one face. For public comparisons the lower-bound
+// marker follows the list-price figure, before the separate recorded figure.
+// The caller's raw Usage stays unchanged; roster chips do not use this helper.
+func costRowForKind(kind usage.AccountKind, u Usage, seat bool) string {
+	public := costFaceUsage(kind, u)
 	figure := costFigure(public)
 	if seat {
 		figure = seatCostFigure(public)
 	}
-	if hasRecordedCost(u) {
+	if usesListPrice(kind) && hasRecordedCost(u) {
 		figure += costOrMore(public)
 		native := u
 		native.Unpriced = 0 // the list-price face names its unpriced tokens once.
