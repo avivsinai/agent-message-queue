@@ -43,8 +43,10 @@ on this host. With `--same-boot`, an open binding from the current boot also
 qualifies. In both cases the backend must confirm the layout and every bound
 terminal are absent, and every seat process must be proven ended. A live or
 unverified seat refuses. On the current boot, AMQ also checks the coop exec
-registry for a hand-restarted seat. A live or unverified registry holder
-refuses. A wake left after a terminal crash does not block recovery. If
+registry for a hand-restarted seat. The registry covers Claude, Codex and
+Agy. Teams with a Pi, Grok, Cursor Agent, OpenCode or ACP seat are not
+restored yet because AMQ cannot see whether a seat was restarted by hand. A live or unverified registry holder refuses. A
+wake left after a terminal crash does not block recovery. If
 Ghostty is closed, open it and run the same command again. A missing execution
 ticket names the single-session `--resume-only` route with the recorded
 launcher. AMQ then reopens the layout with each seat's normal resume policy.

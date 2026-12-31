@@ -6,6 +6,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 type ManagedExecState int
@@ -63,6 +64,41 @@ func LiveSeatHolder(root *fsq.DeliveryRoot, handle string) (HolderIdentity, erro
 		}
 	}
 	return LiveManagedSeatExecHolder(ticket, root.Base())
+}
+
+// ExecRegistryCoversProvider reports which providers coop exec records.
+func ExecRegistryCoversProvider(provider string) bool {
+	switch provider {
+	case ClaudeProvider, CodexProvider, AgyProvider:
+		return true
+	default:
+		return false
+	}
+}
+
+// InspectRegisteredExecs finds the first live or unverified record for one of
+// handles in this exact queue root. A stale record, another handle, or another
+// root does not block recovery.
+func InspectRegisteredExecs(root *fsq.DeliveryRoot, handles map[string]bool) (harnessidentity.ExecRecord, ManagedExecObservation, error) {
+	entries, err := harnessidentity.ExecList()
+	if err != nil {
+		return harnessidentity.ExecRecord{}, ManagedExecObservation{}, err
+	}
+	rootID, err := route.TreeIdentityTokenInfo(root.FileInfo())
+	if err != nil || rootID == "" {
+		return harnessidentity.ExecRecord{}, ManagedExecObservation{}, errors.New("session identity is unavailable")
+	}
+	for _, entry := range entries {
+		record := entry.Record
+		if !handles[record.Me] {
+			continue
+		}
+		observation := InspectRegisteredExec(record, rootID)
+		if observation.State != ManagedExecNotRunning {
+			return record, observation, nil
+		}
+	}
+	return harnessidentity.ExecRecord{}, ManagedExecObservation{State: ManagedExecNotRunning}, nil
 }
 
 // InspectRegisteredExec applies the shared queue-identity match and holder

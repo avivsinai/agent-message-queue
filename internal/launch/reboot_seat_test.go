@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -345,6 +346,13 @@ func TestSameBootReconcileRefusesRegisteredExec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.request.RecoveryGeneration = ""
+	f.request.RebootGeneration = binding.EffectiveGeneration()
+	f.request.AllowSameBootResume = true
+	before, err := PreviewReboot(f.request)
+	if err != nil || before.Outcome != OutcomeWouldCreate {
+		t.Fatalf("preview before registry publication = %+v, %v", before, err)
+	}
 	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
 		Harness: ClaudeProvider, Holder: registeredHolder, StartUnix: start,
 		Root: f.request.Root.Base(), BaseRoot: f.request.Root.Base(), Session: "collab", Me: "second", RootID: rootID, BaseRootID: rootID,
@@ -359,9 +367,6 @@ func TestSameBootReconcileRefusesRegisteredExec(t *testing.T) {
 		}
 		return run(ctx, args...)
 	}
-	f.request.RecoveryGeneration = ""
-	f.request.RebootGeneration = binding.EffectiveGeneration()
-	f.request.AllowSameBootResume = true
 	for _, preview := range []bool{true, false} {
 		name := "apply"
 		if preview {
@@ -378,6 +383,95 @@ func TestSameBootReconcileRefusesRegisteredExec(t *testing.T) {
 			}
 			if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "seat_live_or_unverified" {
 				t.Fatalf("preview=%t registered exec = %+v, %v", preview, result, err)
+			}
+			if !preview && !strings.Contains(result.Remedy, "exit the harness") {
+				t.Fatalf("lease refusal lost its remedy = %+v", result)
+			}
+			if f.fake.windowCount() != windows || len(f.dispatched) != 0 {
+				t.Fatalf("preview=%t created layout: windows=%d dispatched=%v", preview, f.fake.windowCount(), f.dispatched)
+			}
+		})
+	}
+	registeredHolder.PIDNamespace = "another-container"
+	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+		Harness: ClaudeProvider, Holder: registeredHolder, StartUnix: start,
+		Root: f.request.Root.Base(), BaseRoot: f.request.Root.Base(), Session: "collab", Me: "second", RootID: rootID, BaseRootID: rootID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := PreviewReboot(f.request)
+	if err != nil || foreign.Reason != "seat_live_or_unverified" || !strings.Contains(foreign.Remedy, "another container or PID namespace") {
+		t.Fatalf("foreign registry holder = %+v, %v", foreign, err)
+	}
+}
+
+// Review finding: coop exec has no registry evidence for a hand-restarted Pi seat.
+func TestSameBootReconcileRefusesProviderOutsideExecRegistry(t *testing.T) {
+	if !ExecRegistryCoversProvider(CodexProvider) {
+		t.Fatal("Codex lost exec registry coverage")
+	}
+	t.Setenv("HOME", t.TempDir())
+	f := newPartialRecoveryOnCurrentBoot(t)
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := f.binding(t)
+	binding.BootID = holder.BootID
+	writeGhosttyMissingSeatBinding(t, f.request, binding)
+	for _, handle := range []string{"first", "second"} {
+		ticket, err := LoadExecutionTicket(f.request.Root, handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket.GhosttySeat.Holder.PID = 2147483647
+		ticket.GhosttySeat.Holder.BootID = holder.BootID
+		ticket.GhosttySeat.Holder.ProcessStart = "ended"
+		ticket.ProviderProcess = nil
+		ticket.ExecutionProcess = ticket.GhosttySeat.Holder
+		if handle == "second" {
+			ticket.Provider = PiProvider
+		}
+		raw, err := json.Marshal(ticket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.request.Root.WriteFileAtomic(executionDirectory, handle+".json", raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.closeSeatTerminal(t, handle)
+	}
+	run := f.backend.run
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if args[0] == "send-key-enter" {
+			f.dispatched = append(f.dispatched, "new-layout")
+			return "", nil
+		}
+		return run(ctx, args...)
+	}
+	f.request.RecoveryGeneration = ""
+	f.request.RebootGeneration = binding.EffectiveGeneration()
+	f.request.AllowSameBootResume = true
+	session := filepath.Base(f.request.Root.Base())
+	for _, preview := range []bool{true, false} {
+		name := "apply"
+		if preview {
+			name = "preview"
+		}
+		t.Run(name, func(t *testing.T) {
+			f.dispatched = nil
+			windows := f.fake.windowCount()
+			var result ReconcileResult
+			if preview {
+				result, err = PreviewReboot(f.request)
+			} else {
+				result, err = Reconcile(f.request)
+			}
+			if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "seat_live_or_unverified" {
+				t.Fatalf("preview=%t provider = %+v, %v", preview, result, err)
+			}
+			if !strings.Contains(result.Remedy, "AMQ cannot see whether seat second (pi) was restarted by hand, so it does not restore team "+session) || !strings.Contains(result.Remedy, "amq launch --session "+session+" --launcher ghostty --resume-only") {
+				t.Fatalf("provider remedy = %+v", result)
 			}
 			if f.fake.windowCount() != windows || len(f.dispatched) != 0 {
 				t.Fatalf("preview=%t created layout: windows=%d dispatched=%v", preview, f.fake.windowCount(), f.dispatched)

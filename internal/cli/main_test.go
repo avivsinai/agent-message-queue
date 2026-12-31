@@ -125,7 +125,7 @@ func (c *testMainCleanup) fatalf(format string, args ...any) {
 // the real home.
 func runTestHelperProcess(m *testing.M) {
 	cliHelper := os.Getenv(cliHelperEnv) == "1"
-	testHelper := os.Getenv(injectViaHelperEnv) == "1" || os.Getenv(wakeRestartPTYOwnerHelperEnv) == "1" ||
+	testHelper := os.Getenv("AMQ_TEST_EXEC_PUBLISH") == "1" || os.Getenv(injectViaHelperEnv) == "1" || os.Getenv(wakeRestartPTYOwnerHelperEnv) == "1" ||
 		os.Getenv("AMQ_TEST_CODEX_NONDUMPABLE") == "1" || os.Getenv("AMQ_TEST_WAKE_RESTART_BOUND_EXEC") != ""
 	if !cliHelper && !testHelper {
 		return

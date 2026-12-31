@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -212,42 +211,34 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 		state := refuse("seat_live_or_unverified")
 		state.Remedy = refused.refusal()
 		if sameBoot && refused.state == LeaseMissing {
-			state.Remedy = "Seat " + refused.handle + " has no execution ticket. Run amq launch --session " + shellQuote(filepath.Base(root.Base())) + " --launcher " + shellQuote(b.Backend) + " --resume-only from its project to inspect and resume this session directly."
+			state.Remedy = "Seat " + refused.handle + " has no execution ticket. Exit every seat of this team first, then run amq launch --session " + shellQuote(filepath.Base(root.Base())) + " --launcher " + shellQuote(b.Backend) + " --resume-only from its project."
 		} else if sameBoot && refused.state != LeaseValid {
 			state.Remedy = refused.sameBootRefusal()
 		}
 		return state
 	}
 	if sameBoot && options.AllowSameBoot {
-		rootID, idErr := fsq.StableTreeIdentity(root.Base())
-		if idErr != nil || rootID == "" {
-			return refuse("runtime_unverified")
+		handles := map[string]bool{}
+		for _, handle := range bindingAgentHandles(b) {
+			handles[handle] = true
+			ticket, ticketErr := LoadExecutionTicket(root, handle)
+			if ticketErr == nil && !ExecRegistryCoversProvider(ticket.Provider) {
+				state := refuse("seat_live_or_unverified")
+				state.Remedy = "AMQ cannot see whether seat " + handle + " (" + ticket.Provider + ") was restarted by hand, so it does not restore team " + filepath.Base(root.Base()) + ". Exit every seat of this team, then run: amq launch --session " + shellQuote(filepath.Base(root.Base())) + " --launcher " + shellQuote(b.Backend) + " --resume-only"
+				return state
+			}
 		}
-		entries, listErr := harnessidentity.ExecList()
+		record, observation, listErr := InspectRegisteredExecs(root, handles)
 		if listErr != nil {
 			state := refuse("runtime_unverified")
 			state.Remedy = listErr.Error()
 			return state
 		}
-		handles := map[string]bool{}
-		for _, handle := range bindingAgentHandles(b) {
-			handles[handle] = true
-		}
-		for _, entry := range entries {
-			record := entry.Record
-			if !handles[record.Me] {
-				continue
-			}
-			observation := InspectRegisteredExec(record, rootID)
-			if observation.State != ManagedExecNotRunning {
-				state := refuse("seat_live_or_unverified")
-				why := observation.Reason
-				if why == "" {
-					why = "holder identity confirmed"
-				}
-				state.Remedy = "AMQ coop exec still has seat " + record.Me + " running or unverified (" + why + "). Exit that seat, then run the same command again."
-				return state
-			}
+		if observation.State != ManagedExecNotRunning {
+			state := refuse("seat_live_or_unverified")
+			_, why := InspectHolder(record.Holder)
+			state.Remedy = SeatExitRefusal(record.Me, record.Holder, why).Error()
+			return state
 		}
 	}
 	reason := "previous_boot_layout_absent"

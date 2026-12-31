@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -220,6 +222,56 @@ func endRebootSessionProcess(t *testing.T, project, session string) {
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestExecIdentityPublishHelper(t *testing.T) {
+	if os.Getenv("AMQ_TEST_EXEC_PUBLISH") != "1" {
+		return
+	}
+	if err := publishExecIdentity(os.Getenv("AMQ_TEST_EXEC_HARNESS"), os.Environ()); err != nil {
+		t.Fatal(err)
+	}
+	if ready := os.Getenv("AMQ_TEST_EXEC_READY"); ready != "" {
+		if err := os.WriteFile(ready, []byte("ready"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if os.Getenv("AMQ_TEST_EXEC_WAIT") == "1" {
+		time.Sleep(30 * time.Second)
+	}
+}
+
+func publishExecIdentityChild(t *testing.T, harness string, identity harnessidentity.Identity, wait bool) {
+	t.Helper()
+	ready := filepath.Join(t.TempDir(), "published")
+	command := exec.Command(os.Args[0], "-test.run=^TestExecIdentityPublishHelper$")
+	command.Env = append(os.Environ(), "AMQ_TEST_EXEC_PUBLISH=1", "AMQ_TEST_EXEC_HARNESS="+harness, "AMQ_TEST_EXEC_READY="+ready)
+	if wait {
+		command.Env = append(command.Env, "AMQ_TEST_EXEC_WAIT=1")
+	}
+	for key, value := range identity.Env() {
+		command.Env = append(command.Env, key+"="+value)
+	}
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if wait {
+		t.Cleanup(func() {
+			_ = command.Process.Kill()
+			_, _ = command.Process.Wait()
+		})
+	} else {
+		if err := command.Wait(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 200 {
+		if _, err := os.Stat(ready); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("exec identity child did not publish")
 }
 
 func TestLaunchResumeAllNoDeclarationAndNoBindingSkips(t *testing.T) {
@@ -900,7 +952,7 @@ func TestLaunchResumeAllSameBootRequiresExplicitRecovery(t *testing.T) {
 						t.Fatalf("%s seat = %+v", session, row)
 					}
 				}
-				if row := rows["missing"]; !strings.Contains(row.Remedy, "amq launch --session missing --launcher tmux --resume-only") {
+				if row := rows["missing"]; !strings.Contains(row.Remedy, "Exit every seat of this team first") || !strings.Contains(row.Remedy, "amq launch --session missing --launcher tmux --resume-only") {
 					t.Fatalf("missing-ticket remedy = %+v", row)
 				}
 			}
@@ -962,6 +1014,60 @@ func TestLaunchResumeAllSameBootGhosttyEndedSeat(t *testing.T) {
 	if backend.created != created+1 || backend.conversationIDs[len(backend.conversationIDs)-1] != conversationID {
 		t.Fatalf("created=%d conversations=%v, want one saved conversation", backend.created-created, backend.conversationIDs)
 	}
+}
+
+// Review finding: registry filters must ignore ended processes, other roots and other handles.
+func TestLaunchResumeSameBootRegistryEligibleRows(t *testing.T) {
+	project, _ := launchCLIFixture(t, "crash")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+	}
+	backend := &rebootFixtureBackend{}
+	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+	prepareRebootSession(t, project, "crash", "current")
+	endRebootSessionProcess(t, project, "crash")
+	root := filepath.Join(project, defaultCoopRoot, "crash")
+	rootID, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := harnessidentity.Identity{Root: root, BaseRoot: root, Session: "crash", Me: "claude", RootID: rootID, BaseRootID: rootID}
+	otherRoot := t.TempDir()
+	otherID, err := fsq.StableTreeIdentity(otherRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherIdentity := harnessidentity.Identity{Root: otherRoot, BaseRoot: otherRoot, Session: "other", Me: "claude", RootID: otherID, BaseRootID: otherID}
+	check := func(wantEligible bool) {
+		t.Helper()
+		out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--same-boot", "--dry-run", "--json"}) })
+		var report struct{ Sessions []resumeRow }
+		if json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+			t.Fatalf("resume = %s, %v", out, err)
+		}
+		row := report.Sessions[0]
+		if wantEligible && (err != nil || row.Status != "eligible") {
+			t.Fatalf("eligible registry row = %+v, %v", row, err)
+		}
+		if !wantEligible && (GetExitCode(err) != ExitActionRequired || row.Reason != "seat_live_or_unverified") {
+			t.Fatalf("live matching registry row = %+v, %v", row, err)
+		}
+	}
+	publishExecIdentityChild(t, launch.ClaudeProvider, identity, false)
+	check(true)
+	publishExecIdentityChild(t, launch.ClaudeProvider, otherIdentity, true)
+	check(true)
+	otherHandle := identity
+	otherHandle.Me = "other"
+	publishExecIdentityChild(t, launch.ClaudeProvider, otherHandle, true)
+	check(true)
+	publishExecIdentityChild(t, launch.ClaudeProvider, identity, true)
+	check(false)
 }
 
 // Review finding: a missing ticket needs a working single-session recovery route.

@@ -1604,7 +1604,7 @@ Usage:
   amq launch resume (--all [--same-boot] | --session NAME --if-generation NONCE) [--dry-run] [--json]
 
 Restore sessions after a proven host reboot and report per-seat readiness with --all.
-With --all --same-boot, also restore crash or hand-closed terminals only when their open binding, absent layout and terminals, and ended seats are proven. A window closed by hand looks the same as a crash, so this explicit flag is required. Sessions closed with amq launch close stay skipped. Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.
+With --all --same-boot, also restore crash or hand-closed terminals only when their open binding, absent layout and terminals, and ended seats are proven. A window closed by hand looks the same as a crash, so this explicit flag is required. Only Claude, Codex and Agy teams are covered. Teams with a Pi, Grok, Cursor Agent, OpenCode or ACP seat are not restored yet because coop exec cannot see a hand-restarted seat. Sessions closed with amq launch close stay skipped. Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.
 With an enrolled AMQ Remote machine-agent credential, live seats get owner mailbox bindings and phone link results as amq launch does: --all emits phone_link on each seat, and --session emits phone_links on the session. Without it, phone files and output stay unchanged.
 
 Options:

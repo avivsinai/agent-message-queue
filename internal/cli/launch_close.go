@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -264,28 +263,16 @@ func checkCloseRuntime(root *fsq.DeliveryRoot, targets []launch.LayoutCloseTarge
 	}
 	// A managed exec can outlive its terminal. Match records by the pinned
 	// queue identity so another session with the same handle cannot interfere.
-	entries, err := harnessidentity.ExecList()
+	record, observation, err := launch.InspectRegisteredExecs(root, handles)
 	if err != nil {
 		return "", "runtime_unverified", err
 	}
-	rootID := deliveryRootIdentityToken(root)
-	if rootID == "" {
-		return "", "runtime_unverified", errors.New("session identity is unavailable")
+	if observation.State == launch.ManagedExecNotRunning {
+		return "", "", nil
 	}
-	for _, entry := range entries {
-		record := entry.Record
-		if !handles[record.Me] {
-			continue
-		}
-		observation := launch.InspectRegisteredExec(record, rootID)
-		if observation.State == launch.ManagedExecNotRunning {
-			continue
-		}
-		if launch.RunsUnderProcess(record.Holder) {
-			return record.Me, "caller_in_target_session", errors.New("run close from outside the targeted seat")
-		}
-		_, why := launch.InspectHolder(record.Holder)
-		return record.Me, "seat_live_or_unverified", launch.SeatExitRefusal(record.Me, record.Holder, why)
+	if launch.RunsUnderProcess(record.Holder) {
+		return record.Me, "caller_in_target_session", errors.New("run close from outside the targeted seat")
 	}
-	return "", "", nil
+	_, why := launch.InspectHolder(record.Holder)
+	return record.Me, "seat_live_or_unverified", launch.SeatExitRefusal(record.Me, record.Holder, why)
 }
