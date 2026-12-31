@@ -177,6 +177,15 @@ func TestProbeCrossProjectWaitHoldsTargetAdmission(t *testing.T) {
 	pauseErr := zapgate.Pause(peerBaseRoot)
 	pauseDuration := time.Since(start)
 	t.Logf("pause err=%v took %s", pauseErr, pauseDuration)
+	// Drain the message so that the sender's receipt wait ends now.
+	if err := zapgate.Resume(peerBaseRoot); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := captureEnvOutput(t, func() error {
+		return runDrain([]string{"--me", "codex", "--root", peerSessionRoot})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	t.Logf("send err=%v", <-sendDone)
 	if pauseErr != nil || pauseDuration > 2*time.Second {
 		t.Errorf("BUG: pause on target blocked for the sender's receipt wait (took %s)", pauseDuration)
