@@ -733,7 +733,9 @@ func checkDeadWakes(m Model, prior []Problem, cfg Config, now time.Time) []Probl
 		return st.Handle
 	}
 	wakeCheck := func(st Station) string { return wakeCheckCommand(st.Session, st.Handle) }
-	remedy := func(st Station) string { return wakeRemedy("Run", wakeCheck(st)) }
+	remedy := func(st Station) string {
+		return wakeRemedy("Run", wakeCheck(st)) + m.externalMailboxes.ClaudeJoinHint(st.Session, st.Handle)
+	}
 	// A seat whose silence or stall problem already alerts keeps that one
 	// notice, enriched with the wake remedy; the rest aggregate per session.
 	var problems []Problem
@@ -782,11 +784,12 @@ func checkDeadWakes(m Model, prior []Problem, cfg Config, now time.Time) []Probl
 		slices.Sort(names)
 		words := fmt.Sprintf("%s: %d seats lost their wakes together (%s) and show no recent activity; the fleet cannot act until wakes are restored.",
 			session, len(seats), strings.Join(names, ", "))
+		text := words + " " + wakeRemedy("Diagnose each with", wakeCheckCommand(session, "<handle>"))
 		problems = append(problems, Problem{
 			Kind:    ProblemSeatWakeDead,
 			Session: session,
 			Handle:  strings.Join(names, ","),
-			Text:    words + " " + wakeRemedy("Diagnose each with", wakeCheckCommand(session, "<handle>")),
+			Text:    text + m.externalMailboxes.ClaudeJoinHint(session, names...),
 			words:   words,
 			fix:     wakeCheckCommand(session, "<handle>"),
 			manual:  "The coordinator checks the wake of each seat.",

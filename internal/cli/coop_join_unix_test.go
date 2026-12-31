@@ -119,6 +119,37 @@ func claudeSessionRecordNamed(t *testing.T, pid int, claudeSession, name, nameSo
 	return path
 }
 
+// Issue #3232: join treated a supported terminal missing only the opt-in
+// like a host that cannot run the installed wait hook.
+func TestCoopJoinExplainsMissingTerminalOptIn(t *testing.T) {
+	clearJoinTestEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	t.Chdir(t.TempDir())
+	if _, err := captureStdout(t, func() error { return runCoopInstallHooks(nil) }); err != nil {
+		t.Fatal(err)
+	}
+	const session = "7c29e148-77eb-47c0-8984-10c13b4700b1"
+	t.Setenv(envClaudeSession, session)
+	pid := os.Getppid()
+	path := claudeSessionRecord(t, pid, session)
+	root := secureTempDirForTest(t)
+	ensureSendSessionAgent(t, root, "mayor")
+	for _, tc := range []struct{ version, want string }{
+		{"2.1.329", "this Claude Code session does not keep the wait hook in the background. Run amq drain --for-turn between tasks."},
+		{"2.1.330", "amq wake config --me mayor --hook-doorbell=true"},
+	} {
+		record := fmt.Sprintf(`{"pid":%d,"sessionId":%q,"version":%q,"entrypoint":"cli"}`, pid, session, tc.version)
+		if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := coopJoinDoorbell(root, "mayor"); !strings.Contains(got, tc.want) {
+			t.Errorf("join on %s = %q, want %q", tc.version, got, tc.want)
+		}
+	}
+}
+
 func TestCoopJoinBindsTheSessionAndCommandsAdoptIt(t *testing.T) {
 	clearJoinTestEnv(t)
 	t.Setenv("HOME", t.TempDir())

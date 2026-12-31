@@ -24,6 +24,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -2780,6 +2781,9 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 		}
 	}
 	buildFloor(&m, measurements["amq"], cfg, now, s.NotifierHandle)
+	if slices.ContainsFunc(m.Stations, func(st Station) bool { return st.Counted && !st.Wake.Live && !st.Wake.Parked }) {
+		m.externalMailboxes = launch.ReadExternalMailboxes(m.BaseRoot)
+	}
 	s.attachOpenReviews(&m)
 	s.attachAMQPRReviews(&m)
 	s.attachStoppedSeatUpdates(&m, memo)
