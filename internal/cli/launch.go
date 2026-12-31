@@ -320,6 +320,9 @@ func runLaunchEngine(args []string) error {
 	if reason == "" {
 		reason = "launch did not complete"
 	}
+	if !common.JSON && len(result.Agents) == 1 && result.Agents[0].Reason != "" && result.Agents[0].Reason == result.Reason {
+		reason = result.Agents[0].Handle + ": " + reason
+	}
 	if result.Detail != "" {
 		reason += ": " + result.Detail
 	}

@@ -1,7 +1,9 @@
 package launch
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,7 +28,38 @@ type LaunchPathError struct {
 }
 
 func (e *LaunchPathError) Error() string {
-	return fmt.Sprintf("%s: %s resolves inside the project", e.Code, e.Path)
+	field := "executable"
+	switch e.Code {
+	case ProviderProjectContainedCode:
+		field = "provider executable"
+	case WrapperProjectContainedCode:
+		field = "wrapper executable"
+	case AMQProjectContainedCode:
+		field = "AMQ launcher executable"
+	}
+	return fmt.Sprintf("%s: %s resolves inside the project", e.Code, field)
+}
+
+type launchRefusalError struct {
+	text  string
+	cause error
+}
+
+func (e *launchRefusalError) Error() string { return e.text }
+func (e *launchRefusalError) Unwrap() error { return e.cause }
+
+func wrapperError(reason string, cause error) error {
+	return &launchRefusalError{text: "wrapper executable: " + reason, cause: cause}
+}
+
+func wrapperOSError(reason string, err error) error {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		reason = "not found"
+	case errors.Is(err, fs.ErrPermission):
+		reason = "no permission to read"
+	}
+	return wrapperError(reason, err)
 }
 
 func (wrapper Wrapper) Validate() error {
@@ -56,10 +89,10 @@ func validateWrapperFile(wrapper *Wrapper) error {
 	}
 	info, err := os.Stat(wrapper.Executable)
 	if err != nil {
-		return fmt.Errorf("stat executable: %w", err)
+		return wrapperOSError("could not be read", err)
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("executable must resolve to one regular file")
+		return wrapperError("not a regular file", nil)
 	}
 	if err := validateWrapperExecutable(wrapper.Executable, info.Mode()); err != nil {
 		return err
@@ -76,7 +109,7 @@ func validateWrapperFileForProject(wrapper *Wrapper, projectRoot string) error {
 	}
 	resolved, err := filepath.EvalSymlinks(wrapper.Executable)
 	if err != nil {
-		return fmt.Errorf("resolve wrapper executable: %w", err)
+		return wrapperOSError("could not be resolved", err)
 	}
 	return rejectProjectContained(projectRoot, wrapper.Executable, resolved, WrapperProjectContainedCode)
 }

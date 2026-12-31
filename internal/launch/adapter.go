@@ -464,12 +464,12 @@ func PartitionStaticProviderArgs(provider string, args []string) (committed, byp
 		}
 		rule, _, inline, ok := argumentRuleFor(arg, argRules)
 		if !ok {
-			return nil, nil, fmt.Errorf("static argument %q is not allowed by adapter grammar", arg)
+			return nil, nil, fmt.Errorf("%s is not allowed", argumentLabel(i+1, arg))
 		}
 		committed = append(committed, arg)
 		if rule.value && !inline {
 			if i+1 >= len(args) {
-				return nil, nil, fmt.Errorf("static argument %q requires a value", arg)
+				return nil, nil, fmt.Errorf("%s requires a value", argumentLabel(i+1, arg))
 			}
 			i++
 			committed = append(committed, args[i])
@@ -511,24 +511,24 @@ func validateStaticProviderArgs(args []string, rules map[string]argumentRule, by
 		}
 		rule, inlineValue, inline, ok := argumentRuleFor(arg, rules)
 		if !ok {
-			return fmt.Errorf("static argument %q is not allowed by adapter grammar", arg)
+			return fmt.Errorf("%s is not allowed", argumentLabel(i+1, arg))
 		}
 		if !rule.value {
 			continue
 		}
 		if inline {
 			if rule.validate != nil && !rule.validate(inlineValue) {
-				return fmt.Errorf("static argument %q has invalid value %q", arg, inlineValue)
+				return fmt.Errorf("%s has a value that is not allowed", argumentLabel(i+1, arg))
 			}
 			continue
 		}
 		if i+1 >= len(args) {
-			return fmt.Errorf("static argument %q requires a value", arg)
+			return fmt.Errorf("%s requires a value", argumentLabel(i+1, arg))
+		}
+		if rule.validate != nil && !rule.validate(args[i+1]) {
+			return fmt.Errorf("%s has a value that is not allowed", argumentLabel(i+1, arg))
 		}
 		i++
-		if rule.validate != nil && !rule.validate(args[i]) {
-			return fmt.Errorf("static argument %q has invalid value %q", arg, args[i])
-		}
 	}
 	return nil
 }
@@ -643,7 +643,7 @@ func validatePlanRequest(request PlanRequest, executable, provider string, envRu
 	for i := 0; i < len(request.BypassArgs); {
 		count := staticBypassArgCount(request.BypassArgs, i, bypassAllowed)
 		if count == 0 {
-			return "", fmt.Errorf("unrecognized operator bypass argument %q", request.BypassArgs[i])
+			return "", fmt.Errorf("unrecognized operator bypass %s", argumentLabel(i+1, request.BypassArgs[i]))
 		}
 		i += count
 	}
@@ -813,10 +813,7 @@ func ValidateExecutableContainment(executable, projectRoot, provider string) err
 		// probe. There is no executable identity to classify as contained.
 		return nil
 	}
-	if err := rejectProjectContained(projectRoot, requested, resolved, ProviderProjectContainedCode); err != nil {
-		return err
-	}
-	return nil
+	return rejectProjectContained(projectRoot, requested, resolved, ProviderProjectContainedCode)
 }
 
 func validateWorkingDirectory(cwd, projectRoot string) error {
@@ -846,6 +843,17 @@ type argumentRule struct {
 	validate valueRule
 }
 
+var argumentOptionPattern = regexp.MustCompile(`^(-[A-Za-z0-9]|--[A-Za-z0-9][A-Za-z0-9-]*)$`)
+
+func argumentLabel(position int, arg string) string {
+	label := fmt.Sprintf("argument %d", position)
+	option, _, _ := strings.Cut(arg, "=")
+	if !argumentOptionPattern.MatchString(option) {
+		return label
+	}
+	return fmt.Sprintf("%s (%s)", label, option)
+}
+
 func argumentRuleFor(arg string, rules map[string]argumentRule) (rule argumentRule, inlineValue string, inline bool, ok bool) {
 	if rule, ok := rules[arg]; ok {
 		return rule, "", false, true
@@ -864,24 +872,24 @@ func validateCommittedArgs(args []string, rules map[string]argumentRule) error {
 		arg := args[i]
 		rule, inlineValue, inline, ok := argumentRuleFor(arg, rules)
 		if !ok {
-			return fmt.Errorf("committed argument %q is not allowed by adapter grammar", arg)
+			return fmt.Errorf("%s is not allowed", argumentLabel(i+1, arg))
 		}
 		if !rule.value {
 			continue
 		}
 		if inline {
 			if rule.validate != nil && !rule.validate(inlineValue) {
-				return fmt.Errorf("committed argument %q has invalid value %q", arg, inlineValue)
+				return fmt.Errorf("%s has a value that is not allowed", argumentLabel(i+1, arg))
 			}
 			continue
 		}
 		if i+1 >= len(args) {
-			return fmt.Errorf("committed argument %q requires a value", arg)
+			return fmt.Errorf("%s requires a value", argumentLabel(i+1, arg))
+		}
+		if rule.validate != nil && !rule.validate(args[i+1]) {
+			return fmt.Errorf("%s has a value that is not allowed", argumentLabel(i+1, arg))
 		}
 		i++
-		if rule.validate != nil && !rule.validate(args[i]) {
-			return fmt.Errorf("committed argument %q has invalid value %q", arg, args[i])
-		}
 	}
 	return nil
 }
