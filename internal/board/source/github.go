@@ -61,7 +61,7 @@ func (g GitHub) Discover(env board.Env) (bool, board.Result) {
 	if _, err := env.LookPath("gh"); err != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), board.SourceTimeout)
 		defer cancel()
-		_, _, absent := g.repositorySet(ctx, env)
+		_, _, absent, _ := g.repositorySet(ctx, env)
 		return false, board.Result{Detail: "gh not on PATH", HomeAbsent: absent}
 	}
 	return true, board.Result{}
@@ -76,20 +76,25 @@ const gitNoSuchRemote = 2
 // GitHubRepoSet is the repo set a read uses: the origin remote when it is on
 // github.com, plus the configured repos, normalized and sorted.
 func (g GitHub) RepoSet(ctx context.Context, env board.Env) []string {
-	repos, _, _ := g.repositorySet(ctx, env)
+	repos, _, _, _ := g.repositorySet(ctx, env)
 	return repos
 }
 
 // repositorySet also says whether the project names no GitHub repository at
 // all. A git command that failed, a refused setting, and an origin on a GitHub
 // host that the board refuses, such as one that holds credentials, are not that.
-func (g GitHub) repositorySet(ctx context.Context, env board.Env) (_ []string, _ map[string]string, absent bool) {
+// unread is the error of a git command that did not say whether there is an
+// origin: the set then lacks a repository it may have.
+func (g GitHub) repositorySet(ctx context.Context, env board.Env) (_ []string, _ map[string]string, absent bool, unread error) {
 	repos := append([]string(nil), g.Repos...)
 	roots := map[string]string{}
 	noneSet := len(g.Repos) == 0 && !g.ReposRefused
 	out, err := env.Run.Run(ctx, env.Dir, []string{"git", "remote", "get-url", "origin"})
 	if err != nil {
-		absent = noneSet && ctx.Err() == nil && (exitcode.GetExitCode(err) == gitNoSuchRemote || OutsideGit(err))
+		if exitcode.GetExitCode(err) != gitNoSuchRemote && !OutsideGit(err) {
+			unread = err
+		}
+		absent = noneSet && ctx.Err() == nil && unread == nil
 	} else {
 		absent = noneSet && !strings.Contains(strings.ToLower(string(out)), "github")
 		if repo, ok := GitHubRemoteRepo(strings.TrimSpace(string(out))); ok {
@@ -103,7 +108,7 @@ func (g GitHub) repositorySet(ctx context.Context, env board.Env) (_ []string, _
 			}
 		}
 	}
-	return board.NormalizeRepos(repos), roots, absent
+	return board.NormalizeRepos(repos), roots, absent, unread
 }
 
 func (g GitHub) Read(ctx context.Context, env board.Env) (res board.Result) {
@@ -112,7 +117,7 @@ func (g GitHub) Read(ctx context.Context, env board.Env) (res board.Result) {
 		ctx, cancel = context.WithTimeout(ctx, g.Timeout)
 		defer cancel()
 	}
-	repos, repositoryRoots, absent := g.repositorySet(ctx, env)
+	repos, repositoryRoots, absent, _ := g.repositorySet(ctx, env)
 	localRepo := repositoryRoots[filepath.Clean(env.Dir)]
 	defer func() { res.RepositoryRoots = repositoryRoots }()
 	if len(repos) == 0 {

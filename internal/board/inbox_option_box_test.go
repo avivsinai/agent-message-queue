@@ -485,7 +485,7 @@ func TestUnconfirmedAnswerOffersNoSecondSend(t *testing.T) {
   // No press and no key sends it again.
   const mark = timers.length;
   fire("click", retry); fire("click", send);
-  fire("keydown", row, {key: "1"}); fire("keydown", row, {key: "Enter"});
+  fire("keydown", row.querySelector(".item-open > summary"), {key: "Enter"});
   runTimers(mark);
   await settle(); await settle();
   assert.strictEqual(answers().length, 1, "an answer went out again after an uncertain result");
@@ -695,12 +695,13 @@ func TestServedInboxSendsTheChosenAnswerFromTheBar(t *testing.T) {
 	if end := strings.Index(inbox[1:], `<section class="view`); end >= 0 {
 		inbox = inbox[:end+1]
 	}
-	if !inOrder(inbox, `<header><h1 id="heading-inbox">Inbox</h1><p class="subline">`, `<input type="search" class="search view-search" id="inbox-search"`,
-		`<div class="chips" role="group" aria-label="Filter">`, `<article class="owner-item"`) {
-		t.Error("the Inbox does not read heading, line, search, chip row, items")
+	if !inOrder(inbox, `<h1 id="heading-inbox">Inbox</h1>`, `<p class="lead"><b>1 waits on you.</b>`, `<div class="tabs" role="navigation" aria-label="Inbox">`,
+		`<input type="search" class="search view-search" id="inbox-search"`, `<article class="owner-item"`) {
+		t.Error("the Inbox does not read heading, lead fact, tabs, search, items")
 	}
-	if rows := strings.Count(inbox, `class="chips`); rows != 1 {
-		t.Errorf("the Inbox has %d chip rows, want 1", rows)
+	// A short Inbox of one team has no filter.
+	if rows := strings.Count(inbox, `class="chips`); rows != 0 {
+		t.Errorf("the Inbox has %d chip rows, want none", rows)
 	}
 	card := readOptionBoxCard(t, html, inboxAnchor(s.item))
 	if card.commandField || strings.Contains(card.visible, "amq ") {
@@ -754,7 +755,7 @@ func TestServedInboxSendsTheChosenAnswerFromTheBar(t *testing.T) {
   const line = receipt.querySelector(".answer-receipt-line").textContent;
   assert.ok(/^You answered A · Small fix at \d\d:\d\d\. Delivered to /.test(line) && line.endsWith("It moves to Answered at the next update."), line);
   await press(row);
-  fire("keydown", row, {key: "Enter"});
+  fire("keydown", row.querySelector(".item-open > summary"), {key: "Enter"});
   await settle();
   assert.strictEqual(answers().length, 1, "a sent answer was sent again");
   process.stdout.write("\n" + JSON.stringify({method: answers()[0].options.method, headers: answers()[0].options.headers, body: answers()[0].options.body}));

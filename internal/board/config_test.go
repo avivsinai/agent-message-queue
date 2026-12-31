@@ -2,8 +2,10 @@ package board
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -154,6 +156,30 @@ func TestLoadConfigDisplaySettingsAreUserOwned(t *testing.T) {
 	}
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "title may be set only in the user file") {
 		t.Fatalf("project display warnings = %v", warnings)
+	}
+}
+
+func TestLoadConfigFollowOwnItemsIsUserOwned(t *testing.T) {
+	dir := t.TempDir()
+	user, project := filepath.Join(dir, "user.json"), filepath.Join(dir, "project.json")
+	write := func(path, value string) {
+		t.Helper()
+		if err := os.WriteFile(path, fmt.Appendf(nil, `{"forges":{"github":{"follow_own_items_in":%q}}}`, value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(project, dir)
+	cfg, warnings := LoadConfig(user, project)
+	if cfg.FollowOwnItemsIn != "" || len(warnings) != 1 || !strings.Contains(warnings[0], "follow_own_items_in may be set only in the user file") {
+		t.Fatalf("project value = %q, warnings = %v", cfg.FollowOwnItemsIn, warnings)
+	}
+	write(user, "relative/project")
+	if cfg, warnings := LoadConfig(user, ""); cfg.FollowOwnItemsIn != "" || len(warnings) != 1 || !slices.Contains(cfg.RejectedKeys, "follow_own_items_in") {
+		t.Fatalf("relative value = %q, warnings = %v", cfg.FollowOwnItemsIn, warnings)
+	}
+	write(user, dir)
+	if cfg, warnings := LoadConfig(user, ""); cfg.FollowOwnItemsIn != dir || len(warnings) != 0 {
+		t.Fatalf("user value = %q, warnings = %v", cfg.FollowOwnItemsIn, warnings)
 	}
 }
 

@@ -280,6 +280,7 @@ type eventScheduler struct {
 	acquire      func(context.Context) (board.Snapshot, error)
 	floor        *floorNotifier
 	popups       *questionPopup
+	followed     *followedStep
 	log          func(string, ...any)
 	open         directoryWatchOpener
 	root         func() (boardContext, error)
@@ -606,6 +607,7 @@ func (s *eventScheduler) reopenValidated() error {
 func (s *eventScheduler) close() {
 	s.closeWatch()
 	s.run.stopTranscripts()
+	s.run.stopPlans()
 }
 
 // Start acquires immediately. Subsequent work follows a queue change, a
@@ -714,6 +716,9 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			}
 			if s.popups != nil && s.run.loader != nil {
 				s.popups.pass(ctx, state, err, s.run.loader.ReloadConfig().Board)
+			}
+			if s.followed != nil && s.run.loader != nil {
+				s.followed.pass(ctx, s.run.loader.ReloadConfig())
 			}
 			if event || afterGap {
 				// After a gap, a file that a waking seat writes waits the event gap too.

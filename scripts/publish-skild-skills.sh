@@ -9,7 +9,13 @@ die() {
 
 VERSION="${1:-}"
 ALIAS_FROM_SKILL="${2:-}"
-SKILLS_DIR="${SKILD_SKILLS_DIR:-skills}"
+if [[ -n "${SKILD_SKILLS_DIR:-}" ]]; then
+  SKILLS_DIR="$SKILD_SKILLS_DIR"
+elif [[ -d "plugins/amq-cli/skills" ]]; then
+  SKILLS_DIR="plugins/amq-cli/skills"
+else
+  SKILLS_DIR="skills"
+fi
 PUBLISHER="${SKILD_PUBLISHER:-avivsinai}"
 REGISTRY_URL="${SKILD_REGISTRY_URL:-}"
 AUTH_FILE="${SKILD_AUTH_FILE:-${HOME}/.skild/registry-auth.json}"

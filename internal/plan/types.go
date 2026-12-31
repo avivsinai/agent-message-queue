@@ -8,8 +8,10 @@ type Stage string
 
 const (
 	Ready    Stage = "ready"
+	Backlog  Stage = "backlog"
 	Building Stage = "building"
 	Review   Stage = "review"
+	Merge    Stage = "merge"
 	Rework   Stage = "rework"
 	Owner    Stage = "owner"
 	Parked   Stage = "parked"
@@ -52,22 +54,30 @@ const (
 // repairer, or readers. Each entry takes one worker. Read names the seats that
 // gave a verdict in the current round.
 type Item struct {
-	ID            string    `json:"id"`
-	Stage         Stage     `json:"stage"`
-	Holder        string    `json:"holder,omitempty"`
-	Since         time.Time `json:"since"`
-	Class         Size      `json:"class"`
-	Priority      Priority  `json:"priority"`
-	Blockers      []string  `json:"blockers,omitempty"`
-	NeedsOwner    bool      `json:"needs_owner,omitempty"`
-	OwnerGate     bool      `json:"owner_gate,omitempty"`
-	OwnerApproved bool      `json:"owner_approved,omitempty"`
-	Parked        bool      `json:"parked,omitempty"`
-	Authors       []string  `json:"authors,omitempty"`
-	Working       []string  `json:"working,omitempty"`
-	Read          []string  `json:"read,omitempty"`
-	Reviews       int       `json:"reviews"`
-	Round         int       `json:"round,omitempty"`
+	ID             string    `json:"id"`
+	Title          string    `json:"title,omitempty"` // for people; the plan does not read it
+	Stage          Stage     `json:"stage"`
+	Holder         string    `json:"holder,omitempty"`
+	HolderUnknown  bool      `json:"holder_unknown,omitempty"`
+	AuthorUnknown  bool      `json:"author_unknown,omitempty"`
+	Assignee       string    `json:"assignee,omitempty"`
+	AssigneeName   string    `json:"assignee_name,omitempty"`
+	ExternalAuthor string    `json:"external_author,omitempty"`
+	Asked          []string  `json:"asked,omitempty"`
+	Since          time.Time `json:"since"`
+	OpenedAt       time.Time `json:"opened_at,omitzero"`
+	Class          Size      `json:"class"`
+	Priority       Priority  `json:"priority"`
+	Blockers       []string  `json:"blockers,omitempty"`
+	NeedsOwner     bool      `json:"needs_owner,omitempty"`
+	OwnerGate      bool      `json:"owner_gate,omitempty"`
+	OwnerApproved  bool      `json:"owner_approved,omitempty"`
+	Parked         bool      `json:"parked,omitempty"`
+	Authors        []string  `json:"authors,omitempty"`
+	Working        []string  `json:"working,omitempty"`
+	Read           []string  `json:"read,omitempty"`
+	Reviews        int       `json:"reviews"`
+	Round          int       `json:"round,omitempty"`
 }
 
 func (i Item) reviews() int { return max(1, i.Reviews) }
@@ -114,22 +124,27 @@ type Machine struct {
 }
 
 type OwnerState struct {
-	OpenQuestions int      `json:"open_questions"`
-	AnswersPerDay *float64 `json:"answers_per_day"`
+	OpenQuestions      int      `json:"open_questions"`
+	OpenQuestionsKnown bool     `json:"open_questions_known"`
+	AnswersPerDay      *float64 `json:"answers_per_day"`
 }
 
 // HistoryRow is one finished operation. Reviews is the number of reviews the
 // item needed; Pass is set only for a review row.
 type HistoryRow struct {
-	Account   string    `json:"account,omitempty"`
-	Kind      Verb      `json:"kind"`
-	Size      Size      `json:"size"`
-	Hours     float64   `json:"hours"`
-	StartedAt time.Time `json:"started_at"`
-	Reviews   int       `json:"reviews"`
-	Round     int       `json:"round,omitempty"`
-	Reviewer  string    `json:"reviewer,omitempty"`
-	Pass      *bool     `json:"pass,omitempty"`
+	Account string  `json:"account,omitempty"`
+	Kind    Verb    `json:"kind"`
+	Size    Size    `json:"size"`
+	Hours   float64 `json:"hours"`
+	// HoursUnknown keeps an outcome with no measured duration out of duration
+	// estimates. Zero is a measured zero when this flag is false.
+	HoursUnknown bool      `json:"hours_unknown,omitempty"`
+	StartedAt    time.Time `json:"started_at"`
+	FinishedAt   time.Time `json:"finished_at,omitzero"`
+	Reviews      int       `json:"reviews"`
+	Round        int       `json:"round,omitempty"`
+	Reviewer     string    `json:"reviewer,omitempty"`
+	Pass         *bool     `json:"pass,omitempty"`
 }
 
 type World struct {
@@ -162,6 +177,9 @@ type Move struct {
 type StagePlan struct {
 	Stage     Stage `json:"stage"`
 	Open      int   `json:"open"`
+	Ready     int   `json:"ready"`
+	Blocked   int   `json:"blocked"`
+	Backlog   int   `json:"backlog"`
 	Available int   `json:"available"`
 	Admission int   `json:"admission,omitempty"`
 }

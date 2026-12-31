@@ -430,7 +430,7 @@ func TestInboxExpiredQuestionFoldsNoTask(t *testing.T) {
 	}
 }
 
-// The page executes with every Inbox row kind present: a plain message card,
+// The page executes with every Inbox row kind present: a plain message row,
 // a flagged pull request row and a decision row with no options render in
 // one page. A row template that reads a field the struct lacks makes
 // amq-board --html exit 1 with no file written, so every row kind executes
@@ -458,16 +458,16 @@ func TestPageRendersEveryInboxRowKind(t *testing.T) {
 	if err := WriteHTML(&b, m, ""); err != nil {
 		t.Fatalf("WriteHTML: %v", err)
 	}
-	if !strings.Contains(b.String(), `data-inbox-kind="message"`) {
-		t.Error("the plain message card is not on the page")
+	if !strings.Contains(b.String(), `<article class="message-row"`) {
+		t.Error("the plain message row is not on the page")
 	}
 }
 
-// The owner removed the Inbox Mail tab: every question card was also an
-// unread mail message, so the tab listed the same items again. A question
-// shows once, as its card. A plain message to the owner does not disappear:
-// it is one read-only card with its subject and text. Read mail (older than
-// the unread count) and the owner's own messages stay off the page.
+// A question is also an unread mail message, and it shows once, as its item
+// in Waiting. A plain message to the owner is one read-only row on the
+// Messages tab, with its subject, text and sender; it is not in Waiting and
+// counts in no number but the tab's. Read mail (older than the unread count)
+// and the owner's own messages stay off the page.
 func TestInboxShowsAPlainMessageOnceAndAQuestionOnce(t *testing.T) {
 	now := requestNow
 	s := requestSnapshot(
@@ -486,26 +486,30 @@ func TestInboxShowsAPlainMessageOnceAndAQuestionOnce(t *testing.T) {
 	if n := strings.Count(html, "subject ask"); n != 1 {
 		t.Errorf("the question shows %d times, want once", n)
 	}
-	cards := regexp.MustCompile(`(?s)<article class="card owner-item owner-message".*?</article>`).FindAllString(html, -1)
-	if len(cards) != 1 || !strings.Contains(cards[0], "subject update") || !strings.Contains(cards[0], "body update") || !strings.Contains(cards[0], "from lead") {
+	cards := regexp.MustCompile(`(?s)<article class="message-row".*?</article>`).FindAllString(html, -1)
+	if len(cards) != 1 || !strings.Contains(cards[0], "subject update") || !strings.Contains(cards[0], "body update") || !strings.Contains(cards[0], "<strong>lead") {
 		t.Fatalf("plain message cards = %q, want one card with the subject, text and sender", cards)
 	}
 	if strings.Contains(cards[0], "<button") || strings.Contains(cards[0], "data-command") || strings.Contains(cards[0], "amq ") {
 		t.Errorf("the plain message card has a control or a command: %s", cards[0])
 	}
-	for _, gone := range []string{"subject read-update", "subject own-note", `data-inbox-tab="mail"`} {
+	for _, gone := range []string{"subject read-update", "subject own-note"} {
 		if strings.Contains(html, gone) {
 			t.Errorf("page shows %q", gone)
 		}
 	}
 	// A plain message asks nothing: it is not waiting work.
-	if !strings.Contains(html, `aria-label="Inbox, 1 waiting"`) || !strings.Contains(html, `data-inbox-filter="message" aria-pressed="false">Messages 1</button>`) {
-		t.Error("the Inbox count or the Messages chip is wrong")
+	if !strings.Contains(html, `aria-label="Inbox, 1 waiting"`) || !strings.Contains(html, `<b>1 waits on you.</b>`) || !strings.Contains(html, `data-tab="inbox/mail">Messages<span class="tab-count">1</span></a>`) {
+		t.Error("the Inbox count, the lead fact or the Messages tab is wrong")
+	}
+	// The message is on the Messages tab, not in Waiting.
+	if waiting, _, _ := strings.Cut(html, `data-inbox-panel="answered"`); strings.Contains(waiting, "subject update") {
+		t.Error("the plain message shows in Waiting")
 	}
 }
 
-// The board cannot read mail for the owner. Under the plain message cards,
-// once and not per card, one line says to read them in the terminal and one
+// The board cannot read mail for the owner. Under the plain message rows,
+// once and not per row, one line says to read them in the terminal and one
 // Copy button copies the read command without showing it. The command reads
 // every session that has a card. With no message card there is no line and
 // no button.
@@ -531,7 +535,7 @@ func TestInboxMessageCardsShareOneReadLine(t *testing.T) {
 		{Session: "review", OpenCount: 1, OldestAgeSeconds: (30 * time.Minute).Seconds()},
 	}
 	html := page(s)
-	cards := regexp.MustCompile(`(?s)<article class="card owner-item owner-message".*?</article>`).FindAllStringIndex(html, -1)
+	cards := regexp.MustCompile(`(?s)<article class="message-row".*?</article>`).FindAllStringIndex(html, -1)
 	if len(cards) != 3 {
 		t.Fatalf("message cards = %d, want 3", len(cards))
 	}
@@ -693,7 +697,7 @@ func TestInboxMessageCardsReadThePublishedStore(t *testing.T) {
 	if err := WriteHTML(&out, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	cards := regexp.MustCompile(`(?s)<article class="card owner-item owner-message".*?</article>`).FindAllString(out.String(), -1)
+	cards := regexp.MustCompile(`(?s)<article class="message-row".*?</article>`).FindAllString(out.String(), -1)
 	label := projectLabel(model.Project, store.BaseRoot)
 	if len(cards) != 1 || !strings.Contains(cards[0], "See "+label+"/out/report.md for the numbers.") || !strings.Contains(cards[0], "Report in "+label+"/out") {
 		t.Fatalf("message cards = %q, want one card with the text and subject under the label %q", cards, label)
@@ -804,55 +808,6 @@ func TestInboxReadLineCoversBaseRootMail(t *testing.T) {
 			}
 		})
 	}
-}
-
-// The read line belongs to the message cards: a kind chip that hides every
-// message card hides the line, and the Messages chip shows it again.
-func TestInboxReadLineFollowsTheMessageCards(t *testing.T) {
-	now := requestNow
-	s := requestSnapshot(
-		requestMessage("update", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-2*time.Hour)),
-		requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-time.Hour)),
-	)
-	s.BaseRoot = "/base"
-	s.Input.Results[0].Result.AMQ.Gates = []Gate{{Session: "collab", OpenCount: 2, OldestAgeSeconds: (2 * time.Hour).Seconds()}}
-	var out strings.Builder
-	if err := WriteHTML(&out, s.Project(DefaultConfig(), now, "test"), ""); err != nil {
-		t.Fatal(err)
-	}
-	runServedPage(t, out.String(), `
-  const view = document.getElementById("inbox");
-  const read = view.querySelector("[data-owner-messages-read]");
-  const kindChip = kind => view.querySelectorAll("[data-inbox-filter]").find(c => c.dataset.inboxFilter === kind);
-  go("#inbox");
-  assert.ok(read && !read.hidden, "the read line is hidden with every card shown");
-  fire("click", kindChip("question"));
-  assert.ok(read.hidden, "the read line shows with every message card hidden");
-  fire("click", kindChip("message"));
-  assert.ok(!read.hidden, "the Messages chip did not show the read line");
-`)
-
-	// Unread mail with no card keeps the line under All, though no message
-	// card shows.
-	only := requestSnapshot(
-		requestMessage("decided", format.KindDecision, "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-2*time.Hour)),
-		requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-time.Hour)),
-	)
-	only.BaseRoot = "/base"
-	only.Input.Results[0].Result.AMQ.Gates = []Gate{{Session: "collab", OpenCount: 2, OldestAgeSeconds: (2 * time.Hour).Seconds()}}
-	out.Reset()
-	if err := WriteHTML(&out, only.Project(DefaultConfig(), now, "test"), ""); err != nil {
-		t.Fatal(err)
-	}
-	runServedPage(t, out.String(), `
-  const view = document.getElementById("inbox");
-  const read = view.querySelector("[data-owner-messages-read]");
-  const kindChip = kind => view.querySelectorAll("[data-inbox-filter]").find(c => c.dataset.inboxFilter === kind);
-  go("#inbox");
-  assert.ok(read && !read.hidden, "unread mail with no card hid the read line");
-  fire("click", kindChip("question"));
-  assert.ok(read.hidden, "the Questions chip kept the read line");
-`)
 }
 
 // Mail for you splits at the obligation age: newer mail is one row per
