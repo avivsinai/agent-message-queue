@@ -212,7 +212,7 @@ func TestTeamsKeepsBaseRootCoordinatorAndHidesCompatibilityMailbox(t *testing.T)
 	// A seat on no team has one place, its List panel. Only the coordinator,
 	// which the List shows as the coordinator, keeps a card.
 	if strings.Join(seats, ",") != "boss" {
-		t.Fatalf("Not on a team message cards = %v, want only the base-root coordinator", seats)
+		t.Fatalf("message cards = %v, want only the base-root coordinator", seats)
 	}
 	var listed []string
 	for _, row := range page.ListRows {
@@ -241,6 +241,12 @@ func TestTeamsKeepsBaseRootCoordinatorAndHidesCompatibilityMailbox(t *testing.T)
 	slices.Sort(handles)
 	if strings.Join(handles, ",") != "boss,helper,lead" {
 		t.Fatalf("base-root message forms = %v, want the coordinator and the seats with unread mail", handles)
+	}
+	// Review finding: the card of the coordinator stood under "Not on a
+	// team", while the List says All teams for it and the summary counts
+	// other agents as not on a team.
+	if !strings.Contains(live.String(), `<h2 class="list-heading" id="team-other-seats-heading">Coordinator</h2>`) {
+		t.Error("the card of the coordinator is not under the heading Coordinator")
 	}
 	panel := sourceBlock(t, live.String(), `data-org-detail="/lead"`, "</aside>")
 	if !strings.Contains(panel, `<form data-owner-send-form`) || strings.Contains(panel, "Copy command: message lead") || strings.Contains(live.String(), `<article class="card team-other-seat" aria-label="lead"`) {

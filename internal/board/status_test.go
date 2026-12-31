@@ -372,10 +372,17 @@ func TestStatusViewMatchesFacesAndLeavesMissingDataExplicit(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := html.String()
-	for _, text := range []string{"Problems the coordinator should fix", "Sources", "This computer", "seat_silent_on_work", "The board read part of this source.", "1 of 3 live"} {
+	for _, text := range []string{"for the coordinator to fix", "Sources", "This computer", "seat_silent_on_work", "The board read part of this source.", "1 of 3 live"} {
 		if !strings.Contains(page, text) {
 			t.Errorf("Status HTML lacks %q", text)
 		}
+	}
+	// Review finding: the menu said "16 need a look" over "15 problems". The
+	// menu counts the problems and the sources not read in full, and the lead
+	// fact names both parts.
+	lead := statusViewPage(nil, m).(statusPage)
+	if got, want := healthLookCount(m, statusForModel(m)), lead.ProblemCount+1; got != want || !strings.Contains(page, "The board does not read <b>1 of 2 sources</b> in full.") || !strings.Contains(page, needLookWords(want)) {
+		t.Errorf("the menu counts %d, the lead names %d problems and the sources not read:\n%s", got, lead.ProblemCount, sourceBlock(t, page, `<p class="lead">`, "</p>"))
 	}
 	// Review finding: Health said "this Mac" on every platform.
 	if strings.Contains(strings.ToLower(page), "this mac") {
@@ -449,7 +456,7 @@ func TestStatusOnlyPageSetHasNoCrossViewLinks(t *testing.T) {
 			t.Errorf("Status-only page set retains cross-view link %q", link)
 		}
 	}
-	if !strings.Contains(status, "Problems the coordinator should fix") {
+	if !strings.Contains(status, "for the coordinator to fix") {
 		t.Error("Status problems disappeared with their links")
 	}
 	assertNoDanglingFragments(t, page)
