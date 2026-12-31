@@ -43,16 +43,22 @@ on this host. With `--same-boot`, an open binding from the current boot also
 qualifies. In both cases the backend must confirm the layout and every bound
 terminal are absent, and every seat process must be proven ended. A live or
 unverified seat refuses. In both cases AMQ checks the coop exec registry for
-a hand-restarted seat. A record from an older boot reads as ended. On the
-current boot AMQ also reads the last coop exec identity of every bound or
-declared seat, including a declared seat absent from the saved layout. An
+a hand-restarted seat. On a host, a record from an older boot reads as ended.
+After a reboot or a move to another container, AMQ skips a record from
+another PID namespace and lets the execution lock decide. Current-boot
+recovery and close still refuse an unverified record from that namespace.
+On the current boot AMQ also reads the last coop exec identity of every bound
+or declared seat, including a declared seat absent from the saved layout. An
 unreadable identity, a wrapper, or a harness outside the registry refuses.
 The registry covers Claude, Codex and Agy. Teams with a Pi, Grok, Cursor
 Agent, OpenCode or ACP seat are not restored on the current boot because AMQ
 cannot see whether a seat was restarted by hand. Wrapped seats are not
 restored either. A seat started by hand outside `amq coop exec` is not seen.
-A live or unverified registry holder refuses. A wake left after a terminal
-crash does not block recovery. If
+A live or unverified registry holder refuses. A damaged or newer-schema
+record also refuses close and resume. The record can belong to any project.
+Inspect it first. Upgrade AMQ if the record comes from a newer version. If no
+running session uses it, repair or move it, then retry. A wake left after a
+terminal crash does not block recovery. If
 Ghostty is closed, open it and run the same command again. A missing execution
 ticket names the single-session `--resume-only` route with the recorded
 launcher. Exit every seat of that team before using this route. AMQ then reopens the layout with each seat's normal resume policy.

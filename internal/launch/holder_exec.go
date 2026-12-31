@@ -76,13 +76,26 @@ func ExecRegistryCoversProvider(provider string) bool {
 	}
 }
 
+const execRegistryReadRemedy = "The record can belong to any project on this computer. Inspect it first: a record from a newer amq needs an amq upgrade. If no running session uses it, repair or move it, then retry."
+
 // InspectRegisteredExecs finds the first live or unverified record for one of
 // handles in this exact queue root. A stale record, another handle, or another
 // root does not block recovery.
 func InspectRegisteredExecs(root *fsq.DeliveryRoot, handles map[string]bool) (harnessidentity.ExecRecord, ManagedExecObservation, error) {
+	return inspectRegisteredExecs(root, handles, false)
+}
+
+// InspectRegisteredExecsForReboot ignores other-namespace records after a
+// reboot, where the execution lock supplies the exit proof. Close and
+// current-boot recovery still refuse those records as unverified.
+func InspectRegisteredExecsForReboot(root *fsq.DeliveryRoot, handles map[string]bool, sameBoot bool) (harnessidentity.ExecRecord, ManagedExecObservation, error) {
+	return inspectRegisteredExecs(root, handles, !sameBoot)
+}
+
+func inspectRegisteredExecs(root *fsq.DeliveryRoot, handles map[string]bool, skipOtherNamespace bool) (harnessidentity.ExecRecord, ManagedExecObservation, error) {
 	entries, err := harnessidentity.ExecListStrict()
 	if err != nil {
-		return harnessidentity.ExecRecord{}, ManagedExecObservation{}, err
+		return harnessidentity.ExecRecord{}, ManagedExecObservation{}, fmt.Errorf("%w. %s", err, execRegistryReadRemedy)
 	}
 	rootID, err := route.TreeIdentityTokenInfo(root.FileInfo())
 	if err != nil || rootID == "" {
@@ -90,7 +103,7 @@ func InspectRegisteredExecs(root *fsq.DeliveryRoot, handles map[string]bool) (ha
 	}
 	for _, entry := range entries {
 		record := entry.Record
-		if !handles[record.Me] {
+		if !handles[record.Me] || skipOtherNamespace && HolderFromOtherNamespace(record.Holder) {
 			continue
 		}
 		observation := InspectRegisteredExec(record, rootID)

@@ -247,7 +247,7 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 		}
 		return state
 	}
-	record, observation, listErr := InspectRegisteredExecs(root, handles)
+	record, observation, listErr := InspectRegisteredExecsForReboot(root, handles, sameBoot)
 	if listErr != nil {
 		state := refuse("runtime_unverified")
 		state.Remedy = listErr.Error()
@@ -267,13 +267,16 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 			}
 			if identityErr != nil {
 				state := refuse("runtime_unverified")
-				state.Remedy = "Read the last coop exec identity for seat " + handle + ": " + identityErr.Error()
+				state.Remedy = "AMQ cannot read the last coop exec identity for seat " + handle + ": " + identityErr.Error() + ". Exit every seat of this team, then run: amq launch --session " + shellQuote(filepath.Base(root.Base())) + " --launcher " + shellQuote(b.Backend) + " --resume-only from its project."
 				return state
 			}
 			if identity.Wrapper == "" && ExecRegistryCoversProvider(identity.Harness) {
 				continue
 			}
 			detail := identity.Harness
+			if detail == "other" && identity.Wrapper == "" {
+				detail = "an unknown program"
+			}
 			if identity.Wrapper != "" {
 				detail += " behind " + identity.Wrapper
 			}

@@ -1114,6 +1114,97 @@ func writeRecoveryWrapperTicket(t *testing.T, rootPath, executable string) {
 	}
 }
 
+// Review finding: another container's old registry record must not block reboot recovery.
+func TestLaunchResumePreviousBootSkipsOtherNamespaceRegistryRecord(t *testing.T) {
+	project, _ := launchCLIFixture(t, "crash")
+	bin := t.TempDir()
+	binary := filepath.Join(bin, "claude")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+	}
+	backend := &rebootFixtureBackend{}
+	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+	const oldBoot = "f1421125-ef57-4914-b4e9-4bf2d1d08950"
+	prepareRebootSession(t, project, "crash", oldBoot)
+	endRebootSessionProcess(t, project, "crash")
+	rootPath := filepath.Join(project, defaultCoopRoot, "crash")
+	rootID, err := fsq.StableTreeIdentity(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := harnessidentity.Identity{Root: rootPath, BaseRoot: rootPath, Session: "crash", Me: "claude", RootID: rootID, BaseRootID: rootID}
+	publishExecIdentityChild(t, launch.ClaudeProvider, identity, false, binary, "", "coop")
+	entries, err := harnessidentity.ExecList()
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("container fixture records = %d, %v", len(entries), err)
+	}
+	record := entries[0].Record
+	record.Holder.PIDNamespace = "4026531999"
+	record.Holder.BootID = oldBoot
+	if err := harnessidentity.ExecPublish(record); err != nil {
+		t.Fatal(err)
+	}
+	id, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	cfg, _, err := loadProjectLaunchConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := sessionLaunchRequest(project, "crash", root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ResumeOnly = true
+	req.Launcher = launch.LauncherAuto
+	req.RebootGeneration = binding.EffectiveGeneration()
+	created := backend.created
+	admission, err := admitZapGate(root.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admission.Release()
+	req.Admission = admission
+	for _, preview := range []bool{true, false} {
+		name := "apply"
+		if preview {
+			name = "preview"
+		}
+		t.Run(name, func(t *testing.T) {
+			var result launch.ReconcileResult
+			if preview {
+				result, err = launch.PreviewReboot(req)
+			} else {
+				result, err = launch.Reconcile(req)
+			}
+			want := launch.OutcomeCreated
+			if preview {
+				want = launch.OutcomeWouldCreate
+			}
+			if err != nil || result.Outcome != want {
+				t.Fatalf("container record %s = %+v, %v", name, result, err)
+			}
+		})
+	}
+	if backend.created != created+1 {
+		t.Fatalf("container record created %d layouts", backend.created-created)
+	}
+}
+
 // Review finding: a declared seat outside the saved binding can still be alive.
 func TestLaunchResumeSameBootChecksDeclaredSeatOutsideBinding(t *testing.T) {
 	project, _ := launchCLIFixture(t, "crash")
@@ -1252,6 +1343,7 @@ func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 		name, wantRemedy, wantReason, restart string
 		wrapped, alias, namedWrapper          bool
 		previousBoot, damagedRegistry         bool
+		damagedIdentity                       bool
 		wantRecords                           int
 	}{
 		{name: "wrapper", wrapped: true, wantRecords: 0, wantRemedy: "behind a wrapper"},
@@ -1260,10 +1352,12 @@ func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 		// Review finding: the old ticket does not describe a later hand restart.
 		{name: "ACP hand restart", restart: "acp", wantRecords: 0, wantRemedy: "last started as claude behind amq-acp"},
 		{name: "Pi hand restart", restart: "pi", wantRecords: 0, wantRemedy: "last started as pi"},
-		{name: "unknown hand restart", restart: "unknown", wantRecords: 0, wantRemedy: "last started as other"},
+		{name: "unknown hand restart", restart: "unknown", wantRecords: 0, wantRemedy: "last started as an unknown program"},
 		// Review finding: reboot recovery and damaged registry records must fail closed.
 		{name: "previous boot registry", restart: "claude", previousBoot: true, wantRecords: 1, wantRemedy: "exit the harness for claude"},
-		{name: "damaged registry", restart: "claude", damagedRegistry: true, wantRecords: 1, wantReason: "runtime_unverified", wantRemedy: "an exec record cannot be read"},
+		{name: "damaged registry", restart: "claude", damagedRegistry: true, wantRecords: 1, wantReason: "runtime_unverified", wantRemedy: "The record can belong to any project on this computer. Inspect it first: a record from a newer amq needs an amq upgrade. If no running session uses it, repair or move it, then retry."},
+		// Review finding: an unreadable last-identity record must fail closed with a next step.
+		{name: "damaged identity", restart: "acp", damagedIdentity: true, wantRecords: 0, wantReason: "runtime_unverified", wantRemedy: "Exit every seat of this team, then run: amq launch --session crash --launcher tmux --resume-only from its project."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project, _ := launchCLIFixture(t, "crash")
@@ -1342,6 +1436,11 @@ func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 					t.Fatalf("registry records = %v, %v", files, err)
 				}
 				if err := os.WriteFile(filepath.Join(dir, files[0].Name()), []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.damagedIdentity {
+				if err := os.WriteFile(filepath.Join(rootPath, "agents", "claude", "identity.json"), []byte("{"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
