@@ -24,7 +24,7 @@
     {{range .Owner}}{{template "inbox-item" .}}{{end}}
     {{range .Agents}}<p class="request-note">{{if .Participant.Project}}{{.Participant.Project}} / {{end}}{{.Participant.Session}} / {{.Participant.Handle}}: {{.Count}} · {{if eq .State "live"}}live wake{{else if eq .State "off_or_dormant"}}off or dormant{{else}}unknown{{end}}</p>{{end}}
   </div></details>{{end}}
-  {{if .More}}<p class="note" data-inbox-more>{{.More}}</p>{{end}}
+  {{if .More}}<p class="note" data-inbox-more data-inbox-more-count="{{.MoreCount}}">{{.More}}</p>{{end}}
   {{- if or .AwayUntil $.WriteToken}}
   <details class="inbox-settings"{{if .AwayUntil}} open{{end}}><summary>Inbox settings</summary>
     {{if $.WriteToken}}<button type="button" class="btn" id="enable-owner-notices" hidden>Enable blocking notices</button>{{end}}

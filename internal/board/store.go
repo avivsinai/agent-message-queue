@@ -2364,6 +2364,7 @@ const (
 	fullProjection projectionMode = iota
 	summaryProjection
 	checkProjection
+	taskProjection
 )
 
 // ProjectSummary omits request classification digests from displays that
@@ -2420,6 +2421,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 
 func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, obs *ObligationState, mode projectionMode, identities projectIdentityCache) Model {
 	checkOnly := mode == checkProjection
+	display := mode == summaryProjection || mode == fullProjection
 	s = s.publicPictureView()
 	s = s.projectionSnapshot()
 	input := s.Input
@@ -2477,7 +2479,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 		m.Columns[i].Cards = []Card{}
 	}
 	m.Historical = []Card{}
-	if !checkOnly {
+	if display {
 		m.Catalogue = s.Catalogue()
 		m.Redirects = s.redirects()
 	}
@@ -2579,6 +2581,9 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 			if strings.HasPrefix(alias, "beads:") {
 				fact := s.Facts[alias].Fact
 				card.Refs = append(card.Refs, fact.Ref)
+				if mode == taskProjection {
+					continue // The export only needs the bead ID.
+				}
 				if !beadDatabaseOK || !validBeadDatabase(fact, beadDatabase) {
 					if !slices.Contains(card.Marks, beadDatabaseActionRefused) {
 						card.Marks = append(card.Marks, beadDatabaseActionRefused)
@@ -2620,6 +2625,9 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 			}
 			message.Derived = nil
 			card.Attachments = append(card.Attachments, Attachment{Message: message, Cancelled: s.ActionCancelled[key]})
+			if mode == taskProjection {
+				continue
+			}
 			card.Actions = append(card.Actions, messageActionsCached(message, identities)...)
 			card.Actions = append(card.Actions, newOwnerAction("Detach this evidence from this task", "amq-board", "detach", "--task", id, "--message", key))
 			operation := "cancel"
@@ -2707,7 +2715,19 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 			m.Instructions[i].Overdue = ownerInstructionIsOverdue(m.Instructions[i], now)
 		}
 	}
-	if !checkOnly {
+	if mode == taskProjection {
+		// Flow checks whether another card already represents an open
+		// obligation. Only its opener can supply that message link.
+		var openers []Message
+		for _, work := range openWork {
+			key := work.Key
+			if !attached[key] && s.requestCandidate(key, s.Messages[key].Kind) {
+				openers = append(openers, s.messageEnvelope(key))
+				attached[key] = true
+			}
+		}
+		s.relateAsks(m.Columns, openers, input.Known, identities)
+	} else if display {
 		m.Orders = s.standingOrders()
 		m.Requests = s.requestViewWithMemoConfig(cfg, now, open, memo, mode == fullProjection, obligations, identities)
 
@@ -2724,7 +2744,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	for i := range m.Columns {
 		sortCards(m.Columns[i].ID, m.Columns[i].Cards)
 	}
-	if !checkOnly {
+	if display {
 		m.Next = selectNext(m.Columns)
 	}
 	var amqCtx *AMQContext
@@ -2742,6 +2762,12 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	}
 	m.UnreachableRequesters = unreachableRequesters(asks, peers, gone)
 	buildFlow(&m, forge, input, measurements)
+	if mode == taskProjection {
+		// The task report consumes staged cards and source health only.
+		publicContainerReferences(&m)
+		publicMessageReferences(&m)
+		return m
+	}
 	attachCardReviewVerdicts(&m)
 	addRadarFlowCards(&m, now)
 	for i := range m.Asks {

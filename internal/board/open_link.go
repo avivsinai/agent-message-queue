@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +22,7 @@ const openLinkScript = `const dec=s=>Uint8Array.from(atob(s.replaceAll("-","+").
 const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
 const post=async(p,x)=>{const r=await fetch(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(x)});if(!r.ok)throw Error();return r.json()};
 document.querySelector("#add").textContent="amq-board passkey add --address "+location.origin;
-document.querySelector("button").onclick=async()=>{const b=document.querySelector("button");if(!window.PublicKeyCredential)return;b.disabled=true;try{const c=await post("/open-link/challenge",{id:""});const a=await navigator.credentials.get({publicKey:{challenge:dec(c.challenge),rpId:c.rp_id,allowCredentials:[],userVerification:"required",timeout:60000}});const r=a.response;const out=await post("/open-link/answer",{id:"",nonce:c.nonce,issued_at:c.issued_at,challenge:c.challenge,credential_id:a.id,client_data_json:enc(r.clientDataJSON),authenticator_data:enc(r.authenticatorData),signature:enc(r.signature)});if(!/^\/[A-Za-z0-9_-]+\/#[A-Za-z0-9/_-]*$/.test(out.target))throw Error();location.replace(out.target)}catch(e){document.querySelector("#error").textContent="Sign-in did not work. Try again."}finally{b.disabled=false}};
+document.querySelector("button").onclick=async()=>{const b=document.querySelector("button");if(!window.PublicKeyCredential)return;b.disabled=true;const id=location.pathname.slice(6);try{const c=await post("/open-link/challenge",{id});const a=await navigator.credentials.get({publicKey:{challenge:dec(c.challenge),rpId:c.rp_id,allowCredentials:[],userVerification:"required",timeout:60000}});const r=a.response;const out=await post("/open-link/answer",{id,nonce:c.nonce,issued_at:c.issued_at,challenge:c.challenge,credential_id:a.id,client_data_json:enc(r.clientDataJSON),authenticator_data:enc(r.authenticatorData),signature:enc(r.signature)});if(!/^\/[A-Za-z0-9_-]+\/#[A-Za-z0-9/_-]*$/.test(out.target))throw Error();if(out.notice){document.querySelector("#error").textContent=out.notice;setTimeout(()=>location.replace(out.target),4000)}else location.replace(out.target)}catch(e){document.querySelector("#error").textContent="Sign-in did not work. Try again."}finally{b.disabled=false}};
 if(!window.PublicKeyCredential)document.querySelector("#error").textContent="Open this link in Safari or Chrome.";`
 
 const openLinkPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>AMQ Board sign in</title></head><body><main><h1>Sign in to AMQ Board</h1><button type="button">Sign in</button><p id="error" role="alert"></p><p>If this phone has no passkey for this address, add one with <code id="add"></code>.</p><p>If an older passkey cannot sign in, remove it with <code>amq-board passkey remove &lt;name&gt;</code>, then add it again.</p></main><script>` + openLinkScript + `</script></body></html>`
@@ -39,7 +40,11 @@ type openLinkWire struct {
 
 func openLinkPagePath(path string) bool {
 	id, found := strings.CutPrefix(path, "/open/")
-	if !found || len(id) > 128 {
+	return found && validOpenLinkID(id)
+}
+
+func validOpenLinkID(id string) bool {
+	if len(id) > 128 {
 		return false
 	}
 	for index := range len(id) {
@@ -103,7 +108,7 @@ func (l *Live) handleOpenChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var wire openLinkWire
-	if !decodeOpenLink(w, r, &wire) || wire.ID != "" || len(l.OpenLinkKey) == 0 {
+	if !decodeOpenLink(w, r, &wire) || !validOpenLinkID(wire.ID) || len(l.OpenLinkKey) == 0 {
 		writeSignoffError(w, http.StatusBadRequest, "invalid open-link challenge")
 		return
 	}
@@ -130,7 +135,7 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 		}
 	}()
 	var wire openLinkWire
-	if !decodeOpenLink(w, r, &wire) || wire.ID != "" || len(l.OpenLinkKey) == 0 {
+	if !decodeOpenLink(w, r, &wire) || !validOpenLinkID(wire.ID) || len(l.OpenLinkKey) == 0 {
 		writeSignoffError(w, http.StatusBadRequest, "invalid open-link answer")
 		return
 	}
@@ -173,8 +178,43 @@ func (l *Live) handleOpenAnswer(w http.ResponseWriter, r *http.Request, token st
 		return
 	}
 	failed = false
+	target, notice := "inbox", ""
+	if wire.ID != "" {
+		model := l.beforeRead("").model
+		target, notice = openLinkTarget(model, wire.ID)
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"target": "/" + token + "/#inbox"})
+	reply := map[string]string{"target": "/" + token + "/#" + target}
+	if notice != "" {
+		reply["notice"] = notice
+	}
+	_ = json.NewEncoder(w).Encode(reply)
+}
+
+func openLinkTarget(model Model, id string) (string, string) {
+	items := model.Inbox.Items
+	if model.Inbox.Older != nil {
+		items = append(slices.Clone(items), model.Inbox.Older.Owner...)
+	}
+	matches, anchor := 0, ""
+	for _, item := range items {
+		key := item.messageKey
+		if key == "" {
+			key = item.ID
+		}
+		if strings.HasSuffix(key, "#"+id) {
+			matches++
+			anchor = inboxAnchor(item.ID)
+		}
+	}
+	switch matches {
+	case 1:
+		return anchor, ""
+	case 0:
+		return "inbox", "The board does not show this request now. It may be answered already."
+	default:
+		return "inbox", ""
+	}
 }
 
 // SHORTCUT: a quiet burst's final count waits for the next failure; a timer would flush it.
@@ -183,17 +223,18 @@ func (l *Live) noteOpenLinkFailure(keyReadErr error) {
 	defer l.openLinkMu.Unlock()
 	l.openLinkFailures++
 	if keyReadErr != nil {
+		l.openLinkKeyFailures++
 		l.openLinkLastError = keyReadErr.Error()
 	}
 	if l.Now().Sub(l.openLinkFailureLog) < time.Minute {
 		return
 	}
 	if l.Logf != nil {
-		if l.openLinkLastError != "" {
-			l.Logf("open-link sign-in failures: %d (last error: %s)", l.openLinkFailures, l.openLinkLastError)
+		if l.openLinkKeyFailures > 0 {
+			l.Logf("open-link sign-in failures: %d (key file unreadable: %d, last error: %s)", l.openLinkFailures, l.openLinkKeyFailures, l.openLinkLastError)
 		} else {
 			l.Logf("open-link sign-in failures: %d", l.openLinkFailures)
 		}
 	}
-	l.openLinkFailures, l.openLinkLastError, l.openLinkFailureLog = 0, "", l.Now()
+	l.openLinkFailures, l.openLinkKeyFailures, l.openLinkLastError, l.openLinkFailureLog = 0, 0, "", l.Now()
 }
