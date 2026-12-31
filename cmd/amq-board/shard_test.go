@@ -5,7 +5,7 @@ package main
 // the working directory or a package variable. A full run therefore splits the
 // tests over several copies of the test binary. Each copy has its own process
 // state and runs one test at a time. The tests mostly wait, so there are two
-// copies for each test that -test.parallel allows.
+// copies for each test that -test.parallel allows, and eight at most.
 
 import (
 	"bytes"
@@ -38,9 +38,9 @@ func shardTests() (int, bool) {
 	if err != nil || parallel < 2 || flag.NArg() > 0 || value("test.shuffle") != "off" {
 		return 0, false
 	}
-	// A full run used about one and a half processors with eight shards, so
-	// two shards for each allowed test stay inside that processor budget.
-	shards := 2 * parallel
+	// Eight shards used about one and a half processors in a full run. The
+	// cap keeps a many-core machine at that measured load.
+	shards := min(2*parallel, 8)
 	self, err := os.Executable()
 	if err != nil {
 		return 0, false
