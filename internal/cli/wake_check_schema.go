@@ -118,6 +118,7 @@ type wakeCheckWakeDecision struct {
 	Doorbell     wakeChannel
 	WaiterLive   bool
 	InputGuard   string
+	ReadFact     string
 	Attended     bool
 	Status       string
 	Live         bool
@@ -236,6 +237,7 @@ type wakeCheckStartV2 struct {
 
 type wakeCheckWakeV2 struct {
 	InputGuard   string  `json:"input_guard"`
+	ReadFact     string  `json:"input_read_fact"`
 	Attended     bool    `json:"attended"`
 	Status       string  `json:"status"`
 	Live         bool    `json:"live"`
@@ -326,6 +328,7 @@ func renderWakeCheckV2(decision wakeCheckDecision) wakeCheckResultV2 {
 		},
 		Wake: wakeCheckWakeV2{
 			InputGuard:   wakeInputGuardValue(decision.Wake.InputGuard),
+			ReadFact:     wakeInputReadFactValue(decision.Wake.ReadFact),
 			Attended:     decision.Wake.Attended,
 			Doorbell:     wakeCheckOptionalChannel(decision.Wake.Doorbell),
 			WaiterLive:   decision.Wake.WaiterLive,

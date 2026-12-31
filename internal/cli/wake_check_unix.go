@@ -29,6 +29,7 @@ type wakeCheckResult struct {
 	StartedAt                string `json:"started_at,omitempty"`
 	BaselineAt               string `json:"baseline_at,omitempty"`
 	InputGuard               string `json:"input_guard"`
+	InputReadFact            string `json:"input_read_fact"`
 	Attended                 bool   `json:"attended"`
 	WakeStatus               string `json:"wake_status"`
 	HealthStatus             string `json:"health_status,omitempty"`
@@ -645,6 +646,7 @@ func renderWakeCheckV1(decision wakeCheckDecision) wakeCheckResult {
 		StartedAt:                wakeCheckStringValue(decision.Wake.StartedAt, ""),
 		BaselineAt:               wakeCheckStringValue(decision.Wake.BaselineAt, ""),
 		InputGuard:               wakeInputGuardValue(decision.Wake.InputGuard),
+		InputReadFact:            wakeInputReadFactValue(decision.Wake.ReadFact),
 		Attended:                 decision.Wake.Attended,
 		Doorbell:                 decision.Wake.Doorbell,
 		WaiterLive:               decision.Wake.WaiterLive,
@@ -1149,6 +1151,7 @@ func wakeCheckVersionImageStatus(running, current string) string {
 
 func applyWakeCheckHealth(decision *wakeCheckDecision, health wakeHealthDecision) {
 	decision.Health = health
+	decision.Wake.ReadFact = health.InputReadFact
 	if health.Status == wakeHealthHealthy {
 		return
 	}
