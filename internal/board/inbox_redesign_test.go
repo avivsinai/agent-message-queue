@@ -482,6 +482,46 @@ func TestInboxLinkedCardUpdatesMoreCount(t *testing.T) {
 	}
 }
 
+// Review finding: a linked owner message lowered the request-only overflow count.
+func TestInboxLateMessageDoesNotChangeRequestCount(t *testing.T) {
+	var messages []Message
+	for i := range viewLimit + 2 {
+		id := fmt.Sprintf("request-%02d", i)
+		messages = append(messages, requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow.Add(time.Duration(i)*time.Minute)))
+	}
+	model := requestSnapshot(messages...).Project(DefaultConfig(), requestNow.Add(time.Hour), "test")
+	for i := range viewLimit + 2 {
+		id := fmt.Sprintf("message-%02d", i)
+		model.Inbox.messages = append(model.Inbox.messages, OwnerMessage{Key: id, Subject: "subject " + id, From: "lead", Since: requestNow})
+	}
+	live := &Live{
+		Load:  func() (FileConfig, []string) { return DefaultFileConfig(), nil },
+		Build: func(context.Context, FileConfig) Model { return model },
+		Now:   func() time.Time { return requestNow.Add(time.Hour) },
+		Logf:  func(string, ...any) {},
+		Ctx:   t.Context(),
+	}
+	live.ReadRequests()
+	if !live.Refresh(t.Context()) {
+		t.Fatal("initial refresh did not run")
+	}
+	response := httptest.NewRecorder()
+	live.Handler("read-token", "localhost:1234").ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://localhost:1234/read-token/", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("served page HTTP %d", response.Code)
+	}
+	runServedPage(t, response.Body.String(), `
+  const view = document.getElementById("inbox");
+  const list = Array.from(view.querySelector("[data-inbox-current]").children);
+  const more = view.querySelector("[data-inbox-more]");
+  const lateMessage = list.find(c => c.dataset.inboxKind === "message" && c.dataset.inboxBeyondLimit === "true");
+  assert.ok(lateMessage);
+  go("#" + lateMessage.id);
+  assert.ok(!lateMessage.hidden);
+  assert.strictEqual(more.textContent, "2 more items not shown here. Choose a kind or a team above to see them.");
+`)
+}
+
 // No page shows a byte count such as "Free text is limited to 64 KiB (65536
 // bytes)"; the server still enforces the limit.
 func TestInboxShowsNoByteCount(t *testing.T) {
