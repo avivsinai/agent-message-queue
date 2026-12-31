@@ -95,11 +95,11 @@ func (s codexReviewState) quiet() bool {
 // for a person. since is the opening time of the oldest request that did not
 // move on, set only for codexReviewStalled.
 func codexSelfReview(marker wakeDialogMarker, now time.Time) (state codexReviewState, since time.Time) {
-	if !codexApprovalMarker(marker) || len(marker.Approvals) == 0 {
+	if !codexApprovalMarker(marker) {
 		return codexPersonDecides, time.Time{}
 	}
 	state = codexReviewDecided
-	for _, approval := range marker.Approvals {
+	for _, approval := range codexMarkerApprovals(marker) {
 		self, decided := approval.evidence()
 		if !self {
 			return codexPersonDecides, time.Time{}
@@ -108,7 +108,8 @@ func codexSelfReview(marker wakeDialogMarker, now time.Time) (state codexReviewS
 			continue
 		}
 		opened, err := time.Parse(time.RFC3339, approval.OpenedAt)
-		if err != nil {
+		if err != nil || opened.After(now.Add(wakeDialogRecheck)) {
+			// A future time (a clock set back) cannot be aged.
 			return codexPersonDecides, time.Time{}
 		}
 		if now.Sub(opened) <= codexSelfReviewLimit {
@@ -161,11 +162,22 @@ func codexNetworkRequest(input json.RawMessage) bool {
 	return json.Unmarshal(input, &fields) == nil && strings.HasPrefix(fields.Description, "network-access ")
 }
 
-// codexApprovalsWith is the approvals of a new marker: next, and every
-// present one of another thread that is not proven decided. Codex runs
+// codexApprovalsWith is the approvals of a new marker, one for each thread:
+// next, and every present one that is not proven decided. Codex runs
 // subagents beside the main thread and one marker holds them all, so a
-// request of one thread must not hide a prompt of another. The calls of the
-// same thread that still run are in next.OpenCalls.
+// request of one thread must not hide a prompt of another.
+//
+// An undecided request of next's own thread becomes part of next. It keeps its
+// opening time, so later requests do not start its limit again. It can also
+// come from a process that outlived its call, which next.OpenCalls does not
+// name; then no result proves the two decided. The reviewer can change inside
+// a turn, and a person's request stays one.
+//
+// Each Codex thread writes its own session file, runs one turn at a time and
+// drops the requests of a turn that ends. So a request of the same file from
+// another known turn waits for nobody and leaves the marker here: no hook
+// closes it when a subagent's turn ends. Without both turn ids nothing
+// proves that, and the request stays.
 func codexApprovalsWith(present []wakeDialogEntry, next codexApproval) []codexApproval {
 	var out []codexApproval
 	for _, entry := range present {
@@ -176,16 +188,38 @@ func codexApprovalsWith(present []wakeDialogEntry, next codexApproval) []codexAp
 		if _, gone := wakeDialogHostGone(entry.raw); gone {
 			continue
 		}
-		for _, old := range marker.Approvals {
-			if old.Transcript == next.Transcript {
+		for _, old := range codexMarkerApprovals(marker) {
+			sameThread := old.Transcript == next.Transcript
+			turnsKnown := old.TurnID != "" && next.TurnID != ""
+			sameTurn := turnsKnown && old.TurnID == next.TurnID
+			if sameThread && old.Transcript != "" && turnsKnown && !sameTurn {
 				continue
 			}
-			if _, decided := old.evidence(); !decided {
+			if _, decided := old.evidence(); decided {
+				continue
+			}
+			if !sameThread {
 				out = append(out, old)
+				continue
+			}
+			next.OpenedAt = min(old.OpenedAt, next.OpenedAt)
+			next.CallsKnown = next.CallsKnown && old.CallsKnown && sameTurn
+			if old.Reviewer != "" && !codexSelfReviewer(old.Reviewer) {
+				next.Reviewer = old.Reviewer
 			}
 		}
 	}
 	return append(out, next)
+}
+
+// codexMarkerApprovals is the approvals of a Codex approval marker. One
+// without the field, which an amq before it wrote, is one request with no
+// known session file or reviewer, so a person decides it.
+func codexMarkerApprovals(marker wakeDialogMarker) []codexApproval {
+	if len(marker.Approvals) == 0 {
+		return []codexApproval{{TurnID: marker.TurnID, OpenedAt: marker.OpenedAt}}
+	}
+	return marker.Approvals
 }
 
 func codexApprovalMarker(marker wakeDialogMarker) bool {

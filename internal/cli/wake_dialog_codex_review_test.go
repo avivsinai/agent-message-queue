@@ -18,13 +18,16 @@ import (
 // Regression for #3229: a Codex seat that reviews its own permission
 // requests was reported as waiting for a person until the turn ended. The
 // report now needs a request that did not move on inside the reviewer's
-// time; the wake's hold stays in every row.
+// time; the wake's hold stays in every row. The rows with an earlier request
+// and the clock row are review findings on #3229: a pending request stayed
+// hidden once another one of its thread followed, or once the clock went back.
 func TestCodexSelfReviewedRequestWaitsForAPersonOnlyWhenNothingMoves(t *testing.T) {
 	const (
 		execCall = `{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"c1","name":"exec","input":"x"}}`
 		sideCall = `{"type":"response_item","payload":{"type":"function_call","call_id":"c2","name":"shell","arguments":"{}"}}`
 		done     = `{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":[{"type":"input_text","text":"Script completed\nWall time 1.0 seconds\nOutput:\n"}]}}`
 		yielded  = `{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":[{"type":"input_text","text":"Script running with cell ID 7\nWall time 10.0 seconds\nOutput:\n"}]}}`
+		sideDone = `{"type":"response_item","payload":{"type":"function_call_output","call_id":"c2","output":"ok"}}`
 		waitCall = `{"type":"response_item","payload":{"type":"function_call","call_id":"c3","name":"wait","arguments":"{\"cell_id\":\"7\"}"}}`
 		waitDone = `{"type":"response_item","payload":{"type":"function_call_output","call_id":"c3","output":[{"type":"input_text","text":"Script completed\nWall time 1.0 seconds\nOutput:\n"}]}}`
 
@@ -32,21 +35,37 @@ func TestCodexSelfReviewedRequestWaitsForAPersonOnlyWhenNothingMoves(t *testing.
 		stalled   = "Codex is set to review this request itself, but nothing moved for 3 min; look at the terminal."
 		person    = "Check the seat's terminal and resolve any pending prompt."
 	)
+	// earlierRequest is a request of the same thread, in turn, that opened gap
+	// before the row's own; lines reach the session file between the two.
+	type earlierRequest struct {
+		turn        string
+		description string
+		gap         time.Duration
+		lines       []string
+	}
 	for _, tc := range []struct {
 		name, reviewer string
 		before, after  []string
 		age            time.Duration
 		remove         bool
 		state, action  string
+		earlier        *earlierRequest
 	}{
-		{"moved on", "auto_review", []string{execCall}, []string{done}, 3 * time.Minute, false, dialogStateNone, reviewing},
-		{"moved on after a yield", "auto_review", []string{execCall}, []string{yielded, waitCall, waitDone}, 3 * time.Minute, false, dialogStateNone, reviewing},
-		{"not moved on, young", "guardian_subagent", []string{execCall}, nil, 30 * time.Second, false, dialogStateNone, reviewing},
-		{"not moved on, old", "auto_review", []string{execCall}, nil, 3 * time.Minute, false, dialogStateOpen, stalled},
-		{"another parallel call can have asked", "auto_review", []string{execCall, sideCall}, []string{done}, 3 * time.Minute, false, dialogStateOpen, stalled},
-		{"the script that asked still runs", "auto_review", []string{execCall}, []string{yielded}, 3 * time.Minute, false, dialogStateOpen, stalled},
-		{"a person reviews", "user", []string{execCall}, []string{done}, 30 * time.Second, false, dialogStateOpen, person},
-		{"session file unreadable", "auto_review", []string{execCall}, nil, 30 * time.Second, true, dialogStateOpen, person},
+		{"moved on", "auto_review", []string{execCall}, []string{done}, 3 * time.Minute, false, dialogStateNone, reviewing, nil},
+		{"moved on after a yield", "auto_review", []string{execCall}, []string{yielded, waitCall, waitDone}, 3 * time.Minute, false, dialogStateNone, reviewing, nil},
+		{"not moved on, young", "guardian_subagent", []string{execCall}, nil, 30 * time.Second, false, dialogStateNone, reviewing, nil},
+		{"not moved on, old", "auto_review", []string{execCall}, nil, 3 * time.Minute, false, dialogStateOpen, stalled, nil},
+		{"another parallel call can have asked", "auto_review", []string{execCall, sideCall}, []string{done}, 3 * time.Minute, false, dialogStateOpen, stalled, nil},
+		{"the script that asked still runs", "auto_review", []string{execCall}, []string{yielded}, 3 * time.Minute, false, dialogStateOpen, stalled, nil},
+		{"a person reviews", "user", []string{execCall}, []string{done}, 30 * time.Second, false, dialogStateOpen, person, nil},
+		{"session file unreadable", "auto_review", []string{execCall}, nil, 30 * time.Second, true, dialogStateOpen, person, nil},
+		{"the clock was set back", "auto_review", []string{execCall}, nil, -time.Hour, false, dialogStateOpen, person, nil},
+		{"a network request outlives its call", "auto_review", []string{execCall}, []string{sideDone}, 3 * time.Minute, false, dialogStateOpen, stalled,
+			&earlierRequest{"t-1", "network-access https://example.com:443", 0, []string{done, sideCall}}},
+		{"a script waits while later requests are reviewed", "auto_review", []string{execCall}, []string{sideDone}, 100 * time.Second, false, dialogStateOpen, stalled,
+			&earlierRequest{"t-1", "", 100 * time.Second, []string{yielded, sideCall}}},
+		{"a request of an ended turn waits for nobody", "auto_review", []string{execCall}, nil, 30 * time.Second, false, dialogStateNone, reviewing,
+			&earlierRequest{"t-0", "", 10 * time.Minute, []string{sideCall}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clearSendMailboxTestEnv(t)
@@ -73,19 +92,40 @@ func TestCodexSelfReviewedRequestWaitsForAPersonOnlyWhenNothingMoves(t *testing.
 					t.Fatal(err)
 				}
 			}
-			write(`{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-1"}}`,
-				`{"type":"turn_context","payload":{"turn_id":"t-1","approvals_reviewer":"`+tc.reviewer+`"}}`)
+			startTurn := func(turn string) {
+				t.Helper()
+				write(`{"type":"event_msg","payload":{"type":"task_started","turn_id":"`+turn+`"}}`,
+					`{"type":"turn_context","payload":{"turn_id":"`+turn+`","approvals_reviewer":"`+tc.reviewer+`"}}`)
+			}
+			turn := "t-1"
+			if tc.earlier != nil {
+				turn = tc.earlier.turn
+			}
+			startTurn(turn)
 			write(tc.before...)
-			input, err := json.Marshal(map[string]any{
-				"hook_event_name": "PermissionRequest", "session_id": "01a165af-5f6d-7270-bb60-671490b46ea1", "turn_id": "t-1",
-				"transcript_path": session, "tool_name": "Bash", "tool_input": map[string]string{"command": "make test"},
-			})
-			if err != nil {
-				t.Fatal(err)
+			marker := filepath.Join(fsq.AgentBase(root, "codex"), wakeDialogFileName)
+			open := func(turn, description string) {
+				t.Helper()
+				input, err := json.Marshal(map[string]any{
+					"hook_event_name": "PermissionRequest", "session_id": "01a165af-5f6d-7270-bb60-671490b46ea1", "turn_id": turn,
+					"transcript_path": session, "tool_name": "Bash", "tool_input": map[string]string{"command": "make test", "description": description},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := runWakeDialog([]string{"--harness", "codex", "open"}, strings.NewReader(string(input))); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if err := runWakeDialog([]string{"--harness", "codex", "open"}, strings.NewReader(string(input))); err != nil {
-				t.Fatal(err)
+			if tc.earlier != nil {
+				open(turn, tc.earlier.description)
+				ageCodexMarker(t, marker, tc.earlier.gap)
+				if turn != "t-1" {
+					startTurn("t-1")
+				}
+				write(tc.earlier.lines...)
 			}
+			open("t-1", "")
 			write(tc.after...)
 			if tc.remove {
 				if err := os.Remove(session); err != nil {
@@ -94,6 +134,12 @@ func TestCodexSelfReviewedRequestWaitsForAPersonOnlyWhenNothingMoves(t *testing.
 			}
 
 			now := time.Now().Add(tc.age)
+			if tc.age < 0 {
+				// Another thread's request wrote the marker again since.
+				if err := os.Chtimes(marker, now, now); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if got := agentDialogState(root, "codex", harness.Codex, now); got.State != tc.state {
 				t.Errorf("doctor dialog state = %q, want %q", got.State, tc.state)
 			}
@@ -114,6 +160,36 @@ func TestCodexSelfReviewedRequestWaitsForAPersonOnlyWhenNothingMoves(t *testing.
 				t.Errorf("wake check remedy = %q, want it to start with %q", hold.Remedy, tc.action)
 			}
 		})
+	}
+}
+
+// ageCodexMarker moves every opening time in the marker back by age.
+func ageCodexMarker(t *testing.T, path string, age time.Duration) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marker wakeDialogMarker
+	if err := json.Unmarshal(raw, &marker); err != nil {
+		t.Fatal(err)
+	}
+	back := func(at string) string {
+		opened, err := time.Parse(time.RFC3339, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return opened.Add(-age).Format(time.RFC3339)
+	}
+	marker.OpenedAt = back(marker.OpenedAt)
+	for i := range marker.Approvals {
+		marker.Approvals[i].OpenedAt = back(marker.Approvals[i].OpenedAt)
+	}
+	if raw, err = json.Marshal(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
