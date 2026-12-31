@@ -4,8 +4,8 @@ package main
 // writes, in tests that cannot call t.Parallel because they set HOME, PATH,
 // the working directory or a package variable. A full run therefore splits the
 // tests over several copies of the test binary. Each copy has its own process
-// state and runs one test at a time, so -test.parallel still bounds how many
-// tests run at once.
+// state and runs one test at a time. The tests mostly wait, so there are two
+// copies for each test that -test.parallel allows.
 
 import (
 	"bytes"
@@ -33,10 +33,14 @@ func shardTests() (int, bool) {
 			return 0, false
 		}
 	}
-	shards, err := strconv.Atoi(value("test.parallel"))
-	if err != nil || shards < 2 || flag.NArg() > 0 || value("test.shuffle") != "off" {
+	parallel, err := strconv.Atoi(value("test.parallel"))
+	// -test.parallel 1 asks for one test at a time.
+	if err != nil || parallel < 2 || flag.NArg() > 0 || value("test.shuffle") != "off" {
 		return 0, false
 	}
+	// A full run used about one and a half processors with eight shards, so
+	// two shards for each allowed test stay inside that processor budget.
+	shards := 2 * parallel
 	self, err := os.Executable()
 	if err != nil {
 		return 0, false
