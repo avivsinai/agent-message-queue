@@ -102,6 +102,12 @@ func validateTaskEvent(context map[string]any, labels []string) error {
 				return fmt.Errorf("context.merged_at: want an RFC3339 timestamp")
 			}
 		}
+		if seat, present := context["seat"]; present {
+			handle, _ := seat.(string)
+			if fsq.ValidateHandle(handle) != nil {
+				return fmt.Errorf("context.seat: want a valid seat handle")
+			}
+		}
 	case "reviewed":
 		verdict, _ := context["verdict"].(string)
 		if verdict != "pass" && verdict != "fix" && verdict != "takeover" {

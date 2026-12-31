@@ -14,10 +14,10 @@ func TestRedesignShellRoutesAndRemovals(t *testing.T) {
 	html := out.String()
 	for _, want := range []string{
 		`<div class="shell" id="app">`, `id="sidebar"`, `<span class="brand-kit">AMQ board</span>`,
-		`href="#inbox"`, `href="#teams"`,
+		`href="#inbox"`, `href="#work"`, `href="#teams"`,
 		`href="#rules"`, `href="#health"`, `href="#usage"`,
 		`id="live"`, `id="live-fail"`, `Try again`,
-		`data-view="inbox"`, `data-view="teams"`,
+		`data-view="inbox"`, `data-view="work"`, `data-view="teams"`,
 		`data-view="rules"`, `data-view="health"`, `data-view="usage"`,
 	} {
 		if !strings.Contains(html, want) {
@@ -44,8 +44,6 @@ func TestRedesignShellRoutesAndRemovals(t *testing.T) {
 		`data-view="decisions"`, `data-view="coders"`,
 		`data-view="floor"`, `data-view="requests"`, `data-view="projects"`,
 		`data-view="roadmap"`, `data-view="history"`, `data-view="sources"`,
-		// The owner dropped the Work page; what needs the owner is in the Inbox.
-		`href="#work"`, `data-view="work"`, `data-view-link="work"`,
 		// The owner dropped the Home page; the Inbox is the landing page.
 		`href="#home"`, `data-view="home"`, `data-view-link="home"`, `data-home-greeting`,
 		// The owner dropped the New team page; teams are set up from the terminal.

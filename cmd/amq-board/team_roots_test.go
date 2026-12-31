@@ -425,9 +425,9 @@ func TestTeamRootsAddMigratesRetiredPagesOnce(t *testing.T) {
 		}
 	})
 
-	// projects, roadmap and history map to flow, the removed Work page. The
-	// reader skips the entry in silence before and after the migration, so
-	// roots add still adds the root.
+	// projects, roadmap and history map to flow, the Work page. The reader
+	// maps the entry in silence before and after the migration, so roots
+	// add still adds the root.
 	for _, retired := range []string{"projects", "roadmap", "history"} {
 		t.Run("retired "+retired+" gives no warning", func(t *testing.T) {
 			home, repo := teamRootsFixture(t)
