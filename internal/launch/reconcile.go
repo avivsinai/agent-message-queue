@@ -67,7 +67,9 @@ type ReconcileRequest struct {
 	Interactive bool
 	ITermTab    bool // the caller's explicit opt-in for FocusRequest.ITermTab
 	Root        *fsq.DeliveryRoot
-	Admission   *zapgate.Handle
+	// RootOverride preserves an explicit CLI --root for the owner-facing remedy.
+	RootOverride string
+	Admission    *zapgate.Handle
 	// AdmissionSource returns the replacement after a confirmation callback
 	// releases and reacquires admission while this request is held by value.
 	AdmissionSource              func() *zapgate.Handle
@@ -186,6 +188,56 @@ type AgentReconcileResult struct {
 
 const launchTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal"
 
+func namedSessionTrustRemedy(request ReconcileRequest, result ReconcileResult) string {
+	if request.Session == "" || !request.ResumeOnly {
+		return launchTrustRemedy
+	}
+	for _, agent := range result.Agents {
+		switch agent.Reason {
+		case "", "untrusted_config_digest", "trust_confirmation_unavailable", ReasonNoSavedConversation, ReasonStaleConversation:
+		default:
+			remedy := "seat " + agent.Handle + " has " + agent.Reason
+			if agent.Reason == "pi_approval_requires_operator" {
+				detail := strings.NewReplacer(";", ",", "\r", " ", "\n", " ").Replace(strings.TrimSpace(agent.DebugDetail))
+				if detail != "" {
+					remedy += ": " + detail
+				}
+			}
+			return remedy + ". Fix that seat before confirming a launch plan"
+		}
+	}
+	command := relaunchCommand(request.ProjectRoot, request.Session, "")
+	if request.RootOverride != "" {
+		command = "cd " + shellQuote(request.ProjectRoot) + " && amq launch --root " + shellQuote(request.RootOverride)
+	}
+	remedy := "from an owner terminal, run: " + command
+	if !slices.ContainsFunc(result.Agents, func(agent AgentReconcileResult) bool {
+		return agent.Reason == ReasonNoSavedConversation || agent.Reason == ReasonStaleConversation
+	}) {
+		remedy += " --resume-only"
+	}
+	if slices.ContainsFunc(result.Agents, func(agent AgentReconcileResult) bool {
+		return agent.Reason == ReasonStaleConversation
+	}) {
+		remedy += " --allow-fresh-fallback"
+	}
+	if request.ApprovePi {
+		remedy += " --approve-pi"
+	}
+	if request.Launcher != "" && request.Launcher != LauncherAuto {
+		remedy += " --launcher " + shellQuote(request.Launcher)
+	}
+	return remedy
+}
+
+func setResumeTrustDiagnostic(request ReconcileRequest, result *ReconcileResult) {
+	result.Remedy = namedSessionTrustRemedy(request, *result)
+	result.TrustAreas = changedDeclarationAreas(request)
+	if len(result.TrustAreas) != 0 {
+		result.Detail = "declaration differs from approved plan: " + strings.Join(result.TrustAreas, ", ")
+	}
+}
+
 const seatReplaceTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch seat replace from an owner terminal outside an agent session and confirm it"
 
 type ReconcileResult struct {
@@ -195,6 +247,7 @@ type ReconcileResult struct {
 	Outcome       Outcome  `json:"outcome"`
 	AggregateCode int      `json:"aggregate_code"`
 	Reason        string   `json:"reason"`
+	TrustAreas    []string `json:"trust_areas,omitempty"`
 	// Evidence is what the inspection of the bound layout observed on an
 	// action-required outcome, including refused launcher probes. Reason stays
 	// the stable machine code.
@@ -542,7 +595,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		markPlannedAgents(&result, planned, 6, reason)
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, err.Error()
 		if reason == "trust_confirmation_unavailable" {
-			result.Remedy = launchTrustRemedy
+			setResumeTrustDiagnostic(request, &result)
 		}
 		return result, nil
 	}
@@ -551,7 +604,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.AggregateCode = 6
 		result.Outcome = OutcomeActionRequired
 		result.Reason = "untrusted_config_digest"
-		result.Remedy = launchTrustRemedy
+		setResumeTrustDiagnostic(request, &result)
 		return result, nil
 	}
 
@@ -2232,7 +2285,11 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool
 	if !confirmed {
 		return false, "", nil
 	}
-	return true, "trust_state_unreadable", request.TrustStore.Replace(TrustRecord{SemanticDigest: trust.current})
+	var facts *TrustFacts
+	if request.TrustDeclaration {
+		facts = declarationTrustFacts(request.Config)
+	}
+	return true, "trust_state_unreadable", request.TrustStore.ReplaceWithFacts(TrustRecord{SemanticDigest: trust.current}, facts)
 }
 
 func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, foreignJournal, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {
