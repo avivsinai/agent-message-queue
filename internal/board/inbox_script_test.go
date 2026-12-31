@@ -155,6 +155,12 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
   runTimers(mark);
   await settle();
   assert.ok(document.activeElement === send && answers().length === 0 && row.dataset.delivery === undefined, "Enter on the card started an answer");
+  // The move keys leave the focus on the item's row line: Enter there does the same.
+  const line = row.querySelector(".item-open > summary");
+  let closed = true;
+  line.focus();
+  fire("keydown", line, {key: "Enter", preventDefault() { closed = false; }});
+  assert.ok(document.activeElement === send && !closed && answers().length === 0, "Enter on the open item's row line did not go to the send button");
   // e chooses the owner's own words and goes to the text box; keys typed
   // there are text.
   key("e");

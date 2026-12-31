@@ -42,7 +42,8 @@
 .item-byline strong { font-weight: inherit; }
 .item-wait { color: var(--wait-ink); font-weight: 600; }
 .item-door { color: var(--ink); }
-.item-chevron { justify-self: center; width: 8px; height: 8px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); }
+.item-row > .item-door { grid-column: 2; }
+.item-chevron { grid-column: 3; justify-self: center; width: 8px; height: 8px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); }
 .item-open:not([open]) .when-open, .item-open[open] > .item-row .when-closed { display: none; }
 .item-open[open] > .item-row { align-items: start; min-height: 0; padding: var(--item-pad) var(--item-pad) 0; }
 .item-open[open] > .item-row .question-title { max-width: 760px; font: 500 24px/1.25 Newsreader, Georgia, serif; }
@@ -116,8 +117,12 @@ div.option > .option-why { display: block; }
 .option:has(input:disabled:not(:checked)) { border-color: var(--line); }
 .option-ring { display: grid; place-items: center; width: 24px; height: 24px; border: 1.5px solid var(--field); border-radius: 50%; background: var(--card); font-size: 12px; font-weight: 600; line-height: 1; }
 .option:has(input:checked) .option-ring { border-color: var(--ink); background: var(--ink); color: var(--ground); }
-.option-what { min-width: 0; }
-.option-what .recommended { margin-left: 8px; padding: 2px 9px; border-radius: 999px; background: var(--inbox-good-wash); font-size: 12px; font-weight: 600; white-space: nowrap; }
+/* The pill stands 8px after the option's name. On a line of its own it starts
+   at the left edge of the option text. */
+.option-what { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; min-width: 0; }
+.option-what > .option-head { min-width: 0; }
+.option-what > .description { flex-basis: 100%; }
+.option-what .recommended { margin-left: 0; padding: 2px 9px; border-radius: 999px; background: var(--inbox-good-wash); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .option.has-words > textarea { display: none; width: calc(100% - 64px); min-height: 76px; margin: 0 14px 12px 50px; padding: 10px 12px; border: 1px solid var(--field); border-radius: 10px; background: var(--card); resize: vertical; }
 .option.has-words:has(input:checked) > textarea { display: block; }
 .pros-cons-part { display: block; min-width: 0; }

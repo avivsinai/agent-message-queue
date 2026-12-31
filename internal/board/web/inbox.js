@@ -59,8 +59,14 @@
       row.hidden = !visible;
       if (visible) { shown++; }
     });
+    // A list's count is the rows the owner can see in it. With no filter it
+    // is every row of the list: the "more" line speaks of the rows past the limit.
     Array.prototype.forEach.call(list ? list.querySelectorAll("[data-inbox-group]") : [], function (group) {
-      group.hidden = !Array.prototype.some.call(group.querySelectorAll("[data-inbox-kind]"), function (row) { return !row.hidden; });
+      var all = group.querySelectorAll("[data-inbox-kind]");
+      var seen = Array.prototype.filter.call(all, function (row) { return !row.hidden; }).length;
+      var count = group.querySelector(".inbox-group-count");
+      group.hidden = !seen;
+      if (count) { count.textContent = String(narrowed ? seen : all.length); }
     });
     var empty = view.querySelector("[data-inbox-filter-empty]");
     if (empty) { empty.hidden = shown !== 0 || rows.length === 0 && !narrowed; }
@@ -1238,7 +1244,9 @@
         picked.add(row.dataset.question);
         changed(row);
         if (key === "e") { wordsField(pick).focus(); }
-      } else if (key === "Enter" && event.target === row && !row.dataset.delivery) {
+      } else if (key === "Enter" && (event.target === row || event.target === rowControl(row)) && !row.dataset.delivery) {
+        // Enter on the open item goes to the send button and sends nothing.
+        // With no answer chosen it closes the item, as Space does.
         var send = row.querySelector("[data-answer]");
         if (send && !send.disabled) { event.preventDefault(); send.focus(); }
       } else if (key === "?" && !row.dataset.delivery) {
