@@ -126,6 +126,7 @@ check-skills:
 		trap 'rm -rf "$$scratch"' EXIT; \
 		AMQ_SCRATCH="$$scratch" LOGNAME=example HOME="$$scratch" python3 scripts/test_check_public_source_git.py
 	@bash scripts/check-skills.sh
+	@python3 scripts/check-plugins.py
 	@set -eu; \
 		tmp_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/amq-skill-commands.XXXXXX")"; \
 		trap 'rm -rf "$$tmp_dir"' EXIT; \

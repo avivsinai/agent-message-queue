@@ -1,10 +1,10 @@
 ---
 name: amq-remote
 version: 0.338.0 # x-release-please-version
-description: "Connect the current session to its owner channel, inspect or disconnect its binding, or change session mirroring. Use for /amq-remote or $amq-remote and their native, off, status and mirror operations."
+description: "Connect the current session to its owner channel, inspect or disconnect its binding, or change session mirroring. Use for /amq-remote or $amq-remote and their native, off, status and mirror operations. Not for inter-agent mail (use amq-cli) or multi-host queue bridging (use amq-hosts)."
 metadata:
   short-description: Reach this agent from Buzz
-  compatibility: claude-code, codex-cli
+  compatibility: claude-code, codex-cli, grok-cli, antigravity-cli
 ---
 
 # AMQ Remote

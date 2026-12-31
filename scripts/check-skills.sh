@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The .claude, .agents, and .grok skills must be symlinks to the canonical skills/.
+# Canonical skills live in plugins/amq-cli/skills; skills/ symlinks there, and
+# .claude, .agents, and .grok symlink into ../../skills/<skill>.
 set -euo pipefail
 
 fail() {
@@ -8,8 +9,14 @@ fail() {
 }
 
 echo "Checking skill symlinks..."
+[[ -L "skills" ]] || fail "skills is not a symlink to plugins/amq-cli/skills"
+[[ "$(readlink "skills")" == "plugins/amq-cli/skills" ]] || fail "skills symlink target wrong"
+[[ -d "plugins/amq-cli/skills" ]] || fail "plugins/amq-cli/skills directory missing"
+
+SKILLS=(amq-cli amq-spec amq-remote amq-board amq-hosts amq-lead amq-builder amq-reviewer amq-quality-audit amq-quality-tuner)
+
 for dest in .claude .agents .grok; do
-	for skill in amq-cli amq-spec amq-remote amq-board amq-lead amq-builder amq-reviewer amq-quality-audit amq-quality-tuner; do
+	for skill in "${SKILLS[@]}"; do
 		[[ -L "$dest/skills/$skill" ]] || fail "$dest/skills/$skill is not a symlink"
 		[[ "$(readlink "$dest/skills/$skill")" == "../../skills/$skill" ]] || fail "$dest/skills/$skill target wrong"
 		file="$dest/skills/$skill/SKILL.md"
@@ -20,7 +27,7 @@ echo "✓ Skill symlinks valid"
 
 # Regression check: an unquoted colon in a description made a skill unloadable.
 # Ruby is the platform's YAML parser; no package install is needed.
-for skill in skills/*/SKILL.md; do
+for skill in plugins/amq-cli/skills/*/SKILL.md; do
 	[[ -f "$skill" ]] || fail "$skill is missing"
 	ruby -ryaml -e '
 		text = File.read(ARGV.fetch(0), encoding: "UTF-8")
