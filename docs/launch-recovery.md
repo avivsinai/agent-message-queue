@@ -45,11 +45,13 @@ terminal are absent, and every seat process must be proven ended. A live or
 unverified seat refuses. On the current boot, AMQ also checks the coop exec
 registry for a hand-restarted seat. The registry covers Claude, Codex and
 Agy. Teams with a Pi, Grok, Cursor Agent, OpenCode or ACP seat are not
-restored yet because AMQ cannot see whether a seat was restarted by hand. A live or unverified registry holder refuses. A
+restored yet because AMQ cannot see whether a seat was restarted by hand.
+Wrapped seats are not restored either. A seat started by hand outside
+`amq coop exec` is not seen. A live or unverified registry holder refuses. A
 wake left after a terminal crash does not block recovery. If
 Ghostty is closed, open it and run the same command again. A missing execution
 ticket names the single-session `--resume-only` route with the recorded
-launcher. AMQ then reopens the layout with each seat's normal resume policy.
+launcher. Exit every seat of that team before using this route. AMQ then reopens the layout with each seat's normal resume policy.
 Rex can restore pane IDs across server restarts, so its layouts require manual
 inspection after a reboot or same-boot terminal loss. A tmux window or split
 placed inside an existing session needs an operator to select its parent. A tmux layout created in its

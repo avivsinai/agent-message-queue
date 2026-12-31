@@ -405,76 +405,104 @@ func TestSameBootReconcileRefusesRegisteredExec(t *testing.T) {
 	}
 }
 
-// Review finding: coop exec has no registry evidence for a hand-restarted Pi seat.
+// Review finding: coop exec cannot see uncovered providers or wrapped seats.
 func TestSameBootReconcileRefusesProviderOutsideExecRegistry(t *testing.T) {
 	if !ExecRegistryCoversProvider(CodexProvider) {
 		t.Fatal("Codex lost exec registry coverage")
 	}
-	t.Setenv("HOME", t.TempDir())
-	f := newPartialRecoveryOnCurrentBoot(t)
-	holder, err := currentHolder()
-	if err != nil {
-		t.Fatal(err)
-	}
-	binding := f.binding(t)
-	binding.BootID = holder.BootID
-	writeGhosttyMissingSeatBinding(t, f.request, binding)
-	for _, handle := range []string{"first", "second"} {
-		ticket, err := LoadExecutionTicket(f.request.Root, handle)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ticket.GhosttySeat.Holder.PID = 2147483647
-		ticket.GhosttySeat.Holder.BootID = holder.BootID
-		ticket.GhosttySeat.Holder.ProcessStart = "ended"
-		ticket.ProviderProcess = nil
-		ticket.ExecutionProcess = ticket.GhosttySeat.Holder
-		if handle == "second" {
-			ticket.Provider = PiProvider
-		}
-		raw, err := json.Marshal(ticket)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.request.Root.WriteFileAtomic(executionDirectory, handle+".json", raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		f.closeSeatTerminal(t, handle)
-	}
-	run := f.backend.run
-	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
-		if args[0] == "send-key-enter" {
-			f.dispatched = append(f.dispatched, "new-layout")
-			return "", nil
-		}
-		return run(ctx, args...)
-	}
-	f.request.RecoveryGeneration = ""
-	f.request.RebootGeneration = binding.EffectiveGeneration()
-	f.request.AllowSameBootResume = true
-	session := filepath.Base(f.request.Root.Base())
-	for _, preview := range []bool{true, false} {
-		name := "apply"
-		if preview {
-			name = "preview"
-		}
-		t.Run(name, func(t *testing.T) {
-			f.dispatched = nil
-			windows := f.fake.windowCount()
-			var result ReconcileResult
-			if preview {
-				result, err = PreviewReboot(f.request)
-			} else {
-				result, err = Reconcile(f.request)
+	for _, tc := range []struct {
+		name, provider, detail string
+		wrapped                bool
+	}{
+		{name: "uncovered provider", provider: PiProvider, detail: "(pi) was restarted by hand through amq coop exec"},
+		{name: "wrapped provider", provider: ClaudeProvider, detail: "(claude) behind a wrapper was restarted by hand through amq coop exec", wrapped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			f := newPartialRecoveryOnCurrentBoot(t)
+			holder, err := currentHolder()
+			if err != nil {
+				t.Fatal(err)
 			}
-			if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "seat_live_or_unverified" {
-				t.Fatalf("preview=%t provider = %+v, %v", preview, result, err)
+			binding := f.binding(t)
+			binding.BootID = holder.BootID
+			writeGhosttyMissingSeatBinding(t, f.request, binding)
+			for _, handle := range []string{"first", "second"} {
+				ticket, err := LoadExecutionTicket(f.request.Root, handle)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ticket.GhosttySeat.Holder.PID = 2147483647
+				ticket.GhosttySeat.Holder.BootID = holder.BootID
+				ticket.GhosttySeat.Holder.ProcessStart = "ended"
+				ticket.ProviderProcess = nil
+				ticket.ExecutionProcess = ticket.GhosttySeat.Holder
+				if handle == "second" {
+					ticket.Provider = tc.provider
+					if tc.wrapped {
+						ticket.Wrapper = &Wrapper{Executable: "/usr/bin/env"}
+						ticket.WrapperExecutableIdentity = "test-wrapper"
+						ticket.TargetArgv = append([]string{"/usr/bin/env"}, ticket.TargetArgv...)
+						for i := range ticket.DynamicArgv {
+							ticket.DynamicArgv[i].Index++
+						}
+					}
+				}
+				lease, err := AcquireLease(f.request.Root, ticket.LaunchNonce)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := lease.LockHandles(handle); err != nil {
+					t.Fatal(err)
+				}
+				if err := WriteExecutionTicket(f.request.Root, lease, ticket); err != nil {
+					t.Fatal(err)
+				}
+				if err := lease.Release(); err != nil {
+					t.Fatal(err)
+				}
+				f.closeSeatTerminal(t, handle)
 			}
-			if !strings.Contains(result.Remedy, "AMQ cannot see whether seat second (pi) was restarted by hand, so it does not restore team "+session) || !strings.Contains(result.Remedy, "amq launch --session "+session+" --launcher ghostty --resume-only") {
-				t.Fatalf("provider remedy = %+v", result)
+			run := f.backend.run
+			f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+				if args[0] == "send-key-enter" {
+					f.dispatched = append(f.dispatched, "new-layout")
+					return "", nil
+				}
+				return run(ctx, args...)
 			}
-			if f.fake.windowCount() != windows || len(f.dispatched) != 0 {
-				t.Fatalf("preview=%t created layout: windows=%d dispatched=%v", preview, f.fake.windowCount(), f.dispatched)
+			f.request.RecoveryGeneration = ""
+			f.request.RebootGeneration = binding.EffectiveGeneration()
+			f.request.AllowSameBootResume = true
+			session := filepath.Base(f.request.Root.Base())
+			plain := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
+			if plain.Reason != "seat_live_or_unverified" || !strings.Contains(plain.Remedy, tc.detail) {
+				t.Fatalf("no-flag provider refusal = %+v", plain)
+			}
+			for _, preview := range []bool{true, false} {
+				name := "apply"
+				if preview {
+					name = "preview"
+				}
+				t.Run(name, func(t *testing.T) {
+					f.dispatched = nil
+					windows := f.fake.windowCount()
+					var result ReconcileResult
+					if preview {
+						result, err = PreviewReboot(f.request)
+					} else {
+						result, err = Reconcile(f.request)
+					}
+					if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "seat_live_or_unverified" {
+						t.Fatalf("preview=%t provider = %+v, %v", preview, result, err)
+					}
+					if !strings.Contains(result.Remedy, tc.detail) || !strings.Contains(result.Remedy, "amq launch --session "+session+" --launcher ghostty --resume-only from its project") {
+						t.Fatalf("provider remedy = %+v", result)
+					}
+					if f.fake.windowCount() != windows || len(f.dispatched) != 0 {
+						t.Fatalf("preview=%t created layout: windows=%d dispatched=%v", preview, f.fake.windowCount(), f.dispatched)
+					}
+				})
 			}
 		})
 	}

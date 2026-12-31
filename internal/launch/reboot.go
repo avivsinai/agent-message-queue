@@ -173,6 +173,25 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 			}
 		}
 	}
+	handles := map[string]bool{}
+	if sameBoot {
+		for _, handle := range bindingAgentHandles(b) {
+			handles[handle] = true
+			ticket, ticketErr := LoadExecutionTicket(root, handle)
+			if ticketErr != nil {
+				continue
+			}
+			wrapper := ""
+			if ticket.Wrapper != nil {
+				wrapper = " behind a wrapper"
+			}
+			if !ExecRegistryCoversProvider(ticket.Provider) || wrapper != "" {
+				state := refuse("seat_live_or_unverified")
+				state.Remedy = "AMQ cannot see whether seat " + handle + " (" + ticket.Provider + ")" + wrapper + " was restarted by hand through amq coop exec, so it does not restore team " + filepath.Base(root.Base()) + ". Exit every seat of this team, then run: amq launch --session " + shellQuote(filepath.Base(root.Base())) + " --launcher " + shellQuote(b.Backend) + " --resume-only from its project."
+				return state
+			}
+		}
+	}
 	if sameBoot && !options.AllowSameBoot {
 		state := refuse("layout_absent_same_boot")
 		state.Remedy = "Run amq launch resume --all --same-boot to restore crash or hand-closed terminals after proving every seat ended."
@@ -218,16 +237,6 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 		return state
 	}
 	if sameBoot && options.AllowSameBoot {
-		handles := map[string]bool{}
-		for _, handle := range bindingAgentHandles(b) {
-			handles[handle] = true
-			ticket, ticketErr := LoadExecutionTicket(root, handle)
-			if ticketErr == nil && !ExecRegistryCoversProvider(ticket.Provider) {
-				state := refuse("seat_live_or_unverified")
-				state.Remedy = "AMQ cannot see whether seat " + handle + " (" + ticket.Provider + ") was restarted by hand, so it does not restore team " + filepath.Base(root.Base()) + ". Exit every seat of this team, then run: amq launch --session " + shellQuote(filepath.Base(root.Base())) + " --launcher " + shellQuote(b.Backend) + " --resume-only"
-				return state
-			}
-		}
 		record, observation, listErr := InspectRegisteredExecs(root, handles)
 		if listErr != nil {
 			state := refuse("runtime_unverified")
