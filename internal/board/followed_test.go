@@ -216,6 +216,21 @@ func TestFollowedLongMessageContinues(t *testing.T) {
 	wantFollowed(t, c.items(items...), "o/r#1 (issue)", "o/r#2 (issue)", "1 more item changed too.")
 	wantFollowed(t, c.items(items...), "o/r#3 (issue)", "C_3_0")
 	wantFollowed(t, c.items(items...))
+
+	// Review finding: one item is told whole, also past the limit; the next one waits.
+	c = newFollowedClock(t)
+	long, next := followedIssue(), followedIssue(followedReply("C_next", 5, "ann"))
+	next.ID, next.Number = "I_2", 2
+	for i := range followedEventLimit + 1 {
+		long.Replies = append(long.Replies, followedReply(fmt.Sprintf("C_%d", i), 5, "ann"))
+	}
+	body := c.items(long, next)
+	wantFollowed(t, body, "o/r#1 (issue)", "1 more item changed too.")
+	if n := strings.Count(body, "- Reply by ann"); n != followedEventLimit+1 {
+		t.Fatalf("message lists %d replies, want all %d of the first item: %q", n, followedEventLimit+1, body)
+	}
+	wantFollowed(t, c.items(long, next), "o/r#2 (issue)", "C_next")
+	wantFollowed(t, c.items(long, next))
 }
 
 func TestFollowedOtherAccountStartsAgain(t *testing.T) {

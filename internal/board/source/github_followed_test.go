@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,9 +17,12 @@ type followedRunner struct {
 	answer string
 	origin error
 	gh     [][]string
+	ends   []time.Time
 }
 
-func (r *followedRunner) Run(_ context.Context, _ string, argv []string) ([]byte, error) {
+func (r *followedRunner) Run(ctx context.Context, _ string, argv []string) ([]byte, error) {
+	end, _ := ctx.Deadline()
+	r.ends = append(r.ends, end)
 	if argv[0] == "git" {
 		return nil, r.origin
 	}
@@ -99,6 +103,9 @@ func TestReadFollowedQueryIsBoundedAndAsksForNoText(t *testing.T) {
 	}
 	if len(r.gh) != 1 {
 		t.Fatalf("GitHub calls = %d, want 1", len(r.gh))
+	}
+	if end := r.ends[0]; end.IsZero() || time.Until(end) > 10*time.Second || slices.ContainsFunc(r.ends, func(e time.Time) bool { return !e.Equal(end) }) {
+		t.Fatalf("commands end at %v; want one limit of ten seconds for all of them", r.ends)
 	}
 	for _, arg := range r.gh[0] {
 		if strings.Count(arg, "-repo:") > maxGitHubRepos {

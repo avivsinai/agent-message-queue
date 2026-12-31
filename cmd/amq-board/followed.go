@@ -15,7 +15,7 @@ import (
 )
 
 // followedInterval is the shortest time between two reads, also after a
-// failed one or a restart.
+// failed one or a restart. A longer forges.github.ttl replaces it.
 const followedInterval = 10 * time.Minute
 
 // followedStep tells the watch's recipients what happened on the account's

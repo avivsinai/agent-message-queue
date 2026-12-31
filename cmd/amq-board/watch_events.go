@@ -716,7 +716,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			if s.popups != nil && s.run.loader != nil {
 				s.popups.pass(ctx, state, err, s.run.loader.ReloadConfig().Board)
 			}
-			if s.followed != nil {
+			if s.followed != nil && s.run.loader != nil {
 				s.followed.pass(ctx, s.run.loader.ReloadConfig())
 			}
 			if event || afterGap {

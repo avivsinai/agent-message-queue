@@ -15,14 +15,17 @@ import (
 )
 
 const (
-	followedTimeout   = 30 * time.Second
+	// followedTimeout bounds all commands of one read together, because the
+	// read holds the watch loop.
+	followedTimeout   = 10 * time.Second
 	followedMaxOutput = 4 << 20
 	// followedCloseSlack widens the closed search, whose index can lag.
 	followedCloseSlack = time.Hour
 )
 
 // followedQuery asks for no title, body or excerpt, so no text written by
-// others can reach a notice, the state file or a log.
+// others can reach a notice, the state file or a log. An issue's timeline can
+// use the fragment ended too, because ClosedEvent is in both timeline unions.
 const followedQuery = `query BoardFollowed($open: String!, $closed: String!) {
   viewer { id login }
   open: search(type: ISSUE, first: 50, query: $open) { ...found }

@@ -113,6 +113,21 @@ func TestFollowedStepSendsNewsInItsOwnLane(t *testing.T) {
 	}
 }
 
+func TestFollowedStepWaitsAfterAFailedReadToo(t *testing.T) {
+	step, runner, cfg, now, log := followedStepFixture(t)
+	step.pass(t.Context(), cfg)
+	*now = now.Add(9 * time.Minute)
+	step.pass(t.Context(), cfg)
+	if len(runner.calls) != 2 || !strings.Contains(log.String(), "read failed") {
+		t.Fatalf("calls = %v, log = %q; want one failed read and no second one within ten minutes", runner.calls, log)
+	}
+	*now = now.Add(time.Minute)
+	step.pass(t.Context(), cfg)
+	if len(runner.calls) != 4 {
+		t.Fatalf("calls = %v; want the next read after ten minutes", runner.calls)
+	}
+}
+
 // Review finding: a state that could not be saved made every pass read GitHub and send the same message again.
 func TestFollowedStepDoesNotRepeatWhenItsStateIsNotSaved(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {

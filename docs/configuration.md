@@ -236,8 +236,9 @@ each refresh; a refused edit keeps the last good value.
 of the one project whose `amq-board sync --watch` reports news on the issues and
 pull requests that the user's GitHub account opened in public repositories
 outside the board. Unset or empty is off. The project file cannot set it. The
-watch reloads this setting on each refresh; a refused edit keeps the last good
-value. See the [board README](../cmd/amq-board/README.md).
+watch reads at most every ten minutes; a longer `forges.github.ttl` also delays
+this news. The watch reloads this setting on each refresh; a refused edit keeps
+the last good value. See the [board README](../cmd/amq-board/README.md).
 
 ## Board Retro mail
 

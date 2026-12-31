@@ -21,8 +21,9 @@ import (
 const (
 	followedSchema = "amq/board-followed/v1"
 	followedFile   = "followed.json"
-	// followedEventLimit bounds the events of one message; the rest stay
-	// unrecorded and go in the next one.
+	// followedEventLimit decides whether another item still fits in a message.
+	// One item is always reported whole, so the first one can pass the limit.
+	// Items that do not fit stay unrecorded and go in the next message.
 	followedEventLimit = 20
 	// followedStreak is how many reads in a row must fail, or miss an item,
 	// before a message says so.
