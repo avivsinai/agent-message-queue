@@ -723,8 +723,13 @@ recovery path instead.
 A task is one card. The card carries three things from the tracker record so
 a reader knows what it is, who owns it and whether it can be undone:
 
-- **Plain line.** The first sentence of the bead's `In plain words:`
-  paragraph. The card shows that sentence.
+- **Plain line.** The text after `In plain words:` in the bead's
+  description. The label, also in bold, starts a line or follows a sentence
+  of the same line. A card with no plain line shows the first sentence of its
+  description, or its title when that is not a full sentence: a label of
+  one or two words, only a reference to another item, the start of a list,
+  or a cut inside a bracket. On the Work page a pull request with no task goes by its title, and
+  a title has no commit prefix such as `fix(relay):`.
 - **Owner.** The native `human` label when the task is the owner's to do
   (`bd human list` shows it); otherwise the assignee's handle. With neither,
   the card reads `no owner yet`.
@@ -850,7 +855,11 @@ The Inbox is what waits on the owner, by one rule:
 1. an open obligation owed by `user` (a question, review request or todo
    that no closer closed, opened within `obligation_max_age`, default 14 d);
 2. a card under Needs you: an open bead of type `decision`, an in-progress
-   bead with a human assignee, or work whose blocker needs a human;
+   bead with a human assignee, work whose blocker needs a human, or a pull
+   request that asks for the owner's review. Failed checks and requested
+   changes are the builder's work, also when the owner's account pushed. A
+   task whose linked pull request asks for the owner's review is under Needs
+   you, and its Inbox row names the pull request;
 3. a seat whose terminal holds a prompt marker past `dialog_wait`.
 
 `amq owner list [--json]` lists the first kind from a terminal, without the

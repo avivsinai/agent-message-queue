@@ -651,7 +651,7 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 				fmt.Fprintf(b, "      %s\n", clean(line))
 			}
 			if c.Summary != "" {
-				fmt.Fprintf(b, "      %s\n", clean(c.Summary))
+				fmt.Fprintf(b, "      %s\n", cardSentence(c))
 			}
 		}
 		if v.Omitted > 0 {
@@ -813,7 +813,7 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]string) {
 	fmt.Fprintf(b, "  * %s\n", cleanTitle(c.Title))
 	if c.Summary != "" {
-		fmt.Fprintf(b, "    %s\n", clean(c.Summary))
+		fmt.Fprintf(b, "    %s\n", cardSentence(c))
 	}
 	fmt.Fprintf(b, "    Task ID: %s\n", clean(c.ID))
 	if c.HistoryStatus != "" {
@@ -1191,7 +1191,10 @@ var (
 	mdMark    = strings.NewReplacer("`", "", "**", "", "__", "", "*", "")
 	// mdRefLine is a line that only points at other work ("Closes #12").
 	mdRefLine = regexp.MustCompile(`(?im)^[ \t]*(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part of|refs?|related to)[ \t:]+(?:[\w./-]*#\d+[ \t,]*(?:and[ \t]+)?)+[ \t]*$`)
-	sentLabel = regexp.MustCompile(`^[A-Za-z][\w/-]*(?: [\w/-]+){0,2}:(?:\s+|$)`)
+	// refSentence is a sentence that only points at other work ("Part 1 of 2
+	// for #12.", "Refs #12 (the API)."): it says nothing about its own item.
+	refSentence = regexp.MustCompile(`(?i)^(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|address(?:es|ed)?|part(?: \d+)?(?: of \d+)?(?: of| for)?|refs?|related to)[ :]+(?:[\w./-]*#\d+(?:,? and |[, ]*))+(?:\([^()]*\)?)?[.…]?$`)
+	sentLabel   = regexp.MustCompile(`^[A-Za-z][\w/-]*(?: [\w/-]+){0,2}:(?:\s+|$)`)
 )
 
 // Private markers that keep a code-span semicolon and a bullet join out of
@@ -1200,6 +1203,30 @@ const (
 	codeSemicolon = "\x01"
 	bulletJoin    = "\x02"
 )
+
+// sentenceEnd is the first place where sep ends a sentence, or -1. The dot of
+// an abbreviation inside a sentence ends none.
+func sentenceEnd(text, sep string) int {
+	for from := 0; ; {
+		i := strings.Index(text[from:], sep)
+		if i < 0 {
+			return -1
+		}
+		i += from
+		from = i + len(sep)
+		word := text[strings.LastIndexAny(text[:i], " \n\t([")+1 : i+1]
+		next, _ := utf8.DecodeRuneInString(strings.TrimLeft(text[from:], " \n\t"))
+		switch strings.ToLower(word) {
+		case "e.g.", "i.e.", "vs.":
+			continue
+		case "etc.":
+			if unicode.IsLower(next) || next == '(' || next == '[' {
+				continue
+			}
+		}
+		return i
+	}
+}
 
 // Sentence reduces prose to one plain sentence: comments, headings, markdown
 // syntax, reference-only lines and a short leading label are dropped, the text
@@ -1261,7 +1288,7 @@ func Sentence(text string) string {
 	})
 	end := len(text)
 	for _, sep := range []string{". ", "? ", "! ", ";", ".\n", "?\n", "!\n"} {
-		if i := strings.Index(text, sep); i >= 0 && i < end {
+		if i := sentenceEnd(text, sep); i >= 0 && i < end {
 			end = i
 			if sep != ";" {
 				end = i + 1

@@ -83,6 +83,9 @@ func TestSentence(t *testing.T) {
 		{"html comment and closes line", "<!-- Describe the change -->\nCloses #12\n\nAdds the relay flag. More text.", "Adds the relay flag."},
 		{"semicolon inside code", "Fix the `a; b` parsing. Later.", "Fix the a; b parsing."},
 		{"bullets join", "- Adds a flag\n- Updates the docs", "Adds a flag; Updates the docs"},
+		// Seen in 0.329.0: a headline ended with "(e.g.".
+		{"abbreviations end no sentence", "Run the edge in the cloud (e.g. Nomad, systemd, etc. on one host) vs. at home, i.e. behind a proxy. More text.", "Run the edge in the cloud (e.g. Nomad, systemd, etc. on one host) vs. at home, i.e. behind a proxy."},
+		{"etc. can end a sentence", "Reads logs, traces, etc. More text.", "Reads logs, traces, etc."},
 		{"empty", "  \n", ""},
 		{"long", long, "word" + strings.Repeat(" word", 22) + "…"},
 	} {
