@@ -256,6 +256,15 @@ func (s *Store) subscribeLocked(endpoint string, add bool) error {
 			return errors.New("device limit reached")
 		}
 		next.Subscriptions = append(subs, endpoint)
+		if len(next.Pending) > 0 {
+			ids := make(map[string]bool, len(next.Pending))
+			for id := range next.Pending {
+				ids[id] = true
+			}
+			next.Owed = make(map[string]signal, len(s.data.Owed)+1)
+			maps.Copy(next.Owed, s.data.Owed)
+			next.Owed[endpoint] = signal{IDs: ids}
+		}
 	} else {
 		next.Subscriptions = slices.Delete(subs, i, i+1)
 		next.Owed = maps.Clone(next.Owed)

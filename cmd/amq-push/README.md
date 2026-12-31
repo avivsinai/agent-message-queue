@@ -46,6 +46,7 @@ In a private terminal, run `amq-push link --show-secret`. Open that address
 in a browser and choose **Turn on notifications**. On iPhone or iPad, add the
 page to the Home Screen first, then open it there. To stop receiving notices,
 choose **Turn off** on the same device.
+If requests are already waiting, turning on notifications sends one notice.
 
 - `amq-push link` prints the origin with the secret withheld. Anyone with the
   full link and network access can see the page and register a device.

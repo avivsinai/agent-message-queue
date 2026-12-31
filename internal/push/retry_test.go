@@ -22,6 +22,61 @@ func answer(t *testing.T, root, id string) {
 	mail(t, root, "sender", time.Now(), format.Header{From: thread.HumanHandle, To: []string{"sender"}, Thread: "p2p/sender__user", Kind: format.KindAnswer, Refs: []string{id}})
 }
 
+func TestNewBrowserGetsWaitingRequestsOnce(t *testing.T) {
+	s, service := subscribed(t, nil, laptop)
+	if len(s.store.snapshot().Owed) != 0 {
+		t.Fatal("notice before the first scan")
+	}
+	if err := s.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	register := func(want int) {
+		t.Helper()
+		if err := s.store.subscribe(phone, true); err != nil {
+			t.Fatal(err)
+		}
+		s = restart(t, s)
+		if err := s.poll(t.Context()); err != nil || service.count(phone) != want {
+			t.Fatalf("phone got %d notices, want %d, err %v", service.count(phone), want, err)
+		}
+	}
+	register(0)
+	if err := s.store.remove(browserID(phone)); err != nil {
+		t.Fatal(err)
+	}
+	ask(t, s.root, time.Now())
+	if err := s.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	register(1)
+	register(1)
+	if service.count(laptop) != 1 {
+		t.Fatal("registration repeated a notice on another browser")
+	}
+}
+
+func TestNewBrowserRetriesEarlierRequestAfterLaterAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, service := subscribed(t, map[string][]int{phone: {http.StatusServiceUnavailable}})
+		ask(t, s.root, time.Now())
+		if err := s.poll(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.store.subscribe(phone, true); err != nil {
+			t.Fatal(err)
+		}
+		b := ask(t, s.root, time.Now())
+		if err := s.poll(t.Context()); err == nil || service.count(phone) != 1 {
+			t.Fatal("expected one failed send for both requests")
+		}
+		time.Sleep(firstPause)
+		answer(t, s.root, b)
+		if err := s.poll(t.Context()); err != nil || service.count(phone) != 2 || len(s.store.snapshot().Owed) != 0 {
+			t.Fatalf("missing retry for the earlier request, sends %d, err %v", service.count(phone), err)
+		}
+	})
+}
+
 func TestRetryOnlyForUnansweredRequests(t *testing.T) {
 	for _, another := range []bool{false, true} {
 		name := "only an already delivered question remains"
@@ -215,13 +270,17 @@ func TestRemovedBrowserIgnoresOldExpiry(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		ask(t, s.root, time.Now())
 		time.Sleep(16 * time.Second)
+		synctest.Wait()
+		if service.count(phone) != 1 || len(s.store.snapshot().Subscriptions) != 1 || len(s.store.snapshot().Owed) != 1 {
+			t.Fatal("old send overlapped or expired the new subscription")
+		}
+		time.Sleep(20 * time.Second)
 		synctest.Wait()
 		cancel()
 		<-done
-		if service.count(phone) != 1 || len(s.store.snapshot().Subscriptions) != 1 || len(s.store.snapshot().Owed) != 1 {
-			t.Fatal("old send overlapped or expired the new subscription")
+		if service.count(phone) != 2 || len(s.store.snapshot().Owed) != 0 {
+			t.Fatal("new subscription did not receive the waiting request")
 		}
 	})
 }
