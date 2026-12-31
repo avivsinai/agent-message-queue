@@ -38,6 +38,13 @@ executes the resulting moves.
 
 ## Dispatch and the tracker
 
+The bus keeps the dispatch obligation-reducer primitives (`format/dispatch.go`
+and `thread/dispatch_finish.go`) because the obligation reducer is a bus rule
+and an optional hook a caller can omit is worse than two dispatch names in the
+bus. The bus also keeps the `dispatch` field on `route.Amqrc` because `.amqrc`
+is one file with one struct and one parser, and a second parser for one field
+adds a concept and setup risk without user benefit.
+
 Dispatch is the factory’s first write into an external tracker. It updates an optional
 Beads card on assignment, reassignment, and completion. Use `--tracker none`
 for a brief without a card. The board reads tracker and pull request state.

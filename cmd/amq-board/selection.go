@@ -64,6 +64,9 @@ func writeSelectionJSON(w io.Writer, m board.Model, out map[string]any) error {
 	out["published_at"] = m.PublishedAt
 	out["stale"] = m.Stale
 	out["published_age_seconds"] = m.PublishedAgeSeconds
+	if m.Refresh != nil {
+		out["refresh"] = m.Refresh
+	}
 	out["sessions"] = m.Sessions
 	if m.Project != "" {
 		out["project"] = m.Project

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -80,8 +82,24 @@ func TestTeamNewAgentRequestSavesPlanAndReusesIt(t *testing.T) {
 		t.Setenv(name, identity)
 	}
 	t.Chdir(filepath.Dir(fixture.base))
-	args := []string{"new", "--request", "--repo=alpha", "--name=alpha", "--mission=Read the code."}
-	code, stdout, stderr := runTeamCaptured(t, args...)
+	// The board of the fixture is up to date, so the sync before the plan is a
+	// stub.
+	request := func() (int, string, string) {
+		hooks := quietTeamNewHooks(t)
+		hooks.now = time.Now
+		var stdout bytes.Buffer
+		options := teamNewOptions{repo: "alpha", name: "alpha", mission: "Read the code.", coders: -1, request: true,
+			explicit: map[string]bool{"request": true, "repo": true, "name": true, "mission": true}, agentNotice: "Agent request: no trust token."}
+		var err error
+		_, stderr := captureTestOutput(t, func() {
+			err = runTeamNewWithHooks(options, strings.NewReader(""), &stdout, resolveTeamNewPreviewContext(true), hooks)
+		})
+		if err != nil {
+			return exitcode.GetExitCode(err), stdout.String(), stderr + err.Error()
+		}
+		return 0, stdout.String(), stderr
+	}
+	code, stdout, stderr := request()
 	if code != 0 || !strings.Contains(stdout, "Team: alpha\n") || !strings.Contains(stdout, "Team request A-") ||
 		!strings.Contains(stdout, " saved; expires ") || !strings.Contains(stdout, "No team was created.") || strings.Contains(stdout, "Trust token:") {
 		t.Fatalf("request: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
@@ -109,7 +127,7 @@ func TestTeamNewAgentRequestSavesPlanAndReusesIt(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(fixture.base, "alpha")); !os.IsNotExist(err) {
 		t.Fatalf("request created a team session: %v", err)
 	}
-	code, repeated, stderr := runTeamCaptured(t, args...)
+	code, repeated, stderr := request()
 	if code != 0 || !strings.Contains(repeated, "Team request "+actionID+" already open; expires ") {
 		t.Fatalf("repeat: exit %d\nstdout:\n%s\nstderr:\n%s", code, repeated, stderr)
 	}
@@ -131,7 +149,7 @@ func TestTeamNewAgentRequestSavesPlanAndReusesIt(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, "Team request "+actionID+" already withdrawn.") {
 		t.Fatalf("repeat withdrawal: exit %d stdout=%q", code, stdout)
 	}
-	code, stdout, _ = runTeamCaptured(t, args...)
+	code, stdout, _ = request()
 	if code != 0 || !strings.Contains(stdout, " saved; expires ") || strings.Contains(stdout, "Team request "+actionID+" saved") {
 		t.Fatalf("new request after withdrawal: exit %d stdout=%q", code, stdout)
 	}

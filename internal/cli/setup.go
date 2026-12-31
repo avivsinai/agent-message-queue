@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -67,6 +68,8 @@ type setupResult struct {
 	Status  string       `json:"status"`
 	Preview setupPreview `json:"preview"`
 	Written []string     `json:"written"`
+	// Board says whether a coordinator setup made the board, and the next step.
+	Board string `json:"board,omitempty"`
 }
 
 type setupConfigRefusalError struct {
@@ -93,6 +96,11 @@ type setupState struct {
 	gitignoreData []byte
 	roleData      []byte // the coordinator role file that setup writes, or nil
 	coordinator   bool   // the first seat is the --coordinator seat
+	// boardDir is the board folder of a coordinator setup whose queue has no
+	// board, else empty. newQueue marks a queue root that this setup makes, so
+	// it never had a board.
+	boardDir string
+	newQueue bool
 	// declarationAtStart is .amq/launch.json as setup first read it, nil when
 	// there was none, and canonicalAtStart is its canonical form.
 	declarationAtStart []byte
@@ -134,6 +142,8 @@ var (
 	setupGhosttyAvailable = func() bool {
 		return launch.NewGhosttyBackend().Detect().Available
 	}
+	// setupBoardInit makes the board of the project in the current folder.
+	setupBoardInit    = runSetupBoardInit
 	setupRexAvailable = func() bool {
 		return launch.NewRexBackend("").Detect().Available
 	}
@@ -172,6 +182,7 @@ func runSetup(args []string) (returnErr error) {
 		"Configure this project after previewing every change.",
 		"Detects Claude, Codex, Cursor, Grok, agy, pi, and OpenCode through their adapter capability probes.",
 		"Launcher detection is probe-only; setup never calls a launcher backend.",
+		"With --coordinator, an owner terminal also makes the board of a new queue; an agent session gets the command for the owner.",
 		"When --root names a session root whose parent is .agent-mail or is named by an .amqrc ancestor, setup provisions it without appending the default session again.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
@@ -344,11 +355,14 @@ func runSetup(args []string) (returnErr error) {
 	if err != nil {
 		return err
 	}
+	// The board companion runs amq commands that take their own admission.
+	admission.Release()
+	boardNote := setupBoard(state)
 	status := "configured"
 	if len(written) == 0 {
 		status = "unchanged"
 	}
-	result := setupResult{Status: status, Preview: preview, Written: written}
+	result := setupResult{Status: status, Preview: preview, Written: written, Board: boardNote}
 	if *jsonFlag {
 		return writeJSON(os.Stdout, result)
 	}
@@ -356,10 +370,100 @@ func runSetup(args []string) (returnErr error) {
 	if status == "unchanged" {
 		line = "Setup already matches; no writes performed."
 	}
+	if boardNote != "" {
+		line += "\n" + boardNote
+	}
 	if coordinatorExplicit {
 		line += "\nStart the coordinator in an owner terminal:\n  amq launch --session " + preview.DefaultSession
 	}
 	return writeStdoutLine(line)
+}
+
+// setupCoordinatorInput is the first input of a new coordinator and of each
+// resume. The rules themselves live only in the skill.
+const setupCoordinatorInput = `You are the coordinator of this AMQ hub. Load the amq-lead skill and follow its section "Coordinator team lifecycle".`
+
+// coordinatorRoleFile returns the role file for command. It leaves out each
+// input that the harness of the command does not take.
+func coordinatorRoleFile(command []string) ([]byte, error) {
+	type roleInput struct {
+		Kind   launch.InitialInputKind `json:"kind"`
+		Value  string                  `json:"value"`
+		SHA256 string                  `json:"sha256"`
+	}
+	role := struct {
+		Schema       int        `json:"schema"`
+		Command      []string   `json:"command"`
+		InitialInput *roleInput `json:"initial_input,omitempty"`
+		ResumeInput  *roleInput `json:"resume_input,omitempty"`
+	}{Schema: launch.RoleSchema, Command: command}
+	provider, err := launch.ManagedProvider(command[0])
+	if err != nil {
+		return nil, err
+	}
+	input := &roleInput{Kind: launch.InitialInputArgument, Value: setupCoordinatorInput,
+		SHA256: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(setupCoordinatorInput)))}
+	if slices.Contains(launch.ProviderStaticInputCapabilities(provider).InitialInputKinds, launch.InitialInputArgument) {
+		role.InitialInput = input
+	}
+	// The declaration takes resume_input only under a built-in harness name,
+	// not under a user alias of pi.
+	if launch.SupportsResumeInput(launch.ProviderForExecutable(command[0])) {
+		role.ResumeInput = input
+	}
+	data, err := json.Marshal(role)
+	return append(data, '\n'), err
+}
+
+const setupBoardInitCommand = "amq-board sync --init"
+
+// setupBoard makes the board of a new coordinator hub, so the coordinator can
+// request the first team, and returns what setup says about it. Only the
+// owner makes a board here, and only for a queue that this setup made: no
+// record shows that an older queue never had one. In every other case the
+// setup stands, and the note gives the reason and the owner's command.
+func setupBoard(state setupState) string {
+	if state.boardDir == "" {
+		return ""
+	}
+	next := "To make it, run in " + state.projectRoot + ", in a terminal that runs no agent:\n  " + setupBoardInitCommand
+	if !state.newQueue {
+		return "Board: none. If this queue had a board, restore " + state.boardDir + " instead. " + next
+	}
+	if err := guardOwnerProofWrite(os.Getenv(envRoot), reservedHumanHandle); err != nil {
+		return "Board: none; only the owner makes the first one. " + next
+	}
+	steps, err := setupBoardInit()
+	if err == nil {
+		return strings.TrimSpace("Board: made.\n" + steps)
+	}
+	if _, statErr := os.Lstat(state.boardDir); statErr == nil {
+		return fmt.Sprintf("Board: made, but its first update failed: %v. Fix the cause, then run: amq-board sync", err)
+	}
+	return fmt.Sprintf("Board: none: %v. %s", err, next)
+}
+
+// runSetupBoardInit runs the init of the matching board companion and returns
+// the next steps that it prints.
+func runSetupBoardInit() (string, error) {
+	path, err := findTeamBoardCompanion()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := validateTeamBoardCompanionVersion(ctx, path); err != nil {
+		return "", err
+	}
+	// The sync bounds each of its own reads. Killing it could leave a board
+	// that needs recovery, so it has no time limit here.
+	command := exec.Command(path, "sync", "--init")
+	command.Stderr = os.Stderr
+	steps, err := command.Output()
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", setupBoardInitCommand, err)
+	}
+	return string(steps), nil
 }
 
 type setupOptions struct {
@@ -496,11 +600,9 @@ func buildSetupState(options setupOptions) (setupState, error) {
 			if options.model != "" {
 				command = append(slices.Clone(command), "--model", options.model)
 			}
-			roleData, _ = json.Marshal(struct {
-				Schema  int      `json:"schema"`
-				Command []string `json:"command"`
-			}{launch.RoleSchema, command})
-			roleData = append(roleData, '\n')
+			if roleData, err = coordinatorRoleFile(command); err != nil {
+				return setupState{}, err
+			}
 		}
 	}
 	availableLaunchers := detectSetupLaunchers()
@@ -629,6 +731,19 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if !sessionRootDirect {
 		provisionPath = filepath.Join(root, defaultSession)
 	}
+	base := root
+	if sessionRootDirect {
+		base = filepath.Dir(root)
+	}
+	boardDir := filepath.Join(base, "extensions", "board")
+	// The team commands and the board do not run on Windows.
+	if state.coordinator && runtime.GOOS != "windows" {
+		if _, err := os.Lstat(boardDir); errors.Is(err, os.ErrNotExist) {
+			state.boardDir = absPath(boardDir)
+			_, baseErr := os.Lstat(base)
+			state.newQueue = errors.Is(baseErr, os.ErrNotExist)
+		}
+	}
 	state.addChange(roleData != nil, setupCoordinatorRolePath, "write coordinator role")
 	state.addChange(needsProvision, provisionPath, "ensure queue and roster mailboxes")
 	state.addChange(!bytes.Equal(rosterAtStart, unionConfigData), filepath.Join(root, "meta", "config.json"), "update compatible roster")
@@ -643,6 +758,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		amqrcAction = "replace the root of an ended team"
 	}
 	state.addChange(!amqrcExists, setupAmqrcPath, amqrcAction)
+	state.addChange(state.newQueue, boardDir, "make the board (in an owner terminal only)")
 	return state, nil
 }
 
@@ -770,6 +886,9 @@ func printSetupPreview(preview setupPreview) error {
 	}
 	if len(preview.External) > 0 {
 		if err := writeStdout("External mailboxes (no launch): %s\n", strings.Join(preview.External, ", ")); err != nil {
+			return err
+		}
+		if err := writeStdoutLine(launch.ClaudeJoinAdvice("", preview.External...)); err != nil {
 			return err
 		}
 	}

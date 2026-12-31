@@ -221,6 +221,41 @@ func TestUnreadRequestIsKeptAndNotRepeated(t *testing.T) {
 	}
 }
 
+// Review finding: one mailbox folder that could not be read hid every new
+// request of its queue. A known request in that folder still waits, and is not
+// announced again when the folder returns.
+func TestUnreadFolderKeepsNotifying(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("needs permissions that apply to this user")
+	}
+	s, service := subscribed(t, nil, phone)
+	ask(t, s.root, time.Now())
+	poll := func(pushes int, waiting string) {
+		t.Helper()
+		if err := s.poll(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := get(s, "waiting").Body.String(); len(service.calls) != pushes || got != waiting {
+			t.Fatalf("pushes = %d, waiting = %q, want %d and %q", len(service.calls), got, pushes, waiting)
+		}
+	}
+	poll(1, "{\"count\":1}\n")
+	cur := fsq.AgentInboxCur(s.root, thread.HumanHandle)
+	if err := os.Chmod(cur, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(cur, 0o700) })
+	question(t, s.root)
+	poll(2, "{\"count\":2,\"partial\":true}\n")
+	if status := s.store.Status(); !strings.Contains(status, "folders") {
+		t.Fatalf("status does not name the gap: %q", status)
+	}
+	if err := os.Chmod(cur, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	poll(2, "{\"count\":2}\n")
+}
+
 // Review finding: one failed send lost the notice for good.
 func TestFailedSendIsTriedAgainAcrossRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

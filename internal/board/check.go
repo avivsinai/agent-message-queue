@@ -250,7 +250,16 @@ func (st Station) waitingDialogProblem(now time.Time) (Problem, bool) {
 	} else {
 		p.Text = fmt.Sprintf("%s waits on a prompt, %s", seat, wait)
 	}
+	if d.SelfReviewStalled {
+		p.Text += ". " + selfReviewStalledText(wait)
+	}
 	return p, true
+}
+
+// selfReviewStalledText says why a request that Codex is set to review
+// itself is reported as a wait.
+func selfReviewStalledText(wait string) string {
+	return "Codex is set to review this request itself, but nothing moved for " + wait + "; look at the terminal."
 }
 
 func seatHoldsTrackerCard(cards map[string]*Card, seat string) bool {

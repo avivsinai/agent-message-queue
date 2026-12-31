@@ -89,14 +89,15 @@ wait or the subscription expires. Older notices without IDs stay due until
 delivery, the retry limit or an empty list. If the process stops between
 delivery and recording the result, that browser can get the signal again.
 
-One message that cannot be read or matched does not stop the notices. The page
-and the notice then say "At least N requests waiting" for a positive count or
-"No known requests waiting. The list is incomplete." The log, once per change,
-and `amq-push status` give the number of such messages, and
-`amq owner list --json` names them. A known request that the scan may have
-missed stays in the count. If the base queue itself is unavailable, notices
-pause and the page reports the count as unavailable. Archiving a session with
-`amq session remove` clears its requests on the next scan.
+One message or mailbox folder that cannot be read, or a message that cannot be
+matched, does not stop the notices. The page and the notice then say "At least
+N requests waiting" for a positive count or "No known requests waiting. The
+list is incomplete." The log, once per change, and `amq-push status` give the
+number of such gaps, and `amq owner list --json` names them. A known request
+that the scan may have missed stays in the count. If the base queue itself is
+unavailable, notices pause and the page reports the count as unavailable.
+Archiving a session with `amq session remove` clears its requests on the next
+scan.
 
 The browser's push service receives an empty request with delivery metadata
 and a signature. Only Apple, Google, Microsoft and Mozilla push endpoints

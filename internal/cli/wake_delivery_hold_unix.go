@@ -460,6 +460,13 @@ func describeDeliveryHold(m wakeDialogMarker, state wakeDialogState, since, now 
 		h.Certainty = "unconfirmed"
 	}
 	action := "Check the seat's terminal and resolve any pending prompt."
+	switch review, stalledSince := codexSelfReview(m, now); {
+	case review.quiet():
+		h.Cause += ", which Codex is set to review itself"
+		action = "Codex is set to review this request itself."
+	case review == codexReviewStalled:
+		action = codexReviewStalledText(stalledSince, now)
+	}
 	if name == harness.Claude && m.Event == "PermissionRequest" && m.AgentID != "" {
 		action = "A subagent of this session waits for a permission that may not be shown. In that session, stop the subagent or answer its request."
 	}
