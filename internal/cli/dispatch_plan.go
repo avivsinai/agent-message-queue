@@ -118,7 +118,7 @@ func planWhyText(world plan.World, moves []plan.Move) string {
 	for _, move := range moves {
 		switch {
 		case move.Verb != plan.Wait:
-			fmt.Fprintf(&out, "%s: %s by %s. %s\n", item, move.Verb, names(move.Seat), sanitizeForTTY(move.Because.String()))
+			fmt.Fprintf(&out, "%s: %s by %s. %s\n", item, move.Verb, sanitizeForTTY(names(move.Seat)), sanitizeForTTY(move.Because.String()))
 		case move.Seat == "":
 			fmt.Fprintf(&out, "%s: %s\n", item, sanitizeForTTY(move.Because.String()))
 		default:
