@@ -182,6 +182,41 @@ func prepareRebootSessionOnBackend(t *testing.T, project, session, boot, launche
 	return generation, binding.LaunchNonce
 }
 
+// Review finding: maintainer request. Refused launch arguments are named by
+// position and option.
+func TestLaunchResumeNamesRefusedArgumentByPositionAndOption(t *testing.T) {
+	_, _, root := prepareDelegatedResumeCLI(t)
+	project := filepath.Dir(filepath.Dir(root))
+	cfg, _, err := loadProjectLaunchConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const value = "made-up-value-123"
+	cfg.Agents[0].Command = []string{"claude", "--model", "sonnet", "--api-" + "key=" + value}
+	data, err := launch.MarshalProjectConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, setupConfigPath), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab", "--resume-only", "--json"})
+	})
+	var report launch.ReconcileResult
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(stdout), &report) != nil || len(report.Agents) != 1 {
+		t.Fatalf("resume stdout = %q, stderr = %q, error = %v", stdout, stderr, err)
+	}
+	output := stdout + stderr
+	if !strings.Contains(output, "argument 3 (--api-key) is not allowed") {
+		t.Fatalf("resume output = %q, want argument position and option", output)
+	}
+	if strings.Contains(output, value) {
+		t.Fatalf("resume output contains the argument value: %q", output)
+	}
+}
+
 func endRebootSessionProcess(t *testing.T, project, session string) {
 	t.Helper()
 	endRebootSeatProcess(t, project, session, "claude")
