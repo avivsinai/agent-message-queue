@@ -124,6 +124,7 @@ type modelCostEventIndex struct {
 	participants map[modelCostTaskKey]map[modelCostSeatKey]bool
 	leads        map[modelCostTaskKey]map[modelCostSeatKey]bool
 	bad          map[modelCostTaskKey]map[modelCostSeatKey]bool
+	roots        map[string]string
 }
 
 func (index *modelCostEventIndex) markBad(task modelCostTaskKey, seats ...modelCostSeatKey) {
@@ -136,7 +137,26 @@ func (index *modelCostEventIndex) markBad(task modelCostTaskKey, seats ...modelC
 }
 
 func (index modelCostEventIndex) isBad(task modelCostTaskKey, seat modelCostSeatKey) bool {
+	task.root = index.root(task.root)
+	seat.root = task.root
 	return index.bad[task][seat]
+}
+
+// internRoot gives repeated root paths one string backing array. The event
+// index uses these paths in composite map keys many times per message.
+func (index *modelCostEventIndex) internRoot(root string) string {
+	if canonical, ok := index.roots[root]; ok {
+		return canonical
+	}
+	index.roots[root] = root
+	return root
+}
+
+func (index modelCostEventIndex) root(root string) string {
+	if canonical, ok := index.roots[root]; ok {
+		return canonical
+	}
+	return root
 }
 
 func modelCostMessageRoot(message Message) string {
@@ -169,17 +189,19 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 		events:       make(map[modelCostSeatKey][]taskcost.TaskEvent),
 		participants: make(map[modelCostTaskKey]map[modelCostSeatKey]bool),
 		bad:          make(map[modelCostTaskKey]map[modelCostSeatKey]bool),
+		roots:        make(map[string]string),
 	}
 	type datedKey struct {
-		key   string
-		at    time.Time
-		dated bool
+		key     string
+		message Message
+		at      time.Time
+		dated   bool
 	}
 	// Parse each date once: the sort compares every key many times.
 	dated := make([]datedKey, 0, len(messages))
 	for key, message := range messages {
 		at, err := time.Parse(time.RFC3339Nano, message.Created)
-		dated = append(dated, datedKey{key: key, at: at, dated: err == nil})
+		dated = append(dated, datedKey{key: key, message: message, at: at, dated: err == nil})
 	}
 	sort.Slice(dated, func(i, j int) bool {
 		a, b := dated[i], dated[j]
@@ -188,20 +210,17 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 		}
 		return a.key < b.key
 	})
-	keys := make([]string, len(dated))
-	for i, row := range dated {
-		keys[i] = row.key
-	}
 	openers := map[modelCostMessageKey]modelCostTaskKey{}
-	for _, key := range keys {
-		message := messages[key]
+	for _, row := range dated {
+		message := row.message
 		if message.Kind != format.KindTodo || message.ID == "" {
 			continue
 		}
 		event, _, kind, valid := modelCostEvent(message)
 		if valid && kind == modelCostRecordOpens {
 			for _, scope := range modelCostMessageScopes(message) {
-				openers[modelCostMessageKey{root: scope.root, id: message.ID}] = modelCostTaskKey{root: scope.root, id: event.ID}
+				root := index.internRoot(scope.root)
+				openers[modelCostMessageKey{root: root, id: message.ID}] = modelCostTaskKey{root: root, id: event.ID}
 			}
 		}
 	}
@@ -230,15 +249,16 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 			reviewEvents[taskKey] = append(reviewEvents[taskKey], taskcost.TaskEvent{ID: id, At: start}, taskcost.TaskEvent{ID: id, At: at, Closed: true})
 		}
 	}
-	for _, key := range keys {
-		original := messages[key]
-		canonicalKey := modelCostMessageKey{root: modelCostMessageRoot(original), id: original.ID}
+	for _, row := range dated {
+		original := row.message
+		canonicalKey := modelCostMessageKey{root: index.internRoot(modelCostMessageRoot(original)), id: original.ID}
 		if original.ID != "" && seen[canonicalKey] {
 			continue
 		}
 		for i, scope := range modelCostMessageScopes(original) {
 			message := original
-			message.Root = scope.root
+			root := index.internRoot(scope.root)
+			message.Root = root
 			message.Session = scope.session
 			if i == 0 {
 				// A base-root message has an empty session name. The model
@@ -250,7 +270,6 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 				// physical copies prove recipient participation in that root.
 				message.From = ""
 			}
-			root := scope.root
 			event, sender, kind, valid := modelCostEvent(message)
 			if kind == modelCostRecordIgnored {
 				event, sender, kind, valid = modelCostDispatchClose(message, openers)
@@ -566,6 +585,7 @@ func modelCostStringField(context map[string]any, name string) (string, bool, bo
 }
 
 func (index modelCostEventIndex) seatInTask(taskKey modelCostTaskKey, handle string) (modelCostSeatKey, bool) {
+	taskKey.root = index.root(taskKey.root)
 	var found modelCostSeatKey
 	seen := false
 	for seat := range index.participants[taskKey] {
@@ -581,6 +601,7 @@ func (index modelCostEventIndex) seatInTask(taskKey modelCostTaskKey, handle str
 }
 
 func (index modelCostEventIndex) leadInTask(taskKey modelCostTaskKey, handle string) (modelCostSeatKey, bool) {
+	taskKey.root = index.root(taskKey.root)
 	if seat, found := index.seatInTask(taskKey, handle); found && index.leads[taskKey][seat] {
 		return seat, true
 	}
@@ -604,6 +625,7 @@ func (cache modelCostIntervalCache) forTask(index modelCostEventIndex, seat mode
 }
 
 func (cache modelCostIntervalCache) forSeat(index modelCostEventIndex, seat modelCostSeatKey) map[string]taskcost.IntervalResult {
+	seat.root = index.root(seat.root)
 	byTask, cached := cache[seat]
 	if !cached {
 		byTask = taskcost.ExclusiveIntervalsByTask(index.events[seat])

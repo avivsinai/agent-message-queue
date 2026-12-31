@@ -925,15 +925,28 @@ func (s Snapshot) ProjectTaskActivity(cfg Config, fresh Freshness, now time.Time
 // Project attaches the history selected by HistoryFilter and renders the
 // prepared cohort without projecting the board or indexing its messages again.
 func (p *TaskActivityProjection) Project(rows map[usage.SessionRef][]edge.HistoryLine, partial bool) (TaskActivityReport, error) {
+	return p.projectHistory(rows, partial, 0, true)
+}
+
+// projectHistory uses the public limit unless a caller with its own bounded
+// contract supplies a positive override. It performs the same evidence joins
+// as Project and never acquires another history. Public callers also decorate
+// costs; the planner keeps only exclusivity and durations.
+func (p *TaskActivityProjection) projectHistory(rows map[usage.SessionRef][]edge.HistoryLine, partial bool, limit int, costs bool) (TaskActivityReport, error) {
 	s := p.state.WithModelCostHistory(rows, partial)
 	if err := s.EvidenceError(); err != nil {
 		return TaskActivityReport{}, err
 	}
-	p.plan.history.attachModelTaskCostsWithIndex(s, p.plan.mapping, p.plan.index, p.plan.intervals)
-	return p.project(s), nil
+	if costs {
+		p.plan.history.attachModelTaskCostsWithIndex(s, p.plan.mapping, p.plan.index, p.plan.intervals)
+	}
+	if limit == 0 {
+		limit = p.opts.Limit
+	}
+	return p.project(s, limit), nil
 }
 
-func (p *TaskActivityProjection) project(s Snapshot) TaskActivityReport {
+func (p *TaskActivityProjection) project(s Snapshot, limit int) TaskActivityReport {
 	plan, opts, now := p.plan, p.opts, p.now
 	observed := plan.observed
 	report := TaskActivityReport{
@@ -1013,8 +1026,8 @@ func (p *TaskActivityProjection) project(s Snapshot) TaskActivityReport {
 		}
 		return a.CardID < b.CardID
 	})
-	if len(report.History) > opts.Limit {
-		report.History = report.History[:opts.Limit]
+	if len(report.History) > limit {
+		report.History = report.History[:limit]
 		report.Coverage.HistoryTruncated = true
 	}
 	return report

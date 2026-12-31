@@ -122,15 +122,19 @@ type OwnerState struct {
 // HistoryRow is one finished operation. Reviews is the number of reviews the
 // item needed; Pass is set only for a review row.
 type HistoryRow struct {
-	Account   string    `json:"account,omitempty"`
-	Kind      Verb      `json:"kind"`
-	Size      Size      `json:"size"`
-	Hours     float64   `json:"hours"`
-	StartedAt time.Time `json:"started_at"`
-	Reviews   int       `json:"reviews"`
-	Round     int       `json:"round,omitempty"`
-	Reviewer  string    `json:"reviewer,omitempty"`
-	Pass      *bool     `json:"pass,omitempty"`
+	Account string  `json:"account,omitempty"`
+	Kind    Verb    `json:"kind"`
+	Size    Size    `json:"size"`
+	Hours   float64 `json:"hours"`
+	// HoursUnknown keeps an outcome with no measured duration out of duration
+	// estimates. Zero is a measured zero when this flag is false.
+	HoursUnknown bool      `json:"hours_unknown,omitempty"`
+	StartedAt    time.Time `json:"started_at"`
+	FinishedAt   time.Time `json:"finished_at,omitzero"`
+	Reviews      int       `json:"reviews"`
+	Round        int       `json:"round,omitempty"`
+	Reviewer     string    `json:"reviewer,omitempty"`
+	Pass         *bool     `json:"pass,omitempty"`
 }
 
 type World struct {
