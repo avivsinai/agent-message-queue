@@ -561,7 +561,7 @@ program and its arguments that prints the output of `amq-board usage-snapshot
 invalid entry, says so in its log and keeps the last good configuration. A sync
 that starts with an invalid entry warns, and keeps the last reading of each
 computer whose entry it cannot find. See
-[Usage of several computers](../cmd/amq-board/README.md#usage-of-several-computers).
+[Usage of several computers](board/usage.md#usage-of-several-computers).
 
 ## Machine agent credential
 

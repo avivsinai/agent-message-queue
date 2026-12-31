@@ -12,7 +12,7 @@ repository.
   coordinator. It holds no product code.
 - **Hub queue:** `<hub folder>/.agent-mail`, the queue root that
   `amq env --json` reports as `base_root` in the hub folder. The
-  [board README](../cmd/amq-board/README.md#new-team) calls it `<hub>`.
+  [board team reference](board/teams.md#new-team) calls it `<hub>`.
 
 ## Who runs each step
 
@@ -142,7 +142,7 @@ coder runs like the lead, and the launcher is the first available one from
 `--launcher-preference` of step 1. Flags such as `--lead`, `--coders`,
 `--coder`, `--launcher` and `--name` change the preview. To keep other choices for a
 repository, add it to `team.roots` or save team defaults; see
-[New team](../cmd/amq-board/README.md#new-team).
+[New team](board/teams.md#new-team).
 
 Before the preview, the command brings the board up to date. When the hub
 queue has no board, it asks once on a terminal. On a new hub queue, press
@@ -175,7 +175,7 @@ with `coordinator route changed` before it writes anything. Run `amq team new` a
   `peers` entry is needed; `peers` connects two different queue roots and
   needs an entry on both sides.
 - **Lead to coordinator:** the lead brief holds the
-  [upward relay command](../cmd/amq-board/README.md#new-team) for direct owner
+  [upward relay command](board/teams.md#new-team) for direct owner
   instructions, decisions, approvals and standing orders. Leads also reply to
   the coordinator's messages.
 - **Daily digest:** set `daily_digest` and keep
@@ -187,7 +187,7 @@ with `coordinator route changed` before it writes anything. Run `amq team new` a
   [Board daily digest](configuration.md#board-daily-digest).
 - **Standing orders:** they live in the hub queue's owner mailbox and address
   all seats, one role or one session. See
-  [Standing orders](../cmd/amq-board/README.md#standing-orders).
+  [Standing orders](board/owner-requests.md#standing-orders).
 
 ## Order, and a changed coordinator
 
