@@ -37,6 +37,9 @@ const (
 	// maxCodexTurnScan bounds the one backward read when an approval opens.
 	// It ends at the turn's start, and a long turn can hold tens of megabytes.
 	maxCodexTurnScan = 64 << 20
+	// codexTurnScanTime bounds the time of a backward read: the marker is
+	// written after it, and Codex stops the hook after 5 seconds.
+	codexTurnScanTime = time.Second
 	// maxCodexReviewScan bounds each later read from the approval's offset.
 	maxCodexReviewScan = 4 << 20
 	// maxCodexOpenCalls bounds the call ids a marker carries.
@@ -280,7 +283,8 @@ type codexTurn struct {
 }
 
 // readCodexTurnBack reads file backward from end to the start of turnID, at
-// most limit bytes. The newest record of the turn names its reviewer.
+// most limit bytes and codexTurnScanTime. The newest record of the turn
+// names its reviewer.
 func readCodexTurnBack(file io.ReaderAt, end, limit int64, turnID string) (codexTurn, error) {
 	turn := codexTurn{}
 	if turnID == "" {
@@ -315,7 +319,8 @@ func readCodexTurnBack(file io.ReaderAt, end, limit int64, turnID string) (codex
 	const block = 1 << 20
 	floor := max(end-limit, 0)
 	var partial []byte
-	for pos := end; pos > floor; {
+	begun := time.Now()
+	for pos := end; pos > floor && time.Since(begun) < codexTurnScanTime; {
 		n := min(block, pos-floor)
 		data := make([]byte, int(n)+len(partial))
 		if read, err := file.ReadAt(data[:n], pos-n); int64(read) != n {
