@@ -187,19 +187,44 @@ type AgentReconcileResult struct {
 const launchTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal"
 
 func namedSessionTrustRemedy(request ReconcileRequest, result ReconcileResult) string {
-	if request.Session == "" || !request.ResumeOnly || slices.ContainsFunc(result.Agents, func(agent AgentReconcileResult) bool {
-		return agent.Reason == ReasonNoSavedConversation || agent.Reason == ReasonStaleConversation
-	}) {
+	if request.Session == "" || !request.ResumeOnly {
 		return launchTrustRemedy
 	}
-	remedy := "from an owner terminal in the team's project folder, run: amq launch --session " + request.Session + " --resume-only"
+	for _, agent := range result.Agents {
+		switch agent.Reason {
+		case "", "untrusted_config_digest", "trust_confirmation_unavailable", ReasonNoSavedConversation, ReasonStaleConversation:
+		default:
+			remedy := "seat " + agent.Handle + " has " + agent.Reason
+			if agent.Reason == "pi_approval_requires_operator" {
+				detail := strings.NewReplacer(";", ",", "\r", " ", "\n", " ").Replace(strings.TrimSpace(agent.DebugDetail))
+				if detail != "" {
+					remedy += ": " + detail
+				}
+			}
+			return remedy + ". Fix that seat before confirming a launch plan"
+		}
+	}
+	remedy := "from an owner terminal, run: " + relaunchCommand(request.ProjectRoot, request.Session, "")
+	if !slices.ContainsFunc(result.Agents, func(agent AgentReconcileResult) bool {
+		return agent.Reason == ReasonNoSavedConversation || agent.Reason == ReasonStaleConversation
+	}) {
+		remedy += " --resume-only"
+	}
 	if request.ApprovePi {
 		remedy += " --approve-pi"
 	}
 	if request.Launcher != "" && request.Launcher != LauncherAuto {
-		remedy += " --launcher " + request.Launcher
+		remedy += " --launcher " + shellQuote(request.Launcher)
 	}
 	return remedy
+}
+
+func setResumeTrustDiagnostic(request ReconcileRequest, result *ReconcileResult) {
+	result.Remedy = namedSessionTrustRemedy(request, *result)
+	result.TrustAreas = changedDeclarationAreas(request)
+	if len(result.TrustAreas) != 0 {
+		result.Detail = "declaration differs from approved plan: " + strings.Join(result.TrustAreas, ", ")
+	}
 }
 
 const seatReplaceTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch seat replace from an owner terminal outside an agent session and confirm it"
@@ -559,7 +584,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		markPlannedAgents(&result, planned, 6, reason)
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, err.Error()
 		if reason == "trust_confirmation_unavailable" {
-			result.Remedy = namedSessionTrustRemedy(request, result)
+			setResumeTrustDiagnostic(request, &result)
 		}
 		return result, nil
 	}
@@ -568,11 +593,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.AggregateCode = 6
 		result.Outcome = OutcomeActionRequired
 		result.Reason = "untrusted_config_digest"
-		result.Remedy = namedSessionTrustRemedy(request, result)
-		result.TrustAreas = changedDeclarationAreas(request)
-		if len(result.TrustAreas) != 0 {
-			result.Detail = "declaration differs from approved plan: " + strings.Join(result.TrustAreas, ", ")
-		}
+		setResumeTrustDiagnostic(request, &result)
 		return result, nil
 	}
 

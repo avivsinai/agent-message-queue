@@ -17,20 +17,20 @@ import (
 // Review finding: a coordinator sees changed areas, never declaration values or runtime writes.
 func TestAgentResumeRefusalNamesOnlySavedFactAreas(t *testing.T) {
 	tests := []struct {
-		name       string
-		mutate     func(*launch.ProjectConfig)
-		want       string
-		wantRemedy string
+		name         string
+		mutate       func(*launch.ProjectConfig)
+		want         string
+		remedySuffix string
 	}{
 		{"seats", func(cfg *launch.ProjectConfig) {
 			cfg.Agents = append(cfg.Agents, launch.ProjectAgentConfig{Handle: "coder", Adapter: launch.ClaudeProvider, Command: []string{"claude"}, ResumePolicy: launch.ResumeEnabled})
-		}, "seats", "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal"},
+		}, "seats", ""},
 		{"models", func(cfg *launch.ProjectConfig) {
 			cfg.Agents[0].Command = []string{"claude", "--model", "new-model-secret"}
-		}, "models", "from an owner terminal in the team's project folder, run: amq launch --session collab --resume-only"},
+		}, "models", " --resume-only"},
 		{"flags", func(cfg *launch.ProjectConfig) {
 			cfg.Agents[0].Env = map[string]string{"TOKEN": "new-environment-secret"}
-		}, "flags", "from an owner terminal in the team's project folder, run: amq launch --session collab --resume-only"},
+		}, "flags", " --resume-only"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -62,8 +62,9 @@ func TestAgentResumeRefusalNamesOnlySavedFactAreas(t *testing.T) {
 			if len(result.TrustAreas) != 1 || result.TrustAreas[0] != test.want {
 				t.Fatalf("JSON areas = %v, want %s", result.TrustAreas, test.want)
 			}
-			if result.Remedy != test.wantRemedy {
-				t.Fatalf("remedy = %q, want %q", result.Remedy, test.wantRemedy)
+			wantRemedy := resumeTestRemedy(project, test.remedySuffix)
+			if result.Remedy != wantRemedy {
+				t.Fatalf("remedy = %q, want %q", result.Remedy, wantRemedy)
 			}
 			want := "declaration differs from approved plan: " + test.want
 			if !strings.Contains(runErr.Error(), want) {
@@ -234,9 +235,9 @@ func TestAgentResumePendingSeatUsesGeneralRemedy(t *testing.T) {
 	if !stale {
 		t.Fatalf("seat reasons = %+v, want pending coder to be stale", result.Agents)
 	}
-	want := "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal"
-	if result.Remedy != want {
-		t.Fatalf("remedy = %q, want %q", result.Remedy, want)
+	wantRemedy := resumeTestRemedy(project, "")
+	if result.Remedy != wantRemedy {
+		t.Fatalf("remedy = %q, want %q", result.Remedy, wantRemedy)
 	}
 }
 
@@ -256,9 +257,9 @@ func TestAgentResumeRemedyPreservesApprovePi(t *testing.T) {
 	if GetExitCode(runErr) != ExitActionRequired || json.Unmarshal([]byte(stdout), &result) != nil || result.Reason != "untrusted_config_digest" {
 		t.Fatalf("resume = exit %d, %v, %s", GetExitCode(runErr), runErr, stdout)
 	}
-	want := "from an owner terminal in the team's project folder, run: amq launch --session collab --resume-only --approve-pi"
-	if result.Remedy != want {
-		t.Fatalf("remedy = %q, want %q", result.Remedy, want)
+	wantRemedy := resumeTestRemedy(project, " --resume-only --approve-pi")
+	if result.Remedy != wantRemedy {
+		t.Fatalf("remedy = %q, want %q", result.Remedy, wantRemedy)
 	}
 }
 
@@ -278,9 +279,32 @@ func TestAgentResumeRemedyPreservesExplicitLauncher(t *testing.T) {
 	if GetExitCode(runErr) != ExitActionRequired || json.Unmarshal([]byte(stdout), &result) != nil || result.Reason != "untrusted_config_digest" {
 		t.Fatalf("resume = exit %d, %v, %s", GetExitCode(runErr), runErr, stdout)
 	}
-	want := "from an owner terminal in the team's project folder, run: amq launch --session collab --resume-only --launcher tmux"
-	if result.Remedy != want {
-		t.Fatalf("remedy = %q, want %q", result.Remedy, want)
+	wantRemedy := resumeTestRemedy(project, " --resume-only --launcher tmux")
+	if result.Remedy != wantRemedy {
+		t.Fatalf("remedy = %q, want %q", result.Remedy, wantRemedy)
+	}
+}
+
+// Review finding: a terminal coordinator saw only the owner-proof error, without the changed areas or remedy.
+func TestAgentResumeInteractiveRefusalPrintsAreasAndRemedy(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	markResumeTestConversationReady(t, project)
+	approveResumeTestPlan(t)
+	cfg := readResumeTestConfig(t, project)
+	cfg.Agents[0].Command = []string{"claude", "--model", "new-model"}
+	writeResumeTestConfig(t, project, cfg)
+	launchIsTerminal = func() bool { return true }
+	t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
+	_, _, runErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab", "--resume-only"})
+	})
+	if GetExitCode(runErr) != ExitContextMismatch || !strings.Contains(runErr.Error(), "owner-proof writes require an unpinned owner terminal") {
+		t.Fatalf("terminal refusal = exit %d, %v", GetExitCode(runErr), runErr)
+	}
+	for _, want := range []string{"declaration differs from approved plan: models", resumeTestRemedy(project, " --resume-only")} {
+		if !strings.Contains(runErr.Error(), want) {
+			t.Fatalf("terminal refusal = %q, want %q", runErr, want)
+		}
 	}
 }
 
@@ -335,6 +359,62 @@ func TestAgentResumeFromHubNamesMissingDeclaredMailbox(t *testing.T) {
 	}
 }
 
+// Review finding: owner confirmation EOF now includes the changed declaration areas on a plain launch too.
+func TestOwnerPlainLaunchConfirmationFailurePrintsChangedAreas(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	markResumeTestConversationReady(t, project)
+	approveResumeTestPlan(t)
+	cfg := readResumeTestConfig(t, project)
+	cfg.Agents[0].Command = []string{"claude", "--model", "new-model"}
+	writeResumeTestConfig(t, project, cfg)
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("")) }
+	_, _, runErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab"})
+	})
+	want := "EOF: declaration differs from approved plan: models\n" +
+		"the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal"
+	if GetExitCode(runErr) != ExitActionRequired || runErr.Error() != want {
+		t.Fatalf("plain owner refusal = exit %d, %q, want %q", GetExitCode(runErr), runErr, want)
+	}
+}
+
+// Review finding: an excluded seat's declared argument must not reach owner-facing remedies.
+func TestAgentResumeExcludedArgumentDoesNotExposeValue(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	if err := fsq.EnsureAgentDirs(filepath.Join(project, defaultCoopRoot, "collab"), "coder"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := readResumeTestConfig(t, project)
+	secret := "sk-SECRET-123"
+	cfg.Agents[0].Command = []string{"claude", "--api-" + "key=" + secret}
+	cfg.Agents[0].ResumePolicy = launch.ResumeFresh
+	cfg.Agents = append(cfg.Agents, launch.ProjectAgentConfig{
+		Handle: "coder", Adapter: launch.ClaudeProvider, Command: []string{"claude"}, ResumePolicy: launch.ResumeFresh,
+	})
+	writeResumeTestConfig(t, project, cfg)
+	t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
+	stdout, _, runErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab", "--resume-only", "--json"})
+	})
+	var result launch.ReconcileResult
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("decode resume result: %v, output %q", err, stdout)
+	}
+	if GetExitCode(runErr) != ExitActionRequired || !strings.Contains(result.Remedy, "provider_arguments_changed") ||
+		strings.Contains(result.Remedy, secret) || strings.Contains(result.Remedy, "amq launch") {
+		t.Fatalf("JSON refusal = exit %d, %v, remedy %q", GetExitCode(runErr), runErr, result.Remedy)
+	}
+	launchIsTerminal = func() bool { return true }
+	_, _, runErr = captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab", "--resume-only"})
+	})
+	if GetExitCode(runErr) != ExitContextMismatch || !strings.Contains(runErr.Error(), "provider_arguments_changed") ||
+		strings.Contains(runErr.Error(), secret) || strings.Contains(runErr.Error(), "amq launch") {
+		t.Fatalf("terminal refusal = exit %d, %v", GetExitCode(runErr), runErr)
+	}
+}
+
 // Review finding: agent dry-run must print the plan instead of returning an early refusal.
 func TestAgentResumeDryRunPrintsPlan(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
@@ -347,6 +427,10 @@ func TestAgentResumeDryRunPrintsPlan(t *testing.T) {
 		!strings.Contains(stdout, "Launch plan (dry-run,") || !strings.Contains(stdout, `"/usr/bin/true"`) {
 		t.Fatalf("agent dry-run = exit %d, %v\n%s", GetExitCode(runErr), runErr, stdout)
 	}
+}
+
+func resumeTestRemedy(project, suffix string) string {
+	return "from an owner terminal, run: cd " + project + " && amq launch --session collab" + suffix
 }
 
 func readResumeTestConfig(t *testing.T, project string) launch.ProjectConfig {

@@ -3,8 +3,11 @@ package launch
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func resumeFactsRequest(project string) ReconcileRequest {
@@ -149,4 +152,69 @@ func TestChangedDeclarationAreasIgnoresExactMissingAndLegacyRecords(t *testing.T
 			t.Fatalf("legacy declaration areas = %v", areas)
 		}
 	})
+}
+
+// Review finding: an excluded seat made the owner approve a smaller team without fixing that seat.
+func TestNamedSessionTrustRemedyRefusesExcludedSeat(t *testing.T) {
+	request := ReconcileRequest{ProjectRoot: "/tmp/team project", Session: "collab", ResumeOnly: true}
+	result := ReconcileResult{Agents: []AgentReconcileResult{
+		{Handle: "claude", Reason: "untrusted_config_digest"},
+		{Handle: "coder", Reason: "working_directory_unavailable"},
+	}}
+	want := "seat coder has working_directory_unavailable. Fix that seat before confirming a launch plan"
+	if got := namedSessionTrustRemedy(request, result); got != want {
+		t.Fatalf("remedy = %q, want %q", got, want)
+	}
+}
+
+// Review finding: the remedy did not show which project folder to enter, or quote its path.
+func TestNamedSessionTrustRemedyQuotesProjectPath(t *testing.T) {
+	request := ReconcileRequest{ProjectRoot: "/tmp/team project", Session: "collab", ResumeOnly: true}
+	result := ReconcileResult{Agents: []AgentReconcileResult{{Handle: "claude", Reason: "untrusted_config_digest"}}}
+	want := "from an owner terminal, run: cd '/tmp/team project' && amq launch --session collab --resume-only"
+	if got := namedSessionTrustRemedy(request, result); got != want {
+		t.Fatalf("remedy = %q, want %q", got, want)
+	}
+}
+
+// Review finding: the owner's --approve-pi cannot remove a declared pi --approve argument.
+func TestNamedSessionTrustRemedyPiApprovalShowsSeatDetail(t *testing.T) {
+	_, executable := testExecutable(t, PiProvider)
+	agentDir := t.TempDir()
+	t.Setenv(piAgentDirEnv, agentDir)
+	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	request.ResumeOnly = true
+	request.Config.Agents[0].Adapter = PiProvider
+	request.Config.Agents[0].Command = []string{"pi", "--approve"}
+	request.Config.Agents[0].ResumePolicy = ResumeFresh
+	pi := NewPiAdapter(executable)
+	pi.probe = fakeCommandProbe{path: executable, outputs: map[string]string{"--version": "1.2.0", "--help": "--session-id"}}
+	request.Adapters[PiProvider] = pi
+	request.ApprovePi = true
+	request.ConfirmTrust = nil
+	request.Config.Agents = append(request.Config.Agents, ProjectAgentConfig{
+		Handle: "coder", Adapter: ClaudeProvider, Command: []string{"claude"}, ResumePolicy: ResumeFresh,
+	})
+	if err := fsq.EnsureAgentDirs(request.Root.Base(), "coder"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]bool{request.ProjectRoot: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "trust.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Reconcile(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Reason != "untrusted_config_digest" || len(result.Agents) != 2 || backend.creates != 0 {
+		t.Fatalf("Pi refusal = %#v, creates %d", result, backend.creates)
+	}
+	want := "seat claude has pi_approval_requires_operator: pi --approve cannot approve project code, use operator --approve-pi. Fix that seat before confirming a launch plan"
+	if result.Remedy != want {
+		t.Fatalf("remedy = %q, want %q", result.Remedy, want)
+	}
 }

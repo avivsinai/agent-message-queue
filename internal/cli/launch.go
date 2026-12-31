@@ -282,6 +282,14 @@ func runLaunchEngine(args []string) error {
 		return launchCLIError(err)
 	}
 	if ownerErr != nil {
+		if request.ResumeOnly {
+			if result.Detail != "" {
+				ownerErr = fmt.Errorf("%w\n%s", ownerErr, result.Detail)
+			}
+			if result.Remedy != "" {
+				ownerErr = fmt.Errorf("%w\n%s", ownerErr, result.Remedy)
+			}
+		}
 		return ownerErr
 	}
 	if admission != nil {
