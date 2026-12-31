@@ -324,8 +324,9 @@ type RosterEntry struct {
 	// RetainedDialog records that the marker disappeared without later seat
 	// activity. Projection keeps its incident explicitly unconfirmed.
 	RetainedDialog bool `json:"retained_dialog,omitempty"`
-	// DialogLostAt is the first observation that found the marker absent.
+	// DialogLostAt is the first observation that found a marker absent.
 	// Recovery requires activity after this time, not merely after OpenedAt.
+	// It outlives a newer prompt on the seat until such activity.
 	DialogLostAt time.Time `json:"dialog_lost_at,omitzero"`
 	// DialogClearedAt is the AMQ read that last found the seat's dialog state
 	// to be none after another state; see keepDialogClearTimes.

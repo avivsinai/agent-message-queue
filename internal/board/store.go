@@ -1920,15 +1920,17 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		}
 		retainDialogs := lostDialogCandidate(previousRoster, nextRoster)
 		var delivered map[deliveredEntry]time.Time
-		var mergedUsage *UsageView
+		// The manual sync publishes next's view beside the watch's stored
+		// one. mergePublishedUsage picks the published spend side,
+		// using the watch's last confirmed time for the held
+		// generation as the freshness bound's clock.
+		mergedUsage := mergePublishedUsage(held.Usage, a.Usage, held.SourceObservedAt(s.Freshness()), a.Input.Now)
 		if retainDialogs {
 			var deliveredErr error
 			delivered, deliveredErr = s.readDelivered()
 			if deliveredErr != nil {
 				return deliveredErr
 			}
-			confirmedAt := held.SourceObservedAt(s.Freshness())
-			mergedUsage = mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
 		}
 		for i := range a.Input.Results {
 			if a.Input.Results[i].Name != "amq" {
@@ -1946,16 +1948,11 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			if retainDialogs {
 				retainDialogIncidents(previousRoster, mergedUsage, roster, delivered, observedAt)
 			}
-			keepDialogClearTimes(previousRoster, roster, observedAt)
+			keepDialogClearTimes(previousRoster, mergedUsage, roster, observedAt)
 			a.Input.Results[i].Result.Roster = roster
 		}
 		state.Input = a.Input
-		// The manual sync publishes next's view beside the watch's stored
-		// one. mergePublishedUsage picks the published spend side,
-		// using the watch's last confirmed time for the held
-		// generation as the freshness bound's clock.
-		confirmedAt := held.SourceObservedAt(s.Freshness())
-		state.Usage = mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
+		state.Usage = mergedUsage
 		// Observations belong to the same read as the selected usage view. A
 		// held read keeps its confirmations; a deliberate clear drops both.
 		if state.Usage == a.Usage {

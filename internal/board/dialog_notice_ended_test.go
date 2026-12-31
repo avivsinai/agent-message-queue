@@ -66,7 +66,7 @@ func TestAnsweredPromptNoticesLeaveTheInbox(t *testing.T) {
 			t.Fatalf("notice %d: calls=%+v err=%v notice=%v", i, runner.calls, report.Err, report.NoticeErr)
 		}
 		call := runner.calls[i]
-		entry := thread.Entry{ID: fmt.Sprint("notice-", i), From: "floor", To: []string{call.argv[5]}, Thread: "p2p/floor__user", Subject: "Floor: seat_waits_on_dialog", Kind: "status", Labels: []string{"floor"}, Body: call.body, Created: at.Format(time.RFC3339)}
+		entry := thread.Entry{ID: fmt.Sprint("notice-", i), From: "floor", To: []string{call.argv[5]}, Thread: "p2p/floor__user", Subject: call.argv[slices.Index(call.argv, "--subject")+1], Kind: "status", Labels: []string{"floor"}, Body: call.body, Created: at.Format(time.RFC3339)}
 		if err := json.Unmarshal([]byte(call.argv[slices.Index(call.argv, "--context")+1]), &entry.Context); err != nil {
 			t.Fatal(err)
 		}
@@ -91,20 +91,31 @@ func TestPromptNoticeFollowsTheSeatsDialogState(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		dialogs []*RosterDialog
+		idle    time.Duration // the seat's last activity; zero is every read
 		want    int
 	}{
-		{"a new prompt does not bring back an answered one", []*RosterDialog{at("open", 0), {State: "none"}, at("open", 50*time.Minute)}, 0},
-		{"state unknown, notice stays", []*RosterDialog{at("open", 0), at("unconfirmed", 0)}, 1},
+		{"a new prompt does not bring back an answered one", []*RosterDialog{at("open", 0), {State: "none"}, {State: "none"}, at("open", 70*time.Minute)}, 0, 0},
+		{"state unknown, notice stays", []*RosterDialog{at("open", 0), at("unconfirmed", 0)}, 0, 1},
+		// Review findings on #3279: a read stamped after the prompt opened, and
+		// a later prompt that ended, each stood in for an answer.
+		{"a prompt that opened during a read is not cleared by it", []*RosterDialog{{State: "none"}, {State: "none"}, at("open", 0), at("open", 70*time.Minute)}, 0, 1},
+		{"a later prompt does not settle a lost one", []*RosterDialog{at("open", 0), {State: "none"}, at("open", 50*time.Minute), {State: "none"}}, 30 * time.Minute, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			notice := requestMessage("notice", "status", "p2p/floor__user", "floor", []string{reservedHuman}, "s1", opened.Add(16*time.Minute))
-			notice.Labels = []string{"floor"}
-			notice.Context = map[string]any{floorIncidentKey: Problem{Kind: ProblemSeatWaitsOnDialog, Session: "s1", Handle: "worker", CardID: opened.UTC().Format(time.RFC3339)}.Incident()}
+			incident := Problem{Kind: ProblemSeatWaitsOnDialog, Session: "s1", Handle: "worker", CardID: opened.UTC().Format(time.RFC3339)}.Incident()
+			notice.Subject, notice.Labels = floorNoticeSubject(ProblemSeatWaitsOnDialog), []string{"floor"}
+			notice.Context = map[string]any{floorIncidentKey: incident}
+			delivered := map[deliveredEntry]time.Time{{Incident: incident, To: reservedHuman, Session: "s1"}: opened.Add(16 * time.Minute)}
 			var roster []RosterEntry
 			for i, dialog := range tc.dialogs {
 				read := opened.Add(time.Duration(i+1) * 20 * time.Minute)
 				next := []RosterEntry{{Session: "s1", Handle: "worker", ValidHandle: true, Dialog: dialog, LastReadAt: read}}
-				keepDialogClearTimes(roster, next, read)
+				if tc.idle > 0 && opened.Add(tc.idle).Before(read) {
+					next[0].LastReadAt = opened.Add(tc.idle)
+				}
+				retainDialogIncidents(roster, nil, next, delivered, read)
+				keepDialogClearTimes(roster, nil, next, read)
 				roster = next
 			}
 			s := requestSnapshot(notice)
