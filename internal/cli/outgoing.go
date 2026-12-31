@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
+	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -447,6 +448,14 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 		// tmp cleanup. A crash after inbox commit leaves the question naming
 		// a missing picture.
 	}
+	replyTo := replyRouteFor(m.me, m.sourceSession, m.targetProject, m.targetSession)
+	if m.targetHost != "" && replyTo == "" {
+		localHost, err := bridge.LoadHostID(m.sourceRoot)
+		if err != nil {
+			return o, fmt.Errorf("host recipient requires bridge host-id: %w", err)
+		}
+		replyTo = m.me + "@" + localHost
+	}
 	msg := format.Message{
 		Header: format.Header{
 			Schema:       format.CurrentSchema,
@@ -462,7 +471,7 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 			Kind:         m.kind,
 			Labels:       m.labels,
 			Context:      context,
-			ReplyTo:      replyRouteFor(m.me, m.sourceSession, m.targetProject, m.targetSession),
+			ReplyTo:      replyTo,
 			ReplyProject: routedProject,
 			FromProject:  routedProject,
 		},

@@ -39,6 +39,9 @@ type LandingResult struct {
 }
 
 func (o *operation) land() error {
+	if o.currentRouted() != nil {
+		return exitcode.UsageError("land is not supported for a remote host assignment; merge through the reviewed PR flow, then dispatch finish")
+	}
 	steps := &LandingResult{Head: o.Head}
 	o.Result.Landing = steps
 	o.Result.FailedLeg = "evidence"

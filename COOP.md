@@ -435,6 +435,14 @@ and hands the head commit to an independent reviewer. Repeating `assign` for
 the same builder while the assignment is open returns its opener ID. After
 completion, use `assign --reopen` to start a new assignment.
 
+On a paired-host queue, `--to <host>/<agent>` queues the assignment for bridge
+exchange without creating a local unread obligation for the remote seat. The
+result and JSON `routed` field report routing, not a delivery receipt. Retry
+uses the original opener and repairs only missing completion or news clocks.
+The original requester or `user` runs `dispatch finish`; the remote assignee
+cannot finish its own item. Remote assignments do not support `dispatch move`
+or `dispatch land`: merge through the reviewed PR flow, then run finish.
+
 To reassign the item, the original requester or `user` runs
 `amq dispatch move <item> --to <new-builder> --reason "<reason>"`. To replace
 a request already on the bus, use `amq thread settle --thread <old-thread>

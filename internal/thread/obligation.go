@@ -150,6 +150,8 @@ type RoutedOpener struct {
 	// Closed is set when the scanned mail holds the requester's own closing
 	// message, or a closing reply to the requester from each routed recipient.
 	Closed bool `json:"-"`
+	// ClosedBy is the message that closed the last routed recipient.
+	ClosedBy *Entry `json:"-"`
 }
 
 // Reduction is the result of ReduceObligations: every obligation in opener
@@ -699,9 +701,12 @@ func (red *Reduction) closeRouted(rec *record) {
 		return
 	}
 	rec.routedVia = parent
+	wasClosed := red.OutboundOpeners[parent.routedAt-1].Closed
 	requester := requesterOf(parent.entry)
+	withdrawal, ownerWithdrawal := OwnerWithdrawalFrom(msg)
+	requesterClose := rec.sender == requester || (ownerWithdrawal && withdrawal.Requester == requester.Handle)
 	switch {
-	case rec.sender == requester && closesObligation(parent.entry.Kind, false, msg):
+	case requesterClose && closesObligation(parent.entry.Kind, false, msg):
 		parent.routed = slices.DeleteFunc(parent.routed, func(h string) bool {
 			_, reached := recipientOf(rec, h)
 			return slices.Contains(msg.To, h) && !reached
@@ -712,7 +717,11 @@ func (red *Reduction) closeRouted(rec *record) {
 			parent.routed = slices.DeleteFunc(parent.routed, func(h string) bool { return h == rec.sender.Handle })
 		}
 	}
-	red.OutboundOpeners[parent.routedAt-1].Closed = len(parent.routed) == 0
+	closed := len(parent.routed) == 0
+	red.OutboundOpeners[parent.routedAt-1].Closed = closed
+	if closed && !wasClosed {
+		red.OutboundOpeners[parent.routedAt-1].ClosedBy = msg
+	}
 }
 
 // ReviewTaskRef returns the canonical ref carried by a review hand-off for

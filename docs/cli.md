@@ -2625,7 +2625,7 @@ Options:
   -subject string
         Assignment subject
   -to string
-        Local assignee
+        Local assignee or host/agent (queued, not delivered)
   -tracker string
         auto, beads, or none (default "auto")
 ```
