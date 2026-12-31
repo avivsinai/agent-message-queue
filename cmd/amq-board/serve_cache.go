@@ -62,6 +62,12 @@ type serveSnapshot struct {
 	retro        *retroScheduler
 	retroRunner  retroScheduleRunner
 	retroWarning string
+	// skipRetro lets background sync reuse the projection without running
+	// the scheduler that the acquisition pass already owns.
+	skipRetro bool
+	// storedCopy retains only the verified public facts when message evidence
+	// is degraded; the ordinary serve fallback remains unchanged.
+	storedCopy bool
 }
 
 type historyViewStamp struct {
@@ -354,11 +360,16 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		// history document on the model until the public-history pass completes.
 		model = board.WithMachineHistorySnapshot(model, c.historySnapshot)
 	}
+	publicModel := model
 	var evidenceErr error
 	if evidenceErr = state.FillModel(ctx, &model, true); evidenceErr != nil {
 		// Serve only previously verified messages after a failed refresh. The
 		// first load has none, so it serves the facts its history needs.
-		if c.model.GeneratedAt.IsZero() {
+		if c.storedCopy {
+			// ReadView verified the facts it emitted. Keep those current facts,
+			// before evidence filling added any message-derived rows.
+			model = publicModel
+		} else if c.model.GeneratedAt.IsZero() {
 			model = board.HistoryFacts(model)
 		} else {
 			model = c.model
@@ -379,20 +390,22 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		model, historyErr = c.attachSavedHistory(model)
 		c.reportHistoryProblem(logf, historyErr)
 	}
-	if c.retro == nil {
-		c.retro = newProductionRetroScheduler(*c.store, c.retroDir, c.retroRunner)
-	}
-	_, _, retroErr := c.retro.Sync(ctx, at, time.Local)
-	if retroErr != nil {
-		log.Printf("amq-board: retro schedule: %q", retroErr.Error())
-		logf("%s", board.PublicCommandDetail("Retro schedule did not run", retroErr))
-	}
-	// No page shows Retro, so serve logs each changed configuration warning, as sync does.
-	if warning := c.retro.configWarning(); warning != c.retroWarning {
-		if warning != "" {
-			logf("%s", warning)
+	if !c.skipRetro {
+		if c.retro == nil {
+			c.retro = newProductionRetroScheduler(*c.store, c.retroDir, c.retroRunner)
 		}
-		c.retroWarning = warning
+		_, _, retroErr := c.retro.Sync(ctx, at, time.Local)
+		if retroErr != nil {
+			log.Printf("amq-board: retro schedule: %q", retroErr.Error())
+			logf("%s", board.PublicCommandDetail("Retro schedule did not run", retroErr))
+		}
+		// No page shows Retro, so serve logs each changed configuration warning, as sync does.
+		if warning := c.retro.configWarning(); warning != c.retroWarning {
+			if warning != "" {
+				logf("%s", warning)
+			}
+			c.retroWarning = warning
+		}
 	}
 	model.OverlayRevision = ownerOverlayRevision(ownerRevision, ownerStateDegraded)
 	if ownerStateDegraded {
@@ -418,4 +431,13 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		}
 	}
 	return model
+}
+
+// prime retains a stored page only as the last-good fallback. A zero cached
+// generation forces the first background load to rebuild from publication.
+func (c *serveSnapshot) prime(model board.Model) {
+	c.mu.Lock()
+	c.model = model
+	c.generation = 0
+	c.mu.Unlock()
 }

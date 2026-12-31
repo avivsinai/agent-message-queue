@@ -133,6 +133,10 @@ var boundedContexts = []boundedContext{
 		private:   `internal/board internal/board/source internal/board/usage`,
 	},
 	{
+		name:      "Flow planning",
+		published: `internal/plan`,
+	},
+	{
 		name:      "Dispatch and team",
 		programs:  `internal/cli`,
 		published: `internal/dispatch internal/inventory internal/reviewaudit internal/team`,

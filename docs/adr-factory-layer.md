@@ -27,6 +27,15 @@ The lead or authorized reviewer initiates PR landing through
 `amq dispatch land`. AMQ never merges on its own. Decomposition and
 priority belong to the lead seat or orchestrator.
 
+## Flow planning
+
+`internal/plan` computes a deterministic fleet plan from a JSON-serializable
+`World`. It owns the duration and reviewer estimates, assignment preferences,
+move reasons, and explicit unknowns. It reads no files, clocks, processes, or
+random sources and imports no board or dispatch package. Time and every other
+observation are inputs. The package computes advice only; a caller displays or
+executes the resulting moves.
+
 ## Dispatch and the tracker
 
 Dispatch is the factory’s first write into an external tracker. It updates an optional
