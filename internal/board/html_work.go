@@ -34,6 +34,10 @@ type workPage struct {
 	DoneCount           int
 	DoneWords, DoneOmit string
 	DoneNotes           []string
+	// ShippedFloor ends the Shipped column and the Done list when the
+	// forge read does not reach the whole window: it says from when on the
+	// merged pull requests are read.
+	ShippedFloor string
 }
 
 type workColumn struct {
@@ -196,6 +200,9 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 				p.DoneWords = "No card was shipped" + window + "."
 			}
 			col.Omit = ""
+			if floor, ok := workShippedFloor(m); ok {
+				p.ShippedFloor = "Shows merged pull requests since " + pageTime(floor) + "; older ones are not read."
+			}
 			if len(list) > workShippedRows {
 				col.Cards = col.Cards[:workShippedRows:workShippedRows]
 			}
@@ -316,12 +323,14 @@ func workSourceWords(src SourceView, fed bool, now time.Time) string {
 	name := sourceDisplayName(src.Name)
 	switch {
 	case src.Status == StatusDisabled:
-		return name + " is turned off in the board settings."
+		return "No card comes from " + name + ": turned off in the board settings."
 	case statusAbsentTool(src):
-		return name + " is not set up."
+		return "No card comes from " + name + ": not set up."
 	case src.Status == StatusUnavailable || src.ReadFailed:
 		return "The board could not read " + name + "."
-	case src.Status == StatusDegraded || src.Partial:
+	// A forge read that misses only merged and closed items older than its
+	// floor misses no open card.
+	case src.Status == StatusDegraded || src.Partial && (src.Name != "github" || src.Coverage.Truncated+src.Coverage.Skipped+src.Coverage.Unresolved > 0):
 		return "The board read only a part of " + name + "."
 	case fed:
 		return ""
@@ -329,6 +338,19 @@ func workSourceWords(src SourceView, fed bool, now time.Time) string {
 		return "No card comes from " + name + "."
 	}
 	return "No card comes from " + name + ", read " + workAgo(now.Sub(src.ObservedAt)) + "."
+}
+
+// workShippedFloor is the time before which the forge read no merged pull
+// request, when its read did not reach the whole Shipped window.
+func workShippedFloor(m Model) (time.Time, bool) {
+	for _, src := range m.Sources {
+		if text, ok := strings.CutPrefix(src.Coverage.Window, forgeShippedWindow); ok && src.Name == "github" {
+			if at, err := time.Parse(time.RFC3339, text); err == nil {
+				return at, true
+			}
+		}
+	}
+	return time.Time{}, false
 }
 
 // workWindow is the Shipped window in words: " in the last 7 days".

@@ -185,7 +185,8 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 			want = `<b>The board could not read every source.</b>`
 		}
 		if !strings.Contains(empty, want) || strings.Contains(empty, `class="work-unread"`) != (row.unread != "") ||
-			row.unread != "" && !strings.Contains(empty, `The board `+row.unread+`: some cards may be missing.`) {
+			row.unread != "" && !strings.Contains(empty, `The board `+row.unread+`: some cards may be missing.`) ||
+			row.unread == "" && !strings.Contains(empty, `No card comes from GitHub, read `) {
 			t.Errorf("%s: an empty Work page does not say %q with the cause %q: %s", row.name, want, row.unread, empty)
 		}
 	}
@@ -211,7 +212,7 @@ func TestWorkPageWithNoCardsSaysWhy(t *testing.T) {
 	page := withoutEmbeddedAssets(out.String())
 	for _, text := range []string{
 		`<b>No cards yet.</b> 1 agent has work that is not on a card.`,
-		`The board makes a card from a tracker task or a pull request. No card comes from Beads, read 4 min ago. GitHub is turned off in the board settings. <a href="#health">See the sources in Health</a>`,
+		`The board makes a card from a tracker task or a pull request. No card comes from Beads, read 4 min ago. No card comes from GitHub: turned off in the board settings. <a href="#health">See the sources in Health</a>`,
 		`Work without a card<span class="work-count">1</span>`,
 		`<b>builder</b>`, `“Retry a failed refund”, a task from lead`, `asked 2 h ago`,
 		`A task for it in Beads puts it in a column.`,
@@ -241,6 +242,10 @@ func TestWorkDoneTabListsEveryShippedCard(t *testing.T) {
 			Owner: Owner{Kind: OwnerAgent, Handle: "worker"}, Reason: Reason{Field: "status", Since: closed}, Evidence: []Evidence{{Field: "closed_at", At: closed}}}}
 		want = append(want, "<h3>"+id+"</h3>")
 	}
+	// The forge read reached back two days of the seven: both lists end
+	// with the time from which the merged pull requests are read.
+	floor := now.Add(-48 * time.Hour)
+	s.Input.Results = []NamedResult{{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Coverage: Coverage{Window: forgeShippedWindow + floor.Format(time.RFC3339)}}}}
 	var out strings.Builder
 	if err := WriteHTML(&out, s.Project(DefaultConfig(), now, "test"), ""); err != nil {
 		t.Fatal(err)
@@ -250,6 +255,9 @@ func TestWorkDoneTabListsEveryShippedCard(t *testing.T) {
 		if !strings.Contains(page, text) {
 			t.Errorf("the Work page does not show %q", text)
 		}
+	}
+	if line := `<p class="work-foot">Shows merged pull requests since ` + pageTime(floor) + `; older ones are not read.</p>`; strings.Count(page, line) != 2 {
+		t.Errorf("the Shipped column and the Done list do not each end with %q", line)
 	}
 	_, done, ok := strings.Cut(page, `<section id="work-done"`)
 	if !ok {
