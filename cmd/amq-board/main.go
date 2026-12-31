@@ -197,10 +197,16 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitGeneral
 	}
+	var requestErr error
 	if NeedsRequest(model, model.GeneratedAt) {
-		if err := requestRefresh(&store, model.Generation, model.GeneratedAt); err != nil {
-			fmt.Fprintln(os.Stderr, "amq-board: requesting a source pass:", err)
+		requestErr = requestRefresh(&store, model.Generation, model.GeneratedAt)
+		if requestErr != nil {
+			fmt.Fprintln(os.Stderr, "amq-board: requesting a source pass:", requestErr)
 		}
+	}
+	if (view == "cost" || view == "models") && NeedsRequest(model, model.GeneratedAt) {
+		service, serviceErr := inspectBoardService(execRunner{})
+		state, model = refreshRequestedView(readCtx, store, cfg.Board, state, model, service, serviceErr, requestErr)
 	}
 	switch {
 	case view != "" || task != "":
