@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/followup"
@@ -45,7 +46,7 @@ func promoteFollowUpsAtPath(root, me string, now time.Time) error {
 
 func promoteFollowUpsInRoot(root *fsq.DeliveryRoot, me string, now time.Time) error {
 	return followup.PromoteWithDelivery(root, me, now, func(timer followup.Timer) (string, string) {
-		if timer.TargetProject != "" || (timer.TargetSession != "" && timer.TargetSession != resolveSessionName(root.Base())) {
+		if timer.TargetProject != "" || strings.Contains(timer.To, "/") || (timer.TargetSession != "" && timer.TargetSession != resolveSessionName(root.Base())) {
 			return "", ""
 		}
 		return inspectWakeHolds(root.Base(), timer.To, now, senderHoldView).senderText(timer.To)

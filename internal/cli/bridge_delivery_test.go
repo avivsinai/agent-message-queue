@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -41,10 +42,40 @@ func TestHostSendAndReplyQueueBridgeMessage(t *testing.T) {
 	t.Cleanup(func() { execBridgePut, lookAmqBridge = oldExec, oldLook })
 
 	if _, _, err := captureEnvOutput(t, func() error {
-		return runSend([]string{"--root", root, "--me", "alice", "--to", "mac/claude", "--subject", "bridge request", "--body", "hello mac"})
+		return runSend([]string{"--root", root, "--me", "alice", "--to", "mac/claude", "--kind", "todo", "--subject", "bridge request", "--body", "hello mac", "--follow-up", "30m", "--news-within", "20m"})
 	}); err != nil {
 		t.Fatalf("host send: %v", err)
 	}
+	assertHostTimers := func(want int) {
+		t.Helper()
+		entries, err := os.ReadDir(fsq.AgentFollowUps(root, "alice"))
+		if err != nil || len(entries) != want {
+			t.Fatalf("sender timers = %v, err=%v; want %d", entries, err, want)
+		}
+		kinds := map[string]int{}
+		for _, entry := range entries {
+			data, err := os.ReadFile(filepath.Join(fsq.AgentFollowUps(root, "alice"), entry.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var timer followup.Timer
+			if err := json.Unmarshal(data, &timer); err != nil {
+				t.Fatal(err)
+			}
+			if timer.To != "mac/claude" {
+				t.Errorf("timer recipient = %q, want exact host/agent", timer.To)
+			}
+			kind := timer.Kind
+			if kind == "" {
+				kind = followup.KindCompletion
+			}
+			kinds[kind]++
+		}
+		if want == 4 && (kinds[followup.KindCompletion] != 2 || kinds[followup.KindNews] != 2) {
+			t.Fatalf("timer kinds = %v, want two completion and two news clocks", kinds)
+		}
+	}
+	assertHostTimers(2)
 	if len(payloads) != 1 || payloads[0].Header.From != "alice" || strings.Join(payloads[0].Header.To, ",") != "mac/claude" ||
 		payloads[0].Header.Thread != "p2p/box/alice__mac/claude" {
 		t.Fatalf("host send payload: %#v", payloads)
@@ -76,7 +107,7 @@ func TestHostSendAndReplyQueueBridgeMessage(t *testing.T) {
 		Root string `json:"root"`
 	}
 	stdout, _, err := captureEnvOutput(t, func() error {
-		return runReply([]string{"--root", root, "--me", "alice", "--id", storedID, "--body", "answer", "--json"})
+		return runReply([]string{"--root", root, "--me", "alice", "--id", storedID, "--body", "answer", "--follow-up", "30m", "--news-within", "20m", "--json"})
 	})
 	if err != nil {
 		t.Fatalf("host reply: %v", err)
@@ -84,6 +115,7 @@ func TestHostSendAndReplyQueueBridgeMessage(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &replyJSON); err != nil || replyJSON.Root != root {
 		t.Fatalf("host reply JSON root = %q, err = %v; output = %s", replyJSON.Root, err, stdout)
 	}
+	assertHostTimers(4)
 	if len(payloads) != 2 || destinations[1] != "mac/claude" || payloads[1].Header.From != "alice" ||
 		payloads[1].Header.Thread != incoming.Header.Thread || len(payloads[1].Header.Refs) != 1 || payloads[1].Header.Refs[0] != "remote-request" {
 		t.Fatalf("host reply payload: %#v", payloads)
@@ -147,8 +179,6 @@ func TestHostSendRejectsLocalOnlyOptions(t *testing.T) {
 		{[]string{"--project", "peer"}, "--project is not supported for host recipient mac/claude"},
 		{[]string{"--session", "other"}, "--session is not supported for host recipient mac/claude"},
 		{[]string{"--wait-for", "drained"}, "--wait-for is not supported for host recipient mac/claude"},
-		{[]string{"--follow-up", "1m"}, "--follow-up is not supported for host recipient mac/claude"},
-		{[]string{"--news-within", "1m"}, "--news-within is not supported for host recipient mac/claude"},
 	} {
 		args := []string{"--root", root, "--me", "alice", "--body", "hello"}
 		if row.option[0] == "--to" {

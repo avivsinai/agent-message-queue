@@ -92,7 +92,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		"After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.",
 		"With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.",
 		"Use host/agent for one pinned cross-host recipient; delivery is queued for the next exchange.",
-		"Host recipients do not support --project, --session, --wait-for, --follow-up or --news-within.",
+		"Host recipients do not support --project, --session or --wait-for; reminder clocks stay in the sender mailbox.",
 		"",
 		"Cross-session example:",
 		"  amq send --to codex --session auth --thread xsession/auth-review --body \"...\"",
@@ -179,7 +179,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	}
 	recipients = dedupeStrings(recipients)
 	if targetHost != "" {
-		if err := validateBridgeSendOptions(targetHost, len(recipients), targetProject, strings.TrimSpace(*sessionFlag), strings.TrimSpace(*waitForFlag), *followUpFlag > 0, *newsWithinFlag > 0); err != nil {
+		if err := validateBridgeSendOptions(targetHost, len(recipients), targetProject, strings.TrimSpace(*sessionFlag), strings.TrimSpace(*waitForFlag)); err != nil {
 			return err
 		}
 		recipients = []string{targetHost}

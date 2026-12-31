@@ -57,7 +57,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		"With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.",
 		"Finds the original message, sets to/thread/refs automatically.",
 		"Cross-session replies are routed via reply_to header.",
-		"A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.",
+		"A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and --wait-for are refused, while reminder clocks stay in the sender mailbox.",
 		"To follow up on a sent cross-session message, use amq send --session instead.",
 		"Direct replies to owner questions accept repeatable --picture paths below the current directory: PNG or JPEG, 4 MiB each, 6 pictures and 24 MiB total. Decoded size is capped at 32 MiB (about 8 MP for 8-bit color, 4 MP for 16-bit color; gray and palette pictures allow more). A 12 MP color photo or a 5K screenshot is refused. Windows refuses with code=platform.",
 		"Owner replies require an unpinned owner terminal outside an agent session, including replies that use an exact option label.",
@@ -246,7 +246,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	} else if isHost {
 		targetHost = hostRecipient
 		recipient = hostRecipient
-		if err := validateBridgeSendOptions(targetHost, 1, "", "", waitFor, *followUpFlag > 0, *newsWithinFlag > 0); err != nil {
+		if err := validateBridgeSendOptions(targetHost, 1, "", "", waitFor); err != nil {
 			return err
 		}
 	} else if originalMsg.Header.ReplyProject != "" {

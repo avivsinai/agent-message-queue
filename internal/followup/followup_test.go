@@ -165,6 +165,74 @@ func TestPromoteDropsTimerWhenRequestSettled(t *testing.T) {
 	}
 }
 
+func TestHostRecipientClocksSettleOnlyForExactHost(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		from           string
+		labels         []string
+		wantNewsNotice bool
+	}{
+		{name: "exact host closes both clocks", from: "mac/claude", labels: []string{"done"}},
+		{name: "exact host progress settles only news", from: "mac/claude"},
+		{name: "same handle on another host settles nothing", from: "other/claude", labels: []string{"done"}, wantNewsNotice: true},
+		{name: "local agent settles nothing", from: "claude", labels: []string{"done"}, wantNewsNotice: true},
+		{name: "offline recipient still reminds", wantNewsNotice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, root := openTestRoot(t)
+			sent := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+			requestID, err := format.NewMessageID(sent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			completion, err := New(requestID, "mac/claude", "p2p/alice__claude", "Remote work", format.KindTodo, sent, 30*time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			news, err := NewNews(requestID, "mac/claude", completion.Thread, completion.Subject, format.KindTodo, sent, 5*time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, timer := range []Timer{completion, news} {
+				if err := Write(root, "alice", timer); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.from != "" {
+				reply := testMessage(t, completion, tc.from, "alice", format.KindStatus, tc.labels)
+				if _, err := fsq.DeliverToInbox(root, "alice", reply.Header.ID+".md", marshal(t, reply)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := Promote(root, "alice", news.Due, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Contains(inboxNames(t, base), news.NoticeID+".md"); got != tc.wantNewsNotice {
+				t.Fatalf("news notice present = %v, want %v; inbox=%v", got, tc.wantNewsNotice, inboxNames(t, base))
+			}
+			timers, err := List(root, "alice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(timers) != 1 || timers[0].Kind == KindNews {
+				t.Fatalf("timers after news due = %+v, want only the completion clock", timers)
+			}
+
+			if err := Promote(root, "alice", completion.Due, nil); err != nil {
+				t.Fatal(err)
+			}
+			wantCompletionNotice := tc.wantNewsNotice || len(tc.labels) == 0
+			if got := slices.Contains(inboxNames(t, base), completion.NoticeID+".md"); got != wantCompletionNotice {
+				t.Fatalf("completion notice present = %v, want %v; inbox=%v", got, wantCompletionNotice, inboxNames(t, base))
+			}
+			if timers, err := List(root, "alice"); err != nil || len(timers) != 0 {
+				t.Fatalf("timers after completion due = %+v, err=%v; want none", timers, err)
+			}
+		})
+	}
+}
+
 func testMessage(t *testing.T, timer Timer, from, to, kind string, labels []string) format.Message {
 	t.Helper()
 	at := timer.Sent.Add(time.Minute)

@@ -42,7 +42,7 @@ func parseBridgeRecipient(raw string) (string, bool, error) {
 	return raw, true, nil
 }
 
-func validateBridgeSendOptions(destination string, recipients int, project, session, waitFor string, followUp, newsWithin bool) error {
+func validateBridgeSendOptions(destination string, recipients int, project, session, waitFor string) error {
 	if recipients != 1 {
 		return UsageError("a host recipient cannot be mixed with other recipients")
 	}
@@ -53,11 +53,9 @@ func validateBridgeSendOptions(destination string, recipients int, project, sess
 		{"--project", project != ""},
 		{"--session", session != ""},
 		{"--wait-for", waitFor != ""},
-		{"--follow-up", followUp},
-		{"--news-within", newsWithin},
 	} {
 		if rejected.set {
-			return UsageError("%s is not supported for host recipient %s; delivery stages and reminders are local to one host", rejected.name, destination)
+			return UsageError("%s is not supported for host recipient %s; delivery receipts and cross-root routing are local to one host", rejected.name, destination)
 		}
 	}
 	return nil
