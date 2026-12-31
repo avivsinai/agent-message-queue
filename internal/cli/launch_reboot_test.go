@@ -702,6 +702,14 @@ func TestLaunchResumeAllNamesTheWayBackFromAnotherHost(t *testing.T) {
 	}
 	backend := &rebootFixtureBackend{}
 	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+	// The reported program is this test binary, so it must not count as the AMQ image.
+	fakeAMQ := filepath.Join(bin, "amq")
+	if err := os.WriteFile(fakeAMQ, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldAMQPath := launchAMQPath
+	launchAMQPath = func() string { return fakeAMQ }
+	t.Cleanup(func() { launchAMQPath = oldAMQPath })
 	prepareRebootSession(t, project, "collab", "f1421125-ef57-4914-b4e9-4bf2d1d08950")
 	moveBindingToAnotherHost(t, filepath.Join(project, defaultCoopRoot, "collab"))
 	created := backend.created
@@ -729,14 +737,6 @@ func TestLaunchResumeAllNamesTheWayBackFromAnotherHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The reported program is this test binary, so it must not count as the AMQ image.
-	fakeAMQ := filepath.Join(bin, "amq")
-	if err := os.WriteFile(fakeAMQ, []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	oldAMQPath := launchAMQPath
-	launchAMQPath = func() string { return fakeAMQ }
-	t.Cleanup(func() { launchAMQPath = oldAMQPath })
 	backend.afterCreate = func(r launch.CreateRequest) {
 		publishExecHolderAfterLeaseRelease(t, sessionRoot, "claude", r.Plan.Agents[0].LaunchNonce, holder)
 	}
