@@ -13,6 +13,50 @@ import (
 	"time"
 )
 
+// Review finding: an older or interrupted write leaves facts unlinked. A
+// rollback must drop them, not relink them to the restored approval.
+func TestRestoreSeatReplaceTrustDropsUnlinkedPreviousFacts(t *testing.T) {
+	project := t.TempDir()
+	requestA := resumeFactsRequest(project)
+	store, err := OpenTrustStore(t.TempDir(), project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestA.TrustStore = store
+	factsA := declarationTrustFacts(requestA.Config)
+	recordA := TrustRecord{SemanticDigest: testDigest('a')}
+	if err := store.ReplaceWithFacts(recordA, factsA); err != nil {
+		t.Fatal(err)
+	}
+	recordB := TrustRecord{SemanticDigest: testDigest('b')}
+	if err := store.Replace(recordB); err != nil {
+		t.Fatal(err)
+	}
+	requestB := requestA
+	requestB.Config.Agents[0].Command[2] = "config-b-model"
+	previous, found, legacy, err := readSeatReplaceTrustRecord(store)
+	if err != nil || !found {
+		t.Fatalf("read restored approval = found %v, %v", found, err)
+	}
+	previousFacts, err := store.readFacts()
+	if err != nil || previousFacts == nil {
+		t.Fatalf("read old facts = %#v, %v", previousFacts, err)
+	}
+	result := SeatReplaceResult{trustApproval: &seatReplaceTrustApproval{
+		previous: previous, previousFacts: previousFacts, previousFound: found, previousLegacy: legacy, written: true,
+	}}
+	if err := restoreSeatReplaceTrust(SeatReplaceRequest{TrustStore: store}, &result); err != nil {
+		t.Fatal(err)
+	}
+	factsAfter, err := store.readFacts()
+	if err != nil || factsAfter != nil {
+		t.Fatalf("rollback relinked old facts = %#v, %v", factsAfter, err)
+	}
+	if areas := changedDeclarationAreas(requestB); len(areas) != 0 {
+		t.Fatalf("rollback used unlinked facts = %v", areas)
+	}
+}
+
 // Review finding: confirmed trust was lost when a replacement failed after
 // dispatch, so its rerun refused to resume.
 func TestReplaceSeatConfirmedTrustSurvivesUnconfirmedDispatch(t *testing.T) {
@@ -32,6 +76,10 @@ func TestReplaceSeatConfirmedTrustSurvivesUnconfirmedDispatch(t *testing.T) {
 		second := ReplaceSeat(f.req)
 		if second.ExitCode != 0 || second.Outcome != "replaced" || second.SeatGeneration != first.SeatGeneration || len(f.respawned) != 1 {
 			t.Fatalf("resumed replacement = %+v remedy=%s respawned=%v", second, seatRemedy(second), f.respawned)
+		}
+		facts, err := f.req.TrustStore.readFacts()
+		if err != nil || facts == nil || len(facts.Models) != 2 {
+			t.Fatalf("written seat replacement facts = %#v, %v", facts, err)
 		}
 	})
 

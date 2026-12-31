@@ -57,6 +57,62 @@ func TestCompatibilityFloorAndEndToEndMatrix(t *testing.T) {
 		}
 	})
 
+	// Review finding: Apply saved facts from a different declaration shape and
+	// made the first coordinator resume report flags for an unchanged team.
+	t.Run("Apply approval leaves coordinator resume areas empty", func(t *testing.T) {
+		t.Parallel()
+		fixture := newPublicLaunchE2EFixture(t, binDir, launch.LauncherCommands)
+		intent := fixture.intent(launchapi.ResumePolicyResume, true)
+		intentPath := writeLaunchIntentE2E(t, intent)
+		env := fixture.env()
+		stdout, stderr, exit := runRealAMQWithExit(t, amqBinary, fixture.project, env,
+			"launch", "--plan", intentPath, "--prepare", "--json", "--launcher", "commands")
+		if exit != ExitActionRequired {
+			t.Fatalf("Prepare exit=%d stderr=%s stdout=%s", exit, stderr, stdout)
+		}
+		var prepared launchapi.PrepareResultV1
+		decodeRealLaunchJSON(t, stdout, &prepared)
+		applyPath := writeApplyRequestE2E(t, fixture.request(intent, launch.LauncherCommands), prepared)
+		stdout, stderr, exit = runRealAMQWithExit(t, amqBinary, fixture.project, env,
+			"launch", "--apply", applyPath, "--json")
+		if exit != ExitActionRequired {
+			t.Fatalf("first Apply exit=%d stderr=%s stdout=%s", exit, stderr, stdout)
+		}
+		var applied launchapi.ApplyResultV1
+		decodeRealLaunchJSON(t, stdout, &applied)
+		if applied.Outcome != "action_required" || len(applied.Commands) != 1 {
+			t.Fatalf("first Apply = %#v", applied)
+		}
+
+		store, err := launch.OpenSessionTrustStore(filepath.Join(fixture.home, ".amq", "state"), fixture.project, "", fixture.sessionRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(store.Path()); err != nil {
+			t.Fatalf("first Apply saved no trust at %s: %v", store.Path(), err)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(store.Path()), "facts.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("first Apply saved declaration facts: %v", err)
+		}
+		markResumeTestConversationReady(t, fixture.project)
+		providerBin := t.TempDir()
+		if err := os.Symlink(fixture.provider, filepath.Join(providerBin, "claude")); err != nil {
+			t.Fatal(err)
+		}
+		for i, value := range env {
+			if strings.HasPrefix(value, "PATH=") {
+				env[i] = "PATH=" + providerBin + string(os.PathListSeparator) + strings.TrimPrefix(value, "PATH=")
+			}
+		}
+		stdout, stderr, exit = runRealAMQWithExit(t, amqBinary, fixture.project, append(env, "CLAUDE_CODE_SESSION_ID=coordinator-agent"),
+			"launch", "--session", "collab", "--resume-only", "--json")
+		var result launch.ReconcileResult
+		decodeRealLaunchJSON(t, stdout, &result)
+		if exit != ExitActionRequired || result.Reason != "untrusted_config_digest" || len(result.TrustAreas) != 0 || result.Detail != "" {
+			t.Fatalf("coordinator resume after Apply = exit %d, %s, stderr=%s", exit, stdout, stderr)
+		}
+	})
+
 	t.Run("commands serialized prepare apply and durable resume", func(t *testing.T) {
 		t.Parallel()
 		fixture := newPublicLaunchE2EFixture(t, binDir, launch.LauncherCommands)
@@ -534,8 +590,10 @@ func main() {
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if output, err := exec.Command("go", "build", "-o", hookHelper, hookHelperSource).CombinedOutput(); err != nil {
-		t.Fatalf("build inline-hook helper: %v\n%s", err, output)
+	if err := testenv.BuildGoProgram(t.Context(), testenv.GoBuildOptions{
+		Output: hookHelper, Packages: []string{hookHelperSource},
+	}); err != nil {
+		t.Fatalf("build inline-hook helper: %v", err)
 	}
 	proofScript := func(capabilities string) string {
 		return `#!/bin/sh

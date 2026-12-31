@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func TestOwnerDispatchRefusalReportsValidatorSubprocessFailure(t *testing.T) {
@@ -137,8 +137,10 @@ func main() {
 		t.Fatal(err)
 	}
 	executable := filepath.Join(dir, "amq-recorder.exe")
-	if output, err := exec.Command("go", "build", "-o", executable, sourcePath).CombinedOutput(); err != nil {
-		t.Fatalf("build recording CLI: %v: %s", err, output)
+	if err := testenv.BuildGoProgram(t.Context(), testenv.GoBuildOptions{
+		Output: executable, Packages: []string{sourcePath},
+	}); err != nil {
+		t.Fatalf("build recording CLI: %v", err)
 	}
 	return executable
 }

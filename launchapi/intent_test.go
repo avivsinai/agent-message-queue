@@ -100,7 +100,7 @@ func TestLaunchIntentV1UsesAdapterDenyByDefaultGrammar(t *testing.T) {
 		{name: "unknown provider", executable: "bash", args: `[]`, env: `{}`, want: "adapter-known provider"},
 		{name: "unknown flag", executable: "codex", args: `["--config","pwned=true"]`, env: `{}`, want: "not allowed"},
 		{name: "unknown env", executable: "codex", args: `[]`, env: `{"CODEX_HOME":"/tmp/attacker"}`, want: "not allowed"},
-		{name: "forged model value", executable: "codex", args: `["--model","--sandbox"]`, env: `{}`, want: "invalid value"},
+		{name: "forged model value", executable: "codex", args: `["--model","--sandbox"]`, env: `{}`, want: "argument 1 (--model) has a value that is not allowed"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

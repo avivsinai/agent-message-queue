@@ -282,6 +282,7 @@ func signoffHost(origin string) string {
 // assertion data. Assertions and signatures are never journaled or published.
 type signoffWire struct {
 	Action        string
+	ActionID      string
 	Item          string
 	Option        string
 	Text          string
@@ -316,6 +317,8 @@ func (wire *signoffWire) UnmarshalJSON(raw []byte) error {
 			wire.Action = value
 		case "item":
 			wire.Item = value
+		case "action_id":
+			wire.ActionID = value
 		case "option":
 			wire.Option = value
 		case "text":
@@ -347,7 +350,7 @@ func (wire *signoffWire) UnmarshalJSON(raw []byte) error {
 }
 
 func (wire signoffWire) request() AnswerRequest {
-	return AnswerRequest{Action: wire.Action, Item: wire.Item, Option: wire.Option, Text: wire.Text, Expect: wire.Expect}
+	return AnswerRequest{Action: wire.Action, ActionID: wire.ActionID, Item: wire.Item, Option: wire.Option, Text: wire.Text, Expect: wire.Expect}
 }
 
 // decodeSignoff applies the ordinary answer route's body and text limits; the
@@ -375,6 +378,11 @@ func decodeSignoff(w http.ResponseWriter, r *http.Request, invalid string) (sign
 		if wire.Item == "" || wire.Option == "" || wire.Text != "" || !validSHA256Digest(wire.Expect) {
 			return signoffWire{}, invalid
 		}
+	case ActionTeamCreate:
+		if !validOwnerActionID(wire.ActionID) || wire.Item != wire.ActionID ||
+			wire.Option != TeamRequestApprove && wire.Option != TeamRequestDecline && wire.Option != TeamRequestCheckAgain || wire.Text != "" || !validSHA256Digest(wire.Expect) {
+			return signoffWire{}, invalid
+		}
 	default:
 		return signoffWire{}, invalid
 	}
@@ -391,6 +399,11 @@ func SetSignoffUnavailable(model *Model, reason string) {
 	refuse := func(items []OwnerItem) []OwnerItem {
 		items = slices.Clone(items)
 		for index := range items {
+			if items[index].teamRequest != nil && teamRequestAnswerable(*items[index].teamRequest) {
+				items[index].signoffUnavailable = true
+				items[index].NoAnswer = reason
+				items[index].Options = nil
+			}
 			if items[index].Door == DoorOneWay && items[index].question != nil {
 				items[index].signoffUnavailable = true
 				items[index].NoAnswer = reason
@@ -461,6 +474,13 @@ func writeSignoffResult(w http.ResponseWriter, status int, result AnswerResult) 
 }
 
 func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest) (DialogSignoffBinding, error) {
+	if q.Action == ActionTeamCreate {
+		if l.TeamCreateDigest == nil {
+			return DialogSignoffBinding{}, errors.New("team request signoff is unavailable")
+		}
+		digest, err := l.TeamCreateDigest(ctx, q)
+		return DialogSignoffBinding{Digest: digest}, err
+	}
 	if q.Action == ActionPermlearnWrite {
 		if l.PermlearnDigest == nil {
 			return DialogSignoffBinding{}, errors.New("permission write signoff is unavailable")

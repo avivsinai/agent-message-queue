@@ -5,9 +5,10 @@ package link
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // Review reproduced make build rejecting its own companion before the
@@ -31,10 +32,13 @@ func TestInstalledCompanionFromSameSourceBuild(t *testing.T) {
 		{source, "0.303.0-54-g987654321", false},
 		{"0.303.0", "0.303.0", false},
 	} {
-		cmd := exec.CommandContext(t.Context(), "go", "build", "-ldflags", "-X main.version="+tc.installed, "-o", "amq-link", ".")
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build companion: %v: %s", err, out)
+		if err := testenv.BuildGoProgram(t.Context(), testenv.GoBuildOptions{
+			Dir:       dir,
+			Output:    "amq-link",
+			BuildArgs: []string{"-ldflags", "-X main.version=" + tc.installed},
+			Packages:  []string{"."},
+		}); err != nil {
+			t.Fatalf("build companion: %v", err)
 		}
 		if err := CheckInstalled(tc.caller); (err == nil) != tc.accept || err != nil && !errors.Is(err, ErrUnavailable) {
 			t.Errorf("caller %s, companion %s: %v", tc.caller, tc.installed, err)

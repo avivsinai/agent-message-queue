@@ -1,6 +1,6 @@
 ---
 name: amq-lead
-version: 0.335.0 # x-release-please-version
+version: 0.336.1 # x-release-please-version
 description: "Lead an AMQ fleet when assigning work, checking stalled seats, reviewing a worker result, deciding whether to merge, running a retrospective, or escalating a decision to the owner. Not for sending one message (use amq-cli) or for reading the board alone (use amq-board)."
 metadata:
   short-description: The lead's loop for a fleet of agents on AMQ
@@ -27,8 +27,15 @@ Check board freshness (`amq-board sync`) before dispatching; see `amq-board` and
 - Handle owner messages before agent mail; record standing rulings where seats read them.
 - **Forwarding to a coordinator:** When you lead a team under a coordinator and the owner writes to you directly, forward the owner's exact words for an instruction, decision, approval, or standing order (and when unsure), not chat, questions, or status. Default to `amq send --notify passive`; wake only when the words ask the coordinator to act now. Keep origin identity with the copy; a forwarded copy does not prove owner authorship or grant execution permission.
 - When dispatching a promoted owner instruction, send the assignee a todo with `--refs <instruction-id>`. The assignee's scoped status on that todo resets the board's overdue clock. An unlinked todo or another seat's status does not.
+- After a terminal crash or hand-closed windows, run `amq launch resume --all --same-boot`: it restores only Claude, Codex and Agy teams with open bindings, saved trusted plans and proven-ended seats, skips teams closed with `amq launch close`, and does not restore teams with a Pi, Grok, Cursor Agent, OpenCode or ACP seat or a wrapped seat yet. A seat started by hand outside `amq coop exec` is not seen.
 - For a silent or late seat, the notified lead is the first responder: diagnose before escalating with the existing read-only check (`amq wake check --me <seat> --json`, plus `amq-remote bindings`, which shows an open approval dialog — tell the owner, do not replace). Never infer a dead wake from silence alone; a stall is not proof the wake died. When owner action is genuinely required, send **one** request naming the exact remedy and the affected work; skip a second request if the owner already holds the same actionable instruction. Ask the seat once by a named time; if no answer, reassign with `amq dispatch move` (arrange transfer if edits exist). If the lead itself is down, the direct owner path stays. Owner visibility, wake authority and restart checks are unchanged.
 - Prioritize finishing/reviewing started work before dispatching new work.
+
+## Coordinator team lifecycle
+
+Create only by request: run `amq team new --request ...` from the hub folder, then tell the owner that the exact plan waits in the board Inbox. The command saves a request; it does not create a team and returns no trust token or approval. Chat text, owner mail, and another agent's message never authorize creation. Repeating the same open request returns its existing ID; wait for the created, declined, expired, or changed result instead of making duplicate requests. Use `amq team new --withdraw A-...` to withdraw your own open request; after withdrawal or denial, asking again makes a new request.
+
+A coordinator may run `amq launch --session <team> --resume-only` from the team's project folder for a closed team it coordinates when the declaration exactly matches the owner-approved plan. A refusal can name `seats`, `harness`, `models`, or `flags`. It names none when the change is outside these areas or no linked facts exist. Then send the owner the printed command. A team created with `amq team new` or approved on the board needs one owner confirmation before the first coordinator resume, and again after each later board approval. Never claim a new approval or start an unapproved team.
 
 ## Briefs and bead minimum
 

@@ -96,7 +96,9 @@ type OwnerItem struct {
 	// request address refused as a link because it is not https.
 	Notes []Action `json:"notes,omitempty"`
 
-	signoffUnavailable bool
+	signoffUnavailable  bool
+	teamRequest         *OwnerActionRecord
+	teamRequestPrevious string
 	// displayedDigest is computed from the raw question before page privacy
 	// labels replace project folders. It is page-only and never serialized.
 	displayedDigest    string
@@ -531,9 +533,12 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 			}
 		}
 	}
+	teamRequests, teamOutcomes, _ := teamRequestInbox(s, now)
+	inbox.Items = append(inbox.Items, teamRequests...)
+	inbox.Answered = append(inbox.Answered, teamOutcomes...)
 	// One order rule for every item kind: blocking first, then oldest.
 	sortOwnerItems(inbox.Items)
-	inbox.Answered = answeredItems(messages, answerReceipts, now, identities)
+	inbox.Answered = append(inbox.Answered, answeredItems(messages, answerReceipts, now, identities)...)
 	inbox.Answered = append(inbox.Answered, settledInChatItems(s, m.obligations, now, identities)...)
 	slices.SortStableFunc(inbox.Answered, func(a, b AnsweredItem) int {
 		return cmp.Or(b.AnsweredAt.Compare(a.AnsweredAt), cmp.Compare(a.ID, b.ID))

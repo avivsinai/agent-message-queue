@@ -41,6 +41,7 @@ amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tune
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
 amq-board query <reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
+amq-board usage-snapshot --json [--window 5h|7d|30d|all]  # usage of this computer, for a board on another one
 ```
 
 ## Export tasks
@@ -1596,6 +1597,53 @@ The child is the same release as its watch. On Linux it starts from the running
 program, so an upgrade of the file on disk does not matter. When a watch runs
 directly from a file that was replaced, on Windows or on macOS without its
 private copy, the log says that the watch must be restarted.
+
+### Usage of several computers
+
+The Cost view can count the usage of all your computers. On each other
+computer, keep `amq-board sync --watch` running: it collects the usage history
+that `amq-board usage-snapshot --json` prints. On this computer, list the
+command that gets that output in `~/.amq/board.json`:
+
+```json
+{
+  "usage": {
+    "hosts": [
+      {
+        "name": "laptop",
+        "command": ["ssh", "-o", "BatchMode=yes", "laptop", "amq-board", "usage-snapshot", "--json"]
+      }
+    ]
+  }
+}
+```
+
+`amq-board sync` runs the command without a shell and stores the reading for all
+boards of this computer. A command that asks a question gets no answer, and one
+that takes more than 15 seconds is stopped. A watch reads each computer at most
+every five minutes, also after a failure; an `amq-board sync` that you start
+tries a failed one again at once. A view runs no command.
+A project's `.amq/board.json` cannot name computers.
+
+A snapshot has the token counts and list prices of each hour, model, session and
+project. It names a session by a hash and a project by its label, and has no
+message text and no path. It covers 30 days; `--window` changes that.
+
+"By computer" shows the part of the total that each computer gives. A session
+that was copied to a second computer counts once, on the computer with the
+larger count for that hour; a session that continues on both computers in the
+same hour counts the larger copy. The total says `at least`, and names both
+computers, whenever they share a session bucket: unequal cumulative counts do
+not prove that one copy contains the other, and work done on both can be left
+out. It also says `at least`, and names the computer, when this computer or
+another gave no reading, its reading is more than 30 minutes old or not
+complete, or the window starts before the time that
+its snapshot covers. A failed read keeps the last good reading. So does a new
+reading that does not fit: all readings together can have 64 MiB. The page shows
+a fixed reason and the exit code; run the command by hand to see its own error.
+
+The login lines come from this computer only: a login that several computers use
+counts only this computer's part there.
 
 ## Status
 

@@ -9,12 +9,20 @@ on:
 permissions:
   contents: read
 
+# GitHub bash uses -eo pipefail: a failing go test cannot be hidden by tee.
+defaults:
+  run:
+    shell: bash
+
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: true
+  # A PR supersedes only its own earlier run. Ordinary main pushes keep one
+  # running and one waiting run. A release commit keeps its unique SHA group,
+  # so a later push cannot displace the proof for that exact release.
+  group: "ci-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'chore(release): v') && 'main' || github.sha }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
+  static:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -26,6 +34,9 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
       - name: Check skills sync
         run: make check-skills
       - name: Check CLI docs freshness
@@ -36,7 +47,6 @@ jobs:
         run: make fmt-check
       - name: Vet
         run: make vet
-      # Lint runs before the tests so a lint failure ends the job in minutes.
       - name: Lint
         uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
@@ -50,6 +60,157 @@ jobs:
       # retried; a release tag then never gets created.
       - name: Workflow syntax
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -pyflakes=
+      - name: Module, contract, and hook checks
+        run: make mod-tidy-check contract-check hook-env-check
+      - name: Save Go build cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
+      - name: Test
+        env:
+          RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
+          REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/internal/cli$' | sort)"
+          if [ "$RUN_ALL_TESTS" = true ]; then
+            go test -v -count=1 $packages | tee test.log
+          else
+            go test -v $packages | tee test.log
+          fi
+          go -C cmd/amq-link test -count=1 ./...
+          grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
+          if [ "$REFRESH_PR_CACHE" = true ]; then
+            go test -v $packages | tee cache-test.log
+          fi
+      - name: Handoff-check fixture
+        run: make check-handoff
+      - name: Save Go build cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+      - name: Save shared OS Go module cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/amq-go-mod-cache
+          key: amq-go-mod-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+
+  unit_cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
+      - name: Test internal/cli
+        env:
+          RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
+          REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          if [ "$RUN_ALL_TESTS" = true ]; then
+            go test -count=1 ./internal/cli
+          else
+            go test ./internal/cli
+          fi
+          if [ "$REFRESH_PR_CACHE" = true ]; then
+            go test ./internal/cli
+          fi
+      - name: Save Go build cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
+      - name: Race tests
+        # TestNativeEnqueueAndConsumerRunConcurrently is a data-race regression: it can
+        # only fail under -race.
+        run: |
+          go test -race -count=1 ./internal/remote/activity/
+          go test -race -count=1 ./cmd/amq-door ./internal/bridge/link ./internal/bridge/linkipc
+          go -C cmd/amq-link test -race -count=1 ./...
+      - name: Hook script and wake process tests (serial)
+        # Real SessionStart bash script and fake amq wake child processes;
+        # wall-clock sensitive, so they run alone with -p 1 instead of inside
+        # the parallel suite above.
+        run: |
+          AMQ_HOOK_SCRIPT_TESTS=1 go test -p 1 -count=1 ./internal/keepalive/hookinstall/
+          AMQ_WAKE_PROCESS_TESTS=1 go test -p 1 -count=1 -run '^(TestStartWakeWaitsForReadyFileAndPassesTarget|TestStartWakeDoesNotInheritCoopOwnerToken|TestStartWakeRefreshesOnlyConclusivelyDifferentLiveImages|TestStartWakeFailsWhenProcessExitsBeforeReady|TestStartWakePreservesAlreadyTextWithoutRelabelingFailure|TestStartWakeCancelAfterReadyDoesNotKillEstablishedWake|TestStartWakeTimesOutWhenReadyFileNeverAppears|TestStartWakeDrainSurvivesLauncherProcessExit|TestRetireWakeEmitsExactArgvAndParsesRetired)$' ./internal/keepalive/amq/
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: pi extension test
+        run: |
+          npm ci --legacy-peer-deps --ignore-scripts
+          npm test
+      - name: Smoke test
+        run: make smoke
+      - name: Save Go build cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+
+  cross:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
       - name: Cross-platform build
         run: |
           GOOS=windows GOARCH=amd64 go vet ./...
@@ -70,41 +231,32 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           govulncheck ./...
           govulncheck -C cmd/amq-link ./...
-      - name: Native team close/reopen proof
-        run: |
-          go test ./cmd/amq-board -run '^TestBoardCloseThenResumePreservesNativeConversationID$' -count=1 -v | tee native-proof.log && grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' native-proof.log
-      - name: Test
-        run: |
-          go test ./...
-          go -C cmd/amq-link test ./...
-      - name: Handoff-check fixture
-        run: make check-handoff
-      - name: Race tests
-        # TestNativeEnqueueAndConsumerRunConcurrently is a data-race regression: it can
-        # only fail under -race.
-        run: |
-          go test -race -count=1 ./internal/remote/activity/
-          go test -race ./cmd/amq-door ./internal/bridge/link ./internal/bridge/linkipc
-          go -C cmd/amq-link test -race ./...
-      - name: Hook script and wake process tests (serial)
-        # Real SessionStart bash script and fake amq wake child processes;
-        # wall-clock sensitive, so they run alone with -p 1 instead of inside
-        # the parallel suite above.
-        run: |
-          AMQ_HOOK_SCRIPT_TESTS=1 go test -p 1 -count=1 ./internal/keepalive/hookinstall/
-          AMQ_WAKE_PROCESS_TESTS=1 go test -p 1 -count=1 -run '^(TestStartWakeWaitsForReadyFileAndPassesTarget|TestStartWakeDoesNotInheritCoopOwnerToken|TestStartWakeRefreshesOnlyConclusivelyDifferentLiveImages|TestStartWakeFailsWhenProcessExitsBeforeReady|TestStartWakePreservesAlreadyTextWithoutRelabelingFailure|TestStartWakeCancelAfterReadyDoesNotKillEstablishedWake|TestStartWakeTimesOutWhenReadyFileNeverAppears|TestStartWakeDrainSurvivesLauncherProcessExit|TestRetireWakeEmitsExactArgvAndParsesRetired)$' ./internal/keepalive/amq/
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Save Go build cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          node-version: '24'
-      - name: pi extension test
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+
+  # Keep the required check name while its independent parts run in parallel.
+  # always() makes cancellation or a skipped dependency visible here; only five
+  # exact success results allow this job to pass.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    needs: [static, unit, unit_cli, runtime, cross]
+    if: always()
+    steps:
+      - name: Verify parallel jobs
+        env:
+          STATIC: ${{ needs.static.result }}
+          UNIT: ${{ needs.unit.result }}
+          UNIT_CLI: ${{ needs.unit_cli.result }}
+          RUNTIME: ${{ needs.runtime.result }}
+          CROSS: ${{ needs.cross.result }}
         run: |
-          npm ci --legacy-peer-deps --ignore-scripts
-          npm test
-      - name: Smoke test
-        run: make smoke
-      - name: Module, contract, and hook checks
-        run: make mod-tidy-check contract-check hook-env-check
+          printf 'static=%s unit=%s unit_cli=%s runtime=%s cross=%s\n' "$STATIC" "$UNIT" "$UNIT_CLI" "$RUNTIME" "$CROSS"
+          [ "$STATIC" = success ] && [ "$UNIT" = success ] && [ "$UNIT_CLI" = success ] && [ "$RUNTIME" = success ] && [ "$CROSS" = success ]
 
   # Native Windows leg for the exclusive drain-claim contract (issue #485).
   # Cross-compilation cannot exercise the bug: os.Root.Rename on Windows is
@@ -114,6 +266,9 @@ jobs:
   # the private test home on native Windows.
   windows-claim-test:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -122,6 +277,9 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
       - name: Private test home isolation
         shell: pwsh
         run: |
@@ -157,12 +315,93 @@ jobs:
       # Setup, the mailbox commands and doctor compare two paths of one folder.
       - name: The same folder under two paths
         run: go test ./internal/route ./internal/cli -run '^(TestTreeRelationUsesPhysicalIdentity|TestSetupWithoutAnAmqrcUsesTheGitRepository|TestSetupWithoutProjectRootFlagResolvesParentWorktreeTop|TestPinnedSessionReadsItsMailInItsOwnProject|TestRootLocalAmqrcCanDeclareLegitimateCustomBase|TestSend_CrossSessionStampsReplyTo|TestDoctorAcceptsTheRootAsItsOwnBaseRoot)$' -count=1 -v
+      - name: Save Go build cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
-  # Darwin test leg. Linux + a windows claim job run elsewhere; this gates the
-  # defect class where a test passes on Linux but fails on macOS (e.g. macOS
-  # resolves /var -> /private/var). Live/PTY/cmux/ghostty paths are env-gated
-  # (AMQ_*_LIVE) and skip by default, so plain `go test ./...` is sufficient.
-  macos-test:
+  # Darwin uses a fixed package partition, never a diff-selected test set.
+  # Together the three workers run exactly the packages from the former single
+  # `go test ./...` step. The third worker was added only after macos_rest
+  # measured more than one minute slower than macos_cli in a full branch run.
+  macos_cli:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
+      - name: Install tmux for the isolated launch end-to-end test
+        run: command -v tmux >/dev/null || brew install tmux
+      - name: Test internal/cli
+        env:
+          RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
+          REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          if [ "$RUN_ALL_TESTS" = true ]; then
+            go test -count=1 ./internal/cli
+          else
+            go test ./internal/cli
+          fi
+          if [ "$REFRESH_PR_CACHE" = true ]; then
+            go test ./internal/cli
+          fi
+      - name: Save Go build cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+
+  macos_board_launch:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
+      - name: Install tmux for the isolated launch end-to-end test
+        run: command -v tmux >/dev/null || brew install tmux
+      - name: Test cmd/amq-board and internal/launch
+        env:
+          RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
+          REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          if [ "$RUN_ALL_TESTS" = true ]; then
+            go test -v -count=1 ./cmd/amq-board ./internal/launch | tee test.log
+          else
+            go test -v ./cmd/amq-board ./internal/launch | tee test.log
+          fi
+          grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
+          if [ "$REFRESH_PR_CACHE" = true ]; then
+            go test -v ./cmd/amq-board ./internal/launch | tee cache-test.log
+          fi
+      - name: Save Go build cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+
+  macos_rest:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -175,6 +414,9 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
       # Capture load averages around the test step so a red macOS run
       # names its cause (cross-package contention vs. runner stall) without
       # guessing. Paired with the goroutine dumps on the remote tests'
@@ -183,13 +425,21 @@ jobs:
         run: uptime && sysctl -n hw.ncpu vm.loadavg
       - name: Install tmux for the isolated launch end-to-end test
         run: command -v tmux >/dev/null || brew install tmux
-      - name: Native team close/reopen proof
+      - name: Test remaining packages
+        env:
+          RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
+          REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
-          go test ./cmd/amq-board -run '^TestBoardCloseThenResumePreservesNativeConversationID$' -count=1 -v | tee native-proof.log && grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' native-proof.log
-      - name: Test
-        run: |
-          go test ./...
-          go -C cmd/amq-link test ./...
+          packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/(cmd/amq-board|internal/cli|internal/launch)$' | sort)"
+          if [ "$RUN_ALL_TESTS" = true ]; then
+            go test -v -count=1 $packages | tee test.log
+          else
+            go test -v $packages | tee test.log
+          fi
+          go -C cmd/amq-link test -count=1 ./...
+          if [ "$REFRESH_PR_CACHE" = true ]; then
+            go test -v $packages | tee cache-test.log
+          fi
       - name: Handoff-check fixture
         run: make check-handoff
       - name: Login item app packaging
@@ -206,3 +456,32 @@ jobs:
         run: |
           AMQ_HOOK_SCRIPT_TESTS=1 go test -p 1 -count=1 ./internal/keepalive/hookinstall/
           AMQ_WAKE_PROCESS_TESTS=1 go test -p 1 -count=1 -run '^(TestStartWakeWaitsForReadyFileAndPassesTarget|TestStartWakeDoesNotInheritCoopOwnerToken|TestStartWakeRefreshesOnlyConclusivelyDifferentLiveImages|TestStartWakeFailsWhenProcessExitsBeforeReady|TestStartWakePreservesAlreadyTextWithoutRelabelingFailure|TestStartWakeCancelAfterReadyDoesNotKillEstablishedWake|TestStartWakeTimesOutWhenReadyFileNeverAppears|TestStartWakeDrainSurvivesLauncherProcessExit|TestRetireWakeEmitsExactArgvAndParsesRetired)$' ./internal/keepalive/amq/
+      - name: Save Go build cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+      - name: Save shared OS Go module cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/amq-go-mod-cache
+          key: amq-go-mod-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+
+  # Preserve the second required check name with the same exact-success rule
+  # as build. A failed, cancelled, or skipped macOS worker cannot pass it.
+  macos-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    needs: [macos_cli, macos_board_launch, macos_rest]
+    if: always()
+    steps:
+      - name: Verify parallel jobs
+        env:
+          CLI: ${{ needs.macos_cli.result }}
+          BOARD_LAUNCH: ${{ needs.macos_board_launch.result }}
+          REST: ${{ needs.macos_rest.result }}
+        run: |
+          printf 'cli=%s board_launch=%s rest=%s\n' "$CLI" "$BOARD_LAUNCH" "$REST"
+          [ "$CLI" = success ] && [ "$BOARD_LAUNCH" = success ] && [ "$REST" = success ]

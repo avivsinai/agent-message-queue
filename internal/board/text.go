@@ -201,9 +201,18 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 				title = line + " · " + title
 			}
 			fmt.Fprintf(b, "  %s\n", title)
+			if it.teamRequest != nil && it.teamRequest.TeamRequest.TrustRequired {
+				fmt.Fprintf(b, "    %s\n", teamRequestTrustLine(*it.teamRequest.TeamRequest))
+			}
 			continue
 		}
 		fmt.Fprintf(b, "  %s\n", line)
+		if it.teamRequest != nil && it.teamRequest.TeamRequest.TrustRequired {
+			fmt.Fprintf(b, "    %s\n", teamRequestTrustLine(*it.teamRequest.TeamRequest))
+			for _, note := range teamRequestTrustNotes(*it.teamRequest.TeamRequest) {
+				fmt.Fprintf(b, "    %s\n", note.Command)
+			}
+		}
 		if it.LookFor != "" {
 			fmt.Fprintf(b, "    Look for: %s\n", clean(it.LookFor))
 		}

@@ -1,9 +1,9 @@
 package board
 
 import (
+	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -54,10 +54,12 @@ func sharedExecBinary(t *testing.T, name string) string {
 			sharedExecDir = dir
 		}
 		exe := filepath.Join(sharedExecDir, name)
-		build := exec.Command("go", "build", "-o", exe, "../../cmd/"+name)
-		build.Dir = boardTestPackageDir()
-		if out, err := build.CombinedOutput(); err != nil {
-			sharedExecErr = fmt.Errorf("build %s in %s: %w\n%s", name, build.Dir, err, out)
+		if err := testenv.BuildGoProgram(context.Background(), testenv.GoBuildOptions{
+			Dir:      boardTestPackageDir(),
+			Output:   exe,
+			Packages: []string{"../../cmd/" + name},
+		}); err != nil {
+			sharedExecErr = fmt.Errorf("build %s: %w", name, err)
 			return
 		}
 		sharedExecExe[name] = exe

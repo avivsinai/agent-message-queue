@@ -67,7 +67,9 @@ type ReconcileRequest struct {
 	Interactive bool
 	ITermTab    bool // the caller's explicit opt-in for FocusRequest.ITermTab
 	Root        *fsq.DeliveryRoot
-	Admission   *zapgate.Handle
+	// RootOverride preserves an explicit CLI --root for the owner-facing remedy.
+	RootOverride string
+	Admission    *zapgate.Handle
 	// AdmissionSource returns the replacement after a confirmation callback
 	// releases and reacquires admission while this request is held by value.
 	AdmissionSource              func() *zapgate.Handle
@@ -99,7 +101,8 @@ type ReconcileRequest struct {
 	// keep-conversation replacement's exact target-only resume plan.
 	RetainedConversationCarrier bool
 	AllowFreshFallback          bool
-	RebootGeneration            string // Revalidate this prior-boot layout under the session lease before creating.
+	RebootGeneration            string // Revalidate this absent layout under the session lease before creating.
+	AllowSameBootResume         bool   // Explicitly admit an open binding's absent current-boot layout.
 	// RecoveryGeneration limits reconciliation to the previous-boot Ghostty seats
 	// admitted by InspectReboot. It is revalidated under each seat lease.
 	RecoveryGeneration string
@@ -186,6 +189,56 @@ type AgentReconcileResult struct {
 
 const launchTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal"
 
+func namedSessionTrustRemedy(request ReconcileRequest, result ReconcileResult) string {
+	if request.Session == "" || !request.ResumeOnly {
+		return launchTrustRemedy
+	}
+	for _, agent := range result.Agents {
+		switch agent.Reason {
+		case "", "untrusted_config_digest", "trust_confirmation_unavailable", ReasonNoSavedConversation, ReasonStaleConversation:
+		default:
+			remedy := "seat " + agent.Handle + " has " + agent.Reason
+			if agent.Reason == "pi_approval_requires_operator" {
+				detail := strings.NewReplacer(";", ",", "\r", " ", "\n", " ").Replace(strings.TrimSpace(agent.DebugDetail))
+				if detail != "" {
+					remedy += ": " + detail
+				}
+			}
+			return remedy + ". Fix that seat before confirming a launch plan"
+		}
+	}
+	command := relaunchCommand(request.ProjectRoot, request.Session, "")
+	if request.RootOverride != "" {
+		command = "cd " + shellQuote(request.ProjectRoot) + " && amq launch --root " + shellQuote(request.RootOverride)
+	}
+	remedy := "from an owner terminal, run: " + command
+	if !slices.ContainsFunc(result.Agents, func(agent AgentReconcileResult) bool {
+		return agent.Reason == ReasonNoSavedConversation || agent.Reason == ReasonStaleConversation
+	}) {
+		remedy += " --resume-only"
+	}
+	if slices.ContainsFunc(result.Agents, func(agent AgentReconcileResult) bool {
+		return agent.Reason == ReasonStaleConversation
+	}) {
+		remedy += " --allow-fresh-fallback"
+	}
+	if request.ApprovePi {
+		remedy += " --approve-pi"
+	}
+	if request.Launcher != "" && request.Launcher != LauncherAuto {
+		remedy += " --launcher " + shellQuote(request.Launcher)
+	}
+	return remedy
+}
+
+func setResumeTrustDiagnostic(request ReconcileRequest, result *ReconcileResult) {
+	result.Remedy = namedSessionTrustRemedy(request, *result)
+	result.TrustAreas = changedDeclarationAreas(request)
+	if len(result.TrustAreas) != 0 {
+		result.Detail = "declaration differs from approved plan: " + strings.Join(result.TrustAreas, ", ")
+	}
+}
+
 const seatReplaceTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch seat replace from an owner terminal outside an agent session and confirm it"
 
 type ReconcileResult struct {
@@ -195,6 +248,7 @@ type ReconcileResult struct {
 	Outcome       Outcome  `json:"outcome"`
 	AggregateCode int      `json:"aggregate_code"`
 	Reason        string   `json:"reason"`
+	TrustAreas    []string `json:"trust_areas,omitempty"`
 	// Evidence is what the inspection of the bound layout observed on an
 	// action-required outcome, including refused launcher probes. Reason stays
 	// the stable machine code.
@@ -542,7 +596,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		markPlannedAgents(&result, planned, 6, reason)
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, err.Error()
 		if reason == "trust_confirmation_unavailable" {
-			result.Remedy = launchTrustRemedy
+			setResumeTrustDiagnostic(request, &result)
 		}
 		return result, nil
 	}
@@ -551,7 +605,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.AggregateCode = 6
 		result.Outcome = OutcomeActionRequired
 		result.Reason = "untrusted_config_digest"
-		result.Remedy = launchTrustRemedy
+		setResumeTrustDiagnostic(request, &result)
 		return result, nil
 	}
 
@@ -563,8 +617,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, nil
 	}
 	if preview {
-		state := InspectReboot(request.Root, request.HostIdentity, request.Backends)
-		if state.Status != "eligible" || state.Generation != request.RebootGeneration {
+		state := InspectRebootWithOptions(request.Root, request.HostIdentity, request.Backends, RebootInspectOptions{AllowSameBoot: request.AllowSameBootResume, PlannedHandles: plannedAgentHandles(planned)})
+		if state.Status != "eligible" {
+			result.AggregateCode, result.Outcome, result.Reason, result.Remedy = 6, OutcomeActionRequired, state.Reason, state.Remedy
+			return result, nil
+		}
+		if state.Generation != request.RebootGeneration {
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "binding_changed"
 			return result, nil
 		}
@@ -701,6 +759,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if pendingHandle, pendingErr := unresolvedFreshSeatReplace(request.Root, binding, ""); pendingErr != nil {
 			markPlannedAgents(&result, planned, 6, "ticket_unverified")
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, pendingErr.Error()
+			if request.RebootGeneration != "" {
+				result.Reason = "ticket_unverified"
+				result.Remedy = rebootInspectRemedy(request.Root)
+			}
 			return result, nil
 		} else if pendingHandle != "" {
 			markPlannedAgents(&result, planned, 6, "seat_replace_unresolved")
@@ -716,9 +778,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "binding_changed"
 			return result, nil
 		}
-		state := InspectReboot(request.Root, request.HostIdentity, request.Backends)
+		state := InspectRebootWithOptions(request.Root, request.HostIdentity, request.Backends, RebootInspectOptions{AllowSameBoot: request.AllowSameBootResume, PlannedHandles: plannedAgentHandles(planned)})
 		if state.Status != "eligible" || state.Generation != request.RebootGeneration {
-			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, state.Reason
+			result.AggregateCode, result.Outcome, result.Reason, result.Remedy = 6, OutcomeActionRequired, state.Reason, state.Remedy
 			return result, nil
 		}
 		// Use the bound backend and the ordinary session resume path.
@@ -2232,7 +2294,11 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool
 	if !confirmed {
 		return false, "", nil
 	}
-	return true, "trust_state_unreadable", request.TrustStore.Replace(TrustRecord{SemanticDigest: trust.current})
+	var facts *TrustFacts
+	if request.TrustDeclaration {
+		facts = declarationTrustFacts(request.Config)
+	}
+	return true, "trust_state_unreadable", request.TrustStore.ReplaceWithFacts(TrustRecord{SemanticDigest: trust.current}, facts)
 }
 
 func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, foreignJournal, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {

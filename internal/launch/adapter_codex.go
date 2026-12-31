@@ -392,11 +392,11 @@ func validateCodexConfigOverrides(args []string) error {
 			continue
 		}
 		if i+1 >= len(args) {
-			return fmt.Errorf("static argument %q requires a value", "-c")
+			return fmt.Errorf("%s requires a value", argumentLabel(i+1, args[i]))
 		}
 		key, _, ok := strings.Cut(args[i+1], "=")
 		if !ok || !validCodexConfigOverride(args[i+1]) {
-			return fmt.Errorf("codex configuration override %q is not allowed", args[i+1])
+			return fmt.Errorf("%s has a value that is not allowed", argumentLabel(i+1, args[i]))
 		}
 		if _, duplicate := seen[key]; duplicate {
 			return fmt.Errorf("codex configuration key %q is duplicated", key)

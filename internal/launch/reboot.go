@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -35,9 +37,23 @@ func SeatRecoveryUnavailableRemedy(session string) string {
 	return fmt.Sprintf("AMQ cannot bring back only the ended seat here; exit the other seats of the team and close their terminals, then from a terminal outside the team run amq launch close --session %s, then amq launch --session %s --resume-only to bring the whole team back", shellQuote(session), shellQuote(session))
 }
 
+// RebootInspectOptions controls explicit recovery after same-boot terminal loss.
+type RebootInspectOptions struct {
+	AllowSameBoot  bool
+	PlannedHandles []string
+}
+
 func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Backend) RebootState {
+	return InspectRebootWithOptions(root, host, backends, RebootInspectOptions{})
+}
+
+func rebootInspectRemedy(root *fsq.DeliveryRoot) string {
+	return "Inspect the session, then run amq launch --session " + filepath.Base(root.Base()) + " --resume-only from its project."
+}
+
+func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[string]Backend, options RebootInspectOptions) RebootState {
 	refuse := func(reason string) RebootState {
-		return RebootState{Status: "action_required", Reason: reason, Remedy: "Inspect the session, then run amq launch --session " + filepath.Base(root.Base()) + " --resume-only from its project."}
+		return RebootState{Status: "action_required", Reason: reason, Remedy: rebootInspectRemedy(root)}
 	}
 	if _, present, err := loadOptionalJournal(root); err != nil || present {
 		return refuse("launch_journal_unresolved")
@@ -81,7 +97,20 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	}
 	// A team recorded in another container is resumed under the same limits as
 	// one recorded before a reboot.
-	team := inspectTeamEnd(root, &b, false)
+	team := inspectTeamEnd(root, &b, false, options.PlannedHandles...)
+	sameBoot := !team.elsewhere
+	dir, dirErr := closeStateDir(root)
+	if dirErr != nil {
+		return refuse("close_record_unreadable")
+	}
+	closed, closeErr := readLastClose(dir)
+	_ = dir.Close()
+	if closeErr != nil && !errors.Is(closeErr, os.ErrNotExist) {
+		return refuse("close_record_unreadable")
+	}
+	if closeErr == nil && closed.Generation != "" && closed.Generation == b.EffectiveGeneration() {
+		return RebootState{Status: "skipped", Reason: "closed_generation", Generation: b.EffectiveGeneration()}
+	}
 	if team.elsewhere {
 		switch backend.(type) {
 		case *RexBackend:
@@ -99,7 +128,9 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 		ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 		defer cancel()
 		if _, err := ghostty.run(ctx, "app-generation"); err != nil {
-			return refuse("backend_unavailable")
+			state := refuse("backend_unavailable")
+			state.Remedy = "Open Ghostty, then run the same command again."
+			return state
 		}
 	}
 	inspected, err := backend.Inspect(InspectRequest{Root: root, Binding: b})
@@ -139,11 +170,53 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 		state.Remedy = err.Error() + ". " + state.Remedy
 		return state
 	}
-	if !team.elsewhere {
-		return refuse("layout_absent_same_boot")
+	if sameBoot {
+		switch backend.(type) {
+		case *RexBackend:
+			return refuse("rex_restored_panes_require_inspection")
+		case *TmuxBackend:
+			if _, _, err := parseTmuxSessionResource(b); err != nil {
+				return refuse("tmux_parent_placement_requires_operator")
+			}
+		}
+	}
+	handles := map[string]bool{}
+	boundHandles := map[string]bool{}
+	seatHandles := bindingAgentHandles(b)
+	for _, handle := range seatHandles {
+		handles[handle] = true
+		boundHandles[handle] = true
+	}
+	for _, handle := range options.PlannedHandles {
+		if !handles[handle] {
+			handles[handle] = true
+			seatHandles = append(seatHandles, handle)
+		}
+	}
+	if sameBoot {
+		for _, handle := range seatHandles {
+			ticket, ticketErr := LoadExecutionTicket(root, handle)
+			if ticketErr != nil {
+				continue
+			}
+			wrapper := ""
+			if ticket.Wrapper != nil {
+				wrapper = " behind a wrapper"
+			}
+			if !ExecRegistryCoversProvider(ticket.Provider) || wrapper != "" {
+				state := refuse("seat_live_or_unverified")
+				state.Remedy = "AMQ cannot see whether seat " + handle + " (" + ticket.Provider + ")" + wrapper + " was restarted by hand through amq coop exec, so it does not restore team " + filepath.Base(root.Base()) + ". Exit every seat of this team, then run: amq launch --session " + shellQuote(filepath.Base(root.Base())) + " --launcher " + shellQuote(b.Backend) + " --resume-only from its project."
+				return state
+			}
+		}
+	}
+	if sameBoot && !options.AllowSameBoot {
+		state := refuse("layout_absent_same_boot")
+		state.Remedy = "Run amq launch resume --all --same-boot to restore crash or hand-closed terminals after proving every seat ended."
+		return state
 	}
 	if b.Backend == LauncherGhostty {
-		if handle, reason := ghosttyAbsentLayoutRefusal(root, b, holder.BootID); reason != "" {
+		if handle, reason := ghosttyAbsentLayoutRefusal(root, b, holder.BootID, options.AllowSameBoot); reason != "" {
 			state := refuse(reason)
 			switch reason {
 			case "current_boot_seat_closed":
@@ -157,18 +230,99 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 		}
 	}
 	refused := team.live
+	if refused == nil && sameBoot {
+		refused = team.local
+		for _, handle := range seatHandles {
+			if refused != nil {
+				break
+			}
+			seat := inspectSeatEnd(root, handle)
+			if seat.state == LeaseMissing && !boundHandles[handle] {
+				continue
+			}
+			if seat.state != LeaseStale {
+				refused = &seat
+			}
+		}
+	}
 	if refused == nil {
 		refused = team.unproven
 	}
 	if refused != nil {
 		state := refuse("seat_live_or_unverified")
 		state.Remedy = refused.refusal()
+		if sameBoot && refused.state == LeaseMissing {
+			state.Remedy = "Seat " + refused.handle + " has no execution ticket. Exit every seat of this team first, then run amq launch --session " + shellQuote(filepath.Base(root.Base())) + " --launcher " + shellQuote(b.Backend) + " --resume-only from its project."
+		} else if sameBoot && refused.state != LeaseValid {
+			state.Remedy = refused.sameBootRefusal()
+		}
 		return state
 	}
-	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration(), Remedy: rebootResumeRemedy}
+	record, observation, listErr := InspectRegisteredExecsForReboot(root, handles, sameBoot)
+	if listErr != nil {
+		state := refuse("runtime_unverified")
+		state.Remedy = listErr.Error()
+		return state
+	}
+	if observation.State != ManagedExecNotRunning {
+		state := refuse("seat_live_or_unverified")
+		_, why := InspectHolder(record.Holder)
+		state.Remedy = SeatExitRefusal(record.Me, record.Holder, why).Error()
+		return state
+	}
+	if boot == BootIDMismatch || sameBoot && options.AllowSameBoot {
+		for _, handle := range seatHandles {
+			identity, identityErr := agentidentity.ReadPinned(root, handle)
+			if errors.Is(identityErr, os.ErrNotExist) {
+				continue
+			}
+			if identityErr != nil {
+				state := refuse("runtime_unverified")
+				state.Remedy = "AMQ cannot read the last coop exec identity for seat " + handle + ": " + identityErr.Error() + ". Exit every seat of this team, then run: amq launch --session " + shellQuote(filepath.Base(root.Base())) + " --launcher " + shellQuote(b.Backend) + " --resume-only from its project."
+				return state
+			}
+			if identity.Wrapper == "" && ExecRegistryCoversProvider(identity.Harness) {
+				continue
+			}
+			if boot == BootIDMismatch {
+				observed, observedErr := time.Parse(time.RFC3339Nano, identity.ObservedAt)
+				bootAt, bootErr := CurrentBootTime()
+				if observedErr != nil {
+					identityErr = observedErr
+				} else if bootErr != nil {
+					identityErr = bootErr
+				}
+				if identityErr != nil {
+					state := refuse("runtime_unverified")
+					state.Remedy = "AMQ cannot compare the last coop exec identity for seat " + handle + " with the boot time: " + identityErr.Error() + ". Exit every seat of this team, then run: amq launch --session " + shellQuote(filepath.Base(root.Base())) + " --launcher " + shellQuote(b.Backend) + " --resume-only from its project."
+					return state
+				}
+				if !observed.After(bootAt) {
+					continue
+				}
+			}
+			detail := identity.Harness
+			if detail == "other" && identity.Wrapper == "" {
+				detail = "an unknown program"
+			}
+			if identity.Wrapper != "" {
+				detail += " behind " + identity.Wrapper
+			}
+			state := refuse("seat_live_or_unverified")
+			state.Remedy = "AMQ cannot prove that seat " + handle + " ended after it was last started as " + detail + ". Exit every seat of this team, then run: amq launch --session " + shellQuote(filepath.Base(root.Base())) + " --launcher " + shellQuote(b.Backend) + " --resume-only from its project."
+			return state
+		}
+	}
+	reason := "previous_boot_layout_absent"
+	remedy := rebootResumeRemedy
+	if sameBoot {
+		reason = "same_boot_layout_absent"
+		remedy = "Run amq launch resume --all --same-boot to restore the eligible sessions."
+	}
+	return RebootState{Status: "eligible", Reason: reason, Generation: b.EffectiveGeneration(), Remedy: remedy}
 }
 
-func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, currentBoot string) (string, string) {
+func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, currentBoot string, allowClosed bool) (string, string) {
 	seen := map[string]bool{}
 	for _, resource := range binding.Resources.Resources {
 		handle := resource.Agent
@@ -191,13 +345,17 @@ func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, c
 				if ticket.State == ExecutionPending && ticket.GhosttySeat.Layout == binding.LaunchNonce && ticket.GhosttySeat.Terminal == "" {
 					return handle, "joined_seat_never_started"
 				}
-				return handle, "current_boot_seat_closed"
+				if !allowClosed {
+					return handle, "current_boot_seat_closed"
+				}
 			}
 			continue
 		}
 		switch CompareBootID(ticket.GhosttySeat.Holder.BootID, currentBoot) {
 		case BootIDMatch:
-			return handle, "current_boot_seat_closed"
+			if !allowClosed {
+				return handle, "current_boot_seat_closed"
+			}
 		case BootIDUnknown:
 			return handle, "boot_identity_uncertain"
 		}
@@ -205,7 +363,7 @@ func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, c
 	return "", ""
 }
 
-func ghosttyBindingHandles(binding BindingRecord) []string {
+func bindingAgentHandles(binding BindingRecord) []string {
 	handles := make([]string, 0, len(binding.Resources.Resources))
 	seen := map[string]bool{}
 	for _, resource := range binding.Resources.Resources {
@@ -251,7 +409,7 @@ func NeedsRecoveredBootHeal(root *fsq.DeliveryRoot, host string) bool {
 	if _, present, err := loadOptionalJournal(root); err != nil || present {
 		return false
 	}
-	return recoveredBootHolders(root, ghosttyBindingHandles(binding), current.BootID)
+	return recoveredBootHolders(root, bindingAgentHandles(binding), current.BootID)
 }
 
 // HealRecoveredBoot advances a recovered Ghostty binding after a crash or
@@ -280,7 +438,7 @@ func HealRecoveredBoot(root *fsq.DeliveryRoot, host, expectedGeneration string, 
 	if expectedGeneration != "" && binding.EffectiveGeneration() != expectedGeneration {
 		return false, ErrRecoveryBindingChanged
 	}
-	handles := ghosttyBindingHandles(binding)
+	handles := bindingAgentHandles(binding)
 	if len(handles) == 0 {
 		return false, nil
 	}

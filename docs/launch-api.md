@@ -1140,6 +1140,7 @@ and one explicit decision for each required action. It recomputes the subject
 under that schema and fails closed if state changed. A declared or invalid
 launch fact returns `action_required` with reason `launch_lease_unavailable`;
 the public result does not include the internal fact diagnostic or remedy.
+Direct `amq launch --json` includes optional `trust_areas` on `untrusted_config_digest`: `seats`, `harness`, `models`, or `flags`; it is omitted when linked facts show no differing area or no linked facts exist.
 When a closed declaration's child is absent, a durable base-root reservation
 returns `action_required` with reason `session_declared` before any replacement
 child is published. A reservation published after the early check and found

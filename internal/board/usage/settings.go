@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,8 +21,46 @@ import (
 type Settings struct {
 	Enabled bool
 	Config  Config
-	// Warnings name the refused price entries, which are ignored.
+	// Hosts are the owner's other computers, whose usage joins the totals.
+	// HostsRefused says that one or more entries are missing here because they
+	// are refused, so a missing host is not a removed one.
+	Hosts        []Host
+	HostsRefused bool
+	// Warnings name the refused price, account and host entries, which are
+	// ignored.
 	Warnings []string
+}
+
+// Host is another computer and the command that prints its usage snapshot.
+type Host struct {
+	Name    string   `json:"name"`
+	Command []string `json:"command"`
+}
+
+var hostName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+func (st *Settings) addHosts(path string, raw json.RawMessage) {
+	refuse := func(entry, why string) {
+		st.HostsRefused = true
+		st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.hosts%s: %s; ignored", path, entry, why))
+	}
+	var entries []json.RawMessage
+	if len(raw) > 0 && json.Unmarshal(raw, &entries) != nil {
+		refuse("", "not a list")
+	}
+	for i, entry := range entries {
+		var host Host
+		at := fmt.Sprintf("[%d]", i)
+		if json.Unmarshal(entry, &host) != nil || len(host.Command) == 0 || host.Command[0] == "" {
+			refuse(at, `want "name" and "command", a list of the program and its arguments`)
+		} else if !hostName.MatchString(host.Name) {
+			refuse(at, fmt.Sprintf("invalid name %q (want a-z, 0-9, '.', '_' and '-')", host.Name))
+		} else if slices.ContainsFunc(st.Hosts, func(h Host) bool { return h.Name == host.Name }) {
+			refuse(at, fmt.Sprintf("a second host %q", host.Name))
+		} else {
+			st.Hosts = append(st.Hosts, host)
+		}
+	}
 }
 
 // LoadSettings reads the "usage" key of the board configuration at path.
@@ -53,6 +92,7 @@ func LoadSettings(path, home string) (Settings, error) {
 			} `json:"budget"`
 			Prices   json.RawMessage            `json:"prices"`
 			Accounts map[string]json.RawMessage `json:"accounts"`
+			Hosts    json.RawMessage            `json:"hosts"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
@@ -62,13 +102,14 @@ func LoadSettings(path, home string) (Settings, error) {
 	if u == nil {
 		return st, nil
 	}
+	st.addHosts(path, u.Hosts)
 	st.Config.Accounts = make(map[string]AccountConfig, len(u.Accounts))
 	if u.Enabled != nil {
 		st.Enabled = *u.Enabled
 	}
 	if len(u.Prices) > 0 {
 		user, families, warnings := userPrices(path, u.Prices)
-		st.Warnings = warnings
+		st.Warnings = append(st.Warnings, warnings...)
 		st.Config.Prices = st.Config.Prices.with(user, families)
 	}
 	for _, key := range slices.Sorted(maps.Keys(u.Accounts)) {

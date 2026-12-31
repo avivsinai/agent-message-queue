@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 const (
@@ -277,9 +278,11 @@ printf 'started=%%s pid=%%s\n' "$_amq_gs_started" "$_amq_gs_pid" > %s/"$_amq_tty
 	// Build the real amq binary so execution tickets and holders run unmodified.
 	binDir := t.TempDir()
 	amqBin := filepath.Join(binDir, "amq")
-	buildCmd := exec.Command("go", "build", "-o", amqBin, "../../cmd/amq")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("build amq binary: %v: %s", err, out)
+	if err := testenv.BuildGoProgram(context.Background(), testenv.GoBuildOptions{
+		Output:   amqBin,
+		Packages: []string{"../../cmd/amq"},
+	}); err != nil {
+		t.Fatalf("build amq binary: %v", err)
 	}
 
 	projectDir, err := filepath.EvalSymlinks(t.TempDir())

@@ -9,6 +9,8 @@ import (
 	"runtime/debug"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func TestReadEmbeddedVersionFromReleaseBinary(t *testing.T) {
@@ -229,18 +231,19 @@ func main() { fmt.Print(version) }
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	args := []string{"build"}
+	var buildArgs []string
 	if ldflags != "" {
-		args = append(args, "-ldflags", ldflags)
+		buildArgs = append(buildArgs, "-ldflags", ldflags)
 	}
-	args = append(args, "-o", binary, source)
-	cmd := exec.CommandContext(ctx, "go", args...)
-	output, err := cmd.CombinedOutput()
-	if ctx.Err() != nil {
-		t.Fatalf("build version reader timed out: %v\n%s", ctx.Err(), output)
-	}
-	if err != nil {
-		t.Fatalf("build version reader: %v\n%s", err, output)
+	if err := testenv.BuildGoProgram(ctx, testenv.GoBuildOptions{
+		Output:    binary,
+		BuildArgs: buildArgs,
+		Packages:  []string{source},
+	}); err != nil {
+		if ctx.Err() != nil {
+			t.Fatalf("build version reader timed out: %v", ctx.Err())
+		}
+		t.Fatalf("build version reader: %v", err)
 	}
 	if _, err := os.Stat(binary); err != nil {
 		t.Fatal(err)
