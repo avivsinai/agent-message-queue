@@ -14,9 +14,9 @@ control of its own local queue.
 
 | Task | Program | Guide |
 | --- | --- | --- |
-| Exchange AMQ mail between paired hosts | `amq-bridge` + `amq-link` | `cmd/amq-bridge/README.md`, `cmd/amq-link/README.md` |
-| Move a project queue and Git worktrees to another host | `amq-zap` | `cmd/amq-zap/README.md` |
-| Give a hosted HTTPS/MCP agent a local AMQ mailbox | `amq-door` | `cmd/amq-door/README.md` |
+| Exchange AMQ mail between paired hosts | `amq-bridge` + `amq-link` | [amq-bridge](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-bridge/README.md), [amq-link](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-link/README.md) |
+| Move a project queue and Git worktrees to another host | `amq-zap` | [amq-zap](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-zap/README.md) |
+| Give a hosted HTTPS/MCP agent a local AMQ mailbox | `amq-door` | [amq-door](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-door/README.md) |
 
 ## 1. Exchange mail between hosts (`amq-bridge` and `amq-link`)
 
@@ -32,16 +32,16 @@ control of its own local queue.
    ```bash
    amq-bridge link setup
    # or relay pairing:
-   amq-bridge link invite
+   amq-bridge link invite --project <project> --allow <bot> --laptop <agent>
    amq-bridge link join
    ```
 3. Allow specific recipients and run continuous sync over the link companion:
    ```bash
-   amq-bridge link allow
+   amq-bridge link allow --root <root> --peer <host> <handle>
    amq-bridge up --link
    ```
-   Use `amq-bridge sync --link` for a one-shot pass and `amq-bridge status` to
-   inspect trust and delivery state.
+   Use `amq-bridge sync --link --all` (or `--peer <host>`) for a one-shot pass
+   and `amq-bridge status` to inspect trust and delivery state.
 
 ## 2. Move a project queue and worktrees (`amq-zap`)
 
