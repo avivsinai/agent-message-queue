@@ -1239,7 +1239,7 @@ func (c *coopExecRun) execAgent() error {
 		}
 		env = setEnvVar(env, envClaudeNativeLaunch, string(encoded))
 	}
-	recordExecIdentity(c.binaryPath, env)
+	_ = recordExecIdentity(c.invocation.Harness, env)
 	if c.managedLaunchNonce == "" {
 		env = codexDaemonSeatEnv(c.binaryPath, env, recorded)
 	}

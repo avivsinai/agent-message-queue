@@ -232,7 +232,13 @@ func TestExecIdentityPublishHelper(t *testing.T) {
 	if binary == "" {
 		binary = os.Getenv("AMQ_TEST_EXEC_HARNESS")
 	}
-	recordExecIdentity(binary, os.Environ())
+	resolved := os.Getenv("AMQ_TEST_EXEC_RESOLVED")
+	if resolved == "" {
+		resolved = binary
+	}
+	if err := recordExecIdentity(resolved, os.Environ()); err != nil {
+		t.Fatal(err)
+	}
 	if ready := os.Getenv("AMQ_TEST_EXEC_READY"); ready != "" {
 		if err := os.WriteFile(ready, []byte("ready"), 0o600); err != nil {
 			t.Fatal(err)
@@ -250,8 +256,12 @@ func publishExecIdentityChild(t *testing.T, harness string, identity harnessiden
 	if len(binary) > 0 {
 		executable = binary[0]
 	}
+	resolved := ""
+	if len(binary) > 1 {
+		resolved = binary[1]
+	}
 	command := exec.Command(os.Args[0], "-test.run=^TestExecIdentityPublishHelper$")
-	command.Env = append(os.Environ(), "AMQ_TEST_EXEC_PUBLISH=1", "AMQ_TEST_EXEC_HARNESS="+harness, "AMQ_TEST_EXEC_BINARY="+executable, "AMQ_TEST_EXEC_READY="+ready)
+	command.Env = append(os.Environ(), "AMQ_TEST_EXEC_PUBLISH=1", "AMQ_TEST_EXEC_HARNESS="+harness, "AMQ_TEST_EXEC_BINARY="+executable, "AMQ_TEST_EXEC_RESOLVED="+resolved, "AMQ_TEST_EXEC_READY="+ready)
 	if wait {
 		command.Env = append(command.Env, "AMQ_TEST_EXEC_WAIT=1")
 	}
@@ -1022,104 +1032,150 @@ func TestLaunchResumeAllSameBootGhosttyEndedSeat(t *testing.T) {
 	}
 }
 
-// Review finding: a wrapper executable writes no coop exec identity for the inner provider.
-func TestLaunchResumeSameBootWrappedSeatRefuses(t *testing.T) {
-	project, _ := launchCLIFixture(t, "crash")
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
-		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
-	}
-	backend := &rebootFixtureBackend{}
-	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
-	prepareRebootSession(t, project, "crash", "current")
-	endRebootSessionProcess(t, project, "crash")
-	rootPath := filepath.Join(project, defaultCoopRoot, "crash")
-	rootID, err := fsq.StableTreeIdentity(rootPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity := harnessidentity.Identity{Root: rootPath, BaseRoot: rootPath, Session: "crash", Me: "claude", RootID: rootID, BaseRootID: rootID}
-	publishExecIdentityChild(t, launch.ClaudeProvider, identity, true, "claude-wrapper")
-	entries, err := harnessidentity.ExecList()
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("wrapper publisher wrote %d records, %v", len(entries), err)
-	}
-	id, err := fsq.SnapshotDeliveryRoot(rootPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := fsq.OpenDeliveryRoot(rootPath, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = root.Close() }()
-	ticket, err := launch.LoadExecutionTicket(root, "claude")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ticket.Wrapper = &launch.Wrapper{Executable: "/usr/bin/env"}
-	ticket.WrapperExecutableIdentity = "test-wrapper"
-	ticket.TargetArgv = append([]string{"/usr/bin/env"}, ticket.TargetArgv...)
-	for i := range ticket.DynamicArgv {
-		ticket.DynamicArgv[i].Index++
-	}
-	lease, err := launch.AcquireLease(root, ticket.LaunchNonce)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.LockHandles("claude"); err != nil {
-		t.Fatal(err)
-	}
-	if err := launch.WriteExecutionTicket(root, lease, ticket); err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Release(); err != nil {
-		t.Fatal(err)
-	}
-	cfg, _, err := loadProjectLaunchConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	req, err := sessionLaunchRequest(project, "crash", root, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	binding, err := launch.LoadBinding(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.ResumeOnly = true
-	req.AllowSameBootResume = true
-	req.Launcher = launch.LauncherAuto
-	req.RebootGeneration = binding.EffectiveGeneration()
-	created := backend.created
-	admission, err := admitZapGate(root.Base())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer admission.Release()
-	req.Admission = admission
-	for _, preview := range []bool{true, false} {
-		name := "apply"
-		if preview {
-			name = "preview"
-		}
-		t.Run(name, func(t *testing.T) {
-			var result launch.ReconcileResult
-			if preview {
-				result, err = launch.PreviewReboot(req)
-			} else {
-				result, err = launch.Reconcile(req)
+// Review finding: wrappers hide the provider, while resolved aliases must retain it.
+func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantRemedy string
+		wrapped, alias   bool
+		wantRecords      int
+	}{
+		{name: "wrapper", wrapped: true, wantRecords: 0, wantRemedy: "behind a wrapper"},
+		{name: "alias", alias: true, wantRecords: 1, wantRemedy: "exit the harness for claude"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, _ := launchCLIFixture(t, "crash")
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
 			}
-			if err != nil || result.Reason != "seat_live_or_unverified" || !strings.Contains(result.Remedy, "behind a wrapper") {
-				t.Fatalf("wrapped %s = %+v, %v", name, result, err)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+				return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
 			}
-			if backend.created != created {
-				t.Fatalf("wrapped %s created %d layouts", name, backend.created-created)
+			backend := &rebootFixtureBackend{}
+			launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+			prepareRebootSession(t, project, "crash", "current")
+			endRebootSessionProcess(t, project, "crash")
+			rootPath := filepath.Join(project, defaultCoopRoot, "crash")
+			rootID, err := fsq.StableTreeIdentity(rootPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			identity := harnessidentity.Identity{Root: rootPath, BaseRoot: rootPath, Session: "crash", Me: "claude", RootID: rootID, BaseRootID: rootID}
+			binary, resolved := "claude-wrapper", ""
+			if tc.alias {
+				if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".amq"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".amq", "harnesses.json"), []byte(`{"aliases":{"claude-work":"claude","pi-work":"pi"}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				binary = filepath.Join(bin, "claude-work")
+				if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				run := coopExecRun{binaryPath: binary}
+				if err := run.classifyHarness(); err != nil {
+					t.Fatal(err)
+				}
+				resolved = run.invocation.Harness
+				if resolved != launch.ClaudeProvider {
+					t.Fatalf("alias resolved to %q", resolved)
+				}
+			}
+			publishExecIdentityChild(t, launch.ClaudeProvider, identity, true, binary, resolved)
+			entries, err := harnessidentity.ExecList()
+			if err != nil || len(entries) != tc.wantRecords {
+				t.Fatalf("%s publisher wrote %d records, %v", tc.name, len(entries), err)
+			}
+			if tc.alias {
+				piBinary := filepath.Join(bin, "pi-work")
+				piRun := coopExecRun{binaryPath: piBinary}
+				if err := piRun.classifyHarness(); err != nil {
+					t.Fatal(err)
+				}
+				publishExecIdentityChild(t, "pi", identity, true, piBinary, piRun.invocation.Harness)
+				entries, err = harnessidentity.ExecList()
+				if err != nil || len(entries) != tc.wantRecords {
+					t.Fatalf("Pi alias changed record count to %d, %v", len(entries), err)
+				}
+			}
+			id, err := fsq.SnapshotDeliveryRoot(rootPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := fsq.OpenDeliveryRoot(rootPath, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			if tc.wrapped {
+				ticket, err := launch.LoadExecutionTicket(root, "claude")
+				if err != nil {
+					t.Fatal(err)
+				}
+				ticket.Wrapper = &launch.Wrapper{Executable: "/usr/bin/env"}
+				ticket.WrapperExecutableIdentity = "test-wrapper"
+				ticket.TargetArgv = append([]string{"/usr/bin/env"}, ticket.TargetArgv...)
+				for i := range ticket.DynamicArgv {
+					ticket.DynamicArgv[i].Index++
+				}
+				lease, err := launch.AcquireLease(root, ticket.LaunchNonce)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := lease.LockHandles("claude"); err != nil {
+					t.Fatal(err)
+				}
+				if err := launch.WriteExecutionTicket(root, lease, ticket); err != nil {
+					t.Fatal(err)
+				}
+				if err := lease.Release(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, _, err := loadProjectLaunchConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := sessionLaunchRequest(project, "crash", root, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding, err := launch.LoadBinding(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.ResumeOnly = true
+			req.AllowSameBootResume = true
+			req.Launcher = launch.LauncherAuto
+			req.RebootGeneration = binding.EffectiveGeneration()
+			created := backend.created
+			admission, err := admitZapGate(root.Base())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer admission.Release()
+			req.Admission = admission
+			for _, preview := range []bool{true, false} {
+				name := "apply"
+				if preview {
+					name = "preview"
+				}
+				t.Run(name, func(t *testing.T) {
+					var result launch.ReconcileResult
+					if preview {
+						result, err = launch.PreviewReboot(req)
+					} else {
+						result, err = launch.Reconcile(req)
+					}
+					if err != nil || result.Reason != "seat_live_or_unverified" || !strings.Contains(result.Remedy, tc.wantRemedy) {
+						t.Fatalf("%s %s = %+v, %v", tc.name, name, result, err)
+					}
+					if backend.created != created {
+						t.Fatalf("%s %s created %d layouts", tc.name, name, backend.created-created)
+					}
+				})
 			}
 		})
 	}
