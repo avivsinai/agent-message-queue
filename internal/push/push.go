@@ -112,41 +112,24 @@ func (s *Store) Test(ctx context.Context) error {
 	if len(subs) == 0 {
 		return errors.New("no subscribed browsers")
 	}
-	return s.notify(ctx, pushClient(), subs, func(_ string, gone bool, err error) error {
-		if gone {
-			return errors.New("subscription expired")
-		}
-		return err
-	})
-}
-
-// deliver sends the signals that are due and saves each result.
-func (s *Store) deliver(ctx context.Context, client *http.Client) error {
-	due, err := s.claim(time.Now())
-	if err != nil {
-		return err
-	}
-	return s.notify(ctx, client, due, func(endpoint string, gone bool, err error) error {
-		if gone {
-			return s.subscribe(endpoint, false)
-		}
-		return s.settle(endpoint, err)
-	})
-}
-
-// notify sends to all endpoints at the same time and passes each result to
-// done. Its error names a browser only by push service and ID.
-func (s *Store) notify(ctx context.Context, client *http.Client, endpoints []string, done func(endpoint string, gone bool, err error) error) error {
+	client := pushClient()
 	var wg sync.WaitGroup
-	failures := make([]error, len(endpoints))
-	for i, endpoint := range endpoints {
+	failures := make([]error, len(subs))
+	for i, endpoint := range subs {
 		wg.Go(func() {
 			gone, err := s.send(ctx, client, endpoint)
-			if err := done(endpoint, gone, err); err != nil {
-				failures[i] = fmt.Errorf("browser %s at %s: %w", browserID(endpoint), pushService(endpoint), err)
+			if gone {
+				err = errors.New("subscription expired")
+			}
+			if err != nil {
+				failures[i] = browserError(endpoint, err)
 			}
 		})
 	}
 	wg.Wait()
 	return errors.Join(failures...)
+}
+
+func browserError(endpoint string, err error) error {
+	return fmt.Errorf("browser %s at %s: %w", browserID(endpoint), pushService(endpoint), err)
 }
