@@ -317,12 +317,12 @@ a release asset for `linux` and `darwin` on `amd64` and `arm64`.
 | `amq-push` | Offers optional browser notifications for owner requests. See [the private HTTPS setup](cmd/amq-push/README.md). |
 | `amq-chatwatch` | Watches conversations through an operator-configured, read-only reader and sends bounded matching replies to AMQ. It never starts a browser or owns provider credentials. See [the chat watch guide](cmd/amq-chatwatch/README.md). |
 | `amq-zap` | Moves a project queue and its Git worktrees between hosts. See [amq-zap](cmd/amq-zap/README.md). |
-| `amq-owner-sign` | The owner's signer for a strict relay share or the machine agent's grant; the owner key stays in its process. See [the strict share](cmd/amq-remote/README.md#strict-share-in-one-owner-step). |
+| `amq-owner-sign` | The owner's signer for a strict relay share or the machine agent's grant; the owner key stays in its process. See [the strict share](docs/remote/relay.md#strict-share-in-one-owner-step). |
 
 One machine agent per machine runs inside `amq-remote serve`; set it up
 once with a grant the owner signs in their own terminal. The owner reads
 and writes in Buzz (see the [README remote-control section](README.md#remote-control)). See
-[the machine agent setup](cmd/amq-remote/README.md#machine-agent).
+[the machine agent setup](docs/remote/machine-agent.md).
 
 To install a companion from its release asset, verify its entry in
 `checksums.txt` before you extract it. Asset names follow

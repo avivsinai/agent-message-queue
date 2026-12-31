@@ -77,9 +77,10 @@ Install AMQ skills so your coding agents know the commands and role rules:
 ## Reach agents from outside
 
 - [Remote companion](../cmd/amq-remote/README.md) — attach to a running
-  harness session from Buzz, a linked server, or another client, including
-  [relay connection rules](../cmd/amq-remote/README.md#relay-connection-rules)
-  and [approvals from Buzz](../cmd/amq-remote/README.md#approvals-from-buzz).
+  harness session from Buzz, a linked server, or another client. Start with
+  [installation and state](remote/start.md), then choose
+  [relay connection rules](remote/relay.md#relay-connection-rules) or
+  [approvals from Buzz](remote/approvals.md).
 - [ACP companion](../cmd/amq-acp/README.md) — drive an AMQ handle or remote
   session from an ACP client, or run an ACP agent as an AMQ participant.
 - [pi extension](../integrations/pi/README.md) — reach a live pi session from
