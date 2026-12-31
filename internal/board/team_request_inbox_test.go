@@ -3,6 +3,7 @@ package board
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,7 @@ func TestTeamRequestTrustNotesPreserveArgumentBoundaries(t *testing.T) {
 	}
 }
 
+// Regression: the exact-head review found Check again mislabeled as Decline team.
 func TestTeamRequestInboxShowsRecoveryWithCheckAgain(t *testing.T) {
 	store, _ := acquisitionTestStore(t)
 	now := time.Now().UTC()
@@ -141,6 +143,11 @@ func TestTeamRequestInboxShowsRecoveryWithCheckAgain(t *testing.T) {
 	if strings.Contains(html.String(), "data-own-words autocomplete") {
 		t.Fatal("team request recovery exposes a second free-text answer path")
 	}
+	runServedPage(t, html.String(), answerCardJS+`
+  const row = card(`+strconv.Quote(id)+`), send = row.querySelector("[data-answer]");
+  choose(pick(row, "Check again"));
+  assert.strictEqual(send.textContent, "Check team start");
+`)
 }
 
 func TestTeamRequestInboxUnreadableJournalIsVisible(t *testing.T) {
