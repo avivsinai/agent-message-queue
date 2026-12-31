@@ -134,6 +134,7 @@ jobs:
         env:
           RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
           REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          GODEBUG: gocachetest=1
         run: |
           if [ "$RUN_ALL_TESTS" = true ]; then
             go test -count=1 ./internal/cli
@@ -143,6 +144,17 @@ jobs:
           if [ "$REFRESH_PR_CACHE" = true ]; then
             go test ./internal/cli
           fi
+      - name: Expose CLI test-cache inputs
+        if: always()
+        shell: bash
+        run: |
+          find "$GOCACHE" -type f -name '*-a' -print0 |
+            while IFS= read -r -d '' f; do
+              if head -n 1 "$f" | grep -q '^# test log'; then
+                echo "=== $f ==="
+                cat "$f"
+              fi
+            done
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

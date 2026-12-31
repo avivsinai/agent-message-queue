@@ -17,6 +17,7 @@ runs:
         path: ${{ runner.temp }}/amq-go-build-cache
         key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
         restore-keys: |
+          amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-9e524d60369dded6494d54fadcca3a089b1bbb12
           amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
     - name: Restore shared OS Go module cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -24,4 +25,5 @@ runs:
         path: ${{ runner.temp }}/amq-go-mod-cache
         key: amq-go-mod-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: |
+          amq-go-mod-${{ runner.os }}-${{ runner.arch }}-9e524d60369dded6494d54fadcca3a089b1bbb12
           amq-go-mod-${{ runner.os }}-${{ runner.arch }}-
