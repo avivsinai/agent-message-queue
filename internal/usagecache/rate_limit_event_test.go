@@ -6,10 +6,12 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/usage"
 )
 
-// A stream event feeds the same per-home quota facts as a status line. The
-// newest source wins, while a partial report preserves the other known window.
+// A stream event feeds the same per-home quota facts as a status line. Each
+// window keeps its newest observation when a partial report omits the other.
 func TestClaudeRateLimitEventFactsAndNewestSource(t *testing.T) {
 	root := filepath.Join(t.TempDir(), ".amq")
 	home := filepath.Join(t.TempDir(), "claude")
@@ -63,18 +65,71 @@ func TestClaudeRateLimitEventFactsAndNewestSource(t *testing.T) {
 		t.Fatalf("windows = %+v; want both known windows", got.Windows)
 	}
 	for _, f := range got.Windows {
-		if f.Evidence.Source != claudeStreamSource || f.Evidence.Contract != claudeStreamContract || !f.Evidence.ObservedAt.Equal(observed.Add(3*time.Minute)) {
-			t.Fatalf("evidence = %+v; want newest stream observation", f.Evidence)
+		if f.Evidence.Source != claudeStreamSource || f.Evidence.Contract != claudeStreamContract {
+			t.Fatalf("evidence = %+v; want stream source", f.Evidence)
 		}
 		switch f.Value.Kind {
 		case "five_hour":
-			if f.Value.UsedPercent.Value != 70 {
-				t.Fatalf("five-hour percent = %v; want 70", f.Value.UsedPercent.Value)
+			if f.Value.UsedPercent.Value != 70 || !f.Evidence.ObservedAt.Equal(observed.Add(2*time.Minute)) {
+				t.Fatalf("five-hour window = %+v, evidence = %+v; want 70 at the fallback observation", f.Value, f.Evidence)
 			}
 		case "seven_day":
-			if f.Value.UsedPercent.Value != 60 {
-				t.Fatalf("seven-day percent = %v; want 60", f.Value.UsedPercent.Value)
+			if f.Value.UsedPercent.Value != 60 || !f.Evidence.ObservedAt.Equal(observed.Add(3*time.Minute)) {
+				t.Fatalf("seven-day window = %+v, evidence = %+v; want 60 at the partial observation", f.Value, f.Evidence)
 			}
 		}
+	}
+}
+
+// A partial stream event must not refresh or relabel an omitted window.
+func TestClaudeRateLimitEventPreservesOmittedWindowObservation(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".amq")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	canonicalHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(home, "projects", "work", "one.jsonl")
+	observed := time.Date(2033, time.January, 1, 12, 0, 0, 0, time.UTC)
+	statusline := []byte(fmt.Sprintf(`{"transcript_path":%q,"rate_limits":{"five_hour":{"used_percentage":10},"seven_day":{"used_percentage":20}}}`, transcript))
+	if err := recordClaudeStatuslineAt(statusline, observed, root); err != nil {
+		t.Fatal(err)
+	}
+	fiveHourOnly := []byte(`{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":0.7}}`)
+	store, err := New(filepath.Join(root, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := recordClaudeRateLimitEventAt(home, fiveHourOnly, observed.Add(10*time.Minute), root); err != nil {
+		t.Fatal(err)
+	}
+	mixed := statuslineFactsAt(store, observed.Add(11*time.Minute)).ForHome(claudeProvider, canonicalHome)
+	if len(mixed.Windows) != 2 {
+		t.Fatalf("windows at 12:11 = %+v; want both", mixed.Windows)
+	}
+	for _, fact := range mixed.Windows {
+		switch fact.Value.Kind {
+		case usage.Window5h:
+			if fact.Evidence.Source != claudeStreamSource || !fact.Evidence.ObservedAt.Equal(observed.Add(10*time.Minute)) {
+				t.Fatalf("five-hour evidence = %+v; want fresh stream observation", fact.Evidence)
+			}
+		case usage.WindowWeekly:
+			if fact.Evidence.Source != statuslineSource || !fact.Evidence.ObservedAt.Equal(observed) {
+				t.Fatalf("carried weekly evidence = %+v; want original status-line observation", fact.Evidence)
+			}
+		}
+	}
+
+	if err := recordClaudeRateLimitEventAt(home, fiveHourOnly, observed.Add(20*time.Minute), root); err != nil {
+		t.Fatal(err)
+	}
+	fresh := statuslineFactsAt(store, observed.Add(21*time.Minute)).ForHome(claudeProvider, canonicalHome)
+	if len(fresh.Windows) != 1 || fresh.Windows[0].Value.Kind != usage.Window5h ||
+		fresh.Windows[0].Evidence.Source != claudeStreamSource || !fresh.Windows[0].Evidence.ObservedAt.Equal(observed.Add(20*time.Minute)) {
+		t.Fatalf("windows at 12:21 = %+v; want only the fresh five-hour stream window", fresh.Windows)
 	}
 }
