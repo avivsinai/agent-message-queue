@@ -227,6 +227,29 @@ func needLookWords(n int) string {
 	return strconv.Itoa(n) + " need a look"
 }
 
+// inboxNowLine is the now-line of the Inbox: what needs a look in Health and
+// what is left in the first plan of Usage. Each figure is read from the page
+// it links to, as this render built it, so the two can never disagree: the
+// Health figure is the note of the menu, and the Usage figure is the first
+// reading of that page. A page that this render does not hold, or a figure
+// that is not known, has no link.
+func inboxNowLine(nav []viewLink, sections []viewSection) []pageNowLink {
+	var now []pageNowLink
+	for _, link := range nav {
+		if link.ID == "health" && link.Note != "" {
+			now = append(now, pageNowLink{Route: link.ID, Text: link.Note})
+		}
+	}
+	for _, section := range sections {
+		if cost, ok := section.Data.(pageCost); ok {
+			if left := cost.planLeft(); left != "" {
+				now = append(now, pageNowLink{Route: section.Route, Text: left})
+			}
+		}
+	}
+	return now
+}
+
 func (v ViewSpec) routeID() string {
 	if v.route != "" {
 		return v.route
@@ -461,6 +484,12 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		}
 		section := viewSection{pageData: &p, ID: v.ID, Route: v.routeID(), Title: v.Title, Data: v.page(&p, m)}
 		sections = append(sections, section)
+	}
+	for i := range sections {
+		if inbox, ok := sections[i].Data.(pageInbox); ok {
+			inbox.Now = inboxNowLine(p.PrimaryNav, sections)
+			sections[i].Data = inbox
+		}
 	}
 	// Templates emit many small fragments per card. Buffer them once so a
 	// large page does not turn every fragment into a separate file write.

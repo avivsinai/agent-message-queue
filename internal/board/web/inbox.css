@@ -1,12 +1,35 @@
-/* Inbox: title, one line, the search box, one chip row, then the two lists
-   of Waiting with one item open. The page column, chips, search box, buttons and textarea come from
+/* Inbox: the title, the lead fact with the now-line, the tabs with the
+   search box, then the part the tab names. Waiting is two lists with one
+   item open. The page column, tabs, chips, buttons and textarea come from
    the shared stylesheet; this file holds only what the Inbox adds. */
+
+/* The lead fact, and the now-line at its right. A narrow page puts the
+   now-line under the lead fact. */
+.inbox-lead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 24px; margin-top: 8px; }
+.inbox-lead > .lead { margin: 0; }
+.now-line { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0; font-size: 13px; }
+.inbox-read-only { margin: 8px 0 0; }
+
+/* The tabs and the search box stand on one row over one rule, the search
+   box at the right. A phone has no room for it: the tabs fill the row there. */
+.inbox-tabs { display: flex; align-items: flex-end; gap: 24px; margin-top: 16px; border-bottom: 1px solid var(--line); }
+.inbox-tabs > .tabs { flex: 1 1 auto; min-width: 0; margin: 0; border-bottom: 0; }
+.inbox-tabs > .search { flex: 0 1 220px; width: 220px; min-height: 36px; margin-bottom: 6px; padding: 0 12px; border-radius: 10px; font-size: 14px; }
+@media (max-width: 600px) {
+  .inbox-tabs > .search { display: none; }
+}
+
+/* A long Waiting list has one row of kind chips, with the team select at
+   its right. */
+.inbox-filters { align-items: center; margin: 16px 0 0; }
+.team-select { min-height: 34px; margin-left: auto; padding: 4px 10px; border: 1px solid var(--field); border-radius: 10px; background: var(--card); color: var(--ink); font-size: 13px; }
+@media (max-width: 600px) {
+  .team-select { order: -1; min-height: 44px; margin-left: 0; }
+}
+.inbox-quiet-note { margin: 20px 0 0; }
 
 /* An option box fills its row. */
 .view-inbox .option { width: 100%; overflow-wrap: anywhere; }
-
-/* The team chips sit just under the kind and panel chips. */
-.chips.inbox-teams { margin-top: -12px; }
 
 /* Message text keeps its line breaks. */
 .view-inbox .question-text { white-space: pre-wrap; }
@@ -20,20 +43,19 @@
 .inbox-group:first-child > .inbox-group-head { margin-top: 20px; }
 .inbox-group-head.is-blocking { color: var(--wait-ink); }
 .inbox-group-head .mark-flag { align-self: center; margin-right: 0; color: var(--accent); }
-.inbox-group-count { color: var(--muted); font-size: 13px; font-weight: 400; }
+.inbox-group-count, .inbox-group-aside { color: var(--muted); font-size: 13px; font-weight: 400; }
 .inbox-list { border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: clip; }
-.inbox-list > .owner-item:not([hidden]) ~ .owner-item { border-top: 1px solid var(--row-line); }
-.inbox-group + .owner-message { margin-top: 24px; }
+.inbox-list > article:not([hidden]) ~ :is(article, details) { border-top: 1px solid var(--row-line); }
 
 /* An item is a row of 64 px that opens in place: a title, one line that says
    who asks, for how long and what the answer takes, a pill for a one-way
    door, and a chevron. Open, the same line is the title and the byline, and
    the text and the options follow with no motion. */
-.owner-item { --item-pad: 20px; }
+.inbox-list, .owner-item { --item-pad: 20px; }
 .item-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 12px; align-items: center; gap: 4px 14px; width: auto; min-height: 64px; padding: 11px var(--item-pad); font-size: 15px; transition: background-color 140ms ease; }
 .item-row:hover { text-decoration: none; }
-.item-open:not([open]) > .item-row:hover { background: var(--inbox-chosen); }
-.item-open > .item-row::before { display: none; }
+:is(.item-open, .row-open):not([open]) > .item-row:hover { background: var(--inbox-chosen); }
+:is(.item-open, .row-open) > .item-row::before { display: none; }
 .item-row:focus-visible { outline-offset: -3px; border-radius: 13px; }
 .item-row-text { display: block; min-width: 0; }
 .item-row .question-title { margin: 0; font: 600 15px/1.4 var(--font-ui); overflow-wrap: anywhere; }
@@ -51,6 +73,26 @@
 .item-open[open] > .item-row .item-from strong { color: var(--ink); font-weight: 600; }
 .item-open[open] > .item-row .item-door { margin-top: 4px; }
 .item-open[open] > .item-row .item-chevron { margin-top: 8px; transform: rotate(45deg); }
+
+/* An answered row and a message row open in place as an item does, and keep
+   the size of their title: they show a thread, not a question to answer. */
+.row-open[open] > .item-row .item-chevron { transform: rotate(45deg); }
+.row-open > .item-body { padding-top: 0; }
+.row-open .question-thread-content { margin: 0; }
+.row-open .question-thread-list { margin: 0; }
+.message-row .question-thread-list { padding-left: 0; list-style: none; }
+.answered-row .item-row { grid-template-columns: 18px minmax(0, 1fr) auto 12px; column-gap: 12px; }
+.answered-row .item-row > .answer-check { align-self: start; margin-top: 8px; }
+.answered-row .item-row > .item-chevron { grid-column: 4; }
+.answered-row .item-row > .btn { grid-column: 3 / -1; }
+.answered-row .question-title { color: var(--body); font-weight: 500; }
+.answered-row .item-body { padding-left: calc(var(--item-pad) + 30px); }
+.answered-words b { color: var(--ink); font-weight: 600; }
+.inbox-list[data-inbox-messages] { margin-top: 20px; }
+.row-links { margin: 12px 0 0; font-size: 13px; }
+.inbox-list > :is(.answered-more, .decided-more) > summary { padding-inline: var(--item-pad, 20px); }
+.inbox-list > .answered-more > .detail-content { padding: 0; border-radius: 0; background: none; }
+.inbox-list > .answered-more > .detail-content > article { margin: 0; border-top: 1px solid var(--row-line); }
 .item-body { padding: 12px var(--item-pad) var(--item-pad); }
 .item-body > .question-text { max-width: 66ch; margin: 0; }
 .item-body > .question-text + .question-text { margin-top: 12px; }
@@ -194,10 +236,14 @@ div.option > .option-why { display: block; }
 .answer-check { width: 12px; height: 7px; margin: 6px 0 0 2px; border-bottom: 2px solid var(--good); border-left: 2px solid var(--good); transform: rotate(-45deg); }
 
 @media (max-width: 600px) {
-  .owner-item { --item-pad: 16px; }
+  .inbox-list, .owner-item { --item-pad: 16px; }
   .item-row { grid-template-columns: minmax(0, 1fr) 12px; }
   .item-row > .item-chevron { grid-column: 2; grid-row: 1; }
   .item-row > .item-door { grid-column: 1; grid-row: 2; justify-self: start; margin-top: 4px; }
+  .answered-row .item-row { grid-template-columns: 18px minmax(0, 1fr) 12px; }
+  .answered-row .item-row > .item-chevron { grid-column: 3; }
+  .answered-row .item-row > .btn { grid-column: 2; justify-self: start; min-height: 44px; margin-top: 6px; }
+  .answered-row .item-body { padding-left: var(--item-pad); }
   .answer-bar .btn.primary { width: 100%; min-height: 48px; }
   .answer-bar > .btn:not(.primary) { width: 100%; min-height: 44px; }
   .answer-say { flex-basis: 100%; }
@@ -248,13 +294,23 @@ div.option > .option-why { display: block; }
 .away-fields { display: flex; flex-wrap: wrap; gap: 0 12px; }
 .away-fields .field { flex: 1 1 14rem; }
 
-/* Answered panel. */
-.inbox-decided { margin-top: 2rem; }
-.decided-line { margin: .25rem 0 0; }
+/* A decided row is one block: what was decided, who chose what, and until
+   when the owner can overrule. Its controls stay on one line below. */
+.view-inbox .decided-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; padding: 14px 20px 16px; }
+.decided-row > .item-main, .decided-row > .overrule-details[open], .decided-row > .answer-controls { flex: 1 1 100%; }
+.decided-row > :is(.overrule-details, .owner-actions, .actions) { margin-top: 10px; }
+.decided-row .title { font-weight: 600; line-height: 1.4; }
+.decided-row .owner-head > span { color: var(--muted); font-size: 13px; }
+.decided-row .item-main > p { margin: 2px 0 0; font-size: 14px; line-height: 1.5; }
+.decided-row .item-main > .note { font-size: 13px; }
+.decided-row > .actions { margin-left: auto; }
+.decided-row > .actions .btn { font-size: 13px; }
+@media (max-width: 600px) {
+  .view-inbox .decided-row { padding-inline: 16px; }
+  .decided-row > .actions { margin-left: 0; }
+}
+.work-list > .decided-more > summary { padding-inline: 20px; }
 
-/* Keyboard state uses text and the shared focus outline, never colour alone. */
-.owner-item kbd { padding: .125rem .375rem; border: 1px solid var(--line); border-radius: .375rem; background: var(--subtle); color: var(--ink); font: .75rem var(--font-code); }
-
-/* One read line under the plain message cards: the words, then the copy. */
-.owner-messages-read { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 0 12px; }
+/* One read line under the message rows: the words, then the copy. */
+.owner-messages-read { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 16px 0 12px; }
 .owner-messages-read .note { margin: 0; }

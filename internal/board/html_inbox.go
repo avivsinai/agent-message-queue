@@ -20,6 +20,11 @@ import (
 // items; every item stays in the document so a type filter can show all its
 // matches. More counts the rows hidden only from that default.
 type pageInbox struct {
+	// Lead is the lead fact of the page, and Rest the sentence after it.
+	Lead, Rest string
+	// Now is the now-line: one link for each other page of this render whose
+	// figure is known. writePage takes each figure from that page.
+	Now           []pageNowLink
 	More          string
 	MoreCount     int
 	GateWarning   string
@@ -27,7 +32,10 @@ type pageInbox struct {
 	Count         int
 	Items         []inboxTemplateItem
 	Older         *pageOlderObligations
+	// Answered are the newest answers, and AnsweredMore the rest of the
+	// window, which sit in one closed disclosure.
 	Answered      []pageAnswered
+	AnsweredMore  []pageAnswered
 	Decided       []pageDecided
 	DecidedWindow string
 	DecidedMore   []pageDecided
@@ -35,15 +43,19 @@ type pageInbox struct {
 	AwayID        string
 	AwayUntilAt   string
 	DecidedAway   []pageDecided
-	// Messages are the plain messages to the owner, read-only cards after
-	// the items. MessagesRead is the one command, copied and never shown,
-	// that reads them in a terminal.
-	Messages     []pageOwnerMessage
+	// Messages are the plain messages to the owner, on their own tab: one
+	// row for each subject of each agent. MessageCount is every unread
+	// message, the ones with no row too. MessagesRead is the one command,
+	// copied and never shown, that reads them in a terminal.
+	Messages     []pageMessageGroup
+	MessageCount int
 	MessagesRead string
 	// MessagesNote is the read line's sentence. It also counts the unread
-	// mail with no card (MailMore), so every unread message has a sign.
-	MessagesNote   string
-	MailMore       bool
+	// mail with no row, so every unread message has a sign.
+	MessagesNote string
+	// ShowFilters says that Waiting is long enough, or has teams enough, for
+	// the kind chips and the team select.
+	ShowFilters    bool
 	Filters        []pageInboxFilter
 	TeamFilters    []pageInboxTeamFilter
 	BetweenOpen    int
@@ -60,6 +72,12 @@ type pageInbox struct {
 type pageInboxFilter struct {
 	Kind, Label string
 	Count       int
+}
+
+// pageNowLink is one link of the now-line: a figure of another page, in the
+// words of that page, and the route that shows it.
+type pageNowLink struct {
+	Route, Text string
 }
 
 type pageInboxTeamFilter struct {
@@ -99,6 +117,12 @@ func (p pageInbox) Groups() []pageInboxGroup {
 	}
 	return slices.DeleteFunc(groups, func(g pageInboxGroup) bool { return g.Count == 0 })
 }
+
+// AnsweredCount is every answer of the window, the ones behind "Show more" too.
+func (p pageInbox) AnsweredCount() int { return len(p.Answered) + len(p.AnsweredMore) }
+
+// DecidedCount is every row of "Decided without you".
+func (p pageInbox) DecidedCount() int { return len(p.Decided) + len(p.DecidedMore) }
 
 type pageOlderObligations struct {
 	Window       string
@@ -145,7 +169,13 @@ type pageAnswered struct {
 	ReadAt, ReadAge         string
 	Read                    *Action
 	SettledInChat           bool
+	// Thread is the question's thread, which the row draws when it opens.
+	Thread      []pageOwnerThreadMessage
+	ThreadOlder int
 }
+
+// answeredViewLimit is how many answers the Answered list shows open.
+const answeredViewLimit = 5
 
 // pageDecided is one row of "Decided without you": what an agent chose, what
 // it did not, how to undo it, and one overrule command per option not taken.
@@ -157,20 +187,37 @@ type pageDecided struct {
 	Options                  []string
 	Replied, RepliedAge      string
 	NoOverrule               string
-	Buttons                  []pageButton
-	Commands                 []Action
-	CheckThread              string
+	// Until is when the overrule window of the row closes.
+	Until, UntilAt string
+	Buttons        []pageButton
+	Commands       []Action
+	CheckThread    string
 	// OverruleKey is the record key the live page posts. It carries no
 	// route: the served action resolves the record again.
 	OverruleKey string
 	WriteToken  string
 }
 
-// pageOwnerMessage is one plain message card. FilterTeam is the team chip
-// key; BeyondLimit hides it until a filter or search narrows the list.
+// pageOwnerMessage is one plain message.
 type pageOwnerMessage struct {
-	ID, Title, From, Body, Age, AgeAt, FilterTeam string
-	BodyCut, BeyondLimit                          bool
+	Body, Age, AgeAt string
+	BodyCut          bool
+}
+
+// pageMessageGroup is one row of the Messages tab: the messages with one
+// subject from one agent, newest first. ID and Age are those of the newest.
+type pageMessageGroup struct {
+	ID, Title, From string
+	Age, AgeAt      string
+	Messages        []pageOwnerMessage
+}
+
+// Count says how many messages the row holds, when it holds more than one.
+func (g pageMessageGroup) Count() string {
+	if len(g.Messages) < 2 {
+		return ""
+	}
+	return pluralize(len(g.Messages), "message")
 }
 
 type pageInboxItem struct {
@@ -393,6 +440,9 @@ func buildDecidedPage(rec DecidedRecord, now time.Time) pageDecided {
 	pd.NotChosen = strings.Join(notChosen, ", ")
 	if len(rec.Overrule) > 0 {
 		pd.OverruleKey = rec.ID
+		if !rec.overruleUntil.IsZero() {
+			pd.Until, pd.UntilAt = clockWords(rec.overruleUntil), rec.overruleUntil.Format(time.RFC3339)
+		}
 	}
 	for _, a := range rec.Overrule {
 		pd.Buttons = append(pd.Buttons, pageButton{Label: a.Label, Command: a.Command, ProjectFolder: a.ProjectHint() != ""})
@@ -437,6 +487,7 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 	inbox := m.Inbox
 	inbox.Items = pageOwnerItems(&m, bindDisplayedQuestionDigests(inbox.Items))
 	inbox.messages = pageOwnerMessages(&m, inbox.messages)
+	inbox.Answered = pageOwnerAnswered(&m, inbox.Answered)
 	if inbox.Older != nil {
 		older := *inbox.Older
 		older.Owner = pageOwnerItems(&m, bindDisplayedQuestionDigests(older.Owner))
@@ -445,8 +496,8 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 	p := buildInboxPage(inbox, now)
 	prepareInboxTemplateItems(&p, writeToken)
 	p.HasTeams = available["teams"]
-	// All counts every card it shows: the items and the plain messages.
-	p.Filters = append(p.Filters, pageInboxFilter{Kind: "all", Label: "All", Count: p.Count + len(p.Messages)})
+	// All counts the items. A plain message is on the Messages tab.
+	p.Filters = append(p.Filters, pageInboxFilter{Kind: "all", Label: "All", Count: p.Count})
 	for _, kind := range []struct{ id, label string }{{"decision", "Decisions"}, {"question", "Questions"}, {"approval", "Approvals"}, {"permission", "Permissions"}, {"review", "Reviews"}, {"task", "Tasks"}} {
 		filter := pageInboxFilter{Kind: kind.id, Label: kind.label}
 		for _, item := range m.Inbox.Items {
@@ -456,10 +507,9 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 		}
 		p.Filters = append(p.Filters, filter)
 	}
-	p.Filters = append(p.Filters, pageInboxFilter{Kind: "message", Label: "Messages", Count: len(p.Messages)})
-	// Every open team gets a chip, so a team link (?team=) finds one even
-	// with nothing waiting. Cards and chips share one key; the base root is
-	// not a team and gets none.
+	// Every open team is in the team select, so a team link (?team=) finds
+	// one even with nothing waiting. Items and the select share one key; the
+	// base root is not a team and gets none.
 	chips := map[string]int{}
 	chip := func(key, label string) int {
 		i, ok := chips[key]
@@ -484,11 +534,6 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 			p.TeamFilters[chip(key, ownerItemTeamLabel(item))].Count++
 		}
 	}
-	for _, message := range m.Inbox.messages {
-		if key := inboxTeamKey(message.teamSession); key != "" {
-			p.TeamFilters[chip(key, clean(sessionLabel(message.teamSession)))].Count++
-		}
-	}
 	// The sort comes last: it moves chips away from the indexes in chips.
 	// The team with the most waiting items comes first.
 	sort.Slice(p.TeamFilters, func(i, j int) bool {
@@ -500,6 +545,9 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 		}
 		return p.TeamFilters[i].Session < p.TeamFilters[j].Session
 	})
+	// The line of the items past the row limit names the filters, so they
+	// show with it.
+	p.ShowFilters = p.Count > inboxPlainLimit || len(p.TeamFilters) > 1 || p.More != ""
 	betweenRequests := make([]Request, 0, len(m.Requests.Recent)+len(m.Requests.Undated))
 	betweenRequests = append(betweenRequests, m.Requests.Recent...)
 	betweenRequests = append(betweenRequests, m.Requests.Undated...)
@@ -516,6 +564,56 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 	return p
 }
 
+// inboxPlainLimit is how many items Waiting shows with no filter above them.
+const inboxPlainLimit = 7
+
+// inboxLead is the lead fact of the Inbox, from the counts alone: how many
+// items wait, then how many of them block work and how many are one-way
+// doors. A part that is zero is left out. With nothing waiting, lastAnswer
+// is the age of the owner's newest answer, "" when the page holds none.
+func inboxLead(items, blocking, doors int, lastAnswer string) (lead, rest string) {
+	switch items {
+	case 0:
+		if lastAnswer != "" {
+			rest = "Your last answer was " + lastAnswer + " ago."
+		}
+		return "Nothing waits on you.", rest
+	case 1:
+		lead = "1 waits on you."
+		switch {
+		case blocking == 1 && doors == 1:
+			rest = "It blocks work, and it is a one-way door."
+		case blocking == 1:
+			rest = "It blocks work."
+		case doors == 1:
+			rest = "It is a one-way door."
+		}
+		return lead, rest
+	}
+	lead = strconv.Itoa(items) + " wait on you."
+	var parts []string
+	switch {
+	case blocking == 1:
+		parts = append(parts, "1 blocks work")
+	case blocking > 1:
+		parts = append(parts, strconv.Itoa(blocking)+" block work")
+	}
+	switch {
+	case doors == 1:
+		parts = append(parts, "1 is a one-way door")
+	case doors > 1:
+		parts = append(parts, strconv.Itoa(doors)+" are one-way doors")
+	}
+	if len(parts) > 0 {
+		rest = strings.ToUpper(parts[0][:1]) + parts[0][1:]
+		if len(parts) > 1 {
+			rest += ", and " + parts[1]
+		}
+		rest += "."
+	}
+	return lead, rest
+}
+
 func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	p := pageInbox{Count: len(inbox.Items)}
 	if inbox.ToolApprovalsUnavailable {
@@ -524,27 +622,47 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	if inbox.DialogsUnavailable {
 		p.DialogWarning = "Some agent dialogs could not be read. Healthy cards are shown; any missing prompt must be answered in its terminal."
 	}
+	blocking, doors := 0, 0
 	for i, it := range inbox.Items {
 		item := newInboxTemplateItem(it, now)
 		item.BeyondLimit = i >= viewLimit
 		item.Open = i == 0
 		p.Items = append(p.Items, item)
+		if item.Blocking {
+			blocking++
+		}
+		if item.Door != "" {
+			doors++
+		}
 	}
 	if n := max(0, len(inbox.Items)-viewLimit); n > 0 {
-		// The page names no command: a kind or team chip shows the rest.
+		// The page names no command: a kind chip or a team shows the rest.
 		p.MoreCount = n
-		p.More = pluralize(n, "more item") + " not shown here. Choose a kind or a team above to see them."
+		p.More = pluralize(n, "more item")
 	}
+	lastAnswer := ""
 	for _, it := range inbox.Answered {
-		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read, SettledInChat: it.settledInChat}
-		pa.ReadStatus = "delivered, not read yet"
+		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read, SettledInChat: it.settledInChat, Thread: pageThread(it.thread), ThreadOlder: it.threadOlder}
+		pa.ReadStatus = "Delivered, not read yet"
+		if pa.From != "" {
+			pa.ReadStatus = "Delivered to " + pa.From + ", not read yet"
+		}
 		if it.ReadBy != "" {
-			pa.ReadStatus = "read by " + clean(it.ReadBy)
+			pa.ReadStatus = "Read by " + clean(it.ReadBy)
 			pa.ReadAt = it.ReadAt.Format(time.RFC3339)
 			pa.ReadAge = age(now.Sub(it.ReadAt)) + " ago"
 		}
-		p.Answered = append(p.Answered, pa)
+		// The rows are newest first: the first answer of the owner is the last one.
+		if lastAnswer == "" && !it.settledInChat {
+			lastAnswer = age(now.Sub(it.AnsweredAt))
+		}
+		if len(p.Answered) < answeredViewLimit {
+			p.Answered = append(p.Answered, pa)
+		} else {
+			p.AnsweredMore = append(p.AnsweredMore, pa)
+		}
 	}
+	p.Lead, p.Rest = inboxLead(len(inbox.Items), blocking, doors, lastAnswer)
 	// The newest rows are open; the rest of the window sit in one closed
 	// disclosure, so the page holds every row of the window and stays short.
 	p.DecidedWindow = decidedWindowFor(inbox)
@@ -568,22 +686,34 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	for _, rec := range regularDecided[len(p.Decided):] {
 		p.DecidedMore = append(p.DecidedMore, buildDecidedPage(rec, now))
 	}
-	for i, message := range inbox.messages {
-		pm := pageOwnerMessage{ID: inboxAnchor("message/" + message.Key), Title: cleanTitle(message.Subject), From: clean(message.From), Body: message.Body, BodyCut: message.BodyCut, FilterTeam: inboxTeamKey(message.teamSession), BeyondLimit: i >= viewLimit}
-		if pm.Title == "" {
-			pm.Title = "Message from " + pm.From
-		}
+	// One row for each subject of each agent, in the order of its newest
+	// message; every message of the row can be read in it.
+	groups := map[[2]string]int{}
+	for _, message := range inbox.messages {
+		pm := pageOwnerMessage{Body: message.Body, BodyCut: message.BodyCut}
 		if !message.Since.IsZero() {
 			pm.Age, pm.AgeAt = age(now.Sub(message.Since))+" ago", message.Since.Format(time.RFC3339)
 		}
-		p.Messages = append(p.Messages, pm)
+		from := clean(message.From)
+		title := cleanTitle(message.Subject)
+		if title == "" {
+			title = "Message from " + from
+		}
+		i, ok := groups[[2]string{from, title}]
+		if !ok {
+			i = len(p.Messages)
+			groups[[2]string{from, title}] = i
+			p.Messages = append(p.Messages, pageMessageGroup{ID: inboxAnchor("message/" + message.Key), Title: title, From: from, Age: pm.Age, AgeAt: pm.AgeAt})
+		}
+		p.Messages[i].Messages = append(p.Messages[i].Messages, pm)
 	}
 	p.MessagesRead = ownerMessagesRead(inbox)
 	more := 0
 	for _, n := range inbox.mailMore {
 		more += n
 	}
-	p.MessagesNote, p.MailMore = ownerMessagesNote(len(p.Messages) > 0, more), more > 0
+	p.MessagesNote = ownerMessagesNote(len(p.Messages) > 0, more)
+	p.MessageCount = len(inbox.messages) + more
 	if inbox.Older != nil {
 		older := &pageOlderObligations{Window: formatConfiguredDuration(inbox.Older.Window), Total: inbox.Older.Total, Live: inbox.Older.Live, OffOrDormant: inbox.Older.OffOrDormant, Unknown: inbox.Older.Unknown, Agents: inbox.Older.Agents}
 		for _, it := range inbox.Older.Owner {
@@ -626,6 +756,15 @@ func inboxHTMLTarget(target string) string {
 	return target
 }
 
+// pageThread gives a thread the words the page draws it with.
+func pageThread(thread []OwnerThreadMessage) []pageOwnerThreadMessage {
+	var out []pageOwnerThreadMessage
+	for _, message := range thread {
+		out = append(out, pageOwnerThreadMessage{From: clean(message.From), Kind: kindWord(clean(message.Kind), false), Created: cmp.Or(clockText(message.Created), message.Created), CreatedAt: message.Created, Body: message.Body, BodyCut: message.BodyCut})
+	}
+	return out
+}
+
 func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), Body: it.Body, BodyCut: it.BodyCut, ThreadOlder: it.ThreadOlder, LookFor: clean(it.LookFor), Effort: triageEffortWords(it.Effort), Links: it.Links, From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer), PermissionLearning: it.permissionLearning}
 	// Only a one-way door is marked and signed; a two-way door is the
@@ -634,9 +773,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.Door = DoorOneWay
 	}
 	pi.BodyLede, pi.BodyLong = questionLede(it.Body)
-	for _, message := range it.Thread {
-		pi.Thread = append(pi.Thread, pageOwnerThreadMessage{From: clean(message.From), Kind: kindWord(clean(message.Kind), false), Created: cmp.Or(clockText(message.Created), message.Created), CreatedAt: message.Created, Body: message.Body, BodyCut: message.BodyCut})
-	}
+	pi.Thread = pageThread(it.Thread)
 	if it.teamRequest != nil {
 		pi.AnswerAction = ActionTeamCreate
 		pi.TeamRequest = true

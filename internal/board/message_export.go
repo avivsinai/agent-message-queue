@@ -45,6 +45,13 @@ func (s Snapshot) FillInbox(inbox *Inbox, bounded bool) error {
 		answer := s.verifiedMessage(row.ID)
 		answer.Body = picture.RedactBody(answer.Body)
 		row.Answer = answerText(answer)
+		if !bounded {
+			for j := range row.thread {
+				if key := row.thread[j].key; key != "" {
+					row.thread[j].Body, row.thread[j].BodyCut = ownerQuestionBody(s.verifiedMessage(key).Body)
+				}
+			}
+		}
 	}
 	rows := inbox.Decided
 	if bounded {

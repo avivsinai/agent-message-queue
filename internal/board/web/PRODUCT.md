@@ -54,21 +54,28 @@ structured identity controls how source records are grouped.
 
 - Home is a CLI-only machine view. It summarizes owner items, decisions,
   Work stage counts and seat states from the same publication.
-- Inbox has three ordinary fragment routes: `#inbox` for Waiting,
-  `#inbox/answered` for Answered, and `#inbox/between` for Between agents.
-  The old `#inbox/mail` route opens Waiting. Without script every panel and link
-  target remains visible. With script one panel is selected and its link
-  carries `aria-current`. Waiting lists each decision with its options, pros
+- Inbox has four ordinary fragment routes: `#inbox` for Waiting,
+  `#inbox/answered` for Answered, `#inbox/between` for Between agents, and
+  `#inbox/mail` for Messages. Without script every panel and link
+  target remains visible. With script one panel is selected and its tab
+  carries `aria-current`. One lead fact says how many items wait, how many
+  block work and how many are one-way doors; beside it one link each gives
+  the figure of Health and of Usage, read from that page.
+  Waiting lists each decision with its options, pros
   and cons, the recommended option with its stated reasons, whether it
   blocks work, what happens if the answer comes later, and one copied answer
-  command per option. Optional type filters affect only current waiting
-  rows; their counts cover the full item set. The default hides rows beyond
-  its limit, while a type filter shows every matching row. Older obligations
-  stay intact. A plain message in the owner's unread mail (not a question,
-  review, task or decision) is a read-only Waiting card with its subject and
-  text; it does not count as waiting.
+  command per option. Type filters and the team select show only when Waiting
+  holds more than 7 items or the project has more than one team. They affect
+  only current waiting rows; their counts cover the full item set. The default
+  hides rows beyond its limit, while a type filter shows every matching row.
+  Older obligations stay intact. A plain message in the owner's unread mail
+  (not a question, review, task or decision) is on the Messages tab: the
+  messages with one subject from one agent are one row that opens to show each
+  of them. A message does not count as waiting.
   Answered retains answers of the last 12 hours, decided records, and exact
-  receipt evidence. Between agents separates open, replied, closed,
+  receipt evidence. An answered row opens in place and shows its thread as
+  text, with the answer and its read receipt. With nothing waiting, Waiting
+  shows the decided records and the last answers. Between agents separates open, replied, closed,
   and not-assessed agent requests. Direct replies take precedence over closure; expiry is not closure; none counts as owner waiting work, and its
   thread actions use the existing command projection.
   Away periods pause only non-ruling owner question and overrule clocks;
@@ -232,7 +239,8 @@ structured identity controls how source records are grouped.
 
 ## Accessibility & Inclusion
 
-WCAG 2.2 AA; keyboard-complete with ordinary Tab, Enter, and Space (no custom
-shortcuts in v1); screen-reader order equals visual order; text contrast 4.5:1
+WCAG 2.2 AA; keyboard-complete with ordinary Tab, Enter, Space, the arrow
+keys of a radio group, and Escape to stop a held answer (the Inbox has no
+letter or number shortcut); screen-reader order equals visual order; text contrast 4.5:1
 including badges, 3:1 for non-text indicators; status words accompany every
 color.

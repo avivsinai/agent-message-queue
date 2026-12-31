@@ -125,7 +125,7 @@ const controls = {hidden:true, children:[], appendChild(line){this.children.push
 const row = {dataset:{dialogItem:"agent-dialog/" + dialogID, dialogDigest:"sha256:click-time"},
   querySelector(s){return {".answer-result":result, ".answer-note":note, ".answer-controls":controls, ".options":options, ".own-words":null}[s] || null;},
   querySelectorAll(s){return s === ".options, .own-words" ? [options] : [];},
-  closest(s){return s === "[data-dialog-item]" ? this : null;}};
+  closest(s){return s.includes("[data-dialog-item]") ? this : null;}};
 const button = {dataset:{dialogOption:"2",dialogChoice:"SQLite"}, disabled:false, textContent:"Choose SQLite",
   setAttribute(){}, removeAttribute(){}, closest(s){return s.includes("data-dialog-option") ? this : s === "[data-dialog-item]" ? row : null;}};
 const denial = {dataset:{dialogDeny:"2",dialogChoice:"Deny"}, disabled:false, textContent:"Deny",
@@ -169,8 +169,8 @@ vm.createContext(context);
   await answer({target:denial});
   await answer({target:denial});
   if (row.dataset.delivery !== "holding" || row.dataset.dialogConfirm !== undefined || denial.textContent !== "Deny") throw new Error("denial hold stayed armed");
-  key("z"); tick(); await settle();
-  if (requests.length !== 0 || row.dataset.delivery !== undefined || !result.textContent.includes("cancelled")) throw new Error("z did not cancel the dialog hold");
+  key("Escape"); tick(); await settle();
+  if (requests.length !== 0 || row.dataset.delivery !== undefined || !result.textContent.includes("cancelled")) throw new Error("Escape did not cancel the dialog hold");
   await answer({target:denial});
   if (requests.length !== 0 || row.dataset.dialogConfirm !== "2") throw new Error("Undo left denial armed for one-click sending");
   await answer({target:denial});

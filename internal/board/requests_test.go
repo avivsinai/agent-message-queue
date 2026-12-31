@@ -157,8 +157,8 @@ func TestRequestHeadlineCountsOnlyRequestsToTheOwner(t *testing.T) {
 	m := requestSnapshot(toOwner, toAgent).Project(DefaultConfig(), requestNow, "test")
 	text, page := renderFaces(t, m, "requests", "inbox")
 	// The web board has no Work attention line; the sidebar count and the
-	// Inbox's All chip carry the owner's count.
-	if !strings.Contains(page, inboxAllChip(1)) || !strings.Contains(page, `aria-label="Inbox, 1 waiting"`) {
+	// Inbox's Waiting tab carry the owner's count.
+	if !strings.Contains(page, inboxWaitingTab(1)) || !strings.Contains(page, `aria-label="Inbox, 1 waiting"`) {
 		t.Error("the HTML Inbox lacks the counted open ruling")
 	}
 	due, _ := time.Parse(time.RFC3339, toOwner.ReplyBy)
@@ -201,14 +201,14 @@ func TestOwnerProgressKeepsQuestionInNeedsYou(t *testing.T) {
 	if !strings.Contains(text, "== Inbox ==") || !strings.Contains(text, "from lead in s1 · 1 h · subject pending") {
 		t.Errorf("open owner question missing from the Inbox rows:\n%s", text)
 	}
-	if !strings.Contains(html, inboxAllChip(1)) || !strings.Contains(html, `aria-label="Inbox, 1 waiting"`) {
+	if !strings.Contains(html, inboxWaitingTab(1)) || !strings.Contains(html, `aria-label="Inbox, 1 waiting"`) {
 		t.Errorf("Inbox count missing:\n%s", viewHTML(t, html, `<section class="view view-inbox"`))
 	}
 }
 
-// inboxAllChip is the Inbox's All filter chip with its item count.
-func inboxAllChip(count int) string {
-	return fmt.Sprintf(`data-inbox-filter="all" aria-pressed="false">All %d</button>`, count)
+// inboxWaitingTab is the Inbox's Waiting tab with its item count.
+func inboxWaitingTab(count int) string {
+	return fmt.Sprintf(`aria-current="page">Waiting<span class="tab-count">%d</span></a>`, count)
 }
 
 func renderedOwnerPanels(t *testing.T, m Model) []string {
@@ -345,12 +345,12 @@ func TestInboxPanelsContainTheirOwnContent(t *testing.T) {
 		return html[start:end]
 	}
 	answered := panel("answered", "between")
-	if !strings.Contains(answered, "inbox-answered") || !strings.Contains(answered, "inbox-decided") {
+	if !strings.Contains(answered, `id="inbox-answers"`) || !strings.Contains(answered, `id="inbox-decided"`) {
 		t.Fatal("Answered panel lost its history")
 	}
-	// The owner removed the Mail tab; unread mail counts get no panel.
-	if waiting := panel("waiting", "answered"); strings.Contains(waiting, "inbox-answered") || strings.Contains(html, `data-inbox-panel="mail"`) || strings.Contains(withoutEmbeddedAssets(html), "unread message") {
-		t.Fatal("Waiting absorbed Answered, or the Mail panel remains")
+	// The unread mail counts of the machine faces are no message of the page.
+	if waiting := panel("waiting", "answered"); strings.Contains(waiting, `id="inbox-answers"`) || strings.Contains(html, "data-owner-messages-read") {
+		t.Fatal("Waiting absorbed Answered, or a mail count shows as a message")
 	}
 }
 
