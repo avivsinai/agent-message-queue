@@ -314,7 +314,7 @@ func TestInboxRoutesAndFiltersOnThePage(t *testing.T) {
 	}
 	runServedPage(t, out.String(), `
   const view = document.getElementById("inbox");
-  const list = view.querySelector("[data-inbox-current]").children;
+  const list = view.querySelector("[data-inbox-current]").querySelectorAll("[data-inbox-kind]");
   const card = id => list.find(c => c.textContent.includes("subject " + id));
   const named = ["collab-review", "api-question", "base-question", "collab-q-24"];
   const visible = () => named.map(id => card(id).hidden ? 0 : 1).join("");
@@ -463,7 +463,7 @@ func TestInboxLinkedCardUpdatesMoreCount(t *testing.T) {
 			serverText := pluralize(tc.total-viewLimit, "more item") + suffix
 			scenario := fmt.Sprintf(`
   const view = document.getElementById("inbox");
-  const list = Array.from(view.querySelector("[data-inbox-current]").children);
+  const list = Array.from(view.querySelector("[data-inbox-current]").querySelectorAll("[data-inbox-kind]"));
   const more = view.querySelector("[data-inbox-more]");
   go("#" + list[%d].id);
   assert.strictEqual(list.filter(c => !c.hidden).length, 26);
@@ -512,7 +512,7 @@ func TestInboxLateMessageDoesNotChangeRequestCount(t *testing.T) {
 	}
 	runServedPage(t, response.Body.String(), `
   const view = document.getElementById("inbox");
-  const list = Array.from(view.querySelector("[data-inbox-current]").children);
+  const list = Array.from(view.querySelector("[data-inbox-current]").querySelectorAll("[data-inbox-kind]"));
   const more = view.querySelector("[data-inbox-more]");
   const lateMessage = list.find(c => c.dataset.inboxKind === "message" && c.dataset.inboxBeyondLimit === "true");
   assert.ok(lateMessage);
@@ -560,10 +560,14 @@ func TestInboxCardLabelsAreSentenceCase(t *testing.T) {
 		t.Fatal(err)
 	}
 	section := viewHTML(t, out.String(), `<section class="view view-inbox"`)
-	for _, want := range []string{"Question", "Review request", "Tool approval", "Bead am-12"} {
-		if !strings.Contains(section, `<span class="section-name">`+want+`</span>`) {
+	for _, want := range []string{"Review request", "Tool approval", "Bead am-12"} {
+		if !strings.Contains(section, `<span class="item-kind">`+want+`</span>`) {
 			t.Errorf("card label %q is missing", want)
 		}
+	}
+	// A question has no kind word: its title asks.
+	if strings.Contains(section, `<span class="item-kind">Question</span>`) {
+		t.Error("a question says its kind")
 	}
 	for _, unwanted := range []string{">question<", ">review request<", ">tool approval<", ">bead am-12<"} {
 		if strings.Contains(section, unwanted) {
@@ -572,5 +576,37 @@ func TestInboxCardLabelsAreSentenceCase(t *testing.T) {
 	}
 	if !strings.Contains(assetText(t, "page.css"), ".pros-cons-head { display: block; margin: 0; font-size: 12px; font-weight: 700; }") {
 		t.Error("For and Against are not bold")
+	}
+}
+
+// Waiting is two lists, what blocks work and what can wait. One item is open,
+// the first; every other item is a closed row that says who asks, for how
+// long and what the answer takes. An age over a day reads as a wait.
+func TestInboxWaitingIsTwoListsOfRowsWithOneOpenItem(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	m := Model{GeneratedAt: now, Config: DefaultConfig(), labelKey: testLabelKey, Inbox: Inbox{Items: []OwnerItem{
+		{ID: "slow", Kind: "question", Title: "The nightly run is slow", From: "search-lead in search", Since: now.Add(-5 * time.Hour), Blocking: true,
+			Options: []OwnerOption{{Label: "Four machines"}, {Label: "Only changed pages"}}, Recommended: "Four machines"},
+		{ID: "table", Kind: "question", Title: "Delete the old table?", From: "checkout-lead in checkout", Since: now.Add(-38 * time.Minute), Blocking: true, Door: DoorOneWay,
+			Options: []OwnerOption{{Label: "Delete it now"}, {Label: "Keep it"}}},
+		{ID: "guide", Kind: "question", Title: "Keep the printed guide?", From: "docs-lead in docs", Since: now.Add(-6 * 24 * time.Hour),
+			Options: []OwnerOption{{Label: "Keep it"}, {Label: "Stop it"}, {Label: "Ask the readers"}}},
+	}}}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	section := viewHTML(t, out.String(), `<section class="view view-inbox"`)
+	if !inOrder(section,
+		`Blocks work <span class="inbox-group-count">2</span>`,
+		`name="inbox-open" open>`, "The nightly run is slow", `<strong>search-lead</strong> in search`, `<span class="when-open">asked </span><time datetime="2026-12-19T07:00:00Z">5 h ago</time>`, `<span class="when-closed"> · recommends A, Four machines</span>`,
+		`name="inbox-open">`, "Delete the old table?", `<span class="when-closed"> · Delete it now or Keep it</span>`, `<span class="flag item-door"><span class="mark mark-door" aria-hidden="true"></span>One-way door</span>`,
+		`Can wait <span class="inbox-group-count">1</span>`,
+		`name="inbox-open">`, "Keep the printed guide?", `<span class="item-wait"><time datetime="2026-12-13T12:00:00Z">waits 6 days</time></span>`, `<span class="when-closed"> · 3 options, no recommendation</span>`,
+	) {
+		t.Errorf("Waiting does not read as two lists of rows with the first item open: %s", section)
+	}
+	if open := strings.Count(section, `name="inbox-open" open>`); open != 1 {
+		t.Errorf("open items = %d, want 1", open)
 	}
 }
