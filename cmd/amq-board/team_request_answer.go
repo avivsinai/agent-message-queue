@@ -1,0 +1,199 @@
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/launchapi"
+)
+
+const teamRequestResultThread = "team-requests"
+
+func submitTeamRequestAnswer(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest,
+	prepare teamNewDetailedPrepareFunc, apply func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error),
+	versionMatches func(context.Context) bool) board.AnswerResult {
+	result := board.AnswerResult{ActionID: q.ActionID}
+	record, found, err := store.ReadOwnerAction(q.ActionID)
+	if err != nil || !found || record.TeamRequest == nil {
+		result.Reason = "team request is unavailable"
+		return result
+	}
+	request := record.TeamRequest.Request
+	result.Session = request.Name
+	payload, err := json.Marshal(request)
+	if err != nil {
+		result.Reason = "team request could not be read"
+		return result
+	}
+	if record.Terminal {
+		return replayTeamRequestResult(ctx, store, env, record, q, request)
+	}
+	if record.State != board.OwnerActionPending {
+		result.Reason = "team creation has started; refresh the request"
+		result.Indeterminate = true
+		return result
+	}
+	signedDigest, credential := q.SignoffProof()
+	if credential == "" || signedDigest == "" {
+		result.MarkForbidden()
+		result.Reason = "team creation requires a passkey decision on the saved request"
+		return result
+	}
+	freshDigest, err := store.TeamRequestSignoffDigest(q, store.BaseRootID, env.Now())
+	if err != nil || subtle.ConstantTimeCompare([]byte(signedDigest), []byte(freshDigest)) != 1 {
+		result.MarkForbidden()
+		result.Reason = "team request changed after the passkey challenge; reload it"
+		return result
+	}
+	if err := q.CheckSignoffDeadline(env.Now()); err != nil {
+		result.MarkForbidden()
+		result.Reason = err.Error()
+		return result
+	}
+	q.Payload = string(payload)
+	if !record.TeamRequest.ExpiresAt.After(env.Now()) {
+		return finishTeamRequest(ctx, store, env, q, record, "expired", "the request expired before the owner answered")
+	}
+	if q.Option == board.TeamRequestDecline {
+		return finishTeamRequest(ctx, store, env, q, record, "declined", "the owner declined this team request")
+	}
+	if q.Option != board.TeamRequestApprove {
+		result.Reason = "invalid team request decision"
+		return result
+	}
+	plan, err := decodeTeamCreatePlan(record.Payload, request, store)
+	if err != nil {
+		result.Reason = "the saved team plan could not be checked; no team was created"
+		return result
+	}
+	cfg, warnings := loadConfig(env.Dir)
+	if len(warnings) != 0 {
+		result.Reason = "board configuration could not be read; no team was created"
+		return result
+	}
+	fresh, err := previewTeamCreate(ctx, store, env, state, cfg, request, plan.Repository, q.ActionID, prepare)
+	if err != nil {
+		result.Reason = "the plan could not be checked again; no team was created; retry the approval"
+		return result
+	}
+	if fresh.PlanDigest != record.TeamRequest.PlanDigest {
+		return finishTeamRequest(ctx, store, env, q, record, "changed", "the plan changed after it was requested; ask again")
+	}
+	if err := q.CheckSignoffGuard(ctx); err != nil || !versionMatches(ctx) {
+		result.MarkForbidden()
+		result.Reason = "owner approval or the installed amq changed; answer again"
+		return result
+	}
+	prepareOne := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+		prepared, _, err := prepare(ctx, request)
+		return prepared, err
+	}
+	operations := teamCreateOperations{prepare: prepareOne, prepareDetailed: prepare, apply: apply,
+		expectedTrust: &fresh.Expected, repository: fresh.repository, afterLaunchCommit: fresh.afterCommit, afterUndo: fresh.afterUndo}
+	creationAnswer := q
+	creationAnswer.Item, creationAnswer.Option, creationAnswer.Expect = "", "", ""
+	result = submitTeamCreate(ctx, store, env, state, creationAnswer, operations, versionMatches)
+	latest, found, readErr := store.ReadOwnerAction(q.ActionID)
+	if readErr == nil && found && latest.Terminal && latest.State == teamComplete {
+		result.Outcome, result.OK = "created", true
+		if err := deliverTeamRequestResult(ctx, store, env, latest, "created"); err != nil {
+			log.Printf("amq-board: team request %q created notice unconfirmed: %v", q.ActionID, err)
+			result.Reason = strings.TrimSpace(result.Reason + "; requester notice was not confirmed")
+		}
+	}
+	return result
+}
+
+func replayTeamRequestResult(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord,
+	q board.AnswerRequest, request board.TeamCreateRequest) board.AnswerResult {
+	result := record.Result
+	result.ActionID, result.Session, result.Replayed = record.ActionID, request.Name, true
+	switch record.State {
+	case teamComplete:
+		result.Outcome, result.OK = "created", true
+	case teamRefused, board.TeamRequestWithdrawn:
+		if result.Outcome == "" && record.State == board.TeamRequestWithdrawn {
+			result.Outcome = board.TeamRequestWithdrawn
+		}
+	default:
+		if replay, ok := teamReplay(record, request); ok {
+			return replay
+		}
+		result.Reason = "team action has no confirmed result; refresh the request"
+		result.Indeterminate = true
+		return result
+	}
+	if result.Outcome != board.TeamRequestWithdrawn {
+		if err := deliverTeamRequestResult(ctx, store, env, record, result.Outcome); err != nil {
+			log.Printf("amq-board: team request %q replay notice unconfirmed: %v", q.ActionID, err)
+			result.Reason = strings.TrimSpace(result.Reason + "; requester notice was not confirmed")
+		}
+	}
+	return result
+}
+
+func finishTeamRequest(ctx context.Context, store board.Store, env board.Env, q board.AnswerRequest,
+	record board.OwnerActionRecord, outcome, reason string) board.AnswerResult {
+	result := board.AnswerResult{ActionID: q.ActionID, Session: record.TeamRequest.Request.Name, Outcome: outcome, Reason: reason, OK: true}
+	if err := store.CommitOwnerAction(q, board.OwnerActionPending, teamRefused, result, record.Payload, true); err != nil {
+		result.Indeterminate = true
+		result.Reason = "the team decision could not be saved; refresh before retrying"
+		return result
+	}
+	latest, found, err := store.ReadOwnerAction(q.ActionID)
+	if err != nil || !found {
+		result.Indeterminate = true
+		result.Reason = "the team decision was saved but could not be read; refresh before retrying"
+		return result
+	}
+	if err := deliverTeamRequestResult(ctx, store, env, latest, outcome); err != nil {
+		log.Printf("amq-board: team request %q %s notice unconfirmed: %v", q.ActionID, outcome, err)
+		result.Reason += "; requester notice was not confirmed"
+	}
+	return result
+}
+
+func deliverTeamRequestResult(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, outcome string) error {
+	if record.TeamRequest == nil || record.TeamRequest.NoticeID != "" {
+		return nil
+	}
+	requester := record.TeamRequest.Requester
+	_, pinned, err := resolveBoardSelection(ctx, env, boardSelection{root: requester.Root, me: thread.HumanHandle})
+	if err != nil {
+		return errors.New("requester route unavailable")
+	}
+	route, err := readBoardContext(ctx, pinned)
+	if err != nil || route.Root != requester.Root || route.RootID != requester.RootID || route.BaseRoot != store.BaseRoot ||
+		route.Session != requester.Session || route.Me != thread.HumanHandle {
+		return errors.New("requester route changed")
+	}
+	if err := ownerproof.GuardWrite(requester.Root, thread.HumanHandle); err != nil {
+		return err
+	}
+	name := record.TeamRequest.Request.Name
+	subject := fmt.Sprintf("Team request %s: %s", name, outcome)
+	body := fmt.Sprintf("Team request %s for %s: %s.\n", record.ActionID, name, outcome)
+	runner := pinned.Run.(execRunner)
+	argv := []string{"amq", "send", "--me", thread.HumanHandle, "--to", requester.Handle, "--root", requester.Root,
+		"--notify", "wake", "--kind", "status", "--thread", teamRequestResultThread, "--subject", subject, "--json"}
+	raw, runErr := runner.WithInput(strings.NewReader(body)).Run(ctx, requester.Root, argv)
+	var report struct {
+		ID, Thread string
+		To         []string
+		Outbox     struct{ Written bool }
+	}
+	if runErr != nil || json.Unmarshal(raw, &report) != nil || report.ID == "" || report.Thread != teamRequestResultThread ||
+		!slices.Equal(report.To, []string{requester.Handle}) || !report.Outbox.Written {
+		return errors.New("requester notice did not confirm its outbox record")
+	}
+	return store.RecordTeamRequestNotice(record.ActionID, report.ID, report.Thread)
+}

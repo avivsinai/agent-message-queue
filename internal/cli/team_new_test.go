@@ -58,8 +58,8 @@ func TestTeamBoardCompanionVersionMustMatch(t *testing.T) {
 	}
 }
 
-// From an agent session amq passes team new on when a bare --dry-run or
-// --plan is among the arguments; amq-board parses them and runs the owner
+// From an agent session amq passes team new on when a bare --dry-run, --plan
+// or --request is among the arguments; amq-board parses them and runs the owner
 // check again (see TestTeamAgentRefusesEveryOtherCall there). The test binary
 // has no amq-board next to it, so a call that passes on stops at that check.
 func TestTeamNewAgentSessionPassesOnAPreview(t *testing.T) {
@@ -74,12 +74,16 @@ func TestTeamNewAgentSessionPassesOnAPreview(t *testing.T) {
 	}{
 		{[]string{"--dry-run"}, true},
 		{[]string{"-plan"}, true},
+		{[]string{"--request", "--repo", "alpha"}, true},
+		{[]string{"--withdraw", "A-01234567-0123456789ab"}, true},
+		{[]string{"--withdraw=A-01234567-0123456789ab"}, true},
 		// Review finding: PR 3046 review found that the normal spelling, with
 		// the value as a separate word, was refused for an agent.
 		{[]string{"--dry-run", "--repo", "alpha"}, true},
 		{[]string{}, false},
 		{[]string{"--repo", "alpha"}, false},
 		{[]string{"--dry-run=true"}, false},
+		{[]string{"--request=true"}, false},
 		// --dry-run inside a value is not the flag.
 		{[]string{"--mission=--dry-run"}, false},
 	} {
