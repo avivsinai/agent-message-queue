@@ -8,8 +8,10 @@ import (
 )
 
 const (
-	TeamRequestApprove = "Approve"
-	TeamRequestDecline = "Decline"
+	TeamRequestApprove        = "Approve"
+	TeamRequestDecline        = "Decline"
+	TeamRequestCheckAgain     = "Check again"
+	TeamRequestLaunchPrepared = "launch-prepared"
 )
 
 // TeamRequestSignoffDigest binds a passkey to one saved request and decision.
@@ -20,14 +22,14 @@ const (
 func TeamRequestReplay(q AnswerRequest, record OwnerActionRecord) (AnswerResult, bool) {
 	request := record.TeamRequest
 	if q.Action != ActionTeamCreate || request == nil || !record.Terminal || request.NoticeID == "" || record.ActionID != q.ActionID ||
-		q.Option != TeamRequestApprove && q.Option != TeamRequestDecline {
+		q.Option != TeamRequestApprove && q.Option != TeamRequestDecline && q.Option != TeamRequestCheckAgain {
 		return AnswerResult{}, false
 	}
 	outcome := record.Result.Outcome
 	if (outcome == "" || outcome == "done") && record.State == "complete" {
 		outcome = "created"
 	}
-	if q.Option == TeamRequestApprove {
+	if q.Option == TeamRequestApprove || q.Option == TeamRequestCheckAgain {
 		if subtle.ConstantTimeCompare([]byte(q.Expect), []byte(request.PlanDigest)) != 1 ||
 			outcome != "created" && outcome != "expired" && outcome != "changed" {
 			return AnswerResult{}, false
@@ -49,7 +51,7 @@ func TeamRequestReplay(q AnswerRequest, record OwnerActionRecord) (AnswerResult,
 
 func (s Store) TeamRequestSignoffDigest(q AnswerRequest, rootID string, _ time.Time) (string, error) {
 	if q.Action != ActionTeamCreate || !validOwnerActionID(q.ActionID) || q.Item != q.ActionID ||
-		q.Option != TeamRequestApprove && q.Option != TeamRequestDecline || q.Text != "" || q.Payload != "" ||
+		q.Option != TeamRequestApprove && q.Option != TeamRequestDecline && q.Option != TeamRequestCheckAgain || q.Text != "" || q.Payload != "" ||
 		q.Session != "" || q.Handle != "" || q.Kind != "" || q.Generation != "" || q.Disposition != "" ||
 		!validSHA256Digest(q.Expect) || rootID == "" {
 		return "", errors.New("invalid team request approval")
@@ -61,12 +63,18 @@ func (s Store) TeamRequestSignoffDigest(q AnswerRequest, rootID string, _ time.T
 	if !found || record.TeamRequest == nil {
 		return "", ErrQuestionClosed
 	}
-	if record.Terminal || record.State != OwnerActionPending {
+	if record.Terminal || record.State != OwnerActionPending && record.State != TeamRequestLaunchPrepared ||
+		record.State == TeamRequestLaunchPrepared && q.Option != TeamRequestCheckAgain ||
+		record.State == OwnerActionPending && q.Option == TeamRequestCheckAgain {
 		return "", ErrQuestionClosed
 	}
 	request := record.TeamRequest
 	if subtle.ConstantTimeCompare([]byte(q.Expect), []byte(request.PlanDigest)) != 1 {
 		return "", errors.New("team plan changed; reload the request")
+	}
+	decision := q.Option
+	if decision == TeamRequestCheckAgain {
+		decision = TeamRequestApprove
 	}
 	canonical, err := json.Marshal(struct {
 		Version    string
@@ -74,7 +82,7 @@ func (s Store) TeamRequestSignoffDigest(q AnswerRequest, rootID string, _ time.T
 		Decision   string
 		Request    TeamCreateRequest
 		PlanDigest string
-	}{"amq-team-request-signoff-v1", q.ActionID, q.Option, request.Request, request.PlanDigest})
+	}{"amq-team-request-signoff-v1", q.ActionID, decision, request.Request, request.PlanDigest})
 	if err != nil {
 		return "", errors.New("team request approval could not be encoded")
 	}

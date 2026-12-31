@@ -53,6 +53,24 @@ type TeamRequester struct {
 	RootID  string `json:"root_id"`
 }
 
+// TeamRequestSeat is the public launch subject for one requested seat. Argv
+// is the complete command line, including any bypass arguments.
+type TeamRequestSeat struct {
+	Handle     string   `json:"handle"`
+	Argv       []string `json:"argv,omitempty"`
+	BypassArgs []string `json:"bypass_args,omitempty"`
+}
+
+// TeamRequestTrust is saved with a request so the owner can see the exact
+// launch subject before approval. The token is private server-side evidence;
+// the folder and seat commands are safe to project onto the request card.
+type TeamRequestTrust struct {
+	TrustToken       string            `json:"trust_token,omitempty"`
+	TrustRequired    bool              `json:"trust_required,omitempty"`
+	TrustProjectRoot string            `json:"trust_project_root,omitempty"`
+	TrustSeats       []TeamRequestSeat `json:"trust_seats,omitempty"`
+}
+
 // TeamRequest binds a saved team-create action to its requester and original
 // public request. Payload holds the private launch plan; PlanDigest is the
 // exact plan the owner approves. ExpiresAt is never renewed by a repeat.
@@ -63,6 +81,7 @@ type TeamRequest struct {
 	ExpiresAt    time.Time         `json:"expires_at"`
 	NoticeID     string            `json:"notice_id,omitempty"`
 	NoticeThread string            `json:"notice_thread,omitempty"`
+	TeamRequestTrust
 }
 
 func validOwnerSendShape(q AnswerRequest) bool {
@@ -252,15 +271,15 @@ func (s Store) ReserveOwnerAction(q AnswerRequest, state string) (OwnerActionRec
 // RequestTeamCreate saves an agent's exact plan without starting creation.
 // The same requester and request fingerprint reuse an unexpired open request.
 // The saved action remains the creation journal used after owner approval.
-func (s Store) RequestTeamCreate(q AnswerRequest, requester TeamRequester, planDigest string, expiresAt time.Time, payload json.RawMessage, now time.Time) (record OwnerActionRecord, created bool, err error) {
+func (s Store) RequestTeamCreate(q AnswerRequest, requester TeamRequester, planDigest string, expiresAt time.Time, payload json.RawMessage, now time.Time, trust ...TeamRequestTrust) (record OwnerActionRecord, created bool, err error) {
 	err = lock.WithExclusiveFileLock(filepath.Join(s.Dir, "owner-actions.lock"), func() error {
-		record, created, err = s.requestTeamCreate(q, requester, planDigest, expiresAt, payload, now)
+		record, created, err = s.requestTeamCreate(q, requester, planDigest, expiresAt, payload, now, trust...)
 		return err
 	})
 	return record, created, err
 }
 
-func (s Store) requestTeamCreate(q AnswerRequest, requester TeamRequester, planDigest string, expiresAt time.Time, payload json.RawMessage, now time.Time) (OwnerActionRecord, bool, error) {
+func (s Store) requestTeamCreate(q AnswerRequest, requester TeamRequester, planDigest string, expiresAt time.Time, payload json.RawMessage, now time.Time, trust ...TeamRequestTrust) (OwnerActionRecord, bool, error) {
 	if q.Action != ActionTeamCreate || !validOwnerActionID(q.ActionID) || !validSHA256Digest(planDigest) || !expiresAt.After(now) || !json.Valid(payload) {
 		return OwnerActionRecord{}, false, errors.New("invalid team create request")
 	}
@@ -302,8 +321,12 @@ func (s Store) requestTeamCreate(q AnswerRequest, requester TeamRequester, planD
 	if err := json.Unmarshal([]byte(q.Payload), &request); err != nil {
 		return OwnerActionRecord{}, false, errors.New("invalid team create request payload")
 	}
+	requestTrust := TeamRequestTrust{}
+	if len(trust) > 0 {
+		requestTrust = trust[0]
+	}
 	record := OwnerActionRecord{Version: ownerActionRecordVersion, ActionID: q.ActionID, Fingerprint: fingerprint, State: OwnerActionPending,
-		Payload: payload, TeamRequest: &TeamRequest{Requester: requester, Request: request, PlanDigest: planDigest, ExpiresAt: expiresAt.UTC()}}
+		Payload: payload, TeamRequest: &TeamRequest{Requester: requester, Request: request, PlanDigest: planDigest, ExpiresAt: expiresAt.UTC(), TeamRequestTrust: requestTrust}}
 	if err := s.writeOwnerAction(record); err != nil {
 		return OwnerActionRecord{}, false, fmt.Errorf("save team create request: %w", err)
 	}

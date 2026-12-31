@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
 // teamRequesterFromEnv authenticates the coordinator's existing session pins.
@@ -40,11 +41,34 @@ func teamRequesterFromEnv(store board.Store) (board.TeamRequester, error) {
 	return requester, nil
 }
 
+func teamRequestTrustMetadata(preview teamNewPreview) board.TeamRequestTrust {
+	trust := board.TeamRequestTrust{TrustToken: preview.TrustToken, TrustRequired: preview.trustConfirmation, TrustProjectRoot: preview.ProjectRoot}
+	for _, seat := range preview.Seats {
+		trust.TrustSeats = append(trust.TrustSeats, board.TeamRequestSeat{Handle: seat.Handle, Argv: append([]string(nil), seat.Argv...), BypassArgs: append([]string(nil), seat.BypassArgs...)})
+	}
+	return trust
+}
+
+func bindTeamRequestTrust(preview *teamNewPreview) board.TeamRequestTrust {
+	preview.Plan.TrustToken = preview.TrustToken
+	preview.Plan.TrustRequired = preview.trustConfirmation
+	return teamRequestTrustMetadata(*preview)
+}
+
 func requestTeamNew(store board.Store, preview teamNewPreview, now time.Time) (board.OwnerActionRecord, bool, error) {
 	requester, err := teamRequesterFromEnv(store)
 	if err != nil {
 		return board.OwnerActionRecord{}, false, err
 	}
+	for _, action := range preview.Prepared.RequiredActions {
+		if action.Kind != launchapi.RequiredActionTrustConfirmation {
+			return board.OwnerActionRecord{}, false, exitcode.ActionRequiredError("team request cannot include launch action %s (%s); remove its cause and request again", action.Kind, action.ReasonCode)
+		}
+	}
+	if preview.Prepared.Outcome == launchapi.PrepareOutcomeActionRequired && len(preview.Prepared.RequiredActions) == 0 {
+		return board.OwnerActionRecord{}, false, exitcode.ActionRequiredError("team request cannot include an unresolved launch action; remove its cause and request again")
+	}
+	trust := bindTeamRequestTrust(&preview)
 	requestPayload, err := json.Marshal(preview.Request)
 	if err != nil {
 		return board.OwnerActionRecord{}, false, err
@@ -54,7 +78,7 @@ func requestTeamNew(store board.Store, preview teamNewPreview, now time.Time) (b
 		return board.OwnerActionRecord{}, false, err
 	}
 	q := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: preview.ActionID, Payload: string(requestPayload)}
-	record, created, err := store.RequestTeamCreate(q, requester, preview.PlanDigest, now.Add(thread.DefaultObligationMaxAge), planPayload, now)
+	record, created, err := store.RequestTeamCreate(q, requester, preview.PlanDigest, now.Add(thread.DefaultObligationMaxAge), planPayload, now, trust)
 	if err != nil {
 		return board.OwnerActionRecord{}, false, fmt.Errorf("team request was not saved: %w", err)
 	}

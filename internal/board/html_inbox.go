@@ -591,7 +591,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.TeamRequestJSON = teamRequestPublicJSON(it.teamRequest.TeamRequest.Request)
 		pi.TeamRequestPrevious = clean(it.teamRequestPrevious)
 	}
-	if (it.question != nil && it.Read != nil || it.teamRequest != nil && teamRequestPending(*it.teamRequest)) && !it.signoffUnavailable {
+	if (it.question != nil && it.Read != nil || it.teamRequest != nil && teamRequestAnswerable(*it.teamRequest)) && !it.signoffUnavailable {
 		pi.QuestionKey = it.ID
 		if it.Read != nil {
 			pi.CheckThread = it.Read.Command

@@ -68,6 +68,14 @@ func TestTeamRequestSignoffBindsTheSavedPlanAndDecision(t *testing.T) {
 }
 
 func TestTeamRequestSignoffRoundTripCarriesActionID(t *testing.T) {
+	testTeamRequestSignoffRoundTrip(t, OwnerActionPending, TeamRequestApprove)
+}
+
+func TestTeamRequestCheckAgainSignoffRoundTrip(t *testing.T) {
+	testTeamRequestSignoffRoundTrip(t, TeamRequestLaunchPrepared, TeamRequestCheckAgain)
+}
+
+func testTeamRequestSignoffRoundTrip(t *testing.T, state, option string) {
 	s, _ := acquisitionTestStore(t)
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	request := TeamCreateRequest{SchemaVersion: 1, Name: "alpha", Repository: "demo", Mission: "Do the work.", Coders: []TeamCreateCoder{{Model: "standard"}}}
@@ -81,11 +89,16 @@ func TestTeamRequestSignoffRoundTripCarriesActionID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if state != OwnerActionPending {
+		if err := s.CommitOwnerAction(q, OwnerActionPending, state, AnswerResult{Indeterminate: true}, record.Payload, false); err != nil {
+			t.Fatal(err)
+		}
+	}
 	fixture := newSignoffFixture(t)
 	fixture.live.TeamCreateDigest = func(_ context.Context, q AnswerRequest) (string, error) {
 		return s.TeamRequestSignoffDigest(q, s.BaseRootID, now)
 	}
-	wire := signoffWire{Action: ActionTeamCreate, ActionID: q.ActionID, Item: q.ActionID, Option: TeamRequestApprove, Expect: record.TeamRequest.PlanDigest}
+	wire := signoffWire{Action: ActionTeamCreate, ActionID: q.ActionID, Item: q.ActionID, Option: option, Expect: record.TeamRequest.PlanDigest}
 	response := signoffPOST(fixture.live, "signoff/challenge", wire, "localhost:1234", "http://localhost:1234", "write-token")
 	if response.Code != http.StatusOK {
 		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
@@ -105,7 +118,7 @@ func TestTeamRequestSignoffRoundTripCarriesActionID(t *testing.T) {
 		t.Fatalf("answer HTTP %d submissions=%d: %s", response.Code, fixture.count(), response.Body.String())
 	}
 	submitted := fixture.submissions[0]
-	if submitted.ActionID != q.ActionID || submitted.Item != q.ActionID || submitted.Option != TeamRequestApprove || submitted.Expect != record.TeamRequest.PlanDigest {
+	if submitted.ActionID != q.ActionID || submitted.Item != q.ActionID || submitted.Option != option || submitted.Expect != record.TeamRequest.PlanDigest {
 		t.Fatalf("submitted request = %+v", submitted)
 	}
 }
