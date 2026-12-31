@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.334.0](https://github.com/avivsinai/agent-message-queue/compare/v0.333.0...v0.334.0) (2026-12-31)
+
+
+### Features
+
+* **board:** show the passkey step of a one-way answer before and while it runs ([#3246](https://github.com/avivsinai/agent-message-queue/issues/3246)) ([4ff9e03](https://github.com/avivsinai/agent-message-queue/commit/4ff9e0325f961d5ca5bbb3742f181fb157d36346))
+* **push:** notify owners of waiting AMQ requests ([#3228](https://github.com/avivsinai/agent-message-queue/issues/3228)) ([8d1f9a9](https://github.com/avivsinai/agent-message-queue/commit/8d1f9a9b9bbe5f6c76197c3427543eeed39833fd))
+
+
+### Performance Improvements
+
+* **board:** answer model reports from a stored usage reading ([#3245](https://github.com/avivsinai/agent-message-queue/issues/3245)) ([18dabff](https://github.com/avivsinai/agent-message-queue/commit/18dabff26e9987687b33c3609f0f42364b933c5a))
+
 ## [0.333.0](https://github.com/avivsinai/agent-message-queue/compare/v0.332.0...v0.333.0) (2026-12-31)
 
 
