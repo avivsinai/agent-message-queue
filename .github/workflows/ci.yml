@@ -133,16 +133,12 @@ jobs:
       - name: Test internal/cli
         env:
           RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
-          REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
+          count_flag=
           if [ "$RUN_ALL_TESTS" = true ]; then
-            go test -count=1 ./internal/cli
-          else
-            go test ./internal/cli
+            count_flag=-count=1
           fi
-          if [ "$REFRESH_PR_CACHE" = true ]; then
-            go test ./internal/cli
-          fi
+          scripts/test_shards.py ./internal/cli 4 -- $count_flag
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -346,16 +342,12 @@ jobs:
       - name: Test internal/cli
         env:
           RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
-          REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
+          count_flag=
           if [ "$RUN_ALL_TESTS" = true ]; then
-            go test -count=1 ./internal/cli
-          else
-            go test ./internal/cli
+            count_flag=-count=1
           fi
-          if [ "$REFRESH_PR_CACHE" = true ]; then
-            go test ./internal/cli
-          fi
+          scripts/test_shards.py ./internal/cli 4 -- $count_flag
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -385,14 +377,15 @@ jobs:
           RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
           REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
+          count_flag=
           if [ "$RUN_ALL_TESTS" = true ]; then
-            go test -v -count=1 ./cmd/amq-board ./internal/launch | tee test.log
-          else
-            go test -v ./cmd/amq-board ./internal/launch | tee test.log
+            count_flag=-count=1
           fi
+          scripts/test_shards.py ./cmd/amq-board 4 -- $count_flag -v | tee test.log
+          go test -v $count_flag ./internal/launch | tee -a test.log
           grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
           if [ "$REFRESH_PR_CACHE" = true ]; then
-            go test -v ./cmd/amq-board ./internal/launch | tee cache-test.log
+            go test -v ./internal/launch | tee cache-test.log
           fi
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
