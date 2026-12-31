@@ -1,22 +1,23 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 var bridgeTestDir string
 
 var bridgeBinaryForTest = sync.OnceValues(func() (string, error) {
 	bin := filepath.Join(bridgeTestDir, "amq-bridge")
-	cmd := exec.Command("go", "build", "-o", bin, ".")
-	if output, err := cmd.CombinedOutput(); err != nil {
+	if err := testenv.BuildGoProgram(context.Background(), testenv.GoBuildOptions{Output: bin, Packages: []string{"."}}); err != nil {
 		_ = os.RemoveAll(bridgeTestDir)
-		return "", fmt.Errorf("go build: %w\n%s", err, output)
+		return "", fmt.Errorf("go build: %w", err)
 	}
 	return bin, nil
 })

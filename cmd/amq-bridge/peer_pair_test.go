@@ -17,6 +17,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func TestPeerPairDialPinsBothEndsWithoutDrainingConfirmation(t *testing.T) {
@@ -194,9 +195,10 @@ func TestPeerPairDialSavedRecordHonorsTimeoutOverride(t *testing.T) {
 	if err := os.WriteFile(helperSource, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	build := exec.Command("go", "build", "-o", transport, helperSource)
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build transport: %v\n%s", err, output)
+	buildCtx, buildCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer buildCancel()
+	if err := testenv.BuildGoProgram(buildCtx, testenv.GoBuildOptions{Output: transport, Packages: []string{helperSource}}); err != nil {
+		t.Fatalf("build transport: %v", err)
 	}
 	// Production pre-state: pin a real peer, then dial set with the sleep
 	// transport; the saved record must keep its interval when the override

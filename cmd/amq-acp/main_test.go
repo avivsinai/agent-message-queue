@@ -20,6 +20,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 const (
@@ -85,13 +86,14 @@ func binaries(t *testing.T) (amq string, amqACP string) {
 func buildCommands(dir string, targets ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	args := append([]string{"build", "-o", dir}, targets...)
-	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Dir = repoRoot()
-	cmd.Env = append(cleanEnv(), "HOME="+buildHome)
-	output, err := cmd.CombinedOutput()
+	err := testenv.BuildGoProgram(ctx, testenv.GoBuildOptions{
+		Dir:      repoRoot(),
+		Env:      append(cleanEnv(), "HOME="+buildHome),
+		Output:   dir,
+		Packages: targets,
+	})
 	if err != nil {
-		return fmt.Errorf("build %s: %w\n%s", strings.Join(targets, " "), err, output)
+		return fmt.Errorf("build %s: %w", strings.Join(targets, " "), err)
 	}
 	return nil
 }

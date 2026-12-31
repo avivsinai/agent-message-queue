@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func TestCommandsCreateEmitsCoopExecAndRoundTripsPlan(t *testing.T) {
@@ -169,10 +171,12 @@ func TestExactRootAcrossSiblingWorktrees(t *testing.T) {
 	moduleRoot := filepath.Clean(filepath.Join(moduleCwd, "..", ".."))
 	binDir := t.TempDir()
 	amqBinary := filepath.Join(binDir, "amq")
-	build := exec.Command("go", "build", "-o", amqBinary, "./cmd/amq")
-	build.Dir = moduleRoot
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build amq fixture: %v\n%s", err, output)
+	if err := testenv.BuildGoProgram(context.Background(), testenv.GoBuildOptions{
+		Dir:      moduleRoot,
+		Output:   amqBinary,
+		Packages: []string{"./cmd/amq"},
+	}); err != nil {
+		t.Fatalf("build amq fixture: %v", err)
 	}
 	provider := filepath.Join(binDir, "provider")
 	providerScript := `#!/bin/sh

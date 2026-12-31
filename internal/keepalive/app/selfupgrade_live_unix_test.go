@@ -16,6 +16,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func TestKeepaliveSelfUpgradeLive(t *testing.T) {
@@ -128,10 +129,13 @@ func TestKeepaliveSelfUpgradeLive(t *testing.T) {
 
 func buildKeepaliveVersionedBinary(t *testing.T, repoRoot, output, version string) {
 	t.Helper()
-	cmd := exec.Command("go", "build", "-ldflags", "-X main.version="+version, "-o", output, "./cmd/amq-keepalive")
-	cmd.Dir = repoRoot
-	if outputBytes, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build keepalive %s: %v\n%s", version, err, outputBytes)
+	if err := testenv.BuildGoProgram(context.Background(), testenv.GoBuildOptions{
+		Dir:       repoRoot,
+		Output:    output,
+		BuildArgs: []string{"-ldflags", "-X main.version=" + version},
+		Packages:  []string{"./cmd/amq-keepalive"},
+	}); err != nil {
+		t.Fatalf("build keepalive %s: %v", version, err)
 	}
 }
 

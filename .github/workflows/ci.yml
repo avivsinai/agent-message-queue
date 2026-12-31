@@ -90,19 +90,15 @@ jobs:
           REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/internal/cli$' | sort)"
-          uncached_dirs="$({ grep -rl '\"go\", *\"build\"' --include='*_test.go' --exclude-dir=amq-link .; grep -rlE 'exec\.Command(Context)?\([^)]*"go"' --include='*_test.go' --exclude-dir=amq-link .; } | xargs -n1 dirname | sort -u)"
-          uncached="$(go list $uncached_dirs | grep -v -E '^github.com/avivsinai/agent-message-queue/internal/cli$' | sort)"
-          cached="$(comm -23 <(printf '%s\n' "$packages") <(printf '%s\n' "$uncached"))"
           if [ "$RUN_ALL_TESTS" = true ]; then
             go test -v -count=1 $packages | tee test.log
           else
-            go test -v $cached | tee test.log
-            go test -v -count=1 $uncached | tee -a test.log
+            go test -v $packages | tee test.log
           fi
           go -C cmd/amq-link test -count=1 ./...
           grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
           if [ "$REFRESH_PR_CACHE" = true ]; then
-            go test -v $cached | tee cache-test.log
+            go test -v $packages | tee cache-test.log
           fi
       - name: Handoff-check fixture
         run: make check-handoff
@@ -135,7 +131,18 @@ jobs:
       - name: Restore Go caches and stabilize checkout inputs
         uses: ./.github/actions/go-cache
       - name: Test internal/cli
-        run: go test -count=1 ./internal/cli
+        env:
+          RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
+          REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          if [ "$RUN_ALL_TESTS" = true ]; then
+            go test -count=1 ./internal/cli
+          else
+            go test ./internal/cli
+          fi
+          if [ "$REFRESH_PR_CACHE" = true ]; then
+            go test ./internal/cli
+          fi
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -337,7 +344,18 @@ jobs:
       - name: Install tmux for the isolated launch end-to-end test
         run: command -v tmux >/dev/null || brew install tmux
       - name: Test internal/cli
-        run: go test -count=1 ./internal/cli
+        env:
+          RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
+          REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          if [ "$RUN_ALL_TESTS" = true ]; then
+            go test -count=1 ./internal/cli
+          else
+            go test ./internal/cli
+          fi
+          if [ "$REFRESH_PR_CACHE" = true ]; then
+            go test ./internal/cli
+          fi
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -363,9 +381,19 @@ jobs:
       - name: Install tmux for the isolated launch end-to-end test
         run: command -v tmux >/dev/null || brew install tmux
       - name: Test cmd/amq-board and internal/launch
+        env:
+          RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
+          REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
-          go test -v -count=1 ./cmd/amq-board ./internal/launch | tee test.log
+          if [ "$RUN_ALL_TESTS" = true ]; then
+            go test -v -count=1 ./cmd/amq-board ./internal/launch | tee test.log
+          else
+            go test -v ./cmd/amq-board ./internal/launch | tee test.log
+          fi
           grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
+          if [ "$REFRESH_PR_CACHE" = true ]; then
+            go test -v ./cmd/amq-board ./internal/launch | tee cache-test.log
+          fi
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -403,18 +431,14 @@ jobs:
           REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/(cmd/amq-board|internal/cli|internal/launch)$' | sort)"
-          uncached_dirs="$({ grep -rl '\"go\", *\"build\"' --include='*_test.go' --exclude-dir=amq-link .; grep -rlE 'exec\.Command(Context)?\([^)]*"go"' --include='*_test.go' --exclude-dir=amq-link .; } | xargs -n1 dirname | sort -u)"
-          uncached="$(go list $uncached_dirs | grep -v -E '^github.com/avivsinai/agent-message-queue/(cmd/amq-board|internal/cli|internal/launch)$' | sort)"
-          cached="$(comm -23 <(printf '%s\n' "$packages") <(printf '%s\n' "$uncached"))"
           if [ "$RUN_ALL_TESTS" = true ]; then
             go test -v -count=1 $packages | tee test.log
           else
-            go test -v $cached | tee test.log
-            go test -v -count=1 $uncached | tee -a test.log
+            go test -v $packages | tee test.log
           fi
           go -C cmd/amq-link test -count=1 ./...
           if [ "$REFRESH_PR_CACHE" = true ]; then
-            go test -v $cached | tee cache-test.log
+            go test -v $packages | tee cache-test.log
           fi
       - name: Handoff-check fixture
         run: make check-handoff
