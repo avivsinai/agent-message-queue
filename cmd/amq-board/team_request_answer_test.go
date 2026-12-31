@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -160,17 +161,81 @@ func TestTeamRequestApproveCreatesOnceAndNotifiesOnce(t *testing.T) {
 	}
 }
 
+func TestTeamRequestPasskeyConfirmsTrustOnlyLaunchActions(t *testing.T) {
+	f := newTeamRequestAnswerFixture(t)
+	prepare := f.detailed
+	trust := launchapi.RequiredActionV1{
+		ActionID:         "sha256:" + strings.Repeat("1", 64),
+		Kind:             launchapi.RequiredActionTrustConfirmation,
+		ReasonCode:       "trust_confirmation_required",
+		AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject, launchapi.DecisionDeny},
+	}
+	f.detailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+		prepared, detailed, err := prepare(ctx, request)
+		if err == nil {
+			prepared.Outcome = launchapi.PrepareOutcomeActionRequired
+			prepared.RequiredActions = []launchapi.RequiredActionV1{trust}
+		}
+		return prepared, detailed, err
+	}
+	applyCalls := 0
+	apply := f.ops.apply
+	f.ops.apply = func(ctx context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+		applyCalls++
+		return apply(ctx, request)
+	}
+	result := f.submit(f.sign(t))
+	if !result.OK || result.Outcome != "created" || len(result.Choices) != 0 || applyCalls != 1 {
+		t.Fatalf("trust-only approval = %+v, applies = %d", result, applyCalls)
+	}
+	saved, found, err := f.store.ReadOwnerAction(f.q.ActionID)
+	if err != nil || !found || saved.State != teamComplete {
+		t.Fatalf("saved trust-only request = %+v, %t, %v", saved, found, err)
+	}
+	plan, err := decodeTeamCreatePlan(saved.Payload, f.request, f.store)
+	if err != nil || len(plan.Decisions) != 1 || plan.Decisions[0].ActionID != trust.ActionID || plan.Decisions[0].Choice != launchapi.DecisionTrustExactSubject {
+		t.Fatalf("trust decision = %+v, %v", plan.Decisions, err)
+	}
+}
+
+func TestTeamRequestNonTrustChoicesRequireOwnerTerminal(t *testing.T) {
+	f := newTeamRequestAnswerFixture(t)
+	prepare := f.detailed
+	f.detailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+		prepared, detailed, err := prepare(ctx, request)
+		if err == nil {
+			prepared.Outcome = launchapi.PrepareOutcomeActionRequired
+			prepared.RequiredActions = []launchapi.RequiredActionV1{
+				{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
+					AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject, launchapi.DecisionDeny}},
+				{ActionID: "sha256:" + strings.Repeat("2", 64), Kind: launchapi.RequiredActionStaleConversation,
+					AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionFreshOnce, launchapi.DecisionAbort}},
+			}
+		}
+		return prepared, detailed, err
+	}
+	result := f.submit(f.sign(t))
+	if result.OK || !result.Indeterminate || result.Outcome != "indeterminate" || len(result.Choices) != 0 ||
+		!strings.Contains(result.Reason, "additional non-trust decision") || !strings.Contains(result.Reason, f.q.ActionID) {
+		t.Fatalf("non-trust approval = %+v", result)
+	}
+	saved, found, err := f.store.ReadOwnerAction(f.q.ActionID)
+	if err != nil || !found || saved.Terminal || saved.State != teamLaunchPrepared {
+		t.Fatalf("non-trust saved state = %+v, %t, %v", saved, found, err)
+	}
+}
+
 func TestTeamRequestRefusedOutcomesAreTerminal(t *testing.T) {
 	t.Run("declined", func(t *testing.T) {
 		f := newTeamRequestAnswerFixture(t)
 		f.q.Option = board.TeamRequestDecline
 		signed := f.sign(t)
 		result := f.submit(signed)
-		if !result.OK || result.Outcome != "declined" || f.applyCall != 0 {
+		if !result.OK || result.Outcome != "declined" || result.ID != "notice-one" || f.applyCall != 0 {
 			t.Fatalf("decline = %+v, applies = %d", result, f.applyCall)
 		}
 		replay := f.submit(signed)
-		if !replay.Replayed || replay.Outcome != "declined" {
+		if !replay.Replayed || replay.Outcome != "declined" || replay.ID != "notice-one" {
 			t.Fatalf("decline replay = %+v", replay)
 		}
 	})
@@ -193,4 +258,40 @@ func TestTeamRequestRefusedOutcomesAreTerminal(t *testing.T) {
 			t.Fatalf("changed replay = %+v", replay)
 		}
 	})
+}
+
+func TestTeamRequestConcurrentReplayNotifiesOnce(t *testing.T) {
+	f := newTeamRequestAnswerFixture(t)
+	result := board.AnswerResult{ActionID: f.q.ActionID, Outcome: "created", OK: true}
+	if err := f.store.CommitOwnerAction(f.answer, board.OwnerActionPending, teamComplete, result, f.record.Payload, true); err != nil {
+		t.Fatal(err)
+	}
+	record, found, err := f.store.ReadOwnerAction(f.q.ActionID)
+	if err != nil || !found {
+		t.Fatalf("terminal request = %t, %v", found, err)
+	}
+	const workers = 4
+	start := make(chan struct{})
+	results := make(chan board.AnswerResult, workers)
+	var group sync.WaitGroup
+	group.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer group.Done()
+			<-start
+			results <- replayTeamRequestResult(context.Background(), f.store, f.env, record, f.q, f.record.TeamRequest.Request)
+		}()
+	}
+	close(start)
+	group.Wait()
+	close(results)
+	for result := range results {
+		if !result.OK || !result.Replayed || result.Outcome != "created" || result.ID != "notice-one" || result.Reason != "" {
+			t.Fatalf("concurrent replay = %+v", result)
+		}
+	}
+	notice, err := os.ReadFile(filepath.Join(f.evidence, "notice-count"))
+	if err != nil || string(notice) != "1" {
+		t.Fatalf("notice count = %q, %v", notice, err)
+	}
 }

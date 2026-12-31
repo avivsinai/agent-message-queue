@@ -135,10 +135,7 @@ func savedResultPrecedesOwnerProof(action string) bool {
 func savedOwnerResultBeforeProof(store board.Store, q board.AnswerRequest) (board.AnswerResult, bool) {
 	if q.Action == board.ActionTeamCreate {
 		saved, found, lookupErr := store.ReadOwnerAction(q.ActionID)
-		if lookupErr == nil && found {
-			if saved.TeamRequest == nil {
-				return board.AnswerResult{ActionID: q.ActionID, Reason: "action id already names another request"}, true
-			}
+		if lookupErr == nil && found && saved.TeamRequest != nil {
 			if replay, ok := board.TeamRequestReplay(q, saved); ok {
 				return replay, true
 			}

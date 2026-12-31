@@ -399,6 +399,11 @@ func SetSignoffUnavailable(model *Model, reason string) {
 	refuse := func(items []OwnerItem) []OwnerItem {
 		items = slices.Clone(items)
 		for index := range items {
+			if items[index].teamRequest != nil && teamRequestPending(*items[index].teamRequest) {
+				items[index].signoffUnavailable = true
+				items[index].NoAnswer = reason
+				items[index].Options = nil
+			}
 			if items[index].Door == DoorOneWay && items[index].question != nil {
 				items[index].signoffUnavailable = true
 				items[index].NoAnswer = reason

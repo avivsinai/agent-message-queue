@@ -69,7 +69,7 @@ function amqSignoffFlow(deps) {
         report("Not sent: no passkey assertion was created.", true);
         return null;
       }
-      var body = JSON.stringify({
+      var bodyFields = {
         action: payload.action,
         item: payload.item,
         option: payload.option,
@@ -80,7 +80,9 @@ function amqSignoffFlow(deps) {
         client_data_json: amqSignoffBase64(credential.response.clientDataJSON),
         authenticator_data: amqSignoffBase64(credential.response.authenticatorData),
         signature: amqSignoffBase64(credential.response.signature)
-      });
+      };
+      if (payload.action_id) { bodyFields.action_id = payload.action_id; }
+      var body = JSON.stringify(bodyFields);
       report("Sending…", false);
       try {
         // Browsers refuse a keepalive body over this limit.

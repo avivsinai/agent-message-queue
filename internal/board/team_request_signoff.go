@@ -36,6 +36,9 @@ func TeamRequestReplay(q AnswerRequest, record OwnerActionRecord) (AnswerResult,
 		return AnswerResult{}, false
 	}
 	result := record.Result
+	if result.ID == "" {
+		result.ID, result.Thread, result.Recipient = request.NoticeID, request.NoticeThread, request.Requester.Handle
+	}
 	result.ActionID = record.ActionID
 	result.Outcome = outcome
 	result.OK = true

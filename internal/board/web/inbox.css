@@ -11,6 +11,8 @@
 /* Message text keeps its line breaks. */
 .view-inbox .question-text { white-space: pre-wrap; }
 .view-inbox .question-body > summary { margin: 0 0 8px; font-size: 14px; }
+.view-inbox .team-request-plan { margin: 12px 0; }
+.view-inbox .team-request-plan pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--font-code); }
 
 /* The answer card. The shared stylesheet has no tokens yet for the ring of a
    field, the chosen fill, and the good and error washes: the Inbox names its
