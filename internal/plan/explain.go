@@ -39,7 +39,9 @@ func Explain(world World, id string) []Move {
 		} else {
 			numbers := map[string]float64{"open_builds": float64(c.open[seat])}
 			if c.slots[last].verb == Inspect {
-				numbers["reviewer_rejection_rate"] = c.estimates.rejection(c.seats[seat].id())
+				if rate := c.estimates.rejection(c.seats[seat].id()); rate >= 0 {
+					numbers["reviewer_rejection_rate"] = rate
+				}
 			}
 			others[seat] = because(ReasonOtherSeatFirst, numbers)
 		}
@@ -74,6 +76,8 @@ func stageReason(item Item) Reason {
 		r.WaitFor = strings.Join(item.Blockers, ", ")
 	case item.Stage == Building:
 		r.WaitFor = item.Holder + ", who builds it"
+	case item.Stage == Rework:
+		r.WaitFor = strings.Join(item.Working, ", ") + ", who repairs it"
 	case item.Stage == Review:
 		r.WaitFor = "the verdict of its reviewers"
 	case item.Stage == Owner:
