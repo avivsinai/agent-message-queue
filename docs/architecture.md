@@ -23,7 +23,7 @@ in the ADRs linked at the bottom.
    verdict for that head and green required checks before merging the PR and
    recording the finish on `work/<key>`.
 7. **Observe:** `amq-board` projects the mailboxes, `work/*` threads, tracker
-   items, and Git/PR state into a live read-only snapshot (`board.json`) and
+   items, and Git/PR state into a live read-only snapshot (`snapshot.json`) and
    web/terminal views.
 
 ## Parts and bounded contexts
