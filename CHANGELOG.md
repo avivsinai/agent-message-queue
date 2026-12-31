@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.335.0](https://github.com/avivsinai/agent-message-queue/compare/v0.334.0...v0.335.0) (2026-12-31)
+
+
+### Features
+
+* **plan:** compute deterministic work advice ([#3248](https://github.com/avivsinai/agent-message-queue/issues/3248)) ([4c1f6e9](https://github.com/avivsinai/agent-message-queue/commit/4c1f6e972ab544a8b4f1df0888c3aee5c85bd181))
+
+
+### Bug Fixes
+
+* **board:** open cold serve from stored projection ([#3251](https://github.com/avivsinai/agent-message-queue/issues/3251)) ([ca4793a](https://github.com/avivsinai/agent-message-queue/commit/ca4793a702671b64c555b9d21ff9029631a524f9))
+* **wake:** hold doorbells when terminal read times differ ([#3233](https://github.com/avivsinai/agent-message-queue/issues/3233)) ([f3b616c](https://github.com/avivsinai/agent-message-queue/commit/f3b616c4c4ef91aa30cc459bbc3e8a3674f35697))
+
 ## [0.334.0](https://github.com/avivsinai/agent-message-queue/compare/v0.333.0...v0.334.0) (2026-12-31)
 
 
