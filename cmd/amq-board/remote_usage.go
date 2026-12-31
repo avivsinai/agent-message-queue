@@ -37,12 +37,12 @@ func loadRemoteUsage(store edge.HistoryViewPersistence) ([]board.RemoteUsage, er
 		return nil, nil
 	}
 	data, err := remote.LoadRemoteUsage()
-	if err != nil || data == nil {
-		return nil, err
+	if err == nil && data == nil {
+		return nil, nil
 	}
 	var out []board.RemoteUsage
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, errors.New("the stored usage of other computers is invalid")
+	if err != nil || json.Unmarshal(data, &out) != nil {
+		return nil, errors.New("their stored readings cannot be read")
 	}
 	return out, nil
 }
@@ -100,7 +100,7 @@ func refreshRemoteUsage(ctx context.Context, settings boardusage.Settings, now t
 	defer release()
 	held, err := loadRemoteUsage(store.(edge.HistoryViewPersistence))
 	if err != nil {
-		logf("%v; reading the computers again", err)
+		logf("usage of other computers: %v; reading them again", err)
 	}
 	next := nextRemoteUsage(ctx, settings, held, now, unattended, runRemoteUsage, logf)
 	if ctx.Err() != nil || err == nil && slices.Equal(held, next) {

@@ -263,13 +263,16 @@ func (c *serveSnapshot) readSavedHistory() savedHistory {
 func (c *serveSnapshot) attachSavedHistory(model board.Model) (board.Model, error) {
 	saved := c.readSavedHistory()
 	store, publication, docErr, publicationErr := saved.store, saved.publication, saved.docErr, saved.journalErr
-	var remoteErr error
 	if stamp := remoteUsageStamp(store); stamp != c.remoteStamp {
-		c.remote, remoteErr = loadRemoteUsage(store)
-		c.remoteStamp = stamp
+		remote, err := loadRemoteUsage(store)
+		if err != nil {
+			// The totals must not look complete; the next sync repairs the file.
+			remote = []board.RemoteUsage{{Name: "other computers", Error: err.Error()}}
+		}
+		c.remote, c.remoteStamp = remote, stamp
 	}
 	model.RemoteUsage = c.remote
-	historyErr := errors.Join(docErr, publicationErr, remoteErr)
+	historyErr := errors.Join(docErr, publicationErr)
 	c.historyUnavailable = historyErr != nil
 	// historyVerifiedAt anchors the shallow snapshot copy at the last
 	// healthy publication read alongside a valid document, so a failed
