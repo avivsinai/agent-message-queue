@@ -327,6 +327,9 @@ type RosterEntry struct {
 	// DialogLostAt is the first observation that found the marker absent.
 	// Recovery requires activity after this time, not merely after OpenedAt.
 	DialogLostAt time.Time `json:"dialog_lost_at,omitzero"`
+	// DialogClearedAt is the AMQ read that last found the seat's dialog state
+	// to be none after another state; see keepDialogClearTimes.
+	DialogClearedAt time.Time `json:"dialog_cleared_at,omitzero"`
 	// Note is the agent's own presence note: a self-report, never a fact
 	// about its work.
 	Note string `json:"note,omitempty"`

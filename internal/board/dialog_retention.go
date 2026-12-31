@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -51,6 +52,77 @@ func retainDialogIncidents(previous []RosterEntry, usage *UsageView, next []Rost
 	}
 }
 
+// keepDialogClearTimes runs after retention, so a lost marker without later
+// activity still reads unconfirmed here. Only a read that says none sets the
+// time; an absent or unassessed state carries it. The read is stamped after
+// doctor ran, so a prompt could open in between: a held prompt that is not
+// newer than the time voids it. The floor notices only a prompt that a commit
+// saw held, so the void always precedes the notice.
+func keepDialogClearTimes(previous, next []RosterEntry, observedAt time.Time) {
+	before := make(map[[2]string]RosterEntry, len(previous))
+	for _, seat := range previous {
+		before[[2]string{seat.Session, seat.Handle}] = seat
+	}
+	for i := range next {
+		seat := &next[i]
+		old := before[[2]string{seat.Session, seat.Handle}]
+		seat.DialogClearedAt = old.DialogClearedAt
+		switch {
+		case seat.Dialog == nil:
+		case seat.Dialog.State == "none":
+			if old.DialogClearedAt.IsZero() || old.Dialog == nil || old.Dialog.State != "none" {
+				seat.DialogClearedAt = observedAt
+			}
+		case dialogHoldsSeat(seat.Dialog) && !deadlineTime(seat.Dialog.OpenedAt).After(seat.DialogClearedAt):
+			seat.DialogClearedAt = time.Time{}
+		}
+	}
+}
+
+// floorIncidentKey is the context key that carries a dialog notice's
+// Problem.Incident, the key the delivery ledger uses.
+const floorIncidentKey = "floor_incident"
+
+const floorIncidentMax = 1 << 10
+
+// dialogNoticeEnded reports that the prompt behind a floor notice is proven
+// over: a read after it opened found no prompt on the seat, and the seat was
+// active after the notice. Anything else keeps the notice open.
+//
+// A missing ledger row or a newer prompt on the seat is not proof: doctor
+// reports an open prompt before an older unconfirmed one, and the floor then
+// prunes the older incident while its prompt can still wait.
+func dialogNoticeEnded(m Message, roster []RosterSession, usage *UsageView) bool {
+	incident, _ := m.Context[floorIncidentKey].(string)
+	if m.Kind != "status" || !slices.Contains(m.Labels, "floor") || m.FromProject != "" || m.ContextError != "" || len(incident) > floorIncidentMax {
+		return false
+	}
+	parts, opened, ok := dialogIncidentParts(incident)
+	sent, dated := messageTime(m)
+	if !ok || !dated {
+		return false
+	}
+	for _, session := range roster {
+		for _, seat := range slices.Concat(session.Agents, session.Quiet) {
+			if seat.Session == parts[1] && seat.Handle == parts[2] {
+				return seat.DialogClearedAt.After(opened) && seatActivityAfter(usage, seat.RosterEntry, sent)
+			}
+		}
+	}
+	return false
+}
+
+// dialogIncidentParts splits a dialog incident with a known opening time into
+// kind, session, handle and opened_at.
+func dialogIncidentParts(incident string) ([]string, time.Time, bool) {
+	var parts []string
+	if err := json.Unmarshal([]byte(incident), &parts); err != nil || len(parts) != 4 || ProblemKind(parts[0]) != ProblemSeatWaitsOnDialog {
+		return nil, time.Time{}, false
+	}
+	opened, err := time.Parse(time.RFC3339, parts[3])
+	return parts, opened, err == nil
+}
+
 func seatActivityAfter(usage *UsageView, seat RosterEntry, opened time.Time) bool {
 	if seat.LastSentAt.After(opened) || seat.LastReadAt.After(opened) {
 		return true
@@ -89,12 +161,8 @@ func retainedDialogNotice(entry deliveredEntry, deliveredAt time.Time, session s
 	if entry.To != reservedHuman || entry.Session != session {
 		return Problem{}, time.Time{}, false
 	}
-	var parts []string
-	if err := json.Unmarshal([]byte(entry.Incident), &parts); err != nil || len(parts) != 4 || ProblemKind(parts[0]) != ProblemSeatWaitsOnDialog || parts[3] == "unknown" {
-		return Problem{}, time.Time{}, false
-	}
-	opened, err := time.Parse(time.RFC3339, parts[3])
-	if err != nil {
+	parts, opened, ok := dialogIncidentParts(entry.Incident)
+	if !ok {
 		return Problem{}, time.Time{}, false
 	}
 	// Legacy history proves only that the marker was still present at the
