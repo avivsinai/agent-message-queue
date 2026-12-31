@@ -86,35 +86,58 @@ From: snapshot 91822, 3.0 h old. Advice only.
 	}
 }
 
-// Regression for independent review: the plan's stale advice uses the same
-// configured freshness window as the board, not its default.
+// Regression for independent review: the plan's stale advice uses the board's
+// user and project freshness configuration, with project precedence.
 func TestDispatchPlanUsesBoardFreshnessWindow(t *testing.T) {
-	home := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".amq", "board.json"), []byte(`{"liveness_window":"1ns"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", home)
-	root := t.TempDir()
-	project, err := fsq.StableTreeIdentity(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-	world := plan.World{Project: project, Generation: 1, Now: now}
-	if err := planstore.Write(root, world, plan.Compute(world)); err != nil {
-		t.Fatal(err)
-	}
-	got, err := captureStdout(t, func() error {
-		return dispatchPlan([]string{"--root", root}, now.Add(time.Second))
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(got, "This plan is 1 s old. Check that amq-board sync --watch runs.") {
-		t.Fatalf("configured stale advice missing:\n%s", got)
+	for _, tc := range []struct {
+		name, userWindow, projectWindow string
+	}{
+		{name: "user", userWindow: "1ns"},
+		{name: "project overrides user", userWindow: "1h", projectWindow: "1ns"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			user := []byte(`{"liveness_window":"` + tc.userWindow + `"}`)
+			if err := os.WriteFile(filepath.Join(home, ".amq", "board.json"), user, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", home)
+			projectDir := t.TempDir()
+			root := filepath.Join(projectDir, ".agent-mail")
+			if err := os.Mkdir(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.projectWindow != "" {
+				if err := os.Mkdir(filepath.Join(projectDir, ".amq"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				project := []byte(`{"liveness_window":"` + tc.projectWindow + `"}`)
+				if err := os.WriteFile(filepath.Join(projectDir, ".amq", "board.json"), project, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			project, err := fsq.StableTreeIdentity(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+			world := plan.World{Project: project, Generation: 1, Now: now}
+			if err := planstore.Write(root, world, plan.Compute(world)); err != nil {
+				t.Fatal(err)
+			}
+			got, err := captureStdout(t, func() error {
+				return dispatchPlan([]string{"--root", root}, now.Add(time.Second))
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(got, "This plan is 1 s old. Check that amq-board sync --watch runs.") {
+				t.Fatalf("configured stale advice missing:\n%s", got)
+			}
+		})
 	}
 }
 

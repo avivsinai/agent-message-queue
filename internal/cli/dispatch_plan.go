@@ -61,22 +61,33 @@ func dispatchPlan(args []string, now time.Time) error {
 		text = planText(world, computed)
 	}
 	age := max(0, now.Sub(computed.ComputedAt))
-	if age > configuredPlanFreshnessWindow() {
+	if age > configuredPlanFreshnessWindow(root) {
 		text = fmt.Sprintf("This plan is %s old. Check that %s runs.\n\n", planAge(age), planSyncCommand) + text
 	}
 	return writeStdout("%s\nFrom: snapshot %d, %s old. Advice only.\n", text, computed.Generation, planAge(age))
 }
 
-func configuredPlanFreshnessWindow() time.Duration {
-	home, err := amqhome.Dir()
-	if err != nil {
-		return boardcontract.DefaultLivenessWindow
+func configuredPlanFreshnessWindow(root string) time.Duration {
+	var userData []byte
+	if home, err := amqhome.Dir(); err == nil {
+		userData, _ = os.ReadFile(filepath.Join(home, boardcontract.ConfigFileName))
 	}
-	data, err := os.ReadFile(filepath.Join(home, boardcontract.ConfigFileName))
-	if err != nil {
-		return boardcontract.DefaultLivenessWindow
+	var projectData []byte
+	if path := planProjectConfigPath(root); path != "" {
+		projectData, _ = os.ReadFile(path)
 	}
-	return boardcontract.LivenessWindowFromConfig(data)
+	return boardcontract.LivenessWindowFromConfigs(userData, projectData)
+}
+
+func planProjectConfigPath(root string) string {
+	base := baseRootOf(absPath(root))
+	if rc, err := findAmqrcForRoot(base); err == nil && rc.Dir != "" {
+		return filepath.Join(rc.Dir, ".amq", boardcontract.ConfigFileName)
+	}
+	if filepath.Base(base) != defaultCoopRoot {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(base), ".amq", boardcontract.ConfigFileName)
 }
 
 func planText(world plan.World, computed plan.Plan) string {

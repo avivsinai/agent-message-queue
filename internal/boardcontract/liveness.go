@@ -8,19 +8,29 @@ import (
 	"time"
 )
 
-// LivenessWindowFromConfig reads the user board file's liveness_window key.
+// LivenessWindowFromConfig reads one board file's liveness_window key.
 // Missing, unreadable, invalid, and non-positive values use the same default
 // as the board's configuration loader.
 func LivenessWindowFromConfig(data []byte) time.Duration {
+	return livenessWindowFromConfig(data, DefaultLivenessWindow)
+}
+
+// LivenessWindowFromConfigs applies the user board file and then the project
+// board file. A missing or refused project value retains the user value.
+func LivenessWindowFromConfigs(userData, projectData []byte) time.Duration {
+	return livenessWindowFromConfig(projectData, LivenessWindowFromConfig(userData))
+}
+
+func livenessWindowFromConfig(data []byte, fallback time.Duration) time.Duration {
 	var raw struct {
-		LivenessWindow string `json:"liveness_window"`
+		LivenessWindow *string `json:"liveness_window"`
 	}
-	if len(data) == 0 || json.Unmarshal(data, &raw) != nil || raw.LivenessWindow == "" {
-		return DefaultLivenessWindow
+	if len(data) == 0 || json.Unmarshal(data, &raw) != nil || raw.LivenessWindow == nil {
+		return fallback
 	}
-	window, err := ParseDuration(raw.LivenessWindow)
+	window, err := ParseDuration(*raw.LivenessWindow)
 	if err != nil || window <= 0 {
-		return DefaultLivenessWindow
+		return fallback
 	}
 	return window
 }
