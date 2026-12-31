@@ -53,7 +53,7 @@ func TestStatuslineRelaysRateLimitEvent(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", home)
 	input := `{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"seven_day","utilization":0.25}}`
 	var out strings.Builder
-	if code := runWithIO([]string{"amq-board", "statusline"}, strings.NewReader(input+"\n"), &out); code != 0 || out.Len() != 0 {
+	if code := runWithIO([]string{"statusline"}, strings.NewReader(input+"\n"), &out); code != 0 || out.Len() != 0 {
 		t.Fatalf("code/output = %d/%q; want silent 0", code, out.String())
 	}
 	raw, err := os.ReadFile(filepath.Join(root, ".amq", "usage", "claude-statusline-v1.json"))
@@ -71,7 +71,11 @@ func TestStatuslineRelaysRateLimitEvent(t *testing.T) {
 	if err := json.Unmarshal(raw, &stored); err != nil {
 		t.Fatal(err)
 	}
-	entry := stored.Homes[home]
+	canonicalHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := stored.Homes[canonicalHome]
 	if entry.Source != "claude-stream" || entry.SevenDay.UsedPercent != 25 {
 		t.Fatalf("stored stream entry = %+v; want claude-stream at 25%%", entry)
 	}

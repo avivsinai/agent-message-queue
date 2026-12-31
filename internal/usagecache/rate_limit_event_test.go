@@ -54,7 +54,11 @@ func TestClaudeRateLimitEventFactsAndNewestSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := statuslineFactsAt(store, observed.Add(5*time.Minute)).ForHome(claudeProvider, home)
+	canonicalHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := statuslineFactsAt(store, observed.Add(5*time.Minute)).ForHome(claudeProvider, canonicalHome)
 	if len(got.Windows) != 2 {
 		t.Fatalf("windows = %+v; want both known windows", got.Windows)
 	}
