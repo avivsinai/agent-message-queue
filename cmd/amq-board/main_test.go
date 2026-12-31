@@ -391,6 +391,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv("AMQ_TEST_TEAM_CONTROL") == "1" {
 		os.Exit(m.Run())
 	}
+	if code, ran := shardTests(); ran {
+		os.Exit(code)
+	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }
 	realHome, err := os.UserHomeDir()
@@ -408,6 +411,15 @@ func TestMain(m *testing.M) {
 		// exec.Command resolves providers before child Env applies. Isolate
 		// PATH here so the tool links share the private tree's cleanup (#3140).
 		isolateBoardTestPATH()
+		// git init copies the sample hooks into every fixture repository
+		// unless its template directory is empty.
+		template, err := os.MkdirTemp("", "amq-board-test-git-template-")
+		if err != nil {
+			panic(err)
+		}
+		if err := os.Setenv("GIT_TEMPLATE_DIR", template); err != nil {
+			panic(err)
+		}
 		amqTestBuildEnv = os.Environ()
 		// The real test runner starts without owner identity. Clear the
 		// private queue pins too; owner-action fixtures must look like a
