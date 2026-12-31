@@ -560,7 +560,13 @@ func coopJoinDoorbell(root, me string) string {
 		return "No wake: the wait hook is not installed. Run amq coop install-hooks, then start a new session and join again; until then run amq drain --for-turn between tasks."
 	case !slices.Contains(commands, coopHookCommand(bin, harnessidentity.ClaudeSessionsDir(home), "wait")):
 		return "No wake: the installed wait hook is not the one this amq installs (another binary, or an older release). Run amq coop install-hooks, then start a new session; until then run amq drain --for-turn between tasks."
-	case !coopWaitRunsInBackground(readSeatDoorbell(root, me).optIn):
+	}
+	seat := readSeatDoorbell(root, me)
+	admitted, missingOptIn := coopWaitAdmits(seat.optIn)
+	if missingOptIn && seat.canOptIn {
+		return "No wake: the wait hook needs your opt-in. To enable it, run `amq wake config --me " + me + " --hook-doorbell=true` in this chat. Until then, run amq drain --for-turn between tasks."
+	}
+	if !admitted {
 		return "No wake: this Claude Code session does not keep the wait hook in the background. Run amq drain --for-turn between tasks."
 	}
 	return "A hook wakes this session when mail arrives after a turn ends; it starts at the end of this turn. Do not run amq monitor or a polling loop."
