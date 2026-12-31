@@ -834,12 +834,16 @@ func (s Snapshot) requestViewWithMemoConfig(cfg Config, now time.Time, open map[
 	return v
 }
 
+func (s *Snapshot) requestCandidate(key, kind string) bool {
+	return isRequestKind(kind) && !s.Dismissed[key] && !s.ActionCancelled[key]
+}
+
 // candidates are the request messages outside owner dismissal and action
 // cancellation, in key order. Attachment to a task does not remove one.
 func (x requestIndex) candidates() []string {
 	var keys []string
 	for key, m := range x.s.Messages {
-		if isRequestKind(m.Kind) && !x.s.Dismissed[key] && !x.s.ActionCancelled[key] {
+		if x.s.requestCandidate(key, m.Kind) {
 			keys = append(keys, key)
 		}
 	}

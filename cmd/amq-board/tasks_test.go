@@ -21,6 +21,7 @@ func TestParseTasksOptions(t *testing.T) {
 	for _, bad := range [][]string{
 		{"--since", "0s"},
 		{"--since", "bad"},
+		{"--request-refresh-after", "-1m"},
 		{"--limit", "0"},
 		{"--limit", "501"},
 		{"extra-arg"},
