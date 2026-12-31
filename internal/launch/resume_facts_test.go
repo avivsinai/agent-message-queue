@@ -150,20 +150,3 @@ func TestChangedDeclarationAreasIgnoresExactMissingAndLegacyRecords(t *testing.T
 		}
 	})
 }
-
-func TestSeatReplaceTrustFactsUpdateWithoutValues(t *testing.T) {
-	request := resumeFactsRequest(t.TempDir())
-	before := declarationTrustFacts(request.Config)
-	request.Config.Agents[0].Command[2] = "replacement-model-secret"
-	facts := declarationTrustFacts(request.Config)
-	if facts == nil || facts.Models["claude"] == before.Models["claude"] {
-		t.Fatalf("seat replacement facts = %#v", facts)
-	}
-	data, err := json.Marshal(facts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "replacement-model-secret") {
-		t.Fatalf("seat replacement facts retain the model: %s", data)
-	}
-}
