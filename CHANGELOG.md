@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.341.0](https://github.com/avivsinai/agent-message-queue/compare/v0.340.0...v0.341.0) (2026-12-31)
+
+
+### Features
+
+* **board:** dismiss messages on the Inbox page and bring them back ([#3295](https://github.com/avivsinai/agent-message-queue/issues/3295)) ([b5445da](https://github.com/avivsinai/agent-message-queue/commit/b5445dab8514bdfae81a2a7e5684fc4d2f72cb89))
+* **launch:** close idle Claude seats through terminal exit ([#3292](https://github.com/avivsinai/agent-message-queue/issues/3292)) ([5664db7](https://github.com/avivsinai/agent-message-queue/commit/5664db7eda13ccf41cafe1ead3da2162166a999f))
+
 ## [0.340.0](https://github.com/avivsinai/agent-message-queue/compare/v0.339.0...v0.340.0) (2026-12-31)
 
 
