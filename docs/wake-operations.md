@@ -548,9 +548,20 @@ repeat the startup wait.
 The input guard is off by default: the wake then uses the quiet window of
 input deferral only. The waiting policy and the read fact are separate: a
 managed macOS raw or paste wake remembers whether anything was read after its
-own last write. `amq wake check --json` reports this as `input_read_fact`:
-`no_own_write`, `clean_own`, `changed`, `unknown`, or `unavailable`. Turning
-`input_guard` on or off changes only whether a doorbell waits. Turn it on for one seat with
+own last write. `amq wake check --json` reports this as `input_read_fact`
+(`wake.input_read_fact` in schema 2):
+
+- `clean_own`: the terminal was read after AMQ's write, with no later input.
+- `changed`: input arrived after that read, or bytes are still waiting.
+- `unknown`: a delivery is incomplete, a read is still owed, or the terminal cannot be checked safely.
+- `no_own_write`: this wake process has not typed a doorbell, including after a self-upgrade or after only an interrupt key.
+- `unavailable`: the platform cannot provide the fact.
+
+An older wake, or one that does not answer, gives `unknown`. A key read while
+AMQ's own bytes drain counts as AMQ's read. After a completed doorbell or
+bare-Enter reminder, the wake waits one 10 ms poll before recording its read;
+health reporting takes one sample and adds no wait. Turning `input_guard` on
+or off changes only whether a doorbell waits. Turn it on for one seat with
 `amq wake config --input-guard=true`, or for every seat of the user with
 `amq wake config --machine --input-guard=true`; a running wake applies the
 change without a restart. Turning it on applies from the next delivery: a

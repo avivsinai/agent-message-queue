@@ -2864,12 +2864,12 @@ func injectTerminalSubmitOnly(cfg *wakeConfig, mode string, guardInput bool) (bo
 }
 
 func resumeWakeInputDelivery(cfg *wakeConfig) (accepted bool, retErr error) {
+	primaryWritten := false
 	defer func() {
-		if accepted && retErr == nil {
+		if accepted && retErr == nil && primaryWritten {
 			cfg.sampleOwnRead()
 		}
 	}()
-	primaryWritten := false
 	state := &cfg.inputDelivery
 	for state.pending() {
 		switch state.phase {

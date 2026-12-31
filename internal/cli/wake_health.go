@@ -5,7 +5,7 @@ package cli
 type wakeHealthDecision struct {
 	Status        string `json:"status"`
 	Detail        string `json:"detail"`
-	InputReadFact string `json:"input_read_fact,omitempty"`
+	InputReadFact string `json:"-"`
 }
 
 type wakeHealthRequest struct {

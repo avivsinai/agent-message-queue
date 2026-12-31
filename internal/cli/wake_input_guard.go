@@ -162,12 +162,7 @@ func (cfg *wakeConfig) observeSubmit(status string) bool {
 // A Darwin tty can defer assigning its read time until it is statted.
 // Keep the observation current on the wake's existing two-second tick.
 func (cfg *wakeConfig) observeArmedInput() {
-	if cfg.inputGuard == nil {
-		return
-	}
-	// The read fact is kept for every managed macOS terminal, also when the
-	// doorbell's waiting policy is off. A submit only arms that policy.
-	if !cfg.inputGuard.factOwnRead.IsZero() || cfg.guardedInputEnabled() && (cfg.hasCurrentSubmit() || !cfg.inputGuard.lastOwnRead.IsZero()) {
+	if cfg.guardedInputEnabled() && cfg.inputGuard != nil && (cfg.hasCurrentSubmit() || !cfg.inputGuard.lastOwnRead.IsZero()) {
 		_, _ = cfg.inputGuard.sample()
 	}
 }
@@ -194,7 +189,7 @@ func (cfg *wakeConfig) inputReadFactForOS(goos string) string {
 	if err != nil || !state.hasLastRead || state.lastRead.IsZero() || state.lastRead.After(now) || g.factOwnRead.After(now) {
 		return "unknown"
 	}
-	if state.pendingBytes > 0 || state.lastRead.After(g.factOwnRead) {
+	if state.pendingBytes > 0 || !state.lastRead.Equal(g.factOwnRead) {
 		return "changed"
 	}
 	return "clean_own"
@@ -309,6 +304,8 @@ func (cfg *wakeConfig) sampleOwnRead() {
 	if cfg.inputGuard == nil {
 		return
 	}
+	// The queue can empty before the editor marks its read.
+	rawInjectSleep(rawInjectDrainPollInterval)
 	state, err := cfg.inputGuard.sample()
 	if err == nil && state.pendingBytes == 0 && state.hasLastRead && !state.lastRead.IsZero() && !state.lastRead.After(cfg.wakeDoorbellNow()) {
 		cfg.inputGuard.factOwnRead = state.lastRead
