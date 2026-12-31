@@ -12,11 +12,63 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+func TestDispatchRemoteAssignmentRecoversUncertainAcceptedPut(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "lead")
+	if err := os.MkdirAll(filepath.Join(root, "bridge"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bridge", "host-id"), []byte("host-a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var payloads []format.Message
+	oldExec, oldLook := execBridgePut, lookAmqBridge
+	execBridgePut = func(_, _, _, _ string, data []byte) error {
+		msg, err := format.ParseMessage(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payloads = append(payloads, msg)
+		if len(payloads) == 1 {
+			return errors.New("bridge retained the payload and then failed")
+		}
+		return nil
+	}
+	lookAmqBridge = func() (string, error) { return "amq-bridge-test", nil }
+	t.Cleanup(func() { execBridgePut, lookAmqBridge = oldExec, oldLook })
+
+	args := []string{"assign", "work-uncertain", "--me", "lead", "--to", "host-b/builder", "--body", "Build remotely.", "--follow-up", "30m", "--news-within", "20m", "--tracker", "none", "--root", root, "--json"}
+	stdout, stderr, firstErr := captureEnvOutput(t, func() error {
+		return dispatchWithTools(args, dispatchTool, syncSharedPR)
+	})
+	if firstErr == nil {
+		t.Fatal("accepted-then-error bridge put unexpectedly succeeded")
+	}
+	var first dispatch.Result
+	if err := json.Unmarshal([]byte(stdout), &first); err != nil {
+		t.Fatalf("first result %q: %v", stdout, err)
+	}
+	if first.Opener == "" || !first.BusCommitted {
+		t.Fatalf("uncertain retained put did not preserve its bus opener: %+v", first)
+	}
+	if !strings.Contains(stderr, "amq trace '"+first.Opener+"'") || !strings.Contains(stderr, "amq-bridge status --root '") {
+		t.Fatalf("uncertain put omitted inspection commands: %q", stderr)
+	}
+	retry := dispatchResult(t, root, dispatchTool, "assign", "work-uncertain", "--me", "lead", "--to", "host-b/builder", "--body", "Build remotely.", "--follow-up", "30m", "--news-within", "20m", "--tracker", "none")
+	if retry.Opener != first.Opener || len(payloads) != 1 {
+		t.Fatalf("retry duplicated the accepted assignment: first=%+v retry=%+v payloads=%d", first, retry, len(payloads))
+	}
+	entries, err := os.ReadDir(fsq.AgentOutboxSent(root, "lead"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != first.Opener+".md" {
+		t.Fatalf("retained outbox = %v, err=%v, opener=%s", entries, err, first.Opener)
+	}
+}
 
 func TestDispatchRemoteAssignmentQueuesRetriesAndFinishes(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "lead")
@@ -27,14 +79,10 @@ func TestDispatchRemoteAssignmentQueuesRetriesAndFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	var payloads []format.Message
-	var bridgeFailure error
 	oldExec, oldLook := execBridgePut, lookAmqBridge
 	execBridgePut = func(binary, sourceRoot, destination, sender string, data []byte) error {
 		if sourceRoot != root || destination != "host-b/builder" || sender != "lead" {
 			t.Fatalf("bridge put: root=%q destination=%q sender=%q", sourceRoot, destination, sender)
-		}
-		if bridgeFailure != nil {
-			return bridgeFailure
 		}
 		msg, err := format.ParseMessage(data)
 		if err != nil {
@@ -43,7 +91,13 @@ func TestDispatchRemoteAssignmentQueuesRetriesAndFinishes(t *testing.T) {
 		payloads = append(payloads, msg)
 		return nil
 	}
-	lookAmqBridge = func() (string, error) { return "amq-bridge-test", nil }
+	bridgeFailure := errors.New("amq-bridge is not on PATH")
+	lookAmqBridge = func() (string, error) {
+		if bridgeFailure != nil {
+			return "", bridgeFailure
+		}
+		return "amq-bridge-test", nil
+	}
 	t.Cleanup(func() { execBridgePut, lookAmqBridge = oldExec, oldLook })
 
 	noClockArgs := []string{"assign", "work-remote", "--me", "lead", "--to", "host-b/builder", "--body", "Build remotely.", "--tracker", "none"}
@@ -55,12 +109,15 @@ func TestDispatchRemoteAssignmentQueuesRetriesAndFinishes(t *testing.T) {
 	}
 
 	args := []string{"assign", "work-remote", "--me", "lead", "--to", "host-b/builder", "--body", "Build remotely.", "--follow-up", "30m", "--news-within", "20m", "--tracker", "none"}
-	bridgeFailure = errors.New("uncertain bridge put")
-	_, failureOutput, failureErr := captureEnvOutput(t, func() error {
-		return dispatchWithTools(append(args, "--root", root), dispatchTool, syncSharedPR)
+	failureStdout, failureOutput, failureErr := captureEnvOutput(t, func() error {
+		return dispatchWithTools(append(args, "--root", root, "--json"), dispatchTool, syncSharedPR)
 	})
-	if failureErr == nil || !strings.Contains(failureOutput, "amq trace ") || !strings.Contains(failureOutput, "--from 'lead' --follow --json --root '"+root+"'") || !strings.Contains(failureOutput, "amq-bridge status --root '"+root+"'") || len(payloads) != 0 {
-		t.Fatalf("uncertain assignment: err=%v output=%q payloads=%d", failureErr, failureOutput, len(payloads))
+	var refused dispatch.Result
+	if err := json.Unmarshal([]byte(failureStdout), &refused); err != nil {
+		t.Fatalf("refused assignment result %q: %v", failureStdout, err)
+	}
+	if failureErr == nil || failureOutput != "" || refused.Opener != "" || refused.BusCommitted || len(payloads) != 0 {
+		t.Fatalf("definitely refused assignment: err=%v result=%+v output=%q payloads=%d", failureErr, refused, failureOutput, len(payloads))
 	}
 	bridgeFailure = nil
 

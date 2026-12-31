@@ -543,7 +543,10 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 			return o, err
 		}
 		if err := queueBridgeMessage(m.sourceRoot, m.targetHost, m.me, data); err != nil {
-			return o, err
+			if !errors.Is(err, errBridgePutIndeterminate) {
+				return o, err
+			}
+			resultErr = err
 		}
 	} else {
 		if m.targetSession != "" {
@@ -564,7 +567,7 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 		keepPictures = true
 	}
 	if err := instruction.CheckDelivery(m.deliveryFS, id); err != nil {
-		return o, err
+		return o, joinOutcomeErr(resultErr, err)
 	}
 	if len(storedPictures) > 0 {
 		keepPictures = true
@@ -578,9 +581,9 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 	// Best-effort presence touch.
 	_ = presence.TouchDeliveryRoot(m.sourceFS, m.me)
 
-	// The sender's outbox copy is written after delivery: the opposite order
-	// would record a send that never happened.
-	// It is an audit record in the source root.
+	// A definite refusal returns before this outbox write. After an
+	// indeterminate host put, this record preserves the retry identity; it
+	// does not assert that the remote host accepted or delivered the message.
 	outboxDir := fsq.MailboxRootRelativePath(m.me, fsq.MailboxOutboxSent)
 	if _, err := m.sourceFS.WriteFileAtomic(outboxDir, filename, data, 0o600); err != nil {
 		o.OutboxErr = err

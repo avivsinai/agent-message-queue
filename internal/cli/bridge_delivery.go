@@ -14,6 +14,8 @@ import (
 
 var lookAmqBridge = findAmqBridge
 
+var errBridgePutIndeterminate = errors.New("bridge put outcome is indeterminate")
+
 var execBridgePut = func(binary, root, destination, sender string, message []byte) error {
 	command := exec.Command(binary, "put", "--root", root, "--dest-alias", destination)
 	command.Env = append(os.Environ(), envMe+"="+sender)
@@ -66,7 +68,13 @@ func queueBridgeMessage(sourceRoot, destination, sender string, message []byte) 
 	if err != nil {
 		return err
 	}
-	return execBridgePut(binary, sourceRoot, destination, sender, message)
+	if err := execBridgePut(binary, sourceRoot, destination, sender, message); err != nil {
+		if GetExitCode(err) == ExitUsage {
+			return err
+		}
+		return fmt.Errorf("%w: %w", errBridgePutIndeterminate, err)
+	}
+	return nil
 }
 
 func findAmqBridge() (string, error) {

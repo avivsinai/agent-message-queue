@@ -400,6 +400,9 @@ func sendDispatchMessage(auth outgoingMessage, step []string, follow, news time.
 		m.body = msg.Body
 		out, err := sendOutgoingAuthorized(m)
 		id = out.ID
+		if m.targetHost != "" && !out.OutboxWritten {
+			id = ""
+		}
 		return errors.Join(err, out.OutboxErr, out.ClockErr)
 	})
 	return id, err
