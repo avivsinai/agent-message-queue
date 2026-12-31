@@ -36,19 +36,20 @@
   var inboxSearchTexts = new WeakMap();
   function inboxSearchText(row) {
     if (!inboxSearchTexts.has(row)) {
-      inboxSearchTexts.set(row, Array.prototype.map.call(row.querySelectorAll(".eyebrow, .question-title, .question-text"), function (node) { return node.textContent; }).join(" ").toLowerCase());
+      inboxSearchTexts.set(row, Array.prototype.map.call(row.querySelectorAll(".eyebrow, .item-byline, .question-title, .question-text"), function (node) { return node.textContent; }).join(" ").toLowerCase());
     }
     return inboxSearchTexts.get(row);
   }
-  // filterInbox narrows the waiting cards by kind, team and search text at
-  // once. Search text is read only for cards the kind and team let through.
+  // filterInbox narrows the waiting items by kind, team and search text at
+  // once. Search text is read only for items the kind and team let through.
+  // A group with no item left hides with its heading.
   function filterInbox(view) {
     var route = inboxRoute(view);
     var search = view.querySelector(".view-search");
     var query = search ? search.value.trim().toLowerCase() : "";
     var narrowed = route.kind !== "all" || route.team !== null || !!query;
     var list = view.querySelector("[data-inbox-current]");
-    var rows = list ? Array.prototype.slice.call(list.children) : [];
+    var rows = list ? Array.prototype.slice.call(list.querySelectorAll("[data-inbox-kind]")) : [];
     var shown = 0;
     rows.forEach(function (row) {
       var visible = (route.kind === "all" || row.dataset.inboxKind === route.kind) &&
@@ -57,6 +58,15 @@
         (!query || inboxSearchText(row).indexOf(query) !== -1);
       row.hidden = !visible;
       if (visible) { shown++; }
+    });
+    // A list's count is the rows the owner can see in it. With no filter it
+    // is every row of the list: the "more" line speaks of the rows past the limit.
+    Array.prototype.forEach.call(list ? list.querySelectorAll("[data-inbox-group]") : [], function (group) {
+      var all = group.querySelectorAll("[data-inbox-kind]");
+      var seen = Array.prototype.filter.call(all, function (row) { return !row.hidden; }).length;
+      var count = group.querySelector(".inbox-group-count");
+      group.hidden = !seen;
+      if (count) { count.textContent = String(narrowed ? seen : all.length); }
     });
     var empty = view.querySelector("[data-inbox-filter-empty]");
     if (empty) { empty.hidden = shown !== 0 || rows.length === 0 && !narrowed; }
@@ -100,11 +110,15 @@
     var line = row.querySelector("[data-answer-say]") || row.querySelector(".answer-result");
     if (line) { line.textContent = text; }
   }
+  // rowControl is what holds the focus of an item: the row that opens it.
+  function rowControl(row) {
+    return row.querySelector(".item-open > summary") || row;
+  }
   function focusItem(list, index) {
     var items = rows(list);
     if (!items.length) { return; }
     index = (index + items.length) % items.length;
-    items[index].focus();
+    rowControl(items[index]).focus();
   }
 
   // holdThenSend keeps the answer local until the hold ends, and draws the
@@ -630,7 +644,9 @@
         var delivery = deliveryState(row);
         if (delivery) { answerDeliveries.set(deliveryKey(row), delivery); }
       });
-      return {focusIndex: questions.indexOf(document.activeElement), choices: kept, deliveries: answerDeliveries};
+      var active = document.activeElement;
+      var open = (current ? Array.prototype.slice.call(current.querySelectorAll(".item-open")) : []).filter(function (fold) { return fold.open; }).map(function (fold) { return fold.id; });
+      return {focusIndex: questions.indexOf(active && active.matches && active.matches(".item-open > summary") ? active.closest("[data-question]") : active), choices: kept, deliveries: answerDeliveries, open: open};
     }
     // rechoose puts a kept choice and kept texts on a new card. An option that
     // is gone leaves none chosen: the page never picks another for the owner.
@@ -1218,6 +1234,9 @@
         return;
       }
       if (row.dataset.delivery && !reopens(row.dataset.delivery)) { return; }
+      // A closed row shows no option: a key chooses none there.
+      var fold = row.querySelector(".item-open");
+      if (fold && !fold.open) { return; }
       var pick = /^[1-9]$/.test(key) ? options(row)[Number(key) - 1] : key === "e" ? row.querySelector("[data-own-words]") : null;
       if (pick && !pick.disabled) {
         event.preventDefault();
@@ -1225,7 +1244,9 @@
         picked.add(row.dataset.question);
         changed(row);
         if (key === "e") { wordsField(pick).focus(); }
-      } else if (key === "Enter" && event.target === row && !row.dataset.delivery) {
+      } else if (key === "Enter" && (event.target === row || event.target === rowControl(row)) && !row.dataset.delivery) {
+        // Enter on the open item goes to the send button and sends nothing.
+        // With no answer chosen it closes the item, as Space does.
         var send = row.querySelector("[data-answer]");
         if (send && !send.disabled) { event.preventDefault(); send.focus(); }
       } else if (key === "?" && !row.dataset.delivery) {
@@ -1271,6 +1292,15 @@
       if (focusIndex >= 0 && !document.getElementById(savedFocus) && currentQuestions.length) {
         nextFocus = currentQuestions[Math.min(focusIndex, currentQuestions.length - 1)];
       }
+      // The item the owner had open stays the open one, and with every row
+      // closed none opens. The first item opens only when that item left.
+      var keptOpen = snapshot && snapshot.open;
+      if (keptOpen && currentInbox) {
+        var stillOpen = keptOpen.filter(function (id) { return document.getElementById(id); });
+        if (!keptOpen.length || stillOpen.length) {
+          currentInbox.querySelectorAll(".item-open").forEach(function (fold) { fold.open = stillOpen.indexOf(fold.id) !== -1; });
+        }
+      }
       restoreAwayControls();
       currentRows.forEach(function (row) {
         var key = deliveryKey(row);
@@ -1294,7 +1324,7 @@
         if (!row.dataset.delivery) { stale(row); }
       });
       answerRows = currentAnswerRows;
-      if (nextFocus) { nextFocus.focus(); }
+      if (nextFocus) { rowControl(nextFocus).focus(); }
     }
     restore();
     window.setInterval(function () { cards().forEach(function (row) { if (!row.dataset.delivery) { stale(row); } }); }, 30000);
@@ -1302,6 +1332,19 @@
   }
 
   window.amqInbox = {route: routeInbox, filter: filterInbox, start: start, pending: function () { return holds.size > 0; }};
+  // One item is open at a time: the rows share one details name. An item
+  // that holds an answer, or says that its answer did not go, leaves that
+  // group and stays open while another row opens.
+  document.addEventListener("toggle", function (event) {
+    var fold = event.target;
+    var view = fold.matches && fold.matches(".item-open") && fold.closest('section[data-view="inbox"]');
+    if (!view) { return; }
+    view.querySelectorAll(".item-open").forEach(function (other) {
+      var busy = !!other.closest(".owner-item").dataset.delivery;
+      if (busy) { other.removeAttribute("name"); other.open = true; }
+      else if (!other.hasAttribute("name")) { other.setAttribute("name", "inbox-open"); }
+    });
+  }, true);
   document.addEventListener("click", function (event) {
     // An Inbox chip changes the address, then the Inbox reads it again. A
     // panel chip opens its panel. A kind chip keeps the team; a team chip

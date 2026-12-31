@@ -291,8 +291,8 @@ func TestHTMLLandsOnInboxAndEscapesOwnerText(t *testing.T) {
 	if strings.Contains(inbox, `<img src=x`) || !strings.Contains(inbox, `&lt;img src=x`) {
 		t.Fatal("Inbox did not escape projected text")
 	}
-	if !strings.Contains(inbox, `<article class="card owner-item"`) {
-		t.Error("Inbox lacks its owner-item card")
+	if !strings.Contains(inbox, `<article class="owner-item"`) {
+		t.Error("Inbox lacks its owner item")
 	}
 }
 
