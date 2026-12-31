@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -37,7 +38,8 @@ func SeatRecoveryUnavailableRemedy(session string) string {
 
 // RebootInspectOptions controls explicit recovery after same-boot terminal loss.
 type RebootInspectOptions struct {
-	AllowSameBoot bool
+	AllowSameBoot  bool
+	PlannedHandles []string
 }
 
 func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Backend) RebootState {
@@ -90,7 +92,7 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 	}
 	// A team recorded in another container is resumed under the same limits as
 	// one recorded before a reboot.
-	team := inspectTeamEnd(root, &b, false)
+	team := inspectTeamEnd(root, &b, false, options.PlannedHandles...)
 	sameBoot := !team.elsewhere
 	dir, dirErr := closeStateDir(root)
 	if dirErr != nil {
@@ -174,9 +176,18 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 		}
 	}
 	handles := map[string]bool{}
-	if sameBoot {
-		for _, handle := range bindingAgentHandles(b) {
+	seatHandles := bindingAgentHandles(b)
+	for _, handle := range seatHandles {
+		handles[handle] = true
+	}
+	for _, handle := range options.PlannedHandles {
+		if !handles[handle] {
 			handles[handle] = true
+			seatHandles = append(seatHandles, handle)
+		}
+	}
+	if sameBoot {
+		for _, handle := range seatHandles {
 			ticket, ticketErr := LoadExecutionTicket(root, handle)
 			if ticketErr != nil {
 				continue
@@ -214,7 +225,7 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 	refused := team.live
 	if refused == nil && sameBoot {
 		refused = team.local
-		for _, handle := range bindingAgentHandles(b) {
+		for _, handle := range seatHandles {
 			if refused != nil {
 				break
 			}
@@ -236,17 +247,38 @@ func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[
 		}
 		return state
 	}
+	record, observation, listErr := InspectRegisteredExecs(root, handles)
+	if listErr != nil {
+		state := refuse("runtime_unverified")
+		state.Remedy = listErr.Error()
+		return state
+	}
+	if observation.State != ManagedExecNotRunning {
+		state := refuse("seat_live_or_unverified")
+		_, why := InspectHolder(record.Holder)
+		state.Remedy = SeatExitRefusal(record.Me, record.Holder, why).Error()
+		return state
+	}
 	if sameBoot && options.AllowSameBoot {
-		record, observation, listErr := InspectRegisteredExecs(root, handles)
-		if listErr != nil {
-			state := refuse("runtime_unverified")
-			state.Remedy = listErr.Error()
-			return state
-		}
-		if observation.State != ManagedExecNotRunning {
+		for _, handle := range seatHandles {
+			identity, identityErr := agentidentity.ReadPinned(root, handle)
+			if errors.Is(identityErr, os.ErrNotExist) {
+				continue
+			}
+			if identityErr != nil {
+				state := refuse("runtime_unverified")
+				state.Remedy = "Read the last coop exec identity for seat " + handle + ": " + identityErr.Error()
+				return state
+			}
+			if identity.Wrapper == "" && ExecRegistryCoversProvider(identity.Harness) {
+				continue
+			}
+			detail := identity.Harness
+			if identity.Wrapper != "" {
+				detail += " behind " + identity.Wrapper
+			}
 			state := refuse("seat_live_or_unverified")
-			_, why := InspectHolder(record.Holder)
-			state.Remedy = SeatExitRefusal(record.Me, record.Holder, why).Error()
+			state.Remedy = "AMQ cannot prove that seat " + handle + " ended after it was last started as " + detail + ". Exit every seat of this team, then run: amq launch --session " + shellQuote(filepath.Base(root.Base())) + " --launcher " + shellQuote(b.Backend) + " --resume-only from its project."
 			return state
 		}
 	}

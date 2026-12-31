@@ -251,12 +251,16 @@ func inspectTeamEnd(root *fsq.DeliveryRoot, binding *BindingRecord, foreign bool
 	return team
 }
 
-func inspectPlannedTeam(root *fsq.DeliveryRoot, binding *BindingRecord, planned []plannedAgent, foreign bool) teamEnd {
+func plannedAgentHandles(planned []plannedAgent) []string {
 	handles := make([]string, 0, len(planned))
 	for _, agent := range planned {
 		handles = append(handles, agent.plan.Handle)
 	}
-	return inspectTeamEnd(root, binding, foreign, handles...)
+	return handles
+}
+
+func inspectPlannedTeam(root *fsq.DeliveryRoot, binding *BindingRecord, planned []plannedAgent, foreign bool) teamEnd {
+	return inspectTeamEnd(root, binding, foreign, plannedAgentHandles(planned)...)
 }
 
 // unprovenRebindEvidence warns the owner without claiming that an unproven

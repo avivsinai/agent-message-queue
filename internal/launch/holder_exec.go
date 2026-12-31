@@ -80,7 +80,7 @@ func ExecRegistryCoversProvider(provider string) bool {
 // handles in this exact queue root. A stale record, another handle, or another
 // root does not block recovery.
 func InspectRegisteredExecs(root *fsq.DeliveryRoot, handles map[string]bool) (harnessidentity.ExecRecord, ManagedExecObservation, error) {
-	entries, err := harnessidentity.ExecList()
+	entries, err := harnessidentity.ExecListStrict()
 	if err != nil {
 		return harnessidentity.ExecRecord{}, ManagedExecObservation{}, err
 	}

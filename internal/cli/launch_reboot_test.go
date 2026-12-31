@@ -183,6 +183,11 @@ func prepareRebootSessionOnBackend(t *testing.T, project, session, boot, launche
 
 func endRebootSessionProcess(t *testing.T, project, session string) {
 	t.Helper()
+	endRebootSeatProcess(t, project, session, "claude")
+}
+
+func endRebootSeatProcess(t *testing.T, project, session, handle string) {
+	t.Helper()
 	path := filepath.Join(project, defaultCoopRoot, session)
 	id, err := fsq.SnapshotDeliveryRoot(path)
 	if err != nil {
@@ -197,7 +202,7 @@ func endRebootSessionProcess(t *testing.T, project, session string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticket, err := launch.LoadExecutionTicket(root, "claude")
+	ticket, err := launch.LoadExecutionTicket(root, handle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +219,7 @@ func endRebootSessionProcess(t *testing.T, project, session string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lease.LockHandles("claude"); err != nil {
+	if err := lease.LockHandles(handle); err != nil {
 		t.Fatal(err)
 	}
 	if err := launch.WriteExecutionTicket(root, lease, ticket); err != nil {
@@ -308,8 +313,6 @@ func publishExecIdentityChild(t *testing.T, harness string, identity harnessiden
 	for key, value := range identity.Env() {
 		command.Env = append(command.Env, key+"="+value)
 	}
-	command.Stdout = os.Stdout
-	command.Stderr = os.Stderr
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1111,16 +1114,156 @@ func writeRecoveryWrapperTicket(t *testing.T, rootPath, executable string) {
 	}
 }
 
+// Review finding: a declared seat outside the saved binding can still be alive.
+func TestLaunchResumeSameBootChecksDeclaredSeatOutsideBinding(t *testing.T) {
+	project, _ := launchCLIFixture(t, "crash")
+	bin := t.TempDir()
+	binary := filepath.Join(bin, "claude")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+	}
+	backend := &rebootFixtureBackend{}
+	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+	cfg, _, err := loadProjectLaunchConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Agents = append(cfg.Agents, launch.ProjectAgentConfig{Handle: "helper", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: launch.ResumeEnabled})
+	data, err := launch.MarshalProjectConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, setupConfigPath), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rootPath := filepath.Join(project, defaultCoopRoot, "crash")
+	if err := fsq.EnsureAgentDirs(rootPath, "helper"); err != nil {
+		t.Fatal(err)
+	}
+	prepareRebootSession(t, project, "crash", "current")
+	endRebootSessionProcess(t, project, "crash")
+	endRebootSeatProcess(t, project, "crash", "helper")
+	id, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := launch.AcquireLease(root, binding.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("helper"); err != nil {
+		t.Fatal(err)
+	}
+	helperConversation := "11111111-1111-4111-8111-111111111111"
+	record := launch.ConversationRecord{Version: launch.ConversationVersion, Handle: "helper", State: launch.CaptureReady, LaunchNonce: binding.LaunchNonce, Identity: launch.ConversationIdentity{Provider: "claude", ID: helperConversation}, ExecutionEvidence: &launch.ConversationExecutionEvidence{Backend: binding.Backend, Profile: binding.Profile, Outcome: launch.OutcomeCreated, LaunchNonce: binding.LaunchNonce, ConversationID: helperConversation}}
+	if err := launch.WriteConversation(root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rootID, err := fsq.StableTreeIdentity(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := harnessidentity.Identity{Root: rootPath, BaseRoot: rootPath, Session: "crash", Me: "helper", RootID: rootID, BaseRootID: rootID}
+	publishExecIdentityChild(t, launch.ClaudeProvider, identity, true, binary, "", "coop")
+	id, err = fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err = fsq.OpenDeliveryRoot(rootPath, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	binding, err = launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range binding.Resources.Resources {
+		if resource.Agent == "helper" {
+			t.Fatal("fixture unexpectedly binds helper")
+		}
+	}
+	entries, err := harnessidentity.ExecList()
+	if err != nil || len(entries) != 1 || entries[0].Record.Me != "helper" {
+		t.Fatalf("helper registry records = %+v, %v", entries, err)
+	}
+	cfg, _, err = loadProjectLaunchConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := sessionLaunchRequest(project, "crash", root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ResumeOnly = true
+	req.AllowSameBootResume = true
+	req.Launcher = launch.LauncherAuto
+	req.RebootGeneration = binding.EffectiveGeneration()
+	created := backend.created
+	admission, err := admitZapGate(root.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admission.Release()
+	req.Admission = admission
+	for _, preview := range []bool{true, false} {
+		name := "apply"
+		if preview {
+			name = "preview"
+		}
+		t.Run(name, func(t *testing.T) {
+			var result launch.ReconcileResult
+			if preview {
+				result, err = launch.PreviewReboot(req)
+			} else {
+				result, err = launch.Reconcile(req)
+			}
+			if err != nil || result.Reason != "seat_live_or_unverified" || !strings.Contains(result.Remedy, "exit the harness for helper") {
+				t.Fatalf("unbound helper %s = %+v, %v", name, result, err)
+			}
+			if backend.created != created {
+				t.Fatalf("unbound helper %s created %d layouts", name, backend.created-created)
+			}
+		})
+	}
+}
+
 // Review finding: wrappers hide the provider, while resolved aliases must retain it.
 func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 	for _, tc := range []struct {
-		name, wantRemedy             string
-		wrapped, alias, namedWrapper bool
-		wantRecords                  int
+		name, wantRemedy, wantReason, restart string
+		wrapped, alias, namedWrapper          bool
+		previousBoot, damagedRegistry         bool
+		wantRecords                           int
 	}{
 		{name: "wrapper", wrapped: true, wantRecords: 0, wantRemedy: "behind a wrapper"},
 		{name: "named wrapper", wrapped: true, namedWrapper: true, wantRecords: 1, wantRemedy: "behind a wrapper"},
 		{name: "alias", alias: true, wantRecords: 1, wantRemedy: "exit the harness for claude"},
+		// Review finding: the old ticket does not describe a later hand restart.
+		{name: "ACP hand restart", restart: "acp", wantRecords: 0, wantRemedy: "last started as claude behind amq-acp"},
+		{name: "Pi hand restart", restart: "pi", wantRecords: 0, wantRemedy: "last started as pi"},
+		{name: "unknown hand restart", restart: "unknown", wantRecords: 0, wantRemedy: "last started as other"},
+		// Review finding: reboot recovery and damaged registry records must fail closed.
+		{name: "previous boot registry", restart: "claude", previousBoot: true, wantRecords: 1, wantRemedy: "exit the harness for claude"},
+		{name: "damaged registry", restart: "claude", damagedRegistry: true, wantRecords: 1, wantReason: "runtime_unverified", wantRemedy: "an exec record cannot be read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project, _ := launchCLIFixture(t, "crash")
@@ -1134,7 +1277,11 @@ func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 			}
 			backend := &rebootFixtureBackend{}
 			launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
-			prepareRebootSession(t, project, "crash", "current")
+			boot := "current"
+			if tc.previousBoot {
+				boot = "f1421125-ef57-4914-b4e9-4bf2d1d08950"
+			}
+			prepareRebootSession(t, project, "crash", boot)
 			endRebootSessionProcess(t, project, "crash")
 			rootPath := filepath.Join(project, defaultCoopRoot, "crash")
 			rootID, err := fsq.StableTreeIdentity(rootPath)
@@ -1151,10 +1298,20 @@ func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.wrapped {
+			switch tc.restart {
+			case "pi":
+				binary = filepath.Join(bin, "pi")
+			case "unknown":
+				binary = filepath.Join(bin, "unregistered-script")
+			case "claude":
+				binary = filepath.Join(bin, "claude")
+			}
+			if tc.wrapped || tc.restart != "" {
 				if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o700); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if tc.wrapped {
 				writeRecoveryWrapperTicket(t, rootPath, wrapperExecutable)
 			}
 			if tc.alias {
@@ -1177,6 +1334,16 @@ func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 			entries, err := harnessidentity.ExecList()
 			if err != nil || len(entries) != tc.wantRecords {
 				t.Fatalf("%s publisher wrote %d records, %v", tc.name, len(entries), err)
+			}
+			if tc.damagedRegistry {
+				dir := filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "records")
+				files, err := os.ReadDir(dir)
+				if err != nil || len(files) != 1 {
+					t.Fatalf("registry records = %v, %v", files, err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, files[0].Name()), []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.alias {
 				piBinary := filepath.Join(bin, "pi-work")
@@ -1211,7 +1378,7 @@ func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 			req.ResumeOnly = true
-			req.AllowSameBootResume = true
+			req.AllowSameBootResume = !tc.previousBoot
 			req.Launcher = launch.LauncherAuto
 			req.RebootGeneration = binding.EffectiveGeneration()
 			created := backend.created
@@ -1221,6 +1388,10 @@ func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 			}
 			defer admission.Release()
 			req.Admission = admission
+			wantReason := tc.wantReason
+			if wantReason == "" {
+				wantReason = "seat_live_or_unverified"
+			}
 			for _, preview := range []bool{true, false} {
 				name := "apply"
 				if preview {
@@ -1233,7 +1404,7 @@ func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 					} else {
 						result, err = launch.Reconcile(req)
 					}
-					if err != nil || result.Reason != "seat_live_or_unverified" || !strings.Contains(result.Remedy, tc.wantRemedy) {
+					if err != nil || result.Reason != wantReason || !strings.Contains(result.Remedy, tc.wantRemedy) {
 						t.Fatalf("%s %s = %+v, %v", tc.name, name, result, err)
 					}
 					if backend.created != created {

@@ -564,7 +564,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, nil
 	}
 	if preview {
-		state := InspectRebootWithOptions(request.Root, request.HostIdentity, request.Backends, RebootInspectOptions{AllowSameBoot: request.AllowSameBootResume})
+		state := InspectRebootWithOptions(request.Root, request.HostIdentity, request.Backends, RebootInspectOptions{AllowSameBoot: request.AllowSameBootResume, PlannedHandles: plannedAgentHandles(planned)})
 		if state.Status != "eligible" {
 			result.AggregateCode, result.Outcome, result.Reason, result.Remedy = 6, OutcomeActionRequired, state.Reason, state.Remedy
 			return result, nil
@@ -721,7 +721,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "binding_changed"
 			return result, nil
 		}
-		state := InspectRebootWithOptions(request.Root, request.HostIdentity, request.Backends, RebootInspectOptions{AllowSameBoot: request.AllowSameBootResume})
+		state := InspectRebootWithOptions(request.Root, request.HostIdentity, request.Backends, RebootInspectOptions{AllowSameBoot: request.AllowSameBootResume, PlannedHandles: plannedAgentHandles(planned)})
 		if state.Status != "eligible" || state.Generation != request.RebootGeneration {
 			result.AggregateCode, result.Outcome, result.Reason, result.Remedy = 6, OutcomeActionRequired, state.Reason, state.Remedy
 			return result, nil
