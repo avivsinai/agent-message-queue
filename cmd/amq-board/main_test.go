@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -362,6 +363,9 @@ func TestMain(m *testing.M) {
 			notify(endpoint)
 		}
 		cmd := exec.Command(amq, os.Args[1:]...)
+		if replace := os.Getenv("AMQ_BOARD_TEST_SEAT_REPLACE"); replace != "" && len(os.Args) > 3 && slices.Equal(os.Args[1:4], []string{"launch", "seat", "replace"}) {
+			cmd = exec.Command("/bin/sh", append([]string{"-c", replace, "amq"}, os.Args[1:]...)...)
+		}
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		if err := cmd.Run(); err != nil {
 			var exit *exec.ExitError
