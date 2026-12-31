@@ -46,7 +46,7 @@ func TestAnsweredPromptNoticesLeaveTheInbox(t *testing.T) {
 		if err := WriteHTML(&page, m, ""); err != nil {
 			t.Fatal(err)
 		}
-		if len(m.Inbox.messages) != want || !strings.Contains(page.String(), fmt.Sprintf(">Messages %d</button>", want)) || len(m.Inbox.mailMore) != 0 {
+		if len(m.Inbox.messages) != want || !strings.Contains(page.String(), fmt.Sprintf(`data-tab="inbox/mail">Messages<span class="tab-count">%d</span></a>`, want)) || len(m.Inbox.mailMore) != 0 {
 			t.Fatalf("Inbox lists %d messages and %v more, want %d", len(m.Inbox.messages), m.Inbox.mailMore, want)
 		}
 		if len(state.Messages) != 3 || m.Inbox.Mail[0].Unread != 3 {
