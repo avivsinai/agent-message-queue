@@ -176,7 +176,10 @@ def references_in_text(text: str, filename: str) -> tuple[list[Reference], list[
 def skill_references(root: Path) -> tuple[list[Reference], list[str]]:
     refs: list[Reference] = []
     errors: list[str] = []
-    for path in sorted((root / "skills").rglob("*.md")):
+    skills_dir = root / "plugins" / "amq-cli" / "skills"
+    if not skills_dir.is_dir():
+        skills_dir = root / "skills"
+    for path in sorted(skills_dir.rglob("*.md")):
         filename = path.relative_to(root).as_posix()
         found, problems = references_in_text(path.read_text(encoding="utf-8"), filename)
         refs.extend(found)

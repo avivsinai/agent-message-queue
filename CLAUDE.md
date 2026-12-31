@@ -216,7 +216,9 @@ provenance. Release PRs are verified and landed by the release owner
   tense, plain English, short sentences. Put a known limitation as one
   sentence beside an issue link; no historical narration. Plans and frozen
   specs belong in issues, PRs, or the AMQ spec workflow, not in `docs/`.
-- **Skills**: Canonical directories live in `skills/<name>/` (`.claude/skills/`,
-  `.agents/skills/`, `.grok/skills/` are symlinks). Edit canonical directories
-  only, run `make check-skills`, and never edit Release Please version fields
-  by hand.
+- **Skills**: Canonical directories live in `plugins/amq-cli/skills/<name>/`
+  (`amq-board`, `amq-builder`, `amq-cli`, `amq-hosts`, `amq-lead`,
+  `amq-quality-audit`, `amq-quality-tuner`, `amq-remote`, `amq-reviewer`,
+  `amq-spec`; `skills/`, `.claude/skills/`, `.agents/skills/`, and
+  `.grok/skills/` are symlinks). Edit canonical directories only, run
+  `make check-skills`, and never edit Release Please version fields by hand.

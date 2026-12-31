@@ -26,17 +26,22 @@ def test_release_please_config() -> None:
 
     assert package["extra-files"] == [
         {"type": "json", "path": ".claude-plugin/plugin.json", "jsonpath": "$.version"},
+        {"type": "json", "path": ".claude-plugin/marketplace.json", "jsonpath": "$.metadata.version"},
+        {"type": "json", "path": ".claude-plugin/marketplace.json", "jsonpath": "$.plugins[0].version"},
+        {"type": "json", "path": ".claude-plugin/marketplace.json", "jsonpath": "$.plugins[1].version"},
         {"type": "json", "path": ".codex-plugin/plugin.json", "jsonpath": "$.version"},
+        {"type": "json", "path": "plugins/amq-cli/.claude-plugin/plugin.json", "jsonpath": "$.version"},
         {"type": "json", "path": "plugins/amq-board/.claude-plugin/plugin.json", "jsonpath": "$.version"},
-        {"type": "generic", "path": "skills/amq-cli/SKILL.md"},
-        {"type": "generic", "path": "skills/amq-spec/SKILL.md"},
-        {"type": "generic", "path": "skills/amq-remote/SKILL.md"},
-        {"type": "generic", "path": "skills/amq-board/SKILL.md"},
-        {"type": "generic", "path": "skills/amq-lead/SKILL.md"},
-        {"type": "generic", "path": "skills/amq-builder/SKILL.md"},
-        {"type": "generic", "path": "skills/amq-reviewer/SKILL.md"},
-        {"type": "generic", "path": "skills/amq-quality-audit/SKILL.md"},
-        {"type": "generic", "path": "skills/amq-quality-tuner/SKILL.md"},
+        {"type": "generic", "path": "plugins/amq-cli/skills/amq-cli/SKILL.md"},
+        {"type": "generic", "path": "plugins/amq-cli/skills/amq-spec/SKILL.md"},
+        {"type": "generic", "path": "plugins/amq-cli/skills/amq-remote/SKILL.md"},
+        {"type": "generic", "path": "plugins/amq-cli/skills/amq-board/SKILL.md"},
+        {"type": "generic", "path": "plugins/amq-cli/skills/amq-hosts/SKILL.md"},
+        {"type": "generic", "path": "plugins/amq-cli/skills/amq-lead/SKILL.md"},
+        {"type": "generic", "path": "plugins/amq-cli/skills/amq-builder/SKILL.md"},
+        {"type": "generic", "path": "plugins/amq-cli/skills/amq-reviewer/SKILL.md"},
+        {"type": "generic", "path": "plugins/amq-cli/skills/amq-quality-audit/SKILL.md"},
+        {"type": "generic", "path": "plugins/amq-cli/skills/amq-quality-tuner/SKILL.md"},
     ]
 
     manifest = json.loads((ROOT / ".release-please-manifest.json").read_text())
@@ -44,7 +49,12 @@ def test_release_please_config() -> None:
     version = manifest["."]
     assert version
 
-    for path in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "plugins/amq-board/.claude-plugin/plugin.json"]:
+    for path in [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        "plugins/amq-cli/.claude-plugin/plugin.json",
+        "plugins/amq-board/.claude-plugin/plugin.json",
+    ]:
         assert json.loads((ROOT / path).read_text())["version"] == version
 
 
@@ -158,15 +168,16 @@ def test_release_workflow_marks_published_release_pr_as_tagged() -> None:
 def test_version_files_and_replacement_gates() -> None:
     version = json.loads((ROOT / ".release-please-manifest.json").read_text())["."]
     for path in [
-        "skills/amq-cli/SKILL.md",
-        "skills/amq-spec/SKILL.md",
-        "skills/amq-remote/SKILL.md",
-        "skills/amq-board/SKILL.md",
-        "skills/amq-lead/SKILL.md",
-        "skills/amq-builder/SKILL.md",
-        "skills/amq-reviewer/SKILL.md",
-        "skills/amq-quality-audit/SKILL.md",
-        "skills/amq-quality-tuner/SKILL.md",
+        "plugins/amq-cli/skills/amq-cli/SKILL.md",
+        "plugins/amq-cli/skills/amq-spec/SKILL.md",
+        "plugins/amq-cli/skills/amq-remote/SKILL.md",
+        "plugins/amq-cli/skills/amq-board/SKILL.md",
+        "plugins/amq-cli/skills/amq-hosts/SKILL.md",
+        "plugins/amq-cli/skills/amq-lead/SKILL.md",
+        "plugins/amq-cli/skills/amq-builder/SKILL.md",
+        "plugins/amq-cli/skills/amq-reviewer/SKILL.md",
+        "plugins/amq-cli/skills/amq-quality-audit/SKILL.md",
+        "plugins/amq-cli/skills/amq-quality-tuner/SKILL.md",
     ]:
         version_line = (ROOT / path).read_text().splitlines()[2]
         assert version_line == f"version: {version} # x-release-please-version"
