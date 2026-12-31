@@ -16,15 +16,12 @@ const (
 // wakeControlExitRequest asks the wake that owns the seat's terminal to prove
 // whether the provider's own exit command is safe. This request is read-only.
 type wakeControlExitRequest struct {
-	Operation                  string                `json:"operation"`
-	Generation                 string                `json:"generation"`
-	Seat                       launch.HolderIdentity `json:"seat"`
-	Provider                   string                `json:"provider"`
-	ProviderExecutable         string                `json:"provider_executable"`
-	ProviderExecutableIdentity string                `json:"provider_executable_identity"`
-	ProviderArgv0              string                `json:"provider_argv0"`
-	SessionID                  string                `json:"session_id"`
-	NotAfter                   time.Time             `json:"not_after"`
+	Operation  string                `json:"operation"`
+	Generation string                `json:"generation"`
+	Seat       launch.HolderIdentity `json:"seat"`
+	Provider   string                `json:"provider"`
+	SessionID  string                `json:"session_id"`
+	NotAfter   time.Time             `json:"not_after"`
 }
 
 type wakeControlExitResponse struct {

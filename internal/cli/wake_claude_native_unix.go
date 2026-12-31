@@ -53,6 +53,8 @@ type claudeNativeRegistry struct {
 	NameSource    string `json:"nameSource"`
 	Cwd           string `json:"cwd"`
 	Version       string `json:"version"`
+	Status        string `json:"status"`
+	ProcStart     string `json:"procStart"`
 	Protocol      int    `json:"peerProtocol"`
 	Kind          string `json:"kind"`
 	Entrypoint    string `json:"entrypoint"`

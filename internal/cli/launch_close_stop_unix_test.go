@@ -505,7 +505,7 @@ func TestLaunchCloseStopStopsLivePiSeatOnce(t *testing.T) {
 // Review finding: dry-run must show Claude's preflight and the real close's read-only refusal.
 func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
 	const retry = ". Exit the seat yourself, then run close again."
-	const dirty = "AMQ cannot prove that the input box of coder is empty. Press Ctrl-C in it or exit it yourself."
+	const dirty = "AMQ cannot prove that the input box of coder is empty. Send the seat a message, wait until it is idle, then try again; or exit it yourself."
 	for _, tc := range []struct {
 		name, reason string
 		detail       string
@@ -544,12 +544,10 @@ func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
 			asked := 0
 			requestWakeSeatExit = func(_, handle string, request wakeControlExitRequest) (string, error) {
 				ticket, ticketErr := launch.LoadExecutionTicket(pinned, handle)
-				if ticketErr != nil || ticket.ConversationID == "" || request.SessionID != ticket.ConversationID ||
-					request.ProviderExecutableIdentity == "" || request.ProviderExecutableIdentity != ticket.ProviderExecutableIdentity ||
-					request.ProviderArgv0 != ticket.TargetArgv[0] {
+				if ticketErr != nil || ticket.ConversationID == "" || request.SessionID != ticket.ConversationID {
 					t.Fatalf("exit identity=%+v ticket=%+v err=%v", request, ticket, ticketErr)
 				}
-				if handle != "coder" || request.Seat != holder || request.Generation == "" || request.ProviderExecutable == "" {
+				if handle != "coder" || request.Seat != holder || request.Generation == "" {
 					t.Fatalf("exit request = %+v for %s", request, handle)
 				}
 				asked++
@@ -573,24 +571,46 @@ func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
 			if tc.noWake {
 				wantAsked = 0
 			}
-			if err == nil || got.Reason != "stop_preconditions_unproven" || got.Targets[0].StopState != "still_running" ||
-				got.Targets[0].StopPreflight != wantPreflight || got.Targets[0].Outcome != "refused" ||
-				got.Targets[0].StopSeam != launch.StopSeamClaudeTerminal || asked != wantAsked || backend.closed != 0 {
-				t.Fatalf("dry-run: err=%v asked=%d result=%+v", err, asked, got)
+			if tc.refuse {
+				if err == nil || got.Reason != "stop_preconditions_unproven" || got.Targets[0].StopState != "still_running" ||
+					got.Targets[0].StopPreflight != wantPreflight || got.Targets[0].Outcome != "refused" ||
+					got.Targets[0].StopSeam != launch.StopSeamClaudeTerminal || asked != wantAsked || backend.closed != 0 {
+					t.Fatalf("dry-run refusal: err=%v asked=%d result=%+v", err, asked, got)
+				}
+			} else if err != nil || got.Outcome != "would_close" || got.Targets[0].StopState != "would_stop" ||
+				got.Targets[0].StopPreflight != "ready" || asked != 1 || backend.closed != 0 {
+				t.Fatalf("dry-run ready: err=%v asked=%d result=%+v", err, asked, got)
 			}
-			if tc.remedy != "" && (got.Remedy == nil || *got.Remedy != tc.remedy) {
-				t.Fatalf("close remedy=%v, want %q (err=%v)", got.Remedy, tc.remedy, err)
+			if tc.remedy != "" && (got.Remedy == nil || *got.Remedy != tc.remedy || got.Targets[0].StopDetail != tc.remedy) {
+				t.Fatalf("close remedy=%v stop detail=%q, want %q (err=%v)", got.Remedy, got.Targets[0].StopDetail, tc.remedy, err)
 			}
 			realOut, _, realErr := captureEnvOutput(t, func() error {
 				return runLaunch([]string{"close", "--session", "collab", "--stop", "--json"})
 			})
 			var real launch.LayoutCloseResult
-			if json.Unmarshal([]byte(realOut), &real) != nil || realErr == nil || real.Reason != got.Reason ||
-				real.Targets[0].StopSeam != got.Targets[0].StopSeam || real.Targets[0].WakeState != got.Targets[0].WakeState || asked != wantAsked {
+			if json.Unmarshal([]byte(realOut), &real) != nil || realErr == nil || real.Reason != "stop_preconditions_unproven" ||
+				real.Targets[0].StopSeam != launch.StopSeamClaudeTerminal || real.Targets[0].StopState != "still_running" || asked != wantAsked {
 				t.Fatalf("real close mismatch: dry=%+v real=%+v err=%v asked=%d", got, real, realErr, asked)
 			}
 			if !strings.Contains(realErr.Error(), "Exit the seat yourself, then run close again.") {
 				t.Fatalf("real close has no next step: %v", realErr)
+			}
+			if tc.name == "draft" {
+				humanOut, _, humanErr := captureEnvOutput(t, func() error {
+					return runLaunch([]string{"close", "--session", "collab", "--stop", "--dry-run"})
+				})
+				if humanErr == nil || strings.Count(humanOut, dirty) != 1 {
+					t.Fatalf("human refusal lost per-seat advice: out=%q err=%v", humanOut, humanErr)
+				}
+			}
+			if !tc.refuse {
+				backend.previewed = 0
+				humanOut, _, humanErr := captureEnvOutput(t, func() error {
+					return runLaunch([]string{"close", "--session", "collab", "--stop", "--dry-run"})
+				})
+				if humanErr != nil || !strings.Contains(humanOut, "coder: ready") || strings.Contains(humanOut, "read-only build") {
+					t.Fatalf("human dry-run: out=%q err=%v", humanOut, humanErr)
+				}
 			}
 			if state, _ := launch.InspectHolder(holder); state != launch.LeaseValid {
 				t.Fatal("read-only preflight affected the seat")
@@ -618,6 +638,7 @@ func TestLaunchCloseStopClaudeRefusalStopsNoEarlierSeat(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeCloseStopTicket(t, root, pinned, binding, "alpha", launch.PiProvider, alphaHolder)
+	writePiBridgeLiveness(t, root, "alpha", alphaHolder.PID)
 	project := filepath.Dir(filepath.Dir(root))
 	writeCloseStopTicketAt(t, root, pinned, binding, "coder", launch.ClaudeProvider, claudeHolder, project, project, func(ticket *launch.ExecutionTicket) {
 		ticket.TmuxPane.Pane = "%2"
@@ -639,9 +660,9 @@ func TestLaunchCloseStopClaudeRefusalStopsNoEarlierSeat(t *testing.T) {
 		return runLaunch([]string{"close", "--session", "collab", "--stop", "--dry-run", "--json"})
 	})
 	var dry launch.LayoutCloseResult
-	if json.Unmarshal([]byte(dryOut), &dry) != nil || dryErr == nil || dry.Reason != "stop_preconditions_unproven" ||
-		dry.Targets[1].StopPreflight != "ready" || preflights != 1 || asked != 0 {
-		t.Fatalf("dry-run first refusal: result=%+v err=%v preflights=%d asked=%d", dry, dryErr, preflights, asked)
+	if json.Unmarshal([]byte(dryOut), &dry) != nil || dryErr != nil || dry.Outcome != "would_close" ||
+		dry.Targets[0].StopState != "would_stop" || dry.Targets[1].StopPreflight != "ready" || preflights != 1 || asked != 0 {
+		t.Fatalf("dry-run ready: result=%+v err=%v preflights=%d asked=%d", dry, dryErr, preflights, asked)
 	}
 	preflights = 0
 	out, _, err := captureEnvOutput(t, func() error {
@@ -652,6 +673,71 @@ func TestLaunchCloseStopClaudeRefusalStopsNoEarlierSeat(t *testing.T) {
 		asked != 0 || preflights != 0 || backend.closed != 0 || got.Binding != "retained" {
 		t.Fatalf("err=%v asked=%d preflights=%d closed=%d result=%+v", err, asked, preflights, backend.closed, got)
 	}
+}
+
+// Review finding: all preflights finish before a dry-run marks any seat would_stop.
+func TestLaunchCloseStopDryRunChecksAllSeatsBeforeMarkingStops(t *testing.T) {
+	setup := func(t *testing.T, secondProvider string) (*fakeCloseStopBackend, string, *fsq.DeliveryRoot) {
+		backend := &fakeCloseStopBackend{}
+		root, pinned, binding := setupCloseStopSession(t, "collab", "alpha", backend)
+		alphaHolder, _ := startCloseStopSeat(t)
+		secondHolder, _ := startCloseStopSeat(t)
+		binding.Resources.Resources = append(binding.Resources.Resources, launch.ResourceIdentity{Agent: "coder", OpaqueID: "tmux:v1:pane:%2"})
+		lease, err := launch.AcquireLease(pinned, binding.LaunchNonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := launch.WriteBinding(pinned, lease, binding); err != nil {
+			t.Fatal(err)
+		}
+		if err := lease.Release(); err != nil {
+			t.Fatal(err)
+		}
+		project := filepath.Dir(filepath.Dir(root))
+		writeCloseStopTicket(t, root, pinned, binding, "alpha", secondProvider, alphaHolder)
+		writeCloseStopTicketAt(t, root, pinned, binding, "coder", secondProvider, secondHolder, project, project, func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Pane = "%2"
+		})
+		return backend, root, pinned
+	}
+	t.Run("second pi has no bridge", func(t *testing.T) {
+		backend, root, pinned := setup(t, launch.PiProvider)
+		// Only the second seat lacks the bridge liveness record. The first must remain still_running.
+		ticket, err := launch.LoadExecutionTicket(pinned, "alpha")
+		if err != nil {
+			t.Fatal(err)
+		}
+		holder := ticket.SeatExecHolder()
+		writePiBridgeLiveness(t, root, "alpha", holder.PID)
+		out, _, err := captureEnvOutput(t, func() error {
+			return runLaunch([]string{"close", "--session", "collab", "--stop", "--dry-run", "--json"})
+		})
+		var got launch.LayoutCloseResult
+		if json.Unmarshal([]byte(out), &got) != nil || err == nil || len(got.Targets) != 2 ||
+			got.Targets[0].StopState != "still_running" || got.Targets[1].StopState != "still_running" || backend.closed != 0 {
+			t.Fatalf("result=%+v err=%v", got, err)
+		}
+	})
+	t.Run("every claude reason", func(t *testing.T) {
+		backend, root, pinned := setup(t, launch.ClaudeProvider)
+		writeSeatTerminalWake(t, root, pinned, func() bool { return true })
+		oldRequest := requestWakeSeatExit
+		t.Cleanup(func() { requestWakeSeatExit = oldRequest })
+		asked := 0
+		requestWakeSeatExit = func(_, handle string, _ wakeControlExitRequest) (string, error) {
+			asked++
+			return "seat_busy_in_turn", errors.New("busy")
+		}
+		out, _, err := captureEnvOutput(t, func() error {
+			return runLaunch([]string{"close", "--session", "collab", "--stop", "--dry-run", "--json"})
+		})
+		var got launch.LayoutCloseResult
+		if json.Unmarshal([]byte(out), &got) != nil || err == nil || asked != 1 || len(got.Targets) != 2 ||
+			got.Targets[0].StopPreflight != "wake_unverified" || got.Targets[1].StopPreflight != "seat_busy_in_turn" ||
+			got.Targets[0].StopState != "still_running" || got.Targets[1].StopState != "still_running" || backend.closed != 0 {
+			t.Fatalf("result=%+v err=%v asked=%d", got, err, asked)
+		}
+	})
 }
 
 // Review finding on PR 2859: a launch without recover_exited_seats records its
@@ -842,7 +928,12 @@ func writePiBridgeLiveness(t *testing.T, root, handle string, pid int) {
 // starts for the coder seat; it names the seat only as resume_owner.
 func writeSeatTerminalWake(t *testing.T, root string, pinned *fsq.DeliveryRoot, running func() bool) {
 	t.Helper()
-	ticket, err := launch.LoadExecutionTicket(pinned, "coder")
+	writeNamedSeatTerminalWake(t, root, pinned, "coder", running)
+}
+
+func writeNamedSeatTerminalWake(t *testing.T, root string, pinned *fsq.DeliveryRoot, handle string, running func() bool) {
+	t.Helper()
+	ticket, err := launch.LoadExecutionTicket(pinned, handle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -851,17 +942,17 @@ func writeSeatTerminalWake(t *testing.T, root string, pinned *fsq.DeliveryRoot, 
 		holder = ticket.ExecutionProcess // a fresh ticket's production writer records only this
 	}
 	lock := validWakeResumeLockForTest()
-	lock.Root, lock.Agent, lock.WakeMode = canonicalWakeRoot(root), "coder", "paste"
+	lock.Root, lock.Agent, lock.WakeMode = canonicalWakeRoot(root), handle, "paste"
 	lock.BootID = holder.BootID
 	lock.ResumeOwner = &wakeOwner{PID: holder.PID, ProcessStart: holder.ProcessStart, BootID: holder.BootID, SessionID: 99}
 	lock.ControlSocket = wakeControlSocketPath(lock.Root, lock.Agent, lock.Generation)
-	writeWakeLockForTest(t, root, "coder", lock)
+	writeWakeLockForTest(t, root, handle, lock)
 	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
 		if !running() {
 			return wakeProcessInfo{PID: pid}
 		}
 		return wakeProcessInfo{PID: pid, Running: true, StartToken: lock.ProcessStart, BootID: lock.BootID,
-			Executable: lock.RunningImageEvidence.ExecutionPath, Args: []string{"amq", "wake", "--root", root, "--me", "coder"}}
+			Executable: lock.RunningImageEvidence.ExecutionPath, Args: []string{"amq", "wake", "--root", root, "--me", handle}}
 	})
 }
 

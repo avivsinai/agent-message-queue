@@ -74,6 +74,7 @@ type LayoutCloseTarget struct {
 	StopSeam      string `json:"stop_seam,omitempty"`
 	StopState     string `json:"stop_state,omitempty"`
 	StopPreflight string `json:"stop_preflight,omitempty"`
+	StopDetail    string `json:"stop_detail,omitempty"`
 	WakeState     string `json:"wake_state,omitempty"`
 }
 

@@ -995,7 +995,7 @@ func handleDarwinWakeControlConn(
 	}
 	var exitRequest wakeControlExitRequest
 	if json.Unmarshal([]byte(strings.TrimSpace(line)), &exitRequest) == nil && exitRequest.Operation == wakeControlExitOperation {
-		handleDarwinWakeExitControl(conn, root, me, lock, exitRequest, healthRequests)
+		handleDarwinWakeExitControl(conn, root, me, lock, exitRequest, healthRequests, loopStopped)
 		return
 	}
 	if lock.WakeMode == wakeOwnerWakeMode ||

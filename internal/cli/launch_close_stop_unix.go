@@ -35,16 +35,9 @@ func closeStopSeatHolder(ticket *launch.ExecutionTicket) *launch.HolderIdentity 
 }
 
 func claudeExitRequest(item closeStopWakeItem, deadline time.Time) wakeControlExitRequest {
-	argv0 := ""
-	if len(item.ticket.TargetArgv) > 0 {
-		argv0 = item.ticket.TargetArgv[0]
-	}
 	return wakeControlExitRequest{
 		Operation: wakeControlExitOperation, Generation: item.expectedGen, Seat: item.holder,
-		Provider: item.ticket.Provider, ProviderExecutable: item.ticket.ProviderExecutable,
-		ProviderExecutableIdentity: item.ticket.ProviderExecutableIdentity,
-		ProviderArgv0:              argv0,
-		SessionID:                  item.ticket.ConversationID, NotAfter: deadline,
+		Provider: item.ticket.Provider, SessionID: item.ticket.ConversationID, NotAfter: deadline,
 	}
 }
 
@@ -269,11 +262,14 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			}
 		}
 	}
-	// Dry-run uses the same conditional preflight without typing anything.
+	// Evaluate every seat before a dry-run marks any stop. This keeps all
+	// Claude reasons visible and leaves earlier Pi seats still_running on refusal.
 	wait := req.Wait
 	if wait <= 0 {
 		wait = launch.DefaultCloseStopWait
 	}
+	firstHandle, firstReason := "", ""
+	var firstErr error
 	for _, provider := range []string{launch.ClaudeProvider, launch.PiProvider} {
 		for _, item := range items {
 			if item.holder.PID == 0 || item.ticket.Provider != provider {
@@ -284,6 +280,9 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			switch item.ticket.Provider {
 			case launch.PiProvider:
 				_, reason, err = preflightPiSeat(root, item.handle, item.holder)
+				if reason != "" && firstHandle == "" {
+					firstHandle, firstReason, firstErr = item.handle, reason, err
+				}
 			case launch.ClaudeProvider:
 				if item.kind == closeStopWakeNone {
 					reason, err = "wake_unverified", errors.New("no terminal wake is running")
@@ -297,22 +296,30 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 				req.Targets[item.index].StopState = "still_running"
 				req.Targets[item.index].Outcome = "refused"
 				if reason != "" || err != nil {
-					return nil, item.handle, "stop_preconditions_unproven", claudeDryRunRefusalRemedy(item.handle, reason, err)
+					req.Targets[item.index].StopDetail = claudeDryRunRefusalRemedy(item.handle, reason, err).Error()
 				}
-				return nil, item.handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build. Exit the seat yourself, then run close again", item.handle)
-			}
-			if reason != "" {
-				return nil, item.handle, reason, err
-			}
-			if req.DryRun {
-				t := &req.Targets[item.index]
-				t.StopState = "would_stop"
-				switch item.kind {
-				case closeStopWakeEndsWithSeat:
-					t.WakeState = "would_exit_with_seat"
-				case closeStopWakeRecoverStaleOwner:
-					t.WakeState = "would_recover_after_exit"
+				if (reason != "" || err != nil) && firstHandle == "" {
+					firstHandle, firstReason = item.handle, "stop_preconditions_unproven"
+					firstErr = claudeDryRunRefusalRemedy(item.handle, reason, err)
 				}
+			}
+		}
+	}
+	if firstHandle != "" {
+		return nil, firstHandle, firstReason, firstErr
+	}
+	if req.DryRun {
+		for _, item := range items {
+			if item.holder.PID == 0 {
+				continue
+			}
+			t := &req.Targets[item.index]
+			t.StopState = "would_stop"
+			switch item.kind {
+			case closeStopWakeEndsWithSeat:
+				t.WakeState = "would_exit_with_seat"
+			case closeStopWakeRecoverStaleOwner:
+				t.WakeState = "would_recover_after_exit"
 			}
 		}
 	}
