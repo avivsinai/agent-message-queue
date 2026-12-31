@@ -86,6 +86,11 @@ func numberedReason(detail, format string) bool {
 	return err == nil && n >= 0 && detail == fmt.Sprintf(format, n)
 }
 
+// forgeShippedWindow starts the coverage window of a forge read that did
+// not reach the whole Shipped window: the time of the oldest merged or
+// closed item it read follows.
+const forgeShippedWindow = "merged PRs and closed issues since "
+
 func timestampReason(detail, prefix string, nano bool) bool {
 	text, ok := strings.CutPrefix(detail, prefix)
 	if !ok {
@@ -516,7 +521,7 @@ func publicErrorSnapshot(s Snapshot) Snapshot {
 		if result.Coverage.Scope != "" && (name != "claude-tasks" || result.Coverage.Scope != "filesystem task lists; storageV5 is not read") {
 			result.Coverage.Scope = genericCoverageFailure
 		}
-		if result.Coverage.Window != "" && (name != "github" || !timestampReason(result.Coverage.Window, "merged PRs and closed issues since ", false)) {
+		if result.Coverage.Window != "" && (name != "github" || !timestampReason(result.Coverage.Window, forgeShippedWindow, false)) {
 			result.Coverage.Window = genericCoverageFailure
 		}
 		result.Roster = append(result.Roster[:0:0], result.Roster...)

@@ -176,7 +176,9 @@ structured identity controls how source records are grouped.
 
 - The six HTML routes are Inbox, Work, Teams, Rules, Usage,
   and Health. Inbox opens first. Work shows each card in the column of its
-  stage, with the facts the board holds.
+  stage, with the facts the board holds; an open agent request that no task
+  records is listed apart as work without a card, and a board with no card in
+  work names the sources that give none.
   Rules holds standing rules and owner instructions. Usage holds cost and model
   outcomes. Home, Decisions, Coders, Floor, Models, Requests, History, and
   Sources remain registered machine views where their CLI consumers require

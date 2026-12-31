@@ -2,27 +2,51 @@
 <section class="view view-work" id="{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}">
   <h1 id="heading-{{$.Route}}">{{$.Title}}</h1>
   <p class="lead"><b>{{.Lead}}</b>{{with .Rest}} {{.}}{{end}}</p>
-  <div class="tabs" role="navigation" aria-label="{{$.Title}}"><a href="#{{$.Route}}" aria-current="page">Board</a></div>
-  <nav class="work-jump" aria-label="Stages">{{if .Blocked}}<a class="chip" href="#work-blocked">Blocked {{len .Blocked}}</a>{{end}}{{range .Columns}}<a class="chip" href="#{{.ID}}">{{.Title}} {{.Count}}</a>{{end}}</nav>
+  {{if .Why}}<p class="work-why">{{range .Why}}{{.}} {{end}}{{if $.HasView "status"}}<a href="#health">See the sources in Health</a>{{end}}</p>{{end}}
+  <div class="tabs" role="navigation" aria-label="{{$.Title}}"><a href="#{{$.Route}}" data-tab="work-board" aria-current="page">Board</a><a href="#work-done" data-tab="work-done">Done<span class="tab-count">{{.DoneCount}}</span></a></div>
+  <div id="work-board" data-tab-panel>
+  <nav class="work-jump" aria-label="Stages">{{if .BlockedCount}}<a class="chip" href="#work-blocked">Blocked {{.BlockedCount}}</a>{{end}}{{range .Columns}}<a class="chip" href="#{{.ID}}">{{.Title}} {{.Count}}</a>{{end}}{{if .NoCard}}<a class="chip" href="#work-nocard">No card {{len .NoCard}}</a>{{end}}</nav>
   {{with .Unread}}<p class="work-unread">{{.}}</p>{{end}}
-  {{if .Blocked}}<section id="work-blocked" aria-labelledby="work-blocked-h">
-    <h2 class="work-head" id="work-blocked-h"><i class="work-mark is-work-blocked" aria-hidden="true"></i>Blocked<span class="work-count">{{len .Blocked}}</span></h2>
-    <div class="work-row">{{range .Blocked}}{{template "work-card" .}}{{end}}</div>
+  {{if .NoCardFirst}}{{template "work-nocard" .}}{{end}}
+  {{if .BlockedCount}}<section id="work-blocked" aria-labelledby="work-blocked-h">
+    <h2 class="work-head" id="work-blocked-h"><i class="work-mark is-work-blocked" aria-hidden="true"></i>Blocked<span class="work-count">{{.BlockedCount}}</span></h2>
+    <div class="work-list">{{range .Blocked}}<article class="work-brow"><div><h3>{{.Headline}}</h3>{{with .Ref}}<p class="work-ref">{{.}}</p>{{end}}{{template "work-who" .}}{{with .Time}}<p>{{.}}</p>{{end}}</div>
+      {{if .Label}}<p class="work-cause"><b{{if .ForYou}} class="work-stop"{{end}}>{{.Label}}</b>{{with .Text}} {{.}}{{end}}{{if .Answer}} <a href="#inbox">Answer in Inbox</a>{{end}}</p>{{end}}</article>{{end}}
+      {{with .BlockedOmit}}<p class="work-foot">{{.}}</p>{{end}}</div>
   </section>{{end}}
   <div class="work-cols">{{range .Columns}}
     <section id="{{.ID}}" aria-labelledby="{{.ID}}-h">
       <h2 class="work-head" id="{{.ID}}-h"><i class="work-mark is-{{.ID}}" aria-hidden="true"></i>{{.Title}}<span class="work-count">{{.Count}}</span></h2>
-      {{if .Numbered}}<ol class="work-stack">{{range .Cards}}<li>{{template "work-card" .}}</li>{{end}}</ol>
-      {{with $.Data.Backlog}}<details class="item-details work-fold" id="work-backlog"><summary>Backlog: {{len .}} {{if eq (len .) 1}}card{{else}}cards{{end}}</summary><div class="work-stack">{{range .}}{{template "work-card" .}}{{end}}</div></details>{{end}}
-      {{else if eq .ID "work-shipped"}}{{if or .Cards .Notes}}<div class="work-list">{{range .Cards}}{{template "work-shipped" .}}{{end}}
-        {{with .More}}<details class="item-details work-fold" id="work-shipped-more"><summary>{{len .}} more</summary>{{range .}}{{template "work-shipped" .}}{{end}}</details>{{end}}
+      {{with .Empty}}<p class="work-note">{{.}}</p>{{end}}
+      {{if .Numbered}}{{if .Cards}}<ol class="work-stack">{{range .Cards}}<li>{{template "work-card" .}}</li>{{end}}</ol>{{end}}
+      {{with .Omit}}<p class="work-note">{{.}}</p>{{end}}
+      {{if $.Data.BacklogCount}}<details class="item-details work-fold" id="work-backlog"><summary>Backlog: {{$.Data.BacklogCount}} {{if eq $.Data.BacklogCount 1}}card{{else}}cards{{end}}</summary><div class="work-stack">{{range $.Data.Backlog}}{{template "work-card" .}}{{end}}{{with $.Data.BacklogOmit}}<p class="work-note">{{.}}</p>{{end}}</div></details>{{end}}
+      {{else if eq .ID "work-shipped"}}{{if or .Cards .Notes .All $.Data.ShippedFloor}}<div class="work-list">{{range .Cards}}{{template "work-shipped" .}}{{end}}
+        {{with .All}}<p class="work-foot"><a href="#work-done">{{.}}</a></p>{{end}}
         {{range .Notes}}<p class="work-foot">{{.}}</p>{{end}}
-        {{with .Omitted}}<p class="work-foot">{{.}} older {{if eq . 1}}card is{{else}}cards are{{end}} not on this page.</p>{{end}}</div>{{end}}
-      {{else}}<div class="work-stack">{{range .Cards}}{{template "work-card" .}}{{end}}</div>{{end}}
+        {{with .Omit}}<p class="work-foot">{{.}}</p>{{end}}
+        {{with $.Data.ShippedFloor}}<p class="work-foot">{{.}}</p>{{end}}</div>{{end}}
+      {{else}}{{if .Cards}}<div class="work-stack">{{range .Cards}}{{template "work-card" .}}{{end}}</div>{{end}}
+      {{with .Omit}}<p class="work-note">{{.}}</p>{{end}}{{end}}
     </section>{{end}}
   </div>
+  {{if not .NoCardFirst}}{{template "work-nocard" .}}{{end}}
+  </div>
+  <section id="work-done" data-tab-panel aria-labelledby="work-done-h">
+    <h2 class="work-head" id="work-done-h"><i class="work-mark is-work-shipped" aria-hidden="true"></i>Done<span class="work-count">{{.DoneCount}}</span></h2>
+    <p class="work-note">{{.DoneWords}}</p>
+    {{if or .Done .DoneNotes .DoneOmit .ShippedFloor}}<div class="work-list">{{range .Done}}{{template "work-shipped" .}}{{end}}
+      {{range .DoneNotes}}<p class="work-foot">{{.}}</p>{{end}}
+      {{with .DoneOmit}}<p class="work-foot">{{.}}</p>{{end}}
+      {{with .ShippedFloor}}<p class="work-foot">{{.}}</p>{{end}}</div>{{end}}
+  </section>
 </section>
 {{end}}
-{{define "work-card"}}<article class="work-card"><h3>{{.Headline}}</h3>{{with .Ref}}<p class="work-ref">{{.}}</p>{{end}}{{template "work-who" .}}{{if .You}}<p class="work-you">Waits for you</p>{{end}}{{with .Cause}}<p class="work-cause">{{.}}</p>{{end}}{{with .Time}}<p class="work-time">{{.}}</p>{{end}}{{if or .Review .Pulls}}<div class="work-review">{{with .Review}}<p>{{.}}</p>{{end}}{{range .Pulls}}<p>{{.}}</p>{{end}}</div>{{end}}</article>{{end}}
+{{define "work-nocard"}}{{if .NoCard}}<section id="work-nocard" aria-labelledby="work-nocard-h">
+    <h2 class="work-head" id="work-nocard-h">Work without a card<span class="work-count">{{len .NoCard}}</span></h2>
+    <div class="work-list">{{range .NoCard}}<div class="work-nrow">{{template "work-who" .}}{{with .Request}}<p class="work-req">{{.}}</p>{{end}}{{with .Time}}<p class="work-age">{{.}}</p>{{end}}</div>{{end}}</div>
+    {{with .NoCardNote}}<p class="work-note">{{.}}</p>{{end}}
+  </section>{{end}}{{end}}
+{{define "work-card"}}<article class="work-card"><h3>{{.Headline}}</h3>{{with .Ref}}<p class="work-ref">{{.}}</p>{{end}}{{template "work-who" .}}{{if .You}}<p class="work-you">Waits for you{{if .Inbox}} · <a href="#inbox">Answer in Inbox</a>{{end}}</p>{{end}}{{with .Time}}<p class="work-time">{{.}}</p>{{end}}{{if or .Review .Pulls}}<div class="work-review">{{with .Review}}<p>{{.}}</p>{{end}}{{range .Pulls}}<p>{{.}}</p>{{end}}</div>{{end}}</article>{{end}}
 {{define "work-who"}}{{if .Agent}}<p class="work-who">{{if .Dot}}<i class="work-dot is-{{.Dot}}{{if .Stopped}} is-stopped{{end}}" aria-hidden="true"></i>{{end}}<span><b>{{.Agent}}</b>{{with .State}} · <span{{if $.Stopped}} class="work-stop"{{end}}>{{.}}</span>{{end}}</span></p>{{end}}{{end}}
 {{define "work-shipped"}}<div class="work-ship"><h3>{{.Headline}}</h3>{{if or .Agent .Time}}<p>{{.Agent}}{{if and .Agent .Time}} · {{end}}{{with .Time}}<time datetime="{{$.Since}}">{{.}}</time>{{end}}</p>{{end}}</div>{{end}}
