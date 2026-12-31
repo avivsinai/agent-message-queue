@@ -314,6 +314,11 @@ func TestDialogCardsLaunchedSeatPromptWithoutAnswerRoute(t *testing.T) {
 			req.Text = dialog.ExternalCommandText(*req, "run ls")
 		}, true, dialog.ErrBoardApprovalRequired, ""},
 		{"hook gone", func(_ *binding.Binding, req *dialog.Request) { req.PID = math.MaxInt32 }, true, dialog.ErrBoardDialogChanged, ""},
+		// Review finding: a dead native hook still offered a Deny that the write refuses.
+		{"native hook gone", func(b *binding.Binding, req *dialog.Request) {
+			*b = binding.Binding{Name: b.Name, Root: b.Root, Target: "claude:alice", Harness: "claude", NativeSession: req.Session, BoundAt: b.BoundAt}
+			req.PID = math.MaxInt32
+		}, true, dialog.ErrBoardDialogGone, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base, bound := launchedSeat(t)
@@ -362,7 +367,7 @@ func TestDialogCardsLaunchedSeatPromptWithoutAnswerRoute(t *testing.T) {
 			if _, ok := board.SelectDialog(model, "agent-dialog/"+req.ID); ok {
 				t.Fatal("a prompt that the board cannot answer has a board write route")
 			}
-			items, err := board.OpenDialogs(dir, now)
+			items, _, err := board.OpenDialogs(dir, now)
 			if err != nil || len(items) != 1 {
 				t.Fatalf("OpenDialogs = %+v, %v", items, err)
 			}

@@ -61,7 +61,7 @@ func TestPermissionHookAppliesOrdinaryBoardAnswer(t *testing.T) {
 	if req.ID == "" {
 		t.Fatal("the hook opened no request")
 	}
-	items, err := board.OpenDialogs(dir, time.Now().UTC())
+	items, _, err := board.OpenDialogs(dir, time.Now().UTC())
 	if err != nil || len(items) != 1 || items[0].Digest == "" {
 		t.Fatalf("OpenDialogs = %+v, %v; want one digest-bound request", items, err)
 	}
@@ -122,7 +122,7 @@ func TestPermissionHookAppliesOrdinaryBoardAnswer(t *testing.T) {
 	if req.ID == "" || req.Kind != dialog.HistoryKindPermission {
 		t.Fatal("the hook opened no permission request")
 	}
-	items, err = board.OpenDialogs(dir, time.Now().UTC())
+	items, _, err = board.OpenDialogs(dir, time.Now().UTC())
 	if err != nil || len(items) != 1 {
 		t.Fatalf("OpenDialogs = %+v, %v; want one permission request", items, err)
 	}
@@ -201,13 +201,18 @@ func TestPermissionHookAppliesBoardDenyOfLaunchedSeat(t *testing.T) {
 				t.Fatal(err)
 			}
 			now := time.Now().UTC().Add(10 * time.Minute)
-			model := launchedSeatModel(base, &board.RosterDialog{State: "open", What: "Bash", OpenedAt: req.OpenedAt.Format(time.RFC3339)}, now)
 			approvals := board.CanonicalToolApprovals([]actiongate.Request{{ID: gated.ApprovalRequest, ToolCallID: gated.ToolCallID, Actor: bound.Handle, Status: actiongate.Pending}})
 			approvals[0].Route = &board.ToolApprovalRoute{}
-			board.AttachToolApprovals(&model, board.ReadToolApprovals(func(time.Time) ([]board.ToolApproval, error) { return approvals, nil }, now))
-			if err := dialogCards(t.Context(), &model, now); err != nil {
-				t.Fatal(err)
+			draw := func(markerOpened time.Time) board.Model {
+				t.Helper()
+				model := launchedSeatModel(base, &board.RosterDialog{State: "open", What: "Bash", OpenedAt: markerOpened.Format(time.RFC3339)}, now)
+				board.AttachToolApprovals(&model, board.ReadToolApprovals(func(time.Time) ([]board.ToolApproval, error) { return approvals, nil }, now))
+				if err := dialogCards(t.Context(), &model, now); err != nil {
+					t.Fatal(err)
+				}
+				return model
 			}
+			model := draw(req.OpenedAt)
 			cards := agentDialogs(model)
 			if len(cards) != 1 || len(model.Inbox.Items) != 2 || cards[0].ID != "agent-dialog/"+req.ID || cards[0].From != "alice" || len(cards[0].Options) != 1 || cards[0].Options[0].Label != "Deny" {
 				t.Fatalf("items = %+v; want one approval card and one Deny card from alice", model.Inbox.Items)
@@ -245,6 +250,14 @@ func TestPermissionHookAppliesBoardDenyOfLaunchedSeat(t *testing.T) {
 			}
 			if !strings.Contains(out.String(), `"behavior":"deny"`) || !strings.Contains(out.String(), "Denied from owner board") {
 				t.Fatalf("decision = %s; want the owner board's denial", out.String())
+			}
+			// Review finding: the denied prompt came back as "waits on a
+			// prompt" until its marker closed. A newer prompt still shows.
+			if model := draw(req.OpenedAt); len(model.Inbox.Items) != 1 || model.Inbox.Items[0].Kind != "tool_approval" {
+				t.Fatalf("items after Deny = %+v; want the approval card only", model.Inbox.Items)
+			}
+			if model := draw(req.OpenedAt.Add(time.Minute)); len(model.Inbox.Items) != 2 {
+				t.Fatalf("items with a newer prompt = %+v; want the approval card and the seat's prompt", model.Inbox.Items)
 			}
 		})
 	}

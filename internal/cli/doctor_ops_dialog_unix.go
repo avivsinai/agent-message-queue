@@ -62,7 +62,7 @@ func dialogHarnessName(name string) string {
 // Code AskUserQuestion, ExitPlanMode or a permission; Codex
 // PermissionRequest), the prompt kind of a pi marker, the kind of an agy
 // marker, or empty. No marker carries command text. The value is a NAME:
-// only [A-Za-z0-9_.:-], at most 64 characters; anything else reads empty
+// only [A-Za-z0-9_.:-], at most dialogguard.NameMax characters; anything else reads empty
 // (not cut, not escaped) so the row says "a prompt" with no bracket and no
 // marker text reaches the JSON or the text row.
 func dialogWhat(marker wakeDialogMarker) string {

@@ -49,7 +49,7 @@ func TestOpenDialogsKeepsGoodSiblingWhenOneRequestIsCorrupt(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			items, err := OpenDialogs(dir, now)
+			items, _, err := OpenDialogs(dir, now)
 			if err != nil || len(items) != 2 {
 				t.Fatalf("OpenDialogs = %+v, %v; want two items", items, err)
 			}
@@ -414,6 +414,7 @@ func TestAttachDialogsDedupesOnlyExactScopedPrompt(t *testing.T) {
 		{name: "one card of the same event", tool: "Bash", cards: 1, want: 1},
 		{name: "question", tool: "AskUserQuestion", cards: 1, want: 1},
 		{name: "another tool", tool: "Write", cards: 1, want: 2},
+		{name: "slow marker hook", tool: "Bash", apart: 4 * time.Second, cards: 1, want: 1},
 		{name: "10 s apart", tool: "Bash", apart: 10 * time.Second, cards: 1, want: 2},
 		{name: "two equal cards", tool: "Bash", cards: 2, want: 3},
 	} {

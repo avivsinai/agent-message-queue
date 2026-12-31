@@ -56,18 +56,16 @@ func dialogCards(ctx context.Context, m *board.Model, now time.Time) error {
 			log.Printf("amq-board: dialog binding=%q skipped: %q", name, err)
 			continue
 		}
-		rows, err := board.OpenDialogs(dir, now)
+		rows, decided, err := board.OpenDialogs(dir, now)
 		if err != nil {
 			unavailable = true
 			log.Printf("amq-board: dialog binding=%q skipped: %q", name, err)
 			continue
 		}
-		if mailbox {
-			rows = slices.DeleteFunc(rows, func(row board.DialogItem) bool {
-				// A signed-owner request has no terminal prompt to answer.
-				return dialog.HookGone(row.Request) || m.ToolApprovals.Holds(row.Request) || dialog.ExternalCommand(row.Request) != ""
-			})
-		}
+		rows = slices.DeleteFunc(rows, func(row board.DialogItem) bool {
+			// A signed-owner request has no terminal prompt to answer.
+			return dialog.HookGone(row.Request) || mailbox && (m.ToolApprovals.Holds(row.Request) || dialog.ExternalCommand(row.Request) != "")
+		})
 		for i := range rows {
 			rows[i].Binding = name
 			rows[i].Mailbox = mailbox
@@ -79,6 +77,10 @@ func dialogCards(ctx context.Context, m *board.Model, now time.Time) error {
 			}
 		}
 		items = append(items, rows...)
+		for _, row := range decided {
+			row.SeatSession, row.SeatHandle = bound.queueSession, seatHandle
+			items = append(items, row)
+		}
 	}
 	m.Inbox.DialogsUnavailable = unavailable
 	board.AttachDialogs(m, items)

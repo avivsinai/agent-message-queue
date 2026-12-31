@@ -813,15 +813,16 @@ Claude seat that `amq launch` started gets an answerable card for an ordinary
 prompt while the waiting hook runs under the seat's recorded live Claude
 process, also after `/clear`. That card replaces the seat's own prompt item
 when both show the same prompt: the same prompt ID or, when neither has one,
-the same tool opened within 2 seconds with one such card only. Without the
+the same tool opened within 5 seconds with one such card only. After you decide
+a prompt on the board, the seat's item for that prompt also goes. Without the
 process proof the seat's prompt item stays, or a terminal-only card shows when
 there is none. A gated request of a launched seat gets no dialog card while its
 tool approval is pending or after it is decided; when the approval expires, a
 prompt that still waits shows as terminal-only. A prompt whose hook process is
-dead gets no card. An unreadable dialog directory adds an incomplete-reading
-notice instead of claiming the Inbox is empty. A binding that cannot be read is
-skipped; healthy siblings remain visible. Dialog changes advance the opaque
-overlay revision that refreshes an already-open tab.
+dead gets no card, for native sessions too. An unreadable dialog directory adds
+an incomplete-reading notice instead of claiming the Inbox is empty. A binding
+that cannot be read is skipped; healthy siblings remain visible. Dialog changes
+advance the opaque overlay revision that refreshes an already-open tab.
 
 Pending one-way tool approvals use the same owner-action controls as other
 Inbox items, but never turn agent text into authority. The board derives
