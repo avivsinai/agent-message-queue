@@ -152,6 +152,8 @@ type MachineHistory struct {
 	UnpricedTokens       *int64                  `json:"unpriced_tokens"`
 	Projects             []MachineHistoryProject `json:"projects"`
 	Models               []MachineHistoryModel   `json:"models"`
+	Hosts                []MachineHistoryHost    `json:"hosts,omitempty"`
+	HostWarnings         []string                `json:"host_warnings,omitempty"`
 	Seats                []MachineHistorySeat    `json:"seats"`
 	Other                []MachineHistorySeat    `json:"other"`
 	Teams                []MachineHistoryTeam    `json:"teams"`

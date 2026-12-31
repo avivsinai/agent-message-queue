@@ -20,7 +20,10 @@ import (
 type Settings struct {
 	Enabled bool
 	Config  Config
-	// Warnings name the refused price entries, which are ignored.
+	// Hosts lists optional remote hosts to pull usage snapshots from during
+	// amq-board sync. Only the user file may define host commands.
+	Hosts []RemoteHostConfig
+	// Warnings name the refused price, account, or host entries, which are ignored.
 	Warnings []string
 }
 
@@ -53,6 +56,12 @@ func LoadSettings(path, home string) (Settings, error) {
 			} `json:"budget"`
 			Prices   json.RawMessage            `json:"prices"`
 			Accounts map[string]json.RawMessage `json:"accounts"`
+			Hosts    []struct {
+				Name    string          `json:"name"`
+				Command json.RawMessage `json:"command"`
+				Timeout string          `json:"timeout"`
+				MaxAge  string          `json:"max_age"`
+			} `json:"hosts"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
@@ -146,6 +155,48 @@ func LoadSettings(path, home string) (Settings, error) {
 			}
 			st.Config.BudgetBytes = n
 		}
+	}
+	seenHosts := map[string]bool{}
+	for i, rawHost := range u.Hosts {
+		name := strings.TrimSpace(rawHost.Name)
+		if !ValidRemoteHostName(name) {
+			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.hosts[%d]: invalid host name %q; ignored", path, i, rawHost.Name))
+			continue
+		}
+		if seenHosts[name] {
+			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.hosts[%d]: duplicate host %q; ignored", path, i, name))
+			continue
+		}
+		var argv []string
+		if err := json.Unmarshal(rawHost.Command, &argv); err != nil || len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
+			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.hosts[%q]: command must be a non-empty list of arguments; ignored", path, name))
+			continue
+		}
+		timeout := DefaultRemoteHostTimeout
+		if rawHost.Timeout != "" {
+			d, err := time.ParseDuration(rawHost.Timeout)
+			if err != nil || d <= 0 || d > MaxRemoteHostTimeout {
+				st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.hosts[%q]: timeout %q must be >0 and <=%s; ignored", path, name, rawHost.Timeout, MaxRemoteHostTimeout))
+				continue
+			}
+			timeout = d
+		}
+		maxAge := DefaultRemoteHostMaxAge
+		if rawHost.MaxAge != "" {
+			d, err := time.ParseDuration(rawHost.MaxAge)
+			if err != nil || d <= 0 {
+				st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.hosts[%q]: max_age %q must be a positive duration; ignored", path, name, rawHost.MaxAge))
+				continue
+			}
+			maxAge = d
+		}
+		seenHosts[name] = true
+		st.Hosts = append(st.Hosts, RemoteHostConfig{
+			Name:    name,
+			Command: argv,
+			Timeout: timeout,
+			MaxAge:  maxAge,
+		})
 	}
 	return st, nil
 }

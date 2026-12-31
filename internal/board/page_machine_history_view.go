@@ -55,6 +55,8 @@ type pageMachineHistory struct {
 	ProjectCost                             pageMachineMoney
 	Choices                                 []machineWindowChoice
 	Models                                  []pageMachineRow
+	Hosts                                   []pageMachineHost
+	HostWarnings                            []string
 	Teams                                   []pageMachineTeam
 	Other                                   pageMachineOther
 	Projects                                []pageMachineProject
@@ -307,6 +309,8 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 		Status: history.State, ShowTotals: history.Enabled && history.MergeHasData(),
 	}
 	page.Models = machineModelRows(history.Models)
+	page.Hosts = machineHostPages(history.Hosts)
+	page.HostWarnings = history.HostWarnings
 	page.Teams = machineTeamPages(history.Teams, m.Roster, m.Stations)
 	page.ProjectCost = machineNonTeamProjectMoney(history.ProjectNotOnTeam)
 	page.Other = pageMachineOther{Cost: machinePartCost(history.OtherOnMachine.Usage), Projects: machineProjectPages(history.OtherOnMachine.Projects)}
@@ -324,9 +328,13 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 	case !history.Enabled:
 		page.TotalText = "Usage history is off in the board settings."
 	case history.MergeHasData():
+		lowerBound := ""
+		if len(history.HostWarnings) > 0 {
+			lowerBound = "at least "
+		}
 		page.TotalText = machineKindLabel(history.CostKind)
 		if history.CostUSD != nil {
-			page.Total = machineMoney(history.CostUSD)
+			page.Total = lowerBound + machineMoney(history.CostUSD)
 		}
 		if *history.UnpricedTokens > 0 {
 			unpriced := machineTokens(*history.UnpricedTokens) + " tokens with no price"
@@ -336,7 +344,7 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 				page.TotalText += ", " + unpriced
 			}
 		}
-		page.Tokens = fmt.Sprintf("%s tokens", machineTokens(history.TokenTotal.Total))
+		page.Tokens = fmt.Sprintf("%s%s tokens", lowerBound, machineTokens(history.TokenTotal.Total))
 		// The machine total carries the page's one prices sentence.
 		page.Prices = pricesSentence(history.PricesAsOf, m.GeneratedAt)
 		page.Components = fmt.Sprintf("%s input · %s output · %s cache reads · %s cache writes · %s fresh tokens.", machineTokens(history.TokenTotal.Input), machineTokens(history.TokenTotal.Output), machineTokens(history.TokenTotal.CacheRead), machineTokens(history.TokenTotal.CacheWrite), machineTokens(history.TokenTotal.Fresh))
@@ -418,7 +426,11 @@ func writeMachineHistory(b *strings.Builder, history MachineHistory) {
 		writeMachineFullWarning(b, history)
 		return
 	}
-	fmt.Fprintf(b, "Whole machine, %s: %s tokens; %s (%s); %s\n", machineWindowLabel(history.Window), machineTokens(history.TokenTotal.Total), machineMoneyWithUnpriced(history.CostUSD, *history.UnpricedTokens), machineKindLabel(history.CostKind), history.State)
+	lowerBound := ""
+	if len(history.HostWarnings) > 0 {
+		lowerBound = "at least "
+	}
+	fmt.Fprintf(b, "Whole machine, %s: %s%s tokens; %s%s (%s); %s\n", machineWindowLabel(history.Window), lowerBound, machineTokens(history.TokenTotal.Total), lowerBound, machineMoneyWithUnpriced(history.CostUSD, *history.UnpricedTokens), machineKindLabel(history.CostKind), history.State)
 	priceDate := history.PricesAsOf
 	if priceDate == "" {
 		priceDate = "unknown"
@@ -463,6 +475,33 @@ func writeMachineHistory(b *strings.Builder, history MachineHistory) {
 		b.WriteString("  By project:\n")
 		for _, project := range history.Projects {
 			fmt.Fprintf(b, "    %s: %s tokens; %s\n", project.Label, machineTokens(project.Tokens.Total), machineMoneyWithUnpriced(project.CostUSD, project.Unpriced))
+		}
+	}
+	if len(history.Hosts) > 0 {
+		b.WriteString("  By host:\n")
+		for _, h := range history.Hosts {
+			if h.Status == "unreachable" && h.Tokens.Total == 0 {
+				if h.Error != "" {
+					fmt.Fprintf(b, "    %s: unreachable (%s)\n", h.Host, h.Error)
+				} else {
+					fmt.Fprintf(b, "    %s: unreachable\n", h.Host)
+				}
+				continue
+			}
+			extra := ""
+			if h.AgeSeconds != nil {
+				extra = " (" + machineAge(*h.AgeSeconds) + " old"
+				if h.Status != "ok" {
+					extra += ", " + h.Status
+				}
+				extra += ")"
+			} else if h.Status != "ok" {
+				extra = " (" + h.Status + ")"
+			}
+			fmt.Fprintf(b, "    %s: %s tokens; %s%s\n", h.Host, machineTokens(h.Tokens.Total), machineMoneyWithUnpriced(h.CostUSD, h.Unpriced), extra)
+		}
+		for _, w := range history.HostWarnings {
+			fmt.Fprintf(b, "  %s\n", w)
 		}
 	}
 	b.WriteString("  History status:\n")

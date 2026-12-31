@@ -126,6 +126,10 @@ type Snapshot struct {
 	// ModelObservations are internal native evidence. The public Model copies
 	// UsageView, not this snapshot; these observations must not ride that view.
 	ModelObservations []usage.ModelObservation `json:"model_observations,omitzero"`
+	// RemoteUsage holds the latest scraped per-host usage snapshots from
+	// configured remote hosts. Internal like ModelObservations; safe totals
+	// are projected into MachineHistory.Hosts.
+	RemoteUsage []usage.RemoteHostRecord `json:"remote_usage,omitempty"`
 	// modelCostHistory is private exact-row evidence supplied by the local
 	// history reader. Native IDs must never cross a publication or face seam.
 	baseRootInput           string
@@ -283,6 +287,7 @@ type Acquisition struct {
 	// UsageState is "off" when this acquisition's configuration turns the
 	// usage read off; see Snapshot.UsageState.
 	UsageState     string
+	RemoteUsage    []usage.RemoteHostRecord `json:"-"`
 	Messages       []Message
 	Observed       *ObservedHistory `json:"-"`
 	AnswerReceipts map[string]AnswerReceipt
@@ -1952,6 +1957,11 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			state.ModelObservations = a.ModelObservations
 		}
 		state.UsageState = a.UsageState
+		if a.UsageState == UsageOff {
+			state.RemoteUsage = nil
+		} else {
+			state.RemoteUsage = usage.MergeRemoteHosts(held.RemoteUsage, a.RemoteUsage)
+		}
 		// Evidence staged before a concurrent prune can belong to a message
 		// that is now pruned; it is retired like the prune's own evidence.
 		var skipped []string
@@ -2464,6 +2474,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	m.Usage = s.Usage
 	m.usageMeasuredAt = s.Usage.ReadAt()
 	m.UsageState = s.UsageState
+	m.RemoteUsage = s.RemoteUsage
 	attachUsage(&m)
 	m.Generation = s.Generation
 	m.PublishedAt = s.PublishedAt

@@ -47,6 +47,7 @@ func machineHistoryForModel(m Model, window string) MachineHistory {
 		}
 	}
 	markMachineHistoryFreshness(m, &view)
+	applyRemoteUsageHosts(&view, m.MachineHistoryData, m.RemoteUsage, m.GeneratedAt, view.Window)
 	return view
 }
 

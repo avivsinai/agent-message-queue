@@ -55,6 +55,14 @@
     <tbody>{{range .Projects}}<tr data-project-id="{{.ID}}"><th scope="row">{{.Name}}</th><td class="usage-num">{{.Tokens}}</td><td class="usage-num">{{.Cost}}</td><td>{{.CostBasis}}</td></tr>{{end}}</tbody>
   </table></div>
 </details>{{end}}
+{{if .Hosts}}<section aria-labelledby="machine-hosts-title">
+  <h2 class="usage-h" id="machine-hosts-title">By host</h2>
+  {{range .HostWarnings}}<p class="note usage-warning">{{.}}</p>{{end}}
+  <div class="status-table-wrap" tabindex="0" role="region" aria-label="Usage by host"><table class="status-table usage-table">
+    <thead><tr><th scope="col">Host</th><th scope="col">Status</th><th scope="col" class="usage-num">Tokens</th><th scope="col" class="usage-num">Cost</th></tr></thead>
+    <tbody>{{range .Hosts}}<tr><th scope="row">{{.Name}}</th><td{{if .Alert}} class="alert"{{end}}>{{.Status}}{{with .Age}} · {{.}}{{end}}{{with .Error}} ({{.}}){{end}}</td><td class="usage-num">{{.Tokens}}</td><td class="usage-num">{{.Cost}}</td></tr>{{end}}</tbody>
+  </table></div>
+</section>{{end}}
 {{end}}{{end}}
 {{define "usage-turns"}}
 {{if or .Turns .TurnsEmpty .TurnsNote}}<h2 class="list-heading">Turns a mail alert started, {{.Window}}</h2>

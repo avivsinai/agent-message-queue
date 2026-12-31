@@ -476,6 +476,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	// history skips the command whose result would be discarded.
 	sourceEnv.HasUnrecordedCapture = r.unrecordedHas && (!memo.valid || outsideWrite || slowRead)
 	machine := board.ReadMachineLoad(now)
+	opt.prevRemoteUsage = state.RemoteUsage
 	acquisition := acquireBoard(ctx, sourceEnv, cfg, opt)
 	acquisition.Machine = machine
 	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)

@@ -40,6 +40,7 @@ amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tune
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
 amq-board query <reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
+amq-board usage-snapshot [--window 5h|7d|30d|all] [--host NAME] [--json]  # compact per-host usage rollup for multi-host Cost aggregation
 ```
 
 ## Export tasks
@@ -1544,6 +1545,41 @@ The child is the same release as its watch. On Linux it starts from the running
 program, so an upgrade of the file on disk does not matter. When a watch runs
 directly from a file that was replaced, on Windows or on macOS without its
 private copy, the log says that the watch must be restarted.
+
+### Multi-host usage aggregation
+
+To aggregate usage across multiple machines in `amq-board --view cost`, export
+a compact per-host rollup on each remote host with `amq-board usage-snapshot`
+and list the remote pull commands under `usage.hosts` in `~/.amq/board.json`
+(only the user file may declare host commands, and `command` must be a list of
+arguments run without a shell):
+
+```json
+{
+  "usage": {
+    "hosts": [
+      {
+        "name": "worker-1",
+        "command": ["ssh", "worker-1", "amq-board", "usage-snapshot", "--window", "7d", "--json"],
+        "timeout": "15s",
+        "max_age": "30m"
+      }
+    ]
+  }
+}
+```
+
+The snapshot travels over the operator's own authenticated channel (such as
+`ssh`); AMQ adds no separate key file, signature scheme, or network listener.
+Each bucket carries counts only, keyed by an opaque SHA-256 hash of
+`(harness, session_id)` and a basename project label (never raw transcript text,
+native session IDs, or filesystem paths). `amq-board sync` pulls a host at most
+once every 5 minutes after a good reading and backs off exponentially up to
+30 minutes after failures. An older snapshot never replaces a newer one; when a
+session was copied between hosts, the entry with the larger token count for that
+hour wins. Unreachable or stale hosts keep their last-good snapshot marked
+`stale` with its last-reading age, never silently show zero, and prefix fleet
+totals with `at least`.
 
 ## Status
 

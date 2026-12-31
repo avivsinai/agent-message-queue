@@ -225,7 +225,10 @@ type Model struct {
 	// MachineHistoryData is local-only history. It contains source attribution
 	// and must never enter project JSON. MachineHistory is its safe projection.
 	MachineHistoryData *usage.HistoryViewSnapshot `json:"-"`
-	MachineHistory     *MachineHistory            `json:"machine_history,omitempty"`
+	// RemoteUsage holds scraped per-host usage snapshots from configured remote
+	// hosts. Safe projections land in MachineHistory.Hosts.
+	RemoteUsage        []usage.RemoteHostRecord `json:"-"`
+	MachineHistory     *MachineHistory          `json:"machine_history,omitempty"`
 	historyWindow      string
 	historyPublication machineHistoryPublicationInfo
 	historyReadFailure bool

@@ -309,7 +309,8 @@ type sourceOptions struct {
 	claudeLists map[string]board.ClaudeListBinding
 	// transcripts is the watch's usage source; nil reads the transcripts in
 	// this process.
-	transcripts *transcriptWatch
+	transcripts     *transcriptWatch
+	prevRemoteUsage []boardusage.RemoteHostRecord
 }
 
 // acquireBoard reads every source cfg enables, under its own deadline, and
@@ -377,13 +378,17 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 	input := board.Acquire(ctx, env, sources, cfg.Board, version)
 	m := board.Build(input)
 	var state string
+	var remoteUsage []boardusage.RemoteHostRecord
 	if !cfg.Usage.Enabled {
 		state = board.UsageOff
 	} else {
 		m = withUsage(ctx, m, env, cfg.Usage, limits, opt.transcripts)
+		if len(cfg.Usage.Hosts) > 0 {
+			remoteUsage = fetchRemoteUsageHosts(ctx, cfg.Usage.Hosts, opt.prevRemoteUsage, env.Now(), nil)
+		}
 	}
 	return board.Acquisition{Input: input, Usage: m.Usage,
-		ModelObservations: m.Usage.ModelObservations(), UsageState: state}
+		ModelObservations: m.Usage.ModelObservations(), RemoteUsage: remoteUsage, UsageState: state}
 }
 
 // writePage writes the static page to stdout, or to out through a temporary
