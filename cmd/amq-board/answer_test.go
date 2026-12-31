@@ -1574,6 +1574,58 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 	}
 }
 
+// Builder finding, 2026-12-31: one failed "amq --version" while the board
+// started refused every owner action until a restart, with a false reason.
+func TestOwnerAnswerReadsTheVersionAgainAfterAFailedStart(t *testing.T) {
+	t.Parallel()
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaced=%t", replaced), func(t *testing.T) {
+			t.Parallel()
+			f := newAnswerFixture(t, buildAnswerCLI(t), "")
+			dir := t.TempDir()
+			fails, program := filepath.Join(dir, "version-fails"), filepath.Join(dir, "amq")
+			if err := os.WriteFile(fails, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(self, program); err != nil {
+				t.Fatal(err)
+			}
+			runner := f.env.Run.(execRunner)
+			installed := runner.amqExe
+			runner.amqExe = program
+			runner.amqEnv = append(slices.Clone(runner.amqEnv), "AMQ_BOARD_TEST_FORWARD_TO="+installed, "AMQ_BOARD_TEST_VERSION_FAILS="+fails, "GORACE=atexit_sleep_ms=0")
+			f.env.Run = runner
+			submit := ownerAnswer(t.Context(), f.store, f.env)
+			q := board.AnswerRequest{Action: "answer", Item: f.model.Inbox.Items[0].ID, Text: "Later"}
+			if result := submit(t.Context(), q); result.Reason != "amq --version failed (exit 1); try again" || len(f.answers(t)) != 0 {
+				t.Errorf("answer while the version read fails: %+v", result)
+			}
+			if err := os.Remove(fails); err != nil {
+				t.Fatal(err)
+			}
+			if replaced {
+				if err := os.Remove(program); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(installed, program); err != nil {
+					t.Fatal(err)
+				}
+				if result := submit(t.Context(), q); result.Reason != amqChanged || len(f.answers(t)) != 0 {
+					t.Fatalf("answer after amq was replaced: %+v", result)
+				}
+				return
+			}
+			if result := submit(t.Context(), q); result.ID == "" || len(f.answers(t)) != 1 {
+				t.Fatalf("answer after the version read works: %+v", result)
+			}
+		})
+	}
+}
+
 func TestOwnerAnswerOneWayAcceptsCurrentSignedText(t *testing.T) {
 	t.Parallel()
 	textFixture := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "one_way")
