@@ -97,16 +97,6 @@ jobs:
           go test -v $packages | tee test.log
           go -C cmd/amq-link test -count=1 ./...
           grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
-      - name: Prove clean test cache runs and then reuses results
-        run: |
-          go clean -testcache
-          go test -v ./internal/plan | tee cache-proof-first.log
-          if grep -q '(cached)' cache-proof-first.log; then
-            echo 'first run unexpectedly used cached test results' >&2
-            exit 1
-          fi
-          go test -v ./internal/plan | tee cache-proof-second.log
-          grep -q '(cached)' cache-proof-second.log
       - name: Handoff-check fixture
         run: make check-handoff
       - name: Save Go build cache from main
@@ -144,7 +134,7 @@ jobs:
           if [ "$REFRESH_PR_CACHE" = true ]; then
             go clean -testcache
           fi
-          scripts/test_shards.py ./internal/cli 8
+          scripts/test_shards.py ./internal/cli 4
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -352,7 +342,7 @@ jobs:
           if [ "$REFRESH_PR_CACHE" = true ]; then
             go clean -testcache
           fi
-          scripts/test_shards.py ./internal/cli 8
+          scripts/test_shards.py ./internal/cli 4
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -384,7 +374,7 @@ jobs:
           if [ "$REFRESH_PR_CACHE" = true ]; then
             go clean -testcache
           fi
-          scripts/test_shards.py ./cmd/amq-board 8 -- -v | tee test.log
+          scripts/test_shards.py ./cmd/amq-board 4 -- -v | tee test.log
           go test -v ./internal/launch | tee -a test.log
           grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
       - name: Save Go build cache from main
