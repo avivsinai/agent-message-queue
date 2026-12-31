@@ -103,11 +103,14 @@ func (s Snapshot) modelHistoryEvents(since, until time.Time) (ModelHistory, erro
 		event.scopes = modelMessageScopes(message)
 		event.thread = message.Thread
 		event.taskLink = exactTaskEvidence(message, event.task)
-		if event.kind == modelEventDelivered && !event.seatExplicit {
+		if event.kind == modelEventDelivered {
 			if assignments == nil {
 				assignments = s.deliveryAssignmentIndex()
 			}
-			event.seat.Handle, event.seatReason = assignments.attribute(event)
+			if !event.seatExplicit {
+				event.seat.Handle, event.seatReason = assignments.attribute(event)
+			}
+			event.seatAssignedAt = assignments.assignmentTime(event, event.seat.Handle)
 		}
 		events = append(events, event)
 	}

@@ -580,11 +580,16 @@ func (r *retroDeliveryReviewState) add(event modelEvent) {
 	}
 	cycle.verdict = event.verdict
 	if !event.at.Before(cycle.at) {
-		reviewer := event.seat.Handle
+		reviewer, session := event.seat.Handle, event.seat.Session
 		if event.reviewer != "" {
 			reviewer = event.reviewer
+			if reviewer != event.seat.Handle {
+				// A third-party record names the reviewer but not the reviewer's
+				// session. The direct response supplies it below when unambiguous.
+				session = ""
+			}
 		}
-		cycle.at, cycle.reviewer, cycle.session = event.at, reviewer, event.seat.Session
+		cycle.at, cycle.reviewer, cycle.session = event.at, reviewer, session
 	}
 	cycle.ids = append(cycle.ids, event.messageID)
 	if event.round > r.latestRound {

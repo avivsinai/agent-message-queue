@@ -30,25 +30,26 @@ type modelEvent struct {
 	messageID string
 	// root belongs to the message owner. scopes includes every physical copy
 	// that may join a delivery; review routing never changes root.
-	root          string
-	scopes        []modelEventScope
-	thread        string
-	at            time.Time
-	seat          usage.RosterKey
-	seatExplicit  bool
-	selfAddressed bool
-	seatReason    string
-	sha           string
-	size          *string
-	pr            int
-	head          string
-	repository    string
-	mergedAt      *time.Time
-	verdict       string
-	reviewer      string
-	round         int
-	findings      []modelEventFinding
-	falseDone     bool
+	root           string
+	scopes         []modelEventScope
+	thread         string
+	at             time.Time
+	seat           usage.RosterKey
+	seatExplicit   bool
+	selfAddressed  bool
+	seatReason     string
+	seatAssignedAt time.Time
+	sha            string
+	size           *string
+	pr             int
+	head           string
+	repository     string
+	mergedAt       *time.Time
+	verdict        string
+	reviewer       string
+	round          int
+	findings       []modelEventFinding
+	falseDone      bool
 }
 
 type modelEventFinding struct {
@@ -142,6 +143,24 @@ func (s Snapshot) deliveryAssignmentIndex() deliveryAssignmentIndex {
 		}
 	}
 	return index
+}
+
+// assignmentTime returns the latest assignment to seat that was not after the
+// delivery. Model use before that assignment belongs to other work.
+func (index deliveryAssignmentIndex) assignmentTime(event modelEvent, seat string) time.Time {
+	var assigned time.Time
+	if seat == "" {
+		return assigned
+	}
+	for _, scope := range event.scopes {
+		key := deliveryAssignmentKey{namespace: event.namespace, root: scope.root, session: scope.session, thread: format.DispatchThreadID(event.task), task: event.task}
+		for _, candidate := range index[key] {
+			if candidate.seat == seat && !candidate.at.After(event.at) && candidate.at.After(assigned) {
+				assigned = candidate.at
+			}
+		}
+	}
+	return assigned
 }
 
 // attribute chooses the last assignment that was not after the delivery.

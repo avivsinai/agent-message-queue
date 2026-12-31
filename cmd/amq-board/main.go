@@ -443,7 +443,8 @@ func withUsage(ctx context.Context, m board.Model, env board.Env, st boardusage.
 	if watch != nil {
 		m.Usage = watch.usage(read)
 	} else {
-		m.Usage = read.view(report)
+		view := read.view(report)
+		m.Usage = view.WithCurrent(read.Conversations, view.ModelStops, view.ModelObservations(), read.modelUses(report), time.Time{})
 	}
 	return m
 }

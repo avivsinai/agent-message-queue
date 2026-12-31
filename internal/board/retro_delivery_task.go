@@ -91,8 +91,9 @@ func (index retroDeliveryTaskTimes) startedAt(event modelEvent) *time.Time {
 	return retroTimePointer(index.started[retroDeliveryStartedKey{namespace: event.namespace, task: event.task}], event.at)
 }
 
-// deliveryModel is the model that did a delivered task, between its dispatch
-// and its delivery. The retro delivery rows and the Models report both ask it.
+// deliveryModel is the model that did a delivered task, between the builder's
+// latest assignment (or the first dispatch without one) and its delivery. The
+// retro delivery rows and the Models report both ask it.
 func (s Snapshot) deliveryModel(ctx modelAttributionContext, times retroDeliveryTaskTimes, event modelEvent) ModelAttribution {
 	if event.seatReason != "" {
 		return ModelAttribution{Status: ModelUnknown, Reason: event.seatReason}
@@ -100,6 +101,9 @@ func (s Snapshot) deliveryModel(ctx modelAttributionContext, times retroDelivery
 	var dispatched time.Time
 	if at := times.readyAt(event); at != nil {
 		dispatched = *at
+	}
+	if event.seatAssignedAt.After(dispatched) {
+		dispatched = event.seatAssignedAt
 	}
 	return s.reportModelAt(ctx, event.seat, dispatched, event.at)
 }
@@ -226,6 +230,7 @@ type retroDeliveryReviewResponse struct {
 	requestID   string
 	responseID  string
 	reviewer    string
+	session     string
 	requestedAt time.Time
 	at          time.Time
 }
@@ -311,7 +316,7 @@ func newRetroDeliveryReviewIndex(s Snapshot) retroDeliveryReviewIndex {
 			seen[responseID+"\x00"+request.id] = true
 			key := retroDeliveryReviewKey{namespace: request.namespace, root: request.root, taskRef: request.taskRef}
 			index.byTask[key] = append(index.byTask[key], retroDeliveryReviewResponse{
-				requestID: request.id, responseID: message.ID, reviewer: message.From, requestedAt: request.at, at: at.UTC(),
+				requestID: request.id, responseID: message.ID, reviewer: message.From, session: message.Session, requestedAt: request.at, at: at.UTC(),
 			})
 		}
 	}
@@ -346,9 +351,24 @@ func (idx retroDeliveryReviewIndex) reviewTimes(namespace, root, taskRef string,
 // and its last answer by at. Without a recorded request it is the model in
 // use at at. The retro delivery rows and the Models report both ask it.
 func (s Snapshot) reviewerModel(ctx modelAttributionContext, reviews retroDeliveryReviewIndex, task retroDeliveryReviewKey, reviewer usage.RosterKey, at time.Time) ModelAttribution {
+	responses := reviews.byTask[task]
+	if reviewer.Session == "" {
+		sessions := map[string]bool{}
+		for _, response := range responses {
+			if response.reviewer == reviewer.Handle && !response.at.After(at) {
+				sessions[response.session] = true
+			}
+		}
+		if len(sessions) != 1 {
+			return ModelAttribution{Status: ModelUnknown, Reason: "model_history_missing"}
+		}
+		for session := range sessions {
+			reviewer.Session = session
+		}
+	}
 	var requested, answered time.Time
-	for _, response := range reviews.byTask[task] {
-		if response.reviewer == reviewer.Handle && !response.at.After(at) && response.at.After(answered) {
+	for _, response := range responses {
+		if response.reviewer == reviewer.Handle && response.session == reviewer.Session && !response.at.After(at) && response.at.After(answered) {
 			requested, answered = response.requestedAt, response.at
 		}
 	}
