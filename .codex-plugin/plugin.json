@@ -1,6 +1,6 @@
 {
   "name": "amq-cli",
-  "version": "0.338.0",
+  "version": "0.339.0",
   "description": "Agent Message Queue — run a team of coding agents on your own computers through local mailboxes, seat launch and wake, work items, a fleet board, remote control, and multi-host links.",
   "author": {
     "name": "Aviv Sinai",
