@@ -152,7 +152,7 @@ div.option > .option-why { display: block; }
 /* The hold: a clock that runs down in a straight line, then Undo and Send
    now. A row with no bar shows it as a box in its place. */
 .answer-hold { margin-top: 12px; padding: 14px 16px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--inbox-chosen); }
-.answer-foot > .answer-hold { border-width: 1px 0 0; }
+.answer-foot > .answer-hold { border-width: 1px 0 0; border-radius: 0; }
 .answer-hold-meter { height: 4px; margin-bottom: 12px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .answer-hold-meter > span { display: block; height: 100%; border-radius: 2px; background: var(--ink); }
 .answer-hold-title, .answer-state-title, .answer-receipt-title { margin: 0; font: 600 15px/1.45 var(--font-ui); }
