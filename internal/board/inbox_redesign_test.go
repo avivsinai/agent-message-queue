@@ -1,7 +1,10 @@
 package board
 
 import (
+	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strconv"
 	"strings"
@@ -387,6 +390,15 @@ func TestInboxRoutesAndFiltersOnThePage(t *testing.T) {
   assert.strictEqual(visible(), "1111", "All did not show every card");
   assert.ok(late.every(c => c.hidden) && !more.hidden, "All did not keep the row limit and its More line");
   assert.ok(list.every(c => c.reads === 0), "a card's text was read with no search");
+  // Review finding: an addressed card beyond the row limit stayed hidden (PR 3205 review).
+  let addressedScrolls = 0;
+  late[0].scrollIntoView = function () { addressedScrolls++; };
+  go("#" + late[0].id);
+  assert.ok(!late[0].hidden, "the addressed card stayed beyond the row limit");
+  assert.ok(addressedScrolls > 0, "the addressed card did not scroll into view");
+  assert.ok(late.slice(1).every(c => c.hidden), "an address showed unrelated cards beyond the row limit");
+  go("#inbox");
+  assert.ok(late.every(c => c.hidden), "leaving the card address kept later cards visible");
 
   address("?kind=review");
   type("collab-review");
@@ -406,6 +418,107 @@ func TestInboxRoutesAndFiltersOnThePage(t *testing.T) {
   assert.strictEqual(search.value, "", "Show all kept the search text");
   assert.strictEqual(window.location.search, "", "Show all kept a filter in the address");
   assert.strictEqual(visible(), "1111", "Show all did not show every card");
+`)
+}
+
+// Review finding: a linked late card did not update the more-items count (PR 3205 review).
+func TestInboxLinkedCardUpdatesMoreCount(t *testing.T) {
+	const suffix = " not shown here. Choose a kind or a team above to see them."
+	for _, tc := range []struct {
+		total       int
+		linkedIndex int
+		wantText    string
+		wantHidden  bool
+	}{
+		{total: 27, linkedIndex: 26, wantText: "1 more item" + suffix},
+		{total: 28, linkedIndex: 26, wantText: "2 more items" + suffix},
+		{total: 26, linkedIndex: 25, wantHidden: true},
+	} {
+		t.Run(fmt.Sprintf("%d_requests", tc.total), func(t *testing.T) {
+			var messages []Message
+			for i := range tc.total {
+				id := fmt.Sprintf("request-%02d", i)
+				messages = append(messages, requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow.Add(time.Duration(i)*time.Minute)))
+			}
+			model := requestSnapshot(messages...).Project(DefaultConfig(), requestNow.Add(time.Hour), "test")
+			if len(model.Inbox.Items) != tc.total {
+				t.Fatalf("Inbox items = %d, want %d", len(model.Inbox.Items), tc.total)
+			}
+			live := &Live{
+				Load:  func() (FileConfig, []string) { return DefaultFileConfig(), nil },
+				Build: func(context.Context, FileConfig) Model { return model },
+				Now:   func() time.Time { return requestNow.Add(time.Hour) },
+				Logf:  func(string, ...any) {},
+				Ctx:   t.Context(),
+			}
+			live.ReadRequests()
+			if !live.Refresh(t.Context()) {
+				t.Fatal("initial refresh did not run")
+			}
+			response := httptest.NewRecorder()
+			live.Handler("read-token", "localhost:1234").ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://localhost:1234/read-token/", nil))
+			if response.Code != http.StatusOK {
+				t.Fatalf("served page HTTP %d", response.Code)
+			}
+			serverText := pluralize(tc.total-viewLimit, "more item") + suffix
+			scenario := fmt.Sprintf(`
+  const view = document.getElementById("inbox");
+  const list = Array.from(view.querySelector("[data-inbox-current]").children);
+  const more = view.querySelector("[data-inbox-more]");
+  go("#" + list[%d].id);
+  assert.strictEqual(list.filter(c => !c.hidden).length, 26);
+  assert.strictEqual(more.hidden, %t);
+`, tc.linkedIndex, tc.wantHidden)
+			if !tc.wantHidden {
+				scenario += fmt.Sprintf("  assert.strictEqual(more.textContent, %q);\n", tc.wantText)
+			}
+			scenario += fmt.Sprintf(`
+  go("#inbox");
+  assert.strictEqual(more.hidden, false);
+  assert.strictEqual(more.textContent, %q);
+`, serverText)
+			runServedPage(t, response.Body.String(), scenario)
+		})
+	}
+}
+
+// Review finding: a linked owner message lowered the request-only overflow count.
+func TestInboxLateMessageDoesNotChangeRequestCount(t *testing.T) {
+	var messages []Message
+	for i := range viewLimit + 2 {
+		id := fmt.Sprintf("request-%02d", i)
+		messages = append(messages, requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow.Add(time.Duration(i)*time.Minute)))
+	}
+	model := requestSnapshot(messages...).Project(DefaultConfig(), requestNow.Add(time.Hour), "test")
+	for i := range viewLimit + 2 {
+		id := fmt.Sprintf("message-%02d", i)
+		model.Inbox.messages = append(model.Inbox.messages, OwnerMessage{Key: id, Subject: "subject " + id, From: "lead", Since: requestNow})
+	}
+	live := &Live{
+		Load:  func() (FileConfig, []string) { return DefaultFileConfig(), nil },
+		Build: func(context.Context, FileConfig) Model { return model },
+		Now:   func() time.Time { return requestNow.Add(time.Hour) },
+		Logf:  func(string, ...any) {},
+		Ctx:   t.Context(),
+	}
+	live.ReadRequests()
+	if !live.Refresh(t.Context()) {
+		t.Fatal("initial refresh did not run")
+	}
+	response := httptest.NewRecorder()
+	live.Handler("read-token", "localhost:1234").ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://localhost:1234/read-token/", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("served page HTTP %d", response.Code)
+	}
+	runServedPage(t, response.Body.String(), `
+  const view = document.getElementById("inbox");
+  const list = Array.from(view.querySelector("[data-inbox-current]").children);
+  const more = view.querySelector("[data-inbox-more]");
+  const lateMessage = list.find(c => c.dataset.inboxKind === "message" && c.dataset.inboxBeyondLimit === "true");
+  assert.ok(lateMessage);
+  go("#" + lateMessage.id);
+  assert.ok(!lateMessage.hidden);
+  assert.strictEqual(more.textContent, "2 more items not shown here. Choose a kind or a team above to see them.");
 `)
 }
 

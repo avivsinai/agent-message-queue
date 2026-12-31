@@ -251,6 +251,40 @@ func TestPasskeyAddListStatusRemove(t *testing.T) {
 	}
 }
 
+// Review finding: removing a login passkey must warn that existing pages keep their token until a cold start.
+func TestPasskeyRemoveProxyKeyWarnsAboutOpenPages(t *testing.T) {
+	clearPasskeyOwnerEnv(t)
+	file := passkeyTestFile(t)
+	challenge := bytes.Repeat([]byte{1}, 32)
+	clientData, attestation, _ := passkeyTestRegistrationSeed(t, "phone", challenge, "https://board.example.test")
+	key, err := passkey.VerifyRegistration(challenge, "board.example.test", "https://board.example.test", clientData, attestation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Add(passkey.Register("phone", key, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	master, slave := passkeyTestTerminal(t, "")
+	output := make(chan []byte, 1)
+	go func() {
+		raw, _ := io.ReadAll(master)
+		output <- raw
+	}()
+	err = passkeyCommand(t.Context(), []string{"remove", "phone"}, slave, slave)
+	_ = slave.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case raw := <-output:
+		if !strings.Contains(string(raw), "Pages already open keep working until a cold start of the board. Run 'amq-board service restart'.") {
+			t.Fatalf("remove output = %q", raw)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("remove output was not read")
+	}
+}
+
 // Review finding of e4lw.2: status --json printed nothing for a damaged file.
 func TestPasskeyStatusJSONNamesADamagedFile(t *testing.T) {
 	file := passkeyTestFile(t)
