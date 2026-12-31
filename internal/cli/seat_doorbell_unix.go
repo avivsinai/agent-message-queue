@@ -41,9 +41,10 @@ func readSeatDoorbell(root, me string) seatDoorbellRead {
 		}
 		return read
 	}
-	settings, _ := coopWaitSettings(root, me, wakeSettingsLayers{})
+	settings, layers := coopWaitSettings(root, me, wakeSettingsLayers{})
 	return seatDoorbellRead{
-		ringer: w.ringer(settings.attended),
-		optIn:  settings.hookDoorbell,
+		ringer:   w.ringer(settings.attended),
+		optIn:    settings.hookDoorbell,
+		canOptIn: !settings.attended && layers.agentErr == nil && layers.machineErr == nil && layers.machineMerge == nil,
 	}
 }

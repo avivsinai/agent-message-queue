@@ -55,12 +55,11 @@ type TeamViewPage struct {
 	OwnerSeats            []pageStation     `json:"-"`
 	// NoChart lists the open teams the page shows that have no chart: no
 	// team record, launch ticket or live coop process admits them.
-	NoChart            []TeamSessionPage       `json:"-"`
-	RemovableWorktrees []pageRemovableWorktree `json:"-"`
-	ListRows           []TeamListRow           `json:"-"`
-	ListFilters        []TeamListFilter        `json:"-"`
-	recordsPresent     bool
-	coordinatorLabels  map[teamOrgSeatKey]teamAgentFace
+	NoChart           []TeamSessionPage `json:"-"`
+	ListRows          []TeamListRow     `json:"-"`
+	ListFilters       []TeamListFilter  `json:"-"`
+	recordsPresent    bool
+	coordinatorLabels map[teamOrgSeatKey]teamAgentFace
 	// ownerWaiting and ownerReviews are what waits for the owner from every
 	// seat; the List gives them to the seats on no team.
 	ownerWaiting, ownerReviews []TeamOwnerQuestion

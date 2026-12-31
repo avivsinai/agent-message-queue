@@ -127,11 +127,12 @@ type Live struct {
 	onRequest    bool
 
 	// Open-link replay checks, key reads and signatures share one lock.
-	openLinkMu         sync.Mutex
-	openLinkUsed       map[string]time.Time
-	openLinkFailures   int
-	openLinkLastError  string
-	openLinkFailureLog time.Time
+	openLinkMu          sync.Mutex
+	openLinkUsed        map[string]time.Time
+	openLinkFailures    int
+	openLinkKeyFailures int
+	openLinkLastError   string
+	openLinkFailureLog  time.Time
 
 	// Touched only by the one running refresh.
 	started              bool

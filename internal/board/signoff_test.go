@@ -9,6 +9,8 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -412,6 +414,35 @@ func TestIPv4OnlyBoardExplainsSignedAnswerUnavailable(t *testing.T) {
 	}
 }
 
+// Review finding: the ordinary answer route answered 403 for a result that
+// was unknown and also a refused owner proof, and a page reads every 4xx as
+// "not sent". The two answer routes share one status rule: unknown is first.
+func TestUnknownResultIsNeverAnsweredAsARefusal(t *testing.T) {
+	unknown := func(context.Context, AnswerRequest) AnswerResult {
+		result := AnswerResult{Indeterminate: true, Reason: "the passkey step ended after the write began"}
+		result.MarkOwnerIdentityRefusal()
+		return result
+	}
+	signed := newSignoffFixture(t)
+	signed.live.Submit = unknown
+	issued := signed.issue(t, "go")
+	if response := signed.answer(issued, "go", signed.key.CredentialID, signed.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusBadGateway {
+		t.Errorf("signed answer route: HTTP %d, want 502", response.Code)
+	}
+	ordinary := newSignoffFixture(t)
+	ordinary.live.Submit = unknown
+	ordinary.live.model.Inbox.Items[0].Door = ""
+	req := httptest.NewRequest(http.MethodPost, "http://localhost:1234/token/actions", bytes.NewReader(signoffBody(signoffWire{Action: "answer", Item: "item", Option: "go"})))
+	req.Header.Set("Origin", "http://localhost:1234")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-AMQ-Write-Token", "write-token")
+	response := httptest.NewRecorder()
+	ordinary.live.Handler("token", "localhost:1234").ServeHTTP(response, req)
+	if response.Code != http.StatusBadGateway || !strings.Contains(response.Body.String(), `"indeterminate":true`) {
+		t.Errorf("ordinary answer route: HTTP %d body=%q, want 502 and an unknown result", response.Code, response.Body.String())
+	}
+}
+
 func TestOrdinaryAnswerAcceptsLegacyLoopbackHost(t *testing.T) {
 	f := newSignoffFixture(t)
 	f.live.model.Inbox.Items[0].Door = ""
@@ -444,6 +475,23 @@ func TestOrdinaryAnswerAcceptsLegacyLoopbackHost(t *testing.T) {
 		if response.Code != http.StatusForbidden || f.count() != 1 {
 			t.Fatalf("mixed Host %s Origin %s: HTTP %d submissions=%d", pair[0], pair[1], response.Code, f.count())
 		}
+	}
+}
+
+// Review finding: signed answers must retain the key-file path in their read-error log.
+func TestSignedAnswerLogsKeyFileReadFailure(t *testing.T) {
+	f := newSignoffFixture(t)
+	issued := f.issue(t, "go")
+	f.live.SetSignoffKeys(func(string) ([]passkey.Registered, error) {
+		return nil, errors.New("/private/passkeys.json: read failed")
+	})
+	var logs []string
+	f.live.Logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusForbidden {
+		t.Fatalf("answer HTTP %d body=%q", response.Code, response.Body.String())
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "/private/passkeys.json: read failed") {
+		t.Fatalf("logs=%q", logs)
 	}
 }
 

@@ -48,8 +48,9 @@ type wakeControlHealthRequest struct {
 }
 
 type wakeControlHealthResponse struct {
-	Generation string `json:"generation"`
-	Status     string `json:"status"`
+	Generation    string `json:"generation"`
+	Status        string `json:"status"`
+	InputReadFact string `json:"input_read_fact"`
 }
 
 const wakeControlHealthTimeout = time.Second
@@ -1139,7 +1140,7 @@ func handleDarwinWakeHealthControl(
 		request.Generation == "" || request.Generation != lock.Generation {
 		return
 	}
-	response := make(chan string, 1)
+	response := make(chan wakeHealthDecision, 1)
 	timer := time.NewTimer(wakeControlHealthTimeout)
 	defer timer.Stop()
 	select {
@@ -1148,14 +1149,13 @@ func handleDarwinWakeHealthControl(
 		return
 	}
 	select {
-	case status := <-response:
-		if status != wakeHealthHealthy && status != wakeHealthDegraded {
+	case decision := <-response:
+		if decision.Status != wakeHealthHealthy && decision.Status != wakeHealthDegraded {
 			return
 		}
 		_ = conn.SetDeadline(time.Now().Add(wakeControlHealthTimeout))
 		_ = json.NewEncoder(conn).Encode(wakeControlHealthResponse{
-			Generation: lock.Generation,
-			Status:     status,
+			Generation: lock.Generation, Status: decision.Status, InputReadFact: decision.InputReadFact,
 		})
 	case <-timer.C:
 		return

@@ -24,6 +24,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -126,6 +127,11 @@ type Snapshot struct {
 	// ModelObservations are internal native evidence. The public Model copies
 	// UsageView, not this snapshot; these observations must not ride that view.
 	ModelObservations []usage.ModelObservation `json:"model_observations,omitzero"`
+	// ModelUses says which model each seat used, and when. The reports name
+	// the model of a task from it. It outlives the conversation records and
+	// goes as far back as the task history; it is internal like
+	// ModelObservations.
+	ModelUses usage.ModelUses `json:"model_uses,omitempty"`
 	// modelCostHistory is private exact-row evidence supplied by the local
 	// history reader. Native IDs must never cross a publication or face seam.
 	baseRootInput           string
@@ -274,6 +280,8 @@ type Acquisition struct {
 	ProjectID string
 	// ModelObservations persists native evidence in the private Snapshot only.
 	ModelObservations []usage.ModelObservation `json:"-"`
+	// ModelUses is what this pass read; the commit adds it to the held uses.
+	ModelUses usage.ModelUses `json:"-"`
 	// NotifierHandle is the observer handle a watch sends floor notices
 	// from; empty when this run sends none. It is stored so projections
 	// keep the seat off the Floor.
@@ -1951,6 +1959,8 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		if state.Usage == a.Usage {
 			state.ModelObservations = a.ModelObservations
 		}
+		// Uses are history: a pass that read none keeps the held ones.
+		state.ModelUses = state.ModelUses.Merge(a.ModelUses, state.PrunedBefore)
 		state.UsageState = a.UsageState
 		// Evidence staged before a concurrent prune can belong to a message
 		// that is now pruned; it is retired like the prune's own evidence.
@@ -2364,6 +2374,7 @@ const (
 	fullProjection projectionMode = iota
 	summaryProjection
 	checkProjection
+	taskProjection
 )
 
 // ProjectSummary omits request classification digests from displays that
@@ -2420,6 +2431,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 
 func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, obs *ObligationState, mode projectionMode, identities projectIdentityCache) Model {
 	checkOnly := mode == checkProjection
+	display := mode == summaryProjection || mode == fullProjection
 	s = s.publicPictureView()
 	s = s.projectionSnapshot()
 	input := s.Input
@@ -2477,7 +2489,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 		m.Columns[i].Cards = []Card{}
 	}
 	m.Historical = []Card{}
-	if !checkOnly {
+	if display {
 		m.Catalogue = s.Catalogue()
 		m.Redirects = s.redirects()
 	}
@@ -2579,6 +2591,9 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 			if strings.HasPrefix(alias, "beads:") {
 				fact := s.Facts[alias].Fact
 				card.Refs = append(card.Refs, fact.Ref)
+				if mode == taskProjection {
+					continue // The export only needs the bead ID.
+				}
 				if !beadDatabaseOK || !validBeadDatabase(fact, beadDatabase) {
 					if !slices.Contains(card.Marks, beadDatabaseActionRefused) {
 						card.Marks = append(card.Marks, beadDatabaseActionRefused)
@@ -2620,6 +2635,9 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 			}
 			message.Derived = nil
 			card.Attachments = append(card.Attachments, Attachment{Message: message, Cancelled: s.ActionCancelled[key]})
+			if mode == taskProjection {
+				continue
+			}
 			card.Actions = append(card.Actions, messageActionsCached(message, identities)...)
 			card.Actions = append(card.Actions, newOwnerAction("Detach this evidence from this task", "amq-board", "detach", "--task", id, "--message", key))
 			operation := "cancel"
@@ -2707,7 +2725,19 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 			m.Instructions[i].Overdue = ownerInstructionIsOverdue(m.Instructions[i], now)
 		}
 	}
-	if !checkOnly {
+	if mode == taskProjection {
+		// Flow checks whether another card already represents an open
+		// obligation. Only its opener can supply that message link.
+		var openers []Message
+		for _, work := range openWork {
+			key := work.Key
+			if !attached[key] && s.requestCandidate(key, s.Messages[key].Kind) {
+				openers = append(openers, s.messageEnvelope(key))
+				attached[key] = true
+			}
+		}
+		s.relateAsks(m.Columns, openers, input.Known, identities)
+	} else if display {
 		m.Orders = s.standingOrders()
 		m.Requests = s.requestViewWithMemoConfig(cfg, now, open, memo, mode == fullProjection, obligations, identities)
 
@@ -2724,9 +2754,6 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	for i := range m.Columns {
 		sortCards(m.Columns[i].ID, m.Columns[i].Cards)
 	}
-	if !checkOnly {
-		m.Next = selectNext(m.Columns)
-	}
 	var amqCtx *AMQContext
 	for _, nr := range input.Results {
 		if nr.Name == "amq" && nr.Result.AMQ != nil {
@@ -2742,6 +2769,15 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	}
 	m.UnreachableRequesters = unreachableRequesters(asks, peers, gone)
 	buildFlow(&m, forge, input, measurements)
+	if display {
+		m.Next = selectNext(m.Columns)
+	}
+	if mode == taskProjection {
+		// The task report consumes staged cards and source health only.
+		publicContainerReferences(&m)
+		publicMessageReferences(&m)
+		return m
+	}
 	attachCardReviewVerdicts(&m)
 	addRadarFlowCards(&m, now)
 	for i := range m.Asks {
@@ -2754,6 +2790,9 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 		}
 	}
 	buildFloor(&m, measurements["amq"], cfg, now, s.NotifierHandle)
+	if slices.ContainsFunc(m.Stations, func(st Station) bool { return st.Counted && !st.Wake.Live && !st.Wake.Parked }) {
+		m.externalMailboxes = launch.ReadExternalMailboxes(m.BaseRoot)
+	}
 	s.attachOpenReviews(&m)
 	s.attachAMQPRReviews(&m)
 	s.attachStoppedSeatUpdates(&m, memo)

@@ -65,7 +65,7 @@ func TestMessageWorkFlowAndFloor(t *testing.T) {
 		if err := WriteHTML(&page, full, ""); err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"Implement message work", "Review message work", `<p class="work-time">Asked 2 h ago</p>`, `<p class="work-time">In review 1 h</p>`} {
+		for _, want := range []string{"Implement message work", "Review message work", `<p class="work-age">asked 2 h ago</p>`, `<p class="work-age">asked 1 h ago</p>`} {
 			if !strings.Contains(page.String(), want) {
 				t.Errorf("HTML does not contain %q", want)
 			}
@@ -89,6 +89,8 @@ func TestMessageWorkFlowAndFloor(t *testing.T) {
 		todo := requestMessage("dispatch-work", format.KindTodo, format.DispatchThreadID("demo-task"), "lead", []string{"builder"}, "s1", now.Add(-2*time.Hour))
 		todo.Subject = "Dispatch demo-task"
 		todo.Context = map[string]any{format.TaskRefKey: "demo-task"}
+		// A request with a reply deadline is also an ask of the model.
+		todo.ReplyBy = now.Add(time.Hour).Format(time.RFC3339Nano)
 		review := requestMessage("pr-work", format.KindReviewRequest, "p2p/lead__reviewer", "lead", []string{"reviewer"}, "s1", now.Add(-time.Hour))
 		review.Subject = "Review https://github.com/example/repo/pull/12"
 		s := messageWorkSnapshot(now, todo, review)
@@ -112,6 +114,34 @@ func TestMessageWorkFlowAndFloor(t *testing.T) {
 		for _, c := range full.FlowCards() {
 			if c.Stage != "" && messageOnlyCard(c) {
 				t.Errorf("linked request opened a second Flow card: %+v", c)
+			}
+		}
+		// A review found the request to review a pull request that has a
+		// card in "Work without a card". The floor names it as owner/repo#N.
+		short := requestMessage("pr-short", format.KindReviewRequest, "p2p/lead__reviewer", "lead", []string{"reviewer"}, "s1", now.Add(-time.Hour))
+		short.Subject = "Review example/repo#12 at 0123abc"
+		named := messageWorkSnapshot(now, short)
+		named.Input.Results = append(named.Input.Results, s.Input.Results[len(s.Input.Results)-1])
+		// A review found that a model read back from JSON lists the requests
+		// that cards own: its asks do not say which card owns them.
+		encoded, err := json.Marshal(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded Model
+		if err := json.Unmarshal(encoded, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []struct {
+			name  string
+			model Model
+		}{{"that names a pull request by its address", full}, {"that names a pull request as owner/repo#N", named.Project(DefaultConfig(), now, "test")}, {"of a model read back from JSON", decoded}} {
+			var page bytes.Buffer
+			if err := WriteHTML(&page, row.model, ""); err != nil {
+				t.Fatal(err)
+			}
+			if html := withoutEmbeddedAssets(page.String()); strings.Contains(html, `id="work-nocard"`) {
+				t.Errorf("a request %s, which a card owns, is work without a card: %s", row.name, sourceBlock(t, html, `id="work-nocard"`, `</section>`))
 			}
 		}
 	})
@@ -197,8 +227,42 @@ func messageWorkSnapshot(now time.Time, messages ...Message) Snapshot {
 	return s
 }
 
-func messageWorkProjections(t *testing.T, s Snapshot, now time.Time) (Model, Model) {
-	t.Helper()
+// Regression for #3225. A task export must skip request rendering
+// while preserving the link that keeps a message off a second card.
+func TestTaskActivityStagesWorkWithoutRenderingRequests(t *testing.T) {
+	now := requestNow
+	todo := requestMessage("note", format.KindTodo, "p2p/lead__builder", "lead", []string{"builder"}, "s1", now.Add(-time.Hour))
+	todo.Subject = "Please continue demo-123"
+	review := requestMessage("pending", format.KindReviewRequest, "p2p/lead__reviewer", "lead", []string{"reviewer"}, "s1", now.Add(-time.Hour))
+	s := messageWorkSnapshot(now, todo, review)
+	s.PublishedAt = now
+	s.HistoryBaseline = now.Add(-24 * time.Hour)
+	bead, _ := Bead("demo-123")
+	s.Input.Known = map[string]string{bead.ID: "in_progress"}
+	s.Input.Results = append(s.Input.Results, NamedResult{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, BeadIDs: s.Input.Known, Items: []Item{{
+		Ref: bead, State: StateActive, Title: "Existing work", Structural: true,
+		Owner: Owner{Kind: OwnerAgent, Session: "s1", Handle: "builder"}, Reason: Reason{Since: now.Add(-2 * time.Hour)},
+	}}}})
+	populateMessageWorkTasks(&s, now)
+	cfg := DefaultConfig()
+	summary := s.ProjectSummary(cfg, now, "", Freshness{})
+	if len(summary.Requests.Recent) != 2 {
+		t.Fatalf("unexpected fixture: %d requests", len(summary.Requests.Recent))
+	}
+	projection, err := PrepareTaskActivity(s, cfg, Freshness{}, now, TaskActivityOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := projection.plan.model
+	if len(got.Requests.Recent) != 0 {
+		t.Fatal("task export retained a request view")
+	}
+	if !reflect.DeepEqual(got.Flow, summary.Flow) {
+		t.Fatalf("task stages differ from the board: %v vs %v", got.Flow, summary.Flow)
+	}
+}
+
+func populateMessageWorkTasks(s *Snapshot, now time.Time) {
 	// Project rebuilds committed task facts, not freshly acquired source items.
 	for _, result := range s.Input.Results {
 		for _, it := range result.Result.Items {
@@ -213,6 +277,11 @@ func messageWorkProjections(t *testing.T, s Snapshot, now time.Time) (Model, Mod
 			s.Facts[alias] = AliasFact{Alias: alias, Fact: it, ObservedAt: now}
 		}
 	}
+}
+
+func messageWorkProjections(t *testing.T, s Snapshot, now time.Time) (Model, Model) {
+	t.Helper()
+	populateMessageWorkTasks(&s, now)
 	cfg := DefaultConfig()
 	full := s.Project(cfg, now, "test")
 	watch := projectSnapshotWithIdentities(s, cfg, now, "test", Freshness{}, nil, NewObligationState(), checkProjection, projectIdentityCache{})

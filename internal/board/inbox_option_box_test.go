@@ -26,10 +26,13 @@ type optionBoxCard struct {
 	commandField  bool
 }
 
+// optionBox is one option row. On a page that can answer, the row holds a
+// radio input: it names the option, and says if the row starts chosen.
 type optionBox struct {
-	tag, option string
-	disabled    bool
-	text        string
+	tag, option       string
+	disabled, checked bool
+	radio, ownWords   bool
+	text              string
 }
 
 func readOptionBoxCard(t *testing.T, page, cardID string) optionBoxCard {
@@ -97,8 +100,14 @@ func readOptionBoxCard(t *testing.T, page, cardID string) optionBoxCard {
 				card.commandField = true
 			}
 			if f.box {
-				_, disabled := attrs["disabled"]
-				card.boxes = append(card.boxes, optionBox{tag: f.tag, option: attrs["data-option"], disabled: disabled})
+				card.boxes = append(card.boxes, optionBox{tag: f.tag})
+			}
+			if f.tag == "input" && attrs["type"] == "radio" && len(card.boxes) > 0 && within(func(f frame) bool { return f.box }) {
+				box := &card.boxes[len(card.boxes)-1]
+				box.radio, box.option = true, attrs["data-option"]
+				_, box.disabled = attrs["disabled"]
+				_, box.checked = attrs["checked"]
+				_, box.ownWords = attrs["data-own-words"]
 			}
 			stack = append(stack, f)
 			if command := attrs["data-command"]; command != "" && !hidden() {
@@ -151,11 +160,12 @@ func inOrder(text string, parts ...string) bool {
 	return true
 }
 
-// Each Inbox option is one box (letter and label, recommended,
-// summary, For, Against); the box itself is the answer button on a page that
-// can answer; no command text shows on any card. Every page renders one copy
-// button per option, so a page without script can still answer; they copy
-// without showing the command.
+// Each Inbox option is one row (letter, label, recommended, summary, For,
+// Against). On a page that can answer, the rows are one native radio group:
+// the recommended option starts chosen, "Answer in your own words" is the
+// last row, and no row is a button. No command text shows on any card. Every
+// page renders one copy button per option, so a page without script can
+// still answer; they copy without showing the command.
 func TestInboxOptionBoxesShowTheChoiceAndHideCommands(t *testing.T) {
 	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
 	ask.Body = "The login page fails on Safari. Which scope?"
@@ -171,14 +181,15 @@ func TestInboxOptionBoxesShowTheChoiceAndHideCommands(t *testing.T) {
 		t.Fatalf("Inbox items = %d, want 1", len(m.Inbox.Items))
 	}
 	cardID := inboxAnchor(m.Inbox.Items[0].ID)
-	wantText := [][]string{
-		{"A · Small fix", "Patch the cookie flag today.", "For", "Ships today", "Against", "Old flow stays"},
-		{"B · Full rewrite", "recommended", "Move login to the new flow.", "For", "Removes the old flow", "One code path", "Against", "Two weeks of work"},
-		{"C · Wait", "Do nothing yet."},
-	}
 	for _, page := range []struct {
-		name, token, tag string
-	}{{"answerable page", "write-token", "button"}, {"read-only page", "", "div"}} {
+		name, token, tag, mark string
+		// head is how a row names its option: the read-only page writes
+		// "A · Small fix"; the radio row has the letter in its ring.
+		head func(letter, label string) []string
+	}{
+		{"answerable page", "write-token", "label", "Recommended", func(letter, label string) []string { return []string{letter, label} }},
+		{"read-only page", "", "div", "recommended", func(letter, label string) []string { return []string{letter + " · " + label} }},
+	} {
 		t.Run(page.name, func(t *testing.T) {
 			var out strings.Builder
 			var err error
@@ -190,7 +201,20 @@ func TestInboxOptionBoxesShowTheChoiceAndHideCommands(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			wantText := [][]string{
+				append(page.head("A", "Small fix"), "Patch the cookie flag today.", "For", "Ships today", "Against", "Old flow stays"),
+				append(page.head("B", "Full rewrite"), page.mark, "Move login to the new flow.", "For", "Removes the old flow", "One code path", "Against", "Two weeks of work"),
+				append(page.head("C", "Wait"), "Do nothing yet."),
+			}
 			card := readOptionBoxCard(t, out.String(), cardID)
+			if page.token != "" {
+				// "Answer in your own words" is the last row of the group.
+				last := card.boxes[len(card.boxes)-1]
+				if len(card.boxes) != len(wantText)+1 || !last.ownWords || last.checked || !strings.HasPrefix(last.text, "Answer in your own words") {
+					t.Fatalf("option rows = %+v, want %d options and then the own-words row", card.boxes, len(wantText))
+				}
+				card.boxes = card.boxes[:len(wantText)]
+			}
 			if len(card.boxes) != len(wantText) {
 				t.Fatalf("option boxes = %+v, want %d", card.boxes, len(wantText))
 			}
@@ -201,20 +225,21 @@ func TestInboxOptionBoxesShowTheChoiceAndHideCommands(t *testing.T) {
 				if box.tag != page.tag {
 					t.Errorf("box %d is <%s>, want <%s>", i, box.tag, page.tag)
 				}
+				// A row is a radio input on the page that can answer: it
+				// names its option, starts disabled until the live page
+				// confirms it is current, and only the recommended one
+				// starts chosen.
+				if page.token != "" && (!box.radio || box.option != wantText[i][1] || !box.disabled || box.checked != (i == 1)) {
+					t.Errorf("row %d = %+v, want a disabled radio for %q, chosen only when recommended", i, box, wantText[i][1])
+				}
 			}
-			if strings.Contains(card.boxes[0].text, "recommended") || strings.Contains(card.boxes[1].text, "Choose") {
+			if strings.Contains(strings.ToLower(card.boxes[0].text), "recommended") || strings.Contains(card.boxes[1].text, "Choose") {
 				t.Errorf("box words are wrong: %q / %q", card.boxes[0].text, card.boxes[1].text)
 			}
-			if page.token != "" {
-				// The box is the answer button: it posts the option label, and it
-				// starts disabled until the live page confirms it is current.
-				if card.boxes[1].option != "Full rewrite" || !card.boxes[1].disabled {
-					t.Errorf("answer box = %+v, want data-option Full rewrite, disabled until enabled", card.boxes[1])
-				}
-			} else if strings.Contains(out.String(), "data-option=") || strings.Contains(out.String(), `<button type="button" class="option`) {
-				t.Error("read-only page renders option buttons")
+			if strings.Contains(out.String(), `<button type="button" class="option`) || page.token == "" && strings.Contains(out.String(), "data-option=") {
+				t.Error("an option is a button, or the read-only page renders answer controls")
 			}
-			if !inOrder(card.visible, "The login page fails on Safari.", "A · Small fix", "C · Wait", "Why the recommendation: It removes the old flow.") {
+			if !inOrder(card.visible, append(append([]string{"The login page fails on Safari."}, page.head("A", "Small fix")...), "Wait", "Why the recommendation: It removes the old flow.")...) {
 				t.Errorf("card reading order is wrong: %q", card.visible)
 			}
 			if card.commandField || strings.Contains(card.visible, "amq ") || strings.Contains(out.String(), "Terminal commands") {
@@ -318,8 +343,17 @@ func (s *servedInbox) page(t *testing.T) string {
 // address: no clipboard and no secure context. fetch records each request
 // in posts and answers with respond(url, options). Timers wait for
 // runTimers(mark), which runs those set since mark. go(hash) moves the
-// address to a new fragment.
+// address to a new fragment. The clock stands still at the page's own time
+// until a scenario moves now.
 func runServedPage(t *testing.T, html, scenario string) string {
+	t.Helper()
+	return runServedPageIn(t, html, "", scenario)
+}
+
+// runServedPageIn is runServedPage in a browser that browser changes before
+// the page script loads: the script reads some of the browser, such as its
+// passkey support, once at load.
+func runServedPageIn(t *testing.T, html, browser, scenario string) string {
 	t.Helper()
 	raw, err := json.Marshal(html)
 	if err != nil {
@@ -327,15 +361,16 @@ func runServedPage(t *testing.T, html, scenario string) string {
 	}
 	harness := "const html = " + string(raw) + ";\n" + `const vm = require("vm"), assert = require("assert");
 ` + domModelJS + `const document = parse(html);
+live = document;
 document.activeElement = document.body; document.hidden = false;
 const stamp = document.getElementById("live-time");
-const now = Date.parse(stamp.getAttribute("data-confirmed") || stamp.getAttribute("datetime"));
+let now = Date.parse(stamp.getAttribute("data-confirmed") || stamp.getAttribute("datetime"));
 class Clock extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }
 const store = {}, storage = {getItem: k => k in store ? store[k] : null, setItem(k, v) { store[k] = v; }, removeItem(k) { delete store[k]; }};
 const timers = [], posts = [], errors = [], windowListeners = {};
 let respond = () => ({status: 200, body: {ok: true, id: "msg-1"}});
 const window = {location: {hash: "#inbox", pathname: "/", search: ""}, isSecureContext: false, sessionStorage: storage, localStorage: storage,
-  scrollX: 0, scrollY: 0, scrollTo(){}, clearTimeout(){}, setInterval() { return 0; }, getComputedStyle: () => ({display: "block", overflow: "visible"}),
+  scrollX: 0, scrollY: 0, scrollTo(){}, clearTimeout(){}, clearInterval(){}, setInterval() { return 0; }, getComputedStyle: () => ({display: "block", overflow: "visible"}),
   addEventListener(name, fn) { (windowListeners[name] = windowListeners[name] || []).push(fn); },
   setTimeout(fn) { timers.push(fn); return timers.length; }, matchMedia: () => ({matches: true, addEventListener(){}})};
 // The address changes as a browser's does: history edits it quietly, and a
@@ -347,6 +382,7 @@ const context = {document, window, history: {replaceState(a, b, next) { setAddre
   fetch: async (url, options) => { posts.push({url, options}); const r = respond(url, options); return {ok: r.status < 300, status: r.status, json: async () => r.body}; }};
 const settle = () => new Promise(resolve => setImmediate(resolve));
 function runTimers(mark) { timers.splice(mark).forEach(fn => fn()); }
+` + browser + `
 loadPage(SOURCE, context);
 assert.deepStrictEqual(errors, [], "the page script logged errors");
 (async function () {
@@ -356,26 +392,246 @@ assert.deepStrictEqual(errors, [], "the page script logged errors");
 	return runPageScript(t, harness, pageJS)
 }
 
-// The Inbox shows no commands, so a refused send still leaves the owner a
-// way to answer: a refused answer shows the card's copy buttons, and its note says to copy and run the answer, not to open a
-// Terminal commands section that no longer exists.
-func TestRefusedAnswerShowsCopyButtons(t *testing.T) {
+// answerCardJS names the parts of one answer card for a served-page scenario.
+const answerCardJS = `
+  const card = key => document.querySelectorAll("[data-question]").find(n => n.dataset.question === key);
+  const pick = (row, label) => row.querySelectorAll("[data-option]").find(n => n.dataset.option === label);
+  const answers = () => posts.filter(p => p.url === "actions");
+  // press presses the bar button and lets the hold end.
+  async function press(row) { const mark = timers.length; fire("click", row.querySelector("[data-answer]")); runTimers(mark); await settle(); await settle(); }
+  const shown = node => { for (let n = node; n; n = n.parentNode) if (n.hidden) return false; return true; };
+`
+
+// Owner report: a refused answer said only "Not sent: ..." under the card
+// and left no next step. The card now shows one notice in the place of the
+// bar: the title "Not sent", a sentence that says why and that nothing was
+// sent, Try again, and one copy button for the chosen answer. Try again sends
+// the same answer once more. The Inbox shows no commands, so the copy button
+// copies without showing one.
+func TestRefusedAnswerOffersTryAgainAndOneCopy(t *testing.T) {
 	s := newServedInbox(t)
-	runServedPage(t, s.page(t), `
-  respond = () => ({status: 409, body: {reason: "the question is closed"}});
-  const row = document.querySelector("[data-question]");
-  const copies = row.querySelector(".card-copy");
-  assert.strictEqual(copies.hidden, true, "a page that can answer showed the copy buttons");
+	want := s.model.Inbox.Items[0].Answer
+	var command string
+	for _, answer := range want {
+		if answer.Label == "answer Small fix" {
+			command = answer.Command
+		}
+	}
+	if command == "" {
+		t.Fatalf("the question has no command for Small fix: %+v", want)
+	}
+	runServedPage(t, s.page(t), answerCardJS+`
+  respond = () => ({status: 409, body: {reason: "the board could not check that this question is still open"}});
+  const row = card(`+strconv.Quote(s.item)+`), to = row.dataset.answerTo;
+  const notice = row.querySelector("[data-answer-state]"), retry = row.querySelector("[data-answer-retry]"), copy = row.querySelector("[data-answer-copy]");
+  assert.ok(notice.hidden && !shown(retry) && !shown(copy), "the card shows a result before any answer");
+  choose(pick(row, "Small fix"));
+  await press(row);
+  assert.strictEqual(answers().length, 1, "the bar button did not post once");
+  assert.strictEqual(row.dataset.delivery, "refused");
+  assert.strictEqual(row.querySelector(".answer-state-title").textContent, "Not sent");
+  assert.strictEqual(notice.querySelector(".answer-result").textContent, "The board could not check that this question is still open. Nothing reached " + to + ".");
+  assert.ok(shown(retry) && retry.textContent === "Try again", "a refused answer has no Try again");
+  assert.ok(shown(copy) && copy.textContent === "Copy the command for answer A", "a refused answer has no copy button for the chosen answer: " + copy.textContent);
+  assert.strictEqual(copy.dataset.command, `+strconv.Quote(command)+`, "the copy button holds another command");
+  assert.ok(notice.querySelector(".answer-note").textContent.startsWith("The command sends the same answer from a terminal"), notice.querySelector(".answer-note").textContent);
+  // One state at a time: the notice takes the place of the bar, and the old
+  // list of copy links stays hidden.
+  assert.ok(row.querySelector("[data-answer-bar]").hidden && !row.querySelector(".answer-hold"), "the bar or the clock shows beside the notice");
+  assert.strictEqual(row.querySelector(".card-copy").hidden, true, "the refused card shows every copy link");
+  assert.strictEqual(row.querySelectorAll(".cmd, textarea[readonly]").length, 0, "a command shows on the card");
+
+  // Try again sends the refused answer again, at once.
+  respond = () => ({status: 200, body: {ok: true, id: "msg-1", recipient: "lead"}});
+  fire("click", retry);
+  await settle(); await settle();
+  assert.strictEqual(answers().length, 2, "Try again did not send");
+  assert.strictEqual(answers()[1].options.body, answers()[0].options.body, "Try again sent another answer");
+  assert.strictEqual(row.dataset.delivery, "sent");
+  assert.ok(notice.hidden, "the notice stayed after the answer was sent");
+  fire("click", retry);
+  await settle();
+  assert.strictEqual(answers().length, 2, "Try again sent a sent answer again");
+`)
+}
+
+// After an uncertain result the answer may have reached the agent: the card
+// says so, offers the thread, and has no control that sends again.
+//
+// Review finding: the card read the HTTP status before the reply, so an
+// unknown result that came with 403 or 409 showed "Not sent ... Nothing
+// reached" and offered Try again after the server had saved something. An
+// unknown reply is unknown with every status.
+func TestUnconfirmedAnswerOffersNoSecondSend(t *testing.T) {
+	s := newServedInbox(t)
+	for _, status := range []int{http.StatusBadGateway, http.StatusForbidden, http.StatusConflict} {
+		runServedPage(t, s.page(t), answerCardJS+`
+  respond = () => ({status: `+strconv.Itoa(status)+`, body: {indeterminate: true, check_thread: "amq thread --id p2p/lead__user", reason: "the reply command did not finish"}});
+  const row = card(`+strconv.Quote(s.item)+`), to = row.dataset.answerTo;
+  await press(row);
+  assert.strictEqual(answers().length, 1, "the bar button did not post once");
+  assert.strictEqual(row.dataset.delivery, "unconfirmed");
+  const notice = row.querySelector("[data-answer-state]");
+  assert.strictEqual(row.querySelector(".answer-state-title").textContent, "Not confirmed");
+  assert.strictEqual(notice.querySelector(".answer-result").textContent, "The board does not know if " + to + " got answer B. Read the thread before you answer again.");
+  const thread = row.querySelector(".check-thread button");
+  assert.ok(shown(thread) && thread.dataset.command === "amq thread --id p2p/lead__user", "the thread command is not offered");
+  const retry = row.querySelector("[data-answer-retry]"), send = row.querySelector("[data-answer]");
+  assert.ok(!shown(retry) && !shown(row.querySelector("[data-answer-copy]")) && !shown(send), "an uncertain answer offers a second send");
+  assert.ok(row.querySelectorAll("[data-option], [data-own-words]").every(n => n.disabled), "an uncertain answer left the options open");
+  // No press and no key sends it again.
   const mark = timers.length;
-  fire("click", row.querySelectorAll("[data-option]").find(n => n.dataset.option === "Full rewrite"));
+  fire("click", retry); fire("click", send);
+  fire("keydown", row, {key: "1"}); fire("keydown", row, {key: "Enter"});
   runTimers(mark);
   await settle(); await settle();
-  assert.strictEqual(posts.filter(p => p.url === "actions").length, 1, "the box did not post once");
-  assert.strictEqual(copies.hidden, false, "a refused answer left the copy buttons hidden");
-  assert.strictEqual(row.querySelector(".answer-result").textContent, "Not sent: the question is closed.");
-  const note = row.querySelector(".answer-note").textContent;
-  assert.ok(note.startsWith("Copy the answer and run it in your terminal."), note);
-  assert.ok(!note.includes("Terminal commands"), note);
+  assert.strictEqual(answers().length, 1, "an answer went out again after an uncertain result");
+  assert.strictEqual(row.dataset.delivery, "unconfirmed");
+`)
+	}
+}
+
+// Review finding: a permission write recorded the owner's choice, could not
+// write the rule, and answered with a plain 409, so the card said "Not sent
+// ... Nothing reached" about a saved choice. The server names that result,
+// and the card shows it as its own state: the title "Saved, not finished",
+// the server's reason, and Try again only when the reply says that a retry is
+// right. The options stay open for another choice. The reply here is the one
+// that the server gives for such a write; the card reads it the same way for
+// every answer.
+func TestSavedChoiceThatIsNotFinishedIsNotShownAsNotSent(t *testing.T) {
+	s := newServedInbox(t)
+	for _, retry := range []bool{true, false} {
+		runServedPage(t, s.page(t), answerCardJS+`
+  const again = `+strconv.FormatBool(retry)+`;
+  respond = () => ({status: 409, body: {reason: "Choice remembered. Auto-mode rule was not verified", outcome: "choice_saved", retry: again}});
+  const row = card(`+strconv.Quote(s.item)+`);
+  await press(row);
+  assert.strictEqual(row.dataset.delivery, "saved");
+  const notice = row.querySelector("[data-answer-state]");
+  assert.ok(shown(notice) && notice.classList.contains("is-warning") && !notice.classList.contains("is-error"), "a saved choice shows as an error");
+  assert.strictEqual(row.querySelector(".answer-state-title").textContent, "Saved, not finished");
+  assert.strictEqual(notice.querySelector(".answer-result").textContent, "Choice remembered. Auto-mode rule was not verified.");
+  assert.ok(!notice.textContent.includes("Nothing reached") && !notice.textContent.includes("Not sent"), "a saved choice reads as not sent: " + notice.textContent);
+  const retry = row.querySelector("[data-answer-retry]");
+  assert.strictEqual(shown(retry), again, "Try again does not follow the server's word");
+  fire("click", retry);
+  await settle(); await settle();
+  assert.strictEqual(answers().length, again ? 2 : 1, "Try again did not follow the server's word");
+  assert.strictEqual(row.dataset.delivery, "saved");
+  // Another choice starts again from the bar.
+  assert.ok(row.querySelectorAll("[data-option]").every(n => !n.disabled), "a saved choice locked the options");
+  choose(pick(row, "Small fix"));
+  assert.ok(row.dataset.delivery === undefined && notice.hidden && shown(row.querySelector("[data-answer]")), "another choice did not return the card to its bar");
+`)
+	}
+}
+
+// Review finding: after "Saved, not finished", a Try again that failed said
+// "Not sent ... Nothing reached" about a choice that the board holds. A try
+// that starts from the saved state stays "Saved, not finished": a refusal of
+// the server or of the page gives the new reason and keeps Try again, and a
+// changed question gives its own sentence and no Try again.
+func TestFailedRetryOfASavedChoiceStaysSaved(t *testing.T) {
+	s := newServedInbox(t)
+	runServedPage(t, s.page(t), answerCardJS+`
+  respond = () => ({status: 409, body: {reason: "Choice remembered. Auto-mode rule was not verified", outcome: "choice_saved", retry: true}});
+  const row = card(`+strconv.Quote(s.item)+`), notice = row.querySelector("[data-answer-state]"), retry = row.querySelector("[data-answer-retry]");
+  const line = () => notice.querySelector(".answer-result").textContent;
+  await press(row);
+  assert.strictEqual(row.dataset.delivery, "saved");
+  async function again(why, text, offered, posted) {
+    fire("click", retry);
+    await settle(); await settle();
+    assert.strictEqual(answers().length, posted, why + ": posts");
+    assert.strictEqual(row.dataset.delivery, "saved", why + ": the saved choice left its state");
+    assert.strictEqual(row.querySelector(".answer-state-title").textContent, "Saved, not finished", why);
+    assert.strictEqual(line(), text, why);
+    assert.ok(!notice.textContent.includes("Nothing reached") && !notice.classList.contains("is-error"), why + ": a saved choice reads as not sent: " + notice.textContent);
+    assert.strictEqual(shown(retry), offered, why + ": Try again");
+  }
+  respond = () => ({status: 403, body: {reason: "passkey challenge expired"}});
+  await again("a refused retry", "Passkey challenge expired.", true, 2);
+  context.navigator.onLine = false;
+  await again("a retry with no network", "The board server did not answer.", true, 2);
+  context.navigator.onLine = true;
+  respond = () => ({status: 409, body: {reason: "answer does not match the current options", outcome: "changed"}});
+  await again("a retry on a changed question", "The question changed. Reload the page.", false, 3);
+`)
+}
+
+// Review finding: the browser's Back put an earlier choice into the form
+// after the page drew the bar, with no event. The bar named one answer and
+// its button sent another. The button sends only what the bar names: when the
+// form holds another answer, the press draws the bar again and sends nothing.
+// The page draws the bars again when it is shown, and the answer inputs ask
+// the browser not to put values back.
+func TestBarButtonSendsOnlyTheAnswerThatTheBarNames(t *testing.T) {
+	s := newServedInbox(t)
+	html := s.page(t)
+	radios := strings.Split(html, `<input type="radio" `)[1:]
+	if len(radios) == 0 {
+		t.Fatal("the served Inbox has no answer radio")
+	}
+	for _, radio := range radios {
+		if tag, _, _ := strings.Cut(radio, ">"); !strings.Contains(tag, ` autocomplete="off"`) {
+			t.Errorf("an answer radio lets the browser put its value back: %s", tag)
+		}
+	}
+	if strings.Contains(html, `<textarea rows="3" aria-label`) {
+		t.Error("an answer text box lets the browser put its value back")
+	}
+	runServedPage(t, html, answerCardJS+`
+  const row = card(`+strconv.Quote(s.item)+`), send = row.querySelector("[data-answer]"), say = row.querySelector("[data-answer-say]");
+  const small = pick(row, "Small fix"), rewrite = pick(row, "Full rewrite");
+  // The browser puts back an earlier choice. It fires no event.
+  const restore = () => { small.checked = true; rewrite.checked = false; };
+  restore();
+  assert.strictEqual(send.textContent, "Send answer B");
+  const mark = timers.length;
+  fire("click", send);
+  runTimers(mark);
+  await settle(); await settle();
+  assert.strictEqual(answers().length, 0, "the button sent an answer that the bar did not name");
+  assert.ok(row.dataset.delivery === undefined && !row.querySelector(".answer-hold"), "the press started an answer");
+  assert.ok(send.textContent === "Send answer A" && say.textContent.startsWith("Sends Small fix to "), "the bar does not name what the form holds: " + send.textContent);
+  // The next press sends what the bar names now.
+  await press(row);
+  assert.strictEqual(answers().length, 1);
+  assert.strictEqual(JSON.parse(answers()[0].options.body).option, "Small fix");
+`)
+	runServedPage(t, html, answerCardJS+`
+  const row = card(`+strconv.Quote(s.item)+`), send = row.querySelector("[data-answer]");
+  pick(row, "Small fix").checked = true; pick(row, "Full rewrite").checked = false;
+  (windowListeners.pageshow || []).forEach(fn => fn({type: "pageshow", persisted: false}));
+  assert.strictEqual(send.textContent, "Send answer A", "the shown page does not draw the bar from the form");
+`)
+}
+
+// Review finding: at a phone width the clock takes the place of the bar, so
+// the second press of a double press on "Send answer" landed on "Send now"
+// or on "Undo". Both ignore a press in the first half second of the clock,
+// and work after it.
+func TestHoldIgnoresTheSecondPressOfADoublePress(t *testing.T) {
+	s := newServedInbox(t)
+	runServedPage(t, s.page(t), answerCardJS+`
+  const row = card(`+strconv.Quote(s.item)+`);
+  fire("click", row.querySelector("[data-answer]"));
+  const undo = row.querySelector("[data-undo-answer]"), sendNow = row.querySelector("[data-send-now]");
+  fire("click", sendNow);
+  await settle(); await settle();
+  assert.strictEqual(answers().length, 0, "the second press of a double press sent the answer at once");
+  fire("click", undo);
+  assert.ok(row.dataset.delivery === "holding" && row.querySelector(".answer-hold"), "the second press of a double press stopped the answer");
+  now += 499;
+  fire("click", sendNow);
+  await settle(); await settle();
+  assert.strictEqual(answers().length, 0, "Send now took a press before the half second ended");
+  now += 1;
+  fire("click", sendNow);
+  await settle(); await settle();
+  assert.strictEqual(answers().length, 1, "Send now does not send after the half second");
+  assert.strictEqual(row.dataset.delivery, "sent");
 `)
 }
 
@@ -421,9 +677,11 @@ func TestCopyFallbackShowsTheCommandOnlyWhenCopyFails(t *testing.T) {
 
 // The whole page script runs on the served page in the page's asset order,
 // so a load order that breaks the page fails here:
-// the page reads heading, line, search, one chip row, cards; pressing an
-// option box makes one request, and the real handler takes that request.
-func TestServedInboxAnswersFromAnOptionBox(t *testing.T) {
+// the page reads heading, line, search, one chip row, cards. A press on an
+// option chooses it and sends nothing; the one bar button sends the chosen
+// answer after the hold, Undo stops it, and the real handler takes the one
+// request.
+func TestServedInboxSendsTheChosenAnswerFromTheBar(t *testing.T) {
 	s := newServedInbox(t)
 	html := s.page(t)
 	start := strings.Index(html, `<section class="view view-inbox" id="inbox"`)
@@ -445,19 +703,58 @@ func TestServedInboxAnswersFromAnOptionBox(t *testing.T) {
 	if card.commandField || strings.Contains(card.visible, "amq ") {
 		t.Errorf("the card shows a command: field %t, text %q", card.commandField, card.visible)
 	}
-	out := runServedPage(t, html, `
-  const row = document.querySelectorAll("[data-question]").find(n => n.dataset.question === "`+s.item+`");
+	out := runServedPage(t, html, answerCardJS+`
+  const row = card(`+strconv.Quote(s.item)+`);
   assert.ok(row, "the card does not name its question");
   assert.strictEqual(row.querySelector(".card-copy").hidden, true, "a page that can answer showed the copy buttons");
-  const box = row.querySelectorAll("[data-option]").find(n => n.dataset.option === "Full rewrite");
-  assert.ok(box && !box.disabled, "the live page did not enable the option box");
+  const to = row.dataset.answerTo, send = row.querySelector("[data-answer]"), say = row.querySelector("[data-answer-say]");
+  const rewrite = pick(row, "Full rewrite"), small = pick(row, "Small fix");
+  assert.ok(rewrite && !rewrite.disabled && !small.disabled, "the live page did not enable the options");
+  // The recommended option starts chosen, and the bar says what one press sends.
+  assert.ok(rewrite.checked && !small.checked, "the recommended option does not start chosen");
+  assert.strictEqual(send.textContent, "Send answer B");
+  assert.strictEqual(say.textContent, "Sends Full rewrite to " + to + ". You can undo for 15\u00a0s.");
+
+  // A press on an option chooses it and sends nothing.
   const mark = timers.length;
-  fire("click", box);
+  choose(small);
   runTimers(mark);
-  await settle(); await settle();
-  const sent = posts.filter(p => p.url === "actions");
-  assert.strictEqual(sent.length, 1, "pressing the box did not post once");
-  process.stdout.write("\n" + JSON.stringify({method: sent[0].options.method, headers: sent[0].options.headers, body: sent[0].options.body}));
+  await settle();
+  assert.ok(small.checked && !rewrite.checked, "the pressed option is not the chosen one");
+  assert.ok(answers().length === 0 && row.dataset.delivery === undefined && !row.querySelector(".answer-hold"), "a press on an option started an answer");
+  assert.ok(send.textContent === "Send answer A" && !send.disabled, "the bar does not name the chosen answer: " + send.textContent);
+
+  // The bar button starts the hold: the clock takes the place of the bar.
+  const held = timers.length;
+  fire("click", send);
+  assert.strictEqual(row.dataset.delivery, "holding");
+  assert.strictEqual(row.querySelector(".answer-hold-title").textContent, "Sending answer A in 15\u00a0s");
+  const undo = row.querySelector("[data-undo-answer]");
+  assert.ok(undo && row.querySelector("[data-send-now]") && document.activeElement === undo, "the hold has no Undo and Send now, or Undo has no focus");
+  assert.ok(row.querySelector("[data-answer-bar]").hidden && small.disabled, "the bar or the options stay open during the hold");
+  // Undo stops it: nothing is sent when the clock would have ended.
+  now += 500;
+  fire("click", undo);
+  runTimers(held);
+  await settle();
+  assert.strictEqual(answers().length, 0, "Undo did not stop the answer");
+  assert.ok(row.dataset.delivery === undefined && !row.querySelector(".answer-hold"), "the hold stayed after Undo");
+  assert.ok(small.checked && !small.disabled && document.activeElement === send, "Undo lost the chosen option or the focus");
+  assert.strictEqual(say.textContent, "Stopped. Nothing was sent.");
+
+  // The next press sends once when the hold ends, and the card folds to a receipt.
+  await press(row);
+  assert.strictEqual(answers().length, 1, "the bar button did not post once");
+  assert.strictEqual(row.dataset.delivery, "sent");
+  const receipt = row.querySelector("[data-answer-receipt]");
+  assert.ok(row.classList.contains("is-folded") && !receipt.hidden, "the sent card did not fold to its receipt");
+  const line = receipt.querySelector(".answer-receipt-line").textContent;
+  assert.ok(/^You answered A · Small fix at \d\d:\d\d\. Delivered to /.test(line) && line.endsWith("It moves to Answered at the next update."), line);
+  await press(row);
+  fire("keydown", row, {key: "Enter"});
+  await settle();
+  assert.strictEqual(answers().length, 1, "a sent answer was sent again");
+  process.stdout.write("\n" + JSON.stringify({method: answers()[0].options.method, headers: answers()[0].options.headers, body: answers()[0].options.body}));
 `)
 	var posted struct {
 		Method  string
@@ -475,37 +772,46 @@ func TestServedInboxAnswersFromAnOptionBox(t *testing.T) {
 	}
 	reply := httptest.NewRecorder()
 	s.handler.ServeHTTP(reply, req)
-	if reply.Code != http.StatusOK || len(s.sent) != 1 || s.sent[0].Item != s.item || s.sent[0].Option != "Full rewrite" {
+	if reply.Code != http.StatusOK || len(s.sent) != 1 || s.sent[0].Item != s.item || s.sent[0].Option != "Small fix" || s.sent[0].Text != "" {
 		t.Fatalf("answer = %d %s, sent %+v", reply.Code, reply.Body.String(), s.sent)
 	}
 }
 
-// A review card answers from the page. Approve posts the option alone.
-// Request changes needs the owner's words: with an empty box it posts
-// nothing and says so, and with words it posts the option and the words.
-// The real handler passes each post on.
+// A review card answers from the page with the same rows and bar. Approve
+// posts the option alone and has no text box. Request changes needs the
+// owner's words: with an empty box the bar cannot send and says so, and with
+// words it posts the option and the words. "Answer in your own words" posts
+// the words alone. The real handler passes each post on.
 func TestServedReviewCardAnswersFromThePage(t *testing.T) {
 	ask := requestMessage("review", format.KindReviewRequest, "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+	// press chooses option ("" is the own-words row), types words in its
+	// text box, and presses the bar button. It returns the bar's line when
+	// nothing was posted.
 	press := func(t *testing.T, option, words string) string {
 		t.Helper()
 		s := newServedInboxWith(t, ask)
 		html := s.page(t)
-		out := runServedPage(t, html, `
-  const row = document.querySelectorAll("[data-question]").find(n => n.dataset.question === "`+s.item+`");
+		out := runServedPage(t, html, answerCardJS+`
+  const row = card(`+strconv.Quote(s.item)+`);
   assert.ok(row, "the review card does not answer on the page");
-  const box = row.querySelectorAll("[data-option]").find(n => n.dataset.option === `+strconv.Quote(option)+`);
-  assert.ok(box && !box.disabled, "the live page did not enable the review answer");
-  row.querySelector(".own-words textarea").value = `+strconv.Quote(words)+`;
-  const mark = timers.length;
-  fire("click", box);
-  runTimers(mark);
-  await settle(); await settle();
-  const sent = posts.filter(p => p.url === "actions");
+  const option = `+strconv.Quote(option)+`, words = `+strconv.Quote(words)+`;
+  const input = option ? pick(row, option) : row.querySelector("[data-own-words]");
+  assert.ok(input && !input.disabled, "the live page did not enable the review answer");
+  assert.ok(row.querySelectorAll("[data-option], [data-own-words]").every(n => !n.checked), "a review starts with an answer chosen");
+  choose(input);
+  const field = input.closest(".option").querySelector("textarea");
+  assert.strictEqual(!!field, option !== `+strconv.Quote(reviewApprove)+`, "only Approve has no text box");
+  if (field) { field.value = words; fire("input", field); }
+  const send = row.querySelector("[data-answer]");
+  const off = send.disabled;
+  await press(row);
+  const sent = answers();
   const answered = document.querySelector("[data-inbox-panel=answered] .empty");
-  process.stdout.write("\n" + JSON.stringify({result: row.querySelector(".answer-result").textContent, note: row.querySelector(".answer-note").textContent, answered: answered ? answered.textContent : "", body: sent.length ? sent[0].options.body : "", headers: sent.length ? sent[0].options.headers : {}, count: sent.length}));
+  process.stdout.write("\n" + JSON.stringify({off, say: row.querySelector("[data-answer-say]").textContent, receipt: row.querySelector(".answer-receipt-line").textContent, answered: answered ? answered.textContent : "", body: sent.length ? sent[0].options.body : "", headers: sent.length ? sent[0].options.headers : {}, count: sent.length}));
 `)
 		var got struct {
-			Result, Note, Answered, Body string
+			Off                          bool
+			Say, Receipt, Answered, Body string
 			Headers                      map[string]string
 			Count                        int
 		}
@@ -513,7 +819,10 @@ func TestServedReviewCardAnswersFromThePage(t *testing.T) {
 			t.Fatalf("the page request: %v\n%s", err, out)
 		}
 		if got.Count == 0 {
-			return got.Result
+			if !got.Off {
+				t.Errorf("%s: the bar button is open with nothing to send", option)
+			}
+			return got.Say
 		}
 		req := httptest.NewRequest(http.MethodPost, "http://"+s.host+"/"+s.token+"/actions", strings.NewReader(got.Body))
 		req.Header.Set("Origin", "http://"+s.host)
@@ -522,64 +831,65 @@ func TestServedReviewCardAnswersFromThePage(t *testing.T) {
 		}
 		reply := httptest.NewRecorder()
 		s.handler.ServeHTTP(reply, req)
-		if reply.Code != http.StatusOK || got.Count != 1 || len(s.sent) != 1 || s.sent[0].Item != s.item || s.sent[0].Option != option || s.sent[0].Text != words && option != reviewApprove {
-			t.Fatalf("%s: answer = %d %s, posts %d, sent %+v", option, reply.Code, reply.Body.String(), got.Count, s.sent)
+		if reply.Code != http.StatusOK || got.Count != 1 || len(s.sent) != 1 || s.sent[0].Item != s.item || s.sent[0].Option != option || s.sent[0].Text != words {
+			t.Fatalf("%q: answer = %d %s, posts %d, sent %+v", option, reply.Code, reply.Body.String(), got.Count, s.sent)
 		}
 		// Answered lists questions only, so a sent review says where it goes.
-		if got.Note != "The review leaves the Inbox at the next update." {
-			t.Errorf("%s: the sent review says %q", option, got.Note)
+		if !strings.HasPrefix(got.Receipt, "You answered ") || !strings.HasSuffix(got.Receipt, "The review leaves the Inbox at the next update.") {
+			t.Errorf("%q: the sent review says %q", option, got.Receipt)
 		}
 		// Review finding: after a review answer, the empty Answered panel said
 		// "No answers yet", as if the answer was lost. It names questions
 		// only and says where an answered review goes.
 		if want := "No answered questions in the last 12 hours.Your answers to questions show up here. A review that you answer leaves the Inbox."; got.Answered != want {
-			t.Errorf("%s: the empty Answered panel says %q, want %q", option, got.Answered, want)
+			t.Errorf("%q: the empty Answered panel says %q, want %q", option, got.Answered, want)
 		}
 		return ""
 	}
 	press(t, reviewApprove, "")
-	// Approve sends no words, so typed words stop it with a message instead
-	// of being dropped.
-	if said := press(t, reviewApprove, "Looks fine, ship it."); said != "Clear your words, or choose Request changes." {
-		t.Errorf("Approve with typed words posted, or said %q", said)
-	}
-	if said := press(t, reviewRequestChanges, ""); !strings.Contains(said, "Write what to change") {
+	if said := press(t, reviewRequestChanges, ""); said != "Write what to change first." {
 		t.Errorf("Request changes with no words posted, or said %q", said)
 	}
 	press(t, reviewRequestChanges, "Add a test for the empty list.")
+	if said := press(t, "", "  "); said != "Write your answer first." {
+		t.Errorf("own words with an empty box posted, or said %q", said)
+	}
+	press(t, "", "Ship it after the rename.")
 
-	// The Approve warning goes once Request changes makes the answer valid,
-	// and a review answered elsewhere offers no terminal answer.
+	// A review answered elsewhere folds to one line, offers no terminal
+	// answer and no second send.
 	s := newServedInboxWith(t, ask)
-	runServedPage(t, s.page(t), `
-  const row = document.querySelectorAll("[data-question]").find(n => n.dataset.question === "`+s.item+`");
-  const box = label => row.querySelectorAll("[data-option]").find(n => n.dataset.option === label);
-  const line = row.querySelector(".answer-result");
-  row.querySelector(".own-words textarea").value = "Add a test for the empty list.";
-  fire("click", box(`+strconv.Quote(reviewApprove)+`));
-  assert.strictEqual(line.textContent, "Clear your words, or choose Request changes.");
-  const mark = timers.length;
+	runServedPage(t, s.page(t), answerCardJS+`
+  const row = card(`+strconv.Quote(s.item)+`);
+  const changes = pick(row, `+strconv.Quote(reviewRequestChanges)+`);
+  choose(changes);
+  const field = changes.closest(".option").querySelector("textarea");
+  field.value = "Add a test for the empty list."; fire("input", field);
   respond = () => ({status: 409, body: {reason: "question is no longer open", outcome: "closed"}});
-  fire("click", box(`+strconv.Quote(reviewRequestChanges)+`));
-  assert.ok(line.textContent === "" && !line.classList.contains("answer-error"), "the warning stayed after Request changes: " + line.textContent);
-  runTimers(mark);
-  await settle(); await settle();
-  assert.strictEqual(posts.filter(p => p.url === "actions").length, 1, "Request changes did not post once");
-  assert.strictEqual(line.textContent, "Not sent: it was already answered or closed.");
-  const note = row.querySelector(".answer-note").textContent;
-  assert.ok(!note.includes("terminal"), "a closed review says to answer in the terminal: " + note);
+  await press(row);
+  assert.strictEqual(answers().length, 1, "Request changes did not post once");
+  assert.strictEqual(row.dataset.delivery, "closed");
+  const receipt = row.querySelector("[data-answer-receipt]");
+  assert.ok(row.classList.contains("is-folded") && !receipt.hidden, "the closed review did not fold");
+  assert.strictEqual(receipt.querySelector(".answer-receipt-line").textContent, "Answered or closed in another place. Nothing was sent from this page.");
+  assert.ok(receipt.querySelector(".answer-check").hidden, "a closed review shows the sent mark");
   // Review finding: the closed card said "Update the board.", but the page
-  // has no such control and its automatic update waits while the box has
-  // words.
-  assert.strictEqual(note, "Reload the page.");
+  // had no such control and its automatic update waits while the box has
+  // words. The card now has the control.
+  const update = receipt.querySelector("[data-retry]");
+  assert.ok(!update.hidden && update.textContent === "Update the page", "a closed review has no way to update the page");
+  assert.ok(!shown(row.querySelector("[data-answer-retry]")) && !shown(row.querySelector("[data-answer-copy]")), "a closed review offers a second send");
   assert.strictEqual(row.querySelector(".card-copy").hidden, true, "a closed review shows its copy buttons");
+  await press(row);
+  assert.strictEqual(answers().length, 1, "a closed review was sent again");
 `)
 }
 
 // domModelJS is a small DOM for page-script tests. It parses served HTML,
 // matches the selectors the page scripts use, and keeps the browser's split
 // of current and default form state. The harness defines vm.
-const domModelJS = `const voids = ["area","base","br","col","embed","hr","img","input","link","meta","source","track","wbr"];
+const domModelJS = `let live = null;
+const voids = ["area","base","br","col","embed","hr","img","input","link","meta","source","track","wbr"];
 const decode = s => s.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n)).replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16))).replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 const kebab = s => s.replace(/[A-Z]/g, c => "-" + c.toLowerCase());
 class Node {
@@ -600,7 +910,11 @@ class Node {
   appendChild(child) { return this.insert(this.nodes.length, child); }
   after(node) { this.parentNode.insert(this.parentNode.nodes.indexOf(this) + 1, node); }
   replaceWith(node) { const parent = this.parentNode, index = parent.nodes.indexOf(this); this.remove(); parent.insert(index, node); }
-  remove() { if (this.parentNode) { this.parentNode.nodes = this.parentNode.nodes.filter(n => n !== this); this.parentNode = null; } }
+  remove() {
+    // A removed node loses the focus to the body, as in a browser.
+    if (live && this.contains(live.activeElement)) live.activeElement = live.body;
+    if (this.parentNode) { this.parentNode.nodes = this.parentNode.nodes.filter(n => n !== this); this.parentNode = null; }
+  }
   replaceChildren() { this.nodes = []; }
   append(...items) { items.forEach(item => item instanceof Node ? this.appendChild(item) : this.nodes.push(String(item))); }
   select() { this.textSelected = true; }
@@ -688,8 +1002,11 @@ function parse(source) {
   top.createTextNode = text => String(text);
   return top;
 }
-// fire sends an event from target up through its parents.
-function fire(name, target) { let stopped = false; for (let n = target; n; n = n.parentNode) (n.listeners[name] || []).forEach(fn => fn.call(n, {type: name, target, preventDefault(){}, stopPropagation(){}})); }
+// fire sends an event from target up through its parents; more adds fields
+// such as key.
+function fire(name, target, more) { let stopped = false; for (let n = target; n; n = n.parentNode) (n.listeners[name] || []).forEach(fn => fn.call(n, Object.assign({type: name, target, preventDefault(){}, stopPropagation(){}}, more))); }
+// choose is a press on a radio input: the browser checks it, then tells the page.
+function choose(input) { fire("click", input); input.checked = true; fire("change", input); }
 // loadPage runs the page script on document as a browser does: while the
 // page is loading, then DOMContentLoaded.
 function loadPage(source, context) {

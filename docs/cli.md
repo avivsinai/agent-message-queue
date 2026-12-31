@@ -3776,7 +3776,7 @@ Usage:
 List named sessions under the base root.
 Canonical sessions are listed normally. Safe legacy roots are marked legacy_name with an exact --root hint.
 --json includes reboot.status and reboot.reason for each canonical session.
---json adds conversations[] per session: {handle, provider, id, state, source}, the harness sessions that exact AMQ records tie to an agent. source is launch (managed launch record), codex-thread (the Codex thread coop exec created), exec-pid (the Claude Code process coop exec became, joined with Claude's sessions/<pid>.json), or remote (an amq-remote binding of that process). state is ready, revoked (a later coop exec replaced it; listed for 7 days), or uncertain. Nothing is inferred from a cwd.
+--json adds conversations[] per session: {handle, provider, id, state, source}, the harness sessions that exact AMQ records tie to an agent. source is launch (managed launch record), codex-thread (the Codex thread coop exec created), exec-pid (the Claude Code process coop exec became, joined with Claude's sessions/<pid>.json), remote (an amq-remote binding of that process), or pi-bridge (the session that the agent's pi bridge reports). state is ready, revoked (a later coop exec replaced it; listed for 7 days), stopped (the last session of a pi bridge that is not live), or uncertain. Nothing is inferred from a cwd.
 
 Options:
   -json

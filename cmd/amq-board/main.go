@@ -59,7 +59,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board team defaults --reset
        amq-board retro [--since DUR] [--compare] [--reviews] [--json]
        amq-board metrics [--since DUR] [--format prom|json] [--out FILE]
-       amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json] [--metrics-out FILE]
+       amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json] [--metrics-out FILE] [--request-refresh-after DUR]
        amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]
        amq-board team roots add <path> --name NAME --harness PROVIDER [--harness PROVIDER ...] --launcher LAUNCHER --model ALIAS=MODEL [--model HARNESS:ALIAS=MODEL ...] [--default-coder ALIAS] [--base REF]
        (the first provider is the legacy primary; later providers use harness_models)
@@ -383,7 +383,7 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 		m = withUsage(ctx, m, env, cfg.Usage, limits, opt.transcripts)
 	}
 	return board.Acquisition{Input: input, Usage: m.Usage,
-		ModelObservations: m.Usage.ModelObservations(), UsageState: state}
+		ModelObservations: m.Usage.ModelObservations(), ModelUses: m.Usage.ModelUses(), UsageState: state}
 }
 
 // writePage writes the static page to stdout, or to out through a temporary
@@ -443,7 +443,8 @@ func withUsage(ctx context.Context, m board.Model, env board.Env, st boardusage.
 	if watch != nil {
 		m.Usage = watch.usage(read)
 	} else {
-		m.Usage = read.view(report)
+		view := read.view(report)
+		m.Usage = view.WithCurrent(read.Conversations, view.ModelStops, view.ModelObservations(), read.modelUses(report), time.Time{})
 	}
 	return m
 }

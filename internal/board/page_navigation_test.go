@@ -153,8 +153,8 @@ function link(index) {
     removeAttribute(name){delete this.attrs[name];}};
 }
 const sidebar=link(false),first=link(true),second=link(true),links=[sidebar,first,second];
-const team={dataset:{view:"teams"},hidden:false};
-const inbox={dataset:{view:"inbox"},hidden:false};
+const team={dataset:{view:"teams"},hidden:false,querySelector(){return null;}};
+const inbox={dataset:{view:"inbox"},hidden:false,querySelector(){return null;}};
 const root={setAttribute(){}};
 const context={
   views:[inbox,team],links,root,current:undefined,keyboardNav:false,olderToggle:null,olderGroup:null,
@@ -191,8 +191,8 @@ function item(href) {
 }
 // The template escapes the slash of a team route.
 const teams=item("#teams"), alpha=item("#team%2falpha"), beta=item("#team%2fbeta"), links=[teams,alpha,beta];
-const team={dataset:{view:"teams"},hidden:false};
-const inbox={dataset:{view:"inbox"},hidden:false};
+const team={dataset:{view:"teams"},hidden:false,querySelector(){return null;}};
+const inbox={dataset:{view:"inbox"},hidden:false,querySelector(){return null;}};
 function run(hash) {
   const context={
     views:[inbox,team],links,root:{setAttribute(){}},current:undefined,keyboardNav:false,olderToggle:null,olderGroup:null,
@@ -243,23 +243,6 @@ func sourceBlock(t *testing.T, source, start, end string) string {
 		t.Fatalf("script end %q not found", end)
 	}
 	return source[from : from+to]
-}
-
-// inboxScriptWith is inbox.js with inner helpers added to window.amqInbox,
-// for a test that drives them directly; the page itself calls only the
-// exported ones.
-func inboxScriptWith(t *testing.T, names ...string) string {
-	t.Helper()
-	const export = "window.amqInbox = {"
-	source := assetText(t, "inbox.js")
-	if strings.Count(source, export) != 1 {
-		t.Fatalf("inbox.js does not export window.amqInbox once")
-	}
-	extra := ""
-	for _, name := range names {
-		extra += name + ": " + name + ", "
-	}
-	return strings.Replace(source, export, export+extra, 1)
 }
 
 // freshScript is the page's own freshness check, for a harness that runs a

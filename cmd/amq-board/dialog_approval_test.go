@@ -51,7 +51,7 @@ func newSignedDialogFixture(t *testing.T) *signedDialogFixture {
 	}
 	f.key = passkey.Key{CredentialID: "dialog-credential", SPKI: base64.RawURLEncoding.EncodeToString(der), Alg: -8, RPID: "localhost"}
 	f.read = func(_ context.Context, model *board.Model, now time.Time) error {
-		items, err := board.OpenDialogs(f.dialogDir, now)
+		items, _, err := board.OpenDialogs(f.dialogDir, now)
 		if err != nil {
 			return err
 		}

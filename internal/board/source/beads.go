@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -410,6 +411,18 @@ func beadOwner(assignee string, humans map[string]bool) board.Owner {
 	return board.Owner{Kind: board.OwnerUnmapped, Display: assignee}
 }
 
+// plainLabel is the "In plain words:" label, also in bold. It starts a line
+// or follows a sentence of the same line; inside other prose it is no label.
+var plainLabel = regexp.MustCompile(`(?m)(?:^[ \t]*|\. )(?:In plain words:|\*\*In plain words(?::\*\*|\*\*:))(.*)$`)
+
+// plainLine is the text after the first "In plain words:" label.
+func plainLine(description string) string {
+	if m := plainLabel.FindStringSubmatch(description); m != nil {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
+}
+
 // The bead minimum reads two native facts (the `human` label bd human
 // works on, and the assignee), one label pair (door:one-way|two-way) and
 // one description line (the first "In plain words:" sentence). A missing
@@ -429,12 +442,7 @@ func readBeadConvention(r beadRow) board.BeadCards {
 			c.Door = strings.TrimPrefix(label, "door:")
 		}
 	}
-	for _, line := range strings.Split(r.Description, "\n") {
-		if text, ok := strings.CutPrefix(strings.TrimSpace(line), "In plain words:"); ok {
-			c.PlainLine = strings.TrimSpace(text)
-			break
-		}
-	}
+	c.PlainLine = plainLine(r.Description)
 	if c.PlainLine == "" {
 		c.Missing = append(c.Missing, "the plain line")
 	}

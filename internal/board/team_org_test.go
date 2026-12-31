@@ -174,7 +174,7 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 		`data-team-org-session="alpha"`, `data-team-org-session="broken"`, `data-team-session="alpha"`,
 		"alpha-coordinator", "alpha-consultant-1", "alpha-consultant-2", "1 question waits for you",
 		"record unreadable; hierarchy unavailable.", "data-team-org-error>", "data-team-org-legend", `href="#` + inboxAnchor("q1") + `"`,
-		`<p class="org-summary" data-team-org-summary>6 agents in 2 teams. 2 wait for you`, `<span class="pill-dot" aria-hidden="true"></span>2 wait for you</button>`,
+		`<p class="org-summary" data-team-org-summary>7 agents: 6 in 2 teams, 1 not on a team. 2 wait for you`, `<span class="pill-dot" aria-hidden="true"></span>2 wait for you</button>`,
 		`<span class="root-stub hot" aria-hidden="true"></span>`, `class="bar-mid hot-top hot"`,
 		".org-frame { position: relative;", ".bar-half.hot, .bar-mid.hot-top { border-top-color: var(--wait); }", ".wire-up.hot-up, .wire-down.hot", "@media (max-width: 860px)",
 	} {
@@ -230,7 +230,7 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	}
 	html = page.String()
 	for _, want := range []string{
-		`<p class="org-summary" data-team-org-summary>6 agents in 2 teams. 1 waits for you`, `<span class="pill-dot" aria-hidden="true"></span>alpha-1 waits for you</button>`,
+		`<p class="org-summary" data-team-org-summary>7 agents: 6 in 2 teams, 1 not on a team. 1 waits for you`, `<span class="pill-dot" aria-hidden="true"></span>alpha-1 waits for you</button>`,
 		`<div class="ask-head">1 review waits for you</div><ul class="ask-list"><li>Review the retry change</li></ul><a class="ask-link" href="#` + inboxAnchor("r1") + `">Answer in Inbox</a>`,
 		`<span class="org-ask">Review the retry change</span>`,
 	} {
@@ -858,9 +858,9 @@ func TestTeamOrgAbsentWithoutRecordsAndSupportsLargeFleet(t *testing.T) {
 // Teams says "No teams yet" only when no open team exists. An open team
 // that has no chart, next to a team that has one, is named under the chart.
 func TestTeamsNamesOpenTeamsWithoutAChart(t *testing.T) {
-	teamsHTML := func(t *testing.T, root string, roster []RosterSession) string {
+	teamsHTML := func(t *testing.T, root string, roster []RosterSession, stations ...Station) string {
 		t.Helper()
-		m := Model{BaseRoot: root, Config: DefaultConfig(), Roster: roster}
+		m := Model{BaseRoot: root, Config: DefaultConfig(), Roster: roster, Stations: stations}
 		(Snapshot{BaseRoot: root}).fillTeam(&m)
 		var page strings.Builder
 		if err := WriteHTML(&page, m, ""); err != nil {
@@ -880,12 +880,19 @@ func TestTeamsNamesOpenTeamsWithoutAChart(t *testing.T) {
 		teams := teamsHTML(t, root, []RosterSession{
 			{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-lead", Role: "lead", ValidHandle: true}}}},
 			{Session: "solo", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "solo", Handle: "solo-lead", Role: "lead", ValidHandle: true}}}},
-		})
+		}, Station{Session: "solo", Handle: "solo-lead", State: StationQuiet})
 		if !strings.Contains(teams, "data-team-org-frame") || !strings.Contains(teams, `<p class="org-empty" data-team-no-chart>No chart yet: <a href="#team%2fsolo">solo</a></p>`) {
 			t.Fatalf("Teams does not name the open team without a chart under the chart: %s", teams)
 		}
 		if strings.Contains(teams, "No teams yet") || strings.Contains(teams, "No open teams") || strings.Contains(teams, "No chart yet: <a href=\"#team%2falpha\"") {
 			t.Fatalf("Teams with a chart team says there is no team: %s", teams)
+		}
+		// Review finding: the menu and this line named the team, and the
+		// List said "Not on a team" for its agent and the summary left the
+		// team out of its count.
+		row := sourceBlock(t, teams, `data-org-open="solo/solo-lead"`, "</tr>")
+		if !strings.Contains(teams, `data-team-org-summary>2 agents in 2 teams. `) || !strings.Contains(row, `<td data-label="Team"><a href="#team%2fsolo">solo</a></td>`) || strings.Contains(teams, "Not on a team") {
+			t.Fatalf("the List and the summary do not count the team without a chart as a team: %s", row)
 		}
 	})
 }

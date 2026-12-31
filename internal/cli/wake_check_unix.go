@@ -29,6 +29,7 @@ type wakeCheckResult struct {
 	StartedAt                string `json:"started_at,omitempty"`
 	BaselineAt               string `json:"baseline_at,omitempty"`
 	InputGuard               string `json:"input_guard"`
+	InputReadFact            string `json:"input_read_fact"`
 	Attended                 bool   `json:"attended"`
 	WakeStatus               string `json:"wake_status"`
 	HealthStatus             string `json:"health_status,omitempty"`
@@ -147,6 +148,17 @@ func runWakeCheck(args []string) error {
 	}
 
 	decision := inspectWakeCheckDecision(root, me)
+	if decision.Action.ReasonCode == wakeReasonOwningTerminalRequired {
+		base, session := decision.Root, ""
+		if parent := classifyRoot(decision.Root); parent != "" {
+			base, session = parent, sessionName(decision.Root)
+		}
+		if hint := launch.ReadExternalMailboxes(base).ClaudeJoinHint(session, me); hint != "" {
+			// The inspection has already captured the v1 next_action.
+			decision.legacyActionMessage += "." + hint
+			decision.Action.Message += "." + hint
+		}
+	}
 	holds := inspectWakeHolds(root, me, time.Now(), recipientHoldView)
 	if holds.doorbell != nil && *sessionFlag != "" {
 		holds.doorbell.Inspect = "amq wake check --me " + me + " --session " + *sessionFlag
@@ -645,6 +657,7 @@ func renderWakeCheckV1(decision wakeCheckDecision) wakeCheckResult {
 		StartedAt:                wakeCheckStringValue(decision.Wake.StartedAt, ""),
 		BaselineAt:               wakeCheckStringValue(decision.Wake.BaselineAt, ""),
 		InputGuard:               wakeInputGuardValue(decision.Wake.InputGuard),
+		InputReadFact:            wakeInputReadFactValue(decision.Wake.ReadFact),
 		Attended:                 decision.Wake.Attended,
 		Doorbell:                 decision.Wake.Doorbell,
 		WaiterLive:               decision.Wake.WaiterLive,
@@ -1149,6 +1162,7 @@ func wakeCheckVersionImageStatus(running, current string) string {
 
 func applyWakeCheckHealth(decision *wakeCheckDecision, health wakeHealthDecision) {
 	decision.Health = health
+	decision.Wake.ReadFact = health.InputReadFact
 	if health.Status == wakeHealthHealthy {
 		return
 	}

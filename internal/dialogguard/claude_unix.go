@@ -176,7 +176,7 @@ func ClaudeHooks(bin string, events []string) []hookfile.CommandHook {
 			Event:   event,
 			Marker:  HookMarker,
 			Command: claudeDialogHookCommand(bin, ClaudeHookVerb(event)),
-			Timeout: 5,
+			Timeout: int(ClaudeHookTimeout / time.Second),
 		}
 		switch event {
 		case "PreToolUse", "PostToolUse", "PostToolUseFailure":

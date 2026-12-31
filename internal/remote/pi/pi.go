@@ -1392,18 +1392,27 @@ func LiveSessionFile(root, handle string, now time.Time) string {
 // session. Shutdown and stale records count here, never as proof that a
 // replacement is live.
 func ReportedSession(root, handle, sessionID string) bool {
-	if fsq.ValidateHandle(handle) != nil || !harness.ValidPiSessionID(sessionID) {
-		return false
+	return sessionID != "" && LastSession(root, handle) == sessionID
+}
+
+// LastSession is the session that this seat's bridge reported last, also
+// after the bridge stopped, or "" when no valid record names one.
+func LastSession(root, handle string) string {
+	if fsq.ValidateHandle(handle) != nil {
+		return ""
 	}
 	dir := bridgePath(root, handle, piWire)
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() {
-		return false
+		return ""
 	}
 	data, err := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, "bridge.liveness"), 64<<10)
 	var rec livenessRecord
-	return err == nil && json.Unmarshal(data, &rec) == nil && rec.Protocol == ProtocolV1 &&
-		rec.PID > 0 && rec.SessionID == sessionID
+	if err != nil || json.Unmarshal(data, &rec) != nil || rec.Protocol != ProtocolV1 ||
+		rec.PID <= 0 || !harness.ValidPiSessionID(rec.SessionID) {
+		return ""
+	}
+	return rec.SessionID
 }
 
 // LiveSessionReport reads the session and publication time from one heartbeat.

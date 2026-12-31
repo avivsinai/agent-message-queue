@@ -135,6 +135,9 @@
     var node = id ? document.getElementById(id) : null;
     return node && !node.matches(".view") && node.closest(".view") ? node : null;
   }
+  // The address of the tab panel that selectView opened at the top of the
+  // page, "" when the address names a view or a record.
+  var panelAddress = "";
   function selectView(focus, preserveScroll) {
     var requested = "";
     try { requested = decodeURIComponent(window.location.hash.slice(1)); } catch (e) { /* use the default view */ }
@@ -150,6 +153,20 @@
     current = chosen.dataset.view;
     root.setAttribute("data-view", current);
     views.forEach(function (view) { view.hidden = view !== chosen; });
+    // A view can hold tab panels. The panel that the address names, or that
+    // holds the named record, shows; with neither, the first one shows. A
+    // panel address opens at the top of the page, as a view address does.
+    panelAddress = "";
+    if (chosen.querySelector("[data-tab-panel]")) {
+      var panels = Array.prototype.slice.call(chosen.querySelectorAll("[data-tab-panel]"));
+      var panel = panels.find(function (one) { return target && one.contains(target); }) || panels[0];
+      panels.forEach(function (one) { one.hidden = one !== panel; });
+      Array.prototype.forEach.call(chosen.querySelectorAll("[data-tab]"), function (tab) {
+        if (tab.dataset.tab === panel.id) { tab.setAttribute("aria-current", "page"); }
+        else { tab.removeAttribute("aria-current"); }
+      });
+      if (target === panel) { target = null; panelAddress = "#" + panel.id; }
+    }
     if (current === "inbox" && window.amqInbox) { window.amqInbox.route(chosen); }
     if (current === "teams" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
     // A link is current when it names the requested route, else when it
@@ -301,14 +318,16 @@
   });
   window.addEventListener("popstate", function () { selectView(true); });
   window.addEventListener("hashchange", function () { selectView(true); });
-  // The browser scrolls to the fragment after load, so the view opens from
-  // the top once that scroll has happened.
-  window.addEventListener("load", function () { window.setTimeout(function () { if (window.location.hash === "#" + current) { window.scrollTo(0, 0); document.body.setAttribute("tabindex", "-1"); document.body.focus({preventScroll: true}); document.body.removeAttribute("tabindex"); } }, 0); });
+  // The browser scrolls to the fragment after load, so a view or a tab
+  // panel opens from the top once that scroll has happened.
+  window.addEventListener("load", function () { window.setTimeout(function () { if (window.location.hash === "#" + current || panelAddress && window.location.hash === panelAddress) { window.scrollTo(0, 0); document.body.setAttribute("tabindex", "-1"); document.body.focus({preventScroll: true}); document.body.removeAttribute("tabindex"); } }, 0); });
   document.addEventListener("toggle", function (event) { if (event.target.matches(".item-details")) { save(); } }, true);
 
   // A command that runs from the project folder says so only once it is
   // copied, or when copying fails.
   function folderNote(button) { return button.hasAttribute("data-project-folder") ? " Run it from the project folder." : ""; }
+  // A Copy button holds a command, unless it says that it holds other text.
+  function copyNoun(button) { return button.hasAttribute("data-copy-text") ? "text" : "command"; }
   // Copying fails where the page has no clipboard (a LAN address is not a
   // secure context). Only then the command appears, selected in a field
   // under its button, with one sentence that says why; a second failure
@@ -326,8 +345,8 @@
       text.readOnly = true;
       text.rows = 3;
       text.spellcheck = false;
-      text.setAttribute("aria-label", "Command to copy");
-      label.append("This browser cannot copy here. Select the command and copy it yourself." + folderNote(button), text);
+      text.setAttribute("aria-label", copyNoun(button) === "text" ? "Text to copy" : "Command to copy");
+      label.append("This browser cannot copy here. Select the " + copyNoun(button) + " and copy it yourself." + folderNote(button), text);
       fallback.append(label);
       button.after(fallback);
     }
@@ -335,7 +354,7 @@
     field.value = command;
     field.focus();
     field.select();
-    say("Copy did not work in this browser. The command is selected.");
+    say("Copy did not work in this browser. The " + copyNoun(button) + " is selected.");
   }
   document.addEventListener("click", function (event) {
     var button = event.target.closest("button.copy");
@@ -347,7 +366,7 @@
     navigator.clipboard.writeText(command).then(function () {
       var where = folderNote(button);
       button.classList.remove("is-failed"); button.textContent = where ? "Copied." + where : "Copied";
-      say("Command copied. Paste it in your terminal." + where);
+      say(copyNoun(button) === "text" ? "Copied." : "Command copied. Paste it in your terminal." + where);
       window.setTimeout(function () { button.textContent = label; }, 1500);
     }, function () { manualCopy(button, command); });
   });
@@ -1196,7 +1215,7 @@
     if (window.amqInbox.pending()) { return true; }
     var rows = document.querySelectorAll("#inbox [data-question], #inbox [data-overrule], #inbox [data-tool-approval], #inbox [data-dialog-item]");
     if (Array.prototype.some.call(rows, function (row) {
-      return row.dataset.armedOption || row.dataset.reselectRequired || row.dataset.dialogConfirm || row.dataset.gateConfirm || row.dataset.delivery === "holding" || row.dataset.delivery === "sending" ||
+      return row.dataset.dialogConfirm || row.dataset.gateConfirm || row.dataset.delivery === "holding" || row.dataset.delivery === "sending" ||
         (!row.dataset.delivery && !!row.querySelector('[data-audit-disposition][aria-pressed="true"]'));
     })) { return true; }
     return !!document.querySelector('[aria-busy="true"]');

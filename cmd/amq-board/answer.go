@@ -217,15 +217,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		return submitOwnerInstructionAccept(ctx, store, env, state, q, versionMatches)
 	}
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
-	// A closed item names its outcome, so the page offers no terminal answer:
-	// that would answer it twice.
-	refuseErr := func(err error) board.AnswerResult {
-		result := refuse(err.Error())
-		if errors.Is(err, board.ErrQuestionClosed) {
-			result.Outcome = "closed"
-		}
-		return result
-	}
+	refuseErr := board.RefusedAnswer
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
 	}
@@ -271,14 +263,14 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		signedDigest, signedCredential := q.SignoffProof()
 		digest, oneWay, err := board.OneWayAnswerDigest(q, model.Inbox, store.BaseRootID)
 		if err != nil {
-			return refuse(err.Error())
+			return refuseErr(err)
 		}
 		if oneWay {
 			if signedDigest == "" {
 				return refuse("one-way answers require a passkey; use the terminal or phone answer path")
 			}
 			if subtle.ConstantTimeCompare([]byte(digest), []byte(signedDigest)) != 1 {
-				return refuse("the question or its options changed after the passkey challenge; read the card again, then answer")
+				return refuseErr(board.QuestionChanged("the question or its options changed after the passkey challenge; read the card again, then answer"))
 			}
 		} else if signedDigest != "" || signedCredential != "" {
 			if _, _, err := q.Select(model.Inbox); errors.Is(err, board.ErrQuestionClosed) {

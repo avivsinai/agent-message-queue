@@ -22,6 +22,7 @@ import (
 // matches. More counts the rows hidden only from that default.
 type pageInbox struct {
 	More          string
+	MoreCount     int
 	GateWarning   string
 	DialogWarning string
 	Count         int
@@ -186,13 +187,20 @@ type pageInboxItem struct {
 	// Buttons are the visible copy actions: one per option, the recommended
 	// first, then the free answer; a request without answers shows its read
 	// command instead.
-	Buttons        []pageButton
+	Buttons []pageButton
+	// Free is the command that sends an answer in the owner's own words.
+	Free           *pageButton
 	CanAcknowledge bool
-	// AcceptRecommended offers one button that answers with the Default box.
-	AcceptRecommended bool
-	NoAnswer          string
+	NoAnswer       string
 	// Notes are facts the Details show as text, never links.
 	Notes []Action
+}
+
+// AnswerTo names the agent that gets the answer in the sentences of the
+// answer bar: the handle alone. The label line of the card says the team.
+func (p pageInboxItem) AnswerTo() string {
+	handle, _, _ := strings.Cut(p.From, " ")
+	return handle
 }
 
 type pageOption struct {
@@ -203,14 +211,16 @@ type pageOption struct {
 	Letter         string
 	Label, Summary string
 	Recommended    bool
-	// Default marks the box Enter and Accept recommendation take when the
-	// owner picked none: the recommended box, never on a one-way door.
+	// Default marks the option that starts chosen: the recommended one, never
+	// on a one-way door.
 	Default bool
 	// Effect decides pagehide delivery. Empty and unknown values cancel.
-	Effect string
-	// Deny makes keyboard Enter require a digit for denial or an unknown effect.
-	Deny            bool
+	Effect          string
 	PermissionWrite bool
+	// Command sends this option from a terminal: the page offers it when its
+	// own send was refused. ProjectFolder says it runs from the project folder.
+	Command       string
+	ProjectFolder bool
 	// NeedsWords sends the owner's own words with the option.
 	NeedsWords bool
 	Why        string
@@ -464,6 +474,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	}
 	if n := max(0, len(inbox.Items)-viewLimit); n > 0 {
 		// The page names no command: a kind or team chip shows the rest.
+		p.MoreCount = n
 		p.More = pluralize(n, "more item") + " not shown here. Choose a kind or a team above to see them."
 	}
 	for _, it := range inbox.Answered {
@@ -578,7 +589,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	if it.question != nil && it.question.IsReview() {
 		pi.ReviewOptions = []pageOption{
 			{Letter: "A", Label: reviewApprove, Summary: "Tells the requester the change can go."},
-			{Letter: "B", Label: reviewRequestChanges, Summary: "Write what to change in the box below first.", NeedsWords: true},
+			{Letter: "B", Label: reviewRequestChanges, Summary: "Your words say what to change.", NeedsWords: true},
 		}
 	}
 	// A review whose requester sits in the base root has no command to copy.
@@ -673,11 +684,13 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 			effect = ""
 		}
 		signedDialog := it.dialog != nil && it.dialog.ApprovalText != "" && it.dialog.ApprovalTool != "" && dialogOption != 0 && strconv.Itoa(dialogOption) == it.dialog.ApprovalOption && o.Label == it.dialog.ApprovalLabel
-		po := pageOption{DialogOption: dialogOption, DialogSignoff: signedDialog, Letter: optionLetter(i), Label: label, Effect: effect, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, Deny: effect != format.DecisionEffectAllow, PermissionWrite: it.permissionLearning && o.Label == permlearn.WriteDecisionLabel()}
+		po := pageOption{DialogOption: dialogOption, DialogSignoff: signedDialog, Letter: optionLetter(i), Label: label, Effect: effect, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, PermissionWrite: it.permissionLearning && o.Label == permlearn.WriteDecisionLabel()}
 		if po.Recommended {
 			po.Why = clean(it.Why)
 			po.Default = pi.Door != DoorOneWay
-			pi.AcceptRecommended = po.Default
+		}
+		if a, ok := answers["answer "+o.Label]; ok {
+			po.Command, po.ProjectFolder = a.Command, a.ProjectHint() != ""
 		}
 		for _, s := range o.Pros {
 			po.Pros = append(po.Pros, clean(s))
@@ -691,6 +704,9 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		if a, ok := answers["answer "+o.Label]; ok {
 			pi.Buttons = append(pi.Buttons, pageButton{Label: "Copy answer: " + clean(o.Label), Command: a.Command, ProjectFolder: a.ProjectHint() != ""})
 		}
+	}
+	if len(free) > 0 {
+		pi.Free = &pageButton{Command: free[0].Command, ProjectFolder: free[0].ProjectHint() != ""}
 	}
 	for _, a := range free {
 		label := "Copy answer"

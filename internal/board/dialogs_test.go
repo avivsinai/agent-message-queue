@@ -49,7 +49,7 @@ func TestOpenDialogsKeepsGoodSiblingWhenOneRequestIsCorrupt(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			items, err := OpenDialogs(dir, now)
+			items, _, err := OpenDialogs(dir, now)
 			if err != nil || len(items) != 2 {
 				t.Fatalf("OpenDialogs = %+v, %v; want two items", items, err)
 			}
@@ -403,6 +403,46 @@ func TestAttachDialogsDedupesOnlyExactScopedPrompt(t *testing.T) {
 			t.Fatalf("missing prompt ID hid a card: %+v", model.Inbox.Items)
 		}
 	})
+	// Review finding: a real Claude PermissionRequest has no tool_use_id, so
+	// one prompt without prompt IDs showed as two waiting items.
+	for _, tc := range []struct {
+		name, tool string
+		apart      time.Duration
+		cards      int
+		want       int
+	}{
+		{name: "one card of the same event", tool: "Bash", cards: 1, want: 1},
+		{name: "question", tool: "AskUserQuestion", cards: 1, want: 1},
+		{name: "another tool", tool: "Write", cards: 1, want: 2},
+		{name: "slow marker hook", tool: "Bash", apart: 4 * time.Second, cards: 1, want: 1},
+		{name: "10 s apart", tool: "Bash", apart: 10 * time.Second, cards: 1, want: 2},
+		{name: "two equal cards", tool: "Bash", cards: 2, want: 3},
+	} {
+		t.Run("no prompt IDs, "+tc.name, func(t *testing.T) {
+			var items []DialogItem
+			for range tc.cards {
+				item := question("question", "")
+				if tc.tool != "AskUserQuestion" {
+					item.Request.Kind, item.Request.Tool, item.Request.FreeText = dialog.HistoryKindPermission, "Bash", false
+					item.Request.Options = []dialog.Option{{N: 1, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}
+				}
+				items = append(items, item)
+			}
+			marker := seat("scope", "")
+			marker.dialogTool, marker.Since = tc.tool, items[0].Request.OpenedAt.Truncate(time.Second).Add(-tc.apart)
+			model := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{marker}}}
+			AttachDialogs(&model, items)
+			answerable := 0
+			for _, item := range model.Inbox.Items {
+				if item.dialog != nil {
+					answerable++
+				}
+			}
+			if len(model.Inbox.Items) != tc.want || answerable != tc.cards {
+				t.Fatalf("items = %+v; want %d with %d answerable", model.Inbox.Items, tc.want, tc.cards)
+			}
+		})
+	}
 	t.Run("same prompt ID on two seats", func(t *testing.T) {
 		model := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{seat("one", "p-same"), seat("two", "p-same")}}}
 		first := terminal("terminal", "p-same")

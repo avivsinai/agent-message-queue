@@ -20,6 +20,24 @@ starts a channel and never calls it.
   owner's terminal, where AMQ checks that the answer comes from the owner.
 - **It only reads.** `amq owner list` and `amq owner watch` write nothing.
 
+## A link to the board
+
+When the board has a private HTTPS proxy origin, a channel may add a tokenless
+link. For one request, use `/open/<request id>` with the `id` that
+`amq owner list` and `amq owner watch` print; after passkey sign-in it opens
+that request's card. For several requests,
+`/open/` opens the Inbox. For example, with a made-up address:
+
+`AMQ: 1 waits on you. https://board.example.invalid/open/2000-01-01T00-00-00.000Z_pid1_example`
+
+The link contains no page token, subject, option or body. It tells the outside
+service the board's host name, so a channel may leave it out. The proxy origin
+must serve only the board. In a chat app, choose **Open in browser** instead of
+using the app's in-app browser; passkeys often do not work there.
+
+Removing a passkey stops new sign-ins. Pages already open keep working until a
+cold start: run `amq-board service restart`, or stop and start `amq-board serve`.
+
 ## The lines
 
 The first line is the snapshot: what `amq owner list --json` prints, with
@@ -77,17 +95,19 @@ the host does not find `amq` or `jq`, give their full paths.
 ## Example: a push notice
 
 This made-up notifier reads the watch and sends one push notice each time the
-count goes up. It sends only the count. The address is not a real service. The
+count goes up. It sends the count and a tokenless Inbox link. The addresses
+are not real services. The
 watch runs until it is stopped, so when it ends the notifier says so and exits
 with 1: a stopped notifier must not look like nothing waits.
 
 ```sh
 #!/bin/sh
 last=0
+board=https://board.example.invalid/open/
 cd "$HOME/work/project" && amq owner watch --json | while IFS= read -r line; do
   n=$(printf '%s\n' "$line" | jq -r '.open')
   if [ "$n" -gt "$last" ]; then
-    curl -fsS -d "AMQ: $n wait on you. Answer on the board, the phone or the terminal." \
+    curl -fsS -d "AMQ: $n wait on you. $board" \
       https://push.example.invalid/owner || continue
   fi
   last=$n

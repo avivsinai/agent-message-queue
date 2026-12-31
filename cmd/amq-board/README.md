@@ -35,7 +35,7 @@ amq-board recover                   # inspect an interrupted publication
 amq-board recover --yes             # complete a verified interrupted publication
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
-amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json] [--metrics-out FILE]  # active and finished tasks (schema amq/board-tasks/v1)
+amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json] [--metrics-out FILE] [--request-refresh-after DUR]  # active and finished tasks (schema amq/board-tasks/v1)
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
@@ -59,6 +59,18 @@ amq-board tasks --json --out tasks.json --metrics-out board.prom
 Use `--metrics-out` to collect [Prometheus metrics](#export-metrics) and tasks
 from one published snapshot. Both reports share the same clock and `--since`
 window. Only tasks use the local usage history, `--limit` and `--json`.
+
+A periodic collector can ask an existing watcher to check the sources before
+the next export. For example, add `--request-refresh-after 3m` to request a
+pass once the current publication or its latest confirmation is three minutes
+old. Omit the option or set it to `0` to disable requests. A confirmation
+only counts for the current generation.
+
+The export finishes first and keeps its measured age and stale flag. The
+command sends the same request as a board view and returns without waiting.
+The watcher coalesces requests. Without a watcher the board stays unchanged.
+If writing the request fails, the command warns on stderr and keeps the
+successful export.
 
 In one directory, choose names that differ by more than letter case or
 Unicode normalization. The command replaces the metrics file first, then
@@ -376,6 +388,8 @@ full-width column.
 
 The Work page shows each current card in the column of its stage, and
 `amq-board --view flow` prints the same cards and recently shipped work.
+Its Done tab (`#work-done`) lists every card shipped in the Shipped window,
+newest first.
 Retro has no board page. Retro measures request and owner-wait
 facts from the previous seven days, and `amq-board retro --since 7d` shows
 them. Its schedule runs every Sunday at 06:30 in the owner's time zone, on the first
@@ -420,12 +434,13 @@ Command with the wheel and a trackpad pinch zoom. Plus and minus zoom and zero
 fits on the focused frame. Buttons provide the same zoom and Fit actions plus
 Canvas and List. Desktop List is a flat server-rendered table of the
 coordinator, team agents, and non-team stations, with state, current owned
-work, last recorded activity, and filters. Team rows open the original article;
-non-team rows say Not on a team. A non-team row shows its unread messages.
+work, last recorded activity, and filters. The Team column links to the team,
+also when that team has no chart yet. It says Not on a team only when no agent
+of the session has a team role. A row without a chart shows its unread messages.
 Rows that share an agent name also show the AMQ session of each agent.
 Its panel gives a wake check and one way to message the seat: the message
 form for a base-root seat on the live page, else the command with a Copy
-button. Such a seat has no second Not on a team card. With no team chart,
+button. Such a seat has no second card under the List. With no team chart,
 the List still shows the non-team seats. Focus reveals an off-screen card, and
 page replacement restores its frame position. Print shows the whole chart without its frame.
 The chart adds no execution controls or another data read.
@@ -711,8 +726,13 @@ recovery path instead.
 A task is one card. The card carries three things from the tracker record so
 a reader knows what it is, who owns it and whether it can be undone:
 
-- **Plain line.** The first sentence of the bead's `In plain words:`
-  paragraph. The card shows that sentence.
+- **Plain line.** The text after `In plain words:` in the bead's
+  description. The label, also in bold, starts a line or follows a sentence
+  of the same line. A card with no plain line shows the first sentence of its
+  description, or its title when that is not a full sentence: a label of
+  one or two words, only a reference to another item, the start of a list,
+  or a cut inside a bracket. On the Work page a pull request with no task goes by its title, and
+  a title has no commit prefix such as `fix(relay):`.
 - **Owner.** The native `human` label when the task is the owner's to do
   (`bd human list` shows it); otherwise the assignee's handle. With neither,
   the card reads `no owner yet`.
@@ -749,8 +769,10 @@ Flow places each current card in one stage, first match wins:
   owner is never Backlog.
 
 Open agent todos and review requests are work, with their subject, owner,
-and request age ("Asked 3 h ago" on a todo card, the time in review on a
-review request). A message-only card requires a live roster seat; human
+and request age. On the Work page a request that no task records is a row
+of "Work without a card" that says when it was asked ("asked 3 h ago"); a
+request whose subject names a pull request on the board by its address or as
+`owner/repo#12` is the work of that card and has no row. A message-only card requires a live roster seat; human
 requests, expired or closed obligations, and Off seats stay out. Dispatch
 threads, task refs, explicit same-work links, and linked PRs reuse an
 existing card instead of opening a duplicate. The same Flow cards supply
@@ -808,11 +830,22 @@ resolution is terminal-only and does not hide other dialogs. Board models omit t
 private roots and raw request digests. Mirrored posts show a fixed Board
 outcome without answer text.
 
-Dialog cards use the same verified native membership as tool approvals. An
-unreadable dialog directory adds an incomplete-reading notice instead of
-claiming the Inbox is empty. A binding that cannot be read is skipped; healthy
-siblings remain visible. Dialog changes advance the opaque overlay revision
-that refreshes an already-open tab.
+Dialog cards use the same verified queue-root membership as tool approvals. A
+Claude seat that `amq launch` started gets an answerable card for an ordinary
+prompt while the waiting hook runs under the seat's recorded live Claude
+process, also after `/clear`. That card replaces the seat's own prompt item
+when both show the same prompt: the same prompt ID or, when neither has one,
+the same tool opened within 5 seconds with one such card only. After you decide
+a prompt on the board, the seat's item for that prompt also goes, unless a
+request that ended with no decision can be the same prompt. Without the
+process proof the seat's prompt item stays, or a terminal-only card shows when
+there is none. A gated request of a launched seat gets no dialog card while its
+tool approval is pending or after it is decided; when the approval expires, a
+prompt that still waits shows as terminal-only. A prompt whose hook process is
+dead gets no card, for native sessions too. An unreadable dialog directory adds
+an incomplete-reading notice instead of claiming the Inbox is empty. A binding
+that cannot be read is skipped; healthy siblings remain visible. Dialog changes
+advance the opaque overlay revision that refreshes an already-open tab.
 
 Pending one-way tool approvals use the same owner-action controls as other
 Inbox items, but never turn agent text into authority. The board derives
@@ -838,7 +871,11 @@ The Inbox is what waits on the owner, by one rule:
 1. an open obligation owed by `user` (a question, review request or todo
    that no closer closed, opened within `obligation_max_age`, default 14 d);
 2. a card under Needs you: an open bead of type `decision`, an in-progress
-   bead with a human assignee, or work whose blocker needs a human;
+   bead with a human assignee, work whose blocker needs a human, or a pull
+   request that asks for the owner's review. Failed checks and requested
+   changes are the builder's work, also when the owner's account pushed. A
+   task whose linked pull request asks for the owner's review is under Needs
+   you, and its Inbox row names the pull request;
 3. a seat whose terminal holds a prompt marker past `dialog_wait`.
 
 `amq owner list [--json]` lists the first kind from a terminal, without the
@@ -896,26 +933,39 @@ With live answer controls, the focused Inbox card supports these keys:
 
 | Key | Action |
 | --- | --- |
-| `j`, `k`, or arrow keys | Move between cards. |
-| `1`–`9` | Arm an option. A digit never sends by itself. |
-| `Enter` | Send the armed option. On an ordinary question with nothing armed, send the recommendation. A one-way door, a denial, or an option without `effect: allow` requires an explicit digit. |
-| `e` | Open an answer in your own words. |
+| `j`, `k`, or arrow keys | Move between the cards that the Inbox shows. |
+| `1`–`9` | Choose an option. |
+| `e` | Choose "Answer in your own words" and go to its text box. |
+| `Enter` | Go to the send button of the card, when the card has an answer to send. |
 | `z` or `Esc` | Cancel a held answer before it sends. |
-| `?` | Show the key summary. Keys never act inside a text field. |
+| `?` | Show the key summary. |
+
+No card key sends an answer: only the send button sends, by a click or by a
+key press on the button itself. Keys never act inside a text field or
+together with Ctrl, Alt, or Meta.
 
 Ordinary answers wait for `answer_hold` (default 15 s) before the page posts
 them. `z`, `Esc`, or Undo cancels the hold without posting an answer. A signed
 one-way answer has no hold: the board sends it after the passkey prompt.
 The ordinary hold names the answer, including a denial. Until it expires,
 nothing is sent, and Undo needs no retract message. Snapshot replacement waits so the
-hold stays visible; owner-instruction overlays still clear on the next poll. Live updates preserve an unchanged armed option; a changed
-option requires reselection and never falls back to the recommendation.
-Focusing a control clears the armed option. When focus moves because the focused card left, the next card needs a digit before Enter sends.
+hold stays visible; owner-instruction overlays still clear on the next poll. A live update keeps the option that the owner chose and
+each typed text. When that option is gone, the card has no option chosen:
+the page never chooses another one for the owner.
 Hiding the page flushes a hold with a typed `allow` effect once with
 `keepalive`; one-way-door, denial, missing-effect, and unknown-effect holds
 cancel instead. New holds use the latest
 `answer_hold` after a live update.
 Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
+The Undo and Send now buttons ignore a press in the first half second of a
+hold, because the hold takes the place of the button that started it and the
+second press of a double press lands there. `z` and `Esc` cancel at once.
+
+An answer that the board refuses because the question or its options are not
+the ones on the page carries `outcome: changed`. The page then says "The
+question changed. Reload the page." and offers no second send of the same
+answer. An answer to a question that is already closed carries `outcome:
+closed`.
 
 Permission-learning cards keep the generic answer action refused. `Keep
 blocked` takes two clicks on the same live card, records board proof, and
@@ -923,10 +973,17 @@ closes the question. `Remember and write user rule` uses passkey signoff with
 a separate action-specific digest and has no hold. The digest binds the
 question, exact rule, settings path, link route, and file identity. An apply
 failure leaves the question open; fix settings and confirm again to retry.
+The reply for a recorded choice whose rule is not written carries `outcome:
+choice_saved`, and `retry: true` when a new passkey step can finish it; the
+page shows it as "Saved, not finished", not as an answer that was not sent.
 If a settings replacement blocks that retry, `Keep blocked` replaces the
 unapplied write and closes the question. An applied write cannot be replaced.
-If write intent exists or the rule may already be present, Block refuses and
-asks for passkey retry. Board passkey retry completes the same question and
+If write intent exists or the rule may already be present, Block is not
+recorded: its reply carries `outcome: choice_saved` with no `retry`, because
+an answer to allow is recorded and not finished, and it names the answer to
+confirm with the passkey. An answer that meets any other recorded decision
+carries `outcome: closed`. When the board cannot read the recorded decision,
+the reply is `indeterminate`. Board passkey retry completes the same question and
 rule from any device, including a phone-recorded pending write. A mid-apply
 crash followed by an editor-style replace still needs a manual settings fix.
 Retry finishes only apply and close. The terminal keeps Block only.
@@ -1673,9 +1730,9 @@ model-quality collector and states when a snapshot has no report.
 
 The report's `unattributed` object counts delivered tasks without usable
 attribution in `delivered_tasks` and groups their reason codes in `reasons`.
-Text and HTML also state this count, so missing model declarations do not look
-like no work. Prior missing declarations remain unknown while no record
-producer has landed; no model is inferred.
+Text and HTML also state this count, so missing model evidence does not look
+like no work. A row counts its tasks by source: `confirmed_n`, `observed_n`
+(omitted at zero), and `declared_unconfirmed_n`. No model is inferred.
 
 `amq-board models --json` emits the report itself (schema `1`). Add `--tasks`
 to emit the history's report, tasks, and findings; empty findings are `[]`. Only this
@@ -2219,11 +2276,38 @@ was fetched). `released_after_window` means the containing release was
 published after the comparison report's `through` time, so that window does
 not claim it. Text prints the same timestamp or `released=- (reason)`.
 
-`model`, `model_status`, and `model_reason` describe the delivering seat.
-Confirmed and declared-unconfirmed attribution use the Models history rules.
-Without a declaration, `observed` means a native model observation exists
-between the task's ready/start time and delivery; it is not declaration
-confirmation. Otherwise the model is unknown with its reason.
+`model`, `model_status`, and `model_reason` name the model that did the task and
+the source of that fact. The Models report uses the same rule, and the text
+report prints the source after the model:
+
+- `confirmed`: the native usage records and the declaration name the same model.
+- `observed`: the native usage records name one model, and no declaration
+  confirms it. It wins over a different declaration, which the row does not
+  repeat.
+- `declared_unconfirmed`: only the declaration names a model.
+- `unknown`: neither does, and `model_reason` says why:
+  - `mixed_models`: the seat used more than one model. `models` lists each one
+    that has a public name, and none is weighted or preferred.
+  - `no_use_recorded`: the seat's conversation is known, but no use of it is
+    recorded in the task's time.
+  - `conversation_unknown`: no record says which conversation the seat had in the
+    task's time.
+
+A task's time runs from its dispatch to its delivery, and a review's time from
+the review request to the verdict. Without the first time, the model in use at
+the second one counts. `helper_models` lists the models that the seat's
+subagents used in that time; they never make a row `mixed_models`. For the
+reviewer, `reviewer_models` and `reviewer_helper_models` hold the same lists.
+
+`sync --watch` records which model each seat used, and when. Every five minutes
+or more it reads the uses of each conversation that an AMQ record ties to a
+seat, also the last conversation of a stopped Pi seat. Claude Code and Pi uses
+come from the usage history, so they go back to the start of the conversation;
+Codex and Antigravity uses come from the last seven days of transcripts. Uses of
+one model that are at most 30 minutes apart are one interval. The record stays in
+the published board as long as the task history, also when the conversation is no
+longer listed. A conversation that starts and ends between two reads is not
+recorded, and an account whose transcripts were read only in part adds nothing.
 
 Malformed typed task events are excluded. `omitted_tasks` and
 `omitted_reasons` count them by `invalid_task_id`, `invalid_sha`,
@@ -2246,7 +2330,10 @@ reasons include `repo_ambiguous`, `repo_not_tracked`, `sha_unavailable`,
 `ambiguous_checks`.
 
 `review` contains the latest accepted verdict, round, reviewer, timestamp,
-and event IDs. `reviewed_at` is when the review was recorded at land.
+and event IDs. `reviewer_model`, `reviewer_model_status`,
+`reviewer_model_reason`, and `reviewer_models` name the reviewer's model by the
+same rule, at `approved_at`, else at `reviewed_at`.
+`reviewed_at` is when the review was recorded at land.
 `approved_at`, when known, is the actual final-GO approval time, which
 precedes the merge and the land-time record; it separates the approval-to-merge
 wait from the landing record. It is sourced from the real typed `review_verdict`
@@ -2411,11 +2498,12 @@ its timestamp must be strictly before the review. Unknown or conflicting
 candidates contribute no commit. Conflicting verdicts increment
 `verdict_conflicts` and none of the three verdict buckets.
 
-Reviewer model attribution resolves the reviewer's model at the latest review's
-UTC timestamp. Never substitute the worker's finding metadata. `unknown` counts
+Reviewer model attribution resolves the reviewer's model between the latest
+review's request and its verdict. Never substitute the worker's finding metadata. `unknown` counts
 unknown reviewer attribution; `declared_unconfirmed` remains a separate
-counter. Model identity belongs to the latest review; counts are not
-partitioned by model or presented as a model-quality score.
+counter, and the text marks an `observed` model as such. Model identity belongs
+to the latest review; counts are not partitioned by model or presented as a
+model-quality score.
 
 A cycle belongs to the half-open `[since, until)` cohort of its first review.
 Verdicts at or after until are not read. A later verdict never opens a cycle
@@ -2527,7 +2615,8 @@ acquisition. The board never changes source records.
 Roster, usage, GitHub and configured provider coverage are secondary
 facts. Codex goals are read with `sqlite3` read-only, without writing
 to the Codex home; a live WAL database needs its `-wal` and `-shm`
-files. Active status records source progress, never observed
+files. A Codex home that holds no goals store is a source that is not
+set up, not a failed read. Active status records source progress, never observed
 execution. Codex goal aliases combine the canonical `CODEX_HOME` and
 the native goal UUID; the thread UUID is container context, never
 identity. A replacement goal keeps a distinct permanent task.
@@ -2666,7 +2755,7 @@ selectable command field. The live page polls `pane.json` every
 15 seconds and applies a newer publication or confirmed read-clock
 projection in place when the page is idle. It keeps the current view,
 drafts, delivery state, focus and scroll position. Replacement waits for
-armed or held answers, running actions, focused controls, open dialogs,
+held answers, running actions, focused controls, open dialogs,
 dirty inputs, selections and recent pointer, wheel or keyboard activity.
 A deferred publication waits and applies after the interaction ends. A hidden tab keeps only the newest publication and
 applies it when visible. Visible changes use at most one polite
@@ -2906,8 +2995,24 @@ is still refused against DNS rebinding. `--port` refuses a port in use.
 Everyone who can reach the proxy and has the token URL has the authority of
 the page, which includes ordinary answers and owner messages. Keep the proxy
 private: do not publish it with `tailscale funnel`. A one-way answer there
-needs a passkey of that address. The token changes at each start, so a saved
-link stops working after a restart; the passkey stays.
+needs a passkey of that address. A cold start changes the token, so a saved
+link stops working; a self-refresh keeps it. The passkey stays.
+
+#### Owner link
+
+`https://my-mac.example.ts.net/open/<request id>` opens that request's card
+after passkey sign-in when the fresh board view has exactly one matching
+card. Duplicate matches open the Inbox. A closed or unknown request, or one
+the fresh board view does not show, opens the Inbox with a short notice. `/open/`
+opens the Inbox. These links carry no page token and read no board data
+before sign-in.
+
+The proxy origin must serve only the board. A passkey for that address now
+opens the whole page, including from devices where it syncs. Removing a
+passkey stops new sign-ins, but pages already open keep their token until a
+cold start. `amq-board passkey remove NAME` prints this reminder. Run
+`amq-board service restart`, or stop and start `amq-board serve`, to end that
+access; a self-refresh is not a cold start.
 
 ### Login service
 
