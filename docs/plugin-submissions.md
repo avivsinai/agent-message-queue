@@ -77,7 +77,7 @@ and terms acceptance are performed manually by the owner.
 - **Door:** Fork `xai-org/plugin-marketplace`, branch from `main`, add one
   entry to `.grok-plugin/marketplace.json`, regenerate the index, and open a PR.
 - **Catalog entry template** (replace `<40-char-sha>` with the full lowercase
-  commit SHA of the published release tag):
+  commit SHA and `<X.Y.Z>` with the version of the same published release tag):
   ```json
   {
     "name": "amq-cli",
@@ -90,7 +90,7 @@ and terms acceptance are performed manually by the owner.
     "category": "development",
     "homepage": "https://github.com/avivsinai/agent-message-queue",
     "keywords": ["amq", "agents", "messaging", "maildir", "fleet", "coordination", "multi-host"],
-    "version": "0.337.0",
+    "version": "<X.Y.Z>",
     "author": "Aviv Sinai"
   }
   ```
