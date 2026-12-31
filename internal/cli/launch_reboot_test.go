@@ -237,7 +237,27 @@ func TestExecIdentityPublishHelper(t *testing.T) {
 		sentinel := errors.New("exec sentinel")
 		coopExecProcess = func(string, []string, []string) error { return sentinel }
 		args := []string{"--root", os.Getenv("AMQ_TEST_EXEC_ROOT"), "--me", os.Getenv("AMQ_TEST_EXEC_ME"), "--no-wake", "--named=false", "-y", binary}
-		if filepath.Base(binary) == "amq-acp" {
+		if os.Getenv("AMQ_TEST_EXEC_MANAGED") == "1" {
+			rootPath := os.Getenv("AMQ_TEST_EXEC_ROOT")
+			id, err := fsq.SnapshotDeliveryRoot(rootPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := fsq.OpenDeliveryRoot(rootPath, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			ticket, err := launch.LoadExecutionTicket(root, os.Getenv("AMQ_TEST_EXEC_ME"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Setenv(launch.InternalLaunchNonceEnv, ticket.LaunchNonce); err != nil {
+				t.Fatal(err)
+			}
+			args = []string{"--root", rootPath, "--me", ticket.Handle, "--no-wake", "--named=false", "--managed-no-wake-reason", "test", binary}
+			args = append(args, ticket.TargetArgv[1:]...)
+		} else if filepath.Base(binary) == "amq-acp" {
 			args = append(args, "host", "--", "claude")
 		}
 		if err := runCoopExec(args); !errors.Is(err, sentinel) {
@@ -273,18 +293,23 @@ func publishExecIdentityChild(t *testing.T, harness string, identity harnessiden
 	if len(binary) > 1 {
 		resolved = binary[1]
 	}
-	runCoop := ""
+	runCoop, managed := "", ""
 	if len(binary) > 2 && binary[2] == "coop" {
 		runCoop = "1"
 	}
+	if len(binary) > 3 && binary[3] == "managed" {
+		managed = "1"
+	}
 	command := exec.Command(os.Args[0], "-test.run=^TestExecIdentityPublishHelper$")
-	command.Env = append(os.Environ(), "AMQ_TEST_EXEC_PUBLISH=1", "AMQ_TEST_EXEC_HARNESS="+harness, "AMQ_TEST_EXEC_BINARY="+executable, "AMQ_TEST_EXEC_RESOLVED="+resolved, "AMQ_TEST_EXEC_READY="+ready, "AMQ_TEST_EXEC_RUN_COOP="+runCoop, "AMQ_TEST_EXEC_ROOT="+identity.Root, "AMQ_TEST_EXEC_ME="+identity.Me)
+	command.Env = append(os.Environ(), "AMQ_TEST_EXEC_PUBLISH=1", "AMQ_TEST_EXEC_HARNESS="+harness, "AMQ_TEST_EXEC_BINARY="+executable, "AMQ_TEST_EXEC_RESOLVED="+resolved, "AMQ_TEST_EXEC_READY="+ready, "AMQ_TEST_EXEC_RUN_COOP="+runCoop, "AMQ_TEST_EXEC_MANAGED="+managed, "AMQ_TEST_EXEC_ROOT="+identity.Root, "AMQ_TEST_EXEC_ME="+identity.Me)
 	if wait {
 		command.Env = append(command.Env, "AMQ_TEST_EXEC_WAIT=1")
 	}
 	for key, value := range identity.Env() {
 		command.Env = append(command.Env, key+"="+value)
 	}
+	command.Stdout = os.Stdout
+	command.Stderr = os.Stderr
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1049,14 +1074,52 @@ func TestLaunchResumeAllSameBootGhosttyEndedSeat(t *testing.T) {
 	}
 }
 
+func writeRecoveryWrapperTicket(t *testing.T, rootPath, executable string) {
+	t.Helper()
+	id, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	ticket, err := launch.LoadExecutionTicket(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.Wrapper = &launch.Wrapper{Executable: executable}
+	ticket.WrapperExecutableIdentity = "test-wrapper"
+	ticket.Execution = &launch.PrepareExecutionOptions{WakeMode: "disabled", AuditReason: "test"}
+	ticket.TargetArgv = append([]string{executable}, ticket.TargetArgv...)
+	for i := range ticket.DynamicArgv {
+		ticket.DynamicArgv[i].Index++
+	}
+	lease, err := launch.AcquireLease(root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Review finding: wrappers hide the provider, while resolved aliases must retain it.
 func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 	for _, tc := range []struct {
-		name, wantRemedy string
-		wrapped, alias   bool
-		wantRecords      int
+		name, wantRemedy             string
+		wrapped, alias, namedWrapper bool
+		wantRecords                  int
 	}{
 		{name: "wrapper", wrapped: true, wantRecords: 0, wantRemedy: "behind a wrapper"},
+		{name: "named wrapper", wrapped: true, namedWrapper: true, wantRecords: 1, wantRemedy: "behind a wrapper"},
 		{name: "alias", alias: true, wantRecords: 1, wantRemedy: "exit the harness for claude"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1080,10 +1143,19 @@ func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 			}
 			identity := harnessidentity.Identity{Root: rootPath, BaseRoot: rootPath, Session: "crash", Me: "claude", RootID: rootID, BaseRootID: rootID}
 			binary := filepath.Join(bin, "amq-acp")
+			wrapperExecutable := "/usr/bin/env"
+			if tc.namedWrapper {
+				binary = filepath.Join(bin, "tools", "claude")
+				wrapperExecutable = binary
+				if err := os.MkdirAll(filepath.Dir(binary), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.wrapped {
 				if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o700); err != nil {
 					t.Fatal(err)
 				}
+				writeRecoveryWrapperTicket(t, rootPath, wrapperExecutable)
 			}
 			if tc.alias {
 				if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".amq"), 0o700); err != nil {
@@ -1097,7 +1169,11 @@ func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			publishExecIdentityChild(t, launch.ClaudeProvider, identity, true, binary, "", "coop")
+			managed := ""
+			if tc.namedWrapper {
+				managed = "managed"
+			}
+			publishExecIdentityChild(t, launch.ClaudeProvider, identity, true, binary, "", "coop", managed)
 			entries, err := harnessidentity.ExecList()
 			if err != nil || len(entries) != tc.wantRecords {
 				t.Fatalf("%s publisher wrote %d records, %v", tc.name, len(entries), err)
@@ -1122,31 +1198,6 @@ func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = root.Close() }()
-			if tc.wrapped {
-				ticket, err := launch.LoadExecutionTicket(root, "claude")
-				if err != nil {
-					t.Fatal(err)
-				}
-				ticket.Wrapper = &launch.Wrapper{Executable: "/usr/bin/env"}
-				ticket.WrapperExecutableIdentity = "test-wrapper"
-				ticket.TargetArgv = append([]string{"/usr/bin/env"}, ticket.TargetArgv...)
-				for i := range ticket.DynamicArgv {
-					ticket.DynamicArgv[i].Index++
-				}
-				lease, err := launch.AcquireLease(root, ticket.LaunchNonce)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := lease.LockHandles("claude"); err != nil {
-					t.Fatal(err)
-				}
-				if err := launch.WriteExecutionTicket(root, lease, ticket); err != nil {
-					t.Fatal(err)
-				}
-				if err := lease.Release(); err != nil {
-					t.Fatal(err)
-				}
-			}
 			cfg, _, err := loadProjectLaunchConfig()
 			if err != nil {
 				t.Fatal(err)

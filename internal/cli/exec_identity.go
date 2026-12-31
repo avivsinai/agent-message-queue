@@ -8,10 +8,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-// recordExecIdentity records the process and AMQ identity before coop exec
-// becomes the resolved harness, including a declared user alias. Callers skip
-// wrappers so the holder is the harness process. A failure only warns: the
-// harness still starts.
+// recordExecIdentity records the selected process and only warns on publish failure.
 func recordExecIdentity(resolvedHarness string, env []string) error {
 	provider := resolvedHarness
 	if !launch.ExecRegistryCoversProvider(provider) {
