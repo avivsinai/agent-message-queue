@@ -90,7 +90,7 @@ jobs:
           REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/internal/cli$' | sort)"
-          uncached_dirs="$({ grep -rl '\"go\", *\"build\"' --include='*_test.go' --exclude-dir=cmd/amq-link .; grep -rlE 'exec\.Command(Context)?\([^)]*"go"' --include='*_test.go' --exclude-dir=cmd/amq-link .; } | xargs -n1 dirname | sort -u)"
+          uncached_dirs="$({ grep -rl '\"go\", *\"build\"' --include='*_test.go' --exclude-dir=amq-link .; grep -rlE 'exec\.Command(Context)?\([^)]*"go"' --include='*_test.go' --exclude-dir=amq-link .; } | xargs -n1 dirname | sort -u)"
           uncached="$(go list $uncached_dirs | grep -v -E '^github.com/avivsinai/agent-message-queue/internal/cli$' | sort)"
           cached="$(comm -23 <(printf '%s\n' "$packages") <(printf '%s\n' "$uncached"))"
           if [ "$RUN_ALL_TESTS" = true ]; then
@@ -403,7 +403,7 @@ jobs:
           REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/(cmd/amq-board|internal/cli|internal/launch)$' | sort)"
-          uncached_dirs="$({ grep -rl '\"go\", *\"build\"' --include='*_test.go' --exclude-dir=cmd/amq-link .; grep -rlE 'exec\.Command(Context)?\([^)]*"go"' --include='*_test.go' --exclude-dir=cmd/amq-link .; } | xargs -n1 dirname | sort -u)"
+          uncached_dirs="$({ grep -rl '\"go\", *\"build\"' --include='*_test.go' --exclude-dir=amq-link .; grep -rlE 'exec\.Command(Context)?\([^)]*"go"' --include='*_test.go' --exclude-dir=amq-link .; } | xargs -n1 dirname | sort -u)"
           uncached="$(go list $uncached_dirs | grep -v -E '^github.com/avivsinai/agent-message-queue/(cmd/amq-board|internal/cli|internal/launch)$' | sort)"
           cached="$(comm -23 <(printf '%s\n' "$packages") <(printf '%s\n' "$uncached"))"
           if [ "$RUN_ALL_TESTS" = true ]; then
