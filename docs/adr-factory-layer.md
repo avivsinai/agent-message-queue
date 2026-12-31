@@ -36,6 +36,14 @@ random sources and imports no board or dispatch package. Time and every other
 observation are inputs. The package computes advice only; a caller displays or
 executes the resulting moves.
 
+`internal/planstore` keeps the last `World` and its `Plan` in
+one file, `<base root>/extensions/plan/plan.json`, so that readers need neither
+the board's private state nor a second calculation. The background sync of the
+board is its only writer and replaces the file in one rename. After a watch
+publication, one coalescing worker computes the plan outside the publication
+path; a newer publication replaces pending work, and shutdown drains the
+worker. The store refuses an older generation and a plan of another project.
+
 ## Dispatch and the tracker
 
 The bus keeps the dispatch obligation-reducer primitives (`format/dispatch.go`

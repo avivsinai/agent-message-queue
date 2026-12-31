@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -23,7 +22,7 @@ import (
 
 // ConfigFile is the board configuration's name, under ~/.amq for the user
 // file and under <project>/.amq for project overrides.
-const ConfigFile = "board.json"
+const ConfigFile = boardcontract.ConfigFileName
 
 const displayTitleLimit = 80
 
@@ -788,29 +787,9 @@ func providerIndex(ps []Provider, name string) int {
 	return -1
 }
 
-// ParseDuration accepts a Go duration or a whole number of days ("14d"),
-// the forms `amq thread open --max-age` accepts. "0" is zero.
+// ParseDuration accepts the board file's Go-duration or whole-day forms.
 func ParseDuration(raw string) (time.Duration, error) {
-	raw = strings.TrimSpace(raw)
-	if days, ok := strings.CutSuffix(raw, "d"); ok {
-		n, err := strconv.Atoi(days)
-		if err != nil || n < 0 {
-			return 0, fmt.Errorf("invalid duration %q", raw)
-		}
-		// Check before converting days to nanoseconds so accepted values do not wrap.
-		if time.Duration(n) > time.Duration(1<<63-1)/(24*time.Hour) {
-			return 0, fmt.Errorf("invalid duration %q", raw)
-		}
-		return time.Duration(n) * 24 * time.Hour, nil
-	}
-	if raw == "0" {
-		return 0, nil
-	}
-	d, err := time.ParseDuration(raw)
-	if err != nil || d < 0 {
-		return 0, fmt.Errorf("invalid duration %q", raw)
-	}
-	return d, nil
+	return boardcontract.ParseDuration(raw)
 }
 
 // NormalizeRepos lowercases, validates, and sorts a repo set, dropping
