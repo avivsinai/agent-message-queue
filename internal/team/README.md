@@ -92,6 +92,9 @@ launched record names the two steps that end the team: `amq launch close
 calls it, after the archive rename; the removal refuses while a managed layout
 or a launch journal exists, so no launch can resume the team. `amq launch close`
 alone keeps the record open, because the layout can be resumed.
+`OpenRestoredRecord` reopens a record of either origin. Only the session restore
+calls it, before it moves the archived folder back, so it accepts an absent
+session folder. It changes only state and closure time.
 When the session folder is already gone, close names only the removal. For a
 launched team that has ended, close changes nothing and says so.
 The name of an ended team stays reserved: a launch and a new team with that name

@@ -26,7 +26,7 @@ Some steps run only in the owner's own terminal, outside every agent session:
 | `amq-board team roots add` (optional) | It writes owner configuration and needs owner proof. |
 | `amq team new` | It needs owner proof, then Enter or `--yes --trust sha256:<TrustToken>`. Only a plain preview works without it (see below). |
 | `amq send --me user` | Only the owner sends as the owner handle `user`. |
-| `amq session remove` | It needs owner proof. |
+| `amq session remove` and `amq session restore` | They need owner proof. |
 
 In an agent session or a launched seat, such as the coordinator, the
 owner-proof commands refuse, and the refusal names an `unpinned owner
