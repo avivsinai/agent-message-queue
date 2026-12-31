@@ -504,18 +504,25 @@ func TestLaunchCloseStopStopsLivePiSeatOnce(t *testing.T) {
 
 // Review finding: dry-run must show Claude's preflight and the real close's read-only refusal.
 func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
+	const retry = ". Exit the seat yourself, then run close again."
+	const dirty = "AMQ cannot prove that the input box of coder is empty. Press Ctrl-C in it or exit it yourself."
 	for _, tc := range []struct {
 		name, reason string
 		detail       string
+		remedy       string
 		refuse       bool
 		fresh        bool
 		noWake       bool
 	}{
 		{name: "ready"},
-		{name: "draft", reason: "seat_dirty_editor", detail: "AMQ cannot prove that the input box of coder is empty. Exit it yourself, or press Ctrl-C in it and retry after its next AMQ doorbell.", refuse: true},
-		{name: "wake detail", reason: "stale_epoch", detail: "seat coder: the seat process changed before the exit request", refuse: true},
+		{name: "draft", reason: "seat_dirty_editor", detail: dirty, remedy: dirty, refuse: true},
+		{name: "wake detail", reason: "stale_epoch", detail: "seat coder: the seat process changed before the exit request", remedy: "seat coder: the seat process changed before the exit request" + retry, refuse: true},
+		{name: "socket unavailable", reason: "stale_epoch", detail: "seat coder: the wake control socket is unavailable before the request", remedy: "seat coder: the wake control socket is unavailable before the request" + retry, refuse: true},
+		{name: "wake check", reason: "stop_preconditions_unproven", detail: "seat coder: claude's complete dialog hooks are not installed", remedy: "seat coder: claude's complete dialog hooks are not installed" + retry, refuse: true},
+		{name: "invalid outcome", reason: "stop_indeterminate", detail: "claude's exit preflight returned an invalid outcome", remedy: "seat coder: claude's exit preflight returned an invalid outcome" + retry, refuse: true},
+		{name: "empty detail", reason: "stop_indeterminate", remedy: "seat coder: stop_indeterminate" + retry, refuse: true},
 		{name: "fresh execution process", fresh: true},
-		{name: "live seat without wake", reason: "wake_unverified", refuse: true, noWake: true},
+		{name: "live seat without wake", reason: "wake_unverified", remedy: "seat coder: no terminal wake is running for seat coder" + retry, refuse: true, noWake: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := &fakeCloseStopBackend{}
@@ -571,8 +578,8 @@ func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
 				got.Targets[0].StopSeam != launch.StopSeamClaudeTerminal || asked != wantAsked || backend.closed != 0 {
 				t.Fatalf("dry-run: err=%v asked=%d result=%+v", err, asked, got)
 			}
-			if tc.detail != "" && (got.Remedy == nil || *got.Remedy != tc.detail) {
-				t.Fatalf("close changed wake refusal detail: remedy=%v err=%v", got.Remedy, err)
+			if tc.remedy != "" && (got.Remedy == nil || *got.Remedy != tc.remedy) {
+				t.Fatalf("close remedy=%v, want %q (err=%v)", got.Remedy, tc.remedy, err)
 			}
 			realOut, _, realErr := captureEnvOutput(t, func() error {
 				return runLaunch([]string{"close", "--session", "collab", "--stop", "--json"})

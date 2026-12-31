@@ -48,6 +48,21 @@ func claudeExitRequest(item closeStopWakeItem, deadline time.Time) wakeControlEx
 	}
 }
 
+func claudeDryRunRefusalRemedy(handle, reason string, err error) error {
+	text := reason
+	if err != nil && err.Error() != "" {
+		text = err.Error()
+	}
+	if strings.HasPrefix(text, "AMQ cannot prove that the input box of ") {
+		return errors.New(text) // the dirty-editor refusal already has its next step
+	}
+	text = strings.TrimSuffix(text, ".")
+	if !strings.HasPrefix(text, "seat "+handle+": ") {
+		text = "seat " + handle + ": " + text
+	}
+	return errors.New(text + ". Exit the seat yourself, then run close again.")
+}
+
 type closeStopWakeKind int
 
 const (
@@ -281,8 +296,8 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 				}
 				req.Targets[item.index].StopState = "still_running"
 				req.Targets[item.index].Outcome = "refused"
-				if err != nil {
-					return nil, item.handle, "stop_preconditions_unproven", err
+				if reason != "" || err != nil {
+					return nil, item.handle, "stop_preconditions_unproven", claudeDryRunRefusalRemedy(item.handle, reason, err)
 				}
 				return nil, item.handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build. Exit the seat yourself, then run close again", item.handle)
 			}

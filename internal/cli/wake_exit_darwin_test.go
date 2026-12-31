@@ -323,6 +323,20 @@ func TestWakeSeatExitVersionProbeUsesRequestDeadline(t *testing.T) {
 	}
 }
 
+// Review finding: the unstubbed CLI probe must use the seat path, not PATH.
+func TestWakeSeatExitDefaultVersionProbeUsesExactPath(t *testing.T) {
+	seat := writeExecutableScriptForTest(t, "seat-claude", "#!/bin/sh\necho '2.1.50 (Claude Code)'\n")
+	pathDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pathDir, "claude"), []byte("#!/bin/sh\necho '1.0.0 (Claude Code)'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", pathDir)
+	version, known, err := probeClaudeExitVersion(context.Background(), seat)
+	if err != nil || !known || version != (dialogguard.ClaudeVersion{2, 1, 50}) {
+		t.Fatalf("version=%v known=%v err=%v", version, known, err)
+	}
+}
+
 // Review finding: a failed version probe refuses instead of passing hook checks.
 func TestWakeSeatExitVersionProbeErrorRefuses(t *testing.T) {
 	h, request := newWakeExitTest(t)
