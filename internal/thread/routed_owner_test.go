@@ -23,11 +23,15 @@ func TestRoutedOpenerAcceptsOnlyNamedOwnerSettlement(t *testing.T) {
 		}
 	}
 	wrong := ReduceObligations(nil, []Entry{ask, settle("wrong", "another-requester")}, time.Time{}, nil)
-	if len(wrong.OutboundOpeners) != 1 || wrong.OutboundOpeners[0].Closed {
+	if len(wrong.OutboundOpeners) != 1 || wrong.OutboundOpeners[0].Closed || len(wrong.RoutedObligations) != 1 || wrong.RoutedObligations[0].Closed {
 		t.Fatalf("owner settlement for another requester closed remote work: %+v", wrong.OutboundOpeners)
 	}
 	red := ReduceObligations(nil, []Entry{ask, settle("owner-finish", "lead")}, time.Time{}, nil)
-	if len(red.Obligations) != 0 || len(red.OutboundOpeners) != 1 || !red.OutboundOpeners[0].Closed || red.OutboundOpeners[0].ClosedBy == nil || red.OutboundOpeners[0].ClosedBy.ID != "owner-finish" {
+	if len(red.Obligations) != 0 || len(red.OutboundOpeners) != 1 {
+		t.Fatalf("owner settlement: obligations=%+v routed=%+v", red.Obligations, red.OutboundOpeners)
+	}
+	routed := red.OutboundOpeners[0]
+	if !routed.Closed || routed.ClosedBy == nil || routed.ClosedBy.ID != "owner-finish" || len(red.RoutedObligations) != 1 || !red.RoutedObligations[0].Closed || red.RoutedObligations[0].ClosedBy == nil || red.RoutedObligations[0].ClosedBy.ID != "owner-finish" {
 		t.Fatalf("owner settlement: obligations=%+v routed=%+v", red.Obligations, red.OutboundOpeners)
 	}
 }

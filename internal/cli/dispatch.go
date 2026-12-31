@@ -120,7 +120,7 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 	tracker := fs.String("tracker", "auto", "auto, beads, or none")
 	description := "Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue."
 	if action == "assign" {
-		description += " Assign JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds."
+		description += " Assign JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds. Remote host assignments require a sender completion or news clock; queued is not delivery."
 	}
 	if action == "finish" || action == "land" {
 		description += " A verified merged PR records delivery at merge time for the assignee; an exact-head AMQ GO also records review. Replay fills missing events without duplicates. A finish by disposition records no delivery."
@@ -272,6 +272,9 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 			}
 		}
 		svc.Send = func(threadID string, msg dispatch.Message) (string, error) {
+			if action == "assign" && strings.Contains(msg.To, "/") && follow <= 0 && news <= 0 {
+				return "", UsageError("remote assignment requires --follow-up or --news-within")
+			}
 			return sendDispatchMessage(auth, step, follow, news, threadID, msg)
 		}
 		svc.RepairClocks = func(opener thread.Entry) error {
@@ -282,6 +285,9 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 			return checkEndpointSendPeers(queue, r.Actor, defaultMe(), queue, false, recipients...)
 		}
 		res, err := dispatch.Run(r, auth.deliveryFS, svc)
+		if err != nil && action == "assign" && res.Routed && res.Opener != "" {
+			err = errors.Join(err, writeRemoteDispatchInspection(auth.deliveryRoot, r.Actor, res.Opener))
+		}
 		if common.JSON {
 			if err != nil {
 				return errors.Join(err, writeJSON(os.Stdout, res))
@@ -393,9 +399,7 @@ func sendDispatchMessage(auth outgoingMessage, step []string, follow, news time.
 		}
 		m.body = msg.Body
 		out, err := sendOutgoingAuthorized(m)
-		if err == nil {
-			id = out.ID
-		}
+		id = out.ID
 		return errors.Join(err, out.OutboxErr, out.ClockErr)
 	})
 	return id, err

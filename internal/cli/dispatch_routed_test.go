@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,10 +27,14 @@ func TestDispatchRemoteAssignmentQueuesRetriesAndFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	var payloads []format.Message
+	var bridgeFailure error
 	oldExec, oldLook := execBridgePut, lookAmqBridge
 	execBridgePut = func(binary, sourceRoot, destination, sender string, data []byte) error {
 		if sourceRoot != root || destination != "host-b/builder" || sender != "lead" {
 			t.Fatalf("bridge put: root=%q destination=%q sender=%q", sourceRoot, destination, sender)
+		}
+		if bridgeFailure != nil {
+			return bridgeFailure
 		}
 		msg, err := format.ParseMessage(data)
 		if err != nil {
@@ -41,7 +46,24 @@ func TestDispatchRemoteAssignmentQueuesRetriesAndFinishes(t *testing.T) {
 	lookAmqBridge = func() (string, error) { return "amq-bridge-test", nil }
 	t.Cleanup(func() { execBridgePut, lookAmqBridge = oldExec, oldLook })
 
+	noClockArgs := []string{"assign", "work-remote", "--me", "lead", "--to", "host-b/builder", "--body", "Build remotely.", "--tracker", "none"}
+	_, _, noClockErr := captureEnvOutput(t, func() error {
+		return dispatchWithTools(append(noClockArgs, "--root", root), dispatchTool, syncSharedPR)
+	})
+	if noClockErr == nil || !strings.Contains(noClockErr.Error(), "remote assignment requires --follow-up or --news-within") || len(payloads) != 0 {
+		t.Fatalf("remote assignment without a clock: err=%v payloads=%d", noClockErr, len(payloads))
+	}
+
 	args := []string{"assign", "work-remote", "--me", "lead", "--to", "host-b/builder", "--body", "Build remotely.", "--follow-up", "30m", "--news-within", "20m", "--tracker", "none"}
+	bridgeFailure = errors.New("uncertain bridge put")
+	_, failureOutput, failureErr := captureEnvOutput(t, func() error {
+		return dispatchWithTools(append(args, "--root", root), dispatchTool, syncSharedPR)
+	})
+	if failureErr == nil || !strings.Contains(failureOutput, "amq trace ") || !strings.Contains(failureOutput, "--from 'lead' --follow --json --root '"+root+"'") || !strings.Contains(failureOutput, "amq-bridge status --root '"+root+"'") || len(payloads) != 0 {
+		t.Fatalf("uncertain assignment: err=%v output=%q payloads=%d", failureErr, failureOutput, len(payloads))
+	}
+	bridgeFailure = nil
+
 	assigned := dispatchResult(t, root, dispatchTool, args...)
 	if !assigned.Routed || assigned.Opener == "" || len(payloads) != 1 {
 		t.Fatalf("remote assignment = %+v, payloads=%d", assigned, len(payloads))
@@ -52,7 +74,7 @@ func TestDispatchRemoteAssignmentQueuesRetriesAndFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	projection := thread.ReduceObligations([]thread.ScanRoot{{Root: root}}, scan.Entries, time.Time{}, nil)
-	if len(projection.Obligations) != 0 || len(projection.OutboundOpeners) != 1 || projection.OutboundOpeners[0].Closed {
+	if len(projection.Obligations) != 0 || len(projection.OutboundOpeners) != 1 || projection.OutboundOpeners[0].Closed || len(projection.RoutedObligations) != 1 || projection.RoutedObligations[0].Owner.Handle != "host-b/builder" {
 		t.Fatalf("remote assignment projection = %+v, routed=%+v", projection.Obligations, projection.OutboundOpeners)
 	}
 	if opener.Header.ID != assigned.Opener || opener.Header.Kind != format.KindTodo || opener.Header.Context[format.TaskRefKey] != "work-remote" || !slices.Equal(opener.Header.To, []string{"host-b/builder"}) {
@@ -78,7 +100,7 @@ func TestDispatchRemoteAssignmentQueuesRetriesAndFinishes(t *testing.T) {
 	if len(originalClocks) != 2 {
 		t.Fatalf("armed clocks = %v, want completion and news", originalClocks)
 	}
-	retry := dispatchResult(t, root, dispatchTool, args...)
+	retry := dispatchResult(t, root, dispatchTool, noClockArgs...)
 	if retry.Opener != assigned.Opener || len(payloads) != 1 {
 		t.Fatalf("retry duplicated remote assignment: %+v payloads=%d", retry, len(payloads))
 	}

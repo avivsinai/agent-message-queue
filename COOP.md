@@ -437,8 +437,11 @@ completion, use `assign --reopen` to start a new assignment.
 
 On a paired-host queue, `--to <host>/<agent>` queues the assignment for bridge
 exchange without creating a local unread obligation for the remote seat. The
-result and JSON `routed` field report routing, not a delivery receipt. Retry
-uses the original opener and repairs only missing completion or news clocks.
+result and JSON `routed` field report routing, not a delivery receipt. Supply
+`--follow-up` or `--news-within`; the sender retains that clock because no
+remote silence detector exists. Retry uses the original opener and repairs
+only missing completion or news clocks. An uncertain failure prints the exact
+`amq trace` and `amq-bridge status` inspection commands to run before retry.
 The original requester or `user` runs `dispatch finish`; the remote assignee
 cannot finish its own item. Remote assignments do not support `dispatch move`
 or `dispatch land`: merge through the reviewed PR flow, then run finish.

@@ -446,6 +446,14 @@ func (o *operation) assign() error {
 }
 
 func (o *operation) move() error {
+	if o.currentRouted() != nil {
+		return exitcode.UsageError("move is not supported for a remote host assignment; finish or withdraw the remote assignment before assigning locally")
+	}
+	for _, candidate := range o.h.routed {
+		if !candidate.closed {
+			return exitcode.ActionRequiredError("multiple open assignments; inspect %s", o.Result.Thread)
+		}
+	}
 	requests := o.h.requests
 	if len(requests) == 0 {
 		return exitcode.UsageError("move requires an existing assignment to a different seat")
@@ -558,6 +566,11 @@ func (o *operation) finishAssignment() (*thread.Obligation, error) {
 			return nil, exitcode.ActionRequiredError("an earlier assignment is still open; complete dispatch move first")
 		}
 	}
+	for _, candidate := range o.h.routed {
+		if !candidate.closed {
+			return nil, exitcode.ActionRequiredError("multiple open assignments; inspect %s", o.Result.Thread)
+		}
+	}
 	seat := current.Owner.Handle
 	if o.Actor == seat {
 		return nil, exitcode.UsageError("assignees cannot finish their own item")
@@ -613,6 +626,16 @@ func (o *operation) currentRouted() *routedAssignment {
 
 func (o *operation) finish(landed *DispatchPR) error {
 	if current := o.currentRouted(); current != nil {
+		for _, ob := range o.h.requests {
+			if ob.Open() {
+				return exitcode.ActionRequiredError("multiple open assignments; inspect %s", o.Result.Thread)
+			}
+		}
+		for _, candidate := range o.h.routed {
+			if candidate != current && !candidate.closed {
+				return exitcode.ActionRequiredError("multiple open assignments; inspect %s", o.Result.Thread)
+			}
+		}
 		return o.finishRouted(current, landed)
 	}
 	current, err := o.finishAssignment()

@@ -130,6 +130,14 @@ settles nothing. Progress settles only the news clock; a closing reply settles
 both. The clocks fire while the host is offline. Cross-host `--wait-for`,
 `--project`, and `--session` remain refused.
 
+Remote `dispatch assign --to host/agent` retains one routed recipient
+obligation on the sender without adding a local unread obligation. It requires
+a completion or news clock, queues one ordinary signed `todo`, and leaves the
+remote tracker untouched. The receiver replies on the same opaque work thread;
+a closing reply closes the routed request and clocks, while only the original
+requester or `user` finishes the sender's work item. Retries reuse the opener
+and repair only missing clocks. Remote move and land remain unsupported.
+
 `--reminder-notify wake|passive` chooses whether either notice wakes the sender
 (the default) or waits in the inbox. Use `passive` for an advisory check and
 `wake` for a deadline that needs action. A notice carries the chosen intent.
