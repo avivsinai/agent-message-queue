@@ -10,10 +10,11 @@ permissions:
   contents: read
 
 concurrency:
-  # A PR reuses refs/pull/N/merge, so a new push cancels its older run.
-  # A main push uses its unique commit SHA, so it never cancels another main run.
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: true
+  # A PR supersedes only its own earlier run. Ordinary main pushes keep one
+  # running and one waiting run. A release commit keeps its unique SHA group,
+  # so a later push cannot displace the proof for that exact release.
+  group: "ci-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'chore(release): v') && 'main' || github.sha }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   static:
@@ -43,23 +44,6 @@ jobs:
           key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
           restore-keys: |
             amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
-      - name: Mount tmpfs for test HOME and temporary files
-        shell: bash
-        run: |
-          scratch="/mnt/amq-ci-${GITHUB_JOB}"
-          echo "GOPATH=$(go env GOPATH)" >> "$GITHUB_ENV"
-          echo "GOENV=$(go env GOENV)" >> "$GITHUB_ENV"
-          echo "AMQ_OLD_HOME=$HOME" >> "$GITHUB_ENV"
-          sudo mkdir -p "$scratch"
-          sudo mount -t tmpfs -o "size=2g,mode=0755,uid=$(id -u),gid=$(id -g)" tmpfs "$scratch"
-          mkdir -m 700 "$scratch/home" "$scratch/tmp"
-          echo "AMQ_TEST_SCRATCH=$scratch" >> "$GITHUB_ENV"
-          echo "HOME=$scratch/home" >> "$GITHUB_ENV"
-          echo "USERPROFILE=$scratch/home" >> "$GITHUB_ENV"
-          echo "TMPDIR=$scratch/tmp" >> "$GITHUB_ENV"
-          echo "TMP=$scratch/tmp" >> "$GITHUB_ENV"
-          echo "TEMP=$scratch/tmp" >> "$GITHUB_ENV"
-          echo "GOTMPDIR=$scratch/tmp" >> "$GITHUB_ENV"
       - name: Check skills sync
         run: make check-skills
       - name: Check CLI docs freshness
@@ -93,24 +77,6 @@ jobs:
             ${{ runner.temp }}/amq-go-build-cache
             ${{ runner.temp }}/amq-go-mod-cache
           key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-      - name: Report test scratch usage and misplaced homes
-        if: always()
-        shell: bash
-        run: |
-          if [ -z "${AMQ_TEST_SCRATCH:-}" ]; then exit 0; fi
-          df -h "$AMQ_TEST_SCRATCH"
-          stray="$(find "$GITHUB_WORKSPACE" "$AMQ_OLD_HOME" -maxdepth 1 \( -name '.amq-cli-test-home-*' -o -name '.amq-launch-test-home-*' \) -print)"
-          if [ -n "$stray" ]; then
-            printf 'test homes escaped the RAM volume:\n%s\n' "$stray"
-            exit 1
-          fi
-      - name: Unmount test tmpfs
-        if: always()
-        shell: bash
-        run: |
-          if [ -n "${AMQ_TEST_SCRATCH:-}" ] && mountpoint -q "$AMQ_TEST_SCRATCH"; then
-            sudo umount "$AMQ_TEST_SCRATCH"
-          fi
 
   unit:
     runs-on: ubuntu-latest
@@ -139,31 +105,14 @@ jobs:
           key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
           restore-keys: |
             amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
-      - name: Mount tmpfs for test HOME and temporary files
-        shell: bash
-        run: |
-          scratch="/mnt/amq-ci-${GITHUB_JOB}"
-          echo "GOPATH=$(go env GOPATH)" >> "$GITHUB_ENV"
-          echo "GOENV=$(go env GOENV)" >> "$GITHUB_ENV"
-          echo "AMQ_OLD_HOME=$HOME" >> "$GITHUB_ENV"
-          sudo mkdir -p "$scratch"
-          sudo mount -t tmpfs -o "size=2g,mode=0755,uid=$(id -u),gid=$(id -g)" tmpfs "$scratch"
-          mkdir -m 700 "$scratch/home" "$scratch/tmp"
-          echo "AMQ_TEST_SCRATCH=$scratch" >> "$GITHUB_ENV"
-          echo "HOME=$scratch/home" >> "$GITHUB_ENV"
-          echo "USERPROFILE=$scratch/home" >> "$GITHUB_ENV"
-          echo "TMPDIR=$scratch/tmp" >> "$GITHUB_ENV"
-          echo "TMP=$scratch/tmp" >> "$GITHUB_ENV"
-          echo "TEMP=$scratch/tmp" >> "$GITHUB_ENV"
-          echo "GOTMPDIR=$scratch/tmp" >> "$GITHUB_ENV"
       - name: Test
         env:
           RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
           REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
-          packages="$(go list ./... | sort)"
+          packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/internal/cli$' | sort)"
           uncached_dirs="$(grep -rl '\"go\", *\"build\"' --include='*_test.go' . | xargs -n1 dirname | sort -u)"
-          uncached="$(go list $uncached_dirs | sort)"
+          uncached="$(go list $uncached_dirs | grep -v -E '^github.com/avivsinai/agent-message-queue/internal/cli$' | sort)"
           cached="$(comm -23 <(printf '%s\n' "$packages") <(printf '%s\n' "$uncached"))"
           if [ "$RUN_ALL_TESTS" = true ]; then
             go test -v -count=1 ./... | tee test.log
@@ -191,24 +140,44 @@ jobs:
             ${{ runner.temp }}/amq-go-build-cache
             ${{ runner.temp }}/amq-go-mod-cache
           key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-      - name: Report test scratch usage and misplaced homes
-        if: always()
+
+  unit_cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Configure Go cache paths
         shell: bash
         run: |
-          if [ -z "${AMQ_TEST_SCRATCH:-}" ]; then exit 0; fi
-          df -h "$AMQ_TEST_SCRATCH"
-          stray="$(find "$GITHUB_WORKSPACE" "$AMQ_OLD_HOME" -maxdepth 1 \( -name '.amq-cli-test-home-*' -o -name '.amq-launch-test-home-*' \) -print)"
-          if [ -n "$stray" ]; then
-            printf 'test homes escaped the RAM volume:\n%s\n' "$stray"
-            exit 1
-          fi
-      - name: Unmount test tmpfs
-        if: always()
-        shell: bash
-        run: |
-          if [ -n "${AMQ_TEST_SCRATCH:-}" ] && mountpoint -q "$AMQ_TEST_SCRATCH"; then
-            sudo umount "$AMQ_TEST_SCRATCH"
-          fi
+          echo "GOCACHE=${RUNNER_TEMP}/amq-go-build-cache" >> "$GITHUB_ENV"
+          echo "GOMODCACHE=${RUNNER_TEMP}/amq-go-mod-cache" >> "$GITHUB_ENV"
+      - name: Restore Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/amq-go-build-cache
+            ${{ runner.temp }}/amq-go-mod-cache
+          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: |
+            amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - name: Test internal/cli
+        run: go test -count=1 ./internal/cli
+      - name: Save Go caches from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/amq-go-build-cache
+            ${{ runner.temp }}/amq-go-mod-cache
+          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   runtime:
     runs-on: ubuntu-latest
@@ -237,23 +206,6 @@ jobs:
           key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
           restore-keys: |
             amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
-      - name: Mount tmpfs for test HOME and temporary files
-        shell: bash
-        run: |
-          scratch="/mnt/amq-ci-${GITHUB_JOB}"
-          echo "GOPATH=$(go env GOPATH)" >> "$GITHUB_ENV"
-          echo "GOENV=$(go env GOENV)" >> "$GITHUB_ENV"
-          echo "AMQ_OLD_HOME=$HOME" >> "$GITHUB_ENV"
-          sudo mkdir -p "$scratch"
-          sudo mount -t tmpfs -o "size=2g,mode=0755,uid=$(id -u),gid=$(id -g)" tmpfs "$scratch"
-          mkdir -m 700 "$scratch/home" "$scratch/tmp"
-          echo "AMQ_TEST_SCRATCH=$scratch" >> "$GITHUB_ENV"
-          echo "HOME=$scratch/home" >> "$GITHUB_ENV"
-          echo "USERPROFILE=$scratch/home" >> "$GITHUB_ENV"
-          echo "TMPDIR=$scratch/tmp" >> "$GITHUB_ENV"
-          echo "TMP=$scratch/tmp" >> "$GITHUB_ENV"
-          echo "TEMP=$scratch/tmp" >> "$GITHUB_ENV"
-          echo "GOTMPDIR=$scratch/tmp" >> "$GITHUB_ENV"
       - name: Race tests
         # TestNativeEnqueueAndConsumerRunConcurrently is a data-race regression: it can
         # only fail under -race.
@@ -286,24 +238,6 @@ jobs:
             ${{ runner.temp }}/amq-go-build-cache
             ${{ runner.temp }}/amq-go-mod-cache
           key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-      - name: Report test scratch usage and misplaced homes
-        if: always()
-        shell: bash
-        run: |
-          if [ -z "${AMQ_TEST_SCRATCH:-}" ]; then exit 0; fi
-          df -h "$AMQ_TEST_SCRATCH"
-          stray="$(find "$GITHUB_WORKSPACE" "$AMQ_OLD_HOME" -maxdepth 1 \( -name '.amq-cli-test-home-*' -o -name '.amq-launch-test-home-*' \) -print)"
-          if [ -n "$stray" ]; then
-            printf 'test homes escaped the RAM volume:\n%s\n' "$stray"
-            exit 1
-          fi
-      - name: Unmount test tmpfs
-        if: always()
-        shell: bash
-        run: |
-          if [ -n "${AMQ_TEST_SCRATCH:-}" ] && mountpoint -q "$AMQ_TEST_SCRATCH"; then
-            sudo umount "$AMQ_TEST_SCRATCH"
-          fi
 
   cross:
     runs-on: ubuntu-latest
@@ -332,23 +266,6 @@ jobs:
           key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
           restore-keys: |
             amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
-      - name: Mount tmpfs for test HOME and temporary files
-        shell: bash
-        run: |
-          scratch="/mnt/amq-ci-${GITHUB_JOB}"
-          echo "GOPATH=$(go env GOPATH)" >> "$GITHUB_ENV"
-          echo "GOENV=$(go env GOENV)" >> "$GITHUB_ENV"
-          echo "AMQ_OLD_HOME=$HOME" >> "$GITHUB_ENV"
-          sudo mkdir -p "$scratch"
-          sudo mount -t tmpfs -o "size=2g,mode=0755,uid=$(id -u),gid=$(id -g)" tmpfs "$scratch"
-          mkdir -m 700 "$scratch/home" "$scratch/tmp"
-          echo "AMQ_TEST_SCRATCH=$scratch" >> "$GITHUB_ENV"
-          echo "HOME=$scratch/home" >> "$GITHUB_ENV"
-          echo "USERPROFILE=$scratch/home" >> "$GITHUB_ENV"
-          echo "TMPDIR=$scratch/tmp" >> "$GITHUB_ENV"
-          echo "TMP=$scratch/tmp" >> "$GITHUB_ENV"
-          echo "TEMP=$scratch/tmp" >> "$GITHUB_ENV"
-          echo "GOTMPDIR=$scratch/tmp" >> "$GITHUB_ENV"
       - name: Cross-platform build
         run: |
           GOOS=windows GOARCH=amd64 go vet ./...
@@ -377,43 +294,26 @@ jobs:
             ${{ runner.temp }}/amq-go-build-cache
             ${{ runner.temp }}/amq-go-mod-cache
           key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-      - name: Report test scratch usage and misplaced homes
-        if: always()
-        shell: bash
-        run: |
-          if [ -z "${AMQ_TEST_SCRATCH:-}" ]; then exit 0; fi
-          df -h "$AMQ_TEST_SCRATCH"
-          stray="$(find "$GITHUB_WORKSPACE" "$AMQ_OLD_HOME" -maxdepth 1 \( -name '.amq-cli-test-home-*' -o -name '.amq-launch-test-home-*' \) -print)"
-          if [ -n "$stray" ]; then
-            printf 'test homes escaped the RAM volume:\n%s\n' "$stray"
-            exit 1
-          fi
-      - name: Unmount test tmpfs
-        if: always()
-        shell: bash
-        run: |
-          if [ -n "${AMQ_TEST_SCRATCH:-}" ] && mountpoint -q "$AMQ_TEST_SCRATCH"; then
-            sudo umount "$AMQ_TEST_SCRATCH"
-          fi
 
   # Keep the required check name while its independent parts run in parallel.
-  # always() makes cancellation or a skipped dependency visible here; only four
+  # always() makes cancellation or a skipped dependency visible here; only five
   # exact success results allow this job to pass.
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    needs: [static, unit, runtime, cross]
+    needs: [static, unit, unit_cli, runtime, cross]
     if: always()
     steps:
       - name: Verify parallel jobs
         env:
           STATIC: ${{ needs.static.result }}
           UNIT: ${{ needs.unit.result }}
+          UNIT_CLI: ${{ needs.unit_cli.result }}
           RUNTIME: ${{ needs.runtime.result }}
           CROSS: ${{ needs.cross.result }}
         run: |
-          printf 'static=%s unit=%s runtime=%s cross=%s\n' "$STATIC" "$UNIT" "$RUNTIME" "$CROSS"
-          [ "$STATIC" = success ] && [ "$UNIT" = success ] && [ "$RUNTIME" = success ] && [ "$CROSS" = success ]
+          printf 'static=%s unit=%s unit_cli=%s runtime=%s cross=%s\n' "$STATIC" "$UNIT" "$UNIT_CLI" "$RUNTIME" "$CROSS"
+          [ "$STATIC" = success ] && [ "$UNIT" = success ] && [ "$UNIT_CLI" = success ] && [ "$RUNTIME" = success ] && [ "$CROSS" = success ]
 
   # Native Windows leg for the exclusive drain-claim contract (issue #485).
   # Cross-compilation cannot exercise the bug: os.Root.Rename on Windows is
@@ -523,25 +423,6 @@ jobs:
             amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
       - name: Install tmux for the isolated launch end-to-end test
         run: command -v tmux >/dev/null || brew install tmux
-      - name: Mount a RAM disk for test HOME and temporary files
-        shell: bash
-        run: |
-          device="$(hdiutil attach -nomount ram://4194304 | tr -d '[:space:]')"
-          volume="/Volumes/amq-ci-${GITHUB_JOB}"
-          echo "GOPATH=$(go env GOPATH)" >> "$GITHUB_ENV"
-          echo "GOENV=$(go env GOENV)" >> "$GITHUB_ENV"
-          echo "AMQ_OLD_HOME=$HOME" >> "$GITHUB_ENV"
-          diskutil eraseVolume APFS "amq-ci-${GITHUB_JOB}" "$device"
-          chmod 755 "$volume"
-          mkdir -m 700 "$volume/home" "$volume/tmp"
-          echo "AMQ_RAMDISK_DEVICE=$device" >> "$GITHUB_ENV"
-          echo "AMQ_TEST_SCRATCH=$volume" >> "$GITHUB_ENV"
-          echo "HOME=$volume/home" >> "$GITHUB_ENV"
-          echo "USERPROFILE=$volume/home" >> "$GITHUB_ENV"
-          echo "TMPDIR=$volume/tmp" >> "$GITHUB_ENV"
-          echo "TMP=$volume/tmp" >> "$GITHUB_ENV"
-          echo "TEMP=$volume/tmp" >> "$GITHUB_ENV"
-          echo "GOTMPDIR=$volume/tmp" >> "$GITHUB_ENV"
       - name: Test internal/cli
         run: go test -count=1 ./internal/cli
       - name: Save Go caches from main
@@ -552,26 +433,8 @@ jobs:
             ${{ runner.temp }}/amq-go-build-cache
             ${{ runner.temp }}/amq-go-mod-cache
           key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-      - name: Report test scratch usage and misplaced homes
-        if: always()
-        shell: bash
-        run: |
-          if [ -z "${AMQ_TEST_SCRATCH:-}" ]; then exit 0; fi
-          df -h "$AMQ_TEST_SCRATCH"
-          stray="$(find "$GITHUB_WORKSPACE" "$AMQ_OLD_HOME" -maxdepth 1 \( -name '.amq-cli-test-home-*' -o -name '.amq-launch-test-home-*' \) -print)"
-          if [ -n "$stray" ]; then
-            printf 'test homes escaped the RAM volume:\n%s\n' "$stray"
-            exit 1
-          fi
-      - name: Detach test RAM disk
-        if: always()
-        shell: bash
-        run: |
-          if [ -n "${AMQ_RAMDISK_DEVICE:-}" ]; then
-            hdiutil detach "$AMQ_RAMDISK_DEVICE" -force
-          fi
 
-  macos_launch:
+  macos_board_launch:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -600,27 +463,10 @@ jobs:
             amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
       - name: Install tmux for the isolated launch end-to-end test
         run: command -v tmux >/dev/null || brew install tmux
-      - name: Mount a RAM disk for test HOME and temporary files
-        shell: bash
+      - name: Test cmd/amq-board and internal/launch
         run: |
-          device="$(hdiutil attach -nomount ram://4194304 | tr -d '[:space:]')"
-          volume="/Volumes/amq-ci-${GITHUB_JOB}"
-          echo "GOPATH=$(go env GOPATH)" >> "$GITHUB_ENV"
-          echo "GOENV=$(go env GOENV)" >> "$GITHUB_ENV"
-          echo "AMQ_OLD_HOME=$HOME" >> "$GITHUB_ENV"
-          diskutil eraseVolume APFS "amq-ci-${GITHUB_JOB}" "$device"
-          chmod 755 "$volume"
-          mkdir -m 700 "$volume/home" "$volume/tmp"
-          echo "AMQ_RAMDISK_DEVICE=$device" >> "$GITHUB_ENV"
-          echo "AMQ_TEST_SCRATCH=$volume" >> "$GITHUB_ENV"
-          echo "HOME=$volume/home" >> "$GITHUB_ENV"
-          echo "USERPROFILE=$volume/home" >> "$GITHUB_ENV"
-          echo "TMPDIR=$volume/tmp" >> "$GITHUB_ENV"
-          echo "TMP=$volume/tmp" >> "$GITHUB_ENV"
-          echo "TEMP=$volume/tmp" >> "$GITHUB_ENV"
-          echo "GOTMPDIR=$volume/tmp" >> "$GITHUB_ENV"
-      - name: Test internal/launch
-        run: go test -count=1 ./internal/launch
+          go test -v -count=1 ./cmd/amq-board ./internal/launch | tee test.log
+          grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
       - name: Save Go caches from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -629,24 +475,6 @@ jobs:
             ${{ runner.temp }}/amq-go-build-cache
             ${{ runner.temp }}/amq-go-mod-cache
           key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-      - name: Report test scratch usage and misplaced homes
-        if: always()
-        shell: bash
-        run: |
-          if [ -z "${AMQ_TEST_SCRATCH:-}" ]; then exit 0; fi
-          df -h "$AMQ_TEST_SCRATCH"
-          stray="$(find "$GITHUB_WORKSPACE" "$AMQ_OLD_HOME" -maxdepth 1 \( -name '.amq-cli-test-home-*' -o -name '.amq-launch-test-home-*' \) -print)"
-          if [ -n "$stray" ]; then
-            printf 'test homes escaped the RAM volume:\n%s\n' "$stray"
-            exit 1
-          fi
-      - name: Detach test RAM disk
-        if: always()
-        shell: bash
-        run: |
-          if [ -n "${AMQ_RAMDISK_DEVICE:-}" ]; then
-            hdiutil detach "$AMQ_RAMDISK_DEVICE" -force
-          fi
 
   macos_rest:
     runs-on: macos-latest
@@ -684,33 +512,14 @@ jobs:
         run: uptime && sysctl -n hw.ncpu vm.loadavg
       - name: Install tmux for the isolated launch end-to-end test
         run: command -v tmux >/dev/null || brew install tmux
-      - name: Mount a RAM disk for test HOME and temporary files
-        shell: bash
-        run: |
-          device="$(hdiutil attach -nomount ram://4194304 | tr -d '[:space:]')"
-          volume="/Volumes/amq-ci-${GITHUB_JOB}"
-          echo "GOPATH=$(go env GOPATH)" >> "$GITHUB_ENV"
-          echo "GOENV=$(go env GOENV)" >> "$GITHUB_ENV"
-          echo "AMQ_OLD_HOME=$HOME" >> "$GITHUB_ENV"
-          diskutil eraseVolume APFS "amq-ci-${GITHUB_JOB}" "$device"
-          chmod 755 "$volume"
-          mkdir -m 700 "$volume/home" "$volume/tmp"
-          echo "AMQ_RAMDISK_DEVICE=$device" >> "$GITHUB_ENV"
-          echo "AMQ_TEST_SCRATCH=$volume" >> "$GITHUB_ENV"
-          echo "HOME=$volume/home" >> "$GITHUB_ENV"
-          echo "USERPROFILE=$volume/home" >> "$GITHUB_ENV"
-          echo "TMPDIR=$volume/tmp" >> "$GITHUB_ENV"
-          echo "TMP=$volume/tmp" >> "$GITHUB_ENV"
-          echo "TEMP=$volume/tmp" >> "$GITHUB_ENV"
-          echo "GOTMPDIR=$volume/tmp" >> "$GITHUB_ENV"
       - name: Test remaining packages
         env:
           RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
           REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
-          packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/(internal/cli|internal/launch)$' | sort)"
+          packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/(cmd/amq-board|internal/cli|internal/launch)$' | sort)"
           uncached_dirs="$(grep -rl '\"go\", *\"build\"' --include='*_test.go' . | xargs -n1 dirname | sort -u)"
-          uncached="$(go list $uncached_dirs | grep -v -E '^github.com/avivsinai/agent-message-queue/(internal/cli|internal/launch)$' | sort)"
+          uncached="$(go list $uncached_dirs | grep -v -E '^github.com/avivsinai/agent-message-queue/(cmd/amq-board|internal/cli|internal/launch)$' | sort)"
           cached="$(comm -23 <(printf '%s\n' "$packages") <(printf '%s\n' "$uncached"))"
           if [ "$RUN_ALL_TESTS" = true ]; then
             go test -v -count=1 $packages | tee test.log
@@ -723,7 +532,6 @@ jobs:
           else
             go -C cmd/amq-link test ./...
           fi
-          grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
           if [ "$REFRESH_PR_CACHE" = true ]; then
             go test -v $cached | tee cache-test.log
             go -C cmd/amq-link test ./...
@@ -752,38 +560,20 @@ jobs:
             ${{ runner.temp }}/amq-go-build-cache
             ${{ runner.temp }}/amq-go-mod-cache
           key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-      - name: Report test scratch usage and misplaced homes
-        if: always()
-        shell: bash
-        run: |
-          if [ -z "${AMQ_TEST_SCRATCH:-}" ]; then exit 0; fi
-          df -h "$AMQ_TEST_SCRATCH"
-          stray="$(find "$GITHUB_WORKSPACE" "$AMQ_OLD_HOME" -maxdepth 1 \( -name '.amq-cli-test-home-*' -o -name '.amq-launch-test-home-*' \) -print)"
-          if [ -n "$stray" ]; then
-            printf 'test homes escaped the RAM volume:\n%s\n' "$stray"
-            exit 1
-          fi
-      - name: Detach test RAM disk
-        if: always()
-        shell: bash
-        run: |
-          if [ -n "${AMQ_RAMDISK_DEVICE:-}" ]; then
-            hdiutil detach "$AMQ_RAMDISK_DEVICE" -force
-          fi
 
   # Preserve the second required check name with the same exact-success rule
   # as build. A failed, cancelled, or skipped macOS worker cannot pass it.
   macos-test:
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    needs: [macos_cli, macos_launch, macos_rest]
+    needs: [macos_cli, macos_board_launch, macos_rest]
     if: always()
     steps:
       - name: Verify parallel jobs
         env:
           CLI: ${{ needs.macos_cli.result }}
-          LAUNCH: ${{ needs.macos_launch.result }}
+          BOARD_LAUNCH: ${{ needs.macos_board_launch.result }}
           REST: ${{ needs.macos_rest.result }}
         run: |
-          printf 'cli=%s launch=%s rest=%s\n' "$CLI" "$LAUNCH" "$REST"
-          [ "$CLI" = success ] && [ "$LAUNCH" = success ] && [ "$REST" = success ]
+          printf 'cli=%s board_launch=%s rest=%s\n' "$CLI" "$BOARD_LAUNCH" "$REST"
+          [ "$CLI" = success ] && [ "$BOARD_LAUNCH" = success ] && [ "$REST" = success ]
