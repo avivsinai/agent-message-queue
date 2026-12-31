@@ -879,6 +879,8 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		common.expected = "Native goal"
 	case "query":
 		common.exit, common.expected, common.allowEmpty = []int{exitUsage}, "Usage: amq-board query", false
+	case "usage-snapshot":
+		common.exit, common.expected, common.json, common.jsonOutput, common.allowEmpty = []int{3}, "no local usage history view found", true, "no local usage history view found", false
 	default:
 		return privacyCommandSpec{}, false
 	}
