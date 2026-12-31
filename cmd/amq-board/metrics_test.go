@@ -382,4 +382,26 @@ func TestMetricsSyncAndRead(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), age) {
 		t.Fatalf("paired metrics missing %q: %s %v", age, data, err)
 	}
+
+	// The collector in #3223 could read just before a quiet board's next
+	// pass. Only an opted-in export past its age limit should request one.
+	request := filepath.Join(f.store.Dir, refreshRequestDir, "refresh.json")
+	if _, err := os.Stat(request); !os.IsNotExist(err) {
+		t.Fatalf("unexpected request after default export: %v", err)
+	}
+	fresh := f.store.Freshness()
+	for _, tc := range []struct {
+		age  string
+		want bool
+	}{{"10m", false}, {"1ns", true}} {
+		if code := runTasks([]string{"--json", "--out", taskFile, "--metrics-out", out, "--request-refresh-after", tc.age}); code != 0 {
+			t.Fatalf("tasks with refresh after %s exited %d", tc.age, code)
+		}
+		if _, err := os.Stat(request); (tc.want && err != nil) || (!tc.want && !os.IsNotExist(err)) {
+			t.Fatalf("request after %s, want present=%t: %v", tc.age, tc.want, err)
+		}
+	}
+	if got := f.store.Freshness(); got.Generation != fresh.Generation || !got.At.Equal(fresh.At) {
+		t.Fatal("request changed the last confirmed pass")
+	}
 }

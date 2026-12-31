@@ -8,6 +8,18 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.330.0](https://github.com/avivsinai/agent-message-queue/compare/v0.329.0...v0.330.0) (2026-12-31)
+
+
+### Features
+
+* **board:** let task exports request a refresh after a chosen age ([#3224](https://github.com/avivsinai/agent-message-queue/issues/3224)) ([e2ce918](https://github.com/avivsinai/agent-message-queue/commit/e2ce9185816b0515fd0270958785c1c19df6905f)), closes [#3223](https://github.com/avivsinai/agent-message-queue/issues/3223)
+
+
+### Performance Improvements
+
+* **board:** skip unrelated views when exporting task activity ([#3226](https://github.com/avivsinai/agent-message-queue/issues/3226)) ([58f6edc](https://github.com/avivsinai/agent-message-queue/commit/58f6edc495cd8a8ca6635cb1063e8d7c1edcda74)), closes [#3225](https://github.com/avivsinai/agent-message-queue/issues/3225)
+
 ## [0.329.0](https://github.com/avivsinai/agent-message-queue/compare/v0.328.0...v0.329.0) (2026-12-31)
 
 
