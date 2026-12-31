@@ -47,11 +47,12 @@ func remoteUsageOf(t *testing.T, name, window string, rows ...usage.HistoryBucke
 }
 
 type joinedUsage struct {
-	Total    *MachineTokens `json:"token_total"`
-	Cost     *float64       `json:"cost_usd"`
-	CostKind string         `json:"cost_kind"`
-	Unpriced *int64         `json:"unpriced_tokens"`
-	Hosts    []struct {
+	Total        *MachineTokens `json:"token_total"`
+	Cost         *float64       `json:"cost_usd"`
+	CostKind     string         `json:"cost_kind"`
+	Unpriced     *int64         `json:"unpriced_tokens"`
+	HostWarnings []string       `json:"host_warnings"`
+	Hosts        []struct {
 		Host   string             `json:"host"`
 		Status string             `json:"status"`
 		Usage  MachineHistoryPart `json:"usage"`
@@ -105,6 +106,38 @@ func TestCostViewCountsTheUsageOfSeveralComputers(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"All usage on your computers", "By computer", "unreachable (no answer in 15 s)", "worker: no usage is stored yet."} {
+		if !strings.Contains(got.page, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+}
+
+// Review finding: two fresh copies can begin with the same saved session and
+// then add different work. Their unequal cumulative totals do not prove that
+// one copy contains the other.
+func TestFreshSessionOverlapIsALowerBound(t *testing.T) {
+	local := usageHistory(
+		usageRow("copied", "/work/alpha", 1000, 1),
+		usageRow("copied", "/work/alpha", 100, 0.1),
+	)
+	got := readJoinedUsage(t, &local, "30d", remoteUsageOf(t, "laptop", "30d",
+		usageRow("copied", "/home/me/alpha", 1000, 1),
+		usageRow("copied", "/home/me/alpha", 200, 0.2),
+	))
+	if got.Total == nil || got.Total.Total != 1200 {
+		t.Fatalf("total = %+v; want the larger 1,200-token copy as the lower bound", got.Total)
+	}
+	if len(got.HostWarnings) != 2 {
+		t.Fatalf("JSON host warnings = %q; want one for each computer", got.HostWarnings)
+	}
+	for _, want := range []string{
+		"at least 1k tokens",
+		"This computer: a session bucket also has usage on another computer; only the larger copy is counted, which can leave out work done on both.",
+		"laptop: a session bucket also has usage on another computer; only the larger copy is counted, which can leave out work done on both.",
+	} {
+		if !strings.Contains(got.text, want) {
+			t.Errorf("text lacks %q:\n%s", want, got.text)
+		}
 		if !strings.Contains(got.page, want) {
 			t.Errorf("page lacks %q", want)
 		}

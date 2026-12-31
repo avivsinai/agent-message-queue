@@ -249,8 +249,10 @@ func (r RemoteUsage) buckets(localSessions map[string]string) []usage.HistoryBuc
 // mergeUsage joins the rows of several computers. A session that was copied is
 // counted once: for each hour, model and session the computer with the larger
 // count wins and all its rows stay; the first computer wins a tie. The result
-// has the winning rows of each computer.
-func mergeUsage(computers [][]usage.HistoryBucket) [][]usage.HistoryBucket {
+// has the winning rows of each computer. The second result marks computers
+// that share a bucket: unequal cumulative counts cannot prove that one copy
+// contains the other, so the merged total is only a lower bound.
+func mergeUsage(computers [][]usage.HistoryBucket) ([][]usage.HistoryBucket, []bool) {
 	type key struct {
 		hour                    time.Time
 		harness, model, session string
@@ -265,12 +267,20 @@ func mergeUsage(computers [][]usage.HistoryBucket) [][]usage.HistoryBucket {
 		return key{b.Time.UTC().Truncate(time.Hour), b.Harness, lastPart(b.Model), b.Session, b.Subagent}
 	}
 	winners := map[key]best{}
+	seen := map[key]int{}
+	overlap := make([]bool, len(computers))
 	for i, rows := range computers {
 		sums := make(map[key]int64, len(rows))
 		for _, b := range rows {
 			sums[keyOf(b)] += b.Counts.In + b.Counts.Out + b.Counts.CacheRead + b.Counts.CacheWrite
 		}
 		for k, tokens := range sums {
+			if first, ok := seen[k]; ok {
+				overlap[first] = true
+				overlap[i] = true
+			} else {
+				seen[k] = i
+			}
 			if held, ok := winners[k]; !ok || tokens > held.tokens {
 				winners[k] = best{computer: i, tokens: tokens}
 			}
@@ -284,7 +294,7 @@ func mergeUsage(computers [][]usage.HistoryBucket) [][]usage.HistoryBucket {
 			}
 		}
 	}
-	return out
+	return out, overlap
 }
 
 // MachineHistoryHost is one computer of the total. Usage is the part of the
@@ -334,7 +344,7 @@ func joinedMachineHistory(m Model, window string) MachineHistory {
 			now = r.Snapshot.SourceTime
 		}
 	}
-	winners := mergeUsage(computers)
+	winners, overlap := mergeUsage(computers)
 	merge := local.Merge
 	merge.Buckets = slices.Concat(winners...)
 	out := project(merge, now)
@@ -352,6 +362,9 @@ func joinedMachineHistory(m Model, window string) MachineHistory {
 		}
 		row := MachineHistoryHost{Host: r.Name, Status: string(StatusOK), Error: r.Error, Usage: machinePart(sum, r.Snapshot != nil)}
 		warn := func(text string) { out.HostWarnings = append(out.HostWarnings, r.Name+": "+text) }
+		if overlap[i] {
+			warn("a session bucket also has usage on another computer; only the larger copy is counted, which can leave out work done on both.")
+		}
 		if r.Snapshot == nil {
 			row.Status = "unreachable"
 			warn("no usage is stored yet.")

@@ -1632,9 +1632,12 @@ message text and no path. It covers 30 days; `--window` changes that.
 "By computer" shows the part of the total that each computer gives. A session
 that was copied to a second computer counts once, on the computer with the
 larger count for that hour; a session that continues on both computers in the
-same hour counts the larger copy. The total says `at least`, and names the
-computer, when a computer, also this one, gave no reading, its reading is more
-than 30 minutes old or not complete, or the window starts before the time that
+same hour counts the larger copy. The total says `at least`, and names both
+computers, whenever they share a session bucket: unequal cumulative counts do
+not prove that one copy contains the other, and work done on both can be left
+out. It also says `at least`, and names the computer, when this computer or
+another gave no reading, its reading is more than 30 minutes old or not
+complete, or the window starts before the time that
 its snapshot covers. A failed read keeps the last good reading. So does a new
 reading that does not fit: all readings together can have 64 MiB. The page shows
 a fixed reason and the exit code; run the command by hand to see its own error.
