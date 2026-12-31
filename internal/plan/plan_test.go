@@ -80,7 +80,7 @@ func TestWorkedExampleDraft6(t *testing.T) {
 
 func TestTwoReviewsUseTwoNonAuthors(t *testing.T) {
 	items := []Item{
-		{ID: "active", Stage: Building, Holder: "h/a/a", Class: Medium, Since: testNow},
+		{ID: "active", Stage: Building, Holder: "h/a/a", Working: []string{"h/a/a"}, Class: Medium, Since: testNow},
 		{ID: "risk", Stage: Review, Holder: "h/a/a", Authors: []string{"h/a/a"}, Reviews: 2, Class: Medium, Since: testNow.Add(-time.Hour)},
 	}
 	p := Compute(testWorld(items, testSeat("a"), testSeat("b"), testSeat("c")))
@@ -95,7 +95,7 @@ func TestTwoReviewsUseTwoNonAuthors(t *testing.T) {
 
 func TestFreeWeakSeatReviewsWithoutStrictWait(t *testing.T) {
 	items := []Item{
-		{ID: "running", Stage: Building, Holder: "h/strong/strong", Class: Medium, Since: testNow},
+		{ID: "running", Stage: Building, Holder: "h/strong/strong", Working: []string{"h/strong/strong"}, Class: Medium, Since: testNow},
 		{ID: "young-review", Stage: Review, Holder: "h/author/author", Authors: []string{"h/author/author"}, Class: Large, Since: testNow.Add(-time.Minute)},
 	}
 	p := Compute(testWorld(items, testSeat("strong"), testSeat("weak"), testSeat("author")))
@@ -110,7 +110,7 @@ func TestOneSeatAndTieHaveDeterministicOutcome(t *testing.T) {
 	if len(actionMoves(alone, Build)) != 1 {
 		t.Fatalf("one-seat project could not build without an internal reviewer: %#v", alone.Moves)
 	}
-	active := Item{ID: "running", Stage: Building, Holder: "h/reviewer/reviewer", Class: Medium, Since: testNow}
+	active := Item{ID: "running", Stage: Building, Holder: "h/reviewer/reviewer", Working: []string{"h/reviewer/reviewer"}, Class: Medium, Since: testNow}
 	p := Compute(testWorld([]Item{active, ready("a", P2, Small, 0), ready("b", P2, Small, 0)}, testSeat("builder"), testSeat("reviewer")))
 	moves := actionMoves(p, Build)
 	if len(moves) != 1 || moves[0].Item != "a" || moves[0].Seat != "h/builder/builder" {
@@ -120,7 +120,7 @@ func TestOneSeatAndTieHaveDeterministicOutcome(t *testing.T) {
 
 func TestLastReviewerDoesNotBecomeSecondAuthor(t *testing.T) {
 	items := []Item{
-		{ID: "running", Stage: Building, Holder: "h/a/a", Class: Medium, Since: testNow},
+		{ID: "running", Stage: Building, Holder: "h/a/a", Working: []string{"h/a/a"}, Class: Medium, Since: testNow},
 		{ID: "next", Stage: Ready, Authors: []string{"h/a/a"}, Class: Medium, Since: testNow},
 	}
 	p := Compute(testWorld(items, testSeat("a"), testSeat("b")))
@@ -131,7 +131,7 @@ func TestLastReviewerDoesNotBecomeSecondAuthor(t *testing.T) {
 
 func TestParkedBuildingHoldsNoWorker(t *testing.T) {
 	items := []Item{
-		{ID: "parked", Stage: Building, Holder: "h/a/a", Parked: true, Class: Medium, Since: testNow},
+		{ID: "parked", Stage: Building, Holder: "h/a/a", Working: []string{"h/a/a"}, Parked: true, Class: Medium, Since: testNow},
 		ready("next", P2, Small, 0),
 	}
 	p := Compute(testWorld(items, testSeat("a"), testSeat("b")))
@@ -143,7 +143,7 @@ func TestParkedBuildingHoldsNoWorker(t *testing.T) {
 
 func TestStrictReviewerPreferenceDoesNotWait(t *testing.T) {
 	items := []Item{
-		{ID: "running", Stage: Building, Holder: "h/author/author", Class: Medium, Since: testNow},
+		{ID: "running", Stage: Building, Holder: "h/author/author", Working: []string{"h/author/author"}, Class: Medium, Since: testNow},
 		{ID: "review", Stage: Review, Holder: "h/author/author", Authors: []string{"h/author/author"}, Class: Medium, Since: testNow.Add(-time.Minute)},
 	}
 	w := testWorld(items, testSeat("author"), testSeat("strict"), testSeat("other"))
@@ -158,7 +158,7 @@ func TestStrictReviewerPreferenceDoesNotWait(t *testing.T) {
 	if len(moves) != 1 || moves[0].Seat != "h/strict/strict" || moves[0].Because.Numbers["reviewer_rejection_rate"] != .8 {
 		t.Fatalf("stricter free reviewer did not go first: %#v", moves)
 	}
-	w.Items = append(w.Items, Item{ID: "strict-busy", Stage: Building, Holder: "h/strict/strict", Class: Medium, Since: testNow})
+	w.Items = append(w.Items, Item{ID: "strict-busy", Stage: Building, Holder: "h/strict/strict", Working: []string{"h/strict/strict"}, Class: Medium, Since: testNow})
 	p = Compute(w)
 	moves = actionMoves(p, Inspect)
 	if len(moves) != 1 || moves[0].Seat != "h/other/other" {
@@ -168,7 +168,7 @@ func TestStrictReviewerPreferenceDoesNotWait(t *testing.T) {
 
 func TestPriorityOutranksRepairAdmission(t *testing.T) {
 	items := []Item{
-		{ID: "running", Stage: Building, Holder: "h/b/b", Class: Medium, Since: testNow},
+		{ID: "running", Stage: Building, Holder: "h/b/b", Working: []string{"h/b/b"}, Class: Medium, Since: testNow},
 		{ID: "repair", Stage: Rework, Holder: "h/a/a", Authors: []string{"h/a/a"}, Priority: P4, Class: Small, Since: testNow.Add(-time.Hour)},
 		ready("urgent", P0, Small, 0),
 	}
@@ -176,6 +176,45 @@ func TestPriorityOutranksRepairAdmission(t *testing.T) {
 	moves := actionMoves(p, "")
 	if len(moves) != 1 || moves[0].Item != "urgent" || moves[0].Verb != Build {
 		t.Fatalf("P0 did not precede repair: %#v", moves)
+	}
+}
+
+// Both defects were found in the review of this package: a seat that read or
+// repaired counted as free, and two seats never built a two-review item.
+func TestWorkingSeatsAndLastReviewer(t *testing.T) {
+	a, b, c, d := "h/a/a", "h/b/b", "h/c/c", "h/d/d"
+	busy := func(seat string) Item {
+		return Item{ID: "busy-" + seat, Stage: Building, Holder: seat, Authors: []string{seat}, Working: []string{seat}}
+	}
+	for _, tc := range []struct {
+		name  string
+		seats []Seat
+		items []Item
+		want  []string
+	}{
+		{"a repairer and a reader keep their work, and nobody reads twice",
+			[]Seat{testSeat("a"), testSeat("b"), testSeat("c"), testSeat("d")}, []Item{
+				{ID: "repair", Stage: Rework, Holder: a, Authors: []string{a}, Working: []string{a}},
+				{ID: "read", Stage: Review, Holder: a, Authors: []string{a}, Reviews: 3, Read: []string{b}, Working: []string{c}},
+				{ID: "next", Stage: Ready}, {ID: "too-many", Stage: Ready},
+			}, []string{"review read " + d, "build next " + b}},
+		{"one seat builds", []Seat{testSeat("a")}, []Item{{ID: "next", Stage: Ready}}, []string{"build next " + a}},
+		{"two seats build an item that needs two reviews", []Seat{testSeat("a"), testSeat("b")},
+			[]Item{{ID: "next", Stage: Ready, Reviews: 2}}, []string{"build next " + a}},
+		{"the only reviewer does not repair", []Seat{testSeat("a"), testSeat("b")},
+			[]Item{busy(a), {ID: "repair", Stage: Rework, Holder: a, Authors: []string{a}}}, nil},
+		{"no third author while the builder lives", []Seat{testSeat("a"), testSeat("b"), testSeat("c")},
+			[]Item{busy(a), busy(b), {ID: "repair", Stage: Rework, Holder: b, Authors: []string{a, b}}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, move := range actionMoves(Compute(testWorld(tc.items, tc.seats...)), "") {
+				got = append(got, string(move.Verb)+" "+move.Item+" "+move.Seat)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("moves = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -277,7 +316,7 @@ func TestGeneratedPlannerLaws(t *testing.T) {
 		for i := 0; i < 1+rng.Intn(6); i++ {
 			seats = append(seats, testSeat(string(rune('a'+i))))
 		}
-		items := []Item{{ID: "running", Stage: Building, Holder: seats[0].id(), Class: Small, Since: testNow}}
+		items := []Item{{ID: "running", Stage: Building, Holder: seats[0].id(), Working: []string{seats[0].id()}, Class: Small, Since: testNow}}
 		for i := 0; i < 1+rng.Intn(12); i++ {
 			holder := seats[rng.Intn(len(seats))]
 			stage := []Stage{Ready, Review, Parked}[rng.Intn(3)]

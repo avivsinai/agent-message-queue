@@ -47,8 +47,10 @@ const (
 	Release Verb = "release" // finished history only; this slice plans no release move
 )
 
-// Item describes one unit of work. Holder is the seat that changed it last;
-// Reviewers are seats already reading the current round.
+// Item describes one unit of work. Holder is the seat that changed it last.
+// Working names the seats that work on it now, in any stage: its builder,
+// repairer, or readers. Each entry takes one worker. Read names the seats that
+// gave a verdict in the current round.
 type Item struct {
 	ID            string    `json:"id"`
 	Stage         Stage     `json:"stage"`
@@ -62,12 +64,16 @@ type Item struct {
 	OwnerApproved bool      `json:"owner_approved,omitempty"`
 	Parked        bool      `json:"parked,omitempty"`
 	Authors       []string  `json:"authors,omitempty"`
-	Reviewers     []string  `json:"reviewers,omitempty"`
+	Working       []string  `json:"working,omitempty"`
+	Read          []string  `json:"read,omitempty"`
 	Reviews       int       `json:"reviews"`
 	Round         int       `json:"round,omitempty"`
 }
 
 func (i Item) reviews() int { return max(1, i.Reviews) }
+
+// readersNeeded is the number of reviews that no seat gave or works on.
+func (i Item) readersNeeded() int { return max(0, i.reviews()-len(i.Read)-len(i.Working)) }
 
 // SeatID is the stable identity used by holders, authors and moves.
 func SeatID(host, session, handle string) string { return host + "/" + session + "/" + handle }
@@ -85,8 +91,8 @@ func (s Seat) id() string   { return SeatID(s.Host, s.Session, s.Handle) }
 func (s Seat) workers() int { return max(0, s.Workers) }
 func (s Seat) live() bool   { return !s.External && s.workers() > 0 }
 
-// TokenWindow keeps the provider's name for compatibility with the fact
-// collector. Used is the fraction of the window used, not a token count.
+// Window is one usage limit of an account, such as its 5 h or 7 d limit. Used
+// is the used fraction, 0 to 1; nil is unknown. The use starts again at Reset.
 type Window struct {
 	Name   string        `json:"name"`
 	Period time.Duration `json:"period"`

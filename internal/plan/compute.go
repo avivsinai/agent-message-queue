@@ -140,16 +140,17 @@ func (c *computer) deriveHolds() {
 		if item.Parked {
 			continue
 		}
+		for _, id := range item.Working {
+			if seat := c.seatIndex(id); seat >= 0 {
+				c.busy[seat]++
+			}
+		}
 		holder := c.seatIndex(item.Holder)
 		if holder < 0 {
 			continue
 		}
 		switch item.Stage {
-		case Building:
-			c.busy[holder]++
-			c.open[holder]++
-			c.spend[holder]++
-		case Rework:
+		case Building, Rework:
 			c.open[holder]++
 			c.spend[holder]++
 		case Review:
@@ -199,9 +200,9 @@ func (c *computer) makeSlots() {
 		}
 		verb := Build
 		switch {
-		case item.Stage == Review && len(item.Reviewers) < item.reviews():
+		case item.Stage == Review && item.readersNeeded() > 0:
 			verb = Inspect
-		case item.Stage == Rework:
+		case item.Stage == Rework && len(item.Working) == 0:
 			verb = Repair
 		case item.Stage != Ready || len(item.Blockers) > 0:
 			continue
@@ -214,7 +215,7 @@ func (c *computer) makeSlots() {
 		weight := [...]float64{8, 4, 2, 1, .5}[priority]
 		count := 1
 		if verb == Inspect {
-			count = item.reviews() - len(item.Reviewers)
+			count = item.readersNeeded()
 		}
 		for range count {
 			c.slots = append(c.slots, slot{item: i, verb: verb, seat: -1, remaining: remaining, index: weight / max(remaining, .000001), priority: priority})
@@ -254,7 +255,8 @@ func (c *computer) refusal(si, seat int) (Reason, bool) {
 		return r, true
 	}
 	if s.verb == Inspect {
-		duplicate := slices.Contains(item.Authors, c.seats[seat].id()) || slices.Contains(item.Reviewers, c.seats[seat].id())
+		id := c.seats[seat].id()
+		duplicate := slices.Contains(item.Authors, id) || slices.Contains(item.Read, id) || slices.Contains(item.Working, id)
 		for _, other := range c.slots {
 			duplicate = duplicate || other.item == s.item && other.verb == Inspect && other.seat == seat
 		}
@@ -286,7 +288,7 @@ func (c *computer) refusal(si, seat int) (Reason, bool) {
 				after++
 			}
 		}
-		if others > 0 && now > 0 && after < min(item.reviews(), now) {
+		if after < min(item.reviews(), others) {
 			return hardRule(map[string]float64{"reviewers_before": float64(now), "reviewers_after": float64(after)})
 		}
 	}
@@ -420,7 +422,9 @@ func (c *computer) moves() []Move {
 		item := c.items[s.item]
 		reason := because(ReasonOrder, map[string]float64{"remaining_hours": s.remaining, "index": s.index, "priority": float64(s.priority)})
 		if s.verb == Inspect {
-			reason.Numbers["reviewer_rejection_rate"] = c.estimates.rejection(c.seats[s.seat].id())
+			if rate := c.estimates.rejection(c.seats[s.seat].id()); rate >= 0 {
+				reason.Numbers["reviewer_rejection_rate"] = rate
+			}
 			reason.Numbers["open_builds"] = float64(c.open[s.seat])
 		}
 		if s.verb == Repair && c.seats[s.seat].id() == item.Holder {
