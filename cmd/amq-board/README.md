@@ -929,26 +929,39 @@ With live answer controls, the focused Inbox card supports these keys:
 
 | Key | Action |
 | --- | --- |
-| `j`, `k`, or arrow keys | Move between cards. |
-| `1`–`9` | Arm an option. A digit never sends by itself. |
-| `Enter` | Send the armed option. On an ordinary question with nothing armed, send the recommendation. A one-way door, a denial, or an option without `effect: allow` requires an explicit digit. |
-| `e` | Open an answer in your own words. |
+| `j`, `k`, or arrow keys | Move between the cards that the Inbox shows. |
+| `1`–`9` | Choose an option. |
+| `e` | Choose "Answer in your own words" and go to its text box. |
+| `Enter` | Go to the send button of the card, when the card has an answer to send. |
 | `z` or `Esc` | Cancel a held answer before it sends. |
-| `?` | Show the key summary. Keys never act inside a text field. |
+| `?` | Show the key summary. |
+
+No card key sends an answer: only the send button sends, by a click or by a
+key press on the button itself. Keys never act inside a text field or
+together with Ctrl, Alt, or Meta.
 
 Ordinary answers wait for `answer_hold` (default 15 s) before the page posts
 them. `z`, `Esc`, or Undo cancels the hold without posting an answer. A signed
 one-way answer has no hold: the board sends it after the passkey prompt.
 The ordinary hold names the answer, including a denial. Until it expires,
 nothing is sent, and Undo needs no retract message. Snapshot replacement waits so the
-hold stays visible; owner-instruction overlays still clear on the next poll. Live updates preserve an unchanged armed option; a changed
-option requires reselection and never falls back to the recommendation.
-Focusing a control clears the armed option. When focus moves because the focused card left, the next card needs a digit before Enter sends.
+hold stays visible; owner-instruction overlays still clear on the next poll. A live update keeps the option that the owner chose and
+each typed text. When that option is gone, the card has no option chosen:
+the page never chooses another one for the owner.
 Hiding the page flushes a hold with a typed `allow` effect once with
 `keepalive`; one-way-door, denial, missing-effect, and unknown-effect holds
 cancel instead. New holds use the latest
 `answer_hold` after a live update.
 Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
+The Undo and Send now buttons ignore a press in the first half second of a
+hold, because the hold takes the place of the button that started it and the
+second press of a double press lands there. `z` and `Esc` cancel at once.
+
+An answer that the board refuses because the question or its options are not
+the ones on the page carries `outcome: changed`. The page then says "The
+question changed. Reload the page." and offers no second send of the same
+answer. An answer to a question that is already closed carries `outcome:
+closed`.
 
 Permission-learning cards keep the generic answer action refused. `Keep
 blocked` takes two clicks on the same live card, records board proof, and
@@ -956,10 +969,17 @@ closes the question. `Remember and write user rule` uses passkey signoff with
 a separate action-specific digest and has no hold. The digest binds the
 question, exact rule, settings path, link route, and file identity. An apply
 failure leaves the question open; fix settings and confirm again to retry.
+The reply for a recorded choice whose rule is not written carries `outcome:
+choice_saved`, and `retry: true` when a new passkey step can finish it; the
+page shows it as "Saved, not finished", not as an answer that was not sent.
 If a settings replacement blocks that retry, `Keep blocked` replaces the
 unapplied write and closes the question. An applied write cannot be replaced.
-If write intent exists or the rule may already be present, Block refuses and
-asks for passkey retry. Board passkey retry completes the same question and
+If write intent exists or the rule may already be present, Block is not
+recorded: its reply carries `outcome: choice_saved` with no `retry`, because
+an answer to allow is recorded and not finished, and it names the answer to
+confirm with the passkey. An answer that meets any other recorded decision
+carries `outcome: closed`. When the board cannot read the recorded decision,
+the reply is `indeterminate`. Board passkey retry completes the same question and
 rule from any device, including a phone-recorded pending write. A mid-apply
 crash followed by an editor-style replace still needs a manual settings fix.
 Retry finishes only apply and close. The terminal keeps Block only.
@@ -2730,7 +2750,7 @@ selectable command field. The live page polls `pane.json` every
 15 seconds and applies a newer publication or confirmed read-clock
 projection in place when the page is idle. It keeps the current view,
 drafts, delivery state, focus and scroll position. Replacement waits for
-armed or held answers, running actions, focused controls, open dialogs,
+held answers, running actions, focused controls, open dialogs,
 dirty inputs, selections and recent pointer, wheel or keyboard activity.
 A deferred publication waits and applies after the interaction ends. A hidden tab keeps only the newest publication and
 applies it when visible. Visible changes use at most one polite

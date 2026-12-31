@@ -245,23 +245,6 @@ func sourceBlock(t *testing.T, source, start, end string) string {
 	return source[from : from+to]
 }
 
-// inboxScriptWith is inbox.js with inner helpers added to window.amqInbox,
-// for a test that drives them directly; the page itself calls only the
-// exported ones.
-func inboxScriptWith(t *testing.T, names ...string) string {
-	t.Helper()
-	const export = "window.amqInbox = {"
-	source := assetText(t, "inbox.js")
-	if strings.Count(source, export) != 1 {
-		t.Fatalf("inbox.js does not export window.amqInbox once")
-	}
-	extra := ""
-	for _, name := range names {
-		extra += name + ": " + name + ", "
-	}
-	return strings.Replace(source, export, export+extra, 1)
-}
-
 // freshScript is the page's own freshness check, for a harness that runs a
 // later part of the page script with its own confirmedAt and window.
 func freshScript(t *testing.T) string {
