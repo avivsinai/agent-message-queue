@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 const (
@@ -251,7 +252,15 @@ func (s Store) ReserveOwnerAction(q AnswerRequest, state string) (OwnerActionRec
 // RequestTeamCreate saves an agent's exact plan without starting creation.
 // The same requester and request fingerprint reuse an unexpired open request.
 // The saved action remains the creation journal used after owner approval.
-func (s Store) RequestTeamCreate(q AnswerRequest, requester TeamRequester, planDigest string, expiresAt time.Time, payload json.RawMessage, now time.Time) (OwnerActionRecord, bool, error) {
+func (s Store) RequestTeamCreate(q AnswerRequest, requester TeamRequester, planDigest string, expiresAt time.Time, payload json.RawMessage, now time.Time) (record OwnerActionRecord, created bool, err error) {
+	err = lock.WithExclusiveFileLock(filepath.Join(s.Dir, "owner-actions.lock"), func() error {
+		record, created, err = s.requestTeamCreate(q, requester, planDigest, expiresAt, payload, now)
+		return err
+	})
+	return record, created, err
+}
+
+func (s Store) requestTeamCreate(q AnswerRequest, requester TeamRequester, planDigest string, expiresAt time.Time, payload json.RawMessage, now time.Time) (OwnerActionRecord, bool, error) {
 	if q.Action != ActionTeamCreate || !validOwnerActionID(q.ActionID) || !validSHA256Digest(planDigest) || !expiresAt.After(now) || !json.Valid(payload) {
 		return OwnerActionRecord{}, false, errors.New("invalid team create request")
 	}

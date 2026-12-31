@@ -1,0 +1,201 @@
+package board
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+)
+
+// teamRequestInbox projects the owner-action journal, not the private launch
+// plan. The public request is the exact plan the owner is asked to approve;
+// Payload (which can contain launch credentials) never enters an OwnerItem.
+func teamRequestInbox(s Snapshot, now time.Time) (items []OwnerItem, answered []AnsweredItem, err error) {
+	records, err := s.readTeamRequestRecords()
+	if err != nil {
+		return []OwnerItem{{
+			ID: "team-requests-unavailable", Kind: "team_request",
+			Title:    "Team requests unavailable",
+			Summary:  "The saved team request journal could not be read.",
+			NoAnswer: "Reload after the board journal is repaired. No team was created.",
+			Since:    now,
+		}}, nil, nil
+	}
+	for i := range records {
+		record := records[i]
+		request := record.TeamRequest
+		if request == nil {
+			continue
+		}
+		if !record.Terminal {
+			item := OwnerItem{
+				ID: record.ActionID, Kind: "team_request", Door: DoorOneWay,
+				Title:   "Create team " + request.Request.Name,
+				Summary: "Approve only this saved request. The server checks the plan again before creating anything.",
+				From:    ownerFromLabel(Participant{Session: request.Requester.Session, Handle: request.Requester.Handle}),
+				Since:   teamRequestCreated(record),
+				Options: []OwnerOption{
+					{Label: TeamRequestApprove, Effect: format.DecisionEffectAllow, Summary: "Create this exact team after a fresh server preview."},
+					{Label: TeamRequestDecline, Effect: format.DecisionEffectDeny, Summary: "Decline the request. No team is created."},
+				},
+				teamSession:     request.Requester.Session,
+				teamRequest:     &record,
+				displayedDigest: request.PlanDigest,
+			}
+			if teamRequestPending(record) {
+				item.ReplyBy = &request.ExpiresAt
+				item.teamRequestPrevious = priorTeamRequestDenial(records, record)
+			} else {
+				item.Title = "Team request " + request.Request.Name + " needs recovery"
+				item.Summary = "The approved request reached " + record.State + ". No additional launch choice is available on this card."
+				item.NoAnswer = "Resume with amq team new --action-id " + record.ActionID + " in the owner terminal. No further board approval is available."
+				item.Options = nil
+			}
+			items = append(items, item)
+			continue
+		}
+		if record.Terminal {
+			answered = append(answered, AnsweredItem{
+				ID:     "team-request/" + record.ActionID,
+				Title:  "Team request: " + request.Request.Name,
+				From:   ownerFromLabel(Participant{Session: request.Requester.Session, Handle: request.Requester.Handle}),
+				Answer: teamRequestOutcomeWords(record), AnsweredAt: teamRequestCreated(record),
+			})
+		}
+	}
+	return items, answered, nil
+}
+
+func teamRequestPending(record OwnerActionRecord) bool {
+	return !record.Terminal && record.State == OwnerActionPending
+}
+
+func teamRequestCreated(record OwnerActionRecord) time.Time {
+	created, _ := ownerActionTime(record.ActionID)
+	return created
+}
+
+func priorTeamRequestDenial(records []OwnerActionRecord, current OwnerActionRecord) string {
+	if current.TeamRequest == nil {
+		return ""
+	}
+	var latest *OwnerActionRecord
+	for i := range records {
+		candidate := &records[i]
+		if candidate.ActionID == current.ActionID || !candidate.Terminal || candidate.Result.Outcome != "declined" ||
+			candidate.Fingerprint != current.Fingerprint || candidate.TeamRequest == nil ||
+			candidate.TeamRequest.Requester != current.TeamRequest.Requester {
+			continue
+		}
+		if latest == nil || teamRequestCreated(*candidate).After(teamRequestCreated(*latest)) {
+			latest = candidate
+		}
+	}
+	if latest == nil {
+		return ""
+	}
+	return fmt.Sprintf("Previous request %s was declined: %s", latest.ActionID, latest.Result.Reason)
+}
+
+func teamRequestOutcomeWords(record OwnerActionRecord) string {
+	if record.TeamRequest == nil {
+		return "Team request completed."
+	}
+	outcome := record.Result.Outcome
+	if (outcome == "" || outcome == "done") && record.State == "complete" {
+		outcome = "created"
+	}
+	switch outcome {
+	case "created":
+		message := "Created team " + record.TeamRequest.Request.Name + "."
+		if record.TeamRequest.NoticeID == "" {
+			return message + " Requester notification is not confirmed."
+		}
+		return message + " The requester was notified."
+	case "declined":
+		return "Declined. No team was created. " + record.Result.Reason
+	case "expired":
+		return "Expired before approval. No team was created."
+	case "changed":
+		return "The plan changed during the fresh server preview. No team was created."
+	case TeamRequestWithdrawn:
+		return "Withdrawn by the requester. No team was created."
+	default:
+		return "Team request completed. No new team action is available."
+	}
+}
+
+// readTeamRequestRecords reads the bounded owner-action journal directly.
+// Published snapshots deliberately do not contain this private journal.
+func (s Snapshot) readTeamRequestRecords() (records []OwnerActionRecord, retErr error) {
+	if s.BaseRoot == "" {
+		return nil, nil
+	}
+	store := Store{BaseRoot: s.BaseRoot, Dir: filepath.Join(s.BaseRoot, "extensions", "board"), labelKey: s.labelKey}
+	dir := filepath.Join(store.Dir, "owner-actions")
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("team request journal is unavailable")
+	}
+	handle, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := handle.Close(); closeErr != nil && retErr == nil {
+			records, retErr = nil, errors.New("close team request journal")
+		}
+	}()
+	for {
+		entries, readErr := handle.ReadDir(128)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return nil, readErr
+		}
+		for _, entry := range entries {
+			id, ok := strings.CutSuffix(entry.Name(), ".json")
+			if !ok || !validOwnerActionID(id) || entry.IsDir() {
+				continue
+			}
+			record, found, err := store.readOwnerAction(id)
+			if err != nil || !found {
+				return nil, errors.New("team request record is unreadable")
+			}
+			if record.TeamRequest == nil {
+				continue
+			}
+			if len(records) >= maxModelChangeRecords {
+				return nil, errors.New("too many team requests to inspect safely")
+			}
+			if record.ActionID != id || teamRequestCreated(record).IsZero() || record.TeamRequest.ExpiresAt.IsZero() {
+				return nil, errors.New("invalid team request record")
+			}
+			records = append(records, record)
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+	}
+	sort.Slice(records, func(i, j int) bool { return records[i].ActionID < records[j].ActionID })
+	return records, nil
+}
+
+// Keep the public request encoding checked at the projection boundary. This
+// also prevents an invalid raw value from becoming a misleading exact-plan
+// details block if the journal was written by an older development build.
+func teamRequestPublicJSON(request TeamCreateRequest) string {
+	raw, err := json.Marshal(request)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}

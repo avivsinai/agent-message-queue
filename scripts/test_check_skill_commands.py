@@ -174,6 +174,17 @@ Options:
     assert check.help_flags(text) == {"--body", "--json"}
 
 
+def test_help_flags_come_from_usage_when_options_are_absent() -> None:
+    text = """\
+Usage:
+  amq team new [--dry-run|--plan|--request]
+  amq team new --withdraw A-...
+
+Do not treat --removed in prose as a flag.
+"""
+    assert check.help_flags(text) == {"--dry-run", "--plan", "--request", "--withdraw"}
+
+
 def test_standard_flag_help_and_usage_only_board_root() -> None:
     assert check.help_flags("Usage of amq-board models:\n  -gate string\n  -json\n") == {
         "--gate",

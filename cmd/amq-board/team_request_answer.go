@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/launchapi"
@@ -98,10 +100,22 @@ func submitTeamRequestAnswer(ctx context.Context, store board.Store, env board.E
 		return prepared, err
 	}
 	operations := teamCreateOperations{prepare: prepareOne, prepareDetailed: prepare, apply: apply,
-		expectedTrust: &fresh.Expected, repository: fresh.repository, afterLaunchCommit: fresh.afterCommit, afterUndo: fresh.afterUndo}
+		expectedTrust: &fresh.Expected, repository: fresh.repository, confirmedTrust: fresh.trustConfirmation,
+		afterLaunchCommit: fresh.afterCommit, afterUndo: fresh.afterUndo}
 	creationAnswer := q
 	creationAnswer.Item, creationAnswer.Option, creationAnswer.Expect = "", "", ""
 	result = submitTeamCreate(ctx, store, env, state, creationAnswer, operations, versionMatches)
+	if len(result.Choices) != 0 {
+		// A request card approves the exact plan and trust only. It cannot
+		// answer stale-conversation, rebind, or capability choices. Keep the
+		// saved launch state recoverable in the owner terminal instead of
+		// leaving an invisible choice on the request card.
+		result.Choices = nil
+		result.OK = false
+		result.Outcome = "indeterminate"
+		result.Indeterminate = true
+		result.Reason = "launch requires an additional non-trust decision; resume with amq team new --action-id " + q.ActionID + " in the owner terminal"
+	}
 	latest, found, readErr := store.ReadOwnerAction(q.ActionID)
 	if readErr == nil && found && latest.Terminal && latest.State == teamComplete {
 		result.Outcome, result.OK = "created", true
@@ -138,6 +152,12 @@ func replayTeamRequestResult(ctx context.Context, store board.Store, env board.E
 			result.Reason = strings.TrimSpace(result.Reason + "; requester notice was not confirmed")
 		}
 	}
+	if result.ID == "" {
+		confirmed, found, readErr := store.ReadOwnerAction(q.ActionID)
+		if readErr == nil && found && confirmed.TeamRequest != nil {
+			result.ID, result.Thread, result.Recipient = confirmed.TeamRequest.NoticeID, confirmed.TeamRequest.NoticeThread, confirmed.TeamRequest.Requester.Handle
+		}
+	}
 	return result
 }
 
@@ -158,14 +178,29 @@ func finishTeamRequest(ctx context.Context, store board.Store, env board.Env, q 
 	if err := deliverTeamRequestResult(ctx, store, env, latest, outcome); err != nil {
 		log.Printf("amq-board: team request %q %s notice unconfirmed: %v", q.ActionID, outcome, err)
 		result.Reason += "; requester notice was not confirmed"
+	} else if result.ID == "" {
+		confirmed, found, readErr := store.ReadOwnerAction(q.ActionID)
+		if readErr == nil && found && confirmed.TeamRequest != nil {
+			result.ID, result.Thread, result.Recipient = confirmed.TeamRequest.NoticeID, confirmed.TeamRequest.NoticeThread, confirmed.TeamRequest.Requester.Handle
+		}
 	}
 	return result
 }
 
 func deliverTeamRequestResult(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, outcome string) error {
-	if record.TeamRequest == nil || record.TeamRequest.NoticeID != "" {
-		return nil
-	}
+	return lock.WithExclusiveFileLock(filepath.Join(store.Dir, "owner-actions.lock"), func() error {
+		current, found, err := store.ReadOwnerAction(record.ActionID)
+		if err != nil || !found || current.TeamRequest == nil || !current.Terminal {
+			return errors.New("team request result is unavailable")
+		}
+		if current.TeamRequest.NoticeID != "" {
+			return nil
+		}
+		return deliverTeamRequestResultLocked(ctx, store, env, current, outcome)
+	})
+}
+
+func deliverTeamRequestResultLocked(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, outcome string) error {
 	requester := record.TeamRequest.Requester
 	_, pinned, err := resolveBoardSelection(ctx, env, boardSelection{root: requester.Root, me: thread.HumanHandle})
 	if err != nil {
