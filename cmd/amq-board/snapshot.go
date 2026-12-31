@@ -251,6 +251,9 @@ func runSyncWithContext(parent context.Context, args []string) int {
 	memos := map[string]*providerMemo{}
 	limits := &serveLimits{}
 	run := &syncRun{metricsOut: *metricsOut, dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial, retroRunner: env.Run}
+	if *watch {
+		run.projection = &serveSnapshot{store: &run.store, now: time.Now, history: readHistoryViewStore, retroDir: dir, retroRunner: env.Run, skipRetro: true, storedCopy: true}
+	}
 	floor := floorStep(run, *as, recipients, log)
 	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
 	if *watch {
@@ -332,6 +335,7 @@ type syncRun struct {
 	unrecordedMemo         unrecordedMemo
 	retro                  *retroScheduler
 	retroRunner            retroScheduleRunner
+	projection             *serveSnapshot
 	retroWarning           string
 	metricsOmission        string // last omission logged; a repeat is not logged
 }
@@ -558,6 +562,14 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	if err != nil {
 		return board.Snapshot{}, fmt.Errorf("amq-board sync: %w", err)
+	}
+	if r.watch && r.projection != nil {
+		model := r.projection.load(ctx, cfg, r.loader.Logf, func() {})
+		if model.Generation == state.Generation {
+			if err := r.store.WriteStoredProjection(ctx, state, model, cfg); err != nil {
+				r.loader.Logf("stored projection not written: %v", err)
+			}
+		}
 	}
 	if r.retro == nil {
 		r.retro = newProductionRetroScheduler(store, r.dir, r.retroRunner)

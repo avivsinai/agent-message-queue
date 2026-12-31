@@ -123,6 +123,9 @@ type Live struct {
 	key          buildKey
 	haveKey      bool
 	onRequest    bool
+	// storedStartup serves only the background-sync copy while the first
+	// fresh projection runs. Owner writes never use this read cache.
+	storedStartup bool
 
 	// Open-link replay checks, key reads and signatures share one lock.
 	openLinkMu          sync.Mutex
@@ -138,6 +141,22 @@ type Live struct {
 	accepted             map[string]bool
 	reported             string
 	deprecationsReported map[string]bool
+}
+
+// SeedStored renders the background-sync copy without rebuilding it. The
+// first background Refresh replaces it and ends the startup-stored period.
+func (l *Live) SeedStored(ctx context.Context, m Model) {
+	if !l.begin() {
+		return
+	}
+	l.gateMu.RLock()
+	cfg := l.ReloadConfig()
+	_ = l.present(ctx, "", m, cfg)
+	l.gateMu.RUnlock()
+	l.finishRefresh()
+	l.mu.Lock()
+	l.storedStartup = l.haveKey
+	l.mu.Unlock()
 }
 
 // Refresh runs one read now and returns true, or returns false at once
@@ -219,13 +238,17 @@ func (l *Live) ReadRequests() {
 	l.mu.Unlock()
 }
 
-// beforeRead rebuilds for a request when ReadRequests is on. It runs before
-// any route's readiness checks, so no byte of a stale page can be served.
+// beforeRead rebuilds for a request when ReadRequests is on. The one
+// exception is the explicitly aged background-sync copy during cold start;
+// the first fresh projection replaces it. Later reads never join that exception.
 func (l *Live) beforeRead(window string) liveView {
 	window = historyWindowInput(window)
 	l.mu.Lock()
-	drive := l.onRequest
+	drive, stored := l.onRequest, l.storedStartup && l.haveKey
 	l.mu.Unlock()
+	if stored {
+		return l.currentView()
+	}
 	if !drive {
 		return l.currentView()
 	}
@@ -331,16 +354,19 @@ func historyWindowInput(window string) string {
 	return defaultHistoryWindow
 }
 
+func (l *Live) finishRefresh() {
+	l.mu.Lock()
+	l.running = false
+	l.storedStartup = false
+	close(l.refreshDone)
+	l.refreshDone = nil
+	l.mu.Unlock()
+}
+
 func (l *Live) runWindow(ctx context.Context, window string) liveView {
 	l.gateMu.RLock()
 	defer l.gateMu.RUnlock()
-	defer func() {
-		l.mu.Lock()
-		l.running = false
-		close(l.refreshDone)
-		l.refreshDone = nil
-		l.mu.Unlock()
-	}()
+	defer l.finishRefresh()
 	window = historyWindowInput(window)
 	cfg := l.ReloadConfig()
 	if l.onRequest && l.ReadyBytes != nil {
@@ -359,6 +385,11 @@ func (l *Live) runWindow(ctx context.Context, window string) liveView {
 		}
 	}
 	m := l.Build(ctx, cfg)
+	return l.present(ctx, window, m, cfg)
+}
+
+func (l *Live) present(ctx context.Context, window string, m Model, cfg FileConfig) liveView {
+	window = historyWindowInput(window)
 	if ctx.Err() != nil {
 		// The view is ending; a model of cancelled reads is not kept.
 		return l.currentView()
