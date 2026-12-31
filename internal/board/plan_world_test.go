@@ -77,6 +77,45 @@ func TestPlanItemsSeparatesWorkingFromRead(t *testing.T) {
 	}
 }
 
+// Regression for amit's PR #3252 review: one GO hid a second required reader.
+func TestPlanItemsSecondReviewSurvivesFirstGO(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		openWork []openWorkAsk
+		activity TaskActivityReport
+	}{
+		{name: "requested", openWork: []openWorkAsk{{
+			Kind: "review_request", BeadID: "review",
+			Owner: Participant{Session: "s1", Handle: "reviewer2"}, Opened: now.Add(-time.Hour),
+		}}},
+		{name: "working", activity: TaskActivityReport{Active: []ActiveTaskActivity{{
+			CardID: "review", Stage: "in_review",
+			Owners: []TaskOwner{{Kind: "agent", Session: "s1", Handle: "reviewer2"}},
+		}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := Model{Columns: []ColumnView{{Cards: []Card{{
+				ID: "review", Stage: StageInReview,
+				Owners:         []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}},
+				ReviewVerdicts: []ReviewVerdict{{Verdict: "go", Seat: Participant{Session: "s1", Handle: "reviewer1"}}},
+			}}}}, openWork: tc.openWork}
+			seats := []plan.Seat{
+				{Host: "host", Session: "s1", Handle: "builder"},
+				{Host: "host", Session: "s1", Handle: "reviewer1"},
+				{Host: "host", Session: "s1", Handle: "reviewer2"},
+			}
+			items, _ := planItems(Snapshot{HostID: "host"}, model, tc.activity, seats, now)
+			if len(items) != 1 {
+				t.Fatalf("items = %+v", items)
+			}
+			if items[0].Stage != plan.Review || items[0].Reviews != 2 {
+				t.Fatalf("one GO with another reader outstanding = stage %q reviews %d, want review/2; item=%+v", items[0].Stage, items[0].Reviews, items[0])
+			}
+		})
+	}
+}
+
 func TestPlanSeatsKeepsUsageOnlySeatExternal(t *testing.T) {
 	s := Snapshot{HostID: "host", Usage: &UsageView{Accounts: []AccountUsage{{
 		Key: "account", Workers: []WorkerUsage{{Session: "s2", Handle: "remote"}},

@@ -107,6 +107,12 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 		if stage == "" {
 			continue
 		}
+		approved := card.Stage == StageInReview && stage == plan.Merge
+		if approved {
+			// Collect every requested and active reader before an approval can
+			// promote the card to merge work.
+			stage = plan.Review
+		}
 		authors := planCardAuthors(card, identity)
 		item := plan.Item{
 			ID: itemIDs[card.ID], Title: card.Title, Stage: stage,
@@ -198,7 +204,20 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 			item.Asked = append(item.Asked, request.reviewer)
 		}
 		if stage == plan.Review {
+			for _, id := range item.Working {
+				required[id] = true
+			}
 			item.Reviews = max(1, len(required))
+			outstanding := false
+			for _, id := range append(slices.Clone(item.Asked), item.Working...) {
+				if !slices.Contains(item.Read, id) {
+					outstanding = true
+					break
+				}
+			}
+			if approved && !outstanding {
+				item.Stage = plan.Merge
+			}
 		}
 		item.Authors = sortedStrings(item.Authors)
 		item.Blockers = sortedStrings(item.Blockers)
