@@ -19,6 +19,7 @@ const (
 	extensionsDir = "extensions"
 	planDir       = "plan"
 	planFile      = "plan.json"
+	planSchema    = 1
 )
 
 // maxFileBytes bounds the file. A World with 100 open items and 10,000
@@ -29,8 +30,9 @@ const maxFileBytes = 16 << 20
 var ErrNoPlan = errors.New("no stored plan")
 
 type record struct {
-	World plan.World `json:"world"`
-	Plan  plan.Plan  `json:"plan"`
+	Schema int        `json:"schema"`
+	World  plan.World `json:"world"`
+	Plan   plan.Plan  `json:"plan"`
 }
 
 // Write replaces the stored value in one rename. World must belong to the
@@ -49,7 +51,7 @@ func Write(baseRoot string, world plan.World, computed plan.Plan) error {
 	if err := checkProject(project, world); err != nil {
 		return err
 	}
-	data, err := json.Marshal(record{World: world, Plan: computed})
+	data, err := json.Marshal(record{Schema: planSchema, World: world, Plan: computed})
 	if err != nil {
 		return err
 	}
@@ -170,6 +172,9 @@ func decode(dir *fsq.DeliveryRoot) (stored record, err error) {
 	}
 	if err := json.Unmarshal(data, &stored); err != nil {
 		return stored, fmt.Errorf("%s: %w", dir.DisplayPath(planFile), err)
+	}
+	if stored.Schema != planSchema {
+		return stored, fmt.Errorf("%s has plan schema %d, want %d", dir.DisplayPath(planFile), stored.Schema, planSchema)
 	}
 	return stored, nil
 }

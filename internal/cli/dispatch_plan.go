@@ -125,10 +125,18 @@ func planText(world plan.World, computed plan.Plan) string {
 			out.WriteString("\nNot known:\n")
 		}
 		subject := strings.ReplaceAll(key.field, "_", " ")
-		if who := touched[key]; len(who) > 3 {
-			subject += fmt.Sprintf(" of %s and %d more", strings.Join(who[:3], ", "), len(who)-3)
-		} else if who[0] != "" {
-			subject += " of " + strings.Join(who, ", ")
+		who := touched[key]
+		switch key.field {
+		case "author":
+			subject = "who built " + strings.Join(who, ", ")
+		case "holder":
+			subject = "who holds " + strings.Join(who, ", ")
+		default:
+			if len(who) > 3 {
+				subject += fmt.Sprintf(" of %s and %d more", strings.Join(who[:3], ", "), len(who)-3)
+			} else if who[0] != "" {
+				subject += " of " + strings.Join(who, ", ")
+			}
 		}
 		fmt.Fprintf(&out, " %s: %s\n", sanitizeForTTY(subject), sanitizeForTTY(key.effect))
 	}

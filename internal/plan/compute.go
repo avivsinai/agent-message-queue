@@ -96,9 +96,6 @@ func (c *computer) place(i int) {
 }
 
 func (c *computer) readAccounts() {
-	if len(c.world.Accounts) == 0 {
-		c.unknown("usage", "", "", "no usage-window reading was collected; no usage limit was counted")
-	}
 	for _, account := range c.world.Accounts {
 		for _, window := range account.Windows {
 			field := "account." + account.ID + "." + window.Name
@@ -132,6 +129,16 @@ func (c *computer) readAccounts() {
 			}
 			return a.reset.Before(b.reset)
 		})
+	}
+	for _, seat := range c.seats {
+		if !seat.live() {
+			continue
+		}
+		if seat.Account == "" {
+			c.unknown("usage", "", seat.id(), "this seat has no account; no usage limit was counted")
+		} else if len(c.budgets[seat.Account]) == 0 {
+			c.unknown("account."+seat.Account, "", seat.id(), "this account has no usable usage window; no usage limit was counted")
+		}
 	}
 }
 
@@ -195,6 +202,8 @@ func (c *computer) remaining(item Item) float64 {
 	if item.NeedsOwner || item.Stage == Owner {
 		if c.world.Owner.AnswersPerDay == nil || *c.world.Owner.AnswersPerDay <= 0 {
 			c.unknown("owner_answers", item.ID, "", "no time was added for the owner's answer")
+		} else if !c.world.Owner.OpenQuestionsKnown {
+			c.unknown("owner_questions", "", "", "no time was added for the owner queue")
 		} else {
 			ownerWait = 24 * float64(c.world.Owner.OpenQuestions) / *c.world.Owner.AnswersPerDay
 		}
@@ -202,11 +211,21 @@ func (c *computer) remaining(item Item) float64 {
 	if item.Stage == Owner {
 		return ownerWait
 	}
-	return c.estimates.remaining(item, c.world.Now.Sub(item.Since).Hours(), ownerWait)
+	age := 0.0
+	if !item.Since.IsZero() {
+		age = c.world.Now.Sub(item.Since).Hours()
+	}
+	return c.estimates.remaining(item, age, ownerWait)
 }
 
 func (c *computer) makeSlots() {
 	for i, item := range c.items {
+		if item.HolderUnknown {
+			c.unknown("holder", item.ID, "", "the seat is not counted as busy")
+		}
+		if item.Stage == Review && item.AuthorUnknown && strings.HasPrefix(item.ID, "#") {
+			c.unknown("author", item.ID, "", "check that the reviewer did not build it")
+		}
 		if item.Class == SizeUnknown {
 			c.unknown("class", item.ID, "", "counted as medium size")
 		}
@@ -220,6 +239,8 @@ func (c *computer) makeSlots() {
 		switch {
 		case item.Stage == Review && item.readersNeeded() > 0:
 			verb = Inspect
+		case item.Stage == Rework && item.ExternalAuthor != "":
+			continue
 		case item.Stage == Rework && len(item.Working) == 0:
 			verb = Repair
 		case item.Stage != Ready || len(item.Blockers) > 0:
@@ -248,6 +269,9 @@ func (c *computer) makeSlots() {
 		if a.priority != b.priority {
 			return a.priority < b.priority
 		}
+		if ia.Since.IsZero() != ib.Since.IsZero() {
+			return !ia.Since.IsZero()
+		}
 		if !ia.Since.Equal(ib.Since) {
 			return ia.Since.Before(ib.Since)
 		}
@@ -268,12 +292,31 @@ func (c *computer) localLive(seat int) bool {
 func (c *computer) refusal(si, seat int) (Reason, bool) {
 	s, item := c.slots[si], c.items[c.slots[si].item]
 	if item.OwnerGate && !item.OwnerApproved {
-		r := because(ReasonOwnerGate, map[string]float64{"open_questions": float64(c.world.Owner.OpenQuestions)})
+		numbers := map[string]float64{}
+		if c.world.Owner.OpenQuestionsKnown {
+			numbers["open_questions"] = float64(c.world.Owner.OpenQuestions)
+		}
+		r := because(ReasonOwnerGate, numbers)
 		r.WaitFor = "the owner's answer"
 		return r, true
 	}
+	if s.verb == Build && item.AssigneeName != "" && item.Assignee != c.seats[seat].id() {
+		return Reason{Code: ReasonHardRule, Text: "only " + item.AssigneeName + " may build this assigned item"}, true
+	}
 	if s.verb == Inspect {
 		id := c.seats[seat].id()
+		if len(item.Asked) > 0 && !slices.Contains(item.Asked, id) {
+			askedLive := false
+			for _, asked := range item.Asked {
+				if at := c.seatIndex(asked); at >= 0 && c.seats[at].live() {
+					askedLive = true
+					break
+				}
+			}
+			if askedLive {
+				return Reason{Code: ReasonHardRule, Text: "a requested reviewer is running"}, true
+			}
+		}
 		duplicate := slices.Contains(item.Authors, id) || slices.Contains(item.Read, id) || slices.Contains(item.Working, id)
 		for _, other := range c.slots {
 			duplicate = duplicate || other.item == s.item && other.verb == Inspect && other.seat == seat
@@ -387,6 +430,12 @@ func (c *computer) freeSeats(si int) []int {
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if c.slots[si].verb == Inspect {
+			if len(item.Asked) > 0 {
+				aa := slices.Contains(item.Asked, c.seats[a].id())
+				if aa != slices.Contains(item.Asked, c.seats[b].id()) {
+					return aa
+				}
+			}
 			ra, rb := c.estimates.rejection(c.seats[a].id()), c.estimates.rejection(c.seats[b].id())
 			if ra != rb {
 				return ra > rb
@@ -439,6 +488,8 @@ func (c *computer) moves() []Move {
 		reason := because(ReasonOrder, map[string]float64{"remaining_hours": s.remaining, "index": s.index, "priority": float64(s.priority)})
 		if !item.Since.IsZero() {
 			reason.Numbers["waiting_hours"] = c.world.Now.Sub(item.Since).Hours()
+		} else if !item.OpenedAt.IsZero() {
+			reason.Numbers["opened_hours"] = c.world.Now.Sub(item.OpenedAt).Hours()
 		}
 		if s.verb == Inspect {
 			if rate := c.estimates.rejection(c.seats[s.seat].id()); rate >= 0 {
@@ -446,10 +497,18 @@ func (c *computer) moves() []Move {
 			}
 			reason.Numbers["open_builds"] = float64(c.open[s.seat])
 		}
+		if s.verb == Inspect && len(item.Asked) > 0 && !slices.Contains(item.Asked, c.seats[s.seat].id()) {
+			reason.Text = "every requested reviewer is offline"
+		}
 		if s.verb == Repair && c.seats[s.seat].id() == item.Holder {
 			reason = because(ReasonBuilder, reason.Numbers)
 		}
 		out = append(out, Move{Seat: c.seats[s.seat].id(), Verb: s.verb, Item: item.ID, Because: reason})
+	}
+	for _, item := range c.items {
+		if item.Stage == Rework && item.ExternalAuthor != "" {
+			out = append(out, Move{Verb: Wait, Item: item.ID, Because: c.stageReason(item)})
+		}
 	}
 	for seat := range c.seats {
 		if c.localLive(seat) && c.free(seat) > 0 {
@@ -486,8 +545,9 @@ func (c *computer) stages(available map[Verb]int) []StagePlan {
 		}
 	}
 	return []StagePlan{
-		{Stage: Building, Open: open[Ready] + open[Building], Ready: open[Ready] - blocked, Blocked: blocked, Available: available[Build], Admission: 2},
+		{Stage: Building, Open: open[Ready] + open[Backlog] + open[Building], Ready: open[Ready] - blocked, Blocked: blocked, Backlog: open[Backlog], Available: available[Build], Admission: 2},
 		{Stage: Review, Open: open[Review], Ready: open[Review], Available: available[Inspect]},
+		{Stage: Merge, Open: open[Merge]},
 		{Stage: Rework, Open: open[Rework], Ready: open[Rework], Available: available[Repair]},
 		{Stage: Owner, Open: open[Owner]},
 		{Stage: Merged, Open: open[Merged]},
@@ -503,13 +563,16 @@ func (c *computer) constraint(available map[Verb]int) string {
 		if item.Parked || stage == Parked || stage == Released {
 			continue
 		}
-		if stage == Ready {
+		switch stage {
+		case Ready:
 			stage = Building
 			if len(item.Blockers) == 0 {
 				ready++
 			} else {
 				blocked++
 			}
+		case Backlog:
+			stage = Building
 		}
 		hours := c.remaining(item)
 		if stage == Merged {
@@ -518,15 +581,30 @@ func (c *computer) constraint(available map[Verb]int) string {
 		waits[stage] += hours
 		open[stage]++
 	}
-	best := Building
-	for _, stage := range []Stage{Review, Rework, Owner, Merged} {
-		if waits[stage] > waits[best] {
+	best := Released
+	for _, stage := range []Stage{Building, Review, Merge, Rework, Owner, Merged} {
+		if open[stage] > 0 {
+			best = stage
+			break
+		}
+	}
+	if best == Released {
+		return constraintText(Building, 0, 0, 0)
+	}
+	for _, stage := range []Stage{Building, Review, Merge, Rework, Owner, Merged} {
+		if open[stage] > 0 && waits[stage] > waits[best] {
 			best = stage
 		}
 	}
 	free := available[map[Stage]Verb{Building: Build, Review: Inspect, Rework: Repair}[best]]
-	if best == Building && blocked != 0 {
-		return constraintTextReady(best, waits[best], ready, blocked, free)
+	backlog := 0
+	for _, item := range c.items {
+		if item.Stage == Backlog && !item.Parked {
+			backlog++
+		}
+	}
+	if best == Building && (blocked != 0 || backlog != 0) {
+		return constraintTextReady(best, waits[best], ready, blocked, backlog, free)
 	}
 	return constraintText(best, waits[best], open[best], free)
 }

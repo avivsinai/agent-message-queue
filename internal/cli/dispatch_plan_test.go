@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/plan"
 	"github.com/avivsinai/agent-message-queue/internal/planstore"
@@ -60,6 +63,7 @@ Open now:  build 2 (2 free workers can take one)  review 1 (3 free workers can t
 
 Not known:
  class of r7km: counted as medium size
+ usage of ada, ben, cleo: this seat has no account; no usage limit was counted
 
 From: snapshot 91822, 40 s old. Advice only.
 `},
@@ -83,6 +87,142 @@ From: snapshot 91822, 3.0 h old. Advice only.
 	}
 	if err := dispatchPlan([]string{"--root", t.TempDir()}, now); GetExitCode(err) != ExitActionRequired {
 		t.Errorf("no plan: %v", err)
+	}
+}
+
+func publishedPlanText(t *testing.T, now time.Time, items []board.Item, roster []board.RosterEntry, messages map[string]board.Message) string {
+	t.Helper()
+	tasks := map[string]board.Task{}
+	facts := map[string]board.AliasFact{}
+	var forge []board.Item
+	for _, item := range items {
+		if item.Ref.Kind != board.RefBead {
+			forge = append(forge, item)
+			continue
+		}
+		item.Namespace = "/work/.beads"
+		alias := "beads:/work/.beads:" + item.Ref.ID
+		tasks["task-"+item.Ref.ID] = board.Task{ID: "task-" + item.Ref.ID, Title: item.Title, Authority: alias, Aliases: []string{alias}}
+		facts[alias] = board.AliasFact{Alias: alias, Fact: item, ObservedAt: now}
+	}
+	state := board.Snapshot{
+		BaseRoot: t.TempDir(), HostID: "h", Generation: 1, PublishedAt: now,
+		Tasks: tasks, Facts: facts, Usage: &board.UsageView{}, Messages: messages,
+		Input: board.Input{Now: now, Config: board.DefaultConfig(), Results: []board.NamedResult{
+			{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: now, Roster: roster, AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: "s1"}}}}},
+			{Name: "source", Result: board.Result{Status: board.StatusOK, ObservedAt: now, Items: forge}},
+		}},
+	}
+	world, err := state.PlanWorld(board.DefaultConfig(), board.Freshness{Generation: 1, At: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return planText(world, plan.Compute(world))
+}
+
+func TestPublishedSnapshotPlanTextUsesOnlyKnownFacts(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	live := func(handle string) board.RosterEntry {
+		return board.RosterEntry{Session: "s1", Handle: handle, ValidHandle: true, Counted: true, PresenceSource: "notifier_live"}
+	}
+	bead := func(issueType string) board.Item {
+		return board.Item{
+			Source: "beads", Ref: board.Ref{Kind: board.RefBead, ID: "demo-" + issueType}, Title: "demo " + issueType,
+			State: board.StateQueued, Structural: true, Owner: board.Owner{Kind: board.OwnerAgent, Session: "s1", Handle: "builder"},
+			Reason:   board.Reason{Field: "status", Since: now.Add(-time.Hour)},
+			Evidence: []board.Evidence{{Field: "priority", Value: "2"}, {Field: "issue_type", Value: issueType}, {Field: "createdAt", At: now.Add(-2 * time.Hour)}},
+		}
+	}
+	ref, ok := board.GitHubRepoRef("acme/app", 7)
+	if !ok {
+		t.Fatal("cannot make test pull request ref")
+	}
+	pull := board.Item{
+		Source: "github", Ref: ref, Title: "review the collector", State: board.StateActive, Structural: true,
+		Owner:    board.Owner{Kind: board.OwnerAgent, Session: "s1", Handle: "builder"},
+		Reason:   board.Reason{Field: "state", Since: now.Add(-2 * time.Hour)},
+		Evidence: []board.Evidence{{Field: "type", Value: board.ForgePullRequest}, {Field: "createdAt", At: now.Add(-2 * time.Hour)}},
+	}
+	approved := pull
+	approved.Evidence = append(append([]board.Evidence(nil), pull.Evidence...), board.Evidence{Field: "reviewDecision", Value: "APPROVED", At: now.Add(-30 * time.Minute)})
+	rework := pull
+	rework.Owner = board.Owner{Kind: board.OwnerContributor, Handle: "octocat"}
+	rework.Evidence = append(append([]board.Evidence(nil), pull.Evidence...), board.Evidence{Field: "reviewDecision", Value: "CHANGES_REQUESTED", At: now.Add(-30 * time.Minute)})
+	assigned := bead("task")
+	assigned.Owner = board.Owner{Kind: board.OwnerAgent, Session: "s1", Handle: "other"}
+	request := func() map[string]board.Message {
+		return map[string]board.Message{"s1#request": {
+			Key: "s1#request", Namespace: "s1", ID: "request", Kind: format.KindReviewRequest,
+			From: "builder", To: []string{"reviewer"}, Thread: "p2p/builder__reviewer", Subject: "Review #7",
+			Created: now.Add(-30 * time.Minute).Format(time.RFC3339),
+			Copies:  []board.MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
+			Context: map[string]any{boardcontract.HandoffKey: map[string]any{
+				"commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reviewer": "reviewer", "pull_request": "https://github.com/acme/app/pull/7",
+			}},
+		}}
+	}
+	for _, tc := range []struct {
+		name     string
+		items    []board.Item
+		roster   []board.RosterEntry
+		messages map[string]board.Message
+		want     []string
+		notWant  []string
+	}{
+		{name: "ready only and unknown stage time", items: []board.Item{bead("task")}, roster: []board.RosterEntry{live("builder")},
+			want: []string{"demo task"}, notWant: []string{"review 1", "rework 1", "open questions", "waits 1.0 h"}},
+		{name: "ready bead uses its assignee", items: []board.Item{assigned}, roster: []board.RosterEntry{live("builder"), live("other")},
+			want: []string{"other", "build  demo-task"}, notWant: []string{"builder  build  demo-task"}},
+		{name: "epic without a child", items: []board.Item{bead("epic")}, roster: []board.RosterEntry{live("builder")},
+			want: []string{"no open work"}, notWant: []string{"demo epic"}},
+		{name: "owner only", items: []board.Item{bead("decision")}, roster: []board.RosterEntry{live("builder")},
+			want: []string{"owner 1"}, notWant: []string{"open questions"}},
+		{name: "unrequested review displays open time", items: []board.Item{pull}, roster: []board.RosterEntry{live("builder"), live("reviewer")},
+			want: []string{"opened 2.0 h ago"}, notWant: []string{"waits 2.0 h"}},
+		{name: "review request supplies stage time", items: []board.Item{pull}, roster: []board.RosterEntry{live("builder"), live("reviewer")}, messages: request(),
+			want: []string{"#7", "waits 30 min"}, notWant: []string{"opened 2.0 h ago", "every requested reviewer is offline"}},
+		{name: "approved review waits for merge", items: []board.Item{approved}, roster: []board.RosterEntry{live("builder"), live("reviewer")},
+			want: []string{"merge 1"}, notWant: []string{"reads #7", "review 1"}},
+		{name: "outside author owns repair", items: []board.Item{rework}, roster: []board.RosterEntry{live("builder"), live("reviewer")},
+			want: []string{"asks octocat to repair it"}, notWant: []string{"build  #7", "reads #7"}},
+		{name: "all requested reviewers offline", items: []board.Item{pull}, roster: []board.RosterEntry{live("builder"), {Session: "s1", Handle: "reviewer", ValidHandle: true}, live("other")}, messages: request(),
+			want: []string{"every requested reviewer is offline"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := publishedPlanText(t, now, tc.items, tc.roster, tc.messages)
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("plan text does not contain %q:\n%s", want, got)
+				}
+			}
+			for _, unwanted := range tc.notWant {
+				if strings.Contains(got, unwanted) {
+					t.Errorf("plan text contains %q:\n%s", unwanted, got)
+				}
+			}
+		})
+	}
+}
+
+func TestPlanTextDisclosesUnknownReviewAuthors(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	world := plan.World{Host: "h", Now: now,
+		Seats: []plan.Seat{{Host: "h", Session: "s", Handle: "reviewer", Workers: 1}},
+		Items: []plan.Item{
+			{ID: "#3278", Stage: plan.Review, Class: plan.Small, Priority: plan.P2, Since: now.Add(-time.Hour), Reviews: 1, AuthorUnknown: true},
+			{ID: "#3280", Stage: plan.Review, Class: plan.Small, Priority: plan.P2, Since: now.Add(-time.Hour), Reviews: 1, AuthorUnknown: true},
+		}}
+	computed := plan.Compute(world)
+	text := planText(world, computed)
+	if !strings.Contains(text, "who built #3278, #3280: check that the reviewer did not build it") {
+		t.Fatalf("unknown authors are not named:\n%s", text)
+	}
+	recommended := false
+	for _, move := range computed.Moves {
+		recommended = recommended || move.Verb == plan.Inspect && (move.Item == "#3278" || move.Item == "#3280")
+	}
+	if !recommended {
+		t.Fatal("the disclosure suppressed the review recommendation")
 	}
 }
 

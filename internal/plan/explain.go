@@ -60,8 +60,11 @@ func Explain(world World, id string) []Move {
 		}
 	}
 	if len(out) == 0 {
-		r := because(ReasonNoFreeWorker, nil)
-		r.Text, r.WaitFor = "no seat runs on this host now", "a seat to start"
+		r := c.stageReason(c.items[at])
+		if c.items[at].Stage != Ready || c.items[at].AssigneeName == "" {
+			r = because(ReasonNoFreeWorker, nil)
+			r.Text, r.WaitFor = "no seat runs on this host now", "a seat to start"
+		}
 		out = append(out, Move{Verb: Wait, Item: id, Because: r})
 	}
 	return out
@@ -82,12 +85,22 @@ func (c *computer) stageReason(item Item) Reason {
 	switch {
 	case item.Parked || item.Stage == Parked:
 		r.WaitFor = "the event it is parked for"
-	case item.Stage == Ready:
+	case item.Stage == Ready && len(item.Blockers) > 0:
 		r.WaitFor = strings.Join(item.Blockers, ", ")
+	case item.Stage == Ready && item.AssigneeName != "":
+		r.Text = "assigned to " + item.AssigneeName + ", who is not running"
+	case item.Stage == Building && item.Holder == "":
+		r.Text = "its builder is not known"
 	case item.Stage == Building:
 		r.WaitFor = names(item.Holder) + ", who builds it"
+	case item.Stage == Rework && item.ExternalAuthor != "":
+		r.Text = "reviewer asks " + item.ExternalAuthor + " to repair it"
+	case item.Stage == Rework && len(item.Working) == 0:
+		r.Text = "its repairer is not known"
 	case item.Stage == Rework:
 		r.WaitFor = names(item.Working...) + ", who repairs it"
+	case item.Stage == Merge || item.Stage == Review && item.readersNeeded() == 0:
+		r.WaitFor = "its merge"
 	case item.Stage == Review:
 		r.WaitFor = "the result of its review"
 	case item.Stage == Owner:

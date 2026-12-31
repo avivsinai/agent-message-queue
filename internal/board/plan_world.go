@@ -40,8 +40,10 @@ func (s Snapshot) PlanWorld(cfg Config, fresh Freshness) (plan.World, error) {
 		Project: project, Host: s.HostID, Now: at.UTC(), Generation: s.Generation,
 		Items: []plan.Item{}, Seats: seats, Accounts: planAccounts(s.Usage, at),
 		Machines: planMachines(s.HostID, fresh.Machine, at),
-		Owner:    plan.OwnerState{OpenQuestions: len(model.Inbox.Items)},
-		History:  []plan.HistoryRow{},
+		// The plan projection does not rebuild the page inbox. Keep its owner
+		// question count unknown rather than printing a false zero.
+		Owner:   plan.OwnerState{},
+		History: []plan.HistoryRow{},
 	}
 	items, reviews := planItems(s, model, activity, seats, at)
 	world.Items = items
@@ -62,6 +64,7 @@ func planCards(model Model) []Card {
 type planReviewRequest struct {
 	item     string
 	reviewer string
+	opened   time.Time
 }
 
 func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []plan.Seat, now time.Time) ([]plan.Item, map[string][]planReviewRequest) {
@@ -78,8 +81,9 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 		if ask.Kind != "review_request" || ask.Owner.Handle == "" {
 			continue
 		}
+		prRef, _ := parseHandoffPullRequestRef(s.messageEnvelope(ask.Key).Context)
 		for _, card := range cards {
-			if !planAskMatchesCard(ask, card) {
+			if !planAskMatchesCard(ask, card, prRef) {
 				continue
 			}
 			reviewer := identity.id(ask.Owner.Session, ask.Owner.Handle)
@@ -87,7 +91,7 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 				continue
 			}
 			requests[card.ID] = append(requests[card.ID], planReviewRequest{
-				item: itemIDs[card.ID], reviewer: reviewer,
+				item: itemIDs[card.ID], reviewer: reviewer, opened: ask.Opened,
 			})
 		}
 	}
@@ -105,7 +109,8 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 		}
 		authors := planCardAuthors(card, identity)
 		item := plan.Item{
-			ID: itemIDs[card.ID], Title: card.Title, Stage: stage, Since: planCardSince(card),
+			ID: itemIDs[card.ID], Title: card.Title, Stage: stage,
+			Since: planCardSince(card, requests[card.ID]), OpenedAt: card.OpenedAt,
 			Class: plan.SizeUnknown, Priority: plan.PriorityUnknown,
 			NeedsOwner: owner, OwnerGate: owner && planCardOneWay(card),
 			Reviews: 1,
@@ -113,9 +118,39 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 		if priority, known := recordedPriority(card); known {
 			item.Priority = plan.Priority(priority)
 		}
-		if len(authors) > 0 {
-			item.Holder = authors[0]
-			item.Authors = authors
+		item.Authors = authors
+		knownPerson := slices.ContainsFunc(card.Owners, func(owner Owner) bool {
+			return owner.Kind == OwnerHuman || owner.Kind == OwnerContributor
+		})
+		item.AuthorUnknown = len(authors) == 0 && !knownPerson
+		if item.OpenedAt.IsZero() {
+			item.OpenedAt = openedAt(cardMembers(card))
+		}
+		for _, owner := range card.Owners {
+			if owner.Kind != OwnerAgent {
+				continue
+			}
+			holder, agent := identity.workID(owner.Session, owner.Handle)
+			item.Holder = holder
+			item.HolderUnknown = holder == "" && agent && (stage == plan.Building || stage == plan.Review || stage == plan.Rework)
+			if stage == plan.Ready {
+				item.Assignee, item.AssigneeName = holder, owner.Handle
+				if item.Assignee == "" {
+					item.Assignee = identity.id(owner.Session, owner.Handle)
+				}
+			}
+			break
+		}
+		if stage == plan.Rework {
+			for _, owner := range card.Owners {
+				if owner.Kind == OwnerContributor || owner.Kind == OwnerUnmapped {
+					item.ExternalAuthor = clean(owner.Display)
+					if item.ExternalAuthor == "" {
+						item.ExternalAuthor = clean(owner.Handle)
+					}
+					break
+				}
+			}
 		}
 		for _, evidence := range card.itemsEvidence("open_blocker") {
 			id := evidence.Value
@@ -138,10 +173,19 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 		}
 		if row, ok := active[card.ID]; ok && (stage == plan.Building || stage == plan.Rework || stage == plan.Review) {
 			for _, seat := range row.Owners {
-				if seat.Kind == "agent" {
-					if id := identity.id(seat.Session, seat.Handle); id != "" {
-						item.Working = append(item.Working, id)
-					}
+				if seat.Kind != "agent" {
+					continue
+				}
+				id, agent := identity.workID(seat.Session, seat.Handle)
+				// An assignee is the builder, not a reader. In review only a
+				// non-author's recorded activity is reader evidence; in rework
+				// only an author's recorded activity is repair evidence.
+				author := slices.Contains(item.Authors, id) || id != "" && item.Holder == id
+				working := stage == plan.Building || stage == plan.Review && !author || stage == plan.Rework && author
+				if id != "" && working {
+					item.Working = append(item.Working, id)
+				} else if agent && working {
+					item.HolderUnknown = true
 				}
 			}
 		}
@@ -151,16 +195,15 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 		}
 		for _, request := range requests[card.ID] {
 			required[request.reviewer] = true
+			item.Asked = append(item.Asked, request.reviewer)
 		}
 		if stage == plan.Review {
 			item.Reviews = max(1, len(required))
 		}
 		item.Authors = sortedStrings(item.Authors)
-		if item.Holder != "" {
-			item.Authors = append([]string{item.Holder}, slices.DeleteFunc(item.Authors, func(id string) bool { return id == item.Holder })...)
-		}
 		item.Blockers = sortedStrings(item.Blockers)
 		item.Read = sortedStrings(item.Read)
+		item.Asked = sortedStrings(item.Asked)
 		item.Working = sortedStrings(item.Working)
 		items = append(items, item)
 	}
@@ -182,13 +225,23 @@ func (c Card) itemsEvidence(field string) []Evidence {
 }
 
 func planCardStage(card Card) (plan.Stage, bool, bool) {
-	if card.Cancelled || card.Historical || card.Stage == StageShipped {
+	if card.Cancelled || card.Historical || card.Stage == StageShipped || isEpicCard(card) {
 		return "", false, false
 	}
-	owner := card.Column == ColumnWaiting && slices.ContainsFunc(card.WaitsOn, func(owner Owner) bool { return owner.Kind == OwnerHuman })
-	negative := slices.ContainsFunc(card.ReviewVerdicts, func(verdict ReviewVerdict) bool {
+	owner := planCardNeedsOwner(card)
+	negative := slices.ContainsFunc(cardMembers(card), func(item Item) bool {
+		return slices.Contains(forgeStateWords(item), "changes requested")
+	}) || slices.ContainsFunc(card.ReviewVerdicts, func(verdict ReviewVerdict) bool {
 		return !verdict.Historical && !planVerdictPass(verdict.Verdict)
 	})
+	positive := slices.ContainsFunc(cardMembers(card), func(item Item) bool {
+		return slices.Contains(forgeStateWords(item), "approved")
+	}) || slices.ContainsFunc(card.ReviewVerdicts, func(verdict ReviewVerdict) bool {
+		return !verdict.Historical && planVerdictPass(verdict.Verdict)
+	})
+	if owner {
+		return plan.Owner, false, true
+	}
 	switch card.Stage {
 	case StageInProgress:
 		return plan.Building, false, owner
@@ -196,16 +249,35 @@ func planCardStage(card Card) (plan.Stage, bool, bool) {
 		if negative {
 			return plan.Rework, false, owner
 		}
+		if positive {
+			return plan.Merge, false, owner
+		}
 		return plan.Review, false, owner
 	case StageBlocked:
 		return plan.Ready, true, owner
-	case StageBacklog, StageReady:
-		return plan.Ready, card.Stage == StageBacklog, owner
-	}
-	if owner {
-		return plan.Owner, false, true
+	case StageBacklog:
+		return plan.Backlog, false, owner
+	case StageReady:
+		return plan.Ready, false, owner
 	}
 	return "", false, false
+}
+
+func planCardNeedsOwner(card Card) bool {
+	if slices.Contains(card.Flags, FlagNeedsYou) || slices.ContainsFunc(card.Items, needsHuman) {
+		return true
+	}
+	for _, item := range card.Items {
+		if item.Ref.Kind != RefBead || item.State == StateDone {
+			continue
+		}
+		for _, evidence := range item.Evidence {
+			if evidence.Field == "issue_type" && evidence.Value == "decision" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func planCardOneWay(card Card) bool {
@@ -219,23 +291,22 @@ func planCardOneWay(card Card) bool {
 	return false
 }
 
-func planCardSince(card Card) time.Time {
-	if !card.StageSince.IsZero() {
-		return card.StageSince
+func planCardSince(card Card, requests []planReviewRequest) time.Time {
+	if !card.StageEntered.IsZero() {
+		return card.StageEntered
 	}
-	members := cardMembers(card)
-	if opened := openedAt(members); !opened.IsZero() {
-		return opened
-	}
-	for _, item := range members {
-		if !item.Reason.Since.IsZero() {
-			return item.Reason.Since
-		}
-		if !item.UpdatedAt.IsZero() {
-			return item.UpdatedAt
+	var at time.Time
+	for _, request := range requests {
+		if request.opened.After(at) {
+			at = request.opened
 		}
 	}
-	return time.Time{}
+	for _, verdict := range card.ReviewVerdicts {
+		if !verdict.Historical && verdict.Created.After(at) {
+			at = verdict.Created
+		}
+	}
+	return at
 }
 
 // planItemIDs names work by its published PR number or bead ID. Internal
@@ -249,7 +320,7 @@ func planItemIDs(cards []Card) map[string]string {
 		var pulls, beads []string
 		for _, item := range card.Items {
 			switch {
-			case item.Ref.Kind == RefForge && ForgeType(item) == ForgePullRequest:
+			case item.Ref.Kind == RefForge && ForgeType(item) == ForgePullRequest && item.State != StateDone:
 				pulls = append(pulls, item.Ref.ID)
 			case item.Ref.Kind == RefBead:
 				beads = append(beads, item.Ref.ID)
@@ -284,18 +355,18 @@ func planItemIDs(cards []Card) map[string]string {
 
 type planSeatIdentity struct {
 	host     string
-	byID     map[string]bool
+	byID     map[string]plan.Seat
 	byHandle map[string][]string
 }
 
 func newPlanSeatIdentity(host string, seats []plan.Seat) planSeatIdentity {
-	identity := planSeatIdentity{host: host, byID: map[string]bool{}, byHandle: map[string][]string{}}
+	identity := planSeatIdentity{host: host, byID: map[string]plan.Seat{}, byHandle: map[string][]string{}}
 	for _, seat := range seats {
 		if seat.Host != host || seat.Handle == "" {
 			continue
 		}
 		id := plan.SeatID(host, seat.Session, seat.Handle)
-		identity.byID[id] = true
+		identity.byID[id] = seat
 		if !slices.Contains(identity.byHandle[seat.Handle], id) {
 			identity.byHandle[seat.Handle] = append(identity.byHandle[seat.Handle], id)
 		}
@@ -313,7 +384,7 @@ func (identity planSeatIdentity) id(session, handle string) string {
 	}
 	if session != "" {
 		id := plan.SeatID(identity.host, session, handle)
-		if identity.byID[id] {
+		if _, ok := identity.byID[id]; ok {
 			return id
 		}
 		return ""
@@ -323,6 +394,41 @@ func (identity planSeatIdentity) id(session, handle string) string {
 		return matches[0]
 	}
 	return ""
+}
+
+// workID resolves a holder only when that identity can safely consume the
+// seat's capacity. A recorded session wins. Without one, exactly one live
+// local agent with the handle wins; zero or several leave the holder unknown.
+// The boolean is false for a handle that is not a recorded agent seat.
+func (identity planSeatIdentity) workID(session, handle string) (string, bool) {
+	handle = strings.TrimSpace(handle)
+	if handle == "" {
+		return "", false
+	}
+	if session != "" {
+		id := plan.SeatID(identity.host, session, handle)
+		_, known := identity.byID[id]
+		if known {
+			return id, true
+		}
+		return "", true
+	}
+	matches := identity.byHandle[handle]
+	if len(matches) == 0 {
+		return "", false
+	}
+	live := ""
+	for _, id := range matches {
+		seat := identity.byID[id]
+		if seat.External || seat.Workers <= 0 {
+			continue
+		}
+		if live != "" {
+			return "", true
+		}
+		live = id
+	}
+	return live, true
 }
 
 func planCardAuthors(card Card, identity planSeatIdentity) []string {
@@ -348,14 +454,14 @@ func planCardTaskIDs(card Card) []string {
 	return out
 }
 
-func planAskMatchesCard(ask openWorkAsk, card Card) bool {
+func planAskMatchesCard(ask openWorkAsk, card Card, prRef string) bool {
 	ids := planCardTaskIDs(card)
 	if ask.taskRef != "" && slices.Contains(ids, ask.taskRef) || ask.BeadID != "" && slices.Contains(ids, ask.BeadID) {
 		return true
 	}
-	if ask.inspect != "" {
+	if prRef != "" {
 		for _, ref := range card.Refs {
-			if ref.Kind == RefForge && ref.ID == ask.inspect {
+			if ref.Kind == RefForge && ref.ID == prRef {
 				return true
 			}
 		}

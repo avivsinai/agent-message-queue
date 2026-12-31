@@ -1,6 +1,9 @@
 package board
 
 import (
+	"maps"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,23 +16,27 @@ import (
 func TestPlanItemsSeparatesWorkingFromRead(t *testing.T) {
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	started := now.Add(-20 * time.Minute)
+	stageEntered := now.Add(-5 * time.Minute)
+	requested := now.Add(-30 * time.Minute)
 	model := Model{Columns: []ColumnView{{Cards: []Card{
 		{ID: "build", Title: "build", Stage: StageInProgress, Owners: []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}}},
-		{ID: "review", Title: "review", Stage: StageInReview, ReviewVerdicts: []ReviewVerdict{
-			{Verdict: "go", Seat: Participant{Session: "s1", Handle: "reviewer"}},
-			{Verdict: "go", Historical: true, Seat: Participant{Session: "s1", Handle: "old"}},
-		}},
+		{ID: "review", Title: "review", Stage: StageInReview, StageEntered: stageEntered, OpenedAt: now.Add(-2 * time.Hour), Owners: []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}}},
 		{ID: "rework", Title: "rework", Stage: StageInReview, ReviewVerdicts: []ReviewVerdict{{Verdict: "no_go", Seat: Participant{Session: "s1", Handle: "reviewer"}}}},
+		{ID: "ready", Title: "ready", Stage: StageReady, Owners: []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}}},
+		{ID: "owner", Title: "owner", Stage: StageReady, Owners: []Owner{{Kind: OwnerHuman, Handle: "person"}}, Items: []Item{{Ref: Ref{Kind: RefBead, ID: "owner"}, Evidence: []Evidence{{Field: "issue_type", Value: "decision"}}}}},
 		{ID: "shipped", Stage: StageShipped},
-	}}}}
+	}}}, openWork: []openWorkAsk{{Kind: "review_request", BeadID: "review", Owner: Participant{Session: "s1", Handle: "reviewer"}, Opened: requested}}}
 	activity := TaskActivityReport{Active: []ActiveTaskActivity{
 		{CardID: "build", Stage: "doing", StartedAt: &started, Owners: []TaskOwner{{Kind: "agent", Session: "s1", Handle: "builder"}}},
-		{CardID: "review", Stage: "in_review", Owners: []TaskOwner{{Kind: "agent", Session: "s1", Handle: "reviewer"}}},
+		{CardID: "review", Stage: "in_review", Owners: []TaskOwner{
+			{Kind: "agent", Session: "s1", Handle: "builder"},
+			{Kind: "agent", Session: "s1", Handle: "reviewer"},
+		}},
 	}}
 	seats := []plan.Seat{{Host: "host", Session: "s1", Handle: "builder"}, {Host: "host", Session: "s1", Handle: "reviewer"}}
 	items, _ := planItems(Snapshot{HostID: "host"}, model, activity, seats, now)
-	if len(items) != 3 {
-		t.Fatalf("items = %d, want 3: %+v", len(items), items)
+	if len(items) != 5 {
+		t.Fatalf("items = %d, want 5: %+v", len(items), items)
 	}
 	byID := map[string]plan.Item{}
 	for _, item := range items {
@@ -44,11 +51,26 @@ func TestPlanItemsSeparatesWorkingFromRead(t *testing.T) {
 	if got := byID["build"].Read; len(got) != 0 {
 		t.Errorf("builder read = %v, want none", got)
 	}
-	if got := byID["review"].Read; len(got) != 1 || got[0] != "host/s1/reviewer" {
-		t.Errorf("review read = %v", got)
+	if got := byID["review"].Read; len(got) != 0 {
+		t.Errorf("unverdicted review read = %v", got)
+	}
+	if got := byID["rework"].Read; len(got) != 1 || got[0] != "host/s1/reviewer" {
+		t.Errorf("rework read = %v", got)
 	}
 	if got := byID["review"].Working; len(got) != 1 || got[0] != "host/s1/reviewer" {
-		t.Errorf("active reviewer working = %v", got)
+		t.Errorf("builder activity became review work: %v", got)
+	}
+	if got := byID["review"].Asked; len(got) != 1 || got[0] != "host/s1/reviewer" {
+		t.Errorf("requested reviewers = %v", got)
+	}
+	if !byID["review"].Since.Equal(stageEntered) || !byID["review"].OpenedAt.Equal(now.Add(-2*time.Hour)) {
+		t.Errorf("review times = since %s opened %s", byID["review"].Since, byID["review"].OpenedAt)
+	}
+	if got := byID["ready"].Assignee; got != "host/s1/builder" {
+		t.Errorf("ready assignee = %q", got)
+	}
+	if got := byID["owner"].Stage; got != plan.Owner || len(byID["owner"].Working) != 0 {
+		t.Errorf("owner-only card = %+v", byID["owner"])
 	}
 	if got := byID["rework"].Stage; got != plan.Rework {
 		t.Errorf("negative verdict stage = %q, want rework", got)
@@ -182,6 +204,8 @@ func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
 	building := pr(41, "Build the collector", Evidence{Field: "isDraft", Value: "true"})
 	review := pr(42, "Review the collector")
 	rework := pr(43, "Repair the collector", Evidence{Field: "headRefOid", Value: head})
+	approved := pr(44, "Merge the collector")
+	approved.Evidence[1].Value = "APPROVED"
 
 	state := Snapshot{
 		BaseRoot: t.TempDir(), HostID: "host", Generation: 1, PublishedAt: now,
@@ -203,7 +227,7 @@ func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
 			},
 		},
 	}
-	addBead := func(id string, beadState State, blocked bool) {
+	addBead := func(target *Snapshot, id string, beadState State, blocked bool) {
 		ref, _ := Bead(id)
 		alias := "beads:/work/.beads:" + id
 		fact := Item{
@@ -213,11 +237,11 @@ func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
 		if blocked {
 			fact.Evidence = []Evidence{{Field: "open_blocker", Value: "missing-dependency"}}
 		}
-		state.Tasks["task-"+id] = Task{ID: "task-" + id, Title: id + " title", Authority: alias, Aliases: []string{alias}}
-		state.Facts[alias] = AliasFact{Alias: alias, Fact: fact, ObservedAt: now}
+		target.Tasks["task-"+id] = Task{ID: "task-" + id, Title: id + " title", Authority: alias, Aliases: []string{alias}}
+		target.Facts[alias] = AliasFact{Alias: alias, Fact: fact, ObservedAt: now}
 	}
-	addBead("demo-ready", StateQueued, false)
-	addBead("demo-blocked", StateBlocked, true)
+	addBead(&state, "demo-ready", StateQueued, false)
+	addBead(&state, "demo-blocked", StateBlocked, true)
 	state.Input.Results = []NamedResult{
 		{Name: "amq", Result: Result{
 			Status: StatusOK, ObservedAt: now,
@@ -231,7 +255,7 @@ func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
 				Conversations: []Conversation{{Session: "s1", Handle: "reviewer", State: "ready"}},
 			},
 		}},
-		{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{building, review, rework}}},
+		{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{building, review, rework, approved}}},
 	}
 	fresh := Freshness{Generation: 1, At: now, Machine: MachineLoad{At: now, Load1: 1, LoadKnown: true, Cores: 4}}
 	world, err := state.PlanWorld(DefaultConfig(), fresh)
@@ -243,7 +267,7 @@ func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
 		items[item.ID] = item
 	}
 	wantStages := map[string]plan.Stage{
-		"#41": plan.Building, "#42": plan.Review, "#43": plan.Rework,
+		"#41": plan.Building, "#42": plan.Review, "#43": plan.Rework, "#44": plan.Merge,
 		"demo-ready": plan.Ready, "demo-blocked": plan.Ready,
 	}
 	if len(items) != len(wantStages) {
@@ -274,11 +298,146 @@ func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
 	if _, found := seats["host/s1/person"]; found {
 		t.Error("a roster human became an agent seat")
 	}
+
+	cloneState := func() Snapshot {
+		cloned := state
+		cloned.Tasks = maps.Clone(state.Tasks)
+		cloned.Facts = maps.Clone(state.Facts)
+		cloned.Input.Results = slices.Clone(state.Input.Results)
+		cloned.Input.Results[0].Result.Roster = slices.Clone(state.Input.Results[0].Result.Roster)
+		cloned.Input.Results[1].Result.Items = slices.Clone(state.Input.Results[1].Result.Items)
+		return cloned
+	}
+	linkBead := func(item Item, id string) Item {
+		ref, _ := Bead(id)
+		item.Relations = []Relation{{Kind: RelationSameWork, To: ref, Basis: "regression"}}
+		return item
+	}
+	worldByID := func(t *testing.T, world plan.World) map[string]plan.Item {
+		t.Helper()
+		out := map[string]plan.Item{}
+		for _, item := range world.Items {
+			out[item.ID] = item
+		}
+		return out
+	}
+
+	t.Run("closed pull requests never name an open card", func(t *testing.T) {
+		cloned := cloneState()
+		addBead(&cloned, "demo-closed-pr", StateQueued, false)
+		addBead(&cloned, "demo-open-pr", StateQueued, false)
+		closed := pr(44, "Merged pull request")
+		closed.State = StateDone
+		closedOpen := pr(45, "Closed pull request")
+		closedOpen.State = StateDone
+		open := pr(46, "Open pull request")
+		cloned.Input.Results[1].Result.Items = append(cloned.Input.Results[1].Result.Items,
+			linkBead(closed, "demo-closed-pr"),
+			linkBead(closedOpen, "demo-open-pr"), linkBead(open, "demo-open-pr"))
+		world, err := cloned.PlanWorld(DefaultConfig(), fresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := worldByID(t, world)
+		if _, found := items["#44"]; found {
+			t.Error("a merged pull request named its open bead")
+		}
+		if _, found := items["#45"]; found {
+			t.Error("a closed pull request won over the open pull request")
+		}
+		if _, found := items["demo-closed-pr"]; !found {
+			t.Errorf("closed-pull card has no bead fallback: %#v", world.Items)
+		}
+		if _, found := items["#46"]; !found {
+			t.Errorf("open pull request did not name its card: %#v", world.Items)
+		}
+	})
+
+	t.Run("backlog is neither ready nor blocked", func(t *testing.T) {
+		cloned := cloneState()
+		addBead(&cloned, "demo-backlog", StateOpenUnowned, false)
+		world, err := cloned.PlanWorld(DefaultConfig(), fresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := worldByID(t, world)["demo-backlog"].Stage; got != plan.Backlog {
+			t.Fatalf("backlog stage = %q, want %q", got, plan.Backlog)
+		}
+		computed := plan.Compute(world)
+		stage := computed.Stages[0]
+		if stage.Ready != 1 || stage.Blocked != 1 || stage.Backlog != 1 {
+			t.Fatalf("build counts = ready %d blocked %d backlog %d: %#v", stage.Ready, stage.Blocked, stage.Backlog, computed.Stages)
+		}
+		if !strings.Contains(stage.Takers(), "1 ready, 1 blocked, 1 backlog") || !strings.Contains(computed.Constraint, "1 ready, 1 blocked, 1 backlog") {
+			t.Fatalf("backlog counts are hidden: takers=%q constraint=%q", stage.Takers(), computed.Constraint)
+		}
+		for _, move := range computed.Moves {
+			if move.Item == "demo-backlog" && move.Verb != plan.Wait {
+				t.Fatalf("backlog received work: %#v", move)
+			}
+		}
+	})
+
+	t.Run("holders use the one live matching seat or stay unknown", func(t *testing.T) {
+		cloned := cloneState()
+		cloned.Input.Results[0].Result.Roster = append(cloned.Input.Results[0].Result.Roster,
+			RosterEntry{Session: "s2", Handle: "builder", ValidHandle: true},
+			RosterEntry{Session: "s2", Handle: "reviewer", ValidHandle: true})
+		unheld := pr(47, "No live holder", Evidence{Field: "isDraft", Value: "true"})
+		unheld.Owner = Owner{Kind: OwnerAgent, Handle: "reviewer"}
+		cloned.Input.Results[1].Result.Items = append(cloned.Input.Results[1].Result.Items, unheld)
+		world, err := cloned.PlanWorld(DefaultConfig(), fresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := worldByID(t, world)
+		if got := items["#41"].Holder; got != "host/s1/builder" || items["#41"].HolderUnknown {
+			t.Errorf("one live builder did not hold the card: %#v", items["#41"])
+		}
+		if got := items["#47"]; got.Holder != "" || !got.HolderUnknown {
+			t.Errorf("offline duplicate holders were not disclosed: %#v", got)
+		}
+		found := false
+		for _, unknown := range plan.Compute(world).Unknown {
+			found = found || unknown.Field == "holder" && unknown.Item == "#47"
+		}
+		if !found {
+			t.Error("the unresolved holder is absent from plan unknowns")
+		}
+	})
+
+	t.Run("review without a known author says so", func(t *testing.T) {
+		cloned := cloneState()
+		unknownAuthor := pr(48, "Unknown author")
+		unknownAuthor.Owner = Owner{Kind: OwnerUnmapped, Handle: "outside"}
+		cloned.Input.Results[1].Result.Items = append(cloned.Input.Results[1].Result.Items, unknownAuthor)
+		world, err := cloned.PlanWorld(DefaultConfig(), fresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := worldByID(t, world)["#48"]; len(got.Authors) != 0 {
+			t.Fatalf("unknown author became known: %#v", got.Authors)
+		}
+		found := false
+		for _, unknown := range plan.Compute(world).Unknown {
+			found = found || unknown.Field == "author" && unknown.Item == "#48" && unknown.Effect == "check that the reviewer did not build it"
+		}
+		if !found {
+			t.Error("the unknown PR author is absent from plan unknowns")
+		}
+	})
 }
 
 func TestPlanWorldDisclosesMissingUsageAndMachine(t *testing.T) {
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
-	state := Snapshot{BaseRoot: t.TempDir(), HostID: "host", Generation: 1, PublishedAt: now}
+	state := Snapshot{
+		BaseRoot: t.TempDir(), HostID: "host", Generation: 1, PublishedAt: now,
+		Input: Input{Now: now, Config: DefaultConfig(), Results: []NamedResult{{Name: "amq", Result: Result{
+			Status: StatusOK, ObservedAt: now,
+			Roster: []RosterEntry{{Session: "s1", Handle: "reader", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", LastReadAt: now}},
+			AMQ:    &AMQContext{Sessions: []SessionInfo{{Name: "s1"}}},
+		}}}},
+	}
 	world, err := state.PlanWorld(DefaultConfig(), Freshness{Generation: 1, At: now})
 	if err != nil {
 		t.Fatal(err)
@@ -290,7 +449,7 @@ func TestPlanWorldDisclosesMissingUsageAndMachine(t *testing.T) {
 	}
 	for _, field := range []string{"usage", "machine.host"} {
 		if !fields[field] {
-			t.Errorf("empty publication hides %q: %#v", field, computed.Unknown)
+			t.Errorf("empty publication hides %q: seats %#v unknown %#v", field, world.Seats, computed.Unknown)
 		}
 	}
 }

@@ -24,6 +24,7 @@ var numberWords = []struct {
 	text func(float64) string
 }{
 	{"waiting_hours", func(v float64) string { return "waits " + Span(v) }},
+	{"opened_hours", func(v float64) string { return "opened " + Span(v) + " ago" }},
 	{"priority", count("priority %.0f")},
 	{"remaining_hours", count("about %.1f h until users have it")},
 	{"reviewer_rejection_rate", percent("this seat sends back %.0f %% of its reviews")},
@@ -71,8 +72,8 @@ func (r Reason) String() string {
 
 // Takers says how much work is ready and how many free workers can take it.
 func (s StagePlan) Takers() string {
-	if s.Stage == Building && s.Blocked != 0 {
-		return fmt.Sprintf("%d ready, %d blocked; %s", s.Ready, s.Blocked, takers(s.Available))
+	if s.Stage == Building && (s.Blocked != 0 || s.Backlog != 0) {
+		return fmt.Sprintf("%d ready, %d blocked, %d backlog; %s", s.Ready, s.Blocked, s.Backlog, takers(s.Available))
 	}
 	return takers(s.Available)
 }

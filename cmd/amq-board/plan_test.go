@@ -10,15 +10,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/planstore"
 )
 
-func TestWritePlanStoresWorldAndComputedPlan(t *testing.T) {
+func TestSyncPlanStoresWorldAndComputedPlan(t *testing.T) {
 	run, _ := watchFixture(t)
 	state, err := run.store.ReadContext(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := run.writePlan(t.Context(), state, run.loader.ReloadConfig().Board); err != nil {
-		t.Fatal(err)
-	}
+	run.syncPlan(t.Context(), state, run.loader.ReloadConfig().Board)
 	world, computed, err := planstore.Read(run.store.BaseRoot, time.Now())
 	if err != nil {
 		t.Fatal(err)

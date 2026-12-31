@@ -159,6 +159,8 @@ func (e estimates) remaining(item Item, elapsed, ownerWait float64) float64 {
 			p = v.later
 		}
 		return v.review + (1-p)*after + end + ownerWait
+	case Merge:
+		return end + ownerWait
 	case Rework:
 		return after + end + ownerWait
 	default:

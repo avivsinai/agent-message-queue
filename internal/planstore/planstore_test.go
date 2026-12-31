@@ -31,7 +31,16 @@ func TestReadRefusals(t *testing.T) {
 		{name: "future", now: now.Add(-time.Second), want: "from the future"},
 		{name: "another project", want: "another project", change: func(t *testing.T, dir string, world plan.World) {
 			world.Project = "v1:darwin:1:1"
-			data, err := json.Marshal(record{World: world, Plan: plan.Compute(world)})
+			data, err := json.Marshal(record{Schema: planSchema, World: world, Plan: plan.Compute(world)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, planFile), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "wrong schema", want: "plan schema 2, want 1", change: func(t *testing.T, dir string, world plan.World) {
+			data, err := json.Marshal(record{Schema: planSchema + 1, World: world, Plan: plan.Compute(world)})
 			if err != nil {
 				t.Fatal(err)
 			}
