@@ -1,0 +1,186 @@
+package cli
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
+	"github.com/avivsinai/agent-message-queue/internal/plan"
+	"github.com/avivsinai/agent-message-queue/internal/planstore"
+)
+
+const planSyncCommand = "amq-board sync --watch"
+
+func dispatchPlan(args []string, now time.Time) error {
+	fs := flag.NewFlagSet("dispatch plan", flag.ContinueOnError)
+	var root string
+	registerImplicitRootFlag(fs, &root, "Root directory for the queue")
+	why := fs.String("why", "", "Say who takes this item and why, or why it waits")
+	asJSON := fs.Bool("json", false, "Emit the stored plan as JSON")
+	help := usageWithFlags(fs, "amq dispatch plan [--why <item>] [--json]",
+		"Show what limits the project now and the next step of each free seat of this host, with the reason. Read-only advice: it claims and sends nothing.",
+		"The background sync of the board ("+planSyncCommand+") writes the plan. A seat whose workers are all busy has no line.",
+		"An old plan is shown with its age first. Exit 6 means that there is no usable plan. With --why, exit 3 means that the plan does not know the item.")
+	if done, err := parseFlags(fs, args, help); done || err != nil {
+		return err
+	}
+	explain := flagWasVisited(fs, "why")
+	if explain && *asJSON {
+		return UsageError("--why and --json are mutually exclusive")
+	}
+	root = resolveRoot(root)
+	if err := guardPinnedSourceContext(fs, "dispatch plan", root, false, false, flagWasVisited(fs, "root")); err != nil {
+		return err
+	}
+	world, computed, err := planstore.Read(baseRootOf(absPath(root)), now)
+	if errors.Is(err, planstore.ErrNoPlan) {
+		return ActionRequiredError("this project has no plan yet; start the background sync: %s (a project with no board needs amq-board sync --init first)", planSyncCommand)
+	}
+	if err != nil {
+		return ActionRequiredError("the stored plan cannot be used: %w; the next pass of %s writes a new one", err, planSyncCommand)
+	}
+	if *asJSON {
+		return writeJSON(os.Stdout, computed)
+	}
+	var text string
+	if explain {
+		moves := plan.Explain(world, *why)
+		if len(moves) == 0 {
+			return NotFoundError("the plan does not know item %q", *why)
+		}
+		text = planWhyText(world, moves)
+	} else {
+		text = planText(world, computed)
+	}
+	age := max(0, now.Sub(computed.ComputedAt))
+	if age > boardcontract.DefaultLivenessWindow {
+		text = fmt.Sprintf("This plan is %s old. Check that %s runs.\n\n", planAge(age), planSyncCommand) + text
+	}
+	return writeStdout("%s\nFrom: snapshot %d, %s old. Advice only.\n", text, computed.Generation, planAge(age))
+}
+
+func planText(world plan.World, computed plan.Plan) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "Now limited by: %s.\nOpen now:", sanitizeForTTY(computed.Constraint))
+	for _, stage := range computed.Stages {
+		if stage.Open == 0 {
+			continue
+		}
+		fmt.Fprintf(&out, "  %s %d", stage.Stage.Word(), stage.Open)
+		if stage.Available > 0 {
+			fmt.Fprintf(&out, " (%s)", stage.Takers())
+		}
+	}
+	out.WriteString("\n\n")
+	names, items := planSeatNames(world), planItemNames(world)
+	var rows [][]string
+	for _, move := range computed.Moves {
+		rows = append(rows, []string{names(move.Seat), string(move.Verb), items(move.Item), move.Because.String()})
+	}
+	out.WriteString(planTable(rows))
+	// One line for each missing input, with everything that it touches.
+	type missing struct{ field, effect string }
+	var order []missing
+	touched := map[missing][]string{}
+	for _, unknown := range computed.Unknown {
+		key := missing{unknown.Field, unknown.Effect}
+		if _, seen := touched[key]; !seen {
+			order = append(order, key)
+		}
+		touched[key] = append(touched[key], strings.TrimSpace(unknown.Item+" "+names(unknown.Seat)))
+	}
+	for i, key := range order {
+		if i == 0 {
+			out.WriteString("\nNot known:\n")
+		}
+		subject := strings.ReplaceAll(key.field, "_", " ")
+		if who := touched[key]; len(who) > 3 {
+			subject += fmt.Sprintf(" of %s and %d more", strings.Join(who[:3], ", "), len(who)-3)
+		} else if who[0] != "" {
+			subject += " of " + strings.Join(who, ", ")
+		}
+		fmt.Fprintf(&out, " %s: %s\n", sanitizeForTTY(subject), sanitizeForTTY(key.effect))
+	}
+	return out.String()
+}
+
+// planWhyText prints the moves of one item. The seats that do not get it come last.
+func planWhyText(world plan.World, moves []plan.Move) string {
+	names, item := planSeatNames(world), planItemNames(world)(moves[0].Item)
+	var out strings.Builder
+	var rows [][]string
+	for _, move := range moves {
+		switch {
+		case move.Verb != plan.Wait:
+			fmt.Fprintf(&out, "%s: %s by %s. %s\n", item, move.Verb, names(move.Seat), sanitizeForTTY(move.Because.String()))
+		case move.Seat == "":
+			fmt.Fprintf(&out, "%s: %s\n", item, sanitizeForTTY(move.Because.String()))
+		default:
+			rows = append(rows, []string{"not " + names(move.Seat), move.Because.String()})
+		}
+	}
+	if out.Len() == 0 {
+		fmt.Fprintf(&out, "%s: waits.\n", item)
+	}
+	return out.String() + planTable(rows)
+}
+
+func planTable(rows [][]string) string {
+	var out bytes.Buffer
+	table := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
+	for _, row := range rows {
+		for i := range row {
+			row[i] = sanitizeForTTY(row[i])
+		}
+		_, _ = fmt.Fprintf(table, " %s\n", strings.Join(row, "\t"))
+	}
+	_ = table.Flush()
+	return out.String()
+}
+
+// planSeatNames gives the handle of a seat, with its session when the handle
+// is not unique, and the whole identity for a seat outside the world.
+func planSeatNames(world plan.World) func(string) string {
+	seats, handles := map[string]plan.Seat{}, map[string]int{}
+	for _, seat := range world.Seats {
+		seats[plan.SeatID(seat.Host, seat.Session, seat.Handle)] = seat
+		handles[seat.Handle]++
+	}
+	return func(id string) string {
+		seat, known := seats[id]
+		switch {
+		case !known:
+			return id
+		case handles[seat.Handle] > 1:
+			return seat.Session + "/" + seat.Handle
+		}
+		return seat.Handle
+	}
+}
+
+func planItemNames(world plan.World) func(string) string {
+	titles := map[string]string{}
+	for _, item := range world.Items {
+		titles[item.ID] = item.Title
+	}
+	return func(id string) string {
+		title := []rune(sanitizeForTTY(titles[id]))
+		if len(title) > 40 {
+			title = append(title[:39], '…')
+		}
+		return strings.TrimSpace(sanitizeForTTY(id) + " " + string(title))
+	}
+}
+
+func planAge(age time.Duration) string {
+	if age < time.Minute {
+		return fmt.Sprintf("%.0f s", age.Seconds())
+	}
+	return plan.Span(age.Hours())
+}

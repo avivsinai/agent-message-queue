@@ -252,7 +252,7 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 | --- | --- |
 | Onboarding & sessions | `setup`, `launch`, `team new\|defaults\|declare\|list\|close\|open`, `session create\|list\|remove`, `env`, `who`, `shell-setup` (opt-in; `amx` runs Codex with approvals and sandbox bypassed), `completion` |
 | Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `owner [list\|watch\|answer]`, `trace`, `receipts list\|wait`, `monitor`, `instruction [list\|show\|configure\|answer\|promote\|resolve\|accept\|supersede\|promise\|start-numbering\|backfill\|import]` |
-| Work items | `dispatch next\|assign\|move\|finish\|land` |
+| Work items | `dispatch plan\|next\|assign\|move\|finish\|land` |
 | Policy & permissions | `gate check\|status`, `permissions status\|list\|show\|decide\|forget\|reset` |
 | Routing & presence | `route explain\|peers`, `presence set\|list` |
 | Health, wake & DLQ | `doctor`, `cleanup`, `upgrade`, `wake [check\|config\|repair\|restart\|recover-owner\|retire\|dialog\|install-dialog-hook\|uninstall-dialog-hook]`, `dlq list\|read\|retry\|purge` |

@@ -417,6 +417,11 @@ For a queue configured in a Git repository, run dispatch commands from any
 worktree of that repository. Dispatch refuses a different repository before
 it changes the assignment, tracker card, or pull request.
 
+`amq dispatch plan` shows what limits the project now and the next step of each
+free seat, with the reason. `--why <item>` says who takes one item and why the
+other seats do not. It is advice: it claims and sends nothing. The background
+sync `amq-board sync --watch` writes the plan.
+
 Set `dispatch.lead` in the project's `.amqrc` and label ready Beads items `fleet` so idle builders can claim them with `amq dispatch next` and notify the lead. Epics are not offered.
 A seat can take another task when its only Beads items in progress are epics
 or tasks with open blockers. If Beads cannot confirm a blocker, the task

@@ -41,6 +41,28 @@ type computer struct {
 // Compute derives a plan only from world. It neither mutates world nor reads
 // any state outside it.
 func Compute(world World) Plan {
+	c := newComputer(world)
+	available := c.available()
+	for i := range c.slots {
+		c.place(i)
+	}
+	p := Plan{
+		Project: world.Project, Generation: world.Generation, ComputedAt: world.Now,
+		Moves: c.moves(), Stages: c.stages(available), Estimates: c.estimates.report(),
+	}
+	p.Constraint = c.constraint(available)
+	for _, u := range c.unknowns {
+		p.Unknown = append(p.Unknown, u)
+	}
+	sort.Slice(p.Unknown, func(i, j int) bool {
+		a, b := p.Unknown[i], p.Unknown[j]
+		return strings.Join([]string{a.Field, a.Item, a.Seat, a.Effect}, "\x00") < strings.Join([]string{b.Field, b.Item, b.Seat, b.Effect}, "\x00")
+	})
+	return p
+}
+
+// newComputer reads world and orders its open work. No seat has a move yet.
+func newComputer(world World) *computer {
 	c := &computer{
 		world: world, items: slices.Clone(world.Items), seats: slices.Clone(world.Seats),
 		seatByID: map[string]int{}, budgets: map[string][]budget{}, unknowns: map[string]Unknown{},
@@ -63,25 +85,14 @@ func Compute(world World) Plan {
 	c.readMachines()
 	c.deriveHolds()
 	c.makeSlots()
-	available := c.available()
-	for i := range c.slots {
-		if free := c.freeSeats(i); len(free) > 0 {
-			c.assign(i, free[0])
-		}
+	return c
+}
+
+// place gives slot i to the first free seat that is allowed.
+func (c *computer) place(i int) {
+	if free := c.freeSeats(i); len(free) > 0 {
+		c.assign(i, free[0])
 	}
-	p := Plan{
-		Project: world.Project, Generation: world.Generation, ComputedAt: world.Now,
-		Moves: c.moves(), Stages: c.stages(available), Estimates: c.estimates.report(),
-	}
-	p.Constraint = c.constraint()
-	for _, u := range c.unknowns {
-		p.Unknown = append(p.Unknown, u)
-	}
-	sort.Slice(p.Unknown, func(i, j int) bool {
-		a, b := p.Unknown[i], p.Unknown[j]
-		return strings.Join([]string{a.Field, a.Item, a.Seat, a.Effect}, "\x00") < strings.Join([]string{b.Field, b.Item, b.Seat, b.Effect}, "\x00")
-	})
-	return p
 }
 
 func (c *computer) readAccounts() {
@@ -419,6 +430,9 @@ func (c *computer) moves() []Move {
 		}
 		item := c.items[s.item]
 		reason := because(ReasonOrder, map[string]float64{"remaining_hours": s.remaining, "index": s.index, "priority": float64(s.priority)})
+		if !item.Since.IsZero() {
+			reason.Numbers["waiting_hours"] = c.world.Now.Sub(item.Since).Hours()
+		}
 		if s.verb == Inspect {
 			reason.Numbers["reviewer_rejection_rate"] = c.estimates.rejection(c.seats[s.seat].id())
 			reason.Numbers["open_builds"] = float64(c.open[s.seat])
@@ -468,7 +482,7 @@ func (c *computer) stages(available map[Verb]int) []StagePlan {
 	}
 }
 
-func (c *computer) constraint() string {
+func (c *computer) constraint(available map[Verb]int) string {
 	waits, open := map[Stage]float64{}, map[Stage]int{}
 	for _, item := range c.items {
 		stage := item.Stage
@@ -491,7 +505,8 @@ func (c *computer) constraint() string {
 			best = stage
 		}
 	}
-	return constraintText(best, waits[best], open[best])
+	free := available[map[Stage]Verb{Building: Build, Review: Inspect, Rework: Repair}[best]]
+	return constraintText(best, waits[best], open[best], free)
 }
 
 func (c *computer) unknown(field, item, seat, effect string) {

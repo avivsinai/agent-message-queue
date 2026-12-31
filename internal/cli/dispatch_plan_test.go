@@ -1,0 +1,84 @@
+package cli
+
+import (
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/plan"
+	"github.com/avivsinai/agent-message-queue/internal/planstore"
+)
+
+func TestDispatchPlanPrintsTheStoredPlan(t *testing.T) {
+	root := t.TempDir()
+	project, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	ago := func(minutes int) time.Time { return now.Add(-time.Duration(minutes) * time.Minute) }
+	id := func(handle string) string { return plan.SeatID("h", "s", handle) }
+	used, load, cores := 0.95, 3.0, 8
+	world := plan.World{Project: project, Host: "h", Now: now, Generation: 91822,
+		Machines: []plan.Machine{{Host: "h", Load: &load, Cores: &cores, ReadAt: now}},
+		Accounts: []plan.Account{{ID: "login", Windows: []plan.Window{{Name: "7d", Period: 7 * 24 * time.Hour,
+			Used: &used, ReadAt: now, Reset: now.Add(14 * time.Hour)}}}},
+	}
+	for _, handle := range []string{"ada", "ben", "cleo", "dana"} {
+		world.Seats = append(world.Seats, plan.Seat{Host: "h", Session: "s", Handle: handle, Workers: 1})
+		passed := handle != "ben"
+		world.History = append(world.History, plan.HistoryRow{Kind: plan.Inspect, Size: plan.Medium, Hours: .1, Reviewer: id(handle), Pass: &passed})
+	}
+	world.Seats[3].Account = "login"
+	for range 5 {
+		world.History = append(world.History, plan.HistoryRow{Account: "login", Kind: plan.Build, Size: plan.Medium, Hours: 1, StartedAt: ago(60)})
+	}
+	world.Items = []plan.Item{
+		{ID: "#3171", Title: "empty board", Stage: plan.Review, Class: plan.Small, Priority: plan.P1, Since: ago(38), Holder: id("ada"), Authors: []string{id("ada")}},
+		{ID: "qx41", Title: "quality report", Stage: plan.Rework, Class: plan.Medium, Priority: plan.P1, Since: ago(6), Holder: id("ada"), Authors: []string{id("ada")}},
+		{ID: "nz4u", Title: "task size", Stage: plan.Ready, Class: plan.Small, Priority: plan.P2, Since: ago(300)},
+		{ID: "r7km", Stage: plan.Ready, Priority: plan.P3, Since: ago(6000)},
+	}
+	if err := planstore.Write(root, world, plan.Compute(world)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		now  time.Time
+		want string
+	}{
+		{now: now.Add(40 * time.Second), want: `Now limited by: build. 2 open, 2 free workers can take one; 3.4 expected hours.
+Open now:  build 2 (2 free workers can take one)  review 1 (3 free workers can take one)  rework 1 (3 free workers can take one)
+
+ ben   review  #3171 empty board    highest value for each expected hour: waits 38 min, priority 1, about 0.7 h to the user, this seat rejects 100 %, open builds 0
+ ada   rework  qx41 quality report  the builder still has the context: waits 6 min, priority 1, about 1.2 h to the user
+ cleo  build   nz4u task size       highest value for each expected hour: waits 5.0 h, priority 2, about 1.5 h to the user
+ dana  wait                         the account window cannot fund another active task: 5 % left, 19 % for each task, active tasks 1; until Thu 02:00 UTC
+
+Not known:
+ class of r7km: the M class estimates were used
+
+From: snapshot 91822, 40 s old. Advice only.
+`},
+		{args: []string{"--why", "nz4u"}, now: now.Add(3 * time.Hour), want: `This plan is 3.0 h old. Check that amq-board sync --watch runs.
+
+nz4u task size: build by cleo. highest value for each expected hour: waits 5.0 h, priority 2, about 1.5 h to the user
+ not ada   open builds reached the admission limit: open builds 2, limit 2; waits for an open build to merge or become unreviewable
+ not ben   no free worker
+ not dana  the account window cannot fund another active task: 5 % left, 19 % for each task, active tasks 1; until Thu 02:00 UTC
+
+From: snapshot 91822, 3.0 h old. Advice only.
+`},
+	} {
+		got, err := captureStdout(t, func() error { return dispatchPlan(append([]string{"--root", root}, tc.args...), tc.now) })
+		if err != nil || got != tc.want {
+			t.Errorf("amq dispatch plan %q: %v\n--- got\n%s--- want\n%s", tc.args, err, got, tc.want)
+		}
+	}
+	if err := dispatchPlan([]string{"--root", root, "--why", "none"}, now); GetExitCode(err) != ExitNotFound {
+		t.Errorf("unknown item: %v", err)
+	}
+	if err := dispatchPlan([]string{"--root", t.TempDir()}, now); GetExitCode(err) != ExitActionRequired {
+		t.Errorf("no plan: %v", err)
+	}
+}

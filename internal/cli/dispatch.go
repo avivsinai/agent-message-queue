@@ -78,6 +78,9 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 	if action == "next" {
 		return dispatchNext(args[1:], run, medianRun)
 	}
+	if action == "plan" {
+		return dispatchPlan(args[1:], time.Now())
+	}
 	if action != "assign" && action != "move" && action != "finish" && action != "land" {
 		return formatUnknownSubcommand("dispatch", action)
 	}
