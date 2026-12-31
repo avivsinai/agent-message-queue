@@ -652,6 +652,9 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	switch q.Action {
 	case ActionStartAway, ActionReturnAway:
 		return q, awayFieldsEmpty && q.Payload != ""
+	case ActionDismissMessages, ActionRestoreMessages:
+		_, ok := q.MessageKeys()
+		return q, ok && len(fields) == 2
 	case "withdraw-order":
 		return q, q.Item != "" && q.Option == "" && q.Text == "" && q.Disposition == "" && standardFieldsEmpty
 	case "answer":

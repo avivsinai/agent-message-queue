@@ -2280,7 +2280,15 @@ func storedItems(items []Item) []Item {
 
 // OwnerAction applies one exact local operator correction. Source reports
 // cannot clear cancellations or override these bindings.
-type OwnerAction struct{ Kind, TaskID, MessageKey, Scope string }
+type OwnerAction struct {
+	Kind, TaskID, MessageKey, Scope string
+	// MessageKeys names the messages of one dismiss or undismiss that takes
+	// several. All of them change, or none.
+	MessageKeys []string
+	// AnyKind lets a dismissal hide a request too. Only the owner's terminal
+	// command sets it, in code: no page request, file or snapshot carries it.
+	AnyKind bool `json:"-"`
+}
 
 func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 	id := a.TaskID
@@ -2345,11 +2353,8 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 				state.Dismissed[a.MessageKey] = false
 			}
 
-		case "dismiss":
-			if err := resolveMessage(); err != nil {
-				return err
-			}
-			state.Dismissed[a.MessageKey] = true
+		case "dismiss", "undismiss":
+			return s.setDismissed(ctx, state, a)
 		case "cancel", "reopen":
 			cancelled := a.Kind == "cancel"
 			if a.Scope != "action" {

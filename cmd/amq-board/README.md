@@ -356,6 +356,8 @@ The HTML Inbox filters the waiting items with Kind chips and a Team select. They
 
 The Inbox opens with one lead fact, such as "8 wait on you. 3 block work, and 2 are one-way doors."; a part that is zero is left out. Beside it, one link gives the Health figure and one gives the plan left that Usage shows first; each is the figure its own page prints, and an unknown figure has no link. Four tabs follow: Waiting, Answered, Between agents and Messages (`#inbox`, `#inbox/answered`, `#inbox/between`, `#inbox/mail`). A plain message in the owner's unread mail is on Messages: the messages with one subject from one agent are one row that opens to show each of them. A message counts in no waiting figure. The search box beside the tabs narrows the rows of every tab, and opens "Show n more" while a row in it matches.
 
+On a live owner page, an opened row of Messages has a Dismiss button. It hides exactly the messages that the row showed, so a message that arrives later stays. Only a `status`, `answer` or `review_response` can be dismissed there. The server refuses every other kind, a message with a decision block, `reply_by` or `news_by`, and the `seat_waits_on_dialog` floor notice, because that notice stands for a prompt. Nothing is deleted: a dismissed message leaves the rows and the tab count, and the mailbox and its unread count keep it. "Dismissed" under the rows shows the newest 20 that are still unread, each row with a Bring back button. `amq-board dismiss` in a terminal hides these messages from the rows too, also when it ran before the page had this button.
+
 Permission-learning items keep `kind: "question"`. Their optional `permission` object carries the learned-question metadata. Decided learned records and filter counts are in top-level `tool_permissions`. CLI views read the admitted permission-learning stores to attach these optional fields; unavailable data does not change an item's question kind.
 
 The Usage view keeps machine-history reading, pending, failed and stale states distinct from recorded totals. Missing or unusable totals are null, not zero; unavailable-price tokens keep their count. A full history index warns in the main flow that new sessions are not counted, while scan details stay under History status.
@@ -2654,7 +2656,7 @@ namespace plus message ID. A title match, thread membership or
 mentioned bead ID does not merge tasks or admit new work. Public keys replace
 the base with an opaque reference before `#`, so delivery copies share one
 ref. Message namespaces, roots and copy roots use opaque references too.
-Owner attach, detach, dismiss, cancel, reopen, answer, overrule and
+Owner attach, detach, dismiss, undismiss, cancel, reopen, answer, overrule and
 standing-order withdrawal actions resolve these public keys against the
 private exact keys; exact private raw keys still work. A retired unsalted
 public key is refused with a command that prints its current keyed form.
@@ -2679,12 +2681,15 @@ tracked outcome, update the owning tracker, not the board.
 amq-board attach --task task-ID --message '0123456789ab#message-id'
 amq-board detach --task task-ID --message '0123456789ab#message-id'
 amq-board dismiss --message '0123456789ab#message-id'
+amq-board undismiss --message '0123456789ab#message-id'
 amq-board cancel --scope action --message '0123456789ab#message-id'
 amq-board reopen --scope action --message '0123456789ab#message-id'
 ```
 
 Attach adds that exact message to the named task without changing other bindings.
 Detach removes only the named binding.
+Dismiss takes any message, a request too: a dismissed request leaves the Inbox
+and the overdue checks. Undismiss clears that mark and changes nothing else.
 
 `amq-board catalogue` inspects current, completed, cancelled, and historical
 tasks together. `--task ID` resolves a stored ID after an old consolidation.

@@ -732,7 +732,7 @@ func runOwner(kind string, args []string) int {
 		return exitUsage
 	}
 	switch kind {
-	case "attach", "detach", "dismiss":
+	case "attach", "detach", "dismiss", "undismiss":
 		if *message == "" {
 			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the key the board prints (<ref>#id); an exact private root#id also works\n", kind)
 			return exitUsage
@@ -807,7 +807,7 @@ func runOwner(kind string, args []string) int {
 		}
 	default:
 		var id string
-		id, err = store.Apply(ctx, board.OwnerAction{Kind: kind, TaskID: *task, MessageKey: *message, Scope: *scope})
+		id, err = store.Apply(ctx, board.OwnerAction{Kind: kind, TaskID: *task, MessageKey: *message, Scope: *scope, AnyKind: kind == "dismiss"})
 		if err == nil && id != "" {
 			fmt.Println(id)
 		}

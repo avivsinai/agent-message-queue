@@ -197,6 +197,8 @@ type OwnerMessage struct {
 	// bodyKey is the public key FillInbox reads the body with: a published
 	// snapshot holds no message bodies.
 	bodyKey string
+	// dismissible says that the owner can dismiss the message on the page.
+	dismissible bool
 }
 
 // OwnerOldMail is the unread mail older than the obligation age, folded to
@@ -260,6 +262,11 @@ type Inbox struct {
 	// messages are the plain messages in the owner's unread mail, newest
 	// first. Only the page shows them; the machine faces keep Mail counts.
 	messages []OwnerMessage
+	// dismissed are the newest of the plain unread messages that the owner
+	// dismissed, and dismissedMore counts the older ones. They are in no
+	// other list or count of the page.
+	dismissed     []OwnerMessage
+	dismissedMore int
 	// mailMore counts, per session, the unread mail with no card: decisions
 	// and the owner's own notes, such as the one amq thread settle writes.
 	mailMore map[string]int
@@ -523,7 +530,9 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 		inbox.Mail = append(inbox.Mail, mail)
 	}
 	foldOldMail(&inbox, cfg)
-	inbox.messages, inbox.mailMore = ownerMessages(s, m, inbox)
+	inbox.messages, inbox.dismissed, inbox.mailMore = ownerMessages(s, m, inbox)
+	inbox.dismissedMore = max(0, len(inbox.dismissed)-dismissedViewLimit)
+	inbox.dismissed = inbox.dismissed[:len(inbox.dismissed)-inbox.dismissedMore]
 	for _, rs := range m.Roster {
 		for _, a := range rs.Agents {
 			if d := dialogOwnerItem(sessionRoot(a.Session), a, now, cfg); d != nil {
@@ -633,7 +642,11 @@ func answeredItems(messages map[string]Message, receipts map[string]AnswerReceip
 // A floor notice whose prompt is proven over is neither listed nor counted
 // here. It is dropped after the newest unread ones are picked, so no message
 // the owner already read takes its place. The mailbox and its count keep it.
-func ownerMessages(s Snapshot, model *Model, inbox Inbox) ([]OwnerMessage, map[string]int) {
+//
+// A dismissed message goes to the second list in the same way. The rule that
+// allows the dismissal is checked again here, so the mark of a request or a
+// waiting prompt hides nothing on the Messages tab.
+func ownerMessages(s Snapshot, model *Model, inbox Inbox) (open, dismissed []OwnerMessage, more map[string]int) {
 	carded := map[string]bool{}
 	cards := inbox.Items
 	if inbox.Older != nil {
@@ -668,8 +681,7 @@ func ownerMessages(s Snapshot, model *Model, inbox Inbox) ([]OwnerMessage, map[s
 		at, _ := messageTime(m)
 		bySession[session] = append(bySession[session], dated{m, at})
 	}
-	var out []OwnerMessage
-	more := map[string]int{}
+	more = map[string]int{}
 	for session, messages := range bySession {
 		slices.SortFunc(messages, func(a, b dated) int {
 			return cmp.Or(b.at.Compare(a.at), cmp.Compare(a.message.Key, b.message.Key))
@@ -686,17 +698,24 @@ func ownerMessages(s Snapshot, model *Model, inbox Inbox) ([]OwnerMessage, map[s
 				continue
 			}
 			body, cut := ownerQuestionBody(m.Body)
-			out = append(out, OwnerMessage{
+			message := OwnerMessage{
 				Key: m.Key, Subject: m.Subject, Body: body, BodyCut: cut, Since: d.at, teamSession: session,
 				From:    ownerFromLabel(Participant{Project: m.FromProject, Session: m.Session, Handle: m.From}),
-				bodyKey: publicMessageKey(m.Key, s.labelKey),
-			})
+				bodyKey: publicMessageKey(m.Key, s.labelKey), dismissible: asksNothing(m),
+			}
+			if s.Dismissed[m.Key] && message.dismissible {
+				dismissed = append(dismissed, message)
+			} else {
+				open = append(open, message)
+			}
 		}
 	}
-	slices.SortFunc(out, func(a, b OwnerMessage) int {
-		return cmp.Or(b.Since.Compare(a.Since), cmp.Compare(a.Key, b.Key))
-	})
-	return out, more
+	for _, list := range [][]OwnerMessage{open, dismissed} {
+		slices.SortFunc(list, func(a, b OwnerMessage) int {
+			return cmp.Or(b.Since.Compare(a.Since), cmp.Compare(a.Key, b.Key))
+		})
+	}
+	return open, dismissed, more
 }
 
 // foldOldMail moves mail whose oldest message is past the obligation age (the

@@ -307,6 +307,51 @@
     var validAuditDispositions = ["agree", "false_alarm", "not_worth_it"];
     var content = document.getElementById("content");
     function cards() { return content.querySelectorAll("[data-question], [data-overrule], [data-tool-approval], [data-dialog-item]"); }
+    function showMessageActions() {
+      content.querySelectorAll("[data-message-action]").forEach(function (button) { button.hidden = false; });
+    }
+    // Dismiss and Bring back send the messages that the server drew in the
+    // row. A second press sets the same mark again, so a retry is safe.
+    async function changeMessages(button) {
+      if (button.disabled) { return; }
+      var row = button.closest("[data-inbox-row]"), line = row.querySelector("[data-message-result]");
+      var restoring = button.dataset.messageAction === "message.restore";
+      function report(text, error) {
+        line.textContent = text;
+        line.classList.toggle("answer-error", error);
+        page.say(text);
+      }
+      // The row can leave its list: the focus then goes to the next one.
+      var rows = Array.prototype.filter.call(row.parentNode.querySelectorAll("[data-inbox-row]"), function (other) { return !other.hidden; });
+      var at = rows.indexOf(row), next = rows[at + 1] || rows[at - 1];
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      var failure = "";
+      try {
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": page.token()}, body: JSON.stringify({action: button.dataset.messageAction, payload: button.dataset.payload})});
+        var reply = await response.json().catch(function () { return null; });
+        if (!response.ok || !reply || !reply.ok) { failure = "Not done: " + (reply && reply.reason || "the board gave no reason") + "."; }
+      } catch (_) { failure = "The board did not confirm this. Try again."; }
+      button.removeAttribute("aria-busy");
+      if (failure) { button.disabled = false; report(failure, true); return; }
+      report(restoring ? "Brought back." : "Dismissed.", false);
+      // An update does nothing while another check runs, so ask again.
+      for (var tries = 0; tries < 6 && row.isConnected; tries++) {
+        if (tries) { await new Promise(function (resolve) { setTimeout(resolve, 500); }); }
+        await page.update();
+      }
+      // The update puts a lost focus on the page itself. A focus that the
+      // owner moved meanwhile stays.
+      if (row.isConnected || [document.body, content, null].indexOf(document.activeElement) === -1) { return; }
+      var kept = document.getElementById(row.id), target = kept && !kept.closest("details:not([open])") ? kept : next && document.getElementById(next.id);
+      target = target && target.querySelector("summary") || document.querySelector('[data-tab="inbox/mail"]');
+      if (target) { target.focus(); }
+    }
+    showMessageActions();
+    content.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-message-action]");
+      if (button) { changeMessages(button); }
+    });
     function auditContext(row) {
       var choices = auditChoices.get(row) || {};
       var findings = [];
@@ -1300,6 +1345,7 @@
         }
       }
       restoreAwayControls();
+      showMessageActions();
       currentRows.forEach(function (row) {
         var key = deliveryKey(row);
         if (key) { currentAnswerRows.set(key, row); }

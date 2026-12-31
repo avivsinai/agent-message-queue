@@ -68,7 +68,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board retro --owner-audit-batch --json
        amq-board statusline
        amq-board attach|detach --task ID --message KEY
-       amq-board dismiss --message KEY
+       amq-board dismiss|undismiss --message KEY
        amq-board cancel|reopen --scope action --message KEY
        amq-board bind-claude-list|unbind-claude-list --home HOME --list LIST
        amq-board unbind-claude-list --binding-key KEY

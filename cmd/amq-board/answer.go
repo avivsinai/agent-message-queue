@@ -270,6 +270,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if q.Action == board.ActionStartAway || q.Action == board.ActionReturnAway {
 		return submitAway(ctx, store, q)
 	}
+	if q.Action == board.ActionDismissMessages || q.Action == board.ActionRestoreMessages {
+		return submitDismissal(ctx, store, env, q)
+	}
 	if board.IsInstructionAction(q.Action) {
 		return submitOwnerInstructionAction(ctx, store, env, state, q, versionMatches)
 	}
