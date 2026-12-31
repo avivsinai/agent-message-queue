@@ -384,7 +384,7 @@ Usage:
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Use host/agent for one pinned cross-host recipient; delivery is queued for the next exchange.
-Host recipients do not support --project, --session, --wait-for, --follow-up or --news-within.
+Host recipients do not support --project, --session or --wait-for; reminder clocks stay in the sender mailbox.
 
 Cross-session example:
   amq send --to codex --session auth --thread xsession/auth-review --body "..."
@@ -901,7 +901,7 @@ An effective status without --notify is refused before delivery (exit 2), includ
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
-A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.
+A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and --wait-for are refused, while reminder clocks stay in the sender mailbox.
 To follow up on a sent cross-session message, use amq send --session instead.
 Direct replies to owner questions accept repeatable --picture paths below the current directory: PNG or JPEG, 4 MiB each, 6 pictures and 24 MiB total. Decoded size is capped at 32 MiB (about 8 MP for 8-bit color, 4 MP for 16-bit color; gray and palette pictures allow more). A 12 MP color photo or a 5K screenshot is refused. Windows refuses with code=platform.
 Owner replies require an unpinned owner terminal outside an agent session, including replies that use an exact option label.

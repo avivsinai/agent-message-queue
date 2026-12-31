@@ -121,7 +121,7 @@ func (t Timer) validate() error {
 		return fmt.Errorf("unknown kind %q", t.Kind)
 	case fsq.ValidateMessageFilename(t.RequestID+".md") != nil:
 		return fmt.Errorf("invalid request_id %q", t.RequestID)
-	case fsq.ValidateHandle(t.To) != nil:
+	case !validRecipient(t.To):
 		return fmt.Errorf("invalid to %q", t.To)
 	case fsq.ValidateMessageFilename(t.NoticeID+".md") != nil:
 		return fmt.Errorf("invalid notice_id %q", t.NoticeID)
@@ -133,6 +133,33 @@ func (t Timer) validate() error {
 		return errors.New("missing due")
 	}
 	return nil
+}
+
+// validRecipient accepts a local handle or the bridge's full host/agent
+// identity. Timer recipients are compared as identities, never used as paths.
+func validRecipient(recipient string) bool {
+	if !strings.Contains(recipient, "/") {
+		return recipient != "" && fsq.ValidateHandle(recipient) == nil
+	}
+	host, handle, ok := strings.Cut(recipient, "/")
+	return ok && len(recipient) <= 127 && validBridgeName(host) && validBridgeName(handle)
+}
+
+func validBridgeName(name string) bool {
+	if len(name) == 0 || len(name) > 63 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' {
+			continue
+		}
+		if i > 0 && (b == '.' || b == '-') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func dir(me string) string {
@@ -390,11 +417,16 @@ func (m mailbox) settles(t Timer) bool {
 	return false
 }
 
-// sameHandle compares a header sender with a local handle; a bridged sender
-// carries a host prefix, host/handle.
+// sameHandle compares a header sender with a timer recipient. A bridged
+// sender carries a host prefix, host/handle.
 func sameHandle(from, handle string) bool {
 	if from == handle {
 		return true
+	}
+	// A host-qualified clock belongs to exactly that identity. Keep the
+	// legacy host-prefix fallback only for clocks armed to a local handle.
+	if strings.Contains(handle, "/") {
+		return false
 	}
 	_, h, ok := strings.Cut(from, "/")
 	return ok && h == handle

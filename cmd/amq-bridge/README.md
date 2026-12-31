@@ -598,7 +598,7 @@ a refused record is re-read every 5 s at most. The dial tick runs only
 while at least one record is scheduled, so an `up` with none costs nothing
 beyond that one readdir every 5 s.
 
-A locally authorized `amq send --to host-b/agent` or a reply to a `host-b/agent` sender invokes `amq-bridge put --root R --dest-alias host-b/agent`. The command reads the complete message on stdin, takes its source handle from the authorized payload, requires the pinned host, and queues a signed record for the next exchange. Cross-host `--wait-for`, `--follow-up`, and `--news-within` are refused because those receipt and reminder clocks are local to one host.
+A locally authorized `amq send --to host-b/agent` or a reply to a `host-b/agent` sender invokes `amq-bridge put --root R --dest-alias host-b/agent`. The command reads the complete message on stdin, takes its source handle from the authorized payload, requires the pinned host, and queues a signed record for the next exchange. Cross-host `--wait-for`, `--project`, and `--session` are refused. `--follow-up` and `--news-within` arm in the sender's local mailbox against the exact `host-b/agent`; bridge transfer receipts do not settle those clocks, and an offline host does not stop them from firing.
 
 For a config-only peer submit, enqueue one AMQ message on stdin:
 

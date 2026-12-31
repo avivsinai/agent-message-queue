@@ -123,6 +123,13 @@ clock asks whether the recipient is heard from. Each request's completion clock
 is its own. Closing a request ends both clocks. The recipient sees the news
 deadline as `News by:` in its drain.
 
+For one `host/agent` recipient, `send` and `reply` arm the same clocks in the
+sender's local mailbox, keyed to the full `host/agent`. Only a reply from that
+exact identity settles them: a local agent or the same handle on another host
+settles nothing. Progress settles only the news clock; a closing reply settles
+both. The clocks fire while the host is offline. Cross-host `--wait-for`,
+`--project`, and `--session` remain refused.
+
 `--reminder-notify wake|passive` chooses whether either notice wakes the sender
 (the default) or waits in the inbox. Use `passive` for an advisory check and
 `wake` for a deadline that needs action. A notice carries the chosen intent.
