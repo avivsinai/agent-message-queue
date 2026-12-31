@@ -2,6 +2,7 @@ package board
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,7 +44,7 @@ func TestPiRecordedCostAlsoGetsTablePrice(t *testing.T) {
 	if page.Headline != "List-price equivalent: $100.00 in the last 5 h, $100.00 in 7 d." {
 		t.Errorf("list-price headline = %q", page.Headline)
 	}
-	if len(page.Models) != 1 || page.Models[0].Cost != "$100.00 · recorded $1.00 catalog estimate" || len(page.Seats) != 1 || page.Seats[0].Cost != page.Models[0].Cost || page.Seats[0].Cost5h != page.Models[0].Cost || page.Seats[0].Share != "100.0%" {
+	if len(page.Models) != 1 || page.Models[0].Cost != "$100.00" || fmt.Sprint(page.Models[0].CostNotes) != "[recorded $1.00 at catalog prices]" || len(page.Seats) != 1 || page.Seats[0].Cost != page.Models[0].Cost || page.Seats[0].Cost5h != page.Models[0].Cost || fmt.Sprint(page.Seats[0].CostNotes, page.Seats[0].Cost5hNotes) != "[recorded $1.00 at catalog prices] [recorded $1.00 at catalog prices]" || page.Seats[0].Share != "100.0%" {
 		t.Errorf("model/seat figures do not keep both independent amounts: %+v %+v", page.Models, page.Seats)
 	}
 	if strings.Count(text.String(), "$100.00 · recorded $1.00 catalog estimate") != 2 || !strings.Contains(text.String(), "fleet: 5 h $100.00 · 7 d $100.00") {
@@ -101,10 +102,10 @@ func TestPiRecordedCostAlsoGetsTablePrice(t *testing.T) {
 	metered := buildCostPage(&UsageView{Fleet: []Usage{partial}, FleetByKind: []FleetKind{{
 		Kind: usage.KindMetered, Usage: []Usage{partial}, Models: models,
 	}}}, now)
-	if len(untyped.Models) != 1 || untyped.Models[0].Cost != "$100.00 or more · recorded $1.00 catalog estimate" || untyped.Models[0].OrMore {
+	if len(untyped.Models) != 1 || untyped.Models[0].Cost != "$100.00" || fmt.Sprint(untyped.Models[0].CostNotes) != "[or more: some files not read recorded $1.00 at catalog prices]" || untyped.Models[0].OrMore {
 		t.Errorf("partial untyped model row = %+v, want one bound in the list-price figure", untyped.Models)
 	}
-	if len(metered.Models) != 1 || metered.Models[0].Cost != "$1.00 catalog estimate" || !metered.Models[0].OrMore {
+	if len(metered.Models) != 1 || metered.Models[0].Cost != "$1.00" || fmt.Sprint(metered.Models[0].CostNotes) != "[at catalog prices or more: some files not read]" || !metered.Models[0].OrMore {
 		t.Errorf("partial metered model row = %+v, want the native figure and its bound marker", metered.Models)
 	}
 }

@@ -468,6 +468,10 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 		}
 		for _, c := range col.Cards {
 			it := cardItem(c, peers, sessionPaths, seenTasks)
+			if pull := ownerPull(c); pull != nil && it.Kind != "hidden" {
+				// The owner's part of this task is the pull request.
+				it = forgeItem(Card{ID: c.ID, Title: pull.Title, Requester: c.Requester, Reason: pull.Reason, OpenedAt: openedAt([]Item{*pull}), Refs: []Ref{pull.Ref}, Items: []Item{*pull}})
+			}
 			if it.Kind != "hidden" {
 				inbox.Items = append(inbox.Items, it)
 			}

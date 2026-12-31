@@ -58,6 +58,8 @@ type RetroDeliveryRow struct {
 	Model           string               `json:"model,omitempty"`
 	ModelStatus     string               `json:"model_status"`
 	ModelReason     string               `json:"model_reason,omitempty"`
+	Models          []string             `json:"models,omitempty"`        // each one of a mixed_models row
+	HelperModels    []string             `json:"helper_models,omitempty"` // used by the seat's subagents
 	ReviewRounds    *int                 `json:"review_rounds"`
 	CI              *RetroDeliveryCI     `json:"ci"`
 	Review          *RetroDeliveryReview `json:"review"`
@@ -84,6 +86,12 @@ type RetroDeliveryReview struct {
 	ReviewedAt time.Time  `json:"reviewed_at"`
 	ApprovedAt *time.Time `json:"approved_at"`
 	EventIDs   []string   `json:"event_ids"`
+	// The reviewer's model between the review request and the verdict.
+	ReviewerModel       string   `json:"reviewer_model,omitempty"`
+	ReviewerModelStatus string   `json:"reviewer_model_status"`
+	ReviewerModelReason string   `json:"reviewer_model_reason,omitempty"`
+	ReviewerModels      []string `json:"reviewer_models,omitempty"`
+	ReviewerHelpers     []string `json:"reviewer_helper_models,omitempty"`
 }
 
 // RetroDeliverySeat separates CI coverage from review coverage for one seat.
@@ -182,6 +190,7 @@ type retroDeliveryReviewState struct {
 type retroDeliveryReviewRound struct {
 	verdict  string
 	reviewer string
+	session  string
 	at       time.Time
 	ids      []string
 }
@@ -347,16 +356,12 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		if event.at.Before(since) || !event.at.Before(until) {
 			continue
 		}
-		timeKey := retroDeliveryTaskTimeKey{namespace: event.namespace, root: event.root, task: event.task}
-		readyAt := retroTimePointer(taskTimes.ready[timeKey], event.at)
-		startedKey := retroDeliveryStartedKey{namespace: event.namespace, task: event.task}
-		startedAt := retroTimePointer(taskTimes.started[startedKey], event.at)
-		model := s.retroDeliveryModel(attribution, event, readyAt, startedAt)
+		model := s.deliveryModel(attribution, taskTimes, event)
 		row := RetroDeliveryRow{
 			Task: event.task, DeliveryEventID: event.messageID, Session: event.seat.Session, Seat: event.seat.Handle,
 			Size: event.size, DeliveredAt: event.at, Reasons: []string{},
-			ReadyAt: readyAt, StartedAt: startedAt,
-			Model: model.Model, ModelStatus: model.Status, ModelReason: model.Reason,
+			ReadyAt: taskTimes.readyAt(event), StartedAt: taskTimes.startedAt(event),
+			Model: model.Model, ModelStatus: model.Status, ModelReason: model.Reason, Models: model.Models, HelperModels: model.Helpers,
 		}
 		if event.seatReason != "" {
 			row.Reasons = append(row.Reasons, event.seatReason)
@@ -449,6 +454,13 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			row.Reasons = append(row.Reasons, "ambiguous_review")
 		case review.latestRound > 0:
 			row.Review = review.public()
+			at := row.Review.ReviewedAt
+			if row.Review.ApprovedAt != nil {
+				at = *row.Review.ApprovedAt
+			}
+			row.Review.setReviewerModel(s.reviewerModel(attribution, reviewTimes,
+				retroDeliveryReviewKey{namespace: review.namespace, root: record.event.root, taskRef: review.task},
+				usage.RosterKey{Session: review.rounds[review.latestRound].session, Handle: row.Review.Reviewer}, at))
 			count := review.changesRequested()
 			row.ChangesRequested = &count
 		case review.joinable:
@@ -568,11 +580,16 @@ func (r *retroDeliveryReviewState) add(event modelEvent) {
 	}
 	cycle.verdict = event.verdict
 	if !event.at.Before(cycle.at) {
-		reviewer := event.seat.Handle
+		reviewer, session := event.seat.Handle, event.seat.Session
 		if event.reviewer != "" {
 			reviewer = event.reviewer
+			if reviewer != event.seat.Handle {
+				// A third-party record names the reviewer but not the reviewer's
+				// session. The direct response supplies it below when unambiguous.
+				session = ""
+			}
 		}
-		cycle.at, cycle.reviewer = event.at, reviewer
+		cycle.at, cycle.reviewer, cycle.session = event.at, reviewer, session
 	}
 	cycle.ids = append(cycle.ids, event.messageID)
 	if event.round > r.latestRound {
@@ -586,6 +603,11 @@ func (r *retroDeliveryReviewState) add(event modelEvent) {
 func (r *retroDeliveryReviewState) changesRequested() int {
 	through := r.rounds[r.latestRound].at
 	return r.approvals.changesRequested(r.namespace, r.task, r.previousReviewedAt, through)
+}
+
+func (r *RetroDeliveryReview) setReviewerModel(model ModelAttribution) {
+	r.ReviewerModel, r.ReviewerModelStatus, r.ReviewerModelReason = model.Model, model.Status, model.Reason
+	r.ReviewerModels, r.ReviewerHelpers = model.Models, model.Helpers
 }
 
 func (r *retroDeliveryReviewState) public() *RetroDeliveryReview {

@@ -287,10 +287,14 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 				leadParticipants[taskKey] = map[modelCostSeatKey]bool{}
 			}
 			current := active[taskKey]
-			if kind == modelCostRecordDelivers && len(message.To) == 1 && message.To[0] == message.From && !current.open {
-				// Dispatch land records the merge to its own actor after the pass
-				// review. It is evidence of that actor, not another work close.
-				kind = modelCostRecordParticipant
+			if kind == modelCostRecordDelivers && len(message.To) == 1 && message.To[0] == message.From {
+				// Dispatch records a merge to its own actor. After the work closed,
+				// or for another seat's work, it is evidence of that actor and not
+				// a delivery by it.
+				seat, _ := message.Context["seat"].(string)
+				if !current.open || seat != "" && seat != message.From {
+					kind = modelCostRecordParticipant
+				}
 			}
 			switch kind {
 			case modelCostRecordParticipant:

@@ -3,18 +3,20 @@
 </nav>{{end}}{{end}}
 {{define "machine-money"}}<span class="usage-money">{{with .Amount}}<span class="usage-money-amount">{{.}}</span>{{end}}{{with .NoPrice}}<span class="usage-no-price">{{.}}</span>{{end}}{{with .Missing}}<span class="usage-money-missing">{{.}}</span>{{end}}</span>{{end}}
 {{define "usage-meter"}}<svg class="usage-meter{{if .State}} alert{{end}}" role="meter" aria-label="Remaining quota" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{.Value}}" aria-valuetext="{{.Label}}{{with .State}} · {{.}}{{end}}" viewBox="0 0 100 12" preserveAspectRatio="none"><rect width="{{.Value}}" height="12"></rect></svg>{{end}}
+{{- /* A window with no use prints its word muted; every other figure prints as it is. */ -}}
+{{define "usage-figure"}}{{if eq . "no use"}}<span class="usage-idle">no use</span>{{else}}{{.}}{{end}}{{end}}
 {{define "usage-bar"}}{{if .}}<svg class="usage-track" aria-hidden="true" focusable="false"><rect class="usage-fill" width="{{if eq . "all"}}100%{{else}}{{.}}{{end}}" height="100%"></rect></svg>{{else}}<svg class="usage-track" aria-hidden="true" focusable="false"></svg>{{end}}{{end}}
-{{define "machine-history"}}{{if .Visible}}<div class="usage-machine" id="machine-history">
+{{define "machine-history"}}{{if and .Visible (or .Total .TotalText .FullLabel .Age)}}<div class="usage-machine" id="machine-history">
   <h2 class="usage-h">All usage on this machine</h2>
   {{with .FullLabel}}<p class="usage-limit-text alert">{{.}}</p>{{end}}
-  <div class="usage-total-line"><span class="usage-big">{{.Total}}</span>{{with .TotalText}}<span class="usage-total-text">{{.}}</span>{{end}}</div>
+  {{if or .Total .TotalText}}<p class="usage-total-line">{{with .Total}}<span class="usage-big">{{.}}</span> {{end}}{{with .TotalText}}<span class="usage-total-text">{{.}}</span>{{end}}</p>{{end}}
   {{if or .ShowTotals .Age}}<p class="usage-tokens">{{if .ShowTotals}}{{.Tokens}} · {{.WindowLabel}}.{{end}}{{with .Prices}} {{.}}{{end}}{{with .Age}} {{.}}{{end}}</p>{{end}}
 </div>{{end}}{{end}}
 {{define "machine-history-note"}}{{with .Note}}<p class="note usage-history-note" data-state="{{$.Status}}">{{.}}</p>{{end}}{{end}}
 {{define "machine-history-groups"}}{{if .ShowTotals}}
     <section aria-labelledby="machine-breakdown-title">
       <h2 class="usage-h" id="machine-breakdown-title">Teams and sessions</h2>
-      {{range .Teams}}<details class="usage-disclosure" id="history-team-{{.ID}}">
+      {{range .Teams}}<details class="usage-disclosure item-details" id="history-team-{{.ID}}">
         <summary aria-label="{{.Name}} {{.Meta}}. {{.SeatCount}}. Total {{.Cost.Amount}}{{with .Cost.NoPrice}} plus {{.}}{{end}}"><span class="usage-row-label">{{.Name}}{{with .Meta}}<span class="usage-row-note">{{.}}</span>{{end}}</span>{{template "machine-money" .Cost}}</summary>
         <div class="status-table-wrap"><table class="status-table usage-table">
           <caption class="sr-only">Seats in {{.Name}}. Subagent cost is included in the seat total.</caption>
@@ -24,7 +26,7 @@
       </details>{{end}}
       {{if not .Teams}}<div class="usage-none">No declared team seats.</div>{{end}}
       <div class="usage-line"><span>This project, not a team seat</span>{{template "machine-money" .ProjectCost}}</div>
-      <details class="usage-disclosure" id="history-other-machine">
+      <details class="usage-disclosure item-details" id="history-other-machine">
         <summary><span class="usage-row-label">Other on this machine{{with .Other.Meta}}<span class="usage-row-note">{{.}}</span>{{end}}</span><span class="usage-money">{{.Other.Cost}}</span></summary>
         {{if .Other.Projects}}{{range .Other.Projects}}<div class="usage-line" data-project-id="{{.ID}}"><span class="usage-row-label">{{.Name}}<span class="usage-row-note">{{.Tokens}}</span></span><span class="usage-money">{{.Cost}}</span></div>{{end}}
         {{else}}<div class="usage-none">No other projects.</div>{{end}}
@@ -39,14 +41,14 @@
     </section>
 {{end}}{{end}}
 {{define "machine-history-details"}}{{if .Visible}}
-{{if or .Components .Pass .Publication .Source}}<details class="usage-disclosure usage-details" id="history-status">
+{{if or .Components .Pass .Publication .Source}}<details class="usage-disclosure usage-details item-details" id="history-status">
   <summary>History status</summary>
   {{with .Components}}<p class="note">{{.}}</p>{{end}}
   {{with .Publication}}<p class="note usage-warning">{{.}}</p>{{end}}
   {{with .Source}}<p class="note">{{.}}</p>{{end}}
   {{with .Pass}}<p class="note">{{.}}</p>{{end}}
 </details>{{end}}
-{{if .Projects}}<details class="usage-disclosure usage-details" id="history-projects"><summary>By project</summary>
+{{if .Projects}}<details class="usage-disclosure usage-details item-details" id="history-projects"><summary>By project</summary>
   <div class="status-table-wrap"><table class="status-table usage-table">
     <caption class="sr-only">Projects in this history window</caption>
     <thead><tr><th scope="col">Project</th><th scope="col" class="usage-num">Tokens</th><th scope="col" class="usage-num">Cost</th><th scope="col">Cost basis</th></tr></thead>
@@ -56,10 +58,10 @@
 {{end}}{{end}}
 {{define "usage-turns"}}
 {{if or .Turns .TurnsEmpty .TurnsNote}}<h2 class="list-heading">Turns a mail alert started, {{.Window}}</h2>
-<section class="card usage-turns">{{if .Turns}}<div class="status-table-wrap"><table class="status-table usage-table">
+<section class="usage-turns">{{if .Turns}}<div class="table-wrap"><table class="stack usage-table">
     <caption class="sr-only">Turns a mail alert started, {{.Window}}</caption>
-    <thead><tr><th scope="col">Seat</th><th scope="col" class="usage-num">Alert turns</th><th scope="col" class="usage-num">Their cost</th><th scope="col" class="usage-num">Share of the seat's cost</th><th scope="col" class="usage-num">Median cost of one</th><th scope="col" class="usage-num">Turns you started</th></tr></thead>
-    <tbody>{{range .Turns}}<tr><th scope="row"><span class="usage-row-label">{{.Name}}</span><span class="usage-row-note">{{.Meta}}</span></th><td class="usage-num">{{.Turns}}</td><td class="usage-num">{{.Cost}}{{if .OrMore}} <span class="usage-row-note">or more</span>{{end}}</td><td class="usage-num">{{.Share}}</td><td class="usage-num">{{.Median}}</td><td class="usage-num">{{.Owner}}</td></tr>{{end}}{{if .TurnsTotal}}<tr class="usage-total-row"><th scope="row">All seats</th><td class="usage-num">{{.TurnsTotal.Turns}}</td><td class="usage-num">{{.TurnsTotal.Cost}}{{if .TurnsTotal.OrMore}} <span class="usage-row-note">or more</span>{{end}}</td><td class="usage-num"></td><td class="usage-num"></td><td class="usage-num">{{.TurnsTotal.Owner}}</td></tr>{{end}}</tbody>
+    <thead><tr><th scope="col">Agent</th><th scope="col" class="r">Alert turns</th><th scope="col" class="r">Their cost</th><th scope="col" class="r">Turns you started</th></tr></thead>
+    <tbody>{{range .Turns}}<tr><th scope="row">{{.Name}}<span class="cell-sub">{{.Meta}}</span></th><td class="r" data-label="Alert turns">{{.Turns}}</td><td class="r" data-label="Their cost">{{.Figure}}{{if .Bound}}<span class="cell-sub">or more</span>{{end}}{{with .Share}}<span class="cell-sub">{{.}} of the agent's cost</span>{{end}}{{if and .Median (ne .Median "—")}}<span class="cell-sub">median {{.Median}} for one</span>{{end}}</td><td class="r" data-label="Turns you started">{{.Owner}}</td></tr>{{end}}{{if .TurnsTotal}}<tr class="usage-total-row"><th scope="row">All agents</th><td class="r" data-label="Alert turns">{{.TurnsTotal.Turns}}</td><td class="r" data-label="Their cost">{{.TurnsTotal.Figure}}{{if .TurnsTotal.Bound}}<span class="cell-sub">or more</span>{{end}}</td><td class="r" data-label="Turns you started">{{.TurnsTotal.Owner}}</td></tr>{{end}}</tbody>
   </table></div>{{else}}<div class="usage-none">{{.TurnsEmpty}}</div>{{end}}{{with .TurnsNote}}<p class="note">{{.}}</p>{{end}}</section>
 {{end}}
 {{end}}

@@ -44,7 +44,7 @@ func TestWatchPassPublishesTheTranscriptChildsFigures(t *testing.T) {
 		starts.Add(1)
 		figures(transcriptResult{Usage: &board.UsageView{
 			Fleet: []board.Usage{{Window: boardusage.Window7d, WindowTo: request.Now, Fresh: 42}},
-		}})
+		}, Uses: boardusage.ModelUses{"alpha/worker": {{Model: "model-x", From: request.Now, To: request.Now, Uses: 1}}}})
 		<-ctx.Done()
 		return ctx.Err()
 	})
@@ -59,6 +59,9 @@ func TestWatchPassPublishesTheTranscriptChildsFigures(t *testing.T) {
 	}
 	if state.Usage == nil || len(state.Usage.Fleet) != 1 || state.Usage.Fleet[0].Fresh != 42 || !state.Usage.HeldSince.IsZero() {
 		t.Fatalf("published usage = %+v, want the child's figures", state.Usage)
+	}
+	if uses := state.ModelUses["alpha/worker"]; len(uses) != 1 || uses[0].Model != "model-x" {
+		t.Fatalf("published model uses = %+v, want the child's", state.ModelUses)
 	}
 	if got := starts.Load(); got != 1 {
 		t.Fatalf("children after two passes = %d, want 1", got)

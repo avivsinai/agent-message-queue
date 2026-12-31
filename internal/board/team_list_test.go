@@ -32,9 +32,9 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 		{Session: "base", Handle: "coordinator", State: StationQuiet},
 		{Session: "alpha", Handle: "lead", State: StationQuiet},
 		{Session: "alpha", Handle: "coder", State: StationStalled},
-		{Session: "", Handle: "base-coder", Role: "coder", State: StationWorking},
+		{Session: "", Handle: "base-coder", Role: "coder", State: StationWorking, LastActivity: now.Add(-6 * 24 * time.Hour)},
 		{Session: "", Handle: "lead", State: StationOff},
-		{Session: "solo", Handle: "helper", State: StationWorking},
+		{Session: "solo", Handle: "helper", State: StationWorking, LastActivity: now.Add(-8 * 24 * time.Hour)},
 	}}
 	m.Asks = []Ask{{Key: "q", Kind: "question", Human: true, From: Participant{Session: "alpha", Handle: "coder"}, Opened: now}}
 	m.Inbox.Items = []OwnerItem{{ID: "q", Kind: "question"}}
@@ -100,13 +100,15 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	}
 	// A base-root mailbox with no role, identity, wake or presence whose
 	// handle a named session also has is a compatibility mailbox, not a seat.
-	// A base-root seat with a role is a real seat on no team.
+	// A base-root seat with a role is a real seat. Its role makes the base
+	// root a team in the menu, so the List names that team; the team has no
+	// chart, so the row keeps its own panel.
 	for _, row := range rows {
 		if row.Session == "" && row.Handle == "lead" {
 			t.Fatalf("base compatibility mailbox entered the Teams list: %+v", row)
 		}
 	}
-	if base := byHandle["base-coder"]; !base.NoTeam || base.Groups != "working" {
+	if base := byHandle["base-coder"]; !base.NoChart || base.NoTeam || base.Team != "base root" || base.Groups != "working" {
 		t.Fatalf("real base-root seat row = %+v", base)
 	}
 	if len(rows) != 5 {
@@ -127,6 +129,13 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	if !strings.Contains(html, `data-org-open="solo/helper" aria-expanded="false" aria-controls="`+solo.PanelID+`">helper</button>`) || !strings.Contains(html, `<span class="muted">Not on a team</span>`) {
 		t.Error("Teams List lacks the non-team row that opens its side panel")
 	}
+	// An agent last seen 7 days ago or more folds into one line under the
+	// table; an agent seen 6 days ago keeps its table row.
+	fold := sourceBlock(t, html, `<details class="list-old`, "</details>")
+	if !strings.Contains(fold, `<summary>1 agent not seen for 7 days</summary>`) || !strings.Contains(fold, `<li id="`+solo.ID+`" data-team-list-row data-team-list-groups="working">`) ||
+		!strings.Contains(fold, `>8 d ago</time>`) || !strings.Contains(html, `<tr id="`+byHandle["base-coder"].ID+`" data-team-list-row`) {
+		t.Errorf("the List does not fold only the agent not seen for 7 days: %s", fold)
+	}
 	// A non-team seat has no chart card and no team page to open. Without a
 	// doorbell state its side panel offers no wake check.
 	helperPanel := sourceBlock(t, html, `<aside class="org-detail" id="`+solo.PanelID+`"`, "</aside>")
@@ -135,6 +144,13 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	}
 	if strings.Contains(html, `data-org-open="/lead"`) {
 		t.Error("Teams List contains the base compatibility mailbox")
+	}
+	// Review finding: the summary said "4 wait for you" over the filter
+	// "Waiting on you 3". A prompt waits for the owner, as a question does,
+	// and the List counts it with the rule the summary uses.
+	promptRows, promptFilters := buildTeamListRows(Model{Stations: []Station{{Session: "solo", Handle: "prompt", State: StationDialog}}}, &TeamOrgPage{}, nil)
+	if len(promptRows) != 1 || promptRows[0].Groups != "you" || promptFilters[2].Kind != "you" || promptFilters[2].Count != 1 {
+		t.Errorf("an agent that waits on a prompt: rows %+v, filters %+v, want it under Waiting on you only", promptRows, promptFilters)
 	}
 	// Review finding: PR #2767 review found that joined session/handle text could repeat a Team List DOM id.
 	collisionRows, _ := buildTeamListRows(Model{Stations: []Station{
@@ -407,8 +423,11 @@ func TestTeamListCountsQuestionsFromSeatsOnNoTeam(t *testing.T) {
 				t.Fatalf("fixture: %d stations, want %d", len(m.Stations), test.stations)
 			}
 			team := teamsHTML(t, m)
-			if !strings.Contains(team, `data-team-org-summary>1 agent in 1 team. 2 wait for you (2 not in the chart)`) {
-				t.Errorf("the Teams summary does not count the seats on no team that wait:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
+			// Review finding: the summary said "1 agent" over a List of 3 and
+			// named the agents on no team only when they waited. Its total is
+			// the List's total, and it says how many are on no team.
+			if !strings.Contains(team, `data-team-org-summary>3 agents: 2 in 2 teams, 1 not on a team. 2 wait for you`) || !strings.Contains(team, `data-team-list-filter="all" aria-pressed="false">All 3</button>`) {
+				t.Errorf("the Teams summary does not count the seats on no team as the List does:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
 			}
 			// The pill opens the details of the first seat that waits: here
 			// the List panel of a seat on no team.
@@ -425,8 +444,10 @@ func TestTeamListCountsQuestionsFromSeatsOnNoTeam(t *testing.T) {
 			}
 			for handle, head := range map[string]string{"helper": "1 question waits for you", "base-coder": "1 review waits for you"} {
 				row := rows[handle]
-				if !row.NoTeam || row.StateWord != "waits for you" || !strings.Contains(" "+row.Groups+" ", " you ") {
-					t.Errorf("%s List row = %+v, want a seat on no team that waits for you", handle, row)
+				// An agent that waits for you is in no other state filter:
+				// the filters count the state word the row shows.
+				if !row.OffChart() || row.StateWord != "waits for you" || row.Groups != "you" {
+					t.Errorf("%s List row = %+v, want a seat with no chart card that waits for you", handle, row)
 					continue
 				}
 				panel := sourceBlock(t, team, `<aside class="org-detail" id="`+row.PanelID+`"`, "</aside>")
@@ -452,7 +473,7 @@ func TestTeamsCountsQuestionsFromTeamSeatsWithNoRole(t *testing.T) {
 		t.Fatalf("fixture: alpha's seats with no role = %+v, want alpha-helper with no question in the model's chart", others)
 	}
 	team := teamsHTML(t, m)
-	if !strings.Contains(team, `data-team-org-summary>2 agents in 1 team. 3 wait for you (2 not in the chart)`) || !strings.Contains(team, `<span class="pill-dot" aria-hidden="true"></span>3 wait for you</button>`) {
+	if !strings.Contains(team, `data-team-org-summary>4 agents: 3 in 2 teams, 1 not on a team. 3 wait for you`) || !strings.Contains(team, `<span class="pill-dot" aria-hidden="true"></span>3 wait for you</button>`) {
 		t.Errorf("the Teams summary and pill do not count the team seat with no role:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
 	}
 	if !strings.Contains(team, `data-team-list-filter="you" aria-pressed="false">Waiting on you 3</button>`) {
@@ -516,7 +537,7 @@ func TestTeamsCountsAQuestionFromACoordinatorTheChartCannotPlace(t *testing.T) {
 				t.Fatalf("fixture: chart root %+v, note %q, want no root for two coordinators", m.TeamPage.Org.Root, m.TeamPage.Org.CoordinatorNote)
 			}
 			team := teamsHTML(t, m)
-			if !strings.Contains(team, `data-team-org-summary>1 agent in 1 team. 3 wait for you (3 not in the chart)`) || !strings.Contains(team, `<span class="pill-dot" aria-hidden="true"></span>3 wait for you</button>`) || !strings.Contains(team, `data-team-list-filter="you" aria-pressed="false">Waiting on you 3</button>`) {
+			if !strings.Contains(team, `data-team-org-summary>4 agents: 2 in 2 teams, 2 not on a team. 3 wait for you`) || !strings.Contains(team, `<span class="pill-dot" aria-hidden="true"></span>3 wait for you</button>`) || !strings.Contains(team, `data-team-list-filter="you" aria-pressed="false">Waiting on you 3</button>`) {
 				t.Errorf("the summary, the pill or the filter does not count the coordinator's question:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
 			}
 			rows := map[string]TeamListRow{}
@@ -535,5 +556,51 @@ func TestTeamsCountsAQuestionFromACoordinatorTheChartCannotPlace(t *testing.T) {
 				t.Errorf("%s is on the List: %+v", test.other, row)
 			}
 		})
+	}
+}
+
+// Review finding: a second coordinator that the chart does not place had no
+// row on Teams while a prompt in its terminal waited for the owner.
+func TestTeamListNamesAnUnplacedCoordinatorThatWaitsOnAPrompt(t *testing.T) {
+	m := Model{
+		Roster:   []RosterSession{{Session: "ops", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "ops", Handle: "second", Role: "coordinator", ValidHandle: true}}}}},
+		Stations: []Station{{Session: "ops", Handle: "second", Role: "coordinator", State: StationDialog}},
+	}
+	rows, _ := buildTeamListRows(m, nil, nil)
+	if len(rows) != 1 || rows[0].Handle != "second" || rows[0].StateWord != "waits on a prompt" || rows[0].Groups != "you" {
+		t.Fatalf("List rows = %+v, want the coordinator that waits on a prompt", rows)
+	}
+}
+
+// Review finding: the fold of agents not seen for 7 days hid an agent that
+// needs a look, one with unread mail and one with a task; it named two agents
+// of one name without their sessions; and it closed on a live update, which
+// keeps open only a disclosure with the shared class and an id.
+func TestTeamListFoldsOnlyAgentsThatNothingWaitsOn(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	seen := now.Add(-8 * 24 * time.Hour)
+	team := teamsHTML(t, Model{GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Stations: []Station{
+		{Session: "one", Handle: "at-limit", State: StationLimit, LastActivity: seen},
+		{Session: "one", Handle: "has-mail", State: StationOff, Counted: true, Unread: 2, LastActivity: seen},
+		{Session: "one", Handle: "has-task", State: StationOff, Now: []string{"card-1"}, LastActivity: seen},
+		{Session: "one", Handle: "gone", State: StationOff, LastActivity: seen},
+		{Session: "two", Handle: "gone", State: StationOff, LastActivity: seen},
+	}})
+	fold := sourceBlock(t, team, `<details class="list-old`, "</details>")
+	if !strings.HasPrefix(fold, `<details class="list-old item-details" id="team-list-old" data-team-list-old>`) {
+		t.Errorf("a live update closes the fold: %.90s", fold)
+	}
+	for _, handle := range []string{"at-limit", "has-mail", "has-task"} {
+		if strings.Contains(fold, `>`+handle+`</button>`) || !strings.Contains(team, `>`+handle+`</button>`) {
+			t.Errorf("the fold hides %s", handle)
+		}
+	}
+	if !strings.Contains(fold, `<summary>2 agents not seen for 7 days</summary>`) {
+		t.Errorf("the fold does not count the two agents that nothing waits on: %s", fold)
+	}
+	for _, session := range []string{"one", "two"} {
+		if !strings.Contains(fold, `>gone</button><span>AMQ session: `+session+`</span>`) {
+			t.Errorf("the fold does not name the session %s of a repeated name: %s", session, fold)
+		}
 	}
 }

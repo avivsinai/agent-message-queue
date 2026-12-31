@@ -9,6 +9,8 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -444,6 +446,23 @@ func TestOrdinaryAnswerAcceptsLegacyLoopbackHost(t *testing.T) {
 		if response.Code != http.StatusForbidden || f.count() != 1 {
 			t.Fatalf("mixed Host %s Origin %s: HTTP %d submissions=%d", pair[0], pair[1], response.Code, f.count())
 		}
+	}
+}
+
+// Review finding: signed answers must retain the key-file path in their read-error log.
+func TestSignedAnswerLogsKeyFileReadFailure(t *testing.T) {
+	f := newSignoffFixture(t)
+	issued := f.issue(t, "go")
+	f.live.SetSignoffKeys(func(string) ([]passkey.Registered, error) {
+		return nil, errors.New("/private/passkeys.json: read failed")
+	})
+	var logs []string
+	f.live.Logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusForbidden {
+		t.Fatalf("answer HTTP %d body=%q", response.Code, response.Body.String())
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "/private/passkeys.json: read failed") {
+		t.Fatalf("logs=%q", logs)
 	}
 }
 

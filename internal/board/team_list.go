@@ -23,11 +23,13 @@ type TeamListRow struct {
 	// Node is the seat's chart node. A seat on no team has one too, with
 	// what it waits on the owner for, so its panel lists that.
 	Node TeamOrgNode
-	// NoTeam marks a station outside every team. It has no team page; its
-	// side panel names the session, its unread mail and the message command
-	// and, when the seat has a doorbell state, the wake check to copy.
-	NoTeam      bool
-	SessionName string
+	// NoTeam marks a station outside every team, and NoChart a station of
+	// a team that has no chart. The chart has no card for either, so the
+	// row has its own side panel: it names the session, its unread mail and
+	// the message command and, when the seat has a doorbell state, the wake
+	// check to copy.
+	NoTeam, NoChart bool
+	SessionName     string
 	// Repeated marks a handle that more than one row has. Such a row names
 	// its session.
 	Repeated  bool
@@ -39,6 +41,29 @@ type TeamListRow struct {
 	Message    *Action
 	// OwnerSend marks a base-root seat the live page can message with a form.
 	OwnerSend bool
+	// Old marks an agent last seen 7 days ago or more that nothing waits on:
+	// it does not wait for the owner, needs no look, and has no task and no
+	// unread mail. The List folds these rows into one line.
+	Old bool
+}
+
+// OffChart says that the chart has no card for the row.
+func (row TeamListRow) OffChart() bool { return row.NoTeam || row.NoChart }
+
+// TeamID is the page anchor of the row's team.
+func (row TeamListRow) TeamID() string { return teamSessionID(row.Session) }
+
+const teamListOldAfter = 7 * 24 * time.Hour
+
+// OldListRows are the List rows that fold into one line.
+func (page TeamViewPage) OldListRows() []TeamListRow {
+	var old []TeamListRow
+	for _, row := range page.ListRows {
+		if row.Old {
+			old = append(old, row)
+		}
+	}
+	return old
 }
 
 type TeamListFilter struct {
@@ -75,18 +100,17 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		if coordinator {
 			row.PanelID = "team-coordinator"
 		}
-		if row.Model == "" {
-			row.Model = "model not recorded"
-		}
-		row.Doing = "not recorded"
-		row.LastActivity = "not recorded"
+		// A fact that the board did not record or count is a word. An empty
+		// cell means only that there is nothing.
+		row.Doing, row.LastActivity = "not recorded", "not recorded"
+		state := StationState(node.State)
 		if measured {
+			state = station.State
 			row.Harness = pageHarnessLabel(station.Harness)
 			row.Why = station.StateWhy
+			row.Doing = "No task"
 			if len(station.Now) > 0 {
 				row.Doing = doingWords(station.Now, cards)
-			} else {
-				row.Doing = "No task"
 			}
 			if len(station.NotCounted) > 0 {
 				row.Doing += " · Not counted: " + clean(strings.Join(station.NotCounted, ", "))
@@ -94,23 +118,28 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 			if !station.LastActivity.IsZero() {
 				row.LastActivity = age(m.GeneratedAt.Sub(station.LastActivity)) + " ago"
 				row.LastAt = station.LastActivity.UTC().Format(time.RFC3339)
+				busy := len(station.Now) > 0 || len(station.NotCounted) > 0 || station.Counted && station.Unread > 0
+				row.Old = node.Chip() != "waits" && teamOrgChip(string(state)) != "look" && !busy &&
+					m.GeneratedAt.Sub(station.LastActivity) >= teamListOldAfter
 			}
 		}
-		state := StationState(node.State)
-		if measured {
-			state = station.State
+		if row.Model == "" {
+			row.Model = "model not recorded"
 		}
+		// The filters count the chip the row shows, as the summary does, so
+		// a count in the summary is the count on its filter. One overlap
+		// stays: an agent the board measured as stalled, at a limit or on a
+		// model error is under Needs a look also while it waits for the owner.
 		var groups []string
-		if stationNeedsLook(state) {
+		if teamOrgChip(string(state)) == "look" {
 			groups = append(groups, "look")
 		}
-		if len(node.questions) > 0 {
+		switch node.Chip() {
+		case "waits":
 			groups = append(groups, "you")
-		}
-		switch state {
-		case StationWorking:
+		case "running":
 			groups = append(groups, "working")
-		case StationQuiet:
+		case "idle":
 			groups = append(groups, "idle")
 		}
 		row.Groups = strings.Join(groups, " ")
@@ -131,20 +160,25 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 			}
 		}
 	}
+	// A team that has no chart is a team in the menu and on its own page,
+	// so its agents name it here too.
+	noChart := map[string]string{}
+	for _, session := range noChartTeams(m.TeamPage.Sessions) {
+		noChart[session.Session] = session.Name
+	}
 	// A base-root compatibility mailbox is not a seat, and a coordinator is
 	// the chart's root, so neither is listed from the stations. A
-	// coordinator the chart has no root for still gets a row while its
-	// question or review waits, also from a team's session. The owner never
-	// gets a row.
+	// coordinator the chart has no root for still gets a row while it waits
+	// for the owner: on a prompt in its terminal, or with a question or a
+	// review, also from a team's session. The owner never gets a row.
 	compatibility := baseCompatibilityMailboxes(m)
+	coordinators := map[teamOrgSeatKey]bool{}
 	seats := map[teamOrgSeatKey]RosterAgent{}
 	for _, group := range m.Roster {
 		for _, seat := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
 			key := teamOrgSeatKey{session: seat.Session, handle: seat.Handle}
 			seats[key] = seat
-			if seat.Role == "coordinator" {
-				compatibility[key] = true
-			}
+			coordinators[key] = seat.Role == "coordinator"
 		}
 	}
 	inboxLinks := teamOrgInboxLinks(m)
@@ -156,9 +190,13 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		}
 		node := TeamOrgNode{Session: session, Handle: handle, Model: seat.Model, State: string(state), StateWord: teamStationWord(state)}
 		node.setAsks(seatAsks(m.TeamPage.ownerWaiting, session, handle), seatAsks(m.TeamPage.ownerReviews, session, handle), inboxLinks)
-		add(node, "Not on a team", false, false)
+		team, onTeam := noChart[session]
+		if onTeam = onTeam && seat.Role != "coordinator"; !onTeam {
+			team = "Not on a team"
+		}
+		add(node, team, false, false)
 		row := &rows[len(rows)-1]
-		row.NoTeam = true
+		row.NoTeam, row.NoChart = !onTeam, onTeam
 		row.PanelID = row.ID + "-panel"
 		row.UnreadMail = "not counted"
 		if known {
@@ -167,7 +205,8 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		}
 	}
 	for _, station := range m.Stations {
-		if !compatibility[teamOrgSeatKey{session: station.Session, handle: station.Handle}] {
+		key := teamOrgSeatKey{session: station.Session, handle: station.Handle}
+		if coordinators[key] && waitsOnPrompt(station.State) || !coordinators[key] && !compatibility[key] {
 			noTeam(station.Session, station.Handle, station.State)
 		}
 	}

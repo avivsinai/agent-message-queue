@@ -18,14 +18,18 @@ func SameModel(a, b string) bool { return boardcontract.SameModel(a, b) }
 
 const (
 	ModelConfirmed           = boardcontract.ModelConfirmed
+	ModelObserved            = boardcontract.ModelObserved
 	ModelDeclaredUnconfirmed = boardcontract.ModelDeclaredUnconfirmed
 	ModelUnknown             = boardcontract.ModelUnknown
 )
 
+// modelReasonMixed marks a task whose seat used more than one model.
+const modelReasonMixed = "mixed_models"
+
 // ModelAttributionUsable limits rate denominators to known model evidence.
-// Unknown, mismatch, and empty-model rows never enter these metrics.
+// Unknown, mixed, and empty-model rows never enter these metrics.
 func ModelAttributionUsable(model, status string) bool {
-	return NormalizeModelID(model) != "" && (status == ModelConfirmed || status == ModelDeclaredUnconfirmed)
+	return NormalizeModelID(model) != "" && (status == ModelConfirmed || status == ModelObserved || status == ModelDeclaredUnconfirmed)
 }
 
 // ModelHistory carries the report and its per-task evidence. Only typed

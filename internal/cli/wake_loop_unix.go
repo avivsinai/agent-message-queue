@@ -842,9 +842,9 @@ func (l *wakeLoop) run(maintenanceTicks, settingsTicks <-chan time.Time) error {
 			logWakeEnded(&l.cfg, wakeSignalEndReason(sig))
 			return nil
 		case request := <-l.cfg.healthRequests:
-			status := l.healthStatus()
+			decision := wakeHealthDecision{Status: l.healthStatus(), InputReadFact: l.cfg.inputReadFact()}
 			select {
-			case request.reply <- status:
+			case request.reply <- decision:
 			default:
 			}
 		case <-l.restartCh:

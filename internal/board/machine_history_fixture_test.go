@@ -154,8 +154,8 @@ func TestMachineHistoryStateFaces(t *testing.T) {
 	t.Run("reading", func(t *testing.T) {
 		m := WithMachineHistoryStatus(Model{labelKey: testLabelKey, UsageState: "ready"}, true, false)
 		page := buildMachineHistoryPage(m)
-		// The big figure is a dash beside one plain sentence, never a state word.
-		if page.ShowTotals || page.Total != "—" || page.TotalText != "The machine total shows when the first history read finishes." {
+		// A history still being read says so in one sentence, with no stand-in for the total.
+		if page.ShowTotals || page.Total != "" || page.TotalText != "Reading the usage history. The machine total shows when the first read ends." {
 			t.Fatalf("reading page = %+v", page)
 		}
 	})
@@ -174,7 +174,7 @@ func TestMachineHistoryStateFaces(t *testing.T) {
 		view.Merge.Buckets = nil
 		m := WithMachineHistorySnapshot(Model{labelKey: testLabelKey, UsageState: "ready"}, &view)
 		page := buildMachineHistoryPage(m)
-		if page.Total != "—" || page.TotalText != "No usage in this window." || page.ShowTotals {
+		if page.Total != "" || page.TotalText != "No usage in this window." || page.ShowTotals {
 			t.Fatalf("empty complete history fabricated figures: %+v", page)
 		}
 	})

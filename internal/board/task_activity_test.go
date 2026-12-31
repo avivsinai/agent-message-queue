@@ -56,10 +56,10 @@ func TestProjectTaskActivityActiveAndHistoryWithTokensAndExclusivity(t *testing.
 
 	beadsNS := filepath.Join(baseRoot, ".beads")
 	acq := Acquisition{
-		ModelObservations: []usage.ModelObservation{
-			{Session: "s1", Handle: "worker-a", Harness: usage.Claude, ConversationID: "11111111-2222-4333-8444-555555555555", Model: "claude-sonnet-4-6", At: now.Add(-time.Minute)},
-			{Session: "s1", Handle: "worker-b", Harness: usage.Claude, ConversationID: "21111111-2222-4333-8444-555555555555", Model: "/etc/private/../bad", At: now.Add(-time.Minute)},
-			{Session: "s1", Handle: "worker-c", Harness: usage.Claude, ConversationID: "31111111-2222-4333-8444-555555555555", Model: "gpt-5.4", At: pricedStart.Add(5 * time.Minute)},
+		ModelUses: usage.ModelUses{
+			"s1/worker-a": {{Harness: usage.Claude, ConversationID: "11111111-2222-4333-8444-555555555555", Model: "claude-sonnet-4-6", From: now.Add(-time.Minute), To: now.Add(-time.Minute), Uses: 1}},
+			"s1/worker-b": {{Harness: usage.Claude, ConversationID: "21111111-2222-4333-8444-555555555555", Model: "/etc/private/../bad", From: now.Add(-time.Minute), To: now.Add(-time.Minute), Uses: 1}},
+			"s1/worker-c": {{Harness: usage.Claude, ConversationID: "31111111-2222-4333-8444-555555555555", Model: "gpt-5.4", From: pricedStart.Add(5 * time.Minute), To: pricedStart.Add(5 * time.Minute), Uses: 1}},
 		},
 		Input: Input{
 			Now: now,

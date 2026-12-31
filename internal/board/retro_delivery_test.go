@@ -13,7 +13,7 @@ import (
 
 func retroDeliveryAddGitHub(t *testing.T, state *Snapshot, created time.Time, commits []CommitChecks) {
 	t.Helper()
-	alpha := state.ModelAt(usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
+	alpha, _ := state.declaredModelAt(state.newModelAttributionContext(), usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
 	if alpha.Repo == nil {
 		t.Fatal("delivery fixture has no declared alpha repository")
 	}
@@ -299,7 +299,7 @@ func TestRetroDeliveryCanonicalizesRepositoryCase(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	sha := strings.Repeat("a", 40)
 	modelHistoryEvent(t, &state, created, "d-case", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-case", sha, "S"), "task:t-case")
-	alpha := state.ModelAt(usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
+	alpha, _ := state.declaredModelAt(state.newModelAttributionContext(), usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
 	state.Input.Results = append(state.Input.Results, NamedResult{Name: "github", Result: Result{
 		Status: StatusOK, RepositoryRoots: map[string]string{*alpha.Repo: "Octo-Org/Demo"},
 		CommitChecks: []CommitChecks{{Repository: "octo-org/demo", SHA: sha, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "SUCCESS"}}}},
@@ -443,7 +443,7 @@ func TestRetroDeliveryStaleCacheHitAndMiss(t *testing.T) {
 	cachedSHA, newSHA := strings.Repeat("e", 40), strings.Repeat("a", 40)
 	modelHistoryEvent(t, &state, created, "d-cached", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-cached", cachedSHA, "S"), "task:t-cached")
 	modelHistoryEvent(t, &state, created, "d-new-sha", "alpha", "alpha-1", "handoff", 31, modelHistoryDelivery("t-new-sha", newSHA, "S"), "task:t-new-sha")
-	alpha := state.ModelAt(usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
+	alpha, _ := state.declaredModelAt(state.newModelAttributionContext(), usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
 	state.Input.Results = append(state.Input.Results, NamedResult{Name: "github", Result: Result{
 		Status: StatusDegraded, ReadFailed: true, RepositoryRoots: map[string]string{*alpha.Repo: "octo-org/demo"},
 		CommitChecks: []CommitChecks{{Repository: "octo-org/demo", SHA: cachedSHA, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "SUCCESS"}}}},
@@ -467,7 +467,7 @@ func TestRetroDeliveryReportsUnavailableCIRead(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	sha := strings.Repeat("a", 40)
 	modelHistoryEvent(t, &state, created, "d-ci-gap", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-ci-gap", sha, "S"), "task:t-ci-gap")
-	alpha := state.ModelAt(usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
+	alpha, _ := state.declaredModelAt(state.newModelAttributionContext(), usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
 	state.Input.Results = append(state.Input.Results, NamedResult{Name: "github", Result: Result{
 		Status: StatusDegraded, ReadFailed: true, RepositoryRoots: map[string]string{*alpha.Repo: "octo-org/demo"},
 	}})

@@ -1171,12 +1171,19 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 	default:
 		it.State = board.StateActive
 		var facts []string
+		// Requested changes and failed checks are work for whoever builds the
+		// pull request. The owner's account can push for an agent, so that
+		// login does not say that a person must act: it is never waited on.
+		var builder []board.Owner
+		if authorOwner.Kind != board.OwnerHuman {
+			builder = []board.Owner{authorOwner}
+		}
 		switch {
 		case decision == "CHANGES_REQUESTED":
-			it.WaitsOn = []board.Owner{authorOwner}
+			it.WaitsOn = append(it.WaitsOn, builder...)
 			facts = append(facts, "changes requested")
 		case checks == "FAILURE" || checks == "ERROR":
-			it.WaitsOn = []board.Owner{authorOwner}
+			it.WaitsOn = append(it.WaitsOn, builder...)
 			facts = append(facts, "checks failing")
 		case len(reviewers) > 0:
 			it.WaitsOn = reviewers

@@ -452,6 +452,19 @@ func openTeamSessions(sessions []TeamSessionPage) []TeamSessionPage {
 	return open
 }
 
+// noChartTeams are the open teams that have no chart: no team record, launch
+// ticket or live coop process admits them. They stay teams in the menu, on
+// their own page, in the List and in the summary.
+func noChartTeams(sessions []TeamSessionPage) []TeamSessionPage {
+	var out []TeamSessionPage
+	for _, session := range openTeamSessions(sessions) {
+		if session.rosterOnly {
+			out = append(out, session)
+		}
+	}
+	return out
+}
+
 func teamViewFields(m Model) map[string]any {
 	fields := map[string]any{"teams": openTeamSessions(m.TeamPage.Sessions)}
 	if m.TeamPage.Org != nil {

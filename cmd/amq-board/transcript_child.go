@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log"
 	"os"
 	"os/exec"
 	"runtime"
@@ -18,6 +20,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	usagefacts "github.com/avivsinai/agent-message-queue/usage"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
 // The watch never reads the harness transcripts into its own heap. It starts
@@ -93,6 +96,7 @@ type transcriptResult struct {
 	Program      string
 	Usage        *board.UsageView
 	Observations []boardusage.ModelObservation
+	Uses         boardusage.ModelUses
 }
 
 // report reads the transcripts in this process.
@@ -131,6 +135,7 @@ type transcriptWatch struct {
 	done         chan struct{}
 	view         *board.UsageView
 	observations []boardusage.ModelObservation
+	uses         boardusage.ModelUses
 	failed       bool // the newest read gave no result
 }
 
@@ -155,13 +160,13 @@ func (w *transcriptWatch) usage(request transcriptRequest) *board.UsageView {
 		w.run(request)
 	}
 	if w.view == nil {
-		return board.UnreadUsage(w.failed).WithCurrent(request.Conversations, stops, nil, time.Time{})
+		return board.UnreadUsage(w.failed).WithCurrent(request.Conversations, stops, nil, nil, time.Time{})
 	}
 	var heldSince time.Time
 	if at := w.view.ReadAt(); w.failed || request.Now.Sub(at) > board.LimitsStaleAfter {
 		heldSince = at
 	}
-	return w.view.WithCurrent(request.Conversations, stops, w.observations, heldSince)
+	return w.view.WithCurrent(request.Conversations, stops, w.observations, w.uses, heldSince)
 }
 
 // run starts a child for request. The caller holds mu.
@@ -177,7 +182,7 @@ func (w *transcriptWatch) run(request transcriptRequest) {
 		err := w.start(ctx, request, func(result transcriptResult) {
 			read = true
 			w.mu.Lock()
-			w.view, w.observations, w.failed = result.Usage, result.Observations, false
+			w.view, w.observations, w.uses, w.failed = result.Usage, result.Observations, result.Uses, false
 			w.mu.Unlock()
 			w.signal()
 		})
@@ -390,8 +395,30 @@ func runTranscriptChild(args []string, stdin io.Reader, stdout io.Writer) int {
 func (r transcriptRequest) read() transcriptResult {
 	r.Config.BudgetWall = min(max(r.Config.BudgetWall, transcriptBudgetWall), transcriptBudgetWallMax)
 	r.Config.BudgetBytes = max(r.Config.BudgetBytes, transcriptBudgetBytes)
-	view := r.view(r.report())
-	return transcriptResult{Program: version, Usage: view, Observations: view.ModelObservations()}
+	report := r.report()
+	view := r.view(report)
+	return transcriptResult{Program: version, Usage: view, Observations: view.ModelObservations(), Uses: r.modelUses(report)}
+}
+
+// modelUses reads which model each seat used, and when: from report for the
+// harnesses that the usage history does not keep, and from that history, as
+// the last collection left it, for the others.
+func (r transcriptRequest) modelUses(report boardusage.Report) boardusage.ModelUses {
+	mapping := board.ModelUseMapping(r.Conversations)
+	uses := report.ModelUses(mapping)
+	store, err := readHistoryViewStore()
+	if errors.Is(err, fs.ErrNotExist) {
+		return uses
+	}
+	if err == nil {
+		var kept boardusage.ModelUses
+		kept, err = boardusage.HistoryModelUses(store, mapping)
+		uses = uses.Merge(kept, time.Time{})
+	}
+	if err != nil && !errors.Is(err, edge.ErrHistoryPending) {
+		log.Printf("amq-board: model uses: %v", err)
+	}
+	return uses
 }
 
 // publishHistory runs one history pass with the state the last one saved.

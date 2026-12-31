@@ -74,6 +74,7 @@ type ModelQuality struct {
 	Seat                 string          `json:"seat,omitempty"`
 	Size                 string          `json:"size"`
 	ConfirmedN           *int            `json:"confirmed_n"`
+	ObservedN            int             `json:"observed_n,omitempty"`
 	DeclaredUnconfirmedN *int            `json:"declared_unconfirmed_n"`
 	Tasks                ModelTaskCounts `json:"tasks"`
 	Rates                ModelRates      `json:"rates"`
@@ -152,6 +153,10 @@ type modelsPage struct {
 	Models       []modelQualityRow
 	Notes        []string
 	EmptyText    string
+	// Nothing says a complete model history holds nothing to report: no
+	// model row, no task without attribution, no unmatched message and no
+	// note. Only then a page with no spend leaves the section out.
+	Nothing bool
 }
 
 type modelQualityRow struct {
@@ -239,9 +244,11 @@ func modelsViewPage(m Model) modelsPage {
 		Notes:     append([]string(nil), report.Notes...),
 		EmptyText: "No model activity in this window.",
 	}
-	if page.Empty && report.Unattributed != nil && report.Unattributed.DeliveredTasks > 0 {
+	unattributed := report.Unattributed != nil && report.Unattributed.DeliveredTasks > 0
+	if page.Empty && unattributed {
 		page.EmptyText = "No attributed model rows in this window."
 	}
+	page.Nothing = page.Empty && report.Window.Covered && !unattributed && report.UnmatchedRate == 0 && len(report.Notes) == 0
 	if !report.Window.Covered {
 		page.Coverage = "incomplete"
 		page.CoverageNote = "Some model history is missing."
@@ -303,13 +310,17 @@ func modelsAttribution(model ModelQuality) modelMetric {
 		return modelMetric{Value: "attribution not recorded"}
 	}
 	confirmed, declared := *model.ConfirmedN, *model.DeclaredUnconfirmedN
-	if n < 0 || confirmed < 0 || declared < 0 || confirmed > n-declared {
+	if n < 0 || confirmed < 0 || declared < 0 || model.ObservedN < 0 || confirmed > n-declared-model.ObservedN {
 		return modelMetric{Value: "attribution unknown", Detail: "inconsistent counts"}
 	}
-	return modelMetric{
+	metric := modelMetric{
 		Value:  fmt.Sprintf("%d of %d confirmed", confirmed, n),
 		Detail: fmt.Sprintf("%d declared unconfirmed", declared),
 	}
+	if model.ObservedN > 0 {
+		metric.Detail = fmt.Sprintf("%d observed · %s", model.ObservedN, metric.Detail)
+	}
+	return metric
 }
 
 func modelsRate(rate *float64, tasks ModelTaskCounts, detail string) modelMetric {

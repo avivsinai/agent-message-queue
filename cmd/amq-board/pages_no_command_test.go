@@ -95,7 +95,7 @@ func TestPagesShowNoCommandText(t *testing.T) {
 		{"team page", `<article class="team-session" id="team/alpha"`, []string{`<h1 id="heading-team/alpha">alpha</h1>`, "<h2>Mission</h2>", "<h2>Agents</h2>"}},
 		{"Rules", `<section class="view" id="rules"`, []string{">Rules</h1>", `class="search view-search" id="rules-search"`, `data-rules-filter="active"`, `data-rules-filter="all"`,
 			`<summary class="btn">New standing rule</summary>`, "Standing rules", "One-time instructions"}},
-		{"Health", `<section class="view view-status" id="health"`, []string{">Health</h1>", "Sources read fully", "Snapshot details"}},
+		{"Health", `<section class="view view-status" id="health"`, []string{">Health</h1>", "The board reads its one source in full.", "Snapshot details"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			part := pageElement(page, row.open)
