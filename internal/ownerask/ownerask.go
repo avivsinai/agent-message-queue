@@ -114,14 +114,14 @@ func OptionChoices(options []format.DecisionOption) string {
 	return strings.Join(choices, " or ")
 }
 
-// Open reads each root on its own, so a root that cannot be read is reported
-// and the others still count. It joins the copies of each message across the
-// roots and reduces the whole project once, so a reply or settlement in any
-// session closes the request. The cutoff goes only to the reduction: every
-// file is read, an opener created before a nonzero cutoff stays listed as
-// Expired, and a late reply still closes it. A non-nil cache supplies the
-// headers of the files that did not change since its last Open, and keeps
-// the headers of this one.
+// Open reads each root on its own, so a root, or one mailbox folder of it,
+// that cannot be read is reported and the others still count. It joins the
+// copies of each message across the roots and reduces the whole project once,
+// so a reply or settlement in any session closes the request. The cutoff goes
+// only to the reduction: every file is read, an opener created before a
+// nonzero cutoff stays listed as Expired, and a late reply still closes it. A
+// non-nil cache supplies the headers of the files that did not change since
+// its last Open, and keeps the headers of this one.
 func Open(roots []thread.ScanRoot, cutoff time.Time, cache *Cache) Result {
 	var entries []thread.Entry
 	skipped := []thread.Skipped{}
@@ -130,6 +130,8 @@ func Open(roots []thread.ScanRoot, cutoff time.Time, cache *Cache) Result {
 	kept := map[string]thread.CachedHeader{}
 	opened := 0
 	for _, root := range roots {
+		root.SkipUnread = true
+		before := len(skipped)
 		var headers thread.HeaderCache
 		if cache != nil {
 			headers = rootHeaders{headers: cache.headers, root: root.Root}
@@ -142,7 +144,9 @@ func Open(roots []thread.ScanRoot, cutoff time.Time, cache *Cache) Result {
 			skipped = append(skipped, thread.Skipped{Path: root.Root, Error: err.Error()})
 			continue
 		}
-		read++
+		if !slices.ContainsFunc(skipped[before:], func(sk thread.Skipped) bool { return NotRead(sk, root.Root) }) {
+			read++
+		}
 		opened += scan.HeaderReads
 		if cache != nil {
 			keep(kept, scan)
@@ -197,10 +201,11 @@ func Requests(entries []thread.Entry, cutoff time.Time) ([]*thread.Obligation, [
 
 // Result is what Open found. Owner holds every obligation of the owner
 // handle, and Owed the ones that are not closed. Skipped names what could not
-// be read or dated: a whole root by its directory, or one file. Unresolved and Ambiguous name each message to or from the owner
-// whose earlier message is missing, or whose effect cannot be decided. Read
-// counts the roots read, and Opened the files opened in the roots that count
-// reads.
+// be read or dated: a whole root by its directory, one mailbox folder, or one
+// file. Unresolved and Ambiguous name each message to or from the owner whose
+// earlier message is missing, or whose effect cannot be decided. Read counts
+// the roots whose folders were all read, and Opened the files opened in the
+// roots that count reads.
 type Result struct {
 	Owner      []*thread.Obligation
 	Owed       []*thread.Obligation
@@ -223,13 +228,23 @@ func (r Result) Complete() bool {
 	return len(r.Skipped)+len(r.Ambiguous) == 0
 }
 
+// NotRead reports whether sk is one of roots or a mailbox folder in one of
+// them, so any message of that root may be missing. A skipped file is only
+// the message it is named for.
+func NotRead(sk thread.Skipped, roots ...string) bool {
+	return slices.ContainsFunc(roots, func(root string) bool {
+		agents := filepath.Join(root, "agents") + string(filepath.Separator)
+		return sk.Path == root || strings.HasPrefix(sk.Path, agents) && filepath.Ext(sk.Path) != ".md"
+	})
+}
+
 // Missed reports whether a read that no longer lists request id may have
-// missed it, so the request may still wait: a skipped path is one of roots,
-// the roots that held the request, or a file named for it, or an earlier
-// message of the request could not be read or dated. A missing earlier
+// missed it, so the request may still wait: one of roots, the roots that held
+// the request, was not read in full, a skipped file is named for it, or an
+// earlier message of the request could not be read or dated. A missing earlier
 // message does not count: the list decides that.
 func Missed(skipped []thread.Skipped, unresolved []thread.Unresolved, id string, roots ...string) bool {
 	return slices.ContainsFunc(skipped, func(sk thread.Skipped) bool {
-		return slices.Contains(roots, sk.Path) || filepath.Base(sk.Path) == id+".md"
+		return NotRead(sk, roots...) || filepath.Base(sk.Path) == id+".md"
 	}) || slices.ContainsFunc(unresolved, func(un thread.Unresolved) bool { return un.ID == id && un.Reason == "skipped" })
 }

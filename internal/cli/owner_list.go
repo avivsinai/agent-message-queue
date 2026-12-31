@@ -25,6 +25,7 @@ type ownerRequestsResult struct {
 	Blocking int               `json:"blocking"`
 	Older    int               `json:"older"`
 	Requests []ownerRequestRow `json:"requests"`
+	closed   map[string]bool   // the ids of the requests a message closed
 }
 
 // ownerCoverage is complete only when every root and every file was read and
@@ -129,6 +130,12 @@ func ownerRequests(base string, maxAge time.Duration) (ownerRequestsResult, erro
 		Roots: len(roots) + len(unread), Read: found.Read, Complete: found.Complete() && len(unread) == 0,
 		MaxAgeSeconds: int64(maxAge / time.Second), Skipped: skipped, UnresolvedLineage: found.Unresolved, Ambiguous: found.Ambiguous,
 	}}
+	result.closed = map[string]bool{}
+	for _, ob := range found.Owner {
+		if ob.Closed {
+			result.closed[ob.Opener.ID] = true
+		}
+	}
 	for _, row := range result.Requests {
 		if row.countsBlocking() {
 			result.Blocking++

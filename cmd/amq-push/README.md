@@ -83,10 +83,10 @@ times. A new request starts the tries again. They end when nothing waits or the
 push service reports that the subscription is gone. If the process stops
 between a delivery and its record, that device can get the signal once more.
 
-One message that cannot be read or matched does not stop the notices. The page
-and the notice then say "At least N requests waiting". The log, once per change,
-and `amq-push status` give the number of such messages, and
-`amq owner list --json` names them. A known request that the scan may have
+One message or mailbox folder that cannot be read, or a message that cannot be
+matched, does not stop the notices. The page and the notice then say "At least
+N requests waiting". The log, once per change, and `amq-push status` give the
+number of such gaps, and `amq owner list --json` names them. A known request that the scan may have
 missed stays in the count. If the base queue itself is unavailable, notices
 pause and the page reports the count as unavailable. Archiving a session with
 `amq session remove` clears its requests on the next scan.

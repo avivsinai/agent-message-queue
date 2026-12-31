@@ -47,8 +47,9 @@ func runOwnerWatch(args []string) error {
 		"closed. It watches the owner's new and sent mail in each root, and computes the list after",
 		"a change and every --recheck. A phone answer is written only to the requester's inbox, so",
 		"it closes its request at the next recheck. A request that is no longer read because its",
-		"root or its file could not be read is kept, not closed. When the list cannot be computed,",
-		"it keeps the last list and marks it incomplete. It stops when its output closes. Read-only.")
+		"root, a mail folder of it or its file could not be read is kept, not closed. When the list",
+		"cannot be computed, it keeps the last list and marks it incomplete. It stops when its",
+		"output closes. Read-only.")
 	if handled, err := parseFlags(fs, args, usage); err != nil || handled {
 		return err
 	}
@@ -195,7 +196,7 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 
 // ownerWatchDiff returns the lines that turn rows into the result, each with
 // the counts after it, and the new rows. A request that is gone is closed,
-// unless a root or a file that holds it, or an earlier message it refers to,
+// unless no message closed it and a root or a file that holds it, or an earlier message it refers to,
 // was not read: then it may still wait, so it is kept and counted. A request
 // whose earlier message is missing is decided by the list.
 func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResult) ([]ownerWatchLine, map[[2]string]ownerRequestRow) {
@@ -237,7 +238,7 @@ func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResu
 		if _, ok := next[key]; ok {
 			continue
 		}
-		if ownerask.Missed(result.Coverage.Skipped, result.Coverage.UnresolvedLineage, key[1], row.roots...) {
+		if !result.closed[key[1]] && ownerask.Missed(result.Coverage.Skipped, result.Coverage.UnresolvedLineage, key[1], row.roots...) {
 			next[key] = row
 			continue
 		}

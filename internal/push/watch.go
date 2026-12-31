@@ -110,7 +110,7 @@ func (s *server) scan() (bool, error) {
 		}
 	}
 	unread := func(session string) bool {
-		return slices.ContainsFunc(found.Skipped, func(sk thread.Skipped) bool { return sk.Path == rootOf[session] })
+		return slices.ContainsFunc(found.Skipped, func(sk thread.Skipped) bool { return ownerask.NotRead(sk, rootOf[session]) })
 	}
 	pending := map[string]sessions{}
 	judged := map[string]bool{}
@@ -121,7 +121,7 @@ func (s *server) scan() (bool, error) {
 		if ob.Closed || ob.Expired {
 			continue
 		}
-		// A session that was not read may still hold its copy.
+		// A session that was not read in full may still hold its copy.
 		held := slices.DeleteFunc(slices.Clone(d.Pending[m.ID]), func(session string) bool { return !unread(session) })
 		for _, copied := range m.Occurrences {
 			held = append(held, copied.Session)
@@ -179,7 +179,7 @@ func gaps(found ownerask.Result) string {
 		what  string
 		count int
 	}{
-		{"files or sessions not read", len(found.Skipped)},
+		{"files, folders or sessions not read", len(found.Skipped)},
 		{"messages without a readable earlier message", lineage},
 		{"answers that fit no single request", len(found.Ambiguous)},
 	} {

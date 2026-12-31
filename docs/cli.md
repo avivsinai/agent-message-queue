@@ -2366,8 +2366,9 @@ Print what amq owner list --json prints, then a line for each change: opened, ch
 closed. It watches the owner's new and sent mail in each root, and computes the list after
 a change and every --recheck. A phone answer is written only to the requester's inbox, so
 it closes its request at the next recheck. A request that is no longer read because its
-root or its file could not be read is kept, not closed. When the list cannot be computed,
-it keeps the last list and marks it incomplete. It stops when its output closes. Read-only.
+root, a mail folder of it or its file could not be read is kept, not closed. When the list
+cannot be computed, it keeps the last list and marks it incomplete. It stops when its
+output closes. Read-only.
 
 Options:
   -heartbeat duration
