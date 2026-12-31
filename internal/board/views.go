@@ -207,12 +207,13 @@ func openRequestCount(m Model) int {
 	return n
 }
 
-// healthLookCount counts what Health shows that needs a look: each problem,
-// and each source the project uses that the page does not show as read in
-// full. The lead fact of Health names the two parts.
+// healthLookCount counts what Health shows that needs a look: each prompt
+// that waits for the owner, each problem for the coordinator, and each source
+// the project uses that the page does not show as read in full. The lead
+// fact of Health names the three parts.
 func healthLookCount(m Model, status StatusView) int {
 	_, full, total := statusSourceRows(m)
-	return len(status.Problems) + total - full
+	return status.ownerPrompts() + status.coordinatorProblems() + total - full
 }
 
 // needLookWords is the menu's note beside Health. Nothing to look at is no note.
@@ -231,6 +232,15 @@ func (v ViewSpec) routeID() string {
 		return v.route
 	}
 	return v.ID
+}
+
+func stationNeedsLook(state StationState) bool {
+	switch state {
+	case StationDialog, StationModelError, StationLimit, StationStalled:
+		return true
+	default:
+		return false
+	}
 }
 
 func (views viewRegistry) lookup(id string) (ViewSpec, error) {

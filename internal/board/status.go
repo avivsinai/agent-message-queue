@@ -260,10 +260,11 @@ type statusPage struct {
 	SourcesFull    int
 	SourcesTotal   int
 	ProblemCount   int
-	// Prompts counts the problems that are a prompt only the owner can
-	// answer. The lead fact names them apart from the coordinator's.
-	Prompts int
-	Limits  []pageCostLimit
+	// Prompts counts the agents that wait on a prompt only the owner can
+	// answer, from the moment Teams says so. CoordinatorProblems counts
+	// the other problems. The lead fact names the two apart.
+	Prompts, CoordinatorProblems int
+	Limits                       []pageCostLimit
 	// Mailboxes are the page's mailbox rows: messages AMQ set aside and
 	// mailbox names AMQ does not accept. The text and JSON faces keep
 	// their own words.
@@ -276,9 +277,6 @@ type statusPage struct {
 // show as read in full. The menu adds it to the problems.
 func (p statusPage) SourcesNotFull() int { return p.SourcesTotal - p.SourcesFull }
 
-// CoordinatorProblems counts the problems that the coordinator fixes.
-func (p statusPage) CoordinatorProblems() int { return p.ProblemCount - p.Prompts }
-
 // ownerPrompt says that a problem is a prompt of an agent that waits on it
 // by the rule of the Teams page, so Health does not give the coordinator a
 // prompt that Teams says waits for the owner.
@@ -286,6 +284,30 @@ func (v StatusView) ownerPrompt(problem Problem) bool {
 	return problem.Kind == ProblemSeatWaitsOnDialog && slices.ContainsFunc(v.Seats, func(seat StatusSeat) bool {
 		return seat.Station.Session == problem.Session && seat.Station.Handle == problem.Handle && waitsOnPrompt(seat.Station.State)
 	})
+}
+
+// ownerPrompts counts the agents that wait on a prompt, as Teams does: from
+// the moment the prompt opens. The problem row of a prompt comes later,
+// after Config.DialogWait, with the Inbox row and the notice.
+func (v StatusView) ownerPrompts() int {
+	n := 0
+	for _, seat := range v.Seats {
+		if waitsOnPrompt(seat.Station.State) {
+			n++
+		}
+	}
+	return n
+}
+
+// coordinatorProblems counts the problems that the coordinator fixes.
+func (v StatusView) coordinatorProblems() int {
+	n := 0
+	for _, problem := range v.Problems {
+		if !v.ownerPrompt(problem) {
+			n++
+		}
+	}
+	return n
 }
 
 // statusMailbox is one mailbox row on Health. Action is a read-only
@@ -386,11 +408,7 @@ func statusViewPage(page *pageData, m Model) any {
 	}
 	visible, hidden := buildHealthProblems(v)
 	p.ProblemCount = len(visible) + len(hidden)
-	for _, problem := range v.Problems {
-		if v.ownerPrompt(problem) {
-			p.Prompts++
-		}
-	}
+	p.Prompts, p.CoordinatorProblems = v.ownerPrompts(), v.coordinatorProblems()
 	for _, rows := range []struct {
 		items []HealthProblem
 		to    *[]pageProblem

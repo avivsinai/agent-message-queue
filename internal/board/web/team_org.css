@@ -137,6 +137,8 @@ a.ask-link:hover { background: var(--wait-ink); color: #FFFFFF; }
   .org-tools, .org-hint { display: none !important; }
   .org-stage .org-node, .org-stage .lead-card { display: flex !important; }
   .org-list .linkish { display: inline !important; }
+  /* Paper has no press: the agents not seen for 7 days are on the page. */
+  .list-old::details-content { content-visibility: visible; }
 }
 /* AMQ additions. "look" is the chip for seats AMQ marks as stalled, at a limit or stopped on a model error. */
 .org-chip.s-look { background: var(--tint-orange); color: var(--wait-ink); }
@@ -150,6 +152,9 @@ a.ask-link:hover { background: var(--wait-ink); color: #FFFFFF; }
 .org-list .cell-sub { margin-top: 3px; font-size: 12px; }
 .org-list tr:has(button[aria-expanded="true"]) { background: var(--active); }
 .agent-table :is(th, td):last-child { white-space: nowrap; }
+/* A very long name or session wraps, so that it does not push the State column out of view. */
+.org-list .linkish, .org-list .cell-sub { overflow-wrap: anywhere; }
+.agent-table .linkish { width: max-content; max-width: 28ch; white-space: normal; }
 /* The state word of an agent that waits for the owner is in the wait ink. */
 .agent-table tr[data-team-list-groups~="you"] td[data-label="State"] { color: var(--wait-ink); font-weight: 600; }
 .agent-table td[data-label]::before { font-weight: 400; }

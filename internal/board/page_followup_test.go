@@ -130,7 +130,8 @@ func TestHealthProblemCapSeverityAndFloorText(t *testing.T) {
 		if got := strings.Count(topList, `<li class="status-row problem `); got != 6 {
 			t.Fatalf("top Health problem list has %d rows, want the prompt and 5 more:\n%s", got, topList)
 		}
-		moreStart := before(floor, `<details class="health-more">`)
+		// The class and the id let the page keep it open on a live update.
+		moreStart := before(floor, `<details class="health-more item-details" id="health-more">`)
 		if moreStart < 0 {
 			t.Fatalf("missing closed more-problems disclosure:\n%s", floor)
 		}

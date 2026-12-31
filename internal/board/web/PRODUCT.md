@@ -149,7 +149,9 @@ structured identity controls how source records are grouped.
 - Health opens with one lead fact: the count of problems for the coordinator
   and how many sources the board does not read in full. The menu counts the
   two together. A prompt that only the owner can answer is counted apart, as
-  waiting for the owner. It shows Problems, Sources,
+  waiting for the owner, from the moment Teams says that its agent waits; its
+  row is first in Problems and is never under "more problems". Health does not
+  say that the owner has nothing to do. It shows Problems, Sources,
   This computer, and Removable worktrees; a part with no fact, such as message
   delivery in a project with no agent, is left out. Problems contain only the
   status projection's lead problems. Partly read sources remain in Sources,

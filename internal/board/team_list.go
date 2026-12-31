@@ -41,8 +41,9 @@ type TeamListRow struct {
 	Message    *Action
 	// OwnerSend marks a base-root seat the live page can message with a form.
 	OwnerSend bool
-	// Old marks an agent last seen 7 days ago or more that nothing waits on.
-	// The List folds these rows into one line.
+	// Old marks an agent last seen 7 days ago or more that nothing waits on:
+	// it does not wait for the owner, needs no look, and has no task and no
+	// unread mail. The List folds these rows into one line.
 	Old bool
 }
 
@@ -99,24 +100,31 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		if coordinator {
 			row.PanelID = "team-coordinator"
 		}
+		// A fact that the board did not record or count is a word. An empty
+		// cell means only that there is nothing.
+		row.Doing, row.LastActivity = "not recorded", "not recorded"
+		state := StationState(node.State)
 		if measured {
+			state = station.State
 			row.Harness = pageHarnessLabel(station.Harness)
 			row.Why = station.StateWhy
+			row.Doing = "No task"
 			if len(station.Now) > 0 {
 				row.Doing = doingWords(station.Now, cards)
 			}
 			if len(station.NotCounted) > 0 {
-				row.Doing = strings.TrimPrefix(row.Doing+" · Not counted: "+clean(strings.Join(station.NotCounted, ", ")), " · ")
+				row.Doing += " · Not counted: " + clean(strings.Join(station.NotCounted, ", "))
 			}
 			if !station.LastActivity.IsZero() {
 				row.LastActivity = age(m.GeneratedAt.Sub(station.LastActivity)) + " ago"
 				row.LastAt = station.LastActivity.UTC().Format(time.RFC3339)
-				row.Old = node.Chip() != "waits" && m.GeneratedAt.Sub(station.LastActivity) >= teamListOldAfter
+				busy := len(station.Now) > 0 || len(station.NotCounted) > 0 || station.Counted && station.Unread > 0
+				row.Old = node.Chip() != "waits" && teamOrgChip(string(state)) != "look" && !busy &&
+					m.GeneratedAt.Sub(station.LastActivity) >= teamListOldAfter
 			}
 		}
-		state := StationState(node.State)
-		if measured {
-			state = station.State
+		if row.Model == "" {
+			row.Model = "model not recorded"
 		}
 		// The filters count the chip the row shows, as the summary does, so
 		// a count in the summary is the count on its filter. One overlap
@@ -160,18 +168,17 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 	}
 	// A base-root compatibility mailbox is not a seat, and a coordinator is
 	// the chart's root, so neither is listed from the stations. A
-	// coordinator the chart has no root for still gets a row while its
-	// question or review waits, also from a team's session. The owner never
-	// gets a row.
+	// coordinator the chart has no root for still gets a row while it waits
+	// for the owner: on a prompt in its terminal, or with a question or a
+	// review, also from a team's session. The owner never gets a row.
 	compatibility := baseCompatibilityMailboxes(m)
+	coordinators := map[teamOrgSeatKey]bool{}
 	seats := map[teamOrgSeatKey]RosterAgent{}
 	for _, group := range m.Roster {
 		for _, seat := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
 			key := teamOrgSeatKey{session: seat.Session, handle: seat.Handle}
 			seats[key] = seat
-			if seat.Role == "coordinator" {
-				compatibility[key] = true
-			}
+			coordinators[key] = seat.Role == "coordinator"
 		}
 	}
 	inboxLinks := teamOrgInboxLinks(m)
@@ -191,13 +198,15 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		row := &rows[len(rows)-1]
 		row.NoTeam, row.NoChart = !onTeam, onTeam
 		row.PanelID = row.ID + "-panel"
+		row.UnreadMail = "not counted"
 		if known {
 			row.UnreadMail = teamOrgSeatMail(seat)
 			row.HasUnread = seat.Counted && seat.CountError == "" && seat.UnreadCount > 0
 		}
 	}
 	for _, station := range m.Stations {
-		if !compatibility[teamOrgSeatKey{session: station.Session, handle: station.Handle}] {
+		key := teamOrgSeatKey{session: station.Session, handle: station.Handle}
+		if coordinators[key] && waitsOnPrompt(station.State) || !coordinators[key] && !compatibility[key] {
 			noTeam(station.Session, station.Handle, station.State)
 		}
 	}

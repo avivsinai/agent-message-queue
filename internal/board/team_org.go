@@ -468,9 +468,6 @@ func (node TeamOrgNode) AskHead() string {
 	return strings.Join(parts, " and ") + " wait for you"
 }
 
-// teamOrgChip maps a seat state to a state chip: the reference states, plus
-// "look" for the seats AMQ marks as stalled, at a limit or stopped on a
-// model error.
 // waitsOnPrompt says that the terminal of a seat in this state shows a
 // prompt that only a person can answer. Teams counts such a seat as waiting
 // for the owner, and Health counts its problem apart from the coordinator's.
@@ -478,6 +475,9 @@ func waitsOnPrompt(state StationState) bool {
 	return state == StationDialog || state == StationDialogMay
 }
 
+// teamOrgChip maps a seat state to a state chip: the reference states, plus
+// "look" for the seats AMQ marks as stalled, at a limit or stopped on a
+// model error.
 func teamOrgChip(state string) string {
 	if waitsOnPrompt(StationState(state)) {
 		return "waits"

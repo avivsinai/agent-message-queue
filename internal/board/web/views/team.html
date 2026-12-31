@@ -163,11 +163,11 @@
             <td data-label="Team">{{template "team-list-team" .}}</td>
             <td data-label="State">{{.StateWord}}{{if .Why}}<span class="cell-sub">{{.Why}}</span>{{end}}{{if .HasUnread}}<span class="cell-sub">{{.UnreadMail}}</span>{{end}}</td>
             <td data-label="Doing now">{{.Doing}}</td>
-            <td data-label="Last activity">{{if .LastAt}}<time datetime="{{.LastAt}}">{{.LastActivity}}</time>{{end}}</td>
+            <td data-label="Last activity">{{if .LastAt}}<time datetime="{{.LastAt}}">{{.LastActivity}}</time>{{else}}{{.LastActivity}}{{end}}</td>
           </tr>{{end}}{{end}}</tbody>
         </table>
-        {{with .OldListRows}}<details class="list-old" data-team-list-old><summary>{{if eq (len .) 1}}1 agent{{else}}{{len .}} agents{{end}} not seen for 7 days</summary><ul>{{range .}}
-          <li id="{{.ID}}" data-team-list-row data-team-list-groups="{{.Groups}}">{{template "team-list-agent" .}}<span>{{template "team-list-team" .}}</span><span>{{.StateWord}}</span><time datetime="{{.LastAt}}">{{.LastActivity}}</time></li>{{end}}
+        {{with .OldListRows}}<details class="list-old item-details" id="team-list-old" data-team-list-old><summary>{{if eq (len .) 1}}1 agent{{else}}{{len .}} agents{{end}} not seen for 7 days</summary><ul>{{range .}}
+          <li id="{{.ID}}" data-team-list-row data-team-list-groups="{{.Groups}}">{{template "team-list-agent" .}}{{if .Repeated}}<span>AMQ session: {{.SessionName}}</span>{{end}}<span>{{template "team-list-team" .}}</span><span>{{.StateWord}}</span><time datetime="{{.LastAt}}">{{.LastActivity}}</time></li>{{end}}
         </ul></details>{{end}}</div>
       </div>{{end}}
 {{define "team-list-agent"}}<button type="button" class="linkish" data-org-open="{{.Session}}/{{.Handle}}" aria-expanded="false"{{if .OffChart}} aria-controls="{{.PanelID}}"{{end}}>{{.Handle}}</button>{{end}}

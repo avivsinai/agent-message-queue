@@ -26,8 +26,10 @@
 .health-card .status-table { font-size: 15px; }
 .health-card .status-table thead th { font-size: 13px; }
 .health-card .status-table tbody tr:first-child > * { border-top-color: var(--line); }
-/* Over the shared row heading rule: the source name is bold and on one line, as the reference team name. */
-.status-table .status-team { padding-right: 16px; font-weight: 600; white-space: nowrap; }
+/* Over the shared row heading rule: the source name is bold and on one line, as the reference team name.
+   A very long name wraps, so that it does not push the State column out of view. */
+.status-table .status-team { padding-right: 16px; font-weight: 600; }
+.health-source-name { display: inline-block; width: max-content; max-width: min(22ch, 32vw); }
 .health-state { white-space: nowrap; }
 .health-state.bad { color: var(--danger); font-weight: 600; }
 .health-state.muted { color: var(--muted); }

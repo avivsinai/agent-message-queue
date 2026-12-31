@@ -226,12 +226,15 @@ func TestHealthMarkupMatchesItsRules(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	m := Build(Input{Config: DefaultConfig(), Now: now})
 	m.Sources = []SourceView{{Name: "beads", Status: StatusOK, ObservedAt: now}}
+	m.RemovableWorktrees = []RemovableWorktree{{Path: "merged-wt", Label: "merged-wt"}}
 	var out strings.Builder
 	if err := WriteHTML(&out, m, ""); err != nil {
 		t.Fatal(err)
 	}
 	html := withoutEmbeddedAssets(out.String())
-	for _, hook := range []string{`<table class="status-table health-sources">`, `<tbody><tr><th scope="row" class="status-team">Beads</th><td>`} {
+	for _, hook := range []string{`<table class="status-table health-sources">`, `<tbody><tr><th scope="row" class="status-team"><span class="health-source-name">Beads</span></th><td>`,
+		// Review finding: a worktree with no recorded author lost its "seat unknown".
+		`<span class="worktree-name">merged-wt</span><span class="status-machine-detail">seat unknown</span>`} {
 		if !strings.Contains(html, hook) {
 			t.Errorf("page lacks the markup its rules target: %s", hook)
 		}

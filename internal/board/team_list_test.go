@@ -131,7 +131,7 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	}
 	// An agent last seen 7 days ago or more folds into one line under the
 	// table; an agent seen 6 days ago keeps its table row.
-	fold := sourceBlock(t, html, `<details class="list-old" data-team-list-old>`, "</details>")
+	fold := sourceBlock(t, html, `<details class="list-old`, "</details>")
 	if !strings.Contains(fold, `<summary>1 agent not seen for 7 days</summary>`) || !strings.Contains(fold, `<li id="`+solo.ID+`" data-team-list-row data-team-list-groups="working">`) ||
 		!strings.Contains(fold, `>8 d ago</time>`) || !strings.Contains(html, `<tr id="`+byHandle["base-coder"].ID+`" data-team-list-row`) {
 		t.Errorf("the List does not fold only the agent not seen for 7 days: %s", fold)
@@ -556,5 +556,51 @@ func TestTeamsCountsAQuestionFromACoordinatorTheChartCannotPlace(t *testing.T) {
 				t.Errorf("%s is on the List: %+v", test.other, row)
 			}
 		})
+	}
+}
+
+// Review finding: a second coordinator that the chart does not place had no
+// row on Teams while a prompt in its terminal waited for the owner.
+func TestTeamListNamesAnUnplacedCoordinatorThatWaitsOnAPrompt(t *testing.T) {
+	m := Model{
+		Roster:   []RosterSession{{Session: "ops", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "ops", Handle: "second", Role: "coordinator", ValidHandle: true}}}}},
+		Stations: []Station{{Session: "ops", Handle: "second", Role: "coordinator", State: StationDialog}},
+	}
+	rows, _ := buildTeamListRows(m, nil, nil)
+	if len(rows) != 1 || rows[0].Handle != "second" || rows[0].StateWord != "waits on a prompt" || rows[0].Groups != "you" {
+		t.Fatalf("List rows = %+v, want the coordinator that waits on a prompt", rows)
+	}
+}
+
+// Review finding: the fold of agents not seen for 7 days hid an agent that
+// needs a look, one with unread mail and one with a task; it named two agents
+// of one name without their sessions; and it closed on a live update, which
+// keeps open only a disclosure with the shared class and an id.
+func TestTeamListFoldsOnlyAgentsThatNothingWaitsOn(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	seen := now.Add(-8 * 24 * time.Hour)
+	team := teamsHTML(t, Model{GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Stations: []Station{
+		{Session: "one", Handle: "at-limit", State: StationLimit, LastActivity: seen},
+		{Session: "one", Handle: "has-mail", State: StationOff, Counted: true, Unread: 2, LastActivity: seen},
+		{Session: "one", Handle: "has-task", State: StationOff, Now: []string{"card-1"}, LastActivity: seen},
+		{Session: "one", Handle: "gone", State: StationOff, LastActivity: seen},
+		{Session: "two", Handle: "gone", State: StationOff, LastActivity: seen},
+	}})
+	fold := sourceBlock(t, team, `<details class="list-old`, "</details>")
+	if !strings.HasPrefix(fold, `<details class="list-old item-details" id="team-list-old" data-team-list-old>`) {
+		t.Errorf("a live update closes the fold: %.90s", fold)
+	}
+	for _, handle := range []string{"at-limit", "has-mail", "has-task"} {
+		if strings.Contains(fold, `>`+handle+`</button>`) || !strings.Contains(team, `>`+handle+`</button>`) {
+			t.Errorf("the fold hides %s", handle)
+		}
+	}
+	if !strings.Contains(fold, `<summary>2 agents not seen for 7 days</summary>`) {
+		t.Errorf("the fold does not count the two agents that nothing waits on: %s", fold)
+	}
+	for _, session := range []string{"one", "two"} {
+		if !strings.Contains(fold, `>gone</button><span>AMQ session: `+session+`</span>`) {
+			t.Errorf("the fold does not name the session %s of a repeated name: %s", session, fold)
+		}
 	}
 }
