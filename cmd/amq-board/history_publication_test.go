@@ -638,7 +638,8 @@ func TestHistoryPublicationReusesTheVerifiedView(t *testing.T) {
 
 // Regression for PR #2318 review finding 1: when another collector/publisher
 // holds the history lock, publishHistoryView (both cold and warm fast-path)
-// must fail closed with ErrHistoryBusy and leave view.json and journal untouched.
+// must fail closed with ErrHistoryBusy when its time ends, name the holder, and
+// leave view.json and journal untouched.
 func TestHistoryPublicationBusyLockPreservesViewAndJournal(t *testing.T) {
 	t.Parallel()
 	home, err := filepath.EvalSymlinks(t.TempDir())
@@ -701,9 +702,11 @@ func TestHistoryPublicationBusyLockPreservesViewAndJournal(t *testing.T) {
 	} {
 		store.recordLoads, store.viewSaves, store.journalSaves = 0, 0, 0
 		at = at.Add(time.Minute)
-		pubErr := tc.pub.publishHistoryView(context.Background(), cfg, fx, store)
-		if !errors.Is(pubErr, boardusage.ErrHistoryBusy) {
-			t.Fatalf("%s busy publish err = %v, want ErrHistoryBusy", tc.name, pubErr)
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		pubErr := tc.pub.publishHistoryView(ctx, cfg, fx, &heldHistoryStore{countingHistoryStore: store})
+		cancel()
+		if !errors.Is(pubErr, boardusage.ErrHistoryBusy) || !strings.Contains(pubErr.Error(), "process 42 in /work/other held it until the time of this pass ended") {
+			t.Fatalf("%s busy publish err = %v, want ErrHistoryBusy with its holder", tc.name, pubErr)
 		}
 		if store.viewSaves != 0 || store.journalSaves != 0 || store.recordLoads != 0 {
 			t.Fatalf("%s busy publish mutated store: loads=%d viewSaves=%d journalSaves=%d",
@@ -717,6 +720,86 @@ func TestHistoryPublicationBusyLockPreservesViewAndJournal(t *testing.T) {
 		if err != nil || afterJournal.HistoryPublish == nil || !afterJournal.HistoryPublish.At.Equal(beforeJournal.HistoryPublish.At) {
 			t.Fatalf("%s busy publish modified journal: got=%+v want=%+v", tc.name, afterJournal.HistoryPublish, beforeJournal.HistoryPublish)
 		}
+	}
+}
+
+// heldHistoryStore refuses the lock a number of times, or always at zero.
+type heldHistoryStore struct {
+	*countingHistoryStore
+	refusals int
+	tries    int
+}
+
+func (s *heldHistoryStore) TryLock() (func(), bool, error) {
+	if s.tries++; s.refusals == 0 || s.tries <= s.refusals {
+		return nil, false, nil
+	}
+	return s.countingHistoryStore.TryLock()
+}
+
+func (s *heldHistoryStore) LockHolder() string { return "process 42 in /work/other" }
+
+func (s *heldHistoryStore) LoadModelCostHistory(project string) ([]byte, bool) {
+	return s.HistoryViewPersistence.(modelCostHistoryPersistence).LoadModelCostHistory(project)
+}
+
+func (s *heldHistoryStore) SaveModelCostHistory(project string, data []byte) error {
+	return s.HistoryViewPersistence.(modelCostHistoryPersistence).SaveModelCostHistory(project, data)
+}
+
+// Field defect: a pass that met the lock of another project's pass gave its
+// whole collection up with "history store is busy". A collection that used all
+// its time gave up too, and the next pass started from the same place.
+func TestHistoryPublicationWaitsForTheLockAndPublishesAPartialCollection(t *testing.T) {
+	t.Parallel()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := usagecache.New(filepath.Join(home, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := root.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(home, "transcripts")
+	path := filepath.Join(source, "projects", "demo", "one.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	row := `{"sessionId":"session","requestId":"request","timestamp":"2026-12-08T10:00:00Z","version":"2.1.267","cwd":"/work/demo","type":"assistant","message":{"id":"one","model":"claude-sonnet-4-6","usage":{"input_tokens":1,"output_tokens":2}}}` + "\n"
+	if err := os.WriteFile(path, []byte(row), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	fx := edge.Effects{Clock: func() time.Time { return at }, Store: root, History: boardusage.NewHistoryDecoder(),
+		Command: func(context.Context, edge.Command) edge.CommandReply { return edge.CommandReply{} }}
+	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
+	ref := boardusage.SessionRef{Harness: boardusage.Claude, ID: "session"}
+	request := &modelCostRequest{project: "project", filter: boardusage.HistoryResponseFilter{Windows: map[boardusage.SessionRef][]boardusage.HistoryWindow{ref: {{}}}}}
+	pass := func(collectBy time.Time) modelCostHistoryDocument {
+		t.Helper()
+		store := &heldHistoryStore{countingHistoryStore: &countingHistoryStore{HistoryViewPersistence: history.(edge.HistoryViewPersistence)}, refusals: 2}
+		if err := (&historyPublisher{collectBy: collectBy, modelCost: request}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+			t.Fatal(err)
+		}
+		document, found := loadModelCostHistoryDocument(history, "project")
+		if !found || !document.ReadAt.Equal(at) {
+			t.Fatalf("answer found %t, read at %s, want %s", found, document.ReadAt, at)
+		}
+		return document
+	}
+	if first := pass(time.Time{}); first.Incomplete || len(first.Conversations) != 1 || len(first.Conversations[0].Lines) != 1 {
+		t.Fatalf("answer after a wait = %+v", first)
+	}
+	at = at.Add(transcriptInterval)
+	if err := os.WriteFile(path, []byte(row+strings.ReplaceAll(strings.ReplaceAll(row, "request\"", "second\""), `"one"`, `"two"`)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if partial := pass(time.Now()); !partial.Incomplete {
+		t.Fatalf("answer after a collection without time = %+v, want it marked incomplete", partial)
 	}
 }
 

@@ -8,6 +8,8 @@ import (
 	"math"
 	"slices"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
 // ListPrice is the cost kind of a figure computed from the price table: the
@@ -261,6 +263,18 @@ func baseModelID(model string, pi bool) string {
 		}
 	}
 	return model
+}
+
+// PriceHistoryLine gives a response without a recorded cost its list price. A
+// history merge prices its rows in the same way.
+func (p Prices) PriceHistoryLine(line edge.HistoryLine) edge.HistoryLine {
+	if line.UnknownVersion || line.Counts.Cost != nil {
+		return line
+	}
+	c := line.Counts
+	priced, _ := p.price(event{model: line.Model, Counts: Counts{In: c.In, Out: c.Out, CacheRead: c.CacheRead, CacheWrite: c.CacheWrite, CacheWrite1h: c.CacheWrite1h}})
+	line.Counts = historyCounts(priced)
+	return line
 }
 
 // normalizeSessions resolves model aliases before any price lookup or model

@@ -11,18 +11,17 @@ import (
 // historyStateFormat is the layout WriteState writes. It changes with the
 // layout, with the row hash and with the filter's bit positions, so state of
 // another meaning is never reused.
-const historyStateFormat = 2
+const historyStateFormat = 3
 
 type historyStateHeader struct {
-	Format             int
-	Revision           uint64
-	PriceHash          string
-	ResponseFilterHash string
-	Rows               int
-	Probes             int
-	Files              int
-	Seen               []byte
-	DupHashes          map[uint64][]string
+	Format    int
+	Revision  uint64
+	PriceHash string
+	Rows      int
+	Probes    int
+	Files     int
+	Seen      []byte
+	DupHashes map[uint64][]string
 }
 
 type historyStateFile struct {
@@ -49,7 +48,7 @@ func (m *HistoryMerger) WriteState(enc *gob.Encoder) error {
 		binary.LittleEndian.PutUint64(seen[8*i:], word)
 	}
 	if err := enc.Encode(historyStateHeader{Format: historyStateFormat, Revision: state.revision, PriceHash: state.priceHash,
-		ResponseFilterHash: m.responseFilterHash, Rows: state.rows, Probes: state.seen.probes, Files: len(state.files), Seen: seen, DupHashes: state.dupHashes}); err != nil {
+		Rows: state.rows, Probes: state.seen.probes, Files: len(state.files), Seen: seen, DupHashes: state.dupHashes}); err != nil {
 		return err
 	}
 	for path, file := range state.files {
@@ -91,5 +90,5 @@ func RestoreHistoryMerger(store edge.HistoryPersistence, dec *gob.Decoder) (*His
 		state.files[file.Path] = historyRetainedFile{version: file.Version, versionCaptured: true, fingerprint: file.Fingerprint,
 			missing: file.Missing, sessions: file.Sessions, rows: file.Rows, maxLine: file.MaxLine, lastHash: file.LastHash, digest: file.Digest}
 	}
-	return &HistoryMerger{store: store, incremental: state, committed: true, responseFilterHash: header.ResponseFilterHash}, nil
+	return &HistoryMerger{store: store, incremental: state, committed: true}, nil
 }

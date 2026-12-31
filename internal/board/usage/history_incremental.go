@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"slices"
 	"sort"
 
@@ -55,15 +56,14 @@ type historyRetained struct {
 }
 
 type historyIncrementalResult struct {
-	revision           uint64
-	priceHash          string
-	responseFilterHash string
-	selectedFiles      map[string]edge.HistoryFile
-	sessions           map[SessionRef]struct{}
-	retained           *historyRetained
-	selectedState      map[string]historyRetainedFile
-	newHashes          []uint64
-	oldRows            int
+	revision      uint64
+	priceHash     string
+	selectedFiles map[string]edge.HistoryFile
+	sessions      map[SessionRef]struct{}
+	retained      *historyRetained
+	selectedState map[string]historyRetainedFile
+	newHashes     []uint64
+	oldRows       int
 }
 
 // historyRetainedBloomBits sizes the retained filter for the rows of a full
@@ -89,6 +89,31 @@ func historyHashDigest(hashes []uint64) [32]byte {
 		binary.LittleEndian.PutUint64(buf[8*i:], hash)
 	}
 	return sha256.Sum256(buf)
+}
+
+// recordsOf selects the records that hold a row of a conversation in filter,
+// and the records that repeat a row of one of those: the winner of a repeated
+// row can be in a record of another conversation.
+func (s *historyRetained) recordsOf(filter HistoryResponseFilter) map[string]edge.HistoryFile {
+	selected := map[string]edge.HistoryFile{}
+	add := func(path string) {
+		selected[path] = edge.HistoryFile{Fingerprint: s.files[path].fingerprint, Missing: s.files[path].missing}
+	}
+	wanted := func(ref SessionRef) bool { return len(filter.Windows[ref]) > 0 }
+	for path, file := range s.files {
+		if slices.ContainsFunc(file.sessions, wanted) {
+			add(path)
+		}
+	}
+	direct := maps.Clone(selected)
+	for _, holders := range s.dupHashes {
+		if slices.ContainsFunc(holders, func(path string) bool { _, ok := direct[path]; return ok }) {
+			for _, path := range holders {
+				add(path)
+			}
+		}
+	}
+	return selected
 }
 
 func historyFileFacts(file edge.HistoryFile) historyRetainedFile {
@@ -182,9 +207,7 @@ func sortHistoryBuckets(buckets []HistoryBucket) {
 // that shares a repeated row with them. previousRevision is the verified view
 // revision of the last Commit. It arms only when the selection provably yields
 // the same view as a full merge: no row of the selection is in a record left
-// out, and no row left the store. A response-retaining merge returns the
-// replaced sessions' response rows for the publisher to splice into its
-// verified previous response document. It reports whether it armed.
+// out, and no row left the store. It reports whether it armed.
 //
 // A declined preparation hands the index it read to the next merge, which
 // reuses it while the revision is unchanged. ReleaseBuckets drops it.
@@ -354,7 +377,7 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 			return false, nil
 		}
 	}
-	result := &historyIncrementalResult{revision: index.Revision, priceHash: priceHash, responseFilterHash: m.responseFilterHash, sessions: sessions,
+	result := &historyIncrementalResult{revision: index.Revision, priceHash: priceHash, sessions: sessions,
 		retained: state, selectedFiles: make(map[string]edge.HistoryFile, len(selected)),
 		selectedState: make(map[string]historyRetainedFile, len(selected))}
 	for path := range selected {

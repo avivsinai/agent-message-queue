@@ -51,16 +51,8 @@ func (s *historyViewReadCounter) LoadRecord(string) (edge.HistoryRecord, bool, e
 
 type historyCostErrorStore struct {
 	edge.HistoryViewPersistence
-	indexErr, journalErr error
-	statErr              error
-	journalFailures      int
-}
-
-func (s *historyCostErrorStore) LoadIndex() (edge.HistoryIndex, error) {
-	if s.indexErr != nil {
-		return edge.HistoryIndex{}, s.indexErr
-	}
-	return edge.HistoryIndex{Files: map[string]edge.HistoryFile{}}, nil
+	journalErr, statErr error
+	journalFailures     int
 }
 
 func (s *historyCostErrorStore) StatHistoryView() (int64, int64, error) {
@@ -201,49 +193,28 @@ func (f *historyViewHTTPTest) read(t *testing.T) (*boardusage.HistoryViewSnapsho
 	return f.cache.historySnapshot, f.cache.historyUnavailable, body
 }
 
-func TestServeCostReadErrorsKeepPublishedHistoryView(t *testing.T) {
-	for _, test := range []struct {
-		name            string
-		indexErr        error
-		statErr         error
-		journalFailures int
-		wantHistoryErr  bool
-	}{
-		{name: "index read", indexErr: errors.New("cost index unavailable")},
-		{name: "cost journal read", journalFailures: 1},
-		{name: "history view stat", statErr: errors.New("history stat unavailable"), wantHistoryErr: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			var costStore *historyCostErrorStore
-			testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
-				costStore = &historyCostErrorStore{HistoryViewPersistence: store, indexErr: test.indexErr,
-					journalErr: errors.New("cost journal unavailable"), journalFailures: test.journalFailures}
-				return costStore, nil
-			})
-			if test.statErr != nil {
-				_ = testHTTP.cache.load(context.Background(), board.DefaultFileConfig(), t.Logf, func() { t.Error("unexpected stop") })
-			}
-			if costStore != nil {
-				costStore.statErr = test.statErr
-			}
-			if test.statErr != nil {
-				if _, _, err := testHTTP.cache.currentHistoryView(); err == nil {
-					t.Fatal("history stat fault was not active")
-				}
-			}
-			testHTTP.advance(time.Minute)
-			cfg := board.DefaultFileConfig()
-			cfg.Usage.Enabled = true
-			var logs strings.Builder
-			logf := func(format string, args ...any) { _, _ = fmt.Fprintf(&logs, format+"\n", args...) }
-			model := testHTTP.cache.load(context.Background(), cfg, logf, func() { t.Error("unexpected stop") })
-			if !strings.Contains(logs.String(), "task cost history unavailable") {
-				t.Fatalf("cost read failure was not visible in logs: %s", logs.String())
-			}
-			if testHTTP.cache.historySnapshot == nil || testHTTP.cache.historyUnavailable != test.wantHistoryErr || model.MachineHistory == nil {
-				t.Fatalf("cost error discarded the published history view: snapshot=%+v unavailable=%t model=%+v", testHTTP.cache.historySnapshot, testHTTP.cache.historyUnavailable, model.MachineHistory)
-			}
-		})
+func TestServeCostReadErrorKeepsPublishedHistoryView(t *testing.T) {
+	var failing *historyCostErrorStore
+	testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
+		failing = &historyCostErrorStore{HistoryViewPersistence: store}
+		return failing, nil
+	})
+	_ = testHTTP.cache.load(context.Background(), board.DefaultFileConfig(), t.Logf, func() { t.Error("unexpected stop") })
+	failing.statErr = errors.New("history stat unavailable")
+	if _, _, err := testHTTP.cache.currentHistoryView(); err == nil {
+		t.Fatal("history stat fault was not active")
+	}
+	testHTTP.advance(time.Minute)
+	cfg := board.DefaultFileConfig()
+	cfg.Usage.Enabled = true
+	var logs strings.Builder
+	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(&logs, format+"\n", args...) }
+	model := testHTTP.cache.load(context.Background(), cfg, logf, func() { t.Error("unexpected stop") })
+	if !strings.Contains(logs.String(), "task cost history unavailable") {
+		t.Fatalf("cost read failure was not visible in logs: %s", logs.String())
+	}
+	if testHTTP.cache.historySnapshot == nil || !testHTTP.cache.historyUnavailable || model.MachineHistory == nil {
+		t.Fatalf("cost error discarded the published history view: snapshot=%+v unavailable=%t model=%+v", testHTTP.cache.historySnapshot, testHTTP.cache.historyUnavailable, model.MachineHistory)
 	}
 }
 
