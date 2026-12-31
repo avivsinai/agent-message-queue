@@ -522,7 +522,7 @@ func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
 		{name: "invalid outcome", reason: "stop_indeterminate", detail: "claude's exit preflight returned an invalid outcome", remedy: "seat coder: claude's exit preflight returned an invalid outcome" + retry, refuse: true},
 		{name: "empty detail", reason: "stop_indeterminate", remedy: "seat coder: stop_indeterminate" + retry, refuse: true},
 		{name: "fresh execution process", fresh: true},
-		{name: "live seat without wake", reason: "wake_unverified", remedy: "seat coder: no terminal wake is running for seat coder" + retry, refuse: true, noWake: true},
+		{name: "live seat without wake", reason: "wake_unverified", remedy: "seat coder: no terminal wake is running" + retry, refuse: true, noWake: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := &fakeCloseStopBackend{}
@@ -589,7 +589,7 @@ func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
 				real.Targets[0].StopSeam != got.Targets[0].StopSeam || real.Targets[0].WakeState != got.Targets[0].WakeState || asked != wantAsked {
 				t.Fatalf("real close mismatch: dry=%+v real=%+v err=%v asked=%d", got, real, realErr, asked)
 			}
-			if !strings.Contains(realErr.Error(), "Exit the seat yourself, then run close again") {
+			if !strings.Contains(realErr.Error(), "Exit the seat yourself, then run close again.") {
 				t.Fatalf("real close has no next step: %v", realErr)
 			}
 			if state, _ := launch.InspectHolder(holder); state != launch.LeaseValid {
