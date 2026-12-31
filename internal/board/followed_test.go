@@ -114,10 +114,11 @@ func TestFollowedItemEnds(t *testing.T) {
 	closed.Ended = &FollowedEvent{ID: "E_1", What: "Closed", Detail: "not planned", Who: "ann", URL: "https://github.com/o/r/issues/1", At: followedStart.Add(5 * time.Minute)}
 	never := closed
 	never.ID, never.Number = "I_never", 2
+	never.Ended = &FollowedEvent{ID: "E_0", What: "Closed", Who: "ann", At: followedStart.Add(-time.Minute)}
 	body := c.items(closed, never)
 	wantFollowed(t, body, "C_last", "- Closed by ann (not planned), 2026-01-02 12:05 UTC: https://github.com/o/r/issues/1\n")
 	if strings.Contains(body, "o/r#2") {
-		t.Fatalf("message lists an item that was closed before it was followed: %q", body)
+		t.Fatalf("message lists an item that ended before the first read: %q", body)
 	}
 	wantFollowed(t, c.items(closed, never))
 	// Out of both lists, then reopened: no missing line and no old news.
@@ -138,6 +139,37 @@ func TestFollowedItemGoneIsNotNamed(t *testing.T) {
 		t.Fatalf("message names an item that may be private: %q", body)
 	}
 	wantFollowed(t, c.items())
+}
+
+// Review finding: an item that left the open search before it reached the closed one was forgotten, so its close was never told.
+func TestFollowedMissingItemReturnsClosed(t *testing.T) {
+	c := newFollowedClock(t, followedIssue())
+	for range 5 {
+		c.items()
+	}
+	if state, err := c.store.ReadFollowed(); err != nil || state.ClosedSince().After(followedStart) {
+		t.Fatalf("closed items needed since %v, %v; want the last read that held the item", state.ClosedSince(), err)
+	}
+	closed := followedIssue(followedReply("C_last", 5, "ann"))
+	closed.Ended = &FollowedEvent{ID: "E_1", What: "Closed", Who: "ann", At: followedStart.Add(5 * time.Minute)}
+	wantFollowed(t, c.items(closed), "C_last", "Closed by ann")
+	wantFollowed(t, c.items(closed))
+}
+
+// Review finding: an old item outside the cut open list was dropped without a word when it ended.
+func TestFollowedItemOutsideTheCutListEnds(t *testing.T) {
+	c := newFollowedClock(t)
+	cut := FollowedRead{OpenCutAt: followedStart.Add(-time.Hour)}
+	wantFollowed(t, c.read(cut))
+	it := followedIssue(followedReply("C_old", -30, "ann"), followedReply("C_last", 15, "ann"))
+	it.Ended = &FollowedEvent{ID: "E_1", What: "Merged", Who: "ann", At: followedStart.Add(16 * time.Minute)}
+	cut.Items = []FollowedItem{it}
+	body := c.read(cut)
+	wantFollowed(t, body, "C_last", "Merged by ann")
+	if strings.Contains(body, "C_old") {
+		t.Fatalf("message lists old activity: %q", body)
+	}
+	wantFollowed(t, c.read(cut))
 }
 
 // A cut list is a gap only when it can hide a change since the last good read.

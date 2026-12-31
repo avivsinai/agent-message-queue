@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -173,7 +174,7 @@ func TestLoadConfigFollowOwnItemsIsUserOwned(t *testing.T) {
 		t.Fatalf("project value = %q, warnings = %v", cfg.FollowOwnItemsIn, warnings)
 	}
 	write(user, "relative/project")
-	if cfg, warnings := LoadConfig(user, ""); cfg.FollowOwnItemsIn != "" || len(warnings) != 1 {
+	if cfg, warnings := LoadConfig(user, ""); cfg.FollowOwnItemsIn != "" || len(warnings) != 1 || !slices.Contains(cfg.RejectedKeys, "follow_own_items_in") {
 		t.Fatalf("relative value = %q, warnings = %v", cfg.FollowOwnItemsIn, warnings)
 	}
 	write(user, dir)

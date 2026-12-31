@@ -29,10 +29,10 @@ const (
 	followedStreak = 3
 	// followedClockSlack covers a local clock ahead of GitHub's.
 	followedClockSlack = 5 * time.Minute
-	// followedEndedKeep keeps a closed item's identities, so a reopened item
-	// does not repeat old news.
-	followedEndedKeep = 30 * 24 * time.Hour
-	followedTime      = "2006-01-02 15:04 UTC"
+	// followedKeep keeps the record of a closed or missing item, so one that
+	// returns repeats no old news and loses no new one.
+	followedKeep = 30 * 24 * time.Hour
+	followedTime = "2006-01-02 15:04 UTC"
 )
 
 // FollowedEvent is one reply, review or end of an item. It has no text of
@@ -73,13 +73,17 @@ type followedRecord struct {
 	Seen      []string  `json:"seen,omitempty"`
 	EndedID   string    `json:"ended_id,omitempty"`
 	EndedAt   time.Time `json:"ended_at,omitzero"`
+	// Missing counts complete reads without the item, and MissingAt is the
+	// last good read before the first of them.
 	Missing   int       `json:"missing,omitempty"`
+	MissingAt time.Time `json:"missing_at,omitzero"`
 }
 
 // FollowedState is what the last reads established: identities and times.
 type FollowedState struct {
 	Schema       string                    `json:"schema"`
 	Viewer       string                    `json:"viewer,omitempty"`
+	StartedAt    time.Time                 `json:"started_at,omitzero"`
 	ReadAt       time.Time                 `json:"read_at,omitzero"`
 	AttemptedAt  time.Time                 `json:"attempted_at,omitzero"`
 	Failures     int                       `json:"failures,omitempty"`
@@ -130,6 +134,18 @@ func (s Store) RemoveFollowed() error {
 	return nil
 }
 
+// ClosedSince is the time from which the next read needs closed items. A
+// missing item can have closed while GitHub's search still lagged.
+func (state FollowedState) ClosedSince() time.Time {
+	since := state.ReadAt
+	for _, r := range state.Items {
+		if r.Missing > 0 && r.MissingAt.Before(since) {
+			since = r.MissingAt
+		}
+	}
+	return since
+}
+
 // Advance compares one read with the state. It returns the state to store
 // once the notice is sent, so an unsent notice is built again next time.
 func (state FollowedState) Advance(read FollowedRead, now time.Time) (FollowedState, FollowedNotice) {
@@ -148,12 +164,19 @@ func (state FollowedState) Advance(read FollowedRead, now time.Time) (FollowedSt
 		}
 	}
 	first, since := state.ReadAt.IsZero(), state.ReadAt.Add(-followedClockSlack)
-	next := FollowedState{Schema: followedSchema, Viewer: read.Viewer, ReadAt: now, AttemptedAt: now, Items: maps.Clone(state.Items)}
+	if first {
+		state.StartedAt = now
+	}
+	if since.Before(state.StartedAt) {
+		since = state.StartedAt
+	}
+	next := FollowedState{Schema: followedSchema, Viewer: read.Viewer, StartedAt: state.StartedAt, ReadAt: now, AttemptedAt: now, Items: maps.Clone(state.Items)}
 	if next.Items == nil {
 		next.Items = map[string]followedRecord{}
 	}
 	maps.DeleteFunc(next.Items, func(_ string, r followedRecord) bool {
-		return slices.Contains(read.BoardRepos, strings.ToLower(r.Repo)) || !r.EndedAt.IsZero() && now.Sub(r.EndedAt) > followedEndedKeep
+		idle := cmp.Or(r.EndedAt, r.MissingAt)
+		return slices.Contains(read.BoardRepos, strings.ToLower(r.Repo)) || !idle.IsZero() && now.Sub(idle) > followedKeep
 	})
 
 	items := slices.Clone(read.Items)
@@ -167,8 +190,8 @@ func (state FollowedState) Advance(read FollowedRead, now time.Time) (FollowedSt
 		present[it.ID] = true
 		record, known := next.Items[it.ID]
 		if !known {
-			if it.Ended != nil && (first || !it.CreatedAt.After(since)) {
-				// It ended before it was ever followed.
+			if it.Ended != nil && (first || !it.Ended.At.After(since)) {
+				// It ended before the last good read, or before the first one.
 				continue
 			}
 			if !first {
@@ -201,7 +224,7 @@ func (state FollowedState) Advance(read FollowedRead, now time.Time) (FollowedSt
 		if read.OpenCutAt.After(since) || read.ClosedCutAt.After(since) {
 			status = append(status, "Coverage: more items changed since the last good read than one read returns. News may be missing.")
 		}
-		if gone := next.missing(present, read); gone > 0 {
+		if gone := next.missing(present, read, since); gone > 0 {
 			status = append(status, "No longer found in the account's public open or closed items: "+pluralize(gone, "followed item")+". Deleted, moved or made private are possible reasons.")
 		}
 	}
@@ -226,20 +249,20 @@ func (state FollowedState) failed(reason string, now time.Time) (FollowedState, 
 	return state, followedNotice(0, "", []string{fmt.Sprintf("Followed items could not be read since %s: %s. News since then is unknown.", state.FailingSince.Format(followedTime), reason)})
 }
 
-// missing counts and forgets items that several complete reads in a row did
-// not return. A cut list says nothing about an item it does not hold.
-func (state FollowedState) missing(present map[string]bool, read FollowedRead) int {
+// missing counts the items that enough complete reads in a row now did not
+// return, each once. The records stay, because a search can lag. A cut list
+// says nothing about an item it does not hold.
+func (state FollowedState) missing(present map[string]bool, read FollowedRead, since time.Time) int {
 	gone := 0
 	for id, r := range state.Items {
-		switch {
-		case present[id] || !r.EndedAt.IsZero() || !read.OpenCutAt.IsZero() || !read.ClosedCutAt.IsZero():
-		case r.Missing+1 >= followedStreak:
-			gone++
-			delete(state.Items, id)
-		default:
-			r.Missing++
-			state.Items[id] = r
+		if present[id] || !r.EndedAt.IsZero() || !read.OpenCutAt.IsZero() || !read.ClosedCutAt.IsZero() {
+			continue
 		}
+		r.MissingAt = cmp.Or(r.MissingAt, since)
+		if r.Missing++; r.Missing == followedStreak {
+			gone++
+		}
+		state.Items[id] = r
 	}
 	return gone
 }

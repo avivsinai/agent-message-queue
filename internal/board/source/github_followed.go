@@ -12,7 +12,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
-	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
 
 const (
@@ -69,20 +68,18 @@ func followedArgv(boardRepos []string, since time.Time) []string {
 
 // ReadFollowed reads the account's own open and recently closed items in
 // public repositories outside the board, with one GitHub call. since is the
-// last good read.
+// time from which the closed ones are needed.
 func (g GitHub) ReadFollowed(ctx context.Context, env board.Env, since time.Time) board.FollowedRead {
 	ctx, cancel := context.WithTimeout(ctx, followedTimeout)
 	defer cancel()
 	if _, err := env.LookPath("gh"); err != nil {
 		return board.FollowedRead{Err: "gh not on PATH"}
 	}
-	// An origin that was not read would make the board's own repository look
-	// like an outside one.
-	if _, err := env.Run.Run(ctx, env.Dir, []string{"git", "remote", "get-url", "origin"}); err != nil &&
-		exitcode.GetExitCode(err) != gitNoSuchRemote && !OutsideGit(err) {
+	repos, _, _, err := g.repositorySet(ctx, env)
+	if err != nil {
+		// The board's own repository would look like an outside one.
 		return board.FollowedRead{Err: board.PublicCommandDetail("board repositories unknown", err)}
 	}
-	repos := g.RepoSet(ctx, env)
 	out, err := env.Run.RunLimited(ctx, env.Dir, followedArgv(repos, since), followedMaxOutput)
 	if err != nil {
 		return board.FollowedRead{Err: board.PublicCommandDetail("gh api graphql failed", err)}

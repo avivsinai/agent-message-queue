@@ -2244,16 +2244,19 @@ comment text or review text.
 The `--notify` handles get one passive `status` message labeled `followed` with
 each new reply or review, and each close or merge: who, when and a link. It asks
 for no action. These items never become cards, and no floor rule reads them.
-Your own activity is not reported. Bots alone cause no message, but automation
-that uses a normal user account looks like a person. Activity from before the
-first read is not listed, and replies after an item closed can be missed.
+Your own activity is not reported. Bot replies and reviews alone cause no
+message; a close or merge by a bot does. Automation that uses a normal user
+account looks like a person. Activity from before the first read is not listed,
+and replies after an item closed can be missed.
 
 A failed read is never shown as no news. After three failed reads in a row one
 message says so, and the next good read lists what happened since. A message
 also says when a cut list or a long history can hide news. `followed.json` in
-the board's store keeps identities and times, without logins or text. It is
-written after the message is sent, so a crash between the two can repeat one
-message. Switching the setting off removes it.
+the board's store keeps repository names, identities and times, without logins
+or text. When it cannot be written, the watch makes no request. The outcome is
+stored after the message is sent, so a crash between the two can repeat one
+message. The record of a closed or missing item is kept for 30 days. Switching
+the setting off removes the file.
 
 Next and Shipped show one unreleased summary per repository with the count
 of known default-branch merges since GitHub's latest published release, its

@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
@@ -26,12 +27,21 @@ type followedStep struct {
 	recipients []string
 	logf       func(string, ...any)
 	last       string
+	// unsaved is the state after a message whose save failed. Nothing is
+	// read or sent until it is stored, so that message is not repeated.
+	unsaved *board.FollowedState
 }
+
+// errFollowedWait says that no read is due, which is no new outcome.
+var errFollowedWait = errors.New("followed items: no read is due")
 
 // pass logs an outcome only when it changes. No log line names an item.
 func (f *followedStep) pass(ctx context.Context, cfg board.FileConfig) {
-	text := ""
-	if err := f.follow(ctx, cfg); err != nil {
+	text, err := "", f.follow(ctx, cfg)
+	if errors.Is(err, errFollowedWait) {
+		return
+	}
+	if err != nil {
 		text = err.Error()
 	}
 	if text != f.last && ctx.Err() == nil {
@@ -45,16 +55,23 @@ func (f *followedStep) pass(ctx context.Context, cfg board.FileConfig) {
 }
 
 func (f *followedStep) follow(ctx context.Context, cfg board.FileConfig) error {
-	if cfg.ReadFailed || slices.Contains(cfg.RejectedKeys, "forges") {
+	if cfg.ReadFailed || slices.Contains(cfg.RejectedKeys, "forges") || slices.Contains(cfg.RejectedKeys, "follow_own_items_in") {
 		// The board's repositories are not known, nor whether this is off.
 		return nil
 	}
 	store, env := f.run.store, f.run.env
 	if !cfg.SourceGitHub || !sameDirectory(cfg.FollowOwnItemsIn, f.run.dir) {
+		f.unsaved = nil
 		return store.RemoveFollowed()
 	}
 	if len(f.recipients) == 0 {
 		return errors.New("off: the watch needs --notify and --as")
+	}
+	if f.unsaved != nil {
+		if err := f.save(*f.unsaved); err != nil {
+			return err
+		}
+		f.unsaved = nil
 	}
 	state, err := store.ReadFollowed()
 	if err != nil {
@@ -62,14 +79,19 @@ func (f *followedStep) follow(ctx context.Context, cfg board.FileConfig) error {
 	}
 	now := env.Now()
 	if age := now.Sub(state.AttemptedAt); age >= 0 && age < max(followedInterval, cfg.GitHubTTL) {
-		return nil
+		return errFollowedWait
+	}
+	// Stored first: without a place for the outcome, nothing is read or sent.
+	state.AttemptedAt = now
+	if err := f.save(state); err != nil {
+		return err
 	}
 	reader := env
 	if runner, ok := env.Run.(execRunner); ok && cfg.TokenOnce {
 		runner.ghToken, _ = f.run.token.get(ctx, newEnv(f.run.dir, runner), f.run.loader.Logf)
 		reader.Run = runner
 	}
-	since := state.ReadAt
+	since := state.ClosedSince()
 	if since.IsZero() {
 		since = now
 	}
@@ -80,17 +102,30 @@ func (f *followedStep) follow(ctx context.Context, cfg board.FileConfig) error {
 	next, notice := state.Advance(read, now)
 	if notice.Body != "" {
 		if err := f.send(ctx, notice); err != nil {
-			state.AttemptedAt = now
-			return errors.Join(err, store.WriteFollowed(state))
+			return err
 		}
 	}
-	if err := store.WriteFollowed(next); err != nil {
+	if err := f.save(next); err != nil {
+		f.unsaved = &next
 		return err
 	}
 	if read.Err != "" {
 		return errors.New("read failed: " + read.Err)
 	}
 	return nil
+}
+
+// save returns a fixed reason: the full error names a new temporary file each
+// time, and would be a new log line on each pass.
+func (f *followedStep) save(state board.FollowedState) error {
+	err := f.run.store.WriteFollowed(state)
+	if err == nil {
+		return nil
+	}
+	if cause := syscall.Errno(0); errors.As(err, &cause) {
+		return fmt.Errorf("state not saved: %w", cause)
+	}
+	return errors.New("state not saved")
 }
 
 func (f *followedStep) send(ctx context.Context, notice board.FollowedNotice) error {
@@ -104,7 +139,7 @@ func (f *followedStep) send(ctx context.Context, notice board.FollowedNotice) er
 		argv = append(argv, "--thread", "followed/own-items")
 	}
 	if _, err := in.WithInput(strings.NewReader(notice.Body)).Run(ctx, f.run.env.Dir, argv); err != nil {
-		return fmt.Errorf("message not sent: %w", err)
+		return errors.New(board.PublicCommandDetail("message not sent", err))
 	}
 	return nil
 }

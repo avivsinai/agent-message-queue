@@ -354,6 +354,7 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 			cfg.FollowOwnItemsIn = dir
 		} else {
 			warn("%s: forges.github.follow_own_items_in %q is not an absolute project path; ignored", path, dir)
+			cfg.RejectedKeys = append(cfg.RejectedKeys, "follow_own_items_in")
 		}
 	}
 	if g := githubOf(raw); g != nil && g.TTL != nil {

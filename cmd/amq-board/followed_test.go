@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,7 @@ type followedFakeRunner struct {
 	calls  []string
 	sent   []string
 	body   string
+	onSend func()
 }
 
 func (r *followedFakeRunner) WithInput(in io.Reader) board.Runner {
@@ -39,6 +42,9 @@ func (r *followedFakeRunner) Run(_ context.Context, _ string, argv []string) ([]
 	if r.fail {
 		return nil, errors.New("not delivered")
 	}
+	if r.onSend != nil {
+		r.onSend()
+	}
 	r.sent = append(r.sent, strings.Join(argv, " ")+"\n"+r.body)
 	return nil, nil
 }
@@ -55,7 +61,7 @@ func followedStepFixture(t *testing.T) (*followedStep, *followedFakeRunner, boar
 	run.env = board.Env{Dir: run.dir, Run: runner, Now: func() time.Time { return now }, LookPath: func(string) (string, error) { return "gh", nil }}
 	cfg := board.DefaultFileConfig()
 	cfg.FollowOwnItemsIn = run.dir
-	step := &followedStep{run: run, observer: "watch", recipients: []string{"lead"}, logf: func(format string, args ...any) { log.WriteString(format); _ = args }}
+	step := &followedStep{run: run, observer: "watch", recipients: []string{"lead"}, logf: func(format string, args ...any) { fmt.Fprintf(log, format, args...) }}
 	return step, runner, cfg, &now, log
 }
 
@@ -81,7 +87,7 @@ func TestFollowedStepSendsNewsInItsOwnLane(t *testing.T) {
 	runner.answer = followedStepAnswer("")
 	step.pass(t.Context(), cfg)
 	step.pass(t.Context(), cfg)
-	if len(runner.sent) != 1 || len(runner.calls) != 4 {
+	if len(runner.sent) != 1 || len(runner.calls) != 3 {
 		t.Fatalf("sent = %v, calls = %v; want one first message and no second read within ten minutes", runner.sent, runner.calls)
 	}
 	runner.answer = followedStepAnswer(`{"id":"C_1","url":"https://github.com/o/r/issues/1#issuecomment-5","createdAt":"2026-01-02T12:05:00Z","author":{"__typename":"User","login":"ann"}}`)
@@ -104,5 +110,43 @@ func TestFollowedStepSendsNewsInItsOwnLane(t *testing.T) {
 	step.pass(t.Context(), board.DefaultFileConfig())
 	if _, err := os.Stat(filepath.Join(step.run.store.Dir, "followed.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("state after switching off = %v, want removed", err)
+	}
+}
+
+// Review finding: a state that could not be saved made every pass read GitHub and send the same message again.
+func TestFollowedStepDoesNotRepeatWhenItsStateIsNotSaved(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not refuse writes on Windows or for root")
+	}
+	step, runner, cfg, now, log := followedStepFixture(t)
+	dir := step.run.store.Dir
+	mode := func(perm os.FileMode) {
+		if err := os.Chmod(dir, perm); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { mode(0o700) })
+	pass := func() {
+		for range 3 {
+			step.pass(t.Context(), cfg)
+			*now = now.Add(11 * time.Minute)
+		}
+	}
+	runner.answer = followedStepAnswer("")
+	mode(0o500)
+	pass()
+	if len(runner.calls) != 0 || strings.Count(log.String(), "\n") != 1 {
+		t.Fatalf("calls = %v, log = %q; want no request, no message and one line", runner.calls, log)
+	}
+	mode(0o700)
+	runner.onSend = func() { mode(0o500) }
+	pass()
+	if len(runner.sent) != 1 || strings.Count(log.String(), "\n") != 1 {
+		t.Fatalf("sent = %d, log = %q; want one message and no line for the unchanged reason", len(runner.sent), log)
+	}
+	mode(0o700)
+	pass()
+	if len(runner.sent) != 1 || !strings.HasSuffix(log.String(), "work again\n") {
+		t.Fatalf("sent = %d, log = %q; want recovery without a repeat", len(runner.sent), log)
 	}
 }
