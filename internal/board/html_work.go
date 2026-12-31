@@ -20,9 +20,11 @@ type workPage struct {
 	Why     []string
 	Blocked []workBlocked
 	Backlog []workCard
-	// BlockedOmit and BacklogOmit say how many cards the lists leave out.
-	BlockedOmit, BacklogOmit string
-	Columns                  []workColumn
+	// BlockedOmit and BacklogOmit say how many cards the lists leave out;
+	// BlockedCount and BacklogCount count those cards too.
+	BlockedOmit, BacklogOmit   string
+	BlockedCount, BacklogCount int
+	Columns                    []workColumn
 	// NoCard is the work that no task records. It is above the columns
 	// when no card is in work, and below them when cards are.
 	NoCard      []workNoCard
@@ -216,11 +218,11 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 		p.Columns = append(p.Columns, col)
 	}
 	backlog, list := stage(StageBacklog)
-	p.Backlog, p.BacklogOmit = faces(list, false), workOmitted(backlog.Omitted, false)
-	total += len(list) + backlog.Omitted
+	p.Backlog, p.BacklogOmit, p.BacklogCount = faces(list, false), workOmitted(backlog.Omitted, false), len(list)+backlog.Omitted
+	total += p.BacklogCount
 	blocked, list := stage(StageBlocked)
-	p.BlockedOmit = workOmitted(blocked.Omitted, false)
-	total += len(list) + blocked.Omitted
+	p.BlockedOmit, p.BlockedCount = workOmitted(blocked.Omitted, false), len(list)+blocked.Omitted
+	total += p.BlockedCount
 	for i, w := range faces(list, true) {
 		row := workBlocked{workCard: w}
 		row.Label, row.Text, row.ForYou, row.Answer = workCause(list[i], byTask, inbox, now)
@@ -275,7 +277,7 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 	}
 	var read bool
 	p.Unread, read = workUnread(m, held)
-	p.Lead, p.Rest = workLead(inWork, len(p.Blocked)+blocked.Omitted, waitYou, len(agents), total > 0, read)
+	p.Lead, p.Rest = workLead(inWork, p.BlockedCount, waitYou, len(agents), total > 0, read)
 	p.NoCardFirst = inWork == 0
 	tracker := ""
 	for _, src := range m.Sources {

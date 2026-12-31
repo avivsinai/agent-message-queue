@@ -1,6 +1,7 @@
 package board
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -157,6 +158,27 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 	for _, line := range []string{"    demo-3 · worker\n", "    demo-7 · worker · 2 h\n"} {
 		if !strings.Contains(text.String(), line) {
 			t.Errorf("the flow text view does not print %q:\n%s", line, text.String())
+		}
+	}
+	// A review found that the Blocked heading and its chip counted only the
+	// listed cards when the lead counted the cards left out too.
+	cut := m
+	cut.Flow = slices.Clone(m.Flow)
+	for i, stage := range cut.Flow {
+		if stage.ID == StageBlocked || stage.ID == StageBacklog {
+			cut.Flow[i].Omitted = 2
+		}
+	}
+	out.Reset()
+	if err := WriteHTML(&out, cut, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{
+		`3 more are blocked.`, `href="#work-blocked">Blocked 3</a>`, `Blocked<span class="work-count">3</span>`,
+		`<p class="work-foot">2 more cards are not on this page.</p>`, `Backlog: 3 cards</summary>`,
+	} {
+		if !strings.Contains(withoutEmbeddedAssets(out.String()), text) {
+			t.Errorf("the Work page with cards left out does not say %q", text)
 		}
 	}
 	// With no card the page says that the board has no card only when it

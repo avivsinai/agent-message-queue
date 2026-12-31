@@ -466,9 +466,9 @@ type Result struct {
 	// source is false.
 	ReadFailed bool `json:"read_failed,omitempty"`
 	// HomeAbsent records a source that is not set up here: no native tool
-	// home on this machine, or nothing in this project that names the
-	// tracker. It is a typed fact distinct from a present unreadable home or
-	// a failed source read.
+	// home on this machine, a home that holds no store of the source, or
+	// nothing in this project that names the tracker. It is a typed fact
+	// distinct from a present unreadable home or a failed source read.
 	HomeAbsent bool `json:"home_absent,omitempty"`
 	Detail     string
 	Coverage   Coverage

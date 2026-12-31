@@ -2529,7 +2529,8 @@ acquisition. The board never changes source records.
 Roster, usage, GitHub and configured provider coverage are secondary
 facts. Codex goals are read with `sqlite3` read-only, without writing
 to the Codex home; a live WAL database needs its `-wal` and `-shm`
-files. Active status records source progress, never observed
+files. A Codex home that holds no goals store is a source that is not
+set up, not a failed read. Active status records source progress, never observed
 execution. Codex goal aliases combine the canonical `CODEX_HOME` and
 the native goal UUID; the thread UUID is container context, never
 identity. A replacement goal keeps a distinct permanent task.

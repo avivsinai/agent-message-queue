@@ -135,6 +135,9 @@
     var node = id ? document.getElementById(id) : null;
     return node && !node.matches(".view") && node.closest(".view") ? node : null;
   }
+  // The address of the tab panel that selectView opened at the top of the
+  // page, "" when the address names a view or a record.
+  var panelAddress = "";
   function selectView(focus, preserveScroll) {
     var requested = "";
     try { requested = decodeURIComponent(window.location.hash.slice(1)); } catch (e) { /* use the default view */ }
@@ -153,6 +156,7 @@
     // A view can hold tab panels. The panel that the address names, or that
     // holds the named record, shows; with neither, the first one shows. A
     // panel address opens at the top of the page, as a view address does.
+    panelAddress = "";
     if (chosen.querySelector("[data-tab-panel]")) {
       var panels = Array.prototype.slice.call(chosen.querySelectorAll("[data-tab-panel]"));
       var panel = panels.find(function (one) { return target && one.contains(target); }) || panels[0];
@@ -161,7 +165,7 @@
         if (tab.dataset.tab === panel.id) { tab.setAttribute("aria-current", "page"); }
         else { tab.removeAttribute("aria-current"); }
       });
-      if (target === panel) { target = null; }
+      if (target === panel) { target = null; panelAddress = "#" + panel.id; }
     }
     if (current === "inbox" && window.amqInbox) { window.amqInbox.route(chosen); }
     if (current === "teams" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
@@ -314,9 +318,9 @@
   });
   window.addEventListener("popstate", function () { selectView(true); });
   window.addEventListener("hashchange", function () { selectView(true); });
-  // The browser scrolls to the fragment after load, so the view opens from
-  // the top once that scroll has happened.
-  window.addEventListener("load", function () { window.setTimeout(function () { if (window.location.hash === "#" + current) { window.scrollTo(0, 0); document.body.setAttribute("tabindex", "-1"); document.body.focus({preventScroll: true}); document.body.removeAttribute("tabindex"); } }, 0); });
+  // The browser scrolls to the fragment after load, so a view or a tab
+  // panel opens from the top once that scroll has happened.
+  window.addEventListener("load", function () { window.setTimeout(function () { if (window.location.hash === "#" + current || panelAddress && window.location.hash === panelAddress) { window.scrollTo(0, 0); document.body.setAttribute("tabindex", "-1"); document.body.focus({preventScroll: true}); document.body.removeAttribute("tabindex"); } }, 0); });
   document.addEventListener("toggle", function (event) { if (event.target.matches(".item-details")) { save(); } }, true);
 
   // A command that runs from the project folder says so only once it is
