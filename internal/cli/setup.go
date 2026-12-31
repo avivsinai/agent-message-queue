@@ -379,6 +379,42 @@ func runSetup(args []string) (returnErr error) {
 	return writeStdoutLine(line)
 }
 
+// setupCoordinatorInput is the first input of a new coordinator and of each
+// resume. The rules themselves live only in the skill.
+const setupCoordinatorInput = `You are the coordinator of this AMQ hub. Load the amq-lead skill and follow its section "Coordinator team lifecycle".`
+
+// coordinatorRoleFile returns the role file for command. It leaves out each
+// input that the harness of the command does not take.
+func coordinatorRoleFile(command []string) ([]byte, error) {
+	type roleInput struct {
+		Kind   launch.InitialInputKind `json:"kind"`
+		Value  string                  `json:"value"`
+		SHA256 string                  `json:"sha256"`
+	}
+	role := struct {
+		Schema       int        `json:"schema"`
+		Command      []string   `json:"command"`
+		InitialInput *roleInput `json:"initial_input,omitempty"`
+		ResumeInput  *roleInput `json:"resume_input,omitempty"`
+	}{Schema: launch.RoleSchema, Command: command}
+	provider, err := launch.ManagedProvider(command[0])
+	if err != nil {
+		return nil, err
+	}
+	input := &roleInput{Kind: launch.InitialInputArgument, Value: setupCoordinatorInput,
+		SHA256: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(setupCoordinatorInput)))}
+	if slices.Contains(launch.ProviderStaticInputCapabilities(provider).InitialInputKinds, launch.InitialInputArgument) {
+		role.InitialInput = input
+	}
+	// The declaration takes resume_input only under a built-in harness name,
+	// not under a user alias of pi.
+	if launch.SupportsResumeInput(launch.ProviderForExecutable(command[0])) {
+		role.ResumeInput = input
+	}
+	data, err := json.Marshal(role)
+	return append(data, '\n'), err
+}
+
 const setupBoardInitCommand = "amq-board sync --init"
 
 // setupBoard makes the board of a new coordinator hub, so the coordinator can
@@ -564,11 +600,9 @@ func buildSetupState(options setupOptions) (setupState, error) {
 			if options.model != "" {
 				command = append(slices.Clone(command), "--model", options.model)
 			}
-			roleData, _ = json.Marshal(struct {
-				Schema  int      `json:"schema"`
-				Command []string `json:"command"`
-			}{launch.RoleSchema, command})
-			roleData = append(roleData, '\n')
+			if roleData, err = coordinatorRoleFile(command); err != nil {
+				return setupState{}, err
+			}
 		}
 	}
 	availableLaunchers := detectSetupLaunchers()

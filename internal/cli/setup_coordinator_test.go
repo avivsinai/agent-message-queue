@@ -45,7 +45,7 @@ func TestSetupCoordinatorWritesTheRoleAndTheSeat(t *testing.T) {
 		}
 	}
 	role, err := os.ReadFile(filepath.Join(project, ".amq", "roles", "coordinator.json"))
-	if err != nil || string(role) != `{"schema":1,"command":["claude","--model","claude-opus-4-1"]}`+"\n" {
+	if err != nil || !strings.HasPrefix(string(role), `{"schema":1,"command":["claude","--model","claude-opus-4-1"],"initial_input":{"kind":"argument",`) {
 		t.Fatalf("role file = %q, %v", role, err)
 	}
 	declaration := filepath.Join(project, setupConfigPath)
@@ -68,6 +68,47 @@ func TestSetupCoordinatorWritesTheRoleAndTheSeat(t *testing.T) {
 	}
 	if err := validateSetupMailbox(filepath.Join(project, defaultCoopRoot, "office"), "coordinator"); err != nil {
 		t.Fatalf("coordinator mailbox: %v", err)
+	}
+}
+
+// A new coordinator gets the line that names its rules at its start and at
+// each resume. agy takes neither input, so its role file has no line and setup
+// still succeeds.
+func TestSetupCoordinatorNamesItsRulesAtStartAndResume(t *testing.T) {
+	const line = `You are the coordinator of this AMQ hub. Load the amq-lead skill and follow its section "Coordinator team lifecycle".`
+	for _, test := range []struct {
+		harness   string
+		validator launch.CommittedConfigValidator
+		want      string
+	}{
+		{harness: "claude", validator: launch.NewClaudeAdapter("claude"), want: line},
+		{harness: "agy", validator: launch.NewAgyAdapter("agy")},
+	} {
+		t.Run(test.harness, func(t *testing.T) {
+			project := setupCoordinatorFixture(t)
+			setupHarnessAdapters = func() []launch.HarnessAdapter {
+				return []launch.HarnessAdapter{setupValidatingFixtureAdapter{setupFixtureAdapter: setupFixtureAdapter{name: test.harness}, validator: test.validator}}
+			}
+			if output, err := captureEnvStdout(t, func() error {
+				return runSetup([]string{"-y", "--coordinator", test.harness, "--launcher-preference", "commands"})
+			}); err != nil {
+				t.Fatalf("setup: %v\n%s", err, output)
+			}
+			declaration := filepath.Join(project, setupConfigPath)
+			data, err := os.ReadFile(declaration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := launch.ParseProjectConfig(declaration, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, input := range map[string]*launch.InitialInputRequest{"initial_input": cfg.Agents[0].InitialInput, "resume_input": cfg.Agents[0].ResumeInput} {
+				if (input != nil) != (test.want != "") || input != nil && input.Value != test.want {
+					t.Errorf("%s = %+v, want %q", name, input, test.want)
+				}
+			}
+		})
 	}
 }
 
