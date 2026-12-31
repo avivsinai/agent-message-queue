@@ -26,6 +26,13 @@ func TestRoutedOpenerAcceptsOnlyNamedOwnerSettlement(t *testing.T) {
 	if len(wrong.OutboundOpeners) != 1 || wrong.OutboundOpeners[0].Closed || len(wrong.RoutedObligations) != 1 || wrong.RoutedObligations[0].Closed {
 		t.Fatalf("owner settlement for another requester closed remote work: %+v", wrong.OutboundOpeners)
 	}
+	foreign := settle("foreign-owner", "lead")
+	foreign.From = "host-c/user"
+	foreign.Occurrences = []Occurrence{{Agent: "host-c/user", Session: "demo", Dir: fsq.MailboxOutboxSent}}
+	foreignRed := ReduceObligations(nil, []Entry{ask, foreign}, time.Time{}, nil)
+	if len(foreignRed.OutboundOpeners) != 1 || foreignRed.OutboundOpeners[0].Closed || len(foreignRed.RoutedObligations) != 1 || foreignRed.RoutedObligations[0].Closed {
+		t.Fatalf("another host's owner closed bare lead's remote work: %+v", foreignRed.OutboundOpeners)
+	}
 	red := ReduceObligations(nil, []Entry{ask, settle("owner-finish", "lead")}, time.Time{}, nil)
 	if len(red.Obligations) != 0 || len(red.OutboundOpeners) != 1 {
 		t.Fatalf("owner settlement: obligations=%+v routed=%+v", red.Obligations, red.OutboundOpeners)

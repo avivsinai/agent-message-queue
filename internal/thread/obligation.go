@@ -61,6 +61,9 @@ func OwnerWithdrawalFrom(msg *Entry) (OwnerWithdrawal, bool) {
 	if requester == "" {
 		return OwnerWithdrawal{}, false
 	}
+	if hostOwner {
+		requester = host + "/" + requester
+	}
 	withdrawal := OwnerWithdrawal{Requester: requester}
 	withdrawal.Reason, _ = msg.Context["settlement_reason"].(string)
 	return withdrawal, true
@@ -796,13 +799,7 @@ func (red *Reduction) supersedeReviews(rec *record, opened []*Obligation) {
 // that merely references this thread can close a request on its own.
 func ownerWithdraws(ob *Obligation, rec *record, msg *Entry) (OwnerWithdrawal, bool) {
 	withdrawal, ok := OwnerWithdrawalFrom(msg)
-	sender := senderOf(msg)
-	requesterHandle := withdrawal.Requester
-	if sender.Handle != HumanHandle {
-		host, _ := strings.CutSuffix(sender.Handle, "/"+HumanHandle)
-		requesterHandle = host + "/" + requesterHandle
-	}
-	if !ok || ob.Requester.Project != "" || ob.Requester.Handle != requesterHandle ||
+	if !ok || ob.Requester.Project != "" || ob.Requester.Handle != withdrawal.Requester ||
 		ob.Owner.Project != "" || !slices.Contains(msg.To, ob.Owner.Handle) {
 		return OwnerWithdrawal{}, false
 	}
