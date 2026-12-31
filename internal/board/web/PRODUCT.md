@@ -171,10 +171,11 @@ structured identity controls how source records are grouped.
 
 ## Brand Commitments
 
-- The five HTML routes are Inbox, Teams, Rules, Usage,
-  and Health. Inbox opens first.
+- The six HTML routes are Inbox, Work, Teams, Rules, Usage,
+  and Health. Inbox opens first. Work shows each card in the column of its
+  stage, with the facts the board holds.
   Rules holds standing rules and owner instructions. Usage holds cost and model
-  outcomes. Home, Flow (Work), Decisions, Coders, Floor, Models, Requests, History, and
+  outcomes. Home, Decisions, Coders, Floor, Models, Requests, History, and
   Sources remain registered machine views where their CLI consumers require
   them; they are not separate HTML pages.
 - Do not hardcode personal or organization data into product assets or

@@ -211,8 +211,6 @@ func TestPageClarityRoundTwo(t *testing.T) {
 	}
 }
 
-// The flow card face left with the Work page; TestRedesignShellRoutesAndRemovals
-// pins that no Work markup renders.
 func TestPageClaritySurfaceOmitsRequestsInbox(t *testing.T) {
 	if strings.Contains(renderClarityPage(t, Model{}), `<p class="request-headline">`) {
 		t.Fatal("Requests must not repeat the Inbox navigation obligation")

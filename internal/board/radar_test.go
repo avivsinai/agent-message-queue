@@ -341,8 +341,8 @@ func TestUnreleasedMergeShowsSummaryWithoutReleasePrompt(t *testing.T) {
 			t.Errorf("%s prompted for a release", name)
 		}
 	}
-	// The web board has no Work page; Health names the unreleased merges
-	// without the merge age and without a release prompt.
+	// Health names the unreleased merges without the merge age and without
+	// a release prompt.
 	health := viewHTML(t, html.String(), `<section class="view view-status"`)
 	if !strings.Contains(health, "Unreleased demo/project") || !strings.Contains(health, "since v1.0.0.") {
 		t.Error("Health misses the release summary")
@@ -382,7 +382,7 @@ func TestNotifyCardTransitionsDeliverOnce(t *testing.T) {
 	stackedMerge := model.Forge[0].Items[0]
 	stackedMerge.State = StateDone
 	stackedMerge.Evidence = append(stackedMerge.Evidence, Evidence{Field: "default_base_merge", Value: "false"})
-	if _, _, acceptable := flowStage(stackedMerge, nil, radarNow.Add(-time.Hour)); acceptable {
+	if _, _, _, acceptable := flowStage(stackedMerge, nil, radarNow.Add(-time.Hour)); acceptable {
 		t.Fatal("stack base merge became a shipped card")
 	}
 	base := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-dep"}, State: StateDone, Reason: Reason{Since: radarNow.Add(-time.Minute)}}

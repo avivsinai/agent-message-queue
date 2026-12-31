@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.329.0](https://github.com/avivsinai/agent-message-queue/compare/v0.328.0...v0.329.0) (2026-12-31)
+
+
+### Features
+
+* **board:** show the Work page with each card in the column of its stage ([#3193](https://github.com/avivsinai/agent-message-queue/issues/3193)) ([0a7b9a2](https://github.com/avivsinai/agent-message-queue/commit/0a7b9a21b89f54e5ebd50648d3ec840304bf990e))
+
+## [0.328.0](https://github.com/avivsinai/agent-message-queue/compare/v0.327.0...v0.328.0) (2026-12-30)
+
+
+### Bug Fixes
+
+* **bridge:** report cancelled invitations ([#3197](https://github.com/avivsinai/agent-message-queue/issues/3197)) ([67f8440](https://github.com/avivsinai/agent-message-queue/commit/67f844007001f4a2b3d60e24a852a07db51a65fb))
+* **dispatch:** record merged finishes as deliveries ([#3191](https://github.com/avivsinai/agent-message-queue/issues/3191)) ([cd9b0bd](https://github.com/avivsinai/agent-message-queue/commit/cd9b0bd7a592d71cad3d5c47b33471596fd4bec7))
+
 ## [0.327.0](https://github.com/avivsinai/agent-message-queue/compare/v0.326.0...v0.327.0) (2026-12-30)
 
 

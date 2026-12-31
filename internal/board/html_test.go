@@ -183,8 +183,8 @@ func TestHTMLCardShowsSummaryAndPrefixChip(t *testing.T) {
 			m.Flow = append(m.Flow, StageView{ID: StageBlocked, Title: StageBlocked.Title(), CardIDs: []string{c.ID}})
 		}
 	}
-	// The web board has no Work page; the flow text view is the card face.
-	// It shows the summary and not a reason that only restates the state.
+	// The flow text view shows the summary and not a reason that only
+	// restates the state.
 	text := flowText(t, m)
 	if !strings.Contains(text, "      Coverage notes name only the sources that missed records.\n") {
 		t.Error("the Flow card does not show its summary")

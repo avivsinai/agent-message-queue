@@ -39,19 +39,6 @@ func TestRulesRenderRealPermissions(t *testing.T) {
 	}
 }
 
-// The owner dropped the Work page: what needs the owner is in the Inbox.
-// TestRedesignShellRoutesAndRemovals pins the gone markup; flow stays a CLI view.
-func TestWebBoardHasNoWorkPage(t *testing.T) {
-	if boardViews.HasView("flow") {
-		t.Error("flow is still a web view")
-	}
-	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	m := Model{GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Flow: []StageView{{ID: StageReady, Title: StageReady.Title()}}}
-	if text := flowText(t, m); !strings.Contains(text, "== Flow ==") {
-		t.Errorf("the CLI flow view lost its text:\n%s", text)
-	}
-}
-
 // rules.js filters every Rules card by the search text, the Active and All
 // chips, and the permission chips. The fake cards hold their words by
 // selector, so a search that reads a button label fails here.
