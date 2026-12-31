@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	github.com/avivsinai/agent-message-queue v0.0.0
-	github.com/creack/pty v1.1.24
+	github.com/creack/pty v1.1.25
 	github.com/gorilla/websocket v1.5.3
 	github.com/libp2p/go-libp2p v0.55.0
 	github.com/multiformats/go-multiaddr v0.16.1
