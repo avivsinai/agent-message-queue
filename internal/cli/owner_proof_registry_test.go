@@ -74,6 +74,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"dispatch land",
 			"dispatch move",
 			"dispatch next",
+			"dispatch plan",
 			"dlq",
 			"dlq list",
 			"dlq purge",
