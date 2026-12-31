@@ -376,11 +376,11 @@ func TestDarwinWakeHealthForwardsToLoopAndReturnsStatus(t *testing.T) {
 	defer cleanup()
 	go func() {
 		request := <-healthRequests
-		request.reply <- wakeHealthHealthy
+		request.reply <- wakeHealthDecision{Status: wakeHealthHealthy, InputReadFact: "clean_own"}
 	}()
 
 	got := probeWakeHealthPlatform(root, agent, inspectWakeLock(root, agent))
-	if got.Status != wakeHealthHealthy {
+	if got.Status != wakeHealthHealthy || got.InputReadFact != "clean_own" {
 		t.Fatalf("health probe = %#v, want healthy", got)
 	}
 }
@@ -482,7 +482,7 @@ func TestWaitSeatWakeReadyBoundsDelayedDarwinHealthProbe(t *testing.T) {
 	go func() {
 		request := <-healthRequests
 		time.Sleep(300 * time.Millisecond)
-		request.reply <- wakeHealthHealthy
+		request.reply <- wakeHealthDecision{Status: wakeHealthHealthy}
 	}()
 
 	started := time.Now()

@@ -2,6 +2,7 @@ package board
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -83,7 +84,13 @@ func openLinkAnswerBody(wire openLinkAnswer) []byte {
 
 func (f *openLinkFixture) issue(t *testing.T) openLinkIssued {
 	t.Helper()
-	response := f.request(http.MethodPost, "/open-link/challenge", openLinkProxy, []byte(`{"id":""}`))
+	return f.issueID(t, "")
+}
+
+func (f *openLinkFixture) issueID(t *testing.T, id string) openLinkIssued {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"id": id})
+	response := f.request(http.MethodPost, "/open-link/challenge", openLinkProxy, body)
 	if response.Code != http.StatusOK {
 		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
 	}
@@ -91,6 +98,7 @@ func (f *openLinkFixture) issue(t *testing.T) openLinkIssued {
 	if err := json.Unmarshal(response.Body.Bytes(), &issued); err != nil {
 		t.Fatal(err)
 	}
+	issued.ID = id
 	return issued
 }
 
@@ -101,7 +109,7 @@ func (f *openLinkFixture) answerBody(t *testing.T, issued openLinkIssued) []byte
 		t.Fatal(err)
 	}
 	clientData, authData, signature := signoffAssertion(f.private, challenge, openLinkProxy, openLinkHost, 0x05)
-	return openLinkAnswerBody(openLinkAnswer{Nonce: issued.Nonce, IssuedAt: issued.IssuedAt, Challenge: issued.Challenge,
+	return openLinkAnswerBody(openLinkAnswer{ID: issued.ID, Nonce: issued.Nonce, IssuedAt: issued.IssuedAt, Challenge: issued.Challenge,
 		CredentialID: f.openKey.CredentialID, ClientData: clientData, Authenticator: authData, Signature: signature})
 }
 
@@ -130,7 +138,7 @@ func TestOpenLinkPageIsStaticAndTokenless(t *testing.T) {
 			t.Errorf("CSP lacks %q: %q", want, first.Header().Get("Content-Security-Policy"))
 		}
 	}
-	for _, path := range []string{"/open", "/open/-request", "/open/_request", "/open/.request", "/open/request!", "/open/request/more", "/open/%69d", "/open/" + strings.Repeat("a", 129), "/open//", "/open/../open/"} {
+	for _, path := range []string{"/open", "/open/-request", "/open/_request", "/open/.request", "/open/request!", "/open/request/more", "/open/%69d", "/open/a%2Fb", "/open/" + strings.Repeat("a", 129), "/open//", "/open/../open/"} {
 		if response := f.request(http.MethodGet, path, "", nil); response.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404", path, response.Code)
 		}
@@ -160,6 +168,7 @@ func TestOpenLinkPageExplainsOlderPasskeyReplacement(t *testing.T) {
 }
 
 // Review finding: unsupported browsers lost the Safari or Chrome instruction, and discovery had no timeout.
+// Review finding: a missing-card notice redirected before it could be read (PR 3205 review).
 func TestOpenLinkPageBrowserSupportAndTimeout(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -169,10 +178,11 @@ func TestOpenLinkPageBrowserSupportAndTimeout(t *testing.T) {
 var nodes = {button:{disabled:false}, error:{textContent:""}, add:{textContent:""}};
 var document = {querySelector(selector){if(selector === "button")return nodes.button;if(selector === "#error")return nodes.error;if(selector === "#add")return nodes.add;throw Error(selector);}};
 var window = globalThis;
-var location = {origin:"https://board.example.test", target:"", replace(target){this.target=target;}};
+var location = {origin:"https://board.example.test", pathname:"/open/", target:"", replace(target){this.target=target;}};
 var posts = 0, getRequests = [];
 Object.defineProperty(globalThis, "navigator", {value:{credentials:{get:async function(request){getRequests.push(request);if(!window.PublicKeyCredential)throw Error("unsupported");return {id:"credential",response:{clientDataJSON:new Uint8Array([1]).buffer,authenticatorData:new Uint8Array([2]).buffer,signature:new Uint8Array([3]).buffer}};}}}, configurable:true});
-function fetch(path){posts++;if(path === "/open-link/challenge")return Promise.resolve({ok:true,json:async()=>({challenge:"AAAA",nonce:"nonce",issued_at:"now",rp_id:"board.example.test"})});return Promise.resolve({ok:true,json:async()=>({target:"/read-token/#inbox"})});}
+var answer = {target:"/read-token/#inbox"};
+function fetch(path){posts++;if(path === "/open-link/challenge")return Promise.resolve({ok:true,json:async()=>({challenge:"AAAA",nonce:"nonce",issued_at:"now",rp_id:"board.example.test"})});return Promise.resolve({ok:true,json:async()=>answer});}
 ` + openLinkScript + `
 (async function(){
   await nodes.button.onclick();
@@ -184,6 +194,12 @@ function fetch(path){posts++;if(path === "/open-link/challenge")return Promise.r
   assert.strictEqual(getRequests.length, 1);
   assert.strictEqual(getRequests[0].publicKey.timeout, 60000);
   assert.strictEqual(location.target, "/read-token/#inbox");
+  answer = {target:"/read-token/#inbox",notice:"The board does not show this request now. It may be answered already."};
+  var redirectDelay = 0;
+  globalThis.setTimeout = function(fn, ms){redirectDelay=ms;fn();};
+  await nodes.button.onclick();
+  assert.strictEqual(nodes.error.textContent, answer.notice);
+  assert.strictEqual(redirectDelay, 4000);
 })().catch(function(error){console.error(error);process.exit(1);});
 `
 	cmd := exec.Command(node, "-")
@@ -230,6 +246,95 @@ func TestOpenLinkChallengeAndAnswer(t *testing.T) {
 	}
 }
 
+// Review finding: a bad signature must not read the board before passkey verification.
+func TestOpenLinkBadSignatureDoesNotReadBoard(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	builds := 0
+	f.live.Ctx = t.Context()
+	f.live.Load = func() (FileConfig, []string) { return DefaultFileConfig(), nil }
+	f.live.Build = func(context.Context, FileConfig) Model {
+		builds++
+		return requestSnapshot().Project(DefaultConfig(), requestNow, "test")
+	}
+	f.live.Logf = func(string, ...any) {}
+	f.live.ReadRequests()
+	body := f.answerBody(t, f.issueID(t, "request-id"))
+	var fields map[string]string
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["signature"] = base64.RawURLEncoding.EncodeToString(make([]byte, 64))
+	body, _ = json.Marshal(fields)
+	response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body)
+	if response.Code != http.StatusForbidden || builds != 0 {
+		t.Fatalf("bad signature HTTP %d board builds=%d", response.Code, builds)
+	}
+}
+
+// Review finding: an idle board served a stale model instead of the new request card (PR 3205 review).
+// Review finding: suffix matches need the # boundary, and older-window cards stay routable.
+func TestOpenLinkFindsRequestCard(t *testing.T) {
+	const id = "request-id"
+	card := requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow)
+	otherRoot := requestMessageAtRoot(requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow), "/other/root")
+	nonmatch := requestMessage("other-request-id", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow)
+	older := requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow.Add(-60*24*time.Hour))
+	for _, tc := range []struct {
+		name       string
+		messages   []Message
+		wantCard   bool
+		wantOlder  bool
+		wantNotice string
+	}{
+		{name: "one card", messages: []Message{card}, wantCard: true},
+		{name: "two cards", messages: []Message{card, otherRoot}},
+		{name: "no card", wantNotice: "The board does not show this request now. It may be answered already."},
+		{name: "id suffix without boundary", messages: []Message{nonmatch}, wantNotice: "The board does not show this request now. It may be answered already."},
+		{name: "older window card", messages: []Message{older}, wantCard: true, wantOlder: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOpenLinkFixture(t)
+			model := requestSnapshot().Project(DefaultConfig(), requestNow, "test")
+			builds := 0
+			f.live.Ctx = t.Context()
+			f.live.Load = func() (FileConfig, []string) { return DefaultFileConfig(), nil }
+			f.live.Build = func(context.Context, FileConfig) Model { builds++; return model }
+			f.live.Logf = func(string, ...any) {}
+			f.live.ReadRequests()
+			if !f.live.Refresh(t.Context()) {
+				t.Fatal("initial refresh did not run")
+			}
+			// The request arrives after the last page read, while the board is idle.
+			model = requestSnapshot(tc.messages...).Project(DefaultConfig(), requestNow, "test")
+			response := f.answer(t, f.issueID(t, id))
+			target := "inbox"
+			if tc.wantCard {
+				items := model.Inbox.Items
+				if tc.wantOlder {
+					if model.Inbox.Older == nil {
+						t.Fatal("fresh model has no older window")
+					}
+					items = model.Inbox.Older.Owner
+				}
+				if len(items) != 1 {
+					t.Fatalf("fresh model cards = %d, want 1", len(items))
+				}
+				target = inboxAnchor(items[0].ID)
+			}
+			var got struct{ Target, Notice string }
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != http.StatusOK || got.Target != "/read-token/#"+target || got.Notice != tc.wantNotice || builds != 2 {
+				t.Fatalf("HTTP %d target=%q notice=%q builds=%d", response.Code, got.Target, got.Notice, builds)
+			}
+			if tc.wantCard && !strings.Contains(string(f.live.currentView().page), `id="`+target+`"`) {
+				t.Fatalf("target %q is not on the rendered page", target)
+			}
+		})
+	}
+}
+
 // Review finding: distinct key and signature refusals exposed which passkey check failed.
 func TestOpenLinkRefusalsAreUniform(t *testing.T) {
 	for _, tc := range []struct {
@@ -266,6 +371,48 @@ func TestOpenLinkRefusalsAreUniform(t *testing.T) {
 	}
 }
 
+// Review finding: the throttled summary must separate unreadable key files from other sign-in failures.
+func TestOpenLinkFailureSummaryCountsKeyReads(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	var logs []string
+	f.live.Logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+	unreadable := func(string) ([]passkey.Registered, error) {
+		return nil, errors.New("/private/passkeys.json: read failed")
+	}
+	keyBody := f.answerBody(t, f.issue(t))
+	otherBody := f.answerBody(t, f.issue(t))
+	var fields map[string]string
+	if err := json.Unmarshal(otherBody, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["signature"] = base64.RawURLEncoding.EncodeToString(make([]byte, 64))
+	otherBody, _ = json.Marshal(fields)
+	answer := func(body []byte) {
+		t.Helper()
+		if response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body); response.Code != http.StatusForbidden {
+			t.Fatalf("answer HTTP %d body=%q", response.Code, response.Body.String())
+		}
+	}
+	f.live.SetSignoffKeys(unreadable)
+	answer(keyBody)
+	answer(keyBody)
+	f.live.SetSignoffKeys(signoffKeysOf(&f.key, &f.openKey))
+	answer(otherBody)
+	f.now = f.now.Add(time.Minute)
+	keyBody = f.answerBody(t, f.issue(t))
+	f.live.SetSignoffKeys(unreadable)
+	answer(keyBody)
+	if len(logs) == 0 {
+		t.Fatal("no failure logs")
+	}
+	if logs[len(logs)-1] != "open-link sign-in failures: 3 (key file unreadable: 2, last error: /private/passkeys.json: read failed)" {
+		t.Fatalf("last log=%q, all logs=%q", logs[len(logs)-1], logs)
+	}
+	if !strings.Contains(logs[len(logs)-1], "/private/passkeys.json") {
+		t.Fatalf("summary lacks the last key path: %q", logs[len(logs)-1])
+	}
+}
+
 // Review finding: a key-file flood needs one summary with its last error, and a repaired file must clear it.
 func TestOpenLinkKeyReadFailuresUseSummary(t *testing.T) {
 	f := newOpenLinkFixture(t)
@@ -280,7 +427,7 @@ func TestOpenLinkKeyReadFailuresUseSummary(t *testing.T) {
 			t.Fatalf("answer HTTP %d", response.Code)
 		}
 	}
-	const first = "open-link sign-in failures: 1 (last error: /private/passkeys.json: read failed)\n"
+	const first = "open-link sign-in failures: 1 (key file unreadable: 1, last error: /private/passkeys.json: read failed)\n"
 	if logs.String() != first {
 		t.Fatalf("logs=%q", logs.String())
 	}
@@ -289,7 +436,7 @@ func TestOpenLinkKeyReadFailuresUseSummary(t *testing.T) {
 	if response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body); response.Code != http.StatusForbidden {
 		t.Fatalf("flush answer HTTP %d", response.Code)
 	}
-	const second = "open-link sign-in failures: 201 (last error: /private/passkeys.json: read failed)\n"
+	const second = "open-link sign-in failures: 201 (key file unreadable: 201, last error: /private/passkeys.json: read failed)\n"
 	f.now = f.now.Add(time.Minute)
 	f.live.SetSignoffKeys(signoffKeysOf(&f.key, &f.openKey))
 	body = f.answerBody(t, f.issue(t))
@@ -381,6 +528,7 @@ func TestOpenLinkRequestChecksPrecedeKeyReads(t *testing.T) {
 	}
 }
 
+// Review finding: a changed request id must fail before key reads.
 func TestOpenLinkChallengeBindingAndExpiry(t *testing.T) {
 	f := newOpenLinkFixture(t)
 	issued := f.issue(t)
@@ -432,6 +580,7 @@ func TestOpenLinkExpiryCheckedAfterReplayLock(t *testing.T) {
 	}
 }
 
+// Review finding: an oversized signed answer must stop before key reads.
 func TestOpenLinkOversizedBodiesDoNotReadKeys(t *testing.T) {
 	t.Run("challenge", func(t *testing.T) {
 		f := newOpenLinkFixture(t)
@@ -443,18 +592,38 @@ func TestOpenLinkOversizedBodiesDoNotReadKeys(t *testing.T) {
 	})
 	t.Run("answer", func(t *testing.T) {
 		f := newOpenLinkFixture(t)
-		body := f.answerBody(t, f.issue(t))
-		var fields map[string]string
-		if err := json.Unmarshal(body, &fields); err != nil {
-			t.Fatal(err)
-		}
-		fields["signature"] = strings.Repeat("A", answerRequestMaxBytes)
-		body, _ = json.Marshal(fields)
+		body := f.answerBody(t, f.issueID(t, "request-id"))
+		body = append(body, bytes.Repeat([]byte(" "), answerRequestMaxBytes)...)
 		response := f.request(http.MethodPost, "/open-link/answer", openLinkProxy, body)
 		if response.Code == http.StatusOK || f.keyReads.Load() != 0 {
 			t.Fatalf("HTTP %d key reads=%d", response.Code, f.keyReads.Load())
 		}
 	})
+}
+
+// Review finding: model refreshes must run after the replay lock is released.
+func TestOpenLinkRefreshOutsideLock(t *testing.T) {
+	f := newOpenLinkFixture(t)
+	builds := 0
+	f.live.Ctx = t.Context()
+	f.live.Load = func() (FileConfig, []string) { return DefaultFileConfig(), nil }
+	f.live.Build = func(context.Context, FileConfig) Model {
+		builds++
+		if !f.live.openLinkMu.TryLock() {
+			t.Error("model refresh ran under the open-link lock")
+		} else {
+			f.live.openLinkMu.Unlock()
+		}
+		return requestSnapshot().Project(DefaultConfig(), requestNow, "test")
+	}
+	f.live.Logf = func(string, ...any) {}
+	f.live.ReadRequests()
+	if response := f.answer(t, f.issueID(t, "request-id")); response.Code != http.StatusOK {
+		t.Fatalf("answer HTTP %d body=%q", response.Code, response.Body.String())
+	}
+	if builds != 1 {
+		t.Fatalf("model refreshed %d times", builds)
+	}
 }
 
 // Review finding: start-only synchronization let a split replay lock pass intermittently.
@@ -472,7 +641,8 @@ func TestOpenLinkConcurrentReplay(t *testing.T) {
 		}
 		return keys(host)
 	})
-	body := f.answerBody(t, f.issue(t))
+	f.live.model.Inbox.Items = []OwnerItem{{messageKey: "root#request-id"}}
+	body := f.answerBody(t, f.issueID(t, "request-id"))
 	start := make(chan struct{})
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	var ready sync.WaitGroup
