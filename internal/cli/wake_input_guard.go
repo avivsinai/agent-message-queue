@@ -175,9 +175,14 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		state, err = g.sample()
 	}
 	now := cfg.wakeDoorbellNow()
-	if err != nil || !state.hasLastRead || state.lastRead.IsZero() || state.lastRead.After(now) {
+	if err != nil || !state.hasLastRead || state.lastRead.IsZero() {
 		g.plainAttempt = true
 		return inputPlain
+	}
+	if state.lastRead.After(now) {
+		// A clock step can leave a valid read stamp in the future. That is
+		// evidence of input, not a missing sample that permits a plain Enter.
+		return inputUnknown
 	}
 	if state.pendingBytes > 0 {
 		return inputUnknown
@@ -187,7 +192,7 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// follow bytes the reader has not taken.
 		return inputUnknown
 	}
-	if !g.lastOwnRead.After(now) && !state.lastRead.After(g.lastOwnRead) {
+	if !g.lastOwnRead.After(now) && state.lastRead.Equal(g.lastOwnRead) {
 		return inputCleanOwn
 	}
 	if stale := cfg.staleReleaseFor(); stale > 0 {

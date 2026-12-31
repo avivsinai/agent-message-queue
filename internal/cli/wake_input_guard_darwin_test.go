@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -213,6 +214,76 @@ func TestInputDecisionDraftBeforeNewerSubmitIsUnknown(t *testing.T) {
 			got := cfg.inputDecision(false, inputGuardProper)
 			if got != tc.want {
 				t.Fatalf("inputDecision = %q, want %q (a newer submit stamp must not read as a clean submit)", got, tc.want)
+			}
+		})
+	}
+}
+
+// Review finding: a clock step back made a user's earlier read look clean and
+// typed a doorbell into the draft (PR 3209 review).
+func TestClockStepBackDoesNotTypeDoorbellIntoDraft(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	ownRead := h.now
+	userRead := ownRead.Add(-3 * time.Second)
+	h.now = ownRead.Add(time.Second)
+	h.cfg.settings = defaultWakeSettings()
+	h.cfg.settings.inputGuard = true
+	h.cfg.inputGuard = &wakeInputGuard{
+		lastOwnRead:  ownRead,
+		installation: func() string { return inputGuardProper },
+		submitTime:   func() time.Time { return time.Time{} },
+		sample: func() (ttyInputState, error) {
+			return ttyInputState{hasLastRead: true, lastRead: userRead}, nil
+		},
+	}
+	h.send("pending", "normal")
+	h.scan(h.cfg)
+	if len(h.injected) != 0 {
+		t.Fatalf("clock step back typed %q into the user's draft", h.injected)
+	}
+}
+
+// Review finding: a retained Enter could be sent after user input when a
+// clock step back reordered its read timestamp (PR 3209 review).
+func TestResumeWakeInputDeliveryClockStepHoldsEnter(t *testing.T) {
+	base := time.Unix(1_800_000_000, 0)
+	for _, tc := range []struct {
+		name         string
+		now, ownRead time.Time
+		userRead     time.Time
+	}{
+		{
+			name: "user key after clock step back",
+			now:  base.Add(time.Second), ownRead: base,
+			userRead: base.Add(-3 * time.Second),
+		},
+		{
+			name: "draft read has future timestamp",
+			now:  base, ownRead: base.Add(-2 * time.Second),
+			userRead: base.Add(2 * time.Second),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWakeHoldHarness(t, wakeHoldPolicy{})
+			h.now = tc.now
+			h.cfg.settings = defaultWakeSettings()
+			h.cfg.settings.inputGuard = true
+			h.cfg.inputGuard = &wakeInputGuard{
+				lastOwnRead:  tc.ownRead,
+				installation: func() string { return inputGuardProper },
+				submitTime:   func() time.Time { return time.Time{} },
+				sample: func() (ttyInputState, error) {
+					return ttyInputState{hasLastRead: true, lastRead: tc.userRead}, nil
+				},
+			}
+			h.cfg.inputDelivery = wakeInputDeliveryState{
+				phase: wakeInputPrimarySubmitPending, mode: wakeInjectModeRaw,
+				payload: ": AMQ doorbell test", guardInput: true,
+			}
+			h.cfg.beginInputAttempt()
+			accepted, err := resumeWakeInputDelivery(h.cfg)
+			if accepted || !errors.Is(err, errWakeInputHeld) || len(h.injected) != 0 {
+				t.Fatalf("retained Enter: accepted=%v err=%v writes=%q, want held with no write", accepted, err, h.injected)
 			}
 		})
 	}
