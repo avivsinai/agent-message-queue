@@ -723,6 +723,23 @@ func TestLaunchResumeAllNamesTheWayBackFromAnotherHost(t *testing.T) {
 		t.Fatalf("resume started a session of another host: %d creates", backend.created-created)
 	}
 
+	// The new pane reports its program. Without that report the launch waits out its whole deadline.
+	sessionRoot := filepath.Join(project, defaultCoopRoot, "collab")
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The reported program is this test binary, so it must not count as the AMQ image.
+	fakeAMQ := filepath.Join(bin, "amq")
+	if err := os.WriteFile(fakeAMQ, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldAMQPath := launchAMQPath
+	launchAMQPath = func() string { return fakeAMQ }
+	t.Cleanup(func() { launchAMQPath = oldAMQPath })
+	backend.afterCreate = func(r launch.CreateRequest) {
+		publishExecHolderAfterLeaseRelease(t, sessionRoot, "claude", r.Plan.Agents[0].LaunchNonce, holder)
+	}
 	// The printed command starts the team here; leave answers the old resource disposition.
 	launchIsTerminal = func() bool { return true }
 	answers := bufio.NewReader(strings.NewReader("leave\ny\n"))
