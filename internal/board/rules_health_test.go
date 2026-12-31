@@ -130,8 +130,8 @@ assert.ok(p.push.hidden && p.remove.hidden && !p.permissions.hidden && !p.bar.hi
 assert.strictEqual(p.view.permissionChips[2].attrs["aria-pressed"], "true", "the chosen permission chip is not pressed");
 context.permissionFilter = "all";
 
-// With no decided tool permission, Rules shows only the open explainer,
-// not "No tool permissions match." or a row of zero filters.
+// With no decided tool permission, Rules shows the explainer and its one
+// line, not "No tool permissions match." or a row of zero filters.
 const noneBar = {hidden:true}, noneEmpty = {hidden:true};
 context.filterRules(rulesView([group([], {"[data-permission-filters]": noneBar, "[data-permission-empty]": noneEmpty})], ""));
 assert.ok(noneBar.hidden && noneEmpty.hidden, "Rules with no permissions shows the filter bar or the no-match note");
@@ -403,6 +403,9 @@ func TestRulesPageHasSearchChipsAndCards(t *testing.T) {
 		`<input type="search" class="search view-search" id="rules-search" placeholder="Search rules" autocomplete="off" spellcheck="false" data-view-state>`,
 		`<button type="button" class="chip" data-rules-filter="active" aria-pressed="true">Active 3</button><button type="button" class="chip" data-rules-filter="all" aria-pressed="false">All 4</button>`,
 		`<h2 class="list-heading" id="rules-standing-heading">Standing rules · 1</h2>`,
+		// Review of the Rules page: a fold with no id closed at each new
+		// snapshot. page.js keeps the state of an .item-details with an id.
+		`<details class="note rules-explain item-details" id="rules-standing-about"><summary>What a standing rule is</summary>`,
 		`<details class="rules-new"><summary class="btn">New standing rule</summary><form class="card rules-add" data-add-order hidden>`,
 		`<div class="list rules-list"><article class="row" data-rules-card>`,
 		`<p class="order-text order-body">Run the full test suite before you push.</p>`,
@@ -410,8 +413,11 @@ func TestRulesPageHasSearchChipsAndCards(t *testing.T) {
 		`<span>All agents in this project</span><span>From you · added <time datetime="2026-12-19T11:00:00Z">Dec 19, 11:00 UTC</time></span>`,
 		`<span class="order-status active">active</span>`,
 		`data-change-order="base#o1"`, `data-withdraw-order="base#o1"`,
+		`<details class="note rules-explain item-details" id="rules-instructions-about"><summary>What a one-time instruction is</summary>`,
 		`<article class="row" data-rules-card id="instruction-open-1">`,
+		`<details class="rules-words item-details" id="instruction-open-1-words"><summary>Your exact words</summary>`,
 		`<article class="row closed" data-rules-card id="instruction-accepted-1">`,
+		`<details class="note rules-explain item-details" id="rules-permissions-about"><summary>How tool permissions work</summary>`,
 		`<article class="row" data-rules-card data-permission-kind="rule">`,
 	} {
 		i := strings.Index(rules[at:], want)
@@ -451,7 +457,7 @@ func TestRulesPageWithNoRulesIsOneEmptyBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := viewHTML(t, withoutEmbeddedAssets(out.String()), `<section class="view" id="rules"`)
-	if strings.Count(rules, `class="empty"`) != 1 || !strings.Contains(rules, `<div class="empty"><h2>No rules yet</h2><p>`) || !strings.Contains(rules, `<summary class="btn">New standing rule</summary>`) {
+	if strings.Count(rules, `class="empty"`) != 1 || !strings.Contains(rules, `<div class="empty" data-owner-instructions><h2>No rules yet</h2><p>`) || !strings.Contains(rules, `<summary class="btn">New standing rule</summary>`) {
 		t.Errorf("Rules with no rule is not one empty block with its next step:\n%s", rules)
 	}
 	for _, extra := range []string{`class="chips"`, `class="search`, "data-rules-card", `id="rules-instructions-heading"`, `id="rules-permissions-heading"`} {
@@ -492,6 +498,8 @@ func TestRulesCardsShowNoCodes(t *testing.T) {
 		`<p>Promise #2 · <span class="rules-overdue">Overdue</span> · due Dec 19, 11:59 UTC · open: Ship it</p>`,
 		`<p class="read-error">Tool permissions for beta could not be read.</p>`,
 		`<p class="order-text">git push</p>`,
+		// A group with no row says so in one line.
+		`<p class="note rules-line">No standing rules.</p>`,
 		// The overdue clock, the accepted change and the re-date show no stored
 		// keys or record ids.
 		`<p class="note rules-line">No progress yet. It is overdue 24 h after it was given.</p>`,

@@ -16,7 +16,7 @@
 .usage-limit { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 30%); align-items: center; gap: 4px 24px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--row-line); }
 .usage-limit:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .usage-limit > * { grid-column: 1 / -1; }
-.usage-limit-who { font-weight: 600; overflow-wrap: anywhere; }
+.usage-limit-who { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .usage-limit > .usage-limit-text { grid-column: 1; color: var(--body); overflow-wrap: anywhere; }
 .usage-limit-text.alert { color: var(--wait-ink); font-weight: 600; }
 .usage-limit > .usage-meter { grid-column: 2; }
@@ -53,6 +53,8 @@
   table.stack.usage-table td[data-label]:not(:empty) { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: 16px; text-align: right; }
   table.stack.usage-table td[data-label]::before { grid-area: 1 / 1; text-align: left; }
   table.stack.usage-table td[data-label] > * { grid-column: 2; }
+  /* A long name with no break wraps: the table is never wider than the phone. */
+  table.stack.usage-table th, table.stack.usage-table td { overflow-wrap: anywhere; }
 }
 
 /* What only this board reports: the machine total above the project's
@@ -67,6 +69,11 @@
 .usage-total > .usage-disclosure + .usage-disclosure { margin-top: 0; }
 .usage-disclosure > .note { max-width: 66ch; }
 .usage-turns .note { max-width: 72ch; }
+/* A setting key is text to read and to copy: muted code under the name of its account. */
+.usage-line > .usage-row-label:has(.usage-setting) { flex: 1 1 12rem; min-width: 0; }
+.usage-setting { display: block; color: var(--muted); font: 13px/1.5 var(--code); overflow-wrap: anywhere; }
+/* On a phone the key has the width of the card, and its Copy button is under it. */
+@media (max-width: 600px) { .usage-line > .usage-row-label:has(.usage-setting) { flex-basis: 100%; } }
 .usage-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--row-line); }
 .usage-money { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 8px; font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
 .usage-money-amount { white-space: nowrap; }

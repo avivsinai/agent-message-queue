@@ -405,7 +405,7 @@ func TestRenamedPiBuildMeasuredViaRecordedSessionFile(t *testing.T) {
 		Roster:        []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
 	}, rep, mapping)
 	page := buildCostPage(m.Usage, now)
-	if len(page.Seats) != 1 || page.Seats[0].Name != "worker" || page.Seats[0].Cost != "not priced (1.5K tokens)" || fmt.Sprint(page.Seats[0].CostNotes) != "[$1.25 billed by the provider]" {
+	if len(page.Seats) != 1 || page.Seats[0].Name != "worker" || page.Seats[0].Cost != "not priced (1.5K tokens)" || fmt.Sprint(page.Seats[0].CostNotes) != "[recorded $1.25 billed by the provider]" {
 		t.Fatalf("Cost seats = %+v, want separate list-price and recorded figures", page.Seats)
 	}
 
@@ -502,13 +502,13 @@ func TestCostSaysItsUncertaintyOnce(t *testing.T) {
 		t.Fatalf("headline says at least %d times, want once: %q", got, page.Headline)
 	}
 	var lowerNote string
-	for _, n := range page.About {
+	for _, n := range page.Notes {
 		if strings.Contains(n, "Lower bounds") {
 			lowerNote = n
 		}
 	}
 	if lowerNote == "" {
-		t.Fatalf("notes %v lack the one lower-bounds note", page.About)
+		t.Fatalf("notes %v lack the one lower-bounds note", page.Notes)
 	}
 	for _, row := range append(append([]pageCostRow{}, page.Models...), page.Seats...) {
 		if !row.OrMore {
@@ -896,6 +896,24 @@ func TestPerSeatCacheWriteTTLSplitAcrossFaces(t *testing.T) {
 		if !strings.Contains(html, want) {
 			t.Errorf("HTML missing %q", want)
 		}
+	}
+	// The split is in the folded table. What makes a cost a lower bound stays
+	// in view: the tokens with no price, in the agent's row and under the
+	// lead figure.
+	inView := withoutFolds(viewHTML(t, html, `<section class="view view-cost"`))
+	for _, want := range []string{
+		`data-label="Cost, 7 d">$9.20<span class="cell-sub">600.0K tokens have no price</span></td>`,
+		`data-label="Cost, 7 d">not priced (202.0K tokens)</td>`,
+		`<p class="note">802.0K tokens of a model with no price are not counted.</p>`,
+	} {
+		if !strings.Contains(inView, want) {
+			t.Errorf("HTML does not show %q outside a fold", want)
+		}
+	}
+	// beta has no line of its own: one sentence says what a row with no
+	// split means.
+	if want := "Where no split is shown, the program did not record how long the cache is kept."; !strings.Contains(html, want) {
+		t.Errorf("HTML missing %q", want)
 	}
 }
 

@@ -70,12 +70,20 @@ func TestRecordedCostFacesKeepNativeTurnsAndUsePublicCoverage(t *testing.T) {
 				view.FleetByKind = []FleetKind{{Kind: tc.kind, Usage: rows}}
 			}
 			page := buildCostPage(view, now)
-			face := fmt.Sprint(page.Headline, page.Kinds, page.Notes, page.About)
+			// The tokens that make the headline a lower bound are in the
+			// lines that stay in view, not in the folded ones.
+			face := fmt.Sprint(page.Headline, page.Kinds, page.Notes)
 			if !strings.Contains(face, "$200.00") || !strings.Contains(face, "1.0M tokens") {
 				t.Errorf("public fleet coverage lost table-unpriced tokens: %q; %v", page.Headline, page.Notes)
 			}
 			if len(page.Turns) != 1 || page.Turns[0].Share != "" || !page.Turns[0].OrMore {
 				t.Errorf("turn share/bound mixed public and native facts: %+v", page.Turns)
+			}
+			// Review of the Usage page: this bound comes from tokens with no
+			// price. The page said that a file was not read, which is false here.
+			turns := viewHTML(t, renderClarityPage(t, Model{GeneratedAt: now, Usage: view}), `<section class="usage-turns"`)
+			if !strings.Contains(turns, `<span class="cell-sub">or more</span>`) || strings.Contains(turns, "files not read") {
+				t.Errorf("the alert-turn bound names a cause that it does not have:\n%s", turns)
 			}
 			var text strings.Builder
 			writeUsage(&text, Model{GeneratedAt: now, Usage: view})

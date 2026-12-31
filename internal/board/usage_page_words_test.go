@@ -76,17 +76,60 @@ func TestUsagePageSpeaksPlainWordsOnAFreshMachine(t *testing.T) {
 // A project whose agents have used no tokens shows one left-aligned block
 // that names the next step, not two headed groups that are both empty.
 func TestUsagePageWithNoSpendIsOneEmptyBlock(t *testing.T) {
-	html := renderClarityPage(t, Model{Usage: &UsageView{Fleet: []Usage{{Window: usage.Window7d}}}, Models: &ModelsReport{}})
-	cost := viewHTML(t, html, `<section class="view view-cost"`)
-	// The one block says it once: the model outcomes add no second empty line.
-	if strings.Contains(cost, "No model activity") || strings.Contains(cost, `id="usage-models"`) {
-		t.Errorf("Usage with no spend says twice that it has nothing to show:\n%s", cost)
+	covered := ModelsWindow{Covered: true}
+	for _, tc := range []struct {
+		name   string
+		fleet  Usage
+		models ModelsReport
+		// section says the Models section is on the page; visible is a
+		// sentence that the page shows outside every fold.
+		section bool
+		visible string
+	}{
+		// The one block says it once: a complete model history with nothing
+		// in it adds no second empty line.
+		{name: "nothing to report", fleet: Usage{Window: usage.Window7d}, models: ModelsReport{Window: covered}},
+		// Review of the Usage page: the section also vanished with these
+		// facts, which only it shows.
+		{name: "model history not covered", fleet: Usage{Window: usage.Window7d}, section: true, visible: "Some model history is missing."},
+		{name: "a task without attribution", fleet: Usage{Window: usage.Window7d}, models: ModelsReport{Window: covered, Unattributed: &ModelUnattributed{DeliveredTasks: 1}}, section: true, visible: "No attributed model rows in this window."},
+		{name: "a note", fleet: Usage{Window: usage.Window7d}, models: ModelsReport{Window: covered, Notes: []string{"One task is in no model row."}}, section: true, visible: "One task is in no model row."},
+		// Review of the Usage page: a partial read with no row said "No
+		// spend is recorded" with its lower-bound sentence inside a closed fold.
+		{name: "partial read", fleet: Usage{Window: usage.Window7d, Partial: true}, models: ModelsReport{Window: covered}, visible: "Lower bounds: this snapshot did not read every session file."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			html := renderClarityPage(t, Model{Usage: &UsageView{Fleet: []Usage{tc.fleet}}, Models: &tc.models})
+			cost := viewHTML(t, html, `<section class="view view-cost"`)
+			if got := strings.Contains(cost, `id="usage-models"`); got != tc.section {
+				t.Errorf("Models section on the page = %v, want %v:\n%s", got, tc.section, cost)
+			}
+			if !strings.Contains(withoutFolds(cost), tc.visible) {
+				t.Errorf("Usage with no spend does not show %q outside a fold:\n%s", tc.visible, cost)
+			}
+			if strings.Count(cost, `class="empty"`) != 1 || !strings.Contains(cost, `<div class="empty"><h2>No spend is recorded for an agent in this snapshot.</h2><p>An agent and its model show here`) {
+				t.Errorf("Usage with no spend is not one empty block with its next step:\n%s", cost)
+			}
+			if strings.Contains(cost, "By agent") || strings.Contains(cost, "By model") {
+				t.Error("Usage with no spend shows an empty group heading")
+			}
+		})
 	}
-	if strings.Count(cost, `class="empty"`) != 1 || !strings.Contains(cost, `<div class="empty"><h2>No spend is recorded for an agent in this snapshot.</h2><p>An agent and its model show here`) {
-		t.Errorf("Usage with no spend is not one empty block with its next step:\n%s", cost)
-	}
-	if strings.Contains(cost, "By agent") || strings.Contains(cost, "By model") {
-		t.Error("Usage with no spend shows an empty group heading")
+}
+
+// withoutFolds removes each details element from a view, so what is left is
+// what the page shows before the owner opens a fold.
+func withoutFolds(view string) string {
+	for {
+		start := strings.Index(view, "<details")
+		if start < 0 {
+			return view
+		}
+		end := strings.Index(view[start:], "</details>")
+		if end < 0 {
+			return view[:start]
+		}
+		view = view[:start] + view[start+end+len("</details>"):]
 	}
 }
 
@@ -102,26 +145,56 @@ func TestUsageRowsShowOneFigureAndFoldTheRest(t *testing.T) {
 	seven.CacheWrite5m, seven.CacheWrite5mListPriceUSD, seven.CacheWrite1h, seven.CacheWrite1hListPriceUSD = 1200000, &short, 700000, &long
 	rows := []Usage{five, seven}
 	models := []ModelUsage{{Model: "demo-large", Harness: usage.Claude, Usage: rows}}
-	html := renderClarityPage(t, Model{GeneratedAt: now, Usage: &UsageView{
+	resets := now.Add(2 * time.Hour)
+	view := &UsageView{
 		Fleet: rows, FleetModels: models, PricesAsOf: "2026-12-08",
 		FleetByKind: []FleetKind{{Kind: usage.KindUnknown, Usage: rows, Models: models}},
 		Accounts: []AccountUsage{
 			{Key: "anthropic@/home/owner/.claude", Provider: "anthropic", Harness: usage.Claude, Partial: true, Models: models, Workers: []WorkerUsage{{Session: "checkout", Handle: "checkout-lead", Usage: rows}}},
-			{Key: "openrouter@/home/owner/.pi", Provider: "openrouter", Harness: usage.Pi},
+			{Key: "openrouter@/home/owner/.pi", Provider: "openrouter", Harness: usage.Pi, Kind: usage.KindUnknown},
+			{Key: "openai@/home/owner/.codex", Provider: "openai", Harness: usage.Codex, Limits: []usage.Limit{{Kind: "reached", Name: "five_hour", ResetsAt: &resets, AsOf: now.Add(-time.Minute)}}},
 		},
-	}})
+	}
+	html := renderClarityPage(t, Model{GeneratedAt: now, Usage: view})
 	page := viewHTML(t, html, `<section class="view view-cost"`)
+	// Review of the Usage page: an account whose only reading is a limit that
+	// it reached was listed last, in the layout of an account with no reading.
+	if first := strings.Index(page, `<div class="usage-limit`); !strings.HasPrefix(page[first:], `<div class="usage-limit">`) || !strings.Contains(page[first:first+400], `<div class="usage-limit-text alert">`) {
+		t.Errorf("the account that reached its limit does not lead the card with a reading: %s", page[first:first+400])
+	}
+	// Review of the Usage page: these sentences make the lead figure a lower
+	// bound, and they were inside the closed "About these figures".
+	for _, lowerBound := range []string{
+		"Lower bounds: this snapshot did not read every Claude session file.",
+		"288.0K tokens of a model with no price are not counted.",
+	} {
+		if !strings.Contains(withoutFolds(page), lowerBound) {
+			t.Errorf("Usage does not show %q outside a fold", lowerBound)
+		}
+	}
+	// Review of the Usage page: with two billing kinds in the fleet, the
+	// model rows of one kind lost its name.
+	twoKinds := *view
+	twoKinds.FleetByKind = []FleetKind{{Kind: usage.KindMetered, Usage: rows, Models: models}, {Kind: usage.KindSubscription, Usage: rows}}
+	if row := `data-usage-model><th scope="row">demo-large<span class="cell-sub">Claude · metered</span></th>`; !strings.Contains(renderClarityPage(t, Model{GeneratedAt: now, Usage: &twoKinds}), row) {
+		t.Errorf("a model row of a fleet with two billing kinds lacks %s", row)
+	}
 	for _, want := range []string{
 		`data-usage-seat><th scope="row">checkout-lead<span class="cell-sub">checkout · Claude</span></th>`,
 		`data-label="Cost, 7 d">$2.50<span class="cell-sub">288.0K tokens have no price</span><span class="cell-sub">or more: some files not read</span></td>`,
 		`data-usage-model><th scope="row">demo-large<span class="cell-sub">Claude</span></th>`,
-		`<summary>Context and cache by agent</summary>`,
+		// Review of the Usage page: a fold with no id closed at each new
+		// snapshot. page.js keeps the state of an .item-details with an id.
+		`<details class="usage-disclosure usage-details item-details" id="usage-cache"><summary>Context and cache by agent</summary>`,
 		`<th scope="col">Agent</th><th scope="col" class="r">Context</th><th scope="col" class="r">Cache reads, 5 h</th><th scope="col" class="r">Cache writes, 7 d</th>`,
 		`data-label="Context">813.0K<span class="cell-sub">2 min ago</span></td>`,
 		`data-label="Cache reads, 5 h">90.0%</td>`,
 		`data-label="Cache writes, 7 d">1.9M<span class="cell-sub">kept 5 min: 1.2M ($4.50)</span><span class="cell-sub">kept 1 h: 700.0K ($4.20)</span><span class="cell-sub">or more: some files not read</span></td>`,
-		`<summary>About these figures</summary>`,
+		`<details class="usage-disclosure item-details" id="usage-about"><summary>About these figures</summary>`,
 		`<div class="usage-limit is-plain">`,
+		// The setting key of an account with no billing kind is text to read,
+		// with the home as its public label, and its button copies it.
+		`<span class="usage-row-label">OpenRouter<code class="usage-setting">usage.accounts[openrouter@container:992c198f0029]</code></span><button type="button" class="btn small copy" data-command="usage.accounts[openrouter@container:992c198f0029]" data-copy-text aria-label="Copy the setting key of OpenRouter">Copy</button>`,
 		`<div class="usage-limit-who">OpenRouter</div>`,
 	} {
 		if !strings.Contains(page, want) {

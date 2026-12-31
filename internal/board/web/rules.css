@@ -16,6 +16,8 @@
 .rules-list > .row:has(.rules-change[open]) > .rules-actions { align-self: stretch; max-width: none; justify-content: flex-start; }
 .rules-list .order-text { margin: 0; max-width: 72ch; color: var(--ink); font-weight: 500; }
 .rules-list .meta { justify-content: flex-start; gap: 4px 14px; margin-top: 4px; }
+/* A long name, such as a session, wraps inside the card. */
+.rules-list .meta > span { min-width: 0; overflow-wrap: anywhere; }
 .rules-list > .closed .rules-title { color: var(--muted); font-weight: 400; }
 @media (max-width: 600px) {
   .rules-list > .row { flex-direction: column; padding: 14px 16px; }
