@@ -75,7 +75,7 @@ func TestRetroReviewsKeepExactSessionAndReviewerUnknown(t *testing.T) {
 	// A different session in the same base root has no delivery copy. Its
 	// reviewer attribution stays visible without verifying the other SHA.
 	if other.N != 1 || other.ChangesRequested != 1 || other.Commits != 0 || other.Unknown != 1 ||
-		other.LeadModel != "" || other.LeadModelStatus != ModelUnknown || other.LeadModelReason != "seat_not_declared" {
+		other.LeadModel != "" || other.LeadModelStatus != ModelUnknown || other.LeadModelReason != "conversation_unknown" {
 		t.Fatalf("other-session reviewer = %#v", other)
 	}
 }
@@ -95,7 +95,7 @@ func TestRetroReviewsDeduplicatesUnknownSHACycles(t *testing.T) {
 	}
 	unknown := retroReviewSeatFor(t, report, "alpha", "undeclared-reviewer")
 	if unknown.N != 1 || unknown.Go != 1 || unknown.Unknown != 1 || unknown.DeclaredUnconfirmed != 0 || unknown.Commits != 0 ||
-		unknown.LeadModel != "" || unknown.LeadModelStatus != ModelUnknown || unknown.LeadModelReason != "seat_not_declared" || unknown.LeadModelReason == "review_before_delivery" {
+		unknown.LeadModel != "" || unknown.LeadModelStatus != ModelUnknown || unknown.LeadModelReason != "conversation_unknown" {
 		t.Fatalf("unknown reviewer borrowed worker attribution: %#v", unknown)
 	}
 	known := retroReviewSeatFor(t, report, "alpha", "alpha-lead")
@@ -308,7 +308,7 @@ func TestRetroReviewsRequireOneVerifiedPrecedingSHA(t *testing.T) {
 // only the declaration in the published roster, even for the same seat.
 func TestPublishedMetricsHistoryIgnoresLiveTeam(t *testing.T) {
 	s, created := modelHistoryFixture(t)
-	s.Usage, s.ModelObservations = nil, nil
+	s.Usage, s.ModelObservations, s.ModelUses = nil, nil, nil
 	s.Input.Results[0].Result.Roster[0].Model = "published-model"
 	modelHistoryEvent(t, &s, created, "delivery", "alpha", "alpha-1", "handoff", 5, modelHistoryDelivery("work", strings.Repeat("a", 40), "S"), "task:work")
 	modelHistoryEvent(t, &s, created, "review", "alpha", "alpha-lead", "review_response", 6, modelHistoryReview("work", "pass", 1, false))

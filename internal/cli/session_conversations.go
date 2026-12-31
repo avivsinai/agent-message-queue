@@ -21,9 +21,10 @@ import (
 // conversation record), codex-thread (the Codex thread coop exec created),
 // exec-pid (the Claude Code process coop exec became, joined with Claude's
 // sessions/<pid>.json), remote (an amq-remote binding whose harness
-// process is that exec record), or pi-bridge (a live pi bridge in the agent's
-// mailbox that names its session). State is ready, revoked (a later coop exec
-// replaced it), or uncertain. Nothing is inferred from a cwd.
+// process is that exec record), or pi-bridge (the pi bridge in the agent's
+// mailbox names its session). State is ready, revoked (a later coop exec
+// replaced it), stopped (the last session of a pi bridge that is not live), or
+// uncertain. Nothing is inferred from a cwd.
 type sessionConversation struct {
 	Handle      string `json:"handle"`
 	Provider    string `json:"provider"`
@@ -36,6 +37,7 @@ type sessionConversation struct {
 const (
 	conversationReady     = "ready"
 	conversationRevoked   = "revoked"
+	conversationStopped   = "stopped"
 	conversationUncertain = "uncertain"
 )
 
@@ -109,6 +111,16 @@ func (sources conversationSources) forSession(sessionRoot string, agents []strin
 				out = append(out, sessionConversation{Handle: handle, Provider: harness.Pi, ID: sessionID, State: conversationReady, Source: "pi-bridge", SessionFile: sessionFile})
 			} else if out[idx].SessionFile == "" && sessionFile != "" {
 				out[idx].SessionFile = sessionFile
+			}
+		}
+		if last := pi.LastSession(sessionRoot, handle); !ok && last != "" {
+			key := [3]string{handle, harness.Pi, last}
+			stopped := sessionConversation{Handle: handle, Provider: harness.Pi, ID: last, State: conversationStopped, Source: "pi-bridge"}
+			if idx, exists := seen[key]; !exists {
+				seen[key] = len(out)
+				out = append(out, stopped)
+			} else if out[idx].State == conversationUncertain {
+				out[idx] = stopped
 			}
 		}
 	}

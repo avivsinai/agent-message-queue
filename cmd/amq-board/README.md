@@ -2240,17 +2240,29 @@ report prints the source after the model:
   confirms it. It wins over a different declaration, which the row does not
   repeat.
 - `declared_unconfirmed`: only the declaration names a model.
-- `unknown`: neither does, and `model_reason` says why. `mixed_models` means that
-  the seat used more than one model; `models` lists each one that has a public
-  name, and none is weighted or preferred.
+- `unknown`: neither does, and `model_reason` says why:
+  - `mixed_models`: the seat used more than one model. `models` lists each one
+    that has a public name, and none is weighted or preferred.
+  - `no_use_recorded`: the seat's conversation is known, but no use of it is
+    recorded in the task's time.
+  - `conversation_unknown`: no record says which conversation the seat had in the
+    task's time.
 
-The interval runs from the task's start, else its ready time, to the delivery.
-It includes the model that was already in use when it began. Without either
-time, the model in use at the delivery counts. The usage records hold changes of
-model only, not the end of a conversation. So each mapped conversation of the
-seat that began by the delivery counts, and two that name different models are
-`mixed_models`. A conversation has no observed model when the board no longer
-lists it, or when the usage read of its account is incomplete.
+A task's time runs from its dispatch to its delivery, and a review's time from
+the review request to the verdict. Without the first time, the model in use at
+the second one counts. `helper_models` lists the models that the seat's
+subagents used in that time; they never make a row `mixed_models`. For the
+reviewer, `reviewer_models` and `reviewer_helper_models` hold the same lists.
+
+`sync --watch` records which model each seat used, and when. Every five minutes
+or more it reads the uses of each conversation that an AMQ record ties to a
+seat, also the last conversation of a stopped Pi seat. Claude Code and Pi uses
+come from the usage history, so they go back to the start of the conversation;
+Codex and Antigravity uses come from the last seven days of transcripts. Uses of
+one model that are at most 30 minutes apart are one interval. The record stays in
+the published board as long as the task history, also when the conversation is no
+longer listed. A conversation that starts and ends between two reads is not
+recorded, and an account whose transcripts were read only in part adds nothing.
 
 Malformed typed task events are excluded. `omitted_tasks` and
 `omitted_reasons` count them by `invalid_task_id`, `invalid_sha`,
@@ -2441,8 +2453,8 @@ its timestamp must be strictly before the review. Unknown or conflicting
 candidates contribute no commit. Conflicting verdicts increment
 `verdict_conflicts` and none of the three verdict buckets.
 
-Reviewer model attribution resolves the reviewer's model at the latest review's
-UTC timestamp. Never substitute the worker's finding metadata. `unknown` counts
+Reviewer model attribution resolves the reviewer's model between the latest
+review's request and its verdict. Never substitute the worker's finding metadata. `unknown` counts
 unknown reviewer attribution; `declared_unconfirmed` remains a separate
 counter, and the text marks an `observed` model as such. Model identity belongs
 to the latest review; counts are not partitioned by model or presented as a

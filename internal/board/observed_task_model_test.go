@@ -11,41 +11,52 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
-// Regresses bead agent-message-queue-znod6: a seat that used one model since
-// before its task, or another model than the declared one, had no known model.
+func modelUse(created time.Time, conversation, model string, from, to int, subagent bool) usage.ModelUse {
+	at := func(minute int) time.Time { return created.Add(time.Duration(minute) * time.Minute) }
+	return usage.ModelUse{Harness: usage.Pi, ConversationID: conversation, Model: model, Subagent: subagent, From: at(from), To: at(to), Uses: 1}
+}
+
+// Regresses bead agent-message-queue-znod6: a task had no known model when
+// its seat's conversation was no longer listed, or had used another model than
+// the declared one. The task here runs from minute 20 to minute 30.
 func TestReportsNameTheModelsThatDidATask(t *testing.T) {
 	type use struct {
-		conversation string
-		minute       int
-		model        string
+		conversation, model string
+		from, to            int
+		subagent            bool
 	}
 	for name, tc := range map[string]struct {
-		handle, second        string // second is another conversation of the seat
-		uses                  []use
-		model, status, reason string
-		models                []any
+		handle string
+		listed string // a conversation that the board still lists
+		uses   []use
+		want   map[string]any
 	}{
-		"used since before the start":      {handle: "alpha-2", uses: []use{{"native-2", 2, "model-x"}}, model: "model-x", status: "observed"},
-		"two models in the task":           {handle: "alpha-2", uses: []use{{"native-2", 2, "model-x"}, {"native-2", 25, "model-y"}}, status: "unknown", reason: "mixed_models", models: []any{"model-x", "model-y"}},
-		"changes outside the task":         {handle: "alpha-2", uses: []use{{"native-2", 2, "model-x"}, {"native-2", 10, "model-y"}, {"native-2", 31, "model-z"}}, model: "model-y", status: "observed"},
-		"two conversations, two models":    {handle: "alpha-2", second: "native-3", uses: []use{{"native-2", 2, "model-x"}, {"native-3", 3, "model-y"}}, status: "unknown", reason: "mixed_models", models: []any{"model-x", "model-y"}},
-		"declared differs from observed":   {handle: "alpha-1", uses: []use{{"native-1", 2, "model-x"}}, model: "model-x", status: "observed"},
-		"native name is not safe to print": {handle: "alpha-2", uses: []use{{"native-2", 2, "/private/model"}}, status: "unknown", reason: "seat_not_declared"},
+		"one model, conversation not listed": {handle: "alpha-2", uses: []use{{"one", "model-x", 2, 25, false}},
+			want: map[string]any{"model": "model-x", "model_status": "observed"}},
+		"two models in the task": {handle: "alpha-2", uses: []use{{"one", "model-x", 2, 21, false}, {"one", "model-y", 25, 40, false}},
+			want: map[string]any{"model_status": "unknown", "model_reason": "mixed_models", "models": []any{"model-x", "model-y"}}},
+		"other models outside the task": {handle: "alpha-2", uses: []use{{"one", "model-x", 2, 19, false}, {"one", "model-y", 20, 30, false}, {"two", "model-z", 31, 40, false}},
+			want: map[string]any{"model": "model-y", "model_status": "observed"}},
+		"subagents are helpers": {handle: "alpha-2", uses: []use{{"one", "model-x", 2, 25, false}, {"one", "model-h", 22, 23, true}},
+			want: map[string]any{"model": "model-x", "model_status": "observed", "helper_models": []any{"model-h"}}},
+		"declared differs from observed": {handle: "alpha-1", uses: []use{{"one", "model-x", 2, 25, false}},
+			want: map[string]any{"model": "model-x", "model_status": "observed"}},
+		"no use in the task's time": {handle: "alpha-2", uses: []use{{"one", "model-x", 2, 19, false}},
+			want: map[string]any{"model_status": "unknown", "model_reason": "no_use_recorded"}},
+		"conversation began later": {handle: "alpha-2", listed: "one", uses: []use{{"one", "model-x", 31, 40, false}},
+			want: map[string]any{"model_status": "unknown", "model_reason": "conversation_unknown"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			state, created := modelHistoryFixture(t)
 			result := &state.Input.Results[0].Result
 			result.Roster = append(result.Roster, RosterEntry{Session: "alpha", Handle: "alpha-2", StartedAt: created})
-			for _, id := range []string{"native-2", tc.second} {
-				if id != "" {
-					result.AMQ.Conversations = append(result.AMQ.Conversations, Conversation{Session: "alpha", Handle: "alpha-2", Provider: "native-harness", ID: id, State: "ready"})
-				}
+			if tc.listed != "" {
+				result.AMQ.Conversations = append(result.AMQ.Conversations, Conversation{Session: "alpha", Handle: tc.handle, Provider: usage.Pi, ID: tc.listed, State: "stopped"})
 			}
-			state.ModelObservations = nil
+			state.ModelUses = usage.ModelUses{}
 			for _, use := range tc.uses {
-				state.ModelObservations = append(state.ModelObservations, usage.ModelObservation{
-					Harness: "native-harness", ConversationID: use.conversation, At: created.Add(time.Duration(use.minute) * time.Minute), Model: use.model,
-				})
+				seat := "alpha/" + tc.handle
+				state.ModelUses[seat] = append(state.ModelUses[seat], modelUse(created, use.conversation, use.model, use.from, use.to, use.subagent))
 			}
 			modelHistoryEvent(t, &state, created, "dispatch", "alpha", "alpha-lead", format.KindTodo, 20, map[string]any{"task_ref": "t-model"})
 			opener := state.Messages[state.BaseRoot+"#dispatch"]
@@ -54,32 +65,23 @@ func TestReportsNameTheModelsThatDidATask(t *testing.T) {
 			modelHistoryEvent(t, &state, created, "delivery", "alpha", tc.handle, "handoff", 30, modelHistoryDelivery("t-model", strings.Repeat("a", 40), "S"))
 			until := created.Add(time.Hour)
 
+			got := map[string]any{}
+			for _, field := range []string{"model", "model_status", "model_reason", "models", "helper_models"} {
+				if value, ok := deliveryRowsJSON(t, state, created, until)[0][field]; ok {
+					got[field] = value
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("retro row = %v, want %v", got, tc.want)
+			}
 			history, err := state.ModelHistory(created, until)
 			if err != nil || len(history.Tasks) != 1 {
 				t.Fatalf("history = %+v, %v", history, err)
 			}
-			if task := history.Tasks[0]; task.Model != tc.model || task.ModelStatus != tc.status || task.ModelReason != tc.reason {
+			model, _ := tc.want["model"].(string)
+			reason, _ := tc.want["model_reason"].(string)
+			if task := history.Tasks[0]; task.Model != model || task.ModelStatus != tc.want["model_status"] || task.ModelReason != reason {
 				t.Errorf("models task = %q %q %q", task.Model, task.ModelStatus, task.ModelReason)
-			}
-			rows := deliveryRowsJSON(t, state, created, until)
-			want := map[string]any{"model_status": tc.status}
-			if tc.model != "" {
-				want["model"] = tc.model
-			}
-			if tc.reason != "" {
-				want["model_reason"] = tc.reason
-			}
-			if tc.models != nil {
-				want["models"] = tc.models
-			}
-			got := map[string]any{}
-			for _, field := range []string{"model", "model_status", "model_reason", "models"} {
-				if value, ok := rows[0][field]; ok {
-					got[field] = value
-				}
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("retro row = %v, want %v", got, want)
 			}
 		})
 	}
@@ -100,15 +102,24 @@ func deliveryRowsJSON(t *testing.T, state Snapshot, since, until time.Time) []ma
 
 func TestReportsKeepTheModelsOfTwoSeatsAndTheirReviewersApart(t *testing.T) {
 	state, created := modelHistoryFixture(t)
-	state.ModelObservations = nil
-	for id, model := range map[string]string{"native-1": "model-x", "native-lead": "model-r", "native-beta": "model-b"} {
-		state.ModelObservations = append(state.ModelObservations, usage.ModelObservation{Harness: "native-harness", ConversationID: id, At: created.Add(time.Minute), Model: model})
+	state.ModelUses = usage.ModelUses{
+		"alpha/alpha-1": {modelUse(created, "one", "model-x", 1, 40, false)},
+		"beta/beta-1":   {modelUse(created, "two", "model-b", 1, 40, false)},
+		// The review runs from minute 25 to minute 31.
+		"alpha/alpha-lead": {modelUse(created, "three", "model-old", 1, 24, false), modelUse(created, "three", "model-r", 25, 30, false)},
 	}
+	modelHistoryEvent(t, &state, created, "review-ask", "alpha", "alpha-1", format.KindReviewRequest, 25, map[string]any{"task_ref": "t-alpha"})
+	ask := state.Messages[state.BaseRoot+"#review-ask"]
+	ask.To = []string{"alpha-lead"}
+	state.Messages[ask.Key] = ask
 	for minute, seat := range map[int][2]string{30: {"alpha", "alpha-1"}, 40: {"beta", "beta-1"}} {
 		task := "t-" + seat[0]
 		modelHistoryEvent(t, &state, created, "d-"+task, seat[0], seat[1], "handoff", minute, modelHistoryDelivery(task, strings.Repeat("a", 40), "S"), "task:"+task)
 		modelHistoryEvent(t, &state, created, "r-"+task, seat[0], seat[0]+"-lead", "review_response", minute+1, modelHistoryReview(task, "pass", 1, false), "task:"+task)
 	}
+	answer := state.Messages[state.BaseRoot+"#r-t-alpha"]
+	answer.Refs = []string{"review-ask"}
+	state.Messages[answer.Key] = answer
 	history, err := state.ModelHistory(created, created.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)

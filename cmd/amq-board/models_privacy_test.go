@@ -26,10 +26,9 @@ func TestModelsCommandsExcludeNativeConversationIDs(t *testing.T) {
 	})
 	state.PublishedAt = at
 	state.HistoryBaseline = at.Add(-8 * 24 * time.Hour)
-	state.ModelObservations = []boardusage.ModelObservation{{
-		Session: "fixture-coop", Handle: "fixture-seat", Harness: boardusage.Pi,
-		ConversationID: nativeID, At: delivered, Model: "fixture-model",
-	}}
+	state.ModelUses = boardusage.ModelUses{"fixture-coop/fixture-seat": {{
+		Harness: boardusage.Pi, ConversationID: nativeID, From: delivered, To: delivered, Model: "fixture-model", Uses: 1,
+	}}}
 	state.Input.Results[0].Result.AMQ = &board.AMQContext{Conversations: []board.Conversation{{
 		Session: "fixture-coop", Handle: "fixture-seat", Provider: boardusage.Pi,
 		ID: nativeID, State: "ready", SessionFile: "/fixture/native/" + nativeID + ".jsonl",

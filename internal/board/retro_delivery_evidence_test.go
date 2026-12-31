@@ -183,21 +183,24 @@ func retroDeliveryScaleSnapshot(t *testing.T, n int) (Snapshot, time.Time) {
 }
 
 // retroDeliveryScaleSnapshot builds n delivered+reviewed tasks split across two
-// sessions; retroDeliveryScaleObservations appends n model observations.
-func retroDeliveryScaleObservations(state *Snapshot, created time.Time, n int) {
-	observation := state.ModelObservations[0]
-	for i := 0; i < n; i++ {
-		observation.At = created.Add(time.Duration(2*i) * time.Minute)
-		state.ModelObservations = append(state.ModelObservations, observation)
+// sessions; retroDeliveryScaleUses gives the first seat n model uses.
+func retroDeliveryScaleUses(state *Snapshot, created time.Time, n int) {
+	use := state.ModelUses["alpha/alpha-1"][0]
+	uses := make([]usage.ModelUse, n)
+	for i := range uses {
+		use.From = created.Add(time.Duration(20*i) * time.Minute)
+		use.To = use.From.Add(10 * time.Minute)
+		uses[i] = use
 	}
+	state.ModelUses["alpha/alpha-1"] = uses
 }
 
-func TestRetroDelivery10kWithObservationsStaysBounded(t *testing.T) {
+func TestRetroDelivery10kWithModelUsesStaysBounded(t *testing.T) {
 	small, smallCreated := retroDeliveryScaleSnapshot(t, 1000)
-	retroDeliveryScaleObservations(&small, smallCreated, 1000)
+	retroDeliveryScaleUses(&small, smallCreated, 100)
 	smallNow := smallCreated.Add(2010 * time.Minute)
 	state, created := retroDeliveryScaleSnapshot(t, 10000)
-	retroDeliveryScaleObservations(&state, created, 10000)
+	retroDeliveryScaleUses(&state, created, 1000)
 	period := time.Duration(20010) * time.Minute
 	now := created.Add(period)
 	if view := state.retroRange(created, now, time.Time{}, DefaultConfig()); view.Delivery != nil {

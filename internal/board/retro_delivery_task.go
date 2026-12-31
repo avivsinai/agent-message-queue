@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
@@ -82,18 +83,6 @@ func retroTimePointer(at time.Time, before time.Time) *time.Time {
 	return &at
 }
 
-// modelStart is where a task's work began: its tracker start, else its
-// dispatch. Zero means that neither was recorded by the delivery.
-func (index retroDeliveryTaskTimes) modelStart(event modelEvent) time.Time {
-	if at := index.startedAt(event); at != nil {
-		return *at
-	}
-	if at := index.readyAt(event); at != nil {
-		return *at
-	}
-	return time.Time{}
-}
-
 func (index retroDeliveryTaskTimes) readyAt(event modelEvent) *time.Time {
 	return retroTimePointer(index.ready[retroDeliveryTaskTimeKey{namespace: event.namespace, root: event.root, task: event.task}], event.at)
 }
@@ -102,13 +91,17 @@ func (index retroDeliveryTaskTimes) startedAt(event modelEvent) *time.Time {
 	return retroTimePointer(index.started[retroDeliveryStartedKey{namespace: event.namespace, task: event.task}], event.at)
 }
 
-// deliveryModel is the model that did a delivered task. The retro delivery
-// rows and the Models report both ask it.
+// deliveryModel is the model that did a delivered task, between its dispatch
+// and its delivery. The retro delivery rows and the Models report both ask it.
 func (s Snapshot) deliveryModel(ctx modelAttributionContext, times retroDeliveryTaskTimes, event modelEvent) ModelAttribution {
 	if event.seatReason != "" {
 		return ModelAttribution{Status: ModelUnknown, Reason: event.seatReason}
 	}
-	return s.reportModelAt(ctx, event.seat, times.modelStart(event), event.at)
+	var dispatched time.Time
+	if at := times.readyAt(event); at != nil {
+		dispatched = *at
+	}
+	return s.reportModelAt(ctx, event.seat, dispatched, event.at)
 }
 
 type retroDeliveryMergeKey struct {
@@ -230,9 +223,11 @@ type retroDeliveryReviewKey struct {
 }
 
 type retroDeliveryReviewResponse struct {
-	requestID  string
-	responseID string
-	at         time.Time
+	requestID   string
+	responseID  string
+	reviewer    string
+	requestedAt time.Time
+	at          time.Time
 }
 
 type retroDeliveryReviewIndex struct {
@@ -316,7 +311,7 @@ func newRetroDeliveryReviewIndex(s Snapshot) retroDeliveryReviewIndex {
 			seen[responseID+"\x00"+request.id] = true
 			key := retroDeliveryReviewKey{namespace: request.namespace, root: request.root, taskRef: request.taskRef}
 			index.byTask[key] = append(index.byTask[key], retroDeliveryReviewResponse{
-				requestID: request.id, responseID: message.ID, at: at.UTC(),
+				requestID: request.id, responseID: message.ID, reviewer: message.From, requestedAt: request.at, at: at.UTC(),
 			})
 		}
 	}
@@ -345,4 +340,20 @@ func (idx retroDeliveryReviewIndex) reviewTimes(namespace, root, taskRef string,
 	}
 	count := len(requests)
 	return &firstAt, &lastAt, &count
+}
+
+// reviewerModel is the model that a reviewer used between the review request
+// and its last answer by at. Without a recorded request it is the model in
+// use at at. The retro delivery rows and the Models report both ask it.
+func (s Snapshot) reviewerModel(ctx modelAttributionContext, reviews retroDeliveryReviewIndex, task retroDeliveryReviewKey, reviewer usage.RosterKey, at time.Time) ModelAttribution {
+	var requested, answered time.Time
+	for _, response := range reviews.byTask[task] {
+		if response.reviewer == reviewer.Handle && !response.at.After(at) && response.at.After(answered) {
+			requested, answered = response.requestedAt, response.at
+		}
+	}
+	if answered.IsZero() {
+		answered = at
+	}
+	return s.reportModelAt(ctx, reviewer, requested, answered)
 }

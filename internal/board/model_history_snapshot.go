@@ -318,7 +318,7 @@ func (s Snapshot) projectAttributedEvents(events []modelEvent, window ModelsWind
 			retained[event.taskKey()] = true
 		}
 	}
-	times := newRetroDeliveryTaskTimes(s)
+	times, reviews := newRetroDeliveryTaskTimes(s), newRetroDeliveryReviewIndex(s)
 	byID := map[modelTaskKey]*modelTaskProjection{}
 	for _, event := range events {
 		// Later non-review evidence belongs only to the delivery cohort and
@@ -336,7 +336,7 @@ func (s Snapshot) projectAttributedEvents(events []modelEvent, window ModelsWind
 			projection := joinedModelTaskProjection(byID, retained, event, late, event.kind == modelEventAudited)
 			if projection != nil {
 				if event.kind == modelEventReviewed {
-					projection.noteModelReview(s, attribution, event)
+					projection.noteModelReview(s, attribution, reviews, event)
 				} else {
 					projection.task.Audited = true
 				}
@@ -345,7 +345,7 @@ func (s Snapshot) projectAttributedEvents(events []modelEvent, window ModelsWind
 				// order diagnosis in its canonical session only.
 				projection = ensureModelTaskProjection(byID, event.taskKey())
 				if event.kind == modelEventReviewed {
-					projection.noteModelReview(s, attribution, event)
+					projection.noteModelReview(s, attribution, reviews, event)
 				}
 			}
 			continue
@@ -474,7 +474,7 @@ func sameModelSize(a, b *string) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
-func (projection *modelTaskProjection) noteModelReview(s Snapshot, attribution modelAttributionContext, event modelEvent) {
+func (projection *modelTaskProjection) noteModelReview(s Snapshot, attribution modelAttributionContext, reviews retroDeliveryReviewIndex, event modelEvent) {
 	// A review recorded by the landing actor names the seat whose GO was
 	// verified; attribute the reviewer model and lead to that seat while the
 	// event keeps the sender's provenance.
@@ -482,7 +482,8 @@ func (projection *modelTaskProjection) noteModelReview(s Snapshot, attribution m
 	if event.reviewer != "" {
 		reviewerSeat.Handle = event.reviewer
 	}
-	review := modelReview{event: event, reviewer: s.reportModelAt(attribution, reviewerSeat, time.Time{}, event.at)}
+	review := modelReview{event: event, reviewer: s.reviewerModel(attribution, reviews,
+		retroDeliveryReviewKey{namespace: event.namespace, root: projection.task.key.root, taskRef: event.task}, reviewerSeat, event.at)}
 	if len(projection.deliveries) == 0 {
 		projection.markOrderUnknown("review_before_delivery")
 	} else {

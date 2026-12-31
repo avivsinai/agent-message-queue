@@ -364,7 +364,7 @@ func (s Snapshot) WriteRetroText(w io.Writer, view RetroView, period string) err
 
 func writeRetroDeliveryCohort(w io.Writer, report RetroDeliveryReport) error {
 	for _, row := range report.Rows {
-		model := retroModelText(row.Model, row.ModelStatus, row.ModelReason, row.Models)
+		model := retroModelText(row.Model, row.ModelStatus, row.ModelReason, row.Models, row.HelperModels)
 		rounds := "-"
 		if row.ReviewRounds != nil {
 			rounds = strconv.Itoa(*row.ReviewRounds)
@@ -376,7 +376,7 @@ func writeRetroDeliveryCohort(w io.Writer, report RetroDeliveryReport) error {
 		reviewer := ""
 		if review := row.Review; review != nil {
 			reviewer = fmt.Sprintf(" · reviewer=%s · reviewer_model=%s", review.Reviewer,
-				retroModelText(review.ReviewerModel, review.ReviewerModelStatus, review.ReviewerModelReason, review.ReviewerModels))
+				retroModelText(review.ReviewerModel, review.ReviewerModelStatus, review.ReviewerModelReason, review.ReviewerModels, review.ReviewerHelpers))
 		}
 		if _, err := fmt.Fprintf(w, "%s · %s · model=%s · size=%s · review_rounds=%s%s\n",
 			row.Task, retroSeatLabel(row.Session, row.Seat, false), model, size, rounds, reviewer); err != nil {
@@ -407,17 +407,20 @@ func writeRetroDeliveryCohort(w io.Writer, report RetroDeliveryReport) error {
 }
 
 // retroModelText names a model with its source, or why it is unknown.
-func retroModelText(model, status, reason string, mixed []string) string {
+func retroModelText(model, status, reason string, mixed, helpers []string) string {
 	if model == "" {
 		model, status = "unknown", reason
 		if len(mixed) > 0 {
 			status += ": " + strings.Join(mixed, ", ")
 		}
 	}
-	if status == "" {
-		return model
+	if status != "" {
+		model += " (" + status + ")"
 	}
-	return model + " (" + status + ")"
+	if len(helpers) > 0 {
+		model += " + helpers " + strings.Join(helpers, ", ")
+	}
+	return model
 }
 
 func retroDeliveryTime(at *time.Time) string {

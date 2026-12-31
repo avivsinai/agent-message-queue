@@ -2,85 +2,94 @@ package board
 
 import (
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
-// observedModelIndex holds the published native model transitions of each
-// seat: one list for each mapped conversation, oldest first.
-type observedModelIndex map[usage.RosterKey][][]usage.ModelObservation
+// The two causes of a report row that has no model.
+const (
+	// modelReasonNoUse: the seat's conversation is known, but no use of it is
+	// recorded in the task's time.
+	modelReasonNoUse = "no_use_recorded"
+	// modelReasonNoConversation: no record says which conversation the seat
+	// had in the task's time.
+	modelReasonNoConversation = "conversation_unknown"
+)
 
-func newObservedModelIndex(observations []usage.ModelObservation, mapping map[usage.SessionRef]usage.RosterKey) observedModelIndex {
-	index := observedModelIndex{}
-	transitions := map[usage.SessionRef][]usage.ModelObservation{}
-	for _, observation := range observations {
-		ref := usage.SessionRef{Harness: observation.Harness, ID: observation.ConversationID}
-		if seat, ok := mapping[ref]; ok && seat.Handle != "" && !observation.At.IsZero() {
-			transitions[ref] = append(transitions[ref], observation)
-		}
-	}
-	for ref, rows := range transitions {
-		sort.SliceStable(rows, func(i, j int) bool { return rows[i].At.Before(rows[j].At) })
-		index[mapping[ref]] = append(index[mapping[ref]], rows)
-	}
-	return index
-}
-
-// modelsUsed lists, sorted, each model that seat used between from and to:
-// per conversation the transition in force at from, and each later one up to
-// to. A zero from asks for the model in force at to. The list holds "" for a
-// use whose model has no name that a report may print, so such a use never
-// makes another model the only one.
-//
-// Transitions do not say when a conversation ended, so each conversation that
-// began by to can have been in use and counts.
-func (index observedModelIndex) modelsUsed(seat usage.RosterKey, from, to time.Time) []string {
+// modelsUsed lists, sorted, the models that seat itself used between from and
+// to, and apart from them the models of its subagents. A zero from asks for
+// the moment to. An own use whose model has no name that a report may print
+// gives "", so it never makes another model the only one.
+func (s Snapshot) modelsUsed(seat usage.RosterKey, from, to time.Time) (own, helpers []string) {
 	if from.IsZero() || from.After(to) {
 		from = to
 	}
-	var models []string
-	for _, rows := range index[seat] {
-		later := sort.Search(len(rows), func(i int) bool { return rows[i].At.After(from) })
-		end := sort.Search(len(rows), func(i int) bool { return rows[i].At.After(to) })
-		// Same-time transitions have no order, so each one is in force.
-		first := later
-		for first > 0 && rows[first-1].At.Equal(rows[later-1].At) {
-			first--
+	for _, use := range s.ModelUses[seat.UseKey()] {
+		if use.From.After(to) || use.To.Before(from) {
+			continue
 		}
-		for _, row := range rows[first:end] {
-			model := NormalizeModelID(row.Model)
-			if !SafePublicModel(model) {
-				model = ""
-			}
-			models = append(models, model)
+		model := NormalizeModelID(use.Model)
+		switch safe := SafePublicModel(model); {
+		case use.Subagent && safe:
+			helpers = append(helpers, model)
+		case !use.Subagent && safe:
+			own = append(own, model)
+		case !use.Subagent:
+			own = append(own, "")
 		}
 	}
-	slices.Sort(models)
-	return slices.Compact(models)
+	slices.Sort(own)
+	slices.Sort(helpers)
+	return slices.Compact(own), slices.Compact(helpers)
 }
 
 // reportModelAt is the model of a report row: the one model that the seat
 // used between from and to, else the declaration in force at to, else unknown
-// with its reason. An observed model wins over a different declaration. More
+// with its cause. An observed model wins over a different declaration. More
 // than one model stays unknown and is listed, never weighted. ModelAt keeps
 // its own contract, which dispatch land relies on.
 func (s Snapshot) reportModelAt(ctx modelAttributionContext, seat usage.RosterKey, from, to time.Time) ModelAttribution {
-	result := s.modelAtWithContext(ctx, seat, to)
+	result, _ := s.declaredModelAt(ctx, seat, to)
 	if to.IsZero() || seat.Handle == "" {
 		return result
 	}
-	used := ctx.observed.modelsUsed(seat, from, to)
+	own, helpers := s.modelsUsed(seat, from, to)
+	result.Helpers = helpers
 	switch {
-	case len(used) > 1:
+	case len(own) > 1:
 		result.Model, result.Status, result.Reason = "", ModelUnknown, modelReasonMixed
-		result.Models = slices.DeleteFunc(used, func(model string) bool { return model == "" })
-	case len(used) == 1 && used[0] != "":
-		// A declaration that the same evidence confirms keeps that status.
-		if result.Status != ModelConfirmed || result.Model != used[0] {
-			result.Model, result.Status, result.Reason = used[0], ModelObserved, ""
+		result.Models = slices.DeleteFunc(own, func(model string) bool { return model == "" })
+	case len(own) == 1 && own[0] != "":
+		status := ModelObserved
+		if result.Status == ModelDeclaredUnconfirmed && SameModel(result.Model, own[0]) {
+			status = ModelConfirmed
 		}
+		result.Model, result.Status, result.Reason = own[0], status, ""
+	case result.Status == ModelDeclaredUnconfirmed, ctx.readErr != nil, result.Reason == "team_record_unreadable":
+	case s.conversationKnown(ctx, seat, to):
+		result.Reason = modelReasonNoUse
+	default:
+		result.Reason = modelReasonNoConversation
 	}
 	return result
+}
+
+// conversationKnown reports whether a conversation of seat that began by at
+// is known. Only the usage history keeps the start of a conversation; one
+// from another harness, or without a use, can have begun by then.
+func (s Snapshot) conversationKnown(ctx modelAttributionContext, seat usage.RosterKey, at time.Time) bool {
+	began := map[usage.SessionRef]bool{}
+	for _, use := range s.ModelUses[seat.UseKey()] {
+		if !use.From.After(at) {
+			return true
+		}
+		began[usage.SessionRef{Harness: use.Harness, ID: use.ConversationID}] = true
+	}
+	for ref, mapped := range ctx.useMapping {
+		if mapped == seat && (!began[ref] || !usage.HistoryHasAllUses(ref.Harness)) {
+			return true
+		}
+	}
+	return false
 }

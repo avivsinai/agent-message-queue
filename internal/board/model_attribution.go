@@ -11,13 +11,15 @@ import (
 // ModelAttribution is the model in force for a seat at one time. ModelAt uses
 // confirmed, declared_unconfirmed, or unknown; the reports also use observed
 // for native evidence that no declaration confirms. Reason explains unknown
-// data, and Models lists the models of a mixed one; Team and Repo remain
-// declared facts even when the model is unknown.
+// data, Models lists the models of a mixed one, and Helpers the models that
+// the seat's subagents used; Team and Repo remain declared facts even when
+// the model is unknown.
 type ModelAttribution struct {
 	Model     string
 	Status    string
 	Reason    string
 	Models    []string
+	Helpers   []string
 	Team      string
 	Repo      *string `json:"-"`
 	RepoLabel string
@@ -37,15 +39,15 @@ type modelAttributionContext struct {
 	mapping     map[usage.SessionRef]usage.RosterKey
 	started     map[usage.RosterKey]time.Time
 	conflicting map[usage.RosterKey]bool
-	observed    observedModelIndex
+	useMapping  map[usage.SessionRef]usage.RosterKey
 }
 
 func (s Snapshot) publishedAttribution() modelAttributionContext {
 	started, conflicting := seatStartTimes(s.Input.Results)
-	mapping := UsageMapping(s.nativeConversations())
+	conversations := s.nativeConversations()
 	return modelAttributionContext{
-		mapping: mapping, started: started, conflicting: conflicting,
-		observed: newObservedModelIndex(s.ModelObservations, mapping),
+		mapping: UsageMapping(conversations), useMapping: ModelUseMapping(conversations),
+		started: started, conflicting: conflicting,
 	}
 }
 
@@ -95,11 +97,24 @@ func (s Snapshot) ModelAt(seat usage.RosterKey, at time.Time) ModelAttribution {
 }
 
 func (s Snapshot) modelAtWithContext(ctx modelAttributionContext, seat usage.RosterKey, at time.Time) ModelAttribution {
+	result, since := s.declaredModelAt(ctx, seat, at)
+	if result.Status != ModelDeclaredUnconfirmed || s.Usage == nil {
+		return result
+	}
+	return s.confirmModel(ctx, result, seat, at, since)
+}
+
+// declaredModelAt returns the declaration in force at at, never confirmed,
+// and since when it holds; else unknown and why no declaration covers at.
+func (s Snapshot) declaredModelAt(ctx modelAttributionContext, seat usage.RosterKey, at time.Time) (ModelAttribution, time.Time) {
+	unknown := func(reason string) (ModelAttribution, time.Time) {
+		return ModelAttribution{Status: ModelUnknown, Reason: reason}, time.Time{}
+	}
 	if at.IsZero() || s.BaseRoot == "" || seat.Handle == "" {
-		return ModelAttribution{Status: ModelUnknown, Reason: "model_history_missing"}
+		return unknown("model_history_missing")
 	}
 	if ctx.readErr != nil {
-		return ModelAttribution{Status: ModelUnknown, Reason: "team_record_unavailable"}
+		return unknown("team_record_unavailable")
 	}
 	record, seatRecord, found, missingHistory := modelSeatDeclarationAt(ctx.listing, seat, at)
 	if found {
@@ -110,35 +125,28 @@ func (s Snapshot) modelAtWithContext(ctx modelAttributionContext, seat usage.Ros
 		declared, ok := team.ModelAt(seatRecord, at)
 		if !ok {
 			result.Reason = "model_history_missing"
-			return result
+			return result, time.Time{}
 		}
 		declared = NormalizeModelID(declared)
 		if declared == "" {
 			result.Reason = "declared_model_unavailable"
-			return result
+			return result, time.Time{}
 		}
 		result.Model, result.Status = declared, ModelDeclaredUnconfirmed
-		if s.Usage == nil {
-			return result
-		}
-		return s.confirmModel(ctx, result, seat, at, modelDeclarationSince(seatRecord, at, declared))
+		return result, modelDeclarationSince(seatRecord, at, declared)
 	}
 	if missingHistory {
-		return ModelAttribution{Status: ModelUnknown, Reason: "model_history_missing"}
+		return unknown("model_history_missing")
 	}
 	for _, skipped := range ctx.listing.Skipped {
 		if strings.EqualFold(skipped.Name, seat.Session+".json") {
-			return ModelAttribution{Status: ModelUnknown, Reason: "team_record_unreadable"}
+			return unknown("team_record_unreadable")
 		}
 	}
 	if declared, since, ok := s.managedLaunchDeclarationWithStarts(seat, at, ctx.started, ctx.conflicting); ok {
-		result := ModelAttribution{Model: declared, Status: ModelDeclaredUnconfirmed}
-		if s.Usage == nil {
-			return result
-		}
-		return s.confirmModel(ctx, result, seat, at, since)
+		return ModelAttribution{Model: declared, Status: ModelDeclaredUnconfirmed}, since
 	}
-	return ModelAttribution{Status: ModelUnknown, Reason: "seat_not_declared"}
+	return unknown("seat_not_declared")
 }
 
 func (s Snapshot) confirmModel(ctx modelAttributionContext, result ModelAttribution, seat usage.RosterKey, at, declaredSince time.Time) ModelAttribution {
