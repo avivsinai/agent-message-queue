@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.339.0](https://github.com/avivsinai/agent-message-queue/compare/v0.338.0...v0.339.0) (2026-12-31)
+
+
+### Features
+
+* **board:** follow own issues and PRs in outside public repositories ([#3285](https://github.com/avivsinai/agent-message-queue/issues/3285)) ([5e6bed6](https://github.com/avivsinai/agent-message-queue/commit/5e6bed6fd11943b8a9098287dd472b7303aee9bf))
+* **board:** open the Inbox with one fact, four tabs and no letter keys ([#3290](https://github.com/avivsinai/agent-message-queue/issues/3290)) ([017ba4a](https://github.com/avivsinai/agent-message-queue/commit/017ba4a12e0dabaf795a7853072809fceb8eb4f8))
+* **dispatch:** collect and show who should do what next ([#3252](https://github.com/avivsinai/agent-message-queue/issues/3252)) ([b876a8b](https://github.com/avivsinai/agent-message-queue/commit/b876a8bf9567821e9198d92f90cc936531959fbf))
+* **plugins:** bundle AMQ skills under plugins/amq-cli for directory submission ([#3289](https://github.com/avivsinai/agent-message-queue/issues/3289)) ([def5310](https://github.com/avivsinai/agent-message-queue/commit/def5310cd02a89b3b7f96088831b32db8228d0ce))
+
+
+### Bug Fixes
+
+* **board:** drop a prompt's floor notice from the Inbox once the prompt is over ([#3287](https://github.com/avivsinai/agent-message-queue/issues/3287)) ([2376dd2](https://github.com/avivsinai/agent-message-queue/commit/2376dd2adc2d3d4f5fa8562f3c82d5c3e4d93d80))
+
 ## [0.338.0](https://github.com/avivsinai/agent-message-queue/compare/v0.337.0...v0.338.0) (2026-12-31)
 
 

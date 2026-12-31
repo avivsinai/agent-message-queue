@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math/rand"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -218,6 +219,118 @@ func TestWorkingSeatsAndLastReviewer(t *testing.T) {
 	}
 }
 
+func TestRequestedReviewersAndOfflineFallback(t *testing.T) {
+	review := Item{ID: "review", Stage: Review, Authors: []string{"h/author/author"}, Asked: []string{"h/strict/strict"}, Reviews: 1, Class: Small, Since: testNow.Add(-time.Hour)}
+	seats := []Seat{testSeat("author"), testSeat("strict"), testSeat("other")}
+	p := Compute(testWorld([]Item{review}, seats...))
+	moves := actionMoves(p, Inspect)
+	if len(moves) != 1 || moves[0].Seat != "h/strict/strict" || moves[0].Because.Text == "every requested reviewer is offline" {
+		t.Fatalf("requested live reviewer did not go first: %#v", p.Moves)
+	}
+
+	busy := Item{ID: "busy", Stage: Building, Holder: "h/strict/strict", Working: []string{"h/strict/strict"}, Class: Small, Since: testNow}
+	p = Compute(testWorld([]Item{review, busy}, seats...))
+	moves = actionMoves(p, Inspect)
+	if len(moves) != 0 {
+		t.Fatalf("another seat replaced a live requested reviewer: %#v", p.Moves)
+	}
+
+	p = Compute(testWorld([]Item{review}, testSeat("author"), testSeat("other")))
+	moves = actionMoves(p, Inspect)
+	if len(moves) != 1 || moves[0].Seat != "h/other/other" || moves[0].Because.Text != "every requested reviewer is offline" {
+		t.Fatalf("all requested reviewers offline did not disclose fallback: %#v", p.Moves)
+	}
+
+	review.Asked = []string{"h/strict/strict", "h/offline/offline"}
+	review.Reviews = 2
+	baseAuthors := slices.Clone(review.Authors)
+	for _, tc := range []struct {
+		name                   string
+		read, working, authors []string
+	}{
+		{name: "verdict recorded", read: []string{"h/strict/strict"}},
+		{name: "review in progress", working: []string{"h/strict/strict"}},
+		{name: "requested seat is an author", authors: []string{"h/author/author", "h/strict/strict"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			review.Read, review.Working, review.Authors = tc.read, tc.working, baseAuthors
+			if tc.authors != nil {
+				review.Authors = tc.authors
+			}
+			p = Compute(testWorld([]Item{review}, seats...))
+			moves = actionMoves(p, Inspect)
+			if len(moves) != 1 || moves[0].Seat != "h/other/other" || moves[0].Because.Text != "every requested reviewer is offline or already accounted for" {
+				t.Fatalf("an accounted-for live request blocked the offline fallback: %#v", p.Moves)
+			}
+		})
+	}
+}
+
+func TestReworkWaitsForOutsideAuthor(t *testing.T) {
+	outside := Item{ID: "outside", Stage: Rework, Holder: "h/away/author", ExternalAuthor: "octocat", Authors: []string{"h/away/author"}, Class: Small, Since: testNow}
+	world := testWorld([]Item{outside}, testSeat("a"), testSeat("b"))
+	if moves := actionMoves(Compute(world), Repair); len(moves) != 0 {
+		t.Fatalf("an agent took an outside author's rework: %#v", moves)
+	}
+	moves := Explain(world, outside.ID)
+	if len(moves) != 1 || !strings.Contains(moves[0].Because.String(), "octocat") {
+		t.Fatalf("outside author wait = %#v", moves)
+	}
+
+	known := Item{ID: "known", Stage: Rework, Holder: "h/a/a", Authors: []string{"h/a/a"}, Class: Small, Since: testNow}
+	if moves := actionMoves(Compute(testWorld([]Item{known}, testSeat("a"), testSeat("b"))), Repair); len(moves) != 1 || moves[0].Seat != "h/a/a" {
+		t.Fatalf("eligible author did not repair: %#v", moves)
+	}
+}
+
+func TestExplainNamesUnknownParticipantsAndMerge(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		item Item
+		want string
+	}{
+		{name: "builder", item: Item{ID: "builder", Stage: Building}, want: "its builder is not known"},
+		{name: "merge", item: Item{ID: "merge", Stage: Merge}, want: "waits for its merge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			moves := Explain(testWorld([]Item{tc.item}), tc.item.ID)
+			if len(moves) != 1 || !strings.Contains(moves[0].Because.String(), tc.want) {
+				t.Fatalf("explanation = %#v, want %q", moves, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadyAssigneeAndZeroSinceOrdering(t *testing.T) {
+	assigned := ready("assigned", P2, Small, time.Hour)
+	assigned.Assignee = "h/a/a"
+	assigned.AssigneeName = "a"
+	busy := Item{ID: "busy", Stage: Building, Holder: "h/a/a", Working: []string{"h/a/a"}, Class: Small, Since: testNow}
+	p := Compute(testWorld([]Item{assigned, busy}, testSeat("a"), testSeat("b")))
+	if moves := actionMoves(p, Build); len(moves) != 0 {
+		t.Fatalf("another builder took the assigned ready item: %#v", moves)
+	}
+	p = Compute(testWorld([]Item{assigned}, testSeat("a"), testSeat("b")))
+	if moves := actionMoves(p, Build); len(moves) != 1 || moves[0].Seat != "h/a/a" {
+		t.Fatalf("eligible assignee did not take the item: %#v", p.Moves)
+	}
+
+	unknownAge := ready("a-unknown", P2, Small, 0)
+	unknownAge.Since = time.Time{}
+	older := ready("b-older", P2, Small, time.Hour)
+	p = Compute(testWorld([]Item{unknownAge, older}, testSeat("a")))
+	if moves := actionMoves(p, Build); len(moves) != 1 || moves[0].Item != older.ID {
+		t.Fatalf("zero stage time affected age ordering: %#v", p.Moves)
+	}
+}
+
+func TestConstraintOmitsStagesWithoutOpenItems(t *testing.T) {
+	p := Compute(testWorld([]Item{ready("only", P2, Small, time.Hour)}, testSeat("a")))
+	if strings.Contains(p.Constraint, "review") || strings.Contains(p.Constraint, "rework") {
+		t.Fatalf("constraint names a stage with no open item: %q", p.Constraint)
+	}
+}
+
 func fiveAccountStarts() []HistoryRow {
 	rows := make([]HistoryRow, 5)
 	for i := range rows {
@@ -267,6 +380,44 @@ func TestReviewDoesNotUseBudgetAndLoadDoesNotRefuse(t *testing.T) {
 	w.Machines = []Machine{{Host: "h", Load: pointer(100.0), Cores: &cores, ReadAt: testNow}}
 	if len(actionMoves(Compute(w), Build)) != 1 {
 		t.Fatalf("review consumed budget or informational load refused a build: %#v", Compute(w).Moves)
+	}
+}
+
+func TestComputeDistinguishesReadyAndBlockedWork(t *testing.T) {
+	items := []Item{
+		ready("takeable", P2, Small, 0),
+		{ID: "blocked", Stage: Ready, Blockers: []string{"unknown:blocked"}, Priority: P2, Class: Small, Since: testNow},
+	}
+	p := Compute(testWorld(items, testSeat("a")))
+	if got := p.Stages[0].Takers(); !strings.Contains(got, "1 ready, 1 blocked") {
+		t.Fatalf("build row hides blocked work: %q", got)
+	}
+	if !strings.Contains(p.Constraint, "1 ready, 1 blocked") {
+		t.Fatalf("constraint hides blocked work: %q", p.Constraint)
+	}
+	data, err := json.Marshal(p.Stages[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stage map[string]any
+	if err := json.Unmarshal(data, &stage); err != nil {
+		t.Fatal(err)
+	}
+	if stage["ready"] != float64(1) || stage["blocked"] != float64(1) {
+		t.Fatalf("stage JSON = %s, want one ready and one blocked", data)
+	}
+}
+
+func TestComputeDisclosesMissingUsageAndMachineReadings(t *testing.T) {
+	p := Compute(World{Host: "h", Now: testNow, Seats: []Seat{testSeat("a")}})
+	fields := map[string]bool{}
+	for _, unknown := range p.Unknown {
+		fields[unknown.Field] = true
+	}
+	for _, field := range []string{"usage", "machine.h"} {
+		if !fields[field] {
+			t.Errorf("missing reading %q is silent: %#v", field, p.Unknown)
+		}
 	}
 }
 
