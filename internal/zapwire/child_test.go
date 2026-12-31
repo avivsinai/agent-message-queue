@@ -19,6 +19,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 	"github.com/avivsinai/agent-message-queue/internal/zapwire"
@@ -35,9 +36,11 @@ func TestRealCompanionProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	binary := filepath.Join(home, "amq-zap")
-	cmd := exec.Command("go", "build", "-o", binary, filepath.Join(moduleRoot(t), "cmd", "amq-zap"))
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build companion: %v: %s", err, output)
+	if err := testenv.BuildGoProgram(context.Background(), testenv.GoBuildOptions{
+		Output:   binary,
+		Packages: []string{filepath.Join(moduleRoot(t), "cmd", "amq-zap")},
+	}); err != nil {
+		t.Fatalf("build companion: %v", err)
 	}
 	t.Setenv("HOME", home)
 	serverRoot := filepath.Join(home, "server")

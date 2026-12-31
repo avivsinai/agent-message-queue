@@ -81,6 +81,10 @@ func launchCLIFixture(t *testing.T, sessions ...string) (string, string) {
 			}
 		})
 	}
+	for _, key := range sessionguard.AgentSessionMarkers() {
+		setOptionalEnv(t, key, "", false)
+	}
+	setOptionalEnv(t, envMe, "", false)
 	if err := os.WriteFile(filepath.Join(project, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -250,6 +254,29 @@ func TestOutputLaunchResult(t *testing.T) {
 	}
 }
 
+// Review finding: maintainer request. A single-seat human refusal names the seat.
+func TestLaunchHumanRefusalNamesSeat(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	provider := filepath.Join(project, "claude")
+	if err := os.WriteFile(provider, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", project+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": launch.NewClaudeAdapter("claude")}, nil
+	}
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab"})
+	})
+	want := "claude: provider_project_contained: provider executable resolves inside the project"
+	if GetExitCode(err) != ExitActionRequired || err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("refusal = %v, want prefix %q", err, want)
+	}
+	if !strings.Contains(stdout, "  claude: degraded\n") {
+		t.Fatalf("human output = %q, want seat row", stdout)
+	}
+}
+
 // A launcher typo is a usage error, not a session lookup failure.
 func TestLaunchRejectsUnknownLauncher(t *testing.T) {
 	err := runLaunchEngine([]string{"--launcher", "ghosty"})
@@ -309,6 +336,7 @@ func TestOutputLaunchResultSaysWhereANewLayoutOpens(t *testing.T) {
 	}
 }
 
+// Review finding: a plain first launch must keep the general trust remedy.
 func TestLaunchNonInteractiveUntrustedIsExit6AndNoRuntimeWrites(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
 	root := filepath.Join(project, defaultCoopRoot, "collab")

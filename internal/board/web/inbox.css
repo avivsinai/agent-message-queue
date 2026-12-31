@@ -11,6 +11,9 @@
 /* Message text keeps its line breaks. */
 .view-inbox .question-text { white-space: pre-wrap; }
 
+.view-inbox .team-request-plan { margin: 12px 0; }
+.view-inbox .team-request-plan pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--font-code); }
+
 /* Waiting is two lists: what blocks work, then what can wait. Each list is
    one surface, and its rows part with a hairline. */
 .inbox-group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 24px 0 8px; font: 600 15px/1.5 var(--font-ui); }

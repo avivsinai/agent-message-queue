@@ -89,6 +89,10 @@ type teamCreatePlan struct {
 	// saved by older releases, and schema-2 plans saved before this field,
 	// have none and resume without the check.
 	RepositoryID string `json:"repository_id,omitempty"`
+	// TrustToken binds the exact trust subject shown by a team request. It is
+	// private journal data and is compared again before creation.
+	TrustToken    string `json:"trust_token,omitempty"`
+	TrustRequired bool   `json:"trust_required,omitempty"`
 }
 
 var errTeamRepositoryFolderChanged = errors.New("the repository folder changed after the preview")

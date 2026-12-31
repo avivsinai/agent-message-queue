@@ -22,6 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/chatwatch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"github.com/avivsinai/agent-message-queue/internal/update"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
@@ -157,11 +158,13 @@ func TestChatWatchEndToEnd(t *testing.T) {
 	build := func(packageName, name string, errCh chan<- error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "go", "build", "-o", filepath.Join(bin, name), "./"+packageName)
-		cmd.Dir = repo
-		output, err := cmd.CombinedOutput()
+		err := testenv.BuildGoProgram(ctx, testenv.GoBuildOptions{
+			Dir:      repo,
+			Output:   filepath.Join(bin, name),
+			Packages: []string{"./" + packageName},
+		})
 		if err != nil {
-			errCh <- fmt.Errorf("build %s: %v\n%s", packageName, err, output)
+			errCh <- fmt.Errorf("build %s: %w", packageName, err)
 			return
 		}
 		errCh <- nil

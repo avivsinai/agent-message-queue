@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/creack/pty"
 )
@@ -56,11 +57,15 @@ func runDemoWithLocalTransport(t *testing.T, refuseUnexpected bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin+string(os.PathSeparator), "./cmd/amq", "./cmd/amq-bridge", "./cmd/amq-zap")
-	build.Dir = repo
-	build.Env = workspace.StableGitEnvironment(os.Environ())
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build demo commands: %v\n%s", err, output)
+	err = testenv.BuildGoProgram(context.Background(), testenv.GoBuildOptions{
+		Dir:       repo,
+		Env:       workspace.StableGitEnvironment(os.Environ()),
+		Output:    bin + string(os.PathSeparator),
+		BuildArgs: []string{"-buildvcs=false"},
+		Packages:  []string{"./cmd/amq", "./cmd/amq-bridge", "./cmd/amq-zap"},
+	})
+	if err != nil {
+		t.Fatalf("build demo commands: %v", err)
 	}
 
 	// Regression for the review finding that inherited Git pins selected an

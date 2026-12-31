@@ -748,6 +748,30 @@ func TestReminderAtTheStaleTimeIsTheFullDoorbellWithAUsableSample(t *testing.T) 
 	}
 }
 
+// Review of PR 3233: after the clock was set back 1 h, the reminder came
+// 1 h late, because its wait ran from the wake's own read stamp. A step back
+// is a stamp that is 1 h ahead of the clock: the wake's timers do not move.
+func TestReminderKeepsItsTimeWhenTheClockIsSetBack(t *testing.T) {
+	own := -time.Minute
+	h, t0 := heldByReadsHarness(t, func(time.Duration) time.Duration { return own })
+	ownWritesRead(h, &t0, &own)
+	h.send("pending", "normal")
+	h.scan(h.cfg)
+	if h.rings() != 1 {
+		t.Fatal("the first doorbell was not typed")
+	}
+	h.injected = nil
+	own += time.Hour
+	h.cfg.inputGuard.lastOwnRead = h.cfg.inputGuard.lastOwnRead.Add(time.Hour)
+	h.now = h.deadline()
+	seen := h.now
+	attempts, rang := followDoorbell(h, seen, 2*time.Hour)
+	if got := attempts[len(attempts)-1]; !rang || got != h.cfg.settings.inputStaleFor {
+		t.Fatalf("reminder rang=%t %v after the wake first saw the step, want %v", rang, got, h.cfg.settings.inputStaleFor)
+	}
+	noBareEnter(t, h.injected)
+}
+
 func TestClaudePasteSubmitStaysPlain(t *testing.T) {
 	// agent-message-queue-nkky review: only Cursor gained paste-mode submit
 	// support. Keep the established raw-only Claude Code contract explicit.

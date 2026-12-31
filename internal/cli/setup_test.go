@@ -694,6 +694,7 @@ func TestSetupRefusesAdapterHostileCommittedConfigWithoutWrites(t *testing.T) {
 		name       string
 		mutate     func(*launch.ProjectAgentConfig)
 		wantDetail string
+		hidden     string
 	}{
 		{
 			name: "loader environment",
@@ -707,7 +708,8 @@ func TestSetupRefusesAdapterHostileCommittedConfigWithoutWrites(t *testing.T) {
 			mutate: func(agent *launch.ProjectAgentConfig) {
 				agent.Command = append(agent.Command, "bash", "./agent-wrapper")
 			},
-			wantDetail: "bash",
+			wantDetail: "argument 1 is not allowed",
+			hidden:     "bash",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -747,6 +749,9 @@ func TestSetupRefusesAdapterHostileCommittedConfigWithoutWrites(t *testing.T) {
 			var refusal *setupConfigRefusalError
 			if !errors.As(err, &refusal) || !strings.Contains(err.Error(), test.wantDetail) {
 				t.Fatalf("hostile config error = %T %v", err, err)
+			}
+			if test.hidden != "" && strings.Contains(err.Error(), test.hidden) {
+				t.Fatalf("hostile config error contains %q: %v", test.hidden, err)
 			}
 			if steps != 0 || before != setupTreeDigest(t, project) {
 				t.Fatalf("hostile refusal steps=%d changed=%t", steps, before != setupTreeDigest(t, project))

@@ -537,10 +537,12 @@ func TestClaudeNamedFreshPlanIsTicketBoundAndResumeStable(t *testing.T) {
 	if countClaudeNameFlags(inlinePlan.Argv) != 1 {
 		t.Fatalf("committed inline name was duplicated: %#v", inlinePlan.Argv)
 	}
-	invalid := namedRequest
-	invalid.CommittedArgs = []string{"--name", "bad/name/extra"}
-	if _, err := adapter.PlanFresh(invalid); err == nil || !strings.Contains(err.Error(), "invalid value") {
-		t.Fatalf("invalid committed name error = %v", err)
+	for _, args := range [][]string{{"--name", "bad/name/extra"}, {"--name=bad/name/extra"}} {
+		invalid := namedRequest
+		invalid.CommittedArgs = args
+		if _, err := adapter.PlanFresh(invalid); err == nil || !strings.Contains(err.Error(), "argument 1 (--name) has a value that is not allowed") || strings.Contains(err.Error(), "bad/name/extra") {
+			t.Fatalf("invalid committed name error = %v", err)
+		}
 	}
 }
 
@@ -804,8 +806,8 @@ func TestGrokCommittedConfigRejectsBypassFlagAsToolValue(t *testing.T) {
 		{"--tools", "--verbose"},
 	} {
 		err := ValidateCommittedConfig(adapter, CommittedConfigRequest{ProjectRoot: project, Args: args})
-		if err == nil || !strings.Contains(err.Error(), "invalid value") {
-			t.Fatalf("ValidateCommittedConfig(%q) error = %v, want invalid value", args, err)
+		if err == nil || !strings.Contains(err.Error(), "has a value that is not allowed") {
+			t.Fatalf("ValidateCommittedConfig(%q) error = %v, want value refusal", args, err)
 		}
 	}
 }
@@ -941,11 +943,11 @@ func TestAdapterEnvAndArgGrammarFailsClosed(t *testing.T) {
 		{"literal interpolation", func(request *PlanRequest) { request.EnvOverlay["LANG"] = "${REPO_LANG}" }, "invalid literal"},
 		{"shell wrapper", func(request *PlanRequest) { request.CommittedArgs = []string{"bash", "./wrapper.sh"} }, "not allowed"},
 		{"identity override", func(request *PlanRequest) { request.CommittedArgs = []string{"--session-id", testConversationID} }, "not allowed"},
-		{"committed bypass", func(request *PlanRequest) { request.CommittedArgs = []string{"--permission-mode", "bypassPermissions"} }, "invalid value"},
+		{"committed bypass", func(request *PlanRequest) { request.CommittedArgs = []string{"--permission-mode", "bypassPermissions"} }, "argument 1 (--permission-mode) has a value that is not allowed"},
 		{"bypass as flag value", func(request *PlanRequest) {
 			request.CommittedArgs = []string{"--model", "--dangerously-skip-permissions"}
-		}, "invalid value"},
-		{"unknown bypass", func(request *PlanRequest) { request.BypassArgs = []string{"--allow-everything"} }, "unrecognized operator bypass"},
+		}, "argument 1 (--model) has a value that is not allowed"},
+		{"unknown bypass", func(request *PlanRequest) { request.BypassArgs = []string{"--allow-everything"} }, "unrecognized operator bypass argument 1 (--allow-everything)"},
 		{"cwd escape", func(request *PlanRequest) { request.Cwd = t.TempDir() }, "inside the project"},
 	}
 	for _, test := range tests {
@@ -958,12 +960,24 @@ func TestAdapterEnvAndArgGrammarFailsClosed(t *testing.T) {
 			}
 		})
 	}
+	t.Run("operator bypass value", func(t *testing.T) {
+		const value = "made-up-operator-value"
+		request := base
+		request.EnvOverlay = cloneEnv(base.EnvOverlay)
+		request.BypassArgs = []string{"--allow-everything=" + value}
+		_, err := adapter.PlanFresh(request)
+		if err == nil || !strings.Contains(err.Error(), "unrecognized operator bypass argument 1 (--allow-everything)") || strings.Contains(err.Error(), value) {
+			t.Fatalf("PlanFresh error = %v, want option-only bypass refusal", err)
+		}
+	})
 	t.Run("codex committed notify override", func(t *testing.T) {
 		codexProject, codexExecutable := testExecutable(t, CodexProvider)
 		request := planRequest(codexProject, CodexProvider)
-		request.CommittedArgs = []string{"-c", "notify=[]"}
-		if _, err := NewCodexAdapter(codexExecutable).PlanFresh(request); err == nil || !strings.Contains(err.Error(), "not allowed") {
-			t.Fatalf("PlanFresh error = %v, want committed notify refusal", err)
+		const value = "made-up-committed-codex-123"
+		request.CommittedArgs = []string{"-c", "notify=" + value}
+		_, err := NewCodexAdapter(codexExecutable).PlanFresh(request)
+		if err == nil || !strings.Contains(err.Error(), "argument 1 (-c) has a value that is not allowed") || strings.Contains(err.Error(), value) {
+			t.Fatalf("PlanFresh error = %v, want committed notify refusal without the value", err)
 		}
 	})
 }
@@ -1092,7 +1106,7 @@ func TestCommittedConfigValidationDoesNotRequireInstalledExecutable(t *testing.T
 		{
 			name:    "wrapper argv",
 			request: CommittedConfigRequest{ProjectRoot: project, Args: []string{"bash", "./agent-wrapper"}},
-			want:    "bash",
+			want:    "argument 1 is not allowed",
 		},
 		{
 			name:    "cwd escape",
