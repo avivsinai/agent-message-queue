@@ -251,6 +251,7 @@ const node = key => view.querySelector('[data-team-org-frame] [data-org-open="' 
 const panel = key => view.querySelector('[data-org-detail="' + key + '"]');
 const openPanels = () => view.querySelectorAll("[data-org-detail]").filter(p => !p.hidden).map(p => p.getAttribute("data-org-detail"));
 const modeKey = "amq-board-ui:" + JSON.parse(MODEL).dir + ":team-chart";
+app.store[modeKey] = "canvas"; // the page opens the List; this reader chose the chart
 const at = (x, y, k) => "translate(" + x + "px, " + y + "px) scale(" + k + ")";
 // The stage is 768 x 500 px in this DOM; a view keeps the chart inside the
 // frame with a 24 px margin, or, when it is larger, its edges 24 px inside.
@@ -263,6 +264,8 @@ assert.deepStrictEqual(view.querySelectorAll(".org-col").map(c => c.style.flexBa
 const fitK = (800 - 48) / 768;
 assert.strictEqual(transform(), "translate(24px, 24px) scale(" + fitK + ")", "the first render did not fit the chart");
 assert.strictEqual(level(), "98%");
+// The frame is as high as the fitted chart: 500 px at the fit zoom, and 24 px above and below.
+assert.strictEqual(frame().style.height, "538px", "the frame is not as high as the fitted chart");
 
 // Buttons zoom around the frame centre and stop at 50% and 200%. A chart
 // taller than the frame keeps its bottom edge 24 px inside it.
@@ -423,6 +426,7 @@ view = load(HTML);
 app.render(view);
 app.render(view);
 assert.strictEqual(transform(), before, "a live update reset the chart view");
+assert.strictEqual(frame().style.height, "538px", "a live update lost the frame height of the moved chart");
 assert.deepStrictEqual(openPanels(), ["alpha/alpha-2"], "a live update closed the details");
 assert.strictEqual(node("alpha/alpha-2").getAttribute("aria-expanded"), "true");
 for (const type of ["wheel", "keydown", "pointerdown", "click", "gesturechange", "lostpointercapture"]) {
@@ -506,10 +510,9 @@ assert.strictEqual(transform(), at((390 - 768 * 0.75) / 2, 24, 0.75), "the first
 	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": section, "MODEL": model})
 }
 
-// On a screen 600 px wide or less the Teams page opens the List, since the
-// chart does not fit; a wider screen opens the chart. The toggle still
-// switches, and a saved choice wins over the screen width.
-func TestTeamOrgScriptOpensTheListOnANarrowScreen(t *testing.T) {
+// The Teams page opens the List on a phone and on a wide screen. The toggle
+// still switches, and a saved choice wins.
+func TestTeamOrgScriptOpensTheListFirst(t *testing.T) {
 	js, err := os.ReadFile("web/team_org.js")
 	if err != nil {
 		t.Fatal(err)
@@ -548,9 +551,7 @@ assert.ok(!view.querySelector("[data-team-org-frame]").hidden && view.querySelec
 dispatch(view.querySelector('.tool-btn[data-team-org-mode="list"]'), "click");
 assert.ok(listShown(view), "List did not come back");
 
-assert.ok(listShown(open(600)), "a 600 px screen opened the chart");
-assert.ok(!listShown(open(601)), "a 601 px screen opened the List");
-assert.ok(!listShown(open(1440)), "a wide screen opened the List");
+assert.ok(listShown(open(1440)), "a wide screen opened the chart");
 assert.ok(!listShown(open(390, "canvas")), "the saved chart choice lost to the screen width");
 assert.ok(listShown(open(1440, "list")), "the saved List choice lost to the screen width");
 `
@@ -558,13 +559,13 @@ assert.ok(listShown(open(1440, "list")), "the saved List choice lost to the scre
 }
 
 // teamDetailsBootJS runs team_org.js (SCRIPT) on the Teams section (HTML)
-// in the fake DOM, as a wide screen opens it, and leaves the section in view.
+// in the fake DOM, for a reader who chose the chart, and leaves the section in view.
 const teamDetailsBootJS = `
 const vm = require("vm"), assert = require("assert");
 const document = {listeners: [], activeElement: null, addEventListener(type, fn) { this.listeners.push({type, fn}); }};
 documentRef = document;
 const window = {amqPage: {storageKey: "amq-board-ui:fixture"}, listeners: [], addEventListener(type, fn) { this.listeners.push({type, fn}); },
-  sessionStorage: {getItem() { return null; }, setItem() {}}};
+  sessionStorage: {getItem() { return "canvas"; }, setItem() {}}};
 class ResizeObserver { observe() {} }
 vm.runInContext(SCRIPT, vm.createContext({document, window, ResizeObserver, WeakSet, Math, JSON, Number, Array, String}));
 const view = parse(HTML);
@@ -825,9 +826,11 @@ assert.ok(text().classList.contains("clamped") && more().textContent === "Show a
 
 // Review finding: in List view the legend under the list still said "Drag
 // to move the chart" and showed the path to who waits for you, though the
-// List shows no chart. List mode hides the chart frame (the script test
-// above checks that), and the rule below hides those lines with it.
-func TestTeamListHidesTheChartLegendLines(t *testing.T) {
+// List shows no chart. The legend explains the chart's dots and lines, so
+// List mode hides it with the chart frame (the script test above checks that
+// the frame is hidden). With no script the List is the page, and the button
+// that opens the chart does nothing: it shows only when the page script runs.
+func TestTeamListHidesTheChartLegendAndTheDeadChartButton(t *testing.T) {
 	section, _ := teamOrgScriptPage(t, nil, "")
 	main := sourceBlock(t, section, `<div class="org-main">`, `<aside`)
 	frame, legend := strings.Index(main, `<div class="org-frame"`), strings.Index(main, `<div class="org-legend"`)
@@ -843,9 +846,12 @@ func TestTeamListHidesTheChartLegendLines(t *testing.T) {
 			t.Errorf("the legend lacks the chart line %q", line)
 		}
 	}
-	for _, selector := range []string{".org-frame[hidden] ~ .org-legend .legend-chart", ".org-frame[hidden] ~ .org-legend .org-hint"} {
+	if !strings.Contains(main, `<button type="button" class="chip" data-team-org-mode="canvas">Show the chart</button>`) {
+		t.Error("the List has no button that opens the chart")
+	}
+	for _, selector := range []string{".org-frame[hidden] ~ .org-legend", ":root:not(.enhanced) .org-list .chips"} {
 		if got := cssRuleDeclarations(assetText(t, "team_org.css"), selector); got["display"] != "none" {
-			t.Errorf("%s sets %v, want display none in List view", selector, got)
+			t.Errorf("%s sets %v, want display none", selector, got)
 		}
 	}
 }
@@ -867,6 +873,7 @@ func TestTeamOrgCSSKeepsReferenceRulesAndReadableWaits(t *testing.T) {
 		// The shared print rule hides every button, and every seat is one: print shows the seats and the whole stage.
 		"@media print {\n  .org-frame { height: auto; overflow: visible; border: 0; }\n  .org-stage { position: static; transform: none !important; }",
 		".org-stage .org-node, .org-stage .lead-card { display: flex !important; }",
+		".org-list .linkish { display: inline !important; }",
 	} {
 		if !strings.Contains(assetText(t, "team_org.css"), rule) {
 			t.Errorf("web/team_org.css lacks the reference rule %q", rule)

@@ -158,7 +158,7 @@ func TestHTMLPageCarriesHealthAndProblemRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	for _, want := range []string{"2 problems are for the coordinator to fix", "Stalled seat", "Reply overdue", "reads the thread and follows up", "status-problems", `data-view-link="teams"`} {
+	for _, want := range []string{`<p class="lead"><b>2 problems</b> for the coordinator to fix.</p>`, "Stalled agent", "Reply overdue", "reads the thread and follows up", "status-problems", `data-view-link="teams"`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Health misses %q", want)
 		}
@@ -168,7 +168,7 @@ func TestHTMLPageCarriesHealthAndProblemRows(t *testing.T) {
 	if err := WriteHTML(&page, quiet, "amq-board --html"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"0 problems are for the coordinator to fix", "No problems found. No source is turned on, so the board checked nothing."} {
+	for _, want := range []string{`<p class="lead"><b>No problems found. No source is turned on, so the board checked nothing.</b></p>`} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("quiet Health misses %q", want)
 		}
@@ -259,6 +259,8 @@ func TestHealthShowsPlainNamesAndReadableTimes(t *testing.T) {
 	}})
 	m.Sources = append(m.Sources, SourceView{Name: "board-state", Status: StatusDegraded, Partial: true, Detail: "Published snapshot could not be reloaded"})
 	m.PublishedAt, m.ConfirmedAt, m.Generation = now.Add(-2*time.Minute), now.Add(-time.Minute), 1
+	// The delivery row needs an agent: with none the page leaves the row out.
+	m.Stations = []Station{{Session: "s1", Handle: "coder"}}
 	page := renderClarityPage(t, m)
 	text := healthVisibleText(t, page)
 	for _, key := range []string{"amq-history", "board-state", "board-watcher", "claude-tasks", "codex-goals", "ext:", "linear-issues"} {
@@ -271,7 +273,7 @@ func TestHealthShowsPlainNamesAndReadableTimes(t *testing.T) {
 	}
 	for _, want := range []string{"Message history could not be read, 3 min ago", "Checked " + clockWords(now.Add(-3*time.Minute)) + ".",
 		"Message history", "Board snapshot", "File watcher", "Linear issues", "Claude tasks", "Codex goals",
-		"Published 2 min ago, last checked 1 min ago", "Agents that wake up when a message arrives", clockWords(m.PublishedAt)} {
+		"Published 2 min ago, last checked 1 min ago", "Agents that get a message when one arrives", clockWords(m.PublishedAt)} {
 		if !strings.Contains(text, want) {
 			t.Errorf("Health lacks %q:\n%s", want, text)
 		}

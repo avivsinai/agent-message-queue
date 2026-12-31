@@ -5,6 +5,8 @@
 package dialogguard
 
 import (
+	"time"
+
 	"github.com/avivsinai/agent-message-queue/internal/semver"
 	"github.com/avivsinai/agent-message-queue/internal/wakelock"
 )
@@ -15,6 +17,9 @@ const (
 	// HookMarker starts every hook command the installer writes; uninstall
 	// and doctor find AMQ's entries by it.
 	HookMarker = "AMQ_DIALOG_HOOK=1 "
+	// ClaudeHookTimeout bounds the hook that opens a marker, so a marker
+	// opens at most this long after its event.
+	ClaudeHookTimeout = 5 * time.Second
 )
 
 // Claude dialog guard states in one settings file (ClaudeAt).

@@ -24,6 +24,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -126,6 +127,11 @@ type Snapshot struct {
 	// ModelObservations are internal native evidence. The public Model copies
 	// UsageView, not this snapshot; these observations must not ride that view.
 	ModelObservations []usage.ModelObservation `json:"model_observations,omitzero"`
+	// ModelUses says which model each seat used, and when. The reports name
+	// the model of a task from it. It outlives the conversation records and
+	// goes as far back as the task history; it is internal like
+	// ModelObservations.
+	ModelUses usage.ModelUses `json:"model_uses,omitempty"`
 	// modelCostHistory is private exact-row evidence supplied by the local
 	// history reader. Native IDs must never cross a publication or face seam.
 	baseRootInput           string
@@ -274,6 +280,8 @@ type Acquisition struct {
 	ProjectID string
 	// ModelObservations persists native evidence in the private Snapshot only.
 	ModelObservations []usage.ModelObservation `json:"-"`
+	// ModelUses is what this pass read; the commit adds it to the held uses.
+	ModelUses usage.ModelUses `json:"-"`
 	// NotifierHandle is the observer handle a watch sends floor notices
 	// from; empty when this run sends none. It is stored so projections
 	// keep the seat off the Floor.
@@ -1951,6 +1959,8 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		if state.Usage == a.Usage {
 			state.ModelObservations = a.ModelObservations
 		}
+		// Uses are history: a pass that read none keeps the held ones.
+		state.ModelUses = state.ModelUses.Merge(a.ModelUses, state.PrunedBefore)
 		state.UsageState = a.UsageState
 		// Evidence staged before a concurrent prune can belong to a message
 		// that is now pruned; it is retired like the prune's own evidence.
@@ -2780,6 +2790,9 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 		}
 	}
 	buildFloor(&m, measurements["amq"], cfg, now, s.NotifierHandle)
+	if slices.ContainsFunc(m.Stations, func(st Station) bool { return st.Counted && !st.Wake.Live && !st.Wake.Parked }) {
+		m.externalMailboxes = launch.ReadExternalMailboxes(m.BaseRoot)
+	}
 	s.attachOpenReviews(&m)
 	s.attachAMQPRReviews(&m)
 	s.attachStoppedSeatUpdates(&m, memo)

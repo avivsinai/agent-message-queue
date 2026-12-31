@@ -54,7 +54,13 @@ func TestRetroDeliveryRetainsDottedBeadsChildAndOmitsMalformedEvent(t *testing.T
 		Context: map[string]any{"event": "delivered", "sha": "babc32e06f225579d3298c8c0298d9bec9821621", "size": "M", "task": task}})
 	add(Message{ID: "malformed", Kind: "status", Session: "session1", From: "amit14", Created: deliveredAt.Add(time.Minute).Format(time.RFC3339Nano), Labels: []string{"task:bad task"},
 		Context: map[string]any{"event": "delivered", "sha": strings.Repeat("a", 40), "size": "S", "task": "bad task"}})
-	state.ModelObservations = []usage.ModelObservation{{Session: "session1", Handle: "builder", At: startedAt.Add(time.Hour), Model: "kimi-k3.1-pro"}}
+	state.Input.Results[0].Result.AMQ = &AMQContext{Conversations: []Conversation{{Session: "session1", Handle: "builder", Provider: usage.Pi, ID: "native-builder", State: "ready"}}}
+	// The seat changed its model before the dispatch, so only the later one did
+	// the work.
+	state.ModelUses = usage.ModelUses{"session1/builder": {
+		{Harness: usage.Pi, ConversationID: "native-builder", From: readyAt.Add(-time.Hour), To: readyAt.Add(-time.Minute), Model: "earlier-model", Uses: 1},
+		{Harness: usage.Pi, ConversationID: "native-builder", From: readyAt.Add(time.Minute), To: deliveredAt, Model: "kimi-k3.1-pro", Uses: 1},
+	}}
 
 	report := state.deliveryHistory(since, until, until)
 	if !report.HistoryCovered || report.OmittedTasks != 1 || report.OmittedReasons["invalid_task_id"] != 1 || len(report.Rows) != 1 {

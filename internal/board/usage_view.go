@@ -1,6 +1,7 @@
 package board
 
 import (
+	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -70,6 +71,8 @@ type UsageView struct {
 	// modelObservations stays out of the public model. The acquisition moves
 	// it to the internal Snapshot before this view is serialized.
 	modelObservations []usage.ModelObservation
+	// modelUses stays out of it in the same way.
+	modelUses usage.ModelUses
 	// ModelStops are current Pi transcript facts for ready conversations.
 	// A final error or affirmative final completion is concrete evidence.
 	ModelStops map[string]usage.PiModelStop `json:"model_stops,omitempty"`
@@ -362,15 +365,40 @@ func (v *UsageView) ModelObservations() []usage.ModelObservation {
 	return slices.Clone(v.modelObservations)
 }
 
+// ModelUses exposes the seats' model uses to the acquisition only.
+func (v *UsageView) ModelUses() usage.ModelUses {
+	if v == nil {
+		return nil
+	}
+	return v.modelUses
+}
+
 // UsageMapping maps each harness session an AMQ record ties to a worker.
 // Spend is history, so ready and revoked records attribute it; uncertain
 // ones do not. A harness session two records tie to different workers
 // attributes to neither.
 func UsageMapping(convs []Conversation) usage.Mapping {
+	return conversationMapping(convs, "ready", "revoked")
+}
+
+// ModelUseMapping is UsageMapping plus the last conversation of each stopped
+// seat. A current record of the same conversation wins over a stopped one.
+func ModelUseMapping(convs []Conversation) usage.Mapping {
+	mapping := conversationMapping(convs, "stopped")
+	for _, c := range convs {
+		if c.State != "stopped" {
+			delete(mapping, usage.SessionRef{Harness: c.Provider, ID: c.ID})
+		}
+	}
+	maps.Copy(mapping, UsageMapping(convs))
+	return mapping
+}
+
+func conversationMapping(convs []Conversation, states ...string) usage.Mapping {
 	out := usage.Mapping{}
 	conflict := map[usage.SessionRef]bool{}
 	for _, c := range convs {
-		if c.State != "ready" && c.State != "revoked" {
+		if !slices.Contains(states, c.State) {
 			continue
 		}
 		ref := usage.SessionRef{Harness: c.Provider, ID: c.ID}
@@ -427,10 +455,11 @@ func readyModelStops(convs []Conversation, stops map[string]usage.PiModelStop) m
 
 // WithCurrent returns the view as one pass publishes it: stops are the model
 // stops that pass read, and observations the native evidence of the read
-// that made the view. A set heldSince marks figures no newer read replaced.
-func (v UsageView) WithCurrent(convs []Conversation, stops map[string]usage.PiModelStop, observations []usage.ModelObservation, heldSince time.Time) *UsageView {
+// that made the view, with the model uses it found. A set heldSince marks
+// figures no newer read replaced.
+func (v UsageView) WithCurrent(convs []Conversation, stops map[string]usage.PiModelStop, observations []usage.ModelObservation, uses usage.ModelUses, heldSince time.Time) *UsageView {
 	v.ModelStops = readyModelStops(convs, stops)
-	v.modelObservations = observations
+	v.modelObservations, v.modelUses = observations, uses
 	if v.HeldSince.IsZero() {
 		v.HeldSince = heldSince
 	}

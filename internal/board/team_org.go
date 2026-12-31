@@ -15,10 +15,12 @@ type TeamOrgPage struct {
 	CoordinatorNote string        `json:"coordinator_note,omitempty"`
 	QuestionNote    string        `json:"question_note,omitempty"`
 	Teams           []TeamOrgTeam `json:"teams"`
-	// noTeamWaiting are the seats that wait for the owner but are not in
-	// the chart: the List's rows under Not on a team. Only the page sets
-	// them, so its summary and pill count them.
-	noTeamWaiting []TeamOrgNode
+	// noChart are the seats of the noChartTeams teams that have no chart,
+	// and noTeam the seats on no team: the List's rows that the chart has no
+	// card for. Only the page sets them, so its summary and pill count
+	// every row and every team of the List.
+	noChart, noTeam []TeamOrgNode
+	noChartTeams    int
 }
 
 type TeamOrgTeam struct {
@@ -466,10 +468,20 @@ func (node TeamOrgNode) AskHead() string {
 	return strings.Join(parts, " and ") + " wait for you"
 }
 
+// waitsOnPrompt says that the terminal of a seat in this state shows a
+// prompt that only a person can answer. Teams counts such a seat as waiting
+// for the owner, and Health counts its problem apart from the coordinator's.
+func waitsOnPrompt(state StationState) bool {
+	return state == StationDialog || state == StationDialogMay
+}
+
 // teamOrgChip maps a seat state to a state chip: the reference states, plus
 // "look" for the seats AMQ marks as stalled, at a limit or stopped on a
 // model error.
 func teamOrgChip(state string) string {
+	if waitsOnPrompt(StationState(state)) {
+		return "waits"
+	}
 	switch StationState(state) {
 	case StationWorking:
 		return "running"
@@ -477,7 +489,7 @@ func teamOrgChip(state string) string {
 		return "idle"
 	case StationOff:
 		return "off"
-	case "waits", StationDialog, StationDialogMay:
+	case "waits":
 		return "waits"
 	case StationStalled, StationLimit, StationModelError:
 		return "look"
@@ -535,7 +547,7 @@ type teamOrgFact struct{ Key, Value string }
 func buildTeamOrgChart(org *TeamOrgPage) teamOrgChart {
 	chart := teamOrgChart{Column: teamOrgColumn}
 	if org == nil {
-		chart.Summary = "No teams yet. No one waits for you."
+		chart.Summary = "No teams yet."
 		return chart
 	}
 	seen := map[string]bool{}
@@ -580,27 +592,28 @@ func buildTeamOrgChart(org *TeamOrgPage) teamOrgChart {
 	}
 	chart.Width = max(n*chart.Column+8, 360)
 	chart.RootHot = len(waitCols) > 0
+	// A team with no chart, and an agent on no team, have no card in the
+	// chart. The summary counts them with the others, so its totals are the
+	// List's, and says how many agents are on no team.
+	for _, node := range org.noChart {
+		count(node)
+	}
+	inTeams, teams := len(seen), n+org.noChartTeams
+	for _, node := range org.noTeam {
+		count(node)
+	}
 	text := "No teams yet. "
-	if n > 0 {
-		text = pluralize(len(seen), "agent") + " in " + pluralize(n, "team") + ". "
+	if teams > 0 {
+		text = pluralize(inTeams, "agent") + " in " + pluralize(teams, "team") + ". "
+		if len(seen) > inTeams {
+			text = fmt.Sprintf("%s: %d in %s, %d not on a team. ", pluralize(len(seen), "agent"), inTeams, pluralize(teams, "team"), len(seen)-inTeams)
+		}
 	}
-	chart.Waiting = append(chart.Waiting, org.noTeamWaiting...)
-	switch len(chart.Waiting) {
-	case 0:
-		text += "No one waits for you"
-	case 1:
-		text += "1 waits for you"
-	default:
-		text += fmt.Sprintf("%d wait for you", len(chart.Waiting))
-	}
-	if len(org.noTeamWaiting) > 0 {
-		text += fmt.Sprintf(" (%d not in the chart)", len(org.noTeamWaiting))
-	}
-	// Every chip but waits has its count, in the legend's order, so the
-	// counts add up to the agent total. The seats that wait but are not in
-	// the chart are counted apart.
+	// Every chip has its count, in the legend's order, so the counts add up
+	// to the agent total. A count of zero is left out.
 	var more []string
 	for _, part := range []struct{ chip, one, many string }{
+		{"waits", "waits for you", "wait for you"},
 		{"running", "running", "running"}, {"idle", "idle", "idle"}, {"look", "needs a look", "need a look"},
 		{"off", "off", "off"}, {"unknown", "no signal", "no signal"},
 	} {
@@ -612,10 +625,10 @@ func buildTeamOrgChart(org *TeamOrgPage) teamOrgChart {
 			more = append(more, fmt.Sprintf("%d %s", n, part.many))
 		}
 	}
+	chart.Summary = strings.TrimSpace(text + strings.Join(more, ", "))
 	if len(more) > 0 {
-		text += ", " + strings.Join(more, ", ")
+		chart.Summary += "."
 	}
-	chart.Summary = text + "."
 	// The bar is measured in half columns: column i spans [2i, 2i+2], its
 	// centre is 2i+1, and the coordinator's stub lands on n, the middle.
 	onPath := func(from, to int) bool {

@@ -68,10 +68,9 @@ contain duplicate object keys, including case variants.
 
 History starts at the record's declaration time and has no value before it.
 An identical replay preserves the original timestamp and bytes. A later model
-change appends history at that later change. Unmanaged fleets have no launch
-binding, so task confirmation remains `declared_unconfirmed`; conversation and
-usage evidence determine the displayed `k of n confirmed` count. Declaration
-does not launch, adopt, or remap a seat.
+change appends history at that later change. A declaration alone stays
+`declared_unconfirmed`; the recorded use of the seat confirms it or names
+another model. Declaration does not launch, adopt, or remap a seat.
 
 ## Construction and lifecycle
 

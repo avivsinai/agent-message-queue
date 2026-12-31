@@ -74,7 +74,7 @@ func GateTuner(history ModelHistory, openQualityChange bool, openProposal Qualit
 }
 
 func hasAttributedTasks(model ModelQuality) bool {
-	return model.ConfirmedN != nil && *model.ConfirmedN > 0 || model.DeclaredUnconfirmedN != nil && *model.DeclaredUnconfirmedN > 0
+	return model.ObservedN > 0 || model.ConfirmedN != nil && *model.ConfirmedN > 0 || model.DeclaredUnconfirmedN != nil && *model.DeclaredUnconfirmedN > 0
 }
 
 // SettledModelTasks selects the delivery cohort whose final verdict is pass

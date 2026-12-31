@@ -9,10 +9,10 @@
   // A null view means "fit the chart to its width" on the next render that
   // can measure it.
   // SHORTCUT: one pointer only; a two-finger touch pinch outside Safari needs a second pointer tracked here.
-  var ZOOM_MIN = 0.5, ZOOM_MAX = 2, ZOOM_STEP = 1.25, PAN_STEP = 60, DRAG_START = 4, FIT_PAD = 24, READABLE = 0.75, NARROW = 600;
+  var ZOOM_MIN = 0.5, ZOOM_MAX = 2, ZOOM_STEP = 1.25, PAN_STEP = 60, DRAG_START = 4, FIT_PAD = 24, READABLE = 0.75;
   var ZOOM_KEYS = {"+": ZOOM_STEP, "=": ZOOM_STEP, "-": 1 / ZOOM_STEP, "_": 1 / ZOOM_STEP};
   var PAN_KEYS = {ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1]};
-  var chart = {view: null, selected: "", mode: "canvas", filter: "all", modeKey: null};
+  var chart = {view: null, selected: "", mode: "list", filter: "all", modeKey: null};
   var drag = null, swallowClick = false, bound = new WeakSet(), gestureK = 1, anchor = null, centres = [];
   function clamp(value, low, high) { return Math.min(high, Math.max(low, value)); }
   function clampZoom(k) { return clamp(k, ZOOM_MIN, ZOOM_MAX); }
@@ -60,6 +60,8 @@
   function applyView(p, glide) {
     var v = chart.view;
     if (!p || !v) { return; }
+    // A live update brings a new frame: it gets the height of the last fit.
+    if (v.h) { p.frame.style.height = v.h + "px"; }
     var fw = p.frame.clientWidth, fh = p.frame.clientHeight;
     if (fw && fh) {
       v.x = bounds(v.x, p.stage.offsetWidth * v.k, fw);
@@ -74,14 +76,16 @@
   }
   // The first view fits the chart's width and stays readable: never below
   // 75%, centred, and a wider chart is then moved like any other. Fit (the
-  // button or 0) shows the whole chart and may go down to 50%.
+  // button or 0) shows the whole chart and may go down to 50%. The frame is
+  // as high as the fitted chart, up to the height the style sheet gives it.
   function fitView(p, glide, whole) {
     if (!p) { return; }
+    p.frame.style.height = "";
     var fw = p.frame.clientWidth, fh = p.frame.clientHeight, sw = p.stage.offsetWidth, sh = p.stage.offsetHeight;
     if (!fw || !fh || !sw || !sh) { return; }
     var k = Math.min(1, (fw - 2 * FIT_PAD) / sw);
     k = whole ? clampZoom(Math.min(k, (fh - 2 * FIT_PAD) / sh)) : clamp(k, READABLE, ZOOM_MAX);
-    chart.view = {k:k, x:(fw - sw * k) / 2, y:FIT_PAD, fitted:whole ? "whole" : "width"};
+    chart.view = {k:k, x:(fw - sw * k) / 2, y:FIT_PAD, fitted:whole ? "whole" : "width", h:Math.min(fh, Math.ceil(sh * k) + 2 * FIT_PAD)};
     applyView(p, glide);
   }
   function zoomAt(p, factor, px, py, glide) {
@@ -235,13 +239,15 @@
     var empty = view.querySelector("[data-team-list-empty]"), table = view.querySelector("[data-team-list-table]");
     if (empty) { empty.hidden = shown !== 0; }
     if (table) { table.hidden = shown === 0; }
+    // A filter opens the fold of agents not seen for 7 days when it shows one of them.
+    var old = view.querySelector("[data-team-list-old]");
+    if (old && chart.filter !== "all" && Array.prototype.some.call(old.querySelectorAll("[data-team-list-row]"), function (row) { return !row.hidden; })) { old.open = true; }
   }
-  // A saved choice wins. Without one, a screen 600 px wide or less opens the
-  // List: the chart does not fit there. The chart stays one tap away.
+  // The page opens the List. The chart is one press away, and a saved
+  // choice comes back on the next load.
   function storageKey() {
     if (chart.modeKey === null) {
       chart.modeKey = window.amqPage.storageKey + ":team-chart";
-      if (window.innerWidth <= NARROW) { chart.mode = "list"; }
       try {
         var saved = window.sessionStorage.getItem(chart.modeKey);
         if (saved === "list" || saved === "canvas") { chart.mode = saved; }

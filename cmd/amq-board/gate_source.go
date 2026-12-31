@@ -52,17 +52,15 @@ func openGateApproval(route board.ToolApprovalRoute) (gateApprovalHandle, error)
 	return gateApprovalHandle{store: actiongate.NewStore(root, route.Scope), rootID: actual, close: closeRoot}, nil
 }
 
-// nativeGateBinding is the authenticated native identity needed to admit a
-// zero-scope request. An AMQ home or a claimed queue handle is not membership.
-type nativeGateBinding struct {
-	name, harness, session string
-	queueSession           string
-	rootID                 string
-	target                 string
-	incarnation            string
+// boardBinding is one binding whose root is proven to be one of the board's
+// queue roots. An AMQ home or a claimed queue handle is not membership.
+type boardBinding struct {
+	record       binding.Binding
+	proof        dialog.BoardBinding
+	queueSession string
 }
 
-func nativeGateBindings(baseRoot string, queueRoots []board.ToolApprovalQueueRoot) ([]nativeGateBinding, error) {
+func boardBindings(baseRoot string, queueRoots []board.ToolApprovalQueueRoot) ([]boardBinding, error) {
 	allowedRoots := make(map[string]string, len(queueRoots)+1)
 	identity, err := fsq.StableTreeIdentity(baseRoot)
 	if err != nil {
@@ -80,23 +78,17 @@ func nativeGateBindings(baseRoot string, queueRoots []board.ToolApprovalQueueRoo
 	if err != nil {
 		return nil, err
 	}
-	out := make([]nativeGateBinding, 0, len(available))
+	out := make([]boardBinding, 0, len(available))
 	for _, bound := range available {
 		proof, fresh, err := dialog.ReadBoardBinding(bound.Name)
 		if err != nil {
 			continue
 		}
-		bound = fresh
-		if bound.Carrier != "" && bound.Carrier != binding.CarrierNative || bound.Removed != "" {
-			continue
-		}
 		queueSession, member := allowedRoots[proof.RootID]
-		if !member {
+		if !member || fresh.Removed != "" || fresh.Name == "" || fresh.Harness == "" {
 			continue
 		}
-		if bound.Name != "" && bound.Harness != "" && bound.NativeSession != "" {
-			out = append(out, nativeGateBinding{name: bound.Name, harness: bound.Harness, session: bound.NativeSession, queueSession: queueSession, rootID: proof.RootID, target: proof.Target, incarnation: proof.Incarnation})
-		}
+		out = append(out, boardBinding{record: fresh, proof: proof, queueSession: queueSession})
 	}
 	return out, nil
 }
@@ -116,7 +108,7 @@ func gateApprovals(ctx context.Context, m *board.Model, now time.Time) error {
 		board.AttachToolApprovals(m, set)
 		return err
 	}
-	native, err := nativeGateBindings(m.BaseRoot, roots)
+	bindings, err := boardBindings(m.BaseRoot, roots)
 	if err != nil {
 		set := board.ReadToolApprovals(nil, now)
 		board.AttachToolApprovals(m, set)
@@ -169,8 +161,9 @@ func gateApprovals(ctx context.Context, m *board.Model, now time.Time) error {
 		if record.Actor != actiongate.NativeActor || record.BaseRoot != "" || record.QueueSession != "" {
 			return false
 		}
-		for _, bound := range native {
-			if bound.name == record.DialogBinding && bound.harness == record.Harness && bound.session == record.HarnessSession {
+		for _, bound := range bindings {
+			native := bound.record
+			if !native.Mailbox() && native.Name == record.DialogBinding && native.Harness == record.Harness && native.NativeSession == record.HarnessSession {
 				return true
 			}
 		}
