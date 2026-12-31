@@ -97,6 +97,7 @@ details.usage-disclosure > summary::before { margin: 0 2px; }
 .usage-groups .usage-details { margin-top: 4px; border-top: 0; }
 .usage-history-note[data-state="partial"], .usage-warning { color: var(--wait-ink); }
 .usage-history-note[data-state="failed"], .usage-history-note[data-state="stale"] { color: var(--danger); }
+.usage-hosts { margin-top: 24px; }
 .usage-total-row th, .usage-total-row td { font-weight: 600; }
 .usage-models-table { min-width: 56rem; }
 .usage-models-table caption { padding: 0 0 8px; color: var(--muted); font-size: 13px; font-weight: 600; text-align: left; }
