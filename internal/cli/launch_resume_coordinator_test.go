@@ -198,6 +198,70 @@ func TestAgentResumeDoesNotInventProgramArea(t *testing.T) {
 	}
 }
 
+// Review finding: a pending seat made the printed resume command replace the full-team approval.
+func TestAgentResumePendingSeatUsesGeneralRemedy(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	cfg := readResumeTestConfig(t, project)
+	cfg.Agents = append(cfg.Agents, launch.ProjectAgentConfig{Handle: "coder", Adapter: launch.ClaudeProvider, Command: []string{"claude"}, ResumePolicy: launch.ResumeEnabled})
+	writeResumeTestConfig(t, project, cfg)
+	root := filepath.Join(project, defaultCoopRoot, "collab")
+	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
+		t.Fatal(err)
+	}
+	markResumeTestConversationReady(t, project)
+	markResumeTestConversationPending(t, project, "coder")
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	_, _, approveErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab", "--launcher", launch.LauncherCommands})
+	})
+	if GetExitCode(approveErr) != ExitActionRequired || !strings.Contains(approveErr.Error(), "execute the emitted commands") {
+		t.Fatalf("owner approval = exit %d, %v", GetExitCode(approveErr), approveErr)
+	}
+
+	t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
+	stdout, _, runErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab", "--resume-only", "--json"})
+	})
+	var result launch.ReconcileResult
+	if GetExitCode(runErr) != ExitActionRequired || json.Unmarshal([]byte(stdout), &result) != nil || result.Reason != "untrusted_config_digest" {
+		t.Fatalf("resume = exit %d, %v, %s", GetExitCode(runErr), runErr, stdout)
+	}
+	stale := false
+	for _, agent := range result.Agents {
+		stale = stale || agent.Handle == "coder" && agent.Reason == launch.ReasonStaleConversation
+	}
+	if !stale {
+		t.Fatalf("seat reasons = %+v, want pending coder to be stale", result.Agents)
+	}
+	want := "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal"
+	if result.Remedy != want {
+		t.Fatalf("remedy = %q, want %q", result.Remedy, want)
+	}
+}
+
+// Review finding: the printed resume command dropped the coordinator's --approve-pi.
+func TestAgentResumeRemedyPreservesApprovePi(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	markResumeTestConversationReady(t, project)
+	approveResumeTestPlan(t)
+	cfg := readResumeTestConfig(t, project)
+	cfg.Agents[0].Command = []string{"claude", "--model", "new-model"}
+	writeResumeTestConfig(t, project, cfg)
+	t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
+	stdout, _, runErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab", "--resume-only", "--approve-pi", "--json"})
+	})
+	var result launch.ReconcileResult
+	if GetExitCode(runErr) != ExitActionRequired || json.Unmarshal([]byte(stdout), &result) != nil || result.Reason != "untrusted_config_digest" {
+		t.Fatalf("resume = exit %d, %v, %s", GetExitCode(runErr), runErr, stdout)
+	}
+	want := "from an owner terminal in the team's project folder, run: amq launch --session collab --resume-only --approve-pi"
+	if result.Remedy != want {
+		t.Fatalf("remedy = %q, want %q", result.Remedy, want)
+	}
+}
+
 // Review finding: the early declaration refusal hid the real missing-conversation cause.
 func TestAgentResumeWithoutApprovalOrConversationReportsMissingConversation(t *testing.T) {
 	launchCLIFixture(t, "collab")
@@ -334,6 +398,37 @@ func markResumeTestConversationReady(t *testing.T, project string, handles ...st
 		if err := launch.WriteConversation(deliveryRoot, lease, record); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := deliveryRoot.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func markResumeTestConversationPending(t *testing.T, project, handle string) {
+	t.Helper()
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	root := filepath.Join(project, defaultCoopRoot, "collab")
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := launch.AcquireLease(deliveryRoot, nativeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles(handle); err != nil {
+		t.Fatal(err)
+	}
+	record := launch.ConversationRecord{Version: launch.ConversationVersion, Handle: handle, State: launch.CapturePending, LaunchNonce: nativeID}
+	if err := launch.WriteConversation(deliveryRoot, lease, record); err != nil {
+		t.Fatal(err)
 	}
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)

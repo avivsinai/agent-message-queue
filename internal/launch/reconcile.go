@@ -188,11 +188,15 @@ const launchTrustRemedy = "the launch plan requires the owner's trust confirmati
 
 func namedSessionTrustRemedy(request ReconcileRequest, result ReconcileResult) string {
 	if request.Session == "" || !request.ResumeOnly || slices.ContainsFunc(result.Agents, func(agent AgentReconcileResult) bool {
-		return agent.Reason == ReasonNoSavedConversation
+		return agent.Reason == ReasonNoSavedConversation || agent.Reason == ReasonStaleConversation
 	}) {
 		return launchTrustRemedy
 	}
-	return "from an owner terminal in the team's project folder, run: amq launch --session " + request.Session + " --resume-only"
+	remedy := "from an owner terminal in the team's project folder, run: amq launch --session " + request.Session + " --resume-only"
+	if request.ApprovePi {
+		remedy += " --approve-pi"
+	}
+	return remedy
 }
 
 const seatReplaceTrustRemedy = "the launch plan requires the owner's trust confirmation: run amq launch seat replace from an owner terminal outside an agent session and confirm it"
