@@ -1204,6 +1204,30 @@ const (
 	bulletJoin    = "\x02"
 )
 
+// sentenceEnd is the first place where sep ends a sentence, or -1. The dot of
+// an abbreviation inside a sentence ends none.
+func sentenceEnd(text, sep string) int {
+	for from := 0; ; {
+		i := strings.Index(text[from:], sep)
+		if i < 0 {
+			return -1
+		}
+		i += from
+		from = i + len(sep)
+		word := text[strings.LastIndexAny(text[:i], " \n\t([")+1 : i+1]
+		next, _ := utf8.DecodeRuneInString(strings.TrimLeft(text[from:], " \n\t"))
+		switch strings.ToLower(word) {
+		case "e.g.", "i.e.", "vs.":
+			continue
+		case "etc.":
+			if unicode.IsLower(next) || next == '(' || next == '[' {
+				continue
+			}
+		}
+		return i
+	}
+}
+
 // Sentence reduces prose to one plain sentence: comments, headings, markdown
 // syntax, reference-only lines and a short leading label are dropped, the text
 // stops at the first sentence end, and the result is cut on a word boundary at
@@ -1264,7 +1288,7 @@ func Sentence(text string) string {
 	})
 	end := len(text)
 	for _, sep := range []string{". ", "? ", "! ", ";", ".\n", "?\n", "!\n"} {
-		if i := strings.Index(text, sep); i >= 0 && i < end {
+		if i := sentenceEnd(text, sep); i >= 0 && i < end {
 			end = i
 			if sep != ";" {
 				end = i + 1

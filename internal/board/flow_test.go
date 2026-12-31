@@ -95,6 +95,22 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 	if len(progress.Items) != 2 || progress.Items[1].Ref != linked.Ref || progress.CI != CIRed {
 		t.Errorf("the same-work PR did not ride on its bead card: items=%v ci=%q", progress.Items, progress.CI)
 	}
+	// A review of a task's pull request that is requested from the owner: the
+	// flag, the column and the Inbox say the same, and the row names the pull
+	// request.
+	asked := linked
+	asked.State, asked.WaitsOn, asked.Reason = StateNeedsHuman, []Owner{{Kind: OwnerHuman, Display: "owner"}}, Reason{Text: "your review requested"}
+	s.Input.Results = []NamedResult{{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{asked}}}}
+	waits := s.Project(DefaultConfig(), now, "test")
+	var rows []string
+	for _, it := range waits.Inbox.Items {
+		if it.ID == "task-progress" {
+			rows = append(rows, it.Title)
+		}
+	}
+	if card := waits.FlowCards()["task-progress"]; len(card.Flags) != 1 || card.Column != ColumnWaiting || card.Reason.Text != "your review requested" || len(rows) != 1 || rows[0] != "Review #10: PR" {
+		t.Errorf("the task with a review for the owner has flags %v, column %q, reason %q and Inbox rows %q", card.Flags, card.Column, card.Reason.Text, rows)
+	}
 	if flags := cards[review.Ref.String()].Flags; len(flags) != 1 || flags[0] != FlagNeedsYou {
 		t.Errorf("the review-requested PR has flags %v, want Needs you", flags)
 	}
@@ -229,6 +245,7 @@ func TestFlowCardHeadlineSpeaksAboutTheCard(t *testing.T) {
 		{ForgeIssue, "feat(board): add the inbox link", "Part 1 of 2 for #3174.", "Add the inbox link"},
 		{ForgeIssue, "Relay limits", "Refs #3180 (Track B).", "Relay limits"},
 		{ForgeIssue, "Harden the relay", "Addresses #3194 (items 1 and 2) to harden the relay:", "Harden the relay"},
+		{ForgeIssue, "One-way answers", "The owner gives a one-way answer (merge and release, delete…", "One-way answers"},
 		{ForgeIssue, "List rows", "the `demo list` command shows each row.", "The demo list command shows each row."},
 		{ForgePullRequest, "chore(release): v1.2.0", ":robot: I have created a release beep boop ---", "Release v1.2.0"},
 		{ForgePullRequest, "fix(relay): close idle links", "On a busy host a link stays open.", "Close idle links"},

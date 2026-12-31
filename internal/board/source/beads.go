@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -410,16 +411,14 @@ func beadOwner(assignee string, humans map[string]bool) board.Owner {
 	return board.Owner{Kind: board.OwnerUnmapped, Display: assignee}
 }
 
-// plainLine is the text after the first "In plain words:" label. The label
-// starts a line or follows a sentence of the same line; anywhere else the
-// words are prose about the label.
+// plainLabel is the "In plain words:" label, also in bold. It starts a line
+// or follows a sentence of the same line; inside other prose it is no label.
+var plainLabel = regexp.MustCompile(`(?m)(?:^[ \t]*|\. )(?:In plain words:|\*\*In plain words(?::\*\*|\*\*:))(.*)$`)
+
+// plainLine is the text after the first "In plain words:" label.
 func plainLine(description string) string {
-	const label = "In plain words:"
-	for _, line := range strings.Split(description, "\n") {
-		line = strings.TrimSpace(line)
-		if i := strings.Index(line, label); i == 0 || i > 0 && strings.HasSuffix(line[:i], ". ") {
-			return strings.TrimSpace(line[i+len(label):])
-		}
+	if m := plainLabel.FindStringSubmatch(description); m != nil {
+		return strings.TrimSpace(m[1])
 	}
 	return ""
 }

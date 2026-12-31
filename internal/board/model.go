@@ -753,9 +753,10 @@ func cardSummary(items []Item) string {
 
 // fullSentence reports a cut that says something by itself. A label has
 // fewer than three words, a colon at the end introduces a list and one at
-// the start is an emoji code, and a sentence can only name another item.
+// the start is an emoji code, a sentence can only name another item, and a
+// cut can end inside a bracket.
 func fullSentence(s string) bool {
-	return len(strings.Fields(s)) >= 3 && strings.Trim(s, ":") == s && !refSentence.MatchString(s)
+	return strings.Count(s, "(") <= strings.Count(s, ")") && len(strings.Fields(s)) >= 3 && strings.Trim(s, ":") == s && !refSentence.MatchString(s)
 }
 
 // cardSentence is a card's sentence as a face prints it. The stored
