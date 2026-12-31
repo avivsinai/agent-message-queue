@@ -2258,7 +2258,7 @@ func canonicalOrRaw(path string) string {
 // wrapper execs its target, so ExecutionProcess keeps naming the seat's own
 // process after the provider starts. SeatExecHolder is the anchored stop
 // identity; fresh Claude close can instead bind ExecutionProcess to the exact
-// wake owner before typing /exit. The other records only prove a seat runs.
+// wake owner for read-only preflight. The other records only prove a seat runs.
 func (t ExecutionTicket) seatProcesses() []HolderIdentity {
 	var processes []HolderIdentity
 	for _, holder := range []*HolderIdentity{t.SeatExecHolder(), t.ProviderProcess, t.ExecutionProcess} {

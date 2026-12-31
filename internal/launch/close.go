@@ -144,7 +144,7 @@ func (v *vacantClose) endsBeforeClose(id string) bool {
 const StopSeamPiBridge = "pi_bridge_shutdown"
 
 // StopSeamClaudeTerminal marks a target whose live Claude Code seat the
-// stop plan asks to run /exit through its verified terminal wake.
+// stop plan checks through its verified terminal wake without typing.
 const StopSeamClaudeTerminal = "claude_terminal_exit"
 
 // stopVacancyPoll spaces the vacancy checks between a seat's exit and the

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -104,7 +105,8 @@ func TestClaudeSessionRecordPreflight(t *testing.T) {
 	}{
 		{name: "idle", status: "idle"},
 		{name: "busy", status: "busy", reason: "seat_busy_in_turn"},
-		{name: "shell", status: "shell", reason: "stop_preconditions_unproven"},
+		{name: "shell", status: "shell", reason: "seat_busy_in_turn"},
+		{name: "waiting", status: "waiting", reason: "seat_waits_on_dialog"},
 		{name: "missing status", reason: "stop_preconditions_unproven"},
 		{name: "missing record", reason: "stop_preconditions_unproven", missing: true},
 	} {
@@ -205,6 +207,203 @@ func TestClaudeSessionRecordIdentity(t *testing.T) {
 	if reason, _ := validateClaudeSessionRecord(reg, request); reason != "stale_epoch" {
 		t.Fatalf("reused pid reason=%q", reason)
 	}
+}
+
+func TestClaudeSessionStatusRemedies(t *testing.T) {
+	for _, tc := range []struct{ status, want string }{
+		{status: "shell", want: "a background command still runs in this seat; wait for it or stop it, then try again"},
+		{status: "waiting", want: "claude is waiting for an answer or permission in this seat; answer it, then try again"},
+	} {
+		_, request := newWakeExitTest(t)
+		writeClaudeExitRecord(t, request, tc.status)
+		_, err := preflightClaudeExit(request)
+		if err == nil || err.Error() != tc.want {
+			t.Fatalf("status=%q err=%v", tc.status, err)
+		}
+	}
+}
+
+// Review finding: a ready loop reply must be revalidated before it reaches the client.
+func TestDarwinWakeExitReadyReplyRechecksRecord(t *testing.T) {
+	for _, tc := range []struct{ name, status, session, reason string }{
+		{name: "busy", status: "busy", reason: "seat_busy_in_turn"},
+		{name: "conversation", status: "idle", session: "other", reason: "stale_epoch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, request := newWakeExitTest(t)
+			root, agent, _, lock, _ := testDarwinWakeRestartControlLock(t)
+			agentDir, err := openWakeAgentDir(root, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = agentDir.Close() }()
+			requests := make(chan wakeHealthRequest)
+			cleanup, _, _, err := startWakeControlListenerInDirWithRestart(agentDir, root, agent, lock, nil, requests)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			request.Generation = lock.Generation
+			request.NotAfter = time.Now().Add(2 * time.Second)
+			go func() {
+				queued := <-requests
+				changed := request
+				if tc.session != "" {
+					changed.SessionID = tc.session
+				}
+				writeClaudeExitRecord(t, changed, tc.status)
+				queued.exitReply <- wakeControlExitResponse{Generation: queued.exit.Generation, Outcome: wakeExitReady}
+			}()
+			reason, err := requestWakeSeatExit(root, agent, request)
+			if reason != tc.reason || err == nil {
+				t.Fatalf("reason=%q err=%v", reason, err)
+			}
+		})
+	}
+}
+
+// Review finding: EOF after NotAfter is a timeout, not an older wake.
+func TestDarwinWakeExitLateReplyIsTimeout(t *testing.T) {
+	stubWakeExitRecordPreflight(t)
+	root, agent, owner, lock, _ := testDarwinWakeRestartControlLock(t)
+	agentDir, err := openWakeAgentDir(root, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	requests := make(chan wakeHealthRequest)
+	cleanup, _, _, err := startWakeControlListenerInDirWithRestart(agentDir, root, agent, lock, nil, requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	go func() {
+		queued := <-requests
+		time.Sleep(700 * time.Millisecond)
+		queued.exitReply <- wakeControlExitResponse{Generation: queued.exit.Generation, Outcome: wakeExitReady}
+	}()
+	request := wakeControlExitRequest{Operation: wakeControlExitOperation, Generation: lock.Generation,
+		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
+		Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(100 * time.Millisecond)}
+	reason, err := requestWakeSeatExit(root, agent, request)
+	if reason != "stop_timed_out" || err == nil || strings.Contains(err.Error(), "older") {
+		t.Fatalf("reason=%q err=%v", reason, err)
+	}
+}
+
+// Review finding: a shared deadline can expire before a later seat is dialed.
+func TestDarwinWakeExitExpiredDeadlineRefusesBeforeDial(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	request := wakeControlExitRequest{Generation: "generation", NotAfter: time.Now().Add(-time.Millisecond)}
+	reason, err := requestWakeSeatExit(root, "claude", request)
+	if reason != "stop_timed_out" || err == nil || !strings.Contains(err.Error(), "deadline expired before the wake request") {
+		t.Fatalf("reason=%q err=%v", reason, err)
+	}
+}
+
+// Review finding: a slow handler can close the socket after NotAfter without a reply.
+func TestDarwinWakeExitSlowHandlerEOFIsTimeout(t *testing.T) {
+	oldPreflight := preflightClaudeExit
+	t.Cleanup(func() { preflightClaudeExit = oldPreflight })
+	preflightClaudeExit = func(wakeControlExitRequest) (string, error) {
+		time.Sleep(800 * time.Millisecond)
+		return "", nil
+	}
+	root, agent, owner, lock, _ := testDarwinWakeRestartControlLock(t)
+	agentDir, err := openWakeAgentDir(root, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	requests := make(chan wakeHealthRequest)
+	cleanup, _, _, err := startWakeControlListenerInDirWithRestart(agentDir, root, agent, lock, nil, requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	request := wakeControlExitRequest{Operation: wakeControlExitOperation, Generation: lock.Generation,
+		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
+		Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(100 * time.Millisecond)}
+	reason, err := requestWakeSeatExit(root, agent, request)
+	if reason != "stop_timed_out" || err == nil || strings.Contains(err.Error(), "older") {
+		t.Fatalf("reason=%q err=%v", reason, err)
+	}
+}
+
+// Review finding: an already queued reply wins a race with loop stop.
+func TestDarwinWakeExitReplyWinsLoopStopRace(t *testing.T) {
+	previousProcs := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(previousProcs)
+	stubWakeExitRecordPreflight(t)
+	root, agent, owner, lock, _ := testDarwinWakeRestartControlLock(t)
+	agentDir, err := openWakeAgentDir(root, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	lost := 0
+	for i := range 400 {
+		// A real healthRequests channel is unbuffered. Use a new listener and
+		// stop channel per run so every request reaches the reply/stop race.
+		requests := make(chan wakeHealthRequest)
+		cleanup, _, markStopped, err := startWakeControlListenerInDirWithRestart(agentDir, root, agent, lock, nil, requests)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			// Let the handler park on the unbuffered queue before the loop
+			// accepts it. The reply and stop then race at the handler's reply wait.
+			time.Sleep(5 * time.Millisecond)
+			queued := <-requests
+			queued.exitReply <- wakeControlExitResponse{Generation: queued.exit.Generation, Outcome: wakeExitReady}
+			markStopped()
+		}()
+		request := wakeControlExitRequest{Operation: wakeControlExitOperation, Generation: lock.Generation,
+			Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
+			Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(time.Second)}
+		reason, err := requestWakeSeatExit(root, agent, request)
+		cleanup()
+		if reason != "" || err != nil {
+			lost++
+		}
+		if i == 399 && lost != 0 {
+			t.Fatalf("lost %d of 400 queued replies", lost)
+		}
+	}
+}
+
+// Review finding: the handler must cap a client's long deadline before queueing.
+func TestDarwinWakeExitHandlerCapsQueuedDeadline(t *testing.T) {
+	stubWakeExitRecordPreflight(t)
+	root, agent, owner, lock, _ := testDarwinWakeRestartControlLock(t)
+	agentDir, err := openWakeAgentDir(root, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	requests := make(chan wakeHealthRequest)
+	cleanup, _, _, err := startWakeControlListenerInDirWithRestart(agentDir, root, agent, lock, nil, requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	done := make(chan struct{})
+	go func() {
+		request := wakeControlExitRequest{Operation: wakeControlExitOperation, Generation: lock.Generation,
+			Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
+			Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(time.Hour)}
+		_, _ = requestWakeSeatExit(root, agent, request)
+		close(done)
+	}()
+	queued := <-requests
+	if queued.exit.NotAfter.After(time.Now().Add(wakeExitServerMaxWindow + time.Second)) {
+		t.Fatalf("queued deadline=%s", queued.exit.NotAfter)
+	}
+	queued.exitReply <- wakeControlExitResponse{Generation: queued.exit.Generation, Outcome: wakeExitRefused, Reason: "stale_epoch", Detail: "done"}
+	<-done
 }
 
 func TestDarwinWakeExitControlForwardsExactRequest(t *testing.T) {
@@ -470,11 +669,54 @@ func TestDarwinWakeExitControlWaitsForAcceptedLoopReply(t *testing.T) {
 		Operation: wakeControlExitOperation, Generation: lock.Generation,
 		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
 		Provider: launch.ClaudeProvider, SessionID: "session",
-		NotAfter: time.Now().Add(40 * time.Millisecond),
+		NotAfter: time.Now().Add(time.Second),
 	}
 	reason, err := requestWakeSeatExit(root, agent, request)
 	if err != nil || reason != "" {
 		t.Fatalf("accepted loop reply raced a second deadline: reason=%q err=%v", reason, err)
+	}
+}
+
+// Review finding: an accepted request must end at NotAfter without a loop reply.
+func TestDarwinWakeExitHandlerTimesOutUnansweredRequest(t *testing.T) {
+	stubWakeExitRecordPreflight(t)
+	root, agent, owner, lock, _ := testDarwinWakeRestartControlLock(t)
+	agentDir, err := openWakeAgentDir(root, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	requests := make(chan wakeHealthRequest)
+	cleanup, _, _, err := startWakeControlListenerInDirWithRestart(agentDir, root, agent, lock, nil, requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { <-requests }() // the loop accepts the request and never answers
+	request := wakeControlExitRequest{Operation: wakeControlExitOperation, Generation: lock.Generation,
+		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
+		Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(time.Second)}
+	type result struct {
+		reason string
+		err    error
+	}
+	done := make(chan result, 1)
+	started := time.Now()
+	go func() {
+		reason, err := requestWakeSeatExit(root, agent, request)
+		done <- result{reason: reason, err: err}
+	}()
+	var got result
+	select {
+	case got = <-done:
+	case <-time.After(3 * time.Second):
+		cleanup()
+		<-done
+		t.Fatal("handler did not answer at the request deadline")
+	}
+	cleanup()
+	elapsed := time.Since(started)
+	if got.reason != "stop_timed_out" || got.err == nil || !strings.Contains(got.err.Error(), "the wake did not answer before the request deadline") || elapsed < 900*time.Millisecond || elapsed > 2500*time.Millisecond {
+		t.Fatalf("reason=%q err=%v elapsed=%s", got.reason, got.err, elapsed)
 	}
 }
 
@@ -526,7 +768,7 @@ func TestDarwinWakeExitClientBackstop(t *testing.T) {
 		t.Fatal("exit client exceeded its own backstop time limit")
 	}
 	elapsed := time.Since(started)
-	if got.err == nil || got.reason != "stop_indeterminate" || elapsed < 40*time.Millisecond || elapsed > 2*time.Second {
+	if got.err == nil || got.reason != "stop_timed_out" || !strings.Contains(got.err.Error(), "the wake did not answer before the request deadline") || elapsed < 40*time.Millisecond || elapsed > 2*time.Second {
 		t.Fatalf("reason=%q err=%v elapsed=%s", got.reason, got.err, elapsed)
 	}
 }

@@ -36,6 +36,10 @@ func validateClaudeSessionRecord(reg claudeNativeRegistry, request wakeControlEx
 		return "", nil
 	case "busy":
 		return "seat_busy_in_turn", errors.New("claude reports that the seat is busy")
+	case "shell":
+		return "seat_busy_in_turn", errors.New("a background command still runs in this seat; wait for it or stop it, then try again")
+	case "waiting":
+		return "seat_waits_on_dialog", errors.New("claude is waiting for an answer or permission in this seat; answer it, then try again")
 	case "":
 		return "stop_preconditions_unproven", errors.New("claude's session status is unavailable")
 	default:
@@ -97,6 +101,12 @@ func handleDarwinWakeExitControl(
 		respond(newWakeExitRefusal(request, reason, fmt.Sprintf("seat %s: %v", me, err)))
 		return
 	}
+	select {
+	case <-loopStopped:
+		respond(newWakeExitRefusal(request, "stale_epoch", fmt.Sprintf("seat %s: the wake ended before the exit request", me)))
+		return
+	default:
+	}
 	reply := make(chan wakeControlExitResponse, 1)
 	timer := time.NewTimer(time.Until(request.NotAfter))
 	defer timer.Stop()
@@ -109,11 +119,26 @@ func handleDarwinWakeExitControl(
 		respond(newWakeExitRefusal(request, "stop_timed_out", fmt.Sprintf("seat %s: the exit request deadline expired", me)))
 		return
 	}
+	respondVerified := func(response wakeControlExitResponse) {
+		if response.Outcome == wakeExitReady {
+			if reason, err := preflightClaudeExit(request); reason != "" {
+				response = newWakeExitRefusal(request, reason, fmt.Sprintf("seat %s: %v", me, err))
+			}
+		}
+		respond(response)
+	}
 	select {
 	case response := <-reply:
-		respond(response)
+		respondVerified(response)
+	case <-timer.C:
+		respond(newWakeExitRefusal(request, "stop_timed_out", fmt.Sprintf("seat %s: the wake did not answer before the request deadline", me)))
 	case <-loopStopped:
-		respond(newWakeExitRefusal(request, "stale_epoch", fmt.Sprintf("seat %s: the wake ended before the exit reply", me)))
+		select {
+		case response := <-reply:
+			respondVerified(response)
+		default:
+			respond(newWakeExitRefusal(request, "stale_epoch", fmt.Sprintf("seat %s: the wake ended before the exit reply", me)))
+		}
 	}
 }
 
@@ -180,6 +205,9 @@ var requestWakeSeatExit = func(root, handle string, request wakeControlExitReque
 	if deadline.IsZero() {
 		return "stop_indeterminate", fmt.Errorf("seat %s: exit request has no deadline", handle)
 	}
+	if !time.Now().Before(deadline) {
+		return "stop_timed_out", fmt.Errorf("seat %s: the exit request deadline expired before the wake request", handle)
+	}
 	agentDir, err := openWakeAgentDir(root, handle)
 	if err != nil {
 		return "stop_indeterminate", fmt.Errorf("seat %s: %v", handle, err)
@@ -205,9 +233,8 @@ var requestWakeSeatExit = func(root, handle string, request wakeControlExitReque
 	_ = conn.SetDeadline(deadline.Add(wakeExitReplyBackstop))
 	var response wakeControlExitResponse
 	if err := json.NewDecoder(conn).Decode(&response); err != nil {
-		var netErr net.Error
-		if errors.As(err, &netErr) && netErr.Timeout() {
-			return "stop_indeterminate", fmt.Errorf("seat %s: the wake returned no exit response before the deadline", handle)
+		if !time.Now().Before(deadline) {
+			return "stop_timed_out", fmt.Errorf("seat %s: the wake did not answer before the request deadline", handle)
 		}
 		return "stale_epoch", fmt.Errorf("seat %s: the wake is older and does not support Claude exit; in seat %s, run `%s`", handle, handle, wakeRestartRemedy(root, handle).String())
 	}

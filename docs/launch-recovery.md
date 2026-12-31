@@ -443,8 +443,9 @@ Claude child process runs. A real `--stop` still refuses a live Claude seat
 during planning, before any seat stops. Other live providers remain refused
 until they expose a native conditional stop seam. Seats stop one after another, so an earlier seat can
 already be stopped when a later one refuses. The layout then stays open, and a
-second run continues with the seats that still run. `--wait` is one absolute deadline for wake
-retirement, stop dispatch, exit observation, and owner-bound wake recovery.
+second run continues with the seats that still run. `--wait` is one absolute deadline shared by every seat for wake
+retirement, stop dispatch, exit observation, and owner-bound wake recovery. The wake's connection handler caps each Claude request at 30 seconds.
+If the wake accepts a Claude preflight but never replies, the handler returns `stop_timed_out` at the request deadline. The client backstop only matters when the handler itself is slow before its timer answers.
 AMQ closes the layout and releases the binding only after every seat has
 exited and every wake is absent, retired, or recovered.
 
