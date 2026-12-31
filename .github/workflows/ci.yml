@@ -346,9 +346,9 @@ jobs:
           key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   # Darwin uses a fixed package partition, never a diff-selected test set.
-  # Together the two workers run exactly the packages from the former single
-  # `go test ./...` step. Two workers leave three of the account's five macOS
-  # slots available to other changes instead of making a second PR queue.
+  # Together the three workers run exactly the packages from the former single
+  # `go test ./...` step. The third worker was added only after macos_rest
+  # measured more than one minute slower than macos_cli in a full branch run.
   macos_cli:
     runs-on: macos-latest
     timeout-minutes: 30
@@ -380,6 +380,46 @@ jobs:
         run: command -v tmux >/dev/null || brew install tmux
       - name: Test internal/cli
         run: go test -count=1 ./internal/cli
+      - name: Save Go caches from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/amq-go-build-cache
+            ${{ runner.temp }}/amq-go-mod-cache
+          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+
+  macos_launch:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Configure Go cache paths
+        shell: bash
+        run: |
+          echo "GOCACHE=${RUNNER_TEMP}/amq-go-build-cache" >> "$GITHUB_ENV"
+          echo "GOMODCACHE=${RUNNER_TEMP}/amq-go-mod-cache" >> "$GITHUB_ENV"
+      - name: Restore Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/amq-go-build-cache
+            ${{ runner.temp }}/amq-go-mod-cache
+          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: |
+            amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - name: Install tmux for the isolated launch end-to-end test
+        run: command -v tmux >/dev/null || brew install tmux
+      - name: Test internal/launch
+        run: go test -count=1 ./internal/launch
       - name: Save Go caches from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -429,9 +469,9 @@ jobs:
         env:
           RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
         run: |
-          packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/internal/cli$' | sort)"
+          packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/(internal/cli|internal/launch)$' | sort)"
           uncached_dirs="$(grep -rl '\"go\", *\"build\"' --include='*_test.go' . | xargs -n1 dirname | sort -u)"
-          uncached="$(go list $uncached_dirs | grep -v -E '^github.com/avivsinai/agent-message-queue/internal/cli$' | sort)"
+          uncached="$(go list $uncached_dirs | grep -v -E '^github.com/avivsinai/agent-message-queue/(internal/cli|internal/launch)$' | sort)"
           if [ "$RUN_ALL_TESTS" = true ]; then
             go test -v -count=1 $packages | tee test.log
           else
@@ -475,13 +515,14 @@ jobs:
   macos-test:
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    needs: [macos_cli, macos_rest]
+    needs: [macos_cli, macos_launch, macos_rest]
     if: always()
     steps:
       - name: Verify parallel jobs
         env:
           CLI: ${{ needs.macos_cli.result }}
+          LAUNCH: ${{ needs.macos_launch.result }}
           REST: ${{ needs.macos_rest.result }}
         run: |
-          printf 'cli=%s rest=%s\n' "$CLI" "$REST"
-          [ "$CLI" = success ] && [ "$REST" = success ]
+          printf 'cli=%s launch=%s rest=%s\n' "$CLI" "$LAUNCH" "$REST"
+          [ "$CLI" = success ] && [ "$LAUNCH" = success ] && [ "$REST" = success ]
