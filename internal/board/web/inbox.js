@@ -35,13 +35,46 @@
   var inboxSearchTexts = new WeakMap();
   function inboxSearchText(row) {
     if (!inboxSearchTexts.has(row)) {
-      inboxSearchTexts.set(row, Array.prototype.map.call(row.querySelectorAll(".eyebrow, .item-byline, .question-title, .question-text"), function (node) { return node.textContent; }).join(" ").toLowerCase());
+      inboxSearchTexts.set(row, Array.prototype.map.call(row.querySelectorAll(".eyebrow, .item-byline, .question-title, .question-text, .item-main, .row-title, .row-text, .row-meta"), function (node) { return node.textContent; }).join(" ").toLowerCase());
     }
     return inboxSearchTexts.get(row);
+  }
+  // searchRows narrows the rows of Answered, Between agents and Messages by
+  // the search text, with one rule for every list. Under a search the count
+  // of a list is the number of rows it shows, and a list with no row left
+  // hides with its heading. A closed "Show n more" opens while a row in it
+  // matches and closes again after. The line of a part shows when the search
+  // leaves the part no row. The read line of Messages stays: it speaks of
+  // every unread message.
+  var searchOpened = {};
+  function searchRows(view, query) {
+    var each = function (nodes, act) { Array.prototype.forEach.call(nodes, act); };
+    var seen = function (node) {
+      return Array.prototype.filter.call(node.querySelectorAll("[data-inbox-row]"), function (row) { return !row.hidden; }).length;
+    };
+    each(view.querySelectorAll("[data-inbox-panel]"), function (panel) {
+      each(panel.querySelectorAll("[data-inbox-row]"), function (row) {
+        row.hidden = !!query && inboxSearchText(row).indexOf(query) === -1;
+      });
+      each(panel.querySelectorAll("[data-inbox-rows-more]"), function (more) {
+        var found = !!query && seen(more) > 0;
+        if (found && !more.open) { more.open = true; searchOpened[more.id] = true; }
+        else if (!found && searchOpened[more.id]) { more.open = false; delete searchOpened[more.id]; }
+        more.hidden = !!query && !found;
+      });
+      each(panel.querySelectorAll("[data-inbox-rows]"), function (list) {
+        var count = list.querySelector("[data-inbox-rows-count]");
+        list.hidden = !!query && seen(list) === 0;
+        if (count) { count.textContent = String(seen(list)); }
+      });
+      var none = panel.querySelector("[data-inbox-search-empty]");
+      if (none) { none.hidden = !query || seen(panel) > 0; }
+    });
   }
   // filterInbox narrows the waiting items by kind, team and search text at
   // once. Search text is read only for items the kind and team let through.
   // A group with no item left hides with its heading.
+  // The search text narrows the rows of the other parts too (searchRows).
   function filterInbox(view) {
     var route = inboxRoute(view);
     var search = view.querySelector(".view-search");
@@ -68,24 +101,18 @@
       if (count) { count.textContent = String(narrowed ? seen : all.length); }
     });
     var empty = view.querySelector("[data-inbox-filter-empty]");
-    if (empty) { empty.hidden = shown !== 0 || rows.length === 0 && !narrowed; }
+    // With nothing waiting, a search reads the lists below, and their line
+    // says when it finds no row.
+    if (empty) { empty.hidden = shown !== 0 || rows.length === 0 && route.kind === "all" && route.team === null; }
     var more = view.querySelector("[data-inbox-more]");
     if (more) {
       var shownExtra = rows.filter(function (row) { return !row.hidden && row.dataset.inboxBeyondLimit === "true"; }).length;
       var remaining = Math.max(0, Number(more.dataset.inboxMoreCount) - shownExtra);
       more.hidden = narrowed || remaining === 0;
-      if (remaining > 0) { more.textContent = remaining + (remaining === 1 ? " more item" : " more items") + " not shown here. Choose a kind or a team above to see them."; }
+      var number = more.querySelector("[data-inbox-more-items]");
+      if (remaining > 0 && number) { number.textContent = remaining + (remaining === 1 ? " more item" : " more items"); }
     }
-    // The search also narrows the rows of Messages. The read line stays:
-    // it speaks of every unread message.
-    var messages = Array.prototype.slice.call(view.querySelectorAll("[data-inbox-message]"));
-    var found = 0;
-    messages.forEach(function (row) {
-      row.hidden = !!query && inboxSearchText(row).indexOf(query) === -1;
-      if (!row.hidden) { found++; }
-    });
-    var none = view.querySelector("[data-inbox-message-empty]");
-    if (none) { none.hidden = found !== 0 || messages.length === 0; }
+    searchRows(view, query);
   }
   var holds = new Map();
 

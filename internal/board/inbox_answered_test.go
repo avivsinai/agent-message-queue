@@ -79,7 +79,7 @@ func TestInboxKeepsOwnerAnswersAndTheirReadReceipt(t *testing.T) {
 	}
 	// Nothing waits: the lead fact says so with the age of the last answer,
 	// and Waiting shows the last answers under it.
-	if !strings.Contains(html, `<p class="lead"><b>Nothing waits on you.</b> Your last answer was 2 h ago.</p>`) || !strings.Contains(html, `Your last answers <span class="inbox-group-count">1</span>`) {
+	if !strings.Contains(html, `<p class="lead"><b>Nothing waits on you.</b> Your last answer was 2 h ago.</p>`) || !strings.Contains(html, `Your last answers <span class="inbox-group-count" data-inbox-rows-count>1</span>`) {
 		t.Error("the quiet Inbox lacks its lead fact or the last answers")
 	}
 	runServedPage(t, page.String(), `

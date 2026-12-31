@@ -206,8 +206,8 @@ func TestInboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
 	if len(page.Items) != viewLimit+1 || page.Count != viewLimit+1 {
 		t.Fatalf("rendered rows = %d, Waiting = %d", len(page.Items), page.Count)
 	}
-	if page.More != "1 more item not shown here. Choose a kind or a team above to see them." {
-		t.Fatalf("default view overflow line = %q", page.More)
+	if page.More != "1 more item" || !page.ShowFilters {
+		t.Fatalf("default view overflow line = %q, filters on the page = %v", page.More, page.ShowFilters)
 	}
 	// Review finding: a counted kind beyond the default limit appears under its filter.
 	if !page.Items[viewLimit].BeyondLimit || page.Items[viewLimit].FilterKind != "review" {
@@ -219,6 +219,10 @@ func TestInboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `data-inbox-beyond-limit="true" hidden`) {
 		t.Fatal("overflow row is not hidden in the default document")
+	}
+	// The line names only a control that the page shows: this Inbox has no team.
+	if !strings.Contains(out.String(), "1 more item</span> not shown here. Choose a kind above to see them.") {
+		t.Fatal("the overflow line does not name the kind chips alone")
 	}
 	total := 0
 	for _, filter := range page.Filters {
@@ -368,6 +372,23 @@ func TestInboxRoutesAndFiltersOnThePage(t *testing.T) {
 		id := fmt.Sprintf("collab-q-%02d", i)
 		messages = append(messages, requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "collab", requestNow.Add(-time.Duration(i+1)*time.Minute)))
 	}
+	// Seven answers: the oldest two are behind "Show 2 more". Two requests
+	// between agents are rows of their own tab.
+	answered := func(n int) []Message {
+		var pairs []Message
+		for i := 0; i < n; i++ {
+			// One thread for each pair: an answered row opens on its whole thread.
+			ask, answer, agent := fmt.Sprintf("ask-%02d", i), fmt.Sprintf("answer-%02d", i), fmt.Sprintf("lead%02d", i)
+			pairs = append(pairs,
+				requestMessage(ask, "question", "p2p/"+agent+"__user", agent, []string{reservedHuman}, "collab", requestNow.Add(-2*time.Hour)),
+				requestMessage(answer, "answer", "p2p/"+agent+"__user", reservedHuman, []string{agent}, "collab", requestNow.Add(-time.Duration(i+1)*time.Minute), ask))
+		}
+		return pairs
+	}
+	messages = append(messages, answered(answeredViewLimit+2)...)
+	messages = append(messages,
+		requestMessage("peer-review", "review_request", "p2p/builder__reviewer", "builder", []string{"reviewer"}, "collab", requestNow.Add(-time.Hour)),
+		requestMessage("peer-question", "question", "p2p/builder__reviewer", "reviewer", []string{"builder"}, "collab", requestNow.Add(-30*time.Minute)))
 	state := requestSnapshot(messages...)
 	state.BaseRoot = t.TempDir()
 	writeTeamRecordAt(t, state.BaseRoot, "collab", "", "2026-12-01T09:00:00Z")
@@ -398,6 +419,7 @@ func TestInboxRoutesAndFiltersOnThePage(t *testing.T) {
   const empty = view.querySelector("[data-inbox-filter-empty]"), more = view.querySelector("[data-inbox-more]");
   const late = list.filter(c => c.dataset.inboxBeyondLimit === "true");
   assert.ok(late.length > 0 && more, "no card is beyond the row limit");
+  assert.ok(more.textContent.includes("Choose a kind or a team above"), "the More line does not name the two filters of this page: " + more.textContent);
   // Count how often the filter reads a card's text.
   list.forEach(c => { c.reads = 0; const all = c.querySelectorAll; c.querySelectorAll = function (s) { if (s.includes(".question-title")) this.reads++; return all.call(this, s); }; });
 
@@ -472,12 +494,61 @@ func TestInboxRoutesAndFiltersOnThePage(t *testing.T) {
   assert.strictEqual(search.value, "", "Show all kept the search text");
   assert.strictEqual(window.location.search, "", "Show all kept a filter in the address");
   assert.strictEqual(visible(), "1111", "Show all did not show every card");
+
+  // Review finding: a search did nothing on Answered and Between agents (lead review of the four-tab Inbox).
+  const part = name => view.querySelector('[data-inbox-panel="' + name + '"]');
+  const subject = row => row.textContent.match(/subject (\S+)/)[1];
+  const left = name => part(name).querySelectorAll(".answered-row, .between-row").filter(r => !r.hidden).map(subject).join();
+  const none = name => part(name).querySelector("[data-inbox-search-empty]");
+  const older = view.querySelector(".answered-more"), answers = view.querySelector("#inbox-answers").closest("section");
+  go("#inbox/answered");
+  assert.ok(!older.open, "Answered did not start with its older answers closed");
+  type("ASK-06");
+  assert.strictEqual(left("answered"), "ask-06", "the search did not narrow the answers");
+  assert.ok(older.open && !older.hidden && none("answered").hidden, "an answer behind Show more matched and stayed closed");
+  assert.strictEqual(answers.querySelector(".inbox-group-count").textContent, "1", "the count of the list is not the number of rows it shows");
+  type("ask-00");
+  assert.strictEqual(left("answered"), "ask-00", "the search did not move to an open answer");
+  assert.ok(older.hidden && !older.open && !answers.hidden, "Show more stayed open with no match in it");
+  go("#inbox/between");
+  type("peer-review");
+  assert.strictEqual(left("between"), "peer-review", "the search did not narrow the requests between agents");
+  assert.ok(none("between").hidden && !none("answered").hidden && answers.hidden, "the lines of the parts do not follow their rows");
+  type("nothing matches");
+  assert.ok(!none("between").hidden, "Between agents did not say that no request matches");
+  fire("click", none("between").querySelector(".clear-search"));
+  assert.strictEqual(left("between"), "peer-question,peer-review", "Show all did not show every request");
+  assert.strictEqual(left("answered").split(",").length, 7, "Show all did not show every answer");
+  assert.strictEqual(answers.querySelector(".inbox-group-count").textContent, "7", "Show all did not give the list its count again");
+  assert.ok(none("between").hidden && none("answered").hidden && !older.open && !older.hidden && !answers.hidden, "Show all left a search state");
+`)
+
+	// With nothing waiting, Waiting shows the answers, and the search reads them.
+	quiet := requestSnapshot(answered(2)...).Project(DefaultConfig(), requestNow, "test")
+	if len(quiet.Inbox.Items) != 0 {
+		t.Fatalf("the quiet Inbox has waiting items: %+v", quiet.Inbox.Items)
+	}
+	out.Reset()
+	if err := WriteHTML(&out, quiet, ""); err != nil {
+		t.Fatal(err)
+	}
+	runServedPage(t, out.String(), `
+  const view = document.getElementById("inbox"), search = view.querySelector(".view-search");
+  const type = text => { search.value = text; fire("input", search); };
+  const lists = view.querySelector("[data-inbox-quiet]");
+  const left = () => lists.querySelectorAll(".answered-row").filter(r => !r.hidden).length;
+  assert.ok(!lists.hidden && left() === 2, "Waiting does not show the last answers");
+  type("ask-01");
+  assert.strictEqual(left(), 1, "the search did not narrow the answers under Waiting");
+  type("nothing matches");
+  assert.ok(left() === 0 && !lists.querySelector("[data-inbox-search-empty]").hidden, "the answers under Waiting did not say that none matches");
+  assert.ok(view.querySelector("[data-inbox-filter-empty]").hidden, "Waiting spoke of an item with nothing waiting");
 `)
 }
 
 // Review finding: a linked late card did not update the more-items count (PR 3205 review).
 func TestInboxLinkedCardUpdatesMoreCount(t *testing.T) {
-	const suffix = " not shown here. Choose a kind or a team above to see them."
+	const suffix = " not shown here. Choose a kind above to see them."
 	for _, tc := range []struct {
 		total       int
 		linkedIndex int

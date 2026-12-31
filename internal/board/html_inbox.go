@@ -545,7 +545,9 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 		}
 		return p.TeamFilters[i].Session < p.TeamFilters[j].Session
 	})
-	p.ShowFilters = p.Count > inboxPlainLimit || len(p.TeamFilters) > 1
+	// The line of the items past the row limit names the filters, so they
+	// show with it.
+	p.ShowFilters = p.Count > inboxPlainLimit || len(p.TeamFilters) > 1 || p.More != ""
 	betweenRequests := make([]Request, 0, len(m.Requests.Recent)+len(m.Requests.Undated))
 	betweenRequests = append(betweenRequests, m.Requests.Recent...)
 	betweenRequests = append(betweenRequests, m.Requests.Undated...)
@@ -634,9 +636,9 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		}
 	}
 	if n := max(0, len(inbox.Items)-viewLimit); n > 0 {
-		// The page names no command: a kind or team chip shows the rest.
+		// The page names no command: a kind chip or a team shows the rest.
 		p.MoreCount = n
-		p.More = pluralize(n, "more item") + " not shown here. Choose a kind or a team above to see them."
+		p.More = pluralize(n, "more item")
 	}
 	lastAnswer := ""
 	for _, it := range inbox.Answered {

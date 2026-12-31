@@ -26,42 +26,46 @@
     {{if .Owner}}<div class="inbox-list">{{range .Owner}}{{template "inbox-item" .}}{{end}}</div>{{end}}
     {{range .Agents}}<p class="request-note">{{if .Participant.Project}}{{.Participant.Project}} / {{end}}{{.Participant.Session}} / {{.Participant.Handle}}: {{.Count}} · {{if eq .State "live"}}live wake{{else if eq .State "off_or_dormant"}}off or dormant{{else}}unknown{{end}}</p>{{end}}
   </div></details>{{end}}
-  {{if .More}}<p class="note" data-inbox-more data-inbox-more-count="{{.MoreCount}}">{{.More}}</p>{{end}}
+  {{- /* This line names the filters: it shows only when they are on the page. */}}
+  {{if .More}}<p class="note" data-inbox-more data-inbox-more-count="{{.MoreCount}}"><span data-inbox-more-items>{{.More}}</span> not shown here. Choose a kind{{if gt (len .TeamFilters) 1}} or a team{{end}} above to see them.</p>{{end}}
   </section>
   {{- /* With nothing waiting, Waiting shows the lists of this part too. */}}
   <section data-inbox-panel="answered" id="inbox/answered" data-tab-panel{{if and (not .Items) (or .Answered .Decided .DecidedAway)}} data-inbox-quiet{{end}}>
   {{if not (or .Answered .Decided .DecidedAway .DecidedMore)}}<div class="empty"><h2>No answered questions in the last 12 hours.</h2><p>Your answers to questions show up here. A review that you answer leaves the Inbox.</p></div>{{end}}
-  {{- if .DecidedAway}}<section class="inbox-group" aria-labelledby="inbox-decided-away">
-    <h2 class="inbox-group-head" id="inbox-decided-away">Decided while you were away <span class="inbox-group-count">{{len .DecidedAway}}</span></h2>
+  {{- /* The search narrows the rows of every list of this part; a list with no row left hides with its heading. */}}
+  {{if or .Answered .Decided .DecidedAway}}<p class="empty" data-inbox-search-empty hidden>No answer{{if or .Decided .DecidedAway}} or decision{{end}} matches. <button type="button" class="linkish clear-search">Show all</button></p>{{end}}
+  {{- if .DecidedAway}}<section class="inbox-group" data-inbox-rows aria-labelledby="inbox-decided-away">
+    <h2 class="inbox-group-head" id="inbox-decided-away">Decided while you were away <span class="inbox-group-count" data-inbox-rows-count>{{len .DecidedAway}}</span></h2>
     <p class="request-note">Lead and standing-order agent decisions recorded during an away period stay here until each paused overrule window closes. Replies remain marked as answered.</p>
     <div class="work-list">{{range .DecidedAway}}{{template "decided-row" .}}{{end}}</div>
   </section>{{end}}
-  {{if .Decided}}<section class="inbox-group" aria-labelledby="inbox-decided">
-    <h2 class="inbox-group-head" id="inbox-decided">Decided without you <span class="inbox-group-count">{{.DecidedCount}}</span> <span class="inbox-group-aside">· the last {{.DecidedWindow}}. Keeping one needs no action.</span></h2>
+  {{if .Decided}}<section class="inbox-group" data-inbox-rows aria-labelledby="inbox-decided">
+    <h2 class="inbox-group-head" id="inbox-decided">Decided without you <span class="inbox-group-count" data-inbox-rows-count>{{.DecidedCount}}</span> <span class="inbox-group-aside">· the last {{.DecidedWindow}}. Keeping one needs no action.</span></h2>
     <div class="work-list">{{range .Decided}}{{template "decided-row" .}}{{end}}
-    {{- if .DecidedMore}}<details class="item-details decided-more"><summary>Show {{len .DecidedMore}} more</summary><div class="detail-content">{{range .DecidedMore}}{{template "decided-row" .}}{{end}}</div></details>{{end}}</div>
+    {{- if .DecidedMore}}<details class="item-details decided-more" id="inbox-decided-more" data-inbox-rows-more><summary>Show {{len .DecidedMore}} more</summary><div class="detail-content">{{range .DecidedMore}}{{template "decided-row" .}}{{end}}</div></details>{{end}}</div>
   </section>{{end}}
-  {{if .Answered}}<section class="inbox-group" aria-labelledby="inbox-answers">
-    <h2 class="inbox-group-head" id="inbox-answers">Your last answers <span class="inbox-group-count">{{.AnsweredCount}}</span> <span class="inbox-group-aside">· the last 12 h</span></h2>
+  {{if .Answered}}<section class="inbox-group" data-inbox-rows aria-labelledby="inbox-answers">
+    <h2 class="inbox-group-head" id="inbox-answers">Your last answers <span class="inbox-group-count" data-inbox-rows-count>{{.AnsweredCount}}</span> <span class="inbox-group-aside">· the last 12 h</span></h2>
     <div class="inbox-list">{{range .Answered}}{{template "answered-row" .}}{{end}}
-    {{- if .AnsweredMore}}<details class="item-details answered-more"><summary>Show {{len .AnsweredMore}} more</summary><div class="detail-content">{{range .AnsweredMore}}{{template "answered-row" .}}{{end}}</div></details>{{end}}</div>
+    {{- if .AnsweredMore}}<details class="item-details answered-more" id="inbox-answers-more" data-inbox-rows-more><summary>Show {{len .AnsweredMore}} more</summary><div class="detail-content">{{range .AnsweredMore}}{{template "answered-row" .}}{{end}}</div></details>{{end}}</div>
   </section>{{end}}
   </section>
   <section data-inbox-panel="between" id="inbox/between" data-tab-panel>
     <p class="muted small">Questions and reviews agents sent each other. Nothing here needs you, and none of it is counted as waiting. It shows who waits on whom.</p>
-    <h2 class="section">No reply yet <span class="aside">{{.BetweenOpen}}</span></h2>
-    <div class="list">{{range .OpenBetween}}{{template "between-row" .}}{{else}}<div class="empty"><h2>Every assessed request has a reply.</h2><p>Nothing between agents is waiting.</p></div>{{end}}</div>
-    <h2 class="section">Replied <span class="aside">{{.BetweenReplied}}</span></h2>
-    <div class="list">{{range .RepliedBetween}}{{template "between-row" .}}{{end}}</div>
-    {{if .ClosedBetween}}<h2 class="section">Closed <span class="aside">{{.BetweenClosed}}</span></h2>
-    <div class="list">{{range .ClosedBetween}}{{template "between-row" .}}{{end}}</div>{{end}}
-    {{if .UnknownBetween}}<h2 class="section">Not assessed <span class="aside">{{.BetweenUnknown}}</span></h2>
-    <div class="list">{{range .UnknownBetween}}{{template "between-row" .}}{{end}}</div>{{end}}
+    {{if or .OpenBetween .RepliedBetween .ClosedBetween .UnknownBetween}}<p class="empty" data-inbox-search-empty hidden>No request matches. <button type="button" class="linkish clear-search">Show all</button></p>{{end}}
+    <div data-inbox-rows><h2 class="section">No reply yet <span class="aside" data-inbox-rows-count>{{.BetweenOpen}}</span></h2>
+    <div class="list">{{range .OpenBetween}}{{template "between-row" .}}{{else}}<div class="empty"><h2>Every assessed request has a reply.</h2><p>Nothing between agents is waiting.</p></div>{{end}}</div></div>
+    <div data-inbox-rows><h2 class="section">Replied <span class="aside" data-inbox-rows-count>{{.BetweenReplied}}</span></h2>
+    <div class="list">{{range .RepliedBetween}}{{template "between-row" .}}{{end}}</div></div>
+    {{if .ClosedBetween}}<div data-inbox-rows><h2 class="section">Closed <span class="aside" data-inbox-rows-count>{{.BetweenClosed}}</span></h2>
+    <div class="list">{{range .ClosedBetween}}{{template "between-row" .}}{{end}}</div></div>{{end}}
+    {{if .UnknownBetween}}<div data-inbox-rows><h2 class="section">Not assessed <span class="aside" data-inbox-rows-count>{{.BetweenUnknown}}</span></h2>
+    <div class="list">{{range .UnknownBetween}}{{template "between-row" .}}{{end}}</div></div>{{end}}
   </section>
   {{- /* A plain message asks nothing. One row holds the messages with one subject from one agent, and each of them opens in it. */}}
   <section data-inbox-panel="mail" id="inbox/mail" data-tab-panel>
     {{if .Messages}}<div class="inbox-list" data-inbox-messages>{{range .Messages}}{{template "message-row" .}}{{end}}</div>
-    <p class="empty" data-inbox-message-empty hidden>No message matches. <button type="button" class="linkish clear-search">Show all</button></p>
+    <p class="empty" data-inbox-search-empty hidden>No message matches. <button type="button" class="linkish clear-search">Show all</button></p>
     {{- else if not .MessagesNote}}<div class="empty"><h2>No unread message.</h2><p>An agent sends a message here to tell you something. A message asks for no answer.</p></div>{{end}}
     {{- /* The board cannot read mail for the owner: one line under the rows, and a Copy button that copies the read command without showing it. */}}
     {{if .MessagesNote}}<div class="owner-messages-read" data-owner-messages-read><p class="note">{{.MessagesNote}}</p>{{with .MessagesRead}}<button type="button" class="btn copy" data-command="{{.}}" data-project-folder>Copy read command</button>{{end}}</div>{{end}}
@@ -77,7 +81,7 @@
 </section>
 {{end}}
 {{define "copy-action"}}<button type="button" class="btn copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}}>{{copyLabel .Label}}</button>{{end}}
-{{define "decided-row"}}<article class="strip decided-row"{{if and .WriteToken .OverruleKey}} data-overrule="{{.OverruleKey}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+{{define "decided-row"}}<article class="strip decided-row" data-inbox-row{{if and .WriteToken .OverruleKey}} data-overrule="{{.OverruleKey}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
       <div class="item-main">
         <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .Age}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{end}}</div>
         {{if .Summary}}<p>{{.Summary}}</p>{{end}}
@@ -93,7 +97,7 @@
       {{- /* The result of an overrule takes the full width below the controls. */}}
       {{if and .Buttons (not .Replied) .WriteToken .OverruleKey}}<div class="answer-controls overrule-controls" hidden><p class="answer-result"></p><p class="answer-note"></p><div class="check-thread" hidden><button type="button" class="btn copy" data-command="{{.CheckThread}}">Copy thread command</button></div></div>{{end}}
     </article>{{end}}
-{{define "between-row"}}<article class="row between-row" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+{{define "between-row"}}<article class="row between-row" data-inbox-row id="{{.ID}}" aria-labelledby="{{.ID}}-title">
   <h3 class="row-title irow-title" id="{{.ID}}-title">{{.Title}}</h3>
   {{if .Summary}}<p class="row-text">{{.Summary}}</p>{{end}}
   <p class="row-meta"><span class="kind">{{.Kind}}</span><span><strong>{{.From}}</strong> asked <strong>{{.To}}</strong> in {{if .TeamLink}}<a href="{{.TeamLink}}">{{.Session}}</a>{{else}}{{.Session}}{{end}}</span>{{if .Age}}<span>Sent <time datetime="{{.AgeAt}}">{{.Age}}</time></span>{{end}}
@@ -101,7 +105,7 @@
   {{with .Read}}<div class="actions"><button type="button" class="btn ghost copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}}>Copy thread command</button></div>{{end}}
 </article>{{end}}
 {{- /* An answered row: the question, the answer and its read receipt. A row with a thread opens in place and draws it. */ -}}
-{{define "answered-row"}}<article class="answered-row" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+{{define "answered-row"}}<article class="answered-row" data-inbox-row id="{{.ID}}" aria-labelledby="{{.ID}}-title">
     {{if .Thread}}<details class="item-details row-open" id="{{.ID}}-open"><summary class="item-row"><span class="answer-check" aria-hidden="true"></span>{{template "answered-line" .}}<span class="item-chevron" aria-hidden="true"></span></summary>
       <div class="item-body"><div class="question-thread-content">{{template "thread-list" .}}</div>{{with .Read}}<p class="row-links"><button type="button" class="linkish copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}}>Copy the thread command</button></p>{{end}}</div></details>
     {{- else}}<div class="item-row"><span class="answer-check" aria-hidden="true"></span>{{template "answered-line" .}}{{with .Read}}<button type="button" class="btn small copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}}>Copy the thread command</button>{{end}}</div>{{end}}
@@ -111,7 +115,7 @@
       {{- else}}<span class="item-byline answered-words">You answered <b>{{.Answer}}</b> <time datetime="{{.AnsweredAt}}">{{.AnsweredAge}}</time> · <span class="answer-read">{{.ReadStatus}}{{if .ReadAt}} <time datetime="{{.ReadAt}}">{{.ReadAge}}</time>{{end}}</span></span>{{end}}</span>{{end}}
 {{define "thread-list"}}{{if .ThreadOlder}}<p class="note">{{if eq .ThreadOlder 1}}1 older message not shown{{else}}{{.ThreadOlder}} older messages not shown{{end}}.</p>{{end}}<ol class="question-thread-list">{{range .Thread}}<li><div class="item-meta"><span>{{.From}}</span><span>{{.Kind}}</span>{{if .Created}}<time{{if .CreatedAt}} datetime="{{.CreatedAt}}"{{end}}>{{.Created}}</time>{{end}}</div><p class="question-text">{{.Body}}</p>{{if .BodyCut}}<p class="note">Message is longer than the board shows.</p>{{end}}</li>{{end}}</ol>{{end}}
 {{- /* A row of the Messages tab: it asks nothing, so it has no answer control. */ -}}
-{{define "message-row"}}<article class="message-row" id="{{.ID}}" data-inbox-message aria-labelledby="{{.ID}}-title">
+{{define "message-row"}}<article class="message-row" id="{{.ID}}" data-inbox-row aria-labelledby="{{.ID}}-title">
     <details class="item-details row-open" id="{{.ID}}-open"><summary class="item-row"><span class="item-row-text"><h2 class="question-title" id="{{.ID}}-title">{{.Title}}</h2>
       <span class="item-byline"><span class="item-from"><strong>{{.From}}</strong></span>{{with .Count}} · {{.}}{{end}}{{if .AgeAt}} · <time datetime="{{.AgeAt}}">{{.Age}}</time>{{end}}</span></span><span class="item-chevron" aria-hidden="true"></span></summary>
       <div class="item-body">{{$many := gt (len .Messages) 1}}<ol class="question-thread-list">{{range .Messages}}<li>{{if and $many .AgeAt}}<div class="item-meta"><time datetime="{{.AgeAt}}">{{.Age}}</time></div>{{end}}{{if .Body}}<p class="question-text">{{.Body}}</p>{{end}}{{if .BodyCut}}<p class="note">Message is longer than the board shows.</p>{{end}}</li>{{end}}</ol></div></details>
