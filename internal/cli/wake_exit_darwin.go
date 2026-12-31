@@ -69,7 +69,7 @@ var validateClaudeExitExecutable = func(request wakeControlExitRequest) error {
 	})
 }
 
-var probeClaudeExitVersion = dialogguard.ProbeClaudeVersionContext
+var probeClaudeExitVersion = dialogguard.ProbeClaudeVersionExecutableContext
 
 var checkClaudeExitHooks = func(cfg *wakeConfig, request wakeControlExitRequest) (string, error) {
 	home, err := harness.UserClaudeConfigDir()
@@ -78,7 +78,7 @@ var checkClaudeExitHooks = func(cfg *wakeConfig, request wakeControlExitRequest)
 	}
 	versionCtx, cancel := context.WithDeadline(context.Background(), request.NotAfter)
 	defer cancel()
-	version, known, err := probeClaudeExitVersion(versionCtx)
+	version, known, err := probeClaudeExitVersion(versionCtx, request.ProviderExecutable)
 	if err != nil {
 		return "stop_preconditions_unproven", errors.New("claude's version is unavailable")
 	}

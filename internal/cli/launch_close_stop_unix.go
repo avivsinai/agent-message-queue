@@ -250,7 +250,7 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			if item.holder.PID != 0 && item.ticket.Provider == launch.ClaudeProvider {
 				req.Targets[item.index].StopState = "still_running"
 				req.Targets[item.index].Outcome = "refused"
-				return nil, item.handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build", item.handle)
+				return nil, item.handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build. Exit the seat yourself, then run close again", item.handle)
 			}
 		}
 	}
@@ -270,14 +270,21 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			case launch.PiProvider:
 				_, reason, err = preflightPiSeat(root, item.handle, item.holder)
 			case launch.ClaudeProvider:
-				reason, _ = requestWakeSeatExit(root, item.handle, claudeExitRequest(item, time.Now().Add(wait)))
+				if item.kind == closeStopWakeNone {
+					reason, err = "wake_unverified", fmt.Errorf("no terminal wake is running for seat %s", item.handle)
+				} else {
+					reason, err = requestWakeSeatExit(root, item.handle, claudeExitRequest(item, time.Now().Add(wait)))
+				}
 				req.Targets[item.index].StopPreflight = reason
 				if reason == "" {
 					req.Targets[item.index].StopPreflight = "ready"
 				}
 				req.Targets[item.index].StopState = "still_running"
 				req.Targets[item.index].Outcome = "refused"
-				return nil, item.handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build", item.handle)
+				if err != nil {
+					return nil, item.handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: %v. Exit the seat yourself, then run close again", item.handle, err)
+				}
+				return nil, item.handle, "stop_preconditions_unproven", fmt.Errorf("seat %s: typed Claude exit is unavailable in this read-only build. Exit the seat yourself, then run close again", item.handle)
 			}
 			if reason != "" {
 				return nil, item.handle, reason, err

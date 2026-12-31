@@ -79,6 +79,11 @@ func ProbeClaudeVersionContext(ctx context.Context) (ClaudeVersion, bool, error)
 	if err != nil {
 		return ClaudeVersion{}, false, fmt.Errorf("find claude: %w", err)
 	}
+	return ProbeClaudeVersionExecutableContext(ctx, path)
+}
+
+// ProbeClaudeVersionExecutableContext probes the exact validated seat executable.
+func ProbeClaudeVersionExecutableContext(ctx context.Context, path string) (ClaudeVersion, bool, error) {
 	out, err := harness.ProbeVersion(ctx, path)
 	if err != nil {
 		return ClaudeVersion{}, false, fmt.Errorf("claude --version: %w", err)

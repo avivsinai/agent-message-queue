@@ -77,7 +77,7 @@ func newWakeExitTestWithHooks(t *testing.T, installHooks bool) (*wakeHoldHarness
 	})
 	probeClaudeSeatIdle = func(context.Context, wakeControlExitRequest) (string, error) { return "", nil }
 	validateClaudeExitExecutable = func(wakeControlExitRequest) error { return nil }
-	probeClaudeExitVersion = func(context.Context) (dialogguard.ClaudeVersion, bool, error) {
+	probeClaudeExitVersion = func(context.Context, string) (dialogguard.ClaudeVersion, bool, error) {
 		return dialogguard.ClaudeVersion{2, 1, 358}, true, nil
 	}
 	return h, request
@@ -172,6 +172,36 @@ func TestDarwinWakeExitControlLetsLoopRejectStaleGeneration(t *testing.T) {
 	}
 }
 
+// Review finding: a reply for another generation is invalid, even on the same socket.
+func TestDarwinWakeExitClientRejectsReplyGeneration(t *testing.T) {
+	root, agent, owner, lock, _ := testDarwinWakeRestartControlLock(t)
+	agentDir, err := openWakeAgentDir(root, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	requests := make(chan wakeHealthRequest)
+	cleanup, _, _, err := startWakeControlListenerInDirWithRestart(agentDir, root, agent, lock, nil, requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	go func() {
+		request := <-requests
+		request.exitReply <- wakeControlExitResponse{Generation: request.exit.Generation + "-other", Outcome: wakeExitReady}
+	}()
+	request := wakeControlExitRequest{
+		Operation: wakeControlExitOperation, Generation: lock.Generation,
+		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
+		Provider: launch.ClaudeProvider, ProviderExecutable: "/bin/claude", SessionID: "session",
+		NotAfter: time.Now().Add(time.Second),
+	}
+	reason, err := requestWakeSeatExit(root, agent, request)
+	if err == nil || reason != "stop_indeterminate" || !strings.Contains(err.Error(), "invalid exit response") {
+		t.Fatalf("reason=%q err=%v", reason, err)
+	}
+}
+
 func TestDarwinWakeExitControlWaitsForAcceptedLoopReply(t *testing.T) {
 	root, agent, owner, lock, _ := testDarwinWakeRestartControlLock(t)
 	agentDir, err := openWakeAgentDir(root, agent)
@@ -232,11 +262,25 @@ func TestDarwinWakeExitClientBackstop(t *testing.T) {
 	oldBackstop := wakeExitReplyBackstop
 	wakeExitReplyBackstop = 50 * time.Millisecond
 	t.Cleanup(func() { wakeExitReplyBackstop = oldBackstop })
+	type reply struct {
+		reason string
+		err    error
+	}
+	done := make(chan reply, 1)
 	started := time.Now()
-	reason, err := requestWakeSeatExit(root, agent, request)
+	go func() {
+		reason, err := requestWakeSeatExit(root, agent, request)
+		done <- reply{reason: reason, err: err}
+	}()
+	var got reply
+	select {
+	case got = <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("exit client exceeded its own backstop time limit")
+	}
 	elapsed := time.Since(started)
-	if err == nil || reason != "stop_indeterminate" || elapsed < 40*time.Millisecond || elapsed > 2*time.Second {
-		t.Fatalf("reason=%q err=%v elapsed=%s", reason, err, elapsed)
+	if got.err == nil || got.reason != "stop_indeterminate" || elapsed < 40*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("reason=%q err=%v elapsed=%s", got.reason, got.err, elapsed)
 	}
 }
 
@@ -267,13 +311,28 @@ func TestWakeSeatExitPreflightIsReadOnly(t *testing.T) {
 func TestWakeSeatExitVersionProbeUsesRequestDeadline(t *testing.T) {
 	h, request := newWakeExitTest(t)
 	var deadline time.Time
-	probeClaudeExitVersion = func(ctx context.Context) (dialogguard.ClaudeVersion, bool, error) {
+	executable := ""
+	probeClaudeExitVersion = func(ctx context.Context, path string) (dialogguard.ClaudeVersion, bool, error) {
 		deadline, _ = ctx.Deadline()
+		executable = path
 		return dialogguard.ClaudeVersion{2, 1, 358}, true, nil
 	}
 	response := serveWakeSeatExit(h.cfg, request)
-	if response.Outcome != wakeExitReady || !deadline.Equal(request.NotAfter) {
-		t.Fatalf("response=%+v deadline=%s want %s", response, deadline, request.NotAfter)
+	if response.Outcome != wakeExitReady || !deadline.Equal(request.NotAfter) || executable != request.ProviderExecutable {
+		t.Fatalf("response=%+v deadline=%s executable=%q", response, deadline, executable)
+	}
+}
+
+// Review finding: a failed version probe refuses instead of passing hook checks.
+func TestWakeSeatExitVersionProbeErrorRefuses(t *testing.T) {
+	h, request := newWakeExitTest(t)
+	probeClaudeExitVersion = func(context.Context, string) (dialogguard.ClaudeVersion, bool, error) {
+		return dialogguard.ClaudeVersion{}, false, errors.New("version probe failed")
+	}
+	response := serveWakeSeatExit(h.cfg, request)
+	if response.Outcome != wakeExitRefused || response.Reason != "stop_preconditions_unproven" ||
+		!strings.Contains(response.Detail, "claude's version is unavailable") || len(h.injected) != 0 {
+		t.Fatalf("response=%+v writes=%q", response, h.injected)
 	}
 }
 
