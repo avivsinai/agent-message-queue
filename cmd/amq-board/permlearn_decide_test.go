@@ -722,6 +722,29 @@ func TestPermlearnBoardBlockDoesNotRetryDifferentDecision(t *testing.T) {
 	}
 }
 
+// Review finding: an answer to a permission question whose record is gone came
+// back as a plain refusal, so the card said "Not sent" and offered Try again
+// for a question that is no longer open. The reply names the outcome "closed".
+func TestPermlearnBoardAnswerToAQuestionThatIsGoneIsClosed(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnQuestion)
+	learningStore, err := openBoardLearningStore(f.rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The owner reset permission learning after the board drew the card.
+	if _, err := learningStore.Reset(time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if err := learningStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	response := f.serve(f.request(`{"action":"permlearn.block","item":"$ITEM","option":"Keep blocked"}`))
+	var refused board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &refused); err != nil || response.Code != http.StatusConflict || refused.Outcome != "closed" {
+		t.Fatalf("answer to a question that is gone = %d %s, %v", response.Code, response.Body.String(), err)
+	}
+}
+
 func TestPermlearnBoardBlockRetriesCloseAfterDecision(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnQuestion)
 	learningStore, err := openBoardLearningStore(f.rootDir)

@@ -235,7 +235,10 @@ a security key as a spare.
 identity, and input or output that is not a terminal. `list` and `status` only
 read. A running board reads the keys for each signature, so a new key works and
 a removed key stops without a restart. When no key is registered, the page
-names `amq-board passkey add`. Deny and terminal answers work without a key.
+names `amq-board passkey add`, and a one-way card says so before the owner
+chooses: in the place of its send button it shows the setup command, the
+terminal command of the chosen answer, and `Check again`, which reads the
+passkey state from the board. Deny and terminal answers work without a key.
 
 The keys are in `~/.amq/passkeys.json` with mode 0600. The file holds public
 data only: name, host, credential ID, public key, algorithm, backup-eligibility
@@ -947,6 +950,11 @@ together with Ctrl, Alt, or Meta.
 Ordinary answers wait for `answer_hold` (default 15 s) before the page posts
 them. `z`, `Esc`, or Undo cancels the hold without posting an answer. A signed
 one-way answer has no hold: the board sends it after the passkey prompt.
+While the prompt is open the card says that it waits and that nothing is sent;
+`Cancel` closes the prompt and returns to the chosen answer with nothing sent.
+A page that is out of date sends no answer. Its card keeps the choice and the
+typed words open, says that the page is out of date, and offers `Update the
+page`, which runs the live update and keeps both.
 The ordinary hold names the answer, including a denial. Until it expires,
 nothing is sent, and Undo needs no retract message. Snapshot replacement waits so the
 hold stays visible; owner-instruction overlays still clear on the next poll. A live update keeps the option that the owner chose and
@@ -2985,7 +2993,8 @@ amq-board passkey add --address https://my-mac.example.ts.net   # prints a QR co
 2. Type the 6-digit code of the phone in the terminal.
 3. On the phone, open `https://my-mac.example.ts.net/<token>/`, with the token of the
    localhost link from `amq-board serve` or `amq-board service status`.
-4. Tap the answer of a one-way question and confirm with Face ID.
+4. Tap the answer of a one-way question, tap **Confirm … with your passkey**,
+   and confirm with Face ID.
 
 The board still listens on localhost only, and AMQ does not run or configure
 the proxy. The proxy must keep the original `Host` header. `--proxy-origin`
