@@ -58,6 +58,9 @@ type ClaudePrint struct {
 	StateDir  string
 	AckWait   time.Duration
 	Now       func() time.Time
+	// RecordRateLimitEvent receives the config home and one stream event.
+	// Recording is best-effort and never changes submission or turn handling.
+	RecordRateLimitEvent func(home string, data []byte) error
 }
 
 func (ClaudePrint) Name() string { return claudePrintName }
@@ -92,7 +95,7 @@ func (ClaudePrint) NormalizeTarget(target string) (string, error) {
 }
 
 func (c ClaudePrint) Probe(ctx context.Context, target string) error {
-	_, _, _, err := c.probe(ctx, target)
+	_, _, _, _, err := c.probe(ctx, target)
 	return err
 }
 
@@ -106,7 +109,7 @@ func (c ClaudePrint) Inject(ctx context.Context, target string, payload string) 
 		return err
 	}
 	defer unlock()
-	_, claudePath, cwd, err := c.probe(ctx, target)
+	_, claudePath, cwd, configDir, err := c.probe(ctx, target)
 	if err != nil {
 		return fmt.Errorf("inject Claude print: %w", err)
 	}
@@ -145,7 +148,12 @@ func (c ClaudePrint) Inject(ctx context.Context, target string, payload string) 
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	waitCh := make(chan error, 1)
-	go func() { waitCh <- proc.Wait() }()
+	processDone := make(chan struct{})
+	go func() {
+		waitCh <- proc.Wait()
+		close(processDone)
+	}()
+	go c.followRateLimitEvents(logPath, configDir, processDone)
 	var waitErr error
 	exited := false
 	for {
@@ -217,38 +225,38 @@ func encodeClaudePrintUserMessage(payload string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func (c ClaudePrint) probe(ctx context.Context, target string) (uuid, claudePath, cwd string, err error) {
+func (c ClaudePrint) probe(ctx context.Context, target string) (uuid, claudePath, cwd, configDir string, err error) {
 	normalized, err := c.NormalizeTarget(target)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	claudePath, err = c.pinExecutable(ctx)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	uuid, err = parseClaudePrintSessionUUID(normalized)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
-	configDir, err := c.configDir()
+	configDir, err = c.configDir()
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	jsonl, err := findClaudePrintJSONL(configDir, uuid)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	cwd, err = lastJSONLCwd(jsonl)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	if st, statErr := os.Stat(cwd); statErr != nil || !st.IsDir() {
-		return "", "", "", fmt.Errorf("session %s recorded cwd %s is gone; resume that session from a live checkout or pick another uuid", uuid, cwd)
+		return "", "", "", "", fmt.Errorf("session %s recorded cwd %s is gone; resume that session from a live checkout or pick another uuid", uuid, cwd)
 	}
 	if err := c.refuseLiveOwner(configDir, uuid); err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
-	return uuid, claudePath, cwd, nil
+	return uuid, claudePath, cwd, configDir, nil
 }
 
 func (c ClaudePrint) pinExecutable(ctx context.Context) (string, error) {
@@ -550,6 +558,66 @@ func scanJSONLCwd(r io.Reader, dropPartialFirstLine bool) (string, error) {
 		}
 	}
 	return cwd, scanner.Err()
+}
+
+func (c ClaudePrint) followRateLimitEvents(logPath, configDir string, done <-chan struct{}) {
+	if c.RecordRateLimitEvent == nil {
+		return
+	}
+	f, err := os.Open(logPath)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	reader := bufio.NewReader(f)
+	var pending []byte
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if readClaudeRateLimitEvents(reader, &pending, false, configDir, c.RecordRateLimitEvent) != nil {
+			return
+		}
+		select {
+		case <-done:
+			// Wait has finished, so the child's last writes are visible.
+			_ = readClaudeRateLimitEvents(reader, &pending, true, configDir, c.RecordRateLimitEvent)
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func readClaudeRateLimitEvents(reader *bufio.Reader, pending *[]byte, final bool, configDir string, record func(string, []byte) error) error {
+	for {
+		chunk, err := reader.ReadBytes('\n')
+		*pending = append(*pending, chunk...)
+		if err == nil {
+			recordClaudeRateLimitEventLine(*pending, configDir, record)
+			*pending = (*pending)[:0]
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			if final && len(*pending) > 0 {
+				recordClaudeRateLimitEventLine(*pending, configDir, record)
+				*pending = nil
+			}
+			return nil
+		}
+		return err
+	}
+}
+
+func recordClaudeRateLimitEventLine(line []byte, configDir string, record func(string, []byte) error) {
+	line = bytes.TrimSpace(line)
+	var event struct {
+		Type string `json:"type"`
+	}
+	if len(line) == 0 || json.Unmarshal(line, &event) != nil || event.Type != "rate_limit_event" {
+		return
+	}
+	if record != nil {
+		_ = record(configDir, bytes.Clone(line))
+	}
 }
 
 func claudePrintAckSeen(logPath, payload string) (bool, error) {

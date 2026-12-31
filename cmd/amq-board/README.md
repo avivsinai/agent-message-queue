@@ -1557,14 +1557,19 @@ kind on the previous sole owner until the new login records its first turn.
 The JSON field `kind_source` identifies these sources as `declared`,
 `statusline`, `harness`, or `home-login`.
 
-An owner can relay the documented Claude Code status-line JSON into
-`amq-board statusline` from their own status-line script. The command
-reads only the JSON's documented `transcript_path`, plan windows and
-reset times, never the transcript, credentials or Claude settings. It
-always exits 0 without output. Current live Claude windows print the
-percent left, reset time and reading age. Without one, Claude shows
-`No pre-limit quota reading (terminal status line not wired)`; saved
-post-rejection resets still display separately. A turn mixing priced
+AMQ `claude-print` records `rate_limit_event` stream readings for its pinned
+Claude config home. An owner with another worker can instead relay documented
+status-line JSON or one stream-event line into `amq-board statusline`; the
+stream path uses `CLAUDE_CONFIG_DIR`, or `~/.claude`, to identify the home.
+These feeders read only the documented home attribution, plan windows and
+reset times, never the transcript, credentials or Claude settings. The relay
+always exits 0 without output. Current live Claude windows print the percent
+left, reset time, reading age and, for a stream reading, `from Claude stream`.
+The newest reading wins across sources, and a partial stream event preserves
+the other known window. Without one, Claude shows
+`No pre-limit quota reading (terminal status line not wired; use AMQ
+claude-print or pipe Claude rate_limit_event lines to amq-board statusline)`;
+saved post-rejection resets still display separately. A turn mixing priced
 and unpriced responses marks its priced cost as a lower bound and does
 not claim the whole seat or fleet share.
 

@@ -26,6 +26,9 @@ type App struct {
 	// The command entry point supplies it; tests and library callers may leave
 	// it empty to keep self-upgrade disabled.
 	SelfVersion string
+	// RecordClaudeRateLimitEvent is supplied by the entry point because the
+	// usage cache belongs to a different bounded context.
+	RecordClaudeRateLimitEvent func(home string, data []byte) error
 
 	adapterLogState *adapterLogState
 }
@@ -147,7 +150,7 @@ func (a App) adapterRegistry() adapter.Registry {
 	if state == nil {
 		state = &adapterLogState{last: map[string]time.Time{}}
 	}
-	return adapter.DefaultRegistry(a.rateLimitedAdapterLogf(state))
+	return adapter.DefaultRegistry(a.rateLimitedAdapterLogf(state), a.RecordClaudeRateLimitEvent)
 }
 
 func (a App) inject(ctx context.Context, args []string) error {

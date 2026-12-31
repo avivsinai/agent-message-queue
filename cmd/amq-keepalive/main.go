@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/app"
+	"github.com/avivsinai/agent-message-queue/internal/usagecache"
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
@@ -61,7 +62,7 @@ func main() {
 		signal.Stop(signals)
 		cancel()
 	}()
-	code := (app.App{SelfVersion: getVersion()}).Run(ctx, os.Args[1:])
+	code := (app.App{SelfVersion: getVersion(), RecordClaudeRateLimitEvent: usagecache.RecordClaudeRateLimitEvent}).Run(ctx, os.Args[1:])
 	signal.Stop(signals)
 	cancel()
 	os.Exit(code)

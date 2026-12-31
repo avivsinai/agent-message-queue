@@ -54,12 +54,20 @@ func TestClaudeStatuslineFaceShowsRemaining(t *testing.T) {
 	if len(page.Limits) != 1 || len(page.Limits[0].Lines) != 1 || page.Limits[0].Lines[0].Text != want {
 		t.Fatalf("html = %+v; want %q", page.Limits, want)
 	}
+	view.Accounts[0].Limits[0].Source = "claude-stream"
+	streamWant := "5 h 88% left, resets 11:00, from Claude stream, read 2 min ago"
+	text.Reset()
+	writeUsage(&text, Model{GeneratedAt: now, Usage: view})
+	page = buildCostPage(view, now)
+	if !strings.Contains(text.String(), streamWant) || page.Limits[0].Lines[0].Text != streamWant {
+		t.Fatalf("stream source missing; text %q html %+v", text.String(), page.Limits)
+	}
 	view.Accounts[0].Limits = nil
 	text.Reset()
 	writeUsage(&text, Model{GeneratedAt: now, Usage: view})
 	page = buildCostPage(view, now)
 	// The text face keeps its words; the page says it in plain words.
-	phrase, pagePhrase := "No pre-limit quota reading (terminal status line not wired)", "Claude does not send its plan use to the board yet."
+	phrase, pagePhrase := "No pre-limit quota reading (terminal status line not wired; use AMQ claude-print or pipe Claude rate_limit_event lines to amq-board statusline)", "Claude does not send its plan use to the board yet."
 	if !strings.Contains(text.String(), phrase) || len(page.Limits) != 1 || page.Limits[0].Lines[0].Text != pagePhrase {
 		t.Fatalf("missing no-reading phrase; text %q html %+v", text.String(), page.Limits)
 	}

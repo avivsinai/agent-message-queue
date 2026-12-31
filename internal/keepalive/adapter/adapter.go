@@ -128,8 +128,8 @@ func NewRegistry(adapters ...Adapter) Registry {
 // Claude Code session. It satisfies a submitted + existing-exact
 // unattended minimum without --accept-requires-human. CLAUDE_CONFIG_DIR
 // is ambient (docs/wake-operations.md#injector-identity).
-func DefaultRegistry(logf func(format string, args ...any)) Registry {
-	return NewRegistry(File{}, Ghostty{}, Cmux{Logf: logf, recorded: newCmuxOwnershipRecord()}, ClaudeDesktop{}, CodexApp{}, CodexQueue{}, ClaudePrint{})
+func DefaultRegistry(logf func(format string, args ...any), recordRateLimitEvent func(string, []byte) error) Registry {
+	return NewRegistry(File{}, Ghostty{}, Cmux{Logf: logf, recorded: newCmuxOwnershipRecord()}, ClaudeDesktop{}, CodexApp{}, CodexQueue{}, ClaudePrint{RecordRateLimitEvent: recordRateLimitEvent})
 }
 
 func (r Registry) Get(name string) (Adapter, error) {

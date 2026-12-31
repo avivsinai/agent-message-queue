@@ -87,12 +87,16 @@ func WithPlanLimits(labelKey []byte, rep usage.Report, r facts.Result, now time.
 	return out
 }
 
+func isClaudeQuotaSource(source string) bool {
+	return source == "claude-statusline" || source == "claude-stream"
+}
+
 // A rolling status-line window is subscription evidence only for the owner
 // joined to its transcript at the observation time.
 func hasCurrentClaudeWindow(r facts.Result, home, remote string, now time.Time) bool {
 	for _, f := range r.Windows {
 		if f.Account.Provider != usage.Claude || f.Account.Remote != remote || !sameHomePath(f.Account.Home, home) ||
-			f.Evidence.Source != "claude-statusline" || f.Value.Reported != facts.Present || f.Value.UsedPercent.Presence != facts.Present ||
+			!isClaudeQuotaSource(f.Evidence.Source) || f.Value.Reported != facts.Present || f.Value.UsedPercent.Presence != facts.Present ||
 			(f.Value.Kind != facts.Window5h && f.Value.Kind != facts.WindowWeekly) {
 			continue
 		}
@@ -373,6 +377,9 @@ func renderPlanLimits(rollout []usage.Limit, f facts.Result, globalFailures []fa
 		}
 		l := base("window", w.Kind, w.LimitID)
 		l.AsOf = wf.Evidence.ObservedAt
+		if isClaudeQuotaSource(wf.Evidence.Source) {
+			l.Source = wf.Evidence.Source
+		}
 		if p, ok := w.UsedPercent.Get(); ok {
 			l.UsedPercent = &p
 		}

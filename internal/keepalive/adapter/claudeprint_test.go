@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -144,8 +146,41 @@ func writeInitThenAck(t *testing.T, path, payload string, beforeInit ...string) 
 	}
 }
 
+func TestClaudePrintFeedsRateLimitEventWithoutBlockingTurn(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "stream.jsonl")
+	line := `{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":0.25}}`
+	data := "{\"type\":\"system\",\"subtype\":\"init\"}\n" + line + "\n{\"type\":\"user\",\"isReplay\":true,\"message\":{\"content\":\"done\"}}\n"
+	if err := os.WriteFile(logPath, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var gotHome, gotType string
+	adapter := ClaudePrint{RecordRateLimitEvent: func(home string, data []byte) error {
+		gotHome = home
+		var event struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(data, &event); err != nil {
+			t.Fatal(err)
+		}
+		gotType = event.Type
+		return errors.New("cache unavailable")
+	}}
+	reader := bufio.NewReader(iotest.OneByteReader(strings.NewReader(line + "\n")))
+	var pending []byte
+	if err := readClaudeRateLimitEvents(reader, &pending, false, "/home/claude", adapter.RecordRateLimitEvent); err != nil {
+		t.Fatal(err)
+	}
+	matched, err := claudePrintAckSeen(logPath, "done")
+	if err != nil || !matched {
+		t.Fatalf("ack = %v, %v; recorder error must not break the turn", matched, err)
+	}
+	if gotHome != "/home/claude" || gotType != "rate_limit_event" {
+		t.Fatalf("recorded home/type = %q/%q", gotHome, gotType)
+	}
+}
+
 func TestDefaultRegistryRegistersClaudePrint(t *testing.T) {
-	if _, err := DefaultRegistry(nil).Get("claude-print"); err != nil {
+	if _, err := DefaultRegistry(nil, nil).Get("claude-print"); err != nil {
 		t.Fatalf("DefaultRegistry().Get(%q) failed: %v", "claude-print", err)
 	}
 	cap := (ClaudePrint{}).Capability()

@@ -106,7 +106,7 @@ var boundedContexts = []boundedContext{
 	},
 	{
 		name:      "Usage",
-		programs:  `cmd/amq-board`,
+		programs:  `cmd/amq-board cmd/amq-keepalive`,
 		published: `usage usage/edge usage/taskcost`,
 		private:   `internal/usagecache usage/collect`,
 	},
