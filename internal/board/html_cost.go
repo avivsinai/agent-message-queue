@@ -49,8 +49,10 @@ type pageCost struct {
 	Turns      []pageTurnRow
 	TurnsEmpty string
 	TurnsNote  string
-	TurnsTotal *pageTurnTotal
-	Machine    pageMachineHistory
+	// TurnsPartial is the sentence of the status face for a partial read.
+	TurnsPartial string
+	TurnsTotal   *pageTurnTotal
+	Machine      pageMachineHistory
 }
 
 type pageCostKind struct {
@@ -131,11 +133,35 @@ type pageCostRow struct {
 // session files the snapshot read.
 const pageLowerBound = "or more: some files not read"
 
+// pageNoUse is the figure of a window that counted no token and no amount.
+// The page prints it muted; "$0.00" is left for tokens whose price is zero.
+const pageNoUse = "no use"
+
+func usedNothing(u Usage) bool {
+	return u.Unknown == "" && u.In+u.CacheRead+u.CacheWrite+u.Out+u.Fresh+u.Unpriced+u.ListPriceUnpriced == 0 &&
+		(u.CostUSD == nil || *u.CostUSD == 0) && (u.ListPriceUSD == nil || *u.ListPriceUSD == 0)
+}
+
+// pageTokens counts the tokens of one window. The column or the line that
+// holds it names the window.
+func pageTokens(u Usage) string {
+	if usedNothing(u) {
+		return pageNoUse
+	}
+	return windowTokenCounts(u) + " tokens"
+}
+
 // pageCostCell is one cost cell of an account of this billing kind: the one
 // figure, and the plain-word lines that qualify it. The lines name the kind of
 // a figure that is not a list price, tokens with no price, a lower bound, and
 // the amount that the program recorded itself.
 func pageCostCell(kind usage.AccountKind, u Usage, seat, orMore bool) (string, []string) {
+	if usedNothing(u) {
+		if u.Partial {
+			return pageNoUse, []string{pageLowerBound}
+		}
+		return pageNoUse, nil
+	}
 	shown := costFaceUsage(kind, u)
 	figure, notes := pageFigure(shown, seat)
 	recorded := usesListPrice(kind) && hasRecordedCost(u)
@@ -353,7 +379,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 				row.OrMore = w.Partial && w.CostUSD != nil
 				row.Cost, row.CostNotes = pageCostCell(mu.kind, w, false, row.OrMore)
 			case usage.KindInternal:
-				row.Cost = clean(tokenFigure([]Usage{w}))
+				// The Tokens column of the row holds what an internal model used.
 			case "":
 				row.Cost = "cost by kind unavailable"
 			default:
@@ -362,6 +388,13 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		} else {
 			row.OrMore = w.Partial && w.CostUSD != nil && !hasRecordedCost(w)
 			row.Cost, row.CostNotes = pageCostCell(usage.KindUnknown, w, false, row.OrMore)
+		}
+		if usedNothing(w) {
+			// A model with no use in the window has no token line.
+			row.Fresh, row.Cached, row.Output = "", "", ""
+			if row.Cost == "" {
+				row.Cost = pageNoUse
+			}
 		}
 		models = append(models, w)
 		modelKinds = append(modelKinds, mu.kind)
@@ -429,14 +462,14 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		// billing kind once, in the line under the agent.
 		tokens := s.kind == usage.KindInternal && splitsUsageKinds(u)
 		if tokens {
-			row.Cost = tokenFigure(s.usage)
+			row.Cost = pageTokens(w)
 			row.OrMore = false
 		} else {
 			row.Cost, row.CostNotes = pageCostCell(s.kind, w, true, row.OrMore)
 		}
 		if w5, ok := windowOf(s.usage, usage.Window5h); ok {
 			if tokens {
-				row.Cost5h = tokenFigure([]Usage{w5})
+				row.Cost5h = pageTokens(w5)
 			} else {
 				row.OrMore5h = w5.Partial && w5.CostUSD != nil && (!usesListPrice(s.kind) || !hasRecordedCost(w5))
 				row.Cost5h, row.Cost5hNotes = pageCostCell(s.kind, w5, true, row.OrMore5h)
@@ -467,10 +500,10 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		}
 		w5, has5h := windowOf(a.Other, usage.Window5h)
 		if a.Kind == usage.KindInternal {
-			row.Cost = tokenFigure(a.Other)
+			row.Cost = pageTokens(w)
 			row.Cost5h = "tokens only"
 			if has5h {
-				row.Cost5h = tokenFigure([]Usage{w5})
+				row.Cost5h = pageTokens(w5)
 			}
 		} else {
 			row.OrMore = w.Partial && w.CostUSD != nil && (!usesListPrice(a.Kind) || !hasRecordedCost(w))
@@ -496,6 +529,11 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	}
 
 	buildTurnsTable(&p, u, pageHarnessLabel)
+	// The page says what "or more" means in the turns table; the sentence
+	// about files not read belongs to the figures above it.
+	if slices.ContainsFunc(p.Turns, pageTurnRow.Bound) || p.TurnsTotal != nil && p.TurnsTotal.Bound() {
+		p.TurnsNote += " In this table, \u201cor more\u201d means that the cost does not count tokens with no price, a session that was not measured, or prompts over the session limit."
+	}
 	return p
 }
 
@@ -683,7 +721,14 @@ func accountLimitPages(u *UsageView, now time.Time) []pageCostLimit {
 				pl.Lines = append(pl.Lines, pageLimitLine{Text: pageUnknownLimit(noReading, a.Harness)})
 			}
 		}
-		if l := accountCostFigure(a); l != "" {
+		if a.Kind == usage.KindInternal {
+			// The line has no column: each window carries its name.
+			parts := []string{"Internal tokens"}
+			for _, w := range accountUsage(a) {
+				parts = append(parts, w.Label+": "+pageTokens(w))
+			}
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: strings.Join(parts, " · ")})
+		} else if l := accountCostFigure(a); l != "" {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: l})
 		}
 		if !a.Unattributed && a.Kind == usage.KindUnknown {
@@ -878,15 +923,19 @@ func fleetKindRows(kinds []FleetKind) []pageCostKind {
 			window, ok := windowOf(k.Usage, id)
 			cell := pageKindWindow{Figure: "—"}
 			if ok {
+				idle := usedNothing(window)
 				if usesListPrice(k.Kind) {
 					window = listPriceUsage(window)
 				}
-				if k.Kind == usage.KindInternal || k.Kind == usage.KindUnknown {
-					cell.Tokens = windowTokenCounts(window)
-				}
-				if k.Kind == usage.KindInternal {
-					cell.Figure = ""
-				} else {
+				switch {
+				case idle:
+					cell.Figure = pageNoUse
+				case k.Kind == usage.KindInternal:
+					cell.Figure = pageTokens(window)
+				default:
+					if k.Kind == usage.KindUnknown {
+						cell.Tokens = windowTokenCounts(window)
+					}
 					// Name unpriced tokens below their own windows. Preserve "no price"
 					// when the unpriced count is the only evidence of usage.
 					if window.Unpriced > 0 {
@@ -1149,10 +1198,10 @@ func buildTurnsTable(p *pageCost, u *UsageView, harness func(string) string) {
 			note = append(note, fmt.Sprintf("Turn costs and counts for %s are lower bounds; shares and medians are omitted for the retained sample: %d prompts over the %d-prompt session cap.", st.Handle, st.TruncatedPrompts, usage.TurnPromptLimit))
 		}
 	}
-	if u.Fleet[len(u.Fleet)-1].Partial {
-		note = append(note, "Figures marked \u201cor more\u201d count only the files this snapshot read.")
-	}
 	p.TurnsNote = strings.Join(note, " ")
+	if u.Fleet[len(u.Fleet)-1].Partial {
+		p.TurnsPartial = "Figures marked \u201cor more\u201d count only the files this snapshot read."
+	}
 }
 
 // costOrNone prints a cost, or "none" for a class with no priced turn.

@@ -201,4 +201,51 @@ func TestUsageRowsShowOneFigureAndFoldTheRest(t *testing.T) {
 			t.Errorf("Usage page lacks %s", want)
 		}
 	}
+	// Review of the Usage page of a project with billing kinds: a window with
+	// no token printed "$0.00" or three zero counts, the token line of the
+	// Unknown kind ran into "no price", and a cell of an internal agent
+	// printed the names of both windows.
+	free := 0.
+	idle := Usage{Window: usage.Window5h, Label: "last 5 h"}
+	used := Usage{Window: usage.Window7d, Label: "last 7 d", Fresh: 1_100_000, CacheRead: 22_400_000, Out: 310_000}
+	gift := used
+	gift.Window, gift.Label, gift.CostUSD, gift.CostKind = usage.Window5h, "last 5 h", &free, usage.ListPrice
+	// Each row has its own slice: sumUsage adds into its first argument.
+	quiet := func() []Usage { return []Usage{idle, used} }
+	internal, metered := sumUsage(quiet(), quiet()), []Usage{gift, used}
+	kinds := &UsageView{
+		Fleet: sumUsage(sumUsage(sumUsage(nil, internal), quiet()), metered),
+		FleetByKind: []FleetKind{
+			{Kind: usage.KindMetered, Usage: metered, Models: []ModelUsage{{Model: "spare-model", Harness: usage.Codex, Usage: []Usage{{Window: usage.Window7d, Label: "last 7 d"}}}}},
+			{Kind: usage.KindInternal, Usage: internal}, {Kind: usage.KindUnknown, Usage: quiet()},
+		},
+		Accounts: []AccountUsage{
+			{Key: "private@/home/owner/.pi", Provider: "private", Harness: usage.Pi, Kind: usage.KindInternal, Active: true, Other: quiet(), OtherSessions: 1, Workers: []WorkerUsage{{Session: "search", Handle: "search-coder", Usage: quiet()}}},
+			{Key: "openrouter@/home/owner/.pi", Provider: "openrouter", Harness: usage.Pi, Kind: usage.KindUnknown, Active: true, Workers: []WorkerUsage{{Session: "docs", Handle: "docs-coder", Usage: quiet()}}},
+			{Key: "openai@/home/owner/.codex", Provider: "openai", Harness: usage.Codex, Kind: usage.KindMetered, Active: true, Workers: []WorkerUsage{{Session: "checkout", Handle: "checkout-coder", Usage: metered}}},
+		},
+	}
+	// One space stands for each run of white space between two cells.
+	page = strings.Join(strings.Fields(viewHTML(t, renderClarityPage(t, Model{GeneratedAt: now, Usage: kinds}), `<section class="view view-cost"`)), " ")
+	const tokens, both, noUse = "1.1M fresh, 22.4M cached, 310.0K output", "2.2M fresh, 44.8M cached, 620.0K output", `<span class="usage-idle">no use</span>`
+	for want, times := range map[string]int{
+		// The billing-kind table: the internal row, and the Unknown row with
+		// its token line on a line of its own.
+		`<th scope="row">Internal</th> <td class="usage-num">` + noUse + `</td><td class="usage-num">` + both + ` tokens</td>`:                                 1,
+		`<th scope="row">Unknown</th> <td class="usage-num">` + noUse + `</td><td class="usage-num">no price<span class="cell-sub">` + tokens + `</span></td>`: 1,
+		// By agent: the internal agent and the other sessions of its account
+		// print the tokens of the column's window only.
+		`data-label="Cost, 5 h">` + noUse + `</td> <td class="r" data-label="Cost, 7 d">` + tokens + ` tokens</td>`: 2,
+		// The agent of the Unknown kind has no use in 5 h too. Tokens at a
+		// price of zero keep their "$0.00".
+		`data-label="Cost, 5 h">` + noUse + `</td>`: 3,
+		`data-label="Cost, 5 h">$0.00</td>`:         1,
+		`<div class="usage-limit-text">Internal tokens · last 5 h: no use · last 7 d: ` + both + ` tokens</div>`: 1,
+		// By model: a model with no use has no line of zero tokens.
+		`<td class="r" data-label="Tokens"></td> <td class="r" data-label="Cost">` + noUse + `</td>`: 1,
+	} {
+		if got := strings.Count(page, want); got != times {
+			t.Errorf("Usage page with billing kinds has %d of %s, want %d", got, want, times)
+		}
+	}
 }

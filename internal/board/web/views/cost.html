@@ -14,10 +14,10 @@
       {{if not (or .HasUsage .WindowNotice)}}<p class="note">{{.NoUsage}}</p>{{end}}
       {{with .Headline}}<p class="usage-headline">{{.}}</p>{{end}}
       {{with .FleetTokens}}<p class="usage-tokens">Fleet · {{.}}</p>{{end}}
-      {{if .Kinds}}<div class="status-table-wrap"><table class="status-table usage-table" aria-label="Fleet usage by billing kind">
+      {{if .Kinds}}<div class="status-table-wrap"><table class="status-table usage-table usage-kinds" aria-label="Fleet usage by billing kind">
         <thead><tr><th scope="col">Billing kind</th><th scope="col" class="usage-num">5 h</th><th scope="col" class="usage-num">7 d</th></tr></thead>
         {{range .Kinds}}<tbody><tr><th scope="row">{{.Label}}</th>
-          {{range .Windows}}<td class="usage-num">{{.Figure}}{{with .Tokens}}<span class="usage-row-note">{{.}}</span>{{end}}</td>{{end}}
+          {{range .Windows}}<td class="usage-num">{{template "usage-figure" .Figure}}{{with .Tokens}}<span class="cell-sub">{{.}}</span>{{end}}</td>{{end}}
         </tr>{{with .Note}}<tr><td colspan="3" class="usage-row-note">{{.}}</td></tr>{{end}}</tbody>{{end}}
       </table></div>{{end}}
       {{range .Notes}}<p class="note">{{.}}</p>{{end}}
@@ -39,8 +39,8 @@
         <thead><tr><th scope="col">Agent</th><th scope="col" class="r">Share of {{if .Kinds}}its kind{{else}}spend{{end}}</th>{{if .ShowCost5h}}<th scope="col" class="r">Cost, 5 h</th>{{end}}<th scope="col" class="r">Cost, {{.Window}}</th></tr></thead>
         <tbody>{{range .Seats}}<tr{{if .Other}} class="is-other"{{end}} data-usage-seat><th scope="row">{{.Name}}{{with .Meta}}<span class="cell-sub">{{.}}</span>{{end}}</th>
           <td class="r" data-label="Share of {{if $.Data.Kinds}}its kind{{else}}spend{{end}}">{{with .Share}}{{.}}{{template "usage-bar" .}}{{end}}</td>
-          {{if $.Data.ShowCost5h}}<td class="r" data-label="Cost, 5 h">{{.Cost5h}}{{range .Cost5hNotes}}<span class="cell-sub">{{.}}</span>{{end}}</td>{{end}}
-          <td class="r" data-label="Cost, {{$.Data.Window}}">{{.Cost}}{{range .CostNotes}}<span class="cell-sub">{{.}}</span>{{end}}</td></tr>{{end}}</tbody>
+          {{if $.Data.ShowCost5h}}<td class="r" data-label="Cost, 5 h">{{template "usage-figure" .Cost5h}}{{range .Cost5hNotes}}<span class="cell-sub">{{.}}</span>{{end}}</td>{{end}}
+          <td class="r" data-label="Cost, {{$.Data.Window}}">{{template "usage-figure" .Cost}}{{range .CostNotes}}<span class="cell-sub">{{.}}</span>{{end}}</td></tr>{{end}}</tbody>
       </table></div>{{else}}<div class="usage-none">{{.SeatsEmpty}}</div>{{end}}
       {{with .CacheRows}}<details class="usage-disclosure usage-details item-details" id="usage-cache"><summary>Context and cache by agent</summary>
         <div class="table-wrap"><table class="stack usage-table">
@@ -59,8 +59,8 @@
         <thead><tr><th scope="col">Model</th><th scope="col" class="r">Share of {{if .Kinds}}its kind{{else}}spend{{end}}</th><th scope="col" class="r">Tokens</th><th scope="col" class="r">Cost</th></tr></thead>
         <tbody>{{range .Models}}<tr data-usage-model><th scope="row">{{.Name}}<span class="cell-sub">{{.Harness}}</span></th>
           <td class="r" data-label="Share of {{if $.Data.Kinds}}its kind{{else}}spend{{end}}">{{with .Share}}{{.}}{{template "usage-bar" .}}{{end}}</td>
-          <td class="r" data-label="Tokens">{{.Fresh}} fresh<span class="cell-sub">{{.Cached}} cached · {{.Output}} output</span></td>
-          <td class="r" data-label="Cost">{{.Cost}}{{range .CostNotes}}<span class="cell-sub">{{.}}</span>{{end}}</td></tr>{{end}}</tbody>
+          <td class="r" data-label="Tokens">{{if .Fresh}}{{.Fresh}} fresh<span class="cell-sub usage-one-line">{{.Cached}} cached · {{.Output}} output</span>{{end}}</td>
+          <td class="r" data-label="Cost">{{template "usage-figure" .Cost}}{{range .CostNotes}}<span class="cell-sub">{{.}}</span>{{end}}</td></tr>{{end}}</tbody>
       </table></div>{{else}}<div class="usage-none">{{.ModelsEmpty}}</div>{{end}}
     </section>{{end}}{{end}}
   </div>{{end}}

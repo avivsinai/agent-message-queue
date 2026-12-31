@@ -142,8 +142,10 @@ func TestInternalTurnsRemainTokensAndRelayFallbackIsOnce(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(p.Turns), "last 5 h: 11 fresh, 5 cached, 9 output tokens") || p.Turns[0].Turns != "1" || p.Turns[0].Share != "" {
 		t.Errorf("internal turns lack token counts or carry share: %+v", p.Turns)
 	}
-	if !strings.Contains(fmt.Sprint(p.Models), "last 7 d: 20 fresh, 10 cached, 8 output tokens") {
-		t.Errorf("internal model lacks tokens: %+v", p.Models)
+	// Review of the Usage page: the cost cell of an internal model repeated
+	// the tokens of the Tokens column beside it, with the name of the window.
+	if m := p.Models; len(m) != 1 || m[0].Fresh != "20" || m[0].Cached != "10" || m[0].Output != "8" || m[0].Cost != "" {
+		t.Errorf("internal model lacks tokens, or repeats them as a cost: %+v", p.Models)
 	}
 	var html bytes.Buffer
 	if err := WriteHTML(&html, withTestLabelKeyModel(Model{Usage: v, GeneratedAt: now}), "cost"); err != nil {

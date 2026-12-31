@@ -85,6 +85,19 @@ func TestRecordedCostFacesKeepNativeTurnsAndUsePublicCoverage(t *testing.T) {
 			if !strings.Contains(turns, `<span class="cell-sub">or more</span>`) || strings.Contains(turns, "files not read") {
 				t.Errorf("the alert-turn bound names a cause that it does not have:\n%s", turns)
 			}
+			// Review of the Usage page of a partial read: the line under this
+			// table said that "or more" counts only the files read. The status
+			// face keeps that sentence; the page names the causes of this table.
+			partial := *view
+			partial.Fleet = []Usage{five, fresh}
+			partial.Fleet[1].Partial = true
+			turns = viewHTML(t, renderClarityPage(t, Model{GeneratedAt: now, Usage: &partial}), `<section class="usage-turns"`)
+			if strings.Contains(turns, "count only the files") || !strings.Contains(turns, "In this table, \u201cor more\u201d means that the cost does not count tokens with no price, a session that was not measured, or prompts over the session limit.") {
+				t.Errorf("the line under the alert-turn table does not say what its bound means:\n%s", turns)
+			}
+			if note := statusForModel(Model{GeneratedAt: now, Usage: &partial}).TurnsNote; !strings.HasSuffix(note, "Figures marked \u201cor more\u201d count only the files this snapshot read.") || strings.Contains(note, "In this table") {
+				t.Errorf("the status face changed its turn coverage note: %q", note)
+			}
 			var text strings.Builder
 			writeUsage(&text, Model{GeneratedAt: now, Usage: view})
 			bound := "at least $100.00"

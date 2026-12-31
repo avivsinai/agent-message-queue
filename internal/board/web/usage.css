@@ -36,6 +36,10 @@
 .usage-groups > section { min-width: 0; }
 .usage-row-label { overflow-wrap: anywhere; }
 .usage-row-note { color: var(--muted); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
+/* The cached and output counts of a model stay on one line under its fresh tokens. */
+.usage-one-line { white-space: nowrap; }
+/* A window with no use is a word in muted ink, in the place of its figure. */
+.usage-idle { color: var(--muted); }
 /* The share is a number with a 4px bar of the same value under it. */
 .usage-track { display: block; width: 96px; height: 4px; border-radius: 2px; background: var(--line); }
 .usage-fill { fill: var(--ink); }
@@ -44,6 +48,8 @@
 .usage-groups .table-wrap, .usage-turns .table-wrap { margin: 0; }
 .usage-table .is-other th { color: var(--muted); font-weight: 400; }
 .usage-table td.r { text-wrap: balance; }
+/* A column name is one line, and the name of a billing kind never breaks inside a word. */
+.usage-table thead th, .usage-table.usage-kinds tbody th { white-space: nowrap; overflow-wrap: normal; }
 /* The lines under a figure have one line spacing. */
 .usage-table td > .cell-sub + .cell-sub { margin-top: 0; }
 /* A stacked row prints a column's name only beside a figure: the name on the

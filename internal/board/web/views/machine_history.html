@@ -3,6 +3,8 @@
 </nav>{{end}}{{end}}
 {{define "machine-money"}}<span class="usage-money">{{with .Amount}}<span class="usage-money-amount">{{.}}</span>{{end}}{{with .NoPrice}}<span class="usage-no-price">{{.}}</span>{{end}}{{with .Missing}}<span class="usage-money-missing">{{.}}</span>{{end}}</span>{{end}}
 {{define "usage-meter"}}<svg class="usage-meter{{if .State}} alert{{end}}" role="meter" aria-label="Remaining quota" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{.Value}}" aria-valuetext="{{.Label}}{{with .State}} · {{.}}{{end}}" viewBox="0 0 100 12" preserveAspectRatio="none"><rect width="{{.Value}}" height="12"></rect></svg>{{end}}
+{{- /* A window with no use prints its word muted; every other figure prints as it is. */ -}}
+{{define "usage-figure"}}{{if eq . "no use"}}<span class="usage-idle">no use</span>{{else}}{{.}}{{end}}{{end}}
 {{define "usage-bar"}}{{if .}}<svg class="usage-track" aria-hidden="true" focusable="false"><rect class="usage-fill" width="{{if eq . "all"}}100%{{else}}{{.}}{{end}}" height="100%"></rect></svg>{{else}}<svg class="usage-track" aria-hidden="true" focusable="false"></svg>{{end}}{{end}}
 {{define "machine-history"}}{{if and .Visible (or .Total .TotalText .FullLabel .Age)}}<div class="usage-machine" id="machine-history">
   <h2 class="usage-h">All usage on this machine</h2>
@@ -14,7 +16,7 @@
 {{define "machine-history-groups"}}{{if .ShowTotals}}
     <section aria-labelledby="machine-breakdown-title">
       <h2 class="usage-h" id="machine-breakdown-title">Teams and sessions</h2>
-      {{range .Teams}}<details class="usage-disclosure" id="history-team-{{.ID}}">
+      {{range .Teams}}<details class="usage-disclosure item-details" id="history-team-{{.ID}}">
         <summary aria-label="{{.Name}} {{.Meta}}. {{.SeatCount}}. Total {{.Cost.Amount}}{{with .Cost.NoPrice}} plus {{.}}{{end}}"><span class="usage-row-label">{{.Name}}{{with .Meta}}<span class="usage-row-note">{{.}}</span>{{end}}</span>{{template "machine-money" .Cost}}</summary>
         <div class="status-table-wrap"><table class="status-table usage-table">
           <caption class="sr-only">Seats in {{.Name}}. Subagent cost is included in the seat total.</caption>
@@ -24,7 +26,7 @@
       </details>{{end}}
       {{if not .Teams}}<div class="usage-none">No declared team seats.</div>{{end}}
       <div class="usage-line"><span>This project, not a team seat</span>{{template "machine-money" .ProjectCost}}</div>
-      <details class="usage-disclosure" id="history-other-machine">
+      <details class="usage-disclosure item-details" id="history-other-machine">
         <summary><span class="usage-row-label">Other on this machine{{with .Other.Meta}}<span class="usage-row-note">{{.}}</span>{{end}}</span><span class="usage-money">{{.Other.Cost}}</span></summary>
         {{if .Other.Projects}}{{range .Other.Projects}}<div class="usage-line" data-project-id="{{.ID}}"><span class="usage-row-label">{{.Name}}<span class="usage-row-note">{{.Tokens}}</span></span><span class="usage-money">{{.Cost}}</span></div>{{end}}
         {{else}}<div class="usage-none">No other projects.</div>{{end}}
@@ -39,14 +41,14 @@
     </section>
 {{end}}{{end}}
 {{define "machine-history-details"}}{{if .Visible}}
-{{if or .Components .Pass .Publication .Source}}<details class="usage-disclosure usage-details" id="history-status">
+{{if or .Components .Pass .Publication .Source}}<details class="usage-disclosure usage-details item-details" id="history-status">
   <summary>History status</summary>
   {{with .Components}}<p class="note">{{.}}</p>{{end}}
   {{with .Publication}}<p class="note usage-warning">{{.}}</p>{{end}}
   {{with .Source}}<p class="note">{{.}}</p>{{end}}
   {{with .Pass}}<p class="note">{{.}}</p>{{end}}
 </details>{{end}}
-{{if .Projects}}<details class="usage-disclosure usage-details" id="history-projects"><summary>By project</summary>
+{{if .Projects}}<details class="usage-disclosure usage-details item-details" id="history-projects"><summary>By project</summary>
   <div class="status-table-wrap"><table class="status-table usage-table">
     <caption class="sr-only">Projects in this history window</caption>
     <thead><tr><th scope="col">Project</th><th scope="col" class="usage-num">Tokens</th><th scope="col" class="usage-num">Cost</th><th scope="col">Cost basis</th></tr></thead>
