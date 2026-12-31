@@ -82,51 +82,33 @@ func retroTimePointer(at time.Time, before time.Time) *time.Time {
 	return &at
 }
 
-// retroDeliveryModel prefers the established declaration join. Without a
-// declaration, a native observation inside this task's recorded work interval
-// is descriptive evidence only; it is not promoted to a confirmed declaration.
-func (s Snapshot) retroDeliveryModel(ctx modelAttributionContext, event modelEvent, ready, started *time.Time) ModelAttribution {
+// modelStart is where a task's work began: its tracker start, else its
+// dispatch. Zero means that neither was recorded by the delivery.
+func (index retroDeliveryTaskTimes) modelStart(event modelEvent) time.Time {
+	if at := index.startedAt(event); at != nil {
+		return *at
+	}
+	if at := index.readyAt(event); at != nil {
+		return *at
+	}
+	return time.Time{}
+}
+
+func (index retroDeliveryTaskTimes) readyAt(event modelEvent) *time.Time {
+	return retroTimePointer(index.ready[retroDeliveryTaskTimeKey{namespace: event.namespace, root: event.root, task: event.task}], event.at)
+}
+
+func (index retroDeliveryTaskTimes) startedAt(event modelEvent) *time.Time {
+	return retroTimePointer(index.started[retroDeliveryStartedKey{namespace: event.namespace, task: event.task}], event.at)
+}
+
+// deliveryModel is the model that did a delivered task. The retro delivery
+// rows and the Models report both ask it.
+func (s Snapshot) deliveryModel(ctx modelAttributionContext, times retroDeliveryTaskTimes, event modelEvent) ModelAttribution {
 	if event.seatReason != "" {
 		return ModelAttribution{Status: ModelUnknown, Reason: event.seatReason}
 	}
-	attribution := s.modelAtWithContext(ctx, event.seat, event.at)
-	if ModelAttributionUsable(attribution.Model, attribution.Status) ||
-		attribution.Reason == "model_conflict" || attribution.Reason == "model_mismatch" {
-		return attribution
-	}
-	lower := ready
-	if lower == nil {
-		lower = started
-	}
-	if lower == nil {
-		return attribution
-	}
-	var latest time.Time
-	model := ""
-	conflict := false
-	for _, observation := range s.ModelObservations {
-		if observation.Session != event.seat.Session || observation.Handle != event.seat.Handle ||
-			observation.At.Before(*lower) || observation.At.After(event.at) {
-			continue
-		}
-		observed := NormalizeModelID(observation.Model)
-		if observed == "" {
-			continue
-		}
-		if observation.At.Equal(latest) && observed != model {
-			conflict = true
-			continue
-		}
-		if observation.At.After(latest) {
-			latest, model, conflict = observation.At, observed, false
-		}
-	}
-	if conflict {
-		attribution.Model, attribution.Status, attribution.Reason = "", ModelUnknown, "model_conflict"
-	} else if !latest.IsZero() {
-		attribution.Model, attribution.Status, attribution.Reason = model, "observed", ""
-	}
-	return attribution
+	return s.reportModelAt(ctx, event.seat, times.modelStart(event), event.at)
 }
 
 type retroDeliveryMergeKey struct {

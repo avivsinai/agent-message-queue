@@ -21,7 +21,7 @@ func TestModelHistoryExplainsUnattributedDeliveries(t *testing.T) {
 	if len(history.Report.Models) != 0 {
 		t.Fatalf("unattributed rows entered model rates: %#v", history.Report.Models)
 	}
-	const note = "2 delivered tasks without a declared model (seat_not_declared)"
+	const note = "2 delivered tasks without an observed or declared model (seat_not_declared)"
 	if history.Report.Unattributed == nil || history.Report.Unattributed.DeliveredTasks != 2 ||
 		history.Report.Unattributed.Reasons["seat_not_declared"] != 2 {
 		t.Fatalf("unattributed count = %#v", history.Report.Unattributed)

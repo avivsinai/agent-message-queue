@@ -9,13 +9,15 @@ import (
 )
 
 // ModelAttribution is the model in force for a seat at one time. ModelAt uses
-// confirmed, declared_unconfirmed, or unknown; retro may use observed for
-// native evidence without a declaration. Reason explains unknown data; Team
-// and Repo remain declared facts even when the model is unknown.
+// confirmed, declared_unconfirmed, or unknown; the reports also use observed
+// for native evidence that no declaration confirms. Reason explains unknown
+// data, and Models lists the models of a mixed one; Team and Repo remain
+// declared facts even when the model is unknown.
 type ModelAttribution struct {
 	Model     string
 	Status    string
 	Reason    string
+	Models    []string
 	Team      string
 	Repo      *string `json:"-"`
 	RepoLabel string
@@ -35,12 +37,15 @@ type modelAttributionContext struct {
 	mapping     map[usage.SessionRef]usage.RosterKey
 	started     map[usage.RosterKey]time.Time
 	conflicting map[usage.RosterKey]bool
+	observed    observedModelIndex
 }
 
 func (s Snapshot) publishedAttribution() modelAttributionContext {
 	started, conflicting := seatStartTimes(s.Input.Results)
+	mapping := UsageMapping(s.nativeConversations())
 	return modelAttributionContext{
-		mapping: UsageMapping(s.nativeConversations()), started: started, conflicting: conflicting,
+		mapping: mapping, started: started, conflicting: conflicting,
+		observed: newObservedModelIndex(s.ModelObservations, mapping),
 	}
 }
 

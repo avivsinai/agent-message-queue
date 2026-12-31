@@ -80,7 +80,7 @@ func modelHistoryDiagnostics(history ModelHistory, events []modelEvent) ([]strin
 	}
 	separateSeatReason := unattributed > 0 && byReason["seat_not_declared"] == unattributed
 	if separateSeatReason {
-		notes = append(notes, fmt.Sprintf("%d delivered %s without a declared model (seat_not_declared)", unattributed, modelHistoryPlural(unattributed, "task")))
+		notes = append(notes, fmt.Sprintf("%d delivered %s without an observed or declared model (seat_not_declared)", unattributed, modelHistoryPlural(unattributed, "task")))
 	}
 	for _, code := range sortedModelReasonCounts(byReason) {
 		if code == "seat_not_declared" && separateSeatReason {
@@ -146,6 +146,8 @@ func modelHistoryReasonText(code string) string {
 		return "a team record cannot be read"
 	case "declared_model_unavailable":
 		return "the team record has no model for this seat"
+	case modelReasonMixed:
+		return "the seat used more than one model"
 	case "model_mismatch":
 		return "native and declared models disagree"
 	case "model_conflict":

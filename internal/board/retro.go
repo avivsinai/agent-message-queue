@@ -364,13 +364,7 @@ func (s Snapshot) WriteRetroText(w io.Writer, view RetroView, period string) err
 
 func writeRetroDeliveryCohort(w io.Writer, report RetroDeliveryReport) error {
 	for _, row := range report.Rows {
-		model := row.Model
-		if model == "" {
-			model = "unknown"
-		}
-		if row.ModelReason != "" {
-			model += " (" + row.ModelReason + ")"
-		}
+		model := retroModelText(row.Model, row.ModelStatus, row.ModelReason, row.Models)
 		rounds := "-"
 		if row.ReviewRounds != nil {
 			rounds = strconv.Itoa(*row.ReviewRounds)
@@ -379,8 +373,13 @@ func writeRetroDeliveryCohort(w io.Writer, report RetroDeliveryReport) error {
 		if row.Size != nil {
 			size = *row.Size
 		}
-		if _, err := fmt.Fprintf(w, "%s · %s · model=%s · size=%s · review_rounds=%s\n",
-			row.Task, retroSeatLabel(row.Session, row.Seat, false), model, size, rounds); err != nil {
+		reviewer := ""
+		if review := row.Review; review != nil {
+			reviewer = fmt.Sprintf(" · reviewer=%s · reviewer_model=%s", review.Reviewer,
+				retroModelText(review.ReviewerModel, review.ReviewerModelStatus, review.ReviewerModelReason, review.ReviewerModels))
+		}
+		if _, err := fmt.Fprintf(w, "%s · %s · model=%s · size=%s · review_rounds=%s%s\n",
+			row.Task, retroSeatLabel(row.Session, row.Seat, false), model, size, rounds, reviewer); err != nil {
 			return err
 		}
 		released := retroDeliveryTime(row.ReleasedAt)
@@ -405,6 +404,20 @@ func writeRetroDeliveryCohort(w io.Writer, report RetroDeliveryReport) error {
 		}
 	}
 	return nil
+}
+
+// retroModelText names a model with its source, or why it is unknown.
+func retroModelText(model, status, reason string, mixed []string) string {
+	if model == "" {
+		model, status = "unknown", reason
+		if len(mixed) > 0 {
+			status += ": " + strings.Join(mixed, ", ")
+		}
+	}
+	if status == "" {
+		return model
+	}
+	return model + " (" + status + ")"
 }
 
 func retroDeliveryTime(at *time.Time) string {

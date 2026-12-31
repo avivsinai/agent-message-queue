@@ -308,7 +308,7 @@ func TestRetroReviewsRequireOneVerifiedPrecedingSHA(t *testing.T) {
 // only the declaration in the published roster, even for the same seat.
 func TestPublishedMetricsHistoryIgnoresLiveTeam(t *testing.T) {
 	s, created := modelHistoryFixture(t)
-	s.Usage = nil
+	s.Usage, s.ModelObservations = nil, nil
 	s.Input.Results[0].Result.Roster[0].Model = "published-model"
 	modelHistoryEvent(t, &s, created, "delivery", "alpha", "alpha-1", "handoff", 5, modelHistoryDelivery("work", strings.Repeat("a", 40), "S"), "task:work")
 	modelHistoryEvent(t, &s, created, "review", "alpha", "alpha-lead", "review_response", 6, modelHistoryReview("work", "pass", 1, false))
