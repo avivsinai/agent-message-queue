@@ -3070,12 +3070,9 @@ func (s Store) verifyEntry(message Message, entry thread.Entry, key string) (Mes
 	metadata.Body = ""
 	expectedMetadata := expected
 	expectedMetadata.Body = ""
-	// Only an absent derived record is a legacy read. Every existing derived
-	// value is metadata and must match its source; a field never selects
-	// whether bytes equal during admission verification.
-	if metadata.Derived == nil {
-		expectedMetadata.Derived = nil
-	}
+	// Derived text is a cache, not evidence: an upgrade can change how it is
+	// computed. The verified source above always supplies the fresh value.
+	metadata.Derived, expectedMetadata.Derived = nil, nil
 	if metadata.ReplyBy == "" {
 		expectedMetadata.ReplyBy = ""
 	}
