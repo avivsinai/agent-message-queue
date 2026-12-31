@@ -169,7 +169,7 @@ func statusFromModel(m Model, problems []Problem) StatusView {
 	v.TurnCoverage = append(v.TurnCoverage, m.Usage.TurnCoverage...)
 	cost := pageCost{Window: longestWindow(m.Usage)}
 	buildTurnsTable(&cost, m.Usage, HarnessLabel)
-	v.TurnsNote = cost.TurnsNote
+	v.TurnsNote = strings.TrimSpace(cost.TurnsNote + " " + cost.TurnsPartial)
 	if !m.Usage.HeldSince.IsZero() {
 		v.TurnsNote = strings.TrimSpace("Figures from the last complete read; no newer complete read. " + v.TurnsNote)
 	}

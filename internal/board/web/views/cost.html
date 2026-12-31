@@ -1,60 +1,74 @@
 {{with .Data}}
 <section class="view view-cost" id="{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}">
   <div class="usage-head"><h1 id="heading-{{$.Route}}">{{$.Title}}</h1>{{template "machine-history-windows" .Machine}}</div>
-  <p class="subline">How much of each plan your agents have used, what they cost, and which models deliver. Costs are estimates from token counts at list prices. A subscription plan does not charge per token.</p>
+  <p class="subline">What is left in each plan, what your agents cost, and which models deliver. Costs are estimates from token counts at list prices. A subscription plan does not charge per token.</p>
   <div class="card usage-total">
+    {{- /* What is left in each plan leads the card; the cost follows it. */}}
+    {{range .Limits}}<div class="usage-limit{{if .Plain}} is-plain{{end}}">
+      <div class="usage-limit-who">{{.Account}}{{with .Plan}} (plan {{.}}){{end}}{{with .State}} <span class="usage-row-note">· {{.}}</span>{{end}}</div>
+      {{range .Lines}}<div class="usage-limit-text{{if .Reached}} alert{{end}}">{{.Text}}{{with .Remaining}}{{with .State}} · <span class="flag-warn">{{.}}</span>{{end}}{{end}}</div>{{with .Remaining}}{{template "usage-meter" .}}{{end}}{{end}}
+    </div>{{end}}
     {{template "machine-history" .Machine}}
     <div class="usage-project">
       {{with .WindowNotice}}<p class="note">{{.}}</p>{{end}}
-      {{with .ProjectSource}}<p class="note usage-project-source">{{.}}</p>{{end}}
       {{if not (or .HasUsage .WindowNotice)}}<p class="note">{{.NoUsage}}</p>{{end}}
       {{with .Headline}}<p class="usage-headline">{{.}}</p>{{end}}
-      {{if not .Machine.ShowTotals}}{{with .Prices}}<p class="usage-tokens">{{.}}</p>{{end}}{{end}}
       {{with .FleetTokens}}<p class="usage-tokens">Fleet · {{.}}</p>{{end}}
-      {{if .Kinds}}<div class="status-table-wrap"><table class="status-table usage-table" aria-label="Fleet usage by billing kind">
+      {{if .Kinds}}<div class="status-table-wrap"><table class="status-table usage-table usage-kinds" aria-label="Fleet usage by billing kind">
         <thead><tr><th scope="col">Billing kind</th><th scope="col" class="usage-num">5 h</th><th scope="col" class="usage-num">7 d</th></tr></thead>
         {{range .Kinds}}<tbody><tr><th scope="row">{{.Label}}</th>
-          {{range .Windows}}<td class="usage-num">{{.Figure}}{{with .Tokens}}<span class="usage-row-note">{{.}}</span>{{end}}</td>{{end}}
+          {{range .Windows}}<td class="usage-num">{{template "usage-figure" .Figure}}{{with .Tokens}}<span class="cell-sub">{{.}}</span>{{end}}</td>{{end}}
         </tr>{{with .Note}}<tr><td colspan="3" class="usage-row-note">{{.}}</td></tr>{{end}}</tbody>{{end}}
       </table></div>{{end}}
       {{range .Notes}}<p class="note">{{.}}</p>{{end}}
     </div>
-    {{range .Limits}}<div class="usage-limit{{if .Inactive}} is-inactive{{end}}">
-      <div class="usage-limit-who">{{.Account}}{{with .Plan}} (plan {{.}}){{end}}{{with .State}} <span class="usage-row-note">· {{.}}</span>{{end}}</div>
-      {{range .Lines}}<div class="usage-limit-text{{if .Reached}} alert{{end}}">{{.Text}}{{with .Remaining}}{{with .State}} · <span class="flag-warn">{{.}}</span>{{end}}{{end}}</div>{{with .Remaining}}{{template "usage-meter" .}}{{end}}{{end}}
-    </div>{{end}}
-    {{if .Fleet}}<details class="usage-disclosure"><summary>Fleet usage</summary><p class="note">{{.Fleet}}</p>{{range .OtherSessions}}<p class="note">{{.}}</p>{{end}}</details>{{end}}
+    {{with .AboutLines}}<details class="usage-disclosure item-details" id="usage-about"><summary>About these figures</summary>{{range .}}<p class="note">{{.}}</p>{{end}}</details>{{end}}
+    {{with .KindUnset}}<details class="usage-disclosure item-details" id="usage-billing"><summary>Set how an account is billed</summary>
+      <p class="note">The board does not know if these accounts are subscriptions or pay for each token. To tell it, add the setting key of an account to the board settings file.</p>
+      {{range .}}<div class="usage-line"><span class="usage-row-label">{{.Account}}<code class="usage-setting">{{.KindKey}}</code></span><button type="button" class="btn small copy" data-command="{{.KindKey}}" data-copy-text aria-label="Copy the setting key of {{.Account}}">Copy</button></div>{{end}}
+    </details>{{end}}
+    {{if .Fleet}}<details class="usage-disclosure item-details" id="usage-fleet"><summary>Fleet usage</summary><p class="note">{{.Fleet}}</p>{{range .OtherSessions}}<p class="note">{{.}}</p>{{end}}</details>{{end}}
   </div>
   {{template "machine-history-note" .Machine}}
   {{if or .Machine.ShowTotals .HasUsage}}<div class="usage-groups">
     {{template "machine-history-groups" .Machine}}
-    {{if .HasUsage}}<section aria-labelledby="usage-seats-title">
-      <h2 class="usage-h" id="usage-seats-title">By seat, {{.Window}}</h2>
-      {{range .Seats}}<div class="usage-row{{if .Other}} is-other{{end}}" data-usage-seat>
-        <div>
-          <div class="usage-row-label">{{.Name}}</div>
-          {{template "usage-bar" .Share}}
-          <div class="usage-row-note">{{with .Meta}}{{.}} · {{end}}{{if .Share}}{{.Share}} of {{if $.Data.Kinds}}its kind{{else}}spend{{end}}{{else}}share not counted{{end}} · 5 h {{or .Cost5h "none"}}{{if .OrMore5h}} or more{{end}} · context {{or .Context "none"}} · cache reads, 5 h {{or .CacheShare "none"}} · cache writes (5m / 1h) {{or .CacheWrites "none"}}</div>
-        </div>
-        <span class="usage-v">{{.Cost}}{{if .OrMore}}<span class="usage-row-note">or more</span>{{end}}</span>
-      </div>{{else}}<div class="usage-none">{{.SeatsEmpty}}</div>{{end}}
+    {{if .NoSpend}}<div class="empty"><h2>{{.SeatsEmpty}}</h2><p>An agent and its model show here with their cost after the agent uses tokens in this project.</p></div>
+    {{else if .HasUsage}}<section aria-labelledby="usage-seats-title">
+      <h2 class="usage-h" id="usage-seats-title">By agent, {{.Window}}</h2>
+      {{if .Seats}}<div class="table-wrap"><table class="stack usage-table" aria-labelledby="usage-seats-title">
+        <thead><tr><th scope="col">Agent</th><th scope="col" class="r">Share of {{if .Kinds}}its kind{{else}}spend{{end}}</th>{{if .ShowCost5h}}<th scope="col" class="r">Cost, 5 h</th>{{end}}<th scope="col" class="r">Cost, {{.Window}}</th></tr></thead>
+        <tbody>{{range .Seats}}<tr{{if .Other}} class="is-other"{{end}} data-usage-seat><th scope="row">{{.Name}}{{with .Meta}}<span class="cell-sub">{{.}}</span>{{end}}</th>
+          <td class="r" data-label="Share of {{if $.Data.Kinds}}its kind{{else}}spend{{end}}">{{with .Share}}{{.}}{{template "usage-bar" .}}{{end}}</td>
+          {{if $.Data.ShowCost5h}}<td class="r" data-label="Cost, 5 h">{{template "usage-figure" .Cost5h}}{{range .Cost5hNotes}}<span class="cell-sub">{{.}}</span>{{end}}</td>{{end}}
+          <td class="r" data-label="Cost, {{$.Data.Window}}">{{template "usage-figure" .Cost}}{{range .CostNotes}}<span class="cell-sub">{{.}}</span>{{end}}</td></tr>{{end}}</tbody>
+      </table></div>{{else}}<div class="usage-none">{{.SeatsEmpty}}</div>{{end}}
+      {{with .CacheRows}}<details class="usage-disclosure usage-details item-details" id="usage-cache"><summary>Context and cache by agent</summary>
+        <div class="table-wrap"><table class="stack usage-table">
+          <caption class="sr-only">Context and cache by agent</caption>
+          <thead><tr><th scope="col">Agent</th><th scope="col" class="r">Context</th><th scope="col" class="r">Cache reads, 5 h</th><th scope="col" class="r">Cache writes, {{$.Data.Window}}</th></tr></thead>
+          <tbody>{{range .}}<tr{{if .Other}} class="is-other"{{end}}><th scope="row">{{.Name}}</th>
+            <td class="r" data-label="Context">{{.Context}}{{with .ContextAge}}<span class="cell-sub">{{.}}</span>{{end}}</td>
+            <td class="r" data-label="Cache reads, 5 h">{{.CacheShare}}</td>
+            <td class="r" data-label="Cache writes, {{$.Data.Window}}">{{.CacheWrites}}{{range .CacheNotes}}<span class="cell-sub">{{.}}</span>{{end}}</td></tr>{{end}}</tbody>
+        </table></div>
+      </details>{{end}}
     </section>
     {{if not .Machine.ShowTotals}}<section aria-labelledby="usage-models-title">
       <h2 class="usage-h" id="usage-models-title">{{if .Kinds}}By trailing model{{else}}By model{{end}}, {{.Window}}</h2>
-      {{range .Models}}<div class="usage-row" data-usage-model>
-        <div>
-          <div class="usage-row-label">{{.Name}}</div>
-          {{template "usage-bar" .Share}}
-          <div class="usage-row-note">{{.Harness}} · {{if .Share}}{{.Share}} of {{if $.Data.Kinds}}its kind{{else}}spend{{end}}{{else}}share not counted{{end}} · fresh {{.Fresh}} · cached {{.Cached}} · output {{.Output}}</div>
-        </div>
-        <span class="usage-v">{{.Cost}}{{if .OrMore}}<span class="usage-row-note">or more</span>{{end}}</span>
-      </div>{{else}}<div class="usage-none">{{.ModelsEmpty}}</div>{{end}}
+      {{if .Models}}<div class="table-wrap"><table class="stack usage-table" aria-labelledby="usage-models-title">
+        <thead><tr><th scope="col">Model</th><th scope="col" class="r">Share of {{if .Kinds}}its kind{{else}}spend{{end}}</th><th scope="col" class="r">Tokens</th><th scope="col" class="r">Cost</th></tr></thead>
+        <tbody>{{range .Models}}<tr data-usage-model><th scope="row">{{.Name}}<span class="cell-sub">{{.Harness}}</span></th>
+          <td class="r" data-label="Share of {{if $.Data.Kinds}}its kind{{else}}spend{{end}}">{{with .Share}}{{.}}{{template "usage-bar" .}}{{end}}</td>
+          <td class="r" data-label="Tokens">{{if .Fresh}}{{.Fresh}} fresh<span class="cell-sub usage-one-line">{{.Cached}} cached · {{.Output}} output</span>{{end}}</td>
+          <td class="r" data-label="Cost">{{template "usage-figure" .Cost}}{{range .CostNotes}}<span class="cell-sub">{{.}}</span>{{end}}</td></tr>{{end}}</tbody>
+      </table></div>{{else}}<div class="usage-none">{{.ModelsEmpty}}</div>{{end}}
     </section>{{end}}{{end}}
   </div>{{end}}
   {{if .HasUsage}}{{template "usage-turns" .}}{{end}}
   {{template "machine-history-details" .Machine}}
-  <section id="usage-models" aria-labelledby="usage-models-heading">
-    {{$page := .Outcomes}}
+  {{$page := .Outcomes}}
+  {{- /* A page with no spend and a complete model history with nothing in it says so once, in its one empty block. */}}
+  {{if not (and .NoSpend $page.Nothing)}}<section id="usage-models" aria-labelledby="usage-models-heading">
     <h2 id="usage-models-heading" class="list-heading">Models</h2>
     <p class="note">Delivery outcomes and cost by model, team and task size. Rates count delivered tasks only.</p>
     {{if not $page.Available}}
@@ -94,6 +108,6 @@
     {{end}}
     <p class="usage-foot">{{$page.Window}}. {{if $page.CoverageNote}}{{$page.CoverageNote}}{{else}}Model history is complete.{{end}} Unmatched messages: {{$page.Unmatched}}.</p>
     {{end}}
-  </section>
+  </section>{{end}}
 </section>
 {{end}}

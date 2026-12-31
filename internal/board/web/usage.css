@@ -1,46 +1,91 @@
 /* Usage page: class names start with the page id, values use the shared variables */
 .usage-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
 .usage-h { margin: 0 0 8px; color: var(--muted); font: 600 13px/1.5 var(--ui); }
-.usage-none { padding: 10px 0; border-top: 1px solid var(--row-line); color: var(--muted); font-size: 14px; }
-.usage-foot { margin: 24px 0 0; color: var(--muted); font-size: 12px; }
+.usage-none { padding: 10px 0; border-top: 1px solid var(--row-line); color: var(--muted); }
+.usage-groups > .empty { padding: 0; }
+.usage-foot { margin: 24px 0 0; color: var(--muted); font-size: 13px; }
 .usage-head .chips { margin: 0; }
-.usage-total-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 24px; }
-.usage-big { font: 500 36px/1.1 var(--serif); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.usage-total-text { color: var(--body); }
+/* The machine total is a lead sentence: the dollars in ink, the words after it. */
+.usage-total-line { margin: 0; color: var(--body); font-size: 17px; line-height: 1.45; }
+/* A sentence with no figure, such as a history that is still being read, is body text. */
+.usage-total-line:not(:has(.usage-big)) { font-size: 15px; }
+.usage-big { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .usage-tokens { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
-.usage-limit { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--row-line); font-size: 14px; }
-.usage-limit-who { font-weight: 600; overflow-wrap: anywhere; }
-.usage-limit-text { color: var(--body); overflow-wrap: anywhere; }
+/* One account: its name, then one line for each reading with the meter of
+   what is left beside it. The first account starts the card. */
+.usage-limit { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 30%); align-items: center; gap: 4px 24px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--row-line); }
+.usage-limit:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.usage-limit > * { grid-column: 1 / -1; }
+.usage-limit-who { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.usage-limit > .usage-limit-text { grid-column: 1; color: var(--body); overflow-wrap: anywhere; }
 .usage-limit-text.alert { color: var(--wait-ink); font-weight: 600; }
-.usage-meter { display: block; width: 100%; height: 12px; margin-top: 8px; overflow: hidden; border-radius: 999px; background: var(--row-line); }
+.usage-limit > .usage-meter { grid-column: 2; }
+/* An account with no reading of what is left: its name, then the reason, on one line. */
+.usage-limit.is-plain { grid-template-columns: minmax(0, 16rem) minmax(0, 1fr); align-items: baseline; }
+.usage-limit.is-plain > .usage-limit-who { grid-column: 1; }
+.usage-limit.is-plain > .usage-limit-text { grid-column: 2; }
+.usage-meter { display: block; width: 100%; height: 4px; overflow: hidden; border-radius: 2px; background: var(--line); }
 .usage-meter rect { fill: var(--ink); }
+@media (max-width: 600px) {
+  .usage-limit, .usage-limit.is-plain { grid-template-columns: minmax(0, 1fr); }
+  .usage-limit.is-plain > .usage-limit-text { grid-column: 1; }
+  .usage-limit > .usage-meter { grid-column: 1; margin-bottom: 4px; }
+}
 .usage-meter.alert rect { fill: var(--wait); }
-.usage-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 20px; margin-top: 24px; }
+.usage-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; margin-top: 24px; }
 .usage-groups > section { min-width: 0; }
-.usage-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px; align-items: center; gap: 4px 12px; padding: 5px 0; }
-.usage-row-label { font-size: 14px; overflow-wrap: anywhere; }
-.usage-row-note { color: var(--muted); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
-.usage-track { display: block; width: 100%; height: 6px; border-radius: 999px; background: var(--row-line); }
+.usage-row-label { overflow-wrap: anywhere; }
+.usage-row-note { color: var(--muted); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
+/* The cached and output counts of a model stay on one line under its fresh tokens. */
+.usage-one-line { white-space: nowrap; }
+/* A window with no use is a word in muted ink, in the place of its figure. */
+.usage-idle { color: var(--muted); }
+/* The share is a number with a 4px bar of the same value under it. */
+.usage-track { display: block; width: 96px; height: 4px; border-radius: 2px; background: var(--line); }
 .usage-fill { fill: var(--ink); }
-.usage-v { font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
-.usage-v .usage-row-note { display: block; }
+/* The bar ends at the right edge of its figure. The selector outranks the shared rule that resets the margin of a cell's child. */
+.usage-table td > .usage-track { margin: 6px 0 0 auto; }
+.usage-groups .table-wrap, .usage-turns .table-wrap { margin: 0; }
+.usage-table .is-other th { color: var(--muted); font-weight: 400; }
+.usage-table td.r { text-wrap: balance; }
+/* A column name is one line, and the name of a billing kind never breaks inside a word. */
+.usage-table thead th, .usage-table.usage-kinds tbody th { white-space: nowrap; overflow-wrap: normal; }
+/* The lines under a figure have one line spacing. */
+.usage-table td > .cell-sub + .cell-sub { margin-top: 0; }
+/* A stacked row prints a column's name only beside a figure: the name on the
+   left, the figure on the right, the lines that qualify it under the figure. */
+@media (max-width: 600px) {
+  .usage-table td:empty { display: none; }
+  table.stack.usage-table td[data-label]:not(:empty) { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: 16px; text-align: right; }
+  table.stack.usage-table td[data-label]::before { grid-area: 1 / 1; text-align: left; }
+  table.stack.usage-table td[data-label] > * { grid-column: 2; }
+  /* A long name with no break wraps: the table is never wider than the phone. */
+  table.stack.usage-table th, table.stack.usage-table td { overflow-wrap: anywhere; }
+}
 
 /* What only this board reports: the machine total above the project's
    figures in the one total card, the alert turns and the model outcomes.
    They use the same card, heading and table look. */
-.usage-machine + .usage-project > :first-child { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--row-line); }
+.usage-limit + :is(.usage-machine, .usage-project), .usage-machine + .usage-project { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--row-line); }
 .usage-project > * { margin: 6px 0 0; }
 .usage-project > :first-child { margin-top: 0; }
-.usage-headline { color: var(--ink); font-size: 16px; font-weight: 500; overflow-wrap: anywhere; }
+.usage-headline { color: var(--ink); font-weight: 500; overflow-wrap: anywhere; }
 /* The account limits end above the fleet disclosure with the same space as between two limits. */
 .usage-total > .usage-disclosure { margin-top: 12px; }
-.usage-limit.is-inactive { color: var(--muted); }
-.usage-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--row-line); font-size: 14px; }
+.usage-total > .usage-disclosure + .usage-disclosure { margin-top: 0; }
+.usage-disclosure > .note { max-width: 66ch; }
+.usage-turns .note { max-width: 72ch; }
+/* A setting key is text to read and to copy: muted code under the name of its account. */
+.usage-line > .usage-row-label:has(.usage-setting) { flex: 1 1 12rem; min-width: 0; }
+.usage-setting { display: block; color: var(--muted); font: 13px/1.5 var(--code); overflow-wrap: anywhere; }
+/* On a phone the key has the width of the card, and its Copy button is under it. */
+@media (max-width: 600px) { .usage-line > .usage-row-label:has(.usage-setting) { flex-basis: 100%; } }
+.usage-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--row-line); }
 .usage-money { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 8px; font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
 .usage-money-amount { white-space: nowrap; }
-.usage-no-price, .usage-money-missing, .usage-price-kind { color: var(--muted); font-size: 12px; }
+.usage-no-price, .usage-money-missing, .usage-price-kind { color: var(--muted); font-size: 13px; }
 .usage-disclosure { border-top: 1px solid var(--row-line); }
-.usage-disclosure > summary { display: flex; align-items: baseline; gap: 4px 12px; width: 100%; min-height: 0; padding: 8px 0; color: var(--body); font-size: 14px; }
+.usage-disclosure > summary { display: flex; align-items: baseline; gap: 4px 12px; width: 100%; min-height: 0; padding: 8px 0; color: var(--body); }
 .usage-disclosure > summary > .usage-row-label { flex: 1 1 auto; min-width: 0; color: var(--ink); }
 .usage-disclosure > summary > .usage-money { flex: none; max-width: 50%; }
 .usage-disclosure > summary .usage-row-note { margin-left: 8px; }
@@ -48,6 +93,8 @@
 details.usage-disclosure > summary::before { margin: 0 2px; }
 .usage-details { margin-top: 8px; }
 .usage-details > summary { color: var(--muted); font-weight: 600; }
+/* A folded table under the table of its group has no second rule above it. */
+.usage-groups .usage-details { margin-top: 4px; border-top: 0; }
 .usage-history-note[data-state="partial"], .usage-warning { color: var(--wait-ink); }
 .usage-history-note[data-state="failed"], .usage-history-note[data-state="stale"] { color: var(--danger); }
 .usage-total-row th, .usage-total-row td { font-weight: 600; }
@@ -64,3 +111,5 @@ details.usage-disclosure > summary::before { margin: 0 2px; }
 /* Tables: page.css .status-table, plus number columns. */
 .usage-num { text-align: right; font-variant-numeric: tabular-nums; }
 .usage-table th.usage-num { text-align: right; }
+/* A finger gets the whole 44px of a disclosure line. */
+@media (pointer: coarse), (max-width: 860px) { .usage-disclosure > summary { min-height: 44px; } }
