@@ -239,12 +239,15 @@ type watchTiming struct {
 }
 
 func (t *watchTiming) changed(now time.Time, membership bool) {
-	t.pending = true
-	if membership {
+	switch {
+	case membership:
 		t.debounceUntil = now
-	} else {
+	case !t.pending:
+		// A later event does not move the end of the wait: events that never
+		// stop must not hold a pass back.
 		t.debounceUntil = now.Add(watchDebounce)
 	}
+	t.pending = true
 }
 
 func (t *watchTiming) ownerChanged(now time.Time) {

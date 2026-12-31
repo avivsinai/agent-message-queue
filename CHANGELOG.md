@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.333.0](https://github.com/avivsinai/agent-message-queue/compare/v0.332.0...v0.333.0) (2026-12-31)
+
+
+### Features
+
+* **board:** choose an answer first, then send it with one button ([#3198](https://github.com/avivsinai/agent-message-queue/issues/3198)) ([8ed0c0b](https://github.com/avivsinai/agent-message-queue/commit/8ed0c0bd76c35d3c47e491d96258dbfd4cf683de))
+* **board:** deny permission prompts of launched Claude seats ([#3220](https://github.com/avivsinai/agent-message-queue/issues/3220)) ([507a24d](https://github.com/avivsinai/agent-message-queue/commit/507a24d89ee81b1593ce3e88e97e077015a153fd))
+* **board:** name the model that did and reviewed each task ([#3239](https://github.com/avivsinai/agent-message-queue/issues/3239)) ([cc9687b](https://github.com/avivsinai/agent-message-queue/commit/cc9687b2f5e03c15863922ac4b4aa09571598d04))
+* **board:** say on Work why the page is empty and list shipped cards in a Done tab ([#3235](https://github.com/avivsinai/agent-message-queue/issues/3235)) ([d57233d](https://github.com/avivsinai/agent-message-queue/commit/d57233d4804feb58a8cb0bf92247239f8f0b0766))
+
+
+### Bug Fixes
+
+* **wake:** explain how external Claude Code chats can receive mail alerts ([#3240](https://github.com/avivsinai/agent-message-queue/issues/3240)) ([9aa23c4](https://github.com/avivsinai/agent-message-queue/commit/9aa23c41d327a338745339704eceea6d06bbd792))
+
 ## [0.332.0](https://github.com/avivsinai/agent-message-queue/compare/v0.331.0...v0.332.0) (2026-12-31)
 
 

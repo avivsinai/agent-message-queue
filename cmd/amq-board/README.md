@@ -2,8 +2,9 @@
 
 `amq-board` reads published tasks for one AMQ project. An explicit `sync`
 reads sources. Ordinary views read only the published snapshot. Model quality
-and the served Usage view also read the durable local history index, compact
-response records, and journal for exact cost. `--view cost` and
+and the served Usage view also read the project's stored usage answer for exact
+cost. Without one they read the durable local history index, compact response
+records, and journal. `--view cost` and
 the full `--json` output also read the saved usage history. Exact response rows are limited
 to settled-task seats and exclusive work windows. Unknown boundaries retain the
 relevant conversation. Ordinary Usage hour buckets are unchanged. Response-only
@@ -236,7 +237,10 @@ a security key as a spare.
 identity, and input or output that is not a terminal. `list` and `status` only
 read. A running board reads the keys for each signature, so a new key works and
 a removed key stops without a restart. When no key is registered, the page
-names `amq-board passkey add`. Deny and terminal answers work without a key.
+names `amq-board passkey add`, and a one-way card says so before the owner
+chooses: in the place of its send button it shows the setup command, the
+terminal command of the chosen answer, and `Check again`, which reads the
+passkey state from the board. Deny and terminal answers work without a key.
 
 The keys are in `~/.amq/passkeys.json` with mode 0600. The file holds public
 data only: name, host, credential ID, public key, algorithm, backup-eligibility
@@ -948,6 +952,11 @@ together with Ctrl, Alt, or Meta.
 Ordinary answers wait for `answer_hold` (default 15 s) before the page posts
 them. `z`, `Esc`, or Undo cancels the hold without posting an answer. A signed
 one-way answer has no hold: the board sends it after the passkey prompt.
+While the prompt is open the card says that it waits and that nothing is sent;
+`Cancel` closes the prompt and returns to the chosen answer with nothing sent.
+A page that is out of date sends no answer. Its card keeps the choice and the
+typed words open, says that the page is out of date, and offers `Update the
+page`, which runs the live update and keeps both.
 The ordinary hold names the answer, including a denial. Until it expires,
 nothing is sent, and Undo needs no retract message. Snapshot replacement waits so the
 hold stays visible; owner-instruction overlays still clear on the next poll. A live update keeps the option that the owner chose and
@@ -1727,8 +1736,9 @@ Each model's top miss types
 open inline with task, commit, verdict, severity, and brief-coverage examples.
 Repository examples show only the directory label, never a machine-local path.
 The window's coverage and the unmatched-message rate stay visible above the
-table. A null rate or unavailable cost displays **unavailable**, never zero;
-a partial cost is marked as a lower bound.
+table. A null rate or unavailable cost displays **unavailable**, or **not read
+yet** for usage that the next pass reads, never zero; a partial cost is marked
+as a lower bound.
 
 Task JSON carries these facts in `cost`; aggregate rows carry them in
 `cost_per_accepted`. Both have `status`, `usd`, `reason`, `priced_rows`,
@@ -1738,11 +1748,19 @@ Task JSON carries these facts in `cost`; aggregate rows carry them in
 that have no price, while `tokens` still counts them. Aggregates add
 `covered_tasks` and `accepted_tasks`. Status is `ok`, `partial`, or `unavailable`. Reason codes are
 `no_rows`, `unpriced_rows`, `worker_only`, `not_exclusive`, `partial_coverage`,
-`usage_history_incomplete`, `start_unknown`, `end_unknown`,
+`usage_history_incomplete`, `not_read_yet`, `start_unknown`, `end_unknown`,
 `takeover_unmeasured`, and `lead_history_unavailable`. Cost kind distinguishes `provider-billed`, `catalog
 estimate`, and `mixed estimates and billed`. A mixed sum is labeled wherever
 it is displayed. An exact-cost read failure makes only cost unavailable; a
-valid published Usage history view remains available. Open work stays
+valid published Usage history view remains available. The watch stores the
+responses of the settled tasks in each history pass. A report uses this stored
+answer at any age, prices it with the current table, and prints one line such
+as "The usage history is 4 min old; usage of 2 conversations is not read yet."
+A task whose usage is not read yet has the reason `not_read_yet` until the next
+history pass; the other tasks keep their cost. A project without a stored
+answer gets its report at once: each cost displays **not read yet**, and one
+line says that the next usage pass of `amq-board sync --watch` fills it. The
+report never reads the whole history itself. Open work stays
 overlapping until a close proves it ended. A later assignment never proves
 abandonment, so later close evidence cannot change an earlier `ok` answer.
 An idle lead needs a mapped conversation on a harness the history reader
@@ -3021,7 +3039,8 @@ amq-board passkey add --address https://my-mac.example.ts.net   # prints a QR co
 2. Type the 6-digit code of the phone in the terminal.
 3. On the phone, open `https://my-mac.example.ts.net/<token>/`, with the token of the
    localhost link from `amq-board serve` or `amq-board service status`.
-4. Tap the answer of a one-way question and confirm with Face ID.
+4. Tap the answer of a one-way question, tap **Confirm … with your passkey**,
+   and confirm with Face ID.
 
 The board still listens on localhost only, and AMQ does not run or configure
 the proxy. The proxy must keep the original `Host` header. `--proxy-origin`

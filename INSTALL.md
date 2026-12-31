@@ -13,7 +13,7 @@ brew install avivsinai/tap/amq
 ```
 
 The formula installs `amq` and the companions `amq-acp`, `amq-remote`,
-`amq-owner-sign`, `amq-bridge`, `amq-board`, `amq-chatwatch`, `amq-zap`, and
+`amq-owner-sign`, `amq-bridge`, `amq-board`, `amq-chatwatch`, `amq-push`, `amq-zap`, and
 `amq-link`.
 To [move a project to another host](cmd/amq-zap/README.md#move-a-project-to-another-host),
 install the same version on both hosts. Keep `amq-zap` beside `amq-bridge`
@@ -259,7 +259,7 @@ git clone https://github.com/avivsinai/agent-message-queue.git
 cd agent-message-queue
 make build
 mkdir -p ~/.local/bin
-install -m 0755 amq amq-board amq-bridge amq-chatwatch amq-remote amq-owner-sign amq-zap ~/.local/bin/
+install -m 0755 amq amq-board amq-bridge amq-chatwatch amq-push amq-remote amq-owner-sign amq-zap ~/.local/bin/
 ```
 
 ## Skills
@@ -301,7 +301,7 @@ Restart the agent after installing a skill.
 ## Companion binaries
 
 Homebrew installs `amq-acp`, `amq-remote`, `amq-owner-sign`, `amq-bridge`,
-`amq-board`, `amq-chatwatch`, `amq-zap`, and `amq-link` with `amq`. Each is also
+`amq-board`, `amq-chatwatch`, `amq-push`, `amq-zap`, and `amq-link` with `amq`. Each is also
 a release asset for `linux` and `darwin` on `amd64` and `arm64`.
 `amq-keepalive` and `amq-door` are only release assets.
 
@@ -314,6 +314,7 @@ a release asset for `linux` and `darwin` on `amd64` and `arm64`.
 | `amq-acp` | ACP v2 companion: `amq-acp host`, and the ACP v2 stdio server for the mailbox and remote modes. See [amq-acp](cmd/amq-acp/README.md). |
 | `amq-remote` | Remote-session companion. See [amq-remote](cmd/amq-remote/README.md). |
 | `amq-board` | Shows a published fleet snapshot. Sync and explicit operator commands write project-local board state. The board reads its upstream sources. Also queried by `amq thread settle --stale-resolved` and pool `amq handoff` (when `dispatch.reviewers` selects a reviewer); those paths refuse with exit `6` when `amq-board` is absent (install it with `amq`) or incompatible (upgrade with `amq upgrade --all` or your package manager). See [the board guide](cmd/amq-board/README.md). |
+| `amq-push` | Offers optional browser notifications for owner requests. See [the private HTTPS setup](cmd/amq-push/README.md). |
 | `amq-chatwatch` | Watches conversations through an operator-configured, read-only reader and sends bounded matching replies to AMQ. It never starts a browser or owns provider credentials. See [the chat watch guide](cmd/amq-chatwatch/README.md). |
 | `amq-zap` | Moves a project queue and its Git worktrees between hosts. See [amq-zap](cmd/amq-zap/README.md). |
 | `amq-owner-sign` | The owner's signer for a strict relay share or the machine agent's grant; the owner key stays in its process. See [the strict share](cmd/amq-remote/README.md#strict-share-in-one-owner-step). |
@@ -373,7 +374,7 @@ is not run there; the broader suite has known failures
 Windows contracts. Direct submitted injection via `amq-keepalive.exe` is the supported
 injection path. Use WSL with a Linux asset for the complete co-op workflow.
 `amq-bridge`, `amq-acp`, `amq-remote`, `amq-owner-sign`, `amq-board`,
-`amq-chatwatch`, `amq-door`, `amq-link`, and `amq-zap` ship only for Linux and macOS.
+`amq-chatwatch`, `amq-push`, `amq-door`, `amq-link`, and `amq-zap` ship only for Linux and macOS.
 On macOS and Linux, `amq-board service install` writes a per-store login
 service (a launchd user agent or a systemd user unit) that publishes the
 board with `sync --watch` at each login; see [the board guide](cmd/amq-board/README.md).
@@ -388,7 +389,7 @@ amq upgrade        # direct installs
 
 `amq upgrade --all` also upgrades directly installed `amq-keepalive`,
 `amq-bridge`, `amq-acp`, `amq-remote`, `amq-owner-sign`, `amq-board`,
-`amq-chatwatch`, and `amq-zap` when their targets
+`amq-chatwatch`, `amq-push`, and `amq-zap` when their targets
 are unambiguous and match the release build identity. A running `amq-remote`
 keeps its old image until restarted. Package-managed installs are delegated
 to their package manager. On Windows, `--all` upgrades only

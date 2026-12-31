@@ -869,6 +869,16 @@ func TestModelCostHistoryFilterUsesExactSettledWindows(t *testing.T) {
 	}
 }
 
+// Field defect: a watch asked its compact snapshot, which has no message rows,
+// and published an answer without any conversation.
+func TestModelCostHistoryFilterRefusesACompactSnapshot(t *testing.T) {
+	compact := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead").state
+	compact.Messages, compact.watch = nil, newWatchIndex()
+	if filter, err := ModelCostHistoryFilter(compact); err == nil {
+		t.Fatalf("a snapshot without messages gave the filter %+v", filter)
+	}
+}
+
 func TestModelCostHistoryFilterExcludesUnrelatedSessions(t *testing.T) {
 	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
 	f.row("native-worker-private", 6, modelTaskCostPrice(2))

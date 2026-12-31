@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -14,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/usagecache"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
@@ -46,26 +47,6 @@ func TestLimitsRequestUsesConfiguredHarnessHomes(t *testing.T) {
 	}
 }
 
-func TestTranscriptRequestModelCostFilterJSONRoundTrip(t *testing.T) {
-	since := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
-	ref := boardusage.SessionRef{Harness: boardusage.Claude, ID: "native-private"}
-	want := &boardusage.HistoryResponseFilter{Windows: map[boardusage.SessionRef][]boardusage.HistoryWindow{
-		ref: {{Since: since}, {Until: since.Add(time.Hour)}},
-	}}
-	data, err := json.Marshal(transcriptRequest{ModelCostFilter: newTranscriptModelCostFilter(want)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var request transcriptRequest
-	if err := json.Unmarshal(data, &request); err != nil {
-		t.Fatal(err)
-	}
-	got := request.ModelCostFilter.usageFilter()
-	if got == nil || boardusage.HistoryResponseFilterHash(*got) != boardusage.HistoryResponseFilterHash(*want) {
-		t.Fatalf("filter round trip = %#v, want %#v", got, want)
-	}
-}
-
 func TestHistoryPassDoesNotRunFactsCommands(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -92,7 +73,27 @@ func TestHistoryPassDoesNotRunFactsCommands(t *testing.T) {
 	}
 	t.Setenv("PATH", bin)
 	t.Setenv("HOME", home)
-	if err := publishHistory(context.Background(), boardusage.Config{Homes: map[string][]string{"claude": {transcriptHome}}}, time.Now(), nil); err != nil {
+	base := filepath.Join(home, ".agent-mail")
+	if err := fsq.EnsureRootDirs(base); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := facts.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	published, err := facts.ReadContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishHistory(context.Background(), transcriptRequest{Now: time.Now(), Config: boardusage.Config{Homes: map[string][]string{"claude": {transcriptHome}}},
+		Board: transcriptBoard{BaseRoot: base, BaseRootID: identity, HostID: "host-test", ProjectID: published.ProjectID}}); err != nil {
 		t.Fatal(err)
 	}
 	if calls, err := os.ReadFile(marker); !os.IsNotExist(err) {
@@ -109,6 +110,9 @@ func TestHistoryPassDoesNotRunFactsCommands(t *testing.T) {
 	index, err := history.LoadIndex()
 	if err != nil || len(index.Files) != 1 {
 		t.Fatalf("history did not collect the transcript: files=%d, %v", len(index.Files), err)
+	}
+	if _, found := loadModelCostHistoryDocument(history, modelCostProject(identity, published.ProjectID)); !found {
+		t.Fatal("the pass stored no usage answer for its project")
 	}
 	viewStore, ok := history.(edge.HistoryViewPersistence)
 	if !ok {

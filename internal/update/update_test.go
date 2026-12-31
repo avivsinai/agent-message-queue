@@ -244,6 +244,7 @@ func TestAssetNameForCompanions(t *testing.T) {
 		{"amq-keepalive", "darwin", "amq-keepalive_0.1.0_darwin_arm64.tar.gz"},
 		{"amq-bridge", "linux", "amq-bridge_0.1.0_linux_amd64.tar.gz"},
 		{"amq-acp", "darwin", "amq-acp_0.1.0_darwin_arm64.tar.gz"},
+		{"amq-push", "linux", "amq-push_0.1.0_linux_amd64.tar.gz"},
 		{"amq-zap", "linux", "amq-zap_0.1.0_linux_amd64.tar.gz"},
 	}
 	for _, tc := range cases {

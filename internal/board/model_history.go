@@ -53,6 +53,8 @@ type ModelHistory struct {
 	// reviewCycles is internal evidence for the optional retro review report.
 	// Findings has tagged finding-level rows and cannot represent an empty pass.
 	reviewCycles []retroReviewCycle
+	// usageNote is the age of a stored usage answer that priced the tasks.
+	usageNote string
 }
 
 // ModelTask is one delivered task. Pointers preserve unavailable evidence.

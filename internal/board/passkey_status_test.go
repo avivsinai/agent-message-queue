@@ -19,8 +19,9 @@ func TestPasskeyStatusPublishesOnlyTheState(t *testing.T) {
 	if !strings.Contains(string(raw), `"passkey":{"state":"ready"}`) || strings.Contains(string(raw), "laptop") {
 		t.Fatalf("public passkey status = %s", raw)
 	}
-	if footer := passkeyFooter(t, model); !strings.Contains(footer, `data-passkey-status>Passkey ready</p>`) {
-		t.Fatalf("footer passkey status = %s", footer)
+	// A passkey that is ready needs no line in the footer.
+	if footer := passkeyFooter(t, model); strings.Contains(footer, "data-passkey-status") {
+		t.Fatalf("footer of a ready passkey = %s", footer)
 	}
 }
 
@@ -42,7 +43,7 @@ func TestPasskeyFooterNamesEveryNotReadyState(t *testing.T) {
 		name, want string
 		err        error
 	}{
-		{name: "no passkey registered", want: "Passkey not set up"},
+		{name: "no passkey registered", want: "Passkey approval is off"},
 		{name: "key file unreadable", err: errors.New("passkey file /private/passkeys.json: mode is 0644"), want: "Passkey could not be read"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -57,7 +58,7 @@ func TestPasskeyFooterNamesEveryNotReadyState(t *testing.T) {
 		})
 	}
 	split := passkeyFooter(t, Model{Passkey: &passkey.Status{State: "ready", Proxy: "unregistered"}})
-	if !strings.Contains(split, `data-passkey-status>Passkey ready on localhost. Passkey not set up on the private address</p>`) {
+	if !strings.Contains(split, `data-passkey-status>Passkey approval is off on the private address</p>`) {
 		t.Fatalf("footer with a key on localhost only = %s", split)
 	}
 	footer := passkeyFooter(t, Model{Passkey: &passkey.Status{State: "migrating", Detail: "new state"}})

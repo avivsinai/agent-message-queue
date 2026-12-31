@@ -64,7 +64,7 @@ Full release, signing, secret, and recovery procedures live in
 ## Build and Development Commands
 
 ```bash
-make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch, amq-zap, amq-door, amq-link
+make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch, amq-push, amq-zap, amq-door, amq-link
 make test           # go test ./... in both modules (cmd/amq-link has its own go.mod)
 make fmt            # gofmt -w
 make vet            # go vet
@@ -212,6 +212,7 @@ Mailbox layout:
   [amq-zap](cmd/amq-zap/README.md),
   [amq-door](cmd/amq-door/README.md),
   [amq-link](cmd/amq-link/README.md),
+  [amq-push](cmd/amq-push/README.md),
   [team records](internal/team/README.md), and
   [amq-chatwatch](cmd/amq-chatwatch/README.md).
 

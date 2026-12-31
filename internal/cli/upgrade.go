@@ -1107,7 +1107,7 @@ func reportUnavailableCompanionsOnWindows(all *bool, goos string) error {
 	if all == nil || !*all || goos != "windows" {
 		return nil
 	}
-	return writeStdoutLine("--all: only amq-keepalive is published for Windows; skipping amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch, and amq-zap")
+	return writeStdoutLine("--all: only amq-keepalive is published for Windows; skipping amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch, amq-push, and amq-zap")
 }
 
 func companionBinariesAvailableOn(names []string, goos string) []string {

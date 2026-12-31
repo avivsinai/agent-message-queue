@@ -3,6 +3,7 @@ package usagecache
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,8 +12,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,13 +25,17 @@ import (
 )
 
 const (
-	historySchema        = 1
-	historyDir           = "history-v1"
-	historyIndexFile     = "index.json"
-	historyJournal       = "journal.json"
-	historyViewFile      = "view.json"
-	historyStateFile     = "merge.state"
-	historyModelCostFile = "model-cost.json"
+	historySchema    = 1
+	historyDir       = "history-v1"
+	historyIndexFile = "index.json"
+	historyJournal   = "journal.json"
+	historyViewFile  = "view.json"
+	historyStateFile = "merge.state"
+	// Each project has one file of this name: model-cost-<hash>.json.
+	historyModelCostName = "model-cost"
+	historyLockHolder    = "collector.holder"
+	// maxModelCostProjects bounds the stored answers of one machine.
+	maxModelCostProjects = 16
 	maxHistoryIndex      = edge.HistoryIndexLimit
 	maxHistoryRecord     = 128 << 20
 	maxHistoryState      = 64 << 20
@@ -108,7 +116,32 @@ func (s *HistoryStore) TryLock() (func(), bool, error) {
 	if err := s.ensureDir(); err != nil {
 		return nil, false, err
 	}
-	return (Store{dir: s.dir}).TryLock()
+	release, locked, err := (Store{dir: s.dir}).TryLock()
+	if err != nil || !locked {
+		return nil, locked, err
+	}
+	// The name only serves a message, so a failed write is no lock failure.
+	holder := filepath.Join(s.dir, historyLockHolder)
+	where, _ := os.Getwd()
+	_ = os.WriteFile(holder, []byte(strconv.Itoa(os.Getpid())+" "+where), 0o600)
+	return func() {
+		_ = os.Remove(holder)
+		release()
+	}, true, nil
+}
+
+// LockHolder names the process that holds the history lock, for a message to a
+// person. A holder of an older release leaves no name.
+func (s *HistoryStore) LockHolder() string {
+	data, err := os.ReadFile(filepath.Join(s.dir, historyLockHolder))
+	pid, where, _ := strings.Cut(string(data), " ")
+	if err != nil || pid == "" {
+		return "another process"
+	}
+	if where == "" {
+		return "process " + pid
+	}
+	return "process " + pid + " in " + where
 }
 
 // staleTempAge is far above the time of one write, so a temporary file of this
@@ -355,10 +388,17 @@ func (s *HistoryStore) SaveMergeState(write func(io.Writer) error) error {
 	return err
 }
 
-// LoadModelCostHistory returns the exact response lines published for one
-// history revision. A missing or damaged cache is a miss.
-func (s *HistoryStore) LoadModelCostHistory() ([]byte, bool) {
-	f, err := os.Open(filepath.Join(s.dir, historyModelCostFile))
+// modelCostHistoryFile names the answer of one project. project is any stable
+// identity of its board.
+func modelCostHistoryFile(project string) string {
+	sum := sha256.Sum256([]byte(project))
+	return historyModelCostName + "-" + hex.EncodeToString(sum[:16]) + ".json"
+}
+
+// LoadModelCostHistory returns the response lines stored for project. A
+// missing or damaged file is a miss.
+func (s *HistoryStore) LoadModelCostHistory(project string) ([]byte, bool) {
+	f, err := os.Open(filepath.Join(s.dir, modelCostHistoryFile(project)))
 	if err != nil {
 		return nil, false
 	}
@@ -370,23 +410,64 @@ func (s *HistoryStore) LoadModelCostHistory() ([]byte, bool) {
 	return data, true
 }
 
-// SaveModelCostHistory atomically replaces the background model-cost answer.
-func (s *HistoryStore) SaveModelCostHistory(data []byte) error {
-	if len(data) == 0 {
-		return fmt.Errorf("%s: %w", historyModelCostFile, edge.ErrCorrupt)
+// SaveModelCostHistory atomically replaces the answer of project. It keeps the
+// most recently written answers of a fixed number of projects. The caller holds
+// the history lock.
+func (s *HistoryStore) SaveModelCostHistory(project string, data []byte) error {
+	name := modelCostHistoryFile(project)
+	if len(data) == 0 || !json.Valid(data) {
+		return fmt.Errorf("%s: %w", name, edge.ErrCorrupt)
 	}
 	// Save adds one newline; Load includes it in the same byte ceiling.
 	if len(data) > maxHistoryIndex-1 {
-		return fmt.Errorf("%s: %w", historyModelCostFile, edge.ErrHistoryLimit)
-	}
-	if !json.Valid(data) {
-		return fmt.Errorf("%s: %w", historyModelCostFile, edge.ErrCorrupt)
+		return fmt.Errorf("%s: %w", name, edge.ErrHistoryLimit)
 	}
 	if err := s.ensureDir(); err != nil {
 		return err
 	}
-	_, err := fsq.WriteStateFile(s.dir, historyModelCostFile, append(data, '\n'), 0o600)
-	return err
+	if _, err := fsq.WriteStateFile(s.dir, name, append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	return s.pruneModelCostHistory(name)
+}
+
+// pruneModelCostHistory keeps the file that was written now and the newest
+// answers of the other projects.
+func (s *HistoryStore) pruneModelCostHistory(written string) error {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	others := map[string]time.Time{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == written || !entry.Type().IsRegular() || !isModelCostHistory(name) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		others[name] = info.ModTime()
+	}
+	names := slices.SortedFunc(maps.Keys(others), func(a, b string) int {
+		return cmp.Or(others[b].Compare(others[a]), strings.Compare(a, b))
+	})
+	var failed error
+	for i, name := range names {
+		// The shared file of older releases has no reader.
+		if i < maxModelCostProjects-1 && name != historyModelCostName+".json" {
+			continue
+		}
+		if err := os.Remove(filepath.Join(s.dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = errors.Join(failed, err)
+		}
+	}
+	return failed
+}
+
+func isModelCostHistory(name string) bool {
+	return strings.HasPrefix(name, historyModelCostName) && strings.HasSuffix(name, ".json")
 }
 
 type boundedStreamWriter struct {
@@ -750,7 +831,7 @@ func (s *HistoryStore) SetAsideIndex() error {
 }
 
 func historyReservedFile(name string) bool {
-	return name == historyIndexFile || name == historyJournal || name == historyViewFile || strings.Contains(name, ".unreadable")
+	return name == historyIndexFile || name == historyJournal || name == historyViewFile || isModelCostHistory(name) || strings.Contains(name, ".unreadable")
 }
 
 type historyUnreadable struct {

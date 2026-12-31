@@ -549,9 +549,6 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	if state.Generation != 0 {
 		r.held = state
-		if r.transcripts != nil {
-			r.transcripts.setModelCostSnapshot(state)
-		}
 		r.lifecycleHas, r.lifecycleGen = sourceEnv.HasInstructionLifecycle, state.Generation
 		if err != nil {
 			return state, err
