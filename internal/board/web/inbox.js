@@ -407,8 +407,14 @@
         attempt.answered = field ? [{strong: letter + " · " + payload.option}, " with your words"] : [{strong: letter + " · " + payload.option}];
       }
       if (row.dataset.teamRequest === "true" && !own) {
-        attempt.button = payload.option === "Approve" ? "Approve team" : "Decline team";
-        attempt.name = payload.option === "Approve" ? "team approval" : "team refusal";
+        if (payload.option === "Approve") {
+          attempt.button = "Approve team"; attempt.name = "team approval";
+        } else if (payload.option === "Check again") {
+          // Recovery repeats the signed approval; it is not a refusal.
+          attempt.button = "Check team start"; attempt.name = "team check";
+        } else {
+          attempt.button = "Decline team"; attempt.name = "team refusal";
+        }
         attempt.words = [{strong: payload.option}];
         attempt.answered = [{strong: payload.option}];
       }
