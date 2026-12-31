@@ -91,6 +91,8 @@ type Live struct {
 	DialogSignoff DialogSignoffBinder
 	// PermlearnDigest binds a permission write to typed, fresh learning state.
 	PermlearnDigest func(context.Context, AnswerRequest) (string, error)
+	// TeamCreateDigest binds a decision to the saved request and plan digest.
+	TeamCreateDigest func(context.Context, AnswerRequest) (string, error)
 	// Load reads the configuration, as LoadConfig does.
 	Load func() (FileConfig, []string)
 	// Build builds the model under the configuration. serve reloads the

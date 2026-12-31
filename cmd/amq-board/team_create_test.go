@@ -282,6 +282,21 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 		}
 		write(teamSetupResult{Status: "configured", Preview: preview, Written: []string{".amq/launch.json"}})
 	case "send":
+		if teamTestFlag(argv, "--thread") == teamRequestResultThread {
+			count, _ := os.ReadFile(teamTestEvidence("notice-count"))
+			if len(count) != 0 {
+				panic("Team request result was sent twice")
+			}
+			if err := os.WriteFile(teamTestEvidence("notice-count"), []byte("1"), 0o600); err != nil {
+				panic(err)
+			}
+			body, err := io.ReadAll(os.Stdin)
+			if err != nil || len(body) == 0 || teamTestFlag(argv, "--root") != base || teamTestFlag(argv, "--to") != "claude" || os.Getenv("AM_ME") != "user" {
+				fail()
+			}
+			write(map[string]any{"id": "notice-one", "thread": teamRequestResultThread, "to": []string{"claude"}, "outbox": map[string]bool{"written": true}})
+			return
+		}
 		count, _ := os.ReadFile(teamTestEvidence("send-count"))
 		if len(count) != 0 {
 			panic("Mission was sent twice")

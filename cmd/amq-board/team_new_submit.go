@@ -81,6 +81,9 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if options.dryRun && options.yes || options.plan && options.yes {
 		return exitcode.UsageError("--yes cannot be combined with --dry-run or --plan")
 	}
+	if options.request && (options.dryRun || options.plan || options.yes || options.trust != "" || options.actionID != "" || options.withdraw != "" || len(options.choices) != 0) {
+		return exitcode.UsageError("--request cannot be combined with --dry-run, --plan, --yes, --trust, --action-id or --choice")
+	}
 	if options.trust != "" && !options.yes {
 		return exitcode.UsageError("--trust requires --yes")
 	}
@@ -111,6 +114,18 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
+	}
+	if options.withdraw != "" {
+		for name := range options.explicit {
+			if name != "withdraw" {
+				return exitcode.UsageError("--withdraw cannot be combined with other team new flags or a repository path")
+			}
+		}
+		store, _, _, err := teamNewResolve(cwd, resolve)
+		if err != nil {
+			return err
+		}
+		return withdrawTeamNew(store, options.withdraw, hooks.now(), stdout)
 	}
 	cfg, warnings := loadConfig(cwd)
 	// An ignored team.roots entry can leave the repository unlisted, so the
@@ -220,12 +235,30 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 			fmt.Fprintln(os.Stderr, options.agentNotice)
 		}
 	}
+	requested := false
+	var teamRequest *board.TeamRequest
+	if options.request {
+		record, created, err := requestTeamNew(store, preview, hooks.now())
+		if err != nil {
+			return err
+		}
+		preview.ActionID, preview.PlanDigest = record.ActionID, record.TeamRequest.PlanDigest
+		requested, teamRequest = created, record.TeamRequest
+	}
 	if options.plan {
 		encoder := json.NewEncoder(stdout)
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(preview)
 	}
 	if err := printTeamNewPreview(stdout, preview); err != nil {
+		return err
+	}
+	if options.request {
+		state := "saved"
+		if !requested {
+			state = "already open"
+		}
+		_, err = fmt.Fprintf(stdout, "Team request %s %s; expires %s. No team was created.\n", preview.ActionID, state, teamRequest.ExpiresAt.UTC().Format(time.RFC3339))
 		return err
 	}
 	if options.dryRun {
