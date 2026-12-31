@@ -262,6 +262,7 @@ func runSyncWithContext(parent context.Context, args []string) int {
 			return startTranscriptChild(ctx, request, figures, logf)
 		}, logf)
 		sched := startEventScheduler(run, floor, logf, time.Now)
+		sched.followed = &followedStep{run: run, observer: *as, recipients: recipients, logf: logf}
 		baseRoot := initial.BaseRoot
 		initial = board.Snapshot{}
 		stateDir := boardStoreStateDir(baseRoot)
