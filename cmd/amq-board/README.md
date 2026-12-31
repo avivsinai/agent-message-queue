@@ -537,6 +537,9 @@ the AMQ home.
 them with the `amq-board sync --init` hint, and a stale board stops the
 previews. An agent session may run only this plain preview: it has no
 trust token and names the folder and the command that the owner runs there.
+It may also ask for the team with `--request`, which brings a board that
+exists up to date first and never makes one: on a computer with no board, the
+refusal names the hub folder and the command for the owner.
 Scripted creation uses `--yes --trust sha256:<TrustToken>`.
 The token covers the versioned trust question, plan, executable, wrapper,
 reviewer, terminal-only trust facts, the coordinator route, and the identity of
@@ -3212,7 +3215,10 @@ keep it on one host's local filesystem.
 
 Initialization is explicit. A read of a project with no board directory
 names `amq-board sync --init` in its error. `amq-board sync --init` makes a
-board, and the owner's run of `amq team new` makes one after a question. An
+board, the owner's `amq setup --coordinator` makes one for a new hub queue, and
+the owner's run of `amq team new` makes one after a question. A new board
+names `amq-board serve` and, without a registered passkey, `amq-board passkey
+add`. An
 existing directory, missing initialized state, invalid identity, or
 interrupted publication requires recovery. The board never
 allocates replacement IDs from a cache miss or automatically restores a backup.

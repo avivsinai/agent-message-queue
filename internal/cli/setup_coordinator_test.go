@@ -5,12 +5,14 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 // setupCoordinatorFixture is a project with one claude harness whose
@@ -24,6 +26,9 @@ func setupCoordinatorFixture(t *testing.T) string {
 			validator:           launch.NewClaudeAdapter("claude"),
 		}}
 	}
+	previous := setupBoardInit
+	t.Cleanup(func() { setupBoardInit = previous })
+	setupBoardInit = func() (string, error) { return "", nil }
 	return project
 }
 
@@ -63,6 +68,50 @@ func TestSetupCoordinatorWritesTheRoleAndTheSeat(t *testing.T) {
 	}
 	if err := validateSetupMailbox(filepath.Join(project, defaultCoopRoot, "office"), "coordinator"); err != nil {
 		t.Fatalf("coordinator mailbox: %v", err)
+	}
+}
+
+// Issue #3200: after the owner's setup of a new hub, the coordinator's first
+// team request failed because no step had made a board. The owner's setup now
+// makes it. An agent session and an older queue get the owner's command.
+func TestSetupCoordinatorMakesTheBoardOfANewHub(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the board does not run on Windows")
+	}
+	const command = "\n  amq-board sync --init\n"
+	for _, test := range []struct {
+		name            string
+		agent, oldQueue bool
+		want            string
+	}{
+		{name: "owner", want: "\nBoard: made.\nadd a passkey\nStart the coordinator"},
+		{name: "agent session", agent: true, want: "\nBoard: none; only the owner makes the first one. "},
+		{name: "older queue", oldQueue: true, want: "\nBoard: none. If this queue had a board, restore "},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project := setupCoordinatorFixture(t)
+			setOptionalEnv(t, envMe, "", false)
+			for _, name := range sessionguard.AgentSessionMarkers() {
+				t.Setenv(name, "")
+			}
+			if test.agent {
+				t.Setenv(sessionguard.ManagedSessionEnv, "1")
+			}
+			if test.oldQueue {
+				if err := os.Mkdir(filepath.Join(project, defaultCoopRoot), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inits := 0
+			setupBoardInit = func() (string, error) { inits++; return "add a passkey\n", nil }
+			output, err := captureEnvStdout(t, func() error {
+				return runSetup([]string{"-y", "--coordinator", "claude", "--launcher-preference", "commands"})
+			})
+			made := !test.agent && !test.oldQueue
+			if err != nil || (inits == 1) != made || !strings.Contains(output, test.want) || strings.Contains(output, command) == made {
+				t.Fatalf("setup = %v, board creations %d, output:\n%s", err, inits, output)
+			}
+		})
 	}
 }
 

@@ -25,7 +25,7 @@ Coders is read-only and keeps declared aliases and harness-reported model IDs di
 The HTML destinations are Inbox, Work, Teams, Rules, Health, and Usage. Inbox contains Waiting, Answered, and Between agents. Work shows each current card in the column of its stage, and `--view flow` prints the same cards; a card has a time in its stage only when a source records when it entered the stage. Team shows declared seat facts, the bounded direct conversation, and owner messages to the declared team lead. Teams is a main navigation entry; choose a particular session from its index. With live owner authority and one declared lead, an always-open message card below the conversation has its To: lead pill inside the card and no message-kind selector; the lead classifies messages. It uses the existing `send.handle` flow; static pages and seat-pinned boards do not show that form. Decisions is a read-only machine view through `amq-board --view decisions`.
 Add `--json` to read its fields. With `--task`, use an exact task ID or alias. Plain `amq-board` gives the first look at the Inbox, Floor, Flow and cost. Full `amq-board --json` is for tools that need every record, including request bodies.
 
-- On first use, run `amq-board sync --init`.
+- On first use, run `amq-board sync --init`. In a coordinator hub, the owner's `amq setup --coordinator` makes the board.
 - Sync (`amq-board sync`) before acting whenever the board prints `STALE`, a fresh view is requested, or the last read is over 10 minutes old.
 - Bind a PR to its bead with one `Bead: <id>` line at column 0 of the PR body (no leading spaces; two `Bead:` lines join nothing).
 
