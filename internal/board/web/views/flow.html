@@ -21,7 +21,7 @@
       {{if .Numbered}}{{if .Cards}}<ol class="work-stack">{{range .Cards}}<li>{{template "work-card" .}}</li>{{end}}</ol>{{end}}
       {{with .Omit}}<p class="work-note">{{.}}</p>{{end}}
       {{if $.Data.BacklogCount}}<details class="item-details work-fold" id="work-backlog"><summary>Backlog: {{$.Data.BacklogCount}} {{if eq $.Data.BacklogCount 1}}card{{else}}cards{{end}}</summary><div class="work-stack">{{range $.Data.Backlog}}{{template "work-card" .}}{{end}}{{with $.Data.BacklogOmit}}<p class="work-note">{{.}}</p>{{end}}</div></details>{{end}}
-      {{else if eq .ID "work-shipped"}}{{if or .Cards .Notes $.Data.ShippedFloor}}<div class="work-list">{{range .Cards}}{{template "work-shipped" .}}{{end}}
+      {{else if eq .ID "work-shipped"}}{{if or .Cards .Notes .All $.Data.ShippedFloor}}<div class="work-list">{{range .Cards}}{{template "work-shipped" .}}{{end}}
         {{with .All}}<p class="work-foot"><a href="#work-done">{{.}}</a></p>{{end}}
         {{range .Notes}}<p class="work-foot">{{.}}</p>{{end}}
         {{with .Omit}}<p class="work-foot">{{.}}</p>{{end}}
@@ -35,7 +35,7 @@
   <section id="work-done" data-tab-panel aria-labelledby="work-done-h">
     <h2 class="work-head" id="work-done-h"><i class="work-mark is-work-shipped" aria-hidden="true"></i>Done<span class="work-count">{{.DoneCount}}</span></h2>
     <p class="work-note">{{.DoneWords}}</p>
-    {{if or .Done .DoneNotes .ShippedFloor}}<div class="work-list">{{range .Done}}{{template "work-shipped" .}}{{end}}
+    {{if or .Done .DoneNotes .DoneOmit .ShippedFloor}}<div class="work-list">{{range .Done}}{{template "work-shipped" .}}{{end}}
       {{range .DoneNotes}}<p class="work-foot">{{.}}</p>{{end}}
       {{with .DoneOmit}}<p class="work-foot">{{.}}</p>{{end}}
       {{with .ShippedFloor}}<p class="work-foot">{{.}}</p>{{end}}</div>{{end}}

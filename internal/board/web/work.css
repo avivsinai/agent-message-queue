@@ -47,7 +47,7 @@ ol.work-stack .work-card::before { content: counter(work); position: absolute; l
 .view-work .work-why { max-width: 72ch; margin: 8px 0 0; color: var(--body); }
 /* A blocked card and what it waits for, side by side. Work without a card: the agent, the request, its age. */
 .work-brow { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 4px 24px; padding: 12px 14px; }
-.view-work .work-cause { color: var(--body); font-size: 14px; }
+.view-work .work-cause { color: var(--body); font-size: 14px; overflow-wrap: anywhere; }
 .work-cause b { color: var(--ink); font-weight: 600; }
 .work-cause b.work-stop { color: var(--wait-ink); }
 .work-nrow { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr) auto; gap: 2px 20px; align-items: baseline; padding: 10px 14px; }

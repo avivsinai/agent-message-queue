@@ -836,17 +836,26 @@ func openWorkForSeat(m Model, st Station) []openWorkAsk {
 			}
 		}
 	}
+	// A published model names an ask by its public key and keeps the raw
+	// key of open work, so one message is one entry under its public key.
+	// A model with no label key was not published: its asks have raw keys.
+	public := func(key string) string {
+		if len(m.labelKey) != boardLabelKeySize {
+			return key
+		}
+		return m.PublicMessageKey(key)
+	}
 	seen := map[string]bool{}
 	var out []openWorkAsk
 	for _, ask := range m.openWork {
 		if !participantMatchesSeat(ask.Owner, st) {
 			continue
 		}
-		if ask.Key != "" {
-			if seen[ask.Key] {
+		if key := public(ask.Key); key != "" {
+			if seen[key] {
 				continue
 			}
-			seen[ask.Key] = true
+			seen[key] = true
 		}
 		if boardcontract.ExcludedDispatchTodo(ask.Kind, ask.taskRef, ask.Thread, excluded) {
 			continue
@@ -857,11 +866,11 @@ func openWorkForSeat(m Model, st Station) []openWorkAsk {
 		if !ask.isOpenAgentWork() || !participantMatchesSeat(ask.Owner, st) {
 			continue
 		}
-		if ask.Key != "" {
-			if seen[ask.Key] {
+		if key := public(ask.Key); key != "" {
+			if seen[key] {
 				continue
 			}
-			seen[ask.Key] = true
+			seen[key] = true
 		}
 		out = append(out, openWorkAsk{
 			Key:     ask.Key,

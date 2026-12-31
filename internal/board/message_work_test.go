@@ -89,6 +89,8 @@ func TestMessageWorkFlowAndFloor(t *testing.T) {
 		todo := requestMessage("dispatch-work", format.KindTodo, format.DispatchThreadID("demo-task"), "lead", []string{"builder"}, "s1", now.Add(-2*time.Hour))
 		todo.Subject = "Dispatch demo-task"
 		todo.Context = map[string]any{format.TaskRefKey: "demo-task"}
+		// A request with a reply deadline is also an ask of the model.
+		todo.ReplyBy = now.Add(time.Hour).Format(time.RFC3339Nano)
 		review := requestMessage("pr-work", format.KindReviewRequest, "p2p/lead__reviewer", "lead", []string{"reviewer"}, "s1", now.Add(-time.Hour))
 		review.Subject = "Review https://github.com/example/repo/pull/12"
 		s := messageWorkSnapshot(now, todo, review)
@@ -112,6 +114,34 @@ func TestMessageWorkFlowAndFloor(t *testing.T) {
 		for _, c := range full.FlowCards() {
 			if c.Stage != "" && messageOnlyCard(c) {
 				t.Errorf("linked request opened a second Flow card: %+v", c)
+			}
+		}
+		// A review found the request to review a pull request that has a
+		// card in "Work without a card". The floor names it as owner/repo#N.
+		short := requestMessage("pr-short", format.KindReviewRequest, "p2p/lead__reviewer", "lead", []string{"reviewer"}, "s1", now.Add(-time.Hour))
+		short.Subject = "Review example/repo#12 at 0123abc"
+		named := messageWorkSnapshot(now, short)
+		named.Input.Results = append(named.Input.Results, s.Input.Results[len(s.Input.Results)-1])
+		// A review found that a model read back from JSON lists the requests
+		// that cards own: its asks do not say which card owns them.
+		encoded, err := json.Marshal(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded Model
+		if err := json.Unmarshal(encoded, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []struct {
+			name  string
+			model Model
+		}{{"that names a pull request by its address", full}, {"that names a pull request as owner/repo#N", named.Project(DefaultConfig(), now, "test")}, {"of a model read back from JSON", decoded}} {
+			var page bytes.Buffer
+			if err := WriteHTML(&page, row.model, ""); err != nil {
+				t.Fatal(err)
+			}
+			if html := withoutEmbeddedAssets(page.String()); strings.Contains(html, `id="work-nocard"`) {
+				t.Errorf("a request %s, which a card owns, is work without a card: %s", row.name, sourceBlock(t, html, `id="work-nocard"`, `</section>`))
 			}
 		}
 	})

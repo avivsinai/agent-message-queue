@@ -196,6 +196,10 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 		{name: "open pull requests cut", source: SourceView{Name: "github", Status: StatusOK, ObservedAt: now, Partial: true,
 			Coverage: Coverage{Truncated: 59}}, unread: "read part of GitHub"},
 		{name: "task list not read", source: SourceView{Name: "codex-goals", Status: StatusDegraded, ReadFailed: true, ObservedAt: now}, unread: "could not read Codex goals"},
+		// A review found "No cards yet." beside a provider or a task list
+		// that the board did not read in full.
+		{name: "provider not read", source: SourceView{Name: "ext:tickets", Status: StatusDegraded, ReadFailed: true, ObservedAt: now}, unread: "could not read Tickets"},
+		{name: "task list read in part", source: SourceView{Name: "claude-tasks", Status: StatusDegraded, ObservedAt: now}, unread: "read part of Claude tasks"},
 	} {
 		out.Reset()
 		if err := WriteHTML(&out, Model{GeneratedAt: now, Sources: []SourceView{row.source}}, ""); err != nil {
@@ -220,6 +224,9 @@ func TestWorkPageWithNoCardsSaysWhy(t *testing.T) {
 	now := requestNow
 	todo := requestMessage("todo-work", format.KindTodo, "p2p/lead__builder", "lead", []string{"builder"}, "s1", now.Add(-2*time.Hour))
 	todo.Subject = "Retry a failed refund"
+	// A review found a request with a reply deadline twice in the list: the
+	// published page names it by its public key and by its raw key.
+	todo.ReplyBy = now.Add(time.Hour).Format(time.RFC3339Nano)
 	s := messageWorkSnapshot(now, todo)
 	s.Input.Results = append(s.Input.Results,
 		NamedResult{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now.Add(-4 * time.Minute)}},
@@ -227,6 +234,7 @@ func TestWorkPageWithNoCardsSaysWhy(t *testing.T) {
 	// The store keeps no message as a task, so the request reaches the page
 	// as open work of its agent, not as a card.
 	m := s.Project(DefaultConfig(), now, "test")
+	publicMessageReferences(&m)
 	var out strings.Builder
 	if err := WriteHTML(&out, m, ""); err != nil {
 		t.Fatal(err)
@@ -245,6 +253,24 @@ func TestWorkPageWithNoCardsSaysWhy(t *testing.T) {
 			t.Errorf("the empty Work page does not say %q", text)
 		}
 	}
+	if n := strings.Count(sourceBlock(t, page, `id="work-nocard"`, `</section>`), "Retry a failed refund"); n != 1 {
+		t.Errorf("the request with a reply deadline is listed %d times, want 1", n)
+	}
+	// A review found "No cards yet." and "No card comes from Beads" on a
+	// project whose only cards were finished before the Shipped window.
+	ref, _ := Bead("demo-old")
+	closed := now.Add(-30 * 24 * time.Hour)
+	alias := "beads:/work/.beads:demo-old"
+	s.Tasks["task-old"] = Task{ID: "task-old", Title: "demo-old", Authority: alias, Aliases: []string{alias}}
+	s.Facts[alias] = AliasFact{Alias: alias, ObservedAt: now, Fact: Item{Source: "beads", Namespace: "/work/.beads", Ref: ref, Title: "demo-old", State: StateDone, Structural: true,
+		Owner: Owner{Kind: OwnerAgent, Handle: "worker"}, Reason: Reason{Field: "status", Since: closed}, Evidence: []Evidence{{Field: "closed_at", At: closed}}}}
+	out.Reset()
+	if err := WriteHTML(&out, s.Project(DefaultConfig(), now, "test"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if page = withoutEmbeddedAssets(out.String()); !strings.Contains(page, `<b>No card is in work.</b>`) || strings.Contains(page, `No card comes from Beads`) {
+		t.Errorf("the Work page of a project with only old finished cards says that it has no card: %s", sourceBlock(t, page, `<section class="view view-work"`, `<div class="tabs"`))
+	}
 }
 
 // The Done tab lists every card shipped in the window, newest first: the
@@ -252,7 +278,7 @@ func TestWorkPageWithNoCardsSaysWhy(t *testing.T) {
 func TestWorkDoneTabListsEveryShippedCard(t *testing.T) {
 	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	s := Snapshot{Tasks: map[string]Task{}, Facts: map[string]AliasFact{}, Messages: map[string]Message{}}
-	const shipped = shippedShown + 2
+	const shipped = shippedShown
 	var want []string
 	for i := range shipped {
 		id := "done-" + string(rune('a'+i))
@@ -264,15 +290,30 @@ func TestWorkDoneTabListsEveryShippedCard(t *testing.T) {
 			Owner: Owner{Kind: OwnerAgent, Handle: "worker"}, Reason: Reason{Field: "status", Since: closed}, Evidence: []Evidence{{Field: "closed_at", At: closed}}}}
 		want = append(want, "<h3>"+id+"</h3>")
 	}
+	// A review found "No card comes from ..." for a source whose cards are
+	// only among the older ones that Done lists: the two oldest shipped
+	// cards are merged pull requests.
+	var merged []Item
+	for i := range 2 {
+		ref, _ := GitHubRepoRef("acme/app", 40+i)
+		title := "pull-" + string(rune('a'+i))
+		at := now.Add(-time.Duration(shipped+i+1) * time.Hour)
+		merged = append(merged, Item{Ref: ref, Title: title, State: StateDone, Structural: true, Owner: Owner{Kind: OwnerAgent, Handle: "worker"},
+			Reason: Reason{Field: "mergedAt", Since: at}, Evidence: []Evidence{{Field: "type", Value: ForgePullRequest}, {Field: "mergedAt", At: at}}})
+		want = append(want, "<h3>"+title+"</h3>")
+	}
 	// The forge read reached back two days of the seven: both lists end
 	// with the time from which the merged pull requests are read.
 	floor := now.Add(-48 * time.Hour)
-	s.Input.Results = []NamedResult{{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Coverage: Coverage{Window: forgeShippedWindow + floor.Format(time.RFC3339)}}}}
+	s.Input.Results = []NamedResult{{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: merged, Coverage: Coverage{Window: forgeShippedWindow + floor.Format(time.RFC3339)}}}}
 	var out strings.Builder
 	if err := WriteHTML(&out, s.Project(DefaultConfig(), now, "test"), ""); err != nil {
 		t.Fatal(err)
 	}
 	page := withoutEmbeddedAssets(out.String())
+	if strings.Contains(page, `No card comes from GitHub`) {
+		t.Errorf("the Work page says that no card comes from GitHub, and Done lists two of its cards")
+	}
 	for _, text := range []string{`<a href="#work-done" data-tab="work-done">Done<span class="tab-count">14</span></a>`, `<a href="#work-done">All 14 in Done</a>`, `Shipped in the last 7 days, newest first.`} {
 		if !strings.Contains(page, text) {
 			t.Errorf("the Work page does not show %q", text)

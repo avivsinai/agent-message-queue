@@ -120,8 +120,26 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 		}
 	}
 	var p workPage
-	// held are the sources that cards on the page come from.
-	held := map[string]bool{}
+	// held are the sources that cards on the page come from; known are the
+	// sources of every card the board holds, also a finished one that is
+	// older than the Shipped window and so on no list.
+	held, known := map[string]bool{}, map[string]bool{}
+	mark := func(set map[string]bool, c Card) {
+		for _, it := range c.Items {
+			set[it.Source] = true
+			switch it.Ref.Kind {
+			case RefBead:
+				set["beads"] = true
+			case RefForge:
+				set["github"] = true
+			}
+		}
+	}
+	for key, c := range cards {
+		if !summary[key] && !messageOnlyCard(c) {
+			mark(known, c)
+		}
+	}
 	// A request that no task records is not a card of a stage: it goes to
 	// the list of work without a card.
 	var requests []Card
@@ -135,15 +153,7 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 			case messageOnlyCard(c):
 				requests = append(requests, c)
 			default:
-				for _, it := range c.Items {
-					held[it.Source] = true
-					switch it.Ref.Kind {
-					case RefBead:
-						held["beads"] = true
-					case RefForge:
-						held["github"] = true
-					}
-				}
+				mark(held, c)
 				out = append(out, c)
 			}
 		}
@@ -171,7 +181,7 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 		StageInReview:   "A task with an open pull request.",
 		StageShipped:    "A task that was finished" + window + ".",
 	}
-	inWork, total := 0, 0
+	inWork := 0
 	for _, id := range []Stage{StageReady, StageInProgress, StageInReview, StageShipped} {
 		v, list := stage(id)
 		col := workColumn{ID: "work-" + string(id), Title: v.Title, Count: len(list) + v.Omitted, Numbered: id == StageReady, Cards: faces(list, id != StageShipped), Omit: workOmitted(v.Omitted, id == StageShipped)}
@@ -195,6 +205,9 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 				return strings.Compare(a.ID, b.ID)
 			})
 			rest = rest[:min(len(rest), v.Omitted)]
+			for _, c := range rest {
+				mark(held, c)
+			}
 			p.Done, p.DoneCount, p.DoneNotes = append(col.Cards, faces(rest, false)...), col.Count, unreleased
 			p.DoneOmit = workOmitted(v.Omitted-len(rest), true)
 			p.DoneWords = "Shipped" + window + ", newest first."
@@ -214,15 +227,12 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 		} else {
 			inWork += col.Count
 		}
-		total += col.Count
 		p.Columns = append(p.Columns, col)
 	}
 	backlog, list := stage(StageBacklog)
 	p.Backlog, p.BacklogOmit, p.BacklogCount = faces(list, false), workOmitted(backlog.Omitted, false), len(list)+backlog.Omitted
-	total += p.BacklogCount
 	blocked, list := stage(StageBlocked)
 	p.BlockedOmit, p.BlockedCount = workOmitted(blocked.Omitted, false), len(list)+blocked.Omitted
-	total += p.BlockedCount
 	for i, w := range faces(list, true) {
 		row := workBlocked{workCard: w}
 		row.Label, row.Text, row.ForYou, row.Answer = workCause(list[i], byTask, inbox, now)
@@ -235,16 +245,26 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 	seated := map[[2]string]bool{}
 	for _, st := range m.Stations {
 		owner := Owner{Kind: OwnerAgent, Session: st.Session, Handle: st.Handle}
-		if !liveMessageWorkOwner(m.Roster, owner, m.Config, now) {
+		// A model that was read back from JSON holds no open work: its asks
+		// do not say which card owns a request, so its requests are the
+		// request cards of Flow alone.
+		if m.openWork == nil || !liveMessageWorkOwner(m.Roster, owner, m.Config, now) {
 			continue
 		}
 		for _, ask := range openWorkForSeat(m, st) {
 			// The cards of a published model name a message by its public key.
 			ask.Key, ask.obligationKey = m.PublicMessageKey(ask.Key), m.PublicMessageKey(ask.obligationKey)
-			if messageWorkRepresented(Card{}, ask, cards, nil) {
+			// A request that names a pull request in its subject, by its
+			// address or as owner/repo#N, is the work of that card.
+			var named Card
+			for _, ref := range append(ForgeURLRefs(ask.Subject), forgeShortRefs(ask.Subject)...) {
+				named.Related = append(named.Related, Token{Ref: ref})
+			}
+			listed[ask.obligationKey] = true
+			if messageWorkRepresented(named, ask, cards, nil) {
 				continue
 			}
-			listed[ask.obligationKey], seated[[2]string{st.Session, st.Handle}] = true, true
+			seated[[2]string{st.Session, st.Handle}] = true
 			p.NoCard = append(p.NoCard, workRequest(owner, seats, ask.Kind, ask.Subject, ask.Requester, ask.Opened, now))
 		}
 	}
@@ -277,7 +297,7 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 	}
 	var read bool
 	p.Unread, read = workUnread(m, held)
-	p.Lead, p.Rest = workLead(inWork, p.BlockedCount, waitYou, len(agents), total > 0, read)
+	p.Lead, p.Rest = workLead(inWork, p.BlockedCount, waitYou, len(agents), len(known) > 0, read)
 	p.NoCardFirst = inWork == 0
 	tracker := ""
 	for _, src := range m.Sources {
@@ -291,11 +311,11 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 		if cause, _ := workUnreadCause(m, src); cause != "" {
 			continue
 		}
-		if why := workSourceWords(src, held[src.Name], now); why != "" && inWork == 0 {
+		if why := workSourceWords(src, known[src.Name], now); why != "" && inWork == 0 {
 			p.Why = append(p.Why, why)
 		}
 	}
-	if len(p.Why) > 0 && total == 0 {
+	if len(p.Why) > 0 && len(known) == 0 {
 		p.Why = append([]string{"The board makes a card from a tracker task or a pull request."}, p.Why...)
 	}
 	if len(p.NoCard) > 0 {
@@ -318,9 +338,10 @@ func workCardSource(src SourceView) bool {
 	return strings.HasPrefix(src.Name, "ext:")
 }
 
-// workSourceWords says why a source gives the page no card: it is off, not
-// set up, not read, or it was read and holds none. A source with a card on
-// the page gets no words.
+// workSourceWords says why a source that the board read gives no card: it
+// is off, not set up, or it was read and holds none. A source that the
+// board holds a card from gets no words, and a source with a gap is named
+// by the line that workUnreadCause makes.
 func workSourceWords(src SourceView, fed bool, now time.Time) string {
 	name := sourceDisplayName(src.Name)
 	switch {
@@ -328,12 +349,6 @@ func workSourceWords(src SourceView, fed bool, now time.Time) string {
 		return "No card comes from " + name + ": turned off in the board settings."
 	case statusAbsentTool(src):
 		return "No card comes from " + name + ": not set up."
-	case src.Status == StatusUnavailable || src.ReadFailed:
-		return "The board could not read " + name + "."
-	// A forge read that misses only merged and closed items older than its
-	// floor misses no open card.
-	case src.Status == StatusDegraded || src.Partial && (src.Name != "github" || src.Coverage.Truncated+src.Coverage.Skipped+src.Coverage.Unresolved > 0):
-		return "The board read only a part of " + name + "."
 	case fed:
 		return ""
 	case src.ObservedAt.IsZero():
@@ -431,33 +446,40 @@ func workLead(inWork, blocked, waitYou, noCard int, anyCard, read bool) (lead, r
 // workUnreadCause says in what way the board misses cards of a source, in
 // the words Health has for it, or "" when it misses none. old says that
 // the cards the board holds from the source may be from an earlier read.
+// It is the one rule for a source with a gap: the line above the lists,
+// the lead and the source sentences all follow it.
 //
-// The tracker and the forge count with any gap. A forge read whose only gap
-// is the age floor of its merged and closed items misses no open card, so
-// it does not count. Agent messages and the native task lists count when
-// their read failed: a read that skipped a record still holds the others,
-// and a task list that the project does not use is not a gap.
+// A source that is off or not set up has no card to miss. A read that
+// failed counts for every card source and for agent messages. A tracker,
+// a forge and an external provider count with any other gap too, but a
+// forge read whose only gap is the age floor of its merged and closed
+// items misses no open card. A native task list holds what it read when
+// a read skipped a record, so for it only a degraded read counts.
 func workUnreadCause(m Model, src SourceView) (cause string, old bool) {
-	if statusAbsentTool(src) {
+	if src.Status == StatusDisabled || statusAbsentTool(src) {
 		return "", false
 	}
 	name := sourceDisplayName(src.Name)
-	switch src.Name {
-	case "beads", "github":
-		failed := src.ReadFailed || src.Status == StatusUnavailable || src.Status == StatusDegraded && src.Detail != ""
+	switch {
+	case src.Name == "amq":
+		if src.ReadFailed {
+			return "could not read " + name, true
+		}
+	case !workCardSource(src):
+	case src.ReadFailed || src.Status == StatusUnavailable || src.Status == StatusDegraded && src.Detail != "":
+		return "could not read " + name, true
+	case src.Name == "claude-tasks" || src.Name == "codex-goals":
+		if src.Status == StatusDegraded {
+			return "read part of " + name, false
+		}
+	default:
 		stale := sourceStale(src, m.Config, m.GeneratedAt)
 		gaps := src.Coverage.Truncated + src.Coverage.Skipped + src.Coverage.Unresolved
 		switch {
-		case failed:
-			return "could not read " + name, true
 		case stale && !src.Partial:
 			return "has not read " + name + " recently", true
 		case stale, src.Status == StatusDegraded, gaps > 0:
 			return "read part of " + name, stale
-		}
-	case "amq", "claude-tasks", "codex-goals":
-		if src.ReadFailed {
-			return "could not read " + name, true
 		}
 	}
 	return "", false
@@ -520,13 +542,19 @@ func workCause(c Card, byTask map[string]Card, inbox map[string]bool, now time.T
 		if !ok {
 			continue
 		}
-		text = strings.TrimSuffix(cleanTitle(clean(b.Title)), ".")
+		if text = strings.TrimSuffix(cleanTitle(clean(b.Title)), "."); text == "" {
+			text = clean(id)
+		}
 		if slices.Contains(b.Flags, FlagNeedsYou) {
 			return "Waits for you:", text + more + ".", true, inbox[b.ID]
 		}
-		text += ", " + workStageWords(b.Stage)
-		if !b.StageEntered.IsZero() {
-			text += " for " + age(now.Sub(b.StageEntered))
+		// A card that is on no list, such as an epic with children, has
+		// no stage to print.
+		if b.Stage != "" {
+			text += ", " + workStageWords(b.Stage)
+			if !b.StageEntered.IsZero() {
+				text += " for " + age(now.Sub(b.StageEntered))
+			}
 		}
 		return "Waits for a card:", text + more + ".", false, false
 	}

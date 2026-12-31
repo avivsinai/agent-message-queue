@@ -764,7 +764,9 @@ Flow places each current card in one stage, first match wins:
 
 Open agent todos and review requests are work, with their subject, owner,
 and request age. On the Work page a request that no task records is a row
-of "Work without a card" that says when it was asked ("asked 3 h ago"). A message-only card requires a live roster seat; human
+of "Work without a card" that says when it was asked ("asked 3 h ago"); a
+request whose subject names a pull request on the board by its address or as
+`owner/repo#12` is the work of that card and has no row. A message-only card requires a live roster seat; human
 requests, expired or closed obligations, and Off seats stay out. Dispatch
 threads, task refs, explicit same-work links, and linked PRs reuse an
 existing card instead of opening a duplicate. The same Flow cards supply
