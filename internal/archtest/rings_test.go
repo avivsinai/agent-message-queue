@@ -39,7 +39,7 @@ var layerMembers = map[string]string{
 		internal/remote/outbox internal/remote/pi internal/remote/protocol internal/remote/registry
 		internal/remote/requests internal/remote/sender internal/remote/sharestate
 		internal/remote/sessionlog internal/remote/turn internal/seatstatus internal/selfupgrade internal/semver internal/sessionguard
-		internal/ownerask internal/ownerproof internal/permlearn internal/procgroup internal/terminalrelay internal/update internal/usagecache
+		internal/ownerask internal/ownerproof internal/permlearn internal/procgroup internal/push internal/terminalrelay internal/update internal/usagecache
 		internal/zapfence internal/zapgate internal/zapmoved internal/zapprocess internal/zapstate internal/zaptx
 		internal/zapslot internal/zapwire internal/zapworktree
 		internal/wakecmd internal/wakelock internal/wakemutation internal/writerlock
@@ -50,7 +50,7 @@ var layerMembers = map[string]string{
 		internal/board internal/board/source internal/board/usage internal/boardcontract internal/dispatch internal/inventory internal/reviewaudit internal/swarm internal/team`,
 	"entry": `
 		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-bridge cmd/amq-chatwatch cmd/amq-door cmd/amq-keepalive cmd/amq-link cmd/amq-owner-sign
-		cmd/amq-remote cmd/amq-zap internal/cli`,
+		cmd/amq-push cmd/amq-remote cmd/amq-zap internal/cli`,
 	"support": `
 		integrations/pi internal/archtest internal/relay/relaytest internal/remote/fake
 		internal/testenv scripts/check-parallel-global`,

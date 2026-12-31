@@ -45,7 +45,7 @@ const (
 // beside amq; the Scoop manifest installs only amq. A companion no package
 // manager installed is direct-installed at a stable path (~/.local/bin or
 // next to amq) and upgraded in place.
-var CompanionBinaries = []string{"amq-keepalive", "amq-bridge", "amq-acp", "amq-remote", "amq-owner-sign", "amq-board", "amq-chatwatch", "amq-zap"}
+var CompanionBinaries = []string{"amq-keepalive", "amq-bridge", "amq-acp", "amq-remote", "amq-owner-sign", "amq-board", "amq-chatwatch", "amq-push", "amq-zap"}
 
 // InstallKind classifies how a resolved executable path was installed.
 type InstallKind int
@@ -274,7 +274,7 @@ func AssetNameFor(binaryName, tag, goos, goarch string) (string, error) {
 
 func validateBinaryName(binaryName string) error {
 	switch binaryName {
-	case BinaryName, "amq-keepalive", "amq-bridge", "amq-acp", "amq-remote", "amq-owner-sign", "amq-board", "amq-chatwatch", "amq-zap":
+	case BinaryName, "amq-keepalive", "amq-bridge", "amq-acp", "amq-remote", "amq-owner-sign", "amq-board", "amq-chatwatch", "amq-push", "amq-zap":
 		return nil
 	default:
 		return fmt.Errorf("invalid binary name: %q", binaryName)
