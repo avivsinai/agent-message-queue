@@ -208,6 +208,9 @@ func runLaunchEngine(args []string) error {
 	if err != nil {
 		return err
 	}
+	if common.rootExplicit() {
+		request.RootOverride = root
+	}
 	request.Launcher = strings.TrimSpace(*launcherFlag)
 	request.Fresh, request.AllowFreshFallback = *freshFlag, *allowFreshFlag
 	request.ResumeOnly, request.Rebind = *resumeOnlyFlag, *rebindFlag

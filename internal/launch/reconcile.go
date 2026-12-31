@@ -67,7 +67,9 @@ type ReconcileRequest struct {
 	Interactive bool
 	ITermTab    bool // the caller's explicit opt-in for FocusRequest.ITermTab
 	Root        *fsq.DeliveryRoot
-	Admission   *zapgate.Handle
+	// RootOverride preserves an explicit CLI --root for the owner-facing remedy.
+	RootOverride string
+	Admission    *zapgate.Handle
 	// AdmissionSource returns the replacement after a confirmation callback
 	// releases and reacquires admission while this request is held by value.
 	AdmissionSource              func() *zapgate.Handle
@@ -204,11 +206,20 @@ func namedSessionTrustRemedy(request ReconcileRequest, result ReconcileResult) s
 			return remedy + ". Fix that seat before confirming a launch plan"
 		}
 	}
-	remedy := "from an owner terminal, run: " + relaunchCommand(request.ProjectRoot, request.Session, "")
+	command := relaunchCommand(request.ProjectRoot, request.Session, "")
+	if request.RootOverride != "" {
+		command = "cd " + shellQuote(request.ProjectRoot) + " && amq launch --root " + shellQuote(request.RootOverride)
+	}
+	remedy := "from an owner terminal, run: " + command
 	if !slices.ContainsFunc(result.Agents, func(agent AgentReconcileResult) bool {
 		return agent.Reason == ReasonNoSavedConversation || agent.Reason == ReasonStaleConversation
 	}) {
 		remedy += " --resume-only"
+	}
+	if slices.ContainsFunc(result.Agents, func(agent AgentReconcileResult) bool {
+		return agent.Reason == ReasonStaleConversation
+	}) {
+		remedy += " --allow-fresh-fallback"
 	}
 	if request.ApprovePi {
 		remedy += " --approve-pi"

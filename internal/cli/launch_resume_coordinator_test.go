@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -235,9 +237,57 @@ func TestAgentResumePendingSeatUsesGeneralRemedy(t *testing.T) {
 	if !stale {
 		t.Fatalf("seat reasons = %+v, want pending coder to be stale", result.Agents)
 	}
-	wantRemedy := resumeTestRemedy(project, "")
+	wantRemedy := resumeTestRemedy(project, " --allow-fresh-fallback")
 	if result.Remedy != wantRemedy {
 		t.Fatalf("remedy = %q, want %q", result.Remedy, wantRemedy)
+	}
+}
+
+// Review finding: dropping an explicit root made the pasted command select a different session root.
+func TestAgentResumeRemedyRunsAgainstExplicitRoot(t *testing.T) {
+	if runtime.GOOS == "windows" || testing.Short() {
+		t.Skip("runs the printed command through a real shell")
+	}
+	project, _ := launchCLIFixture(t, "collab")
+	cfg := readResumeTestConfig(t, project)
+	cfg.Agents[0].ResumePolicy = launch.ResumeFresh
+	writeResumeTestConfig(t, project, cfg)
+	root := filepath.Join(project, "alt root", ".agent-mail", "zed")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
+	stdout, _, runErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--root", root, "--resume-only", "--json"})
+	})
+	var result launch.ReconcileResult
+	if GetExitCode(runErr) != ExitActionRequired || json.Unmarshal([]byte(stdout), &result) != nil {
+		t.Fatalf("explicit-root resume = exit %d, %v, %s", GetExitCode(runErr), runErr, stdout)
+	}
+	command := strings.TrimPrefix(result.Remedy, "from an owner terminal, run: ")
+
+	binDir := t.TempDir()
+	if err := os.Symlink(sharedTestAMQ(t), filepath.Join(binDir, "amq")); err != nil {
+		t.Fatal(err)
+	}
+	provider := "#!/bin/sh\ncase \"$1\" in --version) echo '1.0.0 (Claude Code)' ;; --help) echo '--session-id <uuid> --resume [value]' ;; esac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(provider), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(sessionguard.ClaudeSessionEnv, "")
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	output, commandErr := cmd.CombinedOutput()
+	if commandErr == nil || cmd.ProcessState.ExitCode() != ExitActionRequired ||
+		!strings.Contains(string(output), "untrusted_config_digest") || strings.Contains(string(output), "not found") {
+		t.Fatalf("pasted command = %q, exit %d, %v, output %s", command, cmd.ProcessState.ExitCode(), commandErr, output)
+	}
+	if !strings.Contains(command, "--root '"+root+"'") || strings.Contains(command, "--session") {
+		t.Fatalf("pasted command = %q, want quoted explicit root", command)
 	}
 }
 
