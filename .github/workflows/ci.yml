@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# GitHub bash uses -eo pipefail: a failing go test cannot be hidden by tee.
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   # A PR supersedes only its own earlier run. Ordinary main pushes keep one
   # running and one waiting run. A release commit keeps its unique SHA group,
@@ -30,20 +35,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Configure Go cache paths
-        shell: bash
-        run: |
-          echo "GOCACHE=${RUNNER_TEMP}/amq-go-build-cache" >> "$GITHUB_ENV"
-          echo "GOMODCACHE=${RUNNER_TEMP}/amq-go-mod-cache" >> "$GITHUB_ENV"
-      - name: Restore Go caches
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-          restore-keys: |
-            amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
       - name: Check skills sync
         run: make check-skills
       - name: Check CLI docs freshness
@@ -69,14 +62,12 @@ jobs:
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -pyflakes=
       - name: Module, contract, and hook checks
         run: make mod-tidy-check contract-check hook-env-check
-      - name: Save Go caches from main
+      - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   unit:
     runs-on: ubuntu-latest
@@ -91,55 +82,42 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Configure Go cache paths
-        shell: bash
-        run: |
-          echo "GOCACHE=${RUNNER_TEMP}/amq-go-build-cache" >> "$GITHUB_ENV"
-          echo "GOMODCACHE=${RUNNER_TEMP}/amq-go-mod-cache" >> "$GITHUB_ENV"
-      - name: Restore Go caches
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-          restore-keys: |
-            amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
       - name: Test
         env:
           RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
           REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/internal/cli$' | sort)"
-          uncached_dirs="$(grep -rl '\"go\", *\"build\"' --include='*_test.go' . | xargs -n1 dirname | sort -u)"
+          uncached_dirs="$({ grep -rl '\"go\", *\"build\"' --include='*_test.go' --exclude-dir=cmd/amq-link .; grep -rlE 'exec\.Command(Context)?\([^)]*"go"' --include='*_test.go' --exclude-dir=cmd/amq-link .; } | xargs -n1 dirname | sort -u)"
           uncached="$(go list $uncached_dirs | grep -v -E '^github.com/avivsinai/agent-message-queue/internal/cli$' | sort)"
           cached="$(comm -23 <(printf '%s\n' "$packages") <(printf '%s\n' "$uncached"))"
           if [ "$RUN_ALL_TESTS" = true ]; then
-            go test -v -count=1 ./... | tee test.log
+            go test -v -count=1 $packages | tee test.log
           else
             go test -v $cached | tee test.log
             go test -v -count=1 $uncached | tee -a test.log
           fi
-          if [ "$RUN_ALL_TESTS" = true ]; then
-            go -C cmd/amq-link test -count=1 ./...
-          else
-            go -C cmd/amq-link test ./...
-          fi
+          go -C cmd/amq-link test -count=1 ./...
           grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
           if [ "$REFRESH_PR_CACHE" = true ]; then
             go test -v $cached | tee cache-test.log
-            go -C cmd/amq-link test ./...
           fi
       - name: Handoff-check fixture
         run: make check-handoff
-      - name: Save Go caches from main
+      - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+      - name: Save shared OS Go module cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/amq-go-mod-cache
+          key: amq-go-mod-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
   unit_cli:
     runs-on: ubuntu-latest
@@ -154,30 +132,16 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Configure Go cache paths
-        shell: bash
-        run: |
-          echo "GOCACHE=${RUNNER_TEMP}/amq-go-build-cache" >> "$GITHUB_ENV"
-          echo "GOMODCACHE=${RUNNER_TEMP}/amq-go-mod-cache" >> "$GITHUB_ENV"
-      - name: Restore Go caches
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-          restore-keys: |
-            amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
       - name: Test internal/cli
         run: go test -count=1 ./internal/cli
-      - name: Save Go caches from main
+      - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   runtime:
     runs-on: ubuntu-latest
@@ -192,20 +156,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Configure Go cache paths
-        shell: bash
-        run: |
-          echo "GOCACHE=${RUNNER_TEMP}/amq-go-build-cache" >> "$GITHUB_ENV"
-          echo "GOMODCACHE=${RUNNER_TEMP}/amq-go-mod-cache" >> "$GITHUB_ENV"
-      - name: Restore Go caches
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-          restore-keys: |
-            amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
       - name: Race tests
         # TestNativeEnqueueAndConsumerRunConcurrently is a data-race regression: it can
         # only fail under -race.
@@ -230,14 +182,12 @@ jobs:
           npm test
       - name: Smoke test
         run: make smoke
-      - name: Save Go caches from main
+      - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   cross:
     runs-on: ubuntu-latest
@@ -252,20 +202,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Configure Go cache paths
-        shell: bash
-        run: |
-          echo "GOCACHE=${RUNNER_TEMP}/amq-go-build-cache" >> "$GITHUB_ENV"
-          echo "GOMODCACHE=${RUNNER_TEMP}/amq-go-mod-cache" >> "$GITHUB_ENV"
-      - name: Restore Go caches
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-          restore-keys: |
-            amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
       - name: Cross-platform build
         run: |
           GOOS=windows GOARCH=amd64 go vet ./...
@@ -286,14 +224,12 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           govulncheck ./...
           govulncheck -C cmd/amq-link ./...
-      - name: Save Go caches from main
+      - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   # Keep the required check name while its independent parts run in parallel.
   # always() makes cancellation or a skipped dependency visible here; only five
@@ -323,6 +259,9 @@ jobs:
   # the private test home on native Windows.
   windows-claim-test:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -332,20 +271,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Configure Go cache paths
-        shell: bash
-        run: |
-          echo "GOCACHE=${RUNNER_TEMP}/amq-go-build-cache" >> "$GITHUB_ENV"
-          echo "GOMODCACHE=${RUNNER_TEMP}/amq-go-mod-cache" >> "$GITHUB_ENV"
-      - name: Restore Go caches
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-          restore-keys: |
-            amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
       - name: Private test home isolation
         shell: pwsh
         run: |
@@ -381,14 +308,12 @@ jobs:
       # Setup, the mailbox commands and doctor compare two paths of one folder.
       - name: The same folder under two paths
         run: go test ./internal/route ./internal/cli -run '^(TestTreeRelationUsesPhysicalIdentity|TestSetupWithoutAnAmqrcUsesTheGitRepository|TestSetupWithoutProjectRootFlagResolvesParentWorktreeTop|TestPinnedSessionReadsItsMailInItsOwnProject|TestRootLocalAmqrcCanDeclareLegitimateCustomBase|TestSend_CrossSessionStampsReplyTo|TestDoctorAcceptsTheRootAsItsOwnBaseRoot)$' -count=1 -v
-      - name: Save Go caches from main
+      - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   # Darwin uses a fixed package partition, never a diff-selected test set.
   # Together the three workers run exactly the packages from the former single
@@ -407,32 +332,18 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Configure Go cache paths
-        shell: bash
-        run: |
-          echo "GOCACHE=${RUNNER_TEMP}/amq-go-build-cache" >> "$GITHUB_ENV"
-          echo "GOMODCACHE=${RUNNER_TEMP}/amq-go-mod-cache" >> "$GITHUB_ENV"
-      - name: Restore Go caches
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-          restore-keys: |
-            amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
       - name: Install tmux for the isolated launch end-to-end test
         run: command -v tmux >/dev/null || brew install tmux
       - name: Test internal/cli
         run: go test -count=1 ./internal/cli
-      - name: Save Go caches from main
+      - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   macos_board_launch:
     runs-on: macos-latest
@@ -447,34 +358,20 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Configure Go cache paths
-        shell: bash
-        run: |
-          echo "GOCACHE=${RUNNER_TEMP}/amq-go-build-cache" >> "$GITHUB_ENV"
-          echo "GOMODCACHE=${RUNNER_TEMP}/amq-go-mod-cache" >> "$GITHUB_ENV"
-      - name: Restore Go caches
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-          restore-keys: |
-            amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
       - name: Install tmux for the isolated launch end-to-end test
         run: command -v tmux >/dev/null || brew install tmux
       - name: Test cmd/amq-board and internal/launch
         run: |
           go test -v -count=1 ./cmd/amq-board ./internal/launch | tee test.log
           grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
-      - name: Save Go caches from main
+      - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   macos_rest:
     runs-on: macos-latest
@@ -490,20 +387,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Configure Go cache paths
-        shell: bash
-        run: |
-          echo "GOCACHE=${RUNNER_TEMP}/amq-go-build-cache" >> "$GITHUB_ENV"
-          echo "GOMODCACHE=${RUNNER_TEMP}/amq-go-mod-cache" >> "$GITHUB_ENV"
-      - name: Restore Go caches
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
-          restore-keys: |
-            amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
       # Capture load averages around the test step so a red macOS run
       # names its cause (cross-package contention vs. runner stall) without
       # guessing. Paired with the goroutine dumps on the remote tests'
@@ -518,7 +403,7 @@ jobs:
           REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/(cmd/amq-board|internal/cli|internal/launch)$' | sort)"
-          uncached_dirs="$(grep -rl '\"go\", *\"build\"' --include='*_test.go' . | xargs -n1 dirname | sort -u)"
+          uncached_dirs="$({ grep -rl '\"go\", *\"build\"' --include='*_test.go' --exclude-dir=cmd/amq-link .; grep -rlE 'exec\.Command(Context)?\([^)]*"go"' --include='*_test.go' --exclude-dir=cmd/amq-link .; } | xargs -n1 dirname | sort -u)"
           uncached="$(go list $uncached_dirs | grep -v -E '^github.com/avivsinai/agent-message-queue/(cmd/amq-board|internal/cli|internal/launch)$' | sort)"
           cached="$(comm -23 <(printf '%s\n' "$packages") <(printf '%s\n' "$uncached"))"
           if [ "$RUN_ALL_TESTS" = true ]; then
@@ -527,14 +412,9 @@ jobs:
             go test -v $cached | tee test.log
             go test -v -count=1 $uncached | tee -a test.log
           fi
-          if [ "$RUN_ALL_TESTS" = true ]; then
-            go -C cmd/amq-link test -count=1 ./...
-          else
-            go -C cmd/amq-link test ./...
-          fi
+          go -C cmd/amq-link test -count=1 ./...
           if [ "$REFRESH_PR_CACHE" = true ]; then
             go test -v $cached | tee cache-test.log
-            go -C cmd/amq-link test ./...
           fi
       - name: Handoff-check fixture
         run: make check-handoff
@@ -552,14 +432,18 @@ jobs:
         run: |
           AMQ_HOOK_SCRIPT_TESTS=1 go test -p 1 -count=1 ./internal/keepalive/hookinstall/
           AMQ_WAKE_PROCESS_TESTS=1 go test -p 1 -count=1 -run '^(TestStartWakeWaitsForReadyFileAndPassesTarget|TestStartWakeDoesNotInheritCoopOwnerToken|TestStartWakeRefreshesOnlyConclusivelyDifferentLiveImages|TestStartWakeFailsWhenProcessExitsBeforeReady|TestStartWakePreservesAlreadyTextWithoutRelabelingFailure|TestStartWakeCancelAfterReadyDoesNotKillEstablishedWake|TestStartWakeTimesOutWhenReadyFileNeverAppears|TestStartWakeDrainSurvivesLauncherProcessExit|TestRetireWakeEmitsExactArgvAndParsesRetired)$' ./internal/keepalive/amq/
-      - name: Save Go caches from main
+      - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ${{ runner.temp }}/amq-go-build-cache
-            ${{ runner.temp }}/amq-go-mod-cache
-          key: amq-go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          path: ${{ runner.temp }}/amq-go-build-cache
+          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+      - name: Save shared OS Go module cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/amq-go-mod-cache
+          key: amq-go-mod-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
   # Preserve the second required check name with the same exact-success rule
   # as build. A failed, cancelled, or skipped macOS worker cannot pass it.
