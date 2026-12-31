@@ -79,6 +79,7 @@ options not repeated here.
 - [amq permissions reset](#amq-permissions-reset)
 - [amq presence set](#amq-presence-set)
 - [amq presence list](#amq-presence-list)
+- [amq dispatch plan](#amq-dispatch-plan)
 - [amq dispatch next](#amq-dispatch-next)
 - [amq dispatch assign](#amq-dispatch-assign)
 - [amq dispatch move](#amq-dispatch-move)
@@ -154,7 +155,7 @@ Commands:
   drain        Drain new messages (read, move to cur, emit receipts)
   monitor      Combined watch+drain for co-op mode
   reply        Reply to a message (auto thread/refs)
-  dispatch     Assign, move, land, or finish a local work item
+  dispatch     Plan, assign, move, land, or finish local work items
   handoff      Hand a candidate commit to a reviewer and tell the requester
   dlq          Dead letter queue management
   wake         Background waker (TIOCSTI injection)
@@ -975,6 +976,7 @@ $ amq dispatch --help
 amq dispatch - Manage assignments in one local queue. The current project supplies Beads and GitHub evidence.
 
 Subcommands:
+  plan    Show what limits the project and what each free seat does next
   next    Claim the next ready fleet item for an idle seat
   assign  Send a brief and assign its optional tracker card
   move    Replace an assignment and notify the former seat
@@ -2548,6 +2550,26 @@ Options:
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
+```
+
+## amq dispatch plan
+
+```text
+$ amq dispatch plan --help
+Usage:
+  amq dispatch plan [--why <item>] [--json]
+
+Show what limits the project now and the next step of each free seat of this host, with the reason. Read-only advice: it claims and sends nothing.
+The background sync of the board (amq-board sync --watch) writes the plan. A seat whose workers are all busy has no line.
+An old plan, using the board's configured liveness window, is shown with its age first. Exit 6 means that there is no usable plan. With --why, exit 3 means that the plan does not know the item.
+
+Options:
+  -json
+        Emit the stored plan as JSON
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -why string
+        Say who takes this item and why, or why it waits
 ```
 
 ## amq dispatch next

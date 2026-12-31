@@ -20,6 +20,7 @@ Check board freshness (`amq-board sync`) before dispatching; see `amq-board` and
 | Board overview / views / task | `amq-board`, `amq-board --view inbox\|floor\|next\|cost --json`, `amq-board --task <id> --json` |
 | Floor check / notices | `amq-board check`, `amq-board check --notify lead,alt --as floor` (dedicated `floor` observer only — never a working seat) |
 | Open obligations / diagnostics | `amq thread open`, `amq trace <id>`, `amq doctor --ops`, `amq-remote bindings` |
+| See what limits the project and who should do what next (advice) | `amq dispatch plan [--why <item>]` |
 | Assign / move / land / finish | `amq dispatch assign\|move\|land\|finish <item> ...` |
 | Retrospective | `amq-board retro` (paired with `amq-remote dialogs` for recurring permission waits) |
 

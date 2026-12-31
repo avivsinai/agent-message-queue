@@ -606,6 +606,7 @@ func (s *eventScheduler) reopenValidated() error {
 func (s *eventScheduler) close() {
 	s.closeWatch()
 	s.run.stopTranscripts()
+	s.run.stopPlans()
 }
 
 // Start acquires immediately. Subsequent work follows a queue change, a

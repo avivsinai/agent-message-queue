@@ -134,7 +134,7 @@ var boundedContexts = []boundedContext{
 	},
 	{
 		name:      "Flow planning",
-		published: `internal/plan`,
+		published: `internal/plan internal/planstore`,
 	},
 	{
 		name:      "Dispatch and team",

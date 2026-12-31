@@ -357,6 +357,10 @@ type syncRun struct {
 	projection             *serveSnapshot
 	retroWarning           string
 	metricsOmission        string // last omission logged; a repeat is not logged
+	planMu                 sync.Mutex
+	planRequests           chan planRequest
+	planWG                 sync.WaitGroup
+	planStopped            bool
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -601,6 +605,9 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	if _, _, retroErr := r.retro.Sync(ctx, now, time.Local); retroErr != nil {
 		r.loader.Logf("%s", board.PublicCommandDetail("Retro schedule did not run", retroErr))
+	}
+	if r.watch {
+		r.syncPlan(ctx, state, cfg.Board)
 	}
 	if warning := r.retro.configWarning(); warning != r.retroWarning {
 		if warning != "" {
