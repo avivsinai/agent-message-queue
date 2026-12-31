@@ -60,6 +60,8 @@ jobs:
       # retried; a release tag then never gets created.
       - name: Workflow syntax
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -pyflakes=
+      - name: Test shard runner
+        run: python3 scripts/test_test_shards.py
       - name: Module, contract, and hook checks
         run: make mod-tidy-check contract-check hook-env-check
       - name: Save Go build cache from main

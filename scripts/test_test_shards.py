@@ -33,6 +33,7 @@ class TestShardsTest(unittest.TestCase):
                     """
                 )
             )
+            test_binary.chmod(0o700)
             go = fake_bin / "go"
             go.write_text(
                 textwrap.dedent(
