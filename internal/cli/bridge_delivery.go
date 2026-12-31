@@ -63,13 +63,22 @@ func validateBridgeSendOptions(destination string, recipients int, project, sess
 	return nil
 }
 
+func bridgeProcessStartError(err error) bool {
+	var execErr *exec.Error
+	if errors.As(err, &execErr) {
+		return true
+	}
+	var pathErr *os.PathError
+	return errors.As(err, &pathErr) && (pathErr.Op == "fork/exec" || pathErr.Op == "exec")
+}
+
 func queueBridgeMessage(sourceRoot, destination, sender string, message []byte) error {
 	binary, err := lookAmqBridge()
 	if err != nil {
 		return err
 	}
 	if err := execBridgePut(binary, sourceRoot, destination, sender, message); err != nil {
-		if GetExitCode(err) == ExitUsage {
+		if GetExitCode(err) == ExitUsage || bridgeProcessStartError(err) {
 			return err
 		}
 		return fmt.Errorf("%w: %w", errBridgePutIndeterminate, err)

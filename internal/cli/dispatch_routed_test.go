@@ -19,6 +19,53 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+func TestDispatchRemoteAssignmentRetriesBridgeStartFailure(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "lead")
+	if err := os.MkdirAll(filepath.Join(root, "bridge"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bridge", "host-id"), []byte("host-a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	oldExec, oldLook := execBridgePut, lookAmqBridge
+	execBridgePut = func(_, _, _, _ string, _ []byte) error {
+		calls++
+		return &os.PathError{Op: "fork/exec", Path: "amq-bridge-test", Err: os.ErrPermission}
+	}
+	lookAmqBridge = func() (string, error) { return "amq-bridge-test", nil }
+	t.Cleanup(func() { execBridgePut, lookAmqBridge = oldExec, oldLook })
+
+	args := []string{"assign", "work-prestart", "--me", "lead", "--to", "host-b/builder", "--body", "Build remotely.", "--follow-up", "30m", "--news-within", "20m", "--tracker", "none", "--root", root, "--json"}
+	stdout, _, firstErr := captureEnvOutput(t, func() error {
+		return dispatchWithTools(args, dispatchTool, syncSharedPR)
+	})
+	if firstErr == nil {
+		t.Fatal("bridge start failure unexpectedly succeeded")
+	}
+	var first dispatch.Result
+	if err := json.Unmarshal([]byte(stdout), &first); err != nil {
+		t.Fatalf("first result %q: %v", stdout, err)
+	}
+	stdout, _, secondErr := captureEnvOutput(t, func() error {
+		return dispatchWithTools(args, dispatchTool, syncSharedPR)
+	})
+	var second dispatch.Result
+	if err := json.Unmarshal([]byte(stdout), &second); err != nil {
+		t.Fatalf("second result %q: %v", stdout, err)
+	}
+	if secondErr == nil || calls != 2 {
+		t.Fatalf("start failure retry did not invoke the bridge: first=%+v second=%+v secondErr=%v calls=%d", first, second, secondErr, calls)
+	}
+	if first.Opener != "" || first.BusCommitted || second.Opener != "" || second.BusCommitted {
+		t.Fatalf("start failure manufactured a bus opener: first=%+v second=%+v", first, second)
+	}
+	entries, err := os.ReadDir(fsq.AgentOutboxSent(root, "lead"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("start failure retained outbox entries=%v err=%v", entries, err)
+	}
+}
+
 func TestDispatchRemoteAssignmentRecoversUncertainAcceptedPut(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "lead")
 	if err := os.MkdirAll(filepath.Join(root, "bridge"), 0o700); err != nil {
