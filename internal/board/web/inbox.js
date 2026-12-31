@@ -67,7 +67,12 @@
     var mailMore = read && read.hasAttribute("data-owner-mail-more") && (route.kind === "all" || route.kind === "message") && route.team === null && !query;
     if (read) { read.hidden = !mailMore && !rows.some(function (row) { return !row.hidden && row.dataset.inboxKind === "message"; }); }
     var more = view.querySelector("[data-inbox-more]");
-    if (more) { more.hidden = narrowed; }
+    if (more) {
+      var shownExtra = rows.filter(function (row) { return !row.hidden && row.dataset.inboxBeyondLimit === "true"; }).length;
+      var remaining = Math.max(0, Number(more.dataset.inboxMoreCount) - shownExtra);
+      more.hidden = narrowed || remaining === 0;
+      if (remaining > 0) { more.textContent = remaining + (remaining === 1 ? " more item" : " more items") + " not shown here. Choose a kind or a team above to see them."; }
+    }
   }
   var holds = new Map();
 

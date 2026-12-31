@@ -1,7 +1,10 @@
 package board
 
 import (
+	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strconv"
 	"strings"
@@ -416,6 +419,67 @@ func TestInboxRoutesAndFiltersOnThePage(t *testing.T) {
   assert.strictEqual(window.location.search, "", "Show all kept a filter in the address");
   assert.strictEqual(visible(), "1111", "Show all did not show every card");
 `)
+}
+
+// Review finding: a linked late card did not update the more-items count (PR 3205 review).
+func TestInboxLinkedCardUpdatesMoreCount(t *testing.T) {
+	const suffix = " not shown here. Choose a kind or a team above to see them."
+	for _, tc := range []struct {
+		total       int
+		linkedIndex int
+		wantText    string
+		wantHidden  bool
+	}{
+		{total: 27, linkedIndex: 26, wantText: "1 more item" + suffix},
+		{total: 28, linkedIndex: 26, wantText: "2 more items" + suffix},
+		{total: 26, linkedIndex: 25, wantHidden: true},
+	} {
+		t.Run(fmt.Sprintf("%d_requests", tc.total), func(t *testing.T) {
+			var messages []Message
+			for i := range tc.total {
+				id := fmt.Sprintf("request-%02d", i)
+				messages = append(messages, requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow.Add(time.Duration(i)*time.Minute)))
+			}
+			model := requestSnapshot(messages...).Project(DefaultConfig(), requestNow.Add(time.Hour), "test")
+			if len(model.Inbox.Items) != tc.total {
+				t.Fatalf("Inbox items = %d, want %d", len(model.Inbox.Items), tc.total)
+			}
+			live := &Live{
+				Load:  func() (FileConfig, []string) { return DefaultFileConfig(), nil },
+				Build: func(context.Context, FileConfig) Model { return model },
+				Now:   func() time.Time { return requestNow.Add(time.Hour) },
+				Logf:  func(string, ...any) {},
+				Ctx:   t.Context(),
+			}
+			live.ReadRequests()
+			if !live.Refresh(t.Context()) {
+				t.Fatal("initial refresh did not run")
+			}
+			response := httptest.NewRecorder()
+			live.Handler("read-token", "localhost:1234").ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://localhost:1234/read-token/", nil))
+			if response.Code != http.StatusOK {
+				t.Fatalf("served page HTTP %d", response.Code)
+			}
+			serverText := pluralize(tc.total-viewLimit, "more item") + suffix
+			scenario := fmt.Sprintf(`
+  const view = document.getElementById("inbox");
+  const list = Array.from(view.querySelector("[data-inbox-current]").children);
+  const more = view.querySelector("[data-inbox-more]");
+  go("#" + list[%d].id);
+  assert.strictEqual(list.filter(c => !c.hidden).length, 26);
+  assert.strictEqual(more.hidden, %t);
+`, tc.linkedIndex, tc.wantHidden)
+			if !tc.wantHidden {
+				scenario += fmt.Sprintf("  assert.strictEqual(more.textContent, %q);\n", tc.wantText)
+			}
+			scenario += fmt.Sprintf(`
+  go("#inbox");
+  assert.strictEqual(more.hidden, false);
+  assert.strictEqual(more.textContent, %q);
+`, serverText)
+			runServedPage(t, response.Body.String(), scenario)
+		})
+	}
 }
 
 // No page shows a byte count such as "Free text is limited to 64 KiB (65536
