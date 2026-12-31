@@ -57,7 +57,7 @@ func TestOwnerListMatchesTheBoard(t *testing.T) {
 	decision := `{"decision":{"options":[{"label":"Keep"},{"label":"Drop"}],"recommended":"Keep","blocking":true,"door":"one-way","why":"The old table still serves reads."}}`
 	runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--kind", "question", "--subject", "Keep the old retry table or drop it?", "--body", "Pick one.", "--follow-up", "1h", "--context", decision, "--json")
 	model := ownerListBoardModel(t, base)
-	// A session that cannot be read is reported, and the others still count.
+	// A session folder that cannot be read is named, and the others still count.
 	breakOwnerListSession(t, filepath.Join(base, "broken"))
 
 	result := runOwnerListJSON(t, base)
@@ -96,7 +96,7 @@ func TestOwnerListMatchesTheBoard(t *testing.T) {
 		t.Fatalf("root_id = %q, want amq env's %q", first.RootID, rootID)
 	}
 	cov := result.Coverage
-	broken := filepath.Join(base, "broken")
+	broken := fsq.AgentInboxNew(filepath.Join(base, "broken"), "builder")
 	if result.Schema != ownerRequestsSchema || cov.Roots != 4 || cov.Read != 3 || cov.Complete || len(cov.Skipped) != 1 || cov.Skipped[0].Path != broken {
 		t.Fatalf("schema %q coverage = %+v", result.Schema, cov)
 	}
@@ -125,7 +125,7 @@ func TestOwnerListReportsAnUnreadRootWithNoRequest(t *testing.T) {
 		t.Fatalf("result = %+v", result)
 	}
 	text, _ := captureOutput(t, func() error { return runOwner([]string{"list", "--root", base}) })
-	if !strings.Contains(text, "No request waits on you. Coverage: 1 of 2 roots read, incomplete.") || !strings.Contains(text, "Not read: "+filepath.Join(base, "broken")+": ") {
+	if !strings.Contains(text, "No request waits on you. Coverage: 1 of 2 roots read, incomplete.") || !strings.Contains(text, "Not read: "+fsq.AgentInboxNew(filepath.Join(base, "broken"), "builder")+": ") {
 		t.Fatalf("text = %q", text)
 	}
 }

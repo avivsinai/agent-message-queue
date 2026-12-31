@@ -47,16 +47,26 @@ func runOwnerAnswer(args []string) error {
 	}
 	found := ownerask.Open(roots, time.Time{}, nil)
 	i := slices.IndexFunc(found.Owner, func(ob *thread.Obligation) bool { return ob.Opener.ID == id })
+	rootOf := map[string]string{}
+	var held []string // the roots that hold the request, or all for a request not found
+	for _, root := range roots {
+		rootOf[root.Session] = root.Root
+		if i < 0 || slices.ContainsFunc(found.Owner[i].Opener.Occurrences, func(o thread.Occurrence) bool { return o.Session == root.Session }) {
+			held = append(held, root.Root)
+		}
+	}
+	// The request, or an earlier answer to it, may be in what was not read.
+	for _, sk := range found.Skipped {
+		if ownerask.NotRead(sk, held...) {
+			return ActionRequiredError("request %s cannot be judged, so no answer was sent: %s could not be read: %s; make it readable and answer again", id, sk.Path, sk.Error)
+		}
+	}
 	if i < 0 {
 		return NotFoundError("no request to the owner has id %s; amq owner list shows the open requests", id)
 	}
 	ob := found.Owner[i]
 	if ob.Opener.Kind == format.KindTodo {
 		return UsageError("request %s is a todo; amq owner answer does not answer a todo: use amq reply --me user --id %s", id, id)
-	}
-	rootOf := map[string]string{}
-	for _, root := range roots {
-		rootOf[root.Session] = root.Root
 	}
 	body := choice
 	if d, ok, _ := ownerask.Decision(*ob.Opener); ok {
