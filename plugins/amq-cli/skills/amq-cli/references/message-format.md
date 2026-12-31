@@ -104,7 +104,7 @@ in its `refs`. A change has both that withdrawal and a replacement
 `standing-order` whose `refs` links the withdrawn ID. The board sends matching
 seats passive status notices. The coop SessionStart hook lists active records
 for each seat from only the base-root owner mailbox in the `standing-orders`
-thread. See [Standing orders](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#standing-orders).
+thread. See [Standing orders](https://github.com/avivsinai/agent-message-queue/blob/main/docs/board/owner-requests.md#standing-orders).
 
 ## Follow-up and news clocks
 

@@ -52,8 +52,16 @@ Install AMQ skills so your coding agents know the commands and role rules:
   work items, session isolation, and desktop-app workflows.
 - [Hub folder for a coordinator](coordinator-home.md) — one coordinator seat
   managing teams across several repositories.
-- [Fleet board](../cmd/amq-board/README.md) — publish the board, read views,
-  and run owner corrections.
+- [Fleet board](../cmd/amq-board/README.md) — start the board, choose a view,
+  and find its limits.
+- Operate the board: [views](board/views.md), [live page](board/page.md),
+  [teams](board/teams.md), [owner requests](board/owner-requests.md),
+  [owner passkeys](board/owner-access.md), and [services](board/service.md).
+- Inspect board data: [fleet health](board/fleet-health.md),
+  [exports](board/exports.md), [usage and models](board/usage.md),
+  [history](board/history.md), [sources and configuration](board/sources.md),
+  [state and publication](board/publication.md), and
+  [legacy compatibility](board/compatibility.md).
 - [Team records](../internal/team/README.md) — persist completed launch
   declarations for board team views.
 - [Owner notifications](../cmd/amq-push/README.md) — subscribe a browser or

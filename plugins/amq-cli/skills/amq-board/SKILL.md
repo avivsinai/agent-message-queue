@@ -9,7 +9,7 @@ metadata:
 
 # AMQ board
 
-Full reference: [cmd/amq-board/README.md](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md) and `amq-board --help`.
+Start with [cmd/amq-board/README.md](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md), follow its topic-reference links, and use `amq-board --help`.
 
 ## Read the board
 
@@ -69,7 +69,7 @@ ends as `launch undone`; the session name stays used (choose a new name). If
 that cleanup itself fails, retry the same action: it resumes only the cleanup.
 An uncertain Apply or a roster read error never cleans up. Any other uncertain
 or in-flight mutation is indeterminate and must not be blindly retried. See
-[cmd/amq-board/README.md#new-team](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#new-team)
+[docs/board/teams.md#new-team](https://github.com/avivsinai/agent-message-queue/blob/main/docs/board/teams.md#new-team)
 for configuration, trusted launch boundaries, relay/quality rules, and recovery.
 
 To feed Claude plan quotas, use AMQ `claude-print`, pipe status-line hook JSON with `amq-board statusline`, or pipe one `rate_limit_event` stream line to the same command (silent exit 0, no transcripts or credentials read). Stream readings use `CLAUDE_CONFIG_DIR`, or `~/.claude`, to identify their config home.
@@ -84,7 +84,7 @@ The Requests headline equals Needs you. The Requests section also reports reques
 
 ## Retro
 
-- Sync before running `amq-board retro`; stale history is refused. `--assign` refreshes before sending one typed `retro-fix` todo; default retro is read-only. Only a complete `[started, started+window)` can verify a target, using the board's own measurement. An ordinary close by the assigned handle needs no result message; incomplete history is unknown. See [Retro](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#retro).
+- Sync before running `amq-board retro`; stale history is refused. `--assign` refreshes before sending one typed `retro-fix` todo; default retro is read-only. Only a complete `[started, started+window)` can verify a target, using the board's own measurement. An ordinary close by the assigned handle needs no result message; incomplete history is unknown. See [Retro](https://github.com/avivsinai/agent-message-queue/blob/main/docs/board/history.md#retro).
 
 ## Completion check
 
