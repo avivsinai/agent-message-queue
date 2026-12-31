@@ -4,6 +4,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,5 +114,83 @@ func TestCodexSelfReviewedRequestWaitsForAPersonOnlyWhenNothingMoves(t *testing.
 				t.Errorf("wake check remedy = %q, want it to start with %q", hold.Remedy, tc.action)
 			}
 		})
+	}
+}
+
+// Regression for a review finding on #3229: two threads of one Codex seat
+// that asked at the same instant both read the marker before either wrote
+// it, and the second write dropped the first thread's request.
+func TestCodexApprovalKeepsTheRequestAnotherThreadWritesMeanwhile(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	setOptionalEnv(t, "CODEX_THREAD_ID", "", false)
+	root := filepath.Join(t.TempDir(), "root")
+	base := fsq.AgentBase(root, "codex")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMe, "codex")
+	t.Setenv(envRoot, root)
+	sessions := t.TempDir()
+	open := func(thread, reviewer string) error {
+		session := filepath.Join(sessions, thread+".jsonl")
+		if err := os.WriteFile(session, []byte(`{"type":"event_msg","payload":{"type":"task_started","turn_id":"`+thread+`"}}
+{"type":"turn_context","payload":{"turn_id":"`+thread+`","approvals_reviewer":"`+reviewer+`"}}
+`), 0o600); err != nil {
+			return err
+		}
+		input, err := json.Marshal(map[string]any{
+			"hook_event_name": "PermissionRequest", "session_id": "01a165af-5f6d-7270-bb60-671490b46ea1", "turn_id": thread,
+			"transcript_path": session, "tool_name": "Bash", "tool_input": map[string]string{"command": "make test"},
+		})
+		if err != nil {
+			return err
+		}
+		return runWakeDialog([]string{"--harness", "codex", "open"}, strings.NewReader(string(input)))
+	}
+
+	// The first thread's marker, installed again below while the second waits.
+	marker := filepath.Join(base, wakeDialogFileName)
+	if err := open("asks-a-person", "user"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+
+	agentDir, err := openExistingWakeAgentDir(root, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	second := make(chan error, 1)
+	if err := agentDir.withFD(func(dirfd int) error {
+		return withWakeDialogMarkerLock(dirfd, func() error {
+			go func() { second <- open("reviews-itself", "auto_review") }()
+			// Its temp file shows that the second hook is at the marker lock.
+			for deadline := time.Now().Add(4 * time.Second); ; time.Sleep(time.Millisecond) {
+				temps, err := filepath.Glob(marker + ".tmp.*")
+				if err != nil {
+					return err
+				}
+				if len(temps) > 0 {
+					return os.WriteFile(marker, first, 0o600)
+				}
+				if time.Now().After(deadline) {
+					return errors.New("the second hook did not reach the marker lock")
+				}
+			}
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	if got := agentDialogState(root, "codex", harness.Codex, time.Now()); got.State != dialogStateOpen {
+		t.Fatalf("doctor dialog state = %q, want %q: the first thread waits for a person", got.State, dialogStateOpen)
 	}
 }

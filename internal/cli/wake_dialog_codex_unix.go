@@ -127,24 +127,26 @@ func adoptCodexHookIdentity(sessionID string) error {
 // still shows. A Codex marker records its host, the Codex process that
 // ran the hook, so the wake releases it once that process is gone.
 func writeTurnDialogMarker(dirfd int, agentDir *wakeAgentDir, in wakeDialogHookInput, harness string) error {
-	turnID := in.TurnID
-	openedAt := time.Now().UTC().Format(time.RFC3339)
-	var host *launch.HolderIdentity
-	var approvals []codexApproval
+	marker := wakeDialogMarker{
+		Schema: 1, Event: in.Event, Harness: harness, Tool: in.Tool, TurnID: in.TurnID,
+		SessionID: in.SessionID, OpenedAt: time.Now().UTC().Format(time.RFC3339),
+	}
 	if harness == "cursor" {
-		turnID = in.GenerationID
-	} else {
-		host = codexHookHost()
-		approvals = codexApprovalsWith(agentDir, openCodexApproval(in, openedAt))
+		marker.TurnID = in.GenerationID
+		raw, err := json.Marshal(marker)
+		if err != nil {
+			return err
+		}
+		return replaceWakeDialogMarkerUnlessAt(dirfd, agentDir, append(raw, '\n'), codexStartupMarkerBytes)
 	}
-	raw, err := json.Marshal(wakeDialogMarker{
-		Schema: 1, Event: in.Event, Harness: harness, Tool: in.Tool, TurnID: turnID,
-		SessionID: in.SessionID, OpenedAt: openedAt, Host: host, Approvals: approvals,
-	})
-	if err != nil {
-		return err
-	}
-	return replaceWakeDialogMarkerUnlessAt(dirfd, agentDir, append(raw, '\n'), codexStartupMarkerBytes)
+	marker.Host = codexHookHost()
+	// The turn's own read can be long, so it ends before the marker lock.
+	approval := openCodexApproval(in, marker.OpenedAt)
+	return updateWakeDialogMarkerUnlessAt(dirfd, agentDir, func(present []wakeDialogEntry) ([]byte, error) {
+		marker.Approvals = codexApprovalsWith(present, approval)
+		raw, err := json.Marshal(marker)
+		return append(raw, '\n'), err
+	}, codexStartupMarkerBytes)
 }
 
 // codexHookHost is the Codex process that ran this hook. Codex starts each

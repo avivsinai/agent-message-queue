@@ -166,10 +166,9 @@ func codexNetworkRequest(input json.RawMessage) bool {
 // subagents beside the main thread and one marker holds them all, so a
 // request of one thread must not hide a prompt of another. The calls of the
 // same thread that still run are in next.OpenCalls.
-func codexApprovalsWith(agentDir *wakeAgentDir, next codexApproval) []codexApproval {
+func codexApprovalsWith(present []wakeDialogEntry, next codexApproval) []codexApproval {
 	var out []codexApproval
-	entries, _ := readWakeDialogEntriesInDir(agentDir)
-	for _, entry := range entries {
+	for _, entry := range present {
 		var marker wakeDialogMarker
 		if entry.readErr != nil || json.Unmarshal(entry.raw, &marker) != nil || !codexApprovalMarker(marker) {
 			continue
