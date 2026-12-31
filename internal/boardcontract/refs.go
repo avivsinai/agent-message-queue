@@ -117,6 +117,7 @@ func Quote(argv []string) string {
 
 const (
 	ModelConfirmed           = "confirmed"
+	ModelObserved            = "observed"
 	ModelDeclaredUnconfirmed = "declared_unconfirmed"
 	ModelUnknown             = "unknown"
 )

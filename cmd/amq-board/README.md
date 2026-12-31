@@ -1695,9 +1695,9 @@ model-quality collector and states when a snapshot has no report.
 
 The report's `unattributed` object counts delivered tasks without usable
 attribution in `delivered_tasks` and groups their reason codes in `reasons`.
-Text and HTML also state this count, so missing model declarations do not look
-like no work. Prior missing declarations remain unknown while no record
-producer has landed; no model is inferred.
+Text and HTML also state this count, so missing model evidence does not look
+like no work. A row counts its tasks by source: `confirmed_n`, `observed_n`
+(omitted at zero), and `declared_unconfirmed_n`. No model is inferred.
 
 `amq-board models --json` emits the report itself (schema `1`). Add `--tasks`
 to emit the history's report, tasks, and findings; empty findings are `[]`. Only this
@@ -2241,11 +2241,38 @@ was fetched). `released_after_window` means the containing release was
 published after the comparison report's `through` time, so that window does
 not claim it. Text prints the same timestamp or `released=- (reason)`.
 
-`model`, `model_status`, and `model_reason` describe the delivering seat.
-Confirmed and declared-unconfirmed attribution use the Models history rules.
-Without a declaration, `observed` means a native model observation exists
-between the task's ready/start time and delivery; it is not declaration
-confirmation. Otherwise the model is unknown with its reason.
+`model`, `model_status`, and `model_reason` name the model that did the task and
+the source of that fact. The Models report uses the same rule, and the text
+report prints the source after the model:
+
+- `confirmed`: the native usage records and the declaration name the same model.
+- `observed`: the native usage records name one model, and no declaration
+  confirms it. It wins over a different declaration, which the row does not
+  repeat.
+- `declared_unconfirmed`: only the declaration names a model.
+- `unknown`: neither does, and `model_reason` says why:
+  - `mixed_models`: the seat used more than one model. `models` lists each one
+    that has a public name, and none is weighted or preferred.
+  - `no_use_recorded`: the seat's conversation is known, but no use of it is
+    recorded in the task's time.
+  - `conversation_unknown`: no record says which conversation the seat had in the
+    task's time.
+
+A task's time runs from its dispatch to its delivery, and a review's time from
+the review request to the verdict. Without the first time, the model in use at
+the second one counts. `helper_models` lists the models that the seat's
+subagents used in that time; they never make a row `mixed_models`. For the
+reviewer, `reviewer_models` and `reviewer_helper_models` hold the same lists.
+
+`sync --watch` records which model each seat used, and when. Every five minutes
+or more it reads the uses of each conversation that an AMQ record ties to a
+seat, also the last conversation of a stopped Pi seat. Claude Code and Pi uses
+come from the usage history, so they go back to the start of the conversation;
+Codex and Antigravity uses come from the last seven days of transcripts. Uses of
+one model that are at most 30 minutes apart are one interval. The record stays in
+the published board as long as the task history, also when the conversation is no
+longer listed. A conversation that starts and ends between two reads is not
+recorded, and an account whose transcripts were read only in part adds nothing.
 
 Malformed typed task events are excluded. `omitted_tasks` and
 `omitted_reasons` count them by `invalid_task_id`, `invalid_sha`,
@@ -2268,7 +2295,10 @@ reasons include `repo_ambiguous`, `repo_not_tracked`, `sha_unavailable`,
 `ambiguous_checks`.
 
 `review` contains the latest accepted verdict, round, reviewer, timestamp,
-and event IDs. `reviewed_at` is when the review was recorded at land.
+and event IDs. `reviewer_model`, `reviewer_model_status`,
+`reviewer_model_reason`, and `reviewer_models` name the reviewer's model by the
+same rule, at `approved_at`, else at `reviewed_at`.
+`reviewed_at` is when the review was recorded at land.
 `approved_at`, when known, is the actual final-GO approval time, which
 precedes the merge and the land-time record; it separates the approval-to-merge
 wait from the landing record. It is sourced from the real typed `review_verdict`
@@ -2433,11 +2463,12 @@ its timestamp must be strictly before the review. Unknown or conflicting
 candidates contribute no commit. Conflicting verdicts increment
 `verdict_conflicts` and none of the three verdict buckets.
 
-Reviewer model attribution resolves the reviewer's model at the latest review's
-UTC timestamp. Never substitute the worker's finding metadata. `unknown` counts
+Reviewer model attribution resolves the reviewer's model between the latest
+review's request and its verdict. Never substitute the worker's finding metadata. `unknown` counts
 unknown reviewer attribution; `declared_unconfirmed` remains a separate
-counter. Model identity belongs to the latest review; counts are not
-partitioned by model or presented as a model-quality score.
+counter, and the text marks an `observed` model as such. Model identity belongs
+to the latest review; counts are not partitioned by model or presented as a
+model-quality score.
 
 A cycle belongs to the half-open `[since, until)` cohort of its first review.
 Verdicts at or after until are not read. A later verdict never opens a cycle
