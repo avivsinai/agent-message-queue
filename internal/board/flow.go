@@ -707,6 +707,51 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		}
 		m.Flow = append(m.Flow, v)
 	}
+	placeOwnerPulls(m)
+}
+
+// ownerPull is the open pull request that makes a task's card wait for the
+// owner, when no other open item of the card does.
+func ownerPull(c Card) *Item {
+	var pull *Item
+	for i := range c.Items {
+		it := &c.Items[i]
+		switch {
+		case it.State == StateDone || !needsHuman(*it):
+		case i == 0 || ForgeType(*it) != ForgePullRequest:
+			return nil
+		case pull == nil:
+			pull = it
+		}
+	}
+	return pull
+}
+
+// placeOwnerPulls moves a task whose linked pull request asks for the owner
+// to the owner's column, with the pull request's reason. The tracker's fact
+// alone chose the column, and the flag reads every item of the card.
+func placeOwnerPulls(m *Model) {
+	var asked []Card
+	for i := range m.Columns {
+		if m.Columns[i].ID == ColumnWaiting {
+			continue
+		}
+		m.Columns[i].Cards = slices.DeleteFunc(m.Columns[i].Cards, func(c Card) bool {
+			pull := ownerPull(c)
+			if pull == nil || !slices.Contains(c.Flags, FlagNeedsYou) {
+				return false
+			}
+			c.Column, c.Reason, c.ReasonSource, c.WaitsOn = ColumnWaiting, pull.Reason, pull.Source, pull.WaitsOn
+			asked = append(asked, c)
+			return true
+		})
+	}
+	for i := range m.Columns {
+		if m.Columns[i].ID == ColumnWaiting && len(asked) > 0 {
+			m.Columns[i].Cards = append(m.Columns[i].Cards, asked...)
+			sortCards(ColumnWaiting, m.Columns[i].Cards)
+		}
+	}
 }
 
 // noteUnresolvedTrailer annotates only a PR that stayed on its own card.

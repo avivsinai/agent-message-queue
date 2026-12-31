@@ -2744,9 +2744,6 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	for i := range m.Columns {
 		sortCards(m.Columns[i].ID, m.Columns[i].Cards)
 	}
-	if display {
-		m.Next = selectNext(m.Columns)
-	}
 	var amqCtx *AMQContext
 	for _, nr := range input.Results {
 		if nr.Name == "amq" && nr.Result.AMQ != nil {
@@ -2762,6 +2759,9 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	}
 	m.UnreachableRequesters = unreachableRequesters(asks, peers, gone)
 	buildFlow(&m, forge, input, measurements)
+	if display {
+		m.Next = selectNext(m.Columns)
+	}
 	if mode == taskProjection {
 		// The task report consumes staged cards and source health only.
 		publicContainerReferences(&m)
