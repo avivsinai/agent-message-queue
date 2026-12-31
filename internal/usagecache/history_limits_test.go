@@ -57,43 +57,6 @@ func TestModelCostHistoryMaximumSizeRoundTrip(t *testing.T) {
 
 // Field defect: two projects wrote one file, so each pass of one project
 // removed the answer of the other.
-// A report found no answer for project 0, the oldest writer. It keeps its next
-// answer, and the bound removes the oldest project that no report asked for.
-func TestModelCostHistoryKeepsTheAnswerThatAReportAskedFor(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "history")
-	store, err := newHistoryStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.AskModelCostHistory("0"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a report made the history directory: %v", err)
-	}
-	if err := store.ensureDir(); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.AskModelCostHistory("0"); err != nil {
-		t.Fatal(err)
-	}
-	old := time.Now().Add(-time.Hour)
-	for i := range maxModelCostProjects + 1 {
-		project := strconv.Itoa(i)
-		if err := store.SaveModelCostHistory(project, []byte(project)); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(filepath.Join(dir, modelCostHistoryFile(project)), old, old.Add(time.Duration(i)*time.Second)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i := range maxModelCostProjects + 1 {
-		if _, found := store.LoadModelCostHistory(strconv.Itoa(i)); found != (i != 1) {
-			t.Fatalf("answer of project %d found = %t", i, found)
-		}
-	}
-}
-
 func TestModelCostHistoryKeepsTheAnswersOfTheNewestProjects(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "history")
 	store, err := newHistoryStore(dir)

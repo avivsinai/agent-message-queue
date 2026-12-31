@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"log"
 	"slices"
 	"strings"
 	"time"
@@ -26,7 +25,6 @@ type modelCostHistory struct {
 type modelCostHistoryPersistence interface {
 	LoadModelCostHistory(project string) ([]byte, bool)
 	SaveModelCostHistory(project string, data []byte) error
-	AskModelCostHistory(project string) error
 }
 
 // modelCostRequest asks a history pass for the usage answer of one project.
@@ -182,17 +180,11 @@ func modelCostHistoryPassIncomplete(pass *edge.HistoryPass) bool {
 
 // attachModelCostHistory takes the stored answer of this board's project, of
 // any age. Without one the usage is not read yet: a report never merges the
-// history itself, because that can take longer than its time limit. It asks the
-// writer to keep the next answer of this project.
+// history itself, because that can take longer than its time limit.
 func attachModelCostHistory(state board.Snapshot, store edge.HistoryPersistence, prices boardusage.Prices, now time.Time) board.Snapshot {
 	project := modelCostProject(state.BaseRootID, state.ProjectID)
 	if document, ok := loadModelCostHistoryDocument(store, project); ok {
 		return state.WithModelCostReading(document.answer(board.ModelCostConversations(state), prices, now))
-	}
-	if persistence, ok := store.(modelCostHistoryPersistence); ok {
-		if err := persistence.AskModelCostHistory(project); err != nil {
-			log.Printf("amq-board: task cost history: %v", err)
-		}
 	}
 	return state.WithModelCostReading(nil, board.ModelCostReading{Now: now})
 }

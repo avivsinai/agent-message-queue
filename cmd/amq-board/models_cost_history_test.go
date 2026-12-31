@@ -638,7 +638,7 @@ func TestModelsReportWithoutAStoredAnswerSaysNotReadYet(t *testing.T) {
 	project := modelCostProject(state.BaseRootID, state.ProjectID)
 	for _, test := range []struct{ name, stored string }{{name: "missing"}, {"damaged", `{"schema":2,"read_at":"no"}`}, {"other schema", `{"schema":1,"rows":[]}`}} {
 		t.Run(test.name, func(t *testing.T) {
-			store, dir := settledCostStore(t, at, "one")
+			store, _ := settledCostStore(t, at, "one")
 			if test.stored != "" {
 				if err := store.SaveModelCostHistory(project, []byte(test.stored)); err != nil {
 					t.Fatal(err)
@@ -654,9 +654,6 @@ func TestModelsReportWithoutAStoredAnswerSaysNotReadYet(t *testing.T) {
 			}
 			if !strings.Contains(text, modelCostNextPass) {
 				t.Fatalf("report text:\n%s", text)
-			}
-			if asked, err := filepath.Glob(filepath.Join(dir, "history-v1", "model-cost-*.asked")); err != nil || len(asked) != 1 {
-				t.Fatalf("requests for the next answer = %v, %v", asked, err)
 			}
 		})
 	}

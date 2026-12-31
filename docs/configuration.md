@@ -475,9 +475,8 @@ remote snapshot. Transcript history lives under `history-v1/`:
   stored usage answer of one project: the time of the transcript read, and the
   response tokens of the settled tasks by conversation digest. The child writes
   it in each history pass, and a read uses it at any age. It holds no session ID
-  and no list price. 16 projects keep their answer: first those that a report
-  asked for, then those that wrote last. A report without a usable answer shows
-  "not read yet" and asks with an empty file `model-cost-<project hash>.asked`.
+  and no list price. 16 projects keep their answer, keeping the most recently
+  written. A report without a usable answer shows "not read yet".
 - One lock serves all projects of the machine. A child waits for it until 30
   seconds before its own time limit, then logs the process that holds it, and
   the next child tries again. A collection that reaches its time limit is still

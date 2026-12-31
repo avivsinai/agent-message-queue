@@ -33,9 +33,7 @@ const (
 	historyStateFile = "merge.state"
 	// Each project has one file of this name: model-cost-<hash>.json.
 	historyModelCostName = "model-cost"
-	// A report without an answer leaves model-cost-<hash>.asked.
-	historyAskedSuffix = ".asked"
-	historyLockHolder  = "collector.holder"
+	historyLockHolder    = "collector.holder"
 	// maxModelCostProjects bounds the stored answers of one machine.
 	maxModelCostProjects = 16
 	maxHistoryIndex      = edge.HistoryIndexLimit
@@ -412,27 +410,9 @@ func (s *HistoryStore) LoadModelCostHistory(project string) ([]byte, bool) {
 	return data, true
 }
 
-// AskModelCostHistory records that a report of project found no answer, so
-// that the bound of SaveModelCostHistory keeps the next one. It needs no lock
-// and does nothing before the first history pass made the directory.
-func (s *HistoryStore) AskModelCostHistory(project string) error {
-	if _, err := os.Lstat(s.dir); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err := s.ensureDir(); err != nil {
-		return err
-	}
-	_, err := fsq.WriteStateFile(s.dir, askedModelCostHistory(modelCostHistoryFile(project)), nil, 0o600)
-	return err
-}
-
-func askedModelCostHistory(name string) string {
-	return strings.TrimSuffix(name, ".json") + historyAskedSuffix
-}
-
 // SaveModelCostHistory atomically replaces the answer of project. It keeps the
-// answers of a fixed number of projects: first those that a report asked for,
-// then those that wrote last. The caller holds the history lock.
+// most recently written answers of a fixed number of projects. The caller holds
+// the history lock.
 func (s *HistoryStore) SaveModelCostHistory(project string, data []byte) error {
 	name := modelCostHistoryFile(project)
 	if len(data) == 0 || !json.Valid(data) {
@@ -451,20 +431,16 @@ func (s *HistoryStore) SaveModelCostHistory(project string, data []byte) error {
 	return s.pruneModelCostHistory(name)
 }
 
-// pruneModelCostHistory keeps the file that was written now and the best of the
-// other projects. A project can have an answer, a request, or both.
+// pruneModelCostHistory keeps the file that was written now and the newest
+// answers of the other projects.
 func (s *HistoryStore) pruneModelCostHistory(written string) error {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return err
 	}
-	type project struct{ asked, wrote time.Time }
-	others := map[string]project{}
+	others := map[string]time.Time{}
 	for _, entry := range entries {
-		name, asked := entry.Name(), strings.HasSuffix(entry.Name(), historyAskedSuffix)
-		if asked {
-			name = strings.TrimSuffix(name, historyAskedSuffix) + ".json"
-		}
+		name := entry.Name()
 		if name == written || !entry.Type().IsRegular() || !isModelCostHistory(name) {
 			continue
 		}
@@ -472,16 +448,10 @@ func (s *HistoryStore) pruneModelCostHistory(written string) error {
 		if err != nil {
 			continue
 		}
-		other := others[name]
-		if asked {
-			other.asked = info.ModTime()
-		} else {
-			other.wrote = info.ModTime()
-		}
-		others[name] = other
+		others[name] = info.ModTime()
 	}
 	names := slices.SortedFunc(maps.Keys(others), func(a, b string) int {
-		return cmp.Or(others[b].asked.Compare(others[a].asked), others[b].wrote.Compare(others[a].wrote), strings.Compare(a, b))
+		return cmp.Or(others[b].Compare(others[a]), strings.Compare(a, b))
 	})
 	var failed error
 	for i, name := range names {
@@ -489,10 +459,8 @@ func (s *HistoryStore) pruneModelCostHistory(written string) error {
 		if i < maxModelCostProjects-1 && name != historyModelCostName+".json" {
 			continue
 		}
-		for _, file := range []string{name, askedModelCostHistory(name)} {
-			if err := os.Remove(filepath.Join(s.dir, file)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				failed = errors.Join(failed, err)
-			}
+		if err := os.Remove(filepath.Join(s.dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = errors.Join(failed, err)
 		}
 	}
 	return failed
