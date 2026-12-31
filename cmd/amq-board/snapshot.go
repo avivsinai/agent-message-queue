@@ -577,6 +577,9 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	if _, _, retroErr := r.retro.Sync(ctx, now, time.Local); retroErr != nil {
 		r.loader.Logf("%s", board.PublicCommandDetail("Retro schedule did not run", retroErr))
 	}
+	if r.watch {
+		r.syncPlan(ctx, state, cfg.Board)
+	}
 	if warning := r.retro.configWarning(); warning != r.retroWarning {
 		if warning != "" {
 			r.loader.Logf("%s", warning)

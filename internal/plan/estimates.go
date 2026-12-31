@@ -44,12 +44,16 @@ func readEstimates(history []HistoryRow) estimates {
 		d := time.Duration(row.Hours * float64(time.Hour))
 		switch row.Kind {
 		case Build:
-			e.build[z].add(d)
-			e.builds[z] = append(e.builds[z], d)
+			if !row.HoursUnknown {
+				e.build[z].add(d)
+				e.builds[z] = append(e.builds[z], d)
+			}
 		case Inspect:
-			e.review[z].add(d)
-			if row.Reviews >= 2 {
-				e.twoDuration[z].add(d)
+			if !row.HoursUnknown {
+				e.review[z].add(d)
+				if row.Reviews >= 2 {
+					e.twoDuration[z].add(d)
+				}
 			}
 			if row.Pass == nil {
 				continue
@@ -76,9 +80,13 @@ func readEstimates(history []HistoryRow) estimates {
 				e.projectReject.add(1 - passed)
 			}
 		case Repair:
-			e.repair[z].add(d)
+			if !row.HoursUnknown {
+				e.repair[z].add(d)
+			}
 		case Release:
-			e.end.add(d)
+			if !row.HoursUnknown {
+				e.end.add(d)
+			}
 		}
 	}
 	return e
