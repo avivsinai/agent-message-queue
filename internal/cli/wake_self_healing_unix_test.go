@@ -64,6 +64,7 @@ func TestRunWakeLoopRecoveryProgressStartsFreshDoorbell(t *testing.T) {
 			injectMode:            wakeInjectModeRaw,
 			controlStop:           stop,
 			inputRecoveryRequired: true,
+			ownTextPending:        true, // the real payload writer sets this on failure
 			inputDelivery: wakeInputDeliveryState{
 				phase:         wakeInputPayloadPending,
 				mode:          wakeInjectModeRaw,

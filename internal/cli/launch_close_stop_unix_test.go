@@ -503,10 +503,11 @@ func TestLaunchCloseStopStopsLivePiSeatOnce(t *testing.T) {
 	}
 }
 
-// Review finding: dry-run must show Claude's preflight and the real close's read-only refusal.
-func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
-	const retry = ". Exit the seat yourself, then run close again."
-	const dirty = "AMQ cannot prove that the input box of coder is empty. Send the seat a message, wait until it is idle, then try again; or exit it yourself."
+// Review finding: dry-run and real close must share Claude preflight evidence.
+// Linux passes because the request seam supplies the same preflight and typed outcomes.
+func TestLaunchCloseStopClaudeDryRunAndStop(t *testing.T) {
+	const dirty = "AMQ cannot prove that the input box of coder is empty. Exit it yourself, or press Ctrl-C in it and retry after its next AMQ doorbell."
+	const pasteDirty = "AMQ cannot prove that the input box of coder is empty. Exit it yourself."
 	for _, tc := range []struct {
 		name, reason string
 		detail       string
@@ -517,18 +518,21 @@ func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
 	}{
 		{name: "ready"},
 		{name: "draft", reason: "seat_dirty_editor", detail: dirty, remedy: dirty, refuse: true},
-		{name: "wake detail", reason: "stale_epoch", detail: "seat coder: the seat process changed before the exit request", remedy: "seat coder: the seat process changed before the exit request" + retry, refuse: true},
-		{name: "socket unavailable", reason: "stale_epoch", detail: "seat coder: the wake control socket is unavailable before the request", remedy: "seat coder: the wake control socket is unavailable before the request" + retry, refuse: true},
-		{name: "wake check", reason: "stop_preconditions_unproven", detail: "seat coder: claude's complete dialog hooks are not installed", remedy: "seat coder: claude's complete dialog hooks are not installed" + retry, refuse: true},
-		{name: "invalid outcome", reason: "stop_indeterminate", detail: "claude's exit preflight returned an invalid outcome", remedy: "seat coder: claude's exit preflight returned an invalid outcome" + retry, refuse: true},
-		{name: "empty detail", reason: "stop_indeterminate", remedy: "seat coder: stop_indeterminate" + retry, refuse: true},
+		{name: "paste draft", reason: "seat_dirty_editor", detail: pasteDirty, remedy: pasteDirty, refuse: true},
+		{name: "wake detail", reason: "stale_epoch", detail: "seat coder: the seat process changed before the exit request", remedy: "seat coder: the seat process changed before the exit request", refuse: true},
 		{name: "fresh execution process", fresh: true},
-		{name: "live seat without wake", reason: "wake_unverified", remedy: "seat coder: no terminal wake is running" + retry, refuse: true, noWake: true},
+		{name: "live seat without wake", reason: "wake_unverified", remedy: "no terminal wake is running for seat coder", refuse: true, noWake: true},
+		{name: "busy", reason: "seat_busy_in_turn", detail: "claude reports that the seat is busy", remedy: "claude reports that the seat is busy", refuse: true},
+		{name: "record unavailable", reason: "stop_preconditions_unproven", detail: "claude's session record is unavailable", remedy: "claude's session record is unavailable", refuse: true},
+		{name: "conversation changed", reason: "stale_epoch", detail: "the Claude conversation changed", remedy: "the Claude conversation changed", refuse: true},
+		{name: "invalid outcome", reason: "stop_indeterminate", detail: "claude's exit request returned an invalid outcome", remedy: "claude's exit request returned an invalid outcome", refuse: true},
+		{name: "empty detail", reason: "stop_indeterminate", refuse: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := &fakeCloseStopBackend{}
 			root, pinned, binding := setupCloseStopSession(t, "collab", "coder", backend)
-			holder, _ := startCloseStopSeat(t)
+			holder, exit := startCloseStopSeat(t)
+			running := true
 			project := filepath.Dir(filepath.Dir(root))
 			writeCloseStopTicketAt(t, root, pinned, binding, "coder", launch.ClaudeProvider, holder, project, project, func(ticket *launch.ExecutionTicket) {
 				ticket.ConversationID = "019c5a10-75d8-7eef-8db7-5ee77f70eaa1"
@@ -538,12 +542,12 @@ func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
 				}
 			})
 			if !tc.noWake {
-				writeSeatTerminalWake(t, root, pinned, func() bool { return true })
+				writeSeatTerminalWake(t, root, pinned, func() bool { return running })
 			}
 			oldRequest := requestWakeSeatExit
 			t.Cleanup(func() { requestWakeSeatExit = oldRequest })
-			asked := 0
-			requestWakeSeatExit = func(_, handle string, request wakeControlExitRequest) (string, error) {
+			preflights, stops := 0, 0
+			requestWakeSeatExit = func(_, handle string, request wakeControlExitRequest, preflight bool) (string, error) {
 				ticket, ticketErr := launch.LoadExecutionTicket(pinned, handle)
 				if ticketErr != nil || ticket.ConversationID == "" || request.SessionID != ticket.ConversationID {
 					t.Fatalf("exit identity=%+v ticket=%+v err=%v", request, ticket, ticketErr)
@@ -551,76 +555,67 @@ func TestLaunchCloseStopDryRunPreflightsClaudeWithoutStopping(t *testing.T) {
 				if handle != "coder" || request.Seat != holder || request.Generation == "" {
 					t.Fatalf("exit request = %+v for %s", request, handle)
 				}
-				asked++
-				if tc.refuse {
-					return tc.reason, errors.New(tc.detail)
+				if preflight {
+					preflights++
+					if tc.refuse {
+						return tc.reason, errors.New(tc.detail)
+					}
+					return "", nil
 				}
+				stops++
+				exit()
+				running = false
 				return "", nil
 			}
-			out, _, err := captureEnvOutput(t, func() error {
-				return runLaunch([]string{"close", "--session", "collab", "--stop", "--dry-run", "--json"})
-			})
-			var got launch.LayoutCloseResult
-			if json.Unmarshal([]byte(out), &got) != nil || len(got.Targets) != 1 {
-				t.Fatalf("dry-run: err=%v out=%q", err, out)
+			closeStop := func(dryRun bool) (launch.LayoutCloseResult, error) {
+				args := []string{"close", "--session", "collab", "--stop", "--json"}
+				if dryRun {
+					args = append(args, "--dry-run")
+				}
+				out, _, err := captureEnvOutput(t, func() error { return runLaunch(args) })
+				var got launch.LayoutCloseResult
+				if json.Unmarshal([]byte(out), &got) != nil || len(got.Targets) != 1 {
+					t.Fatalf("close: err=%v out=%q", err, out)
+				}
+				return got, err
 			}
-			wantPreflight := "ready"
-			if tc.refuse {
-				wantPreflight = tc.reason
-			}
-			wantAsked := 1
+			wantPreflights := 1
 			if tc.noWake {
-				wantAsked = 0
+				wantPreflights = 0
 			}
+			preview, err := closeStop(true)
 			if tc.refuse {
-				if err == nil || got.Reason != "stop_preconditions_unproven" || got.Targets[0].StopState != "still_running" ||
-					got.Targets[0].StopPreflight != wantPreflight || got.Targets[0].Outcome != "refused" ||
-					got.Targets[0].StopSeam != launch.StopSeamClaudeTerminal || asked != wantAsked || backend.closed != 0 {
-					t.Fatalf("dry-run refusal: err=%v asked=%d result=%+v", err, asked, got)
+				if err == nil || preview.Reason != tc.reason || preview.Targets[0].StopState != "still_running" || preview.Targets[0].StopPreflight != tc.reason || preflights != wantPreflights || stops != 0 || backend.closed != 0 {
+					t.Fatalf("refusal: err=%v preflights=%d stops=%d result=%+v", err, preflights, stops, preview)
 				}
-			} else if err != nil || got.Outcome != "would_close" || got.Targets[0].StopState != "would_stop" ||
-				got.Targets[0].StopPreflight != "ready" || asked != 1 || backend.closed != 0 {
-				t.Fatalf("dry-run ready: err=%v asked=%d result=%+v", err, asked, got)
-			}
-			if tc.remedy != "" && (got.Remedy == nil || *got.Remedy != tc.remedy || got.Targets[0].StopDetail != tc.remedy) {
-				t.Fatalf("close remedy=%v stop detail=%q, want %q (err=%v)", got.Remedy, got.Targets[0].StopDetail, tc.remedy, err)
-			}
-			realOut, _, realErr := captureEnvOutput(t, func() error {
-				return runLaunch([]string{"close", "--session", "collab", "--stop", "--json"})
-			})
-			var real launch.LayoutCloseResult
-			if json.Unmarshal([]byte(realOut), &real) != nil || realErr == nil || real.Reason != "stop_preconditions_unproven" ||
-				real.Targets[0].StopSeam != launch.StopSeamClaudeTerminal || real.Targets[0].StopState != "still_running" || asked != wantAsked {
-				t.Fatalf("real close mismatch: dry=%+v real=%+v err=%v asked=%d", got, real, realErr, asked)
-			}
-			if !strings.Contains(realErr.Error(), "Exit the seat yourself, then run close again.") {
-				t.Fatalf("real close has no next step: %v", realErr)
-			}
-			if tc.name == "draft" {
-				humanOut, _, humanErr := captureEnvOutput(t, func() error {
-					return runLaunch([]string{"close", "--session", "collab", "--stop", "--dry-run"})
-				})
-				if humanErr == nil || strings.Count(humanOut, dirty) != 1 {
-					t.Fatalf("human refusal lost per-seat advice: out=%q err=%v", humanOut, humanErr)
+				if tc.remedy != "" && (preview.Remedy == nil || *preview.Remedy != tc.remedy || preview.Targets[0].StopDetail != tc.remedy) {
+					t.Fatalf("close changed wake refusal detail: remedy=%v err=%v", preview.Remedy, err)
 				}
-			}
-			if !tc.refuse {
-				backend.previewed = 0
-				humanOut, _, humanErr := captureEnvOutput(t, func() error {
-					return runLaunch([]string{"close", "--session", "collab", "--stop", "--dry-run"})
-				})
-				if humanErr != nil || !strings.Contains(humanOut, "coder: ready") || strings.Contains(humanOut, "read-only build") {
-					t.Fatalf("human dry-run: out=%q err=%v", humanOut, humanErr)
+				if state, _ := launch.InspectHolder(holder); state != launch.LeaseValid {
+					t.Fatal("read-only preflight affected the seat")
 				}
+				real, realErr := closeStop(false)
+				if realErr == nil || real.Remedy == nil || real.Targets[0].StopDetail == "" ||
+					!strings.Contains(real.Targets[0].StopDetail, "yourself") || !strings.Contains(*real.Remedy, "yourself") ||
+					strings.HasSuffix(real.Targets[0].StopDetail, ": ") || stops != 0 || backend.closed != 0 {
+					t.Fatalf("real refusal has no next step: result=%+v err=%v stops=%d", real, realErr, stops)
+				}
+				return
 			}
-			if state, _ := launch.InspectHolder(holder); state != launch.LeaseValid {
-				t.Fatal("read-only preflight affected the seat")
+			if err != nil || preview.Outcome != "would_close" || preview.Targets[0].StopState != "would_stop" || preview.Targets[0].StopPreflight != "ready" || preflights != 1 || stops != 0 {
+				t.Fatalf("dry-run: err=%v preflights=%d stops=%d result=%+v", err, preflights, stops, preview)
+			}
+			backend.previewed, backend.previews = 0, 2
+			got, err := closeStop(false)
+			if err != nil || got.Outcome != "closed" || got.Targets[0].StopState != "stopped" || preflights != 2 || stops != 1 || backend.closed != 1 {
+				t.Fatalf("stop: err=%v preflights=%d stops=%d closed=%d result=%+v", err, preflights, stops, backend.closed, got)
 			}
 		})
 	}
 }
 
-// Review finding: a real read-only Claude refusal must happen before any earlier seat stops.
+// Review finding: a Claude preflight refusal must happen before any earlier seat stops.
+// Linux passes because the stub refuses during planning, before platform request code.
 func TestLaunchCloseStopClaudeRefusalStopsNoEarlierSeat(t *testing.T) {
 	backend := &fakeCloseStopBackend{}
 	root, pinned, binding := setupCloseStopSession(t, "collab", "alpha", backend)
@@ -639,7 +634,6 @@ func TestLaunchCloseStopClaudeRefusalStopsNoEarlierSeat(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeCloseStopTicket(t, root, pinned, binding, "alpha", launch.PiProvider, alphaHolder)
-	writePiBridgeLiveness(t, root, "alpha", alphaHolder.PID)
 	project := filepath.Dir(filepath.Dir(root))
 	writeCloseStopTicketAt(t, root, pinned, binding, "coder", launch.ClaudeProvider, claudeHolder, project, project, func(ticket *launch.ExecutionTicket) {
 		ticket.TmuxPane.Pane = "%2"
@@ -648,9 +642,12 @@ func TestLaunchCloseStopClaudeRefusalStopsNoEarlierSeat(t *testing.T) {
 	oldRequest := requestWakeSeatExit
 	t.Cleanup(func() { requestWakeSeatExit = oldRequest })
 	preflights := 0
-	requestWakeSeatExit = func(_, _ string, _ wakeControlExitRequest) (string, error) {
+	requestWakeSeatExit = func(_, _ string, _ wakeControlExitRequest, preflight bool) (string, error) {
 		preflights++
-		return "", nil
+		if !preflight {
+			t.Fatal("typed exit ran after a planning refusal")
+		}
+		return "seat_dirty_editor", errors.New("draft present")
 	}
 	asked := 0
 	stubStopPiSeat(t, func(handle string) string {
@@ -661,17 +658,17 @@ func TestLaunchCloseStopClaudeRefusalStopsNoEarlierSeat(t *testing.T) {
 		return runLaunch([]string{"close", "--session", "collab", "--stop", "--dry-run", "--json"})
 	})
 	var dry launch.LayoutCloseResult
-	if json.Unmarshal([]byte(dryOut), &dry) != nil || dryErr != nil || dry.Outcome != "would_close" ||
-		dry.Targets[0].StopState != "would_stop" || dry.Targets[1].StopPreflight != "ready" || preflights != 1 || asked != 0 {
-		t.Fatalf("dry-run ready: result=%+v err=%v preflights=%d asked=%d", dry, dryErr, preflights, asked)
+	if json.Unmarshal([]byte(dryOut), &dry) != nil || dryErr == nil || dry.Reason != "seat_dirty_editor" ||
+		dry.Targets[1].StopPreflight != "seat_dirty_editor" || preflights != 1 || asked != 0 {
+		t.Fatalf("dry-run first refusal: result=%+v err=%v preflights=%d asked=%d", dry, dryErr, preflights, asked)
 	}
 	preflights = 0
 	out, _, err := captureEnvOutput(t, func() error {
 		return runLaunch([]string{"close", "--session", "collab", "--stop", "--json"})
 	})
 	var got launch.LayoutCloseResult
-	if json.Unmarshal([]byte(out), &got) != nil || err == nil || got.Reason != "stop_preconditions_unproven" ||
-		asked != 0 || preflights != 0 || backend.closed != 0 || got.Binding != "retained" {
+	if json.Unmarshal([]byte(out), &got) != nil || err == nil || got.Reason != "seat_dirty_editor" ||
+		asked != 0 || preflights != 1 || backend.closed != 0 || got.Binding != "retained" {
 		t.Fatalf("err=%v asked=%d preflights=%d closed=%d result=%+v", err, asked, preflights, backend.closed, got)
 	}
 }
@@ -725,7 +722,7 @@ func TestLaunchCloseStopDryRunChecksAllSeatsBeforeMarkingStops(t *testing.T) {
 		oldRequest := requestWakeSeatExit
 		t.Cleanup(func() { requestWakeSeatExit = oldRequest })
 		asked := 0
-		requestWakeSeatExit = func(_, handle string, _ wakeControlExitRequest) (string, error) {
+		requestWakeSeatExit = func(_, handle string, _ wakeControlExitRequest, _ bool) (string, error) {
 			asked++
 			return "seat_busy_in_turn", errors.New("busy")
 		}
@@ -786,7 +783,7 @@ func TestLaunchCloseStopDryRunReportsAllSeatsAfterWakeDamage(t *testing.T) {
 	t.Cleanup(func() { requestWakeSeatExit = oldRequest })
 	asked := 0
 	var deadlines []time.Time
-	requestWakeSeatExit = func(_, handle string, request wakeControlExitRequest) (string, error) {
+	requestWakeSeatExit = func(_, handle string, request wakeControlExitRequest, _ bool) (string, error) {
 		asked++
 		deadlines = append(deadlines, request.NotAfter)
 		if handle == "beta" {
@@ -850,7 +847,7 @@ func TestLaunchCloseStopWakeDamagePreservesExitedSeat(t *testing.T) {
 	oldRequest := requestWakeSeatExit
 	t.Cleanup(func() { requestWakeSeatExit = oldRequest })
 	asked := 0
-	requestWakeSeatExit = func(_, _ string, _ wakeControlExitRequest) (string, error) {
+	requestWakeSeatExit = func(_, _ string, _ wakeControlExitRequest, _ bool) (string, error) {
 		asked++
 		return "", nil
 	}
@@ -870,7 +867,7 @@ func TestLaunchCloseStopRealCloseRefusesDamagedWakeBeforeRequests(t *testing.T) 
 	oldRequest := requestWakeSeatExit
 	t.Cleanup(func() { requestWakeSeatExit = oldRequest })
 	asked := 0
-	requestWakeSeatExit = func(_, _ string, _ wakeControlExitRequest) (string, error) {
+	requestWakeSeatExit = func(_, _ string, _ wakeControlExitRequest, _ bool) (string, error) {
 		asked++
 		return "", nil
 	}
@@ -913,7 +910,7 @@ func TestLaunchCloseStopClaudePreflightsShareDeadline(t *testing.T) {
 	oldRequest := requestWakeSeatExit
 	t.Cleanup(func() { requestWakeSeatExit = oldRequest })
 	var deadlines []time.Time
-	requestWakeSeatExit = func(_, _ string, request wakeControlExitRequest) (string, error) {
+	requestWakeSeatExit = func(_, _ string, request wakeControlExitRequest, _ bool) (string, error) {
 		deadlines = append(deadlines, request.NotAfter)
 		return "", nil
 	}
@@ -1044,6 +1041,111 @@ func TestCloseStopPlanReportsEachSeatWhenLaterOneRefuses(t *testing.T) {
 	}
 }
 
+func TestCloseStopPlanErrorTextPins(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		want     string
+	}{
+		{provider: launch.ClaudeProvider, want: "AMQ typed /exit into coder but it has not exited. Exit the seat yourself, then run close again."},
+		{provider: launch.PiProvider, want: "refused shutdown"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			root := secureTempDirForTest(t)
+			if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
+				t.Fatal(err)
+			}
+			holder, _ := startCloseStopSeat(t)
+			ticket := &launch.ExecutionTicket{Provider: tc.provider}
+			plan := &closeStopPlan{root: root, items: []closeStopWakeItem{{index: 0, handle: "coder", ticket: ticket, holder: holder}}}
+			targets := []launch.LayoutCloseTarget{{Handle: "coder", StopState: "still_running"}}
+			oldRequest := requestWakeSeatExit
+			t.Cleanup(func() { requestWakeSeatExit = oldRequest })
+			requestWakeSeatExit = func(_, _ string, _ wakeControlExitRequest, _ bool) (string, error) { return "", nil }
+			if tc.provider == launch.PiProvider {
+				writePiBridgeLiveness(t, root, "coder", holder.PID)
+				stubStopPiSeat(t, func(string) string { return "seat_busy_in_turn" })
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+			defer cancel()
+			_, _, err := plan.Apply(ctx, targets, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err=%v, want text %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCloseStopPlanClaudeFailureSteps(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{
+		{name: "exit unverified", want: "could not be verified"},
+		{name: "before wake", want: "stop deadline expired before processing wake"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := secureTempDirForTest(t)
+			if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
+				t.Fatal(err)
+			}
+			holder, _ := startCloseStopSeat(t)
+			if tc.name == "exit unverified" {
+				holder.PIDNamespace = "another-namespace"
+			}
+			plan := &closeStopPlan{root: root, items: []closeStopWakeItem{{index: 0, handle: "coder", holder: holder,
+				ticket: &launch.ExecutionTicket{Provider: launch.ClaudeProvider}}}}
+			targets := []launch.LayoutCloseTarget{{Handle: "coder", StopState: "still_running"}}
+			oldRequest := requestWakeSeatExit
+			t.Cleanup(func() { requestWakeSeatExit = oldRequest })
+			requestWakeSeatExit = func(_, _ string, _ wakeControlExitRequest, _ bool) (string, error) { return "", nil }
+			ctx, cancel := context.WithCancel(context.Background())
+			if tc.name == "before wake" {
+				cancel()
+			} else {
+				defer cancel()
+			}
+			_, _, err := plan.Apply(ctx, targets, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "Exit the seat yourself, then run close again.") {
+				t.Fatalf("err=%v", err)
+			}
+		})
+	}
+}
+
+func TestClaudeRefusalRemedyDoesNotRepeatStepOrSeat(t *testing.T) {
+	for _, tc := range []struct{ name, text, want string }{
+		{name: "restart step", text: "seat coder: the exit command may be incomplete (busy); exit or restart the seat yourself", want: "seat coder: the exit command may be incomplete (busy); exit or restart the seat yourself"},
+		{name: "seat prefix", text: "no terminal wake is running for seat coder", want: "seat coder: no terminal wake is running. Exit the seat yourself, then run close again."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := claudeDryRunRefusalRemedy("coder", "stop_indeterminate", errors.New(tc.text)).Error(); got != tc.want {
+				t.Fatalf("remedy=%q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLaunchCloseStopTypedRefusalRemedyNamesNextStep(t *testing.T) {
+	backend := &fakeCloseStopBackend{}
+	root, pinned, binding := setupCloseStopSession(t, "collab", "coder", backend)
+	holder, _ := startCloseStopSeat(t)
+	writeCloseStopTicket(t, root, pinned, binding, "coder", launch.ClaudeProvider, holder)
+	writeSeatTerminalWake(t, root, pinned, func() bool { return true })
+	oldRequest := requestWakeSeatExit
+	t.Cleanup(func() { requestWakeSeatExit = oldRequest })
+	requestWakeSeatExit = func(_, _ string, _ wakeControlExitRequest, preflight bool) (string, error) {
+		if preflight {
+			return "", nil
+		}
+		return "seat_busy_in_turn", errors.New("claude reports that the seat is busy")
+	}
+	out, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"close", "--session", "collab", "--stop", "--json"})
+	})
+	var got launch.LayoutCloseResult
+	if json.Unmarshal([]byte(out), &got) != nil || err == nil || got.Reason != "seat_busy_in_turn" || got.Remedy == nil ||
+		!strings.HasSuffix(*got.Remedy, "Exit the seat yourself, then run close again.") || backend.closed != 0 {
+		t.Fatalf("result=%+v err=%v", got, err)
+	}
+}
+
 // A session whose seats never started has no ticket and a vacant terminal.
 // Review finding on PR 2818: missing evidence alone must not read as an exit,
 // and this layout must still close.
@@ -1114,7 +1216,27 @@ func writePiBridgeLiveness(t *testing.T, root, handle string, pid int) {
 // starts for the coder seat; it names the seat only as resume_owner.
 func writeSeatTerminalWake(t *testing.T, root string, pinned *fsq.DeliveryRoot, running func() bool) {
 	t.Helper()
-	writeNamedSeatTerminalWake(t, root, pinned, "coder", running)
+	ticket, err := launch.LoadExecutionTicket(pinned, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := ticket.SeatExecHolder()
+	if holder == nil {
+		holder = ticket.ExecutionProcess // a fresh ticket's production writer records only this
+	}
+	lock := validWakeResumeLockForTest()
+	lock.Root, lock.Agent, lock.WakeMode = canonicalWakeRoot(root), "coder", "paste"
+	lock.BootID = holder.BootID
+	lock.ResumeOwner = &wakeOwner{PID: holder.PID, ProcessStart: holder.ProcessStart, BootID: holder.BootID, SessionID: 99}
+	lock.ControlSocket = wakeControlSocketPath(lock.Root, lock.Agent, lock.Generation)
+	writeWakeLockForTest(t, root, "coder", lock)
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		if !running() {
+			return wakeProcessInfo{PID: pid}
+		}
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: lock.ProcessStart, BootID: lock.BootID,
+			Executable: lock.RunningImageEvidence.ExecutionPath, Args: []string{"amq", "wake", "--root", root, "--me", "coder"}}
+	})
 }
 
 func writeNamedSeatTerminalWake(t *testing.T, root string, pinned *fsq.DeliveryRoot, handle string, running func() bool) {
@@ -1158,6 +1280,7 @@ func setupLivePiStopRequest(t *testing.T) (string, launch.StopSeatsRequest) {
 }
 
 func TestLaunchCloseStopRefusesLiveChildSeatProcess(t *testing.T) {
+	// Both platforms report the missing wake before any platform request.
 	backend := &fakeCloseStopBackend{}
 	root, pinned, binding := setupCloseStopSession(t, "collab", "claude", backend)
 	cmd := exec.Command("sleep", "30")
@@ -1178,7 +1301,7 @@ func TestLaunchCloseStopRefusesLiveChildSeatProcess(t *testing.T) {
 		return runLaunch([]string{"close", "--session", "collab", "--stop", "--json"})
 	})
 	var got launch.LayoutCloseResult
-	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &got) != nil || got.Reason != "stop_preconditions_unproven" || got.Binding != "retained" || len(got.Targets) != 1 || got.Targets[0].StopState != "still_running" || backend.closed != 0 {
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &got) != nil || got.Reason != "wake_unverified" || got.Binding != "retained" || len(got.Targets) != 1 || got.Targets[0].StopState != "still_running" || got.Targets[0].StopPreflight != "wake_unverified" || backend.closed != 0 {
 		t.Fatalf("live claude seat under --stop: err=%v out=%q closed=%d", err, out, backend.closed)
 	}
 	if got.Remedy == nil || !strings.Contains(*got.Remedy, "claude") {

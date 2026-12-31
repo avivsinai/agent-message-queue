@@ -46,14 +46,25 @@ func claudeDryRunRefusalRemedy(handle, reason string, err error) error {
 	if err != nil && err.Error() != "" {
 		text = err.Error()
 	}
-	if strings.HasPrefix(text, "AMQ cannot prove that the input box of ") {
-		return errors.New(text) // the dirty-editor refusal already has its next step
+	if strings.HasPrefix(text, "AMQ cannot prove that the input box of ") || strings.Contains(text, "exit or restart the seat yourself") {
+		return errors.New(text) // this refusal already has its next step
 	}
 	text = strings.TrimSuffix(text, ".")
 	if !strings.HasPrefix(text, "seat "+handle+": ") {
+		text = strings.TrimSuffix(text, " for seat "+handle)
 		text = "seat " + handle + ": " + text
 	}
 	return errors.New(text + ". Exit the seat yourself, then run close again.")
+}
+
+func claudeTypedExitRemedy(provider, handle string, err error) error {
+	if provider != launch.ClaudeProvider {
+		return err
+	}
+	if err != nil && strings.Contains(err.Error(), "has not exited before the stop deadline") {
+		return errors.New("AMQ typed /exit into " + handle + " but it has not exited. Exit the seat yourself, then run close again.")
+	}
+	return claudeDryRunRefusalRemedy(handle, "", err)
 }
 
 type closeStopWakeKind int
@@ -267,17 +278,6 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 	if !req.DryRun && firstHandle != "" {
 		return nil, firstHandle, firstReason, firstErr
 	}
-	// A real read-only close refuses after classification, so its target fields
-	// match dry-run, but before any provider request or seat stop.
-	if !req.DryRun {
-		for _, item := range items {
-			if item.holder.PID != 0 && item.ticket.Provider == launch.ClaudeProvider {
-				req.Targets[item.index].StopState = "still_running"
-				req.Targets[item.index].Outcome = "refused"
-				return nil, item.handle, "stop_preconditions_unproven", errors.New("seat " + item.handle + ": typed Claude exit is unavailable in this read-only build. Exit the seat yourself, then run close again.")
-			}
-		}
-	}
 	// Evaluate every seat before a dry-run marks any stop. This keeps all
 	// Claude reasons visible and leaves earlier Pi seats still_running on refusal.
 	wait := req.Wait
@@ -306,22 +306,34 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 				}
 			case launch.ClaudeProvider:
 				if item.kind == closeStopWakeNone {
-					reason, err = "wake_unverified", errors.New("no terminal wake is running")
+					reason, err = "wake_unverified", fmt.Errorf("no terminal wake is running for seat %s", item.handle)
 				} else {
-					reason, err = requestWakeSeatExit(root, item.handle, claudeExitRequest(item, deadline))
+					reason, err = requestWakeSeatExit(root, item.handle, claudeExitRequest(item, deadline), true)
 				}
 				req.Targets[item.index].StopPreflight = reason
 				if reason == "" {
 					req.Targets[item.index].StopPreflight = "ready"
 				}
-				req.Targets[item.index].StopState = "still_running"
-				req.Targets[item.index].Outcome = "refused"
 				if reason != "" || err != nil {
-					req.Targets[item.index].StopDetail = claudeDryRunRefusalRemedy(item.handle, reason, err).Error()
-				}
-				if (reason != "" || err != nil) && firstHandle == "" {
-					firstHandle, firstReason = item.handle, "stop_preconditions_unproven"
-					firstErr = claudeDryRunRefusalRemedy(item.handle, reason, err)
+					detail := reason
+					if err != nil && err.Error() != "" {
+						detail = err.Error()
+					}
+					if !req.DryRun {
+						detail = claudeDryRunRefusalRemedy(item.handle, reason, err).Error()
+					}
+					req.Targets[item.index].StopState = "still_running"
+					req.Targets[item.index].Outcome = "refused"
+					req.Targets[item.index].StopDetail = detail
+					if firstHandle == "" {
+						firstHandle, firstReason, firstErr = item.handle, reason, err
+						if firstReason == "" {
+							firstReason = "stop_preconditions_unproven"
+						}
+						if !req.DryRun {
+							firstErr = errors.New(detail)
+						}
+					}
 				}
 			}
 		}
@@ -366,7 +378,11 @@ func (p *closeStopPlan) Apply(
 			if item.kind != closeStopWakeNone {
 				targets[item.index].WakeState = "still_active"
 			}
-			return item.handle, "stop_timed_out", fmt.Errorf("stop deadline expired before processing wake for %s: %w", item.handle, ctx.Err())
+			err := fmt.Errorf("stop deadline expired before processing wake for %s: %w", item.handle, ctx.Err())
+			if item.ticket != nil && item.ticket.Provider == launch.ClaudeProvider {
+				err = claudeDryRunRefusalRemedy(item.handle, "stop_timed_out", err)
+			}
+			return item.handle, "stop_timed_out", err
 		}
 		if checkState != nil {
 			if err := checkState(); err != nil {
@@ -380,14 +396,30 @@ func (p *closeStopPlan) Apply(
 					deadline = d
 				}
 			}
-			pid, reason, err := preflightPiSeat(p.root, item.handle, item.holder)
-			if reason == "" {
+			var reason string
+			var err error
+			provider := launch.PiProvider
+			if item.ticket != nil {
+				provider = item.ticket.Provider
+			}
+			switch provider {
+			case launch.PiProvider:
+				var pid int
+				pid, reason, err = preflightPiSeat(p.root, item.handle, item.holder)
+				if reason == "" {
+					asked = item.index
+					reason, err = stopPiSeat(ctx, p.root, item.handle, pid, deadline)
+				}
+			case launch.ClaudeProvider:
 				asked = item.index
-				reason, err = stopPiSeat(ctx, p.root, item.handle, pid, deadline)
+				reason, err = requestWakeSeatExit(p.root, item.handle, claudeExitRequest(item, deadline), false)
 			}
 			if err != nil || reason != "" {
 				if err == nil {
-					err = fmt.Errorf("pi seat %s refused shutdown (%s)", item.handle, reason)
+					err = fmt.Errorf("%s seat %s refused shutdown (%s)", provider, item.handle, reason)
+				}
+				if provider == launch.ClaudeProvider {
+					err = claudeDryRunRefusalRemedy(item.handle, reason, err)
 				}
 				return item.handle, reason, err
 			}
@@ -397,15 +429,15 @@ func (p *closeStopPlan) Apply(
 					break
 				}
 				if state != launch.LeaseValid {
-					return item.handle, "stop_indeterminate", fmt.Errorf("process exit for %s could not be verified (%s)", item.handle, why)
+					return item.handle, "stop_indeterminate", claudeTypedExitRemedy(provider, item.handle, fmt.Errorf("process exit for %s could not be verified (%s)", item.handle, why))
 				}
 				if (ctx != nil && ctx.Err() != nil) || !time.Now().Before(deadline) {
-					return item.handle, "stop_timed_out", fmt.Errorf("pi seat %s has not exited before the stop deadline", item.handle)
+					return item.handle, "stop_timed_out", claudeTypedExitRemedy(provider, item.handle, fmt.Errorf("%s seat %s has not exited before the stop deadline", provider, item.handle))
 				}
 				if ctx != nil {
 					select {
 					case <-ctx.Done():
-						return item.handle, "stop_timed_out", ctx.Err()
+						return item.handle, "stop_timed_out", claudeTypedExitRemedy(provider, item.handle, fmt.Errorf("%s seat %s has not exited before the stop deadline", provider, item.handle))
 					case <-time.After(25 * time.Millisecond):
 					}
 				} else {

@@ -229,6 +229,9 @@ func (c *wakeCommands) submitHeld(cfg *wakeConfig, qfd int, now time.Time) {
 // is answered Refused and is no longer being typed; its text may stay in
 // the composer, but no Enter follows it.
 func ownerCommandMaySubmit(cfg *wakeConfig) bool {
+	if cfg.activeSeatExit != nil {
+		return true // authorizeTerminalWrite performs the final exit check.
+	}
 	c := cfg.commands
 	if c == nil || c.typing.ID == "" {
 		return false

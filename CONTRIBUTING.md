@@ -114,6 +114,7 @@ AMQ_PI_ADOPTION_LIVE=1 go test ./internal/launch/adoption -run '^TestLiveCleanHo
 AMQ_AGY_LIVE=1 go test ./internal/acp/host -run '^TestAgyLiveRemembersAcrossHostRestart$' -count=1 -v
 AMQ_WAKE_SELF_UPGRADE_PTY_LIVE=1 go test ./internal/cli -run '^Test(Darwin|Linux)WakeSelfUpgradeRealPTYStableSymlink$' -count=1 -v
 AMQ_WAKE_INPUT_GUARD_PTY_LIVE=1 go test ./internal/cli -run '^TestWakeInputGuardRealPTY$' -count=1 -v
+AMQ_CLAUDE_EXIT_LIVE=1 AMQ_CLAUDE_EXIT_LIVE_HOME="$HOME" go test ./internal/cli -run '^TestClaudeExitLiveRefusesHumanDraft$' -count=1 -v
 AMQ_ZAP_DEMO_LIVE=1 go test ./cmd/amq-zap -run '^TestDemo(RoundTripWithLocalTransport|PreservesUnexpectedTopLevelFiles|RemoteCleanupRefusesUncertainOwnership)$' -count=1 -v
 ```
 
@@ -123,7 +124,14 @@ inside a pane of a scratch Rex session; it opens one tab in that session,
 starts a stub command in its two panes, renames the tab, adds one pane of its
 own, detaches one pane from the tab, and closes every pane it opened. The terminal probes create
 and close windows or workspaces; use a dedicated application instance with no concurrent
-users. The Ghostty interactive shell recovery proof opens one disposable Ghostty
+users. The Claude exit proof uses private tmux servers and temporary Claude
+configs with isolated dialog hooks and the existing macOS keychain. Raw and
+paste modes each deliver a doorbell before close. A clean raw close types /exit
+and the real seat exits. A clean paste close refuses, types nothing, and leaves
+the seat alive because its read fact is not clean. In a second seat of each mode,
+the test types a human draft after a doorbell, requires close to refuse with the
+draft unchanged, then uses Claude's own Ctrl-C and /exit keys and closes the
+vacant layout. A seat with no doorbell is not proof of draft detection. The Ghostty interactive shell recovery proof opens one disposable Ghostty
 window using a test-owned `ZDOTDIR` and the explicitly supplied `gitstatus`
 installation (leaving account dotfiles and existing panes untouched), logs the
 helper revision and startup state, proves `seat replace` and `seat remove` on

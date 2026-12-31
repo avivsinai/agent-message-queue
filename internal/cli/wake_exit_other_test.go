@@ -9,7 +9,7 @@ import (
 
 // Review finding: non-macOS close must use the platform request refusal.
 func TestConditionalExitRequestWithoutMacOSRefuses(t *testing.T) {
-	reason, err := requestWakeSeatExit("unused-root", "claude-seat", wakeControlExitRequest{})
+	reason, err := requestWakeSeatExit("unused-root", "claude-seat", wakeControlExitRequest{}, true)
 	if err == nil || reason != "stop_preconditions_unproven" || !strings.Contains(err.Error(), "claude-seat") {
 		t.Fatalf("reason=%q err=%v", reason, err)
 	}

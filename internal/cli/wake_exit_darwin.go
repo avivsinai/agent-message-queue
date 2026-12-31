@@ -47,8 +47,9 @@ func validateClaudeSessionRecord(reg claudeNativeRegistry, request wakeControlEx
 	}
 }
 
-// preflightClaudeExit does all file reads in the connection handler, never in
-// the wake loop. Claude's own record supplies identity, idle state and version.
+// preflightClaudeExit reads Claude's record and settings for the handler's
+// initial and ready-reply checks. serveWakeSeatExit calls it once more under
+// the doorbell lock directly before a typed exit.
 var preflightClaudeExit = func(request wakeControlExitRequest) (string, error) {
 	home, err := harness.UserClaudeConfigDir()
 	if err != nil {
@@ -142,6 +143,17 @@ func handleDarwinWakeExitControl(
 	}
 }
 
+func wakeExitInputEmpty(cfg *wakeConfig) (bool, error) {
+	switch cfg.inputReadFactForOSWithPending("darwin", cfg.activeSeatExit != nil) {
+	case "clean_own":
+		return true, nil
+	case "unknown", "unavailable":
+		return false, errors.New("the terminal read time is unusable")
+	default:
+		return false, nil
+	}
+}
+
 func validateWakeSeatExit(cfg *wakeConfig, request wakeControlExitRequest) (string, error) {
 	if request.NotAfter.IsZero() || !cfg.wakeDoorbellNow().Before(request.NotAfter) {
 		return "stop_timed_out", errors.New("the exit request deadline expired")
@@ -167,40 +179,99 @@ func validateWakeSeatExit(cfg *wakeConfig, request wakeControlExitRequest) (stri
 	if cfg.settings.attended || cfg.injectVia != "" || cfg.injectViaHook != nil {
 		return "stop_preconditions_unproven", errors.New("the seat's terminal input cannot be verified")
 	}
-	if mode := effectiveInjectMode(cfg); mode != wakeInjectModeRaw && mode != wakeInjectModePaste {
+	mode := effectiveInjectMode(cfg)
+	if mode == wakeInjectModePaste {
+		return "seat_dirty_editor", errors.New("paste delivery cannot prove that the input box is empty")
+	}
+	if mode != wakeInjectModeRaw {
 		return "stop_preconditions_unproven", errors.New("conditional exit needs the built-in terminal path")
 	}
 	if state, err := cfg.dialogState(); err != nil || state != wakeDialogClosed {
 		return "seat_waits_on_dialog", errors.New("a Claude question, permission dialog or unreadable dialog marker is open")
 	}
-	if cfg.inputRecoveryRequired || cfg.inputDelivery.pending() || cfg.doorbell.pendingInput() ||
+	ownExitPending := cfg.activeSeatExit != nil && cfg.activeSeatExit.writeAttempted
+	if cfg.ownTextPending && !ownExitPending || cfg.inputRecoveryRequired || cfg.doorbell.pendingInput() ||
+		cfg.activeSeatExit == nil && cfg.inputDelivery.pending() ||
 		(cfg.commands != nil && cfg.commands.typing.ID != "") {
 		return "seat_dirty_editor", errors.New("an earlier terminal command is incomplete")
 	}
-	switch cfg.inputReadFact() {
-	case "clean_own":
-		return "", nil
-	case "unknown", "unavailable":
-		return "stop_preconditions_unproven", errors.New("the terminal read time is unusable")
-	default:
+	clean, err := wakeExitInputEmpty(cfg)
+	if err != nil {
+		return "stop_preconditions_unproven", err
+	}
+	if !clean {
 		return "seat_dirty_editor", errors.New("the input box is not proven empty")
 	}
+	return "", nil
 }
 
 func serveWakeSeatExit(cfg *wakeConfig, request wakeControlExitRequest) wakeControlExitResponse {
+	refuse := func(reason string, err error) wakeControlExitResponse {
+		if reason == "" {
+			reason = "stop_preconditions_unproven"
+		}
+		if reason == "seat_dirty_editor" {
+			if cfg.inputRecoveryRequired && cfg.ownSubmitPending {
+				return newWakeExitRefusal(request, reason, fmt.Sprintf("seat %s: an earlier terminal command may be incomplete; exit or restart the seat yourself", cfg.me))
+			}
+			if effectiveInjectMode(cfg) == wakeInjectModePaste {
+				return newWakeExitRefusal(request, reason, fmt.Sprintf("AMQ cannot prove that the input box of %s is empty. Exit it yourself.", cfg.me))
+			}
+			return newWakeExitRefusal(request, reason, fmt.Sprintf("AMQ cannot prove that the input box of %s is empty. Exit it yourself, or press Ctrl-C in it and retry after its next AMQ doorbell.", cfg.me))
+		}
+		return newWakeExitRefusal(request, reason, fmt.Sprintf("seat %s: %v", cfg.me, err))
+	}
 	reason, err := validateWakeSeatExit(cfg, request)
-	if err == nil {
+	if err == nil && request.Preflight {
 		return wakeControlExitResponse{Generation: request.Generation, Outcome: wakeExitReady}
 	}
-	if reason == "seat_dirty_editor" {
-		return newWakeExitRefusal(request, reason, fmt.Sprintf("AMQ cannot prove that the input box of %s is empty. Send the seat a message, wait until it is idle, then try again; or exit it yourself.", cfg.me))
+	if err != nil {
+		return refuse(reason, err)
 	}
-	return newWakeExitRefusal(request, reason, fmt.Sprintf("seat %s: %v", cfg.me, err))
+	// The final Claude record and idle read shares the doorbell's lock with the
+	// terminal read-fact check above and the single write below.
+	if reason, err = preflightClaudeExit(request); reason != "" {
+		return refuse(reason, err)
+	}
+
+	attempt := &wakeExitAttempt{request: request}
+	cfg.activeSeatExit = attempt
+	defer func() { cfg.activeSeatExit = nil }()
+	cfg.beginInputAttempt()
+	accepted, injectErr := injectTerminalNotification(cfg, effectiveInjectMode(cfg), "/exit", true, true)
+	if accepted && injectErr == nil {
+		return wakeControlExitResponse{Generation: request.Generation, Outcome: wakeExitTyped}
+	}
+	if attempt.writeAttempted {
+		if injectErr == nil {
+			if attempt.reason != "" {
+				injectErr = errors.New(attempt.reason)
+			} else {
+				injectErr = errors.New("terminal conditions changed after the exit payload")
+			}
+		}
+		markWakeInputRecoveryRequired(cfg, injectErr)
+		return wakeControlExitResponse{Generation: request.Generation, Outcome: wakeExitIndeterminate,
+			Reason: "stop_indeterminate", Detail: fmt.Sprintf("seat %s: the exit command may be incomplete (%v); exit or restart the seat yourself", cfg.me, injectErr)}
+	}
+	if injectErr != nil {
+		err = injectErr
+	} else {
+		err = errors.New("the terminal conditions changed before the exit command was written")
+	}
+	if attempt.reason != "" {
+		reason = attempt.reason
+	} else {
+		reason = "stop_preconditions_unproven"
+	}
+	cfg.inputDelivery.reset()
+	return refuse(reason, err)
 }
 
 var wakeExitReplyBackstop = 15 * time.Second
 
-var requestWakeSeatExit = func(root, handle string, request wakeControlExitRequest) (string, error) {
+var requestWakeSeatExit = func(root, handle string, request wakeControlExitRequest, preflight bool) (string, error) {
+	request.Preflight = preflight
 	deadline := request.NotAfter
 	if deadline.IsZero() {
 		return "stop_indeterminate", fmt.Errorf("seat %s: exit request has no deadline", handle)
@@ -230,6 +301,8 @@ var requestWakeSeatExit = func(root, handle string, request wakeControlExitReque
 	if json.NewEncoder(conn).Encode(request) != nil {
 		return "stop_indeterminate", fmt.Errorf("seat %s: could not send the exit request", handle)
 	}
+	// The loop's reply remains authoritative. The backstop only bounds a lost
+	// reply after the loop accepted the request.
 	_ = conn.SetDeadline(deadline.Add(wakeExitReplyBackstop))
 	var response wakeControlExitResponse
 	if err := json.NewDecoder(conn).Decode(&response); err != nil {
@@ -241,11 +314,11 @@ var requestWakeSeatExit = func(root, handle string, request wakeControlExitReque
 	if response.Generation != request.Generation {
 		return "stop_indeterminate", fmt.Errorf("seat %s: the wake returned an invalid exit response", handle)
 	}
-	if response.Outcome == wakeExitReady {
+	if (response.Outcome == wakeExitReady && preflight) || (response.Outcome == wakeExitTyped && !preflight) {
 		return "", nil
 	}
 	if response.Reason != "" {
 		return response.Reason, errors.New(response.Detail)
 	}
-	return "stop_indeterminate", errors.New("claude's exit preflight returned an invalid outcome")
+	return "stop_indeterminate", errors.New("claude's exit request returned an invalid outcome")
 }

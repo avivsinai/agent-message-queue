@@ -560,8 +560,12 @@ own last write. `amq wake check --json` reports this as `input_read_fact`
 An older wake, or one that does not answer, gives `unknown`. A key read during
 the drain or the 10 ms wait after it counts as AMQ's read. After a completed
 doorbell or bare-Enter reminder, the wake waits one 10 ms poll before recording its read;
-health reporting takes one sample and adds no wait. Turning `input_guard` on
-or off changes only whether a doorbell waits. Turn it on for one seat with
+health reporting takes one sample and adds no wait. An exit credits only the
+read sampled after its raw payload settle and that poll (about 160 ms). A key
+between the drain and that sample counts as AMQ's own. A read first visible
+after the sample fails closed. Any later key, including one during the final
+Claude check, refuses the Enter. Turning `input_guard` on or off changes only
+whether a doorbell waits. Turn it on for one seat with
 `amq wake config --input-guard=true`, or for every seat of the user with
 `amq wake config --machine --input-guard=true`; a running wake applies the
 change without a restart. Turning it on applies from the next delivery: a
