@@ -64,7 +64,7 @@ func TestStatuslineRelaysRateLimitEvent(t *testing.T) {
 		Homes map[string]struct {
 			Source   string `json:"source"`
 			SevenDay struct {
-				UsedPercent float64 `json:"used_percentage"`
+				UsedPercent float64 `json:"used_percent"`
 			} `json:"seven_day"`
 		} `json:"homes"`
 	}
