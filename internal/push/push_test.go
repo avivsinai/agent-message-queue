@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -260,8 +261,8 @@ func TestArchivedSessionAllowsNewNotifications(t *testing.T) {
 	if len(pending) != 1 {
 		t.Fatal("expected one pending request")
 	}
-	for _, session := range pending {
-		if session != "other" {
+	for _, held := range pending {
+		if !slices.Equal(held, sessions{"other"}) {
 			t.Fatal("expected only the new session's request")
 		}
 	}
@@ -276,8 +277,11 @@ func TestMissingAgentsInExistingSessionKeepsPending(t *testing.T) {
 	if err := os.Rename(filepath.Join(demo, "agents"), filepath.Join(t.TempDir(), "offline")); err != nil {
 		t.Fatal(err)
 	}
-	if s.poll(t.Context()) == nil || get(s, "waiting").Code != 503 || len(s.store.snapshot().Pending) != 1 {
-		t.Fatal("incomplete session was treated as removed")
+	if err := s.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(s, "waiting").Body.String(); got != "{\"count\":1,\"partial\":true}\n" || len(s.store.snapshot().Pending) != 1 {
+		t.Fatalf("incomplete session was treated as removed: %s", got)
 	}
 }
 

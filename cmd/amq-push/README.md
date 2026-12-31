@@ -17,15 +17,30 @@ Run the board with its own `--proxy-origin`. Register a passkey for that
 origin with `amq-board passkey add --address https://board.example.invalid`.
 Test sign-in at `https://board.example.invalid/open/`. Supply only origins
 without a path, query or fragment. The companion never needs the board page
-token.
+token. Write each origin as the browser sends it, without `:443` and with an
+ASCII host.
 
 From the project directory, replace the queue path and both example origins
-with your own values and run the companion in the foreground.
+with your own values and run the companion in the foreground. `--root` is the
+base queue, not a session folder.
 
 ```sh
 amq-push serve --root .agent-mail --origin https://push.example.invalid \
   --board-origin https://board.example.invalid --port 8787
 ```
+
+One machine name is enough, because another port is another origin. With
+`tailscale serve` as the private proxy, for example:
+
+```sh
+tailscale serve --bg 8765                # https://my-mac.example.ts.net, the board
+tailscale serve --bg --https=8443 8787   # https://my-mac.example.ts.net:8443, this page
+amq-board serve --port 8765 --proxy-origin https://my-mac.example.ts.net   # second terminal
+amq-push serve --root .agent-mail --origin https://my-mac.example.ts.net:8443 \
+  --board-origin https://my-mac.example.ts.net --port 8787
+```
+
+Do not publish either port with `tailscale funnel`.
 
 In a private terminal, run `amq-push link --show-secret`. Open that address
 in a browser and choose **Turn on notifications**. On iPhone or iPad, add the
@@ -34,10 +49,15 @@ choose **Turn off** on the same device.
 
 - `amq-push link` prints the origin with the secret withheld. Anyone with the
   full link and network access can see the page and register a device.
-- `amq-push status` shows registered browsers and the last complete request
-  count on disk. It works while the server is stopped.
+- `amq-push status` shows the known requests, what the last scan could not
+  read, and each registered browser with its ID and push service. It works
+  while the server is stopped.
 - `amq-push test` signals all registered browsers. Each displays the current
   count, including zero. A notification opens the board's `/open/` sign-in.
+- `amq-push remove ID` forgets one browser. Stop `amq-push serve` first. Use it
+  when the log shows HTTP 400, 401 or 403 for the same ID each time. If that
+  device still wants notices, choose **Turn off** and then **Turn on
+  notifications** there. Opening the page alone registers the old address again.
 
 ## Privacy and delivery
 
@@ -55,20 +75,29 @@ and logs a warning. Bodies and answers stay in AMQ.
 
 Every ten seconds the companion checks for new owner requests within the
 same age window as `amq owner list`. Requests found together produce one
-signal per device. The companion records pending IDs before sending, so a
-restart does not repeat a notification. If a send fails or the process stops
-during delivery, that signal may be lost. An incomplete scan preserves the
-previous records and the page reports the count as unavailable. Archiving
-a session with `amq session remove` clears its requests on the next complete
-scan. Other sessions continue to receive notifications.
+signal per device. The companion records the request IDs and the signal owed to
+each device in one write before it sends, so a restart does not repeat a
+notification that arrived. When a send fails, only that device is tried again,
+after 10 seconds and then after pauses that double up to one hour, at most 20
+times. A new request starts the tries again. They end when nothing waits or the
+push service reports that the subscription is gone. If the process stops
+between a delivery and its record, that device can get the signal once more.
+
+One message that cannot be read or matched does not stop the notices. The page
+and the notice then say "At least N requests waiting". The log, once per change,
+and `amq-push status` give the number of such messages, and
+`amq owner list --json` names them. A known request that the scan may have
+missed stays in the count. If the base queue itself is unavailable, notices
+pause and the page reports the count as unavailable. Archiving a session with
+`amq session remove` clears its requests on the next scan.
 
 The browser's push service receives an empty request with delivery metadata
 and a signature. Only Apple, Google, Microsoft and Mozilla push endpoints
 are accepted. The browser fetches the count from the private page. If the
 page is unreachable it displays a generic notice.
 
-One account runs one listener. `~/.amq/push/` (0700) holds the private
-state and lock (0600). Keep the key, secret URL and up to 20 subscription
-addresses private. The state is bound to the original queue and origins.
-To change them, stop the companion, move that directory to a protected
+One account runs one listener, so it serves one project. `~/.amq/push/` (0700)
+holds the private state and lock (0600). Keep the key, secret URL and up to 20
+subscription addresses private. The state is bound to the original queue and
+origins. To change them, stop the companion, move that directory to a protected
 backup and subscribe again. Restart the listener after upgrading.

@@ -31,6 +31,15 @@ func pushHost(endpoint string) error {
 	return errors.New("unknown push service")
 }
 
+// pushService is the host of a subscription address, whose path is a secret.
+func pushService(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return "unknown push service"
+	}
+	return u.Hostname()
+}
+
 // vapid signs the short token that proves to a push service that this program
 // owns the subscription.
 func vapid(key *ecdsa.PrivateKey, endpoint string, now time.Time) (string, error) {
@@ -99,27 +108,43 @@ func (s *Store) send(ctx context.Context, client *http.Client, endpoint string) 
 
 // Test signals the devices in this snapshot without modifying the live store.
 func (s *Store) Test(ctx context.Context) error {
-	if len(s.snapshot().Subscriptions) == 0 {
+	subs := s.snapshot().Subscriptions
+	if len(subs) == 0 {
 		return errors.New("no subscribed browsers")
 	}
-	return s.notify(ctx, pushClient(), false)
+	return s.notify(ctx, pushClient(), subs, func(_ string, gone bool, err error) error {
+		if gone {
+			return errors.New("subscription expired")
+		}
+		return err
+	})
 }
 
-func (s *Store) notify(ctx context.Context, client *http.Client, prune bool) error {
+// deliver sends the signals that are due and saves each result.
+func (s *Store) deliver(ctx context.Context, client *http.Client) error {
+	due, err := s.claim(time.Now())
+	if err != nil {
+		return err
+	}
+	return s.notify(ctx, client, due, func(endpoint string, gone bool, err error) error {
+		if gone {
+			return s.subscribe(endpoint, false)
+		}
+		return s.settle(endpoint, err)
+	})
+}
+
+// notify sends to all endpoints at the same time and passes each result to
+// done. Its error names a browser only by push service and ID.
+func (s *Store) notify(ctx context.Context, client *http.Client, endpoints []string, done func(endpoint string, gone bool, err error) error) error {
 	var wg sync.WaitGroup
-	subs := s.snapshot().Subscriptions
-	failures := make([]error, len(subs))
-	for i, sub := range subs {
+	failures := make([]error, len(endpoints))
+	for i, endpoint := range endpoints {
 		wg.Go(func() {
-			gone, err := s.send(ctx, client, sub)
-			if gone {
-				if prune {
-					err = s.subscribe(sub, false)
-				} else {
-					err = errors.New("subscription expired")
-				}
+			gone, err := s.send(ctx, client, endpoint)
+			if err := done(endpoint, gone, err); err != nil {
+				failures[i] = fmt.Errorf("browser %s at %s: %w", browserID(endpoint), pushService(endpoint), err)
 			}
-			failures[i] = err
 		})
 	}
 	wg.Wait()

@@ -1,17 +1,21 @@
 package push
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/ownerask"
 	"github.com/avivsinai/agent-message-queue/internal/route"
@@ -24,20 +28,24 @@ type server struct {
 	root   string
 	cache  ownerask.Cache
 
-	mu                 sync.Mutex
-	available, details bool
-	waiting            []string
+	logged string // the last gaps in the log, used only by the watch loop
+
+	mu                          sync.Mutex
+	available, partial, details bool
+	count                       int
+	waiting                     []string
 }
 
 type view struct {
 	Count   int      `json:"count"`
+	Partial bool     `json:"partial,omitempty"` // more may wait than Count
 	Details []string `json:"details,omitempty"`
 }
 
 func (s *server) view() (view, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	v := view{Count: len(s.waiting)}
+	v := view{Count: s.count, Partial: s.partial}
 	if s.details {
 		v.Details = s.waiting
 	}
@@ -59,96 +67,159 @@ func (s *server) reload() error {
 	return nil
 }
 
+// scan records the requests that wait and reports whether one is new. A list
+// with gaps still counts: it adds what it found, and keeps a known request
+// that it may have missed.
 func (s *server) scan() (bool, error) {
 	d := s.store.snapshot()
+	unavailable := func(cause string) (bool, error) {
+		if cause != d.Problem {
+			if err := s.store.record(d.Pending, cause, false); err != nil {
+				return false, err
+			}
+		}
+		return false, errors.New(cause)
+	}
 	id, err := fsq.StableTreeIdentity(s.root)
 	if err != nil || !fsq.SamePersistedTreeIdentity(d.RootID, id) || route.ValidateSessionRoot(s.root) != nil {
-		return false, errors.New("base queue unavailable or replaced")
+		return unavailable("base queue unavailable or replaced")
 	}
 	roots, err := thread.ProjectRoots(s.root)
 	if err != nil {
-		return false, err
+		return unavailable("base queue cannot be listed")
 	}
-	found := ownerask.Open(roots, time.Now().Add(-thread.DefaultObligationMaxAge), &s.cache)
-	if !found.Complete() {
-		return false, errors.New("owner request list incomplete")
-	}
-	pending := map[string]string{}
-	var waiting []string
-	fresh := false
-	for _, ob := range found.Owed {
-		if ob.Expired {
-			continue
-		}
-		m := ob.Opener
-		if _, known := d.Pending[m.ID]; !known {
-			fresh = true
-		}
-		pending[m.ID] = m.Occurrences[0].Session
-		waiting = append(waiting, ob.Requester.Handle+" — "+m.Subject)
-	}
+	cutoff := time.Now().Add(-thread.DefaultObligationMaxAge)
+	found := ownerask.Open(roots, cutoff, &s.cache)
 	// ProjectRoots omits both archived and inaccessible sessions. Only a
 	// missing session directory means removal. A missing agents directory
-	// or a dangling link leaves the previous request unresolved.
-	scanned := make(map[string]bool, len(roots))
+	// or a dangling link is a session that was not read.
+	rootOf := make(map[string]string, len(roots))
 	for _, root := range roots {
-		scanned[root.Session] = true
+		rootOf[root.Session] = root.Root
 	}
-	for key, session := range d.Pending {
-		if _, stillPending := pending[key]; stillPending || scanned[session] {
+	for _, held := range d.Pending {
+		for _, session := range held {
+			path := filepath.Join(s.root, session)
+			if _, listed := rootOf[session]; listed {
+				continue
+			}
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				rootOf[session] = path
+				found.Skipped = append(found.Skipped, thread.Skipped{Path: path})
+			}
+		}
+	}
+	unread := func(session string) bool {
+		return slices.ContainsFunc(found.Skipped, func(sk thread.Skipped) bool { return sk.Path == rootOf[session] })
+	}
+	pending := map[string]sessions{}
+	judged := map[string]bool{}
+	var waiting []string
+	for _, ob := range found.Owner {
+		m := ob.Opener
+		judged[m.ID] = true
+		if ob.Closed || ob.Expired {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(s.root, session)); !errors.Is(err, os.ErrNotExist) {
-			return false, errors.New("previously observed session unavailable")
+		// A session that was not read may still hold its copy.
+		held := slices.DeleteFunc(slices.Clone(d.Pending[m.ID]), func(session string) bool { return !unread(session) })
+		for _, copied := range m.Occurrences {
+			held = append(held, copied.Session)
+		}
+		slices.Sort(held)
+		pending[m.ID] = slices.Compact(held)
+		waiting = append(waiting, ob.Requester.Handle+" — "+m.Subject)
+	}
+	for id, held := range d.Pending {
+		var paths []string
+		for _, session := range held {
+			paths = append(paths, rootOf[session])
+		}
+		created, dated := format.IDTime(id)
+		if !judged[id] && (!dated || created.After(cutoff)) && ownerask.Missed(found.Skipped, found.Unresolved, id, paths...) {
+			pending[id] = held
 		}
 	}
-	if d.Pending == nil || !maps.Equal(d.Pending, pending) {
-		if err := s.store.record(pending); err != nil {
+	fresh := false
+	for id := range pending {
+		if _, known := d.Pending[id]; !known {
+			fresh = true
+		}
+	}
+	problem := gaps(found)
+	if d.Pending == nil || problem != d.Problem || !maps.EqualFunc(d.Pending, pending, slices.Equal[sessions]) {
+		if err := s.store.record(pending, problem, fresh); err != nil {
 			return false, err
 		}
 	}
+	if problem != s.logged {
+		log.Print(cmp.Or(problem, "owner request list complete again"))
+		s.logged = problem
+	}
 	s.mu.Lock()
-	s.waiting = waiting
+	s.waiting, s.count, s.partial = waiting, len(pending), problem != ""
 	s.mu.Unlock()
 	return fresh, nil
 }
 
-// Persist the full set before dispatch. A restart cannot replay a notice
-// and a long queue cannot evict a request that still waits.
-func (s *Store) record(pending map[string]string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := s.data
-	next.Pending = pending
-	return s.commit(next)
+// gaps says why a list may miss a request, in counts only: a path, an id or
+// a subject can be private. It is empty for a complete list.
+func gaps(found ownerask.Result) string {
+	if found.Complete() {
+		return ""
+	}
+	lineage := 0
+	for _, un := range found.Unresolved {
+		if !(ownerask.Result{Unresolved: []thread.Unresolved{un}}).Complete() {
+			lineage++
+		}
+	}
+	var parts []string
+	for _, gap := range []struct {
+		what  string
+		count int
+	}{
+		{"files or sessions not read", len(found.Skipped)},
+		{"messages without a readable earlier message", lineage},
+		{"answers that fit no single request", len(found.Ambiguous)},
+	} {
+		if gap.count > 0 {
+			parts = append(parts, fmt.Sprintf("%s: %d", gap.what, gap.count))
+		}
+	}
+	return "owner request list has gaps (" + strings.Join(parts, ", ") + "); amq owner list --json names them"
 }
 
 func (s *server) poll(ctx context.Context) error {
-	fresh, err := s.scan()
+	_, err := s.scan()
 	s.mu.Lock()
 	s.available = err == nil
 	s.mu.Unlock()
-	if err == nil && fresh {
-		return s.store.notify(ctx, s.client, true)
+	if err != nil {
+		return err
 	}
-	return err
+	return s.store.deliver(ctx, s.client)
 }
 
 func (s *server) watch(ctx context.Context) {
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
-	var refused, failed bool
+	var refused bool
+	var last string
 	for {
 		err := s.reload()
 		if err != nil && !refused {
 			log.Print(err)
 		}
 		refused = err != nil
-		err = s.poll(ctx)
-		if err != nil && !failed {
-			log.Print(err)
+		text := ""
+		if err := s.poll(ctx); err != nil {
+			text = err.Error()
 		}
-		failed = err != nil
+		if text != "" && text != last {
+			log.Print(text)
+		}
+		last = text
 		select {
 		case <-ctx.Done():
 			return

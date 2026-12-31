@@ -21,13 +21,28 @@ import (
 //go:embed web
 var web embed.FS
 
-// Serve binds only IPv4 loopback. The private reverse proxy terminates TLS.
-func Serve(ctx context.Context, root, origin, board string, port int) error {
-	if !validOrigin(origin) || !validOrigin(board) || origin == board {
-		return errors.New("use two distinct HTTPS origins without credentials, paths, queries or fragments")
-	}
+// checkBase refuses a session folder, whose requests are only a part of the
+// queue.
+func checkBase(root string) error {
 	if err := route.ValidateSessionRoot(root); err != nil {
 		return fmt.Errorf("base queue: %w", err)
+	}
+	if base := (route.Walker{}).ClassifyRoot(root); base != "" {
+		return fmt.Errorf("--root is a session folder, use its base queue: --root %s", base)
+	}
+	return nil
+}
+
+// Serve binds only IPv4 loopback. The private reverse proxy terminates TLS.
+func Serve(ctx context.Context, root, origin, board string, port int) error {
+	if err := errors.Join(checkOrigin("--origin", origin), checkOrigin("--board-origin", board)); err != nil {
+		return err
+	}
+	if origin == board {
+		return errors.New("use two distinct origins")
+	}
+	if err := checkBase(root); err != nil {
+		return err
 	}
 	id, err := fsq.StableTreeIdentity(root)
 	if err != nil {

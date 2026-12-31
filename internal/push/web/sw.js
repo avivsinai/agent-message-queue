@@ -9,7 +9,7 @@ async function show() {
     const res = await fetch("waiting", { signal: AbortSignal.timeout(6000) });
     if (!res.ok) throw new Error();
     const v = await res.json();
-    title = v.count === 1 ? "1 request waiting" : v.count + " requests waiting";
+    title = (v.partial ? "At least " : "") + (v.count === 1 ? "1 request waiting" : v.count + " requests waiting");
     body = (v.details || []).slice(0, 3).join("\n");
   } catch { /* An empty push must still show a notice offline. */ }
   await self.registration.showNotification(title, { body, tag: "amq", renotify: true });
