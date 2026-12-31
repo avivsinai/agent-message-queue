@@ -132,7 +132,8 @@ func TestAgentResumeDoesNotInventProgramArea(t *testing.T) {
 			name: "session folder is created again",
 			mutate: func(t *testing.T, project string, _ *launch.ProjectConfig) {
 				root := filepath.Join(project, defaultCoopRoot, "collab")
-				if err := os.RemoveAll(root); err != nil {
+				// Review finding: deleting the folder let Linux reuse its inode, so the recreated folder kept its identity.
+				if err := os.Rename(root, root+".old"); err != nil {
 					t.Fatal(err)
 				}
 				if err := fsq.EnsureRootDirs(root); err != nil {
