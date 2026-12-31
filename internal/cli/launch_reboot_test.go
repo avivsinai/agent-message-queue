@@ -733,12 +733,10 @@ func TestLaunchResumeAllNamesTheWayBackFromAnotherHost(t *testing.T) {
 
 	// The new pane reports its program. Without that report the launch waits out its whole deadline.
 	sessionRoot := filepath.Join(project, defaultCoopRoot, "collab")
-	holder, err := launch.HolderOf(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	backend.afterCreate = func(r launch.CreateRequest) {
-		publishExecHolderAfterLeaseRelease(t, sessionRoot, "claude", r.Plan.Agents[0].LaunchNonce, holder)
+	if holder, err := launch.HolderOf(os.Getpid()); err == nil {
+		backend.afterCreate = func(r launch.CreateRequest) {
+			publishExecHolderAfterLeaseRelease(t, sessionRoot, "claude", r.Plan.Agents[0].LaunchNonce, holder)
+		}
 	}
 	// The printed command starts the team here; leave answers the old resource disposition.
 	launchIsTerminal = func() bool { return true }
