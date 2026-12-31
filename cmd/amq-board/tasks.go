@@ -20,12 +20,13 @@ import (
 const defaultTasksWindow = "14d"
 
 type tasksOptions struct {
-	help       bool
-	since      string
-	limit      int
-	out        string
-	metricsOut string
-	json       bool
+	help         bool
+	since        string
+	limit        int
+	out          string
+	metricsOut   string
+	refreshAfter time.Duration
+	json         bool
 }
 
 func parseTasksOptions(args []string) (tasksOptions, int) {
@@ -34,6 +35,11 @@ func parseTasksOptions(args []string) (tasksOptions, int) {
 	flags.StringVar(&opts.since, "since", opts.since, "include tasks finished within this duration")
 	flags.IntVar(&opts.limit, "limit", opts.limit, "maximum finished tasks to emit")
 	flags.BoolVar(&opts.json, "json", false, "emit JSON (schema amq/board-tasks/v1)")
+	flags.Func("request-refresh-after", "ask the watcher for a source pass when the snapshot reaches this age (0 disables)", func(value string) error {
+		after, err := board.ParseDuration(value)
+		opts.refreshAfter = after
+		return err
+	})
 	out := metricsPathFlag(flags, "out", validateMetricsOutPath)
 	metricsOut := metricsPathFlag(flags, "metrics-out", validateMetricsOutPath)
 	if err := flags.Parse(args); err != nil {
@@ -97,7 +103,7 @@ func runTasks(args []string) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	state, _, cfg, fresh, err := readPublishedSnapshot(ctx)
+	state, store, cfg, fresh, err := readPublishedSnapshot(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board tasks:", err)
 		return exitcode.GetExitCode(err)
@@ -140,6 +146,13 @@ func runTasks(args []string) int {
 	if err := writeTasksReport(report, opts); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board tasks:", err)
 		return exitGeneral
+	}
+	// The watcher owns acquisition. A request cannot change the pass
+	// that supplied this export or make an older reading look fresh.
+	if opts.refreshAfter > 0 && state.Generation != 0 && now.Sub(state.SourceObservedAt(fresh)) >= opts.refreshAfter {
+		if err := requestRefresh(&store, state.Generation, now); err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board tasks: requesting a source pass:", err)
+		}
 	}
 	return 0
 }
