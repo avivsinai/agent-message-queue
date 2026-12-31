@@ -605,7 +605,7 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 	}
 	if len(parts) == 0 {
 		if harness == usage.Claude {
-			return "No pre-limit quota reading (terminal status line not wired)"
+			return "No pre-limit quota reading (terminal status line not wired; use AMQ claude-print or pipe Claude rate_limit_event lines to amq-board statusline)"
 		}
 		return "limit unknown"
 	}
@@ -626,7 +626,7 @@ func limitSentence(l usage.Limit, bucket, harness string, now time.Time) string 
 		bucket += " "
 	}
 	switch {
-	case l.Kind == "window" && harness == usage.Claude && l.Source == "claude-statusline":
+	case l.Kind == "window" && harness == usage.Claude && isClaudeQuotaSource(l.Source):
 		p := bucket + statuslineWindowName(l) + " "
 		if l.UsedPercent == nil {
 			p += "left unknown"
@@ -635,6 +635,9 @@ func limitSentence(l usage.Limit, bucket, harness string, now time.Time) string 
 		}
 		if l.ResetsAt != nil {
 			p += ", resets " + resetTime(*l.ResetsAt, now)
+		}
+		if l.Source == "claude-stream" {
+			p += ", from Claude stream"
 		}
 		if !l.AsOf.IsZero() {
 			p += ", read " + age(now.Sub(l.AsOf)) + " ago"
@@ -680,7 +683,7 @@ func limitSentence(l usage.Limit, bucket, harness string, now time.Time) string 
 	case l.Kind == "reached" && l.Source == appServer:
 		return bucket + strings.ReplaceAll(l.Name, "_", " ")
 	case l.Kind == "unknown" && harness == usage.Claude && strings.Contains(l.Reason, "status line relay off"):
-		return "No pre-limit quota reading (terminal status line not wired)"
+		return "No pre-limit quota reading (terminal status line not wired; use AMQ claude-print or pipe Claude rate_limit_event lines to amq-board statusline)"
 	case l.Kind == "reached":
 		return limitFactSentence(l, harness, now)
 	case l.Kind == "credits" && l.Source == appServer && l.Unlimited:
@@ -760,7 +763,7 @@ func hasClaudeQuotaFact(ls []usage.Limit) bool { return hasClaudeStatusline(ls) 
 
 func hasClaudeStatusline(ls []usage.Limit) bool {
 	for _, l := range ls {
-		if l.Kind == "window" && l.Source == "claude-statusline" || strings.Contains(l.Reason, "status line relay off") {
+		if l.Kind == "window" && isClaudeQuotaSource(l.Source) || strings.Contains(l.Reason, "status line relay off") {
 			return true
 		}
 	}

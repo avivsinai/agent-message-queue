@@ -35,6 +35,7 @@ type statuslineFileV1 struct {
 type statuslineEntry struct {
 	ObservedAt     time.Time         `json:"observed_at"`
 	TranscriptPath string            `json:"transcript_path"`
+	Source         string            `json:"source,omitempty"`
 	FiveHour       *statuslineWindow `json:"five_hour,omitempty"`
 	SevenDay       *statuslineWindow `json:"seven_day,omitempty"`
 }
@@ -100,6 +101,10 @@ func recordClaudeStatuslineReading(in statuslineInput, home string, now time.Tim
 	if !ok {
 		return nil
 	}
+	return recordClaudeEntry(e, home, now, root, false)
+}
+
+func recordClaudeEntry(e statuslineEntry, home string, now time.Time, root string, keepMissingWindows bool) error {
 	path := filepath.Join(root, "usage", statuslineFactFile)
 	previous, found, readErr := readStatuslineFile(path)
 	if errors.Is(readErr, errCorruptStatusline) {
@@ -107,10 +112,23 @@ func recordClaudeStatuslineReading(in statuslineInput, home string, now time.Tim
 	} else if readErr != nil {
 		return readErr
 	}
-	if old, exists := previous.Homes[home]; exists && entriesEqualValues(old, e) && now.Sub(old.ObservedAt) < statuslineRefreshAfter {
+	previousEntry, exists := previous.Homes[home]
+	if exists && previousEntry.ObservedAt.After(e.ObservedAt) {
+		return nil
+	}
+	if exists && keepMissingWindows {
+		e.TranscriptPath = previousEntry.TranscriptPath
+		if e.FiveHour == nil {
+			e.FiveHour = previousEntry.FiveHour
+		}
+		if e.SevenDay == nil {
+			e.SevenDay = previousEntry.SevenDay
+		}
+	}
+	if exists && entriesEqualValues(previousEntry, e) && now.Sub(previousEntry.ObservedAt) < statuslineRefreshAfter {
 		// Equal values need no write inside the refresh interval. A later
 		// equal reading confirms liveness and receives a fresh timestamp.
-		e.ObservedAt = old.ObservedAt
+		e.ObservedAt = previousEntry.ObservedAt
 	}
 	if found && previous.Equal(home, e) {
 		return nil
@@ -144,6 +162,7 @@ func statuslineReading(in statuslineInput, home string, now time.Time) (statusli
 		return statuslineEntry{}, false
 	}
 	reading.ObservedAt = observed
+	reading.Source = statuslineSource
 	return reading, true
 }
 
@@ -224,7 +243,18 @@ func entriesEqual(a, b statuslineEntry) bool {
 }
 
 func entriesEqualValues(a, b statuslineEntry) bool {
-	return a.TranscriptPath == b.TranscriptPath && windowsEqual(a.FiveHour, b.FiveHour) && windowsEqual(a.SevenDay, b.SevenDay)
+	return a.TranscriptPath == b.TranscriptPath && a.source() == b.source() && windowsEqual(a.FiveHour, b.FiveHour) && windowsEqual(a.SevenDay, b.SevenDay)
+}
+
+func (e statuslineEntry) source() string {
+	if e.Source == "" {
+		return statuslineSource
+	}
+	return e.Source
+}
+
+func isClaudeQuotaSource(source string) bool {
+	return source == statuslineSource || source == claudeStreamSource
 }
 
 func windowsEqual(a, b *statuslineWindow) bool {
@@ -278,7 +308,7 @@ func withoutStatuslineFailures(in []usage.Fact[usage.Failure]) []usage.Fact[usag
 func withoutStatusline[T any](in []usage.Fact[T]) []usage.Fact[T] {
 	var out []usage.Fact[T]
 	for _, f := range in {
-		if f.Evidence.Source != statuslineSource && (f.Account.Provider != "" || f.Evidence.Source != "") {
+		if !isClaudeQuotaSource(f.Evidence.Source) && (f.Account.Provider != "" || f.Evidence.Source != "") {
 			out = append(out, f)
 		}
 	}
@@ -310,7 +340,12 @@ func (s Store) loadStatuslineFacts(now time.Time) usage.Result {
 		if windowCurrent(entry.SevenDay) {
 			bounded.SevenDay = entry.SevenDay
 		}
-		ev := usage.Evidence{Source: statuslineSource, Contract: statuslineContract, ObservedAt: entry.ObservedAt}
+		source := entry.source()
+		contract := statuslineContract
+		if source == claudeStreamSource {
+			contract = claudeStreamContract
+		}
+		ev := usage.Evidence{Source: source, Contract: contract, ObservedAt: entry.ObservedAt}
 		acct := usage.Account{Provider: claudeProvider, Home: home, TranscriptPath: entry.TranscriptPath}
 		out.Windows = appendCurrentStatuslineWindow(out.Windows, acct, ev, bounded.FiveHour, "five_hour", usage.Window5h, 300, now)
 		out.Windows = appendCurrentStatuslineWindow(out.Windows, acct, ev, bounded.SevenDay, "seven_day", usage.WindowWeekly, 10080, now)

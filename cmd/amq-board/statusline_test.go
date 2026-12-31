@@ -43,6 +43,40 @@ func TestStatuslineRelaysChangedReadingWithoutOutput(t *testing.T) {
 	}
 }
 
+func TestStatuslineRelaysRateLimitEvent(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	home := filepath.Join(root, "claude-config")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	input := `{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"seven_day","utilization":0.25}}`
+	var out strings.Builder
+	if code := runWithIO([]string{"amq-board", "statusline"}, strings.NewReader(input+"\n"), &out); code != 0 || out.Len() != 0 {
+		t.Fatalf("code/output = %d/%q; want silent 0", code, out.String())
+	}
+	raw, err := os.ReadFile(filepath.Join(root, ".amq", "usage", "claude-statusline-v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored struct {
+		Homes map[string]struct {
+			Source   string `json:"source"`
+			SevenDay struct {
+				UsedPercent float64 `json:"used_percentage"`
+			} `json:"seven_day"`
+		} `json:"homes"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	entry := stored.Homes[home]
+	if entry.Source != "claude-stream" || entry.SevenDay.UsedPercent != 25 {
+		t.Fatalf("stored stream entry = %+v; want claude-stream at 25%%", entry)
+	}
+}
+
 // Malformed input and input without a documented transcript leave no cache.
 func TestStatuslineBadInputIsSilent(t *testing.T) {
 	home := t.TempDir()

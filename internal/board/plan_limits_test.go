@@ -177,7 +177,7 @@ func TestWithPlanLimitsJoinsClaudeHistoryAndMergesHomes(t *testing.T) {
 	}}
 	olderPath := filepath.ToSlash(filepath.Join("/other-claude", "projects", "work", "two.jsonl"))
 	window := facts.Fact[facts.Window]{Account: facts.Account{Provider: facts.ProviderClaude, Home: "/claude", TranscriptPath: path},
-		Evidence: facts.Evidence{Source: "claude-statusline", ObservedAt: now},
+		Evidence: facts.Evidence{Source: "claude-stream", ObservedAt: now},
 		Value:    facts.Window{Reported: facts.Present, Kind: facts.Window5h, DurationMinutes: facts.Some[int64](300), UsedPercent: facts.Some(30.0)}}
 	olderWindow := facts.Fact[facts.Window]{Account: facts.Account{Provider: facts.ProviderClaude, Home: "/other-claude", TranscriptPath: olderPath},
 		Evidence: facts.Evidence{Source: "claude-statusline", ObservedAt: now.Add(-time.Minute)},
@@ -195,7 +195,7 @@ func TestWithPlanLimitsJoinsClaudeHistoryAndMergesHomes(t *testing.T) {
 	if a.Key != "anthropic:12345678" || !slices.Equal(a.Homes, []string{"/other-claude"}) {
 		t.Fatalf("merged key/homes = %+v", a)
 	}
-	if len(a.Limits) != 1 || a.Limits[0].UsedPercent == nil || *a.Limits[0].UsedPercent != 30 {
+	if len(a.Limits) != 1 || a.Limits[0].UsedPercent == nil || *a.Limits[0].UsedPercent != 30 || a.Limits[0].Source != "claude-stream" {
 		t.Fatalf("window-to-identity join = %+v", a.Limits)
 	}
 	if a.Kind != usage.KindMetered || a.KindSource != usage.KindSourceDeclared || a.Label != "configured" || a.Plan != "plan" || !a.Active {

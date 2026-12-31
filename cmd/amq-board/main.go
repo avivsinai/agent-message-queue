@@ -87,8 +87,8 @@ First initialization is explicit; an existing or interrupted store needs
 recovery and is never replaced. Native Beads and admitted AMQ outcomes
 have permanent task IDs. The configured trackers carry task facts.
 Owner commands make scoped local corrections; they never write sources.
-statusline reads Claude Code's documented status-line JSON from stdin and
-silently records plan-limit readings; the owner wires it in their own script.
+statusline reads Claude Code status-line JSON or one rate_limit_event stream
+line from stdin and silently records plan-limit readings for this config home.
 usage-snapshot prints the saved token use of this computer for a board on
 another computer of the same owner.
 `

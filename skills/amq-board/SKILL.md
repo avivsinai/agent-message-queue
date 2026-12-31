@@ -72,7 +72,7 @@ or in-flight mutation is indeterminate and must not be blindly retried. See
 [cmd/amq-board/README.md#new-team](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#new-team)
 for configuration, trusted launch boundaries, relay/quality rules, and recovery.
 
-To feed Claude plan quotas in a status-line script, pipe the hook JSON with `amq-board statusline` (silent exit 0, no transcripts or credentials read).
+To feed Claude plan quotas, use AMQ `claude-print`, pipe status-line hook JSON with `amq-board statusline`, or pipe one `rate_limit_event` stream line to the same command (silent exit 0, no transcripts or credentials read). Stream readings use `CLAUDE_CONFIG_DIR`, or `~/.claude`, to identify their config home.
 
 The Requests headline equals Needs you. The Requests section also reports requests to agents with no direct reply as request coverage: agents often answer with a new message instead of a reply. Open agent todos and review requests are work in Flow and Floor, not additional owner-waiting requests.
 
