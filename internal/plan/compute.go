@@ -96,6 +96,9 @@ func (c *computer) place(i int) {
 }
 
 func (c *computer) readAccounts() {
+	if len(c.world.Accounts) == 0 {
+		c.unknown("usage", "", "", "no usage-window reading was collected; no usage limit was counted")
+	}
 	for _, account := range c.world.Accounts {
 		for _, window := range account.Windows {
 			field := "account." + account.ID + "." + window.Name
@@ -133,6 +136,10 @@ func (c *computer) readAccounts() {
 }
 
 func (c *computer) readMachines() {
+	if len(c.world.Machines) == 0 {
+		c.unknown("machine."+c.world.Host, "", "", "machine load was not read; load is informational and does not stop work")
+		return
+	}
 	known := map[string]bool{}
 	for _, m := range c.world.Machines {
 		if m.Load != nil && m.Cores != nil && !m.ReadAt.IsZero() && !m.ReadAt.Before(c.world.Now.Add(-5*time.Minute)) {
@@ -467,17 +474,21 @@ func (c *computer) waitReason(seat int) Reason {
 
 func (c *computer) stages(available map[Verb]int) []StagePlan {
 	open := map[Stage]int{}
+	blocked := 0
 	for _, item := range c.items {
 		stage := item.Stage
 		if item.Parked {
 			stage = Parked
 		}
 		open[stage]++
+		if stage == Ready && len(item.Blockers) != 0 {
+			blocked++
+		}
 	}
 	return []StagePlan{
-		{Stage: Building, Open: open[Ready] + open[Building], Available: available[Build], Admission: 2},
-		{Stage: Review, Open: open[Review], Available: available[Inspect]},
-		{Stage: Rework, Open: open[Rework], Available: available[Repair]},
+		{Stage: Building, Open: open[Ready] + open[Building], Ready: open[Ready] - blocked, Blocked: blocked, Available: available[Build], Admission: 2},
+		{Stage: Review, Open: open[Review], Ready: open[Review], Available: available[Inspect]},
+		{Stage: Rework, Open: open[Rework], Ready: open[Rework], Available: available[Repair]},
 		{Stage: Owner, Open: open[Owner]},
 		{Stage: Merged, Open: open[Merged]},
 		{Stage: Parked, Open: open[Parked]},
@@ -486,6 +497,7 @@ func (c *computer) stages(available map[Verb]int) []StagePlan {
 
 func (c *computer) constraint(available map[Verb]int) string {
 	waits, open := map[Stage]float64{}, map[Stage]int{}
+	ready, blocked := 0, 0
 	for _, item := range c.items {
 		stage := item.Stage
 		if item.Parked || stage == Parked || stage == Released {
@@ -493,6 +505,11 @@ func (c *computer) constraint(available map[Verb]int) string {
 		}
 		if stage == Ready {
 			stage = Building
+			if len(item.Blockers) == 0 {
+				ready++
+			} else {
+				blocked++
+			}
 		}
 		hours := c.remaining(item)
 		if stage == Merged {
@@ -508,6 +525,9 @@ func (c *computer) constraint(available map[Verb]int) string {
 		}
 	}
 	free := available[map[Stage]Verb{Building: Build, Review: Inspect, Rework: Repair}[best]]
+	if best == Building && blocked != 0 {
+		return constraintTextReady(best, waits[best], ready, blocked, free)
+	}
 	return constraintText(best, waits[best], open[best], free)
 }
 

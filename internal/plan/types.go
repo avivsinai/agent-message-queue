@@ -167,6 +167,8 @@ type Move struct {
 type StagePlan struct {
 	Stage     Stage `json:"stage"`
 	Open      int   `json:"open"`
+	Ready     int   `json:"ready"`
+	Blocked   int   `json:"blocked"`
 	Available int   `json:"available"`
 	Admission int   `json:"admission,omitempty"`
 }

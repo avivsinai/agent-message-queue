@@ -5,6 +5,8 @@ import (
 	"time"
 
 	usagefacts "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/plan"
 )
 
@@ -24,7 +26,8 @@ func TestPlanItemsSeparatesWorkingFromRead(t *testing.T) {
 		{CardID: "build", Stage: "doing", StartedAt: &started, Owners: []TaskOwner{{Kind: "agent", Session: "s1", Handle: "builder"}}},
 		{CardID: "review", Stage: "in_review", Owners: []TaskOwner{{Kind: "agent", Session: "s1", Handle: "reviewer"}}},
 	}}
-	items, _ := planItems(Snapshot{HostID: "host"}, model, activity, now)
+	seats := []plan.Seat{{Host: "host", Session: "s1", Handle: "builder"}, {Host: "host", Session: "s1", Handle: "reviewer"}}
+	items, _ := planItems(Snapshot{HostID: "host"}, model, activity, seats, now)
 	if len(items) != 3 {
 		t.Fatalf("items = %d, want 3: %+v", len(items), items)
 	}
@@ -56,7 +59,7 @@ func TestPlanSeatsKeepsUsageOnlySeatExternal(t *testing.T) {
 	s := Snapshot{HostID: "host", Usage: &UsageView{Accounts: []AccountUsage{{
 		Key: "account", Workers: []WorkerUsage{{Session: "s2", Handle: "remote"}},
 	}}}}
-	seats := planSeats(s)
+	seats := planSeats(s, nil)
 	if len(seats) != 1 {
 		t.Fatalf("seats = %+v", seats)
 	}
@@ -159,4 +162,135 @@ func TestPlanDeliveryHistoryReviewerFeedsRejectionEstimate(t *testing.T) {
 		}
 	}
 	t.Fatalf("delivery review did not supply the reviewer's rejection estimate: %#v", computed.Moves)
+}
+
+func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	pr := func(number int, title string, extra ...Evidence) Item {
+		ref, _ := GitHubRepoRef("acme/app", number)
+		return Item{
+			Source: "github", Ref: ref, Title: title, State: StateActive, Structural: true,
+			Owner: Owner{Kind: OwnerAgent, Handle: "builder"},
+			Evidence: append([]Evidence{
+				{Field: "type", Value: ForgePullRequest},
+				{Field: "reviewDecision", Value: "REVIEW_REQUIRED"},
+				{Field: "createdAt", At: now.Add(-time.Hour)},
+			}, extra...),
+		}
+	}
+	building := pr(41, "Build the collector", Evidence{Field: "isDraft", Value: "true"})
+	review := pr(42, "Review the collector")
+	rework := pr(43, "Repair the collector", Evidence{Field: "headRefOid", Value: head})
+
+	state := Snapshot{
+		BaseRoot: t.TempDir(), HostID: "host", Generation: 1, PublishedAt: now,
+		Tasks: map[string]Task{}, Facts: map[string]AliasFact{}, Usage: &UsageView{},
+		Messages: map[string]Message{
+			"s1#request": {
+				Key: "s1#request", Namespace: "s1", ID: "request", Kind: format.KindReviewRequest,
+				From: "builder", To: []string{"reviewer"}, Thread: "p2p/builder__reviewer",
+				Subject: "Review #43", Created: now.Add(-30 * time.Minute).Format(time.RFC3339),
+				Copies:  []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
+				Context: map[string]any{boardcontract.HandoffKey: map[string]any{"commit": head, "reviewer": "reviewer", "pull_request": "https://github.com/acme/app/pull/43"}},
+			},
+			"s1#response": {
+				Key: "s1#response", Namespace: "s1", ID: "response", Kind: format.KindReviewResponse,
+				From: "reviewer", To: []string{"builder"}, Thread: "p2p/builder__reviewer", Refs: []string{"request"},
+				Created: now.Add(-20 * time.Minute).Format(time.RFC3339),
+				Copies:  []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
+				Context: map[string]any{boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictChangesRequested, "commit": head}},
+			},
+		},
+	}
+	addBead := func(id string, beadState State, blocked bool) {
+		ref, _ := Bead(id)
+		alias := "beads:/work/.beads:" + id
+		fact := Item{
+			Source: "beads", Namespace: "/work/.beads", Ref: ref, Title: id + " title",
+			State: beadState, Structural: true, Reason: Reason{Field: "status", Since: now.Add(-time.Hour)},
+		}
+		if blocked {
+			fact.Evidence = []Evidence{{Field: "open_blocker", Value: "missing-dependency"}}
+		}
+		state.Tasks["task-"+id] = Task{ID: "task-" + id, Title: id + " title", Authority: alias, Aliases: []string{alias}}
+		state.Facts[alias] = AliasFact{Alias: alias, Fact: fact, ObservedAt: now}
+	}
+	addBead("demo-ready", StateQueued, false)
+	addBead("demo-blocked", StateBlocked, true)
+	state.Input.Results = []NamedResult{
+		{Name: "amq", Result: Result{
+			Status: StatusOK, ObservedAt: now,
+			Roster: []RosterEntry{
+				{Session: "s1", Handle: "builder", ValidHandle: true, PresenceSource: "notifier_live"},
+				{Session: "s1", Handle: "reviewer", ValidHandle: true},
+				{Session: "s1", Handle: "person", Human: true, ValidHandle: true, PresenceSource: "notifier_live"},
+			},
+			AMQ: &AMQContext{
+				Sessions:      []SessionInfo{{Name: "s1"}},
+				Conversations: []Conversation{{Session: "s1", Handle: "reviewer", State: "ready"}},
+			},
+		}},
+		{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{building, review, rework}}},
+	}
+	fresh := Freshness{Generation: 1, At: now, Machine: MachineLoad{At: now, Load1: 1, LoadKnown: true, Cores: 4}}
+	world, err := state.PlanWorld(DefaultConfig(), fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := map[string]plan.Item{}
+	for _, item := range world.Items {
+		items[item.ID] = item
+	}
+	wantStages := map[string]plan.Stage{
+		"#41": plan.Building, "#42": plan.Review, "#43": plan.Rework,
+		"demo-ready": plan.Ready, "demo-blocked": plan.Ready,
+	}
+	if len(items) != len(wantStages) {
+		t.Fatalf("items = %#v, want %d public names", world.Items, len(wantStages))
+	}
+	for id, want := range wantStages {
+		item, ok := items[id]
+		if !ok || item.Stage != want {
+			t.Errorf("item %q = %#v, want stage %q; all items: %#v", id, item, want, world.Items)
+		}
+	}
+	if got := items["#41"].Holder; got != "host/s1/builder" {
+		t.Errorf("holder = %q, want the unambiguous roster identity", got)
+	}
+	if got := items["demo-blocked"].Blockers; len(got) != 1 || got[0] != "missing-dependency" {
+		t.Errorf("blockers = %v", got)
+	}
+	seats := map[string]plan.Seat{}
+	for _, seat := range world.Seats {
+		seats[plan.SeatID(seat.Host, seat.Session, seat.Handle)] = seat
+	}
+	if got := seats["host/s1/builder"].Workers; got != 1 {
+		t.Errorf("live builder workers = %d, want 1", got)
+	}
+	if got := seats["host/s1/reviewer"].Workers; got != 0 {
+		t.Errorf("recorded-ready reviewer workers = %d, want 0 without a live process", got)
+	}
+	if _, found := seats["host/s1/person"]; found {
+		t.Error("a roster human became an agent seat")
+	}
+}
+
+func TestPlanWorldDisclosesMissingUsageAndMachine(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	state := Snapshot{BaseRoot: t.TempDir(), HostID: "host", Generation: 1, PublishedAt: now}
+	world, err := state.PlanWorld(DefaultConfig(), Freshness{Generation: 1, At: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	computed := plan.Compute(world)
+	fields := map[string]bool{}
+	for _, unknown := range computed.Unknown {
+		fields[unknown.Field] = true
+	}
+	for _, field := range []string{"usage", "machine.host"} {
+		if !fields[field] {
+			t.Errorf("empty publication hides %q: %#v", field, computed.Unknown)
+		}
+	}
 }

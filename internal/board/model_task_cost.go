@@ -409,16 +409,22 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 	for taskKey, start := range reviewOpen {
 		reviewEvents[taskKey] = append(reviewEvents[taskKey], taskcost.TaskEvent{ID: taskKey.id + "\x00review", At: start})
 	}
+	// Group each worker's events by task once. Filtering the worker's whole
+	// history separately for every task makes large settled projects quadratic.
+	workerTaskEvents := make(map[modelCostSeatKey]map[string][]taskcost.TaskEvent, len(workerEvents))
+	for seat, events := range workerEvents {
+		byTask := make(map[string][]taskcost.TaskEvent)
+		for _, event := range events {
+			byTask[event.ID] = append(byTask[event.ID], event)
+		}
+		workerTaskEvents[seat] = byTask
+	}
 	for taskKey, seats := range index.participants {
 		for seat := range seats {
 			if leadParticipants[taskKey][seat] {
 				index.events[seat] = append(index.events[seat], taskEvents[taskKey]...)
 			} else {
-				for _, event := range workerEvents[seat] {
-					if event.ID == taskKey.id {
-						index.events[seat] = append(index.events[seat], event)
-					}
-				}
+				index.events[seat] = append(index.events[seat], workerTaskEvents[seat][taskKey.id]...)
 			}
 			if reviewers[taskKey][seat] || leadParticipants[taskKey][seat] {
 				index.events[seat] = append(index.events[seat], reviewEvents[taskKey]...)

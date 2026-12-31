@@ -31,6 +31,14 @@ func because(code string, numbers map[string]float64) Reason {
 	return Reason{Code: code, Numbers: numbers, Text: reasonText[code]}
 }
 
+func constraintTextReady(best Stage, hours float64, ready, blocked, free int) string {
+	if ready+blocked == 0 {
+		return "no open work"
+	}
+	text := fmt.Sprintf("%s. %d ready, %d blocked, %s", best.Word(), ready, blocked, takers(free))
+	return fmt.Sprintf("%s; about %.1f h of work left", text, hours)
+}
+
 func constraintText(best Stage, hours float64, open, free int) string {
 	if open == 0 {
 		return "no open work"

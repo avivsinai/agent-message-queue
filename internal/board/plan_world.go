@@ -26,7 +26,7 @@ func (s Snapshot) PlanWorld(cfg Config, fresh Freshness) (plan.World, error) {
 	if at.IsZero() {
 		at = s.PublishedAt
 	}
-	projection, err := PrepareTaskActivity(s, cfg, fresh, at, TaskActivityOptions{})
+	projection, err := prepareTaskActivityProjection(s, cfg, fresh, at, TaskActivityOptions{}, planProjection)
 	if err != nil {
 		return plan.World{}, err
 	}
@@ -35,7 +35,7 @@ func (s Snapshot) PlanWorld(cfg Config, fresh Freshness) (plan.World, error) {
 	if err != nil {
 		return plan.World{}, err
 	}
-	seats := planSeats(s)
+	seats := planSeats(s, model.Stations)
 	world := plan.World{
 		Project: project, Host: s.HostID, Now: at.UTC(), Generation: s.Generation,
 		Items: []plan.Item{}, Seats: seats, Accounts: planAccounts(s.Usage, at),
@@ -43,7 +43,7 @@ func (s Snapshot) PlanWorld(cfg Config, fresh Freshness) (plan.World, error) {
 		Owner:    plan.OwnerState{OpenQuestions: len(model.Inbox.Items)},
 		History:  []plan.HistoryRow{},
 	}
-	items, reviews := planItems(s, model, activity, at)
+	items, reviews := planItems(s, model, activity, seats, at)
 	world.Items = items
 	world.History = planHistory(s, model, activity, reviews, seats, at)
 	return world, nil
@@ -64,9 +64,11 @@ type planReviewRequest struct {
 	reviewer string
 }
 
-func planItems(s Snapshot, model Model, activity TaskActivityReport, now time.Time) ([]plan.Item, map[string][]planReviewRequest) {
+func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []plan.Seat, now time.Time) ([]plan.Item, map[string][]planReviewRequest) {
 	host := s.HostID
+	identity := newPlanSeatIdentity(host, seats)
 	cards := planCards(model)
+	itemIDs := planItemIDs(cards)
 	active := make(map[string]ActiveTaskActivity, len(activity.Active))
 	for _, row := range activity.Active {
 		active[row.CardID] = row
@@ -80,15 +82,19 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, now time.Ti
 			if !planAskMatchesCard(ask, card) {
 				continue
 			}
+			reviewer := identity.id(ask.Owner.Session, ask.Owner.Handle)
+			if reviewer == "" {
+				continue
+			}
 			requests[card.ID] = append(requests[card.ID], planReviewRequest{
-				item: card.ID, reviewer: plan.SeatID(host, ask.Owner.Session, ask.Owner.Handle),
+				item: itemIDs[card.ID], reviewer: reviewer,
 			})
 		}
 	}
 	cardByTask := map[string]string{}
 	for _, card := range cards {
 		for _, id := range planCardTaskIDs(card) {
-			cardByTask[id] = card.ID
+			cardByTask[id] = itemIDs[card.ID]
 		}
 	}
 	items := make([]plan.Item, 0, len(cards))
@@ -97,9 +103,9 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, now time.Ti
 		if stage == "" {
 			continue
 		}
-		authors := planCardAuthors(card, host)
+		authors := planCardAuthors(card, identity)
 		item := plan.Item{
-			ID: card.ID, Title: card.Title, Stage: stage, Since: card.StageSince,
+			ID: itemIDs[card.ID], Title: card.Title, Stage: stage, Since: planCardSince(card),
 			Class: plan.SizeUnknown, Priority: plan.PriorityUnknown,
 			NeedsOwner: owner, OwnerGate: owner && planCardOneWay(card),
 			Reviews: 1,
@@ -121,17 +127,21 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, now time.Ti
 		if blocked && len(item.Blockers) == 0 && !owner {
 			// A blocked card without a resolved blocker is not ready work. The
 			// unknown ID keeps that fact explicit without inventing a blocker.
-			item.Blockers = []string{"unknown:" + card.ID}
+			item.Blockers = []string{"unknown:" + item.ID}
 		}
 		for _, verdict := range card.ReviewVerdicts {
-			if !verdict.Historical && verdict.Seat.Handle != "" {
-				item.Read = append(item.Read, plan.SeatID(host, verdict.Seat.Session, verdict.Seat.Handle))
+			if !verdict.Historical {
+				if id := identity.id(verdict.Seat.Session, verdict.Seat.Handle); id != "" {
+					item.Read = append(item.Read, id)
+				}
 			}
 		}
 		if row, ok := active[card.ID]; ok && (stage == plan.Building || stage == plan.Rework || stage == plan.Review) {
 			for _, seat := range row.Owners {
-				if seat.Kind == "agent" && seat.Handle != "" {
-					item.Working = append(item.Working, plan.SeatID(host, seat.Session, seat.Handle))
+				if seat.Kind == "agent" {
+					if id := identity.id(seat.Session, seat.Handle); id != "" {
+						item.Working = append(item.Working, id)
+					}
 				}
 			}
 		}
@@ -209,11 +219,119 @@ func planCardOneWay(card Card) bool {
 	return false
 }
 
-func planCardAuthors(card Card, host string) []string {
+func planCardSince(card Card) time.Time {
+	if !card.StageSince.IsZero() {
+		return card.StageSince
+	}
+	members := cardMembers(card)
+	if opened := openedAt(members); !opened.IsZero() {
+		return opened
+	}
+	for _, item := range members {
+		if !item.Reason.Since.IsZero() {
+			return item.Reason.Since
+		}
+		if !item.UpdatedAt.IsZero() {
+			return item.UpdatedAt
+		}
+	}
+	return time.Time{}
+}
+
+// planItemIDs names work by its published PR number or bead ID. Internal
+// card IDs remain join keys; ambiguous short PR numbers retain their full
+// forge identity so two repositories cannot collapse into one planner item.
+func planItemIDs(cards []Card) map[string]string {
+	candidates := map[string]string{}
+	full := map[string]string{}
+	counts := map[string]int{}
+	for _, card := range cards {
+		var pulls, beads []string
+		for _, item := range card.Items {
+			switch {
+			case item.Ref.Kind == RefForge && ForgeType(item) == ForgePullRequest:
+				pulls = append(pulls, item.Ref.ID)
+			case item.Ref.Kind == RefBead:
+				beads = append(beads, item.Ref.ID)
+			}
+		}
+		sort.Strings(pulls)
+		sort.Strings(beads)
+		id := card.ID
+		if len(pulls) != 0 {
+			full[card.ID] = pulls[0]
+			if _, number, ok := strings.Cut(pulls[0], "#"); ok && number != "" {
+				id = "#" + number
+			} else {
+				id = pulls[0]
+			}
+		} else if len(beads) != 0 {
+			id = beads[0]
+			full[card.ID] = beads[0]
+		} else {
+			full[card.ID] = card.ID
+		}
+		candidates[card.ID] = id
+		counts[id]++
+	}
+	for cardID, id := range candidates {
+		if counts[id] > 1 {
+			candidates[cardID] = full[cardID]
+		}
+	}
+	return candidates
+}
+
+type planSeatIdentity struct {
+	host     string
+	byID     map[string]bool
+	byHandle map[string][]string
+}
+
+func newPlanSeatIdentity(host string, seats []plan.Seat) planSeatIdentity {
+	identity := planSeatIdentity{host: host, byID: map[string]bool{}, byHandle: map[string][]string{}}
+	for _, seat := range seats {
+		if seat.Host != host || seat.Handle == "" {
+			continue
+		}
+		id := plan.SeatID(host, seat.Session, seat.Handle)
+		identity.byID[id] = true
+		if !slices.Contains(identity.byHandle[seat.Handle], id) {
+			identity.byHandle[seat.Handle] = append(identity.byHandle[seat.Handle], id)
+		}
+	}
+	return identity
+}
+
+// id resolves a session-less handle only when the roster and external usage
+// identities have one answer. An explicit identity must also be a known seat;
+// forge people and unregistered names never become planner workers.
+func (identity planSeatIdentity) id(session, handle string) string {
+	handle = strings.TrimSpace(handle)
+	if handle == "" {
+		return ""
+	}
+	if session != "" {
+		id := plan.SeatID(identity.host, session, handle)
+		if identity.byID[id] {
+			return id
+		}
+		return ""
+	}
+	matches := identity.byHandle[handle]
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	return ""
+}
+
+func planCardAuthors(card Card, identity planSeatIdentity) []string {
 	var out []string
 	for _, owner := range card.Owners {
-		if owner.Kind == OwnerAgent && owner.Handle != "" {
-			out = append(out, plan.SeatID(host, owner.Session, owner.Handle))
+		if owner.Kind == OwnerAgent {
+			if id := identity.id(owner.Session, owner.Handle); id != "" {
+				out = append(out, id)
+			}
 		}
 	}
 	return out
@@ -245,25 +363,22 @@ func planAskMatchesCard(ask openWorkAsk, card Card) bool {
 	return false
 }
 
-func planSeats(s Snapshot) []plan.Seat {
-	ready := map[string]int{}
-	for _, named := range s.Input.Results {
-		if named.Result.AMQ == nil {
+func planSeats(s Snapshot, stations []Station) []plan.Seat {
+	live := map[string]int{}
+	for _, station := range stations {
+		processGone := station.Doorbell != nil && station.Doorbell.ProcessGone
+		if station.Handle == "" || !station.Wake.Live || station.Wake.Parked || processGone {
 			continue
 		}
-		for _, conversation := range named.Result.AMQ.Conversations {
-			if conversation.State == "ready" && conversation.Handle != "" {
-				ready[plan.SeatID(s.HostID, conversation.Session, conversation.Handle)]++
-			}
-		}
+		live[plan.SeatID(s.HostID, station.Session, station.Handle)]++
 	}
 	byID := map[string]plan.Seat{}
 	for _, named := range s.Input.Results {
 		for _, entry := range named.Result.Roster {
-			if entry.Handle == "" {
+			if entry.Handle == "" || entry.Human {
 				continue
 			}
-			workers := ready[plan.SeatID(s.HostID, entry.Session, entry.Handle)]
+			workers := live[plan.SeatID(s.HostID, entry.Session, entry.Handle)]
 			seat := plan.Seat{Host: s.HostID, Session: entry.Session, Handle: entry.Handle, Workers: workers}
 			id := plan.SeatID(seat.Host, seat.Session, seat.Handle)
 			if old, ok := byID[id]; !ok || seat.Workers > old.Workers {
@@ -352,6 +467,7 @@ func planMachines(host string, load MachineLoad, now time.Time) []plan.Machine {
 }
 
 func planHistory(s Snapshot, model Model, activity TaskActivityReport, requests map[string][]planReviewRequest, seats []plan.Seat, now time.Time) []plan.HistoryRow {
+	identity := newPlanSeatIdentity(s.HostID, seats)
 	rows := make([]plan.HistoryRow, 0, len(activity.History))
 	accounts := map[string]string{}
 	for _, seat := range seats {
@@ -364,7 +480,7 @@ func planHistory(s Snapshot, model Model, activity TaskActivityReport, requests 
 		history := plan.HistoryRow{Kind: plan.Build, Size: plan.SizeUnknown, Hours: *row.ActiveSeconds / 3600, StartedAt: row.StartedAt.UTC(), FinishedAt: row.CompletedAt.UTC()}
 		for _, owner := range row.Owners {
 			if owner.Kind == "agent" {
-				history.Account = accounts[plan.SeatID(s.HostID, owner.Session, owner.Handle)]
+				history.Account = accounts[identity.id(owner.Session, owner.Handle)]
 				break
 			}
 		}
@@ -379,9 +495,13 @@ func planHistory(s Snapshot, model Model, activity TaskActivityReport, requests 
 			if !known {
 				continue
 			}
+			reviewer := identity.id(verdict.Seat.Session, verdict.Seat.Handle)
+			if reviewer == "" {
+				continue
+			}
 			rows = append(rows, plan.HistoryRow{
 				Kind: plan.Inspect, Size: plan.SizeUnknown, HoursUnknown: true,
-				Reviews: max(1, len(requests[card.ID])), Reviewer: plan.SeatID(s.HostID, verdict.Seat.Session, verdict.Seat.Handle), Pass: &pass,
+				Reviews: max(1, len(requests[card.ID])), Reviewer: reviewer, Pass: &pass,
 				StartedAt: verdict.Created.UTC(), FinishedAt: verdict.Created.UTC(),
 			})
 		}

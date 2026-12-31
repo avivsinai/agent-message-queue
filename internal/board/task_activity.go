@@ -194,9 +194,9 @@ type taskActivityPlan struct {
 // planTaskActivity selects the active and finished tasks and the work spans
 // of each. An active card takes its model task first, so a task is in one
 // list only.
-func (s Snapshot) planTaskActivity(cfg Config, fresh Freshness, now, observed time.Time, opts TaskActivityOptions) (*taskActivityPlan, error) {
+func (s Snapshot) planTaskActivity(cfg Config, fresh Freshness, now, observed time.Time, opts TaskActivityOptions, mode projectionMode) (*taskActivityPlan, error) {
 	p := &taskActivityPlan{
-		model: projectSnapshot(s, cfg, now, "", fresh, nil, nil, taskProjection), observed: observed.UTC(), since: observed.Add(-opts.Since).UTC(),
+		model: projectSnapshot(s, cfg, now, "", fresh, nil, nil, mode), observed: observed.UTC(), since: observed.Add(-opts.Since).UTC(),
 		mapping: UsageMapping(s.nativeConversations()), attribution: s.publishedAttribution(),
 		index: newModelCostEventIndex(s.Messages), intervals: modelCostIntervalCache{},
 		open: map[modelCostSeatKey]map[string]taskcost.OpenInterval{}, eventKeys: map[usage.RosterKey][]modelCostSeatKey{},
@@ -809,6 +809,10 @@ type TaskActivityProjection struct {
 // PrepareTaskActivity builds the board projection and the exact task cohort
 // that a following history read and Project call use.
 func PrepareTaskActivity(s Snapshot, cfg Config, fresh Freshness, now time.Time, opts TaskActivityOptions) (*TaskActivityProjection, error) {
+	return prepareTaskActivityProjection(s, cfg, fresh, now, opts, taskProjection)
+}
+
+func prepareTaskActivityProjection(s Snapshot, cfg Config, fresh Freshness, now time.Time, opts TaskActivityOptions, mode projectionMode) (*TaskActivityProjection, error) {
 	opts, err := normalizeTaskActivityOptions(opts)
 	if err != nil {
 		return nil, err
@@ -821,7 +825,7 @@ func PrepareTaskActivity(s Snapshot, cfg Config, fresh Freshness, now time.Time,
 		return nil, err
 	}
 	s = s.publicPictureView()
-	plan, err := s.planTaskActivity(cfg, fresh, now, observed, opts)
+	plan, err := s.planTaskActivity(cfg, fresh, now, observed, opts, mode)
 	if err != nil {
 		return nil, err
 	}

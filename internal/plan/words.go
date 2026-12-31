@@ -69,8 +69,13 @@ func (r Reason) String() string {
 	return text
 }
 
-// Takers says how many free workers can take work from the stage now.
-func (s StagePlan) Takers() string { return takers(s.Available) }
+// Takers says how much work is ready and how many free workers can take it.
+func (s StagePlan) Takers() string {
+	if s.Stage == Building && s.Blocked != 0 {
+		return fmt.Sprintf("%d ready, %d blocked; %s", s.Ready, s.Blocked, takers(s.Available))
+	}
+	return takers(s.Available)
+}
 
 func takers(free int) string {
 	if free == 1 {

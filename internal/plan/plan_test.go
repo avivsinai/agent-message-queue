@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math/rand"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -267,6 +268,44 @@ func TestReviewDoesNotUseBudgetAndLoadDoesNotRefuse(t *testing.T) {
 	w.Machines = []Machine{{Host: "h", Load: pointer(100.0), Cores: &cores, ReadAt: testNow}}
 	if len(actionMoves(Compute(w), Build)) != 1 {
 		t.Fatalf("review consumed budget or informational load refused a build: %#v", Compute(w).Moves)
+	}
+}
+
+func TestComputeDistinguishesReadyAndBlockedWork(t *testing.T) {
+	items := []Item{
+		ready("takeable", P2, Small, 0),
+		{ID: "blocked", Stage: Ready, Blockers: []string{"unknown:blocked"}, Priority: P2, Class: Small, Since: testNow},
+	}
+	p := Compute(testWorld(items, testSeat("a")))
+	if got := p.Stages[0].Takers(); !strings.Contains(got, "1 ready, 1 blocked") {
+		t.Fatalf("build row hides blocked work: %q", got)
+	}
+	if !strings.Contains(p.Constraint, "1 ready, 1 blocked") {
+		t.Fatalf("constraint hides blocked work: %q", p.Constraint)
+	}
+	data, err := json.Marshal(p.Stages[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stage map[string]any
+	if err := json.Unmarshal(data, &stage); err != nil {
+		t.Fatal(err)
+	}
+	if stage["ready"] != float64(1) || stage["blocked"] != float64(1) {
+		t.Fatalf("stage JSON = %s, want one ready and one blocked", data)
+	}
+}
+
+func TestComputeDisclosesMissingUsageAndMachineReadings(t *testing.T) {
+	p := Compute(World{Host: "h", Now: testNow})
+	fields := map[string]bool{}
+	for _, unknown := range p.Unknown {
+		fields[unknown.Field] = true
+	}
+	for _, field := range []string{"usage", "machine.h"} {
+		if !fields[field] {
+			t.Errorf("missing reading %q is silent: %#v", field, p.Unknown)
+		}
 	}
 }
 
