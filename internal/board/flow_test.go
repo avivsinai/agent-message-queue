@@ -217,3 +217,45 @@ func TestFlowInReviewPRShowsOpenAgeNotStageAge(t *testing.T) {
 		t.Errorf("flow text line of a plain open pull request = %q, want its open age", line)
 	}
 }
+
+// Seen in 0.329.0 on real cards: a headline was a label, a reference, the
+// start of a list or the release tool's greeting, began with a small letter
+// or had raw backticks.
+func TestFlowCardHeadlineSpeaksAboutTheCard(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	rows := []struct{ kind, title, summary, headline string }{
+		{ForgeIssue, "Close teams", "Agent.", "Close teams"},
+		{ForgeIssue, "Refund page", "User outcome.", "Refund page"},
+		{ForgeIssue, "feat(board): add the inbox link", "Part 1 of 2 for #3174.", "Add the inbox link"},
+		{ForgeIssue, "Relay limits", "Refs #3180 (Track B).", "Relay limits"},
+		{ForgeIssue, "Harden the relay", "Addresses #3194 (items 1 and 2) to harden the relay:", "Harden the relay"},
+		{ForgeIssue, "List rows", "the `demo list` command shows each row.", "The demo list command shows each row."},
+		{ForgePullRequest, "chore(release): v1.2.0", ":robot: I have created a release beep boop ---", "Release v1.2.0"},
+		{ForgePullRequest, "fix(relay): close idle links", "On a busy host a link stays open.", "Close idle links"},
+	}
+	var items []Item
+	for i, row := range rows {
+		ref, _ := GitHubRepoRef("acme/app", i+1)
+		items = append(items, Item{Ref: ref, Title: row.title, State: StateActive, Structural: true, Owner: Owner{Kind: OwnerContributor},
+			Evidence: []Evidence{{Field: "type", Value: row.kind}, {Field: FieldSummary, Text: row.summary}}})
+	}
+	m := Snapshot{Input: Input{Results: []NamedResult{{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: items}}}}}.Project(DefaultConfig(), now, "test")
+	var html, text strings.Builder
+	if err := WriteHTML(&html, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteViewText(&text, m, "flow"); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if !strings.Contains(html.String(), "<h3>"+row.headline+"</h3>") {
+			t.Errorf("the Work card of %q does not have the headline %q", row.title, row.headline)
+		}
+		if row.headline != row.summary && strings.Contains(text.String(), "      "+row.summary+"\n") != (row.title == "fix(relay): close idle links") {
+			t.Errorf("the flow text view of %q has the wrong sentence:\n%s", row.title, text.String())
+		}
+	}
+	if !strings.Contains(text.String(), "      The demo list command shows each row.\n") {
+		t.Errorf("the flow text view does not print the sentence:\n%s", text.String())
+	}
+}

@@ -259,16 +259,9 @@ func workCause(c Card, byTask map[string]Card) string {
 }
 
 func newWorkCard(c Card, seats map[string][]Station, now time.Time) workCard {
-	w := workCard{Headline: cleanTitle(clean(c.Title))}
+	headline, title := cardHeadline(c)
+	w := workCard{Headline: headline}
 	w.You = c.Stage != StageShipped && slices.Contains(c.Flags, FlagNeedsYou)
-	title := ""
-	if plain := clean(c.Summary); plain != "" {
-		// A sentence that only repeats the title is not printed twice.
-		if w.Headline != "" && !strings.EqualFold(strings.TrimSuffix(plain, "."), w.Headline) {
-			title = w.Headline
-		}
-		w.Headline = plain
-	}
 	id := ""
 	for _, it := range c.Items {
 		if it.Ref.Kind == RefBead {

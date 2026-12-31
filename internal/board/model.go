@@ -2,6 +2,7 @@ package board
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -731,7 +732,7 @@ func buildCard(g group, col Column, idx int, in Input, observed map[string]time.
 // cardSummary is the one sentence of the first item that carries summary
 // prose; items are in authority order. A bead's own "In plain words:"
 // sentence wins over the generic cut: it is the line the owner wrote for
-// the card.
+// the card. A cut that is not a full sentence is no summary.
 func cardSummary(items []Item) string {
 	for _, it := range items {
 		if it.BeadCards != nil && it.BeadCards.PlainLine != "" {
@@ -741,13 +742,53 @@ func cardSummary(items []Item) string {
 	for _, it := range items {
 		for _, e := range it.Evidence {
 			if e.Field == FieldSummary {
-				if s := Sentence(e.Text); s != "" {
+				if s := Sentence(e.Text); fullSentence(s) {
 					return s
 				}
 			}
 		}
 	}
 	return ""
+}
+
+// fullSentence reports a cut that says something by itself. A label has
+// fewer than three words, a colon at the end introduces a list and one at
+// the start is an emoji code, and a sentence can only name another item.
+func fullSentence(s string) bool {
+	return len(strings.Fields(s)) >= 3 && strings.Trim(s, ":") == s && !refSentence.MatchString(s)
+}
+
+// cardSentence is a card's sentence as a face prints it. The stored
+// summary keeps the case and the markup of its source.
+func cardSentence(c Card) string {
+	return sentenceCase(strings.ReplaceAll(clean(c.Summary), "`", ""))
+}
+
+// cardHeadline is what a card is called, and its title when the headline is
+// a sentence that says something else. A card of pull requests alone goes by
+// its title: the body of a pull request is written for its reviewer.
+func cardHeadline(c Card) (headline, title string) {
+	title, headline = plainTitle(c.Title), cardSentence(c)
+	pullsOnly := !slices.ContainsFunc(c.Items, func(it Item) bool { return ForgeType(it) != ForgePullRequest })
+	switch {
+	case headline == "" || title != "" && pullsOnly:
+		return title, ""
+	case strings.EqualFold(strings.TrimSuffix(headline, "."), title):
+		return headline, ""
+	}
+	return headline, title
+}
+
+// plainTitle is a title without its conventional-commit prefix. When one
+// word is left, the scope says what it is about: "chore(release): v1.2.0"
+// is "Release v1.2.0".
+func plainTitle(title string) string {
+	title = strings.ReplaceAll(cleanTitle(clean(title)), "`", "")
+	head, rest := commitPrefix(title)
+	if _, scope, ok := strings.Cut(strings.TrimRight(head, ")!"), "("); ok && !strings.Contains(rest, " ") {
+		rest = scope + " " + rest
+	}
+	return sentenceCase(rest)
 }
 
 // maxActions is the most copy commands a card offers.
