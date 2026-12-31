@@ -36,6 +36,11 @@ random sources and imports no board or dispatch package. Time and every other
 observation are inputs. The package computes advice only; a caller displays or
 executes the resulting moves.
 
+`internal/planstore` keeps the last `World` and its `Plan` in
+`<base root>/extensions/plan/`, so that readers need neither the board's
+private state nor a second calculation. It refuses an older generation, a pair
+that does not belong together, and a pair of another project.
+
 ## Dispatch and the tracker
 
 Dispatch is the factory’s first write into an external tracker. It updates an optional

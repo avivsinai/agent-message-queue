@@ -51,6 +51,7 @@ const (
 // Reviewers are seats already reading the current round.
 type Item struct {
 	ID            string    `json:"id"`
+	Title         string    `json:"title,omitempty"` // for people; the plan does not read it
 	Stage         Stage     `json:"stage"`
 	Holder        string    `json:"holder,omitempty"`
 	Since         time.Time `json:"since"`
