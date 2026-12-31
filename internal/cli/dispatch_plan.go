@@ -6,10 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/plan"
 	"github.com/avivsinai/agent-message-queue/internal/planstore"
@@ -26,7 +28,7 @@ func dispatchPlan(args []string, now time.Time) error {
 	help := usageWithFlags(fs, "amq dispatch plan [--why <item>] [--json]",
 		"Show what limits the project now and the next step of each free seat of this host, with the reason. Read-only advice: it claims and sends nothing.",
 		"The background sync of the board ("+planSyncCommand+") writes the plan. A seat whose workers are all busy has no line.",
-		"An old plan is shown with its age first. Exit 6 means that there is no usable plan. With --why, exit 3 means that the plan does not know the item.")
+		"An old plan, using the board's configured liveness window, is shown with its age first. Exit 6 means that there is no usable plan. With --why, exit 3 means that the plan does not know the item.")
 	if done, err := parseFlags(fs, args, help); done || err != nil {
 		return err
 	}
@@ -59,10 +61,22 @@ func dispatchPlan(args []string, now time.Time) error {
 		text = planText(world, computed)
 	}
 	age := max(0, now.Sub(computed.ComputedAt))
-	if age > boardcontract.DefaultLivenessWindow {
+	if age > configuredPlanFreshnessWindow() {
 		text = fmt.Sprintf("This plan is %s old. Check that %s runs.\n\n", planAge(age), planSyncCommand) + text
 	}
 	return writeStdout("%s\nFrom: snapshot %d, %s old. Advice only.\n", text, computed.Generation, planAge(age))
+}
+
+func configuredPlanFreshnessWindow() time.Duration {
+	home, err := amqhome.Dir()
+	if err != nil {
+		return boardcontract.DefaultLivenessWindow
+	}
+	data, err := os.ReadFile(filepath.Join(home, boardcontract.ConfigFileName))
+	if err != nil {
+		return boardcontract.DefaultLivenessWindow
+	}
+	return boardcontract.LivenessWindowFromConfig(data)
 }
 
 func planText(world plan.World, computed plan.Plan) string {
@@ -72,7 +86,7 @@ func planText(world plan.World, computed plan.Plan) string {
 		if stage.Open == 0 {
 			continue
 		}
-		fmt.Fprintf(&out, "  %s %d", stage.Stage.Word(), stage.Open)
+		fmt.Fprintf(&out, "  %s %d", sanitizeForTTY(stage.Stage.Word()), stage.Open)
 		if stage.Available > 0 {
 			fmt.Fprintf(&out, " (%s)", stage.Takers())
 		}

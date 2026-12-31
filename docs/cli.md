@@ -2553,7 +2553,7 @@ Usage:
 
 Show what limits the project now and the next step of each free seat of this host, with the reason. Read-only advice: it claims and sends nothing.
 The background sync of the board (amq-board sync --watch) writes the plan. A seat whose workers are all busy has no line.
-An old plan is shown with its age first. Exit 6 means that there is no usable plan. With --why, exit 3 means that the plan does not know the item.
+An old plan, using the board's configured liveness window, is shown with its age first. Exit 6 means that there is no usable plan. With --why, exit 3 means that the plan does not know the item.
 
 Options:
   -json

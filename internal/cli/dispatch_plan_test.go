@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,5 +83,45 @@ From: snapshot 91822, 3.0 h old. Advice only.
 	}
 	if err := dispatchPlan([]string{"--root", t.TempDir()}, now); GetExitCode(err) != ExitActionRequired {
 		t.Errorf("no plan: %v", err)
+	}
+}
+
+// Regression for independent review: the plan's stale advice uses the same
+// configured freshness window as the board, not its default.
+func TestDispatchPlanUsesBoardFreshnessWindow(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board.json"), []byte(`{"liveness_window":"1ns"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	root := t.TempDir()
+	project, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	world := plan.World{Project: project, Generation: 1, Now: now}
+	if err := planstore.Write(root, world, plan.Compute(world)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := captureStdout(t, func() error {
+		return dispatchPlan([]string{"--root", root}, now.Add(time.Second))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(got, "This plan is 1 s old. Check that amq-board sync --watch runs.") {
+		t.Fatalf("configured stale advice missing:\n%s", got)
+	}
+}
+
+// Regression for review: a stored stage name cannot write terminal controls.
+func TestPlanTextSanitizesStageName(t *testing.T) {
+	got := planText(plan.World{}, plan.Plan{Stages: []plan.StagePlan{{Stage: plan.Stage("build\r\x1b[2J"), Open: 1}}})
+	if strings.ContainsAny(got, "\r\x1b") {
+		t.Fatalf("stage name contains terminal controls: %q", got)
 	}
 }

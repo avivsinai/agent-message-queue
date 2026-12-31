@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -27,7 +28,7 @@ func TestReadRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "future", now: now.Add(-time.Hour), want: "from the future"},
+		{name: "future", now: now.Add(-time.Second), want: "from the future"},
 		{name: "another project", want: "another project", change: func(t *testing.T, dir string, world plan.World) {
 			world.Project = "v1:darwin:1:1"
 			data, err := json.Marshal(record{World: world, Plan: plan.Compute(world)})
@@ -88,5 +89,33 @@ func TestReadRefusals(t *testing.T) {
 				t.Fatalf("ErrNoPlan reported for %v", err)
 			}
 		})
+	}
+}
+
+// Regression for independent review: an existing plan directory must retain
+// the store's private permissions for both readers and the writer.
+func TestNonPrivateDirectoryIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not available")
+	}
+	root := t.TempDir()
+	project, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	world := plan.World{Project: project, Generation: 7, Now: now}
+	if err := Write(root, world, plan.Compute(world)); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, extensionsDir, planDir)
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(root, world, plan.Compute(world)); err == nil || !strings.Contains(err.Error(), "mode is 0755, want 0700") {
+		t.Fatalf("Write with a non-private directory = %v", err)
+	}
+	if _, _, err := Read(root, now); err == nil || !strings.Contains(err.Error(), "mode is 0755, want 0700") {
+		t.Fatalf("Read with a non-private directory = %v", err)
 	}
 }

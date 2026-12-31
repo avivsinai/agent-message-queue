@@ -6,6 +6,9 @@ import "time"
 // query responses. Callers require this exact value and refuse mismatches.
 const QuerySchemaV1 = "amq/board-query/v1"
 
+// ConfigFileName is the user board configuration's name under the AMQ home.
+const ConfigFileName = "board.json"
+
 // DefaultLivenessWindow is how long observed seat activity counts as live.
 const DefaultLivenessWindow = 30 * time.Minute
 

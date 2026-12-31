@@ -25,9 +25,6 @@ const (
 // history rows is about 3 MB.
 const maxFileBytes = 16 << 20
 
-// clockSlack allows a plan that was published after the reader took its time.
-const clockSlack = time.Minute
-
 // ErrNoPlan means that no plan was stored for this project yet.
 var ErrNoPlan = errors.New("no stored plan")
 
@@ -74,6 +71,9 @@ func Write(baseRoot string, world plan.World, computed plan.Plan) error {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
+	if err := requirePrivateDirectory(dir); err != nil {
+		return err
+	}
 	if stored, err := decode(dir); err == nil && checkProject(project, stored.World) == nil && world.Generation < stored.World.Generation {
 		return fmt.Errorf("plan generation %d is older than the stored generation %d; if the board state was created again, remove %s",
 			world.Generation, stored.World.Generation, dir.DisplayPath(planFile))
@@ -113,6 +113,9 @@ func read(baseRoot string, now time.Time) (record, error) {
 		return record{}, err
 	}
 	defer func() { _ = dir.Close() }()
+	if err := requirePrivateDirectory(dir); err != nil {
+		return record{}, err
+	}
 	stored, err := decode(dir)
 	if err != nil {
 		return record{}, err
@@ -120,10 +123,21 @@ func read(baseRoot string, now time.Time) (record, error) {
 	if err := checkProject(project, stored.World); err != nil {
 		return record{}, err
 	}
-	if stored.Plan.ComputedAt.After(now.Add(clockSlack)) {
+	if stored.Plan.ComputedAt.After(now) {
 		return record{}, fmt.Errorf("the stored plan is from the future (%s)", stored.Plan.ComputedAt.Format(time.RFC3339))
 	}
 	return stored, nil
+}
+
+func requirePrivateDirectory(dir *fsq.DeliveryRoot) error {
+	info := dir.FileInfo()
+	if info == nil {
+		return fmt.Errorf("plan directory identity is unavailable")
+	}
+	if mode := info.Mode().Perm(); mode != 0o700 {
+		return fmt.Errorf("plan directory mode is %04o, want 0700", mode)
+	}
+	return nil
 }
 
 func checkProject(project string, world plan.World) error {
