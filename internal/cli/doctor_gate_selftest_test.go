@@ -1,10 +1,10 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func setDoctorGateSelfTestHome(t *testing.T, home string) {
@@ -58,11 +59,10 @@ func buildDoctorGateRemote(t *testing.T) string {
 			return
 		}
 		doctorGateRemoteBin = filepath.Join(cliSecureTempRoot, "doctor-gate-amq-remote")
-		command := exec.Command("go", "build", "-o", doctorGateRemoteBin, "./cmd/amq-remote")
-		command.Dir = repo
-		command.Env = cliTestBuildEnv
-		if output, err := command.CombinedOutput(); err != nil {
-			doctorGateRemoteErr = fmt.Errorf("build amq-remote: %w\n%s", err, output)
+		if err := testenv.BuildGoProgram(context.Background(), testenv.GoBuildOptions{
+			Dir: repo, Env: cliTestBuildEnv, Output: doctorGateRemoteBin, Packages: []string{"./cmd/amq-remote"},
+		}); err != nil {
+			doctorGateRemoteErr = fmt.Errorf("build amq-remote: %w", err)
 		}
 	})
 	if doctorGateRemoteErr != nil {

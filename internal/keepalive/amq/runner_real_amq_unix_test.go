@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"golang.org/x/sys/unix"
 )
 
@@ -120,15 +121,16 @@ var buildRealAMQBinaryOnce = sync.OnceValues(func() (string, error) {
 	binary := filepath.Join(realAMQBinaryBuildDir, "amq")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", binary, "./cmd/amq")
-	cmd.Dir = repoRoot
-	cmd.Env = append(realAMQCleanEnv(), "HOME="+realAMQBuildHome)
-	output, err := cmd.CombinedOutput()
-	if ctx.Err() != nil {
-		return "", fmt.Errorf("build real amq binary timed out: %w\n%s", ctx.Err(), output)
-	}
-	if err != nil {
-		return "", fmt.Errorf("build real amq binary: %w\n%s", err, output)
+	if err := testenv.BuildGoProgram(ctx, testenv.GoBuildOptions{
+		Dir:      repoRoot,
+		Env:      append(realAMQCleanEnv(), "HOME="+realAMQBuildHome),
+		Output:   binary,
+		Packages: []string{"./cmd/amq"},
+	}); err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("build real amq binary timed out: %w", ctx.Err())
+		}
+		return "", fmt.Errorf("build real amq binary: %w", err)
 	}
 	return binary, nil
 })

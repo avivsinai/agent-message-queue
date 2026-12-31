@@ -5,12 +5,13 @@ package cli
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 const ()
@@ -146,13 +147,14 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", binary, source)
-	output, err := cmd.CombinedOutput()
+	err := testenv.BuildGoProgram(ctx, testenv.GoBuildOptions{
+		Output: binary, Packages: []string{source},
+	})
 	if ctx.Err() != nil {
-		t.Fatalf("build bound probe helper timed out: %v\n%s", ctx.Err(), output)
+		t.Fatalf("build bound probe helper timed out: %v\n%v", ctx.Err(), err)
 	}
 	if err != nil {
-		t.Fatalf("build bound probe helper: %v\n%s", err, output)
+		t.Fatalf("build bound probe helper: %v", err)
 	}
 	signTestAMQ(t, binary)
 	if err := os.Chmod(binary, 0o700); err != nil {

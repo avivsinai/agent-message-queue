@@ -590,8 +590,10 @@ func main() {
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if output, err := exec.Command("go", "build", "-o", hookHelper, hookHelperSource).CombinedOutput(); err != nil {
-		t.Fatalf("build inline-hook helper: %v\n%s", err, output)
+	if err := testenv.BuildGoProgram(t.Context(), testenv.GoBuildOptions{
+		Output: hookHelper, Packages: []string{hookHelperSource},
+	}); err != nil {
+		t.Fatalf("build inline-hook helper: %v", err)
 	}
 	proofScript := func(capabilities string) string {
 		return `#!/bin/sh

@@ -140,12 +140,12 @@ func buildAMQTestBinary() {
 			name = "amq.exe"
 		}
 		exe := filepath.Join(dir, name)
-		build := exec.Command("go", "build", "-o", exe, "../amq")
-		build.Dir = amqBoardTestPackageDir()
-		build.Env = amqTestBuildCommandEnv()
-		assertAMQTestBuildTemp(build.Env)
-		if out, err := build.CombinedOutput(); err != nil {
-			fmt.Fprintf(os.Stderr, "build amq for tests in %s: %v: %s\n", build.Dir, err, out)
+		env := amqTestBuildCommandEnv()
+		assertAMQTestBuildTemp(env)
+		if err := testenv.BuildGoProgram(context.Background(), testenv.GoBuildOptions{
+			Dir: amqBoardTestPackageDir(), Env: env, Output: exe, Packages: []string{"../amq"},
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "build amq for tests in %s: %v\n", amqBoardTestPackageDir(), err)
 			os.Exit(1)
 		}
 		amqTestExe = exe

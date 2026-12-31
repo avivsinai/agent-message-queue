@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -91,8 +90,7 @@ func mustEnqueueConfigJSON(t *testing.T, cfg EnqueueConfigFile) []byte {
 
 func runEnqueueCLI(t *testing.T, args []string, stdin []byte, wantExit int, wantErr string) {
 	t.Helper()
-	cmd := exec.Command("go", append([]string{"run", "."}, args...)...)
-	cmd.Dir = bridgeMainDir(t)
+	cmd := exec.Command(buildBridgeBinary(t), args...)
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -114,15 +112,6 @@ func runEnqueueCLI(t *testing.T, args []string, stdin []byte, wantExit int, want
 	if wantErr != "" && !strings.Contains(combined, wantErr) {
 		t.Fatalf("enqueue stderr = %q, want substring %q", combined, wantErr)
 	}
-}
-
-func bridgeMainDir(t *testing.T) string {
-	t.Helper()
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
-	}
-	return filepath.Dir(file)
 }
 
 func TestRunEnqueueUnitRejectsMissingFlags(t *testing.T) {
