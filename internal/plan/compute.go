@@ -74,9 +74,9 @@ func newComputer(world World) *computer {
 	for i, seat := range c.seats {
 		c.seatByID[seat.id()] = i
 		if seat.live() && c.estimates.reject[seat.id()].n == 0 {
-			effect := "the project rejection average was used"
+			effect := "the average of the project was used"
 			if c.estimates.projectReject.n == 0 {
-				effect = "open builds and seat id broke the reviewer tie"
+				effect = "no past reviews; the seat with fewer open builds reviews first"
 			}
 			c.unknown("reviewer_rejection", "", seat.id(), effect)
 		}
@@ -102,7 +102,7 @@ func (c *computer) readAccounts() {
 			fresh := window.Used != nil && *window.Used >= 0 && *window.Used <= 1 && !window.ReadAt.IsZero() &&
 				!window.ReadAt.Before(c.world.Now.Add(-5*time.Minute)) && window.Reset.After(c.world.Now)
 			if !fresh {
-				c.unknown(field, "", "", "the account window was not applied")
+				c.unknown(field, "", "", "this usage limit was not counted")
 				continue
 			}
 			starts := 0
@@ -113,7 +113,7 @@ func (c *computer) readAccounts() {
 				}
 			}
 			if starts < 5 {
-				c.unknown(field, "", "", "fewer than five starts; the account window was not applied")
+				c.unknown(field, "", "", "fewer than five builds in it; this usage limit was not counted")
 				continue
 			}
 			c.budgets[account.ID] = append(c.budgets[account.ID], budget{
@@ -141,7 +141,7 @@ func (c *computer) readMachines() {
 	}
 	for _, seat := range c.seats {
 		if seat.live() && !known[seat.Host] {
-			c.unknown("machine."+seat.Host, "", seat.id(), "no load limit was applied")
+			c.unknown("machine."+seat.Host, "", seat.id(), "the load of this machine was not counted")
 		}
 	}
 }
@@ -187,7 +187,7 @@ func (c *computer) remaining(item Item) float64 {
 	ownerWait := 0.0
 	if item.NeedsOwner || item.Stage == Owner {
 		if c.world.Owner.AnswersPerDay == nil || *c.world.Owner.AnswersPerDay <= 0 {
-			c.unknown("owner_answers", item.ID, "", "no owner wait was added")
+			c.unknown("owner_answers", item.ID, "", "no time was added for the owner's answer")
 		} else {
 			ownerWait = 24 * float64(c.world.Owner.OpenQuestions) / *c.world.Owner.AnswersPerDay
 		}
@@ -201,10 +201,10 @@ func (c *computer) remaining(item Item) float64 {
 func (c *computer) makeSlots() {
 	for i, item := range c.items {
 		if item.Class == SizeUnknown {
-			c.unknown("class", item.ID, "", "the M class estimates were used")
+			c.unknown("class", item.ID, "", "counted as medium size")
 		}
 		if item.Priority == PriorityUnknown {
-			c.unknown("priority", item.ID, "", "the neutral P2 weight was used")
+			c.unknown("priority", item.ID, "", "counted as priority 2")
 		}
 		if item.Parked {
 			continue
@@ -262,7 +262,7 @@ func (c *computer) refusal(si, seat int) (Reason, bool) {
 	s, item := c.slots[si], c.items[c.slots[si].item]
 	if item.OwnerGate && !item.OwnerApproved {
 		r := because(ReasonOwnerGate, map[string]float64{"open_questions": float64(c.world.Owner.OpenQuestions)})
-		r.WaitFor = "owner approval"
+		r.WaitFor = "the owner's answer"
 		return r, true
 	}
 	if s.verb == Inspect {
@@ -272,7 +272,7 @@ func (c *computer) refusal(si, seat int) (Reason, bool) {
 			duplicate = duplicate || other.item == s.item && other.verb == Inspect && other.seat == seat
 		}
 		if duplicate {
-			return hardRule(map[string]float64{"required_reviews": float64(item.reviews())})
+			return hardRule("nobody reviews their own change, or one change twice", "a review by another seat", map[string]float64{"required_reviews": float64(item.reviews())})
 		}
 		return Reason{}, false
 	}
@@ -284,7 +284,7 @@ func (c *computer) refusal(si, seat int) (Reason, bool) {
 		}
 		builderLive := builder >= 0 && c.seats[builder].live()
 		if len(item.Authors) >= 2 && builderLive {
-			return hardRule(map[string]float64{"authors": 2})
+			return hardRule("two seats already wrote this change", "the seat that built it", map[string]float64{"authors": 2})
 		}
 		now, after, others := 0, 0, 0
 		for _, other := range c.seats {
@@ -300,12 +300,12 @@ func (c *computer) refusal(si, seat int) (Reason, bool) {
 			}
 		}
 		if after < min(item.reviews(), others) {
-			return hardRule(map[string]float64{"reviewers_before": float64(now), "reviewers_after": float64(after)})
+			return hardRule("if this seat writes it, too few seats are left to review it", "another seat that can review it", map[string]float64{"reviewers_before": float64(now), "reviewers_after": float64(after)})
 		}
 	}
 	if s.verb == Build && c.open[seat] >= 2*c.seats[seat].workers() {
 		r := because(ReasonBuildAdmission, map[string]float64{"open_builds": float64(c.open[seat]), "admission": float64(2 * c.seats[seat].workers())})
-		r.WaitFor = "an open build to merge or become unreviewable"
+		r.WaitFor = "one of them to merge"
 		return r, true
 	}
 	account := c.seats[seat].Account
@@ -325,10 +325,8 @@ func (c *computer) refusal(si, seat int) (Reason, bool) {
 	return Reason{}, false
 }
 
-func hardRule(numbers map[string]float64) (Reason, bool) {
-	r := because(ReasonHardRule, numbers)
-	r.WaitFor = "another live reviewer or an owner/outside review"
-	return r, true
+func hardRule(text, waitFor string, numbers map[string]float64) (Reason, bool) {
+	return Reason{Code: ReasonHardRule, Numbers: numbers, Text: text, WaitFor: waitFor}, true
 }
 
 func (c *computer) seatIndex(id string) int {
@@ -463,7 +461,7 @@ func (c *computer) waitReason(seat int) Reason {
 		}
 	}
 	r := because(ReasonNothingReady, map[string]float64{"free_workers": float64(c.free(seat))})
-	r.WaitFor = "a new item, verdict, or eligible reviewer"
+	r.WaitFor = "a new item or the result of a review"
 	return r
 }
 

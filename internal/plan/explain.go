@@ -22,7 +22,7 @@ func Explain(world World, id string) []Move {
 		}
 	}
 	if last < 0 {
-		return []Move{{Verb: Wait, Item: id, Because: stageReason(c.items[at])}}
+		return []Move{{Verb: Wait, Item: id, Because: c.stageReason(c.items[at])}}
 	}
 	for i := range last {
 		c.place(i)
@@ -61,25 +61,35 @@ func Explain(world World, id string) []Move {
 	}
 	if len(out) == 0 {
 		r := because(ReasonNoFreeWorker, nil)
-		r.WaitFor = "a live seat on this host"
+		r.Text, r.WaitFor = "no seat runs on this host now", "a seat to start"
 		out = append(out, Move{Verb: Wait, Item: id, Because: r})
 	}
 	return out
 }
 
-func stageReason(item Item) Reason {
+func (c *computer) stageReason(item Item) Reason {
+	names := func(ids ...string) string {
+		var out []string
+		for _, id := range ids {
+			if seat := c.seatIndex(id); seat >= 0 {
+				id = c.seats[seat].Handle
+			}
+			out = append(out, id)
+		}
+		return strings.Join(out, ", ")
+	}
 	r := because(ReasonStage, nil)
 	switch {
 	case item.Parked || item.Stage == Parked:
-		r.WaitFor = "the event that ends its parking"
+		r.WaitFor = "the event it is parked for"
 	case item.Stage == Ready:
 		r.WaitFor = strings.Join(item.Blockers, ", ")
 	case item.Stage == Building:
-		r.WaitFor = item.Holder + ", who builds it"
+		r.WaitFor = names(item.Holder) + ", who builds it"
 	case item.Stage == Rework:
-		r.WaitFor = strings.Join(item.Working, ", ") + ", who repairs it"
+		r.WaitFor = names(item.Working...) + ", who repairs it"
 	case item.Stage == Review:
-		r.WaitFor = "the verdict of its reviewers"
+		r.WaitFor = "the result of its review"
 	case item.Stage == Owner:
 		r.WaitFor = "the owner"
 	case item.Stage == Merged:

@@ -16,15 +16,14 @@ const (
 )
 
 var reasonText = map[string]string{
-	ReasonOrder:          "highest value for each expected hour",
-	ReasonBuilder:        "the builder still has the context",
-	ReasonHardRule:       "author, reviewer, or ownership rule",
-	ReasonOwnerGate:      "one-way work waits for the owner's yes",
-	ReasonBuildAdmission: "open builds reached the admission limit",
-	ReasonAccountBudget:  "the account window cannot fund another active task",
-	ReasonNothingReady:   "no ready item can use this worker",
-	ReasonNoFreeWorker:   "no free worker",
-	ReasonOtherSeatFirst: "allowed, but another free seat comes first",
+	ReasonOrder:          "first by priority and the time it still needs",
+	ReasonBuilder:        "this seat built it and still knows it",
+	ReasonOwnerGate:      "it cannot be undone, so the owner must agree first",
+	ReasonBuildAdmission: "it has as many open builds as the plan allows",
+	ReasonAccountBudget:  "its account has too little usage left for one more task",
+	ReasonNothingReady:   "there is no work for it now",
+	ReasonNoFreeWorker:   "all its workers are busy",
+	ReasonOtherSeatFirst: "it may take it, but another free seat comes first",
 	ReasonStage:          "no seat can take it now",
 }
 
@@ -40,5 +39,5 @@ func constraintText(best Stage, hours float64, open, free int) string {
 	if best == Building || best == Review || best == Rework {
 		text += ", " + takers(free)
 	}
-	return fmt.Sprintf("%s; %.1f expected hours", text, hours)
+	return fmt.Sprintf("%s; about %.1f h of work left", text, hours)
 }

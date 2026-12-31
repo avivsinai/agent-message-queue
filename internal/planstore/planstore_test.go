@@ -15,34 +15,29 @@ import (
 
 func TestReadRefusals(t *testing.T) {
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
-	replaceWorld := func(change func(*plan.World)) func(*testing.T, string, plan.World) {
-		return func(t *testing.T, dir string, world plan.World) {
-			change(&world)
-			data, err := json.Marshal(world)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, worldFile), data, 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
 	for _, tc := range []struct {
 		name   string
 		change func(t *testing.T, dir string, world plan.World)
 		now    time.Time
-		want   string // empty: the pair is returned
+		want   string // empty: the plan is returned
 	}{
-		{name: "stored pair", now: now.Add(40 * time.Second)},
+		{name: "stored plan", now: now.Add(40 * time.Second)},
 		{name: "no plan", want: ErrNoPlan.Error(), change: func(t *testing.T, dir string, _ plan.World) {
 			if err := os.RemoveAll(dir); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		{name: "future", now: now.Add(-time.Hour), want: "from the future"},
-		{name: "another project", want: "another project", change: replaceWorld(func(w *plan.World) { w.Project = "v1:darwin:1:1" })},
-		{name: "another generation", want: "was not computed from this world", change: replaceWorld(func(w *plan.World) { w.Generation++ })},
-		{name: "another reading of one generation", want: "was not computed from this world", change: replaceWorld(func(w *plan.World) { w.Now = w.Now.Add(time.Second) })},
+		{name: "another project", want: "another project", change: func(t *testing.T, dir string, world plan.World) {
+			world.Project = "v1:darwin:1:1"
+			data, err := json.Marshal(record{World: world, Plan: plan.Compute(world)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, planFile), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "too large", want: "larger than", change: func(t *testing.T, dir string, _ plan.World) {
 			if err := os.Truncate(filepath.Join(dir, planFile), maxFileBytes+1); err != nil {
 				t.Fatal(err)

@@ -47,25 +47,25 @@ func TestDispatchPlanPrintsTheStoredPlan(t *testing.T) {
 		now  time.Time
 		want string
 	}{
-		{now: now.Add(40 * time.Second), want: `Now limited by: build. 2 open, 2 free workers can take one; 3.4 expected hours.
+		{now: now.Add(40 * time.Second), want: `Now limited by: build. 2 open, 2 free workers can take one; about 3.4 h of work left.
 Open now:  build 2 (2 free workers can take one)  review 1 (3 free workers can take one)  rework 1 (3 free workers can take one)
 
- ben   review  #3171 empty board    highest value for each expected hour: waits 38 min, priority 1, about 0.7 h to the user, this seat rejects 100 %, open builds 0
- ada   rework  qx41 quality report  the builder still has the context: waits 6 min, priority 1, about 1.2 h to the user
- cleo  build   nz4u task size       highest value for each expected hour: waits 5.0 h, priority 2, about 1.5 h to the user
- dana  wait                         the account window cannot fund another active task: 5 % left, 19 % for each task, active tasks 1; until Thu 02:00 UTC
+ ben   review  #3171 empty board    first by priority and the time it still needs: waits 38 min, priority 1, about 0.7 h until users have it, this seat sends back 100 % of its reviews, open builds 0
+ ada   rework  qx41 quality report  this seat built it and still knows it: waits 6 min, priority 1, about 1.2 h until users have it
+ cleo  build   nz4u task size       first by priority and the time it still needs: waits 5.0 h, priority 2, about 1.5 h until users have it
+ dana  wait                         its account has too little usage left for one more task: 5 % left, a task uses about 19 %, tasks to pay for 1; until Thu 02:00 UTC
 
 Not known:
- class of r7km: the M class estimates were used
+ class of r7km: counted as medium size
 
 From: snapshot 91822, 40 s old. Advice only.
 `},
 		{args: []string{"--why", "nz4u"}, now: now.Add(3 * time.Hour), want: `This plan is 3.0 h old. Check that amq-board sync --watch runs.
 
-nz4u task size: build by cleo. highest value for each expected hour: waits 5.0 h, priority 2, about 1.5 h to the user
- not ada   open builds reached the admission limit: open builds 2, limit 2; waits for an open build to merge or become unreviewable
- not ben   no free worker
- not dana  the account window cannot fund another active task: 5 % left, 19 % for each task, active tasks 1; until Thu 02:00 UTC
+nz4u task size: build by cleo. first by priority and the time it still needs: waits 5.0 h, priority 2, about 1.5 h until users have it
+ not ada   it has as many open builds as the plan allows: open builds 2, limit 2; waits for one of them to merge
+ not ben   all its workers are busy
+ not dana  its account has too little usage left for one more task: 5 % left, a task uses about 19 %, tasks to pay for 1; until Thu 02:00 UTC
 
 From: snapshot 91822, 3.0 h old. Advice only.
 `},
