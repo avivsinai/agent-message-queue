@@ -403,16 +403,15 @@ func coopWaitHandOverLeft(root, me string, now time.Time) time.Duration {
 // hook runs in keeps an asyncRewake hook in the background, for a seat
 // whose opt-in is optIn.
 func coopWaitRunsInBackground(optIn bool) bool {
-	_, ok := coopWaitAdmits(optIn)
+	ok, _ := coopWaitAdmits(optIn)
 	return ok
 }
 
-// coopWaitAdmits returns the host session of this hook when it may run the
-// waiter: a host that needs an opt-in is admitted only when optIn, the
-// opt-in the caller already read for the seat.
-func coopWaitAdmits(optIn bool) (launch.HolderIdentity, bool) {
-	host, support, ok := coopWaitHost()
-	return host, ok && (!support.OptIn || optIn)
+// Only a supported host can be missing just the seat's opt-in.
+func coopWaitAdmits(optIn bool) (admitted, missingOptIn bool) {
+	_, support, ok := coopWaitHost()
+	missingOptIn = ok && support.OptIn && !optIn
+	return ok && !missingOptIn, missingOptIn
 }
 
 // coopWaitHost admits only a recorded ancestor session whose entrypoint

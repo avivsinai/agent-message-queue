@@ -1,8 +1,9 @@
 package dialogguard
 
 // NameMax is the longest name a marker may carry as its what: a tool or
-// prompt-kind name, never command text.
-const NameMax = 64
+// prompt-kind name, never command text. The Claude API accepts a tool name of
+// at most 128 characters, and a long MCP tool name uses them.
+const NameMax = 128
 
 // Name keeps a name-shaped value: [A-Za-z0-9_.:-], at most NameMax
 // characters. Anything else reads empty. Doctor --ops, the wake and the

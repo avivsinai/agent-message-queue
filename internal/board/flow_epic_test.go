@@ -30,7 +30,20 @@ func TestEpicWithChildrenStaysOffFlow(t *testing.T) {
 	parentRef := Ref{Kind: RefBead, ID: "x36b"}
 	add("task-child", "x36b.10", StateActive, false, Relation{Kind: RelationRelated, To: parentRef, Basis: "parent-child"})
 	add("task-epic", "x36b", StateActive, true)
+	// A review found "Waits for a card: x36b, ." on the Work page: the epic
+	// that blocks this task is on no list, so it has no stage to print.
+	add("task-waits", "x36c", StateBlocked, false)
+	waits := s.Facts["beads:/work/.beads:x36c"]
+	waits.Fact.Evidence = []Evidence{{Field: "open_blocker", Value: "x36b"}}
+	s.Facts[waits.Alias] = waits
 	m := s.Project(DefaultConfig(), now, "test")
+	var page bytes.Buffer
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if want := `<p class="work-cause"><b>Waits for a card:</b> x36b.</p>`; !strings.Contains(page.String(), want) {
+		t.Errorf("the blocked card does not say %q", want)
+	}
 	stages := map[string]Stage{}
 	for _, v := range m.Flow {
 		for _, id := range v.CardIDs {

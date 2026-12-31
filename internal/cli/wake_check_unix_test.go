@@ -45,6 +45,53 @@ type wakeCheckWire struct {
 	NextAction               string `json:"next_action"`
 }
 
+// Issue #3232: the owning-terminal remedy omitted how an external Claude
+// Code chat joins. Review found that even the queue owner's default session
+// must be explicit when the chat runs in a project with another default.
+// A base mailbox cannot be joined at all.
+func TestWakeCheckOffersClaudeJoinOnlyForExternalHandles(t *testing.T) {
+	setupProjectFixture(t, "claude")
+	args := []string{"-y", "--agents", "claude", "--external", "mayor", "--default-session", "work", "--launcher-preference", "commands"}
+	if _, err := captureEnvStdout(t, func() error { return runSetup(args) }); err != nil {
+		t.Fatal(err)
+	}
+	stubWakeCheckRuntime(t, false, "0.49.14")
+	for _, tc := range []struct{ handle, session string }{
+		{"claude", "work"}, {"mayor", "work"}, {"claude", ""}, {"mayor", ""},
+	} {
+		handle := tc.handle
+		check := []string{"check", "--me", handle, "--json"}
+		if tc.session != "" {
+			check = append(check, "--session", tc.session)
+		}
+		out, err := captureEnvStdout(t, func() error {
+			return runWake(check)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got wakeCheckWire
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.RestartCapability != "operator_only" || !got.OperatorTerminalRequired || !strings.HasPrefix(got.NextAction, "from the owning terminal, run ") {
+			t.Fatalf("%s: lost the operator remedy: %s", handle, out)
+		}
+		hints := []string{"Claude Code", "amq coop install-hooks", "new session", "amq coop join --me mayor --session work"}
+		if tc.session == "" {
+			if strings.Contains(got.NextAction, "amq coop join") {
+				t.Fatalf("cannot join a base mailbox: %s", got.NextAction)
+			}
+			hints = []string{"Claude Code", "the operator", "named session", "amq wake check --me mayor --session <name>"}
+		}
+		for _, hint := range hints {
+			if strings.Contains(got.NextAction, hint) != (handle == "mayor") {
+				t.Fatalf("%s: unexpected guidance for %q: %s", handle, hint, got.NextAction)
+			}
+		}
+	}
+}
+
 func TestWakeCheckReportsAgentSafeDirectStartFromTTYWithoutMutation(t *testing.T) {
 	root := secureTempDirForTest(t)
 	if err := fsq.EnsureAgentDirs(root, "codex"); err != nil {

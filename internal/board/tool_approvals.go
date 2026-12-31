@@ -10,6 +10,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 // ToolApproval is the board's bounded projection of one action-gate request.
@@ -55,6 +56,14 @@ type ToolApprovals struct {
 	ErrorCodes    []string          `json:"error_codes,omitempty"`
 	ReadAt        time.Time         `json:"read_at"`
 	OutsideBoard  int               `json:"outside_board_count,omitempty"`
+}
+
+// Holds reports whether the read approvals show or have settled the exact gated
+// request req. A decision or a tool result ends the prompt; expiry alone does not.
+func (s *ToolApprovals) Holds(req dialog.Request) bool {
+	return s != nil && req.ApprovalRequest != "" && slices.ContainsFunc(s.Records, func(r ToolApproval) bool {
+		return r.ID == req.ApprovalRequest && r.toolCallID == req.ToolCallID && r.Status != "expired"
+	})
 }
 
 // ToolApprovalReader is the small seam between the authorized action-gate
