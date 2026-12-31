@@ -1,6 +1,7 @@
 // Command amq-chatwatch polls an operator-configured read-only chat command
 // and sends short reply notices through AMQ. It owns no chat credentials or
 // reply archive. Provider calls and AMQ calls use fixed argv, never a shell.
+// Temporary leaf cache timing probe; this draft closes after measurement.
 package main
 
 import (
