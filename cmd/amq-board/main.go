@@ -61,6 +61,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board metrics [--since DUR] [--format prom|json] [--out FILE]
        amq-board tasks [--since DUR] [--limit N] [--out FILE] [--json] [--metrics-out FILE] [--request-refresh-after DUR]
        amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]
+       amq-board usage-snapshot --json [--window 5h|7d|30d|all]
        amq-board team roots add <path> --name NAME --harness PROVIDER [--harness PROVIDER ...] --launcher LAUNCHER --model ALIAS=MODEL [--model HARNESS:ALIAS=MODEL ...] [--default-coder ALIAS] [--base REF]
        (the first provider is the legacy primary; later providers use harness_models)
        amq-board retro --gate owner-audit --json
@@ -88,6 +89,8 @@ have permanent task IDs. The configured trackers carry task facts.
 Owner commands make scoped local corrections; they never write sources.
 statusline reads Claude Code's documented status-line JSON from stdin and
 silently records plan-limit readings; the owner wires it in their own script.
+usage-snapshot prints the saved token use of this computer for a board on
+another computer of the same owner.
 `
 
 func main() {

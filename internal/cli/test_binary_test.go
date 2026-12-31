@@ -4,11 +4,12 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // buildTestAMQ signs the test copy after Go links it. macOS 26.5 can reject
@@ -16,20 +17,16 @@ import (
 // Launch Constraint violation; installed AMQ builds are unaffected.
 func buildTestAMQ(t *testing.T, repoRoot, destination string, buildArgs ...string) {
 	t.Helper()
-	args := make([]string, 0, len(buildArgs)+4)
-	args = append(args, "build")
-	args = append(args, buildArgs...)
-	args = append(args, "-o", destination, "./cmd/amq")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Dir = repoRoot
-	output, err := cmd.CombinedOutput()
+	err := testenv.BuildGoProgram(ctx, testenv.GoBuildOptions{
+		Dir: repoRoot, Output: destination, BuildArgs: buildArgs, Packages: []string{"./cmd/amq"},
+	})
 	if ctx.Err() != nil {
-		t.Fatalf("build test amq timed out: %v\n%s", ctx.Err(), output)
+		t.Fatalf("build test amq timed out: %v\n%v", ctx.Err(), err)
 	}
 	if err != nil {
-		t.Fatalf("build test amq: %v\n%s", err, output)
+		t.Fatalf("build test amq: %v", err)
 	}
 	signTestAMQ(t, destination)
 }
@@ -64,16 +61,15 @@ func buildSharedTestBinary(t *testing.T, destination, pkg string, errSlot *error
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", destination, pkg)
-	cmd.Dir = repo
-	cmd.Env = cliTestBuildEnv
-	output, err := cmd.CombinedOutput()
+	err = testenv.BuildGoProgram(ctx, testenv.GoBuildOptions{
+		Dir: repo, Env: cliTestBuildEnv, Output: destination, Packages: []string{pkg},
+	})
 	if ctx.Err() != nil {
-		*errSlot = fmt.Errorf("build shared test %s timed out: %w\n%s", pkg, ctx.Err(), output)
+		*errSlot = fmt.Errorf("build shared test %s timed out: %w\n%v", pkg, ctx.Err(), err)
 		return
 	}
 	if err != nil {
-		*errSlot = fmt.Errorf("build shared test %s: %w\n%s", pkg, err, output)
+		*errSlot = fmt.Errorf("build shared test %s: %w", pkg, err)
 		return
 	}
 	*errSlot = fmt.Errorf("sign shared test %s did not complete", pkg)

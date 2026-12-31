@@ -480,7 +480,13 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	// history skips the command whose result would be discarded.
 	sourceEnv.HasUnrecordedCapture = r.unrecordedHas && (!memo.valid || outsideWrite || slowRead)
 	machine := board.ReadMachineLoad(now)
+	// The other computers are read beside the sources, and into their own store.
+	remote := make(chan error, 1)
+	go func() { remote <- refreshRemoteUsage(ctx, cfg.Usage, now, r.watch, r.loader.Logf) }()
 	acquisition := acquireBoard(ctx, sourceEnv, cfg, opt)
+	if err := <-remote; err != nil && ctx.Err() == nil {
+		r.loader.Logf("usage of other computers not stored: %v", err)
+	}
 	acquisition.Machine = machine
 	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
 	acquisition.ProjectID = projectID

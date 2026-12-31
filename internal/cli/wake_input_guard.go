@@ -228,15 +228,13 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 	if state.lastRead.After(now) {
 		// A clock step can leave a valid read stamp in the future. Its age is
 		// unknown, so the release time runs from when the wake first saw it.
-		if !state.lastRead.Equal(g.futureRead) {
-			g.futureRead, g.futureSince = state.lastRead, now
-		}
+		since := g.seenFutureRead(state.lastRead, now)
 		if stale := cfg.staleReleaseFor(); stale > 0 && state.pendingBytes == 0 {
-			if now.Sub(g.futureSince) >= stale {
+			if now.Sub(since) >= stale {
 				return inputStale
 			}
 			if !owedEnter {
-				g.staleAt = g.futureSince.Add(stale)
+				g.staleAt = since.Add(stale)
 			}
 		}
 		return inputUnknown
@@ -259,6 +257,16 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		}
 	}
 	return inputUnknown
+}
+
+// seenFutureRead reports when the wake first saw read, a stamp after now.
+// The guard keeps this time for one stamp only, so callers pass the
+// terminal's current last read.
+func (g *wakeInputGuard) seenFutureRead(read, now time.Time) time.Time {
+	if !read.Equal(g.futureRead) {
+		g.futureRead, g.futureSince = read, now
+	}
+	return g.futureSince
 }
 
 // hookStaleReleaseTime is the minimum wait before a hook-doorbell seat
@@ -309,7 +317,19 @@ func (cfg *wakeConfig) reminderHold(now time.Time) (time.Duration, bool) {
 	if stale <= 0 {
 		return wakeDoorbellRetryMax, true
 	}
-	if wait := cfg.inputGuard.lastOwnRead.Add(stale).Sub(now); wait > 0 {
+	since := cfg.inputGuard.lastOwnRead
+	if since.After(now) {
+		// The clock was set back, so the own stamp has no age. Count from the
+		// terminal's current last read, as inputDecision does: with two stamps,
+		// each check would restart the time of the other.
+		if state, err := cfg.inputGuard.sample(); err == nil && state.hasLastRead && !state.lastRead.IsZero() {
+			since = state.lastRead
+		}
+		if since.After(now) {
+			since = cfg.inputGuard.seenFutureRead(since, now)
+		}
+	}
+	if wait := since.Add(stale).Sub(now); wait > 0 {
 		// Look again soon: a change of input_guard or input_stale_for must
 		// apply to a cohort that is already held.
 		return min(wait, wakeDoorbellRetryBase), true

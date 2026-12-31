@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -31,7 +32,14 @@ type storedProjection struct {
 	Model        Model            `json:"model"`
 }
 
+// projectionConfig is the part of cfg that the projection depends on. Of the
+// other computers it is the name: a command can hold a private value.
 func projectionConfig(cfg FileConfig) FileConfig {
+	hosts := cfg.Usage.Hosts
+	cfg.Usage.Hosts, cfg.Usage.Warnings = nil, nil
+	for _, host := range hosts {
+		cfg.Usage.Hosts = append(cfg.Usage.Hosts, usage.Host{Name: host.Name})
+	}
 	cfg.RejectedKeys, cfg.Deprecations, cfg.ReadFailed = nil, nil, false
 	return cfg
 }

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -139,12 +140,12 @@ func buildAMQTestBinary() {
 			name = "amq.exe"
 		}
 		exe := filepath.Join(dir, name)
-		build := exec.Command("go", "build", "-o", exe, "../amq")
-		build.Dir = amqBoardTestPackageDir()
-		build.Env = amqTestBuildCommandEnv()
-		assertAMQTestBuildTemp(build.Env)
-		if out, err := build.CombinedOutput(); err != nil {
-			fmt.Fprintf(os.Stderr, "build amq for tests in %s: %v: %s\n", build.Dir, err, out)
+		env := amqTestBuildCommandEnv()
+		assertAMQTestBuildTemp(env)
+		if err := testenv.BuildGoProgram(context.Background(), testenv.GoBuildOptions{
+			Dir: amqBoardTestPackageDir(), Env: env, Output: exe, Packages: []string{"../amq"},
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "build amq for tests in %s: %v\n", amqBoardTestPackageDir(), err)
 			os.Exit(1)
 		}
 		amqTestExe = exe
@@ -362,6 +363,9 @@ func TestMain(m *testing.M) {
 			notify(endpoint)
 		}
 		cmd := exec.Command(amq, os.Args[1:]...)
+		if replace := os.Getenv("AMQ_BOARD_TEST_SEAT_REPLACE"); replace != "" && len(os.Args) > 3 && slices.Equal(os.Args[1:4], []string{"launch", "seat", "replace"}) {
+			cmd = exec.Command("/bin/sh", append([]string{"-c", replace, "amq"}, os.Args[1:]...)...)
+		}
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		if err := cmd.Run(); err != nil {
 			var exit *exec.ExitError

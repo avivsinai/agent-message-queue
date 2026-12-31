@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 const stderrDrainModeForTest = "AMQ_KEEPALIVE_INTERNAL_STDERR_DRAIN_V1=1"
@@ -160,9 +163,8 @@ func TestBuiltBinaryDoesNotEnterStderrDrainFromEnvironmentAlone(t *testing.T) {
 func buildKeepaliveForTest(t *testing.T) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "amq-keepalive")
-	cmd := exec.Command("go", "build", "-o", binary, ".")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build amq-keepalive: %v\n%s", err, output)
+	if err := testenv.BuildGoProgram(context.Background(), testenv.GoBuildOptions{Output: binary, Packages: []string{"."}}); err != nil {
+		t.Fatalf("build amq-keepalive: %v", err)
 	}
 	return binary
 }

@@ -1478,6 +1478,7 @@ func TestReconcileUntrustedAndRosterDriftAreStructured(t *testing.T) {
 		t.Fatalf("untrusted result=%#v", result)
 	}
 	// Keep the documented machine cause in reason; tell a person how to decide in remedy.
+	// Review finding: a plain first launch must not recommend --resume-only.
 	if result.Reason != "untrusted_config_digest" || result.Remedy != "the launch plan requires the owner's trust confirmation: run amq launch from an owner terminal outside an agent session and confirm it, or pass a trust_exact_subject decision with --apply from that terminal" {
 		t.Fatalf("untrusted result=%#v", result)
 	}

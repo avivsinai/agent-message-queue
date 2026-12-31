@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 const executionLockNonce = "55555555-5555-4555-8555-555555555555"
@@ -81,7 +84,7 @@ func writeSeatTicket(t *testing.T, f executionFixture, ticket ExecutionTicket) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.root.WriteFileAtomic(executionDirectory, "claude.json", raw, 0o600); err != nil {
+	if _, err := f.root.WriteFileAtomic(executionDirectory, ticket.Handle+".json", raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -89,6 +92,11 @@ func writeSeatTicket(t *testing.T, f executionFixture, ticket ExecutionTicket) {
 // inspectLockedTeam inspects a team of handles whose layout was created on boot
 // and is gone. An empty boot is the current one.
 func inspectLockedTeam(t *testing.T, f executionFixture, boot string, handles ...string) RebootState {
+	t.Helper()
+	return inspectLockedTeamWithOptions(t, f, boot, RebootInspectOptions{}, handles...)
+}
+
+func inspectLockedTeamWithOptions(t *testing.T, f executionFixture, boot string, options RebootInspectOptions, handles ...string) RebootState {
 	t.Helper()
 	backend := absentLayoutBackend{&reconcileBackend{name: "test", inspect: InspectAbsent}}
 	holder, err := currentHolder()
@@ -115,7 +123,7 @@ func inspectLockedTeam(t *testing.T, f executionFixture, boot string, handles ..
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
-	return InspectReboot(f.root, "host:test", map[string]Backend{"test": backend})
+	return InspectRebootWithOptions(f.root, "host:test", map[string]Backend{"test": backend}, options)
 }
 
 // A team that another container started comes back only after the kernel freed
@@ -155,12 +163,39 @@ func TestTeamNeedsProofForEachBoundSeat(t *testing.T) {
 func TestLockChangesNothingInItsOwnBootAndNamespace(t *testing.T) {
 	f := newExecutionFixture(t)
 	held := startLockedSeat(t, f)
+	ticket, err := LoadExecutionTicket(f.root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder = LocalHolder(holder.PID, holder.ProcessStart, holder.BootID)
+	ticket.ExecutionProcess = &holder
+	writeSeatTicket(t, f, ticket)
+	if state := inspectLockedTeam(t, f, "", "claude"); state.Reason != "layout_absent_same_boot" {
+		t.Errorf("live seat = %+v, want layout_absent_same_boot", state)
+	}
+	options := RebootInspectOptions{AllowSameBoot: true}
+	backends := map[string]Backend{"test": absentLayoutBackend{&reconcileBackend{name: "test", inspect: InspectAbsent}}}
+	if state := InspectRebootWithOptions(f.root, "host:test", backends, options); state.Reason != "seat_live_or_unverified" {
+		t.Errorf("opt-in live seat = %+v, want seat_live_or_unverified", state)
+	}
+	// Review finding: a surviving child may hold the lock after the recorded process ended.
 	recordSeatProcess(t, f, false)
-	for _, name := range []string{"held by a surviving child", "free"} {
-		if state := inspectLockedTeam(t, f, "", "claude"); state.Reason != "layout_absent_same_boot" {
-			t.Errorf("lock %s = %+v, want layout_absent_same_boot", name, state)
-		}
-		_ = held.Close()
+	if state := InspectRebootWithOptions(f.root, "host:test", backends, options); state.Status != "eligible" {
+		t.Errorf("held lock with ended recorded process = %+v, want eligible", state)
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+	recordSeatProcess(t, f, false)
+	if state := inspectLockedTeam(t, f, "", "claude"); state.Reason != "layout_absent_same_boot" {
+		t.Errorf("ended seat = %+v, want layout_absent_same_boot", state)
+	}
+	if state := InspectRebootWithOptions(f.root, "host:test", backends, options); state.Status != "eligible" || state.Reason != "same_boot_layout_absent" {
+		t.Errorf("opt-in ended seat = %+v, want same-boot recovery", state)
 	}
 }
 
@@ -318,6 +353,256 @@ func openSeatLock(t *testing.T, f executionFixture, handle string) *ExecutionLoc
 	}
 	t.Cleanup(func() { _ = held.Close() })
 	return held
+}
+
+func writeSameBootTicketState(t *testing.T, f executionFixture, handle, state string, holder HolderIdentity) {
+	t.Helper()
+	// Review finding: execution holders need the Linux namespace that lease holders omit.
+	holder = LocalHolder(holder.PID, holder.ProcessStart, holder.BootID)
+	if state == "missing" {
+		return
+	}
+	if state == "unreadable" {
+		if _, err := f.root.WriteFileAtomic(executionDirectory, handle+".json", []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	ticket := mustExecutionTicket(t, f, executionLockNonce)
+	ticket.Handle, ticket.State, ticket.Reason = handle, ExecutionAcknowledged, "provider_exec"
+	ticket.ProviderProcess = nil
+	if state == "ended" {
+		holder.PID, holder.ProcessStart = 2147483647, "ended"
+	}
+	ticket.ExecutionProcess = &holder
+	if ticket.TmuxPane != nil {
+		ticket.TmuxPane.Exec = holder
+	}
+	writeSeatTicket(t, f, ticket)
+}
+
+// Review finding: same-boot recovery treated unverified and missing seats as ended.
+func TestSameBootRequiresProofForEveryBoundSeat(t *testing.T) {
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, first, second string
+		eligible            bool
+	}{
+		{name: "ended and unverified", first: "ended", second: "unverified"},
+		{name: "ended and unreadable", first: "ended", second: "unreadable"},
+		{name: "ended and missing", first: "ended", second: "missing"},
+		{name: "unreadable and missing", first: "unreadable", second: "missing"},
+		{name: "missing and missing", first: "missing", second: "missing"},
+		{name: "ended and ended", first: "ended", second: "ended", eligible: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newExecutionFixture(t)
+			secondHolder := holder
+			if tc.second == "unverified" {
+				// Review finding: the old row kept a readable start token and was live, not unverified.
+				command := exec.Command("sleep", "30")
+				if err := command.Start(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					_ = command.Process.Kill()
+					_, _ = command.Process.Wait()
+				})
+				secondHolder, err = HolderOf(command.Process.Pid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				previous := inspectProcess
+				inspectProcess = func(pid int) processInfo {
+					info := previous(pid)
+					if pid == secondHolder.PID {
+						info.StartToken = ""
+						info.InspectError = errors.New("start time unavailable")
+					}
+					return info
+				}
+				t.Cleanup(func() { inspectProcess = previous })
+			}
+			writeSameBootTicketState(t, f, "claude", tc.first, holder)
+			writeSameBootTicketState(t, f, "second", tc.second, secondHolder)
+			state := inspectLockedTeamWithOptions(t, f, "", RebootInspectOptions{AllowSameBoot: true}, "claude", "second")
+			if tc.eligible {
+				if state.Status != "eligible" || !strings.Contains(state.Remedy, "amq launch resume --all --same-boot") {
+					t.Fatalf("ended team = %+v", state)
+				}
+				return
+			}
+			if state.Status != "action_required" || state.Reason != "seat_live_or_unverified" {
+				t.Fatalf("unproven team = %+v", state)
+			}
+			if strings.Contains(state.Remedy, "no execution ticket") {
+				if !strings.Contains(state.Remedy, "--resume-only") {
+					t.Fatalf("missing-ticket route = %+v", state)
+				}
+			} else if !strings.Contains(state.Remedy, "on this computer") {
+				t.Fatalf("unproven-seat remedy = %+v", state)
+			}
+			if tc.second == "unverified" && (!strings.Contains(state.Remedy, "Seat second may still run on this computer") || !strings.Contains(state.Remedy, "start time unavailable")) {
+				t.Fatalf("unverified seat remedy = %q", state.Remedy)
+			}
+		})
+	}
+}
+
+// Review finding: a local live seat must not change previous-boot error precedence.
+func TestPreviousBootRefusalPrecedenceStaysUnchanged(t *testing.T) {
+	f := newExecutionFixture(t)
+	if _, err := f.root.WriteFileAtomic(executionDirectory, "claude.json", []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := mustExecutionTicket(t, f, executionLockNonce)
+	holder = LocalHolder(holder.PID, holder.ProcessStart, holder.BootID)
+	ticket.Handle, ticket.State, ticket.Reason, ticket.ExecutionProcess = "second", ExecutionAcknowledged, "provider_exec", &holder
+	writeSeatTicket(t, f, ticket)
+	plain := inspectLockedTeam(t, f, previousRebootBootID, "claude", "second")
+	opted := inspectLockedTeamWithOptions(t, f, previousRebootBootID, RebootInspectOptions{AllowSameBoot: true}, "claude", "second")
+	if plain != opted || plain.Reason != "seat_live_or_unverified" || !strings.Contains(plain.Remedy, "Seat claude ") || !strings.Contains(plain.Remedy, "another container or host") {
+		t.Fatalf("flag-off precedence = %+v, with option = %+v", plain, opted)
+	}
+}
+
+// Review finding: close can commit its record before a crash removes the binding.
+func TestSameBootSkipsGenerationCommittedClosed(t *testing.T) {
+	f := newExecutionFixture(t)
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSameBootTicketState(t, f, "claude", "ended", holder)
+	options := RebootInspectOptions{AllowSameBoot: true}
+	if state := inspectLockedTeamWithOptions(t, f, "", options, "claude"); state.Status != "eligible" {
+		t.Fatalf("before close record = %+v", state)
+	}
+	binding, err := LoadBinding(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := closeStateDir(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	if _, err := writeLastClose(dir, binding.EffectiveGeneration(), binding); err != nil {
+		t.Fatal(err)
+	}
+	for _, boot := range []string{"", previousRebootBootID} {
+		if state := inspectLockedTeamWithOptions(t, f, boot, options, "claude"); state.Status != "skipped" || state.Reason != "closed_generation" {
+			t.Fatalf("committed close on boot %q = %+v", boot, state)
+		}
+	}
+	if state := inspectLockedTeam(t, f, previousRebootBootID, "claude"); state.Status != "skipped" || state.Reason != "closed_generation" {
+		t.Fatalf("plain reboot resume reopened a closed generation = %+v", state)
+	}
+	if _, err := writeLastClose(dir, "older-generation", binding); err != nil {
+		t.Fatal(err)
+	}
+	if state := inspectLockedTeamWithOptions(t, f, "", options, "claude"); state.Status != "eligible" {
+		t.Fatalf("older close record blocked a newer binding = %+v", state)
+	}
+	if state := inspectLockedTeam(t, f, previousRebootBootID, "claude"); state.Status != "eligible" {
+		t.Fatalf("older close record blocked plain reboot resume = %+v", state)
+	}
+	if _, err := dir.WriteFileAtomic(".", lastCloseFilename, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if state := inspectLockedTeamWithOptions(t, f, "", options, "claude"); state.Reason != "close_record_unreadable" {
+		t.Fatalf("corrupt close record = %+v", state)
+	}
+}
+
+// Review finding: the real close writer and crash-resume reader must share meta/launch.
+func TestSameBootSkipsBindingRestoredAfterRealClose(t *testing.T) {
+	backend, fake := newFakeRexBackend(t)
+	create := rexCreateRequest(t)
+	created, err := backend.Create(create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	created.Binding.BootID = holder.BootID
+	lease := mustAcquireLease(t, create.Root)
+	if err := WriteBinding(create.Root, lease, created.Binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	tab := fake.launched()
+	for i := range tab.Panes {
+		fake.exitShell(&tab.Panes[i])
+	}
+	backends := map[string]Backend{LauncherRex: backend}
+	closed := CloseLayout(LayoutCloseRequest{Root: create.Root, Session: create.Session, Generation: created.Binding.EffectiveGeneration(), Backends: backends,
+		CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) { return "", "", nil }})
+	if closed.Outcome != "closed" || closed.Binding != "removed" {
+		t.Fatalf("real close = %+v", closed)
+	}
+	lease = mustAcquireLease(t, create.Root)
+	if err := WriteBinding(create.Root, lease, created.Binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	state := InspectRebootWithOptions(create.Root, created.Binding.HostIdentity, backends, RebootInspectOptions{AllowSameBoot: true})
+	if state.Status != "skipped" || state.Reason != "closed_generation" {
+		t.Fatalf("restored binding after real close = %+v", state)
+	}
+}
+
+// Review finding: a running team is present, not an absent-layout placement error.
+func TestSameBootRunningRexSkipsPresentLayout(t *testing.T) {
+	backend, fake := newFakeRexBackend(t)
+	create := rexCreateRequest(t)
+	created, err := backend.Create(create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	created.Binding.BootID = holder.BootID
+	lease := mustAcquireLease(t, create.Root)
+	if err := WriteBinding(create.Root, lease, created.Binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	state := InspectRebootWithOptions(create.Root, created.Binding.HostIdentity, map[string]Backend{LauncherRex: backend}, RebootInspectOptions{AllowSameBoot: true})
+	if state.Status != "skipped" || state.Reason != "layout_present" {
+		t.Fatalf("running Rex = %+v", state)
+	}
+	tab := fake.launched()
+	for i := range tab.Panes {
+		fake.exitShell(&tab.Panes[i])
+	}
+	if _, err := backend.Close(CloseRequest{Root: create.Root, Binding: created.Binding}); err != nil {
+		t.Fatal(err)
+	}
+	state = InspectRebootWithOptions(create.Root, created.Binding.HostIdentity, map[string]Backend{LauncherRex: backend}, RebootInspectOptions{AllowSameBoot: true})
+	if state.Reason != "rex_restored_panes_require_inspection" {
+		t.Fatalf("absent Rex = %+v", state)
+	}
+	if state := InspectReboot(create.Root, created.Binding.HostIdentity, map[string]Backend{LauncherRex: backend}); state.Reason != "rex_restored_panes_require_inspection" {
+		t.Fatalf("absent Rex without opt-in = %+v", state)
+	}
 }
 
 // Review of the second cut: after a reboot of the same computer, a seat whose

@@ -208,6 +208,9 @@ func runLaunchEngine(args []string) error {
 	if err != nil {
 		return err
 	}
+	if common.rootExplicit() {
+		request.RootOverride = root
+	}
 	request.Launcher = strings.TrimSpace(*launcherFlag)
 	request.Fresh, request.AllowFreshFallback = *freshFlag, *allowFreshFlag
 	request.ResumeOnly, request.Rebind = *resumeOnlyFlag, *rebindFlag
@@ -282,6 +285,14 @@ func runLaunchEngine(args []string) error {
 		return launchCLIError(err)
 	}
 	if ownerErr != nil {
+		if request.ResumeOnly {
+			if result.Detail != "" {
+				ownerErr = fmt.Errorf("%w\n%s", ownerErr, result.Detail)
+			}
+			if result.Remedy != "" {
+				ownerErr = fmt.Errorf("%w\n%s", ownerErr, result.Remedy)
+			}
+		}
 		return ownerErr
 	}
 	if admission != nil {
@@ -308,6 +319,9 @@ func runLaunchEngine(args []string) error {
 	reason := result.Reason
 	if reason == "" {
 		reason = "launch did not complete"
+	}
+	if !common.JSON && len(result.Agents) == 1 && result.Agents[0].Reason != "" && result.Agents[0].Reason == result.Reason {
+		reason = result.Agents[0].Handle + ": " + reason
 	}
 	if result.Detail != "" {
 		reason += ": " + result.Detail

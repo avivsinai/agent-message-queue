@@ -97,7 +97,7 @@ func TestCursorGrammarRejectsUnownedFlagsAndMultipleBypass(t *testing.T) {
 			}
 		})
 	}
-	if err := adapter.ValidateCommittedConfig(CommittedConfigRequest{Args: []string{"--model", ""}}); err == nil || !strings.Contains(err.Error(), "invalid") {
+	if err := adapter.ValidateCommittedConfig(CommittedConfigRequest{Args: []string{"--model", ""}}); err == nil || !strings.Contains(err.Error(), "has a value that is not allowed") {
 		t.Fatalf("unsafe model error = %v", err)
 	}
 }

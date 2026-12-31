@@ -153,6 +153,10 @@ type pageInboxItem struct {
 	DialogKey, DialogDigest          string
 	DialogTool, DialogText           string
 	DialogPermission, DialogFreeText bool
+	TeamRequest                      bool
+	AnswerAction                     string
+	TeamRequestJSON                  string
+	TeamRequestPrevious              string
 	GateExternal, PermissionLearning bool
 	ID, Prefix, Title, Summary       string
 	Body                             string
@@ -352,6 +356,8 @@ func buildDecidedPage(rec DecidedRecord, now time.Time) pageDecided {
 
 func ownerItemFilterKind(it OwnerItem) string {
 	switch {
+	case it.teamRequest != nil || it.Kind == "team_request":
+		return "decision"
 	case it.ToolApproval != nil || it.Kind == "tool_approval":
 		return "approval"
 	case it.dialog != nil || it.permissionLearning || it.Kind == "permission" || it.Kind == "prompt":
@@ -579,9 +585,17 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	for _, message := range it.Thread {
 		pi.Thread = append(pi.Thread, pageOwnerThreadMessage{From: clean(message.From), Kind: kindWord(clean(message.Kind), false), Created: cmp.Or(clockText(message.Created), message.Created), CreatedAt: message.Created, Body: message.Body, BodyCut: message.BodyCut})
 	}
-	if it.question != nil && it.Read != nil && !it.signoffUnavailable {
+	if it.teamRequest != nil {
+		pi.AnswerAction = ActionTeamCreate
+		pi.TeamRequest = true
+		pi.TeamRequestJSON = teamRequestPublicJSON(it.teamRequest.TeamRequest.Request)
+		pi.TeamRequestPrevious = clean(it.teamRequestPrevious)
+	}
+	if (it.question != nil && it.Read != nil || it.teamRequest != nil && teamRequestAnswerable(*it.teamRequest)) && !it.signoffUnavailable {
 		pi.QuestionKey = it.ID
-		pi.CheckThread = it.Read.Command
+		if it.Read != nil {
+			pi.CheckThread = it.Read.Command
+		}
 		if it.Door == DoorOneWay {
 			pi.QuestionDigest = it.displayedDigest
 		}

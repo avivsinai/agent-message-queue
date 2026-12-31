@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func TestTeamCreatePlanFieldsClassifiedPrivate(t *testing.T) {
@@ -38,7 +39,7 @@ func TestTeamCreatePlanFieldsClassifiedPrivate(t *testing.T) {
 		"Version": "version", "Request": "request", "Repository": "repository", "Coordinator": "coordinator",
 		"SessionRoot": "session_root", "SessionRootID": "session_root_id", "HubConfigSHA256": "hub_config_sha256",
 		"Fleet": "-", "FleetData": "fleet_data", "FleetPath": "fleet_path", "Launcher": "launcher", "Created": "created",
-		"SetupDigest": "setup_digest", "DeclarationFiles": "declaration_files", "DeclarationDirCreated": "declaration_dir_created", "SubjectDigest": "subject_digest", "LaunchGeneration": "launch_generation", "Choices": "choices", "Decisions": "decisions", "Mission": "mission", "ReplacesTeam": "replaces_team", "RepositoryID": "repository_id",
+		"SetupDigest": "setup_digest", "DeclarationFiles": "declaration_files", "DeclarationDirCreated": "declaration_dir_created", "SubjectDigest": "subject_digest", "LaunchGeneration": "launch_generation", "Choices": "choices", "Decisions": "decisions", "Mission": "mission", "ReplacesTeam": "replaces_team", "RepositoryID": "repository_id", "TrustToken": "trust_token", "TrustRequired": "trust_required",
 	}
 	for i := 0; i < typeOfPlan.NumField(); i++ {
 		field := typeOfPlan.Field(i)
@@ -197,17 +198,15 @@ func buildTeamBoardCLI(ctx context.Context) (string, []byte, error) {
 			name = "amq-board.exe"
 		}
 		exe := filepath.Join(boardTestDir, name)
-		build := exec.CommandContext(ctx, "go", "build", "-o", exe, ".")
-		build.WaitDelay = time.Second
-		build.Dir = amqBoardTestPackageDir()
-		build.Env = amqTestBuildCommandEnv()
-		output, err := build.CombinedOutput()
+		err := testenv.BuildGoProgram(ctx, testenv.GoBuildOptions{
+			Dir: amqBoardTestPackageDir(), Env: amqTestBuildCommandEnv(), Output: exe, Packages: []string{"."},
+		})
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			boardTestErr = fmt.Errorf("build board CLI: %w", ctxErr)
 			return
 		}
 		if err != nil {
-			boardTestErr = fmt.Errorf("build board CLI: %w\n%s", err, output)
+			boardTestErr = fmt.Errorf("build board CLI: %w", err)
 			return
 		}
 		boardTestExe = exe
