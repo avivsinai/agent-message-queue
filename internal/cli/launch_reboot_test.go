@@ -2097,6 +2097,69 @@ func TestLaunchResumeOnlyAllowsMissingTicket(t *testing.T) {
 	}
 }
 
+// Review finding: apply dropped the damaged-ticket reason and remedy returned by preview.
+func TestLaunchResumeDamagedBoundTicketMatchesPreviewAndApply(t *testing.T) {
+	project, _ := launchCLIFixture(t, "crash")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+	}
+	backend := &rebootFixtureBackend{}
+	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+	prepareRebootSession(t, project, "crash", "current")
+	rootPath := filepath.Join(project, defaultCoopRoot, "crash")
+	if err := os.WriteFile(filepath.Join(rootPath, "meta", "launch", "executions", "claude.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	cfg, _, err := loadProjectLaunchConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := sessionLaunchRequest(project, "crash", root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ResumeOnly = true
+	req.AllowSameBootResume = true
+	req.Launcher = launch.LauncherAuto
+	req.RebootGeneration = binding.EffectiveGeneration()
+	preview, err := launch.PreviewReboot(req)
+	if err != nil || preview.Reason != "ticket_unverified" || preview.Remedy == "" {
+		t.Fatalf("damaged ticket preview = %+v, %v", preview, err)
+	}
+	admission, err := admitZapGate(root.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admission.Release()
+	req.Admission = admission
+	created := backend.created
+	apply, err := launch.Reconcile(req)
+	if err != nil || apply.Reason != preview.Reason || apply.Remedy != preview.Remedy {
+		t.Fatalf("damaged ticket preview = %+v, apply = %+v, %v", preview, apply, err)
+	}
+	if backend.created != created {
+		t.Fatalf("damaged ticket created %d layouts", backend.created-created)
+	}
+}
+
 func TestLaunchResumeAllReopensPreviousBootSessions(t *testing.T) {
 	one, _ := launchCLIFixture(t, "first")
 	two, _ := launchCLIFixture(t, "second", "closed", "legacy", "untrusted", "sibling")

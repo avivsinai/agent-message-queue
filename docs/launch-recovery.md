@@ -47,18 +47,19 @@ a hand-restarted seat. On a host, a record from an older boot reads as ended.
 After a reboot or a move to another container, AMQ skips a record from
 another PID namespace only when its process is from another boot or is the
 ticket's own seat process. A current
-hand restart in that namespace still refuses. Current-boot recovery and close
-also refuse an unverified record from that namespace.
-AMQ also reads the last coop exec identity of every bound or declared seat,
-including a declared seat absent from the saved layout. After a reboot, a
-wrapped or uncovered identity refuses only when observed after the boot. An
-older identity passes. On the current boot, any such identity refuses. An
-unreadable identity refuses in both cases.
-The registry covers Claude, Codex and Agy. Teams with a Pi, Grok, Cursor
-Agent, OpenCode or ACP seat are not restored on the current boot because AMQ
-cannot see whether a seat was restarted by hand. Wrapped seats are not
-restored either. A seat started by hand outside `amq coop exec` is not seen.
-A live or unverified registry holder refuses. A damaged or newer-schema
+hand restart in that namespace still refuses. Same-container recovery on the
+current boot, and close, also refuse an unverified record from that namespace.
+AMQ also reads the last coop exec identity of every bound or declared seat in
+the cases below, including a declared seat absent from the saved layout.
+After a reboot, a wrapped or uncovered identity refuses only when observed
+after the boot. An older identity passes. In the same container on the
+current boot, any such identity refuses. An unreadable identity refuses
+whenever the check runs. The registry covers Claude, Codex and Agy. In the same container
+on the current boot, teams with a Pi, Grok, Cursor Agent, OpenCode or ACP
+seat are not restored because AMQ cannot see whether a seat was restarted by
+hand. Wrapped seats are not restored in that case either. A seat started by
+hand outside `amq coop exec` is not seen. A live or unverified registry
+holder refuses, except a record skipped as above. A damaged or newer-schema
 record also refuses close and resume. The record can belong to any project.
 Inspect it first. Upgrade AMQ if the record comes from a newer version. If no
 running session uses it, repair or move it, then retry. A wake left after a
@@ -67,10 +68,14 @@ Ghostty is closed, open it and run the same command again. A bound seat's
 missing execution ticket names the single-session `--resume-only` route with
 the recorded launcher. Exit every seat of that team before using this route. A declared
 seat outside the binding with no ticket is treated as never started. Its
-registry and identity records are still checked. AMQ then reopens the layout with each seat's normal resume policy.
-The after-reboot identity check compares wall-clock times. A forward clock
-step after boot can hide a hand start from this check. A boot ID in
-`identity.json` would remove this limit in a later change.
+registry record is still checked. The identity check applies in the cases
+described above. AMQ then reopens the layout with each seat's normal resume policy.
+After a move to another container on the same host boot, the identity check
+does not run. A Pi, Grok, Cursor Agent, OpenCode, ACP or wrapped seat started
+by hand there is not seen, and resume can open the layout beside it. The after-reboot identity check compares
+wall-clock times. A forward clock step after boot can hide a hand start from
+that check. A boot ID or start time in `identity.json` would remove both
+limits in a later change.
 Rex can restore pane IDs across server restarts, so its layouts require manual
 inspection after a reboot or same-boot terminal loss. A tmux window or split
 placed inside an existing session needs an operator to select its parent. A tmux layout created in its

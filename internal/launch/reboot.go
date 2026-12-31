@@ -47,9 +47,13 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	return InspectRebootWithOptions(root, host, backends, RebootInspectOptions{})
 }
 
+func rebootInspectRemedy(root *fsq.DeliveryRoot) string {
+	return "Inspect the session, then run amq launch --session " + filepath.Base(root.Base()) + " --resume-only from its project."
+}
+
 func InspectRebootWithOptions(root *fsq.DeliveryRoot, host string, backends map[string]Backend, options RebootInspectOptions) RebootState {
 	refuse := func(reason string) RebootState {
-		return RebootState{Status: "action_required", Reason: reason, Remedy: "Inspect the session, then run amq launch --session " + filepath.Base(root.Base()) + " --resume-only from its project."}
+		return RebootState{Status: "action_required", Reason: reason, Remedy: rebootInspectRemedy(root)}
 	}
 	if _, present, err := loadOptionalJournal(root); err != nil || present {
 		return refuse("launch_journal_unresolved")

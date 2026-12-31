@@ -706,6 +706,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if pendingHandle, pendingErr := unresolvedFreshSeatReplace(request.Root, binding, ""); pendingErr != nil {
 			markPlannedAgents(&result, planned, 6, "ticket_unverified")
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, pendingErr.Error()
+			if request.RebootGeneration != "" {
+				result.Reason = "ticket_unverified"
+				result.Remedy = rebootInspectRemedy(request.Root)
+			}
 			return result, nil
 		} else if pendingHandle != "" {
 			markPlannedAgents(&result, planned, 6, "seat_replace_unresolved")
