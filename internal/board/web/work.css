@@ -1,0 +1,51 @@
+/* Work: the cards of each stage in one column. Four columns, two at 1240 px and below, one on a phone. */
+.page > .view-work { max-width: none; }
+.work-jump { display: none; }
+.work-cols, .work-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 20px; align-items: start; }
+.work-cols { margin-top: 28px; }
+.view-work section { min-width: 0; scroll-margin-top: 16px; }
+.work-head { display: flex; align-items: center; gap: 8px; margin: 24px 0 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); font: 600 15px/1.5 var(--ui); }
+.work-cols .work-head { margin-top: 0; }
+.work-count { margin-left: auto; color: var(--muted); font-weight: 400; }
+/* The mark fills as the stage moves on: a quarter, a half, three quarters, full. Blocked is a square. */
+.work-mark { flex: none; width: 12px; height: 12px; border: 1.5px solid var(--ink); border-radius: 50%; }
+.work-mark.is-work-ready { background: conic-gradient(var(--ink) 25%, transparent 0); }
+.work-mark.is-work-in_progress { background: conic-gradient(var(--ink) 50%, transparent 0); }
+.work-mark.is-work-in_review { background: conic-gradient(var(--ink) 75%, transparent 0); }
+.work-mark.is-work-shipped, .work-mark.is-work-blocked { background: var(--ink); }
+.work-mark.is-work-blocked { width: 10px; height: 10px; border-radius: 2px; }
+.work-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 0; padding: 0; list-style: none; counter-reset: work; }
+.work-card { position: relative; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.work-card h3, .work-ship h3 { margin: 0; color: var(--ink); font: 500 15px/1.45 var(--ui); overflow-wrap: anywhere; }
+.work-card p, .work-ship p, .work-foot { margin: 0; color: var(--muted); font-size: 13px; }
+.work-card .work-ref { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.work-card .work-who { display: flex; margin-top: 4px; }
+.work-who b { color: var(--ink); font-weight: 600; }
+.work-card .work-review { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--row-line); }
+.work-card .work-review p, .work-card .work-cause { color: var(--body); }
+/* The wait ink marks a card that waits for the owner and a source the board did not read in full. */
+.work-card .work-you { color: var(--wait-ink); font-weight: 600; }
+.work-unread { margin: 12px 0 0; color: var(--wait-ink); }
+/* Ready is numbered in the order of the list. */
+ol.work-stack > li { counter-increment: work; }
+ol.work-stack .work-card { padding-left: 38px; }
+ol.work-stack .work-card::before { content: counter(work); position: absolute; left: 14px; top: 12px; color: var(--muted); font-size: 13px; font-weight: 600; line-height: 22px; }
+.work-dot { flex: none; width: 8px; height: 8px; margin: 6px 8px 0 0; border-radius: 50%; background: var(--field); }
+.work-dot.is-running { background: var(--good); }
+.work-dot.is-stopped { background: var(--wait); }
+.work-dot.is-off { background: none; box-shadow: inset 0 0 0 1.5px var(--field); }
+.work-stop { color: var(--wait-ink); font-weight: 600; }
+.work-list { border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+.work-list > * + *, .work-fold > .work-ship { border-top: 1px solid var(--row-line); }
+.work-ship, .work-foot, .work-list > .work-fold > summary { padding: 10px 14px; }
+.work-fold > .work-stack { margin-top: 4px; }
+@media (max-width: 1240px) {
+  .work-cols, .work-row { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 28px; }
+  .work-row { row-gap: 10px; }
+}
+@media (max-width: 860px) {
+  .work-jump { display: flex; gap: 8px; margin: 14px -16px 0 0; padding-right: 16px; overflow-x: auto; scrollbar-width: none; }
+  .work-jump .chip { white-space: nowrap; }
+  .work-cols, .work-row { grid-template-columns: minmax(0, 1fr); }
+  .work-cols { margin-top: 20px; }
+}

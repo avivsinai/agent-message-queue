@@ -630,7 +630,9 @@ func writeFlowOverview(b *strings.Builder, m Model) {
 }
 
 // writeFlow prints one line per Flow card under its stage: flags, title,
-// owner, PR and CI, and time in stage.
+// owner, PR and CI, and the time in the stage when the model holds the time
+// at which the card entered it. A card with an open pull request and no such
+// time shows the open age of the pull request; any other card shows no age.
 func writeFlow(b *strings.Builder, m Model, now time.Time) {
 	if len(m.Flow) == 0 {
 		return
@@ -667,11 +669,14 @@ func flowCardLine(c Card, now time.Time, overview bool) string {
 	if f.PR != "" {
 		parts = append(parts, strings.TrimSpace(f.PR+" "+f.CI))
 	}
-	stageAge := f.Age
-	if c.StageSince.IsZero() && !c.OpenedAt.IsZero() {
-		stageAge = "open " + age(now.Sub(c.OpenedAt))
+	switch {
+	case f.Age != "":
+		parts = append(parts, f.Age)
+	case !c.OpenedAt.IsZero():
+		parts = append(parts, "open "+age(now.Sub(c.OpenedAt)))
+	case !askedAt(c).IsZero():
+		parts = append(parts, "asked "+age(now.Sub(askedAt(c))))
 	}
-	parts = append(parts, stageAge)
 	if overview {
 		parts = append(parts, clean(c.Title))
 	}

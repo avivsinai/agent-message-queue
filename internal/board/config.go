@@ -452,8 +452,19 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 	if raw.Pages != nil && raw.LandingView != nil {
 		landingFitsPages = validateLandingView(*raw.Pages, *raw.LandingView) == nil
 	}
+	ignoreWorkLanding := func() {
+		notice := path + `: landing_view names the Work page, and pages does not list it; landing_view is ignored. Add "flow" to pages to show Work`
+		if !slices.Contains(cfg.Deprecations, notice) {
+			cfg.Deprecations = append(cfg.Deprecations, notice)
+		}
+	}
 	if raw.Pages != nil {
 		err := validatePages(*raw.Pages)
+		if err == nil && workLandingOutsidePages(*raw.Pages, cfg.Board.LandingView) {
+			// The other file named Work as its landing view.
+			ignoreWorkLanding()
+			cfg.Board.LandingView = ""
+		}
 		if err == nil && (raw.LandingView == nil || !landingFitsPages) && cfg.Board.LandingView != "" && !slices.Contains(*raw.Pages, cfg.Board.LandingView) {
 			err = fmt.Errorf("does not include landing_view %q", cfg.Board.LandingView)
 		}
@@ -465,6 +476,10 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			}
 			cfg.Board.Pages = append([]string(nil), (*raw.Pages)...)
 		}
+	}
+	if raw.LandingView != nil && workLandingOutsidePages(cfg.Board.Pages, *raw.LandingView) {
+		ignoreWorkLanding()
+		raw.LandingView = nil
 	}
 	if raw.LandingView != nil {
 		if err := validateLandingView(cfg.Board.Pages, *raw.LandingView); err != nil {
@@ -557,9 +572,18 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 }
 
 // removedPages had an HTML page before the one page layout. A board.json
-// from then may name them in pages or landing_view: the reader skips them
+// from then may name one in pages or landing_view: the reader skips it
 // without a warning, because that file was valid when it was written.
-var removedPages = map[string]bool{"flow": true, "newteam": true}
+var removedPages = map[string]bool{"newteam": true}
+
+// workLandingOutsidePages reports a landing_view that names the Work page
+// when the pages list in force leaves Work out. A release without the Work
+// page accepted that file, so the reader skips the key and says so in one
+// notice: a warning would refuse every owner action on that file.
+func workLandingOutsidePages(pages []string, landing string) bool {
+	view, _ := migrateRetiredPage(landing)
+	return view == "flow" && len(pages) > 0 && !slices.Contains(pages, "flow")
+}
 
 // removedPage reports whether a page name a board.json may hold, retired IDs
 // included, names a removed page.
