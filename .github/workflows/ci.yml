@@ -107,14 +107,15 @@ jobs:
       - name: Test
         env:
           RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
+          REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           packages="$(go list ./... | sort)"
           uncached_dirs="$(grep -rl '\"go\", *\"build\"' --include='*_test.go' . | xargs -n1 dirname | sort -u)"
           uncached="$(go list $uncached_dirs | sort)"
+          cached="$(comm -23 <(printf '%s\n' "$packages") <(printf '%s\n' "$uncached"))"
           if [ "$RUN_ALL_TESTS" = true ]; then
             go test -v -count=1 ./... | tee test.log
           else
-            cached="$(comm -23 <(printf '%s\n' "$packages") <(printf '%s\n' "$uncached"))"
             go test -v $cached | tee test.log
             go test -v -count=1 $uncached | tee -a test.log
           fi
@@ -124,6 +125,10 @@ jobs:
             go -C cmd/amq-link test ./...
           fi
           grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
+          if [ "$REFRESH_PR_CACHE" = true ]; then
+            go test -v $cached | tee cache-test.log
+            go -C cmd/amq-link test ./...
+          fi
       - name: Handoff-check fixture
         run: make check-handoff
       - name: Save Go caches from main
@@ -468,14 +473,15 @@ jobs:
       - name: Test remaining packages
         env:
           RUN_ALL_TESTS: ${{ github.event_name == 'push' || github.head_ref == 'release-please--branches--main' }}
+          REFRESH_PR_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           packages="$(go list ./... | grep -v -E '^github.com/avivsinai/agent-message-queue/(internal/cli|internal/launch)$' | sort)"
           uncached_dirs="$(grep -rl '\"go\", *\"build\"' --include='*_test.go' . | xargs -n1 dirname | sort -u)"
           uncached="$(go list $uncached_dirs | grep -v -E '^github.com/avivsinai/agent-message-queue/(internal/cli|internal/launch)$' | sort)"
+          cached="$(comm -23 <(printf '%s\n' "$packages") <(printf '%s\n' "$uncached"))"
           if [ "$RUN_ALL_TESTS" = true ]; then
             go test -v -count=1 $packages | tee test.log
           else
-            cached="$(comm -23 <(printf '%s\n' "$packages") <(printf '%s\n' "$uncached"))"
             go test -v $cached | tee test.log
             go test -v -count=1 $uncached | tee -a test.log
           fi
@@ -485,6 +491,10 @@ jobs:
             go -C cmd/amq-link test ./...
           fi
           grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
+          if [ "$REFRESH_PR_CACHE" = true ]; then
+            go test -v $cached | tee cache-test.log
+            go -C cmd/amq-link test ./...
+          fi
       - name: Handoff-check fixture
         run: make check-handoff
       - name: Login item app packaging
