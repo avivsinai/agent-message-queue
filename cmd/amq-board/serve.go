@@ -148,6 +148,14 @@ func runServe(args []string) int {
 	}
 	host := ""
 	build := serveBuilder(cache, time.Now, logf, stop)
+	decorate := func(model board.Model) board.Model {
+		status := passkey.StatusOf(passkeys.HostKeys(localhostName))
+		if network.proxyOrigin != "" {
+			status.Proxy = passkey.StatusOf(passkeys.HostKeys(addressHost(network.proxyOrigin))).State
+		}
+		model.Passkey = &status
+		return model
+	}
 	openLinkKey := make([]byte, 32)
 	if _, err := rand.Read(openLinkKey); err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board: could not initialize open-link challenges")
@@ -156,13 +164,7 @@ func runServe(args []string) int {
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
 		Build: func(ctx context.Context, cfg board.FileConfig) board.Model {
-			model := build(ctx, cfg)
-			status := passkey.StatusOf(passkeys.HostKeys(localhostName))
-			if network.proxyOrigin != "" {
-				status.Proxy = passkey.StatusOf(passkeys.HostKeys(addressHost(network.proxyOrigin))).State
-			}
-			model.Passkey = &status
-			return model
+			return decorate(build(ctx, cfg))
 		},
 		ReadyBytes:  cache.ready,
 		ProxyOrigin: network.proxyOrigin,
@@ -293,7 +295,19 @@ func runServe(args []string) int {
 		live.SignoffReason = board.SignoffIPv4OnlyReason
 	}
 	live.ReadRequests()
-	live.Refresh(ctx)
+	stored, storedOK, storedErr := store.ReadStoredProjection(ctx, live.ReloadConfig())
+	if storedErr != nil {
+		logf("stored projection not used: %v", storedErr)
+	}
+	if storedOK {
+		stored = decorate(stored)
+		cache.prime(stored)
+		live.SeedStored(ctx, stored)
+		go live.Refresh(ctx)
+	} else {
+		// With no usable background copy, preserve the existing synchronous start.
+		live.Refresh(ctx)
+	}
 	if ctx.Err() != nil {
 		return 0
 	}
