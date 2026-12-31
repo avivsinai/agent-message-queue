@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.331.0](https://github.com/avivsinai/agent-message-queue/compare/v0.330.0...v0.331.0) (2026-12-31)
+
+
+### Features
+
+* **board:** open request cards from owner links ([#3205](https://github.com/avivsinai/agent-message-queue/issues/3205)) ([0ee7f75](https://github.com/avivsinai/agent-message-queue/commit/0ee7f750dae072f54936c4cf1e4fc88eca1175f0))
+* **wake:** report whether the seat terminal was read after AMQ's last write ([#3209](https://github.com/avivsinai/agent-message-queue/issues/3209)) ([c205c8a](https://github.com/avivsinai/agent-message-queue/commit/c205c8abaae6240dee292e2a36e7819e5113cd28))
+
 ## [0.330.0](https://github.com/avivsinai/agent-message-queue/compare/v0.329.0...v0.330.0) (2026-12-31)
 
 
