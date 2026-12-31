@@ -896,21 +896,25 @@ With live answer controls, the focused Inbox card supports these keys:
 
 | Key | Action |
 | --- | --- |
-| `j`, `k`, or arrow keys | Move between cards. |
-| `1`–`9` | Arm an option. A digit never sends by itself. |
-| `Enter` | Send the armed option. On an ordinary question with nothing armed, send the recommendation. A one-way door, a denial, or an option without `effect: allow` requires an explicit digit. |
-| `e` | Open an answer in your own words. |
+| `j`, `k`, or arrow keys | Move between the cards that the Inbox shows. |
+| `1`–`9` | Choose an option. |
+| `e` | Choose "Answer in your own words" and go to its text box. |
+| `Enter` | Go to the send button of the card, when the card has an answer to send. |
 | `z` or `Esc` | Cancel a held answer before it sends. |
-| `?` | Show the key summary. Keys never act inside a text field. |
+| `?` | Show the key summary. |
+
+No card key sends an answer: only the send button sends, by a click or by a
+key press on the button itself. Keys never act inside a text field or
+together with Ctrl, Alt, or Meta.
 
 Ordinary answers wait for `answer_hold` (default 15 s) before the page posts
 them. `z`, `Esc`, or Undo cancels the hold without posting an answer. A signed
 one-way answer has no hold: the board sends it after the passkey prompt.
 The ordinary hold names the answer, including a denial. Until it expires,
 nothing is sent, and Undo needs no retract message. Snapshot replacement waits so the
-hold stays visible; owner-instruction overlays still clear on the next poll. Live updates preserve an unchanged armed option; a changed
-option requires reselection and never falls back to the recommendation.
-Focusing a control clears the armed option. When focus moves because the focused card left, the next card needs a digit before Enter sends.
+hold stays visible; owner-instruction overlays still clear on the next poll. A live update keeps the option that the owner chose and
+each typed text. When that option is gone, the card has no option chosen:
+the page never chooses another one for the owner.
 Hiding the page flushes a hold with a typed `allow` effect once with
 `keepalive`; one-way-door, denial, missing-effect, and unknown-effect holds
 cancel instead. New holds use the latest
@@ -2678,7 +2682,7 @@ selectable command field. The live page polls `pane.json` every
 15 seconds and applies a newer publication or confirmed read-clock
 projection in place when the page is idle. It keeps the current view,
 drafts, delivery state, focus and scroll position. Replacement waits for
-armed or held answers, running actions, focused controls, open dialogs,
+held answers, running actions, focused controls, open dialogs,
 dirty inputs, selections and recent pointer, wheel or keyboard activity.
 A deferred publication waits and applies after the interaction ends. A hidden tab keeps only the newest publication and
 applies it when visible. Visible changes use at most one polite
