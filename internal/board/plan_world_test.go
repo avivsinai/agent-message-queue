@@ -154,6 +154,182 @@ func TestPlanMachinesOmitsStaleLoad(t *testing.T) {
 	}
 }
 
+func TestPlanHistoryProjectsMeasuredBuildReviewAndRepair(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	state.HostID = "host"
+	const task = "task-1"
+	state.Facts = map[string]AliasFact{}
+	state.Facts[task] = AliasFact{Fact: Item{
+		Namespace: "models", Ref: Ref{Kind: RefBead, ID: task},
+		Evidence: []Evidence{{Field: "started_at", Value: created.Format(time.RFC3339Nano), At: created}},
+	}}
+	activitySeconds, fallbackSeconds := 9999.0, 7200.0
+	activity := TaskActivityReport{History: []HistoryTaskActivity{
+		{CardID: task, BeadID: task, Owners: []TaskOwner{{Kind: "agent", Session: "alpha", Handle: "alpha-1"}}, StartedAt: &created, CompletedAt: created.Add(time.Hour), ActiveSeconds: &activitySeconds, Exclusive: true},
+		{CardID: "task-activity-only", BeadID: "task-activity-only", Owners: []TaskOwner{{Kind: "agent", Session: "alpha", Handle: "alpha-1"}}, StartedAt: &created, CompletedAt: created.Add(2 * time.Hour), ActiveSeconds: &fallbackSeconds, Exclusive: true},
+	}}
+	for _, review := range []struct {
+		requestID, responseID, reviewer string
+		requestAt, responseAt           time.Time
+		round                           int
+		verdict                         string
+	}{
+		{"request-1a", "response-1a", "alpha-lead", created.Add(60 * time.Minute), created.Add(70 * time.Minute), 1, "fix"},
+		{"request-1b", "response-1b", "auditor", created.Add(62 * time.Minute), created.Add(75 * time.Minute), 1, "fix"},
+		{"request-2", "response-2", "alpha-lead", created.Add(100 * time.Minute), created.Add(115 * time.Minute), 2, "pass"},
+	} {
+		requestKey := state.BaseRoot + "#" + review.requestID
+		state.Messages[requestKey] = Message{
+			Namespace: "models", Root: state.BaseRoot, Key: requestKey, ID: review.requestID,
+			Kind: format.KindReviewRequest, Thread: "p2p/alpha-1__" + review.reviewer, Session: "alpha", From: "alpha-1", To: []string{review.reviewer},
+			Created: review.requestAt.Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task},
+		}
+		reviewContext := modelHistoryReview(task, review.verdict, review.round, false)
+		reviewContext["sha"] = strings.Repeat("a", 40)
+		modelHistoryEvent(t, &state, created, review.responseID, "alpha", review.reviewer, format.KindReviewResponse,
+			int(review.responseAt.Sub(created)/time.Minute), reviewContext, "task:"+task)
+		responseKey := state.BaseRoot + "#" + review.responseID
+		response := state.Messages[responseKey]
+		response.Thread = "p2p/alpha-1__" + review.reviewer
+		response.To = []string{"alpha-1"}
+		response.Refs = []string{review.requestID}
+		state.Messages[responseKey] = response
+	}
+	modelHistoryEvent(t, &state, created, "delivery", "alpha", "alpha-1", "handoff", 120,
+		modelHistoryDelivery(task, strings.Repeat("a", 40), "S"), "task:"+task)
+
+	rows := planHistory(state, Model{}, activity, nil, []plan.Seat{
+		{Host: "host", Session: "alpha", Handle: "alpha-1"},
+		{Host: "host", Session: "alpha", Handle: "alpha-lead"},
+		{Host: "host", Session: "alpha", Handle: "auditor"},
+	}, created.Add(180*time.Minute))
+	var builds, reviewDurations, verdicts, repairs []plan.HistoryRow
+	for _, row := range rows {
+		switch {
+		case row.Kind == plan.Build:
+			builds = append(builds, row)
+		case row.Kind == plan.Inspect && row.HoursUnknown && row.Pass != nil:
+			verdicts = append(verdicts, row)
+		case row.Kind == plan.Inspect && !row.HoursUnknown:
+			reviewDurations = append(reviewDurations, row)
+		case row.Kind == plan.Repair:
+			repairs = append(repairs, row)
+		}
+	}
+	if len(builds) != 2 || len(reviewDurations) != 2 || len(verdicts) != 3 || len(repairs) != 1 || len(rows) != 8 {
+		t.Fatalf("projected history counts: builds=%d review durations=%d verdicts=%d repairs=%d all=%#v", len(builds), len(reviewDurations), len(verdicts), len(repairs), rows)
+	}
+	for _, row := range builds {
+		if row.Size == "S" {
+			if row.HoursUnknown || row.Hours != 1 || row.StartedAt.IsZero() || !row.FinishedAt.Equal(created.Add(60*time.Minute)) {
+				t.Fatalf("measured build = %#v", row)
+			}
+		} else if row.Hours != 2 {
+			t.Fatalf("activity fallback = %#v", row)
+		}
+	}
+	for _, row := range reviewDurations {
+		wantReviews := 1
+		if row.Round == 1 {
+			wantReviews = 2
+		}
+		if row.Hours != 0.25 || row.Reviews != wantReviews || row.Pass != nil || row.Size != "S" {
+			t.Errorf("review duration = %#v", row)
+		}
+	}
+	seenReviewers := map[string]bool{}
+	for _, row := range verdicts {
+		if row.Round == 1 {
+			if row.Pass == nil || *row.Pass || row.Reviews != 2 {
+				t.Errorf("rejection = %#v", row)
+			}
+			seenReviewers[row.Reviewer] = true
+		} else if row.Pass == nil || !*row.Pass || row.Reviewer != "host/alpha/alpha-lead" {
+			t.Errorf("later pass = %#v", row)
+		}
+	}
+	if !seenReviewers["host/alpha/alpha-lead"] || !seenReviewers["host/alpha/auditor"] {
+		t.Fatalf("two-reader outcomes = %#v", verdicts)
+	}
+	if repairs[0].HoursUnknown || repairs[0].Hours != 25.0/60.0 || repairs[0].Size != "S" || !repairs[0].StartedAt.Equal(created.Add(75*time.Minute)) || !repairs[0].FinishedAt.Equal(created.Add(100*time.Minute)) {
+		t.Fatalf("repair = %#v", repairs[0])
+	}
+
+	world := func(copies int) plan.Plan {
+		history := []plan.HistoryRow{}
+		for range copies {
+			history = append(history, rows...)
+		}
+		return plan.Compute(plan.World{Now: created, Items: []plan.Item{{ID: "new", Title: "fix parser", Class: plan.Small, Stage: plan.Ready, Reviews: 1}}, History: history})
+	}
+	hours := func(estimates []plan.Estimate, name string) float64 {
+		for _, estimate := range estimates {
+			if estimate.Name == name {
+				return estimate.Hours
+			}
+		}
+		t.Fatalf("missing estimate %q in %#v", name, estimates)
+		return 0
+	}
+	before := world(2).Estimates
+	if hours(before, "review:S") != 0.1 || hours(before, "rework:S") != 0.31 {
+		t.Fatalf("fewer than five samples replaced starts: %#v", before)
+	}
+	after := world(5).Estimates
+	if hours(after, "build:S") != 1 || hours(after, "review:S") != 0.25 || hours(after, "rework:S") != 25.0/60.0 {
+		t.Fatalf("learned estimates = %#v", after)
+	}
+}
+
+func TestPlanHistoryRetainsAllTypedRoundReviewers(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	review := retroDeliveryReviewState{namespace: "models", task: "task-1", rounds: map[int]*retroDeliveryReviewRound{}}
+	for i, reviewer := range []string{"reader-a", "reader-b"} {
+		review.add(modelEvent{kind: modelEventReviewed, round: 1, verdict: "fix", reviewer: reviewer,
+			messageID: "response-" + reviewer, at: now.Add(time.Duration(i+1) * time.Minute),
+			seat: usagefacts.RosterKey{Session: "reviewers", Handle: reviewer}})
+	}
+	rows := (retroDeliveryReviewIndex{}).history(&review, "", time.Time{}, now.Add(time.Hour))
+	if len(rows) != 2 || rows[0].reviewer != "reader-a" || rows[1].reviewer != "reader-b" {
+		t.Fatalf("typed two-reader history = %#v", rows)
+	}
+	review.add(modelEvent{kind: modelEventReviewed, round: 1, verdict: "pass", reviewer: "reader-a",
+		messageID: "conflict", at: now.Add(3 * time.Minute), seat: usagefacts.RosterKey{Session: "reviewers", Handle: "reader-a"}})
+	if rows := (retroDeliveryReviewIndex{}).history(&review, "", time.Time{}, now.Add(time.Hour)); len(rows) != 0 {
+		t.Fatalf("conflicting typed verdicts became learning outcomes: %#v", rows)
+	}
+}
+
+func TestPlanHistoryLeavesIncompleteTwoReaderDurationUnknown(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	size := "S"
+	row := RetroDeliveryRow{Size: &size, historyReviews: []retroDeliveryReviewHistory{
+		{round: 1, verdict: "fix", reviewer: "reader-a", session: "reviewers", requestID: "request-a", responseID: "response-a", requestedAt: now, reviewedAt: now.Add(10 * time.Minute)},
+		{round: 1, verdict: "fix", reviewer: "reader-b", session: "reviewers", responseID: "response-b", reviewedAt: now.Add(15 * time.Minute)},
+		{round: 2, verdict: "pass", reviewer: "reader-a", session: "reviewers", requestID: "request-next", responseID: "response-next", requestedAt: now.Add(30 * time.Minute), reviewedAt: now.Add(35 * time.Minute)},
+	}}
+	seats := []plan.Seat{{Host: "host", Session: "reviewers", Handle: "reader-a"}, {Host: "host", Session: "reviewers", Handle: "reader-b"}}
+	rows := planDeliveryHistory(row, "host", newPlanSeatIdentity("host", seats), nil, seats)
+	verdicts := 0
+	for _, history := range rows {
+		if history.Kind == plan.Build {
+			t.Errorf("missing build start became a duration sample: %#v", history)
+		}
+		if history.Kind == plan.Inspect && history.Round == 1 && !history.HoursUnknown {
+			t.Errorf("one reader without request timing produced a complete round duration: %#v", history)
+		}
+		if history.Kind == plan.Inspect && history.Round == 1 && history.Pass != nil {
+			verdicts++
+		}
+		if history.Kind == plan.Repair && (!history.StartedAt.Equal(now.Add(15*time.Minute)) || !history.FinishedAt.Equal(now.Add(30*time.Minute))) {
+			t.Errorf("repair does not start at the latest rejection: %#v", history)
+		}
+	}
+	if verdicts != 2 {
+		t.Fatalf("two reader outcomes = %d, rows=%#v", verdicts, rows)
+	}
+}
+
 func TestPlanHistoryBoundsNewestCompletions(t *testing.T) {
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	activity := TaskActivityReport{History: make([]HistoryTaskActivity, planHistoryLimit+1)}
