@@ -349,6 +349,19 @@ func pageOwnerMessages(model *Model, messages []OwnerMessage) []OwnerMessage {
 	return messages
 }
 
+// pageOwnerAnswered gives the Inbox page its own words for the threads of
+// the answered rows, as pageOwnerItems does for the threads of the items.
+func pageOwnerAnswered(model *Model, rows []AnsweredItem) []AnsweredItem {
+	rows = slices.Clone(rows)
+	for i := range rows {
+		rows[i].thread = slices.Clone(rows[i].thread)
+		for j := range rows[i].thread {
+			rows[i].thread[j].Body = publicOwnerQuestionText(model, rows[i].thread[j].Body)
+		}
+	}
+	return rows
+}
+
 // pageOwnerItems gives the Inbox page its own words for owner items: local
 // project folders by their labels and senders without base-root words. The
 // text and JSON faces keep the released text.

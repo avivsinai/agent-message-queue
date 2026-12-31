@@ -152,6 +152,9 @@ type DecidedRecord struct {
 	// the record; it is never serialized with the board model.
 	OverrulePlan *QuestionPlan `json:"-"`
 	Read         *Action       `json:"read,omitempty"`
+	// overruleUntil is when the record's window closes, with the away
+	// periods that paused it: the list drops the record at that time.
+	overruleUntil time.Time
 }
 
 // AnsweredItem is one question the owner answered or settled in chat
@@ -167,6 +170,10 @@ type AnsweredItem struct {
 	Read       *Action   `json:"read,omitempty"`
 
 	settledInChat bool
+	// thread is the question's thread for the Inbox page, which draws it in
+	// the answered row. The text and JSON faces name the read command.
+	thread      []OwnerThreadMessage
+	threadOlder int
 }
 
 // OwnerMail is the owner's unread mail in one session. It is never an item.
@@ -538,7 +545,9 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 	inbox.Answered = append(inbox.Answered, teamOutcomes...)
 	// One order rule for every item kind: blocking first, then oldest.
 	sortOwnerItems(inbox.Items)
-	inbox.Answered = append(inbox.Answered, answeredItems(messages, answerReceipts, now, identities)...)
+	inbox.Answered = append(inbox.Answered, answeredItems(messages, answerReceipts, now, identities, func(question Message) ([]OwnerThreadMessage, int) {
+		return ownerQuestionThread(s, threads[[2]string{question.Namespace, question.Thread}], question.Root, question.Session)
+	})...)
 	inbox.Answered = append(inbox.Answered, settledInChatItems(s, m.obligations, now, identities)...)
 	slices.SortStableFunc(inbox.Answered, func(a, b AnsweredItem) int {
 		return cmp.Or(b.AnsweredAt.Compare(a.AnsweredAt), cmp.Compare(a.ID, b.ID))
@@ -572,7 +581,8 @@ func answerText(answer Message) string {
 
 // answeredItems pairs recent owner answers with their original questions.
 // Only the matching receipt in the asker's exact mailbox proves a read.
-func answeredItems(messages map[string]Message, receipts map[string]AnswerReceipt, now time.Time, identities projectIdentityCache) []AnsweredItem {
+// thread reads the thread of a question in the mailbox that holds it.
+func answeredItems(messages map[string]Message, receipts map[string]AnswerReceipt, now time.Time, identities projectIdentityCache, thread func(Message) ([]OwnerThreadMessage, int)) []AnsweredItem {
 	cutoff := now.Add(-answeredWindow)
 	var out []AnsweredItem
 	for key, answer := range messages {
@@ -594,6 +604,9 @@ func answeredItems(messages map[string]Message, receipts map[string]AnswerReceip
 		if validThread(question.Thread) && !hasControl(question.Root) && !hasControl(question.Key) {
 			read := newProjectActionCached(identities, question.Root, question.Session, "", "Read exact thread", "amq", "thread", "--id", question.Thread, "--include-body", "--json")
 			it.Read = &read
+			if thread != nil {
+				it.thread, it.threadOlder = thread(question)
+			}
 		}
 		if receipt, ok := receipts[answer.Key]; ok && receipt.Asker == answer.To[0] && !receipt.ReadAt.IsZero() && !receipt.ReadAt.Before(answeredAt) && !receipt.ReadAt.After(now) {
 			it.ReadBy, it.ReadAt = receipt.Asker, receipt.ReadAt
@@ -757,7 +770,11 @@ func (s Snapshot) decidedRecords(now time.Time, window time.Duration, peers map[
 			continue
 		}
 		created, err := time.Parse(time.RFC3339Nano, m.Created)
-		if err != nil || pausedDeadline(created, created.Add(window), s.AwayPeriods).Before(now) {
+		if err != nil {
+			continue
+		}
+		until := pausedDeadline(created, created.Add(window), s.AwayPeriods)
+		if until.Before(now) {
 			continue
 		}
 		d, ok, _ := s.messageDecision(key)
@@ -765,6 +782,7 @@ func (s Snapshot) decidedRecords(now time.Time, window time.Duration, peers map[
 			continue
 		}
 		rec := baseDecidedRecord(m, d, s.messageSummary(key), created)
+		rec.overruleUntil = until
 		if reply, ok := latestOwnerReply(replies[m.ID]); ok {
 			rec.replyKey = reply.Key
 			rec.Replied, rec.RepliedAge = firstLine(reply.Body), age(now.Sub(mustTime(reply.Created, now)))

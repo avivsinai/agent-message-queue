@@ -352,7 +352,9 @@ recovery does not resend notices for ongoing incidents.
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference, a PR/issue number (`#1664` or `1664`), or a printed admission anchor. Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
 
-The HTML Inbox combines Kind and Team chip filters. Each count covers every waiting item, including rows beyond the default display limit. The `kind` and `team` URL query parameters restore the selection; a present empty `team=` selects the base queue, while an absent parameter selects all teams. A team chip uses its valid AMQ team record name, or the session label when no readable record exists. The team with the most waiting items comes first; equal counts keep name order.
+The HTML Inbox filters the waiting items with Kind chips and a Team select. They show when more than 7 items wait or the project has more than one team; the select shows with more than one team. Each count covers every waiting item, including rows beyond the default display limit. The `kind` and `team` URL query parameters restore the selection; a present empty `team=` selects the base queue, while an absent parameter selects all teams. A team option uses its valid AMQ team record name, or the session label when no readable record exists. The team with the most waiting items comes first; equal counts keep name order.
+
+The Inbox opens with one lead fact, such as "8 wait on you. 3 block work, and 2 are one-way doors."; a part that is zero is left out. Beside it, one link gives the Health figure and one gives the plan left that Usage shows first; each is the figure its own page prints, and an unknown figure has no link. Four tabs follow: Waiting, Answered, Between agents and Messages (`#inbox`, `#inbox/answered`, `#inbox/between`, `#inbox/mail`). A plain message in the owner's unread mail is on Messages: the messages with one subject from one agent are one row that opens to show each of them. A message counts in no waiting figure.
 
 Permission-learning items keep `kind: "question"`. Their optional `permission` object carries the learned-question metadata. Decided learned records and filter counts are in top-level `tool_permissions`. CLI views read the admitted permission-learning stores to attach these optional fields; unavailable data does not change an item's question kind.
 
@@ -941,23 +943,21 @@ A request with no answer command says why (for example, the requester's
 project is missing from the configured peers). A past reply-by time is
 marked overdue. A bead shows its `bd show` command.
 
-With live answer controls, the focused Inbox card supports these keys:
+The Inbox has no letter or number key. Tab moves between the rows and the
+controls, the arrow keys move inside the options of one item, and Space and
+Enter press. With live answer controls, two keys do more:
 
 | Key | Action |
 | --- | --- |
-| `j`, `k`, or arrow keys | Move between the cards that the Inbox shows. |
-| `1`–`9` | Choose an option. |
-| `e` | Choose "Answer in your own words" and go to its text box. |
-| `Enter` | Go to the send button of the card, when the card has an answer to send. |
-| `z` or `Esc` | Cancel a held answer before it sends. |
-| `?` | Show the key summary. |
+| `Enter` on the row of the open item | Go to the send button of the item, when the item has an answer to send. |
+| `Esc` | Cancel a held answer before it sends. |
 
-No card key sends an answer: only the send button sends, by a click or by a
-key press on the button itself. Keys never act inside a text field or
-together with Ctrl, Alt, or Meta.
+No key sends an answer: only the send button sends, by a click or by a key
+press on the button itself. Neither key acts inside a text field or together
+with Ctrl, Alt, or Meta.
 
 Ordinary answers wait for `answer_hold` (default 15 s) before the page posts
-them. `z`, `Esc`, or Undo cancels the hold without posting an answer. A signed
+them. `Esc` or Undo cancels the hold without posting an answer. A signed
 one-way answer has no hold: the board sends it after the passkey prompt.
 While the prompt is open the card says that it waits and that nothing is sent;
 `Cancel` closes the prompt and returns to the chosen answer with nothing sent.
@@ -976,7 +976,7 @@ cancel instead. New holds use the latest
 Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
 The Undo and Send now buttons ignore a press in the first half second of a
 hold, because the hold takes the place of the button that started it and the
-second press of a double press lands there. `z` and `Esc` cancel at once.
+second press of a double press lands there. `Esc` cancels at once.
 
 An answer that the board refuses because the question or its options are not
 the ones on the page carries `outcome: changed`. The page then says "The
@@ -1005,9 +1005,12 @@ rule from any device, including a phone-recorded pending write. A mid-apply
 crash followed by an editor-style replace still needs a manual settings fix.
 Retry finishes only apply and close. The terminal keeps Block only.
 
-`Answered (last 12h)` follows the work list: each row repeats the
-question, the chosen words and time, and the drained-receipt evidence
-("read by `<handle>` at `<time>`" or "delivered, not read yet"). A question
+`Your last answers`, on the Answered tab, covers the last 12 hours: each row
+repeats the question, the chosen words and time, and the drained-receipt
+evidence ("Read by `<handle>` `<age>`" or "Delivered to `<handle>`, not read
+yet"). A row with a thread opens in place and shows the last messages of the
+thread as text. With nothing waiting, Waiting shows the lists of Answered in
+place. A question
 settled by `amq thread settle --superseded-by <owner-message-id>` instead
 shows `settled in chat` and links the cited newer owner message; it is not
 an answer and has no delivery receipt. A row counted here never counts in
@@ -1015,7 +1018,8 @@ Needs you, the Inbox headline, or mail.
 
 `Decided without you` lists two-way-door decisions an agent made on its
 own inside `decided_window` (default 24 h). The owner can overrule with
-one reply; the overrule reaches the decider as an open todo. An
+one reply; the overrule reaches the decider as an open todo. A row that can
+still be overruled says until when. An
 undisputed two-way-door decision leaves the lane quietly once the
 window passes.
 

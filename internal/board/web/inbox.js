@@ -4,32 +4,31 @@
 // run, on a page that can write, and pending() before a live update.
 (function () {
   "use strict";
-  // The address holds the Inbox route: the fragment names the panel
-  // (#inbox/answered ...), ?kind= and ?team= narrow the waiting cards. A kind
-  // or team counts only when the page has its chip, so an unknown ?team=
-  // shows every team. A panel the page no longer has, such as the old
-  // #inbox/mail, opens Waiting.
+  // The address holds the Inbox route. The fragment names the tab, and the
+  // shared page script shows its part: #inbox/answered, #inbox/between and
+  // #inbox/mail (Messages). ?kind= and ?team= narrow the waiting items. A
+  // kind or team counts only when the page has its chip or its select
+  // option, so an unknown ?team= shows every team.
   function inboxRoute(view) {
-    var requested = "";
-    try { requested = decodeURIComponent(window.location.hash); } catch (e) { /* Waiting is the safe route. */ }
     var params = new URLSearchParams(window.location.search || "");
     var kind = params.get("kind") || "all", team = params.get("team");
-    function has(selector, key, value) {
-      return Array.prototype.some.call(view.querySelectorAll(selector), function (chip) { return chip.dataset[key] === value; });
+    function has(selector, value) {
+      return Array.prototype.some.call(view.querySelectorAll(selector), value);
     }
     return {
-      panel: {"#inbox/answered":"answered", "#inbox/between":"between"}[requested] || "waiting",
-      kind: has("[data-inbox-filter]", "inboxFilter", kind) ? kind : "all",
-      team: has("[data-inbox-team-filter]", "inboxTeam", team) ? team : null
+      kind: has("[data-inbox-filter]", function (chip) { return chip.dataset.inboxFilter === kind; }) ? kind : "all",
+      team: team && has("[data-inbox-team-select] option", function (option) { return option.value === team; }) ? team : null
     };
   }
-  // routeInbox shows the panel and the chips the address names.
+  // routeInbox shows the chip and the team the address names. With nothing
+  // waiting, Waiting shows the decided and answered lists under its line.
   function routeInbox(view) {
     var route = inboxRoute(view);
-    view.querySelectorAll("[data-inbox-panel]").forEach(function (node) { node.hidden = node.dataset.inboxPanel !== route.panel; });
-    view.querySelectorAll("[data-inbox-tab]").forEach(function (tab) { tab.setAttribute("aria-pressed", String(tab.dataset.inboxTab === route.panel)); });
-    view.querySelectorAll("[data-inbox-filter]").forEach(function (chip) { chip.setAttribute("aria-pressed", String(route.panel === "waiting" && chip.dataset.inboxFilter === route.kind)); });
-    view.querySelectorAll("[data-inbox-team-filter]").forEach(function (chip) { chip.setAttribute("aria-pressed", String((chip.dataset.inboxTeam || null) === route.team)); });
+    view.querySelectorAll("[data-inbox-filter]").forEach(function (chip) { chip.setAttribute("aria-pressed", String(chip.dataset.inboxFilter === route.kind)); });
+    var select = view.querySelector("[data-inbox-team-select]");
+    if (select) { select.value = route.team || ""; }
+    var waiting = view.querySelector('[data-inbox-panel="waiting"]'), quiet = view.querySelector("[data-inbox-quiet]");
+    if (waiting && quiet && !waiting.hidden) { quiet.hidden = false; }
   }
   // A card's search text is read once: a live update replaces the card
   // node, and with it this cache entry.
@@ -70,25 +69,26 @@
     });
     var empty = view.querySelector("[data-inbox-filter-empty]");
     if (empty) { empty.hidden = shown !== 0 || rows.length === 0 && !narrowed; }
-    // The read line belongs to the message cards: it hides when a filter
-    // hides every message card. Unread mail with no card keeps it under All
-    // and Messages, with no team or search narrowing.
-    var read = view.querySelector("[data-owner-messages-read]");
-    var mailMore = read && read.hasAttribute("data-owner-mail-more") && (route.kind === "all" || route.kind === "message") && route.team === null && !query;
-    if (read) { read.hidden = !mailMore && !rows.some(function (row) { return !row.hidden && row.dataset.inboxKind === "message"; }); }
     var more = view.querySelector("[data-inbox-more]");
     if (more) {
-      var shownExtra = rows.filter(function (row) { return !row.hidden && row.dataset.inboxBeyondLimit === "true" && row.dataset.inboxKind !== "message"; }).length;
+      var shownExtra = rows.filter(function (row) { return !row.hidden && row.dataset.inboxBeyondLimit === "true"; }).length;
       var remaining = Math.max(0, Number(more.dataset.inboxMoreCount) - shownExtra);
       more.hidden = narrowed || remaining === 0;
       if (remaining > 0) { more.textContent = remaining + (remaining === 1 ? " more item" : " more items") + " not shown here. Choose a kind or a team above to see them."; }
     }
+    // The search also narrows the rows of Messages. The read line stays:
+    // it speaks of every unread message.
+    var messages = Array.prototype.slice.call(view.querySelectorAll("[data-inbox-message]"));
+    var found = 0;
+    messages.forEach(function (row) {
+      row.hidden = !!query && inboxSearchText(row).indexOf(query) === -1;
+      if (!row.hidden) { found++; }
+    });
+    var none = view.querySelector("[data-inbox-message-empty]");
+    if (none) { none.hidden = found !== 0 || messages.length === 0; }
   }
   var holds = new Map();
 
-  function rows(list) {
-    return Array.prototype.slice.call(list.querySelectorAll("[data-question]")).filter(function (row) { return !row.hidden; });
-  }
   // A card's options are native radio inputs; choices adds the row "Answer
   // in your own words". A press on one chooses it and sends nothing.
   function options(row) {
@@ -113,12 +113,6 @@
   // rowControl is what holds the focus of an item: the row that opens it.
   function rowControl(row) {
     return row.querySelector(".item-open > summary") || row;
-  }
-  function focusItem(list, index) {
-    var items = rows(list);
-    if (!items.length) { return; }
-    index = (index + items.length) % items.length;
-    rowControl(items[index]).focus();
   }
 
   // holdThenSend keeps the answer local until the hold ends, and draws the
@@ -1210,49 +1204,26 @@
       } catch (_) { uncertain(); }
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });
-    // The card keys: 1-9 choose an option, e chooses "Answer in your own
-    // words", Enter goes to the bar button, z undoes a hold. No key sends.
+    // The Inbox has two keys of its own, and neither sends: Escape stops
+    // a hold, and Enter on the row of the open item goes to the send button.
+    // Every other key is the browser's: Tab, the arrows of the radio group,
+    // Space and Enter.
     function onInboxKey(event) {
       pressed = null;
       if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.target.isContentEditable) { return; }
       if (event.target.closest("input, textarea, select, [contenteditable=true]")) { return; }
-      var held = event.target.closest("[data-dialog-item]");
-      held = held && holds.get(held);
-      if ((event.key === "z" || event.key === "Escape") && held) { event.preventDefault(); held.cancel(); return; }
-      var row = event.target.closest("[data-question]");
+      var row = event.target.closest("[data-question], [data-dialog-item]");
       var currentInbox = document.getElementById("inbox");
       if (!row || !currentInbox || !currentInbox.contains(row)) { return; }
-      var key = event.key;
       var hold = holds.get(row);
-      if (key === "z" || key === "Escape") {
-        if (hold) { event.preventDefault(); hold.cancel(); return; }
-      }
-      if (key === "j" || key === "ArrowDown" || key === "k" || key === "ArrowUp") {
-        event.preventDefault();
-        var delta = key === "j" || key === "ArrowDown" ? 1 : -1;
-        focusItem(currentInbox, rows(currentInbox).indexOf(row) + delta);
-        return;
-      }
-      if (row.dataset.delivery && !reopens(row.dataset.delivery)) { return; }
-      // A closed row shows no option: a key chooses none there.
+      if (event.key === "Escape" && hold) { event.preventDefault(); hold.cancel(); return; }
+      if (event.key !== "Enter" || !row.dataset.question || row.dataset.delivery) { return; }
+      if (event.target !== rowControl(row)) { return; }
+      // A closed row shows no send button: Enter opens it, as Space does.
+      // With no answer chosen Enter closes the open item.
       var fold = row.querySelector(".item-open");
-      if (fold && !fold.open) { return; }
-      var pick = /^[1-9]$/.test(key) ? options(row)[Number(key) - 1] : key === "e" ? row.querySelector("[data-own-words]") : null;
-      if (pick && !pick.disabled) {
-        event.preventDefault();
-        pick.checked = true;
-        picked.add(row.dataset.question);
-        changed(row);
-        if (key === "e") { wordsField(pick).focus(); }
-      } else if (key === "Enter" && (event.target === row || event.target === rowControl(row)) && !row.dataset.delivery) {
-        // Enter on the open item goes to the send button and sends nothing.
-        // With no answer chosen it closes the item, as Space does.
-        var send = row.querySelector("[data-answer]");
-        if (send && !send.disabled) { event.preventDefault(); send.focus(); }
-      } else if (key === "?" && !row.dataset.delivery) {
-        event.preventDefault();
-        status(row, "1-9 choose · e own words · Enter to the send button · j/k move · z undo");
-      }
+      var send = row.querySelector("[data-answer]");
+      if ((!fold || fold.open) && send && !send.disabled) { event.preventDefault(); send.focus(); }
     }
     content.addEventListener("keydown", onInboxKey);
     content.addEventListener("click", function (event) {
@@ -1345,28 +1316,34 @@
       else if (!other.hasAttribute("name")) { other.setAttribute("name", "inbox-open"); }
     });
   }, true);
-  document.addEventListener("click", function (event) {
-    // An Inbox chip changes the address, then the Inbox reads it again. A
-    // panel chip opens its panel. A kind chip keeps the team; a team chip
-    // keeps the kind, and pressing the chosen team or All teams shows every
-    // team; Show all clears both (its shared clear-search class clears the
-    // search text). Kinds and teams filter the Waiting panel, so a chip
-    // returns there.
-    var chip = event.target.closest && event.target.closest("[data-inbox-filter], [data-inbox-team-filter], [data-inbox-filter-reset], [data-inbox-tab]");
-    var view = chip && chip.closest('section[data-view="inbox"]');
-    if (!view) { return; }
-    if (chip.hasAttribute("data-inbox-tab")) { window.location.hash = "#inbox/" + chip.dataset.inboxTab; return; }
+  // A kind chip and the team select change the address, then the Inbox
+  // reads it again. A kind chip keeps the team and the select keeps the
+  // kind; Show all clears both (its shared clear-search class clears the
+  // search text).
+  function narrowInbox(view, change) {
     var params = new URLSearchParams(window.location.search || "");
-    if (chip.hasAttribute("data-inbox-team-filter")) {
-      var team = chip.dataset.inboxTeam;
-      if (!team || params.get("team") === team) { params.delete("team"); } else { params.set("team", team); }
-    }
-    else if (chip.hasAttribute("data-inbox-filter-reset")) { params.delete("kind"); params.delete("team"); }
-    else if (chip.dataset.inboxFilter === "all") { params.delete("kind"); }
-    else { params.set("kind", chip.dataset.inboxFilter); }
+    change(params);
     var query = params.toString();
     history.replaceState(null, "", window.location.pathname + (query ? "?" + query : "") + "#inbox");
     routeInbox(view);
     filterInbox(view);
+  }
+  document.addEventListener("click", function (event) {
+    var chip = event.target.closest && event.target.closest("[data-inbox-filter], [data-inbox-filter-reset]");
+    var view = chip && chip.closest('section[data-view="inbox"]');
+    if (!view) { return; }
+    narrowInbox(view, function (params) {
+      if (chip.hasAttribute("data-inbox-filter-reset")) { params.delete("kind"); params.delete("team"); }
+      else if (chip.dataset.inboxFilter === "all") { params.delete("kind"); }
+      else { params.set("kind", chip.dataset.inboxFilter); }
+    });
+  });
+  document.addEventListener("change", function (event) {
+    var select = event.target.closest && event.target.closest("[data-inbox-team-select]");
+    var view = select && select.closest('section[data-view="inbox"]');
+    if (!view) { return; }
+    narrowInbox(view, function (params) {
+      if (select.value) { params.set("team", select.value); } else { params.delete("team"); }
+    });
   });
 }());
