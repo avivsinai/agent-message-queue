@@ -416,15 +416,17 @@
       return {label: label, off: false, say: ["Sends "].concat(attempt.words, [" to " + to + tail])};
     }
     // draw shows the one state of a card with a bar: the bar (ready, nothing
-    // chosen, sending), the hold clock, a notice (not sent, not confirmed), or
-    // the folded receipt (sent, answered in another place).
+    // chosen, sending), the hold clock, a notice (not sent, saved and not
+    // finished, not confirmed), or the folded receipt (sent, answered in
+    // another place).
     function draw(row) {
       var bar = row.querySelector("[data-answer-bar]");
       if (!bar) { return; }
       var state = row.dataset.delivery || "", view = answerDeliveries.get(deliveryKey(row)) || {};
-      // A refused answer leaves the options open: another choice starts again.
-      // An old page leaves them open too: only the send waits for the update.
-      var locked = state !== "" && state !== "refused";
+      // A refused answer, and a saved choice that is not finished, leave the
+      // options open: another choice starts again. An old page leaves them
+      // open too: only the send waits for the update.
+      var locked = state !== "" && !reopens(state);
       choices(row).forEach(function (input) {
         input.disabled = locked;
         var field = wordsField(input);
@@ -456,23 +458,27 @@
         bar.querySelector("[data-answer-update]").hidden = !plan.update;
       }
       var notice = row.querySelector("[data-answer-state]");
-      var refused = state === "refused", unconfirmed = state === "unconfirmed";
-      notice.hidden = !refused && !unconfirmed && !setup;
+      var refused = state === "refused", saved = state === "saved", unconfirmed = state === "unconfirmed";
+      var told = refused || saved || unconfirmed;
+      notice.hidden = !told && !setup;
       notice.classList.toggle("is-error", refused);
-      notice.classList.toggle("is-warning", unconfirmed || setup);
-      var words = refused || unconfirmed ? coded(view.text) : setup ? ["Run ", {code: passkeySetup()}, " once in a terminal, or answer from a terminal."] : [];
+      notice.classList.toggle("is-warning", saved || unconfirmed || setup);
+      var words = told ? coded(view.text) : setup ? ["Run ", {code: passkeySetup()}, " once in a terminal, or answer from a terminal."] : [];
       var picked = setup && chosen(row), terminal = refused ? view.copy : picked ? copyOf(row, picked) : null;
-      notice.querySelector(".answer-state-title").textContent = refused ? "Not sent" : unconfirmed ? "Not confirmed" : setup ? "This answer needs a passkey. No passkey is set up here." : "";
+      notice.querySelector(".answer-state-title").textContent = refused ? "Not sent" : saved ? "Saved, not finished" : unconfirmed ? "Not confirmed" :
+        setup ? "This answer needs a passkey. No passkey is set up here." : "";
       // The line is a status: it is written only when its words change.
       var line = notice.querySelector(".answer-result");
       if (line.textContent !== plain(words)) { write(line, words); }
-      notice.querySelector(".answer-note").textContent = refused || unconfirmed ? view.note || "" : terminal ? terminal.note : "";
-      // Try again exists only for an answer that is known not sent, on a page
-      // that is not out of date: there the update comes first.
+      notice.querySelector(".answer-note").textContent = told ? view.note || "" : terminal ? terminal.note : "";
+      // Try again exists only for an answer that is known not sent, and for a
+      // saved choice that the server says the same step can finish. On a page
+      // that is out of date the update comes first.
       var retry = notice.querySelector("[data-answer-retry]"), update = notice.querySelector("[data-answer-update]"), add = notice.querySelector("[data-passkey-setup]");
       var copy = notice.querySelector("[data-answer-copy]"), check = notice.querySelector(".check-thread");
-      retry.hidden = !refused || !page.fresh();
-      update.hidden = !refused || page.fresh();
+      var again = refused || saved && !!view.attempt;
+      retry.hidden = !again || !page.fresh();
+      update.hidden = !again || page.fresh();
       add.hidden = !setup;
       if (setup) { add.dataset.command = passkeySetup(); }
       notice.querySelector("[data-passkey-again]").hidden = !setup;
@@ -493,6 +499,8 @@
       check.hidden = !(unconfirmed && thread.dataset.command);
       notice.querySelector(".answer-state-actions").hidden = retry.hidden && update.hidden && add.hidden && copy.hidden && check.hidden;
     }
+    // reopens says that a card in this state takes another choice.
+    function reopens(state) { return state === "refused" || state === "saved"; }
     function show(row, state, view) {
       if (state) { row.dataset.delivery = state; view.state = state; answerDeliveries.set(deliveryKey(row), view); }
       else { delete row.dataset.delivery; answerDeliveries.delete(deliveryKey(row)); }
@@ -507,7 +515,7 @@
     // A changed choice or text draws the bar again, and puts a refused answer
     // back to ready: Try again sends only what was refused.
     function changed(row) {
-      if (row.dataset.delivery === "refused") { show(row, ""); }
+      if (reopens(row.dataset.delivery)) { show(row, ""); }
       else if (!row.dataset.delivery) { draw(row); }
     }
     function deliveryState(row) {
@@ -602,7 +610,9 @@
     }
     // deliver posts one answer and returns what is known about it: sent (the
     // server has it), refused (nothing was sent, and why), closed (answered in
-    // another place), or unknown. Only refused may be sent again.
+    // another place), saved (the choice is recorded and the work is not
+    // finished), cancelled (the owner closed the passkey prompt), or unknown.
+    // Refused may be sent again; saved only when the server says so.
     async function deliver(row, attempt, keepalive, prompt) {
       try {
         var response, reply;
@@ -626,7 +636,11 @@
           response = await fetch("actions", request);
           reply = await response.json();
         }
+        // What the reply says comes before the HTTP status: an unknown result
+        // or a saved choice is never "not sent".
+        if (reply.indeterminate || reply.check_thread) { return {kind: "unknown", command: reply.check_thread, reason: reply.reason}; }
         if (response.ok && reply.id) { return {kind: "sent", reply: reply}; }
+        if (reply.outcome === "choice_saved") { return {kind: "saved", why: reply.reason, retry: reply.retry === true}; }
         if (response.status >= 400 && response.status < 500 && reply.reason) {
           // A closed item was answered elsewhere: a second answer, from the
           // page or a terminal, would answer it twice.
@@ -696,6 +710,14 @@
         moveFocus(target, target);
       } else if (outcome.kind === "refused") {
         refuse(target, outcome.why);
+      } else if (outcome.kind === "saved") {
+        // The board recorded the choice and did not finish the work, so the
+        // notice does not say that nothing was sent. It keeps the attempt, and
+        // so offers Try again, only when the server says that a retry is right.
+        var kept = {attempt: outcome.retry ? attempt : null, chosen: attempt.chosen, text: sentence(outcome.why)};
+        show(target, "saved", kept);
+        page.say("Saved, not finished. " + kept.text);
+        moveFocus(target, outcome.retry ? target.querySelector("[data-answer-retry]") : target);
       } else {
         // The answer may have reached the agent: the card offers no way to
         // send again, only the thread.
@@ -881,7 +903,7 @@
       if (!button) { return; }
       var row = button.closest("[data-question]");
       var view = row && answerDeliveries.get(deliveryKey(row));
-      if (!view || row.dataset.delivery !== "refused" || !view.attempt) { return; }
+      if (!view || !reopens(row.dataset.delivery) || !view.attempt) { return; }
       sendFromBar(row, view.attempt, false);
     });
     content.addEventListener("click", function (event) {
@@ -1106,7 +1128,7 @@
         focusItem(currentInbox, rows(currentInbox).indexOf(row) + delta);
         return;
       }
-      if (row.dataset.delivery && row.dataset.delivery !== "refused") { return; }
+      if (row.dataset.delivery && !reopens(row.dataset.delivery)) { return; }
       var pick = /^[1-9]$/.test(key) ? options(row)[Number(key) - 1] : key === "e" ? row.querySelector("[data-own-words]") : null;
       if (pick && !pick.disabled) {
         event.preventDefault();

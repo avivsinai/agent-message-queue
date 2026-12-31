@@ -2635,7 +2635,7 @@ $ amq dispatch land --help
 Usage:
   amq dispatch land <work-item> [options]
 
-Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. A verified merged PR records delivery at merge time for the assignee; an exact-head AMQ GO also records review. Replay fills missing events without duplicates. A finish by disposition records no delivery.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
@@ -2662,7 +2662,7 @@ $ amq dispatch finish --help
 Usage:
   amq dispatch finish <work-item> [options]
 
-Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. A verified merged PR records delivery at merge time for the assignee; an exact-head AMQ GO also records review. Replay fills missing events without duplicates. A finish by disposition records no delivery.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:

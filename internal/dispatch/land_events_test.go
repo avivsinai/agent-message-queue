@@ -19,7 +19,7 @@ func TestLandEmitsDeliveredAndReviewedEvents(t *testing.T) {
 	var delivered, reviewed map[string]any
 	o := operation{
 		Request: Request{Item: "work-123", Actor: "codex-lead"},
-		Result:  &Result{Thread: "work/work-123", Landing: &LandingResult{Review: "go-1"}},
+		Result:  &Result{Thread: "work/work-123", Assignee: "builder", Landing: &LandingResult{Review: "go-1"}},
 		h: history{reviews: []thread.Entry{
 			{Kind: format.KindReviewRequest, ID: "req1", Thread: "p2p/agy__builder", From: "builder", To: []string{"agy"}, Context: map[string]any{"task_ref": "work-123", "handoff": map[string]any{"commit": commit}}},
 			{Kind: format.KindReviewResponse, ID: "fix-1", Thread: "p2p/agy__builder", From: "agy", To: []string{"builder"}, Refs: []string{"req1"}, Context: map[string]any{"review_verdict": map[string]any{"commit": commit, "verdict": "changes_requested"}}},
@@ -53,6 +53,9 @@ func TestLandEmitsDeliveredAndReviewedEvents(t *testing.T) {
 	}
 	if delivered["pr"] != 7 || delivered["task"] != "work-123" || delivered["size"] != "L" || delivered["merged_at"] != mergedAt.Format(time.RFC3339Nano) {
 		t.Fatalf("delivered identity/size = %+v", delivered)
+	}
+	if delivered["seat"] != "builder" {
+		t.Fatalf("delivery credited to landing actor instead of assignee: %+v", delivered)
 	}
 	if reviewed["verdict"] != "pass" || reviewed["reviewer"] != "agy" || reviewed["round"] != 2 {
 		t.Fatalf("reviewed = %+v", reviewed)
@@ -95,7 +98,7 @@ func TestLandEventsAreReplaySafe(t *testing.T) {
 			o := operation{
 				Request: Request{Item: "work-1", Actor: "lead"},
 				Result:  &Result{Thread: "work/work-1"},
-				h:       history{messages: test.prior},
+				h:       history{events: taskEvents(test.prior, "work-1")},
 			}
 			var events []string
 			o.Send = func(threadID string, msg Message) (string, error) {

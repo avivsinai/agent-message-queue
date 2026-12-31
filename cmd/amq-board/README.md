@@ -368,8 +368,8 @@ The board skips those names without a warning, so owner actions and
 An index inside the Teams page lists each admitted team,
 including closed teams with a managed resume. `/<token>/#team/<session>`
 selects one team on the protected page. Without JavaScript, every team article
-remains available through its index link. No tokenless path redirects to a
-token-bearing address. Print removes navigation and gives every view a
+remains available through its index link. No tokenless path gives a
+token-bearing address, except `/open/` after a verified passkey. Print removes navigation and gives every view a
 full-width column.
 
 Work and Retro have no board page. `amq-board --view flow` prints the
@@ -906,6 +906,9 @@ closes the question. `Remember and write user rule` uses passkey signoff with
 a separate action-specific digest and has no hold. The digest binds the
 question, exact rule, settings path, link route, and file identity. An apply
 failure leaves the question open; fix settings and confirm again to retry.
+The reply for a recorded choice whose rule is not written carries `outcome:
+choice_saved`, and `retry: true` when a new passkey step can finish it; the
+page shows it as "Saved, not finished", not as an answer that was not sent.
 If a settings replacement blocks that retry, `Keep blocked` replaces the
 unapplied write and closes the question. An applied write cannot be replaced.
 If write intent exists or the rule may already be present, Block refuses and
@@ -2636,9 +2639,10 @@ tokenless `/loopback-proof` nonce challenge and a static help page at the bare
 and 127.0.0.1 aliases and the exact `--proxy-origin` host (see
 [Private HTTPS proxy](#private-https-proxy)). Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
-and Origin; signoff routes require localhost or the exact proxy address. A
-one-time `/passkey/` link is the only other tokenless route, and only while
-`amq-board passkey add --address` waits. The page opens on
+and Origin; signoff routes require localhost or the exact proxy address.
+One-time `/passkey/` links, and the `/open/` sign-in pages with their two
+`/open-link/` POST routes, are the other tokenless routes. A `/passkey/` link
+works only while `amq-board passkey add --address` waits. The page opens on
 Inbox. Its HTML routes are Inbox, Teams, Rules, Health,
 and Usage. Work is the CLI flow view only. Rules contains
 standing rules and owner instructions. Usage contains

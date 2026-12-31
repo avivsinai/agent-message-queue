@@ -358,6 +358,9 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			ReadyAt: readyAt, StartedAt: startedAt,
 			Model: model.Model, ModelStatus: model.Status, ModelReason: model.Reason,
 		}
+		if event.seatReason != "" {
+			row.Reasons = append(row.Reasons, event.seatReason)
+		}
 		if !event.taskLink {
 			row.Reasons = append(row.Reasons, "task_link_unavailable")
 		}

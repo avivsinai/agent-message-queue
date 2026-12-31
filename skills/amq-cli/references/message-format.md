@@ -149,16 +149,25 @@ with no white space, control characters or bidi formatting characters.
 `sha` is a full 40- or 64-character lowercase hex commit id. `size` is `S`
 (fewer than 50 changed lines), `M` (fewer than 300) or `L` (300 or more).
 
-A `delivered` event emitted by `amq dispatch land` also carries three optional
-members: `pr` (the positive-integer pull-request number), `head` (the full
-reviewed head commit id), and `repository` (the canonical lowercase
-`owner/repo` land target). CI runs on the reviewed head, not the squash-merge
-commit, so the board retro joins a landed delivery's checks by `repository` and
-`head` when present and falls back to the merge `sha` for older events. A
-`reviewed` event may carry an optional `reviewer`: the seat whose GO the land
-verified, which can differ from the event's sender when the landing actor
-records it. These members are optional, so old readers ignore them and new
-readers treat events without them as before.
+A `delivered` event emitted by `amq dispatch land` or a merged-PR
+`amq dispatch finish` also carries five optional members: `pr` (the
+positive-integer pull-request number), `head` (the full reviewed head commit
+id), `repository` (the canonical lowercase `owner/repo` target), `merged_at`
+(the verified RFC3339 merge timestamp), and `seat` (the assignee who built the
+item, rather than the actor running land or finish). CI runs on the reviewed
+head, not the squash-merge commit, so the board retro joins a landed delivery's
+checks by `repository` and `head` when present and falls back to the merge
+`sha` for older events. A known `merged_at` is the delivery time used for
+windows; a late finish can therefore backfill the merge-time window. A
+`reviewed` event may carry an optional `reviewer`: the seat whose exact-head
+GO land or finish verified, which can differ from the event's sender. Finish
+records delivery without a reviewed event when no such GO exists. These
+members are optional, so old readers ignore them. For an event without
+`seat`, projection uses the latest assignment not after delivery on the same
+dispatch thread. Without an assignment, a builder's reply to another seat
+credits its sender; a recorder's self-addressed event leaves the seat unknown
+with a reason. Ambiguous assignments also leave the seat unknown rather than
+crediting the sender. Without `merged_at`, message-record time remains the fallback.
 `verdict` is `pass`, `fix` or `takeover`; `round` is an integer of at least 1.
 `false_done` is a boolean. `agrees_with_lead` is a boolean or `null` when the
 comparison is unavailable, such as a missing diff. Every finding requires

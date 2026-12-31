@@ -44,6 +44,13 @@ func (e *ScopeConflict) Error() string {
 	return fmt.Sprintf("%s for this transport ID and scope %q is already linked to %s in queue %q; choose a different project or session on both hosts", b.Service, b.Scope, b.Host, b.Root)
 }
 
+// Invitation scopes mail and lookup to the same recipients. Only an
+// issuer lends relay admission, and only on the explicitly paired relay.
+type Invitation struct {
+	Relay  string `json:"relay"`
+	Issuer bool   `json:"issuer"`
+}
+
 // Binding is one local answer to who may use which service for what. It is
 // selected locally by ID and service. Only LinkID crosses the network.
 type Binding struct {
@@ -54,6 +61,7 @@ type Binding struct {
 	LinkID LinkID `json:"-"`
 	// TransportID identifies the authenticated transport key.
 	TransportID string
+	Invitation  Invitation
 	// Host is the paired AMQ host.
 	Host string
 	// Root is the canonical local root, and RootID is the physical identity
@@ -83,7 +91,11 @@ type Table struct {
 	outbound     map[outboundKey]Binding
 	inbound      map[inboundKey]Binding
 	transportIDs []string
+	invitations  map[string]Invitation
 }
+
+// Invitation returns the relay policy for this transport, or zero for a manual binding.
+func (t *Table) Invitation(id string) Invitation { return t.invitations[id] }
 
 // TransportIDs returns every bound transport ID in order.
 func (t *Table) TransportIDs() []string { return slices.Clone(t.transportIDs) }
@@ -100,14 +112,15 @@ func (t *Table) Find(service Service, root, host string) (Binding, bool) {
 }
 
 type pairEntry struct {
-	TransportID string   `json:"transport_id"`
-	Host        string   `json:"host"`
-	Root        string   `json:"root"`
-	RootID      string   `json:"root_id"`
-	Pairing     string   `json:"pairing"`
-	Scope       string   `json:"scope"`
-	Services    []string `json:"services"`
-	Slot        *Slot    `json:"slot,omitempty"`
+	TransportID string     `json:"transport_id"`
+	Invitation  Invitation `json:"invitation,omitzero"`
+	Host        string     `json:"host"`
+	Root        string     `json:"root"`
+	RootID      string     `json:"root_id"`
+	Pairing     string     `json:"pairing"`
+	Scope       string     `json:"scope"`
+	Services    []string   `json:"services"`
+	Slot        *Slot      `json:"slot,omitempty"`
 }
 
 // ParseBindings validates a local map without opening it for network traffic.
@@ -129,7 +142,7 @@ func parseBindings(data []byte, localID string) (*Table, error) {
 	if len(file.Pairs) > maxPairs {
 		return nil, fmt.Errorf("%d pairs, at most %d", len(file.Pairs), maxPairs)
 	}
-	t := &Table{outbound: map[outboundKey]Binding{}, inbound: map[inboundKey]Binding{}}
+	t := &Table{outbound: map[outboundKey]Binding{}, inbound: map[inboundKey]Binding{}, invitations: make(map[string]Invitation)}
 	// Host aliases and pairing records are local to one queue.
 	type localKey struct{ root, field, value string }
 	seen := make(map[localKey]bool)
@@ -162,6 +175,10 @@ func parseBindings(data []byte, localID string) (*Table, error) {
 			t.inbound[key] = b
 			t.outbound[outboundKey{b.Service, b.ID}] = b
 		}
+		if old, ok := t.invitations[pair.TransportID]; ok && old != pair.Invitation {
+			return nil, fmt.Errorf("pair %d: conflicting invitation policies for one transport", i+1)
+		}
+		t.invitations[pair.TransportID] = pair.Invitation
 		t.transportIDs = append(t.transportIDs, pair.TransportID)
 	}
 	slices.Sort(t.transportIDs)
@@ -186,12 +203,15 @@ func (p pairEntry) bindings() ([]Binding, error) {
 	if raw, err := hex.DecodeString(p.Pairing); err != nil || len(raw) != sha256.Size || hex.EncodeToString(raw) != p.Pairing {
 		return nil, errors.New("pairing must be the full SHA-256 in lowercase hex")
 	}
+	if r := p.Invitation.Relay; p.Invitation != (Invitation{}) && (CheckTransportID(r) != nil || r == p.TransportID || !slices.Contains(p.Services, Mail.String())) {
+		return nil, errors.New("an invitation needs a distinct relay for a mail binding")
+	}
 	if len(p.Services) == 0 {
 		return nil, errors.New("services is empty")
 	}
 	var bindings []Binding
 	for _, name := range p.Services {
-		b := Binding{TransportID: p.TransportID, Host: p.Host, Root: p.Root, RootID: p.RootID, Pairing: p.Pairing, Scope: p.Scope}
+		b := Binding{TransportID: p.TransportID, Invitation: p.Invitation, Host: p.Host, Root: p.Root, RootID: p.RootID, Pairing: p.Pairing, Scope: p.Scope}
 		for _, service := range Services() {
 			if service.String() == name {
 				b.Service = service
@@ -225,8 +245,12 @@ func (p pairEntry) bindings() ([]Binding, error) {
 
 // digest names the entire private binding. It never goes to another host.
 func (b Binding) digest() string {
-	sum := digestFields("amq link binding 1", b.Service.String(), b.TransportID, b.Host, b.Root, b.RootID,
-		b.Pairing, b.Scope, b.Slot.Name, b.Slot.Incarnation)
+	fields := []string{"amq link binding 1", b.Service.String(), b.TransportID, b.Host, b.Root, b.RootID,
+		b.Pairing, b.Scope, b.Slot.Name, b.Slot.Incarnation}
+	if b.Invitation.Relay != "" {
+		fields = append(fields, b.Invitation.Relay, fmt.Sprint(b.Invitation.Issuer))
+	}
+	sum := digestFields(fields...)
 	return hex.EncodeToString(sum[:])
 }
 

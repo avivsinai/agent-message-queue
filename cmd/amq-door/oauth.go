@@ -135,13 +135,13 @@ func (o *oauthServer) resourceMetadata() *oauthex.ProtectedResourceMetadata {
 }
 
 func (o *oauthServer) serverMetadata(w http.ResponseWriter, _ *http.Request) {
-	origin := o.door.config.Load().Origin
+	cfg := o.door.config.Load()
+	origin := cfg.Origin
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	writeJSON(w, http.StatusOK, map[string]any{
+	meta := map[string]any{
 		"issuer":                                         origin,
 		"authorization_endpoint":                         origin + authorizePath,
 		"token_endpoint":                                 origin + tokenPath,
-		"registration_endpoint":                          origin + registerPath,
 		"scopes_supported":                               []string{mailScope},
 		"response_types_supported":                       []string{"code"},
 		"response_modes_supported":                       []string{"query"},
@@ -149,7 +149,11 @@ func (o *oauthServer) serverMetadata(w http.ResponseWriter, _ *http.Request) {
 		"token_endpoint_auth_methods_supported":          []string{"none", "client_secret_basic", "client_secret_post"},
 		"code_challenge_methods_supported":               []string{"S256"},
 		"authorization_response_iss_parameter_supported": true,
-	})
+	}
+	if !cfg.DisableDynamicRegistration {
+		meta["registration_endpoint"] = origin + registerPath
+	}
+	writeJSON(w, http.StatusOK, meta)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

@@ -125,7 +125,7 @@ func EditServices(b Binding, enable bool, same func(root, id string) bool) (name
 		if !enable {
 			return "", nil, nil
 		}
-		file.Pairs = append(file.Pairs, pairEntry{Host: b.Host, TransportID: b.TransportID, Root: b.Root, RootID: b.RootID, Pairing: b.Pairing, Scope: b.Scope})
+		file.Pairs = append(file.Pairs, pairEntry{Host: b.Host, TransportID: b.TransportID, Invitation: b.Invitation, Root: b.Root, RootID: b.RootID, Pairing: b.Pairing, Scope: b.Scope})
 		pos = len(file.Pairs) - 1
 	}
 	p := &file.Pairs[pos]
@@ -145,6 +145,9 @@ func EditServices(b Binding, enable bool, same func(root, id string) bool) (name
 	// Recreating a queue cannot silently transfer trust to its new
 	// identity. Explicit removal at the same path must still work.
 	if enable && (!same(p.Root, p.RootID) || p.TransportID != b.TransportID || p.Pairing != b.Pairing || p.Scope != b.Scope) {
+		return "", nil, ErrBindingConflict
+	}
+	if enable && b.Invitation != (Invitation{}) && b.Invitation != p.Invitation {
 		return "", nil, ErrBindingConflict
 	}
 	before := len(p.Services)
