@@ -3044,7 +3044,11 @@ added directory watch reacts to it while the root is reachable. This request
 file is evidence-free and does not change the viability contract. A fatal
 read-only error on a command still exits nonzero. The page meanwhile probes the written generation and renders
 the current view. The panel retains its existing `pane.json` polls and runs
-no acquisition, initialization or worker.
+no acquisition, initialization or worker. Cost and model reads give an
+installed watch up to two seconds to publish the requested pass; they never
+acquire sources themselves. A publication that remains stale names the
+missing or stopped service, or the last failed source, and its repair command.
+Their JSON `refresh` object carries the same `state`, `reason` and `repair`.
 
 ### Private HTTPS proxy
 
