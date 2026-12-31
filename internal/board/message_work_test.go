@@ -197,8 +197,42 @@ func messageWorkSnapshot(now time.Time, messages ...Message) Snapshot {
 	return s
 }
 
-func messageWorkProjections(t *testing.T, s Snapshot, now time.Time) (Model, Model) {
-	t.Helper()
+// Regression for #3225. A task export must skip request rendering
+// while preserving the link that keeps a message off a second card.
+func TestTaskActivityStagesWorkWithoutRenderingRequests(t *testing.T) {
+	now := requestNow
+	todo := requestMessage("note", format.KindTodo, "p2p/lead__builder", "lead", []string{"builder"}, "s1", now.Add(-time.Hour))
+	todo.Subject = "Please continue demo-123"
+	review := requestMessage("pending", format.KindReviewRequest, "p2p/lead__reviewer", "lead", []string{"reviewer"}, "s1", now.Add(-time.Hour))
+	s := messageWorkSnapshot(now, todo, review)
+	s.PublishedAt = now
+	s.HistoryBaseline = now.Add(-24 * time.Hour)
+	bead, _ := Bead("demo-123")
+	s.Input.Known = map[string]string{bead.ID: "in_progress"}
+	s.Input.Results = append(s.Input.Results, NamedResult{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, BeadIDs: s.Input.Known, Items: []Item{{
+		Ref: bead, State: StateActive, Title: "Existing work", Structural: true,
+		Owner: Owner{Kind: OwnerAgent, Session: "s1", Handle: "builder"}, Reason: Reason{Since: now.Add(-2 * time.Hour)},
+	}}}})
+	populateMessageWorkTasks(&s, now)
+	cfg := DefaultConfig()
+	summary := s.ProjectSummary(cfg, now, "", Freshness{})
+	if len(summary.Requests.Recent) != 2 {
+		t.Fatalf("unexpected fixture: %d requests", len(summary.Requests.Recent))
+	}
+	projection, err := PrepareTaskActivity(s, cfg, Freshness{}, now, TaskActivityOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := projection.plan.model
+	if len(got.Requests.Recent) != 0 {
+		t.Fatal("task export retained a request view")
+	}
+	if !reflect.DeepEqual(got.Flow, summary.Flow) {
+		t.Fatalf("task stages differ from the board: %v vs %v", got.Flow, summary.Flow)
+	}
+}
+
+func populateMessageWorkTasks(s *Snapshot, now time.Time) {
 	// Project rebuilds committed task facts, not freshly acquired source items.
 	for _, result := range s.Input.Results {
 		for _, it := range result.Result.Items {
@@ -213,6 +247,11 @@ func messageWorkProjections(t *testing.T, s Snapshot, now time.Time) (Model, Mod
 			s.Facts[alias] = AliasFact{Alias: alias, Fact: it, ObservedAt: now}
 		}
 	}
+}
+
+func messageWorkProjections(t *testing.T, s Snapshot, now time.Time) (Model, Model) {
+	t.Helper()
+	populateMessageWorkTasks(&s, now)
 	cfg := DefaultConfig()
 	full := s.Project(cfg, now, "test")
 	watch := projectSnapshotWithIdentities(s, cfg, now, "test", Freshness{}, nil, NewObligationState(), checkProjection, projectIdentityCache{})
