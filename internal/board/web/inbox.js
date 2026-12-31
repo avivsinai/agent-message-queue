@@ -382,6 +382,10 @@
       if (!input) { return null; }
       var own = input.hasAttribute("data-own-words"), field = wordsField(input);
       var payload = {action: "answer", item: row.dataset.question};
+      if (row.dataset.teamRequest === "true") {
+        payload.action = row.dataset.answerAction;
+        payload.action_id = row.dataset.question;
+      }
       if (row.dataset.oneWay === "true") { payload.expect = row.dataset.questionDigest || ""; }
       var permissionWrite = input.dataset.permlearnWrite === "true";
       if (row.dataset.permlearn === "true") { payload.action = permissionWrite ? "permlearn.write" : "permlearn.block"; }
@@ -402,9 +406,24 @@
         attempt.words = field ? [{strong: payload.option}, " and your words"] : [{strong: payload.option}];
         attempt.answered = field ? [{strong: letter + " · " + payload.option}, " with your words"] : [{strong: letter + " · " + payload.option}];
       }
+      if (row.dataset.teamRequest === "true" && !own) {
+        if (payload.option === "Approve") {
+          attempt.button = "Approve team"; attempt.name = "team approval";
+        } else if (payload.option === "Check again") {
+          // Recovery repeats the signed approval; it is not a refusal.
+          attempt.button = "Check team start"; attempt.name = "team check";
+        } else {
+          attempt.button = "Decline team"; attempt.name = "team refusal";
+        }
+        attempt.words = [{strong: payload.option}];
+        attempt.answered = [{strong: payload.option}];
+      }
       attempt.what = "Sending " + attempt.name;
       attempt.sending = attempt.what + " to " + agent(row) + "…";
       attempt.detail = "To " + agent(row) + ". Nothing is sent until the clock ends.";
+      if (row.dataset.teamRequest === "true" && !own) {
+        attempt.detail = "The server checks this exact saved request again before creating anything.";
+      }
       if (field && !field.value.trim()) { attempt.missing = own ? "Write your answer first." : "Write what to change first."; }
       return attempt;
     }
@@ -751,6 +770,11 @@
         // Answered lists questions only: a review leaves the Inbox.
         var after = target.dataset.review !== undefined ? "The review leaves the Inbox at the next update." : "It moves to Answered at the next update.";
         var receipt = ["You answered "].concat(attempt.answered, [" at " + clock + ". Delivered to " + (outcome.reply.recipient || to) + ". " + after]);
+        if (target.dataset.teamRequest === "true") {
+          var teamOutcome = outcome.reply.outcome || "answered";
+          var teamWords = {created: "Team created", declined: "Team request declined; no team was created", expired: "Team request expired; no team was created", changed: "The saved plan changed; no team was created"};
+          receipt = [(teamWords[teamOutcome] || "Team request answered") + " at " + clock + ". The board recorded the outcome. " + after];
+        }
         show(target, "sent", {receipt: receipt});
         page.say(plain(receipt));
         moveFocus(target, target);

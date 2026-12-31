@@ -38,9 +38,9 @@ const teamNewDefaultMission = "Read the project and report the first verified ne
 
 type teamNewOptions struct {
 	name, repo, lead, harness, coderModel, launcher, mission string
-	actionID, trust                                          string
+	actionID, trust, withdraw                                string
 	coders                                                   int
-	dryRun, plan, yes                                        bool
+	dryRun, plan, yes, request                               bool
 	choices, consultants, coderValues                        teamNewChoiceList
 	explicit                                                 map[string]bool
 	// agentNotice is set for a plain preview from an agent session. It names
@@ -742,9 +742,11 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	flags.StringVar(&options.mission, "mission", teamNewDefaultMission, "initial mission")
 	flags.BoolVar(&options.dryRun, "dry-run", false, "print the preview without creating anything")
 	flags.BoolVar(&options.plan, "plan", false, "print the preview as JSON")
+	flags.BoolVar(&options.request, "request", false, "save this exact plan for owner approval in the board Inbox")
 	flags.BoolVar(&options.yes, "yes", false, "create after matching the exact preview trust token")
 	flags.StringVar(&options.trust, "trust", "", "exact trust token from the preview")
 	flags.StringVar(&options.actionID, "action-id", "", "resume a saved team action")
+	flags.StringVar(&options.withdraw, "withdraw", "", "withdraw your own open team request by action ID")
 	flags.Var(&options.choices, "choice", "launch choice as ITEM=OPTION")
 	positionals, parseErr := parseTeamRootsArgs(flags, args)
 	// The repository path can be one word before or after the flags. It is
@@ -752,7 +754,7 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	if parseErr == nil && len(positionals) == 1 && options.repo == "" {
 		parseErr, positionals = flags.Set("repo", positionals[0]), nil
 	}
-	plainPreview := parseErr == nil && len(positionals) == 0 && (options.dryRun || options.plan) && !options.yes &&
+	plainPreview := parseErr == nil && len(positionals) == 0 && (options.dryRun || options.plan || options.request || options.withdraw != "") && !options.yes &&
 		options.trust == "" && options.actionID == "" && len(options.choices) == 0 && options.mission != "-"
 	if ownerErr != nil && !plainPreview {
 		fmt.Fprintln(os.Stderr, "amq-board:", ownerErr)
@@ -777,6 +779,9 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 			return exitcode.GetExitCode(err)
 		}
 		options.agentNotice = notice
+		if options.request {
+			options.agentNotice = "Agent request: no trust token. The owner approves this exact plan in the board Inbox."
+		}
 	}
 	if err := runTeamNewPreview(options, stdin, stdout, resolveTeamNewPreviewContext(ownerErr != nil)); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)

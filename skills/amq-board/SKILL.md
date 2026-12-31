@@ -44,7 +44,22 @@ New team is an owner-only confirmed team/session creation flow requiring an
 unpinned owner terminal (marked agent sessions are refused before any
 mutation). An agent session may run a plain preview
 with `--dry-run` or `--plan`. It has no trust token and names the folder and
-the command the owner runs there. A value or folder name with a control
+the command the owner runs there. A coordinator can instead use `--request`:
+it saves the exact public plan and requester, creates nothing, and reuses an
+unexpired identical request without extending its lifetime. The owner sees a
+decision card in Inbox, expands the exact JSON, and chooses Approve or Decline;
+the existing passkey flow then re-previews the saved plan before any creation.
+A request can contain only trust-confirmation launch actions. Its card states
+"This also trusts exactly this launch" with the folder and seat count, and its
+details show every seat command line, including bypass arguments. A changed
+trust subject or any other launch action closes an unstarted request as
+`changed`; remove the cause and request again. If that drift appears during
+Check again, the prepared launch stays indeterminate and recoverable instead
+of recording a false terminal outcome. If an approved start is not confirmed,
+the card says "Approved, start not confirmed" and its Check again choice
+repeats that same signed request; it does not create a second team.
+The requester can withdraw its own open request with `--withdraw A-...`.
+A value or folder name with a control
 character other than newline and tab is refused. After launch and a fresh
 child-roster check, it sends Mission as `user` once (never re-sent on replay)
 and records the shared team metadata without Mission. If Apply refuses before

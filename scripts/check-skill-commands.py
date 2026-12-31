@@ -187,13 +187,29 @@ def skill_references(root: Path) -> tuple[list[Reference], list[str]]:
 
 
 def help_flags(text: str) -> set[str]:
-    """Read flag names printed by flag.FlagSet, never flags in prose."""
+    """Read flag names from flag.FlagSet or a Usage block, never from prose."""
     flags: set[str] = set()
     option_section = False
+    lines = text.splitlines()
     has_option_section = any(
-        line.strip() in {"Options:", "Global options:"} for line in text.splitlines()
+        line.strip() in {"Options:", "Global options:"} for line in lines
     )
-    for line in text.splitlines():
+    if not has_option_section:
+        usage = False
+        for line in lines:
+            marker = re.match(r"^\s*Usage:\s*(.*)$", line)
+            if marker:
+                usage = True
+                flags.update("--" + name for name in LONG_FLAG.findall(marker.group(1)))
+                continue
+            if usage and not line.strip():
+                usage = False
+                continue
+            if usage and line[:1].isspace():
+                flags.update("--" + name for name in LONG_FLAG.findall(line))
+            elif usage:
+                usage = False
+    for line in lines:
         if line.strip() in {"Options:", "Global options:"}:
             option_section = True
             continue
