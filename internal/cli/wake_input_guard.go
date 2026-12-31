@@ -13,12 +13,14 @@ import (
 // a submit stamp never shows what the editor holds: it only keeps the guard
 // armed and the terminal sampled. The same rule holds for Claude and Cursor.
 type wakeInputGuard struct {
-	submitTime   func() time.Time
-	sample       func() (ttyInputState, error)
-	installation func() string
-	plainAttempt bool // sampling failed during this attempt; use legacy behavior until its next retry
-	lastSubmit   time.Time
-	lastOwnRead  time.Time
+	submitTime      func() time.Time
+	sample          func() (ttyInputState, error)
+	installation    func() string
+	plainAttempt    bool // sampling failed during this attempt; use legacy behavior until its next retry
+	lastSubmit      time.Time
+	lastOwnRead     time.Time
+	factOwnRead     time.Time
+	factNeedsSample bool
 	// staleAt is when the read that held this attempt's doorbell turns
 	// stale; zero when the attempt was not held by a read.
 	staleAt time.Time
@@ -57,6 +59,13 @@ func (g *wakeInputGuard) status(settings wakeSettings) string {
 
 func properInputGuard(harness string) string {
 	return "proper (" + harness + ")"
+}
+
+func wakeInputReadFactValue(value string) string {
+	if value == "" {
+		return "unknown"
+	}
+	return value
 }
 
 func inputGuardHasSubmit(status string) bool {
@@ -156,6 +165,34 @@ func (cfg *wakeConfig) observeArmedInput() {
 	if cfg.guardedInputEnabled() && cfg.inputGuard != nil && (cfg.hasCurrentSubmit() || !cfg.inputGuard.lastOwnRead.IsZero()) {
 		_, _ = cfg.inputGuard.sample()
 	}
+}
+
+// inputReadFact reports the last-read evidence without a second sample or
+// sleep inside the wake loop. Quiet time is not evidence of an empty editor.
+func (cfg *wakeConfig) inputReadFact() string {
+	return cfg.inputReadFactForOS(runtime.GOOS)
+}
+
+func (cfg *wakeConfig) inputReadFactForOS(goos string) string {
+	if goos != "darwin" || cfg.inputGuard == nil {
+		return "unavailable"
+	}
+	g := cfg.inputGuard
+	if cfg.inputDelivery.pending() || g.factNeedsSample {
+		return "unknown"
+	}
+	if g.factOwnRead.IsZero() {
+		return "no_own_write"
+	}
+	state, err := g.sample()
+	now := cfg.wakeDoorbellNow()
+	if err != nil || !state.hasLastRead || state.lastRead.IsZero() || state.lastRead.After(now) || g.factOwnRead.After(now) {
+		return "unknown"
+	}
+	if state.pendingBytes > 0 || !state.lastRead.Equal(g.factOwnRead) {
+		return "changed"
+	}
+	return "clean_own"
 }
 
 func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDecision {
@@ -261,6 +298,19 @@ func (cfg *wakeConfig) reminderHold(now time.Time) (time.Duration, bool) {
 // An incomplete paste drain supplies no proof for a following Enter.
 func (cfg *wakeConfig) samplePasteDrain() {
 	_, _, _ = cfg.waitRawDrain(rawInjectCRDrainTimeout, rawInjectDrainPollInterval)
+}
+
+func (cfg *wakeConfig) sampleOwnRead() {
+	if cfg.inputGuard == nil {
+		return
+	}
+	// The queue can empty before the editor marks its read.
+	rawInjectSleep(rawInjectDrainPollInterval)
+	state, err := cfg.inputGuard.sample()
+	if err == nil && state.pendingBytes == 0 && state.hasLastRead && !state.lastRead.IsZero() && !state.lastRead.After(cfg.wakeDoorbellNow()) {
+		cfg.inputGuard.factOwnRead = state.lastRead
+		cfg.inputGuard.factNeedsSample = false
+	}
 }
 
 func (cfg *wakeConfig) waitRawDrain(timeout, poll time.Duration) (time.Duration, bool, error) {
