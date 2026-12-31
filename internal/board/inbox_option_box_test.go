@@ -169,7 +169,7 @@ func inOrder(text string, parts ...string) bool {
 func TestInboxOptionBoxesShowTheChoiceAndHideCommands(t *testing.T) {
 	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
 	ask.Body = "The login page fails on Safari. Which scope?"
-	decision := `{"decision":{"recommended":"Full rewrite","why":"It removes the old flow.","options":[` +
+	decision := `{"decision":{"recommended":"Full rewrite","why":"It removes the old flow.","if_later":"The login stays broken.","options":[` +
 		`{"label":"Small fix","summary":"Patch the cookie flag today.","pros":["Ships today"],"cons":["Old flow stays"]},` +
 		`{"label":"Full rewrite","summary":"Move login to the new flow.","pros":["Removes the old flow","One code path"],"cons":["Two weeks of work"]},` +
 		`{"label":"Wait","summary":"Do nothing yet."}]}}`
@@ -239,7 +239,10 @@ func TestInboxOptionBoxesShowTheChoiceAndHideCommands(t *testing.T) {
 			if strings.Contains(out.String(), `<button type="button" class="option`) || page.token == "" && strings.Contains(out.String(), "data-option=") {
 				t.Error("an option is a button, or the read-only page renders answer controls")
 			}
-			if !inOrder(card.visible, append(append([]string{"The login page fails on Safari."}, page.head("A", "Small fix")...), "Wait", "Why the recommendation: It removes the old flow.")...) {
+			// The item reads: the question, what a late answer costs, the
+			// options, and the agent's reason inside the option it
+			// recommends.
+			if !inOrder(card.visible, append(append([]string{"The login page fails on Safari.", "If you wait: The login stays broken."}, page.head("A", "Small fix")...), "Full rewrite", "Why lead recommends it: It removes the old flow.", "Wait")...) {
 				t.Errorf("card reading order is wrong: %q", card.visible)
 			}
 			if card.commandField || strings.Contains(card.visible, "amq ") || strings.Contains(out.String(), "Terminal commands") {
@@ -693,8 +696,8 @@ func TestServedInboxSendsTheChosenAnswerFromTheBar(t *testing.T) {
 		inbox = inbox[:end+1]
 	}
 	if !inOrder(inbox, `<header><h1 id="heading-inbox">Inbox</h1><p class="subline">`, `<input type="search" class="search view-search" id="inbox-search"`,
-		`<div class="chips" role="group" aria-label="Filter">`, `<article class="card owner-item"`) {
-		t.Error("the Inbox does not read heading, line, search, chip row, cards")
+		`<div class="chips" role="group" aria-label="Filter">`, `<article class="owner-item"`) {
+		t.Error("the Inbox does not read heading, line, search, chip row, items")
 	}
 	if rows := strings.Count(inbox, `class="chips`); rows != 1 {
 		t.Errorf("the Inbox has %d chip rows, want 1", rows)
@@ -918,6 +921,7 @@ class Node {
   replaceChildren() { this.nodes = []; }
   append(...items) { items.forEach(item => item instanceof Node ? this.appendChild(item) : this.nodes.push(String(item))); }
   select() { this.textSelected = true; }
+  get parentElement() { return this.parentNode && this.parentNode.tagName !== "DOCUMENT" ? this.parentNode : null; }
   get nextElementSibling() { const all = this.parentNode.children; return all[all.indexOf(this) + 1] || null; }
   cloneNode() { const copy = new Node(this.tagName); copy.source = this; return copy; }
   isEqualNode() { return false; }

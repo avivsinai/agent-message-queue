@@ -482,11 +482,17 @@ input, and editor prompts; built-in pi selectors hold no session work and are
 not refusal reasons. A live pi seat is stopped only in tmux or Rex, and only
 when AMQ recorded the seat's own terminal process: a launch does so with
 `recover_exited_seats`, and `amq launch seat replace` always does. Otherwise it
-stays refused. Other live providers remain refused until they expose a native
-conditional stop seam. Seats stop one after another, so an earlier seat can
+stays refused. `--stop --dry-run` reads every live Claude seat's own
+`sessions/<pid>.json` record through its connection handler and reports each
+`stop_preflight: ready` or refusal reason. Ready needs an idle interactive
+session, the ticket's conversation, and the exact pid and process start. No
+Claude child process runs. A real `--stop` still refuses a live Claude seat
+during planning, before any seat stops. Other live providers remain refused
+until they expose a native conditional stop seam. Seats stop one after another, so an earlier seat can
 already be stopped when a later one refuses. The layout then stays open, and a
-second run continues with the seats that still run. `--wait` is one absolute deadline for wake
-retirement, stop dispatch, exit observation, and owner-bound wake recovery.
+second run continues with the seats that still run. `--wait` is one absolute deadline shared by every seat for wake
+retirement, stop dispatch, exit observation, and owner-bound wake recovery. The wake's connection handler caps each Claude request at 30 seconds.
+If the wake accepts a Claude preflight but never replies, the handler returns `stop_timed_out` at the request deadline. The client backstop only matters when the handler itself is slow before its timer answers.
 AMQ closes the layout and releases the binding only after every seat has
 exited and every wake is absent, retired, or recovered.
 

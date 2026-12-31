@@ -68,7 +68,7 @@ func TestInboxQuestionShowsFullBodyAndBoundedThread(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Investigation is done.\n\n1. Approve &lt;script&gt;alert(&#39;no&#39;)&lt;/script&gt;?\n2. Reject it?",
-		"<summary>Open thread</summary>", "2 older messages not shown", "thread note-20", "lead in s1",
+		"<summary>Thread, 22 messages</summary>", "2 older messages not shown", "thread note-20", "lead in s1",
 		`data-own-words`, `<span class="option-head">Answer in your own words</span>`, "data-answer", "data-acknowledge",
 		`data-option="Approve"`, `data-option="Reject"`,
 	} {
@@ -89,8 +89,8 @@ func TestInboxQuestionShowsFullBodyAndBoundedThread(t *testing.T) {
 // request and thread before Approve, as a question card does.
 func TestInboxQuestionCapsLongBodyWithTerminalFallback(t *testing.T) {
 	for _, tc := range []struct{ kind, more string }{
-		{format.KindQuestion, "Read full question"},
-		{format.KindReviewRequest, "Read full request"},
+		{format.KindQuestion, "Read the whole question"},
+		{format.KindReviewRequest, "Read the whole request"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			ask := requestMessage("ask", tc.kind, "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
@@ -114,14 +114,15 @@ func TestInboxQuestionCapsLongBodyWithTerminalFallback(t *testing.T) {
 			if err := WriteHTML(&page, m, ""); err != nil {
 				t.Fatal(err)
 			}
-			for _, want := range []string{"<details class=\"question-body\"", "<summary>" + tc.more + "</summary>", `Message is longer than the board shows. <button type="button" class="linkish copy" data-command="`, "The diff is on the branch."} {
+			for _, want := range []string{"<details class=\"item-details question-body\"", "<summary>" + tc.more + "</summary>", `Message is longer than the board shows. <button type="button" class="linkish copy" data-command="`, "The diff is on the branch."} {
 				if !strings.Contains(page.String(), want) {
 					t.Errorf("long %s page lacks %q", tc.kind, want)
 				}
 			}
 			// Review finding: the note that the text is cut sat inside the
-			// closed fold, so it did not show next to Approve.
-			if !strings.Contains(page.String(), `</p></details><p class="note">Message is longer than the board shows.`) {
+			// closed fold, so it did not show next to Approve. It stands
+			// under the first lines, before the fold of the whole text.
+			if !inOrder(page.String(), `</p><p class="note question-cut">Message is longer than the board shows.`, `<details class="item-details question-body"`) {
 				t.Errorf("long %s page puts the cut note inside the fold", tc.kind)
 			}
 		})

@@ -268,8 +268,8 @@ func TestHTMLInboxDecisionCopiesOneAnswerPerOption(t *testing.T) {
 	html := page.String()
 	for _, want := range []string{
 		`aria-label="Inbox, 1 waiting"`,
-		// The card carries the blocking mark; the page has no count headline.
-		`<span class="mark mark-flag" aria-hidden="true"></span>Blocks work</span>`,
+		// The list of what blocks work carries the mark and its count.
+		`<span class="mark mark-flag" aria-hidden="true"></span>Blocks work <span class="inbox-group-count">1</span></h2>`,
 		`<span class="option-head">B · Log <span class="recommended">recommended</span></span>`,
 		`<span class="pros-cons-item">No dependency</span>`, `<span class="pros-cons-item">Needs a lock</span>`,
 	} {
