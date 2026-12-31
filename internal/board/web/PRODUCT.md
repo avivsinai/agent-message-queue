@@ -71,7 +71,9 @@ structured identity controls how source records are grouped.
   Older obligations stay intact. A plain message in the owner's unread mail
   (not a question, review, task or decision) is on the Messages tab: the
   messages with one subject from one agent are one row that opens to show each
-  of them. A message does not count as waiting.
+  of them. A message does not count as waiting. On a live owner page the owner
+  can dismiss the shown messages of an opened row when they ask for nothing,
+  read them again in a closed list, and bring them back.
   Answered retains answers of the last 12 hours, decided records, and exact
   receipt evidence. An answered row opens in place and shows its thread as
   text, with the answer and its read receipt. With nothing waiting, Waiting

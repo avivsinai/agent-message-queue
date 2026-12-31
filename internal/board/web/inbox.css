@@ -314,3 +314,8 @@ div.option > .option-why { display: block; }
 /* One read line under the message rows: the words, then the copy. */
 .owner-messages-read { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 16px 0 12px; }
 .owner-messages-read .note { margin: 0; }
+
+/* The messages that the owner dismissed: a closed list under the read line. */
+.messages-dismissed { margin-top: 20px; }
+.messages-dismissed > summary { color: var(--muted); font-size: 13px; font-weight: 600; }
+.messages-dismissed > .inbox-list { margin-top: 8px; }

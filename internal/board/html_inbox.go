@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"net/url"
 	"slices"
 	"sort"
@@ -49,7 +50,12 @@ type pageInbox struct {
 	// copied and never shown, that reads them in a terminal.
 	Messages     []pageMessageGroup
 	MessageCount int
-	MessagesRead string
+	// Dismissed are the messages that the owner dismissed, in the same rows.
+	// DismissedCount is all of them and DismissedMore the ones not shown.
+	Dismissed      []pageMessageGroup
+	DismissedCount int
+	DismissedMore  int
+	MessagesRead   string
 	// MessagesNote is the read line's sentence. It also counts the unread
 	// mail with no row, so every unread message has a sign.
 	MessagesNote string
@@ -158,6 +164,11 @@ func prepareInboxTemplateItems(p *pageInbox, writeToken string) {
 			rows[i].WriteToken = writeToken
 		}
 	}
+	for _, rows := range [][]pageMessageGroup{p.Messages, p.Dismissed} {
+		for i := range rows {
+			rows[i].WriteToken = writeToken
+		}
+	}
 }
 
 // pageAnswered is one closed-history row: the chosen words, when, and the
@@ -210,6 +221,30 @@ type pageMessageGroup struct {
 	ID, Title, From string
 	Age, AgeAt      string
 	Messages        []pageOwnerMessage
+	// Action dismisses the messages that Keys names, or brings them back.
+	// Keys holds only drawn messages, so a later one is never hidden unread.
+	Action     string
+	Keys       []string
+	WriteToken string
+}
+
+// Payload is what a press on the row's button sends with its action.
+func (g pageMessageGroup) Payload() (string, error) {
+	raw, err := json.Marshal(messageKeys{Keys: g.Keys})
+	return string(raw), err
+}
+
+// ActionLabel names the action, and how many messages it takes when the row
+// holds more than one.
+func (g pageMessageGroup) ActionLabel() string {
+	label := "Dismiss"
+	if g.Action == ActionRestoreMessages {
+		label = "Bring back"
+	}
+	if len(g.Messages) > 1 {
+		label += " " + pluralize(len(g.Keys), "message")
+	}
+	return label
 }
 
 // Count says how many messages the row holds, when it holds more than one.
@@ -487,6 +522,7 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 	inbox := m.Inbox
 	inbox.Items = pageOwnerItems(&m, bindDisplayedQuestionDigests(inbox.Items))
 	inbox.messages = pageOwnerMessages(&m, inbox.messages)
+	inbox.dismissed = pageOwnerMessages(&m, inbox.dismissed)
 	inbox.Answered = pageOwnerAnswered(&m, inbox.Answered)
 	if inbox.Older != nil {
 		older := *inbox.Older
@@ -686,27 +722,10 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	for _, rec := range regularDecided[len(p.Decided):] {
 		p.DecidedMore = append(p.DecidedMore, buildDecidedPage(rec, now))
 	}
-	// One row for each subject of each agent, in the order of its newest
-	// message; every message of the row can be read in it.
-	groups := map[[2]string]int{}
-	for _, message := range inbox.messages {
-		pm := pageOwnerMessage{Body: message.Body, BodyCut: message.BodyCut}
-		if !message.Since.IsZero() {
-			pm.Age, pm.AgeAt = age(now.Sub(message.Since))+" ago", message.Since.Format(time.RFC3339)
-		}
-		from := clean(message.From)
-		title := cleanTitle(message.Subject)
-		if title == "" {
-			title = "Message from " + from
-		}
-		i, ok := groups[[2]string{from, title}]
-		if !ok {
-			i = len(p.Messages)
-			groups[[2]string{from, title}] = i
-			p.Messages = append(p.Messages, pageMessageGroup{ID: inboxAnchor("message/" + message.Key), Title: title, From: from, Age: pm.Age, AgeAt: pm.AgeAt})
-		}
-		p.Messages[i].Messages = append(p.Messages[i].Messages, pm)
-	}
+	p.Messages = messageGroups(inbox.messages, ActionDismissMessages, now)
+	p.Dismissed = messageGroups(inbox.dismissed, ActionRestoreMessages, now)
+	p.DismissedMore = inbox.dismissedMore
+	p.DismissedCount = len(inbox.dismissed) + inbox.dismissedMore
 	p.MessagesRead = ownerMessagesRead(inbox)
 	more := 0
 	for _, n := range inbox.mailMore {
@@ -722,6 +741,35 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		p.Older = older
 	}
 	return p
+}
+
+// messageGroups makes one row for each subject of each agent, in the order of
+// its newest message; every message of the row can be read in it.
+func messageGroups(messages []OwnerMessage, action string, now time.Time) []pageMessageGroup {
+	var rows []pageMessageGroup
+	groups := map[[2]string]int{}
+	for _, message := range messages {
+		pm := pageOwnerMessage{Body: message.Body, BodyCut: message.BodyCut}
+		if !message.Since.IsZero() {
+			pm.Age, pm.AgeAt = age(now.Sub(message.Since))+" ago", message.Since.Format(time.RFC3339)
+		}
+		from := clean(message.From)
+		title := cleanTitle(message.Subject)
+		if title == "" {
+			title = "Message from " + from
+		}
+		i, ok := groups[[2]string{from, title}]
+		if !ok {
+			i = len(rows)
+			groups[[2]string{from, title}] = i
+			rows = append(rows, pageMessageGroup{ID: inboxAnchor("message/" + message.Key), Title: title, From: from, Age: pm.Age, AgeAt: pm.AgeAt, Action: action})
+		}
+		rows[i].Messages = append(rows[i].Messages, pm)
+		if message.dismissible && len(rows[i].Keys) < messageKeysMax {
+			rows[i].Keys = append(rows[i].Keys, message.bodyKey)
+		}
+	}
+	return rows
 }
 
 // formatConfiguredDuration preserves whole time units: age(d) is for elapsed

@@ -652,7 +652,7 @@ set-but-empty or noncanonical pin, reserved `user` assertions, and marked
 agent sessions for owner-only actions. It binds `AM_ROOT` to the exact
 physical queue tree. There is no force path.
 
-`amq-board` applies the guard to dismiss, attach, detach, cancel, reopen,
+`amq-board` applies the guard to dismiss, undismiss, attach, detach, cancel, reopen,
 retro assignment, Claude list binding changes, browser answers, owner actions,
 owner session launches, gate denials, and away-period changes. It checks the
 board store's base root before session routing. The

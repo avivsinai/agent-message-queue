@@ -337,7 +337,7 @@ func TestAwayDismissCommitReattachKeepsPausedDeadline(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Apply(ctx, OwnerAction{Kind: "dismiss", MessageKey: question.Key}); err != nil {
+	if _, err := store.Apply(ctx, OwnerAction{Kind: "dismiss", MessageKey: question.Key, AnyKind: true}); err != nil {
 		t.Fatal(err)
 	}
 	unrelated := thread.Entry{ID: "dismiss-commit-overlay", Thread: "work", From: "builder", To: []string{"lead"}, Kind: "status", Body: "next\n", Created: now.Format(time.RFC3339Nano)}

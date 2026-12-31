@@ -62,6 +62,7 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 		args []string
 	}{
 		{name: "dismiss", args: []string{"dismiss", "--message", fixture.key}},
+		{name: "undismiss", args: []string{"undismiss", "--message", fixture.key}},
 		{name: "attach", args: []string{"attach", "--task", "fresh-123", "--message", fixture.key}},
 		{name: "detach", args: []string{"detach", "--task", "fresh-123", "--message", fixture.key}},
 		{name: "cancel", args: []string{"cancel", "--scope", "action", "--message", fixture.key}},
@@ -106,6 +107,7 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"dismiss", "--message", fixture.key},
+		{"undismiss", "--message", fixture.key},
 		{"reopen", "--scope", "action", "--message", fixture.key},
 	} {
 		// The fixture store reads its host ID from the test process HOME.
@@ -172,6 +174,8 @@ func TestBoardOwnerHTTPActionsEnforceOwnerProofIdentity(t *testing.T) {
 		{"action": "add-order", "text": "must not write"},
 		{"action": board.ActionStartAway, "payload": awayPayload},
 		{"action": board.ActionReturnAway, "payload": awayReturnPayload},
+		{"action": board.ActionDismissMessages, "payload": `{"keys":["a#1"]}`},
+		{"action": board.ActionRestoreMessages, "payload": `{"keys":["a#1"]}`},
 		{"action": "withdraw-order", "item": fixture.key},
 		{"action": "answer", "item": fixture.key, "option": "Later"},
 		{"action": "overrule", "item": fixture.key, "option": "Today"},

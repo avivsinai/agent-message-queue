@@ -32,9 +32,11 @@ func (s Snapshot) FillInbox(inbox *Inbox, bounded bool) error {
 		if inbox.Older != nil {
 			fillBodies(inbox.Older.Owner)
 		}
-		for i := range inbox.messages {
-			message := &inbox.messages[i]
-			message.Body, message.BodyCut = ownerQuestionBody(s.verifiedMessage(message.bodyKey).Body)
+		for _, messages := range [][]OwnerMessage{inbox.messages, inbox.dismissed} {
+			for i := range messages {
+				message := &messages[i]
+				message.Body, message.BodyCut = ownerQuestionBody(s.verifiedMessage(message.bodyKey).Body)
+			}
 		}
 	}
 	for i := range inbox.Answered {
@@ -155,8 +157,10 @@ func modelMessageKeys(m Model) []string {
 	if m.Inbox.Older != nil {
 		addOwnerBodies(m.Inbox.Older.Owner)
 	}
-	for _, message := range m.Inbox.messages {
-		add(message.bodyKey)
+	for _, messages := range [][]OwnerMessage{m.Inbox.messages, m.Inbox.dismissed} {
+		for _, message := range messages {
+			add(message.bodyKey)
+		}
 	}
 	for _, row := range m.Inbox.Decided {
 		add(row.replyKey)

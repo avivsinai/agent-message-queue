@@ -41,6 +41,7 @@ var boardCommands = []boardCommand{
 	{name: "attach", run: ownerCommand("attach")},
 	{name: "detach", run: ownerCommand("detach")},
 	{name: "dismiss", run: ownerCommand("dismiss")},
+	{name: "undismiss", run: ownerCommand("undismiss")},
 	{name: "bind-claude-list", run: ownerCommand("bind-claude-list")},
 	{name: "unbind-claude-list", run: ownerCommand("unbind-claude-list")},
 	{name: "catalogue", run: ownerCommand("catalogue")},

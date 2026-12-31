@@ -774,7 +774,7 @@ func (p privacySweep) runRaw(t *testing.T, args ...string) []byte {
 func (p privacySweep) commandEnvironment(args []string) []string {
 	if len(args) > 0 {
 		switch args[0] {
-		case "attach", "detach", "cancel", "reopen", "dismiss", "bind-claude-list", "unbind-claude-list":
+		case "attach", "detach", "cancel", "reopen", "dismiss", "undismiss", "bind-claude-list", "unbind-claude-list":
 			environment := slices.Clone(p.env)
 			for i, entry := range environment {
 				if strings.HasPrefix(entry, "AM_ROOT=") {
@@ -904,7 +904,7 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		common.args = []string{"--scope", "action", "--message", p.key}
 	case "attach", "detach":
 		common.args = []string{"--task", task, "--message", p.key}
-	case "dismiss":
+	case "dismiss", "undismiss":
 		common.args = []string{"--message", p.key}
 	case "bind-claude-list", "unbind-claude-list":
 		common.args, common.expected = []string{"--home", p.claudeHome, "--list", "privacy-secondary-list"}, `"claude"`
