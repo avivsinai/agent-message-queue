@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -232,12 +233,24 @@ func TestExecIdentityPublishHelper(t *testing.T) {
 	if binary == "" {
 		binary = os.Getenv("AMQ_TEST_EXEC_HARNESS")
 	}
-	resolved := os.Getenv("AMQ_TEST_EXEC_RESOLVED")
-	if resolved == "" {
-		resolved = binary
-	}
-	if err := recordExecIdentity(resolved, os.Environ()); err != nil {
-		t.Fatal(err)
+	if os.Getenv("AMQ_TEST_EXEC_RUN_COOP") == "1" {
+		sentinel := errors.New("exec sentinel")
+		coopExecProcess = func(string, []string, []string) error { return sentinel }
+		args := []string{"--root", os.Getenv("AMQ_TEST_EXEC_ROOT"), "--me", os.Getenv("AMQ_TEST_EXEC_ME"), "--no-wake", "--named=false", "-y", binary}
+		if filepath.Base(binary) == "amq-acp" {
+			args = append(args, "host", "--", "claude")
+		}
+		if err := runCoopExec(args); !errors.Is(err, sentinel) {
+			t.Fatalf("runCoopExec: %v", err)
+		}
+	} else {
+		resolved := os.Getenv("AMQ_TEST_EXEC_RESOLVED")
+		if resolved == "" {
+			resolved = binary
+		}
+		if err := recordExecIdentity(resolved, os.Environ()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if ready := os.Getenv("AMQ_TEST_EXEC_READY"); ready != "" {
 		if err := os.WriteFile(ready, []byte("ready"), 0o600); err != nil {
@@ -260,8 +273,12 @@ func publishExecIdentityChild(t *testing.T, harness string, identity harnessiden
 	if len(binary) > 1 {
 		resolved = binary[1]
 	}
+	runCoop := ""
+	if len(binary) > 2 && binary[2] == "coop" {
+		runCoop = "1"
+	}
 	command := exec.Command(os.Args[0], "-test.run=^TestExecIdentityPublishHelper$")
-	command.Env = append(os.Environ(), "AMQ_TEST_EXEC_PUBLISH=1", "AMQ_TEST_EXEC_HARNESS="+harness, "AMQ_TEST_EXEC_BINARY="+executable, "AMQ_TEST_EXEC_RESOLVED="+resolved, "AMQ_TEST_EXEC_READY="+ready)
+	command.Env = append(os.Environ(), "AMQ_TEST_EXEC_PUBLISH=1", "AMQ_TEST_EXEC_HARNESS="+harness, "AMQ_TEST_EXEC_BINARY="+executable, "AMQ_TEST_EXEC_RESOLVED="+resolved, "AMQ_TEST_EXEC_READY="+ready, "AMQ_TEST_EXEC_RUN_COOP="+runCoop, "AMQ_TEST_EXEC_ROOT="+identity.Root, "AMQ_TEST_EXEC_ME="+identity.Me)
 	if wait {
 		command.Env = append(command.Env, "AMQ_TEST_EXEC_WAIT=1")
 	}
@@ -1062,7 +1079,12 @@ func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 			identity := harnessidentity.Identity{Root: rootPath, BaseRoot: rootPath, Session: "crash", Me: "claude", RootID: rootID, BaseRootID: rootID}
-			binary, resolved := "claude-wrapper", ""
+			binary := filepath.Join(bin, "amq-acp")
+			if tc.wrapped {
+				if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.alias {
 				if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".amq"), 0o700); err != nil {
 					t.Fatal(err)
@@ -1074,27 +1096,18 @@ func TestLaunchResumeSameBootExecIdentityRefusals(t *testing.T) {
 				if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				run := coopExecRun{binaryPath: binary}
-				if err := run.classifyHarness(); err != nil {
-					t.Fatal(err)
-				}
-				resolved = run.invocation.Harness
-				if resolved != launch.ClaudeProvider {
-					t.Fatalf("alias resolved to %q", resolved)
-				}
 			}
-			publishExecIdentityChild(t, launch.ClaudeProvider, identity, true, binary, resolved)
+			publishExecIdentityChild(t, launch.ClaudeProvider, identity, true, binary, "", "coop")
 			entries, err := harnessidentity.ExecList()
 			if err != nil || len(entries) != tc.wantRecords {
 				t.Fatalf("%s publisher wrote %d records, %v", tc.name, len(entries), err)
 			}
 			if tc.alias {
 				piBinary := filepath.Join(bin, "pi-work")
-				piRun := coopExecRun{binaryPath: piBinary}
-				if err := piRun.classifyHarness(); err != nil {
+				if err := os.WriteFile(piBinary, []byte("#!/bin/sh\n"), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				publishExecIdentityChild(t, "pi", identity, true, piBinary, piRun.invocation.Harness)
+				publishExecIdentityChild(t, "pi", identity, true, piBinary, "", "coop")
 				entries, err = harnessidentity.ExecList()
 				if err != nil || len(entries) != tc.wantRecords {
 					t.Fatalf("Pi alias changed record count to %d, %v", len(entries), err)

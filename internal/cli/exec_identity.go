@@ -8,11 +8,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-// recordExecIdentity records, before coop exec becomes a Claude Code or Codex
-// process, the pid and start it will keep and the AMQ identity in env, so a
-// reader can join per-process harness state or prove a hook runs under that
-// launch. Coop exec supplies its resolved harness so user aliases retain their
-// provider identity. A failure only warns: the harness still starts.
+// recordExecIdentity records the process and AMQ identity before coop exec
+// becomes the resolved harness, including a declared user alias. Callers skip
+// wrappers so the holder is the harness process. A failure only warns: the
+// harness still starts.
 func recordExecIdentity(resolvedHarness string, env []string) error {
 	provider := resolvedHarness
 	if !launch.ExecRegistryCoversProvider(provider) {
