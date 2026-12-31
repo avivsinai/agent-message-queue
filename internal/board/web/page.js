@@ -970,7 +970,9 @@
     var inbox = document.getElementById("inbox");
     if (!inbox || !inbox.dataset.writeToken) { return; }
     var answers = window.amqInbox.start({say: say, token: function () { return writeToken; }, signoff: signoff,
-      newActionId: newActionId, validActionId: validActionId, fresh: fresh, storageKey: storageKey});
+      newActionId: newActionId, validActionId: validActionId, fresh: fresh, storageKey: storageKey,
+      // update runs one manual live update; passkey is the published passkey state.
+      update: function () { return check(false); }, passkey: function () { return snapshot.passkey || null; }});
     restoreReplacedInbox = answers.restore;
     captureInbox = answers.capture;
   });
@@ -1195,7 +1197,7 @@
     if (window.amqInbox.pending()) { return true; }
     var rows = document.querySelectorAll("#inbox [data-question], #inbox [data-overrule], #inbox [data-tool-approval], #inbox [data-dialog-item]");
     if (Array.prototype.some.call(rows, function (row) {
-      return row.dataset.armedOption || row.dataset.reselectRequired || row.dataset.dialogConfirm || row.dataset.gateConfirm || row.dataset.delivery === "holding" || row.dataset.delivery === "sending" ||
+      return row.dataset.dialogConfirm || row.dataset.gateConfirm || row.dataset.delivery === "holding" || row.dataset.delivery === "sending" ||
         (!row.dataset.delivery && !!row.querySelector('[data-audit-disposition][aria-pressed="true"]'));
     })) { return true; }
     return !!document.querySelector('[aria-busy="true"]');

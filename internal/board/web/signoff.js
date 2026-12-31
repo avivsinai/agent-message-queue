@@ -29,7 +29,10 @@ function amqSignoffFlow(deps) {
   function post(path, payload, token, keepalive) {
     return deps.fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": token}, body: payload, keepalive: keepalive});
   }
-  return async function (row, payload, report) {
+  // prompt is optional: its signal closes the passkey prompt, and sending()
+  // runs when the signed answer goes to the board. After that nothing stops it.
+  return async function (row, payload, report, prompt) {
+    var signal = prompt && prompt.signal || undefined;
     var token = row.closest("[data-write-token]").dataset.writeToken;
     amqSignoffActiveRows.add(row);
     try {
@@ -49,10 +52,11 @@ function amqSignoffFlow(deps) {
         report("Not sent: " + ((challenge && challenge.reason) || "the board refused the passkey challenge") + ".", true, challengeResponse.status === 403);
         return null;
       }
+      if (signal && signal.aborted) { return null; }
       report("Confirm this answer with your passkey. It is sent at once.", false);
       var credential;
       try {
-        credential = await deps.credentials.get({publicKey: {
+        credential = await deps.credentials.get({signal: signal, publicKey: {
           challenge: amqSignoffBytes(challenge.challenge),
           allowCredentials: challenge.credential_ids.map(function (id) { return {id: amqSignoffBytes(id), type: "public-key"}; }),
           rpId: challenge.rp_id,
@@ -60,6 +64,8 @@ function amqSignoffFlow(deps) {
           userVerification: "required"
         }});
       } catch (_) {
+        // A prompt that the owner cancelled on the page is not a failure.
+        if (signal && signal.aborted) { return null; }
         report("Not sent: passkey confirmation failed. If the page is open inside another app, open it in Safari or Chrome. You can also answer in the terminal.", true);
         return null;
       }
@@ -80,6 +86,7 @@ function amqSignoffFlow(deps) {
         signature: amqSignoffBase64(credential.response.signature)
       });
       report("Sending…", false);
+      if (prompt && prompt.sending) { prompt.sending(); }
       try {
         // Browsers refuse a keepalive body over this limit.
         var response = await post("signoff/answer", body, token, new TextEncoder().encode(body).length < 64 * 1024);

@@ -574,7 +574,6 @@ idle();
 assert.strictEqual(context.snapshotUpdateBlocked(), false, "an idle page was blocked");
 const cases = [
   ["hidden tab", () => {hidden = true;}],
-  ["armed answer", () => {rows = [row({armedOption:"1"})];}],
   ["held answer", () => {held = true;}],
   ["in-flight answer", () => {rows = [row({delivery:"sending"})];}],
   ["dialog denial confirm", () => {rows = [row({dialogConfirm:"deny"})];}],

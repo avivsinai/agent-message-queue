@@ -12,10 +12,9 @@
 .view-inbox .question-text { white-space: pre-wrap; }
 .view-inbox .question-body > summary { margin: 0 0 8px; font-size: 14px; }
 
-/* The answer card. The shared stylesheet has no tokens yet for the ring of a
-   field, the chosen fill, and the good and error washes: the Inbox names its
-   own here. */
-.view-inbox { --inbox-field: #908B7F; --inbox-chosen: #F7F5EF; --inbox-good-wash: #DCEFE2; --inbox-error-wash: #F6DCD6; }
+/* The answer card. The shared stylesheet has no tokens for the chosen fill
+   and the good and error washes: the Inbox names its own here. */
+.view-inbox { --inbox-chosen: #F7F5EF; --inbox-good-wash: #DCEFE2; --inbox-error-wash: #F6DCD6; }
 
 /* On a page that can answer, the options are one native radio group. A press
    on a row chooses it and sends nothing. The input stays in the page for the
@@ -30,12 +29,12 @@ label.option, .option-pick { position: relative; display: grid; grid-template-co
 .option:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 3px; }
 .option:has(input:disabled) :is(label, .option-pick), label.option:has(input:disabled) { cursor: default; }
 .option:has(input:disabled:not(:checked)) { border-color: var(--line); }
-.option-ring { display: grid; place-items: center; width: 24px; height: 24px; border: 1.5px solid var(--inbox-field); border-radius: 50%; background: var(--card); font-size: 12px; font-weight: 600; line-height: 1; }
+.option-ring { display: grid; place-items: center; width: 24px; height: 24px; border: 1.5px solid var(--field); border-radius: 50%; background: var(--card); font-size: 12px; font-weight: 600; line-height: 1; }
 .option:has(input:checked) .option-ring { border-color: var(--ink); background: var(--ink); color: var(--ground); }
 .option-what { min-width: 0; }
 .option .pros-cons { grid-column: 2; }
 .option-what .recommended { margin-left: 8px; padding: 2px 9px; border-radius: 999px; background: var(--inbox-good-wash); font-size: 12px; font-weight: 600; white-space: nowrap; }
-.option.has-words > textarea { display: none; width: calc(100% - 64px); min-height: 76px; margin: 0 14px 12px 50px; padding: 10px 12px; border: 1px solid var(--inbox-field); border-radius: 10px; background: var(--card); resize: vertical; }
+.option.has-words > textarea { display: none; width: calc(100% - 64px); min-height: 76px; margin: 0 14px 12px 50px; padding: 10px 12px; border: 1px solid var(--field); border-radius: 10px; background: var(--card); resize: vertical; }
 .option.has-words:has(input:checked) > textarea { display: block; }
 .pros-cons-part { display: block; min-width: 0; }
 .option-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
@@ -51,12 +50,16 @@ label.option, .option-pick { position: relative; display: grid; grid-template-co
    clock, or a notice. Each spans the card and ends it. The bar stays at the
    bottom of the window while its card is longer than the window. */
 .answer-foot:not([hidden]) { display: contents; }
+/* The stake of a one-way door stands above its options. */
+.door-stake { margin: 12px 0 10px; color: var(--body); }
+.door-stake strong { color: var(--ink); font-weight: 600; }
 .answer-ack { margin: 10px 0 0; color: var(--muted); font-size: 13px; }
 .owner-item[data-delivery] .answer-ack { display: none; }
 .answer-bar, .answer-foot > .answer-hold, .answer-state { margin: 14px -20px -18px; padding: 14px 20px 16px; border-radius: 0 0 13px 13px; }
 .answer-bar { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-bottom: 14px; border-top: 1px solid var(--line); background: var(--card); }
 .answer-bar .btn.primary { min-height: 40px; padding: 5px 18px; font-weight: 600; }
 .answer-bar .btn.primary:disabled { border-color: var(--line); background: var(--tint); color: var(--muted); opacity: 1; }
+.answer-bar > .btn:not(.primary) { min-height: 40px; padding: 5px 16px; }
 .answer-say { flex: 1 1 280px; margin: 0; color: var(--body); font-size: 13px; }
 .answer-say strong, .answer-receipt-line strong { color: var(--ink); font-weight: 600; }
 
@@ -102,6 +105,7 @@ label.option, .option-pick { position: relative; display: grid; grid-template-co
 
 @media (max-width: 600px) {
   .answer-bar .btn.primary { width: 100%; min-height: 48px; }
+  .answer-bar > .btn:not(.primary) { width: 100%; min-height: 44px; }
   .answer-say { flex-basis: 100%; }
   .answer-hold-actions .btn, .answer-state-actions .btn { min-height: 44px; }
   .option.has-words > textarea { width: calc(100% - 28px); margin-left: 14px; }

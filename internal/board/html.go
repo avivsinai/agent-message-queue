@@ -173,25 +173,28 @@ type pageOwnerNotice struct {
 }
 
 // passkeyText is the footer's passkey line in plain words, so the owner
-// knows before a one-way answer whether sign-off can work. A state the board
-// does not know shows nothing.
+// knows before a one-way answer that it cannot be confirmed here. A passkey
+// that is ready shows no line, and so does a state the board does not know.
 func passkeyText(m Model) string {
 	if m.Passkey == nil {
 		return ""
 	}
-	text := passkeyStateText(m.Passkey.State)
-	if proxy := passkeyStateText(m.Passkey.Proxy); text != "" && proxy != "" && proxy != text {
-		return text + " on localhost. " + proxy + " on the private address"
+	here, proxy := passkeyStateText(m.Passkey.State), passkeyStateText(m.Passkey.Proxy)
+	switch {
+	case m.Passkey.Proxy == "" || here == proxy:
+		return here
+	case here == "":
+		return proxy + " on the private address"
+	case proxy == "":
+		return here + " on this computer"
 	}
-	return text
+	return here + " on this computer. " + proxy + " on the private address"
 }
 
 func passkeyStateText(state string) string {
 	switch state {
-	case "ready":
-		return "Passkey ready"
 	case "unregistered":
-		return "Passkey not set up"
+		return "Passkey approval is off"
 	case "unavailable":
 		return "Passkey could not be read"
 	}
