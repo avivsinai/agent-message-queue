@@ -57,7 +57,7 @@ func boardLearningRecord(state board.Snapshot, item string) (board.Message, perm
 	record, err := learningStore.ShowDeliveredQuestion(message.ID)
 	if err != nil {
 		_ = learningStore.Close()
-		return board.Message{}, permlearn.PatternState{}, nil, errors.New("permission-learning question is no longer open")
+		return board.Message{}, permlearn.PatternState{}, nil, board.QuestionClosed("permission-learning question is no longer open")
 	}
 	return message, record, learningStore, nil
 }
@@ -131,7 +131,8 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 	}
 	message, record, learningStore, err := boardLearningRecord(state, q.Item)
 	if err != nil {
-		return refuse(err.Error())
+		// A question that is no longer open carries the outcome "closed".
+		return board.RefusedAnswer(err)
 	}
 	defer func() { _ = learningStore.Close() }()
 	if !versionMatches(ctx) {
