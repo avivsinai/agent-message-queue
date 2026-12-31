@@ -49,8 +49,11 @@ type OwnerWithdrawal struct {
 
 // OwnerWithdrawalFrom validates one owner settlement. A different agent,
 // even a lead written under an agent handle, gains no other's authority.
+// ownerWithdraws restricts a host-qualified user to that host's requester.
 func OwnerWithdrawalFrom(msg *Entry) (OwnerWithdrawal, bool) {
-	if sender := senderOf(msg); sender.Project != "" || sender.Handle != HumanHandle ||
+	sender := senderOf(msg)
+	host, hostOwner := strings.CutSuffix(sender.Handle, "/"+HumanHandle)
+	if sender.Project != "" || (sender.Handle != HumanHandle && (!hostOwner || host == "" || strings.Contains(host, "/"))) ||
 		msg.Kind != "decision" || !hasClosingLabel(msg.Labels, SettledThrough) {
 		return OwnerWithdrawal{}, false
 	}
@@ -793,7 +796,13 @@ func (red *Reduction) supersedeReviews(rec *record, opened []*Obligation) {
 // that merely references this thread can close a request on its own.
 func ownerWithdraws(ob *Obligation, rec *record, msg *Entry) (OwnerWithdrawal, bool) {
 	withdrawal, ok := OwnerWithdrawalFrom(msg)
-	if !ok || ob.Requester.Project != "" || ob.Requester.Handle != withdrawal.Requester ||
+	sender := senderOf(msg)
+	requesterHandle := withdrawal.Requester
+	if sender.Handle != HumanHandle {
+		host, _ := strings.CutSuffix(sender.Handle, "/"+HumanHandle)
+		requesterHandle = host + "/" + requesterHandle
+	}
+	if !ok || ob.Requester.Project != "" || ob.Requester.Handle != requesterHandle ||
 		ob.Owner.Project != "" || !slices.Contains(msg.To, ob.Owner.Handle) {
 		return OwnerWithdrawal{}, false
 	}
