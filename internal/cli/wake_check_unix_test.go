@@ -52,8 +52,24 @@ type wakeCheckWire struct {
 func TestWakeCheckOffersClaudeJoinOnlyForExternalHandles(t *testing.T) {
 	setupProjectFixture(t, "claude")
 	args := []string{"-y", "--agents", "claude", "--external", "mayor", "--default-session", "work", "--launcher-preference", "commands"}
-	if _, err := captureEnvStdout(t, func() error { return runSetup(args) }); err != nil {
+	setupOutput, err := captureEnvStdout(t, func() error { return runSetup(args) })
+	if err != nil {
 		t.Fatal(err)
+	}
+	doctorOutput, err := captureEnvStdout(t, func() error { return runDoctor([]string{"--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Issue #3232: setup and doctor named neither step.
+	for command, output := range map[string]string{"setup": setupOutput, "doctor": doctorOutput} {
+		for _, hint := range []string{"amq coop install-hooks", "amq coop join --me mayor --session", "named session"} {
+			if !strings.Contains(output, hint) {
+				t.Fatalf("%s: missing %q: %s", command, hint, output)
+			}
+		}
+		if strings.Contains(output, "amq coop join --me claude") {
+			t.Fatalf("%s: guidance for an ordinary seat: %s", command, output)
+		}
 	}
 	stubWakeCheckRuntime(t, false, "0.49.14")
 	for _, tc := range []struct{ handle, session string }{

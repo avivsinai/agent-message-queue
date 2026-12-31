@@ -257,6 +257,9 @@ func runDoctor(args []string) error {
 	// Check 7-10: Claude Code, Codex, Grok Build, and (when installed) agy skills
 	result.Checks = append(result.Checks, skillChecks()...)
 	result.Checks = append(result.Checks, doctorCoopHooksChecks(root, ambientRoot)...)
+	if check, ok := checkExternalWake(root, baseRoot); ok {
+		result.Checks = append(result.Checks, check)
+	}
 
 	// Hook config health: flag AMQ-owned SessionStart hooks whose script is gone.
 	result.Checks = append(result.Checks, checkHookConfigs())
