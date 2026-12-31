@@ -1097,22 +1097,31 @@ func TestLaunchResumeSameBootWrappedSeatRefuses(t *testing.T) {
 	req.Launcher = launch.LauncherAuto
 	req.RebootGeneration = binding.EffectiveGeneration()
 	created := backend.created
-	result, err := launch.PreviewReboot(req)
-	if err != nil || result.Reason != "seat_live_or_unverified" || !strings.Contains(result.Remedy, "behind a wrapper") {
-		t.Fatalf("wrapped preview = %+v, %v", result, err)
-	}
 	admission, err := admitZapGate(root.Base())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer admission.Release()
 	req.Admission = admission
-	result, err = launch.Reconcile(req)
-	if err != nil || result.Reason != "seat_live_or_unverified" || !strings.Contains(result.Remedy, "behind a wrapper") {
-		t.Fatalf("wrapped lease check = %+v, %v", result, err)
-	}
-	if backend.created != created {
-		t.Fatalf("wrapped seat created %d layouts", backend.created-created)
+	for _, preview := range []bool{true, false} {
+		name := "apply"
+		if preview {
+			name = "preview"
+		}
+		t.Run(name, func(t *testing.T) {
+			var result launch.ReconcileResult
+			if preview {
+				result, err = launch.PreviewReboot(req)
+			} else {
+				result, err = launch.Reconcile(req)
+			}
+			if err != nil || result.Reason != "seat_live_or_unverified" || !strings.Contains(result.Remedy, "behind a wrapper") {
+				t.Fatalf("wrapped %s = %+v, %v", name, result, err)
+			}
+			if backend.created != created {
+				t.Fatalf("wrapped %s created %d layouts", name, backend.created-created)
+			}
+		})
 	}
 }
 
