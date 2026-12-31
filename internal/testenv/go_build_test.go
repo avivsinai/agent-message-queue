@@ -60,7 +60,7 @@ var Message string
 
 func TestSourceDirectoriesTrackNewPackageAndEmbedFiles(t *testing.T) {
 	// PR #3257 review: fixed checkout directory mtimes must not hide new files.
-	root := filepath.Join(string(filepath.Separator), "module")
+	root := t.TempDir()
 	pkg := goPackageInputs{Dir: filepath.Join(root, "dep"), EmbedFiles: []string{
 		filepath.Join(root, "dep", "web", "index.html"),
 		filepath.Join(root, "dep", "web", "nested", "asset.txt"),
