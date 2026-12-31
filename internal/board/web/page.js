@@ -142,7 +142,7 @@
     var teamRequested = false;
     try { teamRequested = decodeURIComponent(window.location.hash).indexOf("#team/") === 0; } catch (e) {}
     var chosen = target ? target.closest(".view") : views.find(function (view) { return view.dataset.view === requested || (teamRequested && view.dataset.view === "teams"); });
-    // A route the page does not have, such as an old #work or #new-team link,
+    // A route the page does not have, such as an old #home or #new-team link,
     // lands on the default view; only an empty route returns to the last view read.
     if (!chosen && !requested) { chosen = views.find(function (view) { return view.dataset.view === saved.view; }); }
     if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === document.body.dataset.defaultView; }) || views[0]; }
@@ -371,12 +371,12 @@
   }
   function ageText(milliseconds) {
     var seconds = Math.floor(milliseconds / 1000);
-    if (seconds < 60) { return seconds + "s"; }
+    if (seconds < 60) { return seconds + " s"; }
     var minutes = Math.floor(seconds / 60);
-    if (minutes < 60) { return minutes + "m"; }
+    if (minutes < 60) { return minutes + " min"; }
     var hours = Math.floor(minutes / 60);
-    if (hours < 48) { return hours + "h"; }
-    return Math.floor(hours / 24) + "d";
+    if (hours < 48) { return hours + " h"; }
+    return Math.floor(hours / 24) + " d";
   }
   function tick() {
     if (!timeNode || isNaN(publishedAt)) { return; }
@@ -1022,14 +1022,15 @@
     // The light is green only beside the word Live. An out-of-date board
     // never reads as live: the footer agrees with the stale notice at the
     // top of the page. A held update is newer data the page already has, so
-    // its line stays.
+    // its line stays. While an update by hand runs the light is grey: the
+    // page does not know yet what the board will send.
     var current = fresh();
-    var paused = !liveError && (liveWaiting || !current);
+    var paused = !liveError && (liveWaiting || !current || !!liveMessage);
     if (barLive && barLiveText) {
       barLive.hidden = false;
       barLive.classList.toggle("is-failed", liveError);
       barLive.classList.toggle("is-paused", paused);
-      barLiveText.textContent = liveError ? "Not updating" : liveWaiting ? "Paused" : !current ? "Out of date" : "Live";
+      barLiveText.textContent = liveError ? "Not updating" : liveMessage ? "Updating" : liveWaiting ? "Paused" : !current ? "Out of date" : "Live";
     }
     if (liveError) {
       liveFailText.textContent = "Could not load new data." + (liveFailReason ? " " + liveFailReason : "");

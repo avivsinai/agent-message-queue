@@ -278,6 +278,17 @@ type DormantMailboxes struct {
 // advanced first.
 var nowStages = map[Stage]int{StageInProgress: 0, StageInReview: 1, StageReady: 2, StageBlocked: 3}
 
+// seatWorkRank is a card's rank among a seat's current work, and whether it
+// is seat work at all. A Ready card that waits for the owner is the owner's
+// to act on: no seat can begin it.
+func seatWorkRank(c Card) (int, bool) {
+	if c.Stage == StageReady && slices.Contains(c.Flags, FlagNeedsYou) {
+		return 0, false
+	}
+	rank, ok := nowStages[c.Stage]
+	return rank, ok
+}
+
 // buildFloor makes one station per seat with recent evidence and folds every
 // other agent mailbox into a per-session dormant count. It reads the roster
 // with its usage attached and the placed Flow cards; observed is when the
@@ -303,7 +314,7 @@ func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time, notifie
 					excluded[handle] = append(excluded[handle], item.Ref.ID+" ("+reason+")")
 				}
 			}
-			rank, ok := nowStages[c.Stage]
+			rank, ok := seatWorkRank(c)
 			if !ok {
 				continue
 			}
