@@ -815,12 +815,13 @@ process, also after `/clear`. That card replaces the seat's own prompt item
 when both show the same prompt: the same prompt ID or, when neither has one,
 the same tool opened within 2 seconds with one such card only. Without the
 process proof the seat's prompt item stays, or a terminal-only card shows when
-there is none. A gated request of a launched seat gets no dialog card when the
-board holds its tool approval, and a prompt whose hook process is dead gets
-none. An unreadable dialog directory adds an incomplete-reading notice instead
-of claiming the Inbox is empty. A binding that cannot be read is skipped;
-healthy siblings remain visible. Dialog changes advance the opaque overlay
-revision that refreshes an already-open tab.
+there is none. A gated request of a launched seat gets no dialog card while its
+tool approval is pending or after it is decided; when the approval expires, a
+prompt that still waits shows as terminal-only. A prompt whose hook process is
+dead gets no card. An unreadable dialog directory adds an incomplete-reading
+notice instead of claiming the Inbox is empty. A binding that cannot be read is
+skipped; healthy siblings remain visible. Dialog changes advance the opaque
+overlay revision that refreshes an already-open tab.
 
 Pending one-way tool approvals use the same owner-action controls as other
 Inbox items, but never turn agent text into authority. The board derives

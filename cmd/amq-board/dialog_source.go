@@ -16,7 +16,7 @@ import (
 // dialogCards enumerates bindings whose physical root passes the board's
 // verified membership check. A mailbox binding also needs its seat on the
 // roster. The caller attaches the tool approvals first: a gated request that
-// they hold is shown there and gets no dialog card.
+// they show or have settled gets no dialog card.
 // OpenDialogs owns per-record corruption isolation; a failed binding leaves
 // healthy cards and a fixed incomplete-reading notice.
 func dialogCards(ctx context.Context, m *board.Model, now time.Time) error {

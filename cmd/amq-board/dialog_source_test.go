@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
@@ -284,31 +285,35 @@ func agentDialogs(model board.Model) (cards []board.OwnerItem) {
 
 // A launched seat's prompt that the board cannot answer has no answer route. It
 // has a terminal-only card when the seat has no prompt card, and no card when
-// its hook is dead or it has no terminal prompt.
+// its hook is dead, its approval is decided or it has no terminal prompt.
 func TestDialogCardsLaunchedSeatPromptWithoutAnswerRoute(t *testing.T) {
+	gated := func(_ *binding.Binding, req *dialog.Request) {
+		req.ApprovalRequest, req.ToolCallID = "g-0123456789abcdef0123456789abcdef", "call-1"
+	}
 	for _, tc := range []struct {
-		name    string
-		change  func(*binding.Binding, *dialog.Request)
-		hidden  bool
-		refusal error
+		name     string
+		change   func(*binding.Binding, *dialog.Request)
+		hidden   bool
+		refusal  error
+		approval actiongate.Status
 	}{
-		{"holder gone", func(b *binding.Binding, _ *dialog.Request) { b.Holder.ProcessStart = "1" }, false, dialog.ErrBoardDialogChanged},
-		{"holder unknown", func(b *binding.Binding, _ *dialog.Request) { b.Holder = launch.HolderIdentity{} }, false, dialog.ErrBoardDialogChanged},
+		{"holder gone", func(b *binding.Binding, _ *dialog.Request) { b.Holder.ProcessStart = "1" }, false, dialog.ErrBoardDialogChanged, ""},
+		{"holder unknown", func(b *binding.Binding, _ *dialog.Request) { b.Holder = launch.HolderIdentity{} }, false, dialog.ErrBoardDialogChanged, ""},
 		{"request outside the holder", func(b *binding.Binding, req *dialog.Request) {
 			req.PID = b.Holder.PID
 			b.Holder, _ = launch.HolderOf(os.Getpid())
-		}, false, dialog.ErrBoardDialogChanged},
+		}, false, dialog.ErrBoardDialogChanged, ""},
 		{"codex seat", func(b *binding.Binding, req *dialog.Request) {
 			b.Harness, req.Harness, req.Tool = "codex", "codex", "exec"
-		}, false, dialog.ErrBoardDialogChanged},
-		{"gated request without its approval", func(_ *binding.Binding, req *dialog.Request) {
-			req.ApprovalRequest, req.ToolCallID = "g-0123456789abcdef0123456789abcdef", "call-1"
-		}, false, dialog.ErrBoardApprovalRequired},
+		}, false, dialog.ErrBoardDialogChanged, ""},
+		{"gated request without its approval", gated, false, dialog.ErrBoardApprovalRequired, ""},
+		{"gated request with an expired approval", gated, false, dialog.ErrBoardApprovalRequired, actiongate.Expired},
+		{"gated request with a decided approval", gated, true, dialog.ErrBoardApprovalRequired, actiongate.Denied},
 		{"signed-owner request without its approval", func(_ *binding.Binding, req *dialog.Request) {
 			req.ApprovalRequest, req.ToolCallID, req.PID = "g-0123456789abcdef0123456789abcdef", "call-1", 0
 			req.Text = dialog.ExternalCommandText(*req, "run ls")
-		}, true, dialog.ErrBoardApprovalRequired},
-		{"hook gone", func(_ *binding.Binding, req *dialog.Request) { req.PID = math.MaxInt32 }, true, dialog.ErrBoardDialogChanged},
+		}, true, dialog.ErrBoardApprovalRequired, ""},
+		{"hook gone", func(_ *binding.Binding, req *dialog.Request) { req.PID = math.MaxInt32 }, true, dialog.ErrBoardDialogChanged, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base, bound := launchedSeat(t)
@@ -327,7 +332,14 @@ func TestDialogCardsLaunchedSeatPromptWithoutAnswerRoute(t *testing.T) {
 			if err := dialog.Open(dir, req); err != nil {
 				t.Fatal(err)
 			}
+			attachApproval := func(m *board.Model) {
+				if tc.approval != "" {
+					records := board.CanonicalToolApprovals([]actiongate.Request{{ID: req.ApprovalRequest, ToolCallID: req.ToolCallID, Status: tc.approval}})
+					board.AttachToolApprovals(m, board.ReadToolApprovals(func(time.Time) ([]board.ToolApproval, error) { return records, nil }, now))
+				}
+			}
 			model := launchedSeatModel(base, &board.RosterDialog{State: "open", What: "Bash", OpenedAt: now.Add(-10 * time.Minute).Format(time.RFC3339)}, now)
+			attachApproval(&model)
 			if err := dialogCards(t.Context(), &model, now); err != nil {
 				t.Fatal(err)
 			}
@@ -335,6 +347,7 @@ func TestDialogCardsLaunchedSeatPromptWithoutAnswerRoute(t *testing.T) {
 				t.Fatalf("items = %+v; want the seat's prompt card only", model.Inbox.Items)
 			}
 			model = launchedSeatModel(base, nil, now)
+			attachApproval(&model)
 			if err := dialogCards(t.Context(), &model, now); err != nil {
 				t.Fatal(err)
 			}

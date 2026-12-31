@@ -58,10 +58,11 @@ type ToolApprovals struct {
 	OutsideBoard  int               `json:"outside_board_count,omitempty"`
 }
 
-// Holds reports whether the read approvals include the exact gated request req.
+// Holds reports whether the read approvals show or have settled the exact gated
+// request req. A decision or a tool result ends the prompt; expiry alone does not.
 func (s *ToolApprovals) Holds(req dialog.Request) bool {
 	return s != nil && req.ApprovalRequest != "" && slices.ContainsFunc(s.Records, func(r ToolApproval) bool {
-		return r.ID == req.ApprovalRequest && r.toolCallID == req.ToolCallID
+		return r.ID == req.ApprovalRequest && r.toolCallID == req.ToolCallID && r.Status != "expired"
 	})
 }
 
