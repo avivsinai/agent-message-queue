@@ -36,7 +36,7 @@ func TestUsagePageKeepsLocalHistoryAndProjectFactsDistinct(t *testing.T) {
 	if got := strings.Count(html, pageProjectFactsNote(true)); got != 1 {
 		t.Fatalf("source note count = %d, want one", got)
 	}
-	if note := `<p class="note usage-project-source">` + pageProjectFactsNote(true) + `</p>`; !strings.Contains(html, note) {
+	if note := `<p class="note">` + pageProjectFactsNote(true) + `</p>`; !strings.Contains(html, note) {
 		t.Fatal("source note did not render as one text field")
 	}
 	// One total card holds the machine total, this project's figures and the account limits.

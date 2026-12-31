@@ -152,6 +152,10 @@ type modelsPage struct {
 	Models       []modelQualityRow
 	Notes        []string
 	EmptyText    string
+	// Nothing says a complete model history holds nothing to report: no
+	// model row, no task without attribution, no unmatched message and no
+	// note. Only then a page with no spend leaves the section out.
+	Nothing bool
 }
 
 type modelQualityRow struct {
@@ -239,9 +243,11 @@ func modelsViewPage(m Model) modelsPage {
 		Notes:     append([]string(nil), report.Notes...),
 		EmptyText: "No model activity in this window.",
 	}
-	if page.Empty && report.Unattributed != nil && report.Unattributed.DeliveredTasks > 0 {
+	unattributed := report.Unattributed != nil && report.Unattributed.DeliveredTasks > 0
+	if page.Empty && unattributed {
 		page.EmptyText = "No attributed model rows in this window."
 	}
+	page.Nothing = page.Empty && report.Window.Covered && !unattributed && report.UnmatchedRate == 0 && len(report.Notes) == 0
 	if !report.Window.Covered {
 		page.Coverage = "incomplete"
 		page.CoverageNote = "Some model history is missing."

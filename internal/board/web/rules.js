@@ -79,7 +79,7 @@
       var kind = form.elements.audience_kind.value;
       var name = form.elements.audience_name.value;
       if ((kind && !name.trim()) || (!kind && name.trim())) {
-        status.textContent = "Choose an audience type and enter its name, or leave both empty for all project seats.";
+        status.textContent = "Choose an audience type and enter its name, or leave both empty for all agents in this project.";
         return;
       }
       if (kind) { payload[kind === "role" ? "audience_role" : "audience_session"] = name; }
