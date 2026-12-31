@@ -131,6 +131,7 @@ type Snapshot struct {
 	baseRootInput           string
 	modelCostHistory        map[usage.SessionRef][]edge.HistoryLine
 	modelCostHistoryPartial bool
+	modelCostReading        *ModelCostReading
 	// UsageState is "off" when the board configuration turns the usage
 	// read off; it is the only stored word. The not-measured reasons read
 	// the usage view itself, per provider.
@@ -2764,8 +2765,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	buildFlow(&m, forge, input, measurements)
 	if mode == taskProjection {
 		// The task report consumes staged cards and source health only.
-		publicContainerReferences(&m)
-		publicMessageReferences(&m)
+		publicReferences(&m, checkOnly)
 		return m
 	}
 	attachCardReviewVerdicts(&m)
@@ -2787,11 +2787,17 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 		buildInbox(&m, s, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg), identities)
 		s.attachModelHistoryReport(&m, now)
 	}
-	publicContainerReferences(&m)
-	if !checkOnly {
-		publicMessageReferences(&m)
-	}
+	publicReferences(&m, checkOnly)
 	return m
+}
+
+// publicReferences replaces the private references of a finished projection.
+// A check shows no message, so it keeps those references.
+func publicReferences(m *Model, checkOnly bool) {
+	publicContainerReferences(m)
+	if !checkOnly {
+		publicMessageReferences(m)
+	}
 }
 
 // publicContainerReferences applies one opaque reference after native joins

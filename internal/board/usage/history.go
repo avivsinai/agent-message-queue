@@ -70,12 +70,6 @@ func (f *HistoryResponseFilter) includes(ref SessionRef, at time.Time) bool {
 	return false
 }
 
-// HistoryResponseFilterHash identifies a response selection across the
-// background publisher and the read-only models command.
-func HistoryResponseFilterHash(filter HistoryResponseFilter) string {
-	return historyResponseFilterHash(&filter)
-}
-
 func historyResponseFilterHash(filter *HistoryResponseFilter) string {
 	if filter == nil {
 		return ""
@@ -107,9 +101,8 @@ func historyResponseFilterHash(filter *HistoryResponseFilter) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-// HistoryMergeDelta replaces the buckets and any retained response rows of
-// the named sessions in a verified previous view. Buckets is sorted in the
-// same total order as a full merge.
+// HistoryMergeDelta replaces the buckets of the named sessions in a verified
+// previous view. Buckets is sorted in the same total order as a full merge.
 type HistoryMergeDelta struct {
 	Replaced map[SessionRef]struct{}
 	Buckets  []HistoryBucket
@@ -124,9 +117,8 @@ type HistoryMerge struct {
 	// Delta is set only for an incremental list-price merge. The publisher
 	// splices it into the verified previous view instead of decoding that view.
 	Delta *HistoryMergeDelta `json:"-"`
-	// Responses is the same deduplicated evidence before hour bucketing. For
-	// an incremental merge it covers only Delta.Replaced; the publisher
-	// splices those rows into its verified previous response document.
+	// Responses is the same deduplicated evidence before hour bucketing. Only
+	// a response merge sets it.
 	// The compact index has no response or request IDs, so those fields stay
 	// empty. Native session IDs stay in memory and never enter persisted JSON.
 	Responses map[SessionRef][]edge.HistoryLine `json:"-"`
@@ -155,6 +147,9 @@ type HistoryMerger struct {
 	// preparedIndex is the index a declined PrepareIncrementalListPrices
 	// read. The next merge takes it when the index revision is unchanged.
 	preparedIndex *edge.HistoryIndex
+	// selection limits a response merge to these records of selectedRevision.
+	selection        map[string]edge.HistoryFile
+	selectedRevision uint64
 }
 
 func NewHistoryMerger(store edge.HistoryPersistence) *HistoryMerger {
@@ -198,10 +193,17 @@ func (m *HistoryMerger) MergeListPricesLocked(prices Prices) (HistoryMerge, erro
 	return m.mergeLocked(prices, true, nil)
 }
 
-// MergeListPricesWithResponsesLocked also retains exact response rows for the
-// background model-cost publication. Ordinary list-price merges stay bounded.
-func (m *HistoryMerger) MergeListPricesWithResponsesLocked(prices Prices, filter HistoryResponseFilter) (HistoryMerge, error) {
-	return m.mergeLockedRetain(prices, true, &filter, true)
+// ResponsesLocked returns the response rows of filter, the same rows as
+// MergeResponsesReadOnly. After a list-price merge of the present index it
+// reads only the records that hold a row of those conversations or a repeat of
+// such a row; without that merge it reads every record. The caller holds
+// m.store.TryLock(). The kept state of m does not change.
+func (m *HistoryMerger) ResponsesLocked(prices Prices, filter HistoryResponseFilter) (HistoryMerge, error) {
+	reader := NewHistoryMerger(m.store)
+	if m.incremental != nil {
+		reader.selection, reader.selectedRevision = m.incremental.recordsOf(filter), m.incremental.revision
+	}
+	return reader.MergeResponsesReadOnly(prices, filter)
 }
 
 // Commit records that the view of the merge at revision is written and
@@ -467,10 +469,6 @@ func loadHistoryIndexMeta(store edge.HistoryPersistence) (edge.HistoryIndex, err
 // ordinary merge limits is retried as a full merge, so callers never see
 // errHistoryIncrementalLimit.
 func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
-	return m.mergeLockedRetain(prices, listPrices, responseFilter, false)
-}
-
-func (m *HistoryMerger) mergeLockedRetain(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter, retainResponses bool) (HistoryMerge, error) {
 	store := m.store
 	if rooter, ok := store.(edge.HistoryRecordRooter); ok {
 		rooted, release, err := rooter.OpenRecordRoot()
@@ -480,7 +478,7 @@ func (m *HistoryMerger) mergeLockedRetain(prices Prices, listPrices bool, respon
 		defer release()
 		store = rooted
 	}
-	merged, err := m.mergeOnceRetain(store, prices, listPrices, responseFilter, retainResponses)
+	merged, err := m.mergeOnce(store, prices, listPrices, responseFilter)
 	if !errors.Is(err, errHistoryIncrementalLimit) {
 		return merged, err
 	}
@@ -489,19 +487,19 @@ func (m *HistoryMerger) mergeLockedRetain(prices Prices, listPrices bool, respon
 	// result when the new index revision happens to be unchanged.
 	m.cacheValid = false
 	m.buckets, m.responses = nil, nil
-	return m.mergeOnceRetain(store, prices, listPrices, responseFilter, retainResponses)
+	return m.mergeOnce(store, prices, listPrices, responseFilter)
 }
 
 // loadMergeIndex reads the index for one merge. A merge that runs an armed
 // selection needs only the index metadata; a merge after a declined
-// preparation reuses that preparation's index. Both compare the revision
-// with a fresh metadata read. Every other merge reads the full index.
-func (m *HistoryMerger) loadMergeIndex(store edge.HistoryPersistence, priceHash string, listPrices bool, responseFilter *HistoryResponseFilter) (edge.HistoryIndex, error) {
-	filterHash := historyResponseFilterHash(responseFilter)
+// preparation reuses that preparation's index, and a merge with a selection
+// takes the files of that selection. Each compares the revision with a fresh
+// metadata read. Every other merge reads the full index.
+func (m *HistoryMerger) loadMergeIndex(store edge.HistoryPersistence, priceHash string, listPrices bool) (edge.HistoryIndex, error) {
 	prepared := m.preparedIndex
 	m.preparedIndex = nil
-	armed := m.pendingIncremental != nil && listPrices && m.pendingIncremental.priceHash == priceHash && m.pendingIncremental.responseFilterHash == filterHash
-	if prepared == nil && !armed {
+	armed := m.pendingIncremental != nil && listPrices && m.pendingIncremental.priceHash == priceHash
+	if prepared == nil && !armed && m.selection == nil {
 		return store.LoadIndex()
 	}
 	meta, err := loadHistoryIndexMeta(store)
@@ -511,16 +509,20 @@ func (m *HistoryMerger) loadMergeIndex(store edge.HistoryPersistence, priceHash 
 	if armed && meta.Revision == m.pendingIncremental.revision {
 		return meta, nil
 	}
+	if m.selection != nil && meta.Revision == m.selectedRevision {
+		meta.Files = m.selection
+		return meta, nil
+	}
 	if prepared != nil && prepared.Revision == meta.Revision {
 		return *prepared, nil
 	}
 	return store.LoadIndex()
 }
 
-func (m *HistoryMerger) mergeOnceRetain(store edge.HistoryPersistence, prices Prices, listPrices bool, responseFilter *HistoryResponseFilter, retainResponses bool) (HistoryMerge, error) {
+func (m *HistoryMerger) mergeOnce(store edge.HistoryPersistence, prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
 	filterHash := historyResponseFilterHash(responseFilter)
 	priceHash, priceErr := historyPriceHash(prices)
-	index, err := m.loadMergeIndex(store, priceHash, listPrices, responseFilter)
+	index, err := m.loadMergeIndex(store, priceHash, listPrices)
 	if errors.Is(err, edge.ErrHistoryPending) {
 		cached := m.cacheValid && m.listPrices == listPrices && m.responseFilterHash == filterHash
 		out := HistoryMerge{Stats: HistoryMergeStats{Pending: true, Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}
@@ -537,7 +539,7 @@ func (m *HistoryMerger) mergeOnceRetain(store edge.HistoryPersistence, prices Pr
 		return HistoryMerge{}, priceErr
 	}
 	if m.pendingIncremental != nil {
-		if m.pendingIncremental.revision != revision || m.pendingIncremental.priceHash != priceHash || m.pendingIncremental.responseFilterHash != filterHash || !listPrices {
+		if m.pendingIncremental.revision != revision || m.pendingIncremental.priceHash != priceHash || !listPrices {
 			m.pendingIncremental = nil
 		}
 	}
@@ -602,7 +604,7 @@ func (m *HistoryMerger) mergeOnceRetain(store edge.HistoryPersistence, prices Pr
 	var responseCompact []historyResponseRow
 	responseReuseBudget := historyMaxResponseReuse
 	responseReuseRowBudget := historyMaxResponseReuseRows
-	if responseFilter != nil && !retainResponses {
+	if responseFilter != nil {
 		responseReuse = make([]historyResponseReuse, len(paths))
 		responseCompact = make([]historyResponseRow, 0, min(historyMaxResponseReuseRows, len(paths)*64))
 	}
@@ -718,7 +720,7 @@ func (m *HistoryMerger) mergeOnceRetain(store edge.HistoryPersistence, prices Pr
 		}
 		return f
 	}
-	responseOnly := responseFilter != nil && !retainResponses
+	responseOnly := responseFilter != nil
 	var groupIndex map[historyBucketKey]int
 	var buckets []HistoryBucket
 	// Bucket costs add exactly, so rows that reach a bucket in a different
@@ -753,7 +755,7 @@ func (m *HistoryMerger) mergeOnceRetain(store edge.HistoryPersistence, prices Pr
 	}
 
 	var responses map[SessionRef][]edge.HistoryLine
-	if responseFilter != nil || retainResponses {
+	if responseOnly {
 		responses = map[SessionRef][]edge.HistoryLine{}
 	}
 	accumulate := func(sel historySelection, resolveAlias bool) {
@@ -792,25 +794,11 @@ func (m *HistoryMerger) mergeOnceRetain(store edge.HistoryPersistence, prices Pr
 			counts, _ = prices.price(event{model: model, prompt: sel.prompt, Counts: historyCosts})
 		}
 		at := time.Unix(0, sel.at).UTC()
-		if responses != nil {
-			responseCounts := counts
-			if listPrices && sel.hasCost && !sel.unknownVersion {
-				cost := sel.cost
-				responseCounts.Cost = &cost
-				switch sel.costKind {
-				case 1:
-					responseCounts.CostKind = "catalog estimate"
-				case 2:
-					responseCounts.CostKind = "provider-billed"
-				}
-			}
-			ref := SessionRef{Harness: harness, ID: session}
-			if responseFilter == nil || responseFilter.includes(ref, at) {
-				responses[ref] = append(responses[ref], edge.HistoryLine{Session: session, At: at, Model: model,
-					Counts: historyCounts(responseCounts), UnknownVersion: sel.unknownVersion})
-			}
-		}
 		if responseOnly {
+			if ref := (SessionRef{Harness: harness, ID: session}); responseFilter.includes(ref, at) {
+				responses[ref] = append(responses[ref], edge.HistoryLine{Session: session, At: at, Model: model,
+					Counts: historyCounts(counts), UnknownVersion: sel.unknownVersion})
+			}
 			return
 		}
 		at = at.Truncate(time.Hour)

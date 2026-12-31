@@ -6,6 +6,7 @@ import (
 	"math"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -435,13 +436,75 @@ func TestHistoryMergeListPricesIgnoreRecordedCostAcrossCacheModes(t *testing.T) 
 	}
 	ref := SessionRef{Harness: "pi", ID: "session"}
 	filter := HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{ref: {{}}}}
-	withResponses, err := merger.MergeListPricesWithResponsesLocked(shipped, filter)
-	if err != nil || len(withResponses.Responses) != 1 || len(withResponses.Responses[ref]) != 1 {
-		t.Fatalf("list-price merge with responses = %+v, %v", withResponses, err)
+	responses, err := merger.ResponsesLocked(shipped, filter)
+	if err != nil || len(responses.Responses) != 1 || len(responses.Responses[ref]) != 1 {
+		t.Fatalf("responses after a list-price merge = %+v, %v", responses, err)
 	}
-	if !reflect.DeepEqual(withResponses.Buckets, view.Buckets) {
-		t.Fatalf("combined merge changed ordinary buckets:\ngot  %+v\nwant %+v", withResponses.Buckets, view.Buckets)
+	if again, err := merger.Merge(shipped); err != nil || !again.Stats.CacheHit || !reflect.DeepEqual(again.Buckets, recordedAgain.Buckets) {
+		t.Fatalf("the response read changed the last merge: %+v, %v", again, err)
 	}
+}
+
+// A response that a transcript of another project repeats counts one time, in
+// the conversation that a merge of all records gives it to.
+func TestHistoryResponsesOfOneProjectMatchTheFullMerge(t *testing.T) {
+	store := &openCountingStore{HistoryPersistence: historyTestStore(t), opened: map[string]bool{}}
+	at := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano()
+	row := func(hash uint64, at int64, input int64) usagecache.HistoryRow {
+		return usagecache.HistoryRow{Hash: hash, At: at, Refs: [3]uint32{0, 1, 2}, Prompt: input, Counts: [5]int64{input, 2, 0, 0, 0}}
+	}
+	files := map[string]usagecache.HistoryFile{}
+	save := func(session string, rows ...usagecache.HistoryRow) {
+		t.Helper()
+		record := mergeRecord("/work/"+session+".jsonl", "claude", session, "claude-sonnet-4-6", 0, 0, 0)
+		record.Rows = rows
+		if err := store.SaveRecord(record); err != nil {
+			t.Fatal(err)
+		}
+		files[record.Path] = record.File
+	}
+	save("mine", row(1, at, 10), row(2, at+1, 20), row(3, at+2, 30))
+	save("other-later", row(2, at+5, 20), row(4, at, 40))
+	save("other-earlier", row(3, at-5, 30))
+	for i := range 5 {
+		save("unrelated-"+strconv.Itoa(i), row(uint64(100+i), at, 50))
+	}
+	if err := store.SaveIndex(usagecache.HistoryIndex{Revision: 1, Files: files}); err != nil {
+		t.Fatal(err)
+	}
+	merger := NewHistoryMerger(store)
+	if _, err := merger.MergeListPricesLocked(shipped); err != nil {
+		t.Fatal(err)
+	}
+	merger.Commit(1)
+	for _, sessions := range [][]string{{"mine"}, {"other-later"}, {"other-earlier"}, {"mine", "other-later", "other-earlier"}} {
+		filter := HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{}}
+		for _, session := range sessions {
+			filter.Windows[SessionRef{Harness: "claude", ID: session}] = []HistoryWindow{{}}
+		}
+		want, err := NewHistoryMerger(store).MergeResponsesReadOnly(shipped, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clear(store.opened)
+		got, err := merger.ResponsesLocked(shipped, filter)
+		if err != nil || !reflect.DeepEqual(got.Responses, want.Responses) {
+			t.Fatalf("%v: responses = %+v, %v\nwant %+v", sessions, got.Responses, err, want.Responses)
+		}
+		if len(store.opened) > 3 {
+			t.Fatalf("%v: read %v, want only the holders of its rows", sessions, store.opened)
+		}
+	}
+}
+
+type openCountingStore struct {
+	edge.HistoryPersistence
+	opened map[string]bool
+}
+
+func (s *openCountingStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
+	s.opened[path] = true
+	return s.HistoryPersistence.LoadRecord(path)
 }
 
 func TestHistoryMergeNeverPricesUnknownVersionRows(t *testing.T) {

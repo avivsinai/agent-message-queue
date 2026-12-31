@@ -48,7 +48,7 @@ func runModels(args []string) int {
 	if cfg.Usage.Enabled {
 		store, historyErr := readHistoryViewStore()
 		if historyErr == nil {
-			state, _, historyErr = attachModelCostHistory(state, store, cfg.Usage.Config.Prices, nil)
+			state, _, historyErr = attachModelCostHistory(state, store, cfg.Usage.Config.Prices, nil, time.Now())
 		}
 		if historyErr != nil {
 			state = state.WithModelCostHistory(nil, true)

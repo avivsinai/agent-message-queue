@@ -471,6 +471,16 @@ remote snapshot. Transcript history lives under `history-v1/`:
   what changed. It is a cache: a missing, damaged or older-format file, or one
   that does not describe the present `view.json`, costs one full merge and
   changes no figure.
+- `model-cost-<project hash>.json` (mode `0600`, capped at 32 MiB) is the
+  stored usage answer of one project: the time of the transcript read, and the
+  response tokens of the settled tasks by conversation digest. The child writes
+  it in each history pass, and a read uses it at any age. It holds no session ID
+  and no list price. The 16 projects that wrote last keep their answer. Without
+  a usable answer a read merges the full history.
+- One lock serves all projects of the machine. A child waits for it until 30
+  seconds before its own time limit, then logs the process that holds it, and
+  the next child tries again. A collection that reaches its time limit is still
+  published, and the stored answer says that it was not complete.
 - The child validates and atomically publishes `view.json` from the deduplicated
   history and current effective list prices. Serving retains the pinned
   history store after its first successful open, then reads this bounded,

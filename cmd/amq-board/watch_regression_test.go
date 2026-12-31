@@ -10,7 +10,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
 
-func TestEventBurstSlidesTheDebounce(t *testing.T) {
+// Field defect: on a busy fleet each event moved the end of the wait, so a pass
+// waited as long as events came less than one debounce apart.
+func TestEventBurstKeepsTheDebounceOfItsFirstEvent(t *testing.T) {
 	t.Parallel()
 	s, state := newWatchFixture(t, nil)
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
@@ -45,12 +47,12 @@ func TestEventBurstSlidesTheDebounce(t *testing.T) {
 	}
 	now = now.Add(4 * time.Second)
 	active.Load().changed <- "mailbox/inbox/new"
-	if got := <-delays; got != watchDebounce {
-		t.Fatalf("second event left %s until a pass; want a full debounce", got)
+	if got := <-delays; got != watchDebounce-4*time.Second {
+		t.Fatalf("second event left %s until a pass; want the rest of the first debounce", got)
 	}
 	now = now.Add(time.Second)
-	if s.timing.ready(now) {
-		t.Fatal("second event's debounce expired after one second")
+	if !s.timing.ready(now) {
+		t.Fatal("the pass is not due one debounce after the first event")
 	}
 	cancel()
 	<-done

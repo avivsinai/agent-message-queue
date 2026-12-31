@@ -21,6 +21,9 @@ func (s Snapshot) attachModelHistoryReport(m *Model, now time.Time) {
 func (h *ModelHistory) completeModelReport(events []modelEvent) {
 	h.Report.Models = aggregateModelQuality(*h)
 	h.Report.Notes, h.Report.Unattributed = modelHistoryDiagnostics(*h, events)
+	if h.usageNote != "" {
+		h.Report.Notes = append(h.Report.Notes, h.usageNote)
+	}
 	h.Report.UnclearOrder = modelUnclearOrder(*h)
 }
 

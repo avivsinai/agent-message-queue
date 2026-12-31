@@ -314,7 +314,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	if c.history != nil && cfg.Usage.Enabled {
 		store, _, err := c.currentHistoryView()
 		if err == nil {
-			state, c.modelCostMerger, err = attachModelCostHistory(state, store, cfg.Usage.Config.Prices, c.modelCostMerger)
+			state, c.modelCostMerger, err = attachModelCostHistory(state, store, cfg.Usage.Config.Prices, c.modelCostMerger, at)
 		}
 		modelCostErr = err
 		if err != nil {

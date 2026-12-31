@@ -2,8 +2,9 @@
 
 `amq-board` reads published tasks for one AMQ project. An explicit `sync`
 reads sources. Ordinary views read only the published snapshot. Model quality
-and the served Usage view also read the durable local history index, compact
-response records, and journal for exact cost. `--view cost` and
+and the served Usage view also read the project's stored usage answer for exact
+cost. Without one they read the durable local history index, compact response
+records, and journal. `--view cost` and
 the full `--json` output also read the saved usage history. Exact response rows are limited
 to settled-task seats and exclusive work windows. Unknown boundaries retain the
 relevant conversation. Ordinary Usage hour buckets are unchanged. Response-only
@@ -1661,7 +1662,12 @@ that have no price, while `tokens` still counts them. Aggregates add
 `takeover_unmeasured`, and `lead_history_unavailable`. Cost kind distinguishes `provider-billed`, `catalog
 estimate`, and `mixed estimates and billed`. A mixed sum is labeled wherever
 it is displayed. An exact-cost read failure makes only cost unavailable; a
-valid published Usage history view remains available. Open work stays
+valid published Usage history view remains available. The watch stores the
+responses of the settled tasks in each history pass. A report uses this stored
+answer at any age, prices it with the current table, and prints one line such
+as "The usage history is 4 min old; usage of 2 conversations is not read yet."
+A task whose usage is not read yet stays partial or unavailable until the next
+history pass; the other tasks keep their cost. Open work stays
 overlapping until a close proves it ended. A later assignment never proves
 abandonment, so later close evidence cannot change an earlier `ok` answer.
 An idle lead needs a mapped conversation on a harness the history reader
