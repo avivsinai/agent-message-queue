@@ -525,7 +525,7 @@ func TestLaunchCloseStopClaudeDryRunAndStop(t *testing.T) {
 		{name: "busy", reason: "seat_busy_in_turn", detail: "claude reports that the seat is busy", remedy: "claude reports that the seat is busy", refuse: true},
 		{name: "record unavailable", reason: "stop_preconditions_unproven", detail: "claude's session record is unavailable", remedy: "claude's session record is unavailable", refuse: true},
 		{name: "conversation changed", reason: "stale_epoch", detail: "the Claude conversation changed", remedy: "the Claude conversation changed", refuse: true},
-		{name: "invalid outcome", reason: "stop_indeterminate", detail: "claude's exit request returned an invalid outcome", remedy: "claude's exit request returned an invalid outcome", refuse: true},
+		{name: "invalid outcome", reason: "stop_indeterminate", detail: "the wake returned an invalid exit outcome", remedy: "the wake returned an invalid exit outcome", refuse: true},
 		{name: "empty detail", reason: "stop_indeterminate", refuse: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

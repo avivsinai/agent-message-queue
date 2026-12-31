@@ -309,6 +309,9 @@ var requestWakeSeatExit = func(root, handle string, request wakeControlExitReque
 		if !time.Now().Before(deadline) {
 			return "stop_timed_out", fmt.Errorf("seat %s: the wake did not answer before the request deadline", handle)
 		}
+		if !preflight {
+			return "stop_indeterminate", &wakeExitReplyLostError{error: fmt.Errorf("seat %s: the exit command may have been typed; exit or restart the seat yourself", handle)}
+		}
 		return "stale_epoch", fmt.Errorf("seat %s: the wake is older and does not support Claude exit; in seat %s, run `%s`", handle, handle, wakeRestartRemedy(root, handle).String())
 	}
 	if response.Generation != request.Generation {
@@ -320,5 +323,5 @@ var requestWakeSeatExit = func(root, handle string, request wakeControlExitReque
 	if response.Reason != "" {
 		return response.Reason, errors.New(response.Detail)
 	}
-	return "stop_indeterminate", errors.New("claude's exit request returned an invalid outcome")
+	return "stop_indeterminate", errors.New("the wake returned an invalid exit outcome")
 }

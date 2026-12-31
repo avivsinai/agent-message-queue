@@ -46,7 +46,8 @@ func claudeDryRunRefusalRemedy(handle, reason string, err error) error {
 	if err != nil && err.Error() != "" {
 		text = err.Error()
 	}
-	if strings.HasPrefix(text, "AMQ cannot prove that the input box of ") || strings.Contains(text, "exit or restart the seat yourself") {
+	if strings.HasPrefix(text, "AMQ cannot prove that the input box of ") || strings.Contains(text, "exit or restart the seat yourself") ||
+		(reason == "stale_epoch" && strings.Contains(text, "the wake is older and does not support Claude exit")) {
 		return errors.New(text) // this refusal already has its next step
 	}
 	text = strings.TrimSuffix(text, ".")
@@ -414,7 +415,9 @@ func (p *closeStopPlan) Apply(
 				asked = item.index
 				reason, err = requestWakeSeatExit(p.root, item.handle, claudeExitRequest(item, deadline), false)
 			}
-			if err != nil || reason != "" {
+			var replyLost *wakeExitReplyLostError
+			waitAfterReplyLoss := provider == launch.ClaudeProvider && reason == "stop_indeterminate" && errors.As(err, &replyLost)
+			if (err != nil || reason != "") && !waitAfterReplyLoss {
 				if err == nil {
 					err = fmt.Errorf("%s seat %s refused shutdown (%s)", provider, item.handle, reason)
 				}
@@ -432,11 +435,17 @@ func (p *closeStopPlan) Apply(
 					return item.handle, "stop_indeterminate", claudeTypedExitRemedy(provider, item.handle, fmt.Errorf("process exit for %s could not be verified (%s)", item.handle, why))
 				}
 				if (ctx != nil && ctx.Err() != nil) || !time.Now().Before(deadline) {
+					if waitAfterReplyLoss {
+						return item.handle, reason, err
+					}
 					return item.handle, "stop_timed_out", claudeTypedExitRemedy(provider, item.handle, fmt.Errorf("%s seat %s has not exited before the stop deadline", provider, item.handle))
 				}
 				if ctx != nil {
 					select {
 					case <-ctx.Done():
+						if waitAfterReplyLoss {
+							return item.handle, reason, err
+						}
 						return item.handle, "stop_timed_out", claudeTypedExitRemedy(provider, item.handle, fmt.Errorf("%s seat %s has not exited before the stop deadline", provider, item.handle))
 					case <-time.After(25 * time.Millisecond):
 					}

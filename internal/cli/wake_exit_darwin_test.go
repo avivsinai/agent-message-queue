@@ -461,7 +461,7 @@ func TestDarwinWakeExitTypedRequestRejectsReadyReply(t *testing.T) {
 		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
 		Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(time.Second)}
 	reason, err := requestWakeSeatExit(root, agent, request, false)
-	if err == nil || reason != "stop_indeterminate" {
+	if err == nil || reason != "stop_indeterminate" || err.Error() != "the wake returned an invalid exit outcome" {
 		t.Fatalf("reason=%q err=%v", reason, err)
 	}
 }
@@ -639,7 +639,7 @@ func TestDarwinWakeExitUnacceptedRequestReleasesOnLoopStop(t *testing.T) {
 	}
 }
 
-// Review finding: an old wake closing the connection needs a restart remedy.
+// A read-only preflight can still identify an old wake: it never types exit.
 func TestDarwinWakeExitOlderWakeRemedy(t *testing.T) {
 	stubWakeExitRecordPreflight(t)
 	root, agent, owner, lock, _ := testDarwinWakeRestartControlLock(t)
@@ -673,6 +673,43 @@ func TestDarwinWakeExitOlderWakeRemedy(t *testing.T) {
 	if reason != "stale_epoch" || err == nil || !strings.Contains(err.Error(), "older") ||
 		!strings.Contains(err.Error(), "in seat "+agent) || !strings.Contains(err.Error(), wakeRestartRemedy(root, agent).String()) || !strings.Contains(err.Error(), root) {
 		t.Fatalf("reason=%q err=%v", reason, err)
+	}
+}
+
+// PR #3292 maintainer finding: a typed request can write exit before its wake dies.
+func TestDarwinWakeExitTypedRequestWithoutReplyIsIndeterminate(t *testing.T) {
+	stubWakeExitRecordPreflight(t)
+	root, agent, owner, lock, _ := testDarwinWakeRestartControlLock(t)
+	agentDir, err := openWakeAgentDir(root, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	name, err := darwinControlSocketName(agentDir, wakeControlSocketPath(root, agent, lock.Generation))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := listenDarwinUnixAt(agentDir, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	go func() {
+		conn, acceptErr := listener.AcceptUnix()
+		if acceptErr != nil {
+			return
+		}
+		buffer := make([]byte, 4096)
+		_, _ = conn.Read(buffer)
+		_ = conn.Close() // the wake may have typed exit before it died
+	}()
+	request := wakeControlExitRequest{Operation: wakeControlExitOperation, Generation: lock.Generation,
+		Seat:     launch.HolderIdentity{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID},
+		Provider: launch.ClaudeProvider, SessionID: "session", NotAfter: time.Now().Add(time.Second)}
+	reason, err := requestWakeSeatExit(root, agent, request, false)
+	want := "seat " + agent + ": the exit command may have been typed; exit or restart the seat yourself"
+	if reason != "stop_indeterminate" || err == nil || err.Error() != want {
+		t.Fatalf("reason=%q err=%v, want %q", reason, err, want)
 	}
 }
 

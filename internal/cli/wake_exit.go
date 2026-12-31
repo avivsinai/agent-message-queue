@@ -34,6 +34,10 @@ type wakeControlExitResponse struct {
 	Detail     string `json:"detail,omitempty"`
 }
 
+// wakeExitReplyLostError marks only a sent typed request whose reply was lost.
+// Close may prove the seat exit without claiming that the wake answered.
+type wakeExitReplyLostError struct{ error }
+
 type wakeExitAttempt struct {
 	request        wakeControlExitRequest
 	writeAttempted bool
