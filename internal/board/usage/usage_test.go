@@ -1058,3 +1058,36 @@ func TestUsageReportCarriesDeclarationsAndOpaqueHashes(t *testing.T) {
 		t.Fatalf("RemoteKey = %q, want established hash %q", got, want)
 	}
 }
+
+// Review finding: a refused host entry dropped the host and its last reading,
+// because nothing told a refused entry from a removed one.
+func TestLoadSettingsTellsRefusedHostsFromRemovedOnes(t *testing.T) {
+	for _, tc := range []struct {
+		name, hosts, valid string
+		refused            bool
+	}{
+		{"valid", `[{"name":"laptop","command":["fetch","laptop"]}]`, "laptop", false},
+		{"no list", `null`, "", false},
+		{"one refused entry", `[{"name":"laptop","command":["fetch"]},{"name":"worker","command":"fetch worker"}]`, "laptop", true},
+		{"private name", `[{"name":"me@worker","command":["fetch"]}]`, "", true},
+		{"second entry of a name", `[{"name":"laptop","command":["a"]},{"name":"laptop","command":["b"]}]`, "laptop", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "board.json")
+			if err := os.WriteFile(path, []byte(`{"usage":{"hosts":`+tc.hosts+`}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			st, err := LoadSettings(path, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, host := range st.Hosts {
+				names = append(names, host.Name)
+			}
+			if strings.Join(names, " ") != tc.valid || st.HostsRefused != tc.refused || (len(st.Warnings) > 0) != tc.refused {
+				t.Fatalf("hosts %q, refused %v, warnings %q", names, st.HostsRefused, st.Warnings)
+			}
+		})
+	}
+}

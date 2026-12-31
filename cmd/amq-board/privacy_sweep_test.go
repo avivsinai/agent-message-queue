@@ -30,6 +30,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/team"
+	"github.com/avivsinai/agent-message-queue/internal/usagecache"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
 // privacySweep exercises the real command and HTTP boundaries. Synthetic
@@ -152,6 +154,33 @@ func newTaskRecoverySweep(t *testing.T) privacySweep {
 	}
 }
 
+// savePrivacyUsageHistory saves work of session in each folder.
+func savePrivacyUsageHistory(t *testing.T, session string, folders ...string) {
+	t.Helper()
+	now := time.Now().UTC()
+	view := boardusage.HistoryViewSnapshot{Schema: boardusage.HistoryViewSchema, SourceTime: now, ErrorCodes: []string{},
+		Merge: boardusage.HistoryMerge{Stats: boardusage.HistoryMergeStats{Revision: 1, Rows: len(folders)}}}
+	for _, folder := range folders {
+		view.Merge.Buckets = append(view.Merge.Buckets, boardusage.HistoryBucket{Time: now.Add(-time.Hour), Model: "privacy-model",
+			Harness: boardusage.Claude, Session: session, Cwd: folder, Counts: boardusage.Counts{In: 1000, Unpriced: 1000}})
+	}
+	data, err := boardusage.EncodeHistoryView(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache, err := usagecache.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := historyViewStore(edge.Effects{Store: cache})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveHistoryView(data); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func newPrivacySweep(t *testing.T) privacySweep {
 	t.Helper()
 	bin := buildPrivacyBoard(t.Context())
@@ -205,6 +234,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		absentList     = "c1111111-2222-4333-8444-555555555555"
 		lockedHomeList = "d1111111-2222-4333-8444-555555555555"
 	)
+	savePrivacyUsageHistory(t, nativeSession, home, filepath.Join(privateHome, nativeSession))
 	claudeHome := filepath.Join(home, "claude")
 	codexHome := filepath.Join(home, "codex")
 	legacyCodexHome := filepath.Join(t.TempDir(), "legacy-codex-parent", "legacy-codex-home")
@@ -883,7 +913,7 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 	case "query":
 		common.exit, common.expected, common.allowEmpty = []int{exitUsage}, "Usage: amq-board query", false
 	case "usage-snapshot":
-		common.exit, common.expected, common.json, common.jsonOutput, common.allowEmpty = []int{3}, "no local usage history view found", true, "no local usage history view found", false
+		common.exit, common.expected, common.json, common.jsonOutput, common.allowEmpty = []int{0, exitUsage}, "usage: amq-board usage-snapshot", true, `"project":"Home"`, false
 	default:
 		return privacyCommandSpec{}, false
 	}

@@ -317,10 +317,8 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 	page.Models = machineModelRows(history.Models)
 	page.Scope, page.HostWarnings = history.scope(), history.HostWarnings
 	for _, host := range history.Hosts {
-		row := pageMachineHost{Name: host.Host, Status: host.statusText(), Alert: host.Status != string(StatusOK), Tokens: "—", Cost: "—"}
-		if host.Usage.Tokens != nil {
-			row.Tokens, row.Cost = machineTokens(host.Usage.Tokens.Total), machineMoneyWithUnpriced(host.Usage.CostUSD, *host.Usage.Unpriced)
-		}
+		row := pageMachineHost{Name: host.Host, Status: host.statusText(), Alert: host.Status != string(StatusOK)}
+		row.Tokens, row.Cost = host.figures()
 		page.Hosts = append(page.Hosts, row)
 	}
 	if len(page.Hosts) > 0 {
@@ -445,6 +443,18 @@ func (m MachineHistory) lowerBound() string {
 	return ""
 }
 
+// figures are the tokens and the cost of the part, "—" when none was read.
+func (h MachineHistoryHost) figures() (tokens, cost string) {
+	switch part := h.Usage; {
+	case part.Tokens == nil:
+		return "—", "—"
+	case part.Tokens.Total == 0:
+		return "0", "$0.00"
+	default:
+		return machineTokens(part.Tokens.Total), machineMoneyWithUnpriced(part.CostUSD, *part.Unpriced)
+	}
+}
+
 func (h MachineHistoryHost) statusText() string {
 	text := h.Status
 	if h.AgeSeconds != nil {
@@ -462,11 +472,13 @@ func writeMachineHosts(b *strings.Builder, history MachineHistory) {
 	}
 	b.WriteString("  By computer, the part of the total:\n")
 	for _, h := range history.Hosts {
-		figures := "no reading"
+		tokens, cost := h.figures()
 		if h.Usage.Tokens != nil {
-			figures = machineTokens(h.Usage.Tokens.Total) + " tokens; " + machineMoneyWithUnpriced(h.Usage.CostUSD, *h.Usage.Unpriced)
+			tokens += " tokens; " + cost
+		} else {
+			tokens = "no reading"
 		}
-		fmt.Fprintf(b, "    %s: %s; %s\n", h.Host, figures, h.statusText())
+		fmt.Fprintf(b, "    %s: %s; %s\n", h.Host, tokens, h.statusText())
 	}
 	for _, warning := range append(slices.Clone(history.HostWarnings), remoteLoginNote) {
 		fmt.Fprintf(b, "    %s\n", warning)
