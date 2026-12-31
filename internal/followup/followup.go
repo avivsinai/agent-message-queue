@@ -186,13 +186,23 @@ func Write(root *fsq.DeliveryRoot, me string, t Timer) error {
 // ReadCompletion reads the sender's completion timer for one request. A
 // missing timer yields a zero Timer, including after promotion.
 func ReadCompletion(root *fsq.DeliveryRoot, me, id string) (Timer, error) {
+	return readRequestTimer(root, me, id, timerSuffix)
+}
+
+// ReadNews reads the sender's news timer for one request. A missing timer
+// yields a zero Timer, including after promotion.
+func ReadNews(root *fsq.DeliveryRoot, me, id string) (Timer, error) {
+	return readRequestTimer(root, me, id, newsTimerSuffix)
+}
+
+func readRequestTimer(root *fsq.DeliveryRoot, me, id, suffix string) (Timer, error) {
 	if err := fsq.ValidateHandle(me); err != nil {
 		return Timer{}, err
 	}
 	if err := fsq.ValidateMessageFilename(id + ".md"); err != nil {
 		return Timer{}, err
 	}
-	t, err := readTimer(root, me, id+timerSuffix)
+	t, err := readTimer(root, me, id+suffix)
 	if os.IsNotExist(err) {
 		return Timer{}, nil
 	}

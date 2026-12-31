@@ -49,14 +49,20 @@ type OwnerWithdrawal struct {
 
 // OwnerWithdrawalFrom validates one owner settlement. A different agent,
 // even a lead written under an agent handle, gains no other's authority.
+// ownerWithdraws restricts a host-qualified user to that host's requester.
 func OwnerWithdrawalFrom(msg *Entry) (OwnerWithdrawal, bool) {
-	if sender := senderOf(msg); sender.Project != "" || sender.Handle != HumanHandle ||
+	sender := senderOf(msg)
+	host, hostOwner := strings.CutSuffix(sender.Handle, "/"+HumanHandle)
+	if sender.Project != "" || (sender.Handle != HumanHandle && (!hostOwner || host == "" || strings.Contains(host, "/"))) ||
 		msg.Kind != "decision" || !hasClosingLabel(msg.Labels, SettledThrough) {
 		return OwnerWithdrawal{}, false
 	}
 	requester, _ := msg.Context[SettledForContextKey].(string)
 	if requester == "" {
 		return OwnerWithdrawal{}, false
+	}
+	if hostOwner {
+		requester = host + "/" + requester
 	}
 	withdrawal := OwnerWithdrawal{Requester: requester}
 	withdrawal.Reason, _ = msg.Context["settlement_reason"].(string)
@@ -150,18 +156,21 @@ type RoutedOpener struct {
 	// Closed is set when the scanned mail holds the requester's own closing
 	// message, or a closing reply to the requester from each routed recipient.
 	Closed bool `json:"-"`
+	// ClosedBy is the message that closed the last routed recipient.
+	ClosedBy *Entry `json:"-"`
 }
 
 // Reduction is the result of ReduceObligations: every obligation in opener
 // created order, then id, and what the reduction could not judge.
 type Reduction struct {
-	Obligations     []*Obligation
-	Skipped         []Skipped
-	Unresolved      []Unresolved
-	Ambiguous       []Ambiguous
-	Outbound        map[string]int // routed openers per sender session
-	OutboundOpeners []RoutedOpener
-	Deferred        map[string]int // actions deferred for clock skew per sender session
+	Obligations       []*Obligation
+	RoutedObligations []*Obligation
+	Skipped           []Skipped
+	Unresolved        []Unresolved
+	Ambiguous         []Ambiguous
+	Outbound          map[string]int // routed openers per sender session
+	OutboundOpeners   []RoutedOpener
+	Deferred          map[string]int // actions deferred for clock skew per sender session
 
 	roots           []ScanRoot
 	cutoff          time.Time
@@ -176,20 +185,21 @@ type Reduction struct {
 // record is one message with its resolved sender, its direct parent, and
 // the obligations whose lineage it belongs to.
 type record struct {
-	entry      *Entry
-	sender     Participant
-	hops       int     // records read by name on the way to this one
-	parent     *record // direct target (last ref); nil without refs or when missing
-	opens      []string
-	lineage    []*Obligation
-	ready      bool        // lineage is settled
-	waiters    []*record   // messages whose acting waits for this lineage
-	unresolved *Unresolved // set when the lineage reaches no root
-	routed     []string    // routed recipients without a closing reply
-	routedAt   int         // 1 + index in OutboundOpeners of a routed opener
-	routedVia  *record     // nearest routed opener of a reply's chain
-	classified bool
-	visiting   bool
+	entry             *Entry
+	sender            Participant
+	hops              int     // records read by name on the way to this one
+	parent            *record // direct target (last ref); nil without refs or when missing
+	opens             []string
+	lineage           []*Obligation
+	ready             bool        // lineage is settled
+	waiters           []*record   // messages whose acting waits for this lineage
+	unresolved        *Unresolved // set when the lineage reaches no root
+	routed            []string    // routed recipients without a closing reply
+	routedObligations []*Obligation
+	routedAt          int     // 1 + index in OutboundOpeners of a routed opener
+	routedVia         *record // nearest routed opener of a reply's chain
+	classified        bool
+	visiting          bool
 }
 
 // ScanObligations reads the message headers under scanRoots, skipping
@@ -645,12 +655,22 @@ func (red *Reduction) actWithoutRefs(rec *record) []*Obligation {
 func (red *Reduction) open(rec *record) []*Obligation {
 	msg := rec.entry
 	opened := []*Obligation{}
+	routedOpened := []*Obligation{}
 	requester := requesterOf(msg)
 	var routed []string
 	for _, handle := range rec.opens {
 		owner, ok := recipientOf(rec, handle)
 		if !ok {
 			routed = append(routed, handle)
+			session := rec.sender.Session
+			if session == "" {
+				session = "."
+			}
+			routedOpened = append(routedOpened, &Obligation{
+				Key: session + "/" + msg.ID + "/" + handle, Opener: msg,
+				Owner: Participant{Handle: handle}, Requester: requester, State: StatePending,
+				Expired: !red.cutoff.IsZero() && msg.RawTime.Before(red.cutoff),
+			})
 			continue
 		}
 		if owner == requester {
@@ -676,6 +696,8 @@ func (red *Reduction) open(rec *record) []*Obligation {
 	if len(routed) != 0 {
 		red.Outbound[rec.sender.Session]++
 		rec.routed, rec.routedAt = routed, len(red.OutboundOpeners)+1
+		rec.routedObligations = routedOpened
+		red.RoutedObligations = append(red.RoutedObligations, routedOpened...)
 		red.OutboundOpeners = append(red.OutboundOpeners, RoutedOpener{ID: msg.ID, Session: rec.sender.Session})
 	}
 	return opened
@@ -699,9 +721,12 @@ func (red *Reduction) closeRouted(rec *record) {
 		return
 	}
 	rec.routedVia = parent
+	wasClosed := red.OutboundOpeners[parent.routedAt-1].Closed
 	requester := requesterOf(parent.entry)
+	withdrawal, ownerWithdrawal := OwnerWithdrawalFrom(msg)
+	requesterClose := rec.sender == requester || (ownerWithdrawal && withdrawal.Requester == requester.Handle)
 	switch {
-	case rec.sender == requester && closesObligation(parent.entry.Kind, false, msg):
+	case requesterClose && closesObligation(parent.entry.Kind, false, msg):
 		parent.routed = slices.DeleteFunc(parent.routed, func(h string) bool {
 			_, reached := recipientOf(rec, h)
 			return slices.Contains(msg.To, h) && !reached
@@ -712,7 +737,16 @@ func (red *Reduction) closeRouted(rec *record) {
 			parent.routed = slices.DeleteFunc(parent.routed, func(h string) bool { return h == rec.sender.Handle })
 		}
 	}
-	red.OutboundOpeners[parent.routedAt-1].Closed = len(parent.routed) == 0
+	for _, ob := range parent.routedObligations {
+		if !ob.Closed && !slices.Contains(parent.routed, ob.Owner.Handle) {
+			ob.Closed, ob.ClosedBy = true, msg
+		}
+	}
+	closed := len(parent.routed) == 0
+	red.OutboundOpeners[parent.routedAt-1].Closed = closed
+	if closed && !wasClosed {
+		red.OutboundOpeners[parent.routedAt-1].ClosedBy = msg
+	}
 }
 
 // ReviewTaskRef returns the canonical ref carried by a review hand-off for
