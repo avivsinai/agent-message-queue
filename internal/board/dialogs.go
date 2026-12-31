@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
@@ -38,14 +39,23 @@ func signedDialogDisplayText(text string) bool {
 // DialogItem is server-only dialog evidence. It never enters a board JSON or
 // HTML model: AttachDialogs copies only the card facts and private write route.
 type DialogItem struct {
-	ID             string
-	Binding        string
+	ID      string
+	Binding string
+	// Mailbox marks a launched seat's request. The seat's own prompt card
+	// says more than a terminal-only dialog card, so it wins over one.
+	Mailbox        bool
 	Route          dialog.BoardBinding
 	SeatSession    string
 	SeatHandle     string
 	Request        dialog.Request
 	Digest         string
 	TerminalReason string
+	// Ended marks a request that no longer waits for an answer. It draws no
+	// card; it only tells which prompt the seat's own prompt card can show.
+	Ended bool
+	// DecidedAt is when the owner decided an ended request at the board. An
+	// ended request without it can still wait in the terminal.
+	DecidedAt time.Time
 }
 
 // InboxDialog is the private server-side route of one ordinary dialog card.
@@ -146,13 +156,14 @@ func SelectDialogApprovalReplay(m Model, requestID, toolCallID string) (InboxDia
 // OpenDialogs strictly reads open requests. A corrupt request, answer, or
 // resolution produces one terminal-only item with a fixed reason; it never
 // suppresses a readable sibling. Only a requests-directory failure is fatal.
-func OpenDialogs(dir string, now time.Time) ([]DialogItem, error) {
+// ended are the readable requests that no longer wait for an answer.
+func OpenDialogs(dir string, now time.Time) (open, ended []DialogItem, err error) {
 	entries, err := os.ReadDir(filepath.Join(dir, "requests"))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	items := make([]DialogItem, 0, len(entries))
 	for _, entry := range entries {
@@ -163,12 +174,18 @@ func OpenDialogs(dir string, now time.Time) ([]DialogItem, error) {
 		terminal := func() {
 			items = append(items, DialogItem{ID: id, TerminalReason: DialogTerminalReason})
 		}
-		phase, _, _, _, err := dialog.Lookup(dir, id)
+		phase, req, answer, resolved, err := dialog.Lookup(dir, id)
 		if err != nil {
 			terminal()
 			continue
 		}
 		if phase != dialog.PhaseOpen {
+			item := DialogItem{ID: id, Request: req, Ended: true}
+			if answer != nil && answer.By == dialog.ByBoard &&
+				(phase == dialog.PhaseAnswered && !dialog.HookGone(req) || phase == dialog.PhaseResolved && resolved.By == dialog.ByBoard) {
+				item.DecidedAt = answer.At
+			}
+			ended = append(ended, item)
 			continue
 		}
 		raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, "requests", id+".json"), boardDialogFileMax)
@@ -176,12 +193,13 @@ func OpenDialogs(dir string, now time.Time) ([]DialogItem, error) {
 			terminal()
 			continue
 		}
-		var req dialog.Request
+		req = dialog.Request{}
 		if json.Unmarshal(raw, &req) != nil || req.ID != id {
 			terminal()
 			continue
 		}
 		if !req.ExpiresAt.IsZero() && !now.Before(req.ExpiresAt) {
+			ended = append(ended, DialogItem{ID: id, Request: req, Ended: true})
 			continue
 		}
 		items = append(items, DialogItem{ID: id, Request: req, Digest: dialog.RequestDigest(raw)})
@@ -192,7 +210,7 @@ func OpenDialogs(dir string, now time.Time) ([]DialogItem, error) {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	return items, nil
+	return items, ended, nil
 }
 
 // AttachDialogs replaces terminal-only prompt cards with verified open
@@ -201,18 +219,50 @@ func OpenDialogs(dir string, now time.Time) ([]DialogItem, error) {
 // stay in the server-only DialogItem.
 func AttachDialogs(m *Model, items []DialogItem) {
 	m.Inbox.Items = slices.DeleteFunc(m.Inbox.Items, func(it OwnerItem) bool { return strings.HasPrefix(it.ID, "agent-dialog/") })
-	seatPrompts := map[string]string{}
+	seatPrompts := map[string]OwnerItem{}
 	for _, it := range m.Inbox.Items {
-		seatPrompts[it.ID] = it.dialogPromptID
+		seatPrompts[it.ID] = it
 	}
 	handleCounts := map[string]int{}
 	for _, item := range items {
-		handleCounts[item.SeatHandle]++
+		if !item.Ended {
+			handleCounts[item.SeatHandle]++
+		}
 	}
 	cards := make([]OwnerItem, 0, len(items))
 	replaceIDs := map[string]bool{}
+	samePrompts := map[string]int{}
+	decided, undecided := map[string]bool{}, map[string]bool{}
+	type terminalCard struct {
+		seat string
+		card OwnerItem
+	}
+	var mailboxTerminal []terminalCard
 	for _, item := range items {
-		if dialog.External(item.Request) {
+		seat := "dialog/" + item.SeatSession + "/" + item.SeatHandle
+		seatPrompt, hasSeat := seatPrompts[seat]
+		hasSeat = hasSeat && item.SeatHandle != ""
+		exactSeat := hasSeat && seatPrompt.dialogPromptID != "" && seatPrompt.dialogPromptID == item.Request.PromptID
+		if !item.DecidedAt.IsZero() {
+			// A prompt that opened after the decision is a newer one. A
+			// marker has whole seconds.
+			if hasSeat && seatPrompt.Since.Before(item.DecidedAt.Truncate(time.Second)) {
+				if exactSeat {
+					replaceIDs[seat] = true
+				} else if samePromptEvent(seatPrompt, item.Request) {
+					decided[seat] = true
+				}
+			}
+			continue
+		}
+		sameEvent := hasSeat && samePromptEvent(seatPrompt, item.Request)
+		if sameEvent {
+			undecided[seat] = true
+		}
+		if item.Ended {
+			continue
+		}
+		if dialog.External(item.Request) && !item.Mailbox {
 			external := true
 			if m.ToolApprovals != nil {
 				for _, record := range m.ToolApprovals.Records {
@@ -229,28 +279,64 @@ func AttachDialogs(m *Model, items []DialogItem) {
 		if !opened.IsZero() && m.GeneratedAt.Sub(opened) <= m.Config.DialogWait {
 			continue
 		}
-		seat := "dialog/" + item.SeatSession + "/" + item.SeatHandle
-		seatPrompt, hasSeat := seatPrompts[seat]
-		exactSeat := item.SeatHandle != "" && hasSeat && seatPrompt != "" && item.Request.PromptID != "" && seatPrompt == item.Request.PromptID
 		card := dialogOwnerItemFromRequest(m, item)
 		if card.dialog == nil {
 			// A terminal-only dialog keeps every unmatched prompt card.
 			if exactSeat {
 				continue
 			}
-		} else {
-			replaceIDs[seat] = replaceIDs[seat] || exactSeat
+		} else if exactSeat {
+			replaceIDs[seat] = true
+		} else if sameEvent {
+			samePrompts[seat]++
 		}
 		if item.SeatSession != "" && handleCounts[item.SeatHandle] > 1 {
 			card.From = item.SeatHandle + " (" + item.SeatSession + ")"
 		}
+		if card.dialog == nil && item.Mailbox {
+			mailboxTerminal = append(mailboxTerminal, terminalCard{seat, card})
+			continue
+		}
 		cards = append(cards, card)
+	}
+	for seat, matches := range samePrompts {
+		if matches == 1 {
+			replaceIDs[seat] = true
+		}
+	}
+	// A request that ended with no decision can still wait in the terminal, so
+	// a decided one hides the seat's prompt only when it is the only match.
+	for seat := range decided {
+		if !undecided[seat] {
+			replaceIDs[seat] = true
+		}
+	}
+	for _, terminal := range mailboxTerminal {
+		if _, hasSeat := seatPrompts[terminal.seat]; !hasSeat || replaceIDs[terminal.seat] {
+			cards = append(cards, terminal.card)
+		}
 	}
 	m.Inbox.Items = slices.DeleteFunc(m.Inbox.Items, func(it OwnerItem) bool {
 		return replaceIDs[it.ID]
 	})
 	m.Inbox.Items = append(m.Inbox.Items, cards...)
 	sortOwnerItems(m.Inbox.Items)
+}
+
+// samePromptEvent reports whether a seat's prompt card and req show one prompt
+// that has no prompt ID on either side, as a Claude PermissionRequest has none.
+// Both hooks run for the same event, so the tool is the same and the open times
+// are at most the marker hook's own timeout apart. Two equal prompts match too:
+// the caller must see only one.
+func samePromptEvent(seatPrompt OwnerItem, req dialog.Request) bool {
+	tool := req.Tool
+	if req.Harness == "claude" && req.Kind == dialog.HistoryKindQuestion && tool == "" {
+		tool = "AskUserQuestion" // the Claude hook stores a question without its tool
+	}
+	return seatPrompt.dialogPromptID == "" && req.PromptID == "" &&
+		tool != "" && seatPrompt.dialogTool == tool &&
+		!seatPrompt.Since.IsZero() && !req.OpenedAt.IsZero() &&
+		req.OpenedAt.Sub(seatPrompt.Since).Abs() <= dialogguard.ClaudeHookTimeout
 }
 
 // FoldDialogOverlayRevision adds dialog visibility and exact rendered request

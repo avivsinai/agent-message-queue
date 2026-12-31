@@ -330,6 +330,10 @@ func fixtureNativeSnapshot() Snapshot {
 			Session: "fixture-coop", Handle: "fixture-coop-1", Harness: usage.Pi,
 			ConversationID: fixtureNativeSessionID, At: at.Add(-10 * time.Minute), Model: "fixture-model",
 		}},
+		ModelUses: usage.ModelUses{"fixture-coop/fixture-coop-1": {{
+			Harness: usage.Pi, ConversationID: fixtureNativeSessionID, Model: "fixture-model",
+			From: at.Add(-10 * time.Minute), To: at.Add(-10 * time.Minute), Uses: 1,
+		}}},
 		HistoryBaseline: at.Add(-time.Hour),
 		Input:           Input{Now: at, Results: []NamedResult{{Name: "amq", Result: result}}},
 		Tasks:           map[string]Task{}, Anchors: map[string]string{}, Aliases: map[string]string{},
@@ -450,6 +454,7 @@ func retroDeliveryPrivacySnapshot(t *testing.T) Snapshot {
 	snapshot.Input.Results[0].Result.Roster[0].Role = "lead"
 	snapshot.Input.Results[0].Result.AMQ.Conversations[0].Handle = record.Lead.Handle
 	snapshot.ModelObservations[0].Handle = record.Lead.Handle
+	snapshot.ModelUses = usage.ModelUses{"fixture-coop/" + record.Lead.Handle: snapshot.ModelUses["fixture-coop/fixture-coop-1"]}
 	snapshot.Usage.SeatTurns[0].Handle = record.Lead.Handle
 	snapshot.Usage.Accounts[0].Workers[0].Handle = record.Lead.Handle
 	created := snapshot.PublishedAt.Add(-time.Hour)
@@ -876,6 +881,7 @@ func TestAccountPageNameHasNoPath(t *testing.T) {
 		{codex, "OpenAI · codex"},
 		{team, "OpenAI #team"},
 		{AccountUsage{Key: "agy@/home/owner/.gemini", Provider: "agy", Harness: usage.Agy}, "Gemini"},
+		{AccountUsage{Key: "openrouter@/home/owner/.pi", Provider: "openrouter", Harness: usage.Pi}, "OpenRouter"},
 		{AccountUsage{Key: "anthropic@/home/owner/.claude", Label: "Work plan"}, "Work plan"},
 	} {
 		if got := accountPageName(test.account, all); got != test.want || strings.ContainsAny(got, "/~") {

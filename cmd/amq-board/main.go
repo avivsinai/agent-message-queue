@@ -383,7 +383,7 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 		m = withUsage(ctx, m, env, cfg.Usage, limits, opt.transcripts)
 	}
 	return board.Acquisition{Input: input, Usage: m.Usage,
-		ModelObservations: m.Usage.ModelObservations(), UsageState: state}
+		ModelObservations: m.Usage.ModelObservations(), ModelUses: m.Usage.ModelUses(), UsageState: state}
 }
 
 // writePage writes the static page to stdout, or to out through a temporary
@@ -443,7 +443,8 @@ func withUsage(ctx context.Context, m board.Model, env board.Env, st boardusage.
 	if watch != nil {
 		m.Usage = watch.usage(read)
 	} else {
-		m.Usage = read.view(report)
+		view := read.view(report)
+		m.Usage = view.WithCurrent(read.Conversations, view.ModelStops, view.ModelObservations(), read.modelUses(report), time.Time{})
 	}
 	return m
 }

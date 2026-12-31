@@ -256,8 +256,8 @@ func retroReviewModel(row RetroReviewSeat) string {
 		}
 		return "unknown"
 	}
-	if row.LeadModelStatus == ModelDeclaredUnconfirmed {
-		return row.LeadModel + " (declared_unconfirmed)"
+	if row.LeadModelStatus == ModelDeclaredUnconfirmed || row.LeadModelStatus == ModelObserved {
+		return row.LeadModel + " (" + row.LeadModelStatus + ")"
 	}
 	return row.LeadModel
 }

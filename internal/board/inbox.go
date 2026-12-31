@@ -53,10 +53,11 @@ type OwnerItem struct {
 	toolApprovalID string
 	ToolApproval   *InboxToolApproval  `json:"-"`
 	Permission     *PermissionQuestion `json:"permission,omitempty"`
-	// dialog is the private ordinary-dialog write route. dialogPromptID joins
-	// the older terminal-only prompt card to its replacement.
+	// dialog is the private ordinary-dialog write route. dialogPromptID and
+	// dialogTool join the older terminal-only prompt card to its replacement.
 	dialog         *InboxDialog
 	dialogPromptID string
+	dialogTool     string
 	ID             string               `json:"id"`   // the card or request it links to
 	Kind           string               `json:"kind"` // question, permission, review_request, todo, bead, task
 	Bead           string               `json:"bead,omitempty"`
@@ -468,6 +469,10 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 		}
 		for _, c := range col.Cards {
 			it := cardItem(c, peers, sessionPaths, seenTasks)
+			if pull := ownerPull(c); pull != nil && it.Kind != "hidden" {
+				// The owner's part of this task is the pull request.
+				it = forgeItem(Card{ID: c.ID, Title: pull.Title, Requester: c.Requester, Reason: pull.Reason, OpenedAt: openedAt([]Item{*pull}), Refs: []Ref{pull.Ref}, Items: []Item{*pull}})
+			}
 			if it.Kind != "hidden" {
 				inbox.Items = append(inbox.Items, it)
 			}
@@ -897,6 +902,7 @@ func dialogOwnerItem(sessionRoot string, a RosterAgent, now time.Time, cfg Confi
 	it := OwnerItem{
 		ID:             "dialog/" + a.Session + "/" + a.Handle,
 		dialogPromptID: d.PromptID,
+		dialogTool:     d.What,
 		Kind:           "prompt",
 		Title:          title,
 		Summary:        summary,

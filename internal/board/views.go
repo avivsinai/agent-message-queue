@@ -136,7 +136,7 @@ var boardViews = viewRegistry{
 	{
 		ID: "orders", Title: "Rules", route: "rules", nav: primaryNav,
 		page: func(_ *pageData, m Model) any {
-			return rulesViewPage{Orders: m.Orders, Instructions: buildInstructionPage(m), Permissions: m.ToolPermissions}
+			return rulesViewPage{Orders: rulesPageOrders(m.Orders), Instructions: buildInstructionPage(m), Permissions: m.ToolPermissions}
 		},
 		text:    writeOrders,
 		fields:  func(m Model) map[string]any { return map[string]any{"orders": m.Orders} },
@@ -207,16 +207,13 @@ func openRequestCount(m Model) int {
 	return n
 }
 
-// healthLookCount counts what Health shows that needs a look: each problem,
-// and each source the project uses that failed or was read in part.
+// healthLookCount counts what Health shows that needs a look: each prompt
+// that waits for the owner, each problem for the coordinator, and each source
+// the project uses that the page does not show as read in full. The lead
+// fact of Health names the three parts.
 func healthLookCount(m Model, status StatusView) int {
-	n := len(status.Problems)
-	for _, source := range m.Sources {
-		if statusSourceAlert(source) || source.Partial && source.Status != StatusDisabled && !statusAbsentTool(source) {
-			n++
-		}
-	}
-	return n
+	_, full, total := statusSourceRows(m)
+	return status.ownerPrompts() + status.coordinatorProblems() + total - full
 }
 
 // needLookWords is the menu's note beside Health. Nothing to look at is no note.
@@ -302,16 +299,11 @@ func buildTeamHTMLViewPage(m Model) TeamViewPage {
 			}
 		}
 	}
-	for _, session := range openTeamSessions(page.Sessions) {
-		if session.rosterOnly {
-			page.NoChart = append(page.NoChart, session)
-		}
-	}
+	page.NoChart = noChartTeams(page.Sessions)
 	// A base-root compatibility mailbox is not a seat. Teams does not show it.
 	compatibility := baseCompatibilityMailboxes(m)
 	cards := m.FlowCards()
 	floor := buildFloorPage(m, m.GeneratedAt, cards)
-	page.RemovableWorktrees = floor.RemovableWorktrees
 	stations := map[teamOrgSeatKey]*pageStation{}
 	var owners []*pageStation
 	for _, session := range floor.Sessions {
@@ -327,21 +319,24 @@ func buildTeamHTMLViewPage(m Model) TeamViewPage {
 	page.Org = pageTeamOrg(m)
 	page.ListRows, page.ListFilters = buildTeamListRows(m, page.Org, cards)
 	listed := map[teamOrgSeatKey]bool{}
-	var noTeamWaiting []TeamOrgNode
+	var noChart, noTeam []TeamOrgNode
 	for i := range page.ListRows {
 		row := &page.ListRows[i]
 		key := teamOrgSeatKey{session: row.Session, handle: row.Handle}
-		if station := stations[key]; row.NoTeam && station != nil {
+		if station := stations[key]; row.OffChart() && station != nil {
 			listed[key] = true
 			row.WakeCheck, row.Message, row.OwnerSend = station.InspectAction, station.Action, station.OwnerSend
 		}
-		if row.NoTeam && len(row.Node.questions) > 0 {
-			noTeamWaiting = append(noTeamWaiting, row.Node)
+		if row.NoChart {
+			noChart = append(noChart, row.Node)
+		} else if row.NoTeam {
+			noTeam = append(noTeam, row.Node)
 		}
 	}
-	// The chart's summary and pill count the seats that wait but are not in the chart.
+	// The chart's summary and pill count the seats and the teams that are
+	// not in the chart.
 	if page.Org != nil {
-		page.Org.noTeamWaiting = noTeamWaiting
+		page.Org.noChart, page.Org.noTeam, page.Org.noChartTeams = noChart, noTeam, len(page.NoChart)
 	}
 	// A seat on no team has one place: its List panel, with the message form
 	// or the command. A base-root seat the List does not show as on no team,
@@ -368,6 +363,26 @@ func clockText(value string) string {
 		return ""
 	}
 	return clockWords(at)
+}
+
+// rulesPageOrders gives the page its own word for a rule that names nobody:
+// the record says seats, the page says agents.
+func rulesPageOrders(orders []StandingOrder) []StandingOrder {
+	orders = slices.Clone(orders)
+	for i := range orders {
+		if orders[i].Audience == "All seats in this project" {
+			orders[i].Audience = "All agents in this project"
+		}
+	}
+	return orders
+}
+
+// Empty reports a Rules page with no rule of any kind and nothing unread:
+// the page then shows one block in place of three empty groups.
+func (p rulesViewPage) Empty() bool {
+	in := p.Instructions
+	return p.AllCount() == 0 && in.Read && in.ReadError == "" && in.Untracked == "" && in.Truncated == 0 &&
+		(p.Permissions == nil || len(p.Permissions.Errors) == 0)
 }
 
 // AllCount counts every card on Rules. ActiveCount leaves out the settled

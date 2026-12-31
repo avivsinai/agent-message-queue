@@ -108,7 +108,9 @@ func TestMachineHistoryPublicationReachesHTMLAndText(t *testing.T) {
 	withoutCache := WithMachineHistoryStatus(Model{labelKey: testLabelKey, GeneratedAt: now, UsageState: "ready"}, true, true)
 	withoutCache = WithMachineHistoryPublication(withoutCache, now.Add(-3*time.Minute), "history_write")
 	html = renderedMachineHistory(t, withoutCache)
-	if !strings.Contains(html, `id="history-status"`) || !strings.Contains(html, "The newest usage history update failed: the history could not be saved.") {
+	// Review of the Usage page: the history folds lacked the class of the
+	// other folds. page.js keeps the open state of an .item-details with an id.
+	if !strings.Contains(html, `<details class="usage-disclosure usage-details item-details" id="history-status">`) || !strings.Contains(html, "The newest usage history update failed: the history could not be saved.") {
 		t.Fatal("a write failure without retained data must still expose its cause")
 	}
 	if strings.Contains(html, "$0.00") || strings.Contains(html, "0 tokens") {
