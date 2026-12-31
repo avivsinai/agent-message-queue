@@ -116,7 +116,7 @@ contract-check:
 		go build -o "$$candidate_dir/amq" ./cmd/amq; \
 		bash scripts/check-keepalive-amq-contract.sh "$$candidate_dir/amq"
 
-# Skill integrity: skills/ is canonical; .claude, .agents, and .grok skills are symlinks.
+# Skill integrity: plugins/amq-cli/skills/ is canonical; skills, .claude, .agents, and .grok skills are symlinks.
 # Negative fixtures run first so fail-open checkers cannot hide behind a later live pass.
 check-skills:
 	@bash scripts/test_check_skills.sh
