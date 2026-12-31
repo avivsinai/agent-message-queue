@@ -4,7 +4,9 @@ package push
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -27,6 +29,20 @@ const (
 	phone  = "https://web.push.apple.com/phone-secret"
 	laptop = "https://fcm.googleapis.com/laptop-secret"
 )
+
+// Wait for one scan's sends so tests can inspect the persisted results.
+func (s *server) poll(ctx context.Context) error {
+	var sends sync.WaitGroup
+	var mu sync.Mutex
+	var failures error
+	err := s.startPoll(ctx, &sends, func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		failures = errors.Join(failures, err)
+	})
+	sends.Wait()
+	return errors.Join(err, failures)
+}
 
 // fakeService answers each endpoint with its statuses in turn, then with 201.
 // Status 0 is a refused connection.
@@ -51,6 +67,8 @@ func (p *fakeService) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (p *fakeService) count(endpoint string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	n := 0
 	for _, call := range p.calls {
 		if call == endpoint {
