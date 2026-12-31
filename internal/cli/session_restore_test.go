@@ -4,7 +4,6 @@ package cli
 
 import (
 	"encoding/json"
-
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,6 +83,9 @@ func TestSessionRestoreBringsARemovedSessionBack(t *testing.T) {
 			}
 			archive := decodeSessionRemoveResult(t, out).ArchivePath
 			before := sessionFilesForTest(t, archive)
+			if err := os.WriteFile(filepath.Join(filepath.Dir(archive), ".DS_Store"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
 
 			planned, err := callSessionRestore(t, "--root", fixture.base, "--dry-run", "demo")
 			if err != nil || planned.Outcome != "would_restore" || planned.TeamRecord != "would_open" || dirExists(fixture.root) {

@@ -953,7 +953,10 @@ func openSessionArchives(baseRoot *fsq.DeliveryRoot, base, name string) (*fsq.De
 	}
 	archives := []string{}
 	for _, entry := range entries {
-		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+		if entry.Type().IsRegular() {
+			continue // a file is never an archive: a file manager leaves its own here
+		}
+		if !entry.IsDir() {
 			_ = named.Close()
 			return nil, nil, sessionRemoveRefuse(ExitActionRequired, "recovery_unverified", "Archive %s under session %q is not a plain directory.", entry.Name(), name)
 		}
