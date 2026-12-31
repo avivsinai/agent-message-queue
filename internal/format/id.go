@@ -43,5 +43,3 @@ func IsNativeMessageID(id string) bool {
 // IDTime is the creation time stamped at the start of a message id; see
 // fsq.IDTime.
 func IDTime(id string) (time.Time, bool) { return fsq.IDTime(id) }
-
-// Temporary final cache timing probe; this draft closes after measurement.
