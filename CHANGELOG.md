@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.336.2](https://github.com/avivsinai/agent-message-queue/compare/v0.336.1...v0.336.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **launch:** name refused arguments and wrapper files without their values ([#3264](https://github.com/avivsinai/agent-message-queue/issues/3264)) ([a14a552](https://github.com/avivsinai/agent-message-queue/commit/a14a552ec46f52a1d3299ad0aedc868a75f90341))
+* **push:** keep scans on time and retry only outstanding requests ([#3270](https://github.com/avivsinai/agent-message-queue/issues/3270)) ([951b7f3](https://github.com/avivsinai/agent-message-queue/commit/951b7f334812ca5f127d1aa035f2f184a0ce05c5))
+
 ## [0.336.1](https://github.com/avivsinai/agent-message-queue/compare/v0.336.0...v0.336.1) (2026-12-31)
 
 
