@@ -112,9 +112,14 @@ func submitTeamRequestAnswer(ctx context.Context, store board.Store, env board.E
 	if trustChanged {
 		return changeTeamRequest(ctx, store, env, q, record, "the launch trust subject changed after it was requested; ask again")
 	}
-	if err := q.CheckSignoffGuard(ctx); err != nil || !versionMatches(ctx) {
+	if err := q.CheckSignoffGuard(ctx); err != nil {
 		result.MarkForbidden()
-		result.Reason = "owner approval or the installed amq changed; answer again"
+		result.Reason = "owner approval changed; answer again"
+		return result
+	}
+	if !versionMatches(ctx) {
+		result.MarkForbidden()
+		result.Reason = amqChanged
 		return result
 	}
 	prepareOne := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {

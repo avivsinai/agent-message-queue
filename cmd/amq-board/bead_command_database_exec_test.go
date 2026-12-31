@@ -24,31 +24,17 @@ func TestBeadCommandsRequireMatchingSyncDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build amq-board: %v", err)
 	}
-	wrapper := "#!/bin/sh\nexec '" + strings.ReplaceAll(amqTestExe, "'", "'\\''") + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "amq"), []byte(wrapper), 0o700); err != nil {
+	// Links to the shared amq and a checked-in script: a script that this test
+	// writes and then starts can fail while a concurrent fork still holds its
+	// write descriptor (ETXTBSY).
+	fakeBD, err := filepath.Abs(filepath.Join("testdata", "fake-bd.sh"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	bd := `#!/bin/sh
-find_dir() {
-  if [ -n "${BEADS_DIR:-}" ]; then printf '%s\n' "$BEADS_DIR"; return 0; fi
-  d=$(pwd -P); [ -n "$d" ] || return 1
-  while :; do
-    if [ -d "$d/.beads" ]; then printf '%s\n' "$d/.beads"; return 0; fi
-    [ "$d" = "/" ] && return 1
-    d=$(dirname "$d")
-  done
-}
-case "$*" in
-  *" where --json"*) dir=$(find_dir) || exit 1; printf '{"path":"%s"}\n' "$dir"; exit 0;;
-  *" info --json"*) dir=$(find_dir) || exit 1; printf '{"database_path":"%s/beads.db"}\n' "$dir"; exit 0;;
-  *" list --json --all --limit 0"*) dir=$(find_dir) || exit 1; cat "$dir/issues.json"; exit 0;;
-  *" list --all --id "*) printf '[]\n'; exit 0;;
-esac
-printf 'RUN cwd=%s db=%s\n' "$(pwd -P)" "$(find_dir)" >> "$FAKEBD_LOG"
-printf 'actor=%s\n' "${AM_ME-}" >> "$FAKEBD_LOG"
-`
-	if err := os.WriteFile(filepath.Join(bin, "bd"), []byte(bd), 0o700); err != nil {
-		t.Fatal(err)
+	for name, target := range map[string]string{"amq": amqTestExe, "bd": fakeBD} {
+		if err := os.Symlink(target, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	for _, tc := range []struct {
