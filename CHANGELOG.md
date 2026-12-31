@@ -8,6 +8,15 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.340.0](https://github.com/avivsinai/agent-message-queue/compare/v0.339.0...v0.340.0) (2026-12-31)
+
+
+### Features
+
+* **bridge:** arm sender reminders for remote requests ([#3291](https://github.com/avivsinai/agent-message-queue/issues/3291)) ([8312ed1](https://github.com/avivsinai/agent-message-queue/commit/8312ed16ccc1e0dedea7a443d76acd94a4507bf0))
+* **dispatch:** learn durations from finished work ([#3293](https://github.com/avivsinai/agent-message-queue/issues/3293)) ([b068ba9](https://github.com/avivsinai/agent-message-queue/commit/b068ba9557d661bf046d7b02f95a71f7b50edfef))
+* **usage:** read Claude quota events from headless streams ([#3288](https://github.com/avivsinai/agent-message-queue/issues/3288)) ([129a044](https://github.com/avivsinai/agent-message-queue/commit/129a04447e8676e7cce030db5b119128bf6f2ad7))
+
 ## [0.339.0](https://github.com/avivsinai/agent-message-queue/compare/v0.338.0...v0.339.0) (2026-12-31)
 
 
