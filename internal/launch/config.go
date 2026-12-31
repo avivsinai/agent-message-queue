@@ -353,7 +353,7 @@ func (agent ProjectAgentConfig) validateExecution() error {
 	if provider == "" {
 		provider = agent.Adapter
 	}
-	if agent.ResumeInput != nil && !supportsResumeInput(provider) {
+	if agent.ResumeInput != nil && !SupportsResumeInput(provider) {
 		return fmt.Errorf("agent %q provider %q does not support resume input", agent.Handle, agent.Adapter)
 	}
 	if IsACPHostProvider(agent.Adapter) && agent.ResumePolicy == ResumeEnabled {
