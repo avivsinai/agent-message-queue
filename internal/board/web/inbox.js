@@ -308,6 +308,9 @@
     // A one-way door on an address with no passkey cannot send from the page:
     // the card says so before the owner chooses.
     function needsPasskey(row) { return row.dataset.oneWay === "true" && passkeyHere() === "unregistered"; }
+    // passkeyChecked is what the last Check again found, for the cards that
+    // still wait for the setup.
+    var passkeyChecked = "";
     // passkeyWaits holds, per card, the stop of a passkey prompt that is open.
     var passkeyWaits = new Map();
     // An update that brought no newer page leaves the page out of date.
@@ -403,7 +406,7 @@
       var label = attempt ? attempt.button : "Choose an answer";
       if (!page.fresh()) {
         // The update keeps the choice and the words, so nothing is lost.
-        var old = updateTried ? "The board has no newer page yet, so this page is still out of date." : "This page is out of date. Update it, then answer.";
+        var old = updateTried ? "The update did not bring a newer page, so this page is still out of date." : "This page is out of date. Update it, then answer.";
         return {label: label, off: true, update: true, say: [old + " Your choice and your words stay."]};
       }
       updateTried = false;
@@ -443,8 +446,11 @@
         receipt.querySelector(".answer-check").hidden = state !== "sent";
         receipt.querySelector("[data-retry]").hidden = state !== "closed";
       }
-      // With no passkey for this address the notice stands where the bar is.
+      // With no passkey for this address the notice stands where the bar is,
+      // and the door sentence promises no passkey step.
       var setup = state === "" && needsPasskey(row);
+      var step = row.querySelector("[data-door-step]");
+      if (step) { step.hidden = needsPasskey(row); }
       bar.hidden = setup || (state !== "" && state !== "sending");
       if (!bar.hidden) {
         var plan = state === "sending" ? {label: view.label || "Sending…", off: true, say: view.say} : ready(row);
@@ -482,6 +488,7 @@
       add.hidden = !setup;
       if (setup) { add.dataset.command = passkeySetup(); }
       notice.querySelector("[data-passkey-again]").hidden = !setup;
+      notice.querySelector("[data-passkey-said]").textContent = passkeyChecked || "After the setup:";
       // Before a choice the copy button says what it waits for.
       var waits = setup && !picked && choices(row).some(function (input) { return input.dataset.answerCommand; });
       copy.hidden = !terminal && !waits;
@@ -922,7 +929,7 @@
       page.update().then(function () {
         updateTried = !page.fresh();
         cards().forEach(function (row) { if (hasBar(row)) { draw(row); } });
-        page.say(updateTried ? "The board has no newer page yet. Your choice and your words stay." : "The page is up to date.");
+        page.say(updateTried ? "The update did not bring a newer page. Your choice and your words stay." : "The page is up to date.");
         // The update can replace the card: the focus goes to its next step.
         var row = answerRows.get(key);
         if (!row) { return; }
@@ -945,10 +952,10 @@
         var model = new DOMParser().parseFromString(html, "text/html").getElementById("model");
         passkey = JSON.parse(model.textContent).passkey || null;
         return passkeyHere() === "unregistered" ? "No passkey is set up here yet." : "";
-      }, function () { return "The board server did not answer."; }).catch(function () { return "The board server did not answer."; }).then(function (problem) {
+      }).catch(function () { return "The board server did not answer."; }).then(function (problem) {
+        passkeyChecked = problem;
         cards().forEach(function (card) { if (hasBar(card)) { draw(card); } });
         var current = answerRows.get(key) || row;
-        if (problem) { current.querySelector("[data-answer-state] .answer-note").textContent = problem; }
         page.say(problem || "A passkey is set up. Choose an answer.");
         if (!problem) { moveFocus(current, current); }
       });

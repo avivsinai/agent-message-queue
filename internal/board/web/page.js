@@ -360,10 +360,11 @@
   // No bound from the server means no client timer: the page must not guess one.
   var freshnessWindow = freshnessNode ? Number(freshnessNode.textContent) : Infinity;
   // fresh says whether the shown snapshot is still current. An unknown or
-  // invalid confirmation time counts as out of date. An out-of-date page asks
-  // for a reload: it has no update control, and its automatic update waits
-  // while the owner works. Session storage keeps a draft or a chosen model
-  // across the reload.
+  // invalid confirmation time counts as out of date. The automatic update
+  // waits while the owner works, so an out-of-date Inbox answer card offers
+  // the manual update, which keeps the choice and the typed words. Other
+  // cards ask for a reload; session storage keeps a draft or a chosen model
+  // across it.
   function fresh() {
     var elapsed = Date.now() - confirmedAt;
     return Number.isFinite(elapsed) && elapsed <= freshnessWindow * 1000;

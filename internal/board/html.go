@@ -149,17 +149,26 @@ func (p pageData) HasView(id string) bool {
 }
 
 // pageModel is the part of the model the page script reads: publication
-// identity and the owner item count. Message bodies, evidence and the task
-// catalogue stay in --json and model.json, so the page size does not grow
-// with history.
+// identity, the owner item count and the passkey state. Message bodies,
+// evidence and the task catalogue stay in --json and model.json, so the page
+// size does not grow with history.
 type pageModel struct {
 	Inbox       pageOwnerInbox `json:"inbox"`
+	Passkey     *pagePasskey   `json:"passkey,omitempty"`
 	Dir         string         `json:"dir"`
 	GeneratedAt time.Time      `json:"generated_at"`
 	PublishedAt time.Time      `json:"published_at,omitempty"`
 	ConfirmedAt time.Time      `json:"confirmed_at,omitzero"`
 	Generation  uint64         `json:"generation,omitempty"`
 	Overlay     string         `json:"overlay_revision,omitempty"`
+}
+
+// pagePasskey is the passkey state per address of the board: State for this
+// computer, Proxy for the private address. A one-way card reads it, so that
+// it names the setup before the owner chooses.
+type pagePasskey struct {
+	State string `json:"state"`
+	Proxy string `json:"proxy,omitempty"`
 }
 
 type pageOwnerInbox struct {
@@ -221,7 +230,11 @@ func confirmationTime(m Model) time.Time {
 }
 
 func buildPageModel(m Model) pageModel {
-	return pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Overlay: m.OverlayRevision, Inbox: buildPageOwnerInbox(m.Inbox)}
+	page := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Overlay: m.OverlayRevision, Inbox: buildPageOwnerInbox(m.Inbox)}
+	if m.Passkey != nil {
+		page.Passkey = &pagePasskey{State: m.Passkey.State, Proxy: m.Passkey.Proxy}
+	}
+	return page
 }
 
 // buildPageOwnerInbox names the blocking items among the rendered cards (the

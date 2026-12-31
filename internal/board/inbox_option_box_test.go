@@ -347,6 +347,14 @@ func (s *servedInbox) page(t *testing.T) string {
 // until a scenario moves now.
 func runServedPage(t *testing.T, html, scenario string) string {
 	t.Helper()
+	return runServedPageIn(t, html, "", scenario)
+}
+
+// runServedPageIn is runServedPage in a browser that browser changes before
+// the page script loads: the script reads some of the browser, such as its
+// passkey support, once at load.
+func runServedPageIn(t *testing.T, html, browser, scenario string) string {
+	t.Helper()
 	raw, err := json.Marshal(html)
 	if err != nil {
 		t.Fatal(err)
@@ -374,6 +382,7 @@ const context = {document, window, history: {replaceState(a, b, next) { setAddre
   fetch: async (url, options) => { posts.push({url, options}); const r = respond(url, options); return {ok: r.status < 300, status: r.status, json: async () => r.body}; }};
 const settle = () => new Promise(resolve => setImmediate(resolve));
 function runTimers(mark) { timers.splice(mark).forEach(fn => fn()); }
+` + browser + `
 loadPage(SOURCE, context);
 assert.deepStrictEqual(errors, [], "the page script logged errors");
 (async function () {

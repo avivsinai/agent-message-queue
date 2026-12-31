@@ -169,21 +169,32 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
   }
   assert.deepStrictEqual(ended, ["amq-hold-end", "amq-hold-end"], "the page was not told that the hold ended");
 
-  // The page goes out of date while the clock runs: nothing is sent, and Try
-  // again sends nothing from the old page.
+  // The page goes out of date while the clock runs: nothing is sent. The
+  // notice offers the update in the place of Try again, and Try again sends
+  // nothing from the old page.
   const late = timers.length;
   fire("click", send);
   now += 60 * 60 * 1000;
   runTimers(late);
   await settle(); await settle();
   assert.strictEqual(row.dataset.delivery, "refused");
-  assert.ok(row.querySelector("[data-answer-state] .answer-result").textContent.startsWith("The page was out of date. Reload it, then answer. Nothing reached "));
-  fire("click", row.querySelector("[data-answer-retry]"));
+  assert.ok(row.querySelector("[data-answer-state] .answer-result").textContent.startsWith("The page was out of date. Update the page, then try again. Nothing reached "));
+  const retry = row.querySelector("[data-answer-retry]");
+  assert.ok(!shown(retry) && shown(row.querySelector("[data-answer-state] [data-answer-update]")), "an out-of-date page offers Try again before the update");
+  fire("click", retry);
   await settle(); await settle();
   assert.strictEqual(answers().length, 0, "an out-of-date page sent an answer");
-  // The old page takes no new choice.
+  // The old page keeps the choice open, so the owner loses no words; only
+  // its send is off.
   key("2");
-  assert.ok(pick(row, "Go").checked && pick(row, "Go").disabled && row.dataset.delivery === "refused", "an out-of-date page took a new choice");
+  assert.ok(pick(row, "Deny deploy").checked && row.dataset.delivery === undefined, "an out-of-date page took no new choice");
+  assert.ok(send.disabled && shown(row.querySelector("[data-answer-bar] [data-answer-update]")), "an out-of-date page can send");
+  assert.strictEqual(say.textContent, "This page is out of date. Update it, then answer. Your choice and your words stay.");
+  const old = timers.length;
+  fire("click", send);
+  runTimers(old);
+  await settle(); await settle();
+  assert.strictEqual(answers().length, 0, "an out-of-date page sent an answer");
 `)
 
 	// The owner leaves the page while the clock runs.
@@ -227,6 +238,78 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
   assert.strictEqual(answers().length, 1, "Keep blocked did not post once");
   const body = JSON.parse(answers()[0].options.body);
   assert.deepStrictEqual({action: body.action, option: body.option}, {action: "permlearn.block", option: "Keep blocked"}, "Keep blocked used the generic answer action");
+`)
+}
+
+// Review finding on the answer card: a card that the owner left open with
+// typed words went out of date after 30 minutes, said "Reload it", and the
+// reload lost the choice and the words. The card now offers Update, which runs
+// the page's live update: the choice and the words stay, and the send is off
+// until the page is current.
+func TestOutOfDateAnswerCardUpdatesAndKeepsTheAnswer(t *testing.T) {
+	s := newServedInbox(t)
+	m := s.model
+	var first, next strings.Builder
+	if err := writeLiveHTML(&first, m, "live-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	old, err := PaneJSON(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The board checked again 40 minutes later, and nothing else changed.
+	m.ConfirmedAt = requestNow.Add(40 * time.Minute)
+	if err := writeLiveHTML(&next, m, "live-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	current, err := PaneJSON(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := json.Marshal(next.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runServedPage(t, first.String(), answerCardJS+`
+  const sent = [];
+  let checked = false;
+  context.DOMParser = function () { this.parseFromString = source => parse(source); };
+  context.fetch = async (url, options) => {
+    if (url === "pane.json") return {ok: true, status: 200, json: async () => checked ? `+string(current)+` : `+string(old)+`};
+    if (url === "") return {ok: true, status: 200, text: async () => `+string(page)+`};
+    sent.push(JSON.parse(options.body));
+    return {ok: true, status: 200, json: async () => ({ok: true, id: "msg-1"})};
+  };
+  const row = () => card(`+strconv.Quote(s.item)+`), bar = () => row().querySelector("[data-answer]");
+  const own = () => row().querySelector("[data-own-words]"), words = () => own().closest(".option").querySelector("textarea");
+  const say = () => row().querySelector("[data-answer-say]").textContent, update = () => row().querySelector("[data-answer-bar] [data-answer-update]");
+  async function pressUpdate() { fire("click", update()); for (let i = 0; i < 10; i++) await settle(); }
+  choose(own());
+  words().value = "Not before the release.";
+  fire("input", words());
+  assert.ok(!bar().disabled && bar().textContent === "Send your answer" && !shown(update()), "the current card cannot send");
+
+  // A press on the old page sends nothing: the bar says why and offers Update.
+  now += 40 * 60 * 1000;
+  fire("click", bar());
+  assert.ok(bar().disabled && shown(update()) && !words().disabled, "the old card can send, has no Update, or locked the words");
+  assert.strictEqual(say(), "This page is out of date. Update it, then answer. Your choice and your words stay.");
+
+  // The board has no newer page: the card says so and stays as it is.
+  await pressUpdate();
+  assert.strictEqual(say(), "The update did not bring a newer page, so this page is still out of date. Your choice and your words stay.");
+  assert.ok(bar().disabled && shown(update()) && !update().disabled, "the card cannot try the update again");
+
+  // The board has a newer page: the card is current, with the same answer.
+  checked = true;
+  const before = row();
+  await pressUpdate();
+  assert.ok(row() !== before, "Update did not bring the newer page");
+  assert.ok(own().checked && words().value === "Not before the release.", "Update lost the choice or the typed words");
+  assert.ok(!bar().disabled && bar().textContent === "Send your answer" && !shown(update()), "the updated card cannot send: " + say());
+  assert.strictEqual(sent.length, 0, "an answer went out before the owner sent it");
+  await press(row());
+  assert.deepStrictEqual(sent, [{action: "answer", item: `+strconv.Quote(s.item)+`, text: "Not before the release."}]);
 `)
 }
 
