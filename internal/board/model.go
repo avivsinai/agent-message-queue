@@ -140,9 +140,11 @@ type Model struct {
 	ConfirmedAt     time.Time `json:"confirmed_at,omitzero"`
 	// Stale says the confirmed publication is older than Config.LivenessWindow.
 	// They remain a valid historical view, not facts about the floor now.
-	Stale               bool   `json:"stale"`
-	PublishedAgeSeconds int64  `json:"published_age_seconds"`
-	Config              Config `json:"-"`
+	Stale               bool  `json:"stale"`
+	PublishedAgeSeconds int64 `json:"published_age_seconds"`
+	// Refresh explains a requested view pass that left the publication stale.
+	Refresh             *PublicationRefresh `json:"refresh,omitempty"`
+	Config              Config              `json:"-"`
 	labelKey            []byte
 	dialogOverlayBase   string
 	dialogOverlayFolded bool

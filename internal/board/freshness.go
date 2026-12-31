@@ -37,16 +37,30 @@ func checkFreshnessAt(published time.Time, cfg Config, now time.Time) error {
 	return nil
 }
 
+// PublicationRefresh is the outcome of a view's request for a new source
+// pass. Repair is a command, not text the view has already run.
+type PublicationRefresh struct {
+	State  string `json:"state"`
+	Reason string `json:"reason"`
+	Repair string `json:"repair"`
+}
+
 // StalenessText formats the model's stale verdict and publication age. The
 // model computes both once; every face prints from those fields. The caller
 // gates on m.Stale: a fresh publication prints no marker.
 func StalenessText(m Model) string {
 	published := nowAge(m)
+	text := ""
 	if m.PublishedAt.IsZero() {
-		return "STALE: published at an unknown time. Every number below is from then. Run amq-board sync."
+		text = "STALE: published at an unknown time. Every number below is from then."
+	} else {
+		age := age(published)
+		text = fmt.Sprintf("STALE: published %s ago (%s). Every number below is from then.", age, m.PublishedAt.UTC().Format(time.RFC3339))
 	}
-	age := age(published)
-	return fmt.Sprintf("STALE: published %s ago (%s). Every number below is from then. Run amq-board sync.", age, m.PublishedAt.UTC().Format(time.RFC3339))
+	if m.Refresh != nil {
+		return text + fmt.Sprintf(" Refresh: %s. Run %s.", m.Refresh.Reason, m.Refresh.Repair)
+	}
+	return text + " Run amq-board sync."
 }
 
 func nowAge(m Model) time.Duration {

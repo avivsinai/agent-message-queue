@@ -808,6 +808,8 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 					Harness    string  `json:"harness"`
 					What       string  `json:"what"`
 					PromptID   string  `json:"prompt_id"`
+
+					SelfReviewStalled bool `json:"self_review_stalled"`
 				} `json:"dialog"`
 			} `json:"agents"`
 			OperatorGate *struct {
@@ -917,6 +919,8 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 				Harness:    a.Dialog.Harness,
 				What:       a.Dialog.What,
 				PromptID:   a.Dialog.PromptID,
+
+				SelfReviewStalled: a.Dialog.SelfReviewStalled,
 			}
 		}
 	}

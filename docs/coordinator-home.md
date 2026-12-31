@@ -86,7 +86,12 @@ names another session. `--model` is optional; without it the harness uses its
 own default model.
 
 Setup writes the role file `.amq/roles/coordinator.json` with the harness
-command and the model. The role file is part of the same preview and the same
+command, the model, and one line that tells the coordinator to load the
+`amq-lead` skill and follow its section "Coordinator team lifecycle". The line
+is the first input of a new coordinator on Claude, Codex, Grok and pi, and of
+each resume on Claude, Codex and pi. A user alias of pi gets it only at the
+start. On another harness, send the line to the coordinator yourself. The role
+file is part of the same preview and the same
 question as the other files. A `coordinator` role file that already exists in
 the hub folder or in `~/.amq/roles/` is used as it is, and setup never
 replaces it. If that file declares another harness, or another model than

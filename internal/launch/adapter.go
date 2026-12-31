@@ -243,7 +243,9 @@ type InitialInputRequest struct {
 
 var errResumeInputInvalid = errors.New(ReasonResumeInputInvalid)
 
-func supportsResumeInput(provider string) bool {
+// SupportsResumeInput reports whether a seat of the provider can declare
+// resume_input.
+func SupportsResumeInput(provider string) bool {
 	return provider == ClaudeProvider || provider == CodexProvider || provider == PiProvider
 }
 
@@ -625,7 +627,7 @@ func validatePlanRequest(request PlanRequest, executable, provider string, envRu
 	if request.ResumePolicy != ResumeEnabled && request.ResumePolicy != ResumeFresh && request.ResumePolicy != ResumeDisabled {
 		return "", fmt.Errorf("invalid resume policy %q", request.ResumePolicy)
 	}
-	if request.ResumeInput != nil && !supportsResumeInput(provider) {
+	if request.ResumeInput != nil && !SupportsResumeInput(provider) {
 		return "", fmt.Errorf("resume input is unsupported for %s", provider)
 	}
 	resolvedExecutable, err := validateKnownExecutable(executable, request.ProjectRoot, provider)

@@ -922,6 +922,9 @@ func dialogOwnerItem(sessionRoot string, a RosterAgent, now time.Time, cfg Confi
 		title = a.Handle + " waits on a prompt"
 		summary = "Its terminal shows a permission prompt" + what + ". Only someone at that terminal can answer it."
 	}
+	if d.SelfReviewStalled && !since.IsZero() {
+		summary = selfReviewStalledText(age(now.Sub(since)))
+	}
 	it := OwnerItem{
 		ID:             "dialog/" + a.Session + "/" + a.Handle,
 		dialogPromptID: d.PromptID,

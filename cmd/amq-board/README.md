@@ -1954,7 +1954,9 @@ The board never edits the template.
   person must answer. The prompt markers are the Claude Code and
   agy permission and question dialogs, the Codex permission requests,
   the pi prompts, and the coop exec Startup markers of Claude Code,
-  Codex and Cursor.
+  Codex and Cursor. A request that Codex is set to review itself
+  (`approvals_reviewer = "auto_review"`) counts only when the Codex
+  session shows no progress for two minutes, and the notice says so.
 
 The Floor and plain-text `amq-board check` group `seat_silent_on_work`
 incidents into one bounded dormant summary when the obligation itself and the
@@ -3048,7 +3050,11 @@ added directory watch reacts to it while the root is reachable. This request
 file is evidence-free and does not change the viability contract. A fatal
 read-only error on a command still exits nonzero. The page meanwhile probes the written generation and renders
 the current view. The panel retains its existing `pane.json` polls and runs
-no acquisition, initialization or worker.
+no acquisition, initialization or worker. Cost and model reads give an
+installed watch up to two seconds to publish the requested pass; they never
+acquire sources themselves. A publication that remains stale names the
+missing or stopped service, or the last failed source, and its repair command.
+Their JSON `refresh` object carries the same `state`, `reason` and `repair`.
 
 ### Private HTTPS proxy
 
