@@ -114,6 +114,9 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 	if action == "assign" {
 		description += " Assign JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds."
 	}
+	if action == "finish" || action == "land" {
+		description += " A verified merged PR records delivery at merge time for the assignee; an exact-head AMQ GO also records review. Replay fills missing events without duplicates. A finish by disposition records no delivery."
+	}
 	help := usageWithFlags(fs, "amq dispatch "+action+" <work-item> [options]",
 		description,
 		"Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.")
