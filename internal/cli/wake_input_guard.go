@@ -20,6 +20,8 @@ type wakeInputGuard struct {
 	lastSubmit      time.Time
 	lastOwnRead     time.Time
 	factOwnRead     time.Time
+	futureRead      time.Time
+	futureSince     time.Time
 	factNeedsSample bool
 	// staleAt is when the read that held this attempt's doorbell turns
 	// stale; zero when the attempt was not held by a read.
@@ -216,9 +218,27 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		g.plainAttempt = true
 		return inputPlain
 	}
+	if state.pendingBytes == 0 && !g.lastOwnRead.IsZero() && state.lastRead.Equal(g.lastOwnRead) {
+		g.futureRead, g.futureSince = time.Time{}, time.Time{}
+		return inputCleanOwn
+	}
+	if !state.lastRead.After(now) {
+		g.futureRead, g.futureSince = time.Time{}, time.Time{}
+	}
 	if state.lastRead.After(now) {
-		// A clock step can leave a valid read stamp in the future. That is
-		// evidence of input, not a missing sample that permits a plain Enter.
+		// A clock step can leave a valid read stamp in the future. Its age is
+		// unknown, so the release time runs from when the wake first saw it.
+		if !state.lastRead.Equal(g.futureRead) {
+			g.futureRead, g.futureSince = state.lastRead, now
+		}
+		if stale := cfg.staleReleaseFor(); stale > 0 && state.pendingBytes == 0 {
+			if now.Sub(g.futureSince) >= stale {
+				return inputStale
+			}
+			if !owedEnter {
+				g.staleAt = g.futureSince.Add(stale)
+			}
+		}
 		return inputUnknown
 	}
 	if state.pendingBytes > 0 {
@@ -228,9 +248,6 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// The wake's last write was never seen read, so an Enter could
 		// follow bytes the reader has not taken.
 		return inputUnknown
-	}
-	if !g.lastOwnRead.After(now) && state.lastRead.Equal(g.lastOwnRead) {
-		return inputCleanOwn
 	}
 	if stale := cfg.staleReleaseFor(); stale > 0 {
 		if now.Sub(state.lastRead) >= stale {
