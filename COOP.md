@@ -425,6 +425,23 @@ free seat, with the reason. `--why <item>` says who takes one item and why the
 other seats do not. It is advice: it claims and sends nothing. The background
 sync `amq-board sync --watch` writes the plan.
 
+The plan names a release when merged changes still wait for publication.
+When the history shows Release Please, the plan counts merged pull requests
+whose title starts with `feat`, `fix`, `perf`, `deps` or `revert`, marks a
+breaking change with `!`, or has no recognized conventional type.
+It counts a release as running from the merge of its Release Please pull
+request to publication. It cannot see a workflow run before that merge.
+Missing or stale GitHub evidence leaves the release status unknown.
+
+The plan asks the lead to check a build, review or repair that takes longer
+than the 95th percentile for its size and stage. With fewer than 20 measured
+durations it uses three times their mean. The threshold is at least one hour.
+Without measurements it makes no such request. The current worker keeps
+the task. Only one seat with the declared role `release` or `lead` can
+receive the corresponding move.
+Otherwise the reminder appears on a project line. A separate line lists
+ready work that has waited more than 72 hours without a recorded start.
+
 Set `dispatch.lead` in the project's `.amqrc` and label ready Beads items `fleet` so idle builders can claim them with `amq dispatch next` and notify the lead. Epics are not offered.
 
 An active build or rejected repair holds its worker. A current exact-head review request hands the work over and frees the worker even if a non-verdict response closes the review thread; a repair verdict makes it held again. `next` admits fewer than two open, non-parked builds per seat, and refuses a third with exit 6 until one merges or is parked. For a wait on the owner, an outside person, or a named outside event, the holder or requester records `amq dispatch park <id> --reason "..."` on the work thread; `amq dispatch park <id> --resume` ends the interval. Parked work consumes no build admission. Review waiting needs no park command.

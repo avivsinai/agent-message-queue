@@ -24,7 +24,7 @@ func TestPlanItemsClosedNonVerdictHandoverReleasesBuilder(t *testing.T) {
 		Owners: []TaskOwner{{Kind: "agent", Session: "s1", Handle: "builder"}}}}}
 	seats := []plan.Seat{{Host: "host", Session: "s1", Handle: "builder"}, {Host: "host", Session: "s1", Handle: "reviewer"}}
 	snapshot := Snapshot{HostID: "host", Messages: map[string]Message{"review-1": model.Requests.Recent[0].Message}}
-	items, _ := planItems(snapshot, model, activity, seats, now)
+	items, _ := planItems(snapshot, &taskActivityPlan{model: model}, activity, seats, now)
 	if len(items) != 1 || items[0].Stage != plan.Review || len(items[0].Working) != 0 || len(items[0].Asked) != 1 || items[0].Asked[0] != "host/s1/reviewer" {
 		t.Fatalf("closed handover projection = %+v", items)
 	}
@@ -54,7 +54,7 @@ func TestPlanItemsHandoverUsesAssignmentAndRepairEvidence(t *testing.T) {
 				Owners: []TaskOwner{{Kind: "agent", Session: "s1", Handle: "builder"}}}}}
 			seats := []plan.Seat{{Host: "host", Session: "s1", Handle: "builder"}, {Host: "host", Session: "s1", Handle: "reviewer"}}
 			snapshot := Snapshot{HostID: "host", Messages: map[string]Message{"review-1": request, "later-2": test.later}}
-			items, _ := planItems(snapshot, model, activity, seats, now)
+			items, _ := planItems(snapshot, &taskActivityPlan{model: model}, activity, seats, now)
 			if len(items) != 1 || items[0].Stage != plan.Building || len(items[0].Asked) != 0 {
 				t.Fatalf("handover should be held = %+v", items)
 			}

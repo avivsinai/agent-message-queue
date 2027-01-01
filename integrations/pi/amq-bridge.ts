@@ -859,7 +859,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		// This chat draws from now on, also the questions that are already open. A
 		// second session of the process that starts and waits never does.
 		const s = promptsOf(identity);
-		s.chat = { ctx, draw };
+		s.chat = { ctx, draw, manager: ctx.sessionManager };
 		for (const p of s.asked) p.chat ??= ctx;
 		update();
 		// pi is idle before agent_settled reports the end of the run.
@@ -1094,6 +1094,17 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		// another live chat stay until the process exits, which a restart does not
 		// report. Before the next chat, isOpen decides.
 		update((p) => restarting || (event.reason === "quit" && (p.by === pi || p.chat === session?.ctx)));
+		// A delayed shutdown can arrive after another chat starts for this
+		// mailbox. Release the draw closure and context only while they still
+		// belong to the chat that is ending. A host may wrap each event's ctx
+		// in a new proxy, and a closed ctx throws on reads, so begin captured
+		// the stable session-manager identity while the chat was open.
+		if (session?.identity) {
+			const s = promptsOf(session.identity);
+			let manager: ExtensionContext["sessionManager"] | undefined;
+			try { manager = ctx.sessionManager; } catch { /* A closed event context cannot identify its chat. */ }
+			if (manager && s.chat?.manager === manager) s.chat = null;
+		}
 		// The record of this process's earlier image has no other owner: a pi
 		// that ends before the takeover beat takes the mailbox now, so the stop
 		// below marks it offline. Before a restart the record is right as it is.
@@ -3094,7 +3105,7 @@ type Prompt = { by: object; chat: ExtensionContext | null; ended: boolean; q: Qu
 
 // Prompts holds the questions of one mailbox in this process, oldest first,
 // the last chat that served, and the marker bytes this process last wrote.
-type Prompts = { id: AmqIdentity; asked: Prompt[]; chat: { ctx: ExtensionContext; draw: (s: Prompts) => void } | null; written: string };
+type Prompts = { id: AmqIdentity; asked: Prompt[]; chat: { ctx: ExtensionContext; draw: (s: Prompts) => void; manager?: ExtensionContext["sessionManager"] } | null; written: string };
 
 // promptsOf is the one Prompts of a mailbox. The process holds it, because pi
 // evaluates this module again on /reload. A change of the types needs a new key.

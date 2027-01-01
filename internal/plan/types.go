@@ -46,7 +46,8 @@ const (
 	Inspect Verb = "review"
 	Repair  Verb = "rework"
 	Wait    Verb = "wait"
-	Release Verb = "release" // finished history only; this slice plans no release move
+	Release Verb = "release"
+	Unstick Verb = "unstick"
 )
 
 // OpenBuildsPerWorker is the planner admission limit before a worker may
@@ -69,6 +70,9 @@ type Item struct {
 	ExternalAuthor string    `json:"external_author,omitempty"`
 	Asked          []string  `json:"asked,omitempty"`
 	Since          time.Time `json:"since"`
+	ReadySince     time.Time `json:"ready_since,omitzero"` // lower bound on the wait before a first start
+	LastEvent      string    `json:"last_event,omitempty"`
+	LastEventAt    time.Time `json:"last_event_at,omitzero"`
 	OpenedAt       time.Time `json:"opened_at,omitzero"`
 	Class          Size      `json:"class"`
 	Priority       Priority  `json:"priority"`
@@ -98,6 +102,7 @@ type Seat struct {
 	Host     string `json:"host"`
 	Session  string `json:"session"`
 	Handle   string `json:"handle"`
+	Role     string `json:"role,omitempty"`
 	Workers  int    `json:"workers"`
 	Account  string `json:"account,omitempty"`
 	External bool   `json:"external,omitempty"`
@@ -153,17 +158,28 @@ type HistoryRow struct {
 	Pass         *bool     `json:"pass,omitempty"`
 }
 
+// ReleaseState describes one repository at the last forge read. A nil
+// Running means the evidence cannot establish whether a release is due.
+type ReleaseState struct {
+	Repo       string    `json:"repo"`
+	ReleasedAt time.Time `json:"released_at,omitzero"`
+	Running    *bool     `json:"running"`
+	Count      int       `json:"count"`
+	Oldest     time.Time `json:"oldest,omitzero"`
+}
+
 type World struct {
-	Project    string       `json:"project"`
-	Host       string       `json:"host"`
-	Now        time.Time    `json:"now"`
-	Generation uint64       `json:"generation"`
-	Items      []Item       `json:"items"`
-	Seats      []Seat       `json:"seats"`
-	Accounts   []Account    `json:"accounts,omitempty"`
-	Machines   []Machine    `json:"machines,omitempty"`
-	Owner      OwnerState   `json:"owner"`
-	History    []HistoryRow `json:"history,omitempty"`
+	Project    string         `json:"project"`
+	Host       string         `json:"host"`
+	Now        time.Time      `json:"now"`
+	Generation uint64         `json:"generation"`
+	Items      []Item         `json:"items"`
+	Seats      []Seat         `json:"seats"`
+	Accounts   []Account      `json:"accounts,omitempty"`
+	Machines   []Machine      `json:"machines,omitempty"`
+	Owner      OwnerState     `json:"owner"`
+	History    []HistoryRow   `json:"history,omitempty"`
+	Releases   []ReleaseState `json:"releases,omitempty"`
 }
 
 type Reason struct {
@@ -203,6 +219,11 @@ type Unknown struct {
 	Effect string `json:"effect"`
 }
 
+type ReadyAge struct {
+	Item  string  `json:"item"`
+	Hours float64 `json:"hours"`
+}
+
 type Plan struct {
 	Project    string      `json:"project"`
 	Generation uint64      `json:"generation"`
@@ -212,4 +233,6 @@ type Plan struct {
 	Constraint string      `json:"constraint"`
 	Estimates  []Estimate  `json:"estimates"`
 	Unknown    []Unknown   `json:"unknown"`
+	OldReady   []ReadyAge  `json:"old_ready,omitempty"`
+	Notices    []string    `json:"notices,omitempty"`
 }

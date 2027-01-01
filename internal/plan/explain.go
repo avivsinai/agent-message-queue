@@ -11,10 +11,13 @@ import (
 // without a seat. The result is empty when world has no such item.
 func Explain(world World, id string) []Move {
 	c := newComputer(world)
-	at := slices.IndexFunc(c.items, func(i Item) bool { return i.ID == id })
-	if at < 0 {
-		return nil
+	var out []Move
+	for _, notice := range c.notices {
+		if notice.Item == id {
+			out = append(out, notice)
+		}
 	}
+	at := slices.IndexFunc(c.items, func(i Item) bool { return i.ID == id })
 	last := -1
 	for i, s := range c.slots {
 		if s.item == at {
@@ -22,6 +25,14 @@ func Explain(world World, id string) []Move {
 		}
 	}
 	if last < 0 {
+		for _, move := range c.duties {
+			if move.Item == id {
+				out = append(out, move)
+			}
+		}
+		if at < 0 || len(out) > 0 {
+			return out
+		}
 		return []Move{{Verb: Wait, Item: id, Because: c.stageReason(c.items[at])}}
 	}
 	for i := range last {
@@ -47,7 +58,6 @@ func Explain(world World, id string) []Move {
 		}
 	}
 	c.place(last)
-	var out []Move
 	for _, move := range c.moves() {
 		if move.Item == id {
 			out = append(out, move)

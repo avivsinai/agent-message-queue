@@ -43,7 +43,7 @@ func TestDispatchPlanPrintsTheStoredPlan(t *testing.T) {
 		{ID: "#3171", Title: "empty board", Stage: plan.Review, Class: plan.Small, Priority: plan.P1, Since: ago(38), Holder: id("ada"), Authors: []string{id("ada")}},
 		{ID: "qx41", Title: "quality report", Stage: plan.Rework, Class: plan.Medium, Priority: plan.P1, Since: ago(6), Holder: id("ada"), Authors: []string{id("ada")}},
 		{ID: "nz4u", Title: "task size", Stage: plan.Ready, Class: plan.Small, Priority: plan.P2, Since: ago(300)},
-		{ID: "r7km", Stage: plan.Ready, Priority: plan.P3, Since: ago(6000)},
+		{ID: "r7km", Stage: plan.Ready, Priority: plan.P3, Since: ago(6000), ReadySince: ago(6000)},
 	}
 	if err := planstore.Write(root, world, plan.Compute(world)); err != nil {
 		t.Fatal(err)
@@ -60,6 +60,7 @@ Open now:  build 2 (2 free workers can take one)  review 1 (3 free workers can t
  ada   rework  qx41 quality report  this seat built it and still knows it: waits 6 min, priority 1, about 1.2 h until users have it
  cleo  build   nz4u task size       first by priority and the time it still needs: waits 5.0 h, priority 2, about 1.5 h until users have it
  dana  wait                         its account has too little usage left for one more task: 5 % left, a task uses about 19 %, tasks to pay for 1; until Thu 02:00 UTC
+Ready for over 72 hours without a start: r7km (4 days). Raise the priority, split the work or close it.
 
 Not known:
  class of r7km: counted as medium size
@@ -286,5 +287,58 @@ func TestPlanTextSanitizesStageName(t *testing.T) {
 	got := planText(plan.World{}, plan.Plan{Stages: []plan.StagePlan{{Stage: plan.Stage("build\r\x1b[2J"), Open: 1}}})
 	if strings.ContainsAny(got, "\r\x1b") {
 		t.Fatalf("stage name contains terminal controls: %q", got)
+	}
+}
+
+func TestDispatchPlanHonorsDispatchPlanSetting(t *testing.T) {
+	projectDir := t.TempDir()
+	root := filepath.Join(projectDir, ".agent-mail")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	project, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	world := plan.World{Project: project, Generation: 1, Now: now}
+	if err := planstore.Write(root, world, plan.Compute(world)); err != nil {
+		t.Fatal(err)
+	}
+
+	rcPath := filepath.Join(projectDir, ".amqrc")
+	if err := os.WriteFile(rcPath, []byte(`{"root":".agent-mail","dispatch":{"plan":"off"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotText, err := captureStdout(t, func() error {
+		return dispatchPlan([]string{"--root", root}, now.Add(time.Second))
+	})
+	if err != nil {
+		t.Fatalf("dispatchPlan off text err = %v", err)
+	}
+	if !strings.Contains(gotText, "The flow planner is off") || !strings.Contains(gotText, rcPath) || strings.Contains(gotText, "Advice only") {
+		t.Fatalf("dispatchPlan off text = %q, want off notice naming %q without old advice", gotText, rcPath)
+	}
+	gotJSON, err := captureStdout(t, func() error {
+		return dispatchPlan([]string{"--root", root, "--json"}, now.Add(time.Second))
+	})
+	if err != nil {
+		t.Fatalf("dispatchPlan off json err = %v", err)
+	}
+	if (!strings.Contains(gotJSON, `"mode": "off"`) && !strings.Contains(gotJSON, `"mode":"off"`)) || strings.Contains(gotJSON, `"moves"`) {
+		t.Fatalf("dispatchPlan off json = %q, want mode=off and no plan", gotJSON)
+	}
+
+	for _, content := range []string{
+		`{"root":".agent-mail","dispatch":{"plan":"follow"}}`,
+		`{"root":".agent-mail","dispatch":{"plan":"auto"}}`,
+	} {
+		if err := os.WriteFile(rcPath, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := dispatchPlan([]string{"--root", root}, now.Add(time.Second))
+		if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), `accepted values are "off" and "advise"`) {
+			t.Fatalf("dispatchPlan(%s) err = %v (code %d), want exit 2 naming accepted values", content, err, GetExitCode(err))
+		}
 	}
 }

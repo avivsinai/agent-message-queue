@@ -32,6 +32,10 @@ type computer struct {
 	spend     []int // active build/rework tasks that use account budget
 	busy      []int
 	assigned  []int
+	duties    []Move
+	notices   []Move
+	oldReady  []ReadyAge
+	pending   int
 	slots     []slot
 	estimates estimates
 	budgets   map[string][]budget
@@ -49,6 +53,10 @@ func Compute(world World) Plan {
 	p := Plan{
 		Project: world.Project, Generation: world.Generation, ComputedAt: world.Now,
 		Moves: c.moves(), Stages: c.stages(available), Estimates: c.estimates.report(),
+		OldReady: c.oldReady,
+	}
+	for _, notice := range c.notices {
+		p.Notices = append(p.Notices, notice.Because.String())
 	}
 	p.Constraint = c.constraint(available)
 	for _, u := range c.unknowns {
@@ -61,7 +69,7 @@ func Compute(world World) Plan {
 	return p
 }
 
-// newComputer reads world and orders its open work. No seat has a move yet.
+// newComputer reserves free workers for declared duties, then ranks the rest.
 func newComputer(world World) *computer {
 	c := &computer{
 		world: world, items: slices.Clone(world.Items), seats: slices.Clone(world.Seats),
@@ -84,6 +92,7 @@ func newComputer(world World) *computer {
 	c.readAccounts()
 	c.readMachines()
 	c.deriveHolds()
+	c.planDuties()
 	c.makeSlots()
 	return c
 }
@@ -399,6 +408,9 @@ func (c *computer) accountSpend(account string) int {
 
 func (c *computer) available() map[Verb]int {
 	out := map[Verb]int{}
+	for _, move := range c.duties {
+		out[move.Verb]++
+	}
 	for seat := range c.seats {
 		free := c.free(seat)
 		if free == 0 || !c.localLive(seat) {
@@ -480,7 +492,7 @@ func (c *computer) assign(si, seat int) {
 }
 
 func (c *computer) moves() []Move {
-	var out []Move
+	out := slices.Clone(c.duties)
 	for _, s := range c.slots {
 		if s.seat < 0 {
 			continue
@@ -557,13 +569,17 @@ func (c *computer) stages(available map[Verb]int) []StagePlan {
 		{Stage: Merge, Open: open[Merge]},
 		{Stage: Rework, Open: open[Rework], Ready: open[Rework], Available: available[Repair]},
 		{Stage: Owner, Open: open[Owner]},
-		{Stage: Merged, Open: open[Merged]},
+		{Stage: Merged, Open: open[Merged] + c.pending, Available: available[Release]},
 		{Stage: Parked, Open: open[Parked]},
 	}
 }
 
 func (c *computer) constraint(available map[Verb]int) string {
 	waits, open := map[Stage]float64{}, map[Stage]int{}
+	if c.pending > 0 {
+		open[Merged] = c.pending
+		waits[Merged] = c.estimates.end.value(.57)
+	}
 	ready, blocked := 0, 0
 	for _, item := range c.items {
 		stage := item.Stage

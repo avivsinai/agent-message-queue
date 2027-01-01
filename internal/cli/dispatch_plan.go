@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/plan"
 	"github.com/avivsinai/agent-message-queue/internal/planstore"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 const planSyncCommand = "amq-board sync --watch"
@@ -40,7 +41,22 @@ func dispatchPlan(args []string, now time.Time) error {
 	if err := guardPinnedSourceContext(fs, "dispatch plan", root, false, false, flagWasVisited(fs, "root")); err != nil {
 		return err
 	}
-	world, computed, err := planstore.Read(baseRootOf(absPath(root)), now)
+	baseRoot := baseRootOf(absPath(root))
+	mode, rcPath, err := dispatchPlanMode(baseRoot)
+	if err != nil {
+		return UsageError("%v", err)
+	}
+	if mode == route.DispatchPlanOff {
+		if *asJSON {
+			return writeJSON(os.Stdout, map[string]string{"mode": route.DispatchPlanOff})
+		}
+		source := ".amqrc"
+		if rcPath != "" {
+			source = rcPath
+		}
+		return writeStdout("The flow planner is off (dispatch.plan in %s).\n", source)
+	}
+	world, computed, err := planstore.Read(baseRoot, now)
 	if errors.Is(err, planstore.ErrNoPlan) {
 		return ActionRequiredError("this project has no plan yet; start the background sync: %s (a project with no board needs amq-board sync --init first)", planSyncCommand)
 	}
@@ -65,6 +81,21 @@ func dispatchPlan(args []string, now time.Time) error {
 		text = fmt.Sprintf("This plan is %s old. Check that %s runs.\n\n", planAge(age), planSyncCommand) + text
 	}
 	return writeStdout("%s\nFrom: snapshot %d, %s old. Advice only.\n", text, computed.Generation, planAge(age))
+}
+
+func dispatchPlanMode(baseRoot string) (string, string, error) {
+	rc, err := findAmqrcForRoot(baseRoot)
+	if err != nil {
+		if errors.Is(err, route.ErrAmqrcNotFound) {
+			return route.DispatchPlanAdvise, "", nil
+		}
+		return "", "", err
+	}
+	mode, err := rc.DispatchPlan()
+	if err != nil {
+		return "", rc.Path, err
+	}
+	return mode, rc.Path, nil
 }
 
 func configuredPlanFreshnessWindow(root string) time.Duration {
@@ -109,6 +140,9 @@ func planText(world plan.World, computed plan.Plan) string {
 		rows = append(rows, []string{names(move.Seat), string(move.Verb), items(move.Item), move.Because.String()})
 	}
 	out.WriteString(planTable(rows))
+	for _, line := range computed.ProjectLines() {
+		fmt.Fprintln(&out, sanitizeForTTY(line))
+	}
 	// One line for each missing input, with everything that it touches.
 	type missing struct{ field, effect string }
 	var order []missing

@@ -32,14 +32,13 @@ type claudeRateLimitWindowInput struct {
 	ResetsAt    *int64   `json:"resetsAt"`
 }
 
-// RecordClaudeRateLimitEvent persists a stream reading for the Claude config
-// home that produced it. Stream and status-line observations share one entry;
-// the newer observation supplies its source and values.
-func RecordClaudeRateLimitEvent(home string, data []byte) error {
-	return recordClaudeRateLimitEventAt(home, data, time.Now(), "")
+// RecordClaudeRateLimitEvent accepts a transcript only from the caller that
+// resolved the session. An unbound relay supplies the home and an empty path.
+func RecordClaudeRateLimitEvent(home, transcript string, data []byte) error {
+	return recordClaudeRateLimitEventAt(home, transcript, data, time.Now(), "")
 }
 
-func recordClaudeRateLimitEventAt(home string, data []byte, now time.Time, root string) error {
+func recordClaudeRateLimitEventAt(home, transcript string, data []byte, now time.Time, root string) error {
 	entry, ok := claudeRateLimitEventReading(data, now)
 	if !ok {
 		return nil
@@ -48,6 +47,9 @@ func recordClaudeRateLimitEventAt(home string, data []byte, now time.Time, root 
 	if !ok {
 		return nil
 	}
+	if transcript != "" {
+		entry.TranscriptPath = claudeStreamTranscript(home, transcript)
+	}
 	if root == "" {
 		var err error
 		root, err = amqhome.EnsureDir()
@@ -55,9 +57,19 @@ func recordClaudeRateLimitEventAt(home string, data []byte, now time.Time, root 
 			return err
 		}
 	}
-	// A partial event keeps the other known window. It never manufactures a
-	// zero for a window absent from Claude's report.
-	return recordClaudeEntry(entry, home, now, root, true)
+	return recordClaudeEntry(entry, home, root)
+}
+
+func claudeStreamTranscript(home, transcript string) string {
+	path, err := filepath.Abs(transcript)
+	if err != nil {
+		return ""
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || resolved != canonicalTranscriptPath(path, home) {
+		return ""
+	}
+	return resolved
 }
 
 func claudeRateLimitEventReading(data []byte, now time.Time) (statuslineEntry, bool) {
@@ -65,8 +77,8 @@ func claudeRateLimitEventReading(data []byte, now time.Time) (statuslineEntry, b
 	if len(data) > maxClaudeStatuslineIn || json.Unmarshal(data, &in) != nil || in.Type != "rate_limit_event" || in.RateLimitInfo == nil {
 		return statuslineEntry{}, false
 	}
-	observed := now.UTC().Truncate(time.Second)
-	reference := observed.Add(-time.Nanosecond)
+	observed := now.UTC()
+	reference := observed.Truncate(time.Second).Add(-time.Nanosecond)
 	entry := statuslineEntry{ObservedAt: observed, Source: claudeStreamSource}
 	info := in.RateLimitInfo
 	if info.UnifiedWindows != nil {
