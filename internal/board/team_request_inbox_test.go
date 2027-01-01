@@ -93,6 +93,76 @@ func TestTeamRequestInboxShowsPublicPlanWithoutPrivatePayload(t *testing.T) {
 	}
 }
 
+func TestTeamRequestOutcomesLoadWithMessageEvidence(t *testing.T) {
+	tests := []struct {
+		name, state, outcome, want string
+		openTeam                   bool
+	}{
+		{name: "complete", state: "complete", outcome: "created", want: "Created team alpha."},
+		{name: "declined", state: OwnerActionRefused, outcome: "declined", want: "Declined. No team was created."},
+		{name: "expired", state: "expired", outcome: "expired", want: "Expired before approval."},
+		{name: "complete with open team", state: "complete", outcome: "created", want: "Created team alpha.", openTeam: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store, project := acquisitionTestStore(t)
+			now := time.Now().UTC()
+			request := TeamCreateRequest{SchemaVersion: 1, Name: "alpha", Repository: "demo", Mission: "Do the work.", Coders: []TeamCreateCoder{{Model: "standard"}}}
+			public, err := json.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := fmt.Sprintf("A-%08x-0123456789ab", now.Unix()/60)
+			query := AnswerRequest{Action: ActionTeamCreate, ActionID: id, Payload: string(public)}
+			requester := TeamRequester{Handle: "claude", Session: "session1", Root: store.BaseRoot, RootID: store.BaseRootID}
+			record, _, err := store.RequestTeamCreate(query, requester, "sha256:"+strings.Repeat("a", 64), now.Add(time.Hour), json.RawMessage(`{"version":2}`), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.CommitOwnerAction(query, OwnerActionPending, test.state, AnswerResult{Outcome: test.outcome, OK: true}, record.Payload, true); err != nil {
+				t.Fatal(err)
+			}
+			if test.openTeam {
+				writeTeamRecordAt(t, store.BaseRoot, "alpha", "", now.Format(time.RFC3339Nano))
+			}
+			if err := store.Commit(t.Context(), Acquisition{ProjectID: project, Input: Input{Dir: store.BaseRoot}}); err != nil {
+				t.Fatal(err)
+			}
+			state, err := store.ReadView(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := state.ProjectFresh(DefaultConfig(), now, "test", Freshness{})
+			if err := state.FillModel(t.Context(), &model, true); err != nil {
+				t.Fatalf("load Inbox with a terminal team request: %v", err)
+			}
+			if len(model.Inbox.Answered) != 1 || !strings.Contains(model.Inbox.Answered[0].Answer, test.want) {
+				t.Fatalf("answered rows = %+v", model.Inbox.Answered)
+			}
+			if test.openTeam {
+				org := buildTeamOrg(model)
+				if org == nil || len(org.Teams) != 1 || org.Teams[0].Session != "alpha" {
+					t.Fatalf("Teams canvas after reload = %+v", org)
+				}
+			}
+			var text strings.Builder
+			if err := WriteViewText(&text, model, "inbox"); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(text.String(), test.want) || strings.Contains(text.String(), "not read yet") {
+				t.Fatalf("team outcome text = %s", text.String())
+			}
+			var html strings.Builder
+			if err := WriteHTML(&html, model, ""); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(html.String(), test.want) || strings.Contains(html.String(), "not read yet") {
+				t.Fatal("team outcome HTML has the wrong outcome or a message read status")
+			}
+		})
+	}
+}
+
 func TestTeamRequestTrustNotesPreserveArgumentBoundaries(t *testing.T) {
 	notes := teamRequestTrustNotes(TeamRequest{TeamRequestTrust: TeamRequestTrust{TrustSeats: []TeamRequestSeat{{Handle: "claude", Argv: []string{"claude", "--model", "a b"}, BypassArgs: []string{"--allow", "a b"}}}}})
 	if len(notes) != 1 || notes[0].Command != "claude: claude --model 'a b' (bypass arguments: --allow 'a b')" {

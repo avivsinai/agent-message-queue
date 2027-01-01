@@ -41,7 +41,7 @@ func (s Snapshot) FillInbox(inbox *Inbox, bounded bool) error {
 	}
 	for i := range inbox.Answered {
 		row := &inbox.Answered[i]
-		if row.settledInChat {
+		if row.settledInChat || row.journalOnly {
 			continue
 		}
 		answer := s.verifiedMessage(row.ID)
@@ -166,7 +166,9 @@ func modelMessageKeys(m Model) []string {
 		add(row.replyKey)
 	}
 	for _, row := range m.Inbox.Answered {
-		add(row.ID)
+		if !row.journalOnly {
+			add(row.ID)
+		}
 	}
 	for _, row := range m.Orders {
 		add(row.Key)

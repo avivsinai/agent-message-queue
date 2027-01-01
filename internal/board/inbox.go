@@ -170,6 +170,8 @@ type AnsweredItem struct {
 	Read       *Action   `json:"read,omitempty"`
 
 	settledInChat bool
+	// journalOnly marks a terminal journal row that has no message evidence.
+	journalOnly bool
 	// thread is the question's thread for the Inbox page, which draws it in
 	// the answered row. The text and JSON faces name the read command.
 	thread      []OwnerThreadMessage

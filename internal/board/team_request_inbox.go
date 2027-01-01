@@ -76,7 +76,7 @@ func teamRequestInbox(s Snapshot, now time.Time) (items []OwnerItem, answered []
 				ID:     "team-request/" + record.ActionID,
 				Title:  "Team request: " + request.Request.Name,
 				From:   ownerFromLabel(Participant{Session: request.Requester.Session, Handle: request.Requester.Handle}),
-				Answer: teamRequestOutcomeWords(record), AnsweredAt: teamRequestCreated(record),
+				Answer: teamRequestOutcomeWords(record), AnsweredAt: teamRequestCreated(record), journalOnly: true,
 			})
 		}
 	}

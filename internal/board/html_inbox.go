@@ -679,14 +679,16 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	lastAnswer := ""
 	for _, it := range inbox.Answered {
 		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read, SettledInChat: it.settledInChat, Thread: pageThread(it.thread), ThreadOlder: it.threadOlder}
-		pa.ReadStatus = "Delivered, not read yet"
-		if pa.From != "" {
-			pa.ReadStatus = "Delivered to " + pa.From + ", not read yet"
-		}
-		if it.ReadBy != "" {
-			pa.ReadStatus = "Read by " + clean(it.ReadBy)
-			pa.ReadAt = it.ReadAt.Format(time.RFC3339)
-			pa.ReadAge = age(now.Sub(it.ReadAt)) + " ago"
+		if !it.journalOnly {
+			pa.ReadStatus = "Delivered, not read yet"
+			if pa.From != "" {
+				pa.ReadStatus = "Delivered to " + pa.From + ", not read yet"
+			}
+			if it.ReadBy != "" {
+				pa.ReadStatus = "Read by " + clean(it.ReadBy)
+				pa.ReadAt = it.ReadAt.Format(time.RFC3339)
+				pa.ReadAge = age(now.Sub(it.ReadAt)) + " ago"
+			}
 		}
 		// The rows are newest first: the first answer of the owner is the last one.
 		if lastAnswer == "" && !it.settledInChat {
