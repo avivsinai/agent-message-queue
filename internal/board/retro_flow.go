@@ -256,7 +256,7 @@ func parseRetroFlowRow(row RetroDeliveryRow, index int) (retroFlowRow, bool) {
 }
 
 func retroFlowIdentityKnown(row retroFlowRow) bool {
-	return row.session != "" && row.seat != ""
+	return row.seat != ""
 }
 
 func retroFlowBusyIntervals(rows []retroFlowRow, except int) []retroFlowInterval {

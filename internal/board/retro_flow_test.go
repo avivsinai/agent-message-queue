@@ -208,6 +208,22 @@ func TestRetroFlowUnknownSeatWithholdsOverlap(t *testing.T) {
 	}
 }
 
+// Review finding: an empty session is the known base root, not an unknown builder.
+func TestRetroFlowBaseRootSeatHasOverlapEvidence(t *testing.T) {
+	rows := []RetroDeliveryRow{
+		flowRow("a", 0, 10, 70, 80, []retroDeliveryReviewHistory{flowReview(1, 20, 30, "fix"), flowReview(2, 50, 60, "pass")}),
+		flowRow("b", 0, 35, 65, 75, []retroDeliveryReviewHistory{flowReview(1, 45, 55, "pass")}),
+	}
+	rows[0].Session, rows[1].Session = "", ""
+	got := buildRetroFlow(RetroDeliveryReport{HistoryCovered: true, Rows: rows})
+	if got.Scheduling.SeatAvailableSeconds == nil || *got.Scheduling.SeatAvailableSeconds != 30*60 {
+		t.Fatalf("base-root availability = %v, want 30m", got.Scheduling.SeatAvailableSeconds)
+	}
+	if got.Repair.BuilderBusySeconds == nil || *got.Repair.BuilderBusySeconds != 10*60 {
+		t.Fatalf("base-root busy overlap = %v, want 10m", got.Repair.BuilderBusySeconds)
+	}
+}
+
 func TestRetroFlowWithoutWaitHasNoRecoverableShare(t *testing.T) {
 	row := flowRow("a", 0, 0, 20, 20, []retroDeliveryReviewHistory{flowReview(1, 10, 20, "pass")})
 	got := buildRetroFlow(RetroDeliveryReport{HistoryCovered: true, Rows: []RetroDeliveryRow{row}})
