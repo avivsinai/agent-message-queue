@@ -8,6 +8,15 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.342.2](https://github.com/avivsinai/agent-message-queue/compare/v0.342.1...v0.342.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **board:** keep known model ratios with unattributed tasks ([#3308](https://github.com/avivsinai/agent-message-queue/issues/3308)) ([53f50bd](https://github.com/avivsinai/agent-message-queue/commit/53f50bd8a0579a5dacb9b58128c6730d8c016e36))
+* **board:** load the Inbox after a finished team request ([#3307](https://github.com/avivsinai/agent-message-queue/issues/3307)) ([194b5bf](https://github.com/avivsinai/agent-message-queue/commit/194b5bf7ebeadfbd7f238f0476d18b7866b0f031))
+* **coop:** hold the Claude doorbell only while folder trust is pending ([#3309](https://github.com/avivsinai/agent-message-queue/issues/3309)) ([a312962](https://github.com/avivsinai/agent-message-queue/commit/a312962bc15e7d10eff818c5acf99327bf28b1c1))
+
 ## [0.342.1](https://github.com/avivsinai/agent-message-queue/compare/v0.342.0...v0.342.1) (2027-01-01)
 
 
