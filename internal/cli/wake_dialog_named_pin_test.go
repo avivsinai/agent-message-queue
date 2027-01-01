@@ -286,6 +286,7 @@ func TestCoopExecWarnsWhenTheFolderSelectsAnotherQueue(t *testing.T) {
 // and no .amqrc gets the line too: the queue found there is read in that
 // repository, not in the folder where coop exec starts.
 func TestCoopExecWarnsForTheFolderWhereCodexWorks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	setCodexTerminalForTest(t, "xterm-256color")
 	master, terminal, err := pty.Open()
 	if err != nil {
