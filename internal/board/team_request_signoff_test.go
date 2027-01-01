@@ -75,6 +75,10 @@ func TestTeamRequestCheckAgainSignoffRoundTrip(t *testing.T) {
 	testTeamRequestSignoffRoundTrip(t, TeamRequestLaunchPrepared, TeamRequestCheckAgain)
 }
 
+func TestTeamRequestStartingCheckAgainSignoffRoundTrip(t *testing.T) {
+	testTeamRequestSignoffRoundTrip(t, TeamRequestStarting, TeamRequestCheckAgain)
+}
+
 func testTeamRequestSignoffRoundTrip(t *testing.T, state, option string) {
 	s, _ := acquisitionTestStore(t)
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
