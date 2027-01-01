@@ -98,12 +98,14 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 		released := map[string]bool{}
 		var held, repairs []string
 		openBuilds := 0
+		handoffRequired := false
 		addWork := func(item string) {
 			if seen[item] || excludedIDs[item] {
 				return
 			}
 			seen[item] = true
 			state := workWaiting(scan.Entries, item, r.Actor)
+			handoffRequired = handoffRequired || state.handoffRequired
 			if !state.openBuild() {
 				released[item] = true
 				return
@@ -137,17 +139,23 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 		if len(held) > 0 {
 			slices.Sort(held)
 			message := r.Actor + " already holds " + strings.Join(held, ", ")
+			if handoffRequired {
+				message += "; hand the work over with amq handoff"
+			}
 			if len(excluded) > 0 {
 				slices.Sort(excluded)
 				message += "; not counted: " + strings.Join(excluded, ", ")
 			}
 			return exitcode.ActionRequiredError("%s", message)
 		}
-		if err := checkIdleRequests(r, reduction.Obligations, released, excludedIDs); err != nil {
+		for item := range released {
+			excludedIDs[item] = true
+		}
+		if err := checkIdleRequests(r, reduction.Obligations, excludedIDs); err != nil {
 			return err
 		}
 		if openBuilds >= plan.OpenBuildsPerWorker {
-			return exitcode.ActionRequiredError("seat has %d open builds (limit %d per live worker); one must merge or be parked first", openBuilds, plan.OpenBuildsPerWorker)
+			return exitcode.ActionRequiredError("seat has %d open builds (limit %d per seat); one must merge or be parked first", openBuilds, plan.OpenBuildsPerWorker)
 		}
 		cards, err := beads.ReadyFleet()
 		if err != nil {
@@ -188,7 +196,7 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 	return result, err
 }
 
-func checkIdleRequests(r Request, obligations []*thread.Obligation, released, excluded map[string]bool) error {
+func checkIdleRequests(r Request, obligations []*thread.Obligation, excluded map[string]bool) error {
 	owner := thread.Participant{Handle: r.Actor, Session: r.Root.Session}
 	var blockers []string
 	for _, ob := range obligations {
@@ -199,7 +207,7 @@ func checkIdleRequests(r Request, obligations []*thread.Obligation, released, ex
 		if parseErr != nil {
 			item = ""
 		}
-		if released[item] || boardcontract.ExcludedDispatchTodo(ob.Opener.Kind, item, ob.Opener.Thread, excluded) {
+		if boardcontract.ExcludedDispatchTodo(ob.Opener.Kind, item, ob.Opener.Thread, excluded) {
 			continue
 		}
 		// The actor can close only its own requests under a pinned AM_ME.

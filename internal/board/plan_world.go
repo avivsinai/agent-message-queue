@@ -54,19 +54,28 @@ func (s Snapshot) PlanWorld(cfg Config, fresh Freshness) (plan.World, error) {
 	return world, nil
 }
 
+func planThreadEntry(message Message) thread.Entry {
+	created, _ := time.Parse(time.RFC3339Nano, message.Created)
+	return thread.Entry{
+		ID: message.ID, Thread: message.Thread, Kind: message.Kind, From: message.From, To: message.To,
+		Labels: message.Labels, Refs: message.Refs, Context: message.Context,
+		ContextError: message.ContextError, Created: message.Created, RawTime: created,
+	}
+}
+
 func applyPlanParkStates(world plan.World, s Snapshot) {
 	events := map[string][]thread.Entry{}
 	for _, message := range s.Messages {
-		item, _ := message.Context["task"].(string)
-		if message.Context["event"] != format.DispatchParkEvent || !boardcontract.IsBeadID(item) {
+		item, present, err := format.ParseTaskRef(message.Context)
+		if message.Context["event"] == format.DispatchParkEvent {
+			item, _ = message.Context["task"].(string)
+		} else if message.Kind != format.KindTodo || err != nil || !present {
 			continue
 		}
-		created, _ := time.Parse(time.RFC3339Nano, message.Created)
-		events[item] = append(events[item], thread.Entry{
-			ID: message.ID, Thread: message.Thread, From: message.From, To: message.To,
-			Labels: message.Labels, Refs: message.Refs, Context: message.Context,
-			ContextError: message.ContextError, Created: message.Created, RawTime: created,
-		})
+		if !boardcontract.IsBeadID(item) || message.Thread != format.DispatchThreadID(item) {
+			continue
+		}
+		events[item] = append(events[item], planThreadEntry(message))
 	}
 	for index := range world.Items {
 		item := &world.Items[index]
@@ -81,7 +90,7 @@ func applyPlanParkStates(world plan.World, s Snapshot) {
 			return entries[i].RawTime.Before(entries[j].RawTime)
 		})
 		state := boardcontract.ReduceDispatchPark(entries, item.ID)
-		if !state.Parked || state.Invalid || item.Stage == plan.Rework {
+		if !state.Parked || state.Invalid || item.Stage != plan.Building {
 			continue
 		}
 		item.Stage = plan.Parked
@@ -107,68 +116,103 @@ type planReviewRequest struct {
 	opened   time.Time
 }
 
-type planHandover struct {
-	request Request
-	opened  time.Time
-}
-
 // planHandedOverRequests retains a current builder handover after a
 // non-verdict response closes its obligation. The latest matching request
 // wins; malformed evidence and a repair verdict fail closed.
-func planHandedOverRequests(model Model, cards []Card, identity planSeatIdentity, itemIDs map[string]string) map[string][]planReviewRequest {
-	latest := map[string]planHandover{}
+func planHandedOverRequests(s Snapshot, model Model, cards []Card, identity planSeatIdentity, itemIDs map[string]string) map[string][]planReviewRequest {
+	requestsByID := map[string]Request{}
 	for _, list := range [][]Request{model.Requests.Recent, model.Requests.Older, model.Requests.Undated} {
 		for _, request := range list {
-			if request.Message.Kind != format.KindReviewRequest || request.Sender == nil {
-				continue
+			if request.Message.Kind == format.KindReviewRequest {
+				requestsByID[request.Message.ID] = request
 			}
-			opened, _ := messageTime(request.Message)
-			prRef, _ := parseHandoffPullRequestRef(request.Message.Context)
-			ask := openWorkAsk{taskRef: taskRefFromContext(request.Message.Context)}
+		}
+	}
+	evidence := map[string][]thread.Entry{}
+	requestCards := map[string][]string{}
+	for _, message := range s.Messages {
+		entry := planThreadEntry(message)
+		switch message.Kind {
+		case format.KindTodo:
+			item, present, err := format.ParseTaskRef(message.Context)
+			if err == nil && present && itemIDs[item] != "" && message.Thread == format.DispatchThreadID(item) {
+				evidence[item] = append(evidence[item], entry)
+			}
+		case format.KindReviewRequest:
+			prRef, _ := parseHandoffPullRequestRef(message.Context)
+			ask := openWorkAsk{taskRef: taskRefFromContext(message.Context)}
 			for _, card := range cards {
-				if !planAskMatchesCard(ask, card, prRef) {
-					continue
-				}
-				builder := ""
-				for _, owner := range card.Owners {
-					if owner.Kind == OwnerAgent {
-						builder, _ = identity.workID(owner.Session, owner.Handle)
-						break
-					}
-				}
-				if builder == "" || identity.id(request.Sender.Session, request.Sender.Handle) != builder {
-					continue
-				}
-				old, ok := latest[card.ID]
-				if !ok || opened.After(old.opened) || opened.Equal(old.opened) && request.Message.ID > old.request.Message.ID {
-					latest[card.ID] = planHandover{request: request, opened: opened}
+				if planAskMatchesCard(ask, card, prRef) {
+					evidence[card.ID] = append(evidence[card.ID], entry)
+					requestCards[message.ID] = append(requestCards[message.ID], card.ID)
 				}
 			}
 		}
 	}
-	out := map[string][]planReviewRequest{}
-	for cardID, handover := range latest {
-		commit, present, err := boardcontract.ParseHandoffCommit(handover.request.Message.Context)
-		if err != nil || !present {
+	for _, message := range s.Messages {
+		if message.Kind != format.KindReviewResponse {
 			continue
 		}
-		repair := false
-		reviewers := map[string]bool{}
-		var requests []planReviewRequest
-		for _, recipient := range handover.request.Recipients {
-			if verdict := recipient.Verdict; verdict != nil && format.CommitIDsEqual(verdict.Commit, commit) && verdict.Verdict == boardcontract.ReviewVerdictChangesRequested {
-				repair = true
-				break
+		for _, ref := range message.Refs {
+			for _, cardID := range requestCards[ref] {
+				evidence[cardID] = append(evidence[cardID], planThreadEntry(message))
 			}
+		}
+	}
+	out := map[string][]planReviewRequest{}
+	for cardID, entries := range evidence {
+		for i := range entries {
+			if entries[i].Kind != format.KindTodo && entries[i].Kind != format.KindReviewRequest {
+				continue
+			}
+			context := make(map[string]any, len(entries[i].Context)+1)
+			for key, value := range entries[i].Context {
+				context[key] = value
+			}
+			context[format.TaskRefKey] = cardID
+			entries[i].Context = context
+			if entries[i].Kind == format.KindTodo {
+				entries[i].Thread = format.DispatchThreadID(cardID)
+			}
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].RawTime.Equal(entries[j].RawTime) {
+				return entries[i].ID < entries[j].ID
+			}
+			return entries[i].RawTime.Before(entries[j].RawTime)
+		})
+		handover := boardcontract.ReduceReviewHandover(entries, cardID)
+		if !handover.HandedOver {
+			continue
+		}
+		request, ok := requestsByID[handover.RequestID]
+		if !ok || request.Sender == nil {
+			continue
+		}
+		builder := ""
+		for _, card := range cards {
+			if card.ID != cardID {
+				continue
+			}
+			for _, owner := range card.Owners {
+				if owner.Kind == OwnerAgent {
+					builder, _ = identity.workID(owner.Session, owner.Handle)
+					break
+				}
+			}
+		}
+		if builder == "" || identity.id(request.Sender.Session, request.Sender.Handle) != builder {
+			continue
+		}
+		opened, _ := messageTime(request.Message)
+		reviewers := map[string]bool{}
+		for _, recipient := range request.Recipients {
 			reviewer := identity.id(recipient.Session, recipient.Handle)
 			if reviewer == "" || reviewers[reviewer] {
 				continue
 			}
 			reviewers[reviewer] = true
-			requests = append(requests, planReviewRequest{item: itemIDs[cardID], reviewer: reviewer, opened: handover.opened})
-		}
-		if !repair {
-			out[cardID] = requests
+			out[cardID] = append(out[cardID], planReviewRequest{item: itemIDs[cardID], reviewer: reviewer, opened: opened})
 		}
 	}
 	return out
@@ -202,7 +246,7 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 			})
 		}
 	}
-	handedOver := planHandedOverRequests(model, cards, identity, itemIDs)
+	handedOver := planHandedOverRequests(s, model, cards, identity, itemIDs)
 	for cardID, handover := range handedOver {
 		for _, request := range handover {
 			if !slices.ContainsFunc(requests[cardID], func(existing planReviewRequest) bool { return existing.reviewer == request.reviewer }) {

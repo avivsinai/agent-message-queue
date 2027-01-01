@@ -23,9 +23,42 @@ func TestPlanItemsClosedNonVerdictHandoverReleasesBuilder(t *testing.T) {
 	activity := TaskActivityReport{Active: []ActiveTaskActivity{{CardID: "work-old", Stage: "doing",
 		Owners: []TaskOwner{{Kind: "agent", Session: "s1", Handle: "builder"}}}}}
 	seats := []plan.Seat{{Host: "host", Session: "s1", Handle: "builder"}, {Host: "host", Session: "s1", Handle: "reviewer"}}
-	items, _ := planItems(Snapshot{HostID: "host"}, model, activity, seats, now)
+	snapshot := Snapshot{HostID: "host", Messages: map[string]Message{"review-1": model.Requests.Recent[0].Message}}
+	items, _ := planItems(snapshot, model, activity, seats, now)
 	if len(items) != 1 || items[0].Stage != plan.Review || len(items[0].Working) != 0 || len(items[0].Asked) != 1 || items[0].Asked[0] != "host/s1/reviewer" {
 		t.Fatalf("closed handover projection = %+v", items)
+	}
+}
+
+func TestPlanItemsHandoverUsesAssignmentAndRepairEvidence(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name  string
+		later Message
+	}{
+		{name: "newer assignment", later: Message{ID: "assign-2", Kind: format.KindTodo, Thread: format.DispatchThreadID("work-old"),
+			Context: map[string]any{"task_ref": "work-old"}, Created: now.Format(time.RFC3339Nano)}},
+		{name: "repair verdict", later: Message{ID: "response-2", Kind: format.KindReviewResponse, From: "reviewer", Refs: []string{"review-1"},
+			Context: map[string]any{"review_verdict": map[string]any{"verdict": "changes_requested", "commit": "80ef0901ad9a7ab0ac288422437bb300270e846f"}}, Created: now.Format(time.RFC3339Nano)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := Message{ID: "review-1", Kind: format.KindReviewRequest, From: "builder", To: []string{"reviewer"}, Created: now.Add(-time.Hour).Format(time.RFC3339Nano),
+				Context: map[string]any{"task_ref": "work-old", "handoff": map[string]any{"commit": "80ef0901ad9a7ab0ac288422437bb300270e846f"}}}
+			model := Model{
+				Columns: []ColumnView{{Cards: []Card{{ID: "work-old", Title: "Handover", Stage: StageInProgress,
+					Owners: []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}}}}}},
+				Requests: RequestView{Recent: []Request{{Message: request, Sender: &Participant{Session: "s1", Handle: "builder"}, Open: false, ObligationState: ObligationClosed,
+					Recipients: []RequestRecipient{{Session: "s1", Handle: "reviewer", Scoped: true}}}}},
+			}
+			activity := TaskActivityReport{Active: []ActiveTaskActivity{{CardID: "work-old", Stage: "doing",
+				Owners: []TaskOwner{{Kind: "agent", Session: "s1", Handle: "builder"}}}}}
+			seats := []plan.Seat{{Host: "host", Session: "s1", Handle: "builder"}, {Host: "host", Session: "s1", Handle: "reviewer"}}
+			snapshot := Snapshot{HostID: "host", Messages: map[string]Message{"review-1": request, "later-2": test.later}}
+			items, _ := planItems(snapshot, model, activity, seats, now)
+			if len(items) != 1 || items[0].Stage != plan.Building || len(items[0].Asked) != 0 {
+				t.Fatalf("handover should be held = %+v", items)
+			}
+		})
 	}
 }
 
@@ -63,5 +96,42 @@ func TestApplyPlanParkStatesProjectsActiveWaitOnly(t *testing.T) {
 	}
 	if got := world.Items[2]; got.Parked || got.Stage != plan.Rework {
 		t.Fatalf("rework must stay held = %+v", got)
+	}
+}
+
+func TestApplyPlanParkStatesEndsWaitOnReassignment(t *testing.T) {
+	started := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	item := "agent-message-queue-p4"
+	world := plan.World{Items: []plan.Item{{ID: item, Stage: plan.Building}}}
+	snapshot := Snapshot{Messages: map[string]Message{
+		"park": {ID: "park", Thread: format.DispatchThreadID(item), Kind: format.KindStatus, Labels: []string{"task:" + item},
+			Context: map[string]any{"event": format.DispatchParkEvent, "task": item, "reason": "owner", "started_at": started.Format(time.RFC3339Nano)}, Created: started.Format(time.RFC3339Nano)},
+		"assign": {ID: "assign", Thread: format.DispatchThreadID(item), Kind: format.KindTodo,
+			Context: map[string]any{"task_ref": item}, Created: started.Add(time.Hour).Format(time.RFC3339Nano)},
+	}}
+	applyPlanParkStates(world, snapshot)
+	if got := world.Items[0]; got.Parked || got.Stage != plan.Building {
+		t.Fatalf("reassignment retained former holder park = %+v", got)
+	}
+}
+
+func TestApplyPlanParkStatesPreservesNonBuildingStages(t *testing.T) {
+	started := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	world := plan.World{Items: []plan.Item{
+		{ID: "agent-message-queue-p5", Stage: plan.Review},
+		{ID: "agent-message-queue-p6", Stage: plan.Merge},
+		{ID: "agent-message-queue-p7", Stage: plan.Owner},
+		{ID: "agent-message-queue-p8", Stage: plan.Rework},
+	}}
+	snapshot := Snapshot{Messages: map[string]Message{}}
+	for _, item := range world.Items {
+		snapshot.Messages[item.ID] = Message{ID: "park-" + item.ID, Thread: format.DispatchThreadID(item.ID), Kind: format.KindStatus, Labels: []string{"task:" + item.ID},
+			Context: map[string]any{"event": format.DispatchParkEvent, "task": item.ID, "reason": "owner", "started_at": started.Format(time.RFC3339Nano)}, Created: started.Format(time.RFC3339Nano)}
+	}
+	applyPlanParkStates(world, snapshot)
+	for _, item := range world.Items {
+		if item.Parked || item.Stage == plan.Parked {
+			t.Fatalf("non-Building item became parked = %+v", item)
+		}
 	}
 }

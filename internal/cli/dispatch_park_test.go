@@ -188,3 +188,83 @@ func TestDispatchParkReasonValidation(t *testing.T) {
 		t.Fatalf("resume reason = %v", err)
 	}
 }
+
+func TestDispatchParkEndsOnReassignment(t *testing.T) {
+	root := pullTestQueue(t)
+	first := []dispatch.Card{{ID: "work-old", Status: "in_progress", Assignee: "seat"}}
+	ready := pullTestCards{{ID: "work-new", Title: "Next", Description: "Build next.", Status: "open", Labels: []string{"fleet"}}}
+	waitingAssignment(t, root, "work-old")
+	dispatchResult(t, root, waitingTestRun(first, nil), "park", "work-old", "--me", "seat", "--reason", "outside decision", "--tracker", "beads")
+	runSendJSONForTest(t, "--root", root, "--me", "lead", "--to", "other", "--kind", format.KindTodo, "--thread", format.DispatchThreadID("work-old"),
+		"--context", `{"task_ref":"work-old"}`, "--body", "You build it now", "--json")
+	second := []dispatch.Card{{ID: "work-old", Status: "in_progress", Assignee: "other"}}
+	_, _, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"next", "--root", root, "--me", "other"}, waitingTestRun(second, ready), syncSharedPR)
+	})
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "other already holds work-old") || ready[0].Assignee != "" {
+		t.Fatalf("former holder park freed new holder: err=%v, ready=%+v", err, ready)
+	}
+}
+
+func TestDispatchHandoverKeepsLeadTodo(t *testing.T) {
+	root := pullTestQueue(t)
+	active := []dispatch.Card{{ID: "work-old", Status: "in_progress", Assignee: "seat"}}
+	ready := pullTestCards{{ID: "work-new", Title: "Next", Description: "Build next.", Status: "open", Labels: []string{"fleet"}}}
+	waitingAssignment(t, root, "work-old")
+	waitingReview(t, root, "work-old")
+	runSendJSONForTest(t, "--root", root, "--me", "lead", "--to", "seat", "--kind", format.KindTodo, "--thread", "p2p/lead__seat",
+		"--context", `{"task_ref":"work-old"}`, "--body", "Repair this first", "--json")
+	err := waitingNextError(t, root, waitingTestRun(active, ready))
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "owes work") || ready[0].Assignee != "" {
+		t.Fatalf("open lead todo was ignored: err=%v, ready=%+v", err, ready)
+	}
+}
+
+func TestDispatchHandoverRequiresACommit(t *testing.T) {
+	t.Run("missing later commit keeps earlier handover", func(t *testing.T) {
+		root := pullTestQueue(t)
+		active := []dispatch.Card{{ID: "work-old", Status: "in_progress", Assignee: "seat"}}
+		ready := pullTestCards{{ID: "work-new", Title: "Next", Description: "Build next.", Status: "open", Labels: []string{"fleet"}}}
+		waitingAssignment(t, root, "work-old")
+		waitingReview(t, root, "work-old")
+		runSendJSONForTest(t, "--root", root, "--me", "seat", "--to", "other", "--kind", format.KindReviewRequest,
+			"--context", `{"task_ref":"work-old"}`, "--body", "Please also read the docs page", "--json")
+		result := dispatchResult(t, root, waitingTestRun(active, ready), "next", "--me", "seat")
+		if result.Item != "work-new" {
+			t.Fatalf("next after commit-less follow-up = %+v", result)
+		}
+	})
+	t.Run("no exact head names handoff remedy", func(t *testing.T) {
+		root := pullTestQueue(t)
+		active := []dispatch.Card{{ID: "work-old", Status: "in_progress", Assignee: "seat"}}
+		ready := pullTestCards{{ID: "work-new", Title: "Next", Description: "Build next.", Status: "open", Labels: []string{"fleet"}}}
+		waitingAssignment(t, root, "work-old")
+		runSendJSONForTest(t, "--root", root, "--me", "seat", "--to", "other", "--kind", format.KindReviewRequest,
+			"--context", `{"task_ref":"work-old"}`, "--body", "Please review", "--json")
+		err := waitingNextError(t, root, waitingTestRun(active, ready))
+		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "hand the work over with amq handoff") || ready[0].Assignee != "" {
+			t.Fatalf("missing handoff remedy: err=%v, ready=%+v", err, ready)
+		}
+	})
+}
+
+func TestDispatchParkRecoversFromInvalidEvidence(t *testing.T) {
+	root := pullTestQueue(t)
+	active := []dispatch.Card{{ID: "work-old", Status: "in_progress", Assignee: "seat"}}
+	ready := pullTestCards{{ID: "work-new", Title: "Next", Description: "Build next.", Status: "open", Labels: []string{"fleet"}}}
+	run := waitingTestRun(active, ready)
+	waitingAssignment(t, root, "work-old")
+	runSendJSONForTest(t, "--root", root, "--me", "other", "--to", "lead", "--kind", "status", "--notify", "passive", "--labels", "task:work-old", "--thread", format.DispatchThreadID("work-old"),
+		"--context", `{"event":"dispatch_park","task":"work-old","reason":"x","started_at":"2026-12-31T10:00:00Z","ended_at":"2026-12-31T11:00:00Z"}`, "--body", "end without start", "--json")
+	_, _, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"park", "work-old", "--root", root, "--me", "seat", "--resume", "--tracker", "beads"}, run, syncSharedPR)
+	})
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "invalid park evidence") {
+		t.Fatalf("resume with invalid evidence = %v", err)
+	}
+	dispatchResult(t, root, run, "park", "work-old", "--me", "seat", "--reason", "owner", "--tracker", "beads")
+	result := dispatchResult(t, root, run, "next", "--me", "seat")
+	if result.Item != "work-new" {
+		t.Fatalf("new park did not recover admission = %+v", result)
+	}
+}

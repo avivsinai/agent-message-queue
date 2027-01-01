@@ -20,13 +20,23 @@ type DispatchParkState struct {
 }
 
 // ReduceDispatchPark reduces park intervals on the item's reserved work
-// thread. A start without an end parks the item; a matching end resumes it.
-// Unknown task events do not affect the result.
+// thread. A newer assignment clears earlier wait evidence. A valid start
+// recovers malformed history; an end still requires a matching active start.
 func ReduceDispatchPark(entries []thread.Entry, item string) DispatchParkState {
 	var state DispatchParkState
 	threadID := format.DispatchThreadID(item)
 	for _, entry := range entries {
-		if entry.Thread != threadID || entry.Context["event"] != format.DispatchParkEvent {
+		if entry.Thread != threadID {
+			continue
+		}
+		if entry.Kind == format.KindTodo && entry.ContextError == "" {
+			task, present, err := format.ParseTaskRef(entry.Context)
+			if err == nil && present && task == item {
+				state = DispatchParkState{}
+				continue
+			}
+		}
+		if entry.Context["event"] != format.DispatchParkEvent {
 			continue
 		}
 		task, _ := entry.Context["task"].(string)

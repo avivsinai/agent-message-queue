@@ -36,7 +36,7 @@ Build what the brief asks, hand the candidate to the named reviewer, and report 
 
 ## Pulling ready work
 
-Run `amq dispatch next` whenever you are free and owe no repair, todo, or review. Active build or repair work holds you. A current exact-head review handover frees you even before its thread closes; a rejected review makes the repair your first work. At most two open, non-parked builds may wait per live worker. For a named wait on the owner, an outside person, or an outside event, the holder or requester runs `amq dispatch park <id> --reason "..."`; parked work does not consume that admission. Resume it with `amq dispatch park <id> --resume`. Do not park review waiting: the handover already records it.
+Run `amq dispatch next` whenever you are free and owe no repair, todo, or review. Active build or repair work holds you. A current exact-head review handover frees you even before its thread closes; a rejected review makes the repair your first work. At most two open, non-parked builds may wait per seat. For a named wait on the owner, an outside person, or an outside event, the holder or requester runs `amq dispatch park <id> --reason "..."`; parked work does not consume that admission. Resume it with `amq dispatch park <id> --resume`. Do not park review waiting: the handover already records it.
 
 Renew long leases with `bd --actor <handle> heartbeat <id>`; if heartbeat fails (reclaimed or closed), stop and check with the lead.
 

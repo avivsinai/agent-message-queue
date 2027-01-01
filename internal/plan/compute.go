@@ -354,7 +354,7 @@ func (c *computer) refusal(si, seat int) (Reason, bool) {
 			return hardRule("if this seat writes it, too few seats are left to review it", "another seat that can review it", map[string]float64{"reviewers_before": float64(now), "reviewers_after": float64(after)})
 		}
 	}
-	if s.verb == Build && c.open[seat] >= 2*c.seats[seat].workers() {
+	if s.verb == Build && c.open[seat] >= OpenBuildsPerWorker*c.seats[seat].workers() {
 		r := because(ReasonBuildAdmission, map[string]float64{"open_builds": float64(c.open[seat]), "admission": float64(OpenBuildsPerWorker * c.seats[seat].workers())})
 		r.WaitFor = "one of them to merge"
 		return r, true

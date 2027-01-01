@@ -35,7 +35,7 @@ func (o *operation) park() error {
 	}
 	o.Result.Assignee = o.card.Assignee
 	state := boardcontract.ReduceDispatchPark(o.h.events, o.Item)
-	if state.Invalid {
+	if state.Invalid && o.Resume {
 		return exitcode.ActionRequiredError("%s has invalid park evidence; inspect %s", o.Item, o.Result.Thread)
 	}
 	if !o.Resume && state.Parked {
