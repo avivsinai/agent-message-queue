@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/plan"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 const planHistoryLimit = 10000
@@ -48,7 +50,45 @@ func (s Snapshot) PlanWorld(cfg Config, fresh Freshness) (plan.World, error) {
 	items, reviews := planItems(s, model, activity, seats, at)
 	world.Items = items
 	world.History = planHistory(s, model, activity, reviews, seats, at)
+	applyPlanParkStates(world, s)
 	return world, nil
+}
+
+func applyPlanParkStates(world plan.World, s Snapshot) {
+	events := map[string][]thread.Entry{}
+	for _, message := range s.Messages {
+		item, _ := message.Context["task"].(string)
+		if message.Context["event"] != format.DispatchParkEvent || !boardcontract.IsBeadID(item) {
+			continue
+		}
+		created, _ := time.Parse(time.RFC3339Nano, message.Created)
+		events[item] = append(events[item], thread.Entry{
+			ID: message.ID, Thread: message.Thread, From: message.From, To: message.To,
+			Labels: message.Labels, Refs: message.Refs, Context: message.Context,
+			ContextError: message.ContextError, Created: message.Created, RawTime: created,
+		})
+	}
+	for index := range world.Items {
+		item := &world.Items[index]
+		entries := events[item.ID]
+		if len(entries) == 0 {
+			continue
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].RawTime.Equal(entries[j].RawTime) {
+				return entries[i].ID < entries[j].ID
+			}
+			return entries[i].RawTime.Before(entries[j].RawTime)
+		})
+		state := boardcontract.ReduceDispatchPark(entries, item.ID)
+		if !state.Parked || state.Invalid || item.Stage == plan.Rework {
+			continue
+		}
+		item.Stage = plan.Parked
+		item.Parked = true
+		item.ParkedSince = state.Since
+		item.ParkedReason = state.Reason
+	}
 }
 
 func planCards(model Model) []Card {
@@ -65,6 +105,73 @@ type planReviewRequest struct {
 	item     string
 	reviewer string
 	opened   time.Time
+}
+
+type planHandover struct {
+	request Request
+	opened  time.Time
+}
+
+// planHandedOverRequests retains a current builder handover after a
+// non-verdict response closes its obligation. The latest matching request
+// wins; malformed evidence and a repair verdict fail closed.
+func planHandedOverRequests(model Model, cards []Card, identity planSeatIdentity, itemIDs map[string]string) map[string][]planReviewRequest {
+	latest := map[string]planHandover{}
+	for _, list := range [][]Request{model.Requests.Recent, model.Requests.Older, model.Requests.Undated} {
+		for _, request := range list {
+			if request.Message.Kind != format.KindReviewRequest || request.Sender == nil {
+				continue
+			}
+			opened, _ := messageTime(request.Message)
+			prRef, _ := parseHandoffPullRequestRef(request.Message.Context)
+			ask := openWorkAsk{taskRef: taskRefFromContext(request.Message.Context)}
+			for _, card := range cards {
+				if !planAskMatchesCard(ask, card, prRef) {
+					continue
+				}
+				builder := ""
+				for _, owner := range card.Owners {
+					if owner.Kind == OwnerAgent {
+						builder, _ = identity.workID(owner.Session, owner.Handle)
+						break
+					}
+				}
+				if builder == "" || identity.id(request.Sender.Session, request.Sender.Handle) != builder {
+					continue
+				}
+				old, ok := latest[card.ID]
+				if !ok || opened.After(old.opened) || opened.Equal(old.opened) && request.Message.ID > old.request.Message.ID {
+					latest[card.ID] = planHandover{request: request, opened: opened}
+				}
+			}
+		}
+	}
+	out := map[string][]planReviewRequest{}
+	for cardID, handover := range latest {
+		commit, present, err := boardcontract.ParseHandoffCommit(handover.request.Message.Context)
+		if err != nil || !present {
+			continue
+		}
+		repair := false
+		reviewers := map[string]bool{}
+		var requests []planReviewRequest
+		for _, recipient := range handover.request.Recipients {
+			if verdict := recipient.Verdict; verdict != nil && format.CommitIDsEqual(verdict.Commit, commit) && verdict.Verdict == boardcontract.ReviewVerdictChangesRequested {
+				repair = true
+				break
+			}
+			reviewer := identity.id(recipient.Session, recipient.Handle)
+			if reviewer == "" || reviewers[reviewer] {
+				continue
+			}
+			reviewers[reviewer] = true
+			requests = append(requests, planReviewRequest{item: itemIDs[cardID], reviewer: reviewer, opened: handover.opened})
+		}
+		if !repair {
+			out[cardID] = requests
+		}
+	}
+	return out
 }
 
 func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []plan.Seat, now time.Time) ([]plan.Item, map[string][]planReviewRequest) {
@@ -95,6 +202,14 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 			})
 		}
 	}
+	handedOver := planHandedOverRequests(model, cards, identity, itemIDs)
+	for cardID, handover := range handedOver {
+		for _, request := range handover {
+			if !slices.ContainsFunc(requests[cardID], func(existing planReviewRequest) bool { return existing.reviewer == request.reviewer }) {
+				requests[cardID] = append(requests[cardID], request)
+			}
+		}
+	}
 	cardByTask := map[string]string{}
 	for _, card := range cards {
 		for _, id := range planCardTaskIDs(card) {
@@ -106,6 +221,9 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 		stage, blocked, owner := planCardStage(card)
 		if stage == "" {
 			continue
+		}
+		if stage == plan.Building && len(handedOver[card.ID]) > 0 {
+			stage = plan.Review
 		}
 		approved := card.Stage == StageInReview && stage == plan.Merge
 		if approved {

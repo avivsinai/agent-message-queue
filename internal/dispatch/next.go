@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/plan"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -86,17 +87,67 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 				excludedIDs[card.ID] = true
 			}
 		}
-		if len(counted) > 0 {
-			slices.Sort(counted)
-			held := strings.Join(counted, ", ")
+		scan, err := thread.CollectAll([]thread.ScanRoot{r.Root}, time.Time{}, nil, nil)
+		if err != nil {
+			return err
+		}
+		cutoff := time.Now().Add(-thread.DefaultObligationMaxAge)
+		reduction := thread.ReduceObligations([]thread.ScanRoot{r.Root}, scan.Entries, cutoff, nil)
+		owner := thread.Participant{Handle: r.Actor, Session: r.Root.Session}
+		seen := map[string]bool{}
+		released := map[string]bool{}
+		var held, repairs []string
+		openBuilds := 0
+		addWork := func(item string) {
+			if seen[item] || excludedIDs[item] {
+				return
+			}
+			seen[item] = true
+			state := workWaiting(scan.Entries, item, r.Actor)
+			if !state.openBuild() {
+				released[item] = true
+				return
+			}
+			openBuilds++
+			if state.repair {
+				repairs = append(repairs, item)
+			}
+			if state.released() {
+				released[item] = true
+				return
+			}
+			held = append(held, item)
+		}
+		for _, item := range counted {
+			addWork(item)
+		}
+		for _, ob := range reduction.Obligations {
+			if !ob.Open() || ob.Owner != owner || ob.Opener.Kind != format.KindTodo {
+				continue
+			}
+			item, ok, parseErr := format.ParseTaskRef(ob.Opener.Context)
+			if parseErr == nil && ok && ob.Opener.Thread == format.DispatchThreadID(item) {
+				addWork(item)
+			}
+		}
+		if len(repairs) > 0 {
+			slices.Sort(repairs)
+			return exitcode.ActionRequiredError("repair rejected work before a new build: %s", strings.Join(repairs, ", "))
+		}
+		if len(held) > 0 {
+			slices.Sort(held)
+			message := r.Actor + " already holds " + strings.Join(held, ", ")
 			if len(excluded) > 0 {
 				slices.Sort(excluded)
-				held += "; not counted: " + strings.Join(excluded, ", ")
+				message += "; not counted: " + strings.Join(excluded, ", ")
 			}
-			return exitcode.ActionRequiredError("%s already holds %s", r.Actor, held)
+			return exitcode.ActionRequiredError("%s", message)
 		}
-		if err := checkIdleRequests(r, excludedIDs); err != nil {
+		if err := checkIdleRequests(r, reduction.Obligations, released, excludedIDs); err != nil {
 			return err
+		}
+		if openBuilds >= plan.OpenBuildsPerWorker {
+			return exitcode.ActionRequiredError("seat has %d open builds (limit %d per live worker); one must merge or be parked first", openBuilds, plan.OpenBuildsPerWorker)
 		}
 		cards, err := beads.ReadyFleet()
 		if err != nil {
@@ -137,15 +188,10 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 	return result, err
 }
 
-func checkIdleRequests(r Request, excluded map[string]bool) error {
-	cutoff := time.Now().Add(-thread.DefaultObligationMaxAge)
-	_, red, err := thread.ScanObligations([]thread.ScanRoot{r.Root}, cutoff, nil)
-	if err != nil {
-		return err
-	}
+func checkIdleRequests(r Request, obligations []*thread.Obligation, released, excluded map[string]bool) error {
 	owner := thread.Participant{Handle: r.Actor, Session: r.Root.Session}
 	var blockers []string
-	for _, ob := range red.Obligations {
+	for _, ob := range obligations {
 		if !ob.Open() || ob.Owner != owner || (ob.Opener.Kind != format.KindTodo && ob.Opener.Kind != format.KindReviewRequest) {
 			continue
 		}
@@ -153,7 +199,7 @@ func checkIdleRequests(r Request, excluded map[string]bool) error {
 		if parseErr != nil {
 			item = ""
 		}
-		if boardcontract.ExcludedDispatchTodo(ob.Opener.Kind, item, ob.Opener.Thread, excluded) {
+		if released[item] || boardcontract.ExcludedDispatchTodo(ob.Opener.Kind, item, ob.Opener.Thread, excluded) {
 			continue
 		}
 		// The actor can close only its own requests under a pinned AM_ME.
