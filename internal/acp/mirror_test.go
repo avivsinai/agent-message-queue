@@ -82,18 +82,21 @@ func (c *codexFake) send(t *testing.T, method, params string) {
 	fn(codex.Notification{Method: method, Params: json.RawMessage(params)})
 }
 
-// sendIfObserved delivers a notification only if an observer is still
-// registered. After rt.Complete, the activity stream's settle grace can
-// expire and detach the observer before the test emits a later-turn event
-// (bead agent-message-queue-fypth, CI run 53166364698).
-func (c *codexFake) sendIfObserved(method, params string) {
+// whileObserved holds c.mu so the activity stream cannot detach the observer
+// until fn finishes emitting notifications (bead agent-message-queue-fypth,
+// CI run 53166364698). Callers use the provided send callback rather than
+// c.send to avoid re-locking c.mu.
+func (c *codexFake) whileObserved(t *testing.T, fn func(send func(method, params string))) {
+	t.Helper()
 	c.mu.Lock()
-	fn := c.notify
-	c.mu.Unlock()
-	if fn == nil {
-		return
+	defer c.mu.Unlock()
+	if c.notify == nil {
+		t.Fatal("no notification observer registered")
 	}
-	fn(codex.Notification{Method: method, Params: json.RawMessage(params)})
+	notify := c.notify
+	fn(func(method, params string) {
+		notify(codex.Notification{Method: method, Params: json.RawMessage(params)})
+	})
 }
 
 // TestRemoteTurnMirrorsNativeActivity is the happy path: while a remote-mode turn runs, the native
@@ -197,13 +200,15 @@ func TestRemoteTurnMirrorsNativeActivity(t *testing.T) {
 	rt.send(t, "item/started", `{"threadId":"fake","turnId":"t1","item":{"type":"commandExecution","id":"c1","command":"ls","status":"inProgress"}}`)
 	rt.send(t, "item/completed", `{"threadId":"fake","turnId":"t1","item":{"type":"commandExecution","id":"c1","command":"ls","status":"completed","aggregatedOutput":"a.txt\n"}}`)
 	rt.send(t, "item/completed", `{"threadId":"fake","turnId":"t1","item":{"type":"agentMessage","id":"m1","text":"hello world"}}`)
-	if !rt.Complete(requestID, "hello world") {
-		t.Fatal("no running request to complete")
-	}
 	// Regression: a local turn that starts right after the
 	// request, inside the stream's settle grace, is not this request's.
-	rt.sendIfObserved("item/agentMessage/delta", `{"threadId":"fake","turnId":"t2","itemId":"m2","delta":"later turn"}`)
-	rt.sendIfObserved("item/started", `{"threadId":"fake","turnId":"t2","item":{"type":"commandExecution","id":"c2","command":"pwd","status":"inProgress"}}`)
+	rt.whileObserved(t, func(send func(method, params string)) {
+		if !rt.Complete(requestID, "hello world") {
+			t.Fatal("no running request to complete")
+		}
+		send("item/agentMessage/delta", `{"threadId":"fake","turnId":"t2","itemId":"m2","delta":"later turn"}`)
+		send("item/started", `{"threadId":"fake","turnId":"t2","item":{"type":"commandExecution","id":"c2","command":"pwd","status":"inProgress"}}`)
+	})
 
 	var kinds []string
 	text := ""
