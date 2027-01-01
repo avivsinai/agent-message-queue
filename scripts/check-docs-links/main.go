@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"net/url"
 	"os"
@@ -10,15 +11,17 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 var (
-	linkPattern       = regexp.MustCompile(`!?\[[^]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+[^)]*)?\)`)
-	referencePattern  = regexp.MustCompile(`^\s{0,3}\[[^]^][^]]*\]:\s*(?:<([^>]+)>|(\S+))`)
-	headingPattern    = regexp.MustCompile(`^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$`)
+	markdownParser    = goldmark.New(goldmark.WithExtensions(extension.GFM)).Parser()
 	htmlAnchorPattern = regexp.MustCompile(`<a\s[^>]*\b(?:id|name)="([^"]+)"`)
-	inlineCode        = regexp.MustCompile("`[^`]*`")
-	headingLink       = regexp.MustCompile(`!?\[([^]]*)\]\([^)]*\)`)
 )
 
 type link struct {
@@ -26,55 +29,100 @@ type link struct {
 	line   int
 }
 
-// markdownLines yields lines outside fenced code blocks.
-func markdownLines(text string, visit func(string, int)) {
-	fenced, fenceChar, fenceLen := false, byte(0), 0
-	for i, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" && (trimmed[0] == '`' || trimmed[0] == '~') {
-			n := 0
-			for n < len(trimmed) && trimmed[n] == trimmed[0] {
-				n++
-			}
-			if n >= 3 {
-				switch {
-				case !fenced && !strings.HasSuffix(trimmed[n:], strings.Repeat(string(trimmed[0]), n)):
-					fenced, fenceChar, fenceLen = true, trimmed[0], n
-				case trimmed[0] == fenceChar && n >= fenceLen:
-					fenced = false
-				}
-				continue
-			}
-		}
-		if !fenced {
-			visit(line, i+1)
-		}
-	}
+type document struct {
+	links   []link
+	anchors map[string]bool
 }
 
-func markdownLinks(text string) []link {
-	var links []link
-	markdownLines(text, func(line string, number int) {
-		line = inlineCode.ReplaceAllString(line, "")
-		for _, pattern := range []*regexp.Regexp{linkPattern, referencePattern} {
-			for _, match := range pattern.FindAllStringSubmatch(line, -1) {
-				target := match[1]
-				if target == "" {
-					target = match[2]
-				}
-				links = append(links, link{target: target, line: number})
-			}
+func parseDocument(source string) document {
+	data := []byte(source)
+	root := markdownParser.Parse(text.NewReader(data))
+	doc := document{anchors: make(map[string]bool)}
+	used := make(map[string]bool)
+	addLink := func(destination []byte, pos int) {
+		line := 1
+		if pos >= 0 && pos <= len(data) {
+			line += bytes.Count(data[:pos], []byte{'\n'})
 		}
+		doc.links = append(doc.links, link{target: string(destination), line: line})
+	}
+	addHTMLAnchors := func(html []byte) {
+		for _, match := range htmlAnchorPattern.FindAllSubmatch(html, -1) {
+			doc.anchors[string(match[1])] = true
+		}
+	}
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch n := node.(type) {
+		case *ast.Link:
+			addLink(n.Destination, n.Pos())
+		case *ast.Image:
+			addLink(n.Destination, n.Pos())
+		case *ast.Heading:
+			base := slug(renderedText(data, n))
+			anchor := base
+			for suffix := 1; used[anchor]; suffix++ {
+				anchor = fmt.Sprintf("%s-%d", base, suffix)
+			}
+			used[anchor] = true
+			doc.anchors[anchor] = true
+		case *ast.RawHTML:
+			addHTMLAnchors(n.Segments.Value(data))
+			return ast.WalkSkipChildren, nil
+		case *ast.HTMLBlock:
+			addHTMLAnchors(n.Lines().Value(data))
+		}
+		return ast.WalkContinue, nil
 	})
-	return links
+	return doc
+}
+
+// renderedText returns the text a heading contributes to the rendered document.
+func renderedText(source []byte, heading *ast.Heading) string {
+	var b strings.Builder
+	_ = ast.Walk(heading, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch n := node.(type) {
+		case *ast.Text:
+			value := n.Value(source)
+			if !n.IsRaw() {
+				value = resolveReferences(value)
+			}
+			b.Write(value)
+			if n.SoftLineBreak() || n.HardLineBreak() {
+				b.WriteByte('\n')
+			}
+		case *ast.String:
+			value := n.Value
+			if !n.IsRaw() && !n.IsCode() {
+				value = resolveReferences(value)
+			}
+			b.Write(value)
+		case *ast.AutoLink:
+			b.Write(resolveReferences(n.Label(source)))
+		case *ast.Image, *ast.RawHTML:
+			return ast.WalkSkipChildren, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	return b.String()
+}
+
+func resolveReferences(value []byte) []byte {
+	value = util.UnescapePunctuations(value)
+	value = util.ResolveNumericReferences(value)
+	return util.ResolveEntityNames(value)
 }
 
 func slug(heading string) string {
-	heading = headingLink.ReplaceAllString(heading, "$1")
 	var b strings.Builder
 	for _, r := range strings.ToLower(heading) {
 		switch {
-		case r == ' ' || r == '\t':
+		case unicode.IsSpace(r):
 			b.WriteByte('-')
 		case r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r):
 			b.WriteRune(r)
@@ -83,30 +131,10 @@ func slug(heading string) string {
 	return b.String()
 }
 
-func headings(text string) map[string]bool {
-	counts := make(map[string]int)
-	result := make(map[string]bool)
-	markdownLines(text, func(line string, _ int) {
-		for _, match := range htmlAnchorPattern.FindAllStringSubmatch(line, -1) {
-			result[match[1]] = true
-		}
-		match := headingPattern.FindStringSubmatch(line)
-		if match == nil {
-			return
-		}
-		base := slug(match[1])
-		result[base] = true
-		counts[base]++
-		if counts[base] > 1 {
-			result[fmt.Sprintf("%s-%d", base, counts[base]-1)] = true
-		}
-	})
-	return result
-}
-
 func check(root, name, text string) []string {
+	documents := map[string]document{name: parseDocument(text)}
 	var failures []string
-	for _, link := range markdownLinks(text) {
+	for _, link := range documents[name].links {
 		u, err := url.Parse(link.target)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s:%d: %s: invalid target", name, link.line, link.target))
@@ -126,16 +154,17 @@ func check(root, name, text string) []string {
 		if u.Fragment == "" || !strings.HasSuffix(targetName, ".md") {
 			continue
 		}
-		targetText := text
-		if targetName != name {
+		doc, ok := documents[targetName]
+		if !ok {
 			data, err := os.ReadFile(filepath.Join(root, targetName))
 			if err != nil {
 				failures = append(failures, fmt.Sprintf("%s:%d: %s: cannot read target", name, link.line, link.target))
 				continue
 			}
-			targetText = string(data)
+			doc = parseDocument(string(data))
+			documents[targetName] = doc
 		}
-		if !headings(targetText)[u.Fragment] {
+		if !doc.anchors[u.Fragment] {
 			failures = append(failures, fmt.Sprintf("%s:%d: %s: anchor not found", name, link.line, link.target))
 		}
 	}

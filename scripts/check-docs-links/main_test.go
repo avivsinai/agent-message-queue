@@ -19,6 +19,41 @@ func TestCheck(t *testing.T) {
 			source: "[guide](guide.md#hello-world)",
 			files:  map[string]string{"guide.md": "# Hello, World!\n"},
 		},
+		// PR #3344 review: the next seven rows reproduce valid Markdown that
+		// the regex-based checker rejected.
+		{
+			name:   "balanced parentheses in destination",
+			source: "[guide](guide(1).md)",
+			files:  map[string]string{"guide(1).md": "# Guide\n"},
+		},
+		{
+			name:   "multi-backtick code span",
+			source: "``[missing](missing.md)``\n",
+		},
+		{
+			name:   "Setext heading",
+			source: "[guide](guide.md#hello-world)",
+			files:  map[string]string{"guide.md": "Hello, World\n---\n"},
+		},
+		{
+			name:   "character reference in heading",
+			source: "[guide](guide.md#a--b)",
+			files:  map[string]string{"guide.md": "# A &amp; B\n"},
+		},
+		{
+			name:   "inline HTML in heading",
+			source: "[guide](guide.md#label)",
+			files:  map[string]string{"guide.md": "# <span data-label=\"other\">Label</span>\n"},
+		},
+		{
+			name:   "duplicate anchor suffix already allocated",
+			source: "[third](guide.md#foo-1-1)",
+			files:  map[string]string{"guide.md": "# Foo\n# Foo\n# Foo-1\n"},
+		},
+		{
+			name:   "fence marker with trailing info is content",
+			source: "~~~\n~~~text extra\n[missing](missing.md)\n~~~\n",
+		},
 		{
 			name:    "missing file",
 			source:  "[missing](missing.md)",
