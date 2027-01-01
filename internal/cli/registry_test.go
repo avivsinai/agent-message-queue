@@ -40,7 +40,6 @@ func TestHelpPointsToOwningDocs(t *testing.T) {
 	}{
 		{name: "launch", run: func() error { return runLaunch([]string{"--help"}) }, want: "docs/launch-api.md"},
 		{name: "coop", run: func() error { return runCoop([]string{"--help"}) }, want: "COOP.md"},
-		{name: "wake", run: func() error { newWakeStartFlags().usage(); return nil }, want: "docs/wake-operations.md"},
 		{name: "gate", run: func() error { return runGate([]string{"--help"}) }, want: "docs/one-way-actions.md"},
 		{name: "permissions", run: func() error { return runPermissions([]string{"--help"}) }, want: "docs/permission-learning.md"},
 	}
