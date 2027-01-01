@@ -223,14 +223,21 @@ func runSyncWithContext(parent context.Context, args []string) int {
 		}
 	}
 	if *watch {
-		release, lockErr := startBoardWatchLock(store.Dir, log)
+		wanted, lockErr := startBoardWatchIntentLock(store.Dir, log)
+		if lockErr == nil {
+			defer wanted()
+			var release func()
+			release, lockErr = waitBoardWatchLock(ctx, store.Dir, log)
+			if lockErr == nil {
+				defer release()
+			}
+		}
 		if lockErr != nil {
 			if !errors.Is(lockErr, errBoardWatcherRunning) {
 				_, _ = fmt.Fprintln(log, lockErr)
 			}
 			return exitGeneral
 		}
-		defer release()
 	}
 	var initial board.Snapshot
 	if *watch {
