@@ -15,11 +15,19 @@ import (
 // CheckThreadIdle reads the local daemon without attaching, subscribing, or
 // answering questions. Verify the kernel peer on this same connection before
 // sending the thread ID. A daemon can restart on an unchanged socket path.
-func CheckThreadIdle(ctx context.Context, socket, thread, cwd string, verify func(pid int) error) error {
+func CheckThreadIdle(ctx context.Context, socket, thread, cwd string, verify func(pid int) error) (result error) {
+	defer func() {
+		if err := ctx.Err(); err != nil {
+			result = fmt.Errorf("the local Codex idle check did not finish: %w", err)
+		}
+	}()
 	ws, err := dialUnixWSContext(ctx, socket, 3*time.Second)
 	if err != nil {
 		return errors.New("the local Codex server is unreachable")
 	}
+	// The wake holds delivery only through the caller's deadline. Interrupt
+	// even a blocked close frame when that budget runs out.
+	defer context.AfterFunc(ctx, ws.poison)()
 	client := newClient(ws, Handlers{})
 	defer func() { _ = client.Close() }()
 	pid, err := daemonPeerPID(ws.conn.(*net.UnixConn), socket)

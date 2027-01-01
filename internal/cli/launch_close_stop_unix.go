@@ -329,16 +329,13 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			case launch.CodexProvider:
 				target := &req.Targets[item.index]
 				ctx, cancel := context.WithDeadline(context.Background(), deadline)
-				err = checkCodexClose(ctx, req, item, *target, false)
+				reason, err = closeCodexSeat(ctx, req, item, target, false)
 				cancel()
-				if err != nil {
-					reason, err = codexCloseRefusal(target, err)
-					if firstHandle == "" {
-						firstHandle, firstReason, firstErr = item.handle, reason, err
-					}
-				} else {
+				if reason == "" {
 					target.StopPreflight = "ready"
 					target.ResumeCommand = "codex resume " + item.ticket.ConversationID
+				} else if firstHandle == "" {
+					firstHandle, firstReason, firstErr = item.handle, reason, err
 				}
 			case launch.PiProvider:
 				_, reason, err = preflightPiSeat(root, item.handle, item.holder)
@@ -451,11 +448,8 @@ func (p *closeStopPlan) Apply(
 			}
 			switch provider {
 			case launch.CodexProvider:
-				target := &targets[item.index]
-				err = checkCodexClose(ctx, p.request, item, *target, true)
-				if err != nil {
-					reason, err = codexCloseRefusal(target, err)
-				} else {
+				reason, err = closeCodexSeat(ctx, p.request, item, &targets[item.index], true)
+				if reason == "" {
 					asked = item.index
 				}
 			case launch.PiProvider:

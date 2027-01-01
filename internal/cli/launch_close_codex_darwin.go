@@ -20,6 +20,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func closeCodexSeat(ctx context.Context, req launch.StopSeatsRequest, item closeStopWakeItem, target *launch.LayoutCloseTarget, stop bool) (string, error) {
+	if err := checkCodexClose(ctx, req, item, *target, stop); err != nil {
+		return codexCloseRefusal(target, err)
+	}
+	return "", nil
+}
+
 // checkCodexClose repeats the read-only preflight at the point of use. Only
 // a full layout close holds the backend that can dispose of the raw terminal.
 func checkCodexClose(ctx context.Context, req launch.StopSeatsRequest, item closeStopWakeItem, target launch.LayoutCloseTarget, stop bool) error {

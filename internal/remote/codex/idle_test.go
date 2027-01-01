@@ -5,11 +5,29 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
 	"time"
 )
+
+// In the #3348 review, cancelling the title read incorrectly reported
+// that the server had another loaded thread.
+func TestIdleCheckReportsCancellationDuringRead(t *testing.T) {
+	t.Chdir(t.TempDir())
+	socket, server := startFakeAppServerAt(t, "daemon.sock")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server.setThreadReadHandler(func() string {
+		cancel()
+		return "null"
+	})
+	err := CheckThreadIdle(ctx, socket, "t1", "/work", func(int) error { return nil })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("idle check returned %v, want cancellation", err)
+	}
+}
 
 // In the #3200 trial, Codex kept an idle title thread loaded after the
 // first answer. Its ephemeral thread rejects queue reads.
