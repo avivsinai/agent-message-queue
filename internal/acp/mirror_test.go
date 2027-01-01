@@ -71,10 +71,28 @@ func (c *codexFake) Lookup(key requests.Key, epoch string) (core.Evidence, error
 	return ev, err
 }
 
-func (c *codexFake) send(method, params string) {
+func (c *codexFake) send(t *testing.T, method, params string) {
+	t.Helper()
 	c.mu.Lock()
 	fn := c.notify
 	c.mu.Unlock()
+	if fn == nil {
+		t.Fatalf("no notification observer registered for %s", method)
+	}
+	fn(codex.Notification{Method: method, Params: json.RawMessage(params)})
+}
+
+// sendIfObserved delivers a notification only if an observer is still
+// registered. After rt.Complete, the activity stream's settle grace can
+// expire and detach the observer before the test emits a later-turn event
+// (bead agent-message-queue-fypth, CI run 53166364698).
+func (c *codexFake) sendIfObserved(method, params string) {
+	c.mu.Lock()
+	fn := c.notify
+	c.mu.Unlock()
+	if fn == nil {
+		return
+	}
 	fn(codex.Notification{Method: method, Params: json.RawMessage(params)})
 }
 
@@ -174,18 +192,18 @@ func TestRemoteTurnMirrorsNativeActivity(t *testing.T) {
 		t.Fatal("the activity stream never observed the target")
 	}
 
-	rt.send("item/agentMessage/delta", `{"threadId":"fake","turnId":"t1","itemId":"m1","delta":"hello "}`)
-	rt.send("item/agentMessage/delta", `{"threadId":"fake","turnId":"t1","itemId":"m1","delta":"world"}`)
-	rt.send("item/started", `{"threadId":"fake","turnId":"t1","item":{"type":"commandExecution","id":"c1","command":"ls","status":"inProgress"}}`)
-	rt.send("item/completed", `{"threadId":"fake","turnId":"t1","item":{"type":"commandExecution","id":"c1","command":"ls","status":"completed","aggregatedOutput":"a.txt\n"}}`)
-	rt.send("item/completed", `{"threadId":"fake","turnId":"t1","item":{"type":"agentMessage","id":"m1","text":"hello world"}}`)
+	rt.send(t, "item/agentMessage/delta", `{"threadId":"fake","turnId":"t1","itemId":"m1","delta":"hello "}`)
+	rt.send(t, "item/agentMessage/delta", `{"threadId":"fake","turnId":"t1","itemId":"m1","delta":"world"}`)
+	rt.send(t, "item/started", `{"threadId":"fake","turnId":"t1","item":{"type":"commandExecution","id":"c1","command":"ls","status":"inProgress"}}`)
+	rt.send(t, "item/completed", `{"threadId":"fake","turnId":"t1","item":{"type":"commandExecution","id":"c1","command":"ls","status":"completed","aggregatedOutput":"a.txt\n"}}`)
+	rt.send(t, "item/completed", `{"threadId":"fake","turnId":"t1","item":{"type":"agentMessage","id":"m1","text":"hello world"}}`)
 	if !rt.Complete(requestID, "hello world") {
 		t.Fatal("no running request to complete")
 	}
 	// Regression: a local turn that starts right after the
 	// request, inside the stream's settle grace, is not this request's.
-	rt.send("item/agentMessage/delta", `{"threadId":"fake","turnId":"t2","itemId":"m2","delta":"later turn"}`)
-	rt.send("item/started", `{"threadId":"fake","turnId":"t2","item":{"type":"commandExecution","id":"c2","command":"pwd","status":"inProgress"}}`)
+	rt.sendIfObserved("item/agentMessage/delta", `{"threadId":"fake","turnId":"t2","itemId":"m2","delta":"later turn"}`)
+	rt.sendIfObserved("item/started", `{"threadId":"fake","turnId":"t2","item":{"type":"commandExecution","id":"c2","command":"pwd","status":"inProgress"}}`)
 
 	var kinds []string
 	text := ""
