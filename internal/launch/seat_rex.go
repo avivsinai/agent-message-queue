@@ -2419,163 +2419,45 @@ func recoverRemoveRexSeatOp(req SeatRemoveRequest, journal LaunchJournal, curBin
 
 func rollbackRemoveRexIntentUnderLease(req SeatRemoveRequest, rexBackend *RexBackend, journal LaunchJournal, windowID string, boundBlocks []string, oldBlockID string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
-	if err != nil {
-		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
-		return r
-	}
-	defer func() {
-		if relErr := lease.Release(); relErr != nil && r.ExitCode == 0 {
-			r.refuse("lease_release_failed", relErr.Error())
+	return rollbackRemoveSeatRecoveryUnderLease(req, journal, "previous rex seat remove attempt made no backend mutation and the journal was cleared cleanly; rerun amq launch seat remove", func(r *SeatReplaceResult) bool {
+		inv, _, ctxErr := verifyRexSeatContext(req.Context, rexBackend, op.Baseline)
+		if ctxErr != nil {
+			r.refuse("layout_changed", ctxErr.Error())
+			return false
 		}
-	}()
-	if err := lease.LockHandles(boundHandlesSorted(op.Baseline)...); err != nil {
-		r.refuse("handle_lock_unavailable", err.Error())
-		return r
-	}
-	liveJournal, hasLiveJournal, jErr := loadOptionalJournal(req.Root)
-	if jErr != nil || !hasLiveJournal || !reflect.DeepEqual(liveJournal, journal) {
-		r.refuse("launch_journal_unresolved", "seat removal journal changed before lock acquisition")
-		return r
-	}
-	liveBinding, bErr := LoadBinding(req.Root)
-	if bErr != nil || !reflect.DeepEqual(liveBinding, op.Baseline) {
-		r.refuse("binding_changed", "binding changed before seat remove rollback")
-		return r
-	}
-	if req.Generation != "" && req.Generation != liveBinding.EffectiveGeneration() {
-		r.refuse("generation_mismatch", "preview the current generation before rolling back")
-		return r
-	}
-	inv, _, ctxErr := verifyRexSeatContext(req.Context, rexBackend, op.Baseline)
-	if ctxErr != nil {
-		r.refuse("layout_changed", ctxErr.Error())
-		return r
-	}
-	win, hasWin := journal.SeatOp.rexWindow(inv, windowID)
-	if !hasWin || !win.holdsExactly(boundBlocks) {
-		r.refuse("seat_remove_unfinished", "rex tab state changed before clean rollback; rerun to inspect")
-		return r
-	}
-	if _, ok := verifyRexTargetPaneVacant(req.Context, rexBackend, op.Baseline, inv.Instance, win.Session, oldBlockID, op.Handle, op.PriorTicket, req.Stop, &r); !ok {
-		return r
-	}
-	if err := verifyTicketMatchesPreflight(req.Root, op.Handle, op.PriorTicket); err != nil {
-		r.refuse("seat_rollback_conflict", err.Error())
-		return r
-	}
-	if err := ClearJournal(req.Root, lease, liveJournal); err != nil {
-		r.refuse("journal_clear_failed", err.Error())
-		return r
-	}
-	r.refuse("seat_op_aborted_clean", "previous rex seat remove attempt made no backend mutation and the journal was cleared cleanly; rerun amq launch seat remove")
-	return r
+		win, hasWin := journal.SeatOp.rexWindow(inv, windowID)
+		if !hasWin || !win.holdsExactly(boundBlocks) {
+			r.refuse("seat_remove_unfinished", "rex tab state changed before clean rollback; rerun to inspect")
+			return false
+		}
+		if _, ok := verifyRexTargetPaneVacant(req.Context, rexBackend, op.Baseline, inv.Instance, win.Session, oldBlockID, op.Handle, op.PriorTicket, req.Stop, r); !ok {
+			return false
+		}
+		if err := verifyTicketMatchesPreflight(req.Root, op.Handle, op.PriorTicket); err != nil {
+			r.refuse("seat_rollback_conflict", err.Error())
+			return false
+		}
+		return true
+	}, r)
 }
 
 func finalizeRemoveRexSeatUnderLease(req SeatRemoveRequest, rexBackend *RexBackend, journal LaunchJournal, cand BindingRecord, windowID string, siblingBlocks []string, oldBlockID string, expectPublished bool, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
-	if err != nil {
-		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
-		return r
-	}
-	defer func() {
-		if relErr := lease.Release(); relErr != nil && r.ExitCode == 0 {
-			r.refuse("lease_release_failed", relErr.Error())
+	return finalizeRemoveSeatRecoveryUnderLease(req, journal, cand, expectPublished, true, stopPlan, stopTargets, func(r *SeatReplaceResult) bool {
+		inv, _, ctxErr := verifyRexSeatContext(req.Context, rexBackend, op.Baseline)
+		if ctxErr != nil {
+			r.refuse("layout_changed", ctxErr.Error())
+			return false
 		}
-	}()
-	if err := lease.LockHandles(boundHandlesSorted(op.Baseline)...); err != nil {
-		r.refuse("handle_lock_unavailable", err.Error())
-		return r
-	}
-	liveJournal, hasLiveJournal, jErr := loadOptionalJournal(req.Root)
-	if jErr != nil || !hasLiveJournal || !reflect.DeepEqual(liveJournal, journal) {
-		r.refuse("launch_journal_unresolved", "seat removal journal changed before lock acquisition")
-		return r
-	}
-	curBinding, bErr := LoadBinding(req.Root)
-	if bErr != nil {
-		r.refuse("binding_unreadable", bErr.Error())
-		return r
-	}
-	if expectPublished {
-		if !reflect.DeepEqual(curBinding, cand) {
-			r.refuse("binding_changed", "binding changed after seat removal publication")
-			return r
+		if inv.live([]string{oldBlockID}) > 0 {
+			r.refuse("seat_leaf_moved", fmt.Sprintf("rex pane %s still exists on server", oldBlockID))
+			return false
 		}
-	} else if !reflect.DeepEqual(curBinding, op.Baseline) && !reflect.DeepEqual(curBinding, cand) {
-		r.refuse("binding_changed", "binding changed before seat removal finalization")
-		return r
-	}
-	if req.Generation != "" && req.Generation != curBinding.EffectiveGeneration() {
-		r.refuse("generation_mismatch", "preview the current generation before finalizing seat removal")
-		return r
-	}
-	inv, _, ctxErr := verifyRexSeatContext(req.Context, rexBackend, op.Baseline)
-	if ctxErr != nil {
-		r.refuse("layout_changed", ctxErr.Error())
-		return r
-	}
-	if inv.live([]string{oldBlockID}) > 0 {
-		r.refuse("seat_leaf_moved", fmt.Sprintf("rex pane %s still exists on server", oldBlockID))
-		return r
-	}
-	win, hasWin := journal.SeatOp.rexWindow(inv, windowID)
-	if !hasWin || !win.holdsExactly(siblingBlocks) {
-		r.refuse("layout_changed", fmt.Sprintf("surviving siblings in rex tab %s changed before finalization", windowID))
-		return r
-	}
-	if !expectPublished {
-		if reason, dErr := verifyHandleUndeclared(req.LoadConfig, op.Handle); dErr != nil {
-			r.refuse(reason, dErr.Error())
-			return r
+		win, hasWin := journal.SeatOp.rexWindow(inv, windowID)
+		if !hasWin || !win.holdsExactly(siblingBlocks) {
+			r.refuse("layout_changed", fmt.Sprintf("surviving siblings in rex tab %s changed before finalization", windowID))
+			return false
 		}
-		if !verifyRemoveTicketHoldersStale(op.PriorTicket, op.Handle, req.Stop, &r) {
-			return r
-		}
-		if req.Stop && stopPlan != nil {
-			stopWait := req.Wait
-			if stopWait == 0 {
-				stopWait = DefaultCloseStopWait
-			}
-			stopCtx, cancel := context.WithTimeout(req.Context, stopWait)
-			defer cancel()
-			checkState := func() error {
-				cur, cErr := LoadBinding(req.Root)
-				if cErr != nil || !reflect.DeepEqual(cur, op.Baseline) {
-					return errors.New("launch binding changed during wake retirement")
-				}
-				lj, hp, je := loadOptionalJournal(req.Root)
-				if je != nil || !hp || !reflect.DeepEqual(lj, journal) {
-					return errors.New("seat removal journal changed during wake retirement")
-				}
-				return nil
-			}
-			_, wakeReason, wakeErr := stopPlan.Apply(stopCtx, stopTargets, checkState)
-			if len(stopTargets) > 0 {
-				r.Target.WakeState = stopTargets[0].WakeState
-			}
-			if wakeErr != nil {
-				if wakeReason == "" {
-					wakeReason = "wake_retire_failed"
-				}
-				r.refuse(wakeReason, wakeErr.Error())
-				return r
-			}
-		} else {
-			if _, _, ok := preflightRemoveVacancyOrStop(req, op.Baseline, op.OldResource, op.PriorTicket, &r); !ok {
-				return r
-			}
-		}
-	}
-	if op.Phase == SeatOpPhaseIntent {
-		journal.Phase = JournalCreated
-		journal.SeatOp.Phase = SeatOpPhaseMutated
-		journal.SeatOp.CandidateBinding = &cand
-		if err := WriteJournal(req.Root, lease, journal); err != nil {
-			r.refuse("journal_write_failed", err.Error())
-			return r
-		}
-	}
-	return commitRemoveSeatUnderLease(req, lease, journal, cand, op.PriorTicket, r)
+		return true
+	}, r)
 }

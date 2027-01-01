@@ -2332,103 +2332,24 @@ func recoverRemoveCmuxSeatOp(req SeatRemoveRequest, journal LaunchJournal, curBi
 }
 
 func finalizeRemoveCmuxSeatUnderLease(req SeatRemoveRequest, pinned *cmuxPinnedSession, journal LaunchJournal, cand BindingRecord, siblingSurfaces []string, oldSurfaceID string, expectPublished bool, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
-	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
-	if err != nil {
-		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
-		return r
-	}
-	defer func() {
-		if relErr := lease.Release(); relErr != nil && r.ExitCode == 0 {
-			r.refuse("lease_release_failed", relErr.Error())
+	return finalizeRemoveSeatRecoveryUnderLease(req, journal, cand, expectPublished, false, stopPlan, stopTargets, func(r *SeatReplaceResult) bool {
+		if err := pinned.verifyGeneration(); err != nil {
+			r.refuse("layout_changed", err.Error())
+			return false
 		}
-	}()
-	if err := lease.LockHandles(boundHandlesSorted(op.Baseline)...); err != nil {
-		r.refuse("handle_lock_unavailable", err.Error())
-		return r
-	}
-	liveJournal, hasLiveJournal, jErr := loadOptionalJournal(req.Root)
-	if jErr != nil || !hasLiveJournal || !reflect.DeepEqual(liveJournal, journal) {
-		r.refuse("launch_journal_unresolved", "seat removal journal changed before lock acquisition")
-		return r
-	}
-	curBinding, bErr := LoadBinding(req.Root)
-	if bErr != nil {
-		r.refuse("binding_unreadable", bErr.Error())
-		return r
-	}
-	if expectPublished {
-		if !reflect.DeepEqual(curBinding, cand) {
-			r.refuse("binding_changed", "binding changed after seat removal publication")
-			return r
-		}
-	} else if !reflect.DeepEqual(curBinding, op.Baseline) && !reflect.DeepEqual(curBinding, cand) {
-		r.refuse("binding_changed", "binding changed before seat removal finalization")
-		return r
-	}
-	if req.Generation != "" && req.Generation != curBinding.EffectiveGeneration() {
-		r.refuse("generation_mismatch", "preview the current generation before finalizing seat removal")
-		return r
-	}
-	if err := pinned.verifyGeneration(); err != nil {
-		r.refuse("layout_changed", err.Error())
-		return r
-	}
-	if oldPresent, absErr := cmuxSurfacePresentGlobally(req.Context, pinned.scoped, oldSurfaceID); absErr != nil || oldPresent {
-		if absErr == nil && oldPresent {
-			r.refuse("seat_leaf_moved", fmt.Sprintf("cmux surface %s still exists", oldSurfaceID))
-			return r
-		}
-		r.refuse("layout_changed", fmt.Sprintf("cannot confirm absence of cmux surface %s: %v", oldSurfaceID, absErr))
-		return r
-	}
-	hasWS, liveSurfaces, invErr := inspectCmuxWorkspaceInventory(req.Context, pinned.scoped, pinned.workspaceID)
-	if invErr != nil || !hasWS || !sameStringSet(liveSurfaces, siblingSurfaces) {
-		r.refuse("layout_changed", fmt.Sprintf("surviving siblings in cmux workspace %s changed before finalization", pinned.workspaceID))
-		return r
-	}
-	if !expectPublished {
-		if reason, dErr := verifyHandleUndeclared(req.LoadConfig, op.Handle); dErr != nil {
-			r.refuse(reason, dErr.Error())
-			return r
-		}
-		if !verifyRemoveTicketHoldersStale(op.PriorTicket, op.Handle, req.Stop, &r) {
-			return r
-		}
-		if req.Stop && stopPlan != nil {
-			stopWait := req.Wait
-			if stopWait == 0 {
-				stopWait = DefaultCloseStopWait
+		if oldPresent, absErr := cmuxSurfacePresentGlobally(req.Context, pinned.scoped, oldSurfaceID); absErr != nil || oldPresent {
+			if absErr == nil && oldPresent {
+				r.refuse("seat_leaf_moved", fmt.Sprintf("cmux surface %s still exists", oldSurfaceID))
+				return false
 			}
-			stopCtx, cancel := context.WithTimeout(req.Context, stopWait)
-			defer cancel()
-			checkState := func() error {
-				cur, cErr := LoadBinding(req.Root)
-				if cErr != nil || !reflect.DeepEqual(cur, op.Baseline) {
-					return errors.New("launch binding changed during wake retirement")
-				}
-				lj, hp, je := loadOptionalJournal(req.Root)
-				if je != nil || !hp || !reflect.DeepEqual(lj, journal) {
-					return errors.New("seat removal journal changed during wake retirement")
-				}
-				return nil
-			}
-			_, wakeReason, wakeErr := stopPlan.Apply(stopCtx, stopTargets, checkState)
-			if len(stopTargets) > 0 {
-				r.Target.WakeState = stopTargets[0].WakeState
-			}
-			if wakeErr != nil {
-				if wakeReason == "" {
-					wakeReason = "wake_retire_failed"
-				}
-				r.refuse(wakeReason, wakeErr.Error())
-				return r
-			}
-		} else {
-			if _, _, ok := preflightRemoveVacancyOrStop(req, op.Baseline, op.OldResource, op.PriorTicket, &r); !ok {
-				return r
-			}
+			r.refuse("layout_changed", fmt.Sprintf("cannot confirm absence of cmux surface %s: %v", oldSurfaceID, absErr))
+			return false
 		}
-	}
-	return commitRemoveSeatUnderLease(req, lease, journal, cand, op.PriorTicket, r)
+		hasWS, liveSurfaces, invErr := inspectCmuxWorkspaceInventory(req.Context, pinned.scoped, pinned.workspaceID)
+		if invErr != nil || !hasWS || !sameStringSet(liveSurfaces, siblingSurfaces) {
+			r.refuse("layout_changed", fmt.Sprintf("surviving siblings in cmux workspace %s changed before finalization", pinned.workspaceID))
+			return false
+		}
+		return true
+	}, r)
 }

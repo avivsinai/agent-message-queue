@@ -752,7 +752,7 @@ func recoverRemoveSeatOp(req SeatRemoveRequest, journal LaunchJournal, r SeatRep
 	return finalizeRemoveSeatUnderLease(req, tmuxBackend, journal, *op.CandidateBinding, oldPaneID, false, stopPlan, stopTargets, r)
 }
 
-func rollbackRemoveIntentUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, oldPaneID string, expectedView tmuxSeatView, r SeatReplaceResult) SeatReplaceResult {
+func rollbackRemoveSeatRecoveryUnderLease(req SeatRemoveRequest, journal LaunchJournal, abortedDetail string, verify func(*SeatReplaceResult) bool, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
 	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
 	if err != nil {
@@ -782,37 +782,18 @@ func rollbackRemoveIntentUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBack
 		r.refuse("generation_mismatch", "preview the current generation before rolling back")
 		return r
 	}
-	if err := verifyTmuxContainerForRemove(req.Context, tmuxBackend, op.Baseline); err != nil {
-		r.refuse("layout_changed", err.Error())
+	if !verify(&r) {
 		return r
 	}
-	if err := verifySiblingsInContainerForRemove(req.Context, tmuxBackend, op.Baseline, op.Handle); err != nil {
-		r.refuse("layout_changed", err.Error())
-		return r
-	}
-	curView, present, pReason, pErr := inspectTmuxPaneForRemove(req.Context, tmuxBackend, op.Baseline, oldPaneID, op.Handle, op.PriorTicket, req.Stop)
-	if pErr != nil || !present || !sameDeadTmuxView(curView, expectedView) {
-		if pReason == "seat_leaf_moved" {
-			r.refuse("seat_leaf_moved", pErr.Error())
-			return r
-		}
-		r.refuse("seat_remove_unfinished", "target pane state changed before clean rollback; rerun to inspect")
-		return r
-	}
-	if err := verifyTicketMatchesPreflight(req.Root, op.Handle, op.PriorTicket); err != nil {
-		r.refuse("seat_rollback_conflict", err.Error())
-		return r
-	}
-	// Dedicated remove rollback: never touches conversations/<handle>.json.
 	if err := ClearJournal(req.Root, lease, liveJournal); err != nil {
 		r.refuse("journal_clear_failed", err.Error())
 		return r
 	}
-	r.refuse("seat_op_aborted_clean", "previous seat remove attempt made no backend mutation and the journal was cleared cleanly; rerun amq launch seat remove")
+	r.refuse("seat_op_aborted_clean", abortedDetail)
 	return r
 }
 
-func finalizeRemoveSeatUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, cand BindingRecord, oldPaneID string, expectPublished bool, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
+func finalizeRemoveSeatRecoveryUnderLease(req SeatRemoveRequest, journal LaunchJournal, cand BindingRecord, expectPublished, writeMutatedIntent bool, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, verify func(*SeatReplaceResult) bool, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
 	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
 	if err != nil {
@@ -851,20 +832,7 @@ func finalizeRemoveSeatUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBacken
 		r.refuse("generation_mismatch", "preview the current generation before finalizing seat removal")
 		return r
 	}
-	if err := verifyTmuxContainerForRemove(req.Context, tmuxBackend, op.Baseline); err != nil {
-		r.refuse("layout_changed", err.Error())
-		return r
-	}
-	if err := verifySiblingsInContainerForRemove(req.Context, tmuxBackend, op.Baseline, op.Handle); err != nil {
-		r.refuse("layout_changed", err.Error())
-		return r
-	}
-	if moved, absErr := tmuxBackend.verifyPaneAbsentGlobally(req.Context, op.Baseline, oldPaneID); absErr != nil || moved {
-		if absErr == nil && moved {
-			r.refuse("seat_leaf_moved", fmt.Sprintf("pane %s still exists outside its bound container", oldPaneID))
-			return r
-		}
-		r.refuse("seat_remove_unfinished", fmt.Sprintf("could not confirm global absence of pane %s", oldPaneID))
+	if !verify(&r) {
 		return r
 	}
 	if !expectPublished {
@@ -913,7 +881,7 @@ func finalizeRemoveSeatUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBacken
 			}
 		}
 	}
-	if op.Phase == SeatOpPhaseIntent {
+	if writeMutatedIntent && op.Phase == SeatOpPhaseIntent {
 		journal.Phase = JournalCreated
 		journal.SeatOp.Phase = SeatOpPhaseMutated
 		journal.SeatOp.CandidateBinding = &cand
@@ -923,6 +891,57 @@ func finalizeRemoveSeatUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBacken
 		}
 	}
 	return commitRemoveSeatUnderLease(req, lease, journal, cand, op.PriorTicket, r)
+}
+
+func rollbackRemoveIntentUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, oldPaneID string, expectedView tmuxSeatView, r SeatReplaceResult) SeatReplaceResult {
+	op := journal.SeatOp
+	return rollbackRemoveSeatRecoveryUnderLease(req, journal, "previous seat remove attempt made no backend mutation and the journal was cleared cleanly; rerun amq launch seat remove", func(r *SeatReplaceResult) bool {
+		if err := verifyTmuxContainerForRemove(req.Context, tmuxBackend, op.Baseline); err != nil {
+			r.refuse("layout_changed", err.Error())
+			return false
+		}
+		if err := verifySiblingsInContainerForRemove(req.Context, tmuxBackend, op.Baseline, op.Handle); err != nil {
+			r.refuse("layout_changed", err.Error())
+			return false
+		}
+		curView, present, pReason, pErr := inspectTmuxPaneForRemove(req.Context, tmuxBackend, op.Baseline, oldPaneID, op.Handle, op.PriorTicket, req.Stop)
+		if pErr != nil || !present || !sameDeadTmuxView(curView, expectedView) {
+			if pReason == "seat_leaf_moved" {
+				r.refuse("seat_leaf_moved", pErr.Error())
+				return false
+			}
+			r.refuse("seat_remove_unfinished", "target pane state changed before clean rollback; rerun to inspect")
+			return false
+		}
+		if err := verifyTicketMatchesPreflight(req.Root, op.Handle, op.PriorTicket); err != nil {
+			r.refuse("seat_rollback_conflict", err.Error())
+			return false
+		}
+		return true
+	}, r)
+}
+
+func finalizeRemoveSeatUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, cand BindingRecord, oldPaneID string, expectPublished bool, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
+	op := journal.SeatOp
+	return finalizeRemoveSeatRecoveryUnderLease(req, journal, cand, expectPublished, true, stopPlan, stopTargets, func(r *SeatReplaceResult) bool {
+		if err := verifyTmuxContainerForRemove(req.Context, tmuxBackend, op.Baseline); err != nil {
+			r.refuse("layout_changed", err.Error())
+			return false
+		}
+		if err := verifySiblingsInContainerForRemove(req.Context, tmuxBackend, op.Baseline, op.Handle); err != nil {
+			r.refuse("layout_changed", err.Error())
+			return false
+		}
+		if moved, absErr := tmuxBackend.verifyPaneAbsentGlobally(req.Context, op.Baseline, oldPaneID); absErr != nil || moved {
+			if absErr == nil && moved {
+				r.refuse("seat_leaf_moved", fmt.Sprintf("pane %s still exists outside its bound container", oldPaneID))
+				return false
+			}
+			r.refuse("seat_remove_unfinished", fmt.Sprintf("could not confirm global absence of pane %s", oldPaneID))
+			return false
+		}
+		return true
+	}, r)
 }
 
 func verifyRemoveTicketHoldersStale(priorTicket *ExecutionTicket, handle string, stop bool, r *SeatReplaceResult) bool {
