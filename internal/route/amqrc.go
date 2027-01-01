@@ -24,8 +24,8 @@ const (
 // Agent identity ('me') should be set per-terminal via AM_ME env var or --me flag.
 type Amqrc struct {
 	Dispatch *struct {
-		Lead string `json:"lead"`
-		Plan string `json:"plan,omitempty"`
+		Lead string          `json:"lead"`
+		Plan json.RawMessage `json:"plan,omitempty"`
 	} `json:"dispatch,omitempty"`
 	Root    string            `json:"root"`
 	Project string            `json:"project,omitempty"` // explicit project name (defaults to directory basename)
@@ -33,8 +33,7 @@ type Amqrc struct {
 }
 
 // ValidateDispatchPlan normalizes and validates a dispatch.plan setting.
-// An empty value defaults to DispatchPlanAdvise. Until the follow slice lands,
-// DispatchPlanFollow is refused with a plain-sentence error.
+// An empty value defaults to DispatchPlanAdvise.
 func ValidateDispatchPlan(raw string) (string, error) {
 	switch raw {
 	case "", DispatchPlanAdvise:
@@ -42,20 +41,10 @@ func ValidateDispatchPlan(raw string) (string, error) {
 	case DispatchPlanOff:
 		return DispatchPlanOff, nil
 	case DispatchPlanFollow:
-		return "", fmt.Errorf("dispatch.plan %q is not available until the follow slice lands; use %q or %q", DispatchPlanFollow, DispatchPlanAdvise, DispatchPlanOff)
+		return "", fmt.Errorf("dispatch.plan %q is not available yet; accepted values are %q and %q", DispatchPlanFollow, DispatchPlanOff, DispatchPlanAdvise)
 	default:
-		return "", fmt.Errorf("invalid dispatch.plan %q: want %q or %q", raw, DispatchPlanAdvise, DispatchPlanOff)
+		return "", fmt.Errorf("invalid dispatch.plan %q: accepted values are %q and %q", raw, DispatchPlanOff, DispatchPlanAdvise)
 	}
-}
-
-// Validate checks that fields of c with closed value sets are valid.
-func (c Amqrc) Validate() error {
-	if c.Dispatch != nil {
-		if _, err := ValidateDispatchPlan(c.Dispatch.Plan); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // AmqrcFile holds a parsed .amqrc and where it was found.
@@ -117,12 +106,9 @@ func (w Walker) FindAmqrc(dir string) (AmqrcFile, error) {
 			return AmqrcFile{}, fmt.Errorf("cannot read .amqrc at %s: %w", rcPath, err)
 		}
 
-		// File exists, try to parse and validate it
+		// File exists, try to parse it
 		var rc Amqrc
 		if err := json.Unmarshal(data, &rc); err != nil {
-			return AmqrcFile{}, fmt.Errorf("invalid .amqrc at %s: %w", rcPath, err)
-		}
-		if err := rc.Validate(); err != nil {
 			return AmqrcFile{}, fmt.Errorf("invalid .amqrc at %s: %w", rcPath, err)
 		}
 		return AmqrcFile{Config: rc, Dir: dir, Path: rcPath}, nil
@@ -180,9 +166,6 @@ func (w Walker) FindAmqrcForRoot(root string) (AmqrcFile, error) {
 				var rc Amqrc
 				if jsonErr := json.Unmarshal(data, &rc); jsonErr != nil {
 					return AmqrcFile{}, fmt.Errorf("invalid .amqrc at %s: %w", rcPath, jsonErr)
-				}
-				if valErr := rc.Validate(); valErr != nil {
-					return AmqrcFile{}, fmt.Errorf("invalid .amqrc at %s: %w", rcPath, valErr)
 				}
 				return AmqrcFile{Config: rc, Dir: dir, Path: rcPath}, nil
 			}
@@ -250,9 +233,6 @@ func (w Walker) LoadGlobalAmqrc() (AmqrcFile, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return AmqrcFile{}, fmt.Errorf("invalid ~/.amqrc: %w", err)
 	}
-	if err := cfg.Validate(); err != nil {
-		return AmqrcFile{}, fmt.Errorf("invalid ~/.amqrc: %w", err)
-	}
 	return AmqrcFile{Config: cfg, Dir: home, Path: path}, nil
 }
 
@@ -278,7 +258,15 @@ func (f AmqrcFile) DispatchPlan() (string, error) {
 	if f.Config.Dispatch == nil {
 		return DispatchPlanAdvise, nil
 	}
-	return ValidateDispatchPlan(f.Config.Dispatch.Plan)
+	raw := strings.TrimSpace(string(f.Config.Dispatch.Plan))
+	if raw == "" || raw == "null" {
+		return DispatchPlanAdvise, nil
+	}
+	var value string
+	if err := json.Unmarshal(f.Config.Dispatch.Plan, &value); err != nil {
+		return "", fmt.Errorf("invalid dispatch.plan: must be a string; accepted values are %q and %q", DispatchPlanOff, DispatchPlanAdvise)
+	}
+	return ValidateDispatchPlan(value)
 }
 
 // QueueRoot is the queue root that f selects, or "" when it selects none. A

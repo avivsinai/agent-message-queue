@@ -288,3 +288,56 @@ func TestPlanTextSanitizesStageName(t *testing.T) {
 		t.Fatalf("stage name contains terminal controls: %q", got)
 	}
 }
+
+func TestDispatchPlanHonorsDispatchPlanSetting(t *testing.T) {
+	projectDir := t.TempDir()
+	root := filepath.Join(projectDir, ".agent-mail")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	project, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	world := plan.World{Project: project, Generation: 1, Now: now}
+	if err := planstore.Write(root, world, plan.Compute(world)); err != nil {
+		t.Fatal(err)
+	}
+
+	rcPath := filepath.Join(projectDir, ".amqrc")
+	if err := os.WriteFile(rcPath, []byte(`{"root":".agent-mail","dispatch":{"plan":"off"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotText, err := captureStdout(t, func() error {
+		return dispatchPlan([]string{"--root", root}, now.Add(time.Second))
+	})
+	if err != nil {
+		t.Fatalf("dispatchPlan off text err = %v", err)
+	}
+	if !strings.Contains(gotText, "The flow planner is off") || !strings.Contains(gotText, rcPath) || strings.Contains(gotText, "Advice only") {
+		t.Fatalf("dispatchPlan off text = %q, want off notice naming %q without old advice", gotText, rcPath)
+	}
+	gotJSON, err := captureStdout(t, func() error {
+		return dispatchPlan([]string{"--root", root, "--json"}, now.Add(time.Second))
+	})
+	if err != nil {
+		t.Fatalf("dispatchPlan off json err = %v", err)
+	}
+	if (!strings.Contains(gotJSON, `"mode": "off"`) && !strings.Contains(gotJSON, `"mode":"off"`)) || strings.Contains(gotJSON, `"moves"`) {
+		t.Fatalf("dispatchPlan off json = %q, want mode=off and no plan", gotJSON)
+	}
+
+	for _, content := range []string{
+		`{"root":".agent-mail","dispatch":{"plan":"follow"}}`,
+		`{"root":".agent-mail","dispatch":{"plan":"auto"}}`,
+	} {
+		if err := os.WriteFile(rcPath, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := dispatchPlan([]string{"--root", root}, now.Add(time.Second))
+		if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), `accepted values are "off" and "advise"`) {
+			t.Fatalf("dispatchPlan(%s) err = %v (code %d), want exit 2 naming accepted values", content, err, GetExitCode(err))
+		}
+	}
+}

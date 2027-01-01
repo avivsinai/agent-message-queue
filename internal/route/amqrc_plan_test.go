@@ -36,28 +36,34 @@ func TestAmqrcDispatchPlan(t *testing.T) {
 			want:    DispatchPlanOff,
 		},
 		{
-			name:        "follow refused with plain sentence until follow slice lands",
+			name:        "follow refused with plain sentence",
 			content:     `{"root":".agent-mail","dispatch":{"lead":"lead","plan":"follow"}}`,
 			wantErr:     true,
-			errContains: "not available until the follow slice lands",
+			errContains: `accepted values are "off" and "advise"`,
+		},
+		{
+			name:        "non-string plan does not break routing and is refused",
+			content:     `{"root":".agent-mail","dispatch":{"lead":"lead","plan":123}}`,
+			wantErr:     true,
+			errContains: `accepted values are "off" and "advise"`,
 		},
 		{
 			name:        "unknown value refused",
 			content:     `{"root":".agent-mail","dispatch":{"lead":"lead","plan":"auto"}}`,
 			wantErr:     true,
-			errContains: "invalid dispatch.plan",
+			errContains: `accepted values are "off" and "advise"`,
 		},
 		{
 			name:        "case sensitive refusal",
 			content:     `{"root":".agent-mail","dispatch":{"lead":"lead","plan":"ADVISE"}}`,
 			wantErr:     true,
-			errContains: "invalid dispatch.plan",
+			errContains: `accepted values are "off" and "advise"`,
 		},
 		{
 			name:        "whitespace padded value refused",
 			content:     `{"root":".agent-mail","dispatch":{"lead":"lead","plan":" advise "}}`,
 			wantErr:     true,
-			errContains: "invalid dispatch.plan",
+			errContains: `accepted values are "off" and "advise"`,
 		},
 	}
 
@@ -70,26 +76,25 @@ func TestAmqrcDispatchPlan(t *testing.T) {
 			}
 
 			got, err := (Walker{}).FindAmqrc(dir)
+			if err != nil {
+				t.Fatalf("FindAmqrc() should not block routing on dispatch.plan, got err = %v", err)
+			}
+			fromRoot, err := (Walker{}).FindAmqrcForRoot(filepath.Join(dir, ".agent-mail"))
+			if err != nil {
+				t.Fatalf("FindAmqrcForRoot() should not block routing on dispatch.plan, got err = %v", err)
+			}
 			if tc.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "dispatch.plan") || !strings.Contains(err.Error(), tc.errContains) {
-					t.Fatalf("FindAmqrc() err = %v, want dispatch.plan error containing %q", err, tc.errContains)
+				if _, planErr := got.DispatchPlan(); planErr == nil || !strings.Contains(planErr.Error(), "dispatch.plan") || !strings.Contains(planErr.Error(), tc.errContains) {
+					t.Fatalf("DispatchPlan() err = %v, want dispatch.plan error containing %q", planErr, tc.errContains)
 				}
-				if _, rootErr := (Walker{}).FindAmqrcForRoot(filepath.Join(dir, ".agent-mail")); rootErr == nil || !strings.Contains(rootErr.Error(), "dispatch.plan") || !strings.Contains(rootErr.Error(), tc.errContains) {
-					t.Fatalf("FindAmqrcForRoot() err = %v, want dispatch.plan error containing %q", rootErr, tc.errContains)
+				if _, rootPlanErr := fromRoot.DispatchPlan(); rootPlanErr == nil || !strings.Contains(rootPlanErr.Error(), "dispatch.plan") || !strings.Contains(rootPlanErr.Error(), tc.errContains) {
+					t.Fatalf("FindAmqrcForRoot().DispatchPlan() err = %v, want dispatch.plan error containing %q", rootPlanErr, tc.errContains)
 				}
 				return
-			}
-			if err != nil {
-				t.Fatalf("FindAmqrc() unexpected err = %v", err)
 			}
 			plan, err := got.DispatchPlan()
 			if err != nil || plan != tc.want {
 				t.Fatalf("DispatchPlan() = (%q, %v), want (%q, nil)", plan, err, tc.want)
-			}
-
-			fromRoot, err := (Walker{}).FindAmqrcForRoot(filepath.Join(dir, ".agent-mail"))
-			if err != nil {
-				t.Fatalf("FindAmqrcForRoot() unexpected err = %v", err)
 			}
 			rootPlan, err := fromRoot.DispatchPlan()
 			if err != nil || rootPlan != tc.want {

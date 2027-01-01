@@ -290,13 +290,18 @@ each open question already past the limit.
 | --- | --- |
 | `off` | Disables flow planner advice and automatic move selection. |
 | `advise` | Default (also used when omitted or empty). Shows the plan as advice without changing claim selection. |
-| `follow` | Reserved for automatic move selection in `amq dispatch next`; refused with a plain sentence until the follow slice lands. |
+| `follow` | Reserved for automatic move selection in `amq dispatch next`; currently refused with a plain sentence naming `"off"` and `"advise"`. |
 
-Unknown values and `follow` are refused when `.amqrc` is loaded. `dispatch.plan`
-is the only planner setting; there are no numeric tuning knobs. **Known limit:**
-`amq dispatch plan` is read-only advice today; `follow` execution in
-`amq dispatch next` and board `.amqrc` hot-reload (keeping the last good value
-on a refused edit) are tracked in
+Unknown values and `follow` are refused when the planner reads `dispatch.plan`,
+without breaking unrelated `.amqrc` routing. `amq-board sync --watch` reloads
+`.amqrc` `dispatch.plan` on each refresh: a refused edit logs once per change
+and keeps the last good value (or writes no plan if no good value has been
+loaded yet), and setting `off` stops plan computation and removes any stored
+`plan.json` without a restart. `amq dispatch plan` checks `dispatch.plan`,
+exits `0` with an off notice (`{"mode":"off"}` with `--json`) when `off`, and
+exits `2` on a refused value. `dispatch.plan` is the only planner setting;
+there are no numeric tuning knobs. **Known limit:** `follow` execution in
+`amq dispatch next` is tracked in
 [issue 3144](https://github.com/avivsinai/agent-message-queue/issues/3144). See
 [Flow planner](flow-planner.md).
 
@@ -314,7 +319,8 @@ the enrolled machine agent credential (see
 `~/.amq/acp.settings` at the start of each machine-agent turn, `amq-acp` reads
 `~/.amq/acp.settings` at the start of each turn, and `amq-board serve` and
 `amq-board sync --watch` reload `~/.amq/board.json` and `.amq/board.json` on
-each refresh. The watch gives its usage settings to each transcript child, so
+each refresh (`amq-board sync --watch` also reloads `.amqrc` `dispatch.plan` on
+each refresh and keeps the last good value on a refused edit). The watch gives its usage settings to each transcript child, so
 a changed setting reaches the usage figures with the next child, within five
 minutes on a busy board. A running watcher reads its metrics path
 (`--metrics-out`) only at its start, and `amq-board serve` reads `--port` and

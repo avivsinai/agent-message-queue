@@ -88,25 +88,30 @@ or stale inputs stay neutral and are listed explicitly in the plan:
 9. **Neutral unknowns:** unknown inputs follow the rules above and never block
    a review or rank a model last.
 10. **Fresh and project-scoped reads:** readers reject a plan from another
-    project, from the future, or past its staleness limit, and live claim
-    execution—not the plan—decides who owns a task.
+    project or from the future; stale plans are displayed with their age
+    (`amq dispatch plan` shows old advice with its age first and `--json`
+    returns the record), while claiming (`follow`) will refuse stale plans, and
+    live claim execution—not the plan—decides who owns a task.
 
 ## Configuration
 
 `dispatch.plan` in `.amqrc` is the only planner setting (`off` or `advise` by
-default; `follow` is refused with a plain sentence until the follow slice
-lands). There are no numeric tuning knobs. See
-[Dispatch plan](configuration.md#dispatch-plan) for syntax and validation
-rules.
+default; `follow` is currently refused with a plain sentence naming `"off"` and
+`"advise"`). There are no numeric tuning knobs. See
+[Dispatch plan](configuration.md#dispatch-plan) for syntax, hot-reload, and
+refused-edit behavior.
 
 ## Where it runs
 
 `amq-board sync --watch` computes the plan after each publish and writes
 `{"world": ..., "plan": ...}` atomically (mode `0600`) to
-`extensions/plan/plan.json` through `internal/planstore`. Computation uses no
-model calls, no network, and no extra process. A planner failure never fails
-the sync. When no published plan is available, `amq dispatch plan` exits `6`
-with the command to start the sync.
+`extensions/plan/plan.json` through `internal/planstore`. It reloads `.amqrc`
+`dispatch.plan` on each refresh, keeping the last good value on a refused edit;
+when `dispatch.plan` is `off`, it skips computation and removes any stored
+`plan.json`, and `amq dispatch plan` reports that the planner is off instead of
+showing old advice. Computation uses no model calls, no network, and no extra
+process. A planner failure never fails the sync. When no published plan is
+available, `amq dispatch plan` exits `6` with the command to start the sync.
 
 **Known limit:** `release` and `unstick` moves, surfacing ready work older than
 72 hours, `amq dispatch next` `advise`/`follow` integration, and the
