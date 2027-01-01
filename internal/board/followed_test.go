@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,8 +87,8 @@ func TestFollowedReplyIsToldOnceAcrossRestarts(t *testing.T) {
 	}
 	wantFollowed(t, c.items(followedIssue(old, fresh, bot, own)))
 	raw, err := os.ReadFile(filepath.Join(c.store.Dir, followedFile))
-	if err != nil || strings.Contains(string(raw), "ann") {
-		t.Fatalf("state = %s, %v; want identities without logins", raw, err)
+	if err != nil || !strings.Contains(string(raw), "answered by ann") {
+		t.Fatalf("state = %s, %v; want persisted board event summary", raw, err)
 	}
 }
 
@@ -240,4 +241,173 @@ func TestFollowedOtherAccountStartsAgain(t *testing.T) {
 	if strings.Contains(body, "C_1") {
 		t.Fatalf("message lists another account's news: %q", body)
 	}
+}
+
+func TestFollowedOpenedElsewhereHappyPath(t *testing.T) {
+	pr := FollowedItem{
+		ID:          "PR_1",
+		Repo:        "upstream/tool",
+		Title:       "Fix edge case",
+		URL:         "https://github.com/upstream/tool/pull/42",
+		Number:      42,
+		PullRequest: true,
+		CreatedAt:   followedStart.Add(-time.Hour),
+	}
+	c := newFollowedClock(t, pr)
+
+	// New reply appears in the quiet "Opened elsewhere" board group.
+	prWithReply := pr
+	prWithReply.Replies = []FollowedEvent{{
+		ID: "C_1", What: "Reply", Who: "maintainer",
+		URL: "https://github.com/upstream/tool/pull/42#issuecomment-1",
+		At:  followedStart.Add(5 * time.Minute),
+	}}
+	wantFollowed(t, c.items(prWithReply), "Reply by maintainer")
+
+	state, err := c.store.ReadFollowed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var html bytes.Buffer
+	m := Model{Config: DefaultConfig(), GeneratedAt: c.now, Followed: state.View()}
+	if err := WriteHTML(&html, m, ""); err != nil {
+		t.Fatalf("WriteHTML: %v", err)
+	}
+	page := html.String()
+	for _, want := range []string{
+		"Opened elsewhere",
+		"Fix edge case",
+		"upstream/tool#42",
+		"answered by maintainer",
+		"2026-01-02 12:05 UTC",
+		"https://github.com/upstream/tool/pull/42#issuecomment-1",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("board HTML missing %q", want)
+		}
+	}
+	for _, forbid := range []string{"find a reviewer", "ready to merge"} {
+		if strings.Contains(strings.ToLower(page), forbid) {
+			t.Errorf("board HTML must not contain %q", forbid)
+		}
+	}
+
+	// Merge sends one passive message, updates board row to "merged", and never repeats after restart.
+	merged := prWithReply
+	merged.Ended = &FollowedEvent{
+		ID: "M_1", What: "Merged", Who: "maintainer",
+		URL: "https://github.com/upstream/tool/pull/42",
+		At:  followedStart.Add(15 * time.Minute),
+	}
+	wantFollowed(t, c.items(merged), "Merged by maintainer", "asks for no action")
+	// Simulate restart: new read against stored state repeats nothing.
+	wantFollowed(t, c.items(merged))
+
+	state, err = c.store.ReadFollowed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := state.View()
+	if len(view.Items) != 1 || view.Items[0].Event != "merged" {
+		t.Fatalf("merged view = %+v", view)
+	}
+}
+
+func TestFollowedOpenedElsewhereTable(t *testing.T) {
+	t.Run("check result on newest head", func(t *testing.T) {
+		pr := FollowedItem{
+			ID: "PR_chk", Repo: "o/r", Title: "Add feature", URL: "https://github.com/o/r/pull/9",
+			Number: 9, PullRequest: true, CreatedAt: followedStart.Add(-time.Hour),
+		}
+		c := newFollowedClock(t, pr)
+		failed := pr
+		failed.Check = &FollowedEvent{
+			ID: "check:abc1234567:failed", What: "Checks failed", Detail: "abc1234",
+			URL: "https://github.com/o/r/pull/9/checks", At: followedStart.Add(5 * time.Minute),
+		}
+		wantFollowed(t, c.items(failed), "Checks failed (abc1234), 2026-01-02 12:05 UTC: https://github.com/o/r/pull/9/checks", "asks for no action")
+		// Same head+state after restart sends nothing twice.
+		wantFollowed(t, c.items(failed))
+		st, err := c.store.ReadFollowed()
+		if err != nil || len(st.View().Items) != 1 || st.View().Items[0].Event != "checks failed" {
+			t.Fatalf("check failed view = %+v, err = %v", st.View(), err)
+		}
+		// New head passing sends one passive message and updates board row.
+		passed := pr
+		passed.Check = &FollowedEvent{
+			ID: "check:def9876543:passed", What: "Checks passed", Detail: "def9876",
+			URL: "https://github.com/o/r/pull/9/checks", At: followedStart.Add(25 * time.Minute),
+		}
+		wantFollowed(t, c.items(passed), "Checks passed (def9876)")
+		wantFollowed(t, c.items(passed))
+	})
+
+	t.Run("close", func(t *testing.T) {
+		it := followedIssue()
+		it.Title = "Bug report"
+		c := newFollowedClock(t, it)
+		it.Ended = &FollowedEvent{
+			ID: "E_close", What: "Closed", Detail: "completed", Who: "ann",
+			URL: "https://github.com/o/r/issues/1", At: followedStart.Add(6 * time.Minute),
+		}
+		wantFollowed(t, c.items(it), "Closed by ann (completed)")
+		wantFollowed(t, c.items(it))
+		st, _ := c.store.ReadFollowed()
+		if v := st.View(); len(v.Items) != 1 || v.Items[0].Event != "closed" {
+			t.Fatalf("closed view = %+v", v)
+		}
+	})
+
+	t.Run("cut-off counts shown", func(t *testing.T) {
+		it := followedIssue()
+		it.Title = "Long thread"
+		it.RepliesCut = true
+		c := newFollowedClock(t, it)
+		c.read(FollowedRead{
+			Items:       []FollowedItem{it},
+			OpenTotal:   62,
+			OpenCut:     12,
+			ClosedTotal: 55,
+			ClosedCut:   5,
+			OpenCutAt:   followedStart.Add(-time.Hour),
+			ClosedCutAt: followedStart.Add(-time.Hour),
+		})
+		st, _ := c.store.ReadFollowed()
+		v := st.View()
+		joined := strings.Join(v.CutNotes, "\n")
+		for _, want := range []string{"12 older open items not read", "5 older closed items not read", "1 item had older replies or reviews not read"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("cut notes = %q, want %q", joined, want)
+			}
+		}
+		if !v.Items[0].HistoryCut {
+			t.Errorf("item HistoryCut = false, want true")
+		}
+	})
+
+	t.Run("failed read says not read never no news", func(t *testing.T) {
+		c := newFollowedClock(t, followedIssue())
+		c.read(FollowedRead{Err: "gh api graphql failed (exit 1)"})
+		st, _ := c.store.ReadFollowed()
+		v := st.View()
+		if !strings.Contains(v.ReadError, "not read") || strings.Contains(strings.ToLower(v.ReadError), "no news") {
+			t.Fatalf("ReadError = %q; want 'not read' and never 'no news'", v.ReadError)
+		}
+	})
+
+	t.Run("private opt-out drops private rows", func(t *testing.T) {
+		priv := followedIssue()
+		priv.ID, priv.Repo, priv.Title, priv.Private = "I_priv", "org/secret", "Secret issue", true
+		c := newFollowedClock(t)
+		c.read(FollowedRead{IncludePrivate: true, Items: []FollowedItem{priv}})
+		st, _ := c.store.ReadFollowed()
+		if len(st.View().Items) != 1 || !st.View().Items[0].Private {
+			t.Fatalf("private opt-in view = %+v", st.View())
+		}
+		c.read(FollowedRead{IncludePrivate: false})
+		st, _ = c.store.ReadFollowed()
+		if len(st.View().Items) != 0 {
+			t.Fatalf("private opt-out kept private row: %+v", st.View())
+		}
+	})
 }

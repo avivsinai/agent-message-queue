@@ -95,7 +95,7 @@ func (f *followedStep) follow(ctx context.Context, cfg board.FileConfig) error {
 	if since.IsZero() {
 		since = now
 	}
-	read := source.GitHub{Repos: cfg.GitHubRepos}.ReadFollowed(ctx, reader, since)
+	read := source.GitHub{Repos: cfg.GitHubRepos, FollowPrivate: cfg.FollowOwnItemsPrivate}.ReadFollowed(ctx, reader, since)
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -154,4 +154,24 @@ func sameDirectory(a, b string) bool {
 	}
 	right, err := os.Stat(b)
 	return err == nil && os.SameFile(left, right)
+}
+
+// attachFollowed populates the quiet "Opened elsewhere" board group from
+// followed.json when follow_own_items_in enables this project. A corrupt or
+// unreadable state file reports "not read", never "no news".
+func attachFollowed(model *board.Model, store board.Store, cfg board.FileConfig, dir string) {
+	if cfg.ReadFailed || slices.Contains(cfg.RejectedKeys, "forges") || slices.Contains(cfg.RejectedKeys, "follow_own_items_in") {
+		return
+	}
+	if !cfg.SourceGitHub || !sameDirectory(cfg.FollowOwnItemsIn, dir) {
+		return
+	}
+	state, err := store.ReadFollowed()
+	if err != nil {
+		model.Followed = &board.FollowedView{
+			ReadError: "Followed items were not read: state file could not be read.",
+		}
+		return
+	}
+	model.Followed = state.View()
 }

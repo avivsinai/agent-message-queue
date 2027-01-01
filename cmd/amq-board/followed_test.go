@@ -165,3 +165,27 @@ func TestFollowedStepDoesNotRepeatWhenItsStateIsNotSaved(t *testing.T) {
 		t.Fatalf("sent = %d, log = %q; want recovery without a repeat", len(runner.sent), log)
 	}
 }
+
+func TestAttachFollowedShowsItemsAndReportsCorruptStateAsNotRead(t *testing.T) {
+	step, runner, cfg, _, _ := followedStepFixture(t)
+	runner.answer = followedStepAnswer("")
+	step.pass(t.Context(), cfg)
+
+	var m board.Model
+	attachFollowed(&m, step.run.store, board.DefaultFileConfig(), step.run.dir)
+	if m.Followed != nil {
+		t.Fatalf("off by default should attach nil, got %+v", m.Followed)
+	}
+	attachFollowed(&m, step.run.store, cfg, step.run.dir)
+	if m.Followed == nil || len(m.Followed.Items) != 1 || m.Followed.Items[0].Repo != "o/r" {
+		t.Fatalf("attached followed = %+v", m.Followed)
+	}
+	if err := os.WriteFile(filepath.Join(step.run.store.Dir, "followed.json"), []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var broken board.Model
+	attachFollowed(&broken, step.run.store, cfg, step.run.dir)
+	if broken.Followed == nil || !strings.Contains(broken.Followed.ReadError, "not read") {
+		t.Fatalf("corrupt state = %+v; want 'not read'", broken.Followed)
+	}
+}

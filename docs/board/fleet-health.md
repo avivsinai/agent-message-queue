@@ -476,45 +476,58 @@ review thread before assigning the work manually. This route only sends
 AMQ mail. It requires neither a forge review assignment nor a forge write.
 
 To follow the issues and pull requests that your own GitHub account opened in
-public repositories outside the board, name one project in the user's
+repositories outside the board, name one project in the user's
 `~/.amq/board.json`:
 
 ```json
 {"forges":{"github":{"follow_own_items_in":"/path/to/project"}}}
 ```
 
-The items belong to the account and not to a project, so only the watch of the
-named project reads and reports them. The setting is off by default; then the
-watch makes no extra request. It needs `--as` and `--notify`. A project file
-cannot set it, and `sources.github: false` also turns it off.
+The items belong to the account and not to a project, so only the watch and
+board page of the named project read, show, and report them. The setting is off
+by default; then the watch makes no extra request. Private and internal outside
+repositories stay excluded unless you also set
+`"follow_own_items_private": true` in `~/.amq/board.json`. Both settings hot-reload
+on each refresh and keep the last good value on a refused edit. The watch needs
+`--as` and `--notify`. A project file cannot set either key, and
+`sources.github: false` also turns it off.
 
-The watch makes one read-only GitHub call for up to 50 open and 50 recently
-closed items. It waits at least ten minutes between two calls, or
-`forges.github.ttl` when that is longer. With the default, news arrives about 10
-to 20 minutes after the event; a longer TTL delays it too. The call excludes
-private repositories, the account's own ones and those of the board, and each
-result is checked again. It asks for no title, comment text or review text.
+The watch makes one read-only GitHub GraphQL call per cycle for up to 50 open
+and 50 recently closed items. It waits at least ten minutes between two calls,
+or `forges.github.ttl` when that is longer. With the default, news arrives about
+10 to 20 minutes after the event; a longer TTL delays it too. The call excludes
+the account's own repositories and those of the board, and excludes private
+repositories unless `follow_own_items_private` is true; each result is checked
+again. It asks for item titles for the board group, and asks for no issue,
+comment, or review body text.
+
+On the board, a quiet **Opened elsewhere** group lists each followed item's
+title, repository, newest event (`answered by <login>`, `checks failed`,
+`checks passed`, `merged`, `closed`), time, and link. It never counts as waiting
+on the owner, never shows `"find a reviewer"` or `"ready to merge"`, and shows
+no comment text. Any limit that cuts items or history off is counted and shown;
+a failed read says `"not read"`, never `"no news"`.
 
 The `--notify` handles get one passive `status` message labeled `followed` with
-each new reply or review, and each close or merge: who, when and a link. It asks
-for no action. One item is always reported whole. Another item that would bring
-the message above 20 events waits for the next one. These items never become
-cards, and no floor rule reads them. Your own activity is not reported. Bot
-replies and reviews alone cause no message; a close or merge by a bot does.
-Automation that uses a normal user account looks like a person. Activity from
-before the first read is not listed, and replies after an item closed can be
-missed.
+each new reply or review, each final check result of the newest head commit, and
+each close or merge: who or which head, when, and a link. It asks for no action.
+One item is always reported whole. Another item that would bring the message
+above 20 events waits for the next one. These items never become cards, and no
+floor rule reads them. Your own activity is not reported. Bot replies and
+reviews alone cause no message; a close or merge by a bot does. Automation that
+uses a normal user account looks like a person. Activity from before the first
+read is not listed, and replies after an item closed can be missed.
 
 A read that takes longer than ten seconds counts as failed, and the next try
 comes after the same wait as after a good read. A failed read is never shown as
 no news. After three failed reads in a row one message says so, and the next
 good read lists what happened since. A message also says when a cut list or a
 long history can hide news. `followed.json` in the board's store keeps
-repository names, identities and times, without logins or text. When it cannot
-be written, the watch makes no request. The outcome is stored after the message
-is sent, so a crash between the two can repeat one message. The record of a
-closed or missing item is kept for 30 days. Switching the setting off removes
-the file.
+repository names, titles, event identities, newest-event display summaries, and
+times, without comment or review text. When it cannot be written, the watch
+makes no request. The outcome is stored after the message is sent, so a crash
+between the two can repeat one message. The record of a closed or missing item
+is kept for 30 days. Switching the setting off removes the file.
 
 Next and Shipped show one unreleased summary per repository with the count
 of known default-branch merges since GitHub's latest published release, its

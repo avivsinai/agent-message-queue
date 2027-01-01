@@ -45,14 +45,16 @@ type FollowedEvent struct {
 }
 
 // FollowedItem is one item of a read. A cut list has older events that were
-// not read. Ended is nil while the item is open.
+// not read. Check is the final check result of the newest head commit on an
+// open pull request, nil while pending or absent. Ended is nil while open.
 type FollowedItem struct {
-	ID, Repo               string
+	ID, Repo, Title, URL   string
 	Number                 int
-	PullRequest            bool
+	PullRequest, Private   bool
 	CreatedAt              time.Time
 	Replies, Reviews       []FollowedEvent
 	RepliesCut, ReviewsCut bool
+	Check                  *FollowedEvent
 	Ended                  *FollowedEvent
 }
 
@@ -60,37 +62,76 @@ type FollowedItem struct {
 // times say how far back a cut list reaches; zero is a complete list.
 type FollowedRead struct {
 	Err, Viewer            string
+	IncludePrivate         bool
 	Items                  []FollowedItem
-	OpenTotal              int
+	OpenTotal, OpenCut     int
+	ClosedTotal, ClosedCut int
 	OpenCutAt, ClosedCutAt time.Time
 	BoardRepos             []string
 }
 
 type followedRecord struct {
-	Repo      string    `json:"repo"`
-	Number    int       `json:"number"`
-	RepliesAt time.Time `json:"replies_at,omitzero"`
-	ReviewsAt time.Time `json:"reviews_at,omitzero"`
-	Seen      []string  `json:"seen,omitempty"`
-	EndedID   string    `json:"ended_id,omitempty"`
-	EndedAt   time.Time `json:"ended_at,omitzero"`
+	Repo         string    `json:"repo"`
+	Number       int       `json:"number"`
+	Title        string    `json:"title,omitempty"`
+	URL          string    `json:"url,omitempty"`
+	PullRequest  bool      `json:"pull_request,omitempty"`
+	Private      bool      `json:"private,omitempty"`
+	RepliesAt    time.Time `json:"replies_at,omitzero"`
+	ReviewsAt    time.Time `json:"reviews_at,omitzero"`
+	Seen         []string  `json:"seen,omitempty"`
+	CheckID      string    `json:"check_id,omitempty"`
+	CheckAt      time.Time `json:"check_at,omitzero"`
+	EndedID      string    `json:"ended_id,omitempty"`
+	EndedAt      time.Time `json:"ended_at,omitzero"`
+	HistoryCut   bool      `json:"history_cut,omitempty"`
+	LastEvent    string    `json:"last_event,omitempty"`
+	LastEventAt  time.Time `json:"last_event_at,omitzero"`
+	LastEventURL string    `json:"last_event_url,omitempty"`
 	// Missing counts complete reads without the item, and MissingAt is the
 	// last good read before the first of them.
 	Missing   int       `json:"missing,omitempty"`
 	MissingAt time.Time `json:"missing_at,omitzero"`
 }
 
-// FollowedState is what the last reads established: identities and times.
+// FollowedState is what the last reads established: identities, times, and
+// quiet board display metadata (no comment or review text).
 type FollowedState struct {
-	Schema       string                    `json:"schema"`
-	Viewer       string                    `json:"viewer,omitempty"`
-	StartedAt    time.Time                 `json:"started_at,omitzero"`
-	ReadAt       time.Time                 `json:"read_at,omitzero"`
-	AttemptedAt  time.Time                 `json:"attempted_at,omitzero"`
-	Failures     int                       `json:"failures,omitempty"`
-	FailingSince time.Time                 `json:"failing_since,omitzero"`
-	FailureTold  bool                      `json:"failure_told,omitempty"`
-	Items        map[string]followedRecord `json:"items,omitempty"`
+	Schema         string                    `json:"schema"`
+	Viewer         string                    `json:"viewer,omitempty"`
+	IncludePrivate bool                      `json:"include_private,omitempty"`
+	StartedAt      time.Time                 `json:"started_at,omitzero"`
+	ReadAt         time.Time                 `json:"read_at,omitzero"`
+	AttemptedAt    time.Time                 `json:"attempted_at,omitzero"`
+	Failures       int                       `json:"failures,omitempty"`
+	FailingSince   time.Time                 `json:"failing_since,omitzero"`
+	FailureTold    bool                      `json:"failure_told,omitempty"`
+	LastError      string                    `json:"last_error,omitempty"`
+	OpenCut        int                       `json:"open_cut,omitempty"`
+	ClosedCut      int                       `json:"closed_cut,omitempty"`
+	Items          map[string]followedRecord `json:"items,omitempty"`
+}
+
+// FollowedViewItem is one row in the quiet "Opened elsewhere" board group.
+type FollowedViewItem struct {
+	Title       string    `json:"title"`
+	Repo        string    `json:"repo"`
+	Number      int       `json:"number"`
+	PullRequest bool      `json:"pull_request,omitempty"`
+	Private     bool      `json:"private,omitempty"`
+	Event       string    `json:"event"`
+	EventAt     time.Time `json:"event_at,omitzero"`
+	URL         string    `json:"url"`
+	HistoryCut  bool      `json:"history_cut,omitempty"`
+}
+
+// FollowedView is the board projection of followed outside items.
+type FollowedView struct {
+	ReadAt    time.Time          `json:"read_at,omitzero"`
+	ReadError string             `json:"read_error,omitempty"`
+	CutNotes  []string           `json:"cut_notes,omitempty"`
+	Items     []FollowedViewItem `json:"items,omitempty"`
+	Empty     string             `json:"empty,omitempty"`
 }
 
 // FollowedNotice is one message; an empty Body sends nothing.
@@ -135,6 +176,91 @@ func (s Store) RemoveFollowed() error {
 	return nil
 }
 
+// FollowedRevision returns a cheap fingerprint of followed.json so serve can
+// notice updates without re-reading the file on every request.
+func (s Store) FollowedRevision() string {
+	info, err := os.Stat(filepath.Join(s.Dir, followedFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		return "err"
+	}
+	return fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
+}
+
+// View projects the stored followed state into the quiet "Opened elsewhere"
+// board group. A failed or unread state says "not read", never "no news".
+func (state FollowedState) View() *FollowedView {
+	v := &FollowedView{ReadAt: state.ReadAt}
+	if state.Failures > 0 {
+		reason := cmp.Or(state.LastError, "unknown error")
+		v.ReadError = "Followed items were not read: " + reason + "."
+		if !state.ReadAt.IsZero() {
+			v.ReadError += " Showing the last read from " + state.ReadAt.UTC().Format(followedTime) + "."
+		}
+	}
+	if state.OpenCut > 0 {
+		v.CutNotes = append(v.CutNotes, fmt.Sprintf("%s not read (open item limit reached).", pluralize(state.OpenCut, "older open item")))
+	}
+	if state.ClosedCut > 0 {
+		v.CutNotes = append(v.CutNotes, fmt.Sprintf("%s not read (closed item limit reached).", pluralize(state.ClosedCut, "older closed item")))
+	}
+	historyCut := 0
+	for _, r := range state.Items {
+		if r.Missing >= followedStreak {
+			continue
+		}
+		if r.HistoryCut {
+			historyCut++
+		}
+		kind := "issues"
+		if r.PullRequest {
+			kind = "pull"
+		}
+		fallbackURL := fmt.Sprintf("https://github.com/%s/%s/%d", r.Repo, kind, r.Number)
+		v.Items = append(v.Items, FollowedViewItem{
+			Title:       cmp.Or(cleanFollowedTitle(r.Title), fmt.Sprintf("%s#%d", r.Repo, r.Number)),
+			Repo:        r.Repo,
+			Number:      r.Number,
+			PullRequest: r.PullRequest,
+			Private:     r.Private,
+			Event:       cmp.Or(r.LastEvent, "opened"),
+			EventAt:     r.LastEventAt,
+			URL:         cmp.Or(r.LastEventURL, r.URL, fallbackURL),
+			HistoryCut:  r.HistoryCut,
+		})
+	}
+	if historyCut > 0 {
+		v.CutNotes = append(v.CutNotes, fmt.Sprintf("%s had older replies or reviews not read (history limit reached).", pluralize(historyCut, "item")))
+	}
+	slices.SortFunc(v.Items, func(a, b FollowedViewItem) int {
+		if c := b.EventAt.Compare(a.EventAt); c != 0 {
+			return c
+		}
+		return cmp.Or(strings.Compare(a.Repo, b.Repo), cmp.Compare(a.Number, b.Number))
+	})
+	if len(v.Items) == 0 && v.ReadError == "" {
+		if state.ReadAt.IsZero() {
+			v.Empty = "Followed items have not been read yet."
+		} else {
+			v.Empty = "No open items in outside repositories."
+		}
+	}
+	return v
+}
+
+func cleanFollowedTitle(s string) string {
+	s = strings.TrimSpace(clean(s))
+	if len(s) > 120 {
+		runes := []rune(s)
+		if len(runes) > 120 {
+			s = string(runes[:119]) + "…"
+		}
+	}
+	return s
+}
+
 // ClosedSince is the time from which the next read needs closed items. A
 // missing item can have closed while GitHub's search still lagged.
 func (state FollowedState) ClosedSince() time.Time {
@@ -171,12 +297,48 @@ func (state FollowedState) Advance(read FollowedRead, now time.Time) (FollowedSt
 	if since.Before(state.StartedAt) {
 		since = state.StartedAt
 	}
-	next := FollowedState{Schema: followedSchema, Viewer: read.Viewer, StartedAt: state.StartedAt, ReadAt: now, AttemptedAt: now, Items: maps.Clone(state.Items)}
+	openCut, closedCut := read.OpenCut, read.ClosedCut
+	if openCut == 0 && !read.OpenCutAt.IsZero() && read.OpenTotal > 0 {
+		openReturned := 0
+		for _, it := range read.Items {
+			if it.Ended == nil {
+				openReturned++
+			}
+		}
+		if read.OpenTotal > openReturned {
+			openCut = read.OpenTotal - openReturned
+		}
+	}
+	if closedCut == 0 && !read.ClosedCutAt.IsZero() && read.ClosedTotal > 0 {
+		closedReturned := 0
+		for _, it := range read.Items {
+			if it.Ended != nil {
+				closedReturned++
+			}
+		}
+		if read.ClosedTotal > closedReturned {
+			closedCut = read.ClosedTotal - closedReturned
+		}
+	}
+	next := FollowedState{
+		Schema:         followedSchema,
+		Viewer:         read.Viewer,
+		IncludePrivate: read.IncludePrivate,
+		StartedAt:      state.StartedAt,
+		ReadAt:         now,
+		AttemptedAt:    now,
+		OpenCut:        openCut,
+		ClosedCut:      closedCut,
+		Items:          maps.Clone(state.Items),
+	}
 	if next.Items == nil {
 		next.Items = map[string]followedRecord{}
 	}
 	maps.DeleteFunc(next.Items, func(_ string, r followedRecord) bool {
 		idle := cmp.Or(r.EndedAt, r.MissingAt)
+		if !read.IncludePrivate && r.Private {
+			return true
+		}
 		return slices.Contains(read.BoardRepos, strings.ToLower(r.Repo)) || !idle.IsZero() && now.Sub(idle) > followedKeep
 	})
 
@@ -199,7 +361,7 @@ func (state FollowedState) Advance(read FollowedRead, now time.Time) (FollowedSt
 				record.RepliesAt, record.ReviewsAt = since, since
 			}
 		}
-		updated, lines, count := record.advance(it)
+		updated, lines, count := record.advance(it, now)
 		if !first && count > 0 {
 			if events > 0 && events+count > followedEventLimit {
 				deferred++
@@ -215,8 +377,12 @@ func (state FollowedState) Advance(read FollowedRead, now time.Time) (FollowedSt
 		next.Items[it.ID] = updated
 	}
 
+	scopeWord := "public repositories"
+	if read.IncludePrivate {
+		scopeWord = "repositories"
+	}
 	if first {
-		line := fmt.Sprintf("Following %s in public repositories outside this board. Earlier activity is not listed.", pluralize(len(next.Items), "open item"))
+		line := fmt.Sprintf("Following %s in %s outside this board. Earlier activity is not listed.", pluralize(len(next.Items), "open item"), scopeWord)
 		if !read.OpenCutAt.IsZero() {
 			line += fmt.Sprintf(" The account has %d; the most recently updated were read, and the others follow when they change.", read.OpenTotal)
 		}
@@ -234,7 +400,7 @@ func (state FollowedState) Advance(read FollowedRead, now time.Time) (FollowedSt
 		next.ReadAt = state.ReadAt
 		status = append(status, fmt.Sprintf("%s changed too. The next message lists the changes.", pluralize(deferred, "more item")))
 	}
-	return next, followedNotice(events, news.String(), status)
+	return next, followedNotice(events, news.String(), status, read.IncludePrivate)
 }
 
 func (state FollowedState) failed(reason string, now time.Time) (FollowedState, FollowedNotice) {
@@ -243,11 +409,12 @@ func (state FollowedState) failed(reason string, now time.Time) (FollowedState, 
 	}
 	state.Failures++
 	state.AttemptedAt = now
+	state.LastError = reason
 	if state.Failures < followedStreak || state.FailureTold {
 		return state, FollowedNotice{}
 	}
 	state.FailureTold = true
-	return state, followedNotice(0, "", []string{fmt.Sprintf("Followed items could not be read since %s: %s. News since then is unknown.", state.FailingSince.Format(followedTime), reason)})
+	return state, followedNotice(0, "", []string{fmt.Sprintf("Followed items could not be read since %s: %s. News since then is unknown.", state.FailingSince.Format(followedTime), reason)}, state.IncludePrivate)
 }
 
 // missing counts the items that enough complete reads in a row now did not
@@ -269,12 +436,25 @@ func (state FollowedState) missing(present map[string]bool, read FollowedRead, s
 }
 
 // advance records what the item holds now and returns a line for each new
-// event of another person. A reply is new when its identity is not recorded
-// and it is not older than the newest recorded one: after a deletion an older
-// reply moves into the window.
-func (r followedRecord) advance(it FollowedItem) (followedRecord, []string, int) {
-	next := followedRecord{Repo: it.Repo, Number: it.Number, RepliesAt: r.RepliesAt, ReviewsAt: r.ReviewsAt}
+// event of another person, final check result on the newest head, or end.
+// A reply is new when its identity is not recorded and it is not older than
+// the newest recorded one: after a deletion an older reply moves into the window.
+func (r followedRecord) advance(it FollowedItem, now time.Time) (followedRecord, []string, int) {
+	next := followedRecord{
+		Repo:        it.Repo,
+		Number:      it.Number,
+		Title:       cmp.Or(cleanFollowedTitle(it.Title), r.Title),
+		URL:         cmp.Or(it.URL, r.URL),
+		PullRequest: it.PullRequest,
+		Private:     it.Private,
+		RepliesAt:   r.RepliesAt,
+		ReviewsAt:   r.ReviewsAt,
+		CheckID:     r.CheckID,
+		CheckAt:     r.CheckAt,
+		HistoryCut:  it.RepliesCut || it.ReviewsCut,
+	}
 	var news []FollowedEvent
+	var newestAnswer *FollowedEvent
 	cut, bots := false, 0
 	collect := func(list []FollowedEvent, listCut bool, newest *time.Time) {
 		from, allNew := *newest, true
@@ -282,6 +462,10 @@ func (r followedRecord) advance(it FollowedItem) (followedRecord, []string, int)
 			next.Seen = append(next.Seen, e.ID)
 			if e.At.After(*newest) {
 				*newest = e.At
+			}
+			if !e.Own && !e.Bot && (newestAnswer == nil || e.At.After(newestAnswer.At)) {
+				ev := e
+				newestAnswer = &ev
 			}
 			switch {
 			case slices.Contains(r.Seen, e.ID) || e.At.Before(from):
@@ -297,6 +481,20 @@ func (r followedRecord) advance(it FollowedItem) (followedRecord, []string, int)
 	}
 	collect(it.Replies, it.RepliesCut, &next.RepliesAt)
 	collect(it.Reviews, it.ReviewsCut, &next.ReviewsAt)
+	var activeCheck *FollowedEvent
+	if c := it.Check; c != nil && c.ID != "" {
+		check := *c
+		if check.ID == r.CheckID && !r.CheckAt.IsZero() {
+			check.At = r.CheckAt
+		} else if check.At.IsZero() {
+			check.At = now
+		}
+		next.CheckID, next.CheckAt = check.ID, check.At
+		activeCheck = &check
+		if check.ID != r.CheckID {
+			news = append(news, check)
+		}
+	}
 	slices.SortStableFunc(news, func(a, b FollowedEvent) int { return a.At.Compare(b.At) })
 	if e := it.Ended; e != nil {
 		next.EndedID, next.EndedAt = e.ID, e.At
@@ -304,6 +502,7 @@ func (r followedRecord) advance(it FollowedItem) (followedRecord, []string, int)
 			news = append(news, *e)
 		}
 	}
+	next.LastEvent, next.LastEventAt, next.LastEventURL = followedBoardEvent(it, newestAnswer, activeCheck)
 	lines := make([]string, 0, len(news)+2)
 	for _, e := range news {
 		lines = append(lines, e.line())
@@ -320,7 +519,41 @@ func (r followedRecord) advance(it FollowedItem) (followedRecord, []string, int)
 	return next, lines, count
 }
 
+func followedBoardEvent(it FollowedItem, answer, check *FollowedEvent) (string, time.Time, string) {
+	if e := it.Ended; e != nil {
+		label := "closed"
+		if e.What == "Merged" {
+			label = "merged"
+		}
+		return label, e.At, e.URL
+	}
+	var label, link string
+	var at time.Time
+	if answer != nil {
+		label = "answered"
+		if answer.Who != "" {
+			label = "answered by " + answer.Who
+		}
+		at, link = answer.At, answer.URL
+	}
+	if check != nil && (at.IsZero() || !check.At.Before(at)) {
+		label = strings.ToLower(check.What)
+		at, link = check.At, check.URL
+	}
+	if label == "" {
+		return "opened", it.CreatedAt, it.URL
+	}
+	return label, at, link
+}
+
 func (e FollowedEvent) line() string {
+	if e.What == "Checks failed" || e.What == "Checks passed" {
+		head := ""
+		if e.Detail != "" {
+			head = " (" + e.Detail + ")"
+		}
+		return fmt.Sprintf("%s%s, %s: %s", e.What, head, e.At.UTC().Format(followedTime), e.URL)
+	}
 	by := " by " + cmp.Or(e.Who, "an unknown account")
 	if e.Bot {
 		by += " (bot)"
@@ -331,14 +564,18 @@ func (e FollowedEvent) line() string {
 	return fmt.Sprintf("%s%s, %s: %s", e.What, by, e.At.UTC().Format(followedTime), e.URL)
 }
 
-func followedNotice(events int, news string, status []string) FollowedNotice {
+func followedNotice(events int, news string, status []string, includePrivate bool) FollowedNotice {
 	if events == 0 && len(status) == 0 {
 		return FollowedNotice{}
+	}
+	scopeWord := "public repositories"
+	if includePrivate {
+		scopeWord = "repositories"
 	}
 	subject, body := "Followed items: status", ""
 	if events > 0 {
 		subject = "Followed items: " + pluralize(events, "update")
-		body = "Updates on issues and pull requests that your account opened in public repositories outside this board.\n" + news + "\n"
+		body = "Updates on issues and pull requests that your account opened in " + scopeWord + " outside this board.\n" + news + "\n"
 	}
 	if len(status) > 0 {
 		body += strings.Join(status, "\n") + "\n"
