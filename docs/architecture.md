@@ -42,9 +42,13 @@ Users choose from four parts. Each part maps to a set of bounded contexts:
 - **Unix-like tools.** Small commands compose through files, exit codes, and
   JSON. The local queue has no broker or daemon, and AMQ never owns another
   tool's lifecycle.
+  - Forbids: A queue broker or daemon, hidden control of another tool's lifecycle, and commands that cannot compose through files, exit codes, or JSON.
+  - Held by: File delivery: `TestDeliverToInbox`. No harness start during preview: `TestGhosttyLaunchPreviewStartsNoGhostty`. No broker or daemon and command composition through exit codes or JSON: review only.
 - **Robust.** Delivery uses Maildir-style `tmp -> new -> cur` atomic writes
   and syncs. Uncertain state fails closed with a typed refusal naming the
   reason; there is no silent fallback.
+  - Forbids: Non-atomic queue writes, silent fallback, and guesses when delivery or ownership state is uncertain.
+  - Held by: Atomic delivery: `TestDeliverToInbox`. Exclusive claims without replacement: `TestMoveNewToCurConcurrentClaimsSingleWinner` and `TestUnixNoReplacePublicationAndClaimPreservesCollision`. Post-rename sync failure: `TestMoveNewToCurPostRenameSyncFailureReportsCommittedClaim`. Unknown process state fails closed with a typed refusal: `TestCheckWriters`.
 - **Harness-agnostic.** AMQ works across harnesses and terminals through the
   seams they expose. It starts a harness only on an explicit launch command,
   never restarts a user's harness, and modifies harness settings only on an
@@ -55,13 +59,19 @@ Users choose from four parts. Each part maps to a set of bounded contexts:
   session-scoped when the owner chooses that option in a remote permission
   dialog. When a capability is missing, AMQ falls back and prints a one-line
   reason.
+  - Forbids: Implicit harness starts or restarts, edits to foreign hooks, unapproved permission or bypass changes, and silent capability fallback.
+  - Held by: Explicit launch: `TestGhosttyLaunchPreviewStartsNoGhostty`. Owned hooks: `TestInstallPrunesStaleAMQHooksAndPreservesForeign`. Consented auto-mode rules: `TestAutoAllowRuleMustMatchDeliveredSummary`. Exact permission and bypass arguments: `TestClaudePlansUseExactMintAndResumeShapes` and `TestCommittedTrustAndBypassFlagsMatchSetupAndLaunch`. One capability refusal reason: `TestSetupCursorRefusalReportsTheSingleProbeReason`. Cross-harness operation, automatic harness restarts, and session-scoped remote mode relay: review only.
 - **Portable.** AMQ runs on macOS, Linux, and Windows, on a laptop, an
   on-premises host, or a cloud machine. Code, docs, and tests assume no
   particular site, host, or deployment; deployment facts come from
   configuration.
+  - Forbids: OS-only assumptions in shared code and hardcoded site, host, or deployment facts.
+  - Held by: Linux, Windows, and macOS vet checks for changed packages: `make handoff-check`. Site, host, and deployment independence: review only.
 - **Simple and separated.** Each package owns one concept and fixes land in
   the layer that owns the defect. Prefer removing a concept to adding a flag.
   Cost or performance claims come from measurements against a stated target.
+  - Forbids: Outward or private cross-context imports, fixes in the wrong layer, avoidable flags, and unsupported cost or performance claims.
+  - Held by: Inward imports: `TestBusImportsOnlyBus`, `TestRuntimeImportsOnlyInnerLayers`, `TestFactoryImportsOnlyInnerLayers`, and `TestWorkspaceImportsOnlyBus`. Bounded contexts: `TestContextsImportOnlyPublishedPackages`. Git mutations in their owning layer: `TestGitCommandsBelongToWorkspace`. Concept removal, flag avoidance, and measured claims: review only.
 
 ## Layers
 
