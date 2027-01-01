@@ -77,6 +77,13 @@ func modelHistoryDiagnostics(history ModelHistory, events []modelEvent) ([]strin
 		return nil, nil
 	}
 	var notes []string
+	if unattributed > 0 {
+		unit, verb := "tasks", "are"
+		if unattributed == 1 {
+			unit, verb = "task", "is"
+		}
+		notes = append(notes, fmt.Sprintf("%d %s had no known model and %s not counted", unattributed, unit, verb))
+	}
 	if history.InvalidEvents > 0 {
 		notes = append(notes, fmt.Sprintf("invalid_event=%d: %s", history.InvalidEvents,
 			modelHistoryCount(history.InvalidEvents, "typed model event", "could not be evaluated")))
