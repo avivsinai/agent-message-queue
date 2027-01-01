@@ -1,9 +1,11 @@
 package board
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Live owner overlays clear private DOM immediately and retry until a matching page is accepted.
@@ -832,6 +834,72 @@ vm.runInContext(SOURCE, context);
   await context.resumeSnapshotUpdate();
   assert.strictEqual(applied.length, 1, "the deferred collector change was not applied");
   assert.strictEqual(applied[0].sources, nextSources, "the applied page kept the old collector state");
+})().catch(function(error){console.error(error.stack); process.exitCode = 1;});
+`)
+			runPageScript(t, harness, block)
+		})
+	}
+}
+
+func TestPageScriptCollectorReasonTracksAppliedPage(t *testing.T) {
+	block := pageScriptBlock(t, "  var ownerOverlayCleared = false;", "  [\"pointerdown\", \"pointermove\"")
+	published := time.Date(2026, 12, 17, 8, 0, 16, 0, time.UTC)
+	pageJSON, err := json.Marshal(buildPageModel(Model{GeneratedAt: published, PublishedAt: published, Generation: 16, OverlayRevision: "overlay-1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name           string
+		initialSources string
+		nextSources    string
+	}{
+		// Review finding: a steady collector failure must not replace the page on every poll.
+		{name: "steady failure", initialSources: `[]`, nextSources: `[{name:"board-collector", status:"degraded", detail:"collector stopped"}]`},
+		// Review finding: collector recovery at one generation must replace the old Health view.
+		{name: "recovery", initialSources: `[{name:"board-collector", status:"degraded", detail:"collector stopped"}]`, nextSources: `[]`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			harness := strings.NewReplacer(
+				"PAGE_MODEL", string(pageJSON),
+				"INITIAL_SOURCES", test.initialSources,
+				"NEXT_SOURCES", test.nextSources,
+			).Replace(`
+const vm = require("vm");
+const assert = require("assert");
+const initialSources = INITIAL_SOURCES;
+const nextSources = NEXT_SOURCES;
+const snapshot = PAGE_MODEL;
+const freshModel = PAGE_MODEL;
+const applied = [];
+let health = initialSources.length ? initialSources[0].detail : "";
+function model(sources) {
+  return {generation:16, generated_at:"2026-12-17T08:00:16Z", published_at:"2026-12-17T08:00:16Z", confirmed_at:null,
+    overlay_revision:"overlay-1", answer_hold_ms:15000, stale:false, published_age_seconds:0, sources};
+}
+const document = {
+  hidden:false, title:"demo", activeElement:null, body:{dataset:{answerHoldMs:"15000"}},
+  querySelector(){return null;}, querySelectorAll(){return [];}, getElementById(){return null;}, addEventListener(){}
+};
+const context = {
+  document,
+  window:{amqInbox:{pending(){return false;}}, getSelection(){return {isCollapsed:true};}, setTimeout(){return 1;}},
+  Date:{now(){return 10000;}}, Promise, JSON, Number, Error,
+  snapshot, liveWaiting:false, syncLiveStatus(){}, stateError(){}, stateText(){},
+  liveFailure(kind){return new Error(kind);}, responseFailure(){return new Error("status");}, networkFailure(){throw new Error("network");},
+  snapshotVisibleContentChanged(){return false;}, say(){},
+  collectorReason(model){const source = ((model && model.sources) || []).find(source => source.name === "board-collector" && source.status === "degraded"); return source ? source.detail : "";},
+  fetch(){return Promise.resolve({ok:true, json(){return Promise.resolve(model(nextSources));}});},
+  freshPage(){return Promise.resolve({model:freshModel, document:{title:"demo"}, health:nextSources.length ? nextSources[0].detail : "", views:[]});},
+  applyFreshPage(page){applied.push(page.model); context.snapshot = page.model; health = page.health;}
+};
+context.collectorFailReason = initialSources.length ? initialSources[0].detail : "";
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+(async function(){
+  for (let i = 0; i < 3; i++) {await context.check(true);}
+  assert.strictEqual(health, nextSources.length ? nextSources[0].detail : "", "Health kept the old collector state");
+  assert.strictEqual(applied.length, 1, "three polls at one generation did not apply the page exactly once");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `)
 			runPageScript(t, harness, block)

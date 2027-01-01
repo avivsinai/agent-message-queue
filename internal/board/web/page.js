@@ -1203,6 +1203,7 @@
   }
   var ownerOverlayCleared = false;
   var collectorFailReason;
+  var appliedCollectorReason = collectorFailReason || "";
   function clearOwnerOverlay() {
     ownerOverlayCleared = true;
     var section = document.querySelector("[data-owner-instructions]");
@@ -1289,6 +1290,7 @@
       }
       var changed = snapshotVisibleContentChanged(page);
       applyFreshPage(page);
+      appliedCollectorReason = collectorReason(model);
       deferredSnapshot = null;
       setSnapshotUpdateWaiting(false);
       var now = Date.now();
@@ -1317,7 +1319,7 @@
       var publicationError = (model.sources || []).find(function (source) { return source.name === "board-state" && source.status === "degraded"; });
       var collectorError = (model.sources || []).find(function (source) { return source.name === "board-collector" && source.status === "degraded"; });
       var nextCollectorReason = collectorError ? collectorError.detail : "";
-      var collectorChanged = nextCollectorReason !== collectorReason(snapshot);
+      var collectorChanged = nextCollectorReason !== appliedCollectorReason;
       collectorFailReason = nextCollectorReason;
       var overlayChanged = ownerOverlayCleared || (model.overlay_revision || null) !== (snapshot.overlay_revision || null);
       if (overlayChanged) { clearOwnerOverlay(); }
