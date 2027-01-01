@@ -61,8 +61,15 @@ func probeTeamStartupRoot(ctx context.Context, child board.Env, plan teamCreateP
 		if ticket.Reason == "spawn_failed" || process == internallaunch.LeaseStale {
 			return teamSeatStartupFailure(plan, seat.Handle, "exited during startup.")
 		}
-		if process == internallaunch.LeaseUnverified {
+		switch process {
+		case internallaunch.LeaseValid:
+			// Only a live recorded process can confirm startup below.
+		case internallaunch.LeaseMissing:
+			return teamStartingReport(plan, "Seat "+seat.Handle+" has no recorded process.")
+		case internallaunch.LeaseUnverified:
 			return teamStartingReport(plan, "Seat "+seat.Handle+" has an unverified process state.")
+		default:
+			return teamStartingReport(plan, "Seat "+seat.Handle+" has an unknown process state.")
 		}
 		raw, err := execCmd(ctx, child, plan.SessionRoot, []string{"amq", "wake", "check", "--me", seat.Handle, "--root", plan.SessionRoot, "--json", "--json-schema", "2"}, nil)
 		if err != nil {

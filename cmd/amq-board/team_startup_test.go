@@ -26,7 +26,11 @@ func writeTeamStartupTicket(t *testing.T, root, handle string, state internallau
 	return project
 }
 
-func writeTeamStartupTicketRecord(project, root, handle string, state internallaunch.ExecutionState, exited bool) (returnErr error) {
+func writeTeamStartupTicketRecord(project, root, handle string, state internallaunch.ExecutionState, exited bool) error {
+	return writeTeamStartupTicketRecordProcess(project, root, handle, state, exited, true)
+}
+
+func writeTeamStartupTicketRecordProcess(project, root, handle string, state internallaunch.ExecutionState, exited, recordProcess bool) (returnErr error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -50,7 +54,9 @@ func writeTeamStartupTicketRecord(project, root, handle string, state internalla
 	if exited {
 		holder.PID = 1
 	}
-	ticket.ExecutionProcess = &holder
+	if recordProcess {
+		ticket.ExecutionProcess = &holder
+	}
 	identity, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
 		return err
@@ -188,6 +194,67 @@ func newTeamStartupOutcomeFixture(t *testing.T) (teamRequestAnswerFixture, board
 		t.Fatalf("read Mission fixture: %t, %v", found, err)
 	}
 	return f, record, plan
+}
+
+func TestTeamRequestStartupWaitsForProcess(t *testing.T) {
+	// Review finding: a pending launch ticket without a process must not complete a team request.
+	f, record, plan := newTeamStartupOutcomeFixture(t)
+	f.ops.startup = nil
+	f.ops.exec = func(context.Context, board.Env, string, []string, io.Reader) ([]byte, error) {
+		return []byte(`{}`), nil
+	}
+	if err := writeTeamStartupTicketRecordProcess(plan.Repository.ProjectRoot, plan.SessionRoot, "alpha-lead", internallaunch.ExecutionPending, false, false); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(plan.SessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(plan.SessionRoot, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := internallaunch.LoadExecutionTicket(root, "alpha-lead")
+	_ = root.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if process, _ := ticket.SeatProcessState(); process != internallaunch.LeaseMissing {
+		t.Fatalf("process state = %q, want %q", process, internallaunch.LeaseMissing)
+	}
+	if report := probeTeamStartup(t.Context(), f.env, plan, f.ops.exec); report.state == teamSeatReady {
+		t.Fatalf("probe completed without process evidence: %+v", report)
+	}
+	result := runTeamMission(t.Context(), f.store, f.env, record, f.answer, plan, f.ops)
+	if result.OK || result.Outcome != "starting" {
+		t.Fatalf("missing process result = %+v", result)
+	}
+	saved, found, err := f.store.ReadOwnerAction(f.answer.ActionID)
+	if err != nil || !found {
+		t.Fatalf("read starting request: found=%t err=%v", found, err)
+	}
+	if saved.Terminal || saved.State != teamStarting {
+		t.Fatalf("missing process request state = %+v", saved)
+	}
+
+	if err := writeTeamStartupTicketRecord(plan.Repository.ProjectRoot, plan.SessionRoot, "alpha-lead", internallaunch.ExecutionPending, false); err != nil {
+		t.Fatal(err)
+	}
+	plan, err = decodeTeamCreatePlan(saved.Payload, f.request, f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result = runTeamMission(t.Context(), f.store, f.env, saved, f.answer, plan, f.ops)
+	if !result.OK || result.Outcome != "done" {
+		t.Fatalf("started process result = %+v", result)
+	}
+	saved, found, err = f.store.ReadOwnerAction(f.answer.ActionID)
+	if err != nil || !found {
+		t.Fatalf("read completed request: found=%t err=%v", found, err)
+	}
+	if !saved.Terminal || saved.State != teamComplete {
+		t.Fatalf("started process request state = %+v", saved)
+	}
 }
 
 func TestTeamRequestStartupOutcomes(t *testing.T) {
