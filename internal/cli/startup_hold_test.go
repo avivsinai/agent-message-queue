@@ -243,17 +243,323 @@ func TestLaunchCloseCleansStartupSignals(t *testing.T) {
 	}
 }
 
-func TestManagedClaudeUnknownTrustUsesPlainDelivery(t *testing.T) {
-	h, _, _, marker := newCodexTrustDialogHarness(t)
-	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-	_, _, err := captureEnvOutput(t, func() error {
-		return syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/claude", nil, false)
-	})
-	if err != nil {
-		t.Fatalf("managed Claude unknown-trust start: %v", err)
+func newClaudeTrustHarness(t *testing.T) (h *wakeHoldHarness, config, real, marker string) {
+	t.Helper()
+	h, _, real, marker = newCodexTrustDialogHarness(t)
+	config = filepath.Join(t.TempDir(), ".claude.json")
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Dir(config))
+	if err := os.WriteFile(config, []byte(`{"projects":{}}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("Claude published a Startup hold before live evidence proof: %v", err)
+	return h, config, real, marker
+}
+
+func startManagedClaudeForTest(t *testing.T, h *wakeHoldHarness, marker string, args []string) {
+	t.Helper()
+	if err := syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/claude", args, false); err != nil {
+		t.Fatalf("managed Claude start: %v", err)
+	}
+	if err := os.Chtimes(marker, h.now, h.now); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+
+func newManagedClaudeTrustHarness(t *testing.T) (h *wakeHoldHarness, config, real, marker string) {
+	t.Helper()
+	h, config, real, marker = newClaudeTrustHarness(t)
+	startManagedClaudeForTest(t, h, marker, nil)
+	return h, config, real, marker
+}
+
+func writeClaudeTrustForTest(t *testing.T, path, dir string) {
+	t.Helper()
+	trusted := fmt.Sprintf(`{"projects":{%q:{"hasTrustDialogAccepted":true}}}`, dir)
+	if err := os.WriteFile(path, []byte(trusted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestManagedClaudeTrustDialogHoldsTheDoorbell(t *testing.T) {
+	t.Run("message at an untrusted folder", func(t *testing.T) {
+		h, _, _, marker := newManagedClaudeTrustHarness(t)
+		h.send("a", format.PriorityUrgent)
+		h.scan(h.cfg)
+		if len(h.injected) != 0 {
+			bytes := len(strings.Join(h.injected, ""))
+			t.Fatalf("wake wrote %d doorbell bytes into the trust dialog: %q", bytes, h.injected)
+		}
+		held := readStartupMarkerForTest(t, marker)
+		if held.Launch == nil || held.Launch.PID != os.Getpid() || held.Launch.ProcessStart == "" {
+			t.Fatalf("Startup marker does not name the exact launch: %#v", held.Launch)
+		}
+	})
+
+	t.Run("trust for a different folder", func(t *testing.T) {
+		h, config, real, _ := newManagedClaudeTrustHarness(t)
+		writeClaudeTrustForTest(t, config, filepath.Join(real, "different"))
+		h.send("a", format.PriorityUrgent)
+		h.scan(h.cfg)
+		if len(h.injected) != 0 {
+			t.Fatalf("trust for a different folder released the dialog: %q", h.injected)
+		}
+	})
+
+	t.Run("unreadable trust does not close an existing marker", func(t *testing.T) {
+		h, config, _, _ := newManagedClaudeTrustHarness(t)
+		if err := os.WriteFile(config, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.send("a", format.PriorityUrgent)
+		h.scan(h.cfg)
+		if len(h.injected) != 0 {
+			t.Fatalf("unreadable trust closed the existing marker: %q", h.injected)
+		}
+	})
+
+	t.Run("age does not release the hold", func(t *testing.T) {
+		h, _, _, _ := newManagedClaudeTrustHarness(t)
+		h.advance(365 * 24 * time.Hour)
+		h.send("a", format.PriorityUrgent)
+		h.scan(h.cfg)
+		if len(h.injected) != 0 {
+			t.Fatalf("aged trust hold released without evidence: %q", h.injected)
+		}
+	})
+
+	t.Run("trust for the launch folder releases", func(t *testing.T) {
+		h, config, real, _ := newManagedClaudeTrustHarness(t)
+		h.send("a", format.PriorityUrgent)
+		h.scan(h.cfg)
+		if len(h.injected) != 0 {
+			t.Fatalf("wake wrote into the trust dialog: %q", h.injected)
+		}
+		writeClaudeTrustForTest(t, config, real)
+		h.advance(wakeDialogRecheck)
+		h.scan(h.cfg)
+		if got := h.rings(); got != 1 {
+			t.Fatalf("doorbells after exact-folder trust = %d, want 1", got)
+		}
+	})
+
+	t.Run("provider exit releases the hold", func(t *testing.T) {
+		h, _, _, marker := newManagedClaudeTrustHarness(t)
+		held := readStartupMarkerForTest(t, marker)
+		stale := launch.LocalHolder(99999999, "1", "")
+		held.Launch = &stale
+		raw, err := json.Marshal(held)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(marker, append(raw, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.send("a", format.PriorityUrgent)
+		h.scan(h.cfg)
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("exited provider left Startup marker: %v", err)
+		}
+		if got := h.rings(); got != 1 {
+			t.Fatalf("doorbells after provider exit = %d, want 1", got)
+		}
+	})
+}
+
+func TestManagedClaudeTrustedStartupUsesPlainDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(*testing.T, string) string
+	}{
+		{name: "linked worktree of a trusted checkout", prepare: func(t *testing.T, config string) string {
+			main, worktree := makeLinkedWorktree(t, "")
+			writeClaudeTrustForTest(t, config, main)
+			return worktree
+		}},
+		{name: "checkout under a trusted plain folder", prepare: func(t *testing.T, config string) string {
+			parent := t.TempDir()
+			checkout := filepath.Join(parent, "checkout")
+			if err := os.MkdirAll(filepath.Join(checkout, ".git"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeClaudeTrustForTest(t, config, parent)
+			return checkout
+		}},
+		{name: "home folder", prepare: func(t *testing.T, _ string) string {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			return home
+		}},
+		{name: "folder above home", prepare: func(t *testing.T, _ string) string {
+			parent := t.TempDir()
+			home := filepath.Join(parent, "home")
+			if err := os.Mkdir(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", home)
+			return parent
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, config, _, marker := newClaudeTrustHarness(t)
+			t.Chdir(tc.prepare(t, config))
+			startManagedClaudeForTest(t, h, marker, nil)
+			h.send("a", format.PriorityUrgent)
+			h.scan(h.cfg)
+			if got := h.rings(); got != 1 {
+				t.Fatalf("doorbells with trusted startup = %d, want 1", got)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("trusted startup left a hold: %v", err)
+			}
+		})
+	}
+}
+
+func TestClaudeTrustPathIgnoresCaseOnDarwin(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("case-insensitive path comparison is macOS-specific")
+	}
+	_, config, real, _ := newClaudeTrustHarness(t)
+	writeClaudeTrustForTest(t, config, real)
+	spelling := strings.ToUpper(real)
+	if spelling == real {
+		t.Skip("fixture path has no letter case to change")
+	}
+	marker, hold := startupDialogMarkerFor("/usr/local/bin/claude", nil, spelling, false, nil)
+	if hold {
+		t.Fatalf("trusted folder with different letter case held startup: %#v", marker)
+	}
+}
+
+func TestClaudeStartupWithoutTrustEvidenceUsesPlainDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		args         []string
+		managed      bool
+		removeConfig bool
+	}{
+		{name: "managed with bypass flag", args: []string{"--dangerously-skip-permissions"}, managed: true},
+		{name: "unmanaged", managed: false},
+		{name: "missing trust file", managed: true, removeConfig: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, config, _, marker := newClaudeTrustHarness(t)
+			if tc.removeConfig {
+				if err := os.Remove(config); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.managed {
+				startManagedClaudeForTest(t, h, marker, tc.args)
+			} else if err := syncStartupDialogMarker(h.root, "codex", "/usr/local/bin/claude", tc.args, false); err != nil {
+				t.Fatal(err)
+			}
+			h.send("a", format.PriorityUrgent)
+			h.scan(h.cfg)
+			if got := h.rings(); got != 1 {
+				t.Fatalf("plain doorbells = %d, want 1", got)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("startup without trust evidence left a hold: %v", err)
+			}
+		})
+	}
+}
+
+func TestManagedClaudeAlternateConfigUsesPlainDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content []byte
+	}{
+		{name: ".config.json", content: []byte("{}")},
+		{name: ".claude-staging-oauth.json"},
+		{name: ".claude-local-oauth.json"},
+		{name: ".claude-custom-oauth.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, config, _, marker := newClaudeTrustHarness(t)
+			if err := os.WriteFile(filepath.Join(filepath.Dir(config), tc.name), tc.content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			startManagedClaudeForTest(t, h, marker, nil)
+			h.send("a", format.PriorityUrgent)
+			h.scan(h.cfg)
+			if got := h.rings(); got != 1 {
+				t.Fatalf("doorbells with alternate Claude config = %d, want 1", got)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("alternate Claude config left a hold: %v", err)
+			}
+		})
+	}
+}
+
+func TestManagedClaudeLegacyConfigInDefaultFolder(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		legacyContent []byte
+		legacyPresent bool
+		strayHomeFile bool
+		wantHold      bool
+	}{
+		{name: "non-empty legacy config prevents a hold", legacyContent: []byte("{}"), legacyPresent: true},
+		{name: "empty legacy config keeps the hold", legacyPresent: true, wantHold: true},
+		{name: "stray home config does not change the hold", strayHomeFile: true, wantHold: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _, marker := newClaudeTrustHarness(t)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"projects":{}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.legacyPresent {
+				if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(home, ".claude", ".config.json"), tc.legacyContent, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.strayHomeFile {
+				if err := os.WriteFile(filepath.Join(home, ".config.json"), []byte("{}"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			startManagedClaudeForTest(t, h, marker, nil)
+			h.send("a", format.PriorityUrgent)
+			h.scan(h.cfg)
+			gotHold := len(h.injected) == 0
+			if gotHold != tc.wantHold {
+				t.Fatalf("hold = %v, want %v; injected %q", gotHold, tc.wantHold, h.injected)
+			}
+			_, err := os.Stat(marker)
+			if tc.wantHold && err != nil {
+				t.Fatalf("hold has no marker: %v", err)
+			}
+			if !tc.wantHold && !os.IsNotExist(err) {
+				t.Fatalf("plain delivery left a marker: %v", err)
+			}
+		})
+	}
+}
+
+func TestManagedClaudeWithDialogHookKeepsStartupHold(t *testing.T) {
+	h, _, _, marker := newClaudeTrustHarness(t)
+	installHeldSeatClaudeHooks(t)
+	config := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json")
+	if err := os.WriteFile(config, []byte(`{"projects":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	startManagedClaudeForTest(t, h, marker, nil)
+	held := readStartupMarkerForTest(t, marker)
+	if held.Harness != "claude" {
+		t.Fatalf("guarded Claude Startup marker = %#v", held)
+	}
+	h.send("a", format.PriorityUrgent)
+	h.scan(h.cfg)
+	if len(h.injected) != 0 {
+		t.Fatalf("guarded Claude startup wrote the doorbell: %q", h.injected)
 	}
 }
 

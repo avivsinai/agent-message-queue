@@ -193,6 +193,11 @@ func (e *wakeDialogEvidence) entryState(entry wakeDialogEntry, now time.Time, re
 			if codexEmbeddedStartupReady(marker) && e.retireStartup(marker, retire, "") {
 				return wakeDialogClosed, nil
 			}
+			// Without Claude's dialog hook, folder trust and exact provider
+			// exit are the only automatic release evidence. Marker age is not.
+			if marker.Harness == launch.ClaudeProvider && marker.Kind == "" && marker.Launch != nil && !e.guard.enabled(marker.Harness) {
+				return wakeDialogOpen, nil
+			}
 			if startupEvidenceFallbackEligible(marker) {
 				if startupFallbackDue(marker, info, now) &&
 					e.retireStartup(marker, retire, "Startup provider evidence missing for 120s; releasing the hold and removing its signal files") {
