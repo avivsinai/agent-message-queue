@@ -305,9 +305,9 @@ func TestHealthShowsPlainNamesAndReadableTimes(t *testing.T) {
 	}
 }
 
-// Health names a mailbox whose messages AMQ set aside, with a Copy button
-// for the read-only list, and a mailbox name AMQ does not accept. Both are
-// plain words: no command, flag or path shows on the page.
+// Health names a mailbox whose messages AMQ set aside and who inspects it,
+// plus a mailbox name AMQ does not accept. Both are plain words: no command,
+// flag or path shows on the page.
 func TestHealthNamesSetAsideMessagesAndUnusableMailboxes(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
@@ -329,16 +329,15 @@ func TestHealthNamesSetAsideMessagesAndUnusableMailboxes(t *testing.T) {
 	}
 	view := viewHTML(t, withoutEmbeddedAssets(out.String()), `<section class="view view-status"`)
 	for _, want := range []string{
-		`<span class="status-machine-what">Messages set aside: coder<span class="status-machine-detail">2 messages to coder in alpha could not be read, so AMQ set them aside. To see them, run the command in the project folder. <button type="button" class="btn small copy" data-command="`,
-		`data-project-folder aria-label="Copy command: list set-aside messages">Copy command</button></span></span><span class="status-machine-state bad">set aside</span>`,
+		`<span class="status-machine-what">Messages set aside: coder<span class="status-machine-detail">2 messages to coder in alpha could not be read, so AMQ set them aside. Ask the coordinator to inspect them.</span></span><span class="status-machine-state bad">set aside</span>`,
 		`<span class="status-machine-what">Unusable mailbox: Bad Name<span class="status-machine-detail">AMQ does not accept this mailbox name in alpha, so no message reaches it.</span></span><span class="status-machine-state bad">unusable</span>`,
 	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("Health lacks %s:\n%s", want, view)
 		}
 	}
-	if !strings.Contains(view, "amq dlq list --me coder") || strings.Contains(view, "Messages set aside: quiet") || strings.Contains(view, "Unusable mailbox: quiet") {
-		t.Fatalf("Health copies the wrong list or names a healthy mailbox:\n%s", view)
+	if strings.Contains(view, "amq dlq list") || strings.Contains(view, "Messages set aside: quiet") || strings.Contains(view, "Unusable mailbox: quiet") {
+		t.Fatalf("Health offers a command or names a healthy mailbox:\n%s", view)
 	}
 	visible := html.UnescapeString(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(view, " "))
 	if strings.Contains(visible, "amq dlq") || strings.Contains(visible, root) || strings.Contains(visible, "--me") {

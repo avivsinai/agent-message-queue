@@ -316,7 +316,7 @@ func TestModelChangeStatusLineSaysThePlainModelAndShowsNoThreadID(t *testing.T) 
 	if strings.Contains(status, `class="cmd"`) {
 		t.Errorf("status line shows command text: %s", status)
 	}
-	if !regexp.MustCompile(`data-command="[^"]*` + regexp.QuoteMeta(thread) + `[^"]*" data-project-folder>Copy thread command</button>`).MatchString(status) {
-		t.Errorf("status line has no Copy button for the thread: %s", status)
+	if !strings.Contains(status, "Ask the coordinator to read this thread to you.") || strings.Contains(status, "data-command=") {
+		t.Errorf("status line does not give the plain thread instruction: %s", status)
 	}
 }

@@ -990,9 +990,6 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	}
 	if it.Read != nil {
 		read := pageButton{Label: copyLabel(it.Read.Label), Command: it.Read.Command}
-		if len(pi.Buttons) == 0 && pi.Link == "" {
-			pi.Buttons = append(pi.Buttons, read)
-		}
 		pi.ReadButton = &read
 	}
 	pi.Gist = inboxGist(pi)

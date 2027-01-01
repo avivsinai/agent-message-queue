@@ -1394,8 +1394,8 @@ func testOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
 					t.Fatal("live authority or a submit control escaped the live page")
 				}
 			}
-			if !strings.Contains(page.String(), "Copy answer: Later") {
-				t.Fatal("static answer copy missing")
+			if !strings.Contains(page.String(), "Only you can do this, in a terminal. Ask the coordinator for the exact command.") {
+				t.Fatal("static answer instruction missing")
 			}
 		})
 		t.Run("concurrent duplicate", func(t *testing.T) {
@@ -1412,8 +1412,7 @@ func testOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
 	})
 }
 
-// The page renders live controls only with authority and keeps the copy
-// commands as its static fallback.
+// The page renders live controls only with authority and a plain static fallback.
 func TestOwnerOverrulePageRendersLiveAndStaticControls(t *testing.T) {
 	t.Parallel()
 	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
@@ -1430,8 +1429,8 @@ func TestOwnerOverrulePageRendersLiveAndStaticControls(t *testing.T) {
 	if err := board.WriteHTML(&static, f.model, ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(static.String(), "data-overrule=") || !strings.Contains(static.String(), "Copy overrule: Today") {
-		t.Fatal("static page lost its copy fallback or gained live authority")
+	if strings.Contains(static.String(), "data-overrule=") || !strings.Contains(static.String(), "This copy of the board is read-only. Open the live board to answer.") || strings.Contains(static.String(), "Copy overrule:") {
+		t.Fatal("static page lost its read-only fallback or gained live authority")
 	}
 }
 

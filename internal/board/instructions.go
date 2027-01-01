@@ -300,7 +300,6 @@ type instructionPageRow struct {
 	Clock       string
 	PromiseRows []instructionPromiseRow
 	CanAccept   bool
-	AcceptCopy  string
 	CanAct      bool
 	CanAgain    bool
 	// Closed marks a settled row, a deviation the owner accepted. Rules
@@ -384,9 +383,6 @@ func buildInstructionPage(m Model) instructionViewPage {
 			PromiseRows: instructionPromiseRows(instruction, m.GeneratedAt),
 			CanAct:      instruction.Imported == nil && instruction.State == "open" && instruction.ErrorCode == "" && instruction.CurrentID != ""}
 		row.CanAccept = instruction.Imported == nil && instruction.State == "deviated" && instruction.ErrorCode == "" && instruction.AcceptedID == "" && instruction.CurrentID != ""
-		if row.CanAccept {
-			row.AcceptCopy = ownerInstructionAcceptCommand(instruction)
-		}
 		row.CanAgain = row.CanAct && instruction.Assignee != "" && instruction.Assignee != thread.HumanHandle
 		row.Closed = instruction.State == "deviated" && instruction.AcceptedID != ""
 		// A record whose proof failed has no words; its message id is not

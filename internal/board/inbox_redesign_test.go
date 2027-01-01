@@ -168,7 +168,7 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 		`data-inbox-panel="between" id="inbox/between" data-tab-panel`, `data-inbox-panel="mail" id="inbox/mail" data-tab-panel`,
 		`<b>5 wait on you.</b>`, "No unread message.",
 		`data-inbox-kind="decision"`, `data-inbox-kind="approval"`, `data-inbox-kind="review"`, `data-inbox-kind="question"`,
-		"No reply yet", "Reply observed", "Replies not assessed", "subject undated-between", "time unknown", "amq thread",
+		"No reply yet", "Reply observed", "Replies not assessed", "subject undated-between", "time unknown", "Ask the coordinator to read this thread to you.",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Inbox lacks %q", want)
@@ -185,6 +185,7 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 			t.Errorf("the page shows %q", gone)
 		}
 	}
+	assertNoCopyCommandSurface(t, viewHTML(t, html, `<section class="view view-inbox"`))
 	for _, panel := range []string{"waiting", "answered", "between", "mail"} {
 		if strings.Contains(html, `data-inbox-panel="`+panel+`" hidden`) {
 			t.Errorf("server hid the %s panel without JavaScript", panel)

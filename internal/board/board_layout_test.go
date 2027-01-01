@@ -87,7 +87,6 @@ func TestBoardPageLayout(t *testing.T) {
 			".page > * { max-width: 900px; }",
 			".page > .view-team { max-width: none; }",
 			".question-title { margin: 6px 0 8px; font: 500 24px/1.25 Newsreader, Georgia, serif; }",
-			".cmd textarea{field-sizing:content;max-height:16rem;overflow:auto;",
 			".btn.primary { border-color: var(--ink); background: var(--ink); color: var(--ground); }",
 			".chip.on, .chip[aria-pressed=\"true\"] { background: var(--ink); border-color: var(--ink); color: var(--ground); }",
 			"input::placeholder, textarea::placeholder { color: var(--placeholder); }",

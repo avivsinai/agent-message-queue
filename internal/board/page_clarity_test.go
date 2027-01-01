@@ -35,8 +35,8 @@ func viewHTML(t *testing.T, html, opening string) string {
 	return view
 }
 
-// Defect 10: the primary card names the count. Read details offers only the
-// copied link command, not the task-list identity and home, and the identity stays in the text face.
+// Defect 10: the primary card names the count. Read details names the owner
+// step, not the task-list identity and home, and the identity stays in the text face.
 func TestPageClaritySourcesPutsTaskIdentityInDetails(t *testing.T) {
 	t.Setenv("HOME", "/tmp/amq-owner-home")
 	now := time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)
@@ -49,9 +49,9 @@ func TestPageClaritySourcesPutsTaskIdentityInDetails(t *testing.T) {
 		Coverage:           Coverage{Scope: "Claude task identity", Detail: gap},
 	}}
 	out := renderClarityPage(t, m)
-	want := "<p>The board read part of this source: 1 Claude task list is not linked to this project.</p><details class=\"health-detail\"><summary>Read details</summary><p>To link the task list to this project, run the command in the project folder. <button type=\"button\" class=\"btn small copy\" data-command="
-	if !strings.Contains(out, want) || !strings.Contains(out, "amq-board bind-claude-list") {
-		t.Fatalf("Health lacks the plain count and the copied link command: %s", out)
+	want := "<p>The board read part of this source: 1 Claude task list is not linked to this project.</p><details class=\"health-detail\"><summary>Read details</summary><p>Only you can do this, in a terminal. Ask the coordinator for the exact command.</p>"
+	if !strings.Contains(out, want) || strings.Contains(out, "amq-board bind-claude-list") {
+		t.Fatalf("Health lacks the plain count and owner direction: %s", out)
 	}
 	if strings.Contains(out, gap) || strings.Contains(out, "Claude task identity") || strings.Contains(out, "unbound native") {
 		t.Fatal("Health shows the reader's task-list words")
@@ -60,9 +60,8 @@ func TestPageClaritySourcesPutsTaskIdentityInDetails(t *testing.T) {
 	if err := WriteHTML(&regenerated, withTestLabelKeyModel(m), "amq-board sync --init"); err != nil {
 		t.Fatal(err)
 	}
-	// The command is copied, never shown.
-	if !strings.Contains(regenerated.String(), `data-command="amq-board sync --init"`) || strings.Contains(regenerated.String(), "<code>amq-board sync --init</code>") {
-		t.Fatal("Health lost its static Regenerate command or shows it")
+	if !strings.Contains(regenerated.String(), "This snapshot does not refresh itself, so ask the coordinator to refresh it.") || strings.Contains(regenerated.String(), "amq-board sync --init") {
+		t.Fatal("Health lost its static refresh direction or offered a command")
 	}
 }
 

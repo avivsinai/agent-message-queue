@@ -78,9 +78,9 @@ func TestEveryCSSVariableReadIsSet(t *testing.T) {
 	}
 }
 
-// The stale notice is one flex row: the words grow, the button wraps to its own line
-// when the column is narrow.
-func TestStaleNoticeLaysOutWordsThenButton(t *testing.T) {
+// The stale notice is one flex row: the words grow, and the coordinator's
+// action wraps to its own line when the column is narrow.
+func TestStaleNoticeLaysOutWordsThenAction(t *testing.T) {
 	notice := cssRuleDeclarations(pageCSS, ".snapshot-stale")
 	if notice["display"] != "flex" || notice["flex-wrap"] != "wrap" || notice["align-items"] != "center" {
 		t.Errorf("the stale notice is not a wrapping flex row: %v", notice)
@@ -98,11 +98,9 @@ func TestStaleNoticeLaysOutWordsThenButton(t *testing.T) {
 		t.Fatal("no stale notice")
 	}
 	rendered := html[at : at+strings.Index(html[at:], "</p>")]
-	// The sync copy has the project-folder hint, since sync reads the folder
-	// it runs in.
-	words, button := strings.Index(rendered, "<span data-stale-text>"), strings.Index(rendered, `<button type="button" class="btn copy" data-command="amq-board sync" data-project-folder>Copy command</button>`)
-	if words < 0 || button < 0 || words > button {
-		t.Errorf("the stale notice is not its words then a Copy command button that says to run it from the project folder: %s", rendered)
+	words, action := strings.Index(rendered, "<span data-stale-text>"), strings.Index(rendered, "<span>Ask the coordinator to restart the board.</span>")
+	if words < 0 || action < 0 || words > action || strings.Contains(rendered, "Copy command") || strings.Contains(rendered, "amq-board sync") {
+		t.Errorf("the stale notice is not its words then the coordinator's action: %s", rendered)
 	}
 }
 
