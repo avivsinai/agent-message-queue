@@ -85,7 +85,10 @@ func buildWorkPlan(m Model, world plan.World, computed plan.Plan, now time.Time)
 		Freshness:   FreshnessWindow(m.Config),
 		AccountName: workPlanAccountProjector(m),
 	})
-	links := workPlanItemLinks(m)
+	var links map[string]workPlanLink
+	if m.Generation != 0 && m.Generation == world.Generation {
+		links = workPlanItemLinks(m)
+	}
 	p := &workPlan{
 		StaleNote:  clean(presented.StaleNote),
 		Constraint: clean(presented.Constraint),
@@ -183,12 +186,7 @@ type workPlanLink struct {
 // its exact open GitHub PR URL or Work stage anchor, omitting any ambiguous
 // match and never linking issues or closed items as pull requests.
 func workPlanItemLinks(m Model) map[string]workPlanLink {
-	flowCards := m.FlowCards()
-	cards := make([]Card, 0, len(flowCards))
-	for _, c := range flowCards {
-		cards = append(cards, c)
-	}
-	sort.Slice(cards, func(i, j int) bool { return cards[i].ID < cards[j].ID })
+	cards := planCards(m)
 	ids := planItemIDs(cards)
 
 	links := map[string]workPlanLink{}

@@ -79,6 +79,7 @@ func TestWorkPlanRendersStoredPlanStaleAndMissing(t *testing.T) {
 	freshModel := Model{
 		BaseRoot:    baseRoot,
 		Config:      cfg,
+		Generation:  42,
 		GeneratedAt: freshNow,
 		Flow: []StageView{
 			{ID: StageReady, Title: StageReady.Title(), CardIDs: []string{"card-nz4u"}},
@@ -165,6 +166,28 @@ func TestWorkPlanRendersStoredPlanStaleAndMissing(t *testing.T) {
 	}
 	if strings.Contains(htmlStr, "This plan is ") || strings.Contains(textStr, "This plan is ") {
 		t.Errorf("fresh plan unexpectedly showed stale notice")
+	}
+
+	// When the board generation moves ahead of the stored world, keep the plan
+	// text and age but omit card-derived links so older IDs cannot mislink.
+	changedGenModel := freshModel
+	changedGenModel.Generation = 43
+	var changedGenHTML bytes.Buffer
+	if err := WriteHTML(&changedGenHTML, changedGenModel, ""); err != nil {
+		t.Fatalf("WriteHTML changed generation: %v", err)
+	}
+	changedGenStr := changedGenHTML.String()
+	pIdx := strings.Index(changedGenStr, `id="work-plan"`)
+	cIdx := strings.Index(changedGenStr, `class="work-cols"`)
+	if pIdx < 0 || cIdx <= pIdx {
+		t.Fatalf("changed generation HTML missing work-plan section: pIdx=%d cIdx=%d", pIdx, cIdx)
+	}
+	planSection := changedGenStr[pIdx:cIdx]
+	if !strings.Contains(planSection, "From: snapshot 42, 40 s old. Advice only.") {
+		t.Errorf("changed generation HTML missing stored snapshot age")
+	}
+	if strings.Contains(planSection, `href="https://github.com/acme/app/pull/3171"`) || strings.Contains(planSection, `href="#work-ready"`) {
+		t.Errorf("changed generation HTML unexpectedly derived links from newer model")
 	}
 
 	// Stale stored plan shows the stale-age notice in both HTML and text without failing render.
