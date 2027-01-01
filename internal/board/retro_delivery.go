@@ -87,6 +87,13 @@ type retroDeliveryReviewHistory struct {
 	handoffRound int
 }
 
+func (r retroDeliveryReviewHistory) effectiveRound() int {
+	if r.round != 0 {
+		return r.round
+	}
+	return r.handoffRound
+}
+
 // RetroDeliveryCI is an exact repository-and-SHA CI match. Retries is null
 // when native run IDs or the complete check set are unavailable.
 type RetroDeliveryCI struct {
@@ -220,7 +227,8 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) (report Retro
 	defer func() {
 		report.Flow = buildRetroFlow(report)
 		if report.HistoryCovered {
-			report.Flow.Findings = s.retroFlowPostDeliveryFindings(since, until)
+			findings := s.retroFlowPostDeliveryFindings(since, until)
+			report.Flow.Findings = &findings
 		}
 	}()
 	report = RetroDeliveryReport{

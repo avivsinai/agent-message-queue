@@ -1,7 +1,9 @@
 package board
 
 import (
+	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -106,6 +108,54 @@ func TestRetroFlowStrictReviewerPairingNeedsQualifiedAuthorAndReviewer(t *testin
 	got = buildRetroFlow(RetroDeliveryReport{HistoryCovered: true, Rows: rows})
 	if got.Reviewers.Covered != 0 || got.Reviewers.Share != nil {
 		t.Fatalf("unqualified author pairing = %+v, want unknown", got.Reviewers)
+	}
+}
+
+// Review finding: direct responses without typed verdicts still have distinct handoff rounds.
+func TestRetroFlowUntypedDirectRoundsKeepRepairStage(t *testing.T) {
+	first := flowReview(0, 10, 20, "")
+	first.handoffRound = 1
+	second := flowReview(0, 40, 50, "")
+	second.handoffRound = 2
+	row := flowRow("a", 0, 0, 100, 110, []retroDeliveryReviewHistory{first, second})
+	got := buildRetroFlow(RetroDeliveryReport{HistoryCovered: true, Rows: []RetroDeliveryRow{row}})
+	if got.Repair.TotalSeconds != 20*60 {
+		t.Fatalf("repair = %v, want 20m between direct handoffs", got.Repair.TotalSeconds)
+	}
+	for _, stage := range got.Stages {
+		if stage.Stage == "review" && stage.TotalSeconds != 20*60 {
+			t.Fatalf("review = %v, want two separate 10m rounds", stage.TotalSeconds)
+		}
+	}
+}
+
+// Review finding: an incomplete release chain does not erase recorded busy intervals.
+func TestRetroFlowPartialRowContributesBusyEvidence(t *testing.T) {
+	complete := flowRow("a", 0, 30, 90, 100, []retroDeliveryReviewHistory{
+		flowReview(1, 40, 50, "fix"), flowReview(2, 70, 80, "pass"),
+	})
+	partial := flowRow("b", 0, 10, 80, 90, []retroDeliveryReviewHistory{
+		flowReview(1, 20, 30, "fix"), flowReview(2, 60, 70, "pass"),
+	})
+	partial.ReleasedAt = nil
+	got := buildRetroFlow(RetroDeliveryReport{HistoryCovered: true, Rows: []RetroDeliveryRow{complete, partial}})
+	if got.Scheduling.SeatAvailableSeconds != 20*60 {
+		t.Fatalf("seat available = %v, want 20m outside partial row's build", got.Scheduling.SeatAvailableSeconds)
+	}
+	if got.Repair.BuilderBusySeconds != 10*60 {
+		t.Fatalf("builder busy = %v, want 10m overlap with partial row's repair", got.Repair.BuilderBusySeconds)
+	}
+}
+
+// Review finding: incomplete history withholds findings instead of serializing zero evidence.
+func TestRetroFlowIncompleteHistoryWithholdsFindings(t *testing.T) {
+	got := buildRetroFlow(RetroDeliveryReport{Rows: []RetroDeliveryRow{flowRow("a", 0, 0, 20, 20, nil)}})
+	encoded, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"post_delivery_findings":null`) {
+		t.Fatalf("findings = %s, want null with incomplete history", encoded)
 	}
 }
 

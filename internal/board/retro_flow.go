@@ -17,7 +17,7 @@ type RetroFlowReport struct {
 	Scheduling RetroFlowWait      `json:"scheduling"`
 	Repair     RetroFlowWait      `json:"repair"`
 	Reviewers  RetroFlowReviewers `json:"reviewers"`
-	Findings   RetroFlowFindings  `json:"post_delivery_findings"`
+	Findings   *RetroFlowFindings `json:"post_delivery_findings"`
 }
 
 // RetroFlowFindings counts delivered fix-of tasks after the source delivery.
@@ -99,10 +99,11 @@ func buildRetroFlow(report RetroDeliveryReport) RetroFlowReport {
 			flow.Actual.Covered++
 		}
 		parsed, ok := parseRetroFlowRow(row, i)
+		rows[i] = parsed
 		if !ok {
 			continue
 		}
-		rows[i], complete[i] = parsed, true
+		complete[i] = true
 		flow.NoWait.Covered++
 		flow.Scheduling.Covered++
 		flow.Repair.Covered++
@@ -125,7 +126,7 @@ func buildRetroFlow(report RetroDeliveryReport) RetroFlowReport {
 		}
 		flow.Scheduling.TotalSeconds += row.waits["scheduling"]
 		flow.Repair.TotalSeconds += row.operations["repair"]
-		otherBusy := retroFlowBusyIntervals(rows, complete, i)
+		otherBusy := retroFlowBusyIntervals(rows, i)
 		flow.Scheduling.SeatAvailableSeconds += retroFlowOutsideIntervals(row.scheduling, otherBusy)
 		for _, repair := range row.repair {
 			flow.Repair.BuilderBusySeconds += retroFlowInsideIntervals(repair, otherBusy)
@@ -150,19 +151,15 @@ func buildRetroFlow(report RetroDeliveryReport) RetroFlowReport {
 }
 
 func parseRetroFlowRow(row RetroDeliveryRow, index int) (retroFlowRow, bool) {
-	parsed := retroFlowRow{operations: map[string]float64{}, waits: map[string]float64{}}
-	if row.ReadyAt == nil || row.StartedAt == nil || row.MergedAt == nil || row.ReleasedAt == nil || len(row.historyReviews) == 0 {
+	parsed := retroFlowRow{operations: map[string]float64{}, waits: map[string]float64{}, session: row.Session, seat: row.Seat}
+	if row.StartedAt == nil || len(row.historyReviews) == 0 {
 		return parsed, false
 	}
-	parsed.session, parsed.seat = row.Session, row.Seat
-	parsed.ready, parsed.started, parsed.merged, parsed.released = *row.ReadyAt, *row.StartedAt, *row.MergedAt, *row.ReleasedAt
-	if parsed.started.Before(parsed.ready) || parsed.merged.Before(parsed.started) || parsed.released.Before(parsed.merged) {
-		return retroFlowRow{}, false
-	}
+	parsed.started = *row.StartedAt
 	reviews := append([]retroDeliveryReviewHistory(nil), row.historyReviews...)
 	sort.SliceStable(reviews, func(i, j int) bool {
-		if reviews[i].round != reviews[j].round {
-			return reviews[i].round < reviews[j].round
+		if reviews[i].effectiveRound() != reviews[j].effectiveRound() {
+			return reviews[i].effectiveRound() < reviews[j].effectiveRound()
 		}
 		if !reviews[i].requestedAt.Equal(reviews[j].requestedAt) {
 			return reviews[i].requestedAt.Before(reviews[j].requestedAt)
@@ -170,19 +167,20 @@ func parseRetroFlowRow(row RetroDeliveryRow, index int) (retroFlowRow, bool) {
 		return reviews[i].responseID < reviews[j].responseID
 	})
 	if reviews[0].requestedAt.IsZero() || reviews[0].requestedAt.Before(parsed.started) {
-		return retroFlowRow{}, false
+		return parsed, false
 	}
 	parsed.operations["build"] = reviews[0].requestedAt.Sub(parsed.started).Seconds()
 	parsed.busy = append(parsed.busy, retroFlowInterval{start: parsed.started, end: reviews[0].requestedAt, row: index})
+	var lastReviewed time.Time
 	for at := 0; at < len(reviews); {
 		end := at + 1
-		for end < len(reviews) && reviews[end].round == reviews[at].round {
+		for end < len(reviews) && reviews[end].effectiveRound() == reviews[at].effectiveRound() {
 			end++
 		}
 		requested, reviewed := reviews[at].requestedAt, reviews[at].reviewedAt
 		for _, review := range reviews[at:end] {
 			if review.requestedAt.IsZero() || review.reviewedAt.IsZero() || review.reviewedAt.Before(review.requestedAt) {
-				return retroFlowRow{}, false
+				return parsed, false
 			}
 			if review.requestedAt.Before(requested) {
 				requested = review.requestedAt
@@ -191,39 +189,46 @@ func parseRetroFlowRow(row RetroDeliveryRow, index int) (retroFlowRow, bool) {
 				reviewed = review.reviewedAt
 			}
 		}
-		if reviewed.Before(requested) || reviewed.After(parsed.merged) {
-			return retroFlowRow{}, false
+		if reviewed.Before(requested) {
+			return parsed, false
 		}
+		lastReviewed = reviewed
 		parsed.operations["review"] += reviewed.Sub(requested).Seconds()
 		if end < len(reviews) {
 			next := reviews[end].requestedAt
 			if next.IsZero() || next.Before(reviewed) {
-				return retroFlowRow{}, false
+				return parsed, false
 			}
 			repair := retroFlowInterval{start: reviewed, end: next, row: index}
 			parsed.repair = append(parsed.repair, repair)
 			parsed.busy = append(parsed.busy, repair)
 			parsed.operations["repair"] += next.Sub(reviewed).Seconds()
-		} else {
-			parsed.waits["merge"] = parsed.merged.Sub(reviewed).Seconds()
 		}
 		at = end
 	}
+	if row.ReadyAt == nil || row.MergedAt == nil || row.ReleasedAt == nil {
+		return parsed, false
+	}
+	parsed.ready, parsed.merged, parsed.released = *row.ReadyAt, *row.MergedAt, *row.ReleasedAt
+	if parsed.started.Before(parsed.ready) || parsed.merged.Before(parsed.started) || parsed.released.Before(parsed.merged) || lastReviewed.After(parsed.merged) {
+		return parsed, false
+	}
+	parsed.waits["merge"] = parsed.merged.Sub(lastReviewed).Seconds()
 	parsed.scheduling = retroFlowInterval{start: parsed.ready, end: parsed.started, row: index}
 	parsed.waits["scheduling"] = parsed.started.Sub(parsed.ready).Seconds()
 	parsed.waits["release"] = parsed.released.Sub(parsed.merged).Seconds()
 	parsed.actual = parsed.released.Sub(parsed.ready).Seconds()
 	parsed.noWait = parsed.operations["build"] + parsed.operations["review"] + parsed.operations["repair"]
 	if parsed.noWait > parsed.actual {
-		return retroFlowRow{}, false
+		return parsed, false
 	}
 	return parsed, true
 }
 
-func retroFlowBusyIntervals(rows []retroFlowRow, complete []bool, except int) []retroFlowInterval {
+func retroFlowBusyIntervals(rows []retroFlowRow, except int) []retroFlowInterval {
 	var intervals []retroFlowInterval
 	for i := range rows {
-		if !complete[i] || i == except || rows[i].operations == nil || rows[i].session != rows[except].session || rows[i].seat != rows[except].seat {
+		if i == except || len(rows[i].busy) == 0 || rows[i].session != rows[except].session || rows[i].seat != rows[except].seat {
 			continue
 		}
 		intervals = append(intervals, rows[i].busy...)
@@ -320,13 +325,13 @@ func retroFlowReviewerPairing(rows []RetroDeliveryRow) RetroFlowReviewers {
 		}
 		highest := 0
 		for _, review := range row.historyReviews {
-			highest = max(highest, review.round)
+			highest = max(highest, review.effectiveRound())
 		}
 		finalReviewers := map[string]bool{}
 		known := true
 		strict := false
 		for _, review := range row.historyReviews {
-			if review.round != highest || finalReviewers[review.session+"/"+review.reviewer] {
+			if review.effectiveRound() != highest || finalReviewers[review.session+"/"+review.reviewer] {
 				continue
 			}
 			finalReviewers[review.session+"/"+review.reviewer] = true
@@ -463,7 +468,10 @@ func WriteRetroFlow(w io.Writer, flow RetroFlowReport) error {
 		reviewerShare, flow.Reviewers.Strict, flow.Reviewers.Covered, flow.Reviewers.Total); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(w, "  delivered fix-of lineages after source delivery: %d (%d unknown of %d fix tasks)\n",
-		flow.Findings.Count, flow.Findings.Unknown, flow.Findings.Total)
+	findings := "unknown"
+	if flow.Findings != nil {
+		findings = fmt.Sprintf("%d (%d unknown of %d fix tasks)", flow.Findings.Count, flow.Findings.Unknown, flow.Findings.Total)
+	}
+	_, err := fmt.Fprintf(w, "  delivered fix-of lineages after source delivery: %s\n", findings)
 	return err
 }
