@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/plan"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 const planHistoryLimit = 10000
@@ -49,7 +51,54 @@ func (s Snapshot) PlanWorld(cfg Config, fresh Freshness) (plan.World, error) {
 	items, reviews := planItems(s, projection.plan, activity, seats, at)
 	world.Items = items
 	world.History = planHistory(s, model, activity, reviews, seats, at)
+	applyPlanParkStates(world, s)
 	return world, nil
+}
+
+func planThreadEntry(message Message) thread.Entry {
+	created, _ := time.Parse(time.RFC3339Nano, message.Created)
+	return thread.Entry{
+		ID: message.ID, Thread: message.Thread, Kind: message.Kind, From: message.From, To: message.To,
+		Labels: message.Labels, Refs: message.Refs, Context: message.Context,
+		ContextError: message.ContextError, Created: message.Created, RawTime: created,
+	}
+}
+
+func applyPlanParkStates(world plan.World, s Snapshot) {
+	events := map[string][]thread.Entry{}
+	for _, message := range s.Messages {
+		item, present, err := format.ParseTaskRef(message.Context)
+		if message.Context["event"] == format.DispatchParkEvent {
+			item, _ = message.Context["task"].(string)
+		} else if message.Kind != format.KindTodo || err != nil || !present {
+			continue
+		}
+		if !boardcontract.IsBeadID(item) || message.Thread != format.DispatchThreadID(item) {
+			continue
+		}
+		events[item] = append(events[item], planThreadEntry(message))
+	}
+	for index := range world.Items {
+		item := &world.Items[index]
+		entries := events[item.ID]
+		if len(entries) == 0 {
+			continue
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].RawTime.Equal(entries[j].RawTime) {
+				return entries[i].ID < entries[j].ID
+			}
+			return entries[i].RawTime.Before(entries[j].RawTime)
+		})
+		state := boardcontract.ReduceDispatchPark(entries, item.ID)
+		if !state.Parked || state.Invalid || item.Stage != plan.Building {
+			continue
+		}
+		item.Stage = plan.Parked
+		item.Parked = true
+		item.ParkedSince = state.Since
+		item.ParkedReason = state.Reason
+	}
 }
 
 func planCards(model Model) []Card {
@@ -66,6 +115,124 @@ type planReviewRequest struct {
 	item     string
 	reviewer string
 	opened   time.Time
+}
+
+type planHandoverProjection struct {
+	requests map[string][]planReviewRequest
+	held     map[string]bool
+}
+
+// planReviewHandovers retains current builder handovers after non-verdict
+// responses close their obligations. All current-head readers remain visible;
+// malformed evidence and a repair from any reader hold the builder instead.
+func planReviewHandovers(s Snapshot, model Model, cards []Card, identity planSeatIdentity, itemIDs map[string]string) planHandoverProjection {
+	requestsByID := map[string]Request{}
+	for _, list := range [][]Request{model.Requests.Recent, model.Requests.Older, model.Requests.Undated} {
+		for _, request := range list {
+			if request.Message.Kind == format.KindReviewRequest {
+				requestsByID[request.Message.ID] = request
+			}
+		}
+	}
+	evidence := map[string][]thread.Entry{}
+	requestCards := map[string][]string{}
+	for _, message := range s.Messages {
+		entry := planThreadEntry(message)
+		switch message.Kind {
+		case format.KindTodo:
+			item, present, err := format.ParseTaskRef(message.Context)
+			if err == nil && present && itemIDs[item] != "" && message.Thread == format.DispatchThreadID(item) {
+				evidence[item] = append(evidence[item], entry)
+			}
+		case format.KindReviewRequest:
+			prRef, _ := parseHandoffPullRequestRef(message.Context)
+			ask := openWorkAsk{taskRef: taskRefFromContext(message.Context)}
+			for _, card := range cards {
+				if planAskMatchesCard(ask, card, prRef) {
+					evidence[card.ID] = append(evidence[card.ID], entry)
+					requestCards[message.ID] = append(requestCards[message.ID], card.ID)
+				}
+			}
+		}
+	}
+	for _, message := range s.Messages {
+		if message.Kind != format.KindReviewResponse {
+			continue
+		}
+		for _, ref := range message.Refs {
+			for _, cardID := range requestCards[ref] {
+				evidence[cardID] = append(evidence[cardID], planThreadEntry(message))
+			}
+		}
+	}
+	projection := planHandoverProjection{requests: map[string][]planReviewRequest{}, held: map[string]bool{}}
+	for cardID, entries := range evidence {
+		for i := range entries {
+			if entries[i].Kind != format.KindTodo && entries[i].Kind != format.KindReviewRequest {
+				continue
+			}
+			context := make(map[string]any, len(entries[i].Context)+1)
+			for key, value := range entries[i].Context {
+				context[key] = value
+			}
+			context[format.TaskRefKey] = cardID
+			entries[i].Context = context
+			if entries[i].Kind == format.KindTodo {
+				entries[i].Thread = format.DispatchThreadID(cardID)
+			}
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].RawTime.Equal(entries[j].RawTime) {
+				return entries[i].ID < entries[j].ID
+			}
+			return entries[i].RawTime.Before(entries[j].RawTime)
+		})
+		handover := boardcontract.ReduceReviewHandover(entries, cardID)
+		if handover.Repair || handover.Invalid {
+			projection.held[cardID] = true
+		}
+		if !handover.HandedOver {
+			continue
+		}
+		builder := ""
+		for _, card := range cards {
+			if card.ID != cardID {
+				continue
+			}
+			for _, owner := range card.Owners {
+				if owner.Kind == OwnerAgent {
+					builder, _ = identity.workID(owner.Session, owner.Handle)
+					break
+				}
+			}
+		}
+		if builder == "" {
+			continue
+		}
+		reviewers := map[string]bool{}
+		var pending []planReviewRequest
+		valid := true
+		for _, requestID := range handover.RequestIDs {
+			request, ok := requestsByID[requestID]
+			if !ok || request.Sender == nil || identity.id(request.Sender.Session, request.Sender.Handle) != builder {
+				valid = false
+				break
+			}
+			opened, _ := messageTime(request.Message)
+			for _, recipient := range request.Recipients {
+				reviewer := identity.id(recipient.Session, recipient.Handle)
+				if reviewer == "" || reviewers[reviewer] {
+					continue
+				}
+				reviewers[reviewer] = true
+				pending = append(pending, planReviewRequest{item: itemIDs[cardID], reviewer: reviewer, opened: opened})
+			}
+		}
+		if valid {
+			projection.requests[cardID] = pending
+		}
+	}
+	return projection
 }
 
 func planItems(s Snapshot, projection *taskActivityPlan, activity TaskActivityReport, seats []plan.Seat, now time.Time) ([]plan.Item, map[string][]planReviewRequest) {
@@ -106,6 +273,18 @@ func planItems(s Snapshot, projection *taskActivityPlan, activity TaskActivityRe
 			})
 		}
 	}
+	handover := planReviewHandovers(s, model, cards, identity, itemIDs)
+	for cardID := range handover.held {
+		delete(requests, cardID)
+	}
+	handedOver := handover.requests
+	for cardID, handover := range handedOver {
+		for _, request := range handover {
+			if !slices.ContainsFunc(requests[cardID], func(existing planReviewRequest) bool { return existing.reviewer == request.reviewer }) {
+				requests[cardID] = append(requests[cardID], request)
+			}
+		}
+	}
 	cardByTask := map[string]string{}
 	for _, card := range cards {
 		for _, id := range planCardTaskIDs(card) {
@@ -117,6 +296,9 @@ func planItems(s Snapshot, projection *taskActivityPlan, activity TaskActivityRe
 		stage, blocked, owner := planCardStage(card)
 		if stage == "" {
 			continue
+		}
+		if stage == plan.Building && len(handedOver[card.ID]) > 0 {
+			stage = plan.Review
 		}
 		approved := card.Stage == StageInReview && stage == plan.Merge
 		if approved {

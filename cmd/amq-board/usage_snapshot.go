@@ -35,7 +35,7 @@ func runUsageSnapshot(args []string, _ io.Reader, stdout io.Writer) int {
 		return exitGeneral
 	}
 	if saved.snapshot == nil {
-		fmt.Fprintln(os.Stderr, "amq-board usage-snapshot: no usage history is saved on this computer; run amq-board sync --watch here to collect it")
+		fmt.Fprintln(os.Stderr, "amq-board usage-snapshot: No usage history is saved on this computer. Run amq-board serve or amq-board sync --watch here.")
 		return exitcode.ExitNotFound
 	}
 	snapshot, err := board.NewUsageSnapshot(*saved.snapshot, *window)

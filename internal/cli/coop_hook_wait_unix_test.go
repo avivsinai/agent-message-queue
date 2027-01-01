@@ -682,6 +682,43 @@ func TestCodexPromptAddsUnreadContextToAJoinedChat(t *testing.T) {
 	}
 }
 
+// Review of team close: a sleeping Codex waiter held the submission lock
+// even when there was no delivery in flight.
+func TestIdleCodexWaiterSharesLockUntilEnqueue(t *testing.T) {
+	root := coopWaitRootForTest(t, "")
+	sendToClaudeForTest(t, root, "hi")
+	const me = "claude"
+	shared := func() bool {
+		f, _, err := fsq.OpenRegularNoFollow(filepath.Join(fsq.AgentBase(root, me), coopWaitLockFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		ok, err := lock.TryLockShared(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	w := codexWaiter(t.Context(), "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1", t.TempDir(), func() bool { return true })
+	var idle, queued bool
+	w.gone = func() bool {
+		if coopWaitRuns(root, me) {
+			idle = shared()
+		}
+		return false
+	}
+	w.ring = func(check func() error) (bool, error) {
+		queued = !shared()
+		return false, check()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := waitCoopMail(ctx, root, me, w); err != nil || !idle || !queued {
+		t.Fatalf("idle waiter shared = %t, enqueue exclusive = %t, err = %v", idle, queued, err)
+	}
+}
+
 func TestCodexWaitQueuesTheDoorbellToItsThread(t *testing.T) {
 	const thread, unbound = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1", "019a1166-dd8e-77c0-bc3b-a4b7e24e91f2"
 	joinCodexThread(t, thread)

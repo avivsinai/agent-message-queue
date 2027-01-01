@@ -122,7 +122,11 @@ func startFakeAppServerAt(t *testing.T, sock string) (string, *fakeAppServer) {
 			}
 			switch msg.Method {
 			case "initialize":
-				_ = ws.writeText([]byte(`{"jsonrpc":"2.0","id":` + string(*msg.ID) + `,"result":{"userAgent":"fake"}}`))
+				_ = ws.writeText([]byte(`{"jsonrpc":"2.0","id":` + string(*msg.ID) + `,"result":{"userAgent":"codex/0.180.0"}}`))
+			case "thread/loaded/list":
+				_ = ws.writeText([]byte(`{"jsonrpc":"2.0","id":` + string(*msg.ID) + `,"result":{"data":["t1","title"],"nextCursor":null}}`))
+			case "thread/backgroundTerminals/list", "thread/queue/list":
+				_ = ws.writeText([]byte(`{"jsonrpc":"2.0","id":` + string(*msg.ID) + `,"result":{"data":[],"nextCursor":null}}`))
 			case "thread/resume":
 				srv.resumeErrorMu.Lock()
 				resumeErr := srv.resumeError

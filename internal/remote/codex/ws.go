@@ -125,10 +125,15 @@ func (w *wsConn) unlockWrite() { <-w.wmu }
 
 // dialUnixWS connects to a unix socket and performs the WebSocket upgrade.
 func dialUnixWS(path string, timeout time.Duration) (*wsConn, error) {
-	conn, err := net.DialTimeout("unix", path, timeout)
+	return dialUnixWSContext(context.Background(), path, timeout)
+}
+
+func dialUnixWSContext(ctx context.Context, path string, timeout time.Duration) (*wsConn, error) {
+	conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "unix", path)
 	if err != nil {
 		return nil, err
 	}
+	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	ws := newWSConn(conn, bufio.NewReaderSize(conn, 64*1024))
 	if err := ws.handshake(); err != nil {
 		_ = conn.Close()

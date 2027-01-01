@@ -1909,5 +1909,5 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 	if operations.exec == nil {
 		operations.exec = execPinnedOwnerAMQ
 	}
-	return checkTeamStartup(ctx, store, record, q, plan, operations, child)
+	return checkTeamStartup(ctx, store, env, record, q, plan, operations, child)
 }

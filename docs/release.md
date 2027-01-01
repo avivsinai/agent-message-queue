@@ -19,14 +19,15 @@ create release branches, tags, or GitHub releases manually.
    publication events only reconcile release labels.
 3. The current release must be published before a newer version can be
    requested.
-4. The release owner runs `./scripts/check-release-pr.sh <pr> X.Y.Z` to verify
-   green `main` CI on the PR's base commit, a release-only file list (from
-   `release-please-config.json`, `CHANGELOG.md`, and
-   `.release-please-manifest.json`), and `./scripts/check-release-version.sh
-   X.Y.Z` on the pinned PR head, then waits for green required CI on the PR
-   before landing it. The check refuses a release PR that does not contain the
-   present `main`, so the release owner runs it again directly before the
-   merge. An extra file takes the ordinary exact-head review path.
+4. Wait for green required checks on the release PR. As release owner, run
+   `./scripts/check-release-pr.sh <pr> X.Y.Z` directly before merging. It
+   checks the [CI results](#release-checks), the release-only file list
+   from `release-please-config.json`, `CHANGELOG.md` and
+   `.release-please-manifest.json`, and the version on the pinned PR head.
+   Merge only the printed head with `gh pr merge --match-head-commit`.
+   Check again if the head changes. If `main` moves, refresh the PR with
+   `scripts/release.sh X.Y.Z` and check again. An extra file takes the
+   ordinary exact-head review path.
    Release timing is an owner decision. After publication, verify
    `brew update && brew upgrade amq` reports the release and that
    `amq --version` prints that version; report the result. A Homebrew
@@ -37,6 +38,17 @@ create release branches, tags, or GitHub releases manually.
    and any live `amq-board` watcher's running binary path and version.
 
 A push to `main` updates this repository's entry in the AvivSinai marketplace.
+
+## Release checks
+
+Every PR and release commit runs Linux, Windows and macOS CI. An ordinary
+push to `main` runs Linux and Windows. Its `macos-test` summary says that
+macOS did not run. Two changes that passed separately can break macOS
+together. The release PR tests them together before publication.
+
+The release check requires green push CI on current `main` and a successful
+PR run for the exact release head with all three macOS jobs successful.
+The release head must have current `main` as its only parent.
 
 ## Commit titles and release notes
 
@@ -52,9 +64,12 @@ A push to `main` updates this repository's entry in the AvivSinai marketplace.
 
 After the release PR merges:
 
-1. `release-tag.yml` binds the release to its exact merged PR and verifies
-   version metadata across `CHANGELOG.md`, `.release-please-manifest.json`, and
-   skill/plugin metadata, plus tests, smoke checks, and embedded versions.
+1. `release-tag.yml` compares the release commit's tree with the merged PR
+   head's tree. If another merge changed the tree, it waits up to 55 minutes
+   for successful CI on the release commit, including all three macOS jobs.
+   Missing or unsuccessful results block the tag. After CI passes, rerun the
+   failed Release Tag job. The workflow also verifies version metadata,
+   tests, smoke checks and embedded versions.
 2. A repository-scoped GitHub App creates the immutable tag. PR and tag
    creation fail closed without an App token (there is no legacy token
    fallback). Tags are immutable: a retry accepts only the same commit.

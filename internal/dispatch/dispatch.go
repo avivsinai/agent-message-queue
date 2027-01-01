@@ -25,6 +25,7 @@ type Request struct {
 	PullLead                  string
 	Expect                    string
 	Reopen                    bool
+	Resume                    bool
 	PR                        int
 	Root                      thread.ScanRoot
 }
@@ -51,6 +52,8 @@ type Result struct {
 	Error            string         `json:"error,omitempty"`
 	TrackerError     string         `json:"tracker_error,omitempty"`
 	Assignee         string         `json:"assignee,omitempty"`
+	Parked           bool           `json:"parked,omitempty"`
+	ParkEvent        string         `json:"park_event_id,omitempty"`
 	Priority         *int           `json:"priority,omitempty"`
 	EstimatedMinutes *int           `json:"estimated_minutes,omitempty"`
 }
@@ -291,6 +294,8 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 			err = o.assign()
 		case "move":
 			err = o.move()
+		case "park":
+			err = o.park()
 		case "finish":
 			err = o.finish(nil)
 		case "land":
@@ -298,7 +303,7 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 		default:
 			return exitcode.UsageError("unknown dispatch action %q", r.Action)
 		}
-		if err != nil || o.card == nil {
+		if r.Action == "park" || err != nil || o.card == nil {
 			return err
 		}
 		if err := fs.VerifyBase(); err != nil {

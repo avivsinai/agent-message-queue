@@ -164,6 +164,7 @@ func codexThreadMayBe(thread, root, me string) bool {
 func codexWaiter(ctx context.Context, thread, codexHome string, held func() bool) coopWaiter {
 	lockPath := codexWriterLockPath(codexHome, thread)
 	return coopWaiter{
+		queues:  true,
 		session: thread,
 		parent:  os.Getppid(),
 		held:    held,

@@ -70,6 +70,9 @@ type serveSnapshot struct {
 	// storedCopy retains only the verified public facts when message evidence
 	// is degraded; the ordinary serve fallback remains unchanged.
 	storedCopy bool
+
+	collector        *serveCollector
+	collectorStopped bool
 }
 
 type historyViewStamp struct {
@@ -168,16 +171,27 @@ func ownerOverlayRevision(revision string, degraded bool) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func newServeSnapshot(store *board.Store, dir, amq string, collector *serveCollector) *serveSnapshot {
+	return &serveSnapshot{store: store, now: time.Now, history: readHistoryViewStore, retroDir: dir, retroRunner: execRunner{amqExe: amq}, collector: collector}
+}
+
 func serveBuilder(cache *serveSnapshot, now func() time.Time, logf func(string, ...any), stop func()) func(context.Context, board.FileConfig) board.Model {
 	return func(ctx context.Context, cfg board.FileConfig) board.Model {
 		cache.now = now
-		return cache.load(ctx, cfg, logf, stop)
+		stopped := cache.collector != nil && cache.collector.isStopped()
+		model := cache.load(ctx, cfg, logf, stop)
+		cache.collectorStopped = stopped
+		if stopped {
+			model.Sources = append(model.Sources, board.SourceView{Name: "board-collector", Status: board.StatusDegraded, ReadFailed: true, Detail: collectorStoppedDetail})
+		}
+		return model
 	}
 }
 
 // ready probes the publication even when a read occurs in the cached bucket.
 // A failed probe cannot establish that retained bytes are current.
 func (c *serveSnapshot) ready(ctx context.Context, cfg board.Config, generation uint64, bucket int64) bool {
+	stopped := c.collector != nil && c.collector.isStopped()
 	current, err := c.store.PublishedGeneration(ctx, &c.probe)
 	if err != nil {
 		return false
@@ -191,7 +205,7 @@ func (c *serveSnapshot) ready(ctx context.Context, cfg board.Config, generation 
 	at := c.now()
 	fresh := c.store.Freshness()
 	followedRev := c.store.FollowedRevision()
-	return current == generation && c.fresh == fresh && ownerRevision == c.ownerRevision && followedRev == c.followedRevision && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && reflect.DeepEqual(cfg, c.cfg) && c.historyMatches()
+	return stopped == c.collectorStopped && current == generation && c.fresh == fresh && ownerRevision == c.ownerRevision && followedRev == c.followedRevision && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && reflect.DeepEqual(cfg, c.cfg) && c.historyMatches()
 }
 
 type savedHistory struct {

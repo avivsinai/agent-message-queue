@@ -43,14 +43,16 @@ const wakeControlRestartOperation = "restart"
 const wakeControlHealthOperation = "health"
 
 type wakeControlHealthRequest struct {
-	Generation string `json:"generation"`
-	Operation  string `json:"operation"`
+	Generation    string `json:"generation"`
+	Operation     string `json:"operation"`
+	CheckDelivery bool   `json:"check_delivery,omitempty"`
 }
 
 type wakeControlHealthResponse struct {
 	Generation    string `json:"generation"`
 	Status        string `json:"status"`
 	InputReadFact string `json:"input_read_fact"`
+	DeliveryIdle  bool   `json:"delivery_idle,omitempty"`
 }
 
 const wakeControlHealthTimeout = time.Second
@@ -1146,10 +1148,15 @@ func handleDarwinWakeHealthControl(
 		return
 	}
 	response := make(chan wakeHealthDecision, 1)
+	var hold chan struct{}
+	if request.CheckDelivery {
+		hold = make(chan struct{})
+		defer close(hold)
+	}
 	timer := time.NewTimer(wakeControlHealthTimeout)
 	defer timer.Stop()
 	select {
-	case healthRequests <- wakeHealthRequest{reply: response}:
+	case healthRequests <- wakeHealthRequest{reply: response, holdDelivery: hold}:
 	case <-timer.C:
 		return
 	}
@@ -1158,10 +1165,19 @@ func handleDarwinWakeHealthControl(
 		if decision.Status != wakeHealthHealthy && decision.Status != wakeHealthDegraded {
 			return
 		}
-		_ = conn.SetDeadline(time.Now().Add(wakeControlHealthTimeout))
-		_ = json.NewEncoder(conn).Encode(wakeControlHealthResponse{
+		if err := conn.SetDeadline(time.Now().Add(wakeControlHealthTimeout)); err != nil {
+			return
+		}
+		err := json.NewEncoder(conn).Encode(wakeControlHealthResponse{
 			Generation: lock.Generation, Status: decision.Status, InputReadFact: decision.InputReadFact,
+			DeliveryIdle: decision.DeliveryIdle,
 		})
+		if err == nil && hold != nil && decision.DeliveryIdle {
+			// The closer releases the loop by closing this socket. A stalled
+			// client can hold delivery only until the health deadline.
+			var buf [1]byte
+			_, _ = conn.Read(buf[:])
+		}
 	case <-timer.C:
 		return
 	}

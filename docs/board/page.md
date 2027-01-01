@@ -6,7 +6,8 @@
 
 The live server takes the board watch lock and collects updates when no other
 collector holds it. Only one collector runs. A `sync --watch` requests priority,
-and a serving collector yields the lock to it.
+and a serving collector yields the lock to it. A server that cannot collect says
+so on Health and in the live footer.
 
 The live server binds 127.0.0.1 and [::1] on the same port, which is a free port
 unless `--port` fixes it. It publishes the page as `http://localhost:<port>`
@@ -118,7 +119,11 @@ team, then runs `amq launch close --session NAME --if-generation GENERATION
 does not pass `--stop` or signal a live seat. If the team is live or cannot be
 verified, the page waits for the team to exit. Exactly one published `lead`
 identity enables "Ask the team lead to close the team"; its handoff asks the lead to let
-every coder exit, confirm their exits, exit itself, and report back. Zero or
+every coder exit, confirm their exits, exit itself, and report back. If the
+team has a managed Codex chat, the page asks for confirmation and warns
+about unsent text before it sends the request. The [command's stop
+rules](../launch-recovery.md#close-a-vacant-layout) apply if the team is
+closed with `--stop`. Zero or
 multiple published leads disable the handoff; the board does not guess.
 Confirmed Close and Resume, or a publication outside the waiting state, clear
 the stored close-request wait before the next team generation.

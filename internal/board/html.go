@@ -162,6 +162,7 @@ type pageModel struct {
 	ConfirmedAt time.Time      `json:"confirmed_at,omitzero"`
 	Generation  uint64         `json:"generation,omitempty"`
 	Overlay     string         `json:"overlay_revision,omitempty"`
+	Collector   string         `json:"collector,omitempty"`
 }
 
 // pagePasskey is the passkey state per address of the board: State for this
@@ -232,6 +233,12 @@ func confirmationTime(m Model) time.Time {
 
 func buildPageModel(m Model) pageModel {
 	page := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Overlay: m.OverlayRevision, Inbox: buildPageOwnerInbox(m.Inbox)}
+	for _, source := range m.Sources {
+		if source.Name == "board-collector" && source.Status == StatusDegraded {
+			page.Collector = source.Detail
+			break
+		}
+	}
 	if m.Passkey != nil {
 		page.Passkey = &pagePasskey{State: m.Passkey.State, Proxy: m.Passkey.Proxy}
 	}
