@@ -45,6 +45,10 @@ type Task struct {
 //   - Single file: ~/.claude/tasks/{team}/tasks.json
 //   - Directory: ~/.claude/tasks/{team}/*.json (one file per task)
 func ListTasks(teamName string) ([]Task, error) {
+	return readTasks(teamName, false)
+}
+
+func readTasks(teamName string, strict bool) ([]Task, error) {
 	tasksDir := TeamTasksDir(teamName)
 
 	// Try single-file format first
@@ -77,7 +81,21 @@ func ListTasks(teamName string) ([]Task, error) {
 		path := filepath.Join(tasksDir, entry.Name())
 		data, err := os.ReadFile(path)
 		if err != nil {
+			if strict {
+				if pathErr, ok := err.(*os.PathError); ok {
+					err = pathErr.Err
+				}
+				return nil, fmt.Errorf("read task file %s: %w", entry.Name(), err)
+			}
 			_, _ = fmt.Fprintf(os.Stderr, "warning: cannot read task file %s: %v\n", entry.Name(), err)
+			continue
+		}
+		if strict {
+			parsed, err := decodeTaskFileStrict(entry.Name(), data)
+			if err != nil {
+				return nil, err
+			}
+			tasks = append(tasks, parsed...)
 			continue
 		}
 
@@ -95,6 +113,28 @@ func ListTasks(teamName string) ([]Task, error) {
 	}
 
 	return tasks, nil
+}
+
+func decodeTaskFileStrict(name string, data []byte) ([]Task, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, fmt.Errorf("decode task file %s: %w", name, err)
+	}
+	if _, wrapped := fields["tasks"]; wrapped {
+		tasks, err := parseTasksFromList(data)
+		if err != nil {
+			return nil, fmt.Errorf("decode task file %s: %w", name, err)
+		}
+		return tasks, nil
+	}
+	var task Task
+	if err := json.Unmarshal(data, &task); err != nil {
+		return nil, fmt.Errorf("decode task file %s: %w", name, err)
+	}
+	if task.ID == "" {
+		return nil, fmt.Errorf("decode task file %s: missing task id", name)
+	}
+	return []Task{task}, nil
 }
 
 func parseTasksFromList(data []byte) ([]Task, error) {
@@ -177,7 +217,7 @@ var errSkipTaskUpdate = errors.New("skip task update")
 func ReleaseTasks(teamName, agentHandle, agentID string) ([]Task, error) {
 	var released []Task
 	err := withTasksLock(teamName, func() error {
-		tasks, err := ListTasks(teamName)
+		tasks, err := readTasks(teamName, true)
 		if err != nil {
 			return fmt.Errorf("list tasks for release: %w", err)
 		}

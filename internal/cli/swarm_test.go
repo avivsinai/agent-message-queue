@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -492,6 +493,66 @@ func TestRunSwarmLeaveReleaseFailureKeepsMember(t *testing.T) {
 		}
 	}
 	t.Fatal("leaving member was unregistered after task release failed")
+}
+
+// Review finding: maintainer review on PR #3367 requires leave to refuse unreadable or malformed per-task files before any mutation.
+func TestRunSwarmLeavePerTaskFileFailureRefusesBeforeChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		content    []byte
+		mode       os.FileMode
+		skipAsRoot bool
+	}{
+		{name: "malformed JSON", content: []byte("{"), mode: 0o600},
+		{name: "unreadable file", content: []byte(`{"id":"b","status":"pending"}`), mode: 0o000, skipAsRoot: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.skipAsRoot && (os.Geteuid() == 0 || runtime.GOOS == "windows") {
+				t.Skip("mode-000 files are readable by root and do not refuse reads on Windows")
+			}
+			team := "leave-strict-" + strings.ReplaceAll(strings.ToLower(tc.name), " ", "-")
+			home := setupSwarmLeaveFixture(t, team, nil)
+			tasksDir := filepath.Join(home, ".claude", "tasks", team)
+			if err := os.Remove(filepath.Join(tasksDir, "tasks.json")); err != nil {
+				t.Fatal(err)
+			}
+			aPath := filepath.Join(tasksDir, "a.json")
+			aBefore := []byte("{\"id\":\"a\",\"status\":\"in_progress\",\"assigned_to\":\"ext_codex_1\"}\n")
+			if err := os.WriteFile(aPath, aBefore, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			bPath := filepath.Join(tasksDir, "b.json")
+			if err := os.WriteFile(bPath, tc.content, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if tc.mode == 0 {
+				t.Cleanup(func() { _ = os.Chmod(bPath, 0o600) })
+			}
+			_, err := captureStdout(t, func() error {
+				return runSwarmLeave([]string{"--team", team, "--agent-id", "ext_codex_1", "--json"})
+			})
+			if err == nil {
+				t.Fatal("leave succeeded with an unreadable task file")
+			}
+			if !strings.Contains(err.Error(), "b.json") || strings.Contains(err.Error(), home) {
+				t.Fatalf("error must name only the base file: %v", err)
+			}
+			aAfter, readErr := os.ReadFile(aPath)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if !bytes.Equal(aBefore, aAfter) {
+				t.Fatalf("valid task changed before refusal:\nbefore %q\nafter %q", aBefore, aAfter)
+			}
+			cfg, loadErr := swarm.LoadTeam(team)
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			if cfg.FindMemberByAgentID("ext_codex_1") == nil {
+				t.Fatal("leave unregistered the member after task refusal")
+			}
+		})
+	}
 }
 
 // Review finding: a failed leave must be retryable so it releases the rest and removes the member.
