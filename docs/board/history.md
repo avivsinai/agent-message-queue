@@ -197,7 +197,9 @@ timestamps. `no_wait.mean_seconds` holds each row's recorded operations fixed
 and removes only time between them: ready-to-start, final-review-to-merge, and
 merge-to-release. Build is start to first review request; one review round is
 the span from its first request to its last response, so parallel reviewers
-are not summed; repair is the span between review rounds. Complete evidence
+are not summed. Untyped direct responses use their handoff sequence, not a
+shared zero round. Land-time verdicts without request times add no operation
+interval; repair is the span between review rounds. Complete evidence
 for every stage is required. `covered` and `total` accompany each mean, and an
 uncovered mean is null, never zero.
 
@@ -209,9 +211,11 @@ optimal or that all recorded waiting is removable. `scheduling` totals the
 ready-to-start interval and the part that does not overlap another recorded
 build or repair by that seat. This is evidence of recorded availability, not
 proof that a process was idle. `repair` totals repair intervals and their
-overlap with another build or repair by the same seat.
+overlap with another build or repair by the same seat. Unknown builder
+identity makes `seat_available_seconds` and `builder_busy_seconds` null.
 
 `reviewers` counts a non-strict author paired with a strict final reviewer.
+A direct final GO and its land-time public record count as one verdict.
 Strictness is the upper half by raw typed changes-requested rate among seats
 with at least eight verdicts in the cohort. The author must be qualified and
 outside that half, and every final reviewer must be qualified; otherwise the
@@ -219,7 +223,8 @@ row is not covered and `share` remains null when no row qualifies. This raw
 pairing measure does not claim that strictness proves defect detection.
 `post_delivery_findings` counts delivered `fix-of` tasks after the source
 task's delivery. Unresolved lineage, missing review evidence, or missing
-chronology increments `unknown`, not a zero finding count.
+chronology increments `unknown`, not a zero finding count. Incomplete
+history makes the whole `post_delivery_findings` value null.
 
 ### Propose an owner review audit
 

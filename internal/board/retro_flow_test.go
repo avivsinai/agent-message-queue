@@ -42,10 +42,10 @@ func TestRetroFlowWorkedExampleSeparatesOperationsFromWaiting(t *testing.T) {
 	}
 	assertFlowMean("actual", got.Actual, 77.5)
 	assertFlowMean("no wait", got.NoWait, 35)
-	if got.Scheduling.TotalSeconds != 45*60 || got.Scheduling.SeatAvailableSeconds != 30*60 || got.Scheduling.Covered != 2 {
+	if got.Scheduling.TotalSeconds != 45*60 || got.Scheduling.SeatAvailableSeconds == nil || *got.Scheduling.SeatAvailableSeconds != 30*60 || got.Scheduling.Covered != 2 {
 		t.Fatalf("scheduling = %+v, want 45m total and 30m with no other build/repair", got.Scheduling)
 	}
-	if got.Repair.TotalSeconds != 20*60 || got.Repair.BuilderBusySeconds != 10*60 || got.Repair.Covered != 2 {
+	if got.Repair.TotalSeconds != 20*60 || got.Repair.BuilderBusySeconds == nil || *got.Repair.BuilderBusySeconds != 10*60 || got.Repair.Covered != 2 {
 		t.Fatalf("repair = %+v, want 20m total and 10m builder-busy overlap", got.Repair)
 	}
 	if len(got.Stages) != 6 {
@@ -82,7 +82,7 @@ func TestRetroFlowMissingEvidenceStaysUnknown(t *testing.T) {
 	if got.NoWait.MeanSeconds != nil || got.NoWait.Covered != 0 || got.NoWait.Total != 1 {
 		t.Fatalf("no wait = %+v, want unknown rather than zero", got.NoWait)
 	}
-	if got.Scheduling.Covered != 0 || got.Scheduling.TotalSeconds != 0 || got.Scheduling.SeatAvailableSeconds != 0 {
+	if got.Scheduling.Covered != 0 || got.Scheduling.TotalSeconds != 0 || got.Scheduling.SeatAvailableSeconds != nil {
 		t.Fatalf("scheduling = %+v, want no covered scheduling interval", got.Scheduling)
 	}
 	if len(got.Stages) != 0 {
@@ -139,10 +139,10 @@ func TestRetroFlowPartialRowContributesBusyEvidence(t *testing.T) {
 	})
 	partial.ReleasedAt = nil
 	got := buildRetroFlow(RetroDeliveryReport{HistoryCovered: true, Rows: []RetroDeliveryRow{complete, partial}})
-	if got.Scheduling.SeatAvailableSeconds != 20*60 {
+	if got.Scheduling.SeatAvailableSeconds == nil || *got.Scheduling.SeatAvailableSeconds != 20*60 {
 		t.Fatalf("seat available = %v, want 20m outside partial row's build", got.Scheduling.SeatAvailableSeconds)
 	}
-	if got.Repair.BuilderBusySeconds != 10*60 {
+	if got.Repair.BuilderBusySeconds == nil || *got.Repair.BuilderBusySeconds != 10*60 {
 		t.Fatalf("builder busy = %v, want 10m overlap with partial row's repair", got.Repair.BuilderBusySeconds)
 	}
 }
@@ -156,6 +156,55 @@ func TestRetroFlowIncompleteHistoryWithholdsFindings(t *testing.T) {
 	}
 	if !strings.Contains(string(encoded), `"post_delivery_findings":null`) {
 		t.Fatalf("findings = %s, want null with incomplete history", encoded)
+	}
+}
+
+// Review finding: a direct GO and its land-time record are one timed review, not a zero-time round.
+func TestRetroFlowDirectGOAndLandRecord(t *testing.T) {
+	direct := flowReview(0, 10, 20, "pass")
+	direct.requestID, direct.responseID, direct.handoffRound = "req", "resp", 1
+	land := retroDeliveryReviewHistory{round: 1, verdict: "pass", reviewer: "reviewer", session: "s", responseID: "land", reviewedAt: flowTime(31)}
+	row := flowRow("a", 0, 0, 40, 50, []retroDeliveryReviewHistory{direct, land})
+	row.Review = &RetroDeliveryReview{Verdict: "pass", Round: 1, Reviewer: "reviewer", ReviewedAt: flowTime(31), ApprovedAt: &direct.reviewedAt}
+	got := buildRetroFlow(RetroDeliveryReport{HistoryCovered: true, Rows: []RetroDeliveryRow{row}})
+	if got.NoWait.Covered != 1 || got.NoWait.MeanSeconds == nil || *got.NoWait.MeanSeconds != 20*60 {
+		t.Fatalf("no wait = %+v, want direct handoff's 20m", got.NoWait)
+	}
+}
+
+// Review finding: duplicated final direct/land verdicts do not qualify a strictness cohort early.
+func TestRetroFlowStrictnessDeduplicatesDirectLandVerdict(t *testing.T) {
+	rows := make([]RetroDeliveryRow, 4)
+	for i := range rows {
+		direct := flowReview(0, 10, 20, "pass")
+		direct.reviewer = "aaa"
+		direct.requestID, direct.responseID, direct.handoffRound = "req", "resp", 1
+		land := retroDeliveryReviewHistory{round: 1, verdict: "pass", reviewer: "aaa", session: "s", responseID: "land", reviewedAt: flowTime(31)}
+		rows[i] = flowRow(string(rune('a'+i)), 0, 0, 40, 50, []retroDeliveryReviewHistory{direct, land})
+		rows[i].Review = &RetroDeliveryReview{Verdict: "pass", Round: 1, Reviewer: "aaa", ReviewedAt: flowTime(31), ApprovedAt: &direct.reviewedAt}
+	}
+	for i := 0; i < 8; i++ {
+		row := flowRow(string(rune('k'+i)), 0, 0, 40, 50, []retroDeliveryReviewHistory{{round: 1, verdict: "pass", reviewer: "builder", session: "s"}})
+		row.Session, row.Seat = "other", "other"
+		rows = append(rows, row)
+	}
+	if got := retroFlowReviewerPairing(rows); got.Covered != 0 {
+		t.Fatalf("four logical verdicts qualified reviewer cohort: %+v", got)
+	}
+}
+
+// Review finding: unknown seat identities cannot prove same-seat overlap.
+func TestRetroFlowUnknownSeatWithholdsOverlap(t *testing.T) {
+	first := flowRow("a", 0, 0, 30, 40, []retroDeliveryReviewHistory{flowReview(1, 10, 20, "pass")})
+	second := flowRow("b", 0, 5, 35, 45, []retroDeliveryReviewHistory{flowReview(1, 15, 25, "pass")})
+	first.Seat, second.Seat = "", ""
+	got := buildRetroFlow(RetroDeliveryReport{HistoryCovered: true, Rows: []RetroDeliveryRow{first, second}})
+	encoded, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"seat_available_seconds":null`) || !strings.Contains(string(encoded), `"builder_busy_seconds":null`) {
+		t.Fatalf("unknown-seat overlap = %s, want null availability and busy seconds", encoded)
 	}
 }
 

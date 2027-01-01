@@ -59,10 +59,10 @@ type RetroFlowStage struct {
 // RetroFlowWait reports queue intervals and the part with recorded evidence
 // of an available seat or a busy builder, respectively.
 type RetroFlowWait struct {
-	TotalSeconds         float64 `json:"total_seconds"`
-	SeatAvailableSeconds float64 `json:"seat_available_seconds,omitempty"`
-	BuilderBusySeconds   float64 `json:"builder_busy_seconds,omitempty"`
-	Covered              int     `json:"covered"`
+	TotalSeconds         float64  `json:"total_seconds"`
+	SeatAvailableSeconds *float64 `json:"seat_available_seconds"`
+	BuilderBusySeconds   *float64 `json:"builder_busy_seconds"`
+	Covered              int      `json:"covered"`
 }
 
 type retroFlowInterval struct {
@@ -111,6 +111,13 @@ func buildRetroFlow(report RetroDeliveryReport) RetroFlowReport {
 	if flow.Actual.Covered > 0 {
 		flow.Actual.MeanSeconds = floatPointer(actualTotal / float64(flow.Actual.Covered))
 	}
+	overlapKnown := true
+	for i := range rows {
+		if len(rows[i].busy) > 0 && !retroFlowIdentityKnown(rows[i]) {
+			overlapKnown = false
+			break
+		}
+	}
 	stageNames := []string{"scheduling", "build", "review", "repair", "merge", "release"}
 	totals := map[string]float64{}
 	var noWaitTotal, waitTotal float64
@@ -126,11 +133,23 @@ func buildRetroFlow(report RetroDeliveryReport) RetroFlowReport {
 		}
 		flow.Scheduling.TotalSeconds += row.waits["scheduling"]
 		flow.Repair.TotalSeconds += row.operations["repair"]
-		otherBusy := retroFlowBusyIntervals(rows, i)
-		flow.Scheduling.SeatAvailableSeconds += retroFlowOutsideIntervals(row.scheduling, otherBusy)
-		for _, repair := range row.repair {
-			flow.Repair.BuilderBusySeconds += retroFlowInsideIntervals(repair, otherBusy)
+		if retroFlowIdentityKnown(*row) {
+			otherBusy := retroFlowBusyIntervals(rows, i)
+			if flow.Scheduling.SeatAvailableSeconds == nil {
+				flow.Scheduling.SeatAvailableSeconds = floatPointer(0)
+			}
+			*flow.Scheduling.SeatAvailableSeconds += retroFlowOutsideIntervals(row.scheduling, otherBusy)
+			if flow.Repair.BuilderBusySeconds == nil {
+				flow.Repair.BuilderBusySeconds = floatPointer(0)
+			}
+			for _, repair := range row.repair {
+				*flow.Repair.BuilderBusySeconds += retroFlowInsideIntervals(repair, otherBusy)
+			}
 		}
+	}
+	if !overlapKnown {
+		flow.Scheduling.SeatAvailableSeconds = nil
+		flow.Repair.BuilderBusySeconds = nil
 	}
 	if flow.NoWait.Covered > 0 {
 		flow.NoWait.MeanSeconds = floatPointer(noWaitTotal / float64(flow.NoWait.Covered))
@@ -156,7 +175,18 @@ func parseRetroFlowRow(row RetroDeliveryRow, index int) (retroFlowRow, bool) {
 		return parsed, false
 	}
 	parsed.started = *row.StartedAt
-	reviews := append([]retroDeliveryReviewHistory(nil), row.historyReviews...)
+	reviews := make([]retroDeliveryReviewHistory, 0, len(row.historyReviews))
+	for _, review := range row.historyReviews {
+		// Land-time verdict records have no request time. A direct handoff, when
+		// present, supplies the operation interval; the verdict remains evidence.
+		if review.requestedAt.IsZero() {
+			continue
+		}
+		reviews = append(reviews, review)
+	}
+	if len(reviews) == 0 {
+		return parsed, false
+	}
 	sort.SliceStable(reviews, func(i, j int) bool {
 		if reviews[i].effectiveRound() != reviews[j].effectiveRound() {
 			return reviews[i].effectiveRound() < reviews[j].effectiveRound()
@@ -225,10 +255,17 @@ func parseRetroFlowRow(row RetroDeliveryRow, index int) (retroFlowRow, bool) {
 	return parsed, true
 }
 
+func retroFlowIdentityKnown(row retroFlowRow) bool {
+	return row.session != "" && row.seat != ""
+}
+
 func retroFlowBusyIntervals(rows []retroFlowRow, except int) []retroFlowInterval {
 	var intervals []retroFlowInterval
+	if !retroFlowIdentityKnown(rows[except]) {
+		return nil
+	}
 	for i := range rows {
-		if i == except || len(rows[i].busy) == 0 || rows[i].session != rows[except].session || rows[i].seat != rows[except].seat {
+		if i == except || len(rows[i].busy) == 0 || !retroFlowIdentityKnown(rows[i]) || rows[i].session != rows[except].session || rows[i].seat != rows[except].seat {
 			continue
 		}
 		intervals = append(intervals, rows[i].busy...)
@@ -286,8 +323,9 @@ func retroFlowReviewerPairing(rows []RetroDeliveryRow) RetroFlowReviewers {
 	result := RetroFlowReviewers{Total: len(rows)}
 	rates := map[string]*retroFlowReviewerRate{}
 	for _, row := range rows {
+		duplicates := duplicateFinalApprovalOutcomes(row)
 		for _, review := range row.historyReviews {
-			if review.reviewer == "" || review.verdict != "pass" && review.verdict != "fix" {
+			if duplicates[review.responseID] || review.reviewer == "" || review.verdict != "pass" && review.verdict != "fix" {
 				continue
 			}
 			key := review.session + "/" + review.reviewer
@@ -330,8 +368,9 @@ func retroFlowReviewerPairing(rows []RetroDeliveryRow) RetroFlowReviewers {
 		finalReviewers := map[string]bool{}
 		known := true
 		strict := false
+		duplicates := duplicateFinalApprovalOutcomes(row)
 		for _, review := range row.historyReviews {
-			if review.effectiveRound() != highest || finalReviewers[review.session+"/"+review.reviewer] {
+			if duplicates[review.responseID] || review.effectiveRound() != highest || finalReviewers[review.session+"/"+review.reviewer] {
 				continue
 			}
 			finalReviewers[review.session+"/"+review.reviewer] = true
@@ -447,16 +486,22 @@ func WriteRetroFlow(w io.Writer, flow RetroFlowReport) error {
 		}
 	}
 	if flow.Scheduling.Covered > 0 {
+		available := "unknown"
+		if flow.Scheduling.SeatAvailableSeconds != nil {
+			available = (time.Duration(*flow.Scheduling.SeatAvailableSeconds) * time.Second).Round(time.Second).String()
+		}
 		if _, err := fmt.Fprintf(w, "  ready-to-start with no other recorded build/repair: %s of %s\n",
-			(time.Duration(flow.Scheduling.SeatAvailableSeconds) * time.Second).Round(time.Second),
-			(time.Duration(flow.Scheduling.TotalSeconds) * time.Second).Round(time.Second)); err != nil {
+			available, (time.Duration(flow.Scheduling.TotalSeconds) * time.Second).Round(time.Second)); err != nil {
 			return err
 		}
 	}
 	if flow.Repair.Covered > 0 {
+		busy := "unknown"
+		if flow.Repair.BuilderBusySeconds != nil {
+			busy = (time.Duration(*flow.Repair.BuilderBusySeconds) * time.Second).Round(time.Second).String()
+		}
 		if _, err := fmt.Fprintf(w, "  repair time overlapping another build/repair by its seat: %s of %s\n",
-			(time.Duration(flow.Repair.BuilderBusySeconds) * time.Second).Round(time.Second),
-			(time.Duration(flow.Repair.TotalSeconds) * time.Second).Round(time.Second)); err != nil {
+			busy, (time.Duration(flow.Repair.TotalSeconds) * time.Second).Round(time.Second)); err != nil {
 			return err
 		}
 	}
