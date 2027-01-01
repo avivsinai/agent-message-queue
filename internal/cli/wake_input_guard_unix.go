@@ -83,10 +83,10 @@ func (s *wakeStart) newInputGuard() *wakeInputGuard {
 		sample: func() (ttyInputState, error) { return sampleGuardedTTY(tty) },
 	}
 	if runtime.GOOS == "darwin" {
-		if err := startWakeInputArrivals(guard, int(os.Stdin.Fd())); err != nil {
-			guard.draftSensorOff = true
+		if err := startWakeInputArrivals(guard, tty); err != nil {
+			guard.draftSensorOff.Store(true)
 		} else {
-			guard.draftSensor = true
+			guard.draftSensor.Store(true)
 		}
 	}
 	if s.harness != "claude" && s.harness != "cursor" || !wakeSubmitModeSupported(s.harness == "cursor", s.currentWake.Lock.WakeMode) {

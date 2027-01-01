@@ -68,6 +68,7 @@ type wakeConfig struct {
 	ownSubmitPending          bool
 	inputGuard                *wakeInputGuard
 	reportedInputGuard        string
+	reportedDraftSensorOff    bool
 	inputRecoveryRequired     bool
 	heldHookSubmitted         map[string]wakeFileIdentity
 	heldHookSession           string
@@ -2610,8 +2611,8 @@ func writeTerminalChunk(cfg *wakeConfig, chunk string, kind wakeTerminalWriteKin
 		if cfg.inputGuard != nil {
 			cfg.inputGuard.lastOwnRead = time.Time{}
 			if kind == wakeTerminalWriteDoorbell {
-				cfg.inputGuard.lastOwnWrite = cfg.wakeDoorbellNow()
 				cfg.inputGuard.ownBytes.Add(int64(len(chunk)))
+				cfg.inputGuard.ownBytesUntil.Store(time.Now().Add(wakeOwnArrivalWindow).UnixNano())
 			}
 			if kind == wakeTerminalWriteDoorbell {
 				cfg.inputGuard.factNeedsSample = true

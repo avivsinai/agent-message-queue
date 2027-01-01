@@ -20,7 +20,6 @@ type wakeInputGuard struct {
 	plainAttempt    bool // sampling failed during this attempt; use legacy behavior until its next retry
 	lastSubmit      time.Time
 	lastOwnRead     time.Time
-	lastOwnWrite    time.Time
 	factOwnRead     time.Time
 	futureRead      time.Time
 	futureSince     time.Time
@@ -33,9 +32,10 @@ type wakeInputGuard struct {
 	lastKeyAt      atomic.Int64
 	ownWrite       atomic.Bool
 	ownBytes       atomic.Int64
+	ownBytesUntil  atomic.Int64
 	stopArrivals   func() error
-	draftSensor    bool
-	draftSensorOff bool
+	draftSensor    atomic.Bool
+	draftSensorOff atomic.Bool
 }
 
 func (g *wakeInputGuard) lastKeyAtTime() time.Time {
@@ -49,7 +49,24 @@ func (g *wakeInputGuard) lastKeyAtTime() time.Time {
 	return time.Unix(0, at)
 }
 
-func (g *wakeInputGuard) consumeOwnArrival(count int) bool {
+// recordInputArrival reports whether the arrival belongs to the wake's own
+// doorbell. Only one- and two-byte user arrivals start a draft hold.
+func (g *wakeInputGuard) recordInputArrival(count int, now time.Time) bool {
+	if g.consumeOwnArrival(count, now) || g.ownWrite.Load() {
+		return true
+	}
+	if count >= 1 && count <= 2 {
+		g.lastKeyAt.Store(now.UnixNano())
+	}
+	return false
+}
+
+func (g *wakeInputGuard) consumeOwnArrival(count int, now time.Time) bool {
+	if until := g.ownBytesUntil.Load(); until != 0 {
+		if now.After(time.Unix(0, until)) {
+			g.ownBytes.Store(0)
+		}
+	}
 	for {
 		remaining := g.ownBytes.Load()
 		if remaining == 0 {
@@ -63,16 +80,20 @@ func (g *wakeInputGuard) consumeOwnArrival(count int) bool {
 }
 
 func (g *wakeInputGuard) draftSensorFailed() bool {
-	return g != nil && g.draftSensorOff
+	return runtime.GOOS == "darwin" && g != nil && g.draftSensorOff.Load()
 }
 
 func (g *wakeInputGuard) Close() error {
-	if g == nil || g.stopArrivals == nil {
+	if g == nil {
+		return nil
+	}
+	g.draftSensor.Store(false)
+	g.draftSensorOff.Store(true)
+	if g.stopArrivals == nil {
 		return nil
 	}
 	stop := g.stopArrivals
 	g.stopArrivals = nil
-	g.draftSensor = false
 	return stop()
 }
 
@@ -355,6 +376,11 @@ func (g *wakeInputGuard) seenFutureRead(read, now time.Time) time.Time {
 	return g.futureSince
 }
 
+// wakeOwnArrivalWindow bounds suppression of wake-owned bytes. A fast
+// reader can consume them before kqueue reports an event, so the count must
+// not suppress later user input forever.
+const wakeOwnArrivalWindow = 100 * time.Millisecond
+
 // hookStaleReleaseTime is the minimum wait before a hook-doorbell seat
 // releases a held doorbell as stale. The harness hook delivers the mail at
 // the turn end or while idle, so the wake can wait; a shorter release joins
@@ -376,16 +402,16 @@ func (cfg *wakeConfig) staleReleaseFor() time.Duration {
 	return hookStaleReleaseTime
 }
 
-// draftInputAt returns the arrival that starts a likely-draft hold. Other
-// systems and a failed Darwin sensor keep the read-based rule.
+// draftInputAt returns the arrival that starts a likely-draft hold. Darwin
+// uses it only with a working sensor and a current submit stamp.
 func (cfg *wakeConfig) draftInputAt(read time.Time, armed bool) (time.Time, bool) {
 	g := cfg.inputGuard
-	if runtime.GOOS == "darwin" && g.draftSensor {
-		keyAt := g.lastKeyAtTime()
-		if keyAt.IsZero() {
+	if runtime.GOOS == "darwin" {
+		if !armed || !g.draftSensor.Load() {
 			return time.Time{}, false
 		}
-		if armed && keyAt.After(g.lastSubmit) || !armed && keyAt.After(g.lastOwnWrite) {
+		keyAt := g.lastKeyAtTime()
+		if keyAt.After(g.lastSubmit) {
 			return keyAt, true
 		}
 		return time.Time{}, false
@@ -400,15 +426,15 @@ func (cfg *wakeConfig) draftInputAt(read time.Time, armed bool) (time.Time, bool
 // base is the first observation time for a future terminal read.
 func (cfg *wakeConfig) staleReleaseAt(read, base time.Time, armed bool) (time.Time, bool) {
 	stale := cfg.staleReleaseFor()
+	if runtime.GOOS == "darwin" {
+		stale = cfg.settings.inputStaleFor
+	}
 	if stale <= 0 {
 		return time.Time{}, false
 	}
-	if cfg.inputGuard.draftSensor {
-		stale = cfg.settings.inputStaleFor
-	}
 	release := base.Add(stale)
 	if keyAt, draft := cfg.draftInputAt(read, armed); draft {
-		if !cfg.inputGuard.draftSensor {
+		if !cfg.inputGuard.draftSensor.Load() {
 			keyAt = base
 		}
 		if draftRelease := keyAt.Add(hookStaleReleaseTime); draftRelease.After(release) {

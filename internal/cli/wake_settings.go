@@ -850,7 +850,11 @@ func (cfg *wakeConfig) reloadSettings() bool {
 	agentChanged := agentRead && !agent.same(cfg.settingsObserved)
 	machineChanged := machineRead && !machine.same(cfg.machineSettingsObserved)
 	if !agentChanged && !machineChanged {
-		if status := cfg.inputGuard.status(cfg.settings); cfg.inputGuard != nil && cfg.settingsObserved.seen && status != cfg.reportedInputGuard && (!cfg.settingsUnseeded || cfg.settingsObserved.exists) {
+		status := cfg.inputGuard.status(cfg.settings)
+		sensorOff := cfg.inputGuard.draftSensorFailed()
+		if cfg.inputGuard != nil && cfg.settingsObserved.seen &&
+			(status != cfg.reportedInputGuard || sensorOff != cfg.reportedDraftSensorOff) &&
+			(!cfg.settingsUnseeded || cfg.settingsObserved.exists) {
 			noteWakeSettingsApplied(cfg, cfg.settingsLayers.appliedStatus(cfg.settingsObserved, cfg.machineSettingsObserved))
 		}
 		return false
@@ -945,6 +949,9 @@ func (cfg *wakeConfig) reloadSettings() bool {
 			clearWakeInputState(cfg)
 		}
 		cfg.settings = next
+		if !next.inputGuard && cfg.inputGuard != nil {
+			_ = cfg.inputGuard.Close()
+		}
 		var files []string
 		if agentTaken {
 			files = append(files, wakeSettingsFileName)
@@ -985,6 +992,7 @@ func noteWakeSettingsApplied(cfg *wakeConfig, status wakeSettingsAppliedStatus) 
 	status.inputGuard = cfg.inputGuard.status(cfg.settings)
 	status.draftSensorOff = cfg.inputGuard.draftSensorFailed()
 	cfg.reportedInputGuard = status.inputGuard
+	cfg.reportedDraftSensorOff = status.draftSensorOff
 	status.attended = cfg.settings.attended
 	status.doorbell = wakeDoorbellChannel(cfg.settings, cfg)
 	pending := status
