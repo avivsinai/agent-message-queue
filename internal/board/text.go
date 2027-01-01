@@ -372,7 +372,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 		}
 		for _, agent := range older.Agents {
 			state := strings.ReplaceAll(string(agent.State), "_", " ")
-			fmt.Fprintf(b, "    %s: %d · %s\n", participantLabel(agent.Participant), agent.Count, state)
+			fmt.Fprintf(b, "    %s: %d · %s\n", clean(participantLabel(agent.Participant)), agent.Count, state)
 		}
 	}
 	if om := inbox.OldMail; om != nil {
@@ -1158,9 +1158,10 @@ func cleanTitle(s string) string {
 
 // clean makes one data value safe for a terminal line: control characters,
 // including newlines and escape sequences, become "?", so source text can
-// neither move the cursor nor forge a line such as a command.
+// neither move the cursor nor forge a line such as a command. Invalid UTF-8
+// bytes become U+FFFD, so the result is always valid UTF-8.
 func clean(s string) string {
-	if !hasDisplayControl(s) {
+	if utf8.ValidString(s) && !hasDisplayControl(s) {
 		return s
 	}
 	var b strings.Builder

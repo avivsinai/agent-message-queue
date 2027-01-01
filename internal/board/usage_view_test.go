@@ -95,6 +95,19 @@ func TestCacheReadShareTruncates(t *testing.T) {
 	}
 }
 
+// Review finding: an active home base name emitted terminal escapes and newlines through accountState.
+func TestUsageTextCleansActiveHomeName(t *testing.T) {
+	var b strings.Builder
+	writeUsage(&b, Model{Usage: &UsageView{Accounts: []AccountUsage{{
+		Key: "openai@/demo/home", Provider: "openai", Harness: usage.Codex, Active: true,
+		ActiveHomes: []string{"/demo/re\x1b[2J\npo"},
+	}}}})
+	text := b.String()
+	if strings.Contains(text, "\x1b") || strings.Contains(text, "\npo") || !strings.Contains(text, "active in re?[2J?po") {
+		t.Fatalf("usage text did not clean the active home base name: %q", text)
+	}
+}
+
 // A partial account with zero mapped-out sessions produces no such row.
 func TestPartialAccountCountsOtherSessionsAsALowerBound(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
