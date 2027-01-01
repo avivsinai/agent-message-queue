@@ -34,6 +34,8 @@ const (
 	maxStatusAge        = 3*pollInterval + 5*time.Second
 	maxFutureSkew       = 5 * time.Second
 	maxObservedTuples   = 16
+	upLockRetryWindow   = time.Second
+	upLockRetryInterval = 10 * time.Millisecond
 )
 
 const (
@@ -157,25 +159,17 @@ type doorMetrics struct {
 	mu     sync.Mutex
 	conns  map[net.Conn]tlsKey
 	tuples map[tlsKey]*tlsStats
-
-	notify chan struct{}
 }
 
-func newDoorMetrics(generation string, startedAt time.Time, endsTLS bool) *doorMetrics {
+func (m *doorMetrics) init(generation string, startedAt time.Time, endsTLS bool) {
 	mode := tlsModeProxy
 	if endsTLS {
 		mode = tlsModeDirect
 	}
-	m := &doorMetrics{
-		generation: generation,
-		startedAt:  startedAt.UTC(),
-		tlsMode:    mode,
-		conns:      map[net.Conn]tlsKey{},
-		tuples:     map[tlsKey]*tlsStats{},
-		notify:     make(chan struct{}, 1),
-	}
+	m.generation = generation
+	m.startedAt = startedAt.UTC()
+	m.tlsMode = mode
 	m.configGen.Store(1)
-	return m
 }
 
 func newGeneration() string {
@@ -211,16 +205,6 @@ func isPQCObservation(version, curve string) bool {
 	return version == "TLS 1.3" && isPQCCurveName(curve)
 }
 
-func (m *doorMetrics) signal() {
-	if m.notify == nil {
-		return
-	}
-	select {
-	case m.notify <- struct{}{}:
-	default:
-	}
-}
-
 // connState observes real negotiated TLS state for connections accepted by
 // http.Server. In proxy mode (plain loopback TCP), TLS is recorded as unknown.
 func (m *doorMetrics) connState(c net.Conn, st http.ConnState) {
@@ -246,11 +230,17 @@ func (m *doorMetrics) connState(c net.Conn, st http.ConnState) {
 
 func (m *doorMetrics) observeConn(c net.Conn, key tlsKey, now time.Time) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.conns == nil {
+		m.conns = map[net.Conn]tlsKey{}
+	}
+	if m.tuples == nil {
+		m.tuples = map[tlsKey]*tlsStats{}
+	}
 	if _, seen := m.conns[c]; seen {
 		if stats := m.tuples[key]; stats != nil {
 			stats.lastObservedAt = now
 		}
-		m.mu.Unlock()
 		return
 	}
 	stats, exists := m.tuples[key]
@@ -268,8 +258,6 @@ func (m *doorMetrics) observeConn(c net.Conn, key tlsKey, now time.Time) {
 	stats.active++
 	stats.total++
 	stats.lastObservedAt = now
-	m.mu.Unlock()
-	m.signal()
 }
 
 func (m *doorMetrics) closeConn(c net.Conn) {
@@ -336,9 +324,6 @@ func (m *doorMetrics) snapshot(now time.Time, cfg *config, amqUsed int, refusedU
 }
 
 func (d *door) writeStatus(now time.Time) error {
-	if d.metrics == nil {
-		return nil
-	}
 	amqUsed := 0
 	if d.amq != nil {
 		amqUsed = d.amq.inFlightCount()
@@ -348,19 +333,28 @@ func (d *door) writeStatus(now time.Time) error {
 }
 
 // acquireUpLock takes the exclusive .up lock and records the running process
-// generation inside the lock file.
+// generation inside the lock file. It retries briefly so a transient shared
+// probe from amq-door status does not refuse startup or self-upgrade.
 func acquireUpLock(lockPath, generation string) (release func(), ok bool, err error) {
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, false, fmt.Errorf("open lock file: %w", err)
 	}
-	ok, err = lock.TryLock(f)
-	if err != nil || !ok {
-		_ = f.Close()
+	deadline := time.Now().Add(upLockRetryWindow)
+	for {
+		ok, err = lock.TryLock(f)
 		if err != nil {
+			_ = f.Close()
 			return nil, false, fmt.Errorf("acquire lock: %w", err)
 		}
-		return nil, false, nil
+		if ok {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			_ = f.Close()
+			return nil, false, nil
+		}
+		time.Sleep(upLockRetryInterval)
 	}
 	if err := f.Truncate(0); err != nil {
 		_ = lock.Unlock(f)

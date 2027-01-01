@@ -249,9 +249,16 @@ there is no public HTTP status endpoint.
   `unknown` because the door cannot certify TLS terminated at the proxy. With
   `--require-pqc`, any non-PQC fallback (such as `X25519`), proxy-terminated
   `unknown` state, or lack of observed connections fails with exit `6`; the
-  flag does not change what `amq-door up` accepts.
+  flag does not change what `amq-door up` accepts. `--require-pqc` remembers:
+  one connection without post-quantum key exchange keeps the check unhealthy
+  until `amq-door` restarts; inspect `last_observed_at` on that entry to see
+  when it last happened.
 - **Resources**: Concurrency and rate limits (`in_flight_requests`,
   `mailbox_in_flight_requests`, `amq_processes`, `mailbox_rate`,
   `refused_bearers_rate`, `oauth_rate`) are reported as typed
-  `{used, limit, unit, headroom}` objects with fixed cardinality. Counters
-  reset across process generations.
+  `{used, limit, unit, headroom}` objects with fixed cardinality. For
+  per-mailbox (`mailbox_in_flight_requests`, `mailbox_rate`) and per-address
+  (`oauth_rate`) limits, `used` is the busiest one; `oauth_rate` reports the
+  highest of the three OAuth endpoint limits (`/authorize`, `/token`,
+  `/register`). Refused attempts count toward rate windows too, so `used` can
+  exceed `limit`. Counters reset across process generations.

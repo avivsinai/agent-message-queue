@@ -296,10 +296,7 @@ func (d *door) handler(clientKey []byte) http.Handler {
 		// The Host check below is stricter.
 		DisableLocalhostProtection: true,
 	})
-	if d.metrics == nil {
-		d.metrics = newDoorMetrics(newGeneration(), time.Now().UTC(), cfg.endsTLS())
-	}
-	metrics := d.metrics
+	metrics := &d.metrics
 	limited := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := auth.TokenInfoFromContext(r.Context()).UserID
 		if !metrics.requests.allow(name, d.config.Load().RequestsPerMinute) || !metrics.inFlight.enter(name, maxMailboxRequests) {
@@ -403,7 +400,7 @@ func (d *door) reload(certificate *atomic.Pointer[tls.Certificate]) error {
 	}
 	certificate.Store(pair)
 	d.config.Store(next)
-	if d.metrics != nil && !reflect.DeepEqual(running, next) {
+	if !reflect.DeepEqual(running, next) {
 		d.metrics.configGen.Add(1)
 	}
 	return later
@@ -471,11 +468,8 @@ func runUp(ctx context.Context, stderr io.Writer, noUpgrade bool) error {
 	if err != nil {
 		return err
 	}
-	d := &door{
-		state:   state,
-		log:     logger,
-		metrics: newDoorMetrics(generation, time.Now().UTC(), cfg.endsTLS()),
-	}
+	d := &door{state: state, log: logger}
+	d.metrics.init(generation, time.Now().UTC(), cfg.endsTLS())
 	d.config.Store(cfg)
 	d.amq = newAMQ(d.config.Load, state.dir)
 	if d.project, err = d.amq.project(ctx); err != nil {
@@ -557,10 +551,6 @@ func (d *door) serveUntilUpgrade(ctx context.Context, failed <-chan error, upgra
 	upgrades := time.NewTicker(upgradeInterval)
 	defer upgrades.Stop()
 	var swept time.Time
-	var notify <-chan struct{}
-	if d.metrics != nil {
-		notify = d.metrics.notify
-	}
 	tick := func() {
 		changed.report("settings", d.reload(certificate))
 		changed.report("webhooks", ringer.pass(ctx))
@@ -581,8 +571,6 @@ func (d *door) serveUntilUpgrade(ctx context.Context, failed <-chan error, upgra
 			if candidate := upgrade(now); candidate != nil {
 				return candidate, nil
 			}
-		case <-notify:
-			changed.report("status", d.writeStatus(time.Now()))
 		case <-poll.C:
 			tick()
 		}

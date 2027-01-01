@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 // startLoopbackDoor starts an in-process amq-door HTTP(S) listener with a real
@@ -61,10 +62,10 @@ func startLoopbackDoor(t *testing.T, directTLS bool) (homeDir string, st *state,
 	}
 
 	d = &door{
-		state:   st,
-		log:     log.New(io.Discard, "", 0),
-		metrics: newDoorMetrics(generation, time.Now().UTC(), directTLS),
+		state: st,
+		log:   log.New(io.Discard, "", 0),
 	}
+	d.metrics.init(generation, time.Now().UTC(), directTLS)
 	d.config.Store(cfg)
 
 	srv := &http.Server{
@@ -398,4 +399,32 @@ func TestDoorStatusFailureAndFallbackCases(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Regression for PR #3338 review: acquireUpLock must retry briefly past a
+// transient shared lock taken by amq-door status so polling cannot refuse up.
+func TestAcquireUpLockRetriesPastTransientSharedLock(t *testing.T) {
+	lockPath := filepath.Join(t.TempDir(), upLockName)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := lock.TryLockShared(f); err != nil || !ok {
+		_ = f.Close()
+		t.Fatalf("TryLockShared: ok=%v err=%v", ok, err)
+	}
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		time.Sleep(50 * time.Millisecond)
+		_ = lock.Unlock(f)
+		_ = f.Close()
+	}()
+
+	release, ok, err := acquireUpLock(lockPath, "gen-after-probe")
+	<-released
+	if err != nil || !ok {
+		t.Fatalf("acquireUpLock failed during transient shared lock: ok=%v err=%v", ok, err)
+	}
+	defer release()
 }
