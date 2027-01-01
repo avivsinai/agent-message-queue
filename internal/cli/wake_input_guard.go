@@ -29,19 +29,15 @@ type wakeInputGuard struct {
 	staleAt   time.Time
 	staleKind string
 
-	lastKeyAt      atomic.Int64
-	ownWrite       atomic.Bool
-	ownBytes       atomic.Int64
-	ownBytesUntil  atomic.Int64
-	stopArrivals   func() error
-	draftSensor    atomic.Bool
-	draftSensorOff atomic.Bool
+	lastKeyAt          atomic.Int64
+	ownWrite           atomic.Bool
+	ownBytes           atomic.Int64
+	ownBytesUntil      atomic.Int64
+	stopArrivals       func() error
+	draftSensorRunning atomic.Bool
 }
 
 func (g *wakeInputGuard) lastKeyAtTime() time.Time {
-	if g == nil {
-		return time.Time{}
-	}
 	at := g.lastKeyAt.Load()
 	if at == 0 {
 		return time.Time{}
@@ -55,15 +51,14 @@ func (g *wakeInputGuard) noteOwnDoorbellWrite(count int, now time.Time) {
 }
 
 func (g *wakeInputGuard) draftSensorFailed() bool {
-	return runtime.GOOS == "darwin" && g != nil && g.draftSensorOff.Load()
+	return g != nil && !g.draftSensorRunning.Load()
 }
 
 func (g *wakeInputGuard) Close() error {
 	if g == nil {
 		return nil
 	}
-	g.draftSensor.Store(false)
-	g.draftSensorOff.Store(true)
+	g.draftSensorRunning.Store(false)
 	if g.stopArrivals == nil {
 		return nil
 	}
@@ -164,11 +159,7 @@ func (cfg *wakeConfig) retryWhenInputStale(now time.Time) {
 
 // setInputHold records the release and its visibility kind without changing
 // the read evidence or the release decision.
-func (cfg *wakeConfig) setInputHold(read, at time.Time, armed bool) {
-	kind := "read"
-	if _, draft := cfg.draftInputAt(read, armed); draft {
-		kind = "draft"
-	}
+func (cfg *wakeConfig) setInputHold(at time.Time, kind string) {
 	cfg.inputGuard.staleAt = at
 	cfg.inputGuard.staleKind = kind
 }
@@ -311,12 +302,12 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// A clock step can leave a valid read stamp in the future. Its age is
 		// unknown, so the release time runs from when the wake first saw it.
 		since := g.seenFutureRead(state.lastRead, now)
-		if release, ok := cfg.staleReleaseAt(state.lastRead, since, armed); ok && state.pendingBytes == 0 {
+		if release, kind, ok := cfg.staleReleaseAt(since, armed); ok && state.pendingBytes == 0 {
 			if !now.Before(release) {
 				return inputStale
 			}
 			if !owedEnter {
-				cfg.setInputHold(state.lastRead, release, armed)
+				cfg.setInputHold(release, kind)
 			}
 		}
 		return inputUnknown
@@ -329,13 +320,13 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// follow bytes the reader has not taken.
 		return inputUnknown
 	}
-	if release, ok := cfg.staleReleaseAt(state.lastRead, state.lastRead, armed); ok {
+	if release, kind, ok := cfg.staleReleaseAt(state.lastRead, armed); ok {
 		if !now.Before(release) {
 			return inputStale
 		}
 		if !owedEnter {
 			// Staleness releases only a full doorbell, never an owed Enter.
-			cfg.setInputHold(state.lastRead, release, armed)
+			cfg.setInputHold(release, kind)
 		}
 	}
 	return inputUnknown
@@ -377,43 +368,28 @@ func (cfg *wakeConfig) staleReleaseFor() time.Duration {
 	return hookStaleReleaseTime
 }
 
-// draftInputAt returns the arrival that starts a likely-draft hold. Darwin
-// uses it only with a working sensor and a current submit stamp.
-func (cfg *wakeConfig) draftInputAt(read time.Time, armed bool) (time.Time, bool) {
-	g := cfg.inputGuard
-	if runtime.GOOS == "darwin" {
-		if !armed || !g.draftSensor.Load() {
-			return time.Time{}, false
-		}
-		keyAt := g.lastKeyAtTime()
-		if keyAt.After(g.lastSubmit) {
-			return keyAt, true
-		}
-		return time.Time{}, false
-	}
-	if !armed || read.After(g.lastSubmit) {
-		return read, true
-	}
-	return time.Time{}, false
-}
-
 // staleReleaseAt combines the ordinary read wait with the likely-draft wait.
 // base is the first observation time for a future terminal read.
-func (cfg *wakeConfig) staleReleaseAt(read, base time.Time, armed bool) (time.Time, bool) {
+func (cfg *wakeConfig) staleReleaseAt(base time.Time, armed bool) (time.Time, string, bool) {
 	stale := cfg.staleReleaseFor()
 	if stale <= 0 {
-		return time.Time{}, false
+		return time.Time{}, "", false
 	}
-	release := base.Add(stale)
-	if keyAt, draft := cfg.draftInputAt(read, armed); draft {
-		if runtime.GOOS != "darwin" {
-			keyAt = base
-		}
-		if draftRelease := keyAt.Add(hookStaleReleaseTime); draftRelease.After(release) {
-			release = draftRelease
+	release, kind := base.Add(stale), "read"
+	g := cfg.inputGuard
+	if armed && g.draftSensorRunning.Load() {
+		keyAt := g.lastKeyAtTime()
+		if keyAt.After(g.lastSubmit) {
+			kind = "draft"
+			if keyAt.After(cfg.wakeDoorbellNow()) {
+				keyAt = base
+			}
+			if draftRelease := keyAt.Add(hookStaleReleaseTime); draftRelease.After(release) {
+				release = draftRelease
+			}
 		}
 	}
-	return release, true
+	return release, kind, true
 }
 
 // enterHeld reports whether an Enter that carries no text must not be

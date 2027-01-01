@@ -1117,9 +1117,10 @@ Input deferral (default on): wake samples terminal input only after
   a message is pending, then waits for a short quiet window.
   With --input-guard (off by default), a macOS built-in raw or paste wake
   types at once when nothing was read since its own write. Later reads
-  hold until --input-stale-for (default 30s, 0 never). A read after
-  the last submit waits at least 5m. After the wake's first own write,
-  any non-own read without a submit stamp also waits at least 5m.
+  hold until --input-stale-for (default 30s, 0 never), with at least
+  5m for hook doorbells. A 1-2 byte key arrival after the last submit
+  can hold a draft for 5m. Without a submit stamp, reads keep the
+  ordinary release.
   The wake samples the terminal every 2s between arrivals.
   Collision reduction only: it cannot detect permission/approval dialogs.
   A pause longer than --input-quiet-for can still inject while a prompt

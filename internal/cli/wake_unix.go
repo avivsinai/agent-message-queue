@@ -2019,9 +2019,10 @@ var wakeUsageNotes = []string{
 	"  a message is pending, then waits for a short quiet window.",
 	"  With --input-guard (off by default), a macOS built-in raw or paste wake",
 	"  types at once when nothing was read since its own write. Later reads",
-	"  hold until --input-stale-for (default 30s, 0 never). A read after",
-	"  the last submit waits at least 5m. After the wake's first own write,",
-	"  any non-own read without a submit stamp also waits at least 5m.",
+	"  hold until --input-stale-for (default 30s, 0 never), with at least",
+	"  5m for hook doorbells. A 1-2 byte key arrival after the last submit",
+	"  can hold a draft for 5m. Without a submit stamp, reads keep the",
+	"  ordinary release.",
 	"  The wake samples the terminal every 2s between arrivals.",
 	"  Collision reduction only: it cannot detect permission/approval dialogs.",
 	"  A pause longer than --input-quiet-for can still inject while a prompt",
@@ -2773,7 +2774,7 @@ func (s *wakeStart) loadStartupSettings() error {
 	}
 	s.inputGuard = s.newInputGuard(startupSettings.settings.inputGuard)
 	startupSettings.applied.inputGuard = s.inputGuard.status(startupSettings.settings)
-	startupSettings.applied.draftSensorOff = s.inputGuard.draftSensorFailed()
+	startupSettings.applied.draftSensorOff = startupSettings.settings.inputGuard && s.inputGuard.draftSensorFailed()
 	startupSettings.applied.attended = startupSettings.settings.attended
 	startupSettings.applied.doorbell = wakeDoorbellChannel(startupSettings.settings, &wakeConfig{
 		me:         s.me,
@@ -2926,28 +2927,27 @@ func (s *wakeStart) newLoopConfig() wakeConfig {
 	startupSettings := s.startupSettings
 	session := resolveSessionName(root)
 	cfg := wakeConfig{
-		logNotices:             &wakeLogNoticeFold{},
-		me:                     me,
-		root:                   root,
-		session:                session,
-		humanAddress:           wakeSeatAddress(me, wakeRootProject(root), session),
-		injectCmd:              *s.flags.injectCmd,
-		injectVia:              s.injectVia,
-		injectArgs:             []string(s.flags.injectArgs),
-		wakeOwner:              s.requestedOwner,
-		settings:               startupSettings.settings,
-		inputGuard:             s.inputGuard,
-		reportedInputGuard:     startupSettings.applied.inputGuard,
-		reportedDraftSensorOff: startupSettings.applied.draftSensorOff,
-		strict:                 s.flags.common.Strict,
-		fallbackWarn:           true,
-		injectMode:             s.injectMode,
-		harness:                s.harness,
-		requestedInjectMode:    s.requestedInjectMode,
-		retryUntil:             s.retryUntil,
-		debug:                  *s.flags.debug,
-		interruptKey:           s.interruptKey,
-		controlStop:            s.controlStop,
+		logNotices:          &wakeLogNoticeFold{},
+		me:                  me,
+		root:                root,
+		session:             session,
+		humanAddress:        wakeSeatAddress(me, wakeRootProject(root), session),
+		injectCmd:           *s.flags.injectCmd,
+		injectVia:           s.injectVia,
+		injectArgs:          []string(s.flags.injectArgs),
+		wakeOwner:           s.requestedOwner,
+		settings:            startupSettings.settings,
+		inputGuard:          s.inputGuard,
+		reportedInputGuard:  startupSettings.applied.inputGuard,
+		strict:              s.flags.common.Strict,
+		fallbackWarn:        true,
+		injectMode:          s.injectMode,
+		harness:             s.harness,
+		requestedInjectMode: s.requestedInjectMode,
+		retryUntil:          s.retryUntil,
+		debug:               *s.flags.debug,
+		interruptKey:        s.interruptKey,
+		controlStop:         s.controlStop,
 		controlStopReason: func() string {
 			var reasons []string
 			select {
@@ -3012,6 +3012,7 @@ func (s *wakeStart) newLoopConfig() wakeConfig {
 		},
 		onPrepared: s.onPrepared,
 	}
+	cfg.reportedDraftSensorOff = startupSettings.applied.draftSensorOff
 	if startupSettings.unseeded == nil && s.pendingStartupSettingsApplied == nil {
 		cfg.applyPublishedChannel(startupSettings.applied.doorbell)
 	}

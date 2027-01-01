@@ -36,7 +36,7 @@ func waitForWakeOwnArrivals(t *testing.T, cfg *wakeConfig) {
 	t.Helper()
 	// A fast reader can consume the bytes before kqueue reports them. Model
 	// the production ownership-window expiry before injecting user keys.
-	if !cfg.inputGuard.draftSensor.Load() || cfg.inputGuard.stopArrivals == nil {
+	if !cfg.inputGuard.draftSensorRunning.Load() || cfg.inputGuard.stopArrivals == nil {
 		cfg.inputGuard.ownBytes.Store(0)
 		return
 	}
@@ -248,7 +248,7 @@ func newDraftInputHoldPresenceTest(t *testing.T) *wakeHoldHarness {
 	t.Helper()
 	h, read, _ := guardedClaudeDoorbell(t)
 	readKeysForTest(read, "draft")
-	h.cfg.inputGuard.draftSensor.Store(true)
+	h.cfg.inputGuard.draftSensorRunning.Store(true)
 	h.cfg.inputGuard.lastKeyAt.Store(time.Now().UnixNano())
 	writeEmptyInputHoldPresenceFixture(t, h)
 	h.send("pending", "normal")
@@ -779,7 +779,7 @@ func heldByReadsHarness(t *testing.T, reads func(since time.Duration) time.Durat
 func heldByDraftKeysHarness(t *testing.T, reads func(since time.Duration) time.Duration) (h *wakeHoldHarness, t0 time.Time) {
 	t.Helper()
 	h, t0 = heldByReadsHarness(t, reads)
-	h.cfg.inputGuard.draftSensor.Store(true)
+	h.cfg.inputGuard.draftSensorRunning.Store(true)
 	submittedAt := t0.Add(-2 * time.Second)
 	var lastOffset time.Duration
 	var haveKey bool

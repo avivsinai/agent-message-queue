@@ -97,13 +97,14 @@ type wakeCheckObservation struct {
 	SelfUpgrade wakeCheckSelfUpgradeObservation
 	// BaselineAt is the mtime of this generation's prepared marker. It is
 	// outside the stability comparison.
-	BaselineAt     string
-	InputGuard     string
+	BaselineAt string
+	InputGuard string
+	Attended   bool
+	Doorbell   wakeChannel
+
 	DraftSensor    string
 	InputHold      string
 	InputHoldUntil string
-	Attended       bool
-	Doorbell       wakeChannel
 }
 
 type wakeCheckSnapshot struct {

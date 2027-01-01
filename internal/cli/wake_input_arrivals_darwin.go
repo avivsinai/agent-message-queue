@@ -43,12 +43,24 @@ func (g *wakeInputGuard) consumeOwnArrival(count int, now time.Time) bool {
 	}
 }
 
+func wakeDraftSensorError(err error) string {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Err.Error()
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return errno.Error()
+	}
+	return "startup failed"
+}
+
 func (g *wakeInputGuard) startDraftSensor(tty string) {
 	if err := startWakeInputArrivals(g, tty); err != nil {
-		g.draftSensorOff.Store(true)
-	} else {
-		g.draftSensor.Store(true)
+		_ = writeStderr("amq wake: draft sensor off: %s\n", wakeDraftSensorError(err))
+		return
 	}
+	g.draftSensorRunning.Store(true)
 }
 
 // startWakeInputArrivals watches a second descriptor of the same tty. It
@@ -74,60 +86,44 @@ func startWakeInputArrivals(g *wakeInputGuard, tty string) error {
 		return errors.Join(err, unix.Close(fd))
 	}
 	unix.CloseOnExec(queue)
-	cancel := make([]int, 2)
-	if err := unix.Pipe(cancel); err != nil {
-		return errors.Join(err, unix.Close(queue), unix.Close(fd))
-	}
-	unix.CloseOnExec(cancel[0])
-	unix.CloseOnExec(cancel[1])
 	changes := []unix.Kevent_t{
 		{Ident: uint64(fd), Filter: unix.EVFILT_READ, Flags: unix.EV_ADD | unix.EV_ENABLE | unix.EV_CLEAR},
-		{Ident: uint64(cancel[0]), Filter: unix.EVFILT_READ, Flags: unix.EV_ADD | unix.EV_ENABLE},
+		{Ident: 1, Filter: unix.EVFILT_USER, Flags: unix.EV_ADD | unix.EV_ENABLE | unix.EV_CLEAR},
 	}
 	if _, err := unix.Kevent(queue, changes, nil, nil); err != nil {
-		return errors.Join(err, unix.Close(queue), unix.Close(cancel[0]), unix.Close(cancel[1]), unix.Close(fd))
+		return errors.Join(err, unix.Close(queue), unix.Close(fd))
 	}
+	stopping := make(chan struct{})
 	done := make(chan struct{})
-	go watchWakeInputArrivals(g, queue, fd, cancel, done)
+	go watchWakeInputArrivals(g, queue, fd, stopping, done)
 	var once sync.Once
 	var stopErr error
 	g.stopArrivals = func() error {
 		once.Do(func() {
-			// Only this closure writes and closes cancel[1]. The watcher can
-			// stop first without making this descriptor number reusable.
 			select {
-			case <-done:
+			case <-stopping:
 			default:
-				for {
-					_, stopErr = unix.Write(cancel[1], []byte{1})
-					if !errors.Is(stopErr, syscall.EINTR) {
-						break
-					}
-				}
+				trigger := unix.Kevent_t{Ident: 1, Filter: unix.EVFILT_USER, Fflags: unix.NOTE_TRIGGER}
+				_, stopErr = unix.Kevent(queue, []unix.Kevent_t{trigger}, nil, nil)
 			}
 			<-done
-			stopErr = errors.Join(stopErr, unix.Close(cancel[1]))
-			if errors.Is(stopErr, syscall.EBADF) || errors.Is(stopErr, syscall.EPIPE) {
-				stopErr = nil
-			}
 		})
 		return stopErr
 	}
 	return nil
 }
 
-func watchWakeInputArrivals(g *wakeInputGuard, queue, watchFD int, cancel []int, done chan<- struct{}) {
+func watchWakeInputArrivals(g *wakeInputGuard, queue, watchFD int, stopping chan<- struct{}, done chan<- struct{}) {
 	// Keep the blocking kevent wait on one stable OS-thread owner.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(done)
-	defer g.draftSensor.Store(false)
-	defer g.draftSensorOff.Store(true)
 	defer func() {
 		_ = unix.Close(queue)
-		_ = unix.Close(cancel[0])
 		_ = unix.Close(watchFD)
 	}()
+	defer g.draftSensorRunning.Store(false)
+	defer close(stopping)
 	for {
 		events := make([]unix.Kevent_t, 2)
 		count, err := unix.Kevent(queue, nil, events, nil)
@@ -135,16 +131,14 @@ func watchWakeInputArrivals(g *wakeInputGuard, queue, watchFD int, cancel []int,
 			continue
 		}
 		if err != nil {
+			_ = writeStderr("amq wake: draft sensor off: %s\n", wakeDraftSensorError(err))
 			return
 		}
 		for _, event := range events[:count] {
-			if event.Filter != unix.EVFILT_READ {
-				continue
-			}
-			if int(event.Ident) == cancel[0] {
+			if event.Filter == unix.EVFILT_USER && event.Ident == 1 {
 				return
 			}
-			if int(event.Ident) != watchFD {
+			if event.Filter != unix.EVFILT_READ || int(event.Ident) != watchFD {
 				continue
 			}
 			if event.Flags&unix.EV_EOF != 0 {

@@ -851,7 +851,7 @@ func (cfg *wakeConfig) reloadSettings() bool {
 	machineChanged := machineRead && !machine.same(cfg.machineSettingsObserved)
 	if !agentChanged && !machineChanged {
 		status := cfg.inputGuard.status(cfg.settings)
-		sensorOff := cfg.inputGuard.draftSensorFailed()
+		sensorOff := cfg.settings.inputGuard && cfg.inputGuard.draftSensorFailed()
 		if cfg.inputGuard != nil && cfg.settingsObserved.seen &&
 			(status != cfg.reportedInputGuard || sensorOff != cfg.reportedDraftSensorOff) &&
 			(!cfg.settingsUnseeded || cfg.settingsObserved.exists) {
@@ -949,11 +949,6 @@ func (cfg *wakeConfig) reloadSettings() bool {
 			clearWakeInputState(cfg)
 		}
 		inputGuardWasEnabled := cfg.settings.inputGuard
-		if next.inputGuard && !inputGuardWasEnabled && cfg.inputGuard != nil {
-			// The sensor is startup-only. Enabling the guard later keeps the
-			// read-based fallback until the wake restarts.
-			cfg.inputGuard.draftSensorOff.Store(true)
-		}
 		cfg.settings = next
 		if !next.inputGuard && inputGuardWasEnabled && cfg.inputGuard != nil {
 			_ = cfg.inputGuard.Close()
@@ -996,7 +991,7 @@ func noteWakeSettingsApplied(cfg *wakeConfig, status wakeSettingsAppliedStatus) 
 	status.heldHookPending = len(cfg.heldHookSubmitted) > 0
 	status.heldSession = cfg.heldHookSession
 	status.inputGuard = cfg.inputGuard.status(cfg.settings)
-	status.draftSensorOff = cfg.inputGuard.draftSensorFailed()
+	status.draftSensorOff = cfg.settings.inputGuard && cfg.inputGuard.draftSensorFailed()
 	cfg.reportedInputGuard = status.inputGuard
 	cfg.reportedDraftSensorOff = status.draftSensorOff
 	status.attended = cfg.settings.attended

@@ -115,23 +115,24 @@ type wakeCheckStartDecision struct {
 type wakeCheckWakeDecision struct {
 	// Doorbell is the channel the live wake published; empty with no live
 	// wake.
-	Doorbell       wakeChannel
-	WaiterLive     bool
-	InputGuard     string
-	ReadFact       string
+	Doorbell     wakeChannel
+	WaiterLive   bool
+	InputGuard   string
+	ReadFact     string
+	Attended     bool
+	Status       string
+	Live         bool
+	PID          *int
+	Mode         *string
+	OwnerBound   bool
+	Generation   *string
+	TargetDigest *string
+	StartedAt    *string
+	BaselineAt   *string
+
 	DraftSensor    string
 	InputHold      string
 	InputHoldUntil string
-	Attended       bool
-	Status         string
-	Live           bool
-	PID            *int
-	Mode           *string
-	OwnerBound     bool
-	Generation     *string
-	TargetDigest   *string
-	StartedAt      *string
-	BaselineAt     *string
 }
 
 type wakeCheckImageDecision struct {
@@ -239,21 +240,22 @@ type wakeCheckStartV2 struct {
 }
 
 type wakeCheckWakeV2 struct {
-	InputGuard     string  `json:"input_guard"`
-	ReadFact       string  `json:"input_read_fact"`
-	DraftSensor    string  `json:"draft_sensor,omitempty"`
-	InputHold      string  `json:"input_hold,omitempty"`
-	InputHoldUntil string  `json:"input_hold_until,omitempty"`
-	Attended       bool    `json:"attended"`
-	Status         string  `json:"status"`
-	Live           bool    `json:"live"`
-	PID            *int    `json:"pid"`
-	Mode           *string `json:"mode"`
-	OwnerBound     bool    `json:"owner_bound"`
-	Generation     *string `json:"generation"`
-	TargetDigest   *string `json:"target_digest"`
-	StartedAt      *string `json:"started_at"`
-	BaselineAt     *string `json:"baseline_at"`
+	InputGuard   string  `json:"input_guard"`
+	ReadFact     string  `json:"input_read_fact"`
+	Attended     bool    `json:"attended"`
+	Status       string  `json:"status"`
+	Live         bool    `json:"live"`
+	PID          *int    `json:"pid"`
+	Mode         *string `json:"mode"`
+	OwnerBound   bool    `json:"owner_bound"`
+	Generation   *string `json:"generation"`
+	TargetDigest *string `json:"target_digest"`
+	StartedAt    *string `json:"started_at"`
+	BaselineAt   *string `json:"baseline_at"`
+
+	DraftSensor    string `json:"draft_sensor,omitempty"`
+	InputHold      string `json:"input_hold,omitempty"`
+	InputHoldUntil string `json:"input_hold_until,omitempty"`
 
 	Doorbell   *wakeChannel `json:"doorbell"`
 	WaiterLive bool         `json:"waiter_live"`
@@ -333,23 +335,24 @@ func renderWakeCheckV2(decision wakeCheckDecision) wakeCheckResultV2 {
 			Detail:     decision.Start.Detail,
 		},
 		Wake: wakeCheckWakeV2{
-			InputGuard:     wakeInputGuardValue(decision.Wake.InputGuard),
-			ReadFact:       wakeInputReadFactValue(decision.Wake.ReadFact),
+			InputGuard:   wakeInputGuardValue(decision.Wake.InputGuard),
+			ReadFact:     wakeInputReadFactValue(decision.Wake.ReadFact),
+			Attended:     decision.Wake.Attended,
+			Doorbell:     wakeCheckOptionalChannel(decision.Wake.Doorbell),
+			WaiterLive:   decision.Wake.WaiterLive,
+			Status:       decision.Wake.Status,
+			Live:         decision.Wake.Live,
+			PID:          decision.Wake.PID,
+			Mode:         decision.Wake.Mode,
+			OwnerBound:   decision.Wake.OwnerBound,
+			Generation:   decision.Wake.Generation,
+			TargetDigest: decision.Wake.TargetDigest,
+			StartedAt:    decision.Wake.StartedAt,
+			BaselineAt:   decision.Wake.BaselineAt,
+
 			DraftSensor:    decision.Wake.DraftSensor,
 			InputHold:      decision.Wake.InputHold,
 			InputHoldUntil: decision.Wake.InputHoldUntil,
-			Attended:       decision.Wake.Attended,
-			Doorbell:       wakeCheckOptionalChannel(decision.Wake.Doorbell),
-			WaiterLive:     decision.Wake.WaiterLive,
-			Status:         decision.Wake.Status,
-			Live:           decision.Wake.Live,
-			PID:            decision.Wake.PID,
-			Mode:           decision.Wake.Mode,
-			OwnerBound:     decision.Wake.OwnerBound,
-			Generation:     decision.Wake.Generation,
-			TargetDigest:   decision.Wake.TargetDigest,
-			StartedAt:      decision.Wake.StartedAt,
-			BaselineAt:     decision.Wake.BaselineAt,
 		},
 		Image: wakeCheckImageV2{
 			Running: wakeCheckImageEvidenceV2(decision.Image.Running),

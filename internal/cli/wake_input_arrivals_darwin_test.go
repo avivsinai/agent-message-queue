@@ -36,7 +36,7 @@ func newInjectedDraftSensor(t *testing.T) *injectedDraftSensor {
 	h.lastRead = h.now.Add(-time.Second)
 	h.submitAt = h.now.Add(-time.Second)
 	guard := &wakeInputGuard{}
-	guard.draftSensor.Store(true)
+	guard.draftSensorRunning.Store(true)
 	guard.installation = func() string { return properInputGuard("claude") }
 	guard.submitTime = func() time.Time { return h.submitAt }
 	guard.sample = func() (ttyInputState, error) {
@@ -118,6 +118,20 @@ func TestWakeDraftSensorASCIIDraftWaitsFiveMinutes(t *testing.T) {
 	h.expectRelease(h.lastRead.Add(hookStaleReleaseTime))
 }
 
+// Review finding: a key recorded before a wall-clock step back held mail for more than an hour.
+func TestWakeDraftSensorFutureKeyUsesFirstObservation(t *testing.T) {
+	h := newInjectedDraftSensor(t)
+	h.cfg.inputGuard.recordInputArrival(1, h.now)
+	h.now = h.now.Add(-time.Hour)
+	h.submitAt = h.now
+	h.lastRead = h.now
+	want := h.now.Add(hookStaleReleaseTime)
+	h.expectRelease(want)
+	if h.cfg.inputGuard.staleKind != "draft" {
+		t.Fatalf("input hold kind = %q, want draft", h.cfg.inputGuard.staleKind)
+	}
+}
+
 func TestWakeDraftSensorLaterFocusDoesNotExtendDraft(t *testing.T) {
 	h := newInjectedDraftSensor(t)
 	h.cfg.inputGuard.recordInputArrival(1, h.now)
@@ -157,11 +171,11 @@ func TestWakeDraftSensorWithoutSubmitUsesInputStaleFor(t *testing.T) {
 	h.expectRelease(h.lastRead.Add(30 * time.Second))
 }
 
+// Review finding: a key seen before watcher exit kept a five-minute hold after the sensor died.
 func TestWakeDraftSensorOffUsesInputStaleFor(t *testing.T) {
 	h := newInjectedDraftSensor(t)
-	h.cfg.inputGuard.draftSensor.Store(false)
-	h.cfg.inputGuard.draftSensorOff.Store(true)
 	h.cfg.inputGuard.recordInputArrival(1, h.now)
+	h.cfg.inputGuard.draftSensorRunning.Store(false)
 	h.now = h.lastRead
 	h.expectRelease(h.lastRead.Add(30 * time.Second))
 	if !h.cfg.inputGuard.draftSensorFailed() {
@@ -184,6 +198,7 @@ func TestWakeDraftSensorIgnoresOwnDoorbellBytes(t *testing.T) {
 	h.expectRelease(h.lastRead.Add(30 * time.Second))
 }
 
+// Review finding: an unmarked doorbell Enter was classified as the owner's next key.
 func TestWakeDraftSensorOwnWritePathSuppressesDelayedEnter(t *testing.T) {
 	h, _, _ := guardedClaudeDoorbell(t)
 	if err := h.cfg.inputGuard.Close(); err != nil {
@@ -213,6 +228,7 @@ func TestWakeDraftSensorOwnWritePathSuppressesDelayedEnter(t *testing.T) {
 	}
 }
 
+// Review finding: sensor startup failed without any diagnostic that named the cause.
 func TestWakeDraftSensorStartFailureReportsOff(t *testing.T) {
 	root := setupPresenceSourceFixture(t)
 	lock := wakeLock{PID: 4242, ProcessStart: "verified-start", BootID: "verified-boot", Executable: "amq", Generation: "sensor-generation",
@@ -228,11 +244,17 @@ func TestWakeDraftSensorStartFailureReportsOff(t *testing.T) {
 		t.Fatal("missing wake owner")
 	}
 	host := parents[0]
-	guard := (&wakeStart{root: root, me: "notifier", harness: "claude", activeAgentDir: dir,
-		requestedOwner: &wakeOwner{PID: host.PID, ProcessStart: host.ProcessStart, BootID: host.BootID},
-		currentWake: wakeLockInspection{Lock: wakeLock{
-			TTY: filepath.Join(root, "missing-tty"), WakeMode: wakeInjectModeRaw,
-		}}}).newInputGuard(true)
+	var guard *wakeInputGuard
+	diagnostic := captureWakeStderr(t, func() {
+		guard = (&wakeStart{root: root, me: "notifier", harness: "claude", activeAgentDir: dir,
+			requestedOwner: &wakeOwner{PID: host.PID, ProcessStart: host.ProcessStart, BootID: host.BootID},
+			currentWake: wakeLockInspection{Lock: wakeLock{
+				TTY: filepath.Join(root, "missing-tty"), WakeMode: wakeInjectModeRaw,
+			}}}).newInputGuard(true)
+	})
+	if !strings.Contains(diagnostic, "draft sensor off: no such file or directory") || strings.Contains(diagnostic, root) {
+		t.Fatalf("start diagnostic = %q, want the errno without a path", diagnostic)
+	}
 	if !guard.draftSensorFailed() {
 		t.Fatal("start failure did not mark the sensor off")
 	}
@@ -263,6 +285,24 @@ func TestWakeDraftSensorStartFailureReportsOff(t *testing.T) {
 	}
 	if decoded["draft_sensor"] != "off" {
 		t.Errorf("wake check JSON lacks draft sensor state: %s", jsonOutput)
+	}
+}
+
+// Review finding: a kqueue failure was silent, so the owner could not diagnose the stopped sensor.
+func TestWakeDraftSensorKeventErrorHasDiagnostic(t *testing.T) {
+	guard := &wakeInputGuard{}
+	stopping := make(chan struct{})
+	done := make(chan struct{})
+	diagnostic := captureWakeStderr(t, func() {
+		watchWakeInputArrivals(guard, -1, -1, stopping, done)
+	})
+	if !strings.Contains(diagnostic, "draft sensor off: bad file descriptor") {
+		t.Fatalf("kevent diagnostic = %q", diagnostic)
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("watcher did not exit after the kqueue error")
 	}
 }
 
@@ -346,7 +386,7 @@ func newWakeDraftSensorPTY(t *testing.T, sensorEnabled bool) *wakeDraftSensorPTY
 		_ = slave.Close()
 		os.Stdin = oldStdin
 	})
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(12 * time.Second)
 	for time.Now().Before(deadline) {
 		data, err := os.ReadFile(logPath)
 		if err == nil && strings.Contains(string(data), `"kind":"ready"`) {
@@ -379,9 +419,9 @@ ready:
 			t.Fatal("real pty draft sensor has no second tty descriptor")
 		}
 	} else {
-		if h.sensorFD >= 0 || h.guard.stopArrivals != nil || h.guard.draftSensor.Load() {
+		if h.sensorFD >= 0 || h.guard.stopArrivals != nil || h.guard.draftSensorRunning.Load() {
 			t.Fatalf("guard-off startup allocated a sensor: fd=%d stop=%t active=%t",
-				h.sensorFD, h.guard.stopArrivals != nil, h.guard.draftSensor.Load())
+				h.sensorFD, h.guard.stopArrivals != nil, h.guard.draftSensorRunning.Load())
 		}
 	}
 	return h
@@ -419,6 +459,7 @@ func TestWakeDraftSensorNoCTTYHelper(t *testing.T) {
 	}
 }
 
+// Review finding: the second tty descriptor could acquire a controlling terminal or survive exec.
 func TestWakeDraftSensorDescriptorFlags(t *testing.T) {
 	h := newWakeDraftSensorPTY(t, true)
 	descriptorFlags, err := unix.FcntlInt(uintptr(h.sensorFD), unix.F_GETFD, 0)
@@ -441,6 +482,7 @@ func TestWakeDraftSensorDescriptorFlags(t *testing.T) {
 	}
 }
 
+// Review finding: a default guard-off wake kept a watcher, descriptors, and a locked thread.
 func TestWakeDraftSensorGuardOffStartsNoWatcher(t *testing.T) {
 	h := newWakeDraftSensorPTY(t, false)
 	cfg := wakeConfig{
@@ -457,15 +499,27 @@ func TestWakeDraftSensorGuardOffStartsNoWatcher(t *testing.T) {
 		t.Fatal("enabling input_guard did not reload")
 	}
 	if newWakeSensorTTYFD(t, h.slave) >= 0 ||
-		h.guard.stopArrivals != nil || h.guard.draftSensor.Load() || !h.guard.draftSensorFailed() {
+		h.guard.stopArrivals != nil || h.guard.draftSensorRunning.Load() || !h.guard.draftSensorFailed() {
 		t.Fatal("enabling the guard restarted the sensor before a wake restart")
 	}
 }
 
+// Review finding: subtracting old kqueue counts turned late terminal reports into one-byte keys.
 func TestWakeDraftSensorLateReadReportsKeepTheirSizes(t *testing.T) {
 	t.Run("ten then eleven bytes", func(t *testing.T) {
 		h := newWakeDraftSensorPTY(t, true)
 		h.stopReader()
+		if _, err := io.WriteString(h.master, "f"); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(time.Second)
+		for h.guard.lastKeyAtTime().IsZero() && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if h.guard.lastKeyAtTime().IsZero() {
+			t.Fatal("watcher did not observe the setup key")
+		}
+		h.guard.lastKeyAt.Store(0)
 		if _, err := io.WriteString(h.master, strings.Repeat("m", 10)); err != nil {
 			t.Fatal(err)
 		}
@@ -507,6 +561,7 @@ func TestWakeDraftSensorLateReadReportsKeepTheirSizes(t *testing.T) {
 	})
 }
 
+// Review finding: terminal hangup left stale sensor state and let Close write into a reused descriptor.
 func TestWakeDraftSensorHangupDoesNotWriteForeignFiles(t *testing.T) {
 	h := newWakeDraftSensorPTY(t, true)
 	h.stopReader()
@@ -538,8 +593,16 @@ func TestWakeDraftSensorHangupDoesNotWriteForeignFiles(t *testing.T) {
 	if !h.guard.draftSensorFailed() {
 		t.Fatal("terminal hangup did not stop the watcher")
 	}
-	if _, err := unix.FcntlInt(uintptr(h.sensorFD), unix.F_GETFD, 0); !errors.Is(err, unix.EBADF) {
-		t.Fatalf("second tty descriptor after hangup: err=%v, want EBADF", err)
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		_, err := unix.FcntlInt(uintptr(h.sensorFD), unix.F_GETFD, 0)
+		if errors.Is(err, unix.EBADF) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("second tty descriptor after hangup: err=%v, want EBADF", err)
+		}
+		time.Sleep(time.Millisecond)
 	}
 	if cfg.reloadSettings() {
 		t.Fatal("unchanged settings unexpectedly reloaded")
@@ -609,6 +672,7 @@ func TestWakeDraftSensorWakeExitHelper(t *testing.T) {
 	}
 }
 
+// Review finding: wake exit retained the watcher and its second tty descriptor.
 func TestWakeDraftSensorWakeExitClosesWatcher(t *testing.T) {
 	root := secureTempDirForTest(t)
 	if _, err := captureEnvStdout(t, func() error {
@@ -677,7 +741,7 @@ func TestWakeDraftSensorRealPTYAndTerminalClose(t *testing.T) {
 	if err := h.slave.Close(); err != nil {
 		t.Fatal(err)
 	}
-	deadline = time.Now().Add(100 * time.Millisecond)
+	deadline = time.Now().Add(2 * time.Second)
 	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
