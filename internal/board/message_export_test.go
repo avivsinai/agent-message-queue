@@ -62,6 +62,42 @@ func TestUnresolvedPublicMessageFailsEvidenceCallers(t *testing.T) {
 	}
 }
 
+func TestInboxMissingAnswerMessageRemainsAnError(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	now := time.Now().UTC()
+	acq := Acquisition{ProjectID: project, Input: Input{Dir: store.BaseRoot}}
+	add := func(entry thread.Entry) Message {
+		t.Helper()
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		acq.Evidence = append(acq.Evidence, raw)
+		message := MessageFromEntry(store.BaseRoot, store.BaseRoot, "owner", entry, evidenceDigest(raw))
+		acq.Messages = append(acq.Messages, message)
+		return message
+	}
+	add(thread.Entry{ID: "missing-question", Thread: "p2p/lead__user", From: "lead", To: []string{reservedHuman}, Kind: "question", Subject: "Missing answer", Created: now.Add(-3 * time.Hour).Format(time.RFC3339Nano)})
+	missing := add(thread.Entry{ID: "missing-answer", Thread: "p2p/lead__user", From: reservedHuman, To: []string{"lead"}, Kind: "answer", Body: "missing body", Created: now.Add(-time.Hour).Format(time.RFC3339Nano), Refs: []string{"missing-question"}})
+	if err := store.Commit(t.Context(), acq); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.ReadView(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := state.ProjectFresh(DefaultConfig(), now, "test", Freshness{})
+	if len(model.Inbox.Answered) != 1 {
+		t.Fatalf("answered rows before evidence loading = %+v", model.Inbox.Answered)
+	}
+	delete(state.Messages, missing.Key)
+	err = state.FillModel(t.Context(), &model, true)
+	want := "message not found: " + publicMessageKey(missing.Key, state.labelKey)
+	if err == nil || err.Error() != want {
+		t.Fatalf("missing answer error = %v, want %q", err, want)
+	}
+}
+
 func TestFillModelPreloadCachesOnlyRawMessageKeys(t *testing.T) {
 	store, project := acquisitionTestStore(t)
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
