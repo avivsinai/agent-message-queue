@@ -777,7 +777,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 	runPageScript(t, harness, block)
 }
 
-// PR 3317 maintainer review: collector state can change without a new publication generation.
+// Review finding: collector state can change without a new publication generation, and a deferred update compared the footer reason with itself.
 func TestPageScriptDeferredSnapshotCollectorChange(t *testing.T) {
 	block := pageScriptBlock(t, "  var ownerOverlayCleared = false;", "  [\"pointerdown\", \"pointermove\"")
 	tests := []struct {
