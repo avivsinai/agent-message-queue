@@ -207,7 +207,7 @@ rows above.
 The wake launch adapter rules out startup screens instead of allowing a raw
 doorbell to accept them. Each unknown or unproven condition creates a
 `Startup` marker, released only by the matching launch's dialog hook; its
-operational invariants are in [Wake operations](wake-operations.md#startup-prompts).
+operational invariants are in [Claude Code startup prompts](wake/claude-code.md#startup-prompts).
 
 | Surface | Evidence and supported releases | Wake launch contract |
 | --- | --- | --- |

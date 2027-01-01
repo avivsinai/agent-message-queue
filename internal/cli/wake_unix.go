@@ -1985,7 +1985,8 @@ func newWakeStartFlags() *wakeStartFlags {
 }
 
 var wakeUsageNotes = []string{
-	"Background waker: injects terminal notification when messages arrive.",
+	"Seats wake: offers a doorbell when messages arrive; an attempt is not consumption proof.",
+	"Read docs/wake-operations.md before changing a wake.",
 	"Run as background job before starting CLI: amq wake --me claude --interrupt-cmd none &",
 	"",
 	"Inject modes:",

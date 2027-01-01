@@ -1,5 +1,9 @@
 # Wake state invariants
 
+Architecture for **Seats** wake and keepalive state. Operational commands live
+in [Wake operations](wake-operations.md); this page owns file, identity, and
+crash-recovery invariants.
+
 AMQ represents wake lifecycle state with several files and sockets under an
 agent directory. These artifacts are related by generation, target digest, and
 owner identity, but they do not have the same owner or commit point. This map
@@ -26,7 +30,7 @@ into the retained agent directory. Readers verify both its content and file
 identity. Removal is conditional on the exact inspected claim still matching;
 a replacement lock is not selected for cleanup. For managed retirement, exact
 lock removal is the commit point; its results are in
-[wake operations](wake-operations.md#retirement).
+[wake inspection and recovery](wake/inspection.md#retirement).
 
 **Independence invariant:** ownership changes only when the lock publication or
 exact-claim removal commits. Treating a target update, preparation marker, ready
@@ -594,7 +598,7 @@ the document only after it passes the live digest checks in the
 [read rules](#read-rules).
 
 Managed retirement uses the same retained-directory boundary; its commit point
-and results are in [wake operations](wake-operations.md#retirement).
+and results are in [wake inspection and recovery](wake/inspection.md#retirement).
 
 ### Read rules
 

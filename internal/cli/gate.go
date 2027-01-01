@@ -32,7 +32,7 @@ type gateInput struct {
 
 func runGate(args []string) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		return printGroupUsage(&CommandInfo{Name: "gate", Summary: "Classify one-way tool calls", Children: gateChildren()})
+		return printGroupUsage(findCommand("gate"))
 	}
 	switch args[0] {
 	case "check":

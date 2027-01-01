@@ -1,5 +1,9 @@
 # One-way action gate
 
+Reference for **Action policy** in **Seats**: policy rules, owner approval, and
+permission boundaries for irreversible tool calls. See
+[Architecture](architecture.md#parts-and-bounded-contexts).
+
 AMQ can make a harness ask the owner before selected one-way tool calls. It is
 local policy evaluation, not a second permission system. The existing harness,
 terminal, Buzz and authenticated board owner-action paths supply owner

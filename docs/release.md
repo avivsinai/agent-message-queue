@@ -1,5 +1,8 @@
 # Release Process
 
+Guide for the release owner. Follow these gates in order; ordinary
+contributors do not create release branches, tags, or GitHub releases.
+
 This document is the one home for cutting, verifying, signing, and recovering
 AMQ releases. For ordinary contributions, see [CONTRIBUTING.md](../CONTRIBUTING.md).
 

@@ -1,5 +1,8 @@
 # Hub folder for a coordinator
 
+Guide for setting up one **Seats** coordinator across several **Team work**
+sessions. See [Architecture](architecture.md#parts-and-bounded-contexts).
+
 One coordinator seat can serve teams in many repositories. The owner gives a
 goal to the coordinator. The coordinator passes the work to the lead of the
 right team, and leads relay the owner's direct instructions back up. This

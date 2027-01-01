@@ -1,5 +1,9 @@
 # Managed launch recovery
 
+Reference for recovering managed **Seats** after a reboot, interrupted launch,
+or exited seat. See [Architecture](architecture.md#parts-and-bounded-contexts)
+for the seat-launch boundary.
+
 Managed launcher backends can create a terminal resource before AMQ commits its
 authoritative binding. AMQ records `meta/launch/journal.json` before `Create` so
 a crash cannot turn that gap into permission to spawn a duplicate layout.
