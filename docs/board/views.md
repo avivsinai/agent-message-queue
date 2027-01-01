@@ -136,7 +136,7 @@ named without hiding seats. A route that names no open team hides the chart.
 With no open team, Teams asks the coordinator to start one. Nodes use
 the measured seat state of `--view floor` and the Inbox wait count.
 The summary counts unique seats, seats that wait for the owner, running seats,
-and unreadable teams. On the page a seat waits for an open question or review
+folded old seats, and unreadable teams. Folded seats count only as old. On the page a seat waits for an open question or review
 request; `--view team` and its JSON count questions only. Unreadable teams are excluded from the wait count and named;
 incomplete question reads use an at-least count with an explicit read note.
 The legend uses recorded state words, and orange connectors
@@ -144,14 +144,23 @@ lead to waiting seats. Links use Inbox targets; an omitted Inbox row opens
 the Inbox view. Desktop Canvas places the same nested list in a fixed frame.
 Drag pans, and arrow keys pan when the frame itself has focus. Control or
 Command with the wheel and a trackpad pinch zoom. Plus and minus zoom and zero
-fits on the focused frame. Buttons provide the same zoom and Fit actions. The
-Teams header has a Chart and List switch. List is the default, and the browser
+fits on the focused frame. Buttons provide the same zoom and Fit actions. On a
+phone they are in normal flow below the chart and above the legend. The Teams
+header has a Chart and List switch. List is the default, and the browser
 remembers the choice for this board address. Desktop List is a flat server-rendered table of the
 coordinator, team agents, and non-team stations, with state, current owned
 work, last recorded activity, and filters. The Team column links to the team,
 also when that team has no chart yet. It says Not on a team only when no agent
 of the session has a team role. A row without a chart shows its unread messages.
 Rows that share an agent name also show the AMQ session of each agent.
+For a card that names only a handle, only the unique seat with the latest
+recorded activity in the last 24 hours lists it as current work. A tie or no
+recent seat assigns nobody; other matching seats say `assigned to HANDLE,
+session not known`. Seats with no recorded activity for seven days fold into
+one line only when they have no open question, unread owner mail, current work,
+prompt, or needs-attention/waiting state. A seat with no recorded activity also
+needs no role or model before it can fold. The summary counts these seats as
+old, not in their former state group.
 Its panel gives a wake check and one way to message the seat: the message
 form for a base-root seat on the live page, else guidance to use the live
 board. Such a seat has no second card under the List. With no team chart,

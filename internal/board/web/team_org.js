@@ -20,7 +20,7 @@
   function parts(view) {
     var frame = view && view.querySelector("[data-team-org-frame]");
     if (!frame) { return null; }
-    return {frame:frame, stage:frame.querySelector("[data-team-org-stage]"), level:frame.querySelector("[data-team-org-percent]")};
+    return {frame:frame, stage:frame.querySelector("[data-team-org-stage]"), level:view.querySelector("[data-team-org-percent]")};
   }
   // A chart smaller than the frame stays inside it; a larger one keeps a
   // 24 px margin at its edges, so a pan never loses the chart.

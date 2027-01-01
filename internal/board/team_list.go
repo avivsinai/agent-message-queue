@@ -81,8 +81,35 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 	for _, station := range m.Stations {
 		stations[teamOrgSeatKey{session: station.Session, handle: station.Handle}] = station
 	}
+	seats := map[teamOrgSeatKey]RosterAgent{}
+	for _, group := range m.Roster {
+		for _, seat := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
+			seats[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = seat
+		}
+	}
+	org.old = map[teamOrgSeatKey]bool{}
 	seen := map[teamOrgSeatKey]bool{}
 	var rows []TeamListRow
+	markOld := func(row *TeamListRow, station Station) {
+		key := teamOrgSeatKey{session: row.Session, handle: row.Handle}
+		row.Old = false
+		delete(org.old, key)
+		busy := len(station.Now) > 0 || len(station.NotCounted) > 0 || station.Counted && station.Unread > 0 || row.HasUnread
+		if busy || row.Node.Chip() == "waits" || teamOrgChip(string(station.State)) == "look" {
+			return
+		}
+		old := false
+		if station.LastActivity.IsZero() {
+			seat := seats[key]
+			old = (station.State == StationOff || station.State == StationNotMeasured || station.State == "") && seat.Role == "" && station.Role == "" && row.Node.Model == ""
+		} else {
+			old = m.GeneratedAt.Sub(station.LastActivity) >= teamListOldAfter
+		}
+		row.Old = old
+		if old {
+			org.old[key] = true
+		}
+	}
 	add := func(node TeamOrgNode, teamName string, coordinator, lead bool) {
 		key := teamOrgSeatKey{session: node.Session, handle: node.Handle}
 		if seen[key] {
@@ -109,6 +136,9 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 			row.Harness = pageHarnessLabel(station.Harness)
 			row.Why = station.StateWhy
 			row.Doing = "No task"
+			if station.sessionlessWork {
+				row.Doing = "assigned to " + station.Handle + ", session not known"
+			}
 			if len(station.Now) > 0 {
 				row.Doing = doingWords(station.Now, cards)
 			}
@@ -118,11 +148,9 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 			if !station.LastActivity.IsZero() {
 				row.LastActivity = age(m.GeneratedAt.Sub(station.LastActivity)) + " ago"
 				row.LastAt = station.LastActivity.UTC().Format(time.RFC3339)
-				busy := len(station.Now) > 0 || len(station.NotCounted) > 0 || station.Counted && station.Unread > 0
-				row.Old = node.Chip() != "waits" && teamOrgChip(string(state)) != "look" && !busy &&
-					m.GeneratedAt.Sub(station.LastActivity) >= teamListOldAfter
 			}
 		}
+		markOld(&row, station)
 		if row.Model == "" {
 			row.Model = "model not recorded"
 		}
@@ -173,12 +201,9 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 	// review, also from a team's session. The owner never gets a row.
 	compatibility := baseCompatibilityMailboxes(m)
 	coordinators := map[teamOrgSeatKey]bool{}
-	seats := map[teamOrgSeatKey]RosterAgent{}
 	for _, group := range m.Roster {
 		for _, seat := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
-			key := teamOrgSeatKey{session: seat.Session, handle: seat.Handle}
-			seats[key] = seat
-			coordinators[key] = seat.Role == "coordinator"
+			coordinators[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = seat.Role == "coordinator"
 		}
 	}
 	inboxLinks := teamOrgInboxLinks(m)
@@ -203,6 +228,7 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 			row.UnreadMail = teamOrgSeatMail(seat)
 			row.HasUnread = seat.Counted && seat.CountError == "" && seat.UnreadCount > 0
 		}
+		markOld(row, stations[key])
 	}
 	for _, station := range m.Stations {
 		key := teamOrgSeatKey{session: station.Session, handle: station.Handle}
