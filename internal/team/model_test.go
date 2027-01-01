@@ -14,6 +14,7 @@ import (
 func TestEnsureRecordAppendsModelChangesAndReadsThemAtTime(t *testing.T) {
 	root := initializedRoot(t)
 	record := testRecord(root, "alpha")
+	record.Coordinator = "coordinator"
 	record.Coders = []Seat{{Handle: "alpha-1", Program: "claude", Model: "coder-old", Worktree: record.Repo}}
 	created, _ := time.Parse(time.RFC3339, record.CreatedUTC)
 	clock := created.Add(time.Hour)
@@ -64,6 +65,9 @@ func TestEnsureRecordAppendsModelChangesAndReadsThemAtTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	stored = records[0]
+	if stored.Coordinator != "coordinator" {
+		t.Fatalf("model rewrite cleared coordinator: %#v", stored)
+	}
 	if len(stored.Lead.Models) != 2 || stored.Lead.Models[0] != (SeatModel{Model: record.Lead.Model, Since: record.CreatedUTC}) || stored.Lead.Models[1] != (SeatModel{Model: "claude-next", Since: clock.Format(time.RFC3339)}) {
 		t.Fatalf("changed model history = %#v", stored.Lead.Models)
 	}

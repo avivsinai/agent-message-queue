@@ -65,6 +65,7 @@ type Record struct {
 	Origin          string `json:"origin,omitempty"`
 	SubjectDigest   string `json:"subject_digest,omitempty"`
 	DeclarationFact string `json:"declaration_fact,omitempty"`
+	Coordinator     string `json:"coordinator,omitempty"`
 	Lead            Seat   `json:"lead"`
 	Coders          []Seat `json:"coders"`
 	CreatedUTC      string `json:"created_utc"`
@@ -238,6 +239,11 @@ func (record Record) validate() error {
 	}
 	if record.Schema != SchemaVersion {
 		return fmt.Errorf("unsupported schema %d", record.Schema)
+	}
+	if record.Coordinator != "" {
+		if err := fsq.ValidateHandle(record.Coordinator); err != nil {
+			return fmt.Errorf("invalid team coordinator: %w", err)
+		}
 	}
 	if err := validName(record.Name); err != nil {
 		return err

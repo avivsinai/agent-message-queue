@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -162,6 +163,10 @@ func TestTeamRequestApproveCreatesOnceAndNotifiesOnce(t *testing.T) {
 	saved, found, err := f.store.ReadOwnerAction(f.q.ActionID)
 	if err != nil || !found || saved.TeamRequest.NoticeID != "notice-one" || !saved.Terminal || saved.State != teamComplete {
 		t.Fatalf("saved request = %+v, %t, %v", saved.TeamRequest, found, err)
+	}
+	stored, err := team.ReadRecord(f.store.BaseRoot, f.request.Name)
+	if err != nil || stored.Coordinator != "claude" {
+		t.Fatalf("approved request record coordinator = %q, %v; want claude", stored.Coordinator, err)
 	}
 }
 
