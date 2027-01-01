@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -233,6 +234,7 @@ func TestStatusFailClosedTable(t *testing.T) {
 
 	validSnap := func(conns []connObservation, observed time.Time, mutate func(*statusSnapshot)) []byte {
 		snap := statusSnapshot{
+			Format:           statusFormatMarker,
 			SchemaVersion:    statusSchemaVersion,
 			Mode:             "relay",
 			ConfigName:       "relay.json",
@@ -282,7 +284,7 @@ func TestStatusFailClosedTable(t *testing.T) {
 				TLSCurve:         &x25519,
 				ObservedAt:       now,
 			}}, now, nil),
-			genBody:    "1\n",
+			genBody:    genFilePrefix + "1\n",
 			requirePQC: true,
 			wantCode:   exitcode.ExitActionRequired,
 			wantHealth: "unhealthy",
@@ -299,7 +301,7 @@ func TestStatusFailClosedTable(t *testing.T) {
 				TLSCurve:         &x25519,
 				ObservedAt:       now,
 			}}, now, nil),
-			genBody:    "1\n",
+			genBody:    genFilePrefix + "1\n",
 			requirePQC: false,
 			wantCode:   exitcode.ExitSuccess,
 			wantHealth: "healthy",
@@ -314,7 +316,7 @@ func TestStatusFailClosedTable(t *testing.T) {
 				SecurityProtocol: "/noise",
 				ObservedAt:       now,
 			}}, now, nil),
-			genBody:    "1\n",
+			genBody:    genFilePrefix + "1\n",
 			requirePQC: true,
 			wantCode:   exitcode.ExitActionRequired,
 			wantHealth: "unhealthy",
@@ -332,7 +334,7 @@ func TestStatusFailClosedTable(t *testing.T) {
 				TLSCurve:         &fakePQCurve,
 				ObservedAt:       now,
 			}}, now, nil),
-			genBody:    "1\n",
+			genBody:    genFilePrefix + "1\n",
 			requirePQC: true,
 			wantCode:   exitcode.ExitActionRequired,
 			wantHealth: "unhealthy",
@@ -354,7 +356,7 @@ func TestStatusFailClosedTable(t *testing.T) {
 				s.ConnectionsTotal = intPtr(300)
 				s.ConnectionsTruncated = true
 			}),
-			genBody:    "1\n",
+			genBody:    genFilePrefix + "1\n",
 			requirePQC: true,
 			wantCode:   exitcode.ExitActionRequired,
 			wantHealth: "unknown",
@@ -363,7 +365,7 @@ func TestStatusFailClosedTable(t *testing.T) {
 		{
 			name:       "no active connections fails require-pqc",
 			body:       validSnap([]connObservation{}, now, nil),
-			genBody:    "1\n",
+			genBody:    genFilePrefix + "1\n",
 			requirePQC: true,
 			wantCode:   exitcode.ExitActionRequired,
 			wantHealth: "unknown",
@@ -372,7 +374,7 @@ func TestStatusFailClosedTable(t *testing.T) {
 		{
 			name:       "no active connections healthy without require-pqc",
 			body:       validSnap([]connObservation{}, now, nil),
-			genBody:    "1\n",
+			genBody:    genFilePrefix + "1\n",
 			requirePQC: false,
 			wantCode:   exitcode.ExitSuccess,
 			wantHealth: "healthy",
@@ -394,7 +396,7 @@ func TestStatusFailClosedTable(t *testing.T) {
 			body: validSnap([]connObservation{}, now, func(s *statusSnapshot) {
 				s.Generation = 5
 			}),
-			genBody:    "1\n",
+			genBody:    genFilePrefix + "1\n",
 			requirePQC: false,
 			wantCode:   exitcode.ExitActionRequired,
 			wantHealth: "unknown",
@@ -406,7 +408,7 @@ func TestStatusFailClosedTable(t *testing.T) {
 			body: validSnap([]connObservation{}, now, func(s *statusSnapshot) {
 				s.Resources = nil
 			}),
-			genBody:    "1\n",
+			genBody:    genFilePrefix + "1\n",
 			requirePQC: false,
 			wantCode:   exitcode.ExitActionRequired,
 			wantHealth: "unknown",
@@ -415,7 +417,7 @@ func TestStatusFailClosedTable(t *testing.T) {
 		{
 			name:       "old stale file fails closed",
 			body:       validSnap([]connObservation{}, now.Add(-2*statusMaxAge), nil),
-			genBody:    "1\n",
+			genBody:    genFilePrefix + "1\n",
 			requirePQC: false,
 			wantCode:   exitcode.ExitActionRequired,
 			wantHealth: "unknown",
@@ -424,7 +426,7 @@ func TestStatusFailClosedTable(t *testing.T) {
 		{
 			name:       "malformed file fails closed",
 			body:       []byte("{not-json"),
-			genBody:    "1\n",
+			genBody:    genFilePrefix + "1\n",
 			requirePQC: false,
 			wantCode:   exitcode.ExitActionRequired,
 			wantHealth: "unknown",
@@ -550,5 +552,80 @@ func TestMemberStatusRelaySwapDoesNotDeadlock(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if code := run(t.Context(), []string{"status", "--json"}, &out, &errBuf); code != exitcode.ExitSuccess {
 		t.Fatalf("member status exit = %d, want 0 (stdout=%s stderr=%s)", code, out.String(), errBuf.String())
+	}
+}
+
+// Regression (#3328 review): an unrelated file or configured certificate at
+// <config>.status.json must never be overwritten on startup or deleted on
+// close, while the relay still starts and serves normally; a genuine status
+// file written by the relay is cleaned up on close.
+func TestRelayStatusPreservesUnownedFileAndCleansOwned(t *testing.T) {
+	_, id1 := transportIdentity(t)
+	statusName := relayStatusFileName("relay.json")
+
+	// Case 1: relay certificate is literally named relay.json.status.json.
+	dir1 := socketHome(t)
+	if err := createIdentity(filepath.Join(dir1, identityName)); err != nil {
+		t.Fatal(err)
+	}
+	cert, key := certificate(t)
+	certPath := filepath.Join(dir1, statusName)
+	writeFile(t, certPath, cert)
+	writeFile(t, filepath.Join(dir1, "key.pem"), key)
+	cfg1 := &relayConfig{
+		name: "relay.json", dir: dir1, identity: identityName, cert: statusName, key: "key.pem",
+		listen: ma.StringCast("/ip4/127.0.0.1/tcp/0/tls/ws"), members: map[peer.ID]bool{id1: true}, limits: defaultRelayLimits(),
+	}
+	s1, err := startRelay(cfg1, newReporter(t.Output()))
+	if err != nil {
+		t.Fatalf("relay with colliding cert name failed to start: %v", err)
+	}
+	gotDuring, err := os.ReadFile(certPath)
+	if err != nil || !bytes.Equal(gotDuring, cert) {
+		t.Fatalf("colliding cert was modified during startup: err=%v equal=%v", err, bytes.Equal(gotDuring, cert))
+	}
+	s1.close()
+	gotAfter, err := os.ReadFile(certPath)
+	if err != nil || !bytes.Equal(gotAfter, cert) {
+		t.Fatalf("colliding cert was deleted or modified on close: err=%v equal=%v", err, bytes.Equal(gotAfter, cert))
+	}
+
+	// Case 2: unrelated file sitting at relay.json.status.json (not named in config).
+	dir2 := socketHome(t)
+	if err := createIdentity(filepath.Join(dir2, identityName)); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir2, "cert.pem"), cert)
+	writeFile(t, filepath.Join(dir2, "key.pem"), key)
+	unowned := []byte("important operator note\n")
+	unownedPath := filepath.Join(dir2, statusName)
+	writeFile(t, unownedPath, unowned)
+	cfg2 := &relayConfig{
+		name: "relay.json", dir: dir2, identity: identityName, cert: "cert.pem", key: "key.pem",
+		listen: ma.StringCast("/ip4/127.0.0.1/tcp/0/tls/ws"), members: map[peer.ID]bool{id1: true}, limits: defaultRelayLimits(),
+	}
+	s2, err := startRelay(cfg2, newReporter(t.Output()))
+	if err != nil {
+		t.Fatalf("relay with unowned file at status path failed to start: %v", err)
+	}
+	gotDuring2, err := os.ReadFile(unownedPath)
+	if err != nil || !bytes.Equal(gotDuring2, unowned) {
+		t.Fatalf("unowned file was modified during startup: err=%v", err)
+	}
+	s2.close()
+	gotAfter2, err := os.ReadFile(unownedPath)
+	if err != nil || !bytes.Equal(gotAfter2, unowned) {
+		t.Fatalf("unowned file was deleted or modified on close: err=%v", err)
+	}
+
+	// Case 3: genuine status file written by the relay IS cleaned up on close.
+	s3, _ := testRelay(t, defaultRelayLimits(), id1)
+	ownedPath := filepath.Join(s3.config.dir, statusName)
+	if _, err := os.Stat(ownedPath); err != nil {
+		t.Fatalf("expected owned status file to exist while running: %v", err)
+	}
+	s3.close()
+	if _, err := os.Stat(ownedPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected owned status file to be removed on close, got err=%v", err)
 	}
 }

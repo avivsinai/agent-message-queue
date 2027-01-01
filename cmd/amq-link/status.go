@@ -5,7 +5,9 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +33,8 @@ import (
 
 const (
 	statusSchemaVersion = 1
+	statusFormatMarker  = "amq-link-status"
+	genFilePrefix       = "amq-link-gen: "
 	maxStatusBytes      = 64 << 10
 	maxGenBytes         = 64
 	statusMaxAge        = 15 * time.Second
@@ -49,9 +53,11 @@ func relayStatusFileName(configName string) string {
 // statusSnapshot is the bounded runtime state written by a running `up` or
 // `relay` process and read by `amq-link status`.
 type statusSnapshot struct {
+	Format               string            `json:"format"`
 	SchemaVersion        int               `json:"schema_version"`
 	Mode                 string            `json:"mode"`
 	ConfigName           string            `json:"config_name,omitempty"`
+	InstanceID           string            `json:"instance_id,omitempty"`
 	PeerID               string            `json:"peer_id"`
 	PID                  int               `json:"pid"`
 	Generation           int64             `json:"generation"`
@@ -314,43 +320,104 @@ func isConnPQC(c connObservation) bool {
 // statusWriter owns the state file and monotonic generation counter for one
 // running `up` or `relay` process.
 type statusWriter struct {
-	dir       string
-	name      string
-	genName   string
-	gen       int64
-	startedAt time.Time
+	dir        string
+	name       string
+	genName    string
+	gen        int64
+	instanceID string
+	startedAt  time.Time
+	protected  map[string]bool
+	warn       func(error)
 
 	mu     sync.Mutex
 	closed bool
+	wrote  bool
+	warned string
 }
 
 func genFileName(statusName string) string {
 	return strings.TrimSuffix(statusName, ".json") + ".gen"
 }
 
-func newStatusWriter(dir, name string) (*statusWriter, error) {
+func newInstanceID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func newStatusWriter(dir, name string, protected []string, warn func(error)) (*statusWriter, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	genName := genFileName(name)
+	prot := make(map[string]bool, len(protected))
+	for _, p := range protected {
+		if base := filepath.Base(p); base != "" && base != "." && base != ".." {
+			prot[base] = true
+		}
+	}
+	if prot[name] {
+		return nil, fmt.Errorf("status file %q collides with a configured file", name)
+	}
+	if prot[genName] {
+		return nil, fmt.Errorf("status generation file %q collides with a configured file", genName)
+	}
+	if err := checkOwnedStatusPath(dir, name); err != nil {
+		return nil, err
+	}
 	prev, _, err := readGeneration(dir, genName)
 	if err != nil {
 		return nil, err
 	}
 	gen := prev + 1
-	if err := writeAtomicPrivate(dir, genName, []byte(strconv.FormatInt(gen, 10)+"\n")); err != nil {
+	if err := writeAtomicPrivate(dir, genName, []byte(genFilePrefix+strconv.FormatInt(gen, 10)+"\n")); err != nil {
 		return nil, err
 	}
 	return &statusWriter{
-		dir:       dir,
-		name:      name,
-		genName:   genName,
-		gen:       gen,
-		startedAt: time.Now().UTC(),
+		dir:        dir,
+		name:       name,
+		genName:    genName,
+		gen:        gen,
+		instanceID: newInstanceID(),
+		startedAt:  time.Now().UTC(),
+		protected:  prot,
+		warn:       warn,
 	}, nil
 }
 
+// checkOwnedStatusPath refuses to overwrite a symlink, non-regular file, or an
+// existing regular file that is not a recognizable amq-link status file.
+func checkOwnedStatusPath(dir, name string) error {
+	path := filepath.Join(dir, name)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect %s: %w", name, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing to overwrite non-regular file %s", name)
+	}
+	data, err := linkipc.ReadOwned(dir, name, maxStatusBytes, 0o600)
+	if err != nil || data == nil {
+		return fmt.Errorf("refusing to overwrite unowned file %s", name)
+	}
+	var existing statusSnapshot
+	if err := linkipc.DecodeStrict(data, &existing); err != nil ||
+		existing.Format != statusFormatMarker ||
+		existing.SchemaVersion != statusSchemaVersion ||
+		(existing.Mode != "relay" && existing.Mode != "member") {
+		return fmt.Errorf("refusing to overwrite unrelated file %s", name)
+	}
+	return nil
+}
+
 func readGeneration(dir, genName string) (int64, bool, error) {
+	path := filepath.Join(dir, genName)
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return 0, true, fmt.Errorf("refusing non-regular generation file %s", genName)
+	}
 	data, err := linkipc.ReadOwned(dir, genName, maxGenBytes, 0o600)
 	if err != nil {
 		return 0, false, err
@@ -358,14 +425,33 @@ func readGeneration(dir, genName string) (int64, bool, error) {
 	if data == nil {
 		return 0, false, nil
 	}
-	v, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+	text := strings.TrimSpace(string(data))
+	num, ok := strings.CutPrefix(text, genFilePrefix)
+	if !ok {
+		return 0, true, fmt.Errorf("malformed generation file %s", genName)
+	}
+	v, err := strconv.ParseInt(strings.TrimSpace(num), 10, 64)
 	if err != nil || v <= 0 {
 		return 0, true, fmt.Errorf("malformed generation file %s", genName)
 	}
 	return v, true, nil
 }
 
-func (w *statusWriter) write(snap statusSnapshot) {
+func (w *statusWriter) warnOnce(err error) {
+	if w.warn == nil {
+		return
+	}
+	text := ""
+	if err != nil {
+		text = err.Error()
+	}
+	if text != "" && text != w.warned {
+		w.warn(err)
+	}
+	w.warned = text
+}
+
+func (w *statusWriter) write(snap statusSnapshot, extraProtected ...string) {
 	if w == nil {
 		return
 	}
@@ -374,11 +460,26 @@ func (w *statusWriter) write(snap statusSnapshot) {
 	if w.closed {
 		return
 	}
-	// Refuse to overwrite a newer process generation.
-	if cur, exists, err := readGeneration(w.dir, w.genName); err == nil && exists && cur > w.gen {
+	for _, p := range extraProtected {
+		if base := filepath.Base(p); base == w.name || base == w.genName {
+			w.warnOnce(fmt.Errorf("status file %q collides with a configured file", base))
+			return
+		}
+	}
+	if w.protected[w.name] || w.protected[w.genName] {
 		return
 	}
+	// Refuse to overwrite a newer process generation.
+	if cur, exists, err := readGeneration(w.dir, w.genName); err != nil || (exists && cur > w.gen) {
+		return
+	}
+	if err := checkOwnedStatusPath(w.dir, w.name); err != nil {
+		w.warnOnce(err)
+		return
+	}
+	snap.Format = statusFormatMarker
 	snap.SchemaVersion = statusSchemaVersion
+	snap.InstanceID = w.instanceID
 	snap.PID = os.Getpid()
 	snap.Generation = w.gen
 	snap.StartedAt = w.startedAt
@@ -398,7 +499,12 @@ func (w *statusWriter) write(snap statusSnapshot) {
 	if err != nil {
 		return
 	}
-	_ = writeAtomicPrivate(w.dir, w.name, data)
+	if err := writeAtomicPrivate(w.dir, w.name, data); err != nil {
+		w.warnOnce(err)
+		return
+	}
+	w.wrote = true
+	w.warnOnce(nil)
 }
 
 // marshalBoundedStatus encodes snap within limit bytes, truncating the
@@ -431,10 +537,32 @@ func (w *statusWriter) close() {
 		return
 	}
 	w.closed = true
-	if cur, exists, err := readGeneration(w.dir, w.genName); err == nil && exists && cur > w.gen {
+	if !w.wrote {
 		return
 	}
-	_ = os.Remove(filepath.Join(w.dir, w.name))
+	if cur, exists, err := readGeneration(w.dir, w.genName); err != nil || (exists && cur > w.gen) {
+		return
+	}
+	path := filepath.Join(w.dir, w.name)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	data, err := linkipc.ReadOwned(w.dir, w.name, maxStatusBytes, 0o600)
+	if err != nil || data == nil {
+		return
+	}
+	var existing statusSnapshot
+	if err := linkipc.DecodeStrict(data, &existing); err != nil {
+		return
+	}
+	if existing.Format != statusFormatMarker ||
+		existing.PID != os.Getpid() ||
+		existing.Generation != w.gen ||
+		existing.InstanceID != w.instanceID {
+		return
+	}
+	_ = os.Remove(path)
 }
 
 // writeAtomicPrivate writes data to a private mode-0600 file using
@@ -620,6 +748,9 @@ func readStatus(dir, name, mode, expectedConfigName string, requirePQC bool, now
 }
 
 func validateSnapshotCompleteness(snap *statusSnapshot, mode string) bool {
+	if snap.Format != statusFormatMarker {
+		return false
+	}
 	if snap.PeerID == "" || snap.PID <= 0 || snap.Generation <= 0 || snap.ConfigGeneration <= 0 {
 		return false
 	}

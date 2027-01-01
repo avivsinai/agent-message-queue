@@ -204,7 +204,12 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 	}
 	// Reserve the status generation only after Listen succeeds so a failed
 	// duplicate start never clobbers a live relay's generation or state file.
-	if w, werr := newStatusWriter(config.dir, relayStatusFileName(config.name)); werr == nil {
+	protected := []string{config.name, config.identity, config.cert, config.key}
+	if w, werr := newStatusWriter(config.dir, relayStatusFileName(config.name), protected, func(err error) {
+		say.linef("warning: status: %v", err)
+	}); werr != nil {
+		say.linef("warning: status disabled: %v", werr)
+	} else {
 		s.status.Store(w)
 		s.writeStatus()
 	}
@@ -335,6 +340,11 @@ func (s *relayServer) writeStatus() {
 	reservations, circuits := s.members.counts()
 	limits := s.config.limits
 	conns, total, fullPQC, truncated := s.node.sec.snapshot(func(peer.ID, string) string { return "member-to-relay" })
+	cur := s.members.current.Load()
+	var extra []string
+	if cur != nil {
+		extra = []string{cur.name, cur.identity, cur.cert, cur.key}
+	}
 	w.write(statusSnapshot{
 		Mode:                 "relay",
 		ConfigName:           s.config.name,
@@ -351,7 +361,7 @@ func (s *relayServer) writeStatus() {
 			Reservations: newResource(int64Ptr(reservations), int64Ptr(limits.Reservations), "reservations"),
 			CircuitBytes: newResource(nil, int64Ptr(limits.CircuitBytes), "bytes"),
 		},
-	})
+	}, extra...)
 }
 
 func (s *relayServer) close() {

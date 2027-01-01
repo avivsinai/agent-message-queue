@@ -361,8 +361,15 @@ func memberConfigKey(settings *member, peers []string) string {
 }
 
 func (c *companion) attachStatus(dir string) {
-	w, err := newStatusWriter(dir, memberStatusName)
+	protected := []string{identityName, settingsName, "bindings.json"}
+	if r := c.rules.Load(); r != nil && r.relay != nil && r.relay.ca != "" {
+		protected = append(protected, r.relay.ca)
+	}
+	w, err := newStatusWriter(dir, memberStatusName, protected, func(err error) {
+		c.say.linef("warning: status: %v", err)
+	})
 	if err != nil {
+		c.say.linef("warning: status disabled: %v", err)
 		return
 	}
 	c.configGen.Store(1)
