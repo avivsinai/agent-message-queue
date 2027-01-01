@@ -400,7 +400,11 @@ only proof of an empty editor: when nothing was read since the last one, it
 types immediately, without waiting for the first input quiet timer. A submit
 stamp does not prove the editor is empty, because a harness also runs its
 submit hook for items it delivers from a queue, so a draft typed before such
-a delivery is older than the stamp.
+a delivery is older than the stamp. A read after the last submit can hold an
+unfinished draft, so it waits at least five minutes for the stale release. A
+read at or before the last submit keeps the configured release time. Without
+a submit stamp, every read except the wake's own read waits at least five
+minutes.
 An Enter with no text is sent only when nothing was read since the wake's
 own write, and it always follows the wake's own text in the same delivery:
 the wake sends one Enter after the doorbell text, no second one, and no bare
@@ -419,12 +423,13 @@ sooner, but at least 5 seconds after the try before; a parked cohort keeps its
 schedule. The guard cannot tell keys from other reads, such as the focus
 report a terminal sends on a tab or window switch, so such a read holds the
 doorbell for the release time. When input remains
-unknown past the release time, it sends the full doorbell; a draft left
-untouched that long can be typed into and submitted. Set `amq wake config
+unknown past the release time, it sends the full doorbell and Enter. A draft
+left untouched that long can still be submitted. Set `amq wake config
 --input-stale-for 0` to keep holding while input is unknown. With the guard
 armed, after a real Enter nothing reads as clean until the wake's next own
-write, so a doorbell can wait up to the release time (`input_stale_for`, at
-least 5m with the hook doorbell). With `0` the terminal
+write, so a doorbell can wait up to the release time. This is
+`input_stale_for`, with at least 5m for the hook doorbell or a later read
+that can hold a draft. With `0` the terminal
 doorbell is typed only after an own write of the wake: a submit proves
 nothing, so it never releases the hold. Until then the mail reaches the agent
 through the submit hook's unread count at the next prompt or the Stop-hook

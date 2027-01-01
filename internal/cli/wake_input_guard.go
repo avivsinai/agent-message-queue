@@ -233,7 +233,7 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// A clock step can leave a valid read stamp in the future. Its age is
 		// unknown, so the release time runs from when the wake first saw it.
 		since := g.seenFutureRead(state.lastRead, now)
-		if stale := cfg.staleReleaseFor(); stale > 0 && state.pendingBytes == 0 {
+		if stale := cfg.staleReleaseAfter(state.lastRead, armed); stale > 0 && state.pendingBytes == 0 {
 			if now.Sub(since) >= stale {
 				return inputStale
 			}
@@ -251,7 +251,7 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// follow bytes the reader has not taken.
 		return inputUnknown
 	}
-	if stale := cfg.staleReleaseFor(); stale > 0 {
+	if stale := cfg.staleReleaseAfter(state.lastRead, armed); stale > 0 {
 		if now.Sub(state.lastRead) >= stale {
 			return inputStale
 		}
@@ -280,9 +280,9 @@ func (g *wakeInputGuard) seenFutureRead(read, now time.Time) time.Time {
 // broken hook reachable.
 const hookStaleReleaseTime = 5 * time.Minute
 
-// staleReleaseFor reports the release time for a held doorbell: 0 stays 0
-// (never); the hook channel waits at least hookStaleReleaseTime; any other
-// channel keeps the setting as the release time.
+// staleReleaseFor reports the configured release time for a held doorbell:
+// 0 stays 0 (never), and the hook channel waits at least
+// hookStaleReleaseTime.
 func (cfg *wakeConfig) staleReleaseFor() time.Duration {
 	stale := cfg.settings.inputStaleFor
 	if stale <= 0 || cfg.publishedChannel != wakeChannelHook {
@@ -292,6 +292,18 @@ func (cfg *wakeConfig) staleReleaseFor() time.Duration {
 		return stale
 	}
 	return hookStaleReleaseTime
+}
+
+// A read after the last submit can be an owner's unfinished draft. Without
+// a submit stamp, any read except the wake's own can be that draft. Those
+// reads wait at least five minutes. An armed read at or before the submit
+// keeps the configured release time.
+func (cfg *wakeConfig) staleReleaseAfter(read time.Time, armed bool) time.Duration {
+	stale := cfg.staleReleaseFor()
+	if stale <= 0 || (armed && !read.After(cfg.inputGuard.lastSubmit)) {
+		return stale
+	}
+	return max(stale, hookStaleReleaseTime)
 }
 
 // enterHeld reports whether an Enter that carries no text must not be

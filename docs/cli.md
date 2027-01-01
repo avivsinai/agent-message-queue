@@ -1116,9 +1116,11 @@ External injection:
 Input deferral (default on): wake samples terminal input only after
   a message is pending, then waits for a short quiet window.
   With --input-guard (off by default), a macOS built-in raw or paste wake
-  types at once when nothing was read since its own write or the last
-  Claude submit; later reads hold until --input-stale-for (default 30s,
-  0 never), and the wake samples the terminal every 2s between arrivals.
+  types at once when nothing was read since its own write. Later reads
+  hold until --input-stale-for (default 30s, 0 never). A read after
+  the last submit waits at least 5m. After the wake's first own write,
+  any non-own read without a submit stamp also waits at least 5m.
+  The wake samples the terminal every 2s between arrivals.
   Collision reduction only: it cannot detect permission/approval dialogs.
   A pause longer than --input-quiet-for can still inject while a prompt
   is being composed. If input remains active through --input-max-hold,
@@ -1218,7 +1220,7 @@ Options:
   -inject-via string
         External executable for injection (payload appended as last arg, bypasses TTY requirement)
   -input-guard
-        Type the doorbell only into a terminal that read no input since the wake's own write or the last submit (macOS, built-in typing); off uses the quiet window
+        Type the doorbell only into a terminal that read no input since the wake's own write (macOS, built-in typing). Off uses the quiet window
   -input-max-hold duration
         Maximum time to defer one wake injection (0 = no hold) (default 15s)
   -input-poll-interval duration
@@ -1226,7 +1228,7 @@ Options:
   -input-quiet-for duration
         Quiet window before deferred injection (advisory only on Linux; tty atime granularity is ~8s) (default 1.2s)
   -input-stale-for duration
-        Type a full doorbell after this long without another read on a guarded terminal (0 = never; at least 5m with the hook doorbell) (default 30s)
+        Type a full doorbell after this long without another read on a guarded terminal (0 = never, at least 5m for a likely draft or hook doorbell) (default 30s)
   -interrupt
         Enable interrupt injection for urgent interrupt messages (default true)
   -interrupt-cmd string
@@ -2931,7 +2933,7 @@ Options:
   -inject-timeout duration
         Timeout for one --inject-via command (default 5s)
   -input-guard
-        Type the doorbell only into a terminal that read no input since the wake's own write or the last submit (macOS, built-in typing); off uses the quiet window
+        Type the doorbell only into a terminal that read no input since the wake's own write (macOS, built-in typing). Off uses the quiet window
   -input-max-hold duration
         Maximum time to defer one wake injection (0 = no hold) (default 15s)
   -input-poll-interval duration
@@ -2939,7 +2941,7 @@ Options:
   -input-quiet-for duration
         Quiet window before deferred injection (advisory only on Linux; tty atime granularity is ~8s) (default 1.2s)
   -input-stale-for duration
-        Type a full doorbell after this long without another read on a guarded terminal (0 = never; at least 5m with the hook doorbell) (default 30s)
+        Type a full doorbell after this long without another read on a guarded terminal (0 = never, at least 5m for a likely draft or hook doorbell) (default 30s)
   -interrupt
         Enable interrupt injection for urgent interrupt messages (default true)
   -interrupt-cooldown duration

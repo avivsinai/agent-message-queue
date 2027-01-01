@@ -250,10 +250,10 @@ func TestFutureReadReleasesFromFirstObservation(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		userBefore bool
-		want       time.Duration
+		want       []time.Duration
 	}{
-		{name: "our read is last releases immediately", want: 0},
-		{name: "user read before the step releases after stale time", userBefore: true, want: 30 * time.Second},
+		{name: "our read is last releases immediately", want: []time.Duration{0}},
+		{name: "user read before the step releases after the likely-draft time", userBefore: true, want: []time.Duration{0, 5 * time.Second, 15 * time.Second, 35 * time.Second, 75 * time.Second, 155 * time.Second, 275 * time.Second, hookStaleReleaseTime}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newWakeHoldHarness(t, wakeHoldPolicy{})
@@ -286,8 +286,8 @@ func TestFutureReadReleasesFromFirstObservation(t *testing.T) {
 			}
 			h.send("pending", "normal")
 			attempts, rang := followDoorbell(h, base, 2*time.Hour)
-			if !rang || attempts[len(attempts)-1] != tc.want {
-				t.Fatalf("doorbell attempts=%v, rang=%v; want release at %s", attempts, rang, tc.want)
+			if !rang || !slices.Equal(attempts, tc.want) {
+				t.Fatalf("doorbell attempts=%v, rang=%v; want %v", attempts, rang, tc.want)
 			}
 			enters := 0
 			for _, write := range writes {
@@ -503,6 +503,61 @@ func TestInputDecisionHookChannelHoldsDraftFiveMinutes(t *testing.T) {
 	}
 }
 
+// Review finding: an owner's half-written draft was submitted after the 30 s stale time.
+func TestInputDecisionLikelyDraftRelease(t *testing.T) {
+	base := time.Now()
+	for _, tc := range []struct {
+		name               string
+		status             string
+		staleFor           time.Duration
+		readAge, submitAge time.Duration
+		ownAge             time.Duration
+		clockBack          time.Duration
+		want               wakeInputDecision
+	}{
+		{name: "hooked read after submit holds at 30 seconds", status: inputGuardProper, staleFor: 30 * time.Second, readAge: 30 * time.Second, submitAge: 31 * time.Second, ownAge: 10 * time.Minute, want: inputUnknown},
+		{name: "hooked read after submit releases at five minutes", status: inputGuardProper, staleFor: 30 * time.Second, readAge: 5 * time.Minute, submitAge: 5*time.Minute + time.Second, ownAge: 10 * time.Minute, want: inputStale},
+		{name: "ten minute setting holds a likely draft at five minutes", status: inputGuardProper, staleFor: 10 * time.Minute, readAge: 5 * time.Minute, submitAge: 5*time.Minute + time.Second, ownAge: 20 * time.Minute, want: inputUnknown},
+		{name: "ten minute setting releases a likely draft at ten minutes", status: inputGuardProper, staleFor: 10 * time.Minute, readAge: 10 * time.Minute, submitAge: 10*time.Minute + time.Second, ownAge: 20 * time.Minute, want: inputStale},
+		{name: "hooked read at submit keeps 30 second release", status: inputGuardProper, staleFor: 30 * time.Second, readAge: 30 * time.Second, submitAge: 30 * time.Second, ownAge: 10 * time.Minute, want: inputStale},
+		{name: "hooked read before submit keeps 30 second release", status: inputGuardProper, staleFor: 30 * time.Second, readAge: 30 * time.Second, submitAge: 29 * time.Second, ownAge: 10 * time.Minute, want: inputStale},
+		{name: "plain non-own read holds at 30 seconds", status: inputGuardPlain, staleFor: 30 * time.Second, readAge: 30 * time.Second, ownAge: 10 * time.Minute, want: inputUnknown},
+		{name: "plain non-own read releases at five minutes", status: inputGuardPlain, staleFor: 30 * time.Second, readAge: 5 * time.Minute, ownAge: 10 * time.Minute, want: inputStale},
+		{name: "hooked zero stale time never releases", status: inputGuardProper, readAge: 24 * time.Hour, submitAge: 24*time.Hour + time.Second, ownAge: 48 * time.Hour, want: inputUnknown},
+		{name: "plain zero stale time never releases", status: inputGuardPlain, readAge: 24 * time.Hour, ownAge: 48 * time.Hour, want: inputUnknown},
+		{name: "own read after submit releases immediately", status: inputGuardProper, staleFor: 30 * time.Second, readAge: 30 * time.Second, submitAge: 31 * time.Second, ownAge: 30 * time.Second, want: inputCleanOwn},
+		// Review finding: a clock step back made a pre-submit read look like a post-submit read.
+		{name: "clock step after submit holds a pre-submit read", status: inputGuardProper, staleFor: 30 * time.Second, readAge: time.Minute, ownAge: 10 * time.Minute, clockBack: 10 * time.Second, want: inputUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := base
+			submitAt := now.Add(-tc.submitAge)
+			lastRead := now.Add(-tc.readAge)
+			cfg := wakeConfig{injectMode: wakeInjectModeRaw, settings: defaultWakeSettings()}
+			cfg.settings.inputGuard = true
+			cfg.settings.inputStaleFor = tc.staleFor
+			cfg.doorbellNow = func() time.Time { return now }
+			cfg.inputGuard = &wakeInputGuard{
+				lastOwnRead:  now.Add(-tc.ownAge),
+				installation: func() string { return tc.status },
+				submitTime:   func() time.Time { return submitAt },
+				sample: func() (ttyInputState, error) {
+					return ttyInputState{hasLastRead: true, lastRead: lastRead}, nil
+				},
+			}
+			if tc.clockBack > 0 {
+				if !cfg.observeSubmit(tc.status) {
+					t.Fatal("submit did not arm the guard before the clock step")
+				}
+				now = now.Add(-tc.clockBack)
+			}
+			if got := cfg.inputDecision(false, tc.status); got != tc.want {
+				t.Fatalf("inputDecision = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // The input-guard brief for sy9c could not distinguish a held pass from a typed doorbell.
 func TestDoorbellResultsRecordGuardHoldAndStaleRelease(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
@@ -524,7 +579,7 @@ func TestDoorbellResultsRecordGuardHoldAndStaleRelease(t *testing.T) {
 	}
 	h.send("pending", "normal")
 	h.scan(h.cfg)
-	h.advance(35 * time.Second)
+	h.advance(hookStaleReleaseTime)
 	h.scan(h.cfg)
 
 	attempts := listNotificationAttemptsForTest(t, h.root, "pending")
@@ -587,11 +642,13 @@ func followDoorbell(h *wakeHoldHarness, t0 time.Time, until time.Duration) (atte
 // later read. The held doorbell now retries when the last read turns stale.
 func TestHeldDoorbellRetriesWhenTheReadTurnsStale(t *testing.T) {
 	for _, test := range []struct {
-		name  string
-		reads []time.Duration
-		want  []time.Duration
+		name    string
+		reads   []time.Duration
+		ownRead bool
+		want    []time.Duration
 	}{
-		{"a later read", []time.Duration{0, 20 * time.Second}, []time.Duration{0, 5 * time.Second, 15 * time.Second, 30 * time.Second, 50 * time.Second}},
+		{name: "a later read after the submit and own read", reads: []time.Duration{0, 20 * time.Second}, want: []time.Duration{0, 5 * time.Second, 15 * time.Second, 35 * time.Second, 75 * time.Second, 155 * time.Second, 275 * time.Second, 5*time.Minute + 20*time.Second}},
+		{name: "the wake own read", reads: []time.Duration{0}, ownRead: true, want: []time.Duration{0}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration {
@@ -603,8 +660,12 @@ func TestHeldDoorbellRetriesWhenTheReadTurnsStale(t *testing.T) {
 				}
 				return last
 			})
+			h.cfg.inputGuard.lastOwnRead = t0.Add(-time.Minute)
+			if test.ownRead {
+				h.cfg.inputGuard.lastOwnRead = t0
+			}
 			h.send("pending", "normal")
-			attempts, rang := followDoorbell(h, t0, 5*time.Minute)
+			attempts, rang := followDoorbell(h, t0, 6*time.Minute)
 			if !rang || !slices.Equal(attempts, test.want) {
 				t.Fatalf("attempts at %v, rang %t; want %v and the doorbell typed at the last", attempts, rang, test.want)
 			}
@@ -615,14 +676,14 @@ func TestHeldDoorbellRetriesWhenTheReadTurnsStale(t *testing.T) {
 // Real typing still defers the doorbell: the terminal is read every second
 // for three minutes, then not at all. Through the real input decision and
 // retry schedule, no try types while the reads come, and the doorbell is
-// typed only when the reads have stopped for the stale time (30 s), at most
-// one first retry step (5 s) later.
+// typed only when the reads have stopped for the likely-draft time (5m), at
+// most one first retry step (5 s) later.
 func TestRealTypingDefersTheDoorbellUntilReadsStopForTheStaleTime(t *testing.T) {
 	stop := 3 * time.Minute
 	h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration { return min(since-time.Second, stop) })
 	h.send("pending", "normal")
 	attempts, rang := followDoorbell(h, t0, 10*time.Minute)
-	stale := stop + h.cfg.settings.inputStaleFor
+	stale := stop + hookStaleReleaseTime
 	if typed := attempts[len(attempts)-1]; !rang || typed < stale || typed > stale+wakeDoorbellRetryBase {
 		t.Fatalf("attempts at %v, rang %t; want the doorbell typed from %v, when the reads have stopped for the stale time, to 5 s later", attempts, rang, stale)
 	}
@@ -651,6 +712,7 @@ func TestHookSeatRetriesAtItsFiveMinuteReleaseTime(t *testing.T) {
 // not carry over: in the past by then, it would make every try due at once.
 func TestQueuedBytesAfterAReadHoldKeepTheRetryLadder(t *testing.T) {
 	h, t0 := heldByReadsHarness(t, func(time.Duration) time.Duration { return 0 })
+	h.cfg.inputGuard.submitTime = func() time.Time { return t0 }
 	sample := h.cfg.inputGuard.sample
 	h.cfg.inputGuard.sample = func() (ttyInputState, error) {
 		state, err := sample()
@@ -672,6 +734,7 @@ func TestQueuedBytesAfterAReadHoldKeepTheRetryLadder(t *testing.T) {
 // Each try writes an attempt record.
 func TestShortStaleTimeRetriesAtMostEveryFiveSeconds(t *testing.T) {
 	h, t0 := heldByReadsHarness(t, func(since time.Duration) time.Duration { return since.Truncate(500 * time.Millisecond) })
+	h.cfg.inputGuard.submitTime = func() time.Time { return h.now }
 	h.cfg.settings.inputStaleFor = 2 * time.Second
 	h.send("pending", "normal")
 	attempts, rang := followDoorbell(h, t0, time.Minute)
@@ -736,13 +799,13 @@ func TestReminderAtTheStaleTimeIsTheFullDoorbellWithAUsableSample(t *testing.T) 
 		t.Fatal("the first doorbell was not typed")
 	}
 	var attempts []time.Duration
-	for len(h.injected) == 0 && h.now.Sub(t0) < 5*time.Minute {
+	for len(h.injected) == 0 && h.now.Sub(t0) < 6*time.Minute {
 		h.now = h.deadline()
 		attempts = append(attempts, h.now.Sub(t0))
 		h.scan(h.cfg)
 	}
 	noBareEnter(t, h.injected)
-	stale := ownerRead + h.cfg.settings.inputStaleFor
+	stale := ownerRead + hookStaleReleaseTime
 	if attempts[len(attempts)-1] != stale || h.rings() != 1 {
 		t.Fatalf("reminder attempts at %v; want the full doorbell at %v, when the owner read turns stale", attempts, stale)
 	}
@@ -842,20 +905,20 @@ func TestWakeTypesCleanAndStaleDoorbells(t *testing.T) {
 	for _, stale := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stale=%t", stale), func(t *testing.T) {
 			h, read, waits := guardedClaudeDoorbell(t)
+			releaseAfter := 30 * time.Second
 			if stale {
 				read("draft")
 				h.advance(30 * time.Second)
+				releaseAfter = hookStaleReleaseTime
 			}
 			h.send("pending", "normal")
-			// A submit stamp alone no longer proves an empty editor, so within
-			// the stale interval the doorbell holds; it types once stale.
-			if !stale {
-				h.scan(h.cfg)
-				if len(h.injected) != 0 {
-					t.Fatalf("typed %q on a submit stamp alone before the stale interval", h.injected)
-				}
-				h.advance(30 * time.Second)
+			// A submit stamp alone no longer proves an empty editor. A read
+			// after that stamp waits five minutes even after 30 seconds.
+			h.scan(h.cfg)
+			if len(h.injected) != 0 {
+				t.Fatalf("typed %q before the release time", h.injected)
 			}
+			h.advance(releaseAfter)
 			h.scan(h.cfg)
 			if !slices.Equal(h.injected, []string{coopWakeDoorbell, "\r"}) || *waits != 0 {
 				t.Fatalf("wrote %q with %d quiet waits", h.injected, *waits)
@@ -880,6 +943,11 @@ func TestPlainDoorbellReminderAfterInputIsNotBareEnter(t *testing.T) {
 		t.Fatalf("input was read: reminder wrote %q", h.injected)
 	}
 	h.advance(30 * time.Second)
+	h.scan(h.cfg)
+	if len(h.injected) != 0 {
+		t.Fatalf("likely draft reminder = %q after 30 seconds, want no write", h.injected)
+	}
+	h.advance(hookStaleReleaseTime)
 	h.scan(h.cfg)
 	if !slices.Equal(h.injected, []string{coopWakeDoorbell, "\r"}) {
 		t.Fatalf("stale reminder = %q, want full doorbell", h.injected)
@@ -938,7 +1006,7 @@ func TestStaleInputAfterDoorbellTextRetriesWithFullDoorbell(t *testing.T) {
 		t.Fatalf("input before the draft aged = %q", h.injected)
 	}
 	h.injected = nil
-	h.advance(h.cfg.settings.inputStaleFor + time.Second)
+	h.advance(hookStaleReleaseTime + time.Second)
 	h.scan(h.cfg)
 	if !slices.Equal(h.injected, []string{coopWakeDoorbell, "\r"}) {
 		t.Fatalf("input after the draft aged = %q, want the full doorbell and submit", h.injected)
