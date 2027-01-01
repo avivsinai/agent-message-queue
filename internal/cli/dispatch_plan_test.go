@@ -68,6 +68,7 @@ Not known:
  class of r7km: counted as medium size
  Release times are starting values: 0 of 5 measured releases.
  Repair times are starting values: 0 of 5 measured repairs (S, M).
+ Review pass rates are starting values: 0 of 5 measured reviews (S, M).
  Review times are starting values: 0 of 5 measured reviews (S); 4 of 5 measured reviews (M).
  usage of ada, ben, cleo: this seat has no account; no usage limit was counted
 

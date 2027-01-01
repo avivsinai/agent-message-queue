@@ -297,6 +297,8 @@ func startingTimeTitle(field string) (string, bool) {
 		return "Repair times", true
 	case "release_time":
 		return "Release times", true
+	case "review_pass_rate":
+		return "Review pass rates", true
 	default:
 		return "", false
 	}

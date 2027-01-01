@@ -61,7 +61,7 @@ func Compute(world World) Plan {
 		p.Notices = append(p.Notices, notice.Because.String())
 	}
 	p.Constraint = c.constraint(available)
-	c.discloseStartingTimes()
+	c.discloseStartingValues()
 	for _, u := range c.unknowns {
 		p.Unknown = append(p.Unknown, u)
 	}
@@ -583,6 +583,7 @@ func (c *computer) constraint(available map[Verb]int) string {
 	if c.pending > 0 {
 		open[Merged] = c.pending
 		waits[Merged] = c.estimates.end.value(.57)
+		c.noteStartingEstimate("release", SizeUnknown, c.estimates.end.n)
 	}
 	ready, blocked := 0, 0
 	for _, item := range c.items {
@@ -654,6 +655,17 @@ func (c *computer) noteEstimateTimes(item Item) {
 		c.noteStartingEstimate("review", size, reviewSamples)
 		c.noteStartingEstimate("repair", size, c.estimates.repair[z].n)
 	}
+	first, later := c.estimates.first[z], c.estimates.later[z]
+	if item.reviews() >= 2 {
+		first, later = c.estimates.twoFirst[z], c.estimates.twoLater[z]
+	}
+	switch {
+	case item.Stage == Rework, item.Stage == Review && item.Round > 1:
+		c.noteStartingEstimate("review_pass", size, later.n)
+	case item.Stage != Merge && item.Stage != Merged && item.Stage != Owner:
+		c.noteStartingEstimate("review_pass", size, first.n)
+		c.noteStartingEstimate("review_pass", size, later.n)
+	}
 	c.noteStartingEstimate("release", SizeUnknown, c.estimates.end.n)
 }
 
@@ -667,14 +679,21 @@ func (c *computer) noteStartingEstimate(kind string, size Size, samples int) {
 	if c.starting[kind] == nil {
 		c.starting[kind] = map[Size]int{}
 	}
+	if previous, ok := c.starting[kind][size]; ok && previous <= samples {
+		return
+	}
 	c.starting[kind][size] = samples
 }
 
-func (c *computer) discloseStartingTimes() {
-	for _, kind := range []string{"build", "review", "repair", "release"} {
+func (c *computer) discloseStartingValues() {
+	for _, kind := range []string{"build", "review", "repair", "release", "review_pass"} {
 		groups := c.starting[kind]
 		if len(groups) == 0 {
 			continue
+		}
+		field, noun := kind+"_time", kind+"s"
+		if kind == "review_pass" {
+			field, noun = "review_pass_rate", "reviews"
 		}
 		sampleSet := map[int]bool{}
 		for _, samples := range groups {
@@ -693,13 +712,13 @@ func (c *computer) discloseStartingTimes() {
 					sizes = append(sizes, string(size))
 				}
 			}
-			count := fmt.Sprintf("%d of 5 measured %ss", samples, kind)
+			count := fmt.Sprintf("%d of 5 measured %s", samples, noun)
 			if len(groups) > 1 {
 				count += " (" + strings.Join(sizes, ", ") + ")"
 			}
 			counts = append(counts, count)
 		}
-		c.unknown(kind+"_time", "", "", "starting values: "+strings.Join(counts, "; "))
+		c.unknown(field, "", "", "starting values: "+strings.Join(counts, "; "))
 	}
 }
 
