@@ -13,10 +13,13 @@ amq-zap worktree import --repo DIR [--worktree ID ...] --at ID=PATH [--at ID=PAT
 Both commands accept `--json` (manifest on stdout). Flags come before the
 artifact path. Without `--worktree`, [export](../../internal/zapworktree/zap_export.go)
 includes the main checkout and every registered worktree. It carries each
-selected checkout's committed HEAD, staged index, and working files,
-including untracked files that are not ignored. Selecting `--worktree PATH`
-limits export to the named checkout; repeat the flag to select more than one.
-The source checkouts stay in place. Export prints each worktree's ID and path.
+selected checkout's committed HEAD, staged index, and working files, including
+non-ignored untracked files. Working-file export excludes untracked `.amqrc`
+and `.amq/launch.json` (tracked copies move), root `meta/zap-*` paths,
+`.agent-mail` paths at any depth, and AMQ root subtrees (directories containing
+`meta/config.json` and `agents/`). Selecting `--worktree PATH` limits export to
+the named checkout; repeat the flag to select more than one. The source
+checkouts stay in place. Export prints each worktree's ID and path.
 
 Without `--worktree`, [import](../../internal/zapworktree/zap_import.go)
 processes every entry in the manifest. Select entries by ID or recorded path
@@ -76,16 +79,22 @@ One tar file, three member kinds:
 - `manifest.json` — the table of contents; its digests bind the bundle and
   every sidecar byte;
 - `bundle.pack` — a Git bundle carrying transaction-private
-  `refs/amq-zap/<tx>/<id>/{head,index}` refs (removed from the source again
-  before the export finishes);
+  `refs/amq-zap/<tx>/<id>/{head,index}` refs (export deletes them from the
+  source on a best-effort basis and ignores deletion errors, so cleanup
+  failure or interruption can leave them behind);
 - `sidecar/<id>/<path>` — the working bytes, with one symlink entry per
   symlink.
 
 ## What worktree export omits
 
-Stashes, upstream settings, non-sample hooks, ignored paths, and anything
-outside the selected worktrees stay behind. The export lists them in the
-manifest's `omitted` array.
+Stashes, upstream settings, non-sample hooks, ignored paths, excluded paths
+(untracked `.amqrc` and `.amq/launch.json`, root `meta/zap-*`, `.agent-mail`
+at any depth, and AMQ root subtrees), and anything outside the selected
+worktrees stay behind. The manifest's `omitted` array reports only stashes,
+upstream settings on selected branches, non-sample hooks, and—within selected
+worktrees—AMQ root subtrees, untracked `.amqrc` and `.amq/launch.json`, and
+ignored paths. It does not list unselected worktrees or other excluded paths
+such as root `meta/zap-*` or non-ignored `.agent-mail` paths.
 
 ## Worktree refusals
 
@@ -114,17 +123,22 @@ and a closed gate. Inspect the transaction before taking further action.
 | `BRANCH_CONFLICT` | the recorded branch exists at a different commit or is checked out in another destination worktree |
 | `DIGEST_MISMATCH` | manifest digest does not match the bundle or a sidecar byte, or a staged copy differs from what the sender described; in a transfer between hosts, check that both computers run the same `amq-zap` release |
 | `SECRET_MATERIAL` | the history, the index or a selected file is a bridge identity, a host id or an AMQ Remote key file, at any depth |
-| `IMPORT_IN_PROGRESS` | another import holds the destination's lock |
+| `IMPORT_IN_PROGRESS` | `.git/amq-zap-import.lock` exists (another import is running, or a prior crash, kill, or cleanup failure left a stale lock) |
 | `NAME_COLLISION` | two selected paths the destination filesystem cannot distinguish (case folding or Unicode) |
 | `ARTIFACT_CORRUPT` / `ARTIFACT_UNREADABLE` / `ARTIFACT_UNWRITABLE` | the artifact is damaged, unreadable, or its path unwritable |
 | `NOT_IN_ARTIFACT` | a selected id or path is not in the artifact |
 
 ## Environment
 
-The export never writes the user's index, branches, or user refs. The import
-creates worktrees detached at the bundled HEAD inside a private staging
-directory under the destination's git dir, restores the index through a
-temporary index file, and writes the sidecar bytes with digest and size
-verification, never through a symlink. The artifact appears at its path only
-when complete (written to a temp file first), and a lock file
-`.git/amq-zap-import.lock` exists only while an import runs.
+The export never writes the user's index, branches, or user refs. During
+staging, the import creates each worktree detached at its bundled HEAD inside a
+private staging directory under the destination's git dir, restores the index
+through a temporary index file, and writes the sidecar bytes with digest and
+size verification, never through a symlink. After staging, it moves each
+worktree to its `--at` destination, creates any missing recorded branch at that
+HEAD, and reattaches the worktree to it; a worktree exported detached stays
+detached. The artifact appears at its path only when complete (written to a
+temp file first). Import creates `.git/amq-zap-import.lock` exclusively and
+removes it on exit on a best-effort basis; a crash, kill, or cleanup failure
+can leave a stale lock file behind, causing later imports to fail with
+`IMPORT_IN_PROGRESS` until it is removed.
