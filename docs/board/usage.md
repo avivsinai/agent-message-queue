@@ -232,14 +232,34 @@ counts only this computer's part there.
 
 Open **Usage → Models** to compare delivered-task quality and cost by model,
 team and task size for the report's window. The table shows first-pass rate,
-mean rework rounds, takeover rate, escapes, false done, and cost per accepted
-task. `tasks.delivered` is the delivery cohort; `tasks.awaiting_review` counts
-its tasks whose last verdict is absent or fix. Text shows these counts as
-`n=<delivered> (<k> awaiting review)`. Only settled tasks, whose last verdict
-is pass or takeover, enter rates and miss counts. All findings from all their
-review rounds count, including reviews recorded after the report window.
-A miss rate is findings divided by settled tasks, not the percentage of tasks
-with findings. It can exceed 100%: 31 findings over 30 settled tasks is 103.3%.
+mean rework rounds, brief changes, takeover rate, escapes, false done, and cost
+per accepted task. `tasks.delivered` is the delivery cohort.
+`tasks.awaiting_review` counts its tasks whose last verdict is absent or fix.
+Text shows these counts as `n=<delivered> (<k> awaiting review)`. Only settled
+tasks, whose last verdict is pass or takeover, enter rates and miss counts.
+All findings from all their review rounds count, including reviews recorded
+after the report window. On settled tasks, the Brief changes column and
+`brief_changed_rounds` JSON field count unique review rounds with a verified
+`brief_changed` message reference. The referenced message must exist in the
+history the board reads, carry the same task tag in the same message scope,
+and be sent after the later of the delivery message's send time and the
+time of the previous review of a different round, and before the current review. A referenced message
+outside the retained history makes the round count as rework. A message sent
+by any seat with a delivery processed before the review also makes the round
+count as rework. Each marked message that reaches verification and fails a
+check increments `brief_changed_rejected` once on the model row, so a re-sent
+rejected review counts again. Marks discarded because the verdict is not fix,
+findings are present, `false_done` is true, or the value is not a string do
+not count. Task JSON exposes each verified count in `brief_changed_rounds`.
+Pruning does not keep the referenced message. Once it is pruned, the round
+counts as rework. A brief change after a pass still costs a re-review round:
+pass, marked fix, pass gives two rounds and raises `rework_rounds_mean` by 1.
+The same change before the first verdict adds no re-review round. Verified
+rounds stay in raw review history but do not affect coder rework or findings. A marked fix makes
+the task await review until a later pass, and an unmarked round cannot be
+marked later by sending the event again. A miss rate
+is findings divided by settled tasks, not the percentage
+of tasks with findings. It can exceed 100%: 31 findings over 30 settled tasks is 103.3%.
 Text shows the finding and settled-task counts beside each quality-change rate.
 Each model's top miss types
 open inline with task, commit, verdict, severity, and brief-coverage examples.

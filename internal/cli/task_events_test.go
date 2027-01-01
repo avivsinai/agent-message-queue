@@ -24,6 +24,7 @@ func taskEventContext(t *testing.T, raw string) map[string]any {
 func TestValidateTaskEvent(t *testing.T) {
 	validDelivered := `{"event":"delivered","task":"demo-1","sha":"` + taskEventSHA + `","size":"S","merged_at":"2026-12-30T12:00:00Z"}`
 	validReviewed := `{"event":"reviewed","task":"demo-1","verdict":"fix","round":1,"findings":[{"sev":"high","miss":"X1","in_brief":true}],"false_done":false}`
+	validBriefChanged := `{"event":"reviewed","task":"demo-1","verdict":"fix","round":1,"findings":[],"false_done":false,"brief_changed":"change-message"}`
 	validAudited := `{"event":"audited","task":"demo-1","findings":[],"agrees_with_lead":true}`
 	withSummary := func(summary string) string {
 		quoted, _ := json.Marshal(summary)
@@ -37,6 +38,15 @@ func TestValidateTaskEvent(t *testing.T) {
 	}{
 		{name: "delivered", context: validDelivered},
 		{name: "reviewed without an optional finding summary", context: validReviewed},
+		{name: "brief change round", context: validBriefChanged},
+		{name: "brief change rejects true", context: strings.Replace(validBriefChanged, `"brief_changed":"change-message"`, `"brief_changed":true`, 1), want: "context.brief_changed"},
+		{name: "brief change rejects false", context: strings.Replace(validBriefChanged, `"brief_changed":"change-message"`, `"brief_changed":false`, 1), want: "context.brief_changed"},
+		{name: "brief change rejects an empty reference", context: strings.Replace(validBriefChanged, `"brief_changed":"change-message"`, `"brief_changed":""`, 1), want: "context.brief_changed"},
+		{name: "brief change rejects a non-string reference", context: strings.Replace(validBriefChanged, `"brief_changed":"change-message"`, `"brief_changed":17`, 1), want: "context.brief_changed"},
+		{name: "brief change rejects null", context: strings.Replace(validBriefChanged, `"brief_changed":"change-message"`, `"brief_changed":null`, 1), want: "context.brief_changed"},
+		{name: "brief change requires fix", context: strings.Replace(validBriefChanged, `"fix"`, `"pass"`, 1), want: "context.brief_changed"},
+		{name: "brief change requires no findings", context: strings.Replace(validBriefChanged, `"findings":[]`, `"findings":[{"sev":"high","miss":"X1","in_brief":true}]`, 1), want: "context.brief_changed"},
+		{name: "brief change requires false done false", context: strings.Replace(validBriefChanged, `"false_done":false`, `"false_done":true`, 1), want: "context.brief_changed"},
 		{name: "audited", context: validAudited},
 		{name: "audit agreement can be unknown", context: strings.Replace(validAudited, `"agrees_with_lead":true`, `"agrees_with_lead":null`, 1)},
 		{name: "pass can retain a high finding", context: strings.Replace(validReviewed, `"fix"`, `"pass"`, 1)},

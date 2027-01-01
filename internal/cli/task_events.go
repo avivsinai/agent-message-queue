@@ -120,6 +120,16 @@ func validateTaskEvent(context map[string]any, labels []string) error {
 		if _, ok := context["false_done"].(bool); !ok {
 			return fmt.Errorf("context.false_done: want true or false")
 		}
+		if raw, present := context["brief_changed"]; present {
+			briefChanged, ok := raw.(string)
+			if !ok || strings.TrimSpace(briefChanged) == "" {
+				return fmt.Errorf("context.brief_changed: want a non-empty AMQ message id string")
+			}
+			findings, findingsOK := context["findings"].([]any)
+			if verdict != "fix" || context["false_done"] == true || findingsOK && len(findings) != 0 {
+				return fmt.Errorf("context.brief_changed: a message reference requires verdict fix, empty findings, and false_done false")
+			}
+		}
 		if reviewer, present := context["reviewer"]; present {
 			handle, _ := reviewer.(string)
 			if fsq.ValidateHandle(handle) != nil {
