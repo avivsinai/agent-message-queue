@@ -91,6 +91,28 @@ func TestDispatchNextHandedOverAndRepairPriority(t *testing.T) {
 			t.Fatalf("next error = %v, ready = %+v", err, ready)
 		}
 	})
+	t.Run("any current-head reader rejection requires repair", func(t *testing.T) {
+		root := pullTestQueue(t)
+		active := []dispatch.Card{{ID: "work-old", Status: "in_progress", Assignee: "seat"}}
+		ready := pullTestCards{{ID: "work-new", Title: "Next", Description: "Build next.", Status: "open", Labels: []string{"fleet"}}}
+		run := waitingTestRun(active, ready)
+		waitingAssignment(t, root, "work-old")
+		review := waitingReview(t, root, "work-old")
+		runSendJSONForTest(t, "--root", root, "--me", "seat", "--to", "lead",
+			"--kind", format.KindReviewRequest, "--subject", "Review work-old too",
+			"--context", `{"task_ref":"work-old","handoff":{"commit":"`+waitingTestCommit+`","reviewer":"lead"}}`,
+			"--body", "Read the same head.", "--json")
+		if _, _, err := captureEnvOutput(t, func() error {
+			return runReply([]string{"--root", root, "--me", "other", "--id", review,
+				"--verdict", "changes_requested", "--body", "Repair the head."})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		err := waitingNextError(t, root, run)
+		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "repair rejected work before a new build: work-old") || ready[0].Assignee != "" {
+			t.Fatalf("next error = %v, ready = %+v", err, ready)
+		}
+	})
 }
 
 func TestDispatchNextRefusesThirdOpenBuild(t *testing.T) {

@@ -42,7 +42,14 @@ func ParseDispatchPark(ctx map[string]any) (DispatchPark, bool, error) {
 	var event DispatchPark
 	reason, _ := ctx["reason"].(string)
 	started, _ := ctx["started_at"].(string)
-	ended, _ := ctx["ended_at"].(string)
+	ended := ""
+	if rawEnded, present := ctx["ended_at"]; present {
+		var ok bool
+		ended, ok = rawEnded.(string)
+		if !ok {
+			return event, true, fmt.Errorf("dispatch_park has an invalid ended_at")
+		}
+	}
 	reason = strings.TrimSpace(reason)
 	if reason == "" || len(reason) > 1024 {
 		return event, true, fmt.Errorf("dispatch_park requires a reason of at most 1024 bytes")

@@ -117,10 +117,15 @@ type planReviewRequest struct {
 	opened   time.Time
 }
 
-// planHandedOverRequests retains a current builder handover after a
-// non-verdict response closes its obligation. The latest matching request
-// wins; malformed evidence and a repair verdict fail closed.
-func planHandedOverRequests(s Snapshot, model Model, cards []Card, identity planSeatIdentity, itemIDs map[string]string) map[string][]planReviewRequest {
+type planHandoverProjection struct {
+	requests map[string][]planReviewRequest
+	held     map[string]bool
+}
+
+// planReviewHandovers retains current builder handovers after non-verdict
+// responses close their obligations. All current-head readers remain visible;
+// malformed evidence and a repair from any reader hold the builder instead.
+func planReviewHandovers(s Snapshot, model Model, cards []Card, identity planSeatIdentity, itemIDs map[string]string) planHandoverProjection {
 	requestsByID := map[string]Request{}
 	for _, list := range [][]Request{model.Requests.Recent, model.Requests.Older, model.Requests.Undated} {
 		for _, request := range list {
@@ -160,7 +165,7 @@ func planHandedOverRequests(s Snapshot, model Model, cards []Card, identity plan
 			}
 		}
 	}
-	out := map[string][]planReviewRequest{}
+	projection := planHandoverProjection{requests: map[string][]planReviewRequest{}, held: map[string]bool{}}
 	for cardID, entries := range evidence {
 		for i := range entries {
 			if entries[i].Kind != format.KindTodo && entries[i].Kind != format.KindReviewRequest {
@@ -183,11 +188,10 @@ func planHandedOverRequests(s Snapshot, model Model, cards []Card, identity plan
 			return entries[i].RawTime.Before(entries[j].RawTime)
 		})
 		handover := boardcontract.ReduceReviewHandover(entries, cardID)
-		if !handover.HandedOver {
-			continue
+		if handover.Repair || handover.Invalid {
+			projection.held[cardID] = true
 		}
-		request, ok := requestsByID[handover.RequestID]
-		if !ok || request.Sender == nil {
+		if !handover.HandedOver {
 			continue
 		}
 		builder := ""
@@ -202,21 +206,33 @@ func planHandedOverRequests(s Snapshot, model Model, cards []Card, identity plan
 				}
 			}
 		}
-		if builder == "" || identity.id(request.Sender.Session, request.Sender.Handle) != builder {
+		if builder == "" {
 			continue
 		}
-		opened, _ := messageTime(request.Message)
 		reviewers := map[string]bool{}
-		for _, recipient := range request.Recipients {
-			reviewer := identity.id(recipient.Session, recipient.Handle)
-			if reviewer == "" || reviewers[reviewer] {
-				continue
+		var pending []planReviewRequest
+		valid := true
+		for _, requestID := range handover.RequestIDs {
+			request, ok := requestsByID[requestID]
+			if !ok || request.Sender == nil || identity.id(request.Sender.Session, request.Sender.Handle) != builder {
+				valid = false
+				break
 			}
-			reviewers[reviewer] = true
-			out[cardID] = append(out[cardID], planReviewRequest{item: itemIDs[cardID], reviewer: reviewer, opened: opened})
+			opened, _ := messageTime(request.Message)
+			for _, recipient := range request.Recipients {
+				reviewer := identity.id(recipient.Session, recipient.Handle)
+				if reviewer == "" || reviewers[reviewer] {
+					continue
+				}
+				reviewers[reviewer] = true
+				pending = append(pending, planReviewRequest{item: itemIDs[cardID], reviewer: reviewer, opened: opened})
+			}
+		}
+		if valid {
+			projection.requests[cardID] = pending
 		}
 	}
-	return out
+	return projection
 }
 
 func planItems(s Snapshot, projection *taskActivityPlan, activity TaskActivityReport, seats []plan.Seat, now time.Time) ([]plan.Item, map[string][]planReviewRequest) {
@@ -257,7 +273,11 @@ func planItems(s Snapshot, projection *taskActivityPlan, activity TaskActivityRe
 			})
 		}
 	}
-	handedOver := planHandedOverRequests(s, model, cards, identity, itemIDs)
+	handover := planReviewHandovers(s, model, cards, identity, itemIDs)
+	for cardID := range handover.held {
+		delete(requests, cardID)
+	}
+	handedOver := handover.requests
 	for cardID, handover := range handedOver {
 		for _, request := range handover {
 			if !slices.ContainsFunc(requests[cardID], func(existing planReviewRequest) bool { return existing.reviewer == request.reviewer }) {
