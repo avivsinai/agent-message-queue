@@ -74,7 +74,20 @@ func planReleases(s Snapshot, cfg Config, now time.Time) []plan.ReleaseState {
 	for _, r := range byRepo {
 		if r.Running == nil || !r.uncertain.IsZero() && !r.uncertain.Before(r.cut) {
 			out = append(out, plan.ReleaseState{Repo: r.Repo})
-		} else if *r.Running || r.Count > 0 {
+			continue
+		}
+		// A release marker can follow newer changes in the batch. Wait for
+		// the whole history before deciding which titles start a release.
+		for _, change := range r.pending {
+			if r.releasePlease && !startsRelease(change.title) {
+				continue
+			}
+			r.Count++
+			if r.Oldest.IsZero() || change.mergedAt.Before(r.Oldest) {
+				r.Oldest = change.mergedAt
+			}
+		}
+		if *r.Running || r.Count > 0 {
 			out = append(out, r.ReleaseState)
 		}
 	}
@@ -82,11 +95,32 @@ func planReleases(s Snapshot, cfg Config, now time.Time) []plan.ReleaseState {
 	return out
 }
 
+// Count unfamiliar titles so a project-specific convention cannot hide work.
+func startsRelease(title string) bool {
+	prefix, _ := commitPrefix(title)
+	if strings.HasSuffix(prefix, "!") {
+		return true
+	}
+	kind, _, _ := strings.Cut(prefix, "(")
+	switch kind {
+	case "docs", "chore", "test", "ci", "refactor", "build", "style":
+		return false
+	}
+	return true
+}
+
+type pendingChange struct {
+	title    string
+	mergedAt time.Time
+}
+
 // A release includes its default-branch history up to the release merge.
 // Uncertainty at or after that cut can hide a change made during publication.
 type releaseBatch struct {
 	plan.ReleaseState
 	cut, uncertain time.Time
+	releasePlease  bool
+	pending        []pendingChange
 }
 
 func (r *releaseBatch) add(it Item, pr radarPR, now time.Time) {
@@ -95,6 +129,7 @@ func (r *releaseBatch) add(it Item, pr radarPR, now time.Time) {
 		r.uncertain = later(r.uncertain, pr.mergedAt)
 		return
 	}
+	r.releasePlease = r.releasePlease || marker
 	released, reason := retroDeliveryReleaseEvidence(it, pr.mergedAt, now)
 	switch {
 	case released.After(r.ReleasedAt):
@@ -108,9 +143,6 @@ func (r *releaseBatch) add(it Item, pr radarPR, now time.Time) {
 	case marker:
 		*r.Running = true
 	default:
-		r.Count++
-		if r.Oldest.IsZero() || pr.mergedAt.Before(r.Oldest) {
-			r.Oldest = pr.mergedAt
-		}
+		r.pending = append(r.pending, pendingChange{title: it.Title, mergedAt: pr.mergedAt})
 	}
 }

@@ -59,5 +59,10 @@ func TestPlanWorldKeepsChangesMergedDuringPublication(t *testing.T) {
 	check("open release PR", 1, 2, false, merge(2, "fix/one", 0), open)
 	check("publishing", 1, 2, true, merge(2, "fix/one", 0), merge(3, branch, 0))
 	check("next batch", 5, 4, false, merge(2, "fix/one", 5), merge(3, branch, 5), merge(4, "fix/two", 0))
+	// On the real board, two documentation changes alone kept a release due.
+	guide, fix := merge(6, "docs/guide", 0), merge(7, "fix/three", 0)
+	guide.Title, fix.Title = "docs(guide): explain delivery", "fix(queue): deliver replies"
+	check("documentation only", 5, 0, false, guide, merge(3, branch, 5))
+	check("only the fix needs release", 5, 7, false, fix, guide, merge(3, branch, 5))
 	check("published", 7, 0, false, merge(2, "fix/one", 5), merge(3, branch, 5), merge(4, "fix/two", 7), merge(6, branch, 7))
 }

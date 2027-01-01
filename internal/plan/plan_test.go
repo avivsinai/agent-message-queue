@@ -68,6 +68,10 @@ func TestWorkedExampleDraft6(t *testing.T) {
 	}, testSeat("g"), testSeat("k1"), testSeat("k2"), busy, lead, release)
 	w.Releases = []ReleaseState{{Repo: "org/app", Count: 3, Oldest: testNow.Add(-52 * time.Minute), Running: pointer(false)}}
 	w.History = exampleHistory()
+	// The board's short review samples put ordinary waits over the learned limit.
+	if after, known := readEstimates(w.History).review[sizeOf(Small)].slowAfter(); !known || after != time.Hour {
+		t.Errorf("short review threshold = %s (known %t), want one hour", after, known)
+	}
 	p := Compute(w)
 	if got := actionMoves(p, Release); len(got) != 1 || got[0].Seat != release.id() || got[0].Item != "org/app" ||
 		!strings.Contains(got[0].Because.String(), "3 merged changes") || !strings.Contains(got[0].Because.String(), "52 min") {

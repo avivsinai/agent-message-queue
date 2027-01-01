@@ -34,15 +34,16 @@ func (s *stageTimes) add(d time.Duration) {
 }
 
 // A small sample cannot resolve the slowest five percent. In that case
-// compare with three times the observed mean, without substituting a prior.
+// compare with three times the observed mean. Normal waits under an hour
+// never require the lead's attention.
 func (s stageTimes) slowAfter() (time.Duration, bool) {
 	switch {
 	case s.n == 0:
 		return 0, false
 	case s.n < 20:
-		return 3 * (s.sum / time.Duration(s.n)), true
+		return max(time.Hour, 3*(s.sum/time.Duration(s.n))), true
 	default:
-		return s.samples[s.n-1-s.n/20], true
+		return max(time.Hour, s.samples[s.n-1-s.n/20]), true
 	}
 }
 
