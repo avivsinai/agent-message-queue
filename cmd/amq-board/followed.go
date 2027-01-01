@@ -173,5 +173,10 @@ func attachFollowed(model *board.Model, store board.Store, cfg board.FileConfig,
 		}
 		return
 	}
-	model.Followed = state.View()
+	model.Followed = state.View(cfg.FollowOwnItemsPrivate)
+}
+
+func followedConfigKey(cfg board.FileConfig) string {
+	rejected := cfg.ReadFailed || slices.Contains(cfg.RejectedKeys, "forges") || slices.Contains(cfg.RejectedKeys, "follow_own_items_in")
+	return fmt.Sprintf("%t|%t|%t|%s", rejected, cfg.SourceGitHub, cfg.FollowOwnItemsPrivate, cfg.FollowOwnItemsIn)
 }

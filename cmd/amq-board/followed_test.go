@@ -189,3 +189,40 @@ func TestAttachFollowedShowsItemsAndReportsCorruptStateAsNotRead(t *testing.T) {
 		t.Fatalf("corrupt state = %+v; want 'not read'", broken.Followed)
 	}
 }
+
+// Regression test for serveSnapshot.load caching stale model.Followed when
+// followed.json or follow_own_items_private changes inside the same clock bucket.
+func TestServeSnapshotReloadsFollowedOnFileAndConfigChange(t *testing.T) {
+	step, runner, cfg, now, _ := followedStepFixture(t)
+	privAnswer := `{"data":{"viewer":{"id":"U_me","login":"me"},"closed":{"nodes":[]},"open":{"nodes":[{"__typename":"Issue","id":"I_priv","number":2,"title":"Private item","state":"OPEN","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T12:05:00Z","repository":{"nameWithOwner":"org/secret","visibility":"PRIVATE"},"comments":{"nodes":[]}}]}}}`
+	cfg.FollowOwnItemsPrivate = true
+	runner.answer = privAnswer
+	step.pass(t.Context(), cfg)
+
+	cache := &serveSnapshot{
+		store:     &step.run.store,
+		now:       func() time.Time { return *now },
+		retroDir:  step.run.dir,
+		skipRetro: true,
+	}
+	noopLog := func(string, ...any) {}
+	m1 := cache.load(t.Context(), cfg, noopLog, func() {})
+	if m1.Followed == nil || len(m1.Followed.Items) != 1 || !m1.Followed.Items[0].Private {
+		t.Fatalf("m1.Followed = %+v; want 1 private item", m1.Followed)
+	}
+	// Turning follow_own_items_private off in the same clock bucket removes private rows immediately.
+	cfgOff := cfg
+	cfgOff.FollowOwnItemsPrivate = false
+	m2 := cache.load(t.Context(), cfgOff, noopLog, func() {})
+	if m2.Followed == nil || len(m2.Followed.Items) != 0 {
+		t.Fatalf("m2.Followed after private opt-out = %+v; want 0 items immediately", m2.Followed)
+	}
+	// Updating followed.json in the same clock bucket invalidates the cache.
+	if err := os.WriteFile(filepath.Join(step.run.store.Dir, "followed.json"), []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m3 := cache.load(t.Context(), cfgOff, noopLog, func() {})
+	if m3.Followed == nil || !strings.Contains(m3.Followed.ReadError, "not read") {
+		t.Fatalf("m3.Followed after followed.json change = %+v; want 'not read'", m3.Followed)
+	}
+}

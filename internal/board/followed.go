@@ -190,8 +190,10 @@ func (s Store) FollowedRevision() string {
 }
 
 // View projects the stored followed state into the quiet "Opened elsewhere"
-// board group. A failed or unread state says "not read", never "no news".
-func (state FollowedState) View() *FollowedView {
+// board group. Private rows are included only when includePrivate is true so
+// opting out takes effect immediately on the next refresh. A failed or unread
+// state says "not read", never "no news".
+func (state FollowedState) View(includePrivate bool) *FollowedView {
 	v := &FollowedView{ReadAt: state.ReadAt}
 	if state.Failures > 0 {
 		reason := cmp.Or(state.LastError, "unknown error")
@@ -208,7 +210,7 @@ func (state FollowedState) View() *FollowedView {
 	}
 	historyCut := 0
 	for _, r := range state.Items {
-		if r.Missing >= followedStreak {
+		if r.Missing >= followedStreak || (!includePrivate && r.Private) {
 			continue
 		}
 		if r.HistoryCut {

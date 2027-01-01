@@ -269,7 +269,7 @@ func TestFollowedOpenedElsewhereHappyPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	var html bytes.Buffer
-	m := Model{Config: DefaultConfig(), GeneratedAt: c.now, Followed: state.View()}
+	m := Model{Config: DefaultConfig(), GeneratedAt: c.now, Followed: state.View(false)}
 	if err := WriteHTML(&html, m, ""); err != nil {
 		t.Fatalf("WriteHTML: %v", err)
 	}
@@ -307,7 +307,7 @@ func TestFollowedOpenedElsewhereHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	view := state.View()
+	view := state.View(false)
 	if len(view.Items) != 1 || view.Items[0].Event != "merged" {
 		t.Fatalf("merged view = %+v", view)
 	}
@@ -329,8 +329,8 @@ func TestFollowedOpenedElsewhereTable(t *testing.T) {
 		// Same head+state after restart sends nothing twice.
 		wantFollowed(t, c.items(failed))
 		st, err := c.store.ReadFollowed()
-		if err != nil || len(st.View().Items) != 1 || st.View().Items[0].Event != "checks failed" {
-			t.Fatalf("check failed view = %+v, err = %v", st.View(), err)
+		if err != nil || len(st.View(false).Items) != 1 || st.View(false).Items[0].Event != "checks failed" {
+			t.Fatalf("check failed view = %+v, err = %v", st.View(false), err)
 		}
 		// New head passing sends one passive message and updates board row.
 		passed := pr
@@ -353,7 +353,7 @@ func TestFollowedOpenedElsewhereTable(t *testing.T) {
 		wantFollowed(t, c.items(it), "Closed by ann (completed)")
 		wantFollowed(t, c.items(it))
 		st, _ := c.store.ReadFollowed()
-		if v := st.View(); len(v.Items) != 1 || v.Items[0].Event != "closed" {
+		if v := st.View(false); len(v.Items) != 1 || v.Items[0].Event != "closed" {
 			t.Fatalf("closed view = %+v", v)
 		}
 	})
@@ -373,7 +373,7 @@ func TestFollowedOpenedElsewhereTable(t *testing.T) {
 			ClosedCutAt: followedStart.Add(-time.Hour),
 		})
 		st, _ := c.store.ReadFollowed()
-		v := st.View()
+		v := st.View(false)
 		joined := strings.Join(v.CutNotes, "\n")
 		for _, want := range []string{"12 older open items not read", "5 older closed items not read", "1 item had older replies or reviews not read"} {
 			if !strings.Contains(joined, want) {
@@ -389,7 +389,7 @@ func TestFollowedOpenedElsewhereTable(t *testing.T) {
 		c := newFollowedClock(t, followedIssue())
 		c.read(FollowedRead{Err: "gh api graphql failed (exit 1)"})
 		st, _ := c.store.ReadFollowed()
-		v := st.View()
+		v := st.View(false)
 		if !strings.Contains(v.ReadError, "not read") || strings.Contains(strings.ToLower(v.ReadError), "no news") {
 			t.Fatalf("ReadError = %q; want 'not read' and never 'no news'", v.ReadError)
 		}
@@ -401,13 +401,17 @@ func TestFollowedOpenedElsewhereTable(t *testing.T) {
 		c := newFollowedClock(t)
 		c.read(FollowedRead{IncludePrivate: true, Items: []FollowedItem{priv}})
 		st, _ := c.store.ReadFollowed()
-		if len(st.View().Items) != 1 || !st.View().Items[0].Private {
-			t.Fatalf("private opt-in view = %+v", st.View())
+		if len(st.View(true).Items) != 1 || !st.View(true).Items[0].Private {
+			t.Fatalf("private opt-in view = %+v", st.View(true))
+		}
+		// Opting out hides private rows immediately on View(false), even before the next poll.
+		if len(st.View(false).Items) != 0 {
+			t.Fatalf("immediate private opt-out kept private row: %+v", st.View(false))
 		}
 		c.read(FollowedRead{IncludePrivate: false})
 		st, _ = c.store.ReadFollowed()
-		if len(st.View().Items) != 0 {
-			t.Fatalf("private opt-out kept private row: %+v", st.View())
+		if len(st.View(true).Items) != 0 {
+			t.Fatalf("private opt-out poll kept private row in state: %+v", st.View(true))
 		}
 	})
 }

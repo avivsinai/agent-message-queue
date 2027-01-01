@@ -40,6 +40,7 @@ type serveSnapshot struct {
 	fresh            board.Freshness
 	ownerRevision    string
 	followedRevision string
+	followedKey      string
 	// evidence holds the decoded message bodies of the last good load, so the
 	// next load reads only the files of new messages.
 	evidence *board.EvidenceHold
@@ -313,8 +314,10 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	ownerRevision, ownerErr := c.store.OwnerInstructionStateRevision()
 	probeErr = errors.Join(probeErr, ownerErr)
 	fresh := c.store.Freshness()
+	followedRev := c.store.FollowedRevision()
+	followedKey := followedConfigKey(cfg)
 	// History uses a separate failure flag, never the plan-facts error.
-	if probeErr == nil && generation == c.generation && bucket == c.bucket && reflect.DeepEqual(cfg.Board, c.cfg) && fresh == c.fresh && ownerRevision == c.ownerRevision && c.historyMatches() {
+	if probeErr == nil && generation == c.generation && bucket == c.bucket && reflect.DeepEqual(cfg.Board, c.cfg) && fresh == c.fresh && ownerRevision == c.ownerRevision && followedRev == c.followedRevision && followedKey == c.followedKey && c.historyMatches() {
 		return c.model
 	}
 	state, err := c.store.ReadView(ctx)
@@ -417,7 +420,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		model.Unrecorded = nil
 	}
 	attachFollowed(&model, *c.store, cfg, c.retroDir)
-	followedRev := c.store.FollowedRevision()
+	followedRev = c.store.FollowedRevision()
 	if err != nil {
 		// Public facts can survive a degraded read. Owner-only rows cannot:
 		// neither a retained snapshot nor a retained model may restore them.
@@ -428,7 +431,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail(reloadFailedDetail, err)})
 	} else {
 		c.cfg = cfg.Board
-		c.fresh, c.ownerRevision, c.followedRevision = fresh, ownerRevision, followedRev
+		c.fresh, c.ownerRevision, c.followedRevision, c.followedKey = fresh, ownerRevision, followedRev, followedKey
 		c.evidence = evidence
 		if probeErr == nil {
 			c.generation, c.bucket, c.model = generation, bucket, model
