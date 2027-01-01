@@ -1,6 +1,6 @@
 # Task tags
 
-Task tags are optional model-quality metadata on messages that agents already send. Do not send a separate metadata-only message.
+Task tags are model-quality metadata on messages that agents already send. Coder dispatches and lead reviews of coder deliveries must carry `task:<id>`. Do not send a separate metadata-only message.
 
 ## Delivered
 
@@ -14,7 +14,7 @@ A builder's completion reply may carry the label `task:<id>` and this context:
 
 ## Reviewed
 
-A lead's review response or dispatch/finish message may carry the label `task:<id>` and this context:
+A lead's review response or dispatch/finish message must carry the label `task:<id>` and this context:
 
 ```json
 {

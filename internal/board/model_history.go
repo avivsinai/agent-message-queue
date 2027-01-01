@@ -45,7 +45,8 @@ type ModelHistory struct {
 
 	// events retain exact native joins for delivery history without changing
 	// the frozen report, task, and finding JSON envelopes.
-	events []modelEvent
+	events          []modelEvent
+	untaggedReviews int
 	// Delivery history can retain valid rows when another typed event is
 	// malformed. Source gaps still make the whole cohort unknown.
 	deliveryCovered   bool

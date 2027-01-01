@@ -88,24 +88,24 @@ func populatedModelHistory(t *testing.T) (Snapshot, time.Time, ModelHistory) {
 	modelHistoryEvent(t, &state, created, "d-alpha", "alpha", "alpha-1", "handoff", 30,
 		modelHistoryDelivery("t-alpha", shaA, "S"), "task:t-alpha")
 	modelHistoryEvent(t, &state, created, "r-alpha", "alpha", "alpha-lead", "review_response", 31,
-		modelHistoryReview("t-alpha", "fix", 1, false, modelHistoryTag("X1", "high", true)))
+		modelHistoryReview("t-alpha", "fix", 1, false, modelHistoryTag("X1", "high", true)), "task:t-alpha")
 	modelHistoryEvent(t, &state, created, "r-alpha-copy", "alpha", "alpha-lead", "review_response", 32,
-		modelHistoryReview("t-alpha", "fix", 1, false, modelHistoryTag("X1", "med", false)))
+		modelHistoryReview("t-alpha", "fix", 1, false, modelHistoryTag("X1", "med", false)), "task:t-alpha")
 	modelHistoryEvent(t, &state, created, "d-beta", "alpha", "alpha-1", "handoff", 34,
 		modelHistoryDelivery("t-beta", shaB, "M"), "task:t-beta")
 	modelHistoryEvent(t, &state, created, "r-beta", "alpha", "alpha-lead", "review_response", 35,
-		modelHistoryReview("t-beta", "pass", 1, false))
+		modelHistoryReview("t-beta", "pass", 1, false), "task:t-beta")
 	modelHistoryEvent(t, &state, created, "a-beta", "alpha", "auditor", "answer", 36,
 		map[string]any{"event": "audited", "task": "t-beta", "sha": shaB})
 	fixed := modelHistoryDelivery("t-alpha", shaA2, "M")
 	fixed["fix-of"] = "t-alpha"
 	modelHistoryEvent(t, &state, created, "d-alpha-fix", "alpha", "alpha-1", "handoff", 40, fixed, "task:t-alpha")
 	modelHistoryEvent(t, &state, created, "r-alpha-final", "alpha", "alpha-lead", "review_response", 41,
-		modelHistoryReview("t-alpha", "pass", 1, true))
+		modelHistoryReview("t-alpha", "pass", 1, true), "task:t-alpha")
 	modelHistoryEvent(t, &state, created, "d-gamma", "beta", "beta-1", "handoff", 50,
 		modelHistoryDelivery("t-gamma", shaC, "L"), "task:t-gamma")
 	modelHistoryEvent(t, &state, created, "r-gamma", "beta", "beta-lead", "review_response", 51,
-		modelHistoryReview("t-gamma", "pass", 1, false, modelHistoryTag("X2", "low", false)))
+		modelHistoryReview("t-gamma", "pass", 1, false, modelHistoryTag("X2", "low", false)), "task:t-gamma")
 	modelHistoryEvent(t, &state, created, "unmatched", "alpha", "alpha-lead", "question", 60,
 		nil, "task:t-unassigned")
 	// The same immutable message can be seen under more than one queue copy.
@@ -125,6 +125,26 @@ func modelHistoryTasksByID(tasks []ModelTask) map[string]ModelTask {
 		out[task.Task] = task
 	}
 	return out
+}
+
+func TestModelHistoryNotesUntaggedReviews(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "tagged-delivery", "alpha", "alpha-1", "handoff", 1,
+		modelHistoryDelivery("tagged-task", strings.Repeat("a", 40), "S"), "task:tagged-task")
+	modelHistoryEvent(t, &state, created, "tagged-review", "alpha", "alpha-lead", "review_response", 2,
+		modelHistoryReview("tagged-task", "pass", 1, false), "task:tagged-task")
+	modelHistoryEvent(t, &state, created, "untagged-delivery", "alpha", "alpha-1", "handoff", 3,
+		modelHistoryDelivery("untagged-task", strings.Repeat("b", 40), "S"), "task:untagged-task")
+	modelHistoryEvent(t, &state, created, "untagged-review", "alpha", "alpha-lead", "review_response", 4,
+		modelHistoryReview("untagged-task", "pass", 1, false))
+	history, err := state.ModelHistory(created, created.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := strings.Join(history.Report.Notes, "\n")
+	if !strings.Contains(notes, "untagged_review=1: 1 review response: missing task:<id> metadata") {
+		t.Fatalf("model notes = %q", notes)
+	}
 }
 
 func TestModelHistoryCollectsTypedTasksReviewersAndRates(t *testing.T) {

@@ -78,7 +78,7 @@ func TestDispatchAssignStandaloneBrief(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Tracker != "none" || first.Opener != m.Header.ID || second.Opener != first.Opener || m.Header.Context[format.TaskRefKey] != args[1] || strings.TrimSuffix(m.Body, "\n") != "Build the parser.\n\nBead: équipe/提案" || !strings.HasPrefix(m.Header.Thread, "work/") {
+	if first.Tracker != "none" || first.Opener != m.Header.ID || second.Opener != first.Opener || m.Header.Context[format.TaskRefKey] != args[1] || !slices.Contains(m.Header.Labels, "task:"+args[1]) || strings.TrimSuffix(m.Body, "\n") != "Build the parser.\n\nBead: équipe/提案" || !strings.HasPrefix(m.Header.Thread, "work/") {
 		t.Fatalf("assignment %+v, retry %+v, message %+v", first, second, m)
 	}
 }

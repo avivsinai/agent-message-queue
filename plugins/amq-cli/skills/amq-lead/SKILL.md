@@ -44,13 +44,14 @@ A coordinator may run `amq launch --session <team> --resume-only` from the hub f
 ## Briefs and bead minimum
 
 - **One brief, one scope:** two workers never get the same files. Cite ratified decisions so builders do not repeat settled research; name the reviewer when review is required.
+- Every coder brief must include `Done when:` an observable result and `Checks:` the end-to-end commands or user-path steps that prove it.
 - **Bead minimum (5 fields):** owner (`human` label for owner tasks, else native `assignee`), door (`door:two-way` or `door:one-way`), `In plain words:` one-line summary, observable acceptance criteria, and an estimate in minutes. Split an estimate above 3x the project median at creation into separately usable parts, each with its own user result.
 - Label work `fleet` to let idle seats pull it. Seats renew leases with `bd --actor <handle> heartbeat <id>`; use `bd reclaim` for expired leases.
 - Treat silence as acknowledgement; send non-actionable broadcasts with `--notify passive`.
 
 ## Review and done
 
-A lead may add the optional `task:<id>` label and reviewed context to its existing review response or dispatch/finish message, never a separate metadata message. See the [task-tag schemas](references/task-tags.md); add `--labels fix-of:<id>` when an existing message assigns a fix for an escaped defect.
+Every coder dispatch must carry `task:<id>`. Every review of a coder delivery must carry `task:<id>` and the typed `reviewed` context below, with the actual verdict and 1-based round. Add both to the existing review response or dispatch/finish message, never a separate metadata message. See the [task-tag schemas](references/task-tags.md); add `--labels fix-of:<id>` when an existing message assigns a fix for an escaped defect.
 
 ```sh
 amq reply --id <review-request-id> --kind review_response --labels task:<id> --context '{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":N,"findings":[{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false,"summary":"The error path is untested."}],"false_done":true|false}' --body "..."

@@ -243,7 +243,8 @@ Each model's top miss types
 open inline with task, commit, verdict, severity, and brief-coverage examples.
 Repository examples show only the directory label, never a machine-local path.
 The window's coverage and the unmatched-message rate stay visible above the
-table. A null rate or unavailable cost displays **unavailable**, or **not read
+table. Models notes report `untagged_review=N` when in-window review responses
+lack `task:<id>` metadata. A null rate or unavailable cost displays **unavailable**, or **not read
 yet** for usage that the next pass reads, never zero; a partial cost is marked
 as a lower bound.
 

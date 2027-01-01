@@ -1626,7 +1626,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 	return runTeamMission(ctx, store, env, record, q, plan, operations)
 }
 
-const teamLeadTagRule = "Task tags are optional model-quality metadata on messages that agents already send. Do not send a separate metadata-only message.\n" +
+const teamLeadTagRule = "Task tags are model-quality metadata on messages that agents already send. Coder dispatches and lead reviews of coder deliveries must carry `task:<id>`. Do not send a separate metadata-only message.\n" +
 	"\n" +
 	"## Delivered\n" +
 	"\n" +
@@ -1640,7 +1640,7 @@ const teamLeadTagRule = "Task tags are optional model-quality metadata on messag
 	"\n" +
 	"## Reviewed\n" +
 	"\n" +
-	"A lead's review response or dispatch/finish message may carry the label `task:<id>` and this context:\n" +
+	"A lead's review response or dispatch/finish message must carry the label `task:<id>` and this context:\n" +
 	"\n" +
 	"```json\n" +
 	"{\n" +

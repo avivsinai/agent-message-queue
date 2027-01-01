@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 const modelHistoryIssueLimit = 3
@@ -82,6 +84,9 @@ func (s Snapshot) modelHistoryEvents(since, until time.Time) (ModelHistory, erro
 		inWindow := at.Before(until) && !at.Before(since)
 		if inWindow {
 			seen++
+			if message.Kind == format.KindReviewResponse && firstTaskLabel(message.Labels) == "" {
+				history.untaggedReviews++
+			}
 		}
 		event, err := parseModelEvent(message)
 		if err != nil || !knownModelEventKind(event.kind) {
