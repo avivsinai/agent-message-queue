@@ -294,20 +294,20 @@ each open question already past the limit.
 | --- | --- |
 | `off` | Disables flow planner advice and automatic move selection. |
 | `advise` | Default (also used when omitted or empty). Shows the plan as advice without changing claim selection. |
-| `follow` | Reserved for automatic move selection in `amq dispatch next`; currently refused with a plain sentence naming `"off"` and `"advise"`. |
+| `follow` | Lets `amq dispatch next` claim this seat's planned Build move from a fresh plan for this project. A planned wait exits 6. A missing, unreadable, foreign, stale, or no-move plan falls back to ordinary dispatch order with one explanatory line. |
 
-Unknown values and `follow` are refused when the planner reads `dispatch.plan`,
-without breaking unrelated `.amqrc` routing. `amq-board sync --watch` reloads
+Unknown values are refused when the planner reads `dispatch.plan`, without
+breaking unrelated `.amqrc` routing. `amq-board sync --watch` reloads
 `.amqrc` `dispatch.plan` on each refresh: a refused edit logs once per change
 and keeps the last good value (or writes no plan if no good value has been
 loaded yet), and setting `off` stops plan computation and removes any stored
 `plan.json` without a restart. `amq dispatch plan` checks `dispatch.plan`,
 exits `0` with an off notice (`{"mode":"off"}` with `--json`) when `off`, and
 exits `2` on a refused value. `dispatch.plan` is the only planner setting;
-there are no numeric tuning knobs. **Known limit:** `follow` execution in
-`amq dispatch next` is tracked in
-[issue 3144](https://github.com/avivsinai/agent-message-queue/issues/3144). See
-[Flow planner](flow-planner.md).
+there are no numeric tuning knobs. A known login budget is checked again
+under the base-root login lock before a claim; two sessions on one login share
+that lock. Unknown usage means no limit and is disclosed, never treated as zero.
+See [Flow planner](flow-planner.md).
 
 ## Hot reload
 

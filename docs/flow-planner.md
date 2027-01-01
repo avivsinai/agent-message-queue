@@ -92,16 +92,35 @@ or stale inputs stay neutral and are listed explicitly in the plan:
 10. **Fresh and project-scoped reads:** readers reject a plan from another
     project or from the future; stale plans are displayed with their age
     (`amq dispatch plan` shows old advice with its age first and `--json`
-    returns the record), while claiming (`follow`) will refuse stale plans, and
-    live claim execution—not the plan—decides who owns a task.
+    returns the record), while claiming (`follow`) falls back to ordinary order
+    when the stored plan is stale, and live claim execution—not the plan—decides
+    who owns a task.
 
 ## Configuration
 
 `dispatch.plan` in `.amqrc` is the only planner setting (`off` or `advise` by
-default; `follow` is currently refused with a plain sentence naming `"off"` and
-`"advise"`). There are no numeric tuning knobs. See
+default). There are no numeric tuning knobs. See
 [Dispatch plan](configuration.md#dispatch-plan) for syntax, hot-reload, and
 refused-edit behavior.
+
+## Following a plan
+
+With `follow`, `amq dispatch next` reads a fresh stored plan for this project
+and claims this seat's planned Build item. A non-Build move is a wait: the
+command exits `6`, prints the planned reason and ending condition, and claims
+nothing. If another actor claims the planned item first, or the plan is missing,
+unreadable, stale, foreign, or has no move for this seat, the command says why
+and uses the ordinary ready order. `advise` and `off` never change selection.
+
+A known login budget is enforced at the claim boundary, not only in the plan.
+After taking the existing seat and item locks, `next` takes a lock keyed by the
+login account ID under the base root. It freshly reads every in-progress tracker
+card, adds newly started work for this login to the stored-World spend without
+double-counting, and applies the same pure budget rule as the planner. Only then
+does it write the existing crash/retry pending record and make the single atomic
+`bd update --claim`. A budget refusal writes no pending record. Locks stay
+ordered seat, item, login, so competing seats do not deadlock. Unknown usage
+means no limit and is disclosed; an indeterminate fresh read fails closed.
 
 ## Where it runs
 
@@ -117,7 +136,3 @@ unusable, or `dispatch.plan` is `off`, and shows its age first when stale.
 Computation uses no model calls, no network, and no extra
 process. A planner failure never fails the sync. When no published plan is
 available, `amq dispatch plan` exits `6` with the command to start the sync.
-
-**Known limit:** `amq dispatch next` `advise`/`follow` integration and the
-shared-login claim lock are tracked in
-[issue 3144](https://github.com/avivsinai/agent-message-queue/issues/3144).

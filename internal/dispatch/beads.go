@@ -153,6 +153,24 @@ func readCards(run func([]string) ([]byte, error), argv ...string) ([]Card, erro
 	return rows, nil
 }
 
+// InProgressHolders returns the current tracker occupants for every seat.
+// It deliberately performs a fresh read; callers use it while holding the
+// login's cross-session claim lock.
+func (b Beads) InProgressHolders() (map[string]string, error) {
+	rows, err := b.cards("bd", "--readonly", "--sandbox", "list", "--status", "in_progress", "--limit", "0", "--json")
+	if err != nil {
+		return nil, err
+	}
+	holders := make(map[string]string, len(rows))
+	for _, row := range rows {
+		if row.Assignee == "" {
+			return nil, fmt.Errorf("in-progress card %s has no assignee; login budget is indeterminate", row.ID)
+		}
+		holders[row.ID] = row.Assignee
+	}
+	return holders, nil
+}
+
 // Claim returns false without an error only when Beads reports that the
 // candidate was claimed or became ineligible. Other failures may be partial.
 func (b Beads) Claim(item, seat string) (bool, error) {

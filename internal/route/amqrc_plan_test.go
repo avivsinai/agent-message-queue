@@ -36,34 +36,33 @@ func TestAmqrcDispatchPlan(t *testing.T) {
 			want:    DispatchPlanOff,
 		},
 		{
-			name:        "follow refused with plain sentence",
-			content:     `{"root":".agent-mail","dispatch":{"lead":"lead","plan":"follow"}}`,
-			wantErr:     true,
-			errContains: `accepted values are "off" and "advise"`,
+			name:    "explicit follow",
+			content: `{"root":".agent-mail","dispatch":{"lead":"lead","plan":"follow"}}`,
+			want:    DispatchPlanFollow,
 		},
 		{
 			name:        "non-string plan does not break routing and is refused",
 			content:     `{"root":".agent-mail","dispatch":{"lead":"lead","plan":123}}`,
 			wantErr:     true,
-			errContains: `accepted values are "off" and "advise"`,
+			errContains: `accepted values are "off", "advise", and "follow"`,
 		},
 		{
 			name:        "unknown value refused",
 			content:     `{"root":".agent-mail","dispatch":{"lead":"lead","plan":"auto"}}`,
 			wantErr:     true,
-			errContains: `accepted values are "off" and "advise"`,
+			errContains: `accepted values are "off", "advise", and "follow"`,
 		},
 		{
 			name:        "case sensitive refusal",
 			content:     `{"root":".agent-mail","dispatch":{"lead":"lead","plan":"ADVISE"}}`,
 			wantErr:     true,
-			errContains: `accepted values are "off" and "advise"`,
+			errContains: `accepted values are "off", "advise", and "follow"`,
 		},
 		{
 			name:        "whitespace padded value refused",
 			content:     `{"root":".agent-mail","dispatch":{"lead":"lead","plan":" advise "}}`,
 			wantErr:     true,
-			errContains: `accepted values are "off" and "advise"`,
+			errContains: `accepted values are "off", "advise", and "follow"`,
 		},
 	}
 

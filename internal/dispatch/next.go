@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,17 @@ type pendingPull struct {
 	Lead string `json:"lead"`
 }
 
+// FollowRequest carries the published plan into dispatch without giving the
+// dispatch package filesystem or planstore responsibilities. BudgetFresh is
+// true only when World is readable, belongs to this project, and is within the
+// Work page's freshness window.
+type FollowRequest struct {
+	World       plan.World
+	Move        *plan.Move
+	BudgetFresh bool
+	Fallback    string
+}
+
 func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Message) (string, error)) (Result, error) {
 	dir := filepath.Join("extensions", "dispatch", "pull")
 	lock, err := fs.OpenLockFile(dir, r.Actor+".lock", 0600)
@@ -45,6 +57,26 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 			return fs.SyncDir(dir)
 		}
 		svc := Services{Tracker: beads, Send: send}
+		var planned *plan.Move
+		fallback := ""
+		var budgetUnknown []string
+		if r.Follow != nil {
+			fallback = r.Follow.Fallback
+			if r.Follow.Move != nil {
+				move := *r.Follow.Move
+				planned = &move
+			}
+			if !r.Follow.BudgetFresh {
+				budgetUnknown = append(budgetUnknown, "no fresh readable plan budget; no login usage limit was counted")
+			} else if !plan.HasKnownAccountBudget(r.Follow.World, followSeatID(r)) {
+				budgetUnknown = append(budgetUnknown, "usage is unknown for this login; no login usage limit was counted")
+			}
+		}
+		decorate := func() {
+			result.PlanMove = planned
+			result.PlanFallback = fallback
+			result.PlanBudgetUnknown = append([]string(nil), budgetUnknown...)
+		}
 		raw, readErr := fs.ReadRegularNoFollow(path)
 		if readErr == nil {
 			var pending pendingPull
@@ -61,7 +93,11 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 			if card.Assignee == r.Actor && card.Status == "in_progress" {
 				r.Item = card.ID
 				svc.resumePull = true
+				planned = nil
+				fallback = fmt.Sprintf("pending pull of %s resumed; plan selection was not used", pending.Item)
+				budgetUnknown = nil
 				result, err = Run(r, fs, svc)
+				decorate()
 				if err != nil {
 					return err
 				}
@@ -157,43 +193,153 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 		if openBuilds >= plan.OpenBuildsPerWorker {
 			return exitcode.ActionRequiredError("seat has %d open builds (limit %d per seat); one must merge or be parked first", openBuilds, plan.OpenBuildsPerWorker)
 		}
-		cards, err := beads.ReadyFleet()
+		if planned != nil && planned.Verb != plan.Build {
+			reason := planned.Because.String()
+			if reason == "" {
+				reason = "the published plan requires this move before a new build"
+			}
+			result.Item = planned.Item
+			decorate()
+			move := strings.TrimSpace(string(planned.Verb) + " " + planned.Item)
+			return exitcode.ActionRequiredError("plan %s: %s", move, reason)
+		}
+
+		claimCards := func(cards []Card) (bool, error) {
+			for _, card := range cards[:min(3, len(cards))] {
+				r.Item = card.ID
+				svc.claimPull = func() (bool, error) {
+					return withLoginBudget(r, fs, beads, func() (bool, error) {
+						raw, err := json.Marshal(pendingPull{Item: r.Item, Lead: r.PullLead})
+						if err != nil {
+							return false, err
+						}
+						if _, err := fs.WriteFileAtomic(dir, name, raw, 0600); err != nil {
+							return false, err
+						}
+						if err := fs.SyncDirChain(dir); err != nil {
+							return false, err
+						}
+						return beads.Claim(r.Item, r.Actor)
+					})
+				}
+				var claimErr error
+				result, claimErr = Run(r, fs, svc)
+				decorate()
+				if claimErr != nil && !errors.Is(claimErr, errClaimLost) {
+					return false, claimErr
+				}
+				if cleanErr := clearPending(); cleanErr != nil {
+					return false, cleanErr
+				}
+				if claimErr == nil {
+					return true, nil
+				}
+			}
+			return false, nil
+		}
+		var cards []Card
+		if planned != nil {
+			cards = []Card{{ID: planned.Item}}
+		} else {
+			cards, err = beads.ReadyFleet()
+			if err != nil {
+				return err
+			}
+		}
+		claimed, err := claimCards(cards)
 		if err != nil {
 			return err
 		}
-		for _, card := range cards[:min(3, len(cards))] {
-			r.Item = card.ID
-			svc.claimPull = func() (bool, error) {
-				raw, err := json.Marshal(pendingPull{Item: r.Item, Lead: r.PullLead})
-				if err != nil {
-					return false, err
-				}
-				if _, err := fs.WriteFileAtomic(dir, name, raw, 0600); err != nil {
-					return false, err
-				}
-				if err := fs.SyncDirChain(dir); err != nil {
-					return false, err
-				}
-				return beads.Claim(r.Item, r.Actor)
-			}
-			result, err = Run(r, fs, svc)
-			if err != nil && !errors.Is(err, errClaimLost) {
+		if claimed {
+			return nil
+		}
+		if planned != nil {
+			fallback = fmt.Sprintf("planned item %s was no longer claimable; using ordinary dispatch order", planned.Item)
+			cards, err = beads.ReadyFleet()
+			if err != nil {
 				return err
 			}
-			if cleanErr := clearPending(); cleanErr != nil {
-				return cleanErr
+			claimed, err = claimCards(cards)
+			if err != nil {
+				return err
 			}
-			if err == nil {
+			if claimed {
 				return nil
 			}
 		}
 		result = Result{}
+		decorate()
 		return exitcode.NotFoundError("no claimable item")
 	})
 	if err != nil {
 		result.Error = err.Error()
 	}
 	return result, err
+}
+
+func followSeatID(r Request) string {
+	if r.Follow == nil {
+		return ""
+	}
+	return plan.SeatID(r.Follow.World.Host, r.Root.Session, r.Actor)
+}
+
+// withLoginBudget serializes the fresh tracker read, budget count, pending
+// record, and atomic tracker claim. The lock lives in the base root so sessions
+// used by seats on the same login contend on one file. The lock file never
+// carries claim content; pendingPull remains the sole crash/retry record.
+func withLoginBudget(r Request, fs *fsq.DeliveryRoot, beads Beads, claim func() (bool, error)) (bool, error) {
+	if r.Follow == nil || !r.Follow.BudgetFresh {
+		return claim()
+	}
+	seatID := followSeatID(r)
+	if !plan.HasKnownAccountBudget(r.Follow.World, seatID) {
+		return claim()
+	}
+	if r.BaseRoot == "" {
+		return false, fmt.Errorf("follow mode has a login budget but no base root")
+	}
+	account := ""
+	for _, seat := range r.Follow.World.Seats {
+		if plan.SeatID(seat.Host, seat.Session, seat.Handle) == seatID {
+			account = seat.Account
+			break
+		}
+	}
+	if account == "" {
+		return false, fmt.Errorf("follow mode seat %s has no login account", seatID)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(r.BaseRoot)
+	if err != nil {
+		return false, fmt.Errorf("snapshot dispatch base root: %w", err)
+	}
+	baseRoot, err := fsq.OpenDeliveryRoot(r.BaseRoot, identity)
+	if err != nil {
+		return false, fmt.Errorf("open dispatch base root: %w", err)
+	}
+	defer func() { _ = baseRoot.Close() }()
+	lockName := fmt.Sprintf("%x.lock", sha256.Sum256([]byte(account)))
+	loginLock, err := baseRoot.OpenLockFile("extensions/dispatch/login", lockName, 0600)
+	if err != nil {
+		return false, fmt.Errorf("open login dispatch lock: %w", err)
+	}
+	defer func() { _ = loginLock.Close() }()
+	claimed := false
+	err = fsq.WithExclusiveFileLock(loginLock, func() error {
+		fresh, err := beads.InProgressHolders()
+		if err != nil {
+			return fmt.Errorf("read fresh login budget occupancy: %w", err)
+		}
+		if reason, refused := plan.AccountBudgetRefusal(r.Follow.World, seatID, fresh); refused {
+			return exitcode.ActionRequiredError("login budget: %s", reason.String())
+		}
+		claimed, err = claim()
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return claimed, nil
 }
 
 func checkIdleRequests(r Request, obligations []*thread.Obligation, excluded map[string]bool) error {

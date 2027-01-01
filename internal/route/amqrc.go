@@ -41,9 +41,9 @@ func ValidateDispatchPlan(raw string) (string, error) {
 	case DispatchPlanOff:
 		return DispatchPlanOff, nil
 	case DispatchPlanFollow:
-		return "", fmt.Errorf("dispatch.plan %q is not available yet; accepted values are %q and %q", DispatchPlanFollow, DispatchPlanOff, DispatchPlanAdvise)
+		return DispatchPlanFollow, nil
 	default:
-		return "", fmt.Errorf("invalid dispatch.plan %q: accepted values are %q and %q", raw, DispatchPlanOff, DispatchPlanAdvise)
+		return "", fmt.Errorf("invalid dispatch.plan %q: accepted values are %q, %q, and %q", raw, DispatchPlanOff, DispatchPlanAdvise, DispatchPlanFollow)
 	}
 }
 
@@ -264,7 +264,7 @@ func (f AmqrcFile) DispatchPlan() (string, error) {
 	}
 	var value string
 	if err := json.Unmarshal(f.Config.Dispatch.Plan, &value); err != nil {
-		return "", fmt.Errorf("invalid dispatch.plan: must be a string; accepted values are %q and %q", DispatchPlanOff, DispatchPlanAdvise)
+		return "", fmt.Errorf("invalid dispatch.plan: must be a string; accepted values are %q, %q, and %q", DispatchPlanOff, DispatchPlanAdvise, DispatchPlanFollow)
 	}
 	return ValidateDispatchPlan(value)
 }
