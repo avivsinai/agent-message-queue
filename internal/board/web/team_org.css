@@ -11,7 +11,7 @@
 .org-warn { margin: 10px 0 0; color: var(--body); font-size: 13px; }
 .org-body { display: grid; align-items: start; gap: 16px; margin-top: 20px; }
 .org-body.with-detail { grid-template-columns: minmax(0, 1fr) 340px; }
-.org-main { min-width: 0; }
+.org-main { position: relative; min-width: 0; }
 /* The chart is a canvas: one transformed layer (.org-stage) inside a fixed frame; drag pans, Control-wheel or pinch zooms */
 .org-frame { position: relative; height: clamp(380px, calc(100vh - 260px), 880px); overflow: hidden; overflow: clip; border: 1px solid var(--line); border-radius: 16px; background: var(--card); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
 .org-frame.dragging { cursor: grabbing; }
@@ -20,7 +20,7 @@
 .org-chart { padding: 20px 4px 28px; }
 .org-tools { position: absolute; top: 10px; right: 10px; z-index: 1; display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); cursor: default; }
 @media (max-width: 600px) {
-  .org-tools { top: auto; bottom: 10px; }
+  .org-tools { position: static; width: max-content; max-width: 100%; margin: 8px 0 0 auto; }
 }
 .btn.tool-btn { min-width: 32px; min-height: 32px; display: grid; place-items: center; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; font-size: 13px; }
 .btn.tool-btn:hover { background: var(--active); }
@@ -103,6 +103,7 @@
 .org-hint { flex-basis: 100%; color: #5E5C56; }
 /* The legend explains the chart's dots and lines, so the List hides it with
    the chart. */
+.org-frame[hidden] ~ .org-tools { display: none; }
 .org-frame[hidden] ~ .org-legend { display: none; }
 .org-detail { min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 18px 20px 20px; border: 1px solid #D8D3C4; border-radius: 16px; background: var(--card); }
 .detail-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }

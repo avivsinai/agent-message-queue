@@ -544,7 +544,7 @@ func TestTeamViewSwitchServedHTML(t *testing.T) {
 }
 
 // crj9r: a live update restores focus by id, the header actions share one
-// centre line, and the phone zoom controls do not cover the You node.
+// centre line, and phone zoom controls follow the chart in normal flow.
 func TestTeamOrgHeaderAndPhoneControlsRegression(t *testing.T) {
 	html := teamsHTML(t, noTeamAsksModel(t, time.Minute, nil))
 	header := sourceBlock(t, html, `<header class="org-head">`, "</header>")
@@ -554,10 +554,20 @@ func TestTeamOrgHeaderAndPhoneControlsRegression(t *testing.T) {
 			t.Errorf("header actions lack %q", want)
 		}
 	}
+	chart := sourceBlock(t, html, `<div class="org-frame"`, `<div class="org-legend"`)
+	tools := strings.Index(chart, `<div class="org-tools"`)
+	list := strings.Index(chart, `<div class="org-list"`)
+	if tools < 0 || list < tools {
+		t.Fatal("zoom controls are not between the chart frame and legend")
+	}
+	if !strings.HasSuffix(chart[:tools], "        </div>\n      </div>\n      ") {
+		t.Fatal("zoom controls remain inside the chart frame")
+	}
 	css := assetText(t, "team_org.css")
 	for _, want := range []string{
 		".team-head-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }",
-		"@media (max-width: 600px) {\n  .org-tools { top: auto; bottom: 10px; }\n}",
+		".org-main { position: relative; min-width: 0; }",
+		"@media (max-width: 600px) {\n  .org-tools { position: static; width: max-content; max-width: 100%; margin: 8px 0 0 auto; }\n}",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("Teams CSS lacks %q", want)
@@ -929,7 +939,7 @@ func TestTeamListHidesTheChartLegendAndHasNoOldModeControls(t *testing.T) {
 	if strings.Contains(main, `data-team-org-mode=`) {
 		t.Error("an old Chart or List control remains outside the Teams header")
 	}
-	for _, selector := range []string{".org-frame[hidden] ~ .org-legend", ":root:not(.enhanced) .org-list .chips"} {
+	for _, selector := range []string{".org-frame[hidden] ~ .org-tools", ".org-frame[hidden] ~ .org-legend", ":root:not(.enhanced) .org-list .chips"} {
 		if got := cssRuleDeclarations(assetText(t, "team_org.css"), selector); got["display"] != "none" {
 			t.Errorf("%s sets %v, want display none", selector, got)
 		}
