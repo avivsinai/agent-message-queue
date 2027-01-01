@@ -488,23 +488,30 @@ when AMQ recorded the seat's own terminal process: a launch does so with
 `recover_exited_seats`, and `amq launch seat replace` always does. Otherwise it
 stays refused. A Claude Code seat on macOS exits through its terminal wake
 only when Claude's own session record proves the exact interactive process,
-conversation, process start, and idle status, the dialog hooks prove no question
-or permission dialog is open, and the terminal's
-last read was AMQ's own completed write. That read fact is kept even while the
+conversation, process start, and idle status, no question or permission dialog
+is open, and the terminal's last read was AMQ's own completed write. With
+working dialog hooks, the wake uses those hooks to prove the dialog state. That read fact is kept even while the
 `input_guard` waiting policy is off. A seat with no AMQ doorbell since its wake
 started, AMQ's own unsubmitted text, or an earlier incomplete delivery refuses.
-The wake types `/exit` once, with no rescue Enter and no signal. A later read
-(including a focus report), an unusable read time, Linux, or any missing proof
-refuses and names the seat and reason. Only the read sampled after the raw
+With working dialog hooks, the wake types `/exit` once, with no rescue Enter
+and no signal. When the dialog hook is entirely missing, the wake instead sends
+one `SIGTERM` to the exact Claude process after the same final process, idle,
+dialog and terminal-read checks under its lock. A partial, disabled, stale or
+unreadable hook still refuses. The signal path loses text typed but not sent;
+the dry-run and close warning say so. A later read (including a focus report),
+an unusable read time, Linux, or any missing proof refuses and names the seat
+and reason. Only the read sampled after the raw
 `/exit` settle and one 10 ms poll (about 160 ms) is credited to AMQ. A key between the drain and
 that sample counts as AMQ's own, as for the doorbell guard; a read first visible
 after the sample fails closed. Any later read, including one during the final
 Claude check, refuses. Close refuses on paste seats; Claude uses raw delivery by
 default. Dry-run reports `stop_preflight: ready` or its refusal reason for
-every live Claude seat.
+every live Claude seat. A ready result prints `claude --resume ID`; run it in
+the original folder with the same Claude configuration directory. A signal-stop
+normally returns exit status 143.
 
-**Codex seats get a stop signal. Text typed but not sent is lost.** Save any
-drafts first. Preview with `amq launch close --session NAME --stop --dry-run`.
+**Claude seats without dialog hooks and all stopped Codex seats get a stop
+signal. Text typed but not sent is lost.** Save any drafts first. Preview with `amq launch close --session NAME --stop --dry-run`.
 On macOS, `--stop` can stop a native Codex program running alone in its
 managed tmux or Rex pane. AMQ checks the process, its start time and boot,
 the pane and foreground terminal, the wake, the local daemon and the saved

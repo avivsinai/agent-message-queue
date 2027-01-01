@@ -602,7 +602,8 @@ func TestLaunchCloseStopClaudeDryRunAndStop(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || preview.Outcome != "would_close" || preview.Targets[0].StopState != "would_stop" || preview.Targets[0].StopPreflight != "ready" || preflights != 1 || stops != 0 {
+			if err != nil || preview.Outcome != "would_close" || preview.Targets[0].StopState != "would_stop" || preview.Targets[0].StopPreflight != "ready" ||
+				preview.Targets[0].ResumeCommand != "claude --resume 019c5a10-75d8-7eef-8db7-5ee77f70eaa1" || preview.StopWarning != launch.ClaudeStopWarning || preflights != 1 || stops != 0 {
 				t.Fatalf("dry-run: err=%v preflights=%d stops=%d result=%+v", err, preflights, stops, preview)
 			}
 			backend.previewed, backend.previews = 0, 2

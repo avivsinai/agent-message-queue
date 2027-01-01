@@ -11,6 +11,7 @@ const wakeControlExitOperation = "exit"
 const (
 	wakeExitReady         = "ready"
 	wakeExitTyped         = "typed"
+	wakeExitSignaled      = "signaled"
 	wakeExitRefused       = "refused"
 	wakeExitIndeterminate = "indeterminate"
 )
@@ -24,7 +25,10 @@ type wakeControlExitRequest struct {
 	Provider   string                `json:"provider"`
 	SessionID  string                `json:"session_id"`
 	NotAfter   time.Time             `json:"not_after"`
-	Preflight  bool                  `json:"preflight,omitempty"`
+	// StopSignal selects the no-dialog-hook path. The wake proves that the
+	// hook is still missing before it sends one SIGTERM instead of typing /exit.
+	StopSignal bool `json:"stop_signal,omitempty"`
+	Preflight  bool `json:"preflight,omitempty"`
 }
 
 type wakeControlExitResponse struct {

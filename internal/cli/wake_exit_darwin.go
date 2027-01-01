@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"golang.org/x/sys/unix"
 )
 
 func validateClaudeSessionRecord(reg claudeNativeRegistry, request wakeControlExitRequest) (string, error) {
@@ -47,29 +48,52 @@ func validateClaudeSessionRecord(reg claudeNativeRegistry, request wakeControlEx
 	}
 }
 
-// preflightClaudeExit reads Claude's record and settings for the handler's
-// initial and ready-reply checks. serveWakeSeatExit calls it once more under
-// the doorbell lock directly before a typed exit.
-var preflightClaudeExit = func(request wakeControlExitRequest) (string, error) {
+func claudeExitDialogGuard(request wakeControlExitRequest) (dialogguard.Check, string, error) {
 	home, err := harness.UserClaudeConfigDir()
 	if err != nil {
-		return "stop_preconditions_unproven", errors.New("claude's settings directory is unavailable")
+		return dialogguard.Check{}, "stop_preconditions_unproven", errors.New("claude's settings directory is unavailable")
 	}
 	reg, err := readClaudeSessionRecord(home, request.Seat.PID)
 	if err != nil {
-		return "stop_preconditions_unproven", errors.New("claude's session record is unavailable")
+		return dialogguard.Check{}, "stop_preconditions_unproven", errors.New("claude's session record is unavailable")
 	}
 	if reason, err := validateClaudeSessionRecord(reg, request); reason != "" {
-		return reason, err
+		return dialogguard.Check{}, reason, err
 	}
 	var version dialogguard.ClaudeVersion
 	n, err := fmt.Sscanf(reg.Version, "%d.%d.%d", &version[0], &version[1], &version[2])
 	known := err == nil && n == 3
-	if check := dialogguard.CheckClaudeAt(filepath.Join(home, "settings.json"), version, known); check.State != dialogguard.OK {
+	return dialogguard.CheckClaudeAt(filepath.Join(home, "settings.json"), version, known), "", nil
+}
+
+// preflightClaudeExit reads Claude's record and settings for the handler's
+// initial and ready-reply checks. serveWakeSeatExit calls it once more under
+// the doorbell lock directly before a typed exit or one stop signal.
+var preflightClaudeExit = func(request wakeControlExitRequest) (string, error) {
+	check, reason, err := claudeExitDialogGuard(request)
+	if reason != "" {
+		return reason, err
+	}
+	if request.StopSignal && check.State == dialogguard.Missing {
+		return "", nil
+	}
+	if request.StopSignal && check.State == dialogguard.OK {
+		return "stale_epoch", errors.New("claude's dialog hooks appeared after preflight; retry close")
+	}
+	if check.State != dialogguard.OK {
 		message := strings.ReplaceAll(check.Message, "amq wake install-dialog-hook", "`amq wake install-dialog-hook`")
 		return "stop_preconditions_unproven", errors.New(message)
 	}
 	return "", nil
+}
+
+func claudeExitPrefersStopSignal(request wakeControlExitRequest) bool {
+	check, reason, _ := claudeExitDialogGuard(request)
+	return reason == "" && check.State == dialogguard.Missing
+}
+
+var terminateClaudeSeat = func(pid int) error {
+	return unix.Kill(pid, unix.SIGTERM)
 }
 
 const (
@@ -229,9 +253,19 @@ func serveWakeSeatExit(cfg *wakeConfig, request wakeControlExitRequest) wakeCont
 		return refuse(reason, err)
 	}
 	// The final Claude record and idle read shares the doorbell's lock with the
-	// terminal read-fact check above and the single write below.
+	// terminal read-fact check above and the single write or signal below.
 	if reason, err = preflightClaudeExit(request); reason != "" {
 		return refuse(reason, err)
+	}
+	if request.StopSignal {
+		holder, holderErr := launch.HolderOf(request.Seat.PID)
+		if holderErr != nil || holder != request.Seat || !cfg.wakeDoorbellNow().Before(request.NotAfter) {
+			return refuse("stale_epoch", errors.New("the exact Claude process changed before the stop signal"))
+		}
+		if signalErr := terminateClaudeSeat(holder.PID); signalErr != nil {
+			return newWakeExitRefusal(request, "stop_indeterminate", fmt.Sprintf("seat %s: the Claude stop signal failed: %v; inspect the seat yourself", cfg.me, signalErr))
+		}
+		return wakeControlExitResponse{Generation: request.Generation, Outcome: wakeExitSignaled}
 	}
 
 	attempt := &wakeExitAttempt{request: request}
@@ -310,6 +344,9 @@ var requestWakeSeatExit = func(root, handle string, request wakeControlExitReque
 			return "stop_timed_out", fmt.Errorf("seat %s: the wake did not answer before the request deadline", handle)
 		}
 		if !preflight {
+			if request.StopSignal {
+				return "stop_indeterminate", &wakeExitReplyLostError{error: fmt.Errorf("seat %s: the stop signal may have been sent; exit or restart the seat yourself", handle)}
+			}
 			return "stop_indeterminate", &wakeExitReplyLostError{error: fmt.Errorf("seat %s: the exit command may have been typed; exit or restart the seat yourself", handle)}
 		}
 		return "stale_epoch", fmt.Errorf("seat %s: the wake is older and does not support Claude exit; in seat %s, run `%s`", handle, handle, wakeRestartRemedy(root, handle).String())
@@ -317,7 +354,9 @@ var requestWakeSeatExit = func(root, handle string, request wakeControlExitReque
 	if response.Generation != request.Generation {
 		return "stop_indeterminate", fmt.Errorf("seat %s: the wake returned an invalid exit response", handle)
 	}
-	if (response.Outcome == wakeExitReady && preflight) || (response.Outcome == wakeExitTyped && !preflight) {
+	if (response.Outcome == wakeExitReady && preflight) ||
+		(response.Outcome == wakeExitTyped && !preflight && !request.StopSignal) ||
+		(response.Outcome == wakeExitSignaled && !preflight && request.StopSignal) {
 		return "", nil
 	}
 	if response.Reason != "" {

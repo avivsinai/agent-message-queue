@@ -153,7 +153,19 @@ const StopSeamClaudeTerminal = "claude_terminal_exit"
 
 const StopSeamCodexSignal = "codex_signal"
 
+const ClaudeStopWarning = "A Claude seat without its dialog hook gets one stop signal. Text typed but not sent is lost."
 const CodexStopWarning = "Codex seats get a stop signal. Text typed but not sent is lost."
+
+func CloseStopWarning(claudeSeat, codexSeat bool) string {
+	var warnings []string
+	if claudeSeat {
+		warnings = append(warnings, ClaudeStopWarning)
+	}
+	if codexSeat {
+		warnings = append(warnings, CodexStopWarning)
+	}
+	return strings.Join(warnings, " ")
+}
 
 // stopVacancyPoll spaces the vacancy checks between a seat's exit and the
 // terminal's own report of it.
@@ -517,9 +529,10 @@ func (req LayoutCloseRequest) runStopPhases(binding BindingRecord, backend Backe
 	plan, handle, reason, err := req.PlanStopSeats(StopSeatsRequest{
 		Root: req.Root, Binding: binding, Targets: r.Targets, DryRun: req.DryRun, Wait: wait, StopLive: true, closeBackend: backend,
 	})
-	if slices.ContainsFunc(r.Targets, func(t LayoutCloseTarget) bool { return t.StopSeam == StopSeamCodexSignal }) {
-		r.StopWarning = CodexStopWarning
-	}
+	r.StopWarning = CloseStopWarning(
+		slices.ContainsFunc(r.Targets, func(t LayoutCloseTarget) bool { return t.StopSeam == StopSeamClaudeTerminal }),
+		slices.ContainsFunc(r.Targets, func(t LayoutCloseTarget) bool { return t.StopSeam == StopSeamCodexSignal }),
+	)
 	if err != nil {
 		r.refuse(reason, err.Error())
 		markTargetRefused(r.Targets, handle)
