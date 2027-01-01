@@ -144,7 +144,7 @@ func runServe(args []string) int {
 	store.ProjectID = project
 	collector := newServeCollector(ctx, dir, pinned, store, func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) })
 	defer collector.Stop()
-	cache := &serveSnapshot{store: &store, now: time.Now, history: readHistoryViewStore, retroDir: dir, retroRunner: execRunner{amqExe: amq}}
+	cache := newServeSnapshot(&store, dir, amq, collector)
 	passkeys, err := passkey.OwnerFile()
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board:", err)
