@@ -160,6 +160,7 @@ func sameDirectory(a, b string) bool {
 // followed.json when follow_own_items_in enables this project. A corrupt or
 // unreadable state file reports "not read", never "no news".
 func attachFollowed(model *board.Model, store board.Store, cfg board.FileConfig, dir string) {
+	model.Followed = nil
 	if cfg.ReadFailed || slices.Contains(cfg.RejectedKeys, "forges") || slices.Contains(cfg.RejectedKeys, "follow_own_items_in") {
 		return
 	}

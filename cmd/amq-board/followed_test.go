@@ -226,3 +226,66 @@ func TestServeSnapshotReloadsFollowedOnFileAndConfigChange(t *testing.T) {
 		t.Fatalf("m3.Followed after followed.json change = %+v; want 'not read'", m3.Followed)
 	}
 }
+
+// Regression test for review finding (P1): when ReadView fails on reload,
+// serveSnapshot.load falls back to c.model and must still re-run attachFollowed
+// so turning off follow_own_items_private or follow_own_items_in drops cached
+// private rows immediately instead of leaking them from c.model.
+func TestServeSnapshotReadViewErrorEnforcesFollowedOptOut(t *testing.T) {
+	step, runner, cfg, now, _ := followedStepFixture(t)
+	privAnswer := `{"data":{"viewer":{"id":"U_me","login":"me"},"closed":{"nodes":[]},"open":{"nodes":[{"__typename":"Issue","id":"I_priv","number":2,"title":"Private secret","state":"OPEN","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T12:05:00Z","repository":{"nameWithOwner":"org/secret","visibility":"PRIVATE"},"comments":{"nodes":[]}}]}}}`
+	cfg.FollowOwnItemsPrivate = true
+	runner.answer = privAnswer
+	step.pass(t.Context(), cfg)
+
+	cache := &serveSnapshot{
+		store:     &step.run.store,
+		now:       func() time.Time { return *now },
+		retroDir:  step.run.dir,
+		skipRetro: true,
+	}
+	noopLog := func(string, ...any) {}
+	m1 := cache.load(t.Context(), cfg, noopLog, func() {})
+	if m1.Followed == nil || len(m1.Followed.Items) != 1 || !m1.Followed.Items[0].Private {
+		t.Fatalf("m1.Followed = %+v; want 1 private item", m1.Followed)
+	}
+
+	// Corrupt published state files so store.ReadView fails and takes the fallback path.
+	entries, err := os.ReadDir(step.run.store.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || e.Name() == "followed.json" {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(step.run.store.Dir, e.Name()), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Turning follow_own_items_private off during a degraded ReadView must drop private items.
+	cfgNoPrivate := cfg
+	cfgNoPrivate.FollowOwnItemsPrivate = false
+	m2 := cache.load(t.Context(), cfgNoPrivate, noopLog, func() {})
+	degraded := false
+	for _, src := range m2.Sources {
+		if src.Name == "board-state" && src.Status == board.StatusDegraded {
+			degraded = true
+			break
+		}
+	}
+	if !degraded {
+		t.Fatalf("expected ReadView error fallback (board-state degraded), got sources = %+v", m2.Sources)
+	}
+	if m2.Followed == nil || len(m2.Followed.Items) != 0 {
+		t.Fatalf("m2.Followed on ReadView error after private opt-out = %+v; want 0 items", m2.Followed)
+	}
+
+	// Turning follow_own_items_in off during a degraded ReadView must clear Followed completely.
+	cfgOff := board.DefaultFileConfig()
+	m3 := cache.load(t.Context(), cfgOff, noopLog, func() {})
+	if m3.Followed != nil {
+		t.Fatalf("m3.Followed on ReadView error after follow_own_items_in off = %+v; want nil", m3.Followed)
+	}
+}

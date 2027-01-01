@@ -347,12 +347,19 @@ func TestFollowedOpenedElsewhereTable(t *testing.T) {
 		if err != nil || len(st.View(false).Items) != 1 || st.View(false).Items[0].Event != "checks failed" {
 			t.Fatalf("check failed view = %+v, err = %v", st.View(false), err)
 		}
-		// New head passing resets candidate and emits once after two consecutive reads.
+		// New head flipping FAILURE -> SUCCESS -> SUCCESS replaces pending candidate without emitting FAILURE,
+		// then emits SUCCESS once on the second consecutive SUCCESS read and never again after restart.
+		flipFail := pr
+		flipFail.Check = &FollowedEvent{
+			ID: "check:def9876543:failed", What: "Checks failed", Detail: "def9876",
+			URL: "https://github.com/o/r/pull/9/checks", At: followedStart.Add(24 * time.Minute),
+		}
 		passed := pr
 		passed.Check = &FollowedEvent{
 			ID: "check:def9876543:passed", What: "Checks passed", Detail: "def9876",
 			URL: "https://github.com/o/r/pull/9/checks", At: followedStart.Add(25 * time.Minute),
 		}
+		wantFollowed(t, c.items(flipFail))
 		wantFollowed(t, c.items(passed))
 		wantFollowed(t, c.items(passed), "Checks passed (def9876)")
 		wantFollowed(t, c.items(passed))

@@ -336,6 +336,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		model.UnrecordedRead = false
 		model.Unrecorded = nil
 		model.OverlayRevision = ownerOverlayRevision(ownerRevision, true)
+		attachFollowed(&model, *c.store, cfg, c.retroDir)
 		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail(reloadFailedDetail, err)})
 		return model
 	} else if probeErr != nil {
