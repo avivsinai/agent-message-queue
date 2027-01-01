@@ -842,6 +842,9 @@ func linkAdd(args []string, stdin io.Reader, stdout io.Writer, probe *jsonProbe)
 	if info.ServerID == "" || manifest.ValidSocketURL(info.LinkURL) != nil {
 		return nil, protocol.ExitActionRequired, errors.New("the server's link info has no server id or no wss:// link url")
 	}
+	if err := validateLinkAddManifest(stateDir, name, info.LinkURL); err != nil {
+		return nil, protocol.ExitError, err
+	}
 	key, err := linkio.MintDeviceKey(stateDir, name)
 	if err != nil {
 		return nil, protocol.ExitActionRequired, err
@@ -870,14 +873,7 @@ func linkAdd(args []string, stdin io.Reader, stdout io.Writer, probe *jsonProbe)
 		return nil, protocol.ExitError, err
 	}
 	if err := editManifest(stateDir, func(mf *manifest.File) {
-		mf.SchemaVersion = manifest.RelaySchemaVersion
-		for i := range mf.Links {
-			if mf.Links[i].Name == name {
-				mf.Links[i].URL = info.LinkURL // a link added again keeps its shares, takes the server's URL
-				return
-			}
-		}
-		mf.Links = append(mf.Links, manifest.Link{Name: name, URL: info.LinkURL, Shares: []manifest.LinkShare{}})
+		applyLinkAdd(mf, name, info.LinkURL)
 	}); err != nil {
 		return nil, protocol.ExitError, err
 	}
@@ -1176,6 +1172,58 @@ func linkGrantRevoke(args []string, stdout io.Writer, probe *jsonProbe) (any, in
 	}
 	say(stdout, "Ended the grants of link %s for %s. The server must ask for a new grant.", name, strings.Join(revoked, ", "))
 	return nil, 0, nil
+}
+
+// linkManifestSchemaVersion returns the schema_version required by mf's
+// content: LinkEventsConfigVersion (3) when any link declares an events block,
+// else RelaySchemaVersion (2) when the file declares links or a relay.
+func linkManifestSchemaVersion(mf manifest.File) int {
+	for _, l := range mf.Links {
+		if l.Events != nil {
+			return manifest.LinkEventsConfigVersion
+		}
+	}
+	if len(mf.Links) > 0 || mf.Relay != nil {
+		return manifest.RelaySchemaVersion
+	}
+	if mf.SchemaVersion != 0 {
+		return mf.SchemaVersion
+	}
+	return manifest.SchemaVersion
+}
+
+// applyLinkAdd adds or updates link name in mf and sets its schema_version.
+func applyLinkAdd(mf *manifest.File, name, linkURL string) {
+	updated := false
+	for i := range mf.Links {
+		if mf.Links[i].Name == name {
+			mf.Links[i].URL = linkURL // a link added again keeps its shares, takes the server's URL
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		mf.Links = append(mf.Links, manifest.Link{Name: name, URL: linkURL, Shares: []manifest.LinkShare{}})
+	}
+	mf.SchemaVersion = linkManifestSchemaVersion(*mf)
+}
+
+// validateLinkAddManifest checks that the manifest can be read and updated
+// with link name before redeeming a single-use code with the server.
+func validateLinkAddManifest(stateDir, name, linkURL string) error {
+	if !lock.AdvisoryLockAvailable() {
+		return errors.New("refusing to update the manifest without an advisory file lock")
+	}
+	path := manifest.DefaultPath(stateDir)
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("manifest %s is a symlink; refusing", path)
+	}
+	mf, err := manifest.Load(path)
+	if err != nil {
+		return err
+	}
+	applyLinkAdd(&mf, name, linkURL)
+	return manifest.Validate(mf)
 }
 
 // dropManifestLink removes one link from the manifest under the same lock

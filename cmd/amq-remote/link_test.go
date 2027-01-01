@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -747,5 +748,130 @@ func TestLinkGrantStatusCallsAnEndedAttachmentNotServing(t *testing.T) {
 	printLinkStatus(&text, st)
 	if !strings.Contains(text.String(), "(its session is not attached; it serves no task until the session is back)") {
 		t.Fatalf("status text = %s", text.String())
+	}
+}
+
+// Regression (agent-message-queue-5twy5): adding a second link next to an
+// existing link with an events block must succeed and preserve schema_version 3.
+func TestLinkAddPreservesEventsSchemaVersion(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AM_ROOT", "")
+	prevStart := startEndpoint
+	startEndpoint = func(_, _ string) error { return nil }
+	t.Cleanup(func() { startEndpoint = prevStart })
+
+	root := mkQueue(t, t.TempDir())
+	stateDir := filepath.Join(root, stateDirName)
+	initial := manifest.File{
+		SchemaVersion: manifest.LinkEventsConfigVersion,
+		Layer:         manifest.Layer,
+		Links: []manifest.Link{{
+			Name:   "first",
+			URL:    "wss://first.example.test/api/v1/link",
+			Shares: []manifest.LinkShare{},
+			Events: &manifest.LinkEvents{
+				Enabled:       true,
+				Subscriptions: []manifest.EventSubscription{{To: []string{"alice"}}},
+			},
+		}},
+	}
+	if err := manifest.Write(manifest.DefaultPath(stateDir), initial); err != nil {
+		t.Fatal(err)
+	}
+
+	ck := linkio.ConsentKey{
+		CredentialID: "C32Z2-E6ARE-BkrOVOybpw",
+		SPKI:         "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE",
+		Alg:          -7,
+		RPID:         "sign.example.test",
+		Origin:       "https://sign.example.test",
+	}
+	fp, err := linkio.Fingerprint(ck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/link/info", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(linkInfo{
+			ServerID: "srv_second",
+			LinkURL:  "wss://second.example.test/api/v1/link",
+		})
+	})
+	mux.HandleFunc("POST /api/v1/link/redeem", func(w http.ResponseWriter, r *http.Request) {
+		var req redeemRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		spki, _ := base64.RawURLEncoding.DecodeString(req.DeviceKey)
+		pub, err := x509.ParsePKIXPublicKey(spki)
+		sig, _ := base64.RawURLEncoding.DecodeString(req.Signature)
+		if err != nil || req.Code != "K7Q4-M2XD" || !ed25519.Verify(pub.(ed25519.PublicKey), linkio.RedeemMessage("srv_second", req.Code, req.TS), sig) {
+			http.Error(w, "bad redeem", http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(redeemReply{
+			DeviceID:    linkio.HostOf(spki),
+			ServerID:    "srv_second",
+			User:        "Example User",
+			ConsentKeys: []linkio.ConsentKey{ck},
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	if _, code, err := linkAdd([]string{"--root", root, "second", srv.URL, "--code", "K7Q4-M2XD"}, strings.NewReader(fp+"\n"), io.Discard, &jsonProbe{}); err != nil || code != 0 {
+		t.Fatalf("link add = %d, %v", code, err)
+	}
+	got, err := manifest.Load(manifest.DefaultPath(stateDir))
+	if err != nil {
+		t.Fatalf("load manifest: %v", err)
+	}
+	if got.SchemaVersion != manifest.LinkEventsConfigVersion {
+		t.Fatalf("schema_version = %d, want %d", got.SchemaVersion, manifest.LinkEventsConfigVersion)
+	}
+	if len(got.Links) != 2 || got.Links[0].Name != "first" || got.Links[0].Events == nil || !got.Links[0].Events.Enabled || got.Links[1].Name != "second" {
+		t.Fatalf("manifest links = %+v; want first (with events) and second", got.Links)
+	}
+}
+
+// Regression (agent-message-queue-5twy5): link add must refuse an unreadable
+// manifest before redeeming the one-time code with the server.
+func TestLinkAddRefusesUnreadableManifestBeforeRedeem(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AM_ROOT", "")
+	prevStart := startEndpoint
+	startEndpoint = func(_, _ string) error { return nil }
+	t.Cleanup(func() { startEndpoint = prevStart })
+
+	root := mkQueue(t, t.TempDir())
+	stateDir := filepath.Join(root, stateDirName)
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.DefaultPath(stateDir), []byte("{corrupt manifest"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var redeemCalls atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/link/info", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(linkInfo{
+			ServerID: "srv_example",
+			LinkURL:  "wss://link.example.test/api/v1/link",
+		})
+	})
+	mux.HandleFunc("POST /api/v1/link/redeem", func(w http.ResponseWriter, _ *http.Request) {
+		redeemCalls.Add(1)
+		http.Error(w, "should not redeem", http.StatusInternalServerError)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	if _, _, err := linkAdd([]string{"--root", root, "example", srv.URL, "--code", "K7Q4-M2XD"}, strings.NewReader(""), io.Discard, &jsonProbe{}); err == nil {
+		t.Fatal("link add succeeded with corrupt manifest, want error")
+	}
+	if got := redeemCalls.Load(); got != 0 {
+		t.Fatalf("redeem calls = %d, want 0", got)
 	}
 }
