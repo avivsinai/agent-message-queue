@@ -272,6 +272,34 @@ A reminder at or above `obligation_max_age` (default 14 d) never fires
 because the request expires first. The first enablement sends one notice for
 each open question already past the limit.
 
+## Dispatch plan
+
+`dispatch.plan` in the project `.amqrc` selects how AMQ uses the flow planner:
+
+```json
+{
+  "root": ".agent-mail",
+  "dispatch": {
+    "lead": "lead",
+    "plan": "advise"
+  }
+}
+```
+
+| Value | Behavior |
+| --- | --- |
+| `off` | Disables flow planner advice and automatic move selection. |
+| `advise` | Default (also used when omitted or empty). Shows the plan as advice without changing claim selection. |
+| `follow` | Reserved for automatic move selection in `amq dispatch next`; refused with a plain sentence until the follow slice lands. |
+
+Unknown values and `follow` are refused when `.amqrc` is loaded. `dispatch.plan`
+is the only planner setting; there are no numeric tuning knobs. **Known limit:**
+`amq dispatch plan` is read-only advice today; `follow` execution in
+`amq dispatch next` and board `.amqrc` hot-reload (keeping the last good value
+on a refused edit) are tracked in
+[issue 3144](https://github.com/avivsinai/agent-message-queue/issues/3144). See
+[Flow planner](flow-planner.md).
+
 ## Hot reload
 
 A long-running AMQ process must re-read its configuration while it runs.
