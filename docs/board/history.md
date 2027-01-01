@@ -189,6 +189,36 @@ object gives `count` (the sum over covered rows, null when none are covered),
 `covered` (rows with known review data) and `total` (all rows). This projection does not change the
 Models view or its `cost_per_accepted` rendering.
 
+`delivery.flow` measures released work without inventing missing timestamps.
+`actual.mean_seconds` is the mean ready-to-release time over rows with both
+timestamps. `no_wait.mean_seconds` holds each row's recorded operations fixed
+and removes only time between them: ready-to-start, final-review-to-merge, and
+merge-to-release. Build is start to first review request; one review round is
+the span from its first request to its last response, so parallel reviewers
+are not summed; repair is the span between review rounds. Complete evidence
+for every stage is required. `covered` and `total` accompany each mean, and an
+uncovered mean is null, never zero.
+
+`stages` divides the same covered timelines into scheduling, build, review,
+repair, merge, and release. `share_of_wait` is the stage's share of the
+between-operation wait; it is null when that wait is zero. This is a no-queue
+bound for the same recorded operations, not a claim that another policy is
+optimal or that all recorded waiting is removable. `scheduling` totals the
+ready-to-start interval and the part that does not overlap another recorded
+build or repair by that seat. This is evidence of recorded availability, not
+proof that a process was idle. `repair` totals repair intervals and their
+overlap with another build or repair by the same seat.
+
+`reviewers` counts a non-strict author paired with a strict final reviewer.
+Strictness is the upper half by raw typed changes-requested rate among seats
+with at least eight verdicts in the cohort. The author must be qualified and
+outside that half, and every final reviewer must be qualified; otherwise the
+row is not covered and `share` remains null when no row qualifies. This raw
+pairing measure does not claim that strictness proves defect detection.
+`post_delivery_findings` counts delivered `fix-of` tasks after the source
+task's delivery. Unresolved lineage, missing review evidence, or missing
+chronology increments `unknown`, not a zero finding count.
+
 ### Propose an owner review audit
 
 This is opt-in through the user's `~/.amq/board.json`, not project config:

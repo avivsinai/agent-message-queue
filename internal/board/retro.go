@@ -321,6 +321,9 @@ func (s Snapshot) WriteRetroText(w io.Writer, view RetroView, period string) err
 			if err := writeRetroDeliveryCohort(w, *view.Delivery); err != nil {
 				return err
 			}
+			if err := WriteRetroFlow(w, view.Delivery.Flow); err != nil {
+				return err
+			}
 		}
 	}
 	if err := WriteRetroEscapes(w, view.Escapes); err != nil {

@@ -25,6 +25,7 @@ type RetroDeliveryReport struct {
 	// ChangeRequests totals the typed changes-requested verdicts of rows with
 	// known review data.
 	ChangeRequests RetroDeliveryChangeRequests `json:"change_requests"`
+	Flow           RetroFlowReport             `json:"flow"`
 }
 
 // RetroDeliveryChangeRequests counts typed changes-requested review verdicts
@@ -213,8 +214,14 @@ type retroDeliveryReviewRound struct {
 
 // deliveryHistory selects deliveries in [since, until) but retains their
 // later evidence through the caller's clock, including for compare windows.
-func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDeliveryReport {
-	report := RetroDeliveryReport{
+func (s Snapshot) deliveryHistory(since, until, through time.Time) (report RetroDeliveryReport) {
+	defer func() {
+		report.Flow = buildRetroFlow(report)
+		if report.HistoryCovered {
+			report.Flow.Findings = s.retroFlowPostDeliveryFindings(since, until)
+		}
+	}()
+	report = RetroDeliveryReport{
 		Schema: 1, Since: since.UTC(), Until: until.UTC(),
 		Rows: []RetroDeliveryRow{}, Seats: []RetroDeliverySeat{},
 	}
