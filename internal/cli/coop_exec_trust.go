@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -263,20 +264,48 @@ func codexStartupTrust(dir string) startupTrust {
 }
 
 // claudeStartupTrust reads Claude Code's global config ($CLAUDE_CONFIG_DIR
-// or the home directory, .claude.json): the dialog shows until
-// projects["<dir>"].hasTrustDialogAccepted is true for dir or an ancestor
-// inside its git checkout. Seen live on Claude Code 2.1.308: a
-// subdirectory of a trusted checkout asks nothing, while a new checkout
-// below a trusted non-git directory asks. Outside a checkout every
-// ancestor counts, which reads as accepted where in doubt.
+// or the home directory, .claude.json). Trust of any ancestor covers dir; a
+// linked worktree also inherits its main checkout's trust. Home and its
+// ancestors read as trusted because Claude records no home trust that could
+// release a hold. Unreadable trust stays unknown so an existing marker does
+// not close on doubt.
 func claudeStartupTrust(dir string) startupTrust {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return startupTrustUnknown
+	}
+	dirKeys := codexlaunch.TrustKeys(dir)
+	for _, start := range dirKeys {
+		for _, homeKey := range codexlaunch.TrustKeys(home) {
+			if claudePathAtOrAbove(start, homeKey) {
+				return startupTrustAccepted
+			}
+		}
+	}
 	configDir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
+	legacyDir := configDir
 	if configDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
+		configDir = home
+		legacyDir = filepath.Join(home, ".claude")
+	}
+	// Only a non-empty legacy file in Claude's config folder can own trust.
+	if info, err := os.Stat(filepath.Join(legacyDir, ".config.json")); err == nil {
+		if info.Size() > 0 {
 			return startupTrustUnknown
 		}
-		configDir = home
+	} else if !os.IsNotExist(err) {
+		return startupTrustUnknown
+	}
+	for _, name := range [...]string{
+		".claude-staging-oauth.json",
+		".claude-local-oauth.json",
+		".claude-custom-oauth.json",
+	} {
+		// Another settings file may own trust. Its presence proves nothing
+		// about the dialog, so .claude.json must not create or release a hold.
+		if _, err := os.Stat(filepath.Join(configDir, name)); !os.IsNotExist(err) {
+			return startupTrustUnknown
+		}
 	}
 	raw, err := os.ReadFile(filepath.Join(configDir, ".claude.json"))
 	if err != nil {
@@ -290,18 +319,28 @@ func claudeStartupTrust(dir string) startupTrust {
 	if json.Unmarshal(raw, &config) != nil {
 		return startupTrustUnknown
 	}
-	top := codexlaunch.NearestGitAncestor(dir)
-	for _, start := range codexlaunch.TrustKeys(dir) {
-		for d := start; ; d = filepath.Dir(d) {
-			if config.Projects[d].HasTrustDialogAccepted {
+	starts := dirKeys
+	if root := codexlaunch.GitTrustRoot(dir); root != "" {
+		starts = append(starts, codexlaunch.TrustKeys(root)...)
+	}
+	for _, start := range starts {
+		for path, project := range config.Projects {
+			if project.HasTrustDialogAccepted && claudePathAtOrAbove(path, start) {
 				return startupTrustAccepted
-			}
-			if d == top || filepath.Dir(d) == d {
-				break
 			}
 		}
 	}
 	return startupTrustPending
+}
+
+// claudePathAtOrAbove reports whether ancestor is path or one of its parents.
+// macOS folder trust ignores letter case.
+func claudePathAtOrAbove(ancestor, path string) bool {
+	if runtime.GOOS == "darwin" {
+		ancestor, path = strings.ToLower(ancestor), strings.ToLower(path)
+	}
+	rel, err := filepath.Rel(ancestor, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // syncStartupDialogMarker assesses a manual launch's final harness args.
@@ -335,7 +374,9 @@ func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []st
 		if err != nil {
 			return err
 		}
-		if name, dir, trust := startupTrustDialog(binaryPath, args, wd); name != "" && trust != startupTrustAccepted && !hold {
+		if name, dir, trust := startupTrustDialog(binaryPath, args, wd); name != "" && trust != startupTrustAccepted && !hold &&
+			(name != launch.ClaudeProvider || trust == startupTrustPending) {
+			// Only positive pending evidence creates a no-hook Claude hold.
 			marker = wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: name, Cwd: dir}
 			hold = true
 		}
@@ -363,7 +404,11 @@ func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []st
 		if !available {
 			marker, hold = wakeDialogMarker{}, false
 		}
-	} else if hold && managed && guard == "" && (provider != launch.PiProvider || !startupEvidenceAvailable(binaryPath, args, managed)) {
+	} else if hold && managed && guard == "" &&
+		(provider != launch.ClaudeProvider || marker.Kind != "") &&
+		(provider != launch.PiProvider || !startupEvidenceAvailable(binaryPath, args, managed)) {
+		// Claude records folder trust without a dialog hook. Other startup
+		// screens, including Claude's bypass screen, have no release evidence.
 		marker, hold = wakeDialogMarker{}, false
 	}
 	if hold && gate != nil {
@@ -1055,9 +1100,10 @@ func startupDialogMarkerDecision(harness, dir string, trust startupTrust, update
 // marker whose harness now records that it trusts the directory. A Codex
 // Startup marker never closes on a record: the trust record is shared by
 // every terminal, and another terminal's answer does not close this one's
-// screen, so only a prompt hook of its launch releases it. A record that cannot be
-// read or does not decide keeps the marker open, and so does an update
-// prompt marker. cache keeps the last answer while the harness's trust file
+// screen, so only a prompt hook of its launch releases it. A record that
+// cannot be read or does not decide keeps the marker open. Other harnesses,
+// non-trust kinds, and malformed markers do not close here. cache keeps the
+// last answer while the harness's trust file
 // is unchanged, so a held wake does not reparse it on every recheck.
 func startupDialogClosed(raw []byte, cache *startupDialogCache) bool {
 	var marker wakeDialogMarker
