@@ -123,6 +123,8 @@ func TestWorkPlanRendersStoredPlanStaleAndMissing(t *testing.T) {
 		"up to 2 per worker",
 		"review 1",
 		plan.OrderSummary,
+		"Review times are starting values: 0 of 5 measured reviews (S, M).",
+		"Review pass rates are starting values: 0 of 5 measured reviews (S, M).",
 		"alice",
 		"bob",
 		plan.NoSeatLabel,

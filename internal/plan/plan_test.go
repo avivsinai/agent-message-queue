@@ -439,6 +439,114 @@ func TestComputeDisclosesMissingUsageAndMachineReadings(t *testing.T) {
 	}
 }
 
+func TestStartingEstimatesAreDisclosed(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		samples int
+		want    string
+	}{
+		{name: "four_review_times", samples: 4, want: "Review times are starting values: 4 of 5 measured reviews."},
+		{name: "five_review_times", samples: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := testWorld([]Item{ready("task", P2, Small, 0)}, testSeat("a"))
+			w.History = nil
+			for _, kind := range []Verb{Build, Repair, Release} {
+				for range 5 {
+					w.History = append(w.History, HistoryRow{Kind: kind, Size: Small, Hours: 1})
+				}
+			}
+			for range tc.samples {
+				w.History = append(w.History, HistoryRow{Kind: Inspect, Size: Small, Hours: 1})
+			}
+			passed := true
+			for _, round := range []int{1, 2} {
+				for range 5 {
+					w.History = append(w.History, HistoryRow{Kind: Inspect, Size: Small, HoursUnknown: true, Round: round, Pass: &passed})
+				}
+			}
+			computed := Compute(w)
+			lines := Present(w, computed, testNow, PresentOptions{}).Unknown
+			if tc.want != "" && !slices.Contains(lines, tc.want) {
+				t.Errorf("starting estimate is not disclosed: %q\nunknowns: %#v", lines, computed.Unknown)
+			}
+			if tc.want == "" && slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "starting values") }) {
+				t.Errorf("measured estimate is called a starting value: %q", lines)
+			}
+			if tc.samples != 4 {
+				return
+			}
+			// A two-review item uses a different, smaller sample. Item order must
+			// not replace that count with the ordinary review sample count.
+			for i := range w.History {
+				if w.History[i].Kind == Inspect && !w.History[i].HoursUnknown {
+					w.History[i].Reviews = 2
+					break
+				}
+			}
+			w.Items[0].ID = "z-ordinary"
+			twoReviews := ready("two-reviews", P2, Small, 0)
+			twoReviews.Reviews = 2
+			w.Items = append(w.Items, twoReviews)
+			for range 2 {
+				lines = Present(w, Compute(w), testNow, PresentOptions{}).Unknown
+				want := "Review times are starting values: 1 of 5 measured reviews."
+				if !slices.Contains(lines, want) {
+					t.Errorf("smaller two-review sample was overwritten: %q", lines)
+				}
+				slices.Reverse(w.Items)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		verdicts int
+		want     string
+	}{
+		{name: "four_later_verdicts", verdicts: 4, want: "Review pass rates are starting values: 4 of 5 measured reviews."},
+		{name: "five_later_verdicts", verdicts: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := ready("repair", P2, Small, 0)
+			item.Stage, item.Round, item.Holder = Rework, 2, "h/a/a"
+			w := testWorld([]Item{item}, testSeat("a"))
+			w.History = nil
+			for _, kind := range []Verb{Repair, Release} {
+				for range 5 {
+					w.History = append(w.History, HistoryRow{Kind: kind, Size: Small, Hours: 1})
+				}
+			}
+			passed := true
+			for i := range 5 {
+				row := HistoryRow{Kind: Inspect, Size: Small, Hours: 1, Round: 2}
+				if i < tc.verdicts {
+					row.Pass = &passed
+				}
+				w.History = append(w.History, row)
+			}
+			lines := Present(w, Compute(w), testNow, PresentOptions{}).Unknown
+			if tc.want != "" && !slices.Contains(lines, tc.want) {
+				t.Errorf("starting pass rate is not disclosed: %q", lines)
+			}
+			if tc.want == "" && slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "starting values") }) {
+				t.Errorf("measured pass rate is called a starting value: %q", lines)
+			}
+		})
+	}
+
+	t.Run("pending_release", func(t *testing.T) {
+		w := World{Host: "h", Now: testNow, Seats: []Seat{testSeat("a")}, Releases: []ReleaseState{{
+			Repo: "org/app", Count: 1, Running: pointer(false), Oldest: testNow.Add(-time.Hour),
+		}}}
+		lines := Present(w, Compute(w), testNow, PresentOptions{}).Unknown
+		want := "Release times are starting values: 0 of 5 measured releases."
+		if !slices.Contains(lines, want) {
+			t.Errorf("pending release estimate is not disclosed: %q", lines)
+		}
+	})
+}
+
 func TestUnknownsAndJSONAreExplicitAndDeterministic(t *testing.T) {
 	old := testNow.Add(-6 * time.Hour)
 	w := testWorld([]Item{ready("unknown", PriorityUnknown, SizeUnknown, 0)}, testSeat("a"), testSeat("b"))
