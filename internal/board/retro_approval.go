@@ -11,11 +11,14 @@ import (
 // exact pre-merge head. It carries the verdict so a later changes_requested on
 // the same head conflicts with an earlier GO instead of being discarded.
 type retroApprovalEvidence struct {
-	requestID string
-	reviewer  string
-	verdict   string
-	created   time.Time
-	response  string
+	requestID   string
+	reviewer    string
+	verdict     string
+	created     time.Time
+	requestedAt time.Time
+	root        string
+	session     string
+	response    string
 }
 
 // retroApprovalKey joins a delivery to its typed verdicts by task ref,
@@ -85,12 +88,16 @@ func newRetroApprovalIndex(s Snapshot) *retroApprovalIndex {
 				continue
 			}
 			k := retroApprovalKey{namespace: m.Namespace, taskRef: taskRef, head: openerCommit}
+			requestedAt, _ := time.Parse(time.RFC3339Nano, m.Created)
 			idx.byKey[k] = append(idx.byKey[k], retroApprovalEvidence{
-				requestID: m.ID,
-				reviewer:  v.Seat.Handle,
-				verdict:   v.Verdict,
-				created:   v.Created,
-				response:  v.ResponseID,
+				requestID:   m.ID,
+				reviewer:    v.Seat.Handle,
+				verdict:     v.Verdict,
+				created:     v.Created,
+				requestedAt: requestedAt,
+				root:        modelMessageRoot(m),
+				session:     v.Seat.Session,
+				response:    v.ResponseID,
 			})
 		}
 	}

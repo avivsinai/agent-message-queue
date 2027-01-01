@@ -359,7 +359,7 @@ func causeOfWatchError(err error) string {
 }
 
 func (s *eventScheduler) membership(path string) bool {
-	return filepath.Clean(path) == filepath.Clean(s.run.held.BaseRoot) || filepath.Base(path) == "agents"
+	return filepath.Clean(path) == filepath.Clean(s.run.held.BaseRoot) || filepath.Base(path) == "agents" || filepath.Base(path) == "watch-wanted.lock"
 }
 
 type mailboxFacts struct {

@@ -149,7 +149,7 @@ func ProjectPane(model Model) PaneModel {
 	// the other degraded sources, then the healthy ones, each in model order.
 	rank := func(v SourceView) int {
 		switch {
-		case v.Name == "board-state" && v.Status == StatusDegraded:
+		case (v.Name == "board-state" || v.Name == "board-collector") && v.Status == StatusDegraded:
 			return 0
 		case v.Status == StatusDegraded:
 			return 1

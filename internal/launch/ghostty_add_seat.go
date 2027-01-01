@@ -114,7 +114,11 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 		}
 		opened = true
 		parent := bound[len(bound)-1]
-		raw, err := b.run(context.Background(), "split", parent, req.ProjectRoot, paneSplitDirection(baseline.Placement.Effective.Layout))
+		direction := paneSplitDirection(baseline.Placement.Effective.Layout)
+		if baseline.Placement.Effective.Layout == PlacementLayoutMain && len(bound) == 1 {
+			direction = "down"
+		}
+		raw, err := b.run(context.Background(), "split", parent, req.ProjectRoot, direction)
 		if err != nil {
 			return CreateResult{}, fmt.Errorf("create Ghostty split for %s: %w (the split may exist); close only an unclassified split, then run amq launch again", agent.Handle, err)
 		}

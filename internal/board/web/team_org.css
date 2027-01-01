@@ -2,6 +2,7 @@
    consultants beside their team lead. The rules below are the reference ones; AMQ additions follow them. */
 .org-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px 24px; }
 .org-summary { margin: 8px 0 0; max-width: 66ch; color: var(--body); font-size: 17px; line-height: 1.45; }
+.team-view-switch { margin: 0; }
 .waits-pill { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 16px 4px 12px; border: 0; border-radius: 999px; background: var(--wait); color: #FFFFFF; font-size: 14px; font-weight: 600; }
 .waits-pill:hover { background: var(--wait-ink); }
 .pill-dot { width: 8px; height: 8px; border-radius: 50%; background: #FFFFFF; }

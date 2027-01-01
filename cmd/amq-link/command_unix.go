@@ -50,6 +50,14 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			return err
 		}
 		return runRelay(ctx, path, say)
+	case "status":
+		config := flags.String("config", "", "relay configuration file")
+		jsonOut := flags.Bool("json", false, "output status as JSON")
+		requirePQC := flags.Bool("require-pqc", false, "fail unless live connections negotiated post-quantum TLS")
+		if err := parse(flags, args[1:]); err != nil {
+			return err
+		}
+		return runStatus(*config, *jsonOut, *requirePQC, stdout)
 	case "identity":
 		create := flags.Bool("new", false, "create the identity file")
 		file := flags.String("file", "", "identity file")

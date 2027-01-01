@@ -122,7 +122,8 @@ type pageData struct {
 	CSS               template.CSS
 	JS                template.JS
 	CSP               string
-	Project           string
+	Title             string
+	TabTitle          string
 	Health            string
 	PasskeyText       string
 	Generated         string
@@ -161,6 +162,7 @@ type pageModel struct {
 	ConfirmedAt time.Time      `json:"confirmed_at,omitzero"`
 	Generation  uint64         `json:"generation,omitempty"`
 	Overlay     string         `json:"overlay_revision,omitempty"`
+	Collector   string         `json:"collector,omitempty"`
 }
 
 // pagePasskey is the passkey state per address of the board: State for this
@@ -231,6 +233,12 @@ func confirmationTime(m Model) time.Time {
 
 func buildPageModel(m Model) pageModel {
 	page := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Overlay: m.OverlayRevision, Inbox: buildPageOwnerInbox(m.Inbox)}
+	for _, source := range m.Sources {
+		if source.Name == "board-collector" && source.Status == StatusDegraded {
+			page.Collector = source.Detail
+			break
+		}
+	}
 	if m.Passkey != nil {
 		page.Passkey = &pagePasskey{State: m.Passkey.State, Proxy: m.Passkey.Proxy}
 	}
@@ -290,10 +298,13 @@ func buildPage(m Model, regenerate string) pageData {
 		confirmed = confirmationTime(m).Format(time.RFC3339)
 		clock = published.Local().Format("Jan 2, 15:04 MST")
 	}
-	project := projectLabel(m.Project, m.Dir)
-	displayTitle := clean(project)
-	if m.Config.DisplayTitle != "" {
-		displayTitle = clean(m.Config.DisplayTitle)
+	title := "AMQ Board"
+	tabTitle := title
+	if project := projectLabel(m.Project, m.Dir); project != "" {
+		tabTitle += " - " + project
+	}
+	if configured := clean(m.Config.DisplayTitle); configured != "" {
+		title, tabTitle = configured, configured
 	}
 	p := pageData{
 		AnswerLimit:       answerTextLimit,
@@ -308,7 +319,8 @@ func buildPage(m Model, regenerate string) pageData {
 		CSS:             template.CSS(pageCSS),
 		JS:              template.JS(pageJS),
 		CSP:             pageCSP,
-		Project:         displayTitle,
+		Title:           title,
+		TabTitle:        tabTitle,
 		Health:          HealthLine(m, now),
 		PasskeyText:     passkeyText(m),
 		Generated:       generated,

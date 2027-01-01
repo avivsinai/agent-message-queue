@@ -110,6 +110,10 @@ The Work page shows each current card in the column of its stage, and
 `amq-board --view flow` prints the same cards and recently shipped work.
 Its Done tab (`#work-done`) lists every card shipped in the Shipped window,
 newest first.
+When a stored flow plan is available and `dispatch.plan` is `advise`, the Work
+page and `amq-board --view flow` show the plan above the stage columns; they
+omit it when the plan is missing, unusable, or `dispatch.plan` is `off`, and
+show its age first when stale.
 Retro has no board page. Retro measures request and owner-wait
 facts from the previous seven days, and `amq-board retro --since 7d` shows
 them. Its schedule runs every Sunday at 06:30 in the owner's time zone, on the first
@@ -151,8 +155,9 @@ lead to waiting seats. Links use Inbox targets; an omitted Inbox row opens
 the Inbox view. Desktop Canvas places the same nested list in a fixed frame.
 Drag pans, and arrow keys pan when the frame itself has focus. Control or
 Command with the wheel and a trackpad pinch zoom. Plus and minus zoom and zero
-fits on the focused frame. Buttons provide the same zoom and Fit actions plus
-Canvas and List. Desktop List is a flat server-rendered table of the
+fits on the focused frame. Buttons provide the same zoom and Fit actions. The
+Teams header has a Chart and List switch. List is the default, and the browser
+remembers the choice for this board address. Desktop List is a flat server-rendered table of the
 coordinator, team agents, and non-team stations, with state, current owned
 work, last recorded activity, and filters. The Team column links to the team,
 also when that team has no chart yet. It says Not on a team only when no agent

@@ -54,11 +54,12 @@ func TestDispatchPlanPrintsTheStoredPlan(t *testing.T) {
 		want string
 	}{
 		{now: now.Add(40 * time.Second), want: `Now limited by: build. 2 open, 2 free workers can take one; about 3.4 h of work left.
-Open now:  build 2 (2 free workers can take one)  review 1 (3 free workers can take one)  rework 1 (3 free workers can take one)
+Open now:  build 2 (up to 2 per worker; 2 free workers can take one)  review 1 (3 free workers can take one)  rework 1 (3 free workers can take one)
 
- ben   review  #3171 empty board    first by priority and the time it still needs: waits 38 min, priority 1, about 0.7 h until users have it, this seat sends back 100 % of its reviews, open builds 0
+In order of priority and the time that is left.
+ ben   review  #3171 empty board    waits 38 min, priority 1, about 0.7 h until users have it
  ada   rework  qx41 quality report  this seat built it and still knows it: waits 6 min, priority 1, about 1.2 h until users have it
- cleo  build   nz4u task size       first by priority and the time it still needs: waits 5.0 h, priority 2, about 1.5 h until users have it
+ cleo  build   nz4u task size       waits 5.0 h, priority 2, about 1.5 h until users have it
  dana  wait                         its account has too little usage left for one more task: 5 % left, a task uses about 19 %, tasks to pay for 1; until Thu 02:00 UTC
 Ready for over 72 hours without a start: r7km (4 days). Raise the priority, split the work or close it.
 

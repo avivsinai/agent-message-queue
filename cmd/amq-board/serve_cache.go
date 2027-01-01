@@ -32,13 +32,15 @@ type serveSnapshot struct {
 
 	probe board.GenerationMemo
 
-	mu            sync.Mutex
-	generation    uint64
-	bucket        int64
-	cfg           board.Config
-	model         board.Model
-	fresh         board.Freshness
-	ownerRevision string
+	mu               sync.Mutex
+	generation       uint64
+	bucket           int64
+	cfg              board.Config
+	model            board.Model
+	fresh            board.Freshness
+	ownerRevision    string
+	followedRevision string
+	followedKey      string
 	// evidence holds the decoded message bodies of the last good load, so the
 	// next load reads only the files of new messages.
 	evidence *board.EvidenceHold
@@ -68,6 +70,9 @@ type serveSnapshot struct {
 	// storedCopy retains only the verified public facts when message evidence
 	// is degraded; the ordinary serve fallback remains unchanged.
 	storedCopy bool
+
+	collector        *serveCollector
+	collectorStopped bool
 }
 
 type historyViewStamp struct {
@@ -166,16 +171,27 @@ func ownerOverlayRevision(revision string, degraded bool) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func newServeSnapshot(store *board.Store, dir, amq string, collector *serveCollector) *serveSnapshot {
+	return &serveSnapshot{store: store, now: time.Now, history: readHistoryViewStore, retroDir: dir, retroRunner: execRunner{amqExe: amq}, collector: collector}
+}
+
 func serveBuilder(cache *serveSnapshot, now func() time.Time, logf func(string, ...any), stop func()) func(context.Context, board.FileConfig) board.Model {
 	return func(ctx context.Context, cfg board.FileConfig) board.Model {
 		cache.now = now
-		return cache.load(ctx, cfg, logf, stop)
+		stopped := cache.collector != nil && cache.collector.isStopped()
+		model := cache.load(ctx, cfg, logf, stop)
+		cache.collectorStopped = stopped
+		if stopped {
+			model.Sources = append(model.Sources, board.SourceView{Name: "board-collector", Status: board.StatusDegraded, ReadFailed: true, Detail: collectorStoppedDetail})
+		}
+		return model
 	}
 }
 
 // ready probes the publication even when a read occurs in the cached bucket.
 // A failed probe cannot establish that retained bytes are current.
 func (c *serveSnapshot) ready(ctx context.Context, cfg board.Config, generation uint64, bucket int64) bool {
+	stopped := c.collector != nil && c.collector.isStopped()
 	current, err := c.store.PublishedGeneration(ctx, &c.probe)
 	if err != nil {
 		return false
@@ -188,7 +204,8 @@ func (c *serveSnapshot) ready(ctx context.Context, cfg board.Config, generation 
 	defer c.mu.Unlock()
 	at := c.now()
 	fresh := c.store.Freshness()
-	return current == generation && c.fresh == fresh && ownerRevision == c.ownerRevision && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && reflect.DeepEqual(cfg, c.cfg) && c.historyMatches()
+	followedRev := c.store.FollowedRevision()
+	return stopped == c.collectorStopped && current == generation && c.fresh == fresh && ownerRevision == c.ownerRevision && followedRev == c.followedRevision && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && reflect.DeepEqual(cfg, c.cfg) && c.historyMatches()
 }
 
 type savedHistory struct {
@@ -311,8 +328,10 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	ownerRevision, ownerErr := c.store.OwnerInstructionStateRevision()
 	probeErr = errors.Join(probeErr, ownerErr)
 	fresh := c.store.Freshness()
+	followedRev := c.store.FollowedRevision()
+	followedKey := followedConfigKey(cfg)
 	// History uses a separate failure flag, never the plan-facts error.
-	if probeErr == nil && generation == c.generation && bucket == c.bucket && reflect.DeepEqual(cfg.Board, c.cfg) && fresh == c.fresh && ownerRevision == c.ownerRevision && c.historyMatches() {
+	if probeErr == nil && generation == c.generation && bucket == c.bucket && reflect.DeepEqual(cfg.Board, c.cfg) && fresh == c.fresh && ownerRevision == c.ownerRevision && followedRev == c.followedRevision && followedKey == c.followedKey && c.historyMatches() {
 		return c.model
 	}
 	state, err := c.store.ReadView(ctx)
@@ -331,6 +350,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		model.UnrecordedRead = false
 		model.Unrecorded = nil
 		model.OverlayRevision = ownerOverlayRevision(ownerRevision, true)
+		attachFollowed(&model, *c.store, cfg, c.retroDir)
 		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail(reloadFailedDetail, err)})
 		return model
 	} else if probeErr != nil {
@@ -414,6 +434,8 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		model.UnrecordedRead = false
 		model.Unrecorded = nil
 	}
+	attachFollowed(&model, *c.store, cfg, c.retroDir)
+	followedRev = c.store.FollowedRevision()
 	if err != nil {
 		// Public facts can survive a degraded read. Owner-only rows cannot:
 		// neither a retained snapshot nor a retained model may restore them.
@@ -424,7 +446,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail(reloadFailedDetail, err)})
 	} else {
 		c.cfg = cfg.Board
-		c.fresh, c.ownerRevision = fresh, ownerRevision
+		c.fresh, c.ownerRevision, c.followedRevision, c.followedKey = fresh, ownerRevision, followedRev, followedKey
 		c.evidence = evidence
 		if probeErr == nil {
 			c.generation, c.bucket, c.model = generation, bucket, model
