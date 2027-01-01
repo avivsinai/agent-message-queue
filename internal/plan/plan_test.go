@@ -439,6 +439,39 @@ func TestComputeDisclosesMissingUsageAndMachineReadings(t *testing.T) {
 	}
 }
 
+func TestStartingTimeEstimatesAreDisclosed(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		samples int
+		want    string
+	}{
+		{name: "four", samples: 4, want: "Review times are starting values: 4 of 5 measured reviews."},
+		{name: "five", samples: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := testWorld([]Item{ready("task", P2, Small, 0)}, testSeat("a"))
+			w.History = nil
+			for _, kind := range []Verb{Build, Inspect, Repair, Release} {
+				n := 5
+				if kind == Inspect {
+					n = tc.samples
+				}
+				for range n {
+					w.History = append(w.History, HistoryRow{Kind: kind, Size: Small, Hours: 1})
+				}
+			}
+			computed := Compute(w)
+			lines := Present(w, computed, testNow, PresentOptions{}).Unknown
+			if tc.want != "" && !slices.Contains(lines, tc.want) {
+				t.Errorf("starting estimate is not disclosed: %q\nunknowns: %#v", lines, computed.Unknown)
+			}
+			if tc.want == "" && slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "starting values") }) {
+				t.Errorf("measured estimate is called a starting value: %q", lines)
+			}
+		})
+	}
+}
+
 func TestUnknownsAndJSONAreExplicitAndDeterministic(t *testing.T) {
 	old := testNow.Add(-6 * time.Hour)
 	w := testWorld([]Item{ready("unknown", PriorityUnknown, SizeUnknown, 0)}, testSeat("a"), testSeat("b"))

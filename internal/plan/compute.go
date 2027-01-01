@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -40,6 +41,7 @@ type computer struct {
 	estimates estimates
 	budgets   map[string][]budget
 	unknowns  map[string]Unknown
+	starting  map[string]map[Size]int
 }
 
 // Compute derives a plan only from world. It neither mutates world nor reads
@@ -59,6 +61,7 @@ func Compute(world World) Plan {
 		p.Notices = append(p.Notices, notice.Because.String())
 	}
 	p.Constraint = c.constraint(available)
+	c.discloseStartingTimes()
 	for _, u := range c.unknowns {
 		p.Unknown = append(p.Unknown, u)
 	}
@@ -224,6 +227,7 @@ func (c *computer) remaining(item Item) float64 {
 	if !item.Since.IsZero() {
 		age = c.world.Now.Sub(item.Since).Hours()
 	}
+	c.noteEstimateTimes(item)
 	return c.estimates.remaining(item, age, ownerWait)
 }
 
@@ -630,6 +634,73 @@ func (c *computer) constraint(available map[Verb]int) string {
 		return constraintTextReady(best, waits[best], ready, blocked, backlog, free)
 	}
 	return constraintText(best, waits[best], open[best], free)
+}
+
+func (c *computer) noteEstimateTimes(item Item) {
+	z := sizeOf(item.Class)
+	size := [...]Size{Small, Medium, Large}[z]
+	reviewSamples := c.estimates.review[z].n
+	if item.reviews() >= 2 {
+		reviewSamples = c.estimates.twoDuration[z].n
+	}
+	switch item.Stage {
+	case Merge, Merged:
+		// Only the release estimate contributes to delivery after approval.
+	case Review, Rework:
+		c.noteStartingEstimate("review", size, reviewSamples)
+		c.noteStartingEstimate("repair", size, c.estimates.repair[z].n)
+	default:
+		c.noteStartingEstimate("build", size, c.estimates.build[z].n)
+		c.noteStartingEstimate("review", size, reviewSamples)
+		c.noteStartingEstimate("repair", size, c.estimates.repair[z].n)
+	}
+	c.noteStartingEstimate("release", SizeUnknown, c.estimates.end.n)
+}
+
+func (c *computer) noteStartingEstimate(kind string, size Size, samples int) {
+	if samples >= 5 {
+		return
+	}
+	if c.starting == nil {
+		c.starting = map[string]map[Size]int{}
+	}
+	if c.starting[kind] == nil {
+		c.starting[kind] = map[Size]int{}
+	}
+	c.starting[kind][size] = samples
+}
+
+func (c *computer) discloseStartingTimes() {
+	for _, kind := range []string{"build", "review", "repair", "release"} {
+		groups := c.starting[kind]
+		if len(groups) == 0 {
+			continue
+		}
+		sampleSet := map[int]bool{}
+		for _, samples := range groups {
+			sampleSet[samples] = true
+		}
+		sampleCounts := make([]int, 0, len(sampleSet))
+		for samples := range sampleSet {
+			sampleCounts = append(sampleCounts, samples)
+		}
+		sort.Ints(sampleCounts)
+		var counts []string
+		for _, samples := range sampleCounts {
+			var sizes []string
+			for _, size := range [...]Size{Small, Medium, Large, SizeUnknown} {
+				if n, ok := groups[size]; ok && n == samples {
+					sizes = append(sizes, string(size))
+				}
+			}
+			count := fmt.Sprintf("%d of 5 measured %ss", samples, kind)
+			if len(groups) > 1 {
+				count += " (" + strings.Join(sizes, ", ") + ")"
+			}
+			counts = append(counts, count)
+		}
+		c.unknown(kind+"_time", "", "", "starting values: "+strings.Join(counts, "; "))
+	}
 }
 
 func (c *computer) unknown(field, item, seat, effect string) {
