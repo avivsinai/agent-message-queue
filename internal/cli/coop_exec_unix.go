@@ -419,7 +419,7 @@ func (c *coopExecRun) defineFlags(args []string) ([]string, func()) {
 		"If neither --session nor --root is given, defaults to the declared",
 		"default_session from .amq/launch.json, or collab when none is declared.",
 		"The agent handle is derived from the command basename unless --me is set.",
-		"--role records the seat's declared role in its identity. A different role that is already recorded is refused.",
+		"--role records the seat's declared role in its identity. Omitting --role keeps a recorded role. A different role that is already recorded is refused. For a seat started by amq launch, a later plain coop exec keeps the role but drops the launch cwd and model.",
 		"",
 		"Examples:",
 		"  amq coop exec claude                              # Exec into Claude Code (declared session or collab)",
@@ -2069,12 +2069,16 @@ func publishAgentIdentity(root, rootID, handle string, invocation harness.Invoca
 		rec := agentidentity.New(handle, invocation.Harness, invocation.Wrapper, time.Now())
 		rec.UserAlias = invocation.UserAlias
 		rec.Launch = invocation.Launch
-		if rec.Launch == nil || rec.Launch.Role == "" {
-			recorded, readErr := agentidentity.ReadPinned(deliveryRoot, handle)
-			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-				return fmt.Errorf("read the recorded seat role: %w", readErr)
+		recorded, readErr := agentidentity.ReadPinned(deliveryRoot, handle)
+		if readErr == nil && recorded.Launch != nil && recorded.Launch.Role != "" {
+			requestedRole := ""
+			if rec.Launch != nil {
+				requestedRole = rec.Launch.Role
 			}
-			if readErr == nil && recorded.Launch != nil && recorded.Launch.Role != "" {
+			if requestedRole != recorded.Launch.Role {
+				if requestedRole != "" {
+					_ = writeStderr("warning: keeping recorded role %q for %s instead of requested role %q\n", recorded.Launch.Role, handle, requestedRole)
+				}
 				if rec.Launch == nil {
 					rec.Launch = &agentidentity.LaunchFacts{}
 				} else {

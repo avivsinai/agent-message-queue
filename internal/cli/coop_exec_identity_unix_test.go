@@ -59,40 +59,49 @@ func TestCoopExecRoleIdentity(t *testing.T) {
 	t.Cleanup(func() { coopExecProcess = oldExec })
 
 	for _, tc := range []struct {
-		name         string
-		roles        []string
-		wantRole     string
-		wantErr      string
-		wantIdentity bool
-		board        bool
-		ticketRole   string
-		initialRole  string
+		name            string
+		roles           []string
+		wantRole        string
+		wantErr         string
+		wantIdentity    bool
+		board           bool
+		ticketRole      string
+		initialRole     string
+		corruptIdentity bool
+		wantUnchanged   bool
 	}{
 		{name: "coordinator", roles: []string{"coordinator"}, wantRole: "coordinator", wantIdentity: true, board: true},
 		{name: "lead", roles: []string{"lead"}, wantRole: "lead", wantIdentity: true, board: true},
 		{name: "coder", roles: []string{"coder"}, wantRole: "coder", wantIdentity: true, board: true},
-		{name: "invalid role", roles: []string{"not a role"}, wantErr: "launch role"},
+		{name: "bad value refused before anything is written", roles: []string{"not a role"}, wantErr: "launch role", wantUnchanged: true},
 		{name: "no role flag", roles: []string{""}, wantIdentity: true},
+		{name: "corrupt identity then plain exec", roles: []string{""}, wantIdentity: true, corruptIdentity: true},
 		{name: "empty then role", roles: []string{"", "coder"}, wantRole: "coder", wantIdentity: true, board: true},
 		{name: "role then omitted", roles: []string{"lead", ""}, wantRole: "lead", wantIdentity: true, board: true},
 		{name: "launch role then plain exec", roles: []string{""}, wantRole: "lead", wantIdentity: true, board: true, initialRole: "lead"},
 		{name: "same recorded role", roles: []string{"lead", "lead"}, wantRole: "lead", wantIdentity: true, board: true},
 		{name: "different recorded role", roles: []string{"lead", "coder"}, wantRole: "lead", wantErr: "conflicts with recorded role", wantIdentity: true},
-		{name: "managed different role", roles: []string{"coder"}, wantErr: "conflicts with managed launch role", ticketRole: "lead"},
+		{name: "managed ticket conflict, nothing written", roles: []string{"coder"}, wantErr: "conflicts with managed launch role", ticketRole: "lead", wantUnchanged: true},
 		{name: "managed same role", roles: []string{"lead"}, wantRole: "lead", wantIdentity: true, ticketRole: "lead"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := filepath.Join(secureTempDirForTest(t), "queue")
-			if tc.initialRole != "" {
+			if tc.initialRole != "" || tc.corruptIdentity {
 				if err := fsq.EnsureRootDirs(root); err != nil {
 					t.Fatal(err)
 				}
 				if err := fsq.EnsureAgentDirs(root, "reviewer"); err != nil {
 					t.Fatal(err)
 				}
-				record := agentidentity.New("reviewer", harness.Claude, "", time.Now())
-				record.Launch = &agentidentity.LaunchFacts{Role: tc.initialRole, Cwd: "/work/team", Model: "provider/model"}
-				publishCoopExecTestIdentity(t, root, record)
+				if tc.corruptIdentity {
+					if err := os.WriteFile(agentidentity.Path(root, "reviewer"), []byte("{"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					record := agentidentity.New("reviewer", harness.Claude, "", time.Now())
+					record.Launch = &agentidentity.LaunchFacts{Role: tc.initialRole, Cwd: "/work/team", Model: "provider/model"}
+					publishCoopExecTestIdentity(t, root, record)
+				}
 			}
 			if tc.ticketRole != "" {
 				project := secureTempDirForTest(t)
@@ -155,6 +164,10 @@ func TestCoopExecRoleIdentity(t *testing.T) {
 				})
 				stubWakeProcessSID(t, func(int) (int, error) { return owner.SessionID, nil })
 			}
+			beforeTree := ""
+			if tc.wantUnchanged {
+				beforeTree = snapshotTreeDigest(t, root)
+			}
 			for i, role := range tc.roles {
 				args := []string{"--root", root, "--me", "reviewer", "--no-wake", "--named=false", "-y"}
 				command := "sh"
@@ -175,6 +188,12 @@ func TestCoopExecRoleIdentity(t *testing.T) {
 				}
 				if !errors.Is(err, sentinel) {
 					t.Fatalf("coop exec role %q: %v, want exec sentinel", role, err)
+				}
+			}
+
+			if tc.wantUnchanged {
+				if afterTree := snapshotTreeDigest(t, root); afterTree != beforeTree {
+					t.Fatalf("refused role changed the root tree: before %s, after %s", beforeTree, afterTree)
 				}
 			}
 
@@ -256,6 +275,72 @@ func TestCoopExecRoleConflictDoesNotProvision(t *testing.T) {
 	}
 	if !slices.Equal(afterConfig, beforeConfig) {
 		t.Fatalf("conflicting role changed config.json:\nbefore: %s\nafter:  %s", beforeConfig, afterConfig)
+	}
+}
+
+// PR #3332 review: the early conflict check must inspect the selected default session, not its base root.
+func TestCoopExecRoleConflictUsesDefaultSession(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	baseRoot := initCoopProjectForTest(t, "reviewer")
+	projectRoot := filepath.Dir(baseRoot)
+	record := agentidentity.New("reviewer", harness.Claude, "", time.Now())
+	record.Launch = &agentidentity.LaunchFacts{Role: "lead"}
+	publishCoopExecTestIdentity(t, filepath.Join(baseRoot, defaultSessionName), record)
+	beforeTree := snapshotTreeDigest(t, projectRoot)
+	oldExec := coopExecProcess
+	coopExecProcess = func(string, []string, []string) error { return errors.New("unexpected exec") }
+	t.Cleanup(func() { coopExecProcess = oldExec })
+
+	err := runCoopExec([]string{"--me", "reviewer", "--no-wake", "--named=false", "-y", "--role", "coder", "sh"})
+	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "conflicts with recorded role") {
+		t.Fatalf("default-session role refusal = %v (exit %d), want recorded-role usage refusal", err, GetExitCode(err))
+	}
+	if afterTree := snapshotTreeDigest(t, projectRoot); afterTree != beforeTree {
+		t.Fatalf("default-session conflict changed the project tree: before %s, after %s", beforeTree, afterTree)
+	}
+}
+
+// PR #3332 review: a concurrent publisher can record a different role after the early conflict check.
+func TestPublishAgentIdentityKeepsRecordedRole(t *testing.T) {
+	root := filepath.Join(secureTempDirForTest(t), "queue")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "reviewer"); err != nil {
+		t.Fatal(err)
+	}
+	record := agentidentity.New("reviewer", harness.Claude, "", time.Now())
+	record.Launch = &agentidentity.LaunchFacts{Role: "lead"}
+	publishCoopExecTestIdentity(t, root, record)
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootID := deliveryRootIdentityToken(deliveryRoot)
+	if err := deliveryRoot.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stderr := captureOutput(t, func() error {
+		publishAgentIdentity(root, rootID, "reviewer", harness.Invocation{
+			Harness: harness.Claude,
+			Launch:  &agentidentity.LaunchFacts{Role: "coder"},
+		})
+		return nil
+	})
+	record, err = agentidentity.Read(root, "reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Launch == nil || record.Launch.Role != "lead" {
+		t.Fatalf("recorded launch = %+v, want the existing lead role", record.Launch)
+	}
+	if !strings.Contains(stderr, "keeping recorded role") {
+		t.Fatalf("role conflict warning = %q, want a recorded-role warning", stderr)
 	}
 }
 
