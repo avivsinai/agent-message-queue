@@ -95,6 +95,39 @@ func Read(baseRoot string, now time.Time) (plan.World, plan.Plan, error) {
 	return stored.World, stored.Plan, err
 }
 
+// Remove deletes the stored plan file for baseRoot if present. A missing file
+// or plan directory is not an error.
+func Remove(baseRoot string) error {
+	root, err := openRoot(baseRoot)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	extensions, err := root.OpenDirectChild(extensionsDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = extensions.Close() }()
+	dir, err := extensions.OpenDirectChild(planDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	if err := requirePrivateDirectory(dir); err != nil {
+		return err
+	}
+	if err := dir.Remove(planFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func read(baseRoot string, now time.Time) (record, error) {
 	project, err := fsq.StableTreeIdentity(baseRoot)
 	if err != nil {
