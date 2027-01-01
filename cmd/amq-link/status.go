@@ -337,6 +337,10 @@ type statusWriter struct {
 
 	mu     sync.Mutex
 	closed bool
+
+	trigger chan struct{}
+	done    chan struct{}
+	wg      sync.WaitGroup
 }
 
 func genFileName(statusName string) string {
@@ -362,7 +366,37 @@ func newStatusWriter(dir, name string) (*statusWriter, error) {
 		genName:   genName,
 		gen:       gen,
 		startedAt: time.Now().UTC(),
+		trigger:   make(chan struct{}, 1),
+		done:      make(chan struct{}),
 	}, nil
+}
+
+// start runs one bounded worker that coalesces asynchronous status refresh
+// triggers so connection/close callbacks never re-enter caller locks.
+func (w *statusWriter) start(publish func()) {
+	if w == nil || publish == nil {
+		return
+	}
+	w.wg.Go(func() {
+		for {
+			select {
+			case <-w.done:
+				return
+			case <-w.trigger:
+				publish()
+			}
+		}
+	})
+}
+
+func (w *statusWriter) notify() {
+	if w == nil {
+		return
+	}
+	select {
+	case w.trigger <- struct{}{}:
+	default:
+	}
 }
 
 func readGeneration(dir, genName string) (int64, bool, error) {
@@ -441,11 +475,19 @@ func (w *statusWriter) close() {
 		return
 	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed {
+		w.mu.Unlock()
 		return
 	}
 	w.closed = true
+	done := w.done
+	w.mu.Unlock()
+	if done != nil {
+		close(done)
+		w.wg.Wait()
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if cur, exists, err := readGeneration(w.dir, w.genName); err == nil && exists && cur > w.gen {
 		return
 	}

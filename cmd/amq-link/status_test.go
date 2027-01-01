@@ -53,16 +53,22 @@ func TestRelayStatusHappyPathAndLifecycle(t *testing.T) {
 		t.Fatalf("sibling config status exit = %d, want %d (stdout=%s)", code, exitcode.ExitActionRequired, out.String())
 	}
 
-	// JSON status with --require-pqc succeeds when both clients negotiated PQ TLS 1.3.
-	out.Reset()
-	errBuf.Reset()
-	code := run(t.Context(), []string{"status", "--config", cfgPath, "--json", "--require-pqc"}, &out, &errBuf)
-	if code != exitcode.ExitSuccess {
-		t.Fatalf("status --json --require-pqc exit = %d, want 0 (stdout=%s stderr=%s)", code, out.String(), errBuf.String())
-	}
+	// JSON status with --require-pqc succeeds once the async status worker
+	// flushes both reservations.
 	var report statusReport
-	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
-		t.Fatalf("unmarshal status JSON: %v", err)
+	deadline := time.Now().Add(time.Second)
+	for {
+		out.Reset()
+		errBuf.Reset()
+		code := run(t.Context(), []string{"status", "--config", cfgPath, "--json", "--require-pqc"}, &out, &errBuf)
+		if code == exitcode.ExitSuccess && json.Unmarshal(out.Bytes(), &report) == nil &&
+			len(report.Connections) == 2 && report.Resources != nil && report.Resources.Reservations != nil && *report.Resources.Reservations.Used == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for status --json --require-pqc (code=%d stdout=%s stderr=%s)", code, out.String(), errBuf.String())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if !report.Running || report.Health != "healthy" || report.PQC != "verified" {
 		t.Fatalf("unexpected report: running=%v health=%q pqc=%q reason=%q", report.Running, report.Health, report.PQC, report.Reason)
@@ -512,5 +518,42 @@ func TestStatusFailClosedTable(t *testing.T) {
 	}
 	if len(bounded) > maxStatusBytes {
 		t.Fatalf("bounded status len = %d, exceeds %d", len(bounded), maxStatusBytes)
+	}
+}
+
+// Regression (#3328 review): swapping a live relay on a companion with status
+// attached must not deadlock when relayLink.use closes the old peer while
+// holding its mutex.
+func TestMemberStatusRelaySwapDoesNotDeadlock(t *testing.T) {
+	key, id := transportIdentity(t)
+	dir, _ := bindPeers(t, id)
+
+	_, route1 := testRelay(t, defaultRelayLimits(), id)
+	_, route2 := testRelay(t, defaultRelayLimits(), id)
+
+	c := atRelay(t, key, route1)
+	c.attachStatus(dir)
+	t.Cleanup(func() {
+		if w := c.status.Load(); w != nil {
+			w.close()
+		}
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- c.link.use(route2)
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("relayLink.use(route2): %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("relayLink.use deadlocked with status attached")
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run(t.Context(), []string{"status", "--json"}, &out, &errBuf); code != exitcode.ExitSuccess {
+		t.Fatalf("member status exit = %d, want 0 (stdout=%s stderr=%s)", code, out.String(), errBuf.String())
 	}
 }
