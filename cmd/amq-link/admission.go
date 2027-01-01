@@ -142,6 +142,12 @@ func (m *relayMembers) forget(conn network.Conn) {
 	}
 }
 
+func (m *relayMembers) setOnChange(fn func()) {
+	m.mu.Lock()
+	m.onChange = fn
+	m.mu.Unlock()
+}
+
 func (m *relayMembers) counts() (reservations, circuits int64) {
 	m.mu.RLock()
 	reservations = int64(len(m.reserved))

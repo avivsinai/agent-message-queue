@@ -36,23 +36,34 @@ const (
 	statusMaxAge        = 15 * time.Second
 	maxStatusConns      = 256
 	memberStatusName    = "status.json"
-	relayStatusName     = "relay-status.json"
 )
+
+func relayStatusFileName(configName string) string {
+	base := filepath.Base(configName)
+	if base == "" || base == "." || base == ".." {
+		base = "relay.json"
+	}
+	return base + ".status.json"
+}
 
 // statusSnapshot is the bounded runtime state written by a running `up` or
 // `relay` process and read by `amq-link status`.
 type statusSnapshot struct {
-	SchemaVersion    int               `json:"schema_version"`
-	Mode             string            `json:"mode"`
-	PeerID           string            `json:"peer_id"`
-	PID              int               `json:"pid"`
-	Generation       int64             `json:"generation"`
-	ConfigGeneration int64             `json:"config_generation"`
-	StartedAt        time.Time         `json:"started_at"`
-	ObservedAt       time.Time         `json:"observed_at"`
-	Ready            bool              `json:"ready"`
-	Connections      []connObservation `json:"connections"`
-	Resources        statusResources   `json:"resources"`
+	SchemaVersion        int               `json:"schema_version"`
+	Mode                 string            `json:"mode"`
+	ConfigName           string            `json:"config_name,omitempty"`
+	PeerID               string            `json:"peer_id"`
+	PID                  int               `json:"pid"`
+	Generation           int64             `json:"generation"`
+	ConfigGeneration     int64             `json:"config_generation"`
+	StartedAt            time.Time         `json:"started_at"`
+	ObservedAt           time.Time         `json:"observed_at"`
+	Ready                *bool             `json:"ready"`
+	PQC                  string            `json:"pqc"`
+	ConnectionsTotal     *int              `json:"connections_total"`
+	ConnectionsTruncated bool              `json:"connections_truncated,omitempty"`
+	Connections          []connObservation `json:"connections"`
+	Resources            *statusResources  `json:"resources"`
 }
 
 // connObservation records the security protocol and TLS parameters negotiated
@@ -97,6 +108,8 @@ func newResource(used, limit *int64, unit string) *resourceUsage {
 }
 
 func int64Ptr(v int64) *int64 { return &v }
+func intPtr(v int) *int       { return &v }
+func boolPtr(v bool) *bool    { return &v }
 
 func stringPtr(s string) *string {
 	if s == "" {
@@ -107,20 +120,22 @@ func stringPtr(s string) *string {
 
 // statusReport is the JSON output of `amq-link status --json`.
 type statusReport struct {
-	SchemaVersion    int               `json:"schema_version"`
-	Mode             string            `json:"mode"`
-	Running          bool              `json:"running"`
-	Health           string            `json:"health"`
-	Reason           string            `json:"reason,omitempty"`
-	PQC              string            `json:"pqc"`
-	RequirePQC       bool              `json:"require_pqc"`
-	PeerID           string            `json:"peer_id,omitempty"`
-	Generation       int64             `json:"generation,omitempty"`
-	ConfigGeneration int64             `json:"config_generation,omitempty"`
-	StartedAt        *time.Time        `json:"started_at,omitempty"`
-	ObservedAt       *time.Time        `json:"observed_at,omitempty"`
-	Connections      []connObservation `json:"connections"`
-	Resources        *statusResources  `json:"resources,omitempty"`
+	SchemaVersion        int               `json:"schema_version"`
+	Mode                 string            `json:"mode"`
+	Running              bool              `json:"running"`
+	Health               string            `json:"health"`
+	Reason               string            `json:"reason,omitempty"`
+	PQC                  string            `json:"pqc"`
+	RequirePQC           bool              `json:"require_pqc"`
+	PeerID               string            `json:"peer_id,omitempty"`
+	Generation           int64             `json:"generation,omitempty"`
+	ConfigGeneration     int64             `json:"config_generation,omitempty"`
+	StartedAt            *time.Time        `json:"started_at,omitempty"`
+	ObservedAt           *time.Time        `json:"observed_at,omitempty"`
+	ConnectionsTotal     int               `json:"connections_total"`
+	ConnectionsTruncated bool              `json:"connections_truncated,omitempty"`
+	Connections          []connObservation `json:"connections"`
+	Resources            *statusResources  `json:"resources,omitempty"`
 }
 
 // secTracker records the negotiated security parameters of every live libp2p
@@ -145,19 +160,24 @@ func (t *secTracker) wrap(inner sec.SecureTransport) sec.SecureTransport {
 	return &observingSecurity{inner: inner, tracker: t}
 }
 
-func (t *secTracker) snapshot(layerOf func(peer.ID, string) string) []connObservation {
+// snapshot returns the bounded connection list, the true total count, the
+// full-set PQC classification computed across every live connection before
+// truncation, and whether the list was truncated.
+func (t *secTracker) snapshot(layerOf func(peer.ID, string) string) (conns []connObservation, total int, fullPQC string, truncated bool) {
 	t.mu.Lock()
-	out := make([]connObservation, 0, len(t.active))
+	all := make([]connObservation, 0, len(t.active))
 	for _, obs := range t.active {
 		if layerOf != nil {
 			if id, err := peer.Decode(obs.Peer); err == nil {
 				obs.Layer = layerOf(id, obs.Layer)
 			}
 		}
-		out = append(out, obs)
+		all = append(all, obs)
 	}
 	t.mu.Unlock()
-	slices.SortFunc(out, func(a, b connObservation) int {
+	total = len(all)
+	fullPQC = evaluatePQC(all)
+	slices.SortFunc(all, func(a, b connObservation) int {
 		if c := cmp.Compare(a.Peer, b.Peer); c != 0 {
 			return c
 		}
@@ -169,10 +189,11 @@ func (t *secTracker) snapshot(layerOf func(peer.ID, string) string) []connObserv
 		}
 		return cmp.Compare(a.SecurityProtocol, b.SecurityProtocol)
 	})
-	if len(out) > maxStatusConns {
-		out = out[:maxStatusConns]
+	if len(all) > maxStatusConns {
+		all = all[:maxStatusConns]
+		truncated = true
 	}
-	return out
+	return all, total, fullPQC, truncated
 }
 
 type observingSecurity struct {
@@ -274,8 +295,14 @@ func tlsCurveName(id tls.CurveID) string {
 	return id.String()
 }
 
+// isPQCCurve matches exact TLS 1.3 hybrid ML-KEM named groups only.
 func isPQCCurve(name string) bool {
-	return strings.Contains(name, "MLKEM")
+	switch name {
+	case "X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024":
+		return true
+	default:
+		return false
+	}
 }
 
 func isConnPQC(c connObservation) bool {
@@ -321,7 +348,7 @@ func newStatusWriter(dir, name string) (*statusWriter, error) {
 		return nil, err
 	}
 	genName := genFileName(name)
-	prev, err := readGeneration(dir, genName)
+	prev, _, err := readGeneration(dir, genName)
 	if err != nil {
 		return nil, err
 	}
@@ -338,19 +365,19 @@ func newStatusWriter(dir, name string) (*statusWriter, error) {
 	}, nil
 }
 
-func readGeneration(dir, genName string) (int64, error) {
+func readGeneration(dir, genName string) (int64, bool, error) {
 	data, err := linkipc.ReadOwned(dir, genName, maxGenBytes, 0o600)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if data == nil {
-		return 0, nil
+		return 0, false, nil
 	}
 	v, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-	if err != nil || v < 0 {
-		return 0, fmt.Errorf("malformed generation file %s", genName)
+	if err != nil || v <= 0 {
+		return 0, true, fmt.Errorf("malformed generation file %s", genName)
 	}
-	return v, nil
+	return v, true, nil
 }
 
 func (w *statusWriter) write(snap statusSnapshot) {
@@ -363,7 +390,7 @@ func (w *statusWriter) write(snap statusSnapshot) {
 		return
 	}
 	// Refuse to overwrite a newer process generation.
-	if cur, err := readGeneration(w.dir, w.genName); err == nil && cur > w.gen {
+	if cur, exists, err := readGeneration(w.dir, w.genName); err == nil && exists && cur > w.gen {
 		return
 	}
 	snap.SchemaVersion = statusSchemaVersion
@@ -376,12 +403,37 @@ func (w *statusWriter) write(snap statusSnapshot) {
 	if snap.Connections == nil {
 		snap.Connections = []connObservation{}
 	}
-	data, err := json.Marshal(snap)
+	if snap.ConnectionsTotal == nil {
+		snap.ConnectionsTotal = intPtr(len(snap.Connections))
+	}
+	if snap.PQC == "" {
+		snap.PQC = evaluatePQC(snap.Connections)
+	}
+	data, err := marshalBoundedStatus(snap, maxStatusBytes)
 	if err != nil {
 		return
 	}
-	data = append(data, '\n')
 	_ = writeAtomicPrivate(w.dir, w.name, data)
+}
+
+// marshalBoundedStatus encodes snap within limit bytes, truncating the
+// connection slice if needed while preserving ConnectionsTotal and full-set PQC.
+func marshalBoundedStatus(snap statusSnapshot, limit int) ([]byte, error) {
+	for {
+		data, err := json.Marshal(snap)
+		if err != nil {
+			return nil, err
+		}
+		data = append(data, '\n')
+		if len(data) <= limit {
+			return data, nil
+		}
+		if len(snap.Connections) == 0 {
+			return nil, fmt.Errorf("status snapshot exceeds %d bytes", limit)
+		}
+		snap.Connections = snap.Connections[:len(snap.Connections)/2]
+		snap.ConnectionsTruncated = true
+	}
 }
 
 func (w *statusWriter) close() {
@@ -394,7 +446,7 @@ func (w *statusWriter) close() {
 		return
 	}
 	w.closed = true
-	if cur, err := readGeneration(w.dir, w.genName); err == nil && cur > w.gen {
+	if cur, exists, err := readGeneration(w.dir, w.genName); err == nil && exists && cur > w.gen {
 		return
 	}
 	_ = os.Remove(filepath.Join(w.dir, w.name))
@@ -432,13 +484,14 @@ func writeAtomicPrivate(dir, name string, data []byte) (err error) {
 }
 
 func runStatus(configPath string, jsonOut, requirePQC bool, stdout io.Writer) error {
-	var dir, name, mode string
+	var dir, name, mode, configName string
 	if configPath != "" {
 		abs, err := filepath.Abs(configPath)
 		if err != nil {
 			return err
 		}
-		dir, name, mode = filepath.Dir(abs), relayStatusName, "relay"
+		configName = filepath.Base(abs)
+		dir, name, mode = filepath.Dir(abs), relayStatusFileName(configName), "relay"
 	} else {
 		var err error
 		dir, err = linkipc.Dir()
@@ -447,7 +500,7 @@ func runStatus(configPath string, jsonOut, requirePQC bool, stdout io.Writer) er
 		}
 		name, mode = memberStatusName, "member"
 	}
-	report, healthy := readStatus(dir, name, mode, requirePQC, time.Now().UTC())
+	report, healthy := readStatus(dir, name, mode, configName, requirePQC, time.Now().UTC())
 	if jsonOut {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -463,7 +516,7 @@ func runStatus(configPath string, jsonOut, requirePQC bool, stdout io.Writer) er
 	return nil
 }
 
-func readStatus(dir, name, mode string, requirePQC bool, now time.Time) (statusReport, bool) {
+func readStatus(dir, name, mode, expectedConfigName string, requirePQC bool, now time.Time) (statusReport, bool) {
 	unknown := func(reason string) (statusReport, bool) {
 		return statusReport{
 			SchemaVersion: statusSchemaVersion,
@@ -494,13 +547,24 @@ func readStatus(dir, name, mode string, requirePQC bool, now time.Time) (statusR
 	if snap.Mode != mode {
 		return unknown(fmt.Sprintf("state mode %q does not match %q", snap.Mode, mode))
 	}
-	if snap.Generation <= 0 || snap.PID <= 0 || snap.ObservedAt.IsZero() {
+	if mode == "relay" && snap.ConfigName != expectedConfigName {
+		return unknown("state config identity mismatch")
+	}
+	if !validateSnapshotCompleteness(&snap, mode) {
 		return unknown("malformed state")
 	}
-	if recordedGen, err := readGeneration(dir, genFileName(name)); err != nil {
+	recordedGen, genExists, err := readGeneration(dir, genFileName(name))
+	if err != nil {
 		return unknown("malformed generation state")
-	} else if recordedGen > 0 && snap.Generation < recordedGen {
+	}
+	if !genExists {
+		return unknown("missing process generation")
+	}
+	if snap.Generation < recordedGen {
 		return unknown("older process generation")
+	}
+	if snap.Generation != recordedGen {
+		return unknown("mismatched process generation")
 	}
 	if !processAlive(snap.PID) {
 		return unknown("not running")
@@ -509,51 +573,133 @@ func readStatus(dir, name, mode string, requirePQC bool, now time.Time) (statusR
 		return unknown("stale state")
 	}
 
-	conns := snap.Connections
-	if conns == nil {
-		conns = []connObservation{}
+	totalConns := *snap.ConnectionsTotal
+	truncated := snap.ConnectionsTruncated || totalConns > len(snap.Connections)
+	pqcState := snap.PQC
+	if !truncated {
+		evaluated := evaluatePQC(snap.Connections)
+		if snap.PQC != evaluated {
+			return unknown("malformed state")
+		}
+		pqcState = evaluated
+	} else if evaluatePQC(snap.Connections) == "fallback" {
+		pqcState = "fallback"
 	}
-	pqcState := evaluatePQC(conns)
 
 	started := snap.StartedAt
 	observed := snap.ObservedAt
-	res := snap.Resources
+	res := *snap.Resources
 	report := statusReport{
-		SchemaVersion:    statusSchemaVersion,
-		Mode:             snap.Mode,
-		Running:          true,
-		Health:           "healthy",
-		PQC:              pqcState,
-		RequirePQC:       requirePQC,
-		PeerID:           snap.PeerID,
-		Generation:       snap.Generation,
-		ConfigGeneration: snap.ConfigGeneration,
-		StartedAt:        &started,
-		ObservedAt:       &observed,
-		Connections:      conns,
-		Resources:        &res,
+		SchemaVersion:        statusSchemaVersion,
+		Mode:                 snap.Mode,
+		Running:              true,
+		Health:               "healthy",
+		PQC:                  pqcState,
+		RequirePQC:           requirePQC,
+		PeerID:               snap.PeerID,
+		Generation:           snap.Generation,
+		ConfigGeneration:     snap.ConfigGeneration,
+		StartedAt:            &started,
+		ObservedAt:           &observed,
+		ConnectionsTotal:     totalConns,
+		ConnectionsTruncated: truncated,
+		Connections:          snap.Connections,
+		Resources:            &res,
 	}
 
-	if !snap.Ready {
+	if !*snap.Ready {
 		report.Health = "unhealthy"
 		report.Reason = "not ready"
 		return report, false
 	}
 	if requirePQC {
-		switch pqcState {
-		case "verified":
-			return report, true
-		case "fallback":
+		if pqcState == "fallback" {
 			report.Health = "unhealthy"
 			report.Reason = "pqc fallback connection observed"
 			return report, false
-		default:
+		}
+		if truncated {
 			report.Health = "unknown"
-			report.Reason = "no active connections to verify pqc"
+			report.PQC = "unknown"
+			report.Reason = "truncated connection list cannot certify pqc"
 			return report, false
 		}
+		if pqcState == "verified" {
+			return report, true
+		}
+		report.Health = "unknown"
+		report.Reason = "no active connections to verify pqc"
+		return report, false
 	}
 	return report, true
+}
+
+func validateSnapshotCompleteness(snap *statusSnapshot, mode string) bool {
+	if snap.PeerID == "" || snap.PID <= 0 || snap.Generation <= 0 || snap.ConfigGeneration <= 0 {
+		return false
+	}
+	if snap.StartedAt.IsZero() || snap.ObservedAt.IsZero() {
+		return false
+	}
+	if snap.Ready == nil || snap.Connections == nil || snap.ConnectionsTotal == nil || snap.Resources == nil {
+		return false
+	}
+	if *snap.ConnectionsTotal < len(snap.Connections) {
+		return false
+	}
+	switch snap.PQC {
+	case "verified", "fallback", "unknown":
+	default:
+		return false
+	}
+	for _, c := range snap.Connections {
+		if c.Peer == "" || c.Layer == "" || c.SecurityProtocol == "" || c.ObservedAt.IsZero() {
+			return false
+		}
+		if c.Direction != "inbound" && c.Direction != "outbound" {
+			return false
+		}
+	}
+	switch mode {
+	case "relay":
+		return validResource(snap.Resources.Circuits, "circuits", true) &&
+			validResource(snap.Resources.Reservations, "reservations", true) &&
+			validResource(snap.Resources.CircuitBytes, "bytes", false)
+	case "member":
+		if !validResource(snap.Resources.OpenExchanges, "exchanges", true) {
+			return false
+		}
+		if snap.Resources.Reservations != nil && !validResource(snap.Resources.Reservations, "reservations", true) {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func validResource(r *resourceUsage, unit string, requireUsed bool) bool {
+	if r == nil || r.Unit != unit {
+		return false
+	}
+	if requireUsed && (r.Used == nil || r.Limit == nil || r.Headroom == nil) {
+		return false
+	}
+	if r.Used != nil && *r.Used < 0 {
+		return false
+	}
+	if r.Limit != nil && *r.Limit < 0 {
+		return false
+	}
+	if r.Used != nil && r.Limit != nil {
+		want := max(*r.Limit-*r.Used, 0)
+		if r.Headroom == nil || *r.Headroom != want {
+			return false
+		}
+	} else if r.Headroom != nil {
+		return false
+	}
+	return true
 }
 
 func evaluatePQC(conns []connObservation) string {
@@ -590,7 +736,7 @@ func writeStatusText(w io.Writer, r statusReport) {
 		extra = ", reason=" + r.Reason
 	}
 	_, _ = fmt.Fprintf(w, "amq-link %s: %s (pqc=%s, gen=%d, conns=%d%s)\n",
-		r.Mode, r.Health, r.PQC, r.Generation, len(r.Connections), extra)
+		r.Mode, r.Health, r.PQC, r.Generation, r.ConnectionsTotal, extra)
 	if r.Resources != nil {
 		var parts []string
 		if r.Resources.Circuits != nil {

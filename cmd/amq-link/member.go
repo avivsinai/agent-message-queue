@@ -55,15 +55,17 @@ func (r *rules) allows(id, via peer.ID) bool {
 
 // companion joins the local adapters of one user to the paired peers.
 type companion struct {
-	say       *reporter
-	registry  *linkipc.Registry
-	node      *node
-	gate      *gate
-	tcp       *tcp.TcpTransport
-	link      *relayLink
-	rules     atomic.Pointer[rules]
-	status    *statusWriter
-	configGen atomic.Int64
+	say           *reporter
+	registry      *linkipc.Registry
+	node          *node
+	gate          *gate
+	tcp           *tcp.TcpTransport
+	link          *relayLink
+	rules         atomic.Pointer[rules]
+	status        *statusWriter
+	configGen     atomic.Int64
+	configOK      atomic.Bool
+	lastConfigKey string
 
 	mu        sync.Mutex
 	exchanges map[*exchange]struct{}
@@ -165,6 +167,8 @@ func newCompanion(key crypto.PrivKey, settings *member, say *reporter) (_ *compa
 		return nil, err
 	}
 	c.apply(settings)
+	c.configOK.Store(true)
+	c.lastConfigKey = memberConfigKey(settings, c.registry.Table().TransportIDs())
 	if err := c.listen(); err != nil {
 		_ = c.node.Close()
 		return nil, err
@@ -323,20 +327,37 @@ func (c *companion) reload(ctx context.Context) {
 // nothing. A missing or untrusted one withdraws what depends on it.
 func (c *companion) refresh() {
 	c.registry.Reload()
-	settings, err := loadMember()
-	c.once("settings", err)
-	if errors.Is(err, errMalformed) {
-		settings, err = c.rules.Load().recheck()
-		c.once("relay ca_file", err)
+	settings, loadErr := loadMember()
+	c.once("settings", loadErr)
+	var recheckErr error
+	if errors.Is(loadErr, errMalformed) {
+		settings, recheckErr = c.rules.Load().recheck()
+		c.once("relay ca_file", recheckErr)
+		if recheckErr != nil {
+			c.configOK.Store(false)
+		}
 	} else {
 		c.once("relay ca_file", nil)
+		c.configOK.Store(loadErr == nil)
 	}
 	c.apply(settings)
 	c.once("listen", c.listen())
-	if !errors.Is(err, errMalformed) {
-		c.configGen.Add(1)
+	if loadErr == nil {
+		key := memberConfigKey(settings, c.registry.Table().TransportIDs())
+		if key != c.lastConfigKey {
+			c.lastConfigKey = key
+			c.configGen.Add(1)
+		}
 	}
 	c.writeStatus()
+}
+
+func memberConfigKey(settings *member, peers []string) string {
+	relayRaw := ""
+	if settings.relay != nil {
+		relayRaw = settings.relay.raw
+	}
+	return fmt.Sprintf("%v|%v|%v|%s|%v", settings.allowDirect, settings.listen, settings.direct, relayRaw, peers)
 }
 
 func (c *companion) attachStatus(dir string) {
@@ -367,7 +388,7 @@ func (c *companion) writeStatus() {
 	if r != nil && r.relay != nil {
 		relayID = r.relay.id
 	}
-	conns := c.node.sec.snapshot(func(id peer.ID, detected string) string {
+	conns, total, fullPQC, truncated := c.node.sec.snapshot(func(id peer.ID, detected string) string {
 		if relayID != "" && id == relayID {
 			return "member-to-relay"
 		}
@@ -386,13 +407,16 @@ func (c *companion) writeStatus() {
 		res.Reservations = newResource(int64Ptr(reserved), int64Ptr(1), "reservations")
 	}
 	c.status.write(statusSnapshot{
-		Mode:             "member",
-		PeerID:           c.node.id.String(),
-		ConfigGeneration: c.configGen.Load(),
-		ObservedAt:       time.Now().UTC(),
-		Ready:            !stopping,
-		Connections:      conns,
-		Resources:        res,
+		Mode:                 "member",
+		PeerID:               c.node.id.String(),
+		ConfigGeneration:     c.configGen.Load(),
+		ObservedAt:           time.Now().UTC(),
+		Ready:                boolPtr(!stopping && c.configOK.Load()),
+		PQC:                  fullPQC,
+		ConnectionsTotal:     intPtr(total),
+		ConnectionsTruncated: truncated,
+		Connections:          conns,
+		Resources:            &res,
 	})
 }
 

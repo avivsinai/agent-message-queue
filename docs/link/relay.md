@@ -114,8 +114,9 @@ amq-link status --config /etc/amq-link/relay.json [--json] [--require-pqc]
 amq-link status [--json] [--require-pqc]
 ```
 
-A running `relay` writes `relay-status.json` beside `relay.json`; a running
-`up` writes `status.json` in `~/.amq/link/`. Each state file is mode `0600` in
+A running `relay` writes `<config>.status.json` beside its configuration file
+(for example, `relay.json.status.json`); a running `up` writes `status.json` in
+`~/.amq/link/`. Each state file is mode `0600` in
 a `0700` directory owned by the process user and is updated atomically. It
 carries the schema version, process generation, configuration generation,
 observation timestamp, live connections with their negotiated security protocol
