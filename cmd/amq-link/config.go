@@ -171,6 +171,7 @@ func listenAddr(text string) (ma.Multiaddr, error) {
 
 // relayConfig is one valid reading of the relay's own configuration.
 type relayConfig struct {
+	name     string
 	identity string
 	cert     string
 	key      string
@@ -242,7 +243,7 @@ func loadRelay(path string) (*relayConfig, error) {
 		Issuers     []string    `json:"pairing_issuers"`
 		Limits      relayLimits `json:"limits"`
 	}{Limits: defaultRelayLimits()}
-	c := &relayConfig{dir: filepath.Clean(dir), members: map[peer.ID]bool{}}
+	c := &relayConfig{name: name, dir: filepath.Clean(dir), members: map[peer.ID]bool{}}
 	err = func() error {
 		if err := linkipc.DecodeStrict(data, &file); err != nil {
 			return err

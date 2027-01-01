@@ -72,6 +72,9 @@ func TestRetroDeliveryRetainsDottedBeadsChildAndOmitsMalformedEvent(t *testing.T
 	}
 	assertRetroDeliveryTime(t, "ready", row.ReadyAt, readyAt)
 	assertRetroDeliveryTime(t, "started", row.StartedAt, startedAt)
+	if row.StartSource != "recorded" {
+		t.Fatalf("recorded start source = %q", row.StartSource)
+	}
 	assertRetroDeliveryTime(t, "first review", row.FirstReviewAt, firstReviewAt)
 	assertRetroDeliveryTime(t, "last review", row.LastReviewAt, lastReviewAt)
 	if row.ReviewRounds == nil || *row.ReviewRounds != 2 || row.Model != "kimi-k3.1-pro" || row.ModelStatus != "observed" {

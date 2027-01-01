@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// TestMainSplitPlanTable covers the V6 happy path: exact split sequence for
-// N = 1, 2, 3, 6 and 10 seats, in declaration order, no child process.
+// TestMainSplitPlanTable covers the exact split sequence for N = 1, 2, 3, 6
+// and 10 seats, in declaration order, with no child process.
 func TestMainSplitPlanTable(t *testing.T) {
 	tests := []struct {
 		seats int
@@ -16,9 +16,9 @@ func TestMainSplitPlanTable(t *testing.T) {
 	}{
 		{1, nil},
 		{2, []MainSplit{{Parent: 0, Direction: "down"}}},
-		{3, []MainSplit{{Parent: 0, Direction: "down"}, {Parent: 1, Direction: "down"}}},
-		{6, []MainSplit{{Parent: 0, Direction: "down"}, {Parent: 1, Direction: "right"}, {Parent: 2, Direction: "right"}, {Parent: 1, Direction: "down"}, {Parent: 2, Direction: "down"}}},
-		{10, []MainSplit{{Parent: 0, Direction: "down"}, {Parent: 1, Direction: "right"}, {Parent: 2, Direction: "right"}, {Parent: 3, Direction: "right"}, {Parent: 4, Direction: "right"}, {Parent: 1, Direction: "down"}, {Parent: 2, Direction: "down"}, {Parent: 3, Direction: "down"}, {Parent: 4, Direction: "down"}}},
+		{3, []MainSplit{{Parent: 0, Direction: "down"}, {Parent: 1, Direction: "right"}}},
+		{6, []MainSplit{{Parent: 0, Direction: "down"}, {Parent: 1, Direction: "right"}, {Parent: 2, Direction: "right"}, {Parent: 3, Direction: "right"}, {Parent: 4, Direction: "right"}}},
+		{10, []MainSplit{{Parent: 0, Direction: "down"}, {Parent: 1, Direction: "right"}, {Parent: 2, Direction: "right"}, {Parent: 3, Direction: "right"}, {Parent: 4, Direction: "right"}, {Parent: 5, Direction: "right"}, {Parent: 6, Direction: "right"}, {Parent: 7, Direction: "right"}, {Parent: 8, Direction: "right"}}},
 	}
 	for _, tt := range tests {
 		got := mainSplitPlan(tt.seats, 0)

@@ -60,6 +60,33 @@ func TestGhosttyJoinUsesSharedJournal(t *testing.T) {
 	}
 }
 
+func TestGhosttyAddSeatToLeadOnlyMainSplitsDown(t *testing.T) {
+	_, fake, request, binding := seedGhosttyJoinBackendRequest(t)
+	fake.windows[0].terminals = fake.windows[0].terminals[:1]
+	binding.Resources.Resources = slices.DeleteFunc(binding.Resources.Resources, func(resource ResourceIdentity) bool {
+		return resource.Agent == "codex"
+	})
+	binding.Placement.Effective.Layout = PlacementLayoutMain
+	request.Config.Layout = LayoutIntent{Type: LayoutMain}
+	request.Config.Agents = []ProjectAgentConfig{request.Config.Agents[0], request.Config.Agents[2]}
+	delete(request.OnLive, "codex")
+	writeGhosttyMissingSeatBinding(t, request, binding)
+	before := len(fake.ops())
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated {
+		t.Fatalf("add seat = %+v, %v", result, err)
+	}
+	var splits [][]string
+	for _, call := range fake.ops()[before:] {
+		if call[0] == "split" {
+			splits = append(splits, call)
+		}
+	}
+	if len(splits) != 1 || splits[0][1] != fake.windows[0].terminals[0] || splits[0][3] != "down" {
+		t.Fatalf("first follower split = %v, want lead split down", splits)
+	}
+}
+
 // Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7829056340
 // requires a joined Ghostty ticket to retain its binding layout through close.
 func TestGhosttyJoinThenClose(t *testing.T) {

@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iter"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -153,29 +155,85 @@ func TestClaudePrintFeedsRateLimitEventWithoutBlockingTurn(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var gotHome, gotType string
-	adapter := ClaudePrint{RecordRateLimitEvent: func(home string, data []byte) error {
-		gotHome = home
-		var event struct {
-			Type string `json:"type"`
+	var gotHome, gotTranscript, gotType string
+	adapter := ClaudePrint{RecordRateLimitEvent: func(home, transcript string, events iter.Seq2[time.Time, []byte]) error {
+		gotHome, gotTranscript = home, transcript
+		for _, data := range events {
+			var event struct {
+				Type string `json:"type"`
+			}
+			if err := json.Unmarshal(data, &event); err != nil {
+				t.Fatal(err)
+			}
+			gotType = event.Type
 		}
-		if err := json.Unmarshal(data, &event); err != nil {
-			t.Fatal(err)
-		}
-		gotType = event.Type
 		return errors.New("cache unavailable")
 	}}
 	reader := bufio.NewReader(iotest.OneByteReader(strings.NewReader(line + "\n")))
 	var pending []byte
-	if err := readClaudeRateLimitEvents(reader, &pending, false, "/home/claude", adapter.RecordRateLimitEvent); err != nil {
+	const transcript = "/home/claude/projects/work/one.jsonl"
+	if err := readClaudeRateLimitEvents(reader, &pending, false, "/home/claude", transcript, adapter.RecordRateLimitEvent); err != nil {
 		t.Fatal(err)
 	}
 	matched, err := claudePrintAckSeen(logPath, "done")
 	if err != nil || !matched {
 		t.Fatalf("ack = %v, %v; recorder error must not break the turn", matched, err)
 	}
-	if gotHome != "/home/claude" || gotType != "rate_limit_event" {
-		t.Fatalf("recorded home/type = %q/%q", gotHome, gotType)
+	if gotHome != "/home/claude" || gotTranscript != transcript || gotType != "rate_limit_event" {
+		t.Fatalf("recorded home/transcript/type = %q/%q/%q", gotHome, gotTranscript, gotType)
+	}
+}
+
+// Review of #3237: the one-shot injector exited on replay, before the
+// resumed child appended its weekly rate limit to the stream.
+func TestClaudePrintNextInjectRecoversLateQuota(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("private log ownership unavailable")
+	}
+	configDir, stateDir, bin := writeClaudePrintFixture(t, testClaudeUUID, t.TempDir())
+	transcript := filepath.Join(configDir, "projects", "-tmp-scratch", testClaudeUUID+".jsonl")
+	appendLines := func(path, lines string) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		if _, err := f.WriteString(lines + "\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendLines(transcript, `{"type":"session-owner","sessionId":"`+testClaudeUUID+`","accountUuid":"login","organizationUuid":"org"}`+"\n"+
+		`{"type":"user","sessionId":"`+testClaudeUUID+`","timestamp":"2030-01-01T11:59:00Z","message":{"content":"hello"}}`)
+	start := time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)
+	runner := &fakeCommandRunner{output: []byte("Usage: --resume --output-format --replay-user-messages\n")}
+	spawner := &fakeSpawner{proc: &fakeProcess{exitImmediately: true}, onStart: func(spec processSpec) {
+		appendLines(spec.LogPath, `{"type":"system","subtype":"init"}`+"\n"+
+			`{"type":"user","isReplay":true,"timestamp":"2030-01-01T11:59:45Z","message":{"content":"hi"}}`)
+	}}
+	a := testClaudePrint(configDir, stateDir, bin, runner, spawner)
+	a.Now = func() time.Time { return start }
+	a.RecordRateLimitEvent = func(string, string, iter.Seq2[time.Time, []byte]) error { return nil }
+	target := claudePrintTargetSessionPrefix + testClaudeUUID
+	if err := a.Inject(t.Context(), target, "hi"); err != nil {
+		t.Fatal(err)
+	}
+	const weekly = `{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"seven_day","utilization":0.75}}`
+	appendLines(spawner.calls[0].LogPath, weekly)
+
+	a.Now = func() time.Time { return start.Add(time.Minute) }
+	recovered := false
+	a.RecordRateLimitEvent = func(home, path string, events iter.Seq2[time.Time, []byte]) error {
+		for at, data := range events {
+			recovered = home == configDir && path == transcript && string(data) == weekly && at.Equal(start.Add(-15*time.Second))
+		}
+		return nil
+	}
+	if err := a.Inject(t.Context(), target, "hi"); err != nil {
+		t.Fatal(err)
+	}
+	if !recovered {
+		t.Fatal("next inject did not recover the previous session's late weekly reading")
 	}
 }
 

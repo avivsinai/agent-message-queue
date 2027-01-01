@@ -50,6 +50,7 @@ type RetroDeliveryRow struct {
 	Size            *string              `json:"size"`
 	ReadyAt         *time.Time           `json:"ready_at"`
 	StartedAt       *time.Time           `json:"started_at"`
+	StartSource     string               `json:"start_source,omitempty"`
 	FirstReviewAt   *time.Time           `json:"first_review_at"`
 	LastReviewAt    *time.Time           `json:"last_review_at"`
 	MergedAt        *time.Time           `json:"merged_at"`
@@ -75,14 +76,15 @@ type RetroDeliveryRow struct {
 }
 
 type retroDeliveryReviewHistory struct {
-	round       int
-	verdict     string
-	reviewer    string
-	session     string
-	requestID   string
-	responseID  string
-	requestedAt time.Time
-	reviewedAt  time.Time
+	round        int
+	verdict      string
+	reviewer     string
+	session      string
+	requestID    string
+	responseID   string
+	requestedAt  time.Time
+	reviewedAt   time.Time
+	handoffRound int
 }
 
 // RetroDeliveryCI is an exact repository-and-SHA CI match. Retries is null
@@ -380,10 +382,11 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) (report Retro
 			continue
 		}
 		model := s.deliveryModel(attribution, taskTimes, event)
+		startedAt, startSource := taskTimes.startedAt(event)
 		row := RetroDeliveryRow{
 			Task: event.task, DeliveryEventID: event.messageID, Session: event.seat.Session, Seat: event.seat.Handle,
 			Size: event.size, DeliveredAt: event.at, Reasons: []string{},
-			ReadyAt: taskTimes.readyAt(event), StartedAt: taskTimes.startedAt(event),
+			ReadyAt: taskTimes.readyAt(event), StartedAt: startedAt, StartSource: startSource,
 			Model: model.Model, ModelStatus: model.Status, ModelReason: model.Reason, Models: model.Models, HelperModels: model.Helpers,
 		}
 		if event.seatReason != "" {

@@ -250,8 +250,8 @@ trusted (structured `--apply ... --json` callers supply an explicit
 owner's terminal outside an agent session.
 `amq setup --layout main` writes `"layout": {"type": "main"}` in
 `.amq/launch.json` (first declared seat full width on top, followers below in
-declaration order—one lower row on tmux or up to two lower rows on Ghostty;
-`cmux` falls back to `columns` with a warning). An unknown
+declaration order—one lower row on tmux, Ghostty, and Rex; `cmux` falls back
+to `columns` with a warning). An unknown
 `--session` name exits `3` and writes nothing. Registered launchers are
 `commands`, `tmux`, `cmux`, `ghostty`, and `rex`. `launcher_preference` lives in local
 `.amq/launch.local.json`, not in `.amq/launch.json`; `--launcher auto` walks

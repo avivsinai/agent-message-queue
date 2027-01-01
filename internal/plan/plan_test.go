@@ -57,13 +57,31 @@ func TestWorkedExampleDraft6(t *testing.T) {
 	// T2: 3+.5+.5*(1.5/.5)+.25=5.25; 4/5.25=.762.
 	// T3,T4: .5+.25+.5*(.5/.5)+.25=1.50; 2/1.5=1.333 (T3 wins the ID tie).
 	// T5 has T1's remaining 2.25; 1/2.25=.444. Three builders start T1,T3,T4.
+	lead, release, busy := testSeat("lead"), testSeat("ship"), testSeat("worker")
+	lead.Role, release.Role = "lead", "release"
 	w := testWorld([]Item{
 		ready("T1", P1, Medium, 0), ready("T2", P1, Large, 0),
 		ready("T3", P2, Small, 0), ready("T4", P2, Small, 0),
 		ready("T5", P3, Medium, 0),
-	}, testSeat("g"), testSeat("k1"), testSeat("k2"))
+		{ID: "T6", Stage: Building, Holder: busy.id(), Working: []string{busy.id()}, Class: Medium,
+			Since: testNow.Add(-2 * time.Hour), LastEvent: "work updated", LastEventAt: testNow.Add(-time.Hour)},
+	}, testSeat("g"), testSeat("k1"), testSeat("k2"), busy, lead, release)
+	w.Releases = []ReleaseState{{Repo: "org/app", Count: 3, Oldest: testNow.Add(-52 * time.Minute), Running: pointer(false)}}
 	w.History = exampleHistory()
+	// The board's short review samples put ordinary waits over the learned limit.
+	if after, known := readEstimates(w.History).review[sizeOf(Small)].slowAfter(); !known || after != time.Hour {
+		t.Errorf("short review threshold = %s (known %t), want one hour", after, known)
+	}
 	p := Compute(w)
+	if got := actionMoves(p, Release); len(got) != 1 || got[0].Seat != release.id() || got[0].Item != "org/app" ||
+		!strings.Contains(got[0].Because.String(), "3 merged changes") || !strings.Contains(got[0].Because.String(), "52 min") {
+		t.Fatalf("release = %+v", got)
+	}
+	if got := actionMoves(p, Unstick); len(got) != 1 || got[0].Seat != lead.id() || got[0].Item != "T6" ||
+		got[0].Because.Numbers["threshold_hours"] != 1 || !strings.Contains(got[0].Because.String(), "worker") ||
+		!strings.Contains(got[0].Because.String(), "work updated at 2026-12-31T11:00:00Z") {
+		t.Fatalf("unstick = %+v", got)
+	}
 	moves := actionMoves(p, Build)
 	if len(moves) != 3 {
 		t.Fatalf("got %d build moves: %#v", len(moves), p.Moves)
@@ -467,7 +485,8 @@ func TestGeneratedPlannerLaws(t *testing.T) {
 		for i := 0; i < 1+rng.Intn(6); i++ {
 			seats = append(seats, testSeat(string(rune('a'+i))))
 		}
-		items := []Item{{ID: "running", Stage: Building, Holder: seats[0].id(), Working: []string{seats[0].id()}, Class: Small, Since: testNow}}
+		items := []Item{{ID: "running", Stage: Building, Holder: seats[0].id(), Working: []string{seats[0].id()},
+			Class: Medium, Since: testNow.Add(-5 * time.Hour)}}
 		for i := 0; i < 1+rng.Intn(12); i++ {
 			holder := seats[rng.Intn(len(seats))]
 			stage := []Stage{Ready, Review, Parked}[rng.Intn(3)]
@@ -482,18 +501,56 @@ func TestGeneratedPlannerLaws(t *testing.T) {
 			}
 			items = append(items, item)
 		}
+		lead, ship := testSeat("lead"), testSeat("ship")
+		lead.Role, ship.Role = "lead", "release"
+		seats = append(seats, lead, ship)
+		if trial%4 == 0 {
+			seats[0].Role = "release"
+		}
 		w := testWorld(items, seats...)
 		w.History = fiveAccountStarts()
+		w.Releases = []ReleaseState{
+			{Repo: "org/app", Count: 1, Running: pointer(trial%2 == 1), Oldest: testNow.Add(-time.Hour)},
+			{Repo: "org/unknown"},
+		}
 		for i := range w.Seats {
 			w.Seats[i].Account = "acct"
 		}
 		w.Accounts = accountWindow(.5)
 		p := Compute(w)
+		releases := actionMoves(p, Release)
+		switch trial % 4 {
+		case 0: // Two declared release seats, even though one worker is busy.
+			if len(releases) != 0 || len(p.Notices) != 1 || !strings.Contains(p.Notices[0], "Release due for org/app") {
+				t.Fatalf("trial %d: ambiguous release seat = %+v, notices = %v", trial, releases, p.Notices)
+			}
+			// In review, --why failed to find the release named by the project line.
+			if why := Explain(w, "org/app"); len(why) != 1 || why[0].Seat != "" || why[0].Verb != Wait || why[0].Because.String() != p.Notices[0] {
+				t.Errorf("trial %d: missing release explanation: %+v", trial, why)
+			}
+		case 2:
+			if len(releases) != 1 || releases[0].Seat != ship.id() || releases[0].Item != "org/app" {
+				t.Errorf("trial %d: release = %+v", trial, releases)
+			}
+		default:
+			if len(releases) != 0 || len(p.Notices) != 0 {
+				t.Errorf("trial %d: repeated a running release", trial)
+			}
+		}
+		if !slices.ContainsFunc(p.Unknown, func(u Unknown) bool { return u.Field == "release" && u.Item == "org/unknown" }) {
+			t.Errorf("trial %d: absent release evidence was not reported", trial)
+		}
+		if got := actionMoves(p, Unstick); len(got) != 1 || got[0].Seat != lead.id() || got[0].Item != "running" ||
+			got[0].Because.Numbers["threshold_hours"] != 4.35 {
+			t.Errorf("trial %d: unstick = %+v", trial, got)
+		}
 		before, err := json.Marshal(p)
 		if err != nil {
 			t.Fatal(err)
 		}
 		shuffled := w
+		shuffled.Releases = slices.Clone(w.Releases)
+		slices.Reverse(shuffled.Releases)
 		shuffled.Items, shuffled.Seats, shuffled.History = slices.Clone(w.Items), slices.Clone(w.Seats), slices.Clone(w.History)
 		rng.Shuffle(len(shuffled.Items), func(i, j int) { shuffled.Items[i], shuffled.Items[j] = shuffled.Items[j], shuffled.Items[i] })
 		rng.Shuffle(len(shuffled.Seats), func(i, j int) { shuffled.Seats[i], shuffled.Seats[j] = shuffled.Seats[j], shuffled.Seats[i] })

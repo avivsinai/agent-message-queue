@@ -19,7 +19,7 @@ import (
 // ServeEvery is the clock bucket of a live view: requests inside one bucket
 // serve the retained page, and the first request of a later bucket rebuilds
 // clock-bound values from the published facts. A view reads no source;
-// `amq-board sync --watch` acquires them.
+// `amq-board serve` or `amq-board sync --watch` acquires them.
 const ServeEvery = 60 * time.Second
 
 // buildKey identifies what the retained bytes depend on: the published
@@ -27,11 +27,14 @@ const ServeEvery = 60 * time.Second
 // ages clock-bound values. An unchanged key means a request reuses the bytes as they are.
 // The clock bucket moves within a minute of facts, as ServeEvery names it.
 type buildKey struct {
-	generation   uint64
-	bucket       int64
-	gateRevision uint64
-	config       Config
-	window       string
+	generation      uint64
+	bucket          int64
+	gateRevision    uint64
+	config          Config
+	window          string
+	sourceGitHub    bool
+	followedIn      string
+	followedPrivate bool
 }
 
 // Live is the state of `amq-board serve`: the last built model, its JSON and
@@ -379,7 +382,8 @@ func (l *Live) runWindow(ctx context.Context, window string) liveView {
 			l.mu.Lock()
 			gateCurrent := key.gateRevision == l.gateRevision
 			l.mu.Unlock()
-			if gateCurrent && key.window == window {
+			followedCurrent := key.sourceGitHub == cfg.SourceGitHub && key.followedIn == cfg.FollowOwnItemsIn && key.followedPrivate == cfg.FollowOwnItemsPrivate
+			if gateCurrent && followedCurrent && key.window == window {
 				if view, ok := l.viewForWindow(window); ok {
 					return view
 				}
@@ -433,7 +437,16 @@ func (l *Live) present(ctx context.Context, window string, m Model, cfg FileConf
 	}
 	l.windowViews[window] = view
 	l.model, l.modelJSON, l.paneJSON, l.page = m, nil, paneData, page.Bytes()
-	l.key = buildKey{generation: m.Generation, bucket: l.Now().Unix() / int64(ServeEvery/time.Second), gateRevision: l.gateRevision, config: cfg.Board, window: window}
+	l.key = buildKey{
+		generation:      m.Generation,
+		bucket:          l.Now().Unix() / int64(ServeEvery/time.Second),
+		gateRevision:    l.gateRevision,
+		config:          cfg.Board,
+		window:          window,
+		sourceGitHub:    cfg.SourceGitHub,
+		followedIn:      cfg.FollowOwnItemsIn,
+		followedPrivate: cfg.FollowOwnItemsPrivate,
+	}
 	l.haveKey = true
 	l.mu.Unlock()
 	return view.copy()

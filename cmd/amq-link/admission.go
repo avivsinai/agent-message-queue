@@ -137,6 +137,14 @@ func (m *relayMembers) forget(conn network.Conn) {
 	}
 }
 
+func (m *relayMembers) counts() (reservations, circuits int64) {
+	m.mu.RLock()
+	reservations = int64(len(m.reserved))
+	circuits = int64(len(m.circuits))
+	m.mu.RUnlock()
+	return reservations, circuits
+}
+
 func (m *relayMembers) revoke() []guestGrant {
 	m.mu.Lock()
 	defer m.mu.Unlock()

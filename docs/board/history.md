@@ -74,8 +74,10 @@ verdicts stay unknown. Missing or malformed verdicts never become passes.
 Message bodies, native task namespaces, and checkout paths are not included.
 
 `ready_at` is the earliest exact dispatch `task_ref` opener in the delivery's
-root; `started_at` is unambiguous Beads `started_at` evidence.
-`first_review_at`, `last_review_at`, and `review_rounds` join direct review
+root. `started_at` is unambiguous Beads `started_at` evidence when retained;
+otherwise it is the latest assignment to the delivering seat, never the first
+dispatch to another seat. `start_source` distinguishes `recorded` from
+`assigned`. `first_review_at`, `last_review_at`, and `review_rounds` join direct review
 responses to their exact request IDs in that root. A response without a typed
 verdict can establish these times, but never a verdict or approval.
 `merged_at` comes from the delivered record or an exact forge merge join.

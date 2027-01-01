@@ -121,6 +121,9 @@ Install AMQ skills so your coding agents know the commands and role rules:
   map, seams, and non-goals.
 - **Boundaries:** [factory layer](adr-factory-layer.md) and
   [bounded contexts](adr-bounded-contexts.md).
+- **Flow planning:** [flow planner](flow-planner.md) — facts/plan/act
+  separation, index heuristic, unknown handling, laws, and `dispatch.plan`
+  modes.
 - **Routing:** [session routing and guard decisions](session-routing.md#session-guard).
 - **Reviews:** [reviewer verdict field specification](review-verdict.md).
 - **Launch:** [recovery and ownership](launch-recovery.md).

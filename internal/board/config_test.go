@@ -178,8 +178,35 @@ func TestLoadConfigFollowOwnItemsIsUserOwned(t *testing.T) {
 		t.Fatalf("relative value = %q, warnings = %v", cfg.FollowOwnItemsIn, warnings)
 	}
 	write(user, dir)
-	if cfg, warnings := LoadConfig(user, ""); cfg.FollowOwnItemsIn != dir || len(warnings) != 0 {
-		t.Fatalf("user value = %q, warnings = %v", cfg.FollowOwnItemsIn, warnings)
+	if cfg, warnings := LoadConfig(user, ""); cfg.FollowOwnItemsIn != dir || cfg.FollowOwnItemsPrivate || len(warnings) != 0 {
+		t.Fatalf("user value = %q, private = %v, warnings = %v", cfg.FollowOwnItemsIn, cfg.FollowOwnItemsPrivate, warnings)
+	}
+	if err := os.WriteFile(project, []byte(`{"forges":{"github":{"follow_own_items_private":true}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, warnings := LoadConfig(user, project); cfg.FollowOwnItemsPrivate || len(warnings) != 1 || !strings.Contains(warnings[0], "follow_own_items_private may be set only in the user file") {
+		t.Fatalf("project private = %v, warnings = %v", cfg.FollowOwnItemsPrivate, warnings)
+	}
+	if err := os.WriteFile(user, fmt.Appendf(nil, `{"forges":{"github":{"follow_own_items_in":%q,"follow_own_items_private":true}}}`, dir), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	live := &Live{Load: func() (FileConfig, []string) { return LoadConfig(user, "") }, Logf: func(string, ...any) {}}
+	if cfg := live.ReloadConfig(); !cfg.FollowOwnItemsPrivate || cfg.FollowOwnItemsIn != dir {
+		t.Fatalf("initial private reload = %+v", cfg)
+	}
+	// A refused edit keeps the last good follow_own_items_private value.
+	if err := os.WriteFile(user, []byte(`{"forges":{"github":{"follow_own_items_private":"yes"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := live.ReloadConfig(); !cfg.FollowOwnItemsPrivate || cfg.FollowOwnItemsIn != dir {
+		t.Fatalf("refused edit replaced last good config: %+v", cfg)
+	}
+	// A valid edit hot-reloads back to false.
+	if err := os.WriteFile(user, fmt.Appendf(nil, `{"forges":{"github":{"follow_own_items_in":%q,"follow_own_items_private":false}}}`, dir), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := live.ReloadConfig(); cfg.FollowOwnItemsPrivate {
+		t.Fatalf("valid edit did not hot-reload follow_own_items_private to false")
 	}
 }
 
