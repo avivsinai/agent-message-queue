@@ -28,8 +28,10 @@ check which hook Git will invoke.
 The pre-push hook runs the public source guard and the format check, in a few
 seconds. If it fails, fix the issues before pushing and never bypass it with
 `--no-verify`. CI runs the other static gates of `make check` (vet, lint,
-module, skill, and CLI-doc checks) on each pull request. If you installed an
-older hook, rerun the script with `--force` to replace it.
+module, skill, and CLI-doc checks) on each pull request. CI vets and lints on
+Linux, so run `make check` yourself before you push a change to a macOS or
+Windows file. If you installed an older hook, rerun the script with `--force`
+to replace it.
 
 The hook and `make check` run `scripts/check_public_source.py`. CI cannot run
 this local guard. It checks the current branch and the staged diff. It scans
