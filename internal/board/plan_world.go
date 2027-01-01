@@ -686,17 +686,23 @@ func planHistory(s Snapshot, model Model, activity TaskActivityReport, requests 
 		accounts[plan.SeatID(seat.Host, seat.Session, seat.Handle)] = seat.Account
 	}
 	var deliveries []RetroDeliveryRow
-	deliveredTasks := map[string]bool{}
 	if !s.HistoryBaseline.IsZero() && !s.HistoryBaseline.After(now) {
 		deliveries = s.deliveryHistory(s.HistoryBaseline, now, now).Rows
-		for _, row := range deliveries {
-			deliveredTasks[row.Task] = true
+	}
+	projectedDeliveries := make([][]plan.HistoryRow, len(deliveries))
+	deliveredWithBuild := map[string]bool{}
+	for i, row := range deliveries {
+		projectedDeliveries[i] = planDeliveryHistory(row, s.HostID, identity, accounts, seats)
+		for _, history := range projectedDeliveries[i] {
+			if history.Kind == plan.Build && !history.HoursUnknown {
+				deliveredWithBuild[row.Task] = true
+			}
 		}
 	}
 	for _, row := range activity.History {
-		if deliveredTasks[row.BeadID] || deliveredTasks[row.CardID] {
-			// Retro delivery has the stage boundaries needed to keep repair work
-			// out of build duration. Activity is the fallback for other tasks.
+		if deliveredWithBuild[row.BeadID] || deliveredWithBuild[row.CardID] {
+			// A measured delivery build replaces activity. Without one, activity
+			// remains the fallback instead of losing the task on both paths.
 			continue
 		}
 		if !row.Exclusive || row.ActiveSeconds == nil || *row.ActiveSeconds <= 0 || row.StartedAt == nil {
@@ -728,8 +734,8 @@ func planHistory(s Snapshot, model Model, activity TaskActivityReport, requests 
 			})
 		}
 	}
-	for _, row := range deliveries {
-		rows = append(rows, planDeliveryHistory(row, s.HostID, identity, accounts, seats)...)
+	for _, projected := range projectedDeliveries {
+		rows = append(rows, projected...)
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return planHistoryFinished(rows[i]).After(planHistoryFinished(rows[j])) })
 	if len(rows) > planHistoryLimit {
@@ -773,7 +779,7 @@ func planDeliveryHistory(row RetroDeliveryRow, host string, identity planSeatIde
 			}
 			roundReviewers[review.round][review.reviewer] = true
 		}
-		if review.requestID != "" && !review.requestedAt.IsZero() && !review.reviewedAt.Before(review.requestedAt) {
+		if _, typed := planPass(review.verdict); typed && review.requestID != "" && !review.requestedAt.IsZero() && !review.reviewedAt.Before(review.requestedAt) {
 			key := fmt.Sprintf("round:%d", review.round)
 			if review.round == 0 {
 				key = "request:" + review.requestID + "\x00" + review.responseID

@@ -88,8 +88,14 @@ func (index retroDeliveryTaskTimes) readyAt(event modelEvent) *time.Time {
 	return retroTimePointer(index.ready[retroDeliveryTaskTimeKey{namespace: event.namespace, root: event.root, task: event.task}], event.at)
 }
 
-func (index retroDeliveryTaskTimes) startedAt(event modelEvent) *time.Time {
-	return retroTimePointer(index.started[retroDeliveryStartedKey{namespace: event.namespace, task: event.task}], event.at)
+func (index retroDeliveryTaskTimes) startedAt(event modelEvent) (*time.Time, string) {
+	if at := retroTimePointer(index.started[retroDeliveryStartedKey{namespace: event.namespace, task: event.task}], event.at); at != nil {
+		return at, "recorded"
+	}
+	if at := retroTimePointer(event.seatAssignedAt, event.at); at != nil {
+		return at, "assigned"
+	}
+	return nil, ""
 }
 
 // deliveryModel is the model that did a delivered task, between the builder's

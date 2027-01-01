@@ -177,11 +177,14 @@ func TestPlanHistoryProjectsMeasuredBuildReviewAndRepair(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	state.HostID = "host"
 	const task = "task-1"
+	// The delivered bead is closed and its facts are gone. Its assignment to
+	// the delivering seat must preserve the build start and replace activity.
 	state.Facts = map[string]AliasFact{}
-	state.Facts[task] = AliasFact{Fact: Item{
-		Namespace: "models", Ref: Ref{Kind: RefBead, ID: task},
-		Evidence: []Evidence{{Field: "started_at", Value: created.Format(time.RFC3339Nano), At: created}},
-	}}
+	state.Messages[state.BaseRoot+"#assignment"] = Message{
+		Namespace: "models", Root: state.BaseRoot, Key: state.BaseRoot + "#assignment", ID: "assignment",
+		Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "alpha", From: "alpha-lead", To: []string{"alpha-1"},
+		Created: created.Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task},
+	}
 	activitySeconds, fallbackSeconds := 9999.0, 7200.0
 	activity := TaskActivityReport{History: []HistoryTaskActivity{
 		{CardID: task, BeadID: task, Owners: []TaskOwner{{Kind: "agent", Session: "alpha", Handle: "alpha-1"}}, StartedAt: &created, CompletedAt: created.Add(time.Hour), ActiveSeconds: &activitySeconds, Exclusive: true},
@@ -216,6 +219,10 @@ func TestPlanHistoryProjectsMeasuredBuildReviewAndRepair(t *testing.T) {
 	}
 	modelHistoryEvent(t, &state, created, "delivery", "alpha", "alpha-1", "handoff", 120,
 		modelHistoryDelivery(task, strings.Repeat("a", 40), "S"), "task:"+task)
+	// This delivery has neither a recorded start nor an assignment. Its
+	// activity row remains the only usable build measurement.
+	modelHistoryEvent(t, &state, created, "delivery-activity-only", "alpha", "alpha-1", "handoff", 140,
+		modelHistoryDelivery("task-activity-only", strings.Repeat("b", 40), "M"), "task:task-activity-only")
 
 	rows := planHistory(state, Model{}, activity, nil, []plan.Seat{
 		{Host: "host", Session: "alpha", Handle: "alpha-1"},
@@ -326,6 +333,7 @@ func TestPlanHistoryLeavesIncompleteTwoReaderDurationUnknown(t *testing.T) {
 		{round: 1, verdict: "fix", reviewer: "reader-a", session: "reviewers", requestID: "request-a", responseID: "response-a", requestedAt: now, reviewedAt: now.Add(10 * time.Minute)},
 		{round: 1, verdict: "fix", reviewer: "reader-b", session: "reviewers", responseID: "response-b", reviewedAt: now.Add(15 * time.Minute)},
 		{round: 2, verdict: "pass", reviewer: "reader-a", session: "reviewers", requestID: "request-next", responseID: "response-next", requestedAt: now.Add(30 * time.Minute), reviewedAt: now.Add(35 * time.Minute)},
+		{round: 3, reviewer: "reader-a", session: "reviewers", requestID: "request-untyped", responseID: "response-untyped", requestedAt: now.Add(40 * time.Minute), reviewedAt: now.Add(45 * time.Minute)},
 	}}
 	seats := []plan.Seat{{Host: "host", Session: "reviewers", Handle: "reader-a"}, {Host: "host", Session: "reviewers", Handle: "reader-b"}}
 	rows := planDeliveryHistory(row, "host", newPlanSeatIdentity("host", seats), nil, seats)
@@ -336,6 +344,9 @@ func TestPlanHistoryLeavesIncompleteTwoReaderDurationUnknown(t *testing.T) {
 		}
 		if history.Kind == plan.Inspect && history.Round == 1 && !history.HoursUnknown {
 			t.Errorf("one reader without request timing produced a complete round duration: %#v", history)
+		}
+		if history.Kind == plan.Inspect && history.Round == 3 && !history.HoursUnknown {
+			t.Errorf("reply without a typed verdict produced a review duration: %#v", history)
 		}
 		if history.Kind == plan.Inspect && history.Round == 1 && history.Pass != nil {
 			verdicts++
