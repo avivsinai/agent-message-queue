@@ -314,7 +314,7 @@ func TestFollowedOpenedElsewhereHappyPath(t *testing.T) {
 }
 
 func TestFollowedOpenedElsewhereTable(t *testing.T) {
-	t.Run("check result on newest head", func(t *testing.T) {
+	t.Run("check result stability across two reads", func(t *testing.T) {
 		pr := FollowedItem{
 			ID: "PR_chk", Repo: "o/r", Title: "Add feature", URL: "https://github.com/o/r/pull/9",
 			Number: 9, PullRequest: true, CreatedAt: followedStart.Add(-time.Hour),
@@ -325,21 +325,90 @@ func TestFollowedOpenedElsewhereTable(t *testing.T) {
 			ID: "check:abc1234567:failed", What: "Checks failed", Detail: "abc1234",
 			URL: "https://github.com/o/r/pull/9/checks", At: followedStart.Add(5 * time.Minute),
 		}
+		// Single read holds candidate without emitting (guards against between-workflow flap).
+		wantFollowed(t, c.items(failed))
+		// Pending check resets the candidate.
+		wantFollowed(t, c.items(pr))
+		// First read after reset still holds candidate.
+		wantFollowed(t, c.items(failed))
+		// Second consecutive read with same {oid, state} emits once.
 		wantFollowed(t, c.items(failed), "Checks failed (abc1234), 2026-01-02 12:05 UTC: https://github.com/o/r/pull/9/checks", "asks for no action")
 		// Same head+state after restart sends nothing twice.
 		wantFollowed(t, c.items(failed))
+		// Flap on the already-emitted head does not emit again.
+		flapped := pr
+		flapped.Check = &FollowedEvent{
+			ID: "check:abc1234567:passed", What: "Checks passed", Detail: "abc1234",
+			URL: "https://github.com/o/r/pull/9/checks", At: followedStart.Add(6 * time.Minute),
+		}
+		wantFollowed(t, c.items(flapped))
+		wantFollowed(t, c.items(flapped))
 		st, err := c.store.ReadFollowed()
 		if err != nil || len(st.View(false).Items) != 1 || st.View(false).Items[0].Event != "checks failed" {
 			t.Fatalf("check failed view = %+v, err = %v", st.View(false), err)
 		}
-		// New head passing sends one passive message and updates board row.
+		// New head passing resets candidate and emits once after two consecutive reads.
 		passed := pr
 		passed.Check = &FollowedEvent{
 			ID: "check:def9876543:passed", What: "Checks passed", Detail: "def9876",
 			URL: "https://github.com/o/r/pull/9/checks", At: followedStart.Add(25 * time.Minute),
 		}
+		wantFollowed(t, c.items(passed))
 		wantFollowed(t, c.items(passed), "Checks passed (def9876)")
 		wantFollowed(t, c.items(passed))
+	})
+
+	t.Run("baseline check does not hide maintainer reply", func(t *testing.T) {
+		// Existing check with no GitHub timestamp must not outrank a real maintainer reply on first display.
+		pr := FollowedItem{
+			ID: "PR_base", Repo: "o/r", Title: "Baseline PR", URL: "https://github.com/o/r/pull/10",
+			Number: 10, PullRequest: true, CreatedAt: followedStart.Add(-2 * time.Hour),
+			Replies: []FollowedEvent{{
+				ID: "C_base", What: "Reply", Who: "maintainer",
+				URL: "https://github.com/o/r/pull/10#issuecomment-1",
+				At:  followedStart.Add(-30 * time.Minute),
+			}},
+			Check: &FollowedEvent{
+				ID: "check:1111111:passed", What: "Checks passed", Detail: "1111111",
+				URL: "https://github.com/o/r/pull/10/checks",
+			},
+		}
+		c := newFollowedClock(t, pr)
+		st, err := c.store.ReadFollowed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := st.View(false)
+		if len(v.Items) != 1 || v.Items[0].Event != "answered by maintainer" {
+			t.Fatalf("baseline view = %+v; want 'answered by maintainer' not hidden by baseline check", v)
+		}
+	})
+
+	t.Run("merged PR preserves final check alongside merge", func(t *testing.T) {
+		pr := FollowedItem{
+			ID: "PR_mchk", Repo: "o/r", Title: "Merged with checks", URL: "https://github.com/o/r/pull/11",
+			Number: 11, PullRequest: true, CreatedAt: followedStart.Add(-time.Hour),
+		}
+		c := newFollowedClock(t, pr)
+		// First read sees final check while open.
+		withCheck := pr
+		withCheck.Check = &FollowedEvent{
+			ID: "check:aaaaaaa:passed", What: "Checks passed", Detail: "aaaaaaa",
+			URL: "https://github.com/o/r/pull/11/checks", At: followedStart.Add(5 * time.Minute),
+		}
+		wantFollowed(t, c.items(withCheck))
+		// Second read: PR merged between reads with same final check present.
+		merged := withCheck
+		merged.Ended = &FollowedEvent{
+			ID: "M_11", What: "Merged", Who: "maintainer",
+			URL: "https://github.com/o/r/pull/11", At: followedStart.Add(8 * time.Minute),
+		}
+		wantFollowed(t, c.items(merged), "Checks passed (aaaaaaa)", "Merged by maintainer")
+		wantFollowed(t, c.items(merged))
+		st, _ := c.store.ReadFollowed()
+		if v := st.View(false); len(v.Items) != 1 || v.Items[0].Event != "merged" {
+			t.Fatalf("merged with checks view = %+v", v)
+		}
 	})
 
 	t.Run("close", func(t *testing.T) {

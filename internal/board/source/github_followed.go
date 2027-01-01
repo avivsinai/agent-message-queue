@@ -44,7 +44,7 @@ fragment found on SearchResultItemConnection {
     ... on PullRequest { id number title state createdAt updatedAt closedAt repository { nameWithOwner visibility }
       comments(last: 20) { ...replies }
       reviews(last: 20) { pageInfo { hasPreviousPage } nodes { id url state submittedAt author { __typename login } } }
-      commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
+      commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state } } } }
       timelineItems(last: 2, itemTypes: [MERGED_EVENT, CLOSED_EVENT]) { nodes { ...ended } } }
   }
 }
@@ -127,7 +127,8 @@ type ghFollowedList[T any] struct {
 
 type ghFollowedCommit struct {
 	Commit struct {
-		OID               string `json:"oid"`
+		OID               string    `json:"oid"`
+		CommittedDate     time.Time `json:"committedDate"`
 		StatusCheckRollup *struct {
 			State string `json:"state"`
 		} `json:"statusCheckRollup"`
@@ -275,10 +276,10 @@ func (n ghFollowedItem) followed(viewer string) (board.FollowedItem, bool) {
 		e.Detail = map[string]string{"APPROVED": "approved", "CHANGES_REQUESTED": "changes requested", "COMMENTED": "comment", "DISMISSED": "dismissed"}[rv.State]
 		it.Reviews = append(it.Reviews, e)
 	}
+	if it.PullRequest {
+		it.Check = followedHeadCheck(n.Commits.Nodes, link)
+	}
 	if n.State == "OPEN" {
-		if it.PullRequest {
-			it.Check = followedHeadCheck(n.Commits.Nodes, link)
-		}
 		return it, true
 	}
 	what, eventType := "Closed", "ClosedEvent"
@@ -329,6 +330,7 @@ func followedHeadCheck(commits []ghFollowedCommit, link string) *board.FollowedE
 		ID:     "check:" + c.OID + ":" + state,
 		What:   what,
 		Detail: short,
+		At:     c.CommittedDate,
 		URL:    link + "/checks",
 	}
 }

@@ -91,6 +91,7 @@ func TestReadFollowedEvents(t *testing.T) {
 	pending := followedNode("PullRequest", "PR_pending", "other/tool", "PUBLIC", `,
 	"commits":{"nodes":[{"commit":{"oid":"def9876543210","statusCheckRollup":{"state":"PENDING"}}}]}`)
 	merged := strings.Replace(followedNode("PullRequest", "PR_2", "other/tool", "PUBLIC", `,"closedAt":"2026-01-02T10:00:00Z",
+	"commits":{"nodes":[{"commit":{"oid":"fedcba9876543","committedDate":"2026-01-02T09:50:00Z","statusCheckRollup":{"state":"SUCCESS"}}}]},
 	"timelineItems":{"nodes":[{"__typename":"MergedEvent","id":"M1","createdAt":"2026-01-02T10:00:00Z","actor":{"__typename":"User","login":"ann"}},{"__typename":"ClosedEvent","id":"X1","createdAt":"2026-01-02T10:00:00Z","actor":null}]}`), `"OPEN"`, `"MERGED"`, 1)
 	read := readFollowedFixture(&followedRunner{origin: followedNoOrigin, answer: followedAnswer(`{"issueCount":60,"pageInfo":{"hasNextPage":true},"nodes":[`+node+`,`+pending+`]}`, `{"nodes":[`+merged+`]}`)})
 	if read.Err != "" || len(read.Items) != 3 {
@@ -114,6 +115,9 @@ func TestReadFollowedEvents(t *testing.T) {
 	}
 	if end := read.Items[2].Ended; end == nil || end.What != "Merged" || end.ID != "M1" || end.Who != "ann" {
 		t.Errorf("end = %+v", end)
+	}
+	if chk := read.Items[2].Check; chk == nil || chk.ID != "check:fedcba9876543:passed" || chk.What != "Checks passed" || chk.At.IsZero() {
+		t.Errorf("merged PR check = %+v; want final check preserved on merged PR", chk)
 	}
 	if !read.OpenCutAt.Equal(time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)) || !read.ClosedCutAt.IsZero() || read.OpenTotal != 60 || read.OpenCut != 58 {
 		t.Errorf("coverage = %+v", read)
