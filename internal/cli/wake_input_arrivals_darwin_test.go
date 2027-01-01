@@ -383,15 +383,63 @@ type wakeDraftSensorPTY struct {
 	sensorFD int
 }
 
+// Review finding: listing /dev/fd with entry stats failed when a concurrent close removed an entry.
+func TestWakeSensorTestFDSetToleratesClosedDescriptors(t *testing.T) {
+	files := make([]*os.File, 0, 512)
+	for i := 0; i < 512; i++ {
+		file, err := os.Open("/dev/null")
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, file)
+	}
+	defer func() {
+		for _, file := range files {
+			_ = file.Close()
+		}
+	}()
+	stop := make(chan struct{})
+	var workers sync.WaitGroup
+	for range 16 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					file, err := os.Open("/dev/null")
+					if err == nil {
+						_ = file.Close()
+					}
+				}
+			}
+		}()
+	}
+	defer func() { close(stop); workers.Wait() }()
+	for i := 0; i < 1000; i++ {
+		wakeSensorTestFDSet(t)
+	}
+}
+
 func wakeSensorTestFDSet(t *testing.T) map[int]bool {
 	t.Helper()
-	entries, err := os.ReadDir("/dev/fd")
+	dir, err := os.Open("/dev/fd")
 	if err != nil {
 		t.Fatal(err)
 	}
-	set := make(map[int]bool, len(entries))
-	for _, entry := range entries {
-		if fd, err := strconv.Atoi(entry.Name()); err == nil {
+	names, readErr := dir.Readdirnames(-1)
+	closeErr := dir.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	set := make(map[int]bool, len(names))
+	for _, name := range names {
+		if fd, err := strconv.Atoi(name); err == nil {
 			set[fd] = true
 		}
 	}
