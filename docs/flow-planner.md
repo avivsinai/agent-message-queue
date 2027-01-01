@@ -121,6 +121,7 @@ does it write the existing crash/retry pending record and make the single atomic
 `bd update --claim`. A budget refusal writes no pending record. Locks stay
 ordered seat, item, login, so competing seats do not deadlock. Unknown usage
 means no limit and is disclosed; an indeterminate fresh read fails closed.
+Work of other projects on the same login is seen only at the next usage reading.
 
 ## Where it runs
 

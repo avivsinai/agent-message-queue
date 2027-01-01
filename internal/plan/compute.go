@@ -429,7 +429,7 @@ func (c *computer) freshAccountSpend(account string, fresh map[string]string) in
 		}
 		alreadyCounted := false
 		for _, item := range c.items {
-			if item.ID != itemID || item.Stage != Building && item.Stage != Rework {
+			if item.ID != itemID {
 				continue
 			}
 			holder := c.seatIndex(item.Holder)
