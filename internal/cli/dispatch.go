@@ -82,7 +82,7 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 	if action == "plan" {
 		return dispatchPlan(args[1:], time.Now())
 	}
-	if action != "assign" && action != "move" && action != "finish" && action != "land" {
+	if action != "assign" && action != "move" && action != "park" && action != "finish" && action != "land" {
 		return formatUnknownSubcommand("dispatch", action)
 	}
 	fs := flag.NewFlagSet("dispatch "+action, flag.ContinueOnError)
@@ -104,9 +104,12 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 		fs.StringVar(&r.Subject, "subject", "", "Assignment subject")
 		fs.BoolVar(&r.Reopen, "reopen", false, "Explicitly start a new assignment after completion or a conflicting tracker assignment")
 	}
-	if action == "move" || action == "finish" {
+	if action == "move" || action == "park" || action == "finish" {
 		fs.StringVar(&r.Expect, "expect", "", "Opener message ID of the assignment to change")
 		fs.StringVar(&r.Reason, "reason", "", "Reason for reassignment or disposition")
+	}
+	if action == "park" {
+		fs.BoolVar(&r.Resume, "resume", false, "End the active wait")
 	}
 	if action == "land" {
 		fs.StringVar(&r.Head, "head", "", "Full reviewed commit ID")
@@ -118,9 +121,12 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 		fs.StringVar(&r.Disposition, "disposition", "", "done, wontfix, or withdrawn")
 	}
 	tracker := fs.String("tracker", "auto", "auto, beads, or none")
-	description := "Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue."
+	description := "Assign, move, park, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue."
 	if action == "assign" {
 		description += " Assign JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds. Remote host assignments require a sender completion or news clock; queued is not delivery."
+	}
+	if action == "park" {
+		description += " Park records a named wait on the owner, an outside person, or an outside event and frees the worker; --resume ends that wait. Only the holder or requester may write either event. Review waiting is derived from the handover and needs no park."
 	}
 	if action == "finish" || action == "land" {
 		description += " A verified merged PR records delivery at merge time for the assignee; an exact-head AMQ GO also records review. Replay fills missing events without duplicates. A finish by disposition records no delivery."
@@ -184,6 +190,12 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 	r.Reason = strings.TrimSpace(r.Reason)
 	if action == "move" && (r.Reason == "" || len(r.Reason) > 1024) {
 		return UsageError("move requires --reason (up to 1024 bytes)")
+	}
+	if action == "park" {
+		r.Reason = strings.TrimSpace(r.Reason)
+	}
+	if action == "park" && ((!r.Resume && (r.Reason == "" || len(r.Reason) > 1024)) || (r.Resume && flagWasVisited(fs, "reason"))) {
+		return UsageError("park requires --reason (up to 1024 bytes); --resume takes no reason")
 	}
 	if action == "finish" {
 		if flagWasVisited(fs, "pr") && r.PR <= 0 {
@@ -307,6 +319,13 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 				return fmt.Errorf("PR #%d merged; %s failed: %w", r.PR, res.FailedLeg, err)
 			}
 			return err
+		}
+		if action == "park" {
+			verb := "parked"
+			if r.Resume {
+				verb = "resumed"
+			}
+			return writeStdout("%s: %s (event %s).\n", sanitizeForTTY(r.Item), verb, res.ParkEvent)
 		}
 		if action == "land" {
 			return writeStdout("%s: merged #%d at %s and recorded finish (shared checkout synced=%t, request closed=%t).\n", sanitizeForTTY(r.Item), r.PR, res.Landing.Commit, res.Landing.Synced, res.BusClosed)

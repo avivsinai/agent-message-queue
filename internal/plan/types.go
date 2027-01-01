@@ -50,6 +50,10 @@ const (
 	Unstick Verb = "unstick"
 )
 
+// OpenBuildsPerWorker is the planner admission limit before a worker may
+// pull another build. Explicitly parked items do not consume admission.
+const OpenBuildsPerWorker = 2
+
 // Item describes one unit of work. Holder is the seat that changed it last.
 // Working names the seats that work on it now, in any stage: its builder,
 // repairer, or readers. Each entry takes one worker. Read names the seats that
@@ -77,6 +81,8 @@ type Item struct {
 	OwnerGate      bool      `json:"owner_gate,omitempty"`
 	OwnerApproved  bool      `json:"owner_approved,omitempty"`
 	Parked         bool      `json:"parked,omitempty"`
+	ParkedSince    time.Time `json:"parked_since,omitzero"`
+	ParkedReason   string    `json:"parked_reason,omitempty"`
 	Authors        []string  `json:"authors,omitempty"`
 	Working        []string  `json:"working,omitempty"`
 	Read           []string  `json:"read,omitempty"`

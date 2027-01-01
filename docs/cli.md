@@ -83,6 +83,7 @@ options not repeated here.
 - [amq dispatch next](#amq-dispatch-next)
 - [amq dispatch assign](#amq-dispatch-assign)
 - [amq dispatch move](#amq-dispatch-move)
+- [amq dispatch park](#amq-dispatch-park)
 - [amq dispatch land](#amq-dispatch-land)
 - [amq dispatch finish](#amq-dispatch-finish)
 - [amq dlq list](#amq-dlq-list)
@@ -163,7 +164,7 @@ Commands:
   drain        Drain new messages (read, move to cur, emit receipts)
   monitor      Combined watch+drain for co-op mode
   reply        Reply to a message (auto thread/refs)
-  dispatch     Plan, assign, move, land, or finish local work items
+  dispatch     Plan, assign, move, park, land, or finish local work items
   handoff      Hand a candidate commit to a reviewer and tell the requester
   dlq          Dead letter queue management
   wake         Seats wake delivery and recovery
@@ -990,9 +991,10 @@ amq dispatch - Manage assignments in one local queue. The current project suppli
 
 Subcommands:
   plan    Show what limits the project and what each free seat does next
-  next    Claim the next ready fleet item for an idle seat
+  next    Claim the next ready fleet item when admission allows
   assign  Send a brief and assign its optional tracker card
   move    Replace an assignment and notify the former seat
+  park    Record or resume a named wait on active work
   land    Squash-merge the reviewed head and finish even if checkout sync fails
   finish  Close a work item on verified merge or explicit disposition
 
@@ -2620,7 +2622,7 @@ $ amq dispatch assign --help
 Usage:
   amq dispatch assign <work-item> [options]
 
-Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. Assign JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds. Remote host assignments require a sender completion or news clock; queued is not delivery.
+Assign, move, park, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. Assign JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds. Remote host assignments require a sender completion or news clock; queued is not delivery.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
@@ -2655,7 +2657,7 @@ $ amq dispatch move --help
 Usage:
   amq dispatch move <work-item> [options]
 
-Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Assign, move, park, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
@@ -2683,6 +2685,35 @@ Options:
         auto, beads, or none (default "auto")
 ```
 
+## amq dispatch park
+
+```text
+$ amq dispatch park --help
+Usage:
+  amq dispatch park <work-item> [options]
+
+Assign, move, park, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. Park records a named wait on the owner, an outside person, or an outside event and frees the worker; --resume ends that wait. Only the holder or requester may write either event. Review waiting is derived from the handover and needs no park.
+Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
+
+Options:
+  -expect string
+        Opener message ID of the assignment to change
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -reason string
+        Reason for reassignment or disposition
+  -resume
+        End the active wait
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -tracker string
+        auto, beads, or none (default "auto")
+```
+
 ## amq dispatch land
 
 ```text
@@ -2690,7 +2721,7 @@ $ amq dispatch land --help
 Usage:
   amq dispatch land <work-item> [options]
 
-Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. A verified merged PR records delivery at merge time for the assignee; an exact-head AMQ GO also records review. Replay fills missing events without duplicates. A finish by disposition records no delivery.
+Assign, move, park, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. A verified merged PR records delivery at merge time for the assignee; an exact-head AMQ GO also records review. Replay fills missing events without duplicates. A finish by disposition records no delivery.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
@@ -2717,7 +2748,7 @@ $ amq dispatch finish --help
 Usage:
   amq dispatch finish <work-item> [options]
 
-Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. A verified merged PR records delivery at merge time for the assignee; an exact-head AMQ GO also records review. Replay fills missing events without duplicates. A finish by disposition records no delivery.
+Assign, move, park, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. A verified merged PR records delivery at merge time for the assignee; an exact-head AMQ GO also records review. Replay fills missing events without duplicates. A finish by disposition records no delivery.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
