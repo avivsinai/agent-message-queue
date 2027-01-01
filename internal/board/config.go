@@ -38,18 +38,19 @@ type Provider struct {
 
 // FileConfig is the merged user and project configuration.
 type FileConfig struct {
-	Board              Config
-	BeadsAssignees     []string
-	GitHubLogins       []string
-	GitHubIdentities   map[string]string // login -> AMQ handle
-	SourceBeads        bool
-	SourceGitHub       bool
-	GitHubRepos        []string // owner/repo
-	GitHubTTL          time.Duration
-	FollowOwnItemsIn   string // project whose watch follows the account's own outside items; empty is off
-	TokenOnce          bool
-	ReadyToMergeWaitsH bool
-	Providers          []Provider
+	Board                 Config
+	BeadsAssignees        []string
+	GitHubLogins          []string
+	GitHubIdentities      map[string]string // login -> AMQ handle
+	SourceBeads           bool
+	SourceGitHub          bool
+	GitHubRepos           []string // owner/repo
+	GitHubTTL             time.Duration
+	FollowOwnItemsIn      string // project whose watch follows the account's own outside items; empty is off
+	FollowOwnItemsPrivate bool   // explicit opt-in to include private/internal outside repositories; off by default
+	TokenOnce             bool
+	ReadyToMergeWaitsH    bool
+	Providers             []Provider
 	// Usage is the "usage" key of the user file, loaded with the rest so
 	// that serve keeps it with the last good configuration.
 	Usage usage.Settings
@@ -137,6 +138,7 @@ type rawGitHub struct {
 	TTL                      *string           `json:"ttl"`
 	TokenOnce                *bool             `json:"token_once"`
 	FollowOwnItemsIn         *string           `json:"follow_own_items_in"`
+	FollowOwnItemsPrivate    *bool             `json:"follow_own_items_private"`
 	ReadyToMergeWaitsOnHuman *bool             `json:"ready_to_merge_waits_on_human"`
 }
 
@@ -356,6 +358,9 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 			cfg.RejectedKeys = append(cfg.RejectedKeys, "follow_own_items_in")
 		}
 	}
+	if g := githubOf(raw); g != nil && g.FollowOwnItemsPrivate != nil {
+		cfg.FollowOwnItemsPrivate = *g.FollowOwnItemsPrivate
+	}
 	if g := githubOf(raw); g != nil && g.TTL != nil {
 		if d, err := ParseDuration(*g.TTL); err == nil && d > 0 {
 			cfg.GitHubTTL = d
@@ -423,6 +428,9 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 		}
 		if g.FollowOwnItemsIn != nil {
 			warn("%s: forges.github.follow_own_items_in may be set only in the user file; ignored", path)
+		}
+		if g.FollowOwnItemsPrivate != nil {
+			warn("%s: forges.github.follow_own_items_private may be set only in the user file; ignored", path)
 		}
 		if g.TTL != nil {
 			warn("%s: forges.github.ttl may be set only in the user file; ignored", path)

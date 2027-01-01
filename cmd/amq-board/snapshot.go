@@ -223,14 +223,21 @@ func runSyncWithContext(parent context.Context, args []string) int {
 		}
 	}
 	if *watch {
-		release, lockErr := startBoardWatchLock(store.Dir, log)
+		wanted, lockErr := startBoardWatchIntentLock(store.Dir, log)
+		if lockErr == nil {
+			defer wanted()
+			var release func()
+			release, lockErr = waitBoardWatchLock(ctx, store.Dir, log)
+			if lockErr == nil {
+				defer release()
+			}
+		}
 		if lockErr != nil {
 			if !errors.Is(lockErr, errBoardWatcherRunning) {
 				_, _ = fmt.Fprintln(log, lockErr)
 			}
 			return exitGeneral
 		}
-		defer release()
 	}
 	var initial board.Snapshot
 	if *watch {
@@ -251,16 +258,14 @@ func runSyncWithContext(parent context.Context, args []string) int {
 	token := &ghToken{}
 	memos := map[string]*providerMemo{}
 	limits := &serveLimits{}
+	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
 	run := &syncRun{metricsOut: *metricsOut, dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial, retroRunner: env.Run}
 	if *watch {
-		run.projection = &serveSnapshot{store: &run.store, now: time.Now, history: readHistoryViewStore, retroDir: dir, retroRunner: env.Run, skipRetro: true, storedCopy: true}
+		run = newWatchRun(dir, env, store, bc, initial, loader, logf)
+		run.metricsOut, run.notifier = *metricsOut, *as
 	}
 	floor := floorStep(run, *as, recipients, log)
-	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
 	if *watch {
-		run.transcripts = newTranscriptWatch(initial, func(ctx context.Context, request transcriptRequest, figures func(transcriptResult)) error {
-			return startTranscriptChild(ctx, request, figures, logf)
-		}, logf)
 		sched := startEventScheduler(run, floor, logf, time.Now)
 		sched.followed = &followedStep{run: run, observer: *as, recipients: recipients, logf: logf}
 		baseRoot := initial.BaseRoot
@@ -326,6 +331,15 @@ type unrecordedMemo struct {
 	captures   []board.OwnerCapture
 }
 
+func newWatchRun(dir string, env board.Env, store board.Store, bc boardContext, initial board.Snapshot, loader *board.Live, logf func(string, ...any)) *syncRun {
+	run := &syncRun{dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: &ghToken{}, memos: map[string]*providerMemo{}, limits: &serveLimits{}, watch: true, held: initial, retroRunner: env.Run}
+	run.projection = &serveSnapshot{store: &run.store, now: time.Now, history: readHistoryViewStore, retroDir: dir, retroRunner: env.Run, skipRetro: true, storedCopy: true}
+	run.transcripts = newTranscriptWatch(initial, func(ctx context.Context, request transcriptRequest, figures func(transcriptResult)) error {
+		return startTranscriptChild(ctx, request, figures, logf)
+	}, logf)
+	return run
+}
+
 // syncRun holds what one sync process keeps between passes.
 type syncRun struct {
 	metricsOut string
@@ -362,6 +376,9 @@ type syncRun struct {
 	planRequests           chan planRequest
 	planWG                 sync.WaitGroup
 	planStopped            bool
+	planMode               string // last good dispatch.plan mode ("advise" or "off")
+	planModeLoaded         bool
+	planModeWarning        string // last refusal logged; a repeat is not logged
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a

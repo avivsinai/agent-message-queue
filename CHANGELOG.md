@@ -8,6 +8,69 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.345.0](https://github.com/avivsinai/agent-message-queue/compare/v0.344.0...v0.345.0) (2027-01-01)
+
+
+### Features
+
+* **board:** show stored flow plan on the Work page ([#3326](https://github.com/avivsinai/agent-message-queue/issues/3326)) ([ce06a0d](https://github.com/avivsinai/agent-message-queue/commit/ce06a0d273668de2b6a045fc8c5bfc41b2f4d194))
+* **dispatch:** flag due releases, stalled work and old ready tasks ([#3337](https://github.com/avivsinai/agent-message-queue/issues/3337)) ([7b8de6a](https://github.com/avivsinai/agent-message-queue/commit/7b8de6ac1058284c295fcf6a5822dcaf03291ba8))
+* **door:** add amq-door status health and TLS security check ([#3338](https://github.com/avivsinai/agent-message-queue/issues/3338)) ([06967cd](https://github.com/avivsinai/agent-message-queue/commit/06967cdc6d684607358f0a650c04c9515c691c17)), closes [#3176](https://github.com/avivsinai/agent-message-queue/issues/3176)
+* **link:** add amq-link status health and TLS security check ([#3328](https://github.com/avivsinai/agent-message-queue/issues/3328)) ([73e5333](https://github.com/avivsinai/agent-message-queue/commit/73e533319bd39db30bd43efd37733159c7af69be)), closes [#3176](https://github.com/avivsinai/agent-message-queue/issues/3176)
+
+
+### Bug Fixes
+
+* **board:** collect updates while serving ([#3316](https://github.com/avivsinai/agent-message-queue/issues/3316)) ([c5954ed](https://github.com/avivsinai/agent-message-queue/commit/c5954ed9e719987956f85d44abd585a8f1fe57b9))
+* **board:** show one "AMQ Board" title and keep the project in the tab ([#3324](https://github.com/avivsinai/agent-message-queue/issues/3324)) ([b98bc04](https://github.com/avivsinai/agent-message-queue/commit/b98bc048395e192d06bc183fdbe09b1846e0caa6))
+* **launch:** keep the main layout followers in one row ([#3325](https://github.com/avivsinai/agent-message-queue/issues/3325)) ([10d9511](https://github.com/avivsinai/agent-message-queue/commit/10d95113ab5ed469f090d3c4a55855391cdb9924))
+* **usage:** recover late Claude quota readings on the next injection ([#3342](https://github.com/avivsinai/agent-message-queue/issues/3342)) ([a8d5680](https://github.com/avivsinai/agent-message-queue/commit/a8d5680f5af4d0f3ce1d30b65f4e089124a57545))
+
+## [0.344.0](https://github.com/avivsinai/agent-message-queue/compare/v0.343.0...v0.344.0) (2027-01-01)
+
+
+### Features
+
+* **route:** add dispatch.plan config and flow planner docs ([#3327](https://github.com/avivsinai/agent-message-queue/issues/3327)) ([e6b5f0f](https://github.com/avivsinai/agent-message-queue/commit/e6b5f0f2e1610e7ab42b02d33b5b38821b9d7494))
+
+
+### Bug Fixes
+
+* **board:** keep owner-assigned work out of agent build plans ([#3329](https://github.com/avivsinai/agent-message-queue/issues/3329)) ([dac4791](https://github.com/avivsinai/agent-message-queue/commit/dac47918a0525dd3efed12a14cbc573c46747e84))
+* **dispatch:** reject plans that do not match their snapshot ([#3333](https://github.com/avivsinai/agent-message-queue/issues/3333)) ([409a2fa](https://github.com/avivsinai/agent-message-queue/commit/409a2fac41b6f470054716fa23270437194e6d49))
+* **pi:** release prompt state when a chat closes ([#3334](https://github.com/avivsinai/agent-message-queue/issues/3334)) ([3814011](https://github.com/avivsinai/agent-message-queue/commit/3814011048cc4b52a382deb8c7d575bdb927e037))
+* **usage:** keep Claude quota windows tied to their own sessions ([#3335](https://github.com/avivsinai/agent-message-queue/issues/3335)) ([6acbc7d](https://github.com/avivsinai/agent-message-queue/commit/6acbc7d67eb18b50d3a8bcbc54e087b08af918e6))
+
+## [0.343.0](https://github.com/avivsinai/agent-message-queue/compare/v0.342.3...v0.343.0) (2027-01-01)
+
+
+### Features
+
+* **lead:** require task tags and verifiable coder briefs ([#3319](https://github.com/avivsinai/agent-message-queue/issues/3319)) ([772fa4a](https://github.com/avivsinai/agent-message-queue/commit/772fa4a4a1b71ec0c16368510b4b31118ad8efcc))
+
+
+### Bug Fixes
+
+* **board:** wait for an active collector ([#3315](https://github.com/avivsinai/agent-message-queue/issues/3315)) ([0dd61c1](https://github.com/avivsinai/agent-message-queue/commit/0dd61c13a23ba6f621182a7ea603015248157d8d))
+* **launch:** let a coordinator close and resume its own teams from the hub ([#3314](https://github.com/avivsinai/agent-message-queue/issues/3314)) ([e6c2e77](https://github.com/avivsinai/agent-message-queue/commit/e6c2e77ffd7416e44516fa01c7351c200a16db3b))
+* **team:** require owner seat choices for coordinator requests ([#3313](https://github.com/avivsinai/agent-message-queue/issues/3313)) ([cb064ae](https://github.com/avivsinai/agent-message-queue/commit/cb064aebd53e9b118c3b6d04e1797262169e24bf))
+
+## [0.342.3](https://github.com/avivsinai/agent-message-queue/compare/v0.342.2...v0.342.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **coop:** name Codex trust startup holds ([#3310](https://github.com/avivsinai/agent-message-queue/issues/3310)) ([c6414ac](https://github.com/avivsinai/agent-message-queue/commit/c6414acbdf2c73001cea46e16a1e55b16be6ee7c))
+
+## [0.342.2](https://github.com/avivsinai/agent-message-queue/compare/v0.342.1...v0.342.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **board:** keep known model ratios with unattributed tasks ([#3308](https://github.com/avivsinai/agent-message-queue/issues/3308)) ([53f50bd](https://github.com/avivsinai/agent-message-queue/commit/53f50bd8a0579a5dacb9b58128c6730d8c016e36))
+* **board:** load the Inbox after a finished team request ([#3307](https://github.com/avivsinai/agent-message-queue/issues/3307)) ([194b5bf](https://github.com/avivsinai/agent-message-queue/commit/194b5bf7ebeadfbd7f238f0476d18b7866b0f031))
+* **coop:** hold the Claude doorbell only while folder trust is pending ([#3309](https://github.com/avivsinai/agent-message-queue/issues/3309)) ([a312962](https://github.com/avivsinai/agent-message-queue/commit/a312962bc15e7d10eff818c5acf99327bf28b1c1))
+
 ## [0.342.1](https://github.com/avivsinai/agent-message-queue/compare/v0.342.0...v0.342.1) (2027-01-01)
 
 

@@ -104,3 +104,34 @@ after reconnecting. Remove an issuer from `pairing_issuers` to end its
 invitations and guest access while keeping ordinary membership. Enabling
 it again restores access for bindings still on the server. Remove unwanted
 bindings there before enabling it again.
+
+## Check status
+
+Inspect a running relay or member locally without any AMQ root or network probe:
+
+```sh
+amq-link status --config /etc/amq-link/relay.json [--json] [--require-pqc]
+amq-link status [--json] [--require-pqc]
+```
+
+A running `relay` writes `<config>.status.json` beside its configuration file
+(for example, `relay.json.status.json`); a running `up` writes `status.json` in
+`~/.amq/link/`. Each state file is mode `0600` in a `0700` directory owned by
+the process user and is updated atomically. Live status refreshes on startup,
+on configuration reload, and on the one-second reload tick (never on individual
+inbound connections). It
+carries the schema version, process generation, configuration generation,
+observation timestamp, live connections with their negotiated security protocol
+and TLS version and curve, and typed `{used, limit, unit, headroom}` resource
+counts (`circuits`, `reservations`, `circuit_bytes` on a relay;
+`open_exchanges` and `reservations` on a member). Unmeasured resources leave
+`used` and `headroom` as `null`. Counters and generations reset when a new
+process starts.
+
+A relay observes only the member-to-relay hop and cannot certify the inner
+member-to-member channel. `status` exits `0` when healthy and `6` when
+unhealthy or unknown. Missing, stale, malformed, or older-generation state
+files always fail closed with exit `6`. `--require-pqc` fails with exit `6`
+unless at least one live connection is present and every live connection
+negotiated post-quantum TLS 1.3 (any classical `X25519` or `/noise` connection
+fails the check without changing what the process accepts).

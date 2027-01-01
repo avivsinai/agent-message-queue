@@ -73,10 +73,21 @@ func modelHistoryDiagnostics(history ModelHistory, events []modelEvent) ([]strin
 			byReason[modelHistoryTaskReason(task)]++
 		}
 	}
-	if len(byReason) == 0 && len(missingLineage) == 0 && history.InvalidEvents == 0 {
+	if len(byReason) == 0 && len(missingLineage) == 0 && history.InvalidEvents == 0 && history.untaggedReviews == 0 {
 		return nil, nil
 	}
 	var notes []string
+	if unattributed > 0 {
+		unit, verb := "tasks", "are"
+		if unattributed == 1 {
+			unit, verb = "task", "is"
+		}
+		notes = append(notes, fmt.Sprintf("%d %s had no known model and %s not counted", unattributed, unit, verb))
+	}
+	if history.untaggedReviews > 0 {
+		notes = append(notes, fmt.Sprintf("untagged_review=%d: %s", history.untaggedReviews,
+			modelHistoryCount(history.untaggedReviews, "review response", "missing task:<id> metadata")))
+	}
 	if history.InvalidEvents > 0 {
 		notes = append(notes, fmt.Sprintf("invalid_event=%d: %s", history.InvalidEvents,
 			modelHistoryCount(history.InvalidEvents, "typed model event", "could not be evaluated")))

@@ -41,10 +41,11 @@ type statuslineEntry struct {
 }
 
 type statuslineWindow struct {
-	UsedPercent float64    `json:"used_percent"`
-	ResetsAt    *time.Time `json:"resets_at,omitempty"`
-	ObservedAt  time.Time  `json:"observed_at,omitempty"`
-	Source      string     `json:"source,omitempty"`
+	UsedPercent    float64    `json:"used_percent"`
+	ResetsAt       *time.Time `json:"resets_at,omitempty"`
+	ObservedAt     time.Time  `json:"observed_at,omitempty"`
+	Source         string     `json:"source,omitempty"`
+	TranscriptPath string     `json:"transcript_path,omitempty"`
 }
 
 // statuslineInput mirrors only the documented Claude fields persisted by
@@ -103,49 +104,31 @@ func recordClaudeStatuslineReading(in statuslineInput, home string, now time.Tim
 	if !ok {
 		return nil
 	}
-	return recordClaudeEntry(e, home, now, root, false)
+	return recordClaudeEntries(home, root, e)
 }
 
-func recordClaudeEntry(e statuslineEntry, home string, now time.Time, root string, keepMissingWindows bool) error {
-	e.FiveHour = withStatuslineWindowObservation(e.FiveHour, e.ObservedAt, e.source())
-	e.SevenDay = withStatuslineWindowObservation(e.SevenDay, e.ObservedAt, e.source())
+func recordClaudeEntries(home, root string, entries ...statuslineEntry) error {
 	path := filepath.Join(root, "usage", statuslineFactFile)
-	previous, found, readErr := readStatuslineFile(path)
+	cache, _, readErr := readStatuslineFile(path)
 	if errors.Is(readErr, errCorruptStatusline) {
-		previous = statuslineFileV1{}
+		cache = statuslineFileV1{}
 	} else if readErr != nil {
 		return readErr
 	}
-	previousEntry, exists := previous.Homes[home]
-	if exists && previousEntry.ObservedAt.After(e.ObservedAt) {
+	old := cache.Homes[home]
+	e := old
+	for _, reading := range entries {
+		e = reading.merge(e)
+	}
+	if e.FiveHour == old.FiveHour && e.SevenDay == old.SevenDay {
 		return nil
 	}
-	if exists && keepMissingWindows {
-		e.TranscriptPath = previousEntry.TranscriptPath
-		if e.FiveHour == nil {
-			e.FiveHour = withStatuslineWindowObservation(previousEntry.FiveHour, previousEntry.ObservedAt, previousEntry.source())
-		}
-		if e.SevenDay == nil {
-			e.SevenDay = withStatuslineWindowObservation(previousEntry.SevenDay, previousEntry.ObservedAt, previousEntry.source())
-		}
+	if cache.Homes == nil {
+		cache.Homes = make(map[string]statuslineEntry)
 	}
-	if exists && entriesEqualValues(previousEntry, e) && now.Sub(previousEntry.ObservedAt) < statuslineRefreshAfter {
-		// Equal values need no write inside the refresh interval. A later
-		// equal reading confirms liveness and receives a fresh timestamp.
-		e.ObservedAt = previousEntry.ObservedAt
-	}
-	if found && previous.Equal(home, e) {
-		return nil
-	}
-	old := previous
-	if old.Homes == nil {
-		old.Homes = make(map[string]statuslineEntry)
-	}
-	if !statuslineEntryEmpty(e) {
-		old.Homes[home] = e
-	}
-	old.Schema = 1
-	data, err := json.MarshalIndent(old, "", "  ")
+	cache.Homes[home] = e
+	cache.Schema = 1
+	data, err := json.MarshalIndent(cache, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -153,11 +136,28 @@ func recordClaudeEntry(e statuslineEntry, home string, now time.Time, root strin
 	return err
 }
 
+func (e statuslineEntry) merge(old statuslineEntry) statuslineEntry {
+	e.FiveHour = e.mergeWindow(old.FiveHour, e.FiveHour)
+	e.SevenDay = e.mergeWindow(old.SevenDay, e.SevenDay)
+	if e.FiveHour == old.FiveHour && e.SevenDay == old.SevenDay {
+		return old
+	}
+	// Older readers have one transcript field for both windows. Never give
+	// them a common login when the windows came from different sessions.
+	if e.FiveHour != nil && e.SevenDay != nil && e.FiveHour.TranscriptPath != e.SevenDay.TranscriptPath {
+		e.TranscriptPath = ""
+	}
+	if old.ObservedAt.After(e.ObservedAt) {
+		e.ObservedAt, e.Source = old.ObservedAt, old.source()
+	}
+	return e
+}
+
 func statuslineReading(in statuslineInput, home string, now time.Time) (statuslineEntry, bool) {
-	observed := now.UTC().Truncate(time.Second)
-	// Fractional-second input epochs are before this instant, while
-	// truncated integer reset times still survive until that second passes.
-	reference := observed.Add(-time.Nanosecond)
+	observed := now.UTC()
+	// Login marks have subsecond precision. Only the reset comparison
+	// uses the provider's whole seconds.
+	reference := observed.Truncate(time.Second).Add(-time.Nanosecond)
 	var reading statuslineEntry
 	reading.TranscriptPath = canonicalTranscriptPath(in.TranscriptPath, home)
 	reading.FiveHour = currentStatuslineWindow(in.RateLimits.FiveHour, reference)
@@ -233,35 +233,22 @@ func canonicalTranscriptPath(path, home string) string {
 	return filepath.Join(home, "projects", slug, file)
 }
 
-func (f statuslineFileV1) Equal(home string, wanted statuslineEntry) bool {
-	got, ok := f.Homes[home]
-	return ok && entriesEqual(got, wanted)
-}
-
-func withStatuslineWindowObservation(w *statuslineWindow, observed time.Time, source string) *statuslineWindow {
-	if w == nil {
-		return nil
+// A reading confirms only the windows it reports. An unchanged value can
+// skip a write only for the same source and session within the refresh interval.
+func (e statuslineEntry) mergeWindow(old, next *statuslineWindow) *statuslineWindow {
+	if next == nil || old != nil && old.ObservedAt.After(e.ObservedAt) {
+		return old
 	}
-	out := *w
-	if out.ObservedAt.IsZero() {
-		out.ObservedAt = observed
+	next.ObservedAt, next.Source, next.TranscriptPath = e.ObservedAt, e.Source, e.TranscriptPath
+	// A resumed transcript can change logins without changing the percentage.
+	// Its observation time selects the login on the board.
+	if old != nil && windowsEqual(old, next) {
+		boundStream := e.Source == claudeStreamSource && e.TranscriptPath != ""
+		if e.ObservedAt.Equal(old.ObservedAt) || !boundStream && e.ObservedAt.Sub(old.ObservedAt) < statuslineRefreshAfter {
+			return old
+		}
 	}
-	if out.Source == "" {
-		out.Source = source
-	}
-	return &out
-}
-
-func statuslineEntryEmpty(e statuslineEntry) bool {
-	return e.ObservedAt.IsZero() && e.TranscriptPath == "" && e.FiveHour == nil && e.SevenDay == nil
-}
-
-func entriesEqual(a, b statuslineEntry) bool {
-	return a.ObservedAt.Equal(b.ObservedAt) && entriesEqualValues(a, b)
-}
-
-func entriesEqualValues(a, b statuslineEntry) bool {
-	return a.TranscriptPath == b.TranscriptPath && a.source() == b.source() && windowsEqual(a.FiveHour, b.FiveHour) && windowsEqual(a.SevenDay, b.SevenDay)
+	return next
 }
 
 func (e statuslineEntry) source() string {
@@ -276,8 +263,8 @@ func isClaudeQuotaSource(source string) bool {
 }
 
 func windowsEqual(a, b *statuslineWindow) bool {
-	if a == nil || b == nil {
-		return a == b
+	if a.Source != b.Source || a.TranscriptPath != b.TranscriptPath {
+		return false
 	}
 	if a.UsedPercent != b.UsedPercent || (a.ResetsAt == nil) != (b.ResetsAt == nil) {
 		return false
@@ -298,6 +285,24 @@ func readStatuslineFile(path string) (statuslineFileV1, bool, error) {
 	var f statuslineFileV1
 	if json.Unmarshal(data, &f) != nil || f.Schema != 1 {
 		return statuslineFileV1{}, true, errCorruptStatusline
+	}
+	// Old status-line records bound the whole entry to one transcript.
+	// A stream's entry-level path could belong to an earlier terminal.
+	for _, e := range f.Homes {
+		for _, w := range []*statuslineWindow{e.FiveHour, e.SevenDay} {
+			if w == nil {
+				continue
+			}
+			if w.ObservedAt.IsZero() {
+				w.ObservedAt = e.ObservedAt
+			}
+			if w.Source == "" {
+				w.Source = e.source()
+			}
+			if w.TranscriptPath == "" && w.Source == statuslineSource {
+				w.TranscriptPath = e.TranscriptPath
+			}
+		}
 	}
 	return f, true, nil
 }
@@ -346,46 +351,20 @@ func (s Store) loadStatuslineFacts(now time.Time) usage.Result {
 	var out usage.Result
 	for _, home := range homes {
 		entry := f.Homes[home]
-		// Each explicit reset governs its own validity. A no-reset reading
-		// expires when its observation passes the board's age bound.
-		windowObservation := func(w *statuslineWindow) (time.Time, string) {
-			observed, source := entry.ObservedAt, entry.source()
-			if w != nil {
-				if !w.ObservedAt.IsZero() {
-					observed = w.ObservedAt
-				}
-				if w.Source != "" {
-					source = w.Source
-				}
-			}
-			return observed, source
-		}
-		windowCurrent := func(w *statuslineWindow) bool {
-			observed, _ := windowObservation(w)
-			return w != nil && ((w.ResetsAt != nil && now.Before(*w.ResetsAt)) || (w.ResetsAt == nil && now.Sub(observed) <= statuslineStaleAfter))
-		}
-		acct := usage.Account{Provider: claudeProvider, Home: home, TranscriptPath: entry.TranscriptPath}
-		appendWindow := func(w *statuslineWindow, slot, kind string, minutes int64) {
-			if !windowCurrent(w) {
-				return
-			}
-			observed, source := windowObservation(w)
-			contract := statuslineContract
-			if source == claudeStreamSource {
-				contract = claudeStreamContract
-			}
-			ev := usage.Evidence{Source: source, Contract: contract, ObservedAt: observed}
-			out.Windows = appendCurrentStatuslineWindow(out.Windows, acct, ev, w, slot, kind, minutes, now)
-		}
-		appendWindow(entry.FiveHour, "five_hour", usage.Window5h, 300)
-		appendWindow(entry.SevenDay, "seven_day", usage.WindowWeekly, 10080)
+		out.Windows = appendCurrentStatuslineWindow(out.Windows, home, entry.FiveHour, "five_hour", usage.Window5h, 300, now)
+		out.Windows = appendCurrentStatuslineWindow(out.Windows, home, entry.SevenDay, "seven_day", usage.WindowWeekly, 10080, now)
 	}
 	return out
 }
 
-func appendCurrentStatuslineWindow(out []usage.Fact[usage.Window], acct usage.Account, ev usage.Evidence, w *statuslineWindow, slot, kind string, minutes int64, now time.Time) []usage.Fact[usage.Window] {
-	if w == nil || w.ResetsAt != nil && !now.Before(*w.ResetsAt) {
+func appendCurrentStatuslineWindow(out []usage.Fact[usage.Window], home string, w *statuslineWindow, slot, kind string, minutes int64, now time.Time) []usage.Fact[usage.Window] {
+	if w == nil || w.ResetsAt != nil && !now.Before(*w.ResetsAt) || w.ResetsAt == nil && now.Sub(w.ObservedAt) > statuslineStaleAfter {
 		return out
+	}
+	acct := usage.Account{Provider: claudeProvider, Home: home, TranscriptPath: w.TranscriptPath}
+	ev := usage.Evidence{Source: w.Source, Contract: statuslineContract, ObservedAt: w.ObservedAt}
+	if w.Source == claudeStreamSource {
+		ev.Contract = claudeStreamContract
 	}
 	v := usage.Window{LimitID: claudeProvider, Slot: slot, Reported: usage.Present, Kind: kind,
 		DurationMinutes: usage.Some(minutes), UsedPercent: usage.Some(w.UsedPercent)}

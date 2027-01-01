@@ -237,11 +237,15 @@ each refresh; a refused edit keeps the last good value.
 
 `forges.github.follow_own_items_in` in `~/.amq/board.json` is the absolute path
 of the one project whose `amq-board sync --watch` reports news on the issues and
-pull requests that the user's GitHub account opened in public repositories
-outside the board. Unset or empty is off. The project file cannot set it. The
-watch reads at most every ten minutes; a longer `forges.github.ttl` also delays
-this news. The watch reloads this setting on each refresh; a refused edit keeps
-the last good value. See the [board README](../cmd/amq-board/README.md).
+pull requests that the user's GitHub account opened in repositories outside the
+board, and whose board page shows the quiet **Opened elsewhere** group. Unset or
+empty is off. `forges.github.follow_own_items_private` is a separate boolean
+opt-in (`false` by default) that includes private and internal outside
+repositories when `follow_own_items_in` is set. The project file cannot set
+either key. The watch makes one GitHub GraphQL request at most every ten
+minutes; a longer `forges.github.ttl` also delays this news. Both `sync --watch`
+and `serve` reload these settings on each refresh; a refused edit keeps the last
+good value. See [Fleet health](board/fleet-health.md).
 
 ## Board Retro mail
 
@@ -272,6 +276,39 @@ A reminder at or above `obligation_max_age` (default 14 d) never fires
 because the request expires first. The first enablement sends one notice for
 each open question already past the limit.
 
+## Dispatch plan
+
+`dispatch.plan` in the project `.amqrc` selects how AMQ uses the flow planner:
+
+```json
+{
+  "root": ".agent-mail",
+  "dispatch": {
+    "lead": "lead",
+    "plan": "advise"
+  }
+}
+```
+
+| Value | Behavior |
+| --- | --- |
+| `off` | Disables flow planner advice and automatic move selection. |
+| `advise` | Default (also used when omitted or empty). Shows the plan as advice without changing claim selection. |
+| `follow` | Reserved for automatic move selection in `amq dispatch next`; currently refused with a plain sentence naming `"off"` and `"advise"`. |
+
+Unknown values and `follow` are refused when the planner reads `dispatch.plan`,
+without breaking unrelated `.amqrc` routing. `amq-board sync --watch` reloads
+`.amqrc` `dispatch.plan` on each refresh: a refused edit logs once per change
+and keeps the last good value (or writes no plan if no good value has been
+loaded yet), and setting `off` stops plan computation and removes any stored
+`plan.json` without a restart. `amq dispatch plan` checks `dispatch.plan`,
+exits `0` with an off notice (`{"mode":"off"}` with `--json`) when `off`, and
+exits `2` on a refused value. `dispatch.plan` is the only planner setting;
+there are no numeric tuning knobs. **Known limit:** `follow` execution in
+`amq dispatch next` is tracked in
+[issue 3144](https://github.com/avivsinai/agent-message-queue/issues/3144). See
+[Flow planner](flow-planner.md).
+
 ## Hot reload
 
 A long-running AMQ process must re-read its configuration while it runs.
@@ -286,7 +323,8 @@ the enrolled machine agent credential (see
 `~/.amq/acp.settings` at the start of each machine-agent turn, `amq-acp` reads
 `~/.amq/acp.settings` at the start of each turn, and `amq-board serve` and
 `amq-board sync --watch` reload `~/.amq/board.json` and `.amq/board.json` on
-each refresh. The watch gives its usage settings to each transcript child, so
+each refresh (`amq-board sync --watch` also reloads `.amqrc` `dispatch.plan` on
+each refresh and keeps the last good value on a refused edit). The watch gives its usage settings to each transcript child, so
 a changed setting reaches the usage figures with the next child, within five
 minutes on a busy board. A running watcher reads its metrics path
 (`--metrics-out`) only at its start, and `amq-board serve` reads `--port` and

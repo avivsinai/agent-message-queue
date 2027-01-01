@@ -26,6 +26,7 @@ func TestCoopExecRunsTheResumeWithItsBackendsPin(t *testing.T) {
 		{"daemon with no answer", codexDaemonOnFeatures, "from the Codex daemon is unknown; no pin", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
 			setCodexTerminalForTest(t, "xterm-256color")
 			master, terminal, err := pty.Open()
 			if err != nil {

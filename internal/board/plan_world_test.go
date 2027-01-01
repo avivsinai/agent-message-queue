@@ -22,7 +22,8 @@ func TestPlanItemsSeparatesWorkingFromRead(t *testing.T) {
 		{ID: "build", Title: "build", Stage: StageInProgress, Owners: []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}}},
 		{ID: "review", Title: "review", Stage: StageInReview, StageEntered: stageEntered, OpenedAt: now.Add(-2 * time.Hour), Owners: []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}}},
 		{ID: "rework", Title: "rework", Stage: StageInReview, ReviewVerdicts: []ReviewVerdict{{Verdict: "no_go", Seat: Participant{Session: "s1", Handle: "reviewer"}}}},
-		{ID: "ready", Title: "ready", Stage: StageReady, Owners: []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}}},
+		{ID: "ready", Title: "ready", Stage: StageReady, Owners: []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}},
+			Items: []Item{{Ref: Ref{Kind: RefBead, ID: "ready"}, State: StateQueued, UpdatedAt: now.Add(-80 * time.Hour)}}},
 		{ID: "owner", Title: "owner", Stage: StageReady, Owners: []Owner{{Kind: OwnerHuman, Handle: "person"}}, Items: []Item{{Ref: Ref{Kind: RefBead, ID: "owner"}, Evidence: []Evidence{{Field: "issue_type", Value: "decision"}}}}},
 		{ID: "shipped", Stage: StageShipped},
 	}}}, openWork: []openWorkAsk{{Kind: "review_request", BeadID: "review", Owner: Participant{Session: "s1", Handle: "reviewer"}, Opened: requested}}}
@@ -34,7 +35,7 @@ func TestPlanItemsSeparatesWorkingFromRead(t *testing.T) {
 		}},
 	}}
 	seats := []plan.Seat{{Host: "host", Session: "s1", Handle: "builder"}, {Host: "host", Session: "s1", Handle: "reviewer"}}
-	items, _ := planItems(Snapshot{HostID: "host"}, model, activity, seats, now)
+	items, _ := planItems(Snapshot{HostID: "host"}, &taskActivityPlan{model: model}, activity, seats, now)
 	if len(items) != 5 {
 		t.Fatalf("items = %d, want 5: %+v", len(items), items)
 	}
@@ -69,6 +70,12 @@ func TestPlanItemsSeparatesWorkingFromRead(t *testing.T) {
 	if got := byID["ready"].Assignee; got != "host/s1/builder" {
 		t.Errorf("ready assignee = %q", got)
 	}
+	if got := byID["ready"]; !got.Since.IsZero() || !got.ReadySince.Equal(now.Add(-80*time.Hour)) {
+		t.Errorf("ready wait = %+v", got)
+	}
+	if got := byID["build"]; !got.Since.Equal(started) || got.LastEvent != "work started" || !got.LastEventAt.Equal(started) {
+		t.Errorf("build timing = %+v", got)
+	}
 	if got := byID["owner"].Stage; got != plan.Owner || len(byID["owner"].Working) != 0 {
 		t.Errorf("owner-only card = %+v", byID["owner"])
 	}
@@ -98,19 +105,31 @@ func TestPlanItemsSecondReviewSurvivesFirstGO(t *testing.T) {
 			model := Model{Columns: []ColumnView{{Cards: []Card{{
 				ID: "review", Stage: StageInReview,
 				Owners:         []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}},
-				ReviewVerdicts: []ReviewVerdict{{Verdict: "go", Seat: Participant{Session: "s1", Handle: "reviewer1"}}},
+				ReviewVerdicts: []ReviewVerdict{{Verdict: "go", Created: now.Add(-time.Minute), Seat: Participant{Session: "s1", Handle: "reviewer1"}}},
 			}}}}, openWork: tc.openWork}
 			seats := []plan.Seat{
 				{Host: "host", Session: "s1", Handle: "builder"},
 				{Host: "host", Session: "s1", Handle: "reviewer1"},
 				{Host: "host", Session: "s1", Handle: "reviewer2"},
 			}
-			items, _ := planItems(Snapshot{HostID: "host"}, model, tc.activity, seats, now)
+			items, _ := planItems(Snapshot{HostID: "host"}, &taskActivityPlan{model: model}, tc.activity, seats, now)
 			if len(items) != 1 {
 				t.Fatalf("items = %+v", items)
 			}
 			if items[0].Stage != plan.Review || items[0].Reviews != 2 {
 				t.Fatalf("one GO with another reader outstanding = stage %q reviews %d, want review/2; item=%+v", items[0].Stage, items[0].Reviews, items[0])
+			}
+			// A review found that the first approval reset the other reader's wait.
+			if len(tc.openWork) > 0 && !items[0].Since.Equal(tc.openWork[0].Opened) {
+				t.Errorf("review since = %s, want first open request at %s", items[0].Since, tc.openWork[0].Opened)
+			}
+			if len(tc.openWork) > 0 {
+				// An undated request for changes cannot use the earlier review's clock.
+				model.Columns[0].Cards[0].ReviewVerdicts[0] = ReviewVerdict{Verdict: "no-go"}
+				repairs, _ := planItems(Snapshot{HostID: "host"}, &taskActivityPlan{model: model}, tc.activity, seats, now)
+				if len(repairs) != 1 || repairs[0].Stage != plan.Rework || !repairs[0].Since.IsZero() {
+					t.Errorf("repair without dated verdict = %+v", repairs)
+				}
 			}
 		})
 	}
@@ -158,11 +177,14 @@ func TestPlanHistoryProjectsMeasuredBuildReviewAndRepair(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	state.HostID = "host"
 	const task = "task-1"
+	// The delivered bead is closed and its facts are gone. Its assignment to
+	// the delivering seat must preserve the build start and replace activity.
 	state.Facts = map[string]AliasFact{}
-	state.Facts[task] = AliasFact{Fact: Item{
-		Namespace: "models", Ref: Ref{Kind: RefBead, ID: task},
-		Evidence: []Evidence{{Field: "started_at", Value: created.Format(time.RFC3339Nano), At: created}},
-	}}
+	state.Messages[state.BaseRoot+"#assignment"] = Message{
+		Namespace: "models", Root: state.BaseRoot, Key: state.BaseRoot + "#assignment", ID: "assignment",
+		Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "alpha", From: "alpha-lead", To: []string{"alpha-1"},
+		Created: created.Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task},
+	}
 	activitySeconds, fallbackSeconds := 9999.0, 7200.0
 	activity := TaskActivityReport{History: []HistoryTaskActivity{
 		{CardID: task, BeadID: task, Owners: []TaskOwner{{Kind: "agent", Session: "alpha", Handle: "alpha-1"}}, StartedAt: &created, CompletedAt: created.Add(time.Hour), ActiveSeconds: &activitySeconds, Exclusive: true},
@@ -197,6 +219,10 @@ func TestPlanHistoryProjectsMeasuredBuildReviewAndRepair(t *testing.T) {
 	}
 	modelHistoryEvent(t, &state, created, "delivery", "alpha", "alpha-1", "handoff", 120,
 		modelHistoryDelivery(task, strings.Repeat("a", 40), "S"), "task:"+task)
+	// This delivery has neither a recorded start nor an assignment. Its
+	// activity row remains the only usable build measurement.
+	modelHistoryEvent(t, &state, created, "delivery-activity-only", "alpha", "alpha-1", "handoff", 140,
+		modelHistoryDelivery("task-activity-only", strings.Repeat("b", 40), "M"), "task:task-activity-only")
 
 	rows := planHistory(state, Model{}, activity, nil, []plan.Seat{
 		{Host: "host", Session: "alpha", Handle: "alpha-1"},
@@ -307,6 +333,7 @@ func TestPlanHistoryLeavesIncompleteTwoReaderDurationUnknown(t *testing.T) {
 		{round: 1, verdict: "fix", reviewer: "reader-a", session: "reviewers", requestID: "request-a", responseID: "response-a", requestedAt: now, reviewedAt: now.Add(10 * time.Minute)},
 		{round: 1, verdict: "fix", reviewer: "reader-b", session: "reviewers", responseID: "response-b", reviewedAt: now.Add(15 * time.Minute)},
 		{round: 2, verdict: "pass", reviewer: "reader-a", session: "reviewers", requestID: "request-next", responseID: "response-next", requestedAt: now.Add(30 * time.Minute), reviewedAt: now.Add(35 * time.Minute)},
+		{round: 3, reviewer: "reader-a", session: "reviewers", requestID: "request-untyped", responseID: "response-untyped", requestedAt: now.Add(40 * time.Minute), reviewedAt: now.Add(45 * time.Minute)},
 	}}
 	seats := []plan.Seat{{Host: "host", Session: "reviewers", Handle: "reader-a"}, {Host: "host", Session: "reviewers", Handle: "reader-b"}}
 	rows := planDeliveryHistory(row, "host", newPlanSeatIdentity("host", seats), nil, seats)
@@ -318,6 +345,9 @@ func TestPlanHistoryLeavesIncompleteTwoReaderDurationUnknown(t *testing.T) {
 		if history.Kind == plan.Inspect && history.Round == 1 && !history.HoursUnknown {
 			t.Errorf("one reader without request timing produced a complete round duration: %#v", history)
 		}
+		if history.Kind == plan.Inspect && history.Round == 3 && !history.HoursUnknown {
+			t.Errorf("reply without a typed verdict produced a review duration: %#v", history)
+		}
 		if history.Kind == plan.Inspect && history.Round == 1 && history.Pass != nil {
 			verdicts++
 		}
@@ -327,6 +357,139 @@ func TestPlanHistoryLeavesIncompleteTwoReaderDurationUnknown(t *testing.T) {
 	}
 	if verdicts != 2 {
 		t.Fatalf("two reader outcomes = %d, rows=%#v", verdicts, rows)
+	}
+}
+
+func TestPlanHistoryJoinsStructuredReviewVerdicts(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	state.HostID = "host"
+	const task = "task-structured"
+	if state.Tasks == nil {
+		state.Tasks = map[string]Task{}
+	}
+	state.Tasks[task] = Task{ID: task, Aliases: []string{task}, Fact: Item{State: StateDone, UpdatedAt: created}}
+	heads := []string{strings.Repeat("b", 40), strings.Repeat("c", 40)}
+	for i, round := range []struct {
+		requestID, responseID string
+		requestAt, responseAt time.Time
+		verdict               string
+	}{
+		{"request-structured-1", "response-structured-1", created.Add(60 * time.Minute), created.Add(70 * time.Minute), "changes_requested"},
+		{"request-structured-2", "response-structured-2", created.Add(100 * time.Minute), created.Add(115 * time.Minute), "go"},
+	} {
+		requestKey := "models#" + round.requestID
+		state.Messages[requestKey] = Message{
+			Namespace: "models", Key: requestKey, Root: state.BaseRoot, ID: round.requestID,
+			Session: "alpha", From: "alpha-1", To: []string{"alpha-lead"}, Kind: format.KindReviewRequest,
+			Thread: "p2p/alpha-1__alpha-lead", Created: round.requestAt.Format(time.RFC3339Nano),
+			Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead"}}},
+			Context: map[string]any{"handoff": map[string]any{"commit": heads[i], "reviewer": "alpha-lead"}, "task_ref": task},
+		}
+		responseKey := "models#" + round.responseID
+		state.Messages[responseKey] = Message{
+			Namespace: "models", Key: responseKey, Root: state.BaseRoot, ID: round.responseID,
+			Session: "alpha", From: "alpha-lead", To: []string{"alpha-1"}, Kind: format.KindReviewResponse,
+			Thread: "p2p/alpha-1__alpha-lead", Refs: []string{round.requestID}, Created: round.responseAt.Format(time.RFC3339Nano),
+			Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead"}}},
+			Context: map[string]any{"review_verdict": map[string]any{"verdict": round.verdict, "commit": heads[i]}},
+		}
+	}
+	unansweredKey := "models#request-structured-unanswered"
+	state.Messages[unansweredKey] = Message{
+		Namespace: "models", Key: unansweredKey, Root: state.BaseRoot, ID: "request-structured-unanswered",
+		Session: "alpha", From: "alpha-1", To: []string{"alpha-lead"}, Kind: format.KindReviewRequest,
+		Thread: "p2p/alpha-1__alpha-lead", Created: created.Add(80 * time.Minute).Format(time.RFC3339Nano),
+		Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead"}}},
+		Context: map[string]any{"handoff": map[string]any{"commit": strings.Repeat("d", 40), "reviewer": "alpha-lead"}, "task_ref": task},
+	}
+	delivery := modelHistoryDelivery(task, strings.Repeat("a", 40), "S")
+	delivery["head"] = heads[1]
+	modelHistoryEvent(t, &state, created, "delivery-structured", "alpha", "alpha-1", "handoff", 120, delivery, "task:"+task)
+
+	rows := planHistory(state, Model{}, TaskActivityReport{}, nil, []plan.Seat{
+		{Host: "host", Session: "alpha", Handle: "alpha-1"},
+		{Host: "host", Session: "alpha", Handle: "alpha-lead"},
+	}, created.Add(180*time.Minute))
+	var durations, verdicts, repairs []plan.HistoryRow
+	for _, row := range rows {
+		switch {
+		case row.Kind == plan.Inspect && !row.HoursUnknown:
+			durations = append(durations, row)
+		case row.Kind == plan.Inspect && row.Pass != nil:
+			verdicts = append(verdicts, row)
+		case row.Kind == plan.Repair:
+			repairs = append(repairs, row)
+		}
+	}
+	if len(durations) != 2 || len(verdicts) != 2 || len(repairs) != 1 {
+		t.Fatalf("structured verdict history: durations=%d verdicts=%d repairs=%d rows=%#v", len(durations), len(verdicts), len(repairs), rows)
+	}
+	durationByRound := map[int]plan.HistoryRow{}
+	for _, row := range durations {
+		durationByRound[row.Round] = row
+	}
+	if durationByRound[1].Hours != 10.0/60.0 || durationByRound[3].Hours != 0.25 {
+		t.Errorf("structured review durations = %#v", durations)
+	}
+	verdictByRound := map[int]plan.HistoryRow{}
+	for _, row := range verdicts {
+		verdictByRound[row.Round] = row
+	}
+	if verdictByRound[1].Pass == nil || *verdictByRound[1].Pass || verdictByRound[3].Pass == nil || !*verdictByRound[3].Pass {
+		t.Errorf("structured review outcomes = %#v", verdicts)
+	}
+	if repairs[0].Hours != 10.0/60.0 || !repairs[0].StartedAt.Equal(created.Add(70*time.Minute)) || !repairs[0].FinishedAt.Equal(created.Add(80*time.Minute)) {
+		t.Errorf("structured repair = %#v", repairs[0])
+	}
+}
+
+func TestPlanHistoryDeduplicatesRedeliveredHandoff(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	state.HostID = "host"
+	state.Facts = map[string]AliasFact{}
+	const task = "task-redelivered"
+	assignment := func(id string, at time.Time) {
+		key := state.BaseRoot + "#" + id
+		state.Messages[key] = Message{
+			Namespace: "models", Root: state.BaseRoot, Key: key, ID: id,
+			Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "alpha", From: "alpha-lead", To: []string{"alpha-1"},
+			Created: at.Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task},
+		}
+	}
+	assignment("assignment-redelivered-1", created)
+	requestKey := state.BaseRoot + "#request-redelivered"
+	state.Messages[requestKey] = Message{
+		Namespace: "models", Root: state.BaseRoot, Key: requestKey, ID: "request-redelivered",
+		Kind: format.KindReviewRequest, Thread: "p2p/alpha-1__alpha-lead", Session: "alpha", From: "alpha-1", To: []string{"alpha-lead"},
+		Created: created.Add(60 * time.Minute).Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task},
+	}
+	modelHistoryEvent(t, &state, created, "response-redelivered", "alpha", "alpha-lead", format.KindReviewResponse, 70, map[string]any{"task": task})
+	responseKey := state.BaseRoot + "#response-redelivered"
+	response := state.Messages[responseKey]
+	response.Thread, response.To, response.Refs = "p2p/alpha-1__alpha-lead", []string{"alpha-1"}, []string{"request-redelivered"}
+	state.Messages[responseKey] = response
+	sha := strings.Repeat("d", 40)
+	for _, delivery := range []struct {
+		id     string
+		minute int
+	}{{"delivery-redelivered-1", 120}, {"delivery-redelivered-duplicate", 121}} {
+		modelHistoryEvent(t, &state, created, delivery.id, "alpha", "alpha-1", "handoff", delivery.minute, modelHistoryDelivery(task, sha, "S"), "task:"+task)
+	}
+	assignment("assignment-redelivered-2", created.Add(130*time.Minute))
+	modelHistoryEvent(t, &state, created, "delivery-redelivered-reassigned", "alpha", "alpha-1", "handoff", 140, modelHistoryDelivery(task, sha, "S"), "task:"+task)
+
+	rows := planHistory(state, Model{}, TaskActivityReport{}, nil, []plan.Seat{{Host: "host", Session: "alpha", Handle: "alpha-1"}}, created.Add(180*time.Minute))
+	var builds []plan.HistoryRow
+	for _, row := range rows {
+		if row.Kind == plan.Build {
+			builds = append(builds, row)
+		}
+	}
+	if len(builds) != 2 {
+		t.Fatalf("redelivered handoff builds = %d, want duplicate once plus reassignment once: %#v", len(builds), rows)
+	}
+	if builds[0].Hours != 10.0/60.0 || !builds[0].StartedAt.Equal(created.Add(130*time.Minute)) || builds[1].Hours != 1 || !builds[1].StartedAt.Equal(created) {
+		t.Fatalf("redelivered handoff intervals = %#v", builds)
 	}
 }
 
@@ -461,7 +624,7 @@ func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
 		{Name: "amq", Result: Result{
 			Status: StatusOK, ObservedAt: now,
 			Roster: []RosterEntry{
-				{Session: "s1", Handle: "builder", ValidHandle: true, PresenceSource: "notifier_live"},
+				{Session: "s1", Handle: "builder", Role: "release", ValidHandle: true, PresenceSource: "notifier_live"},
 				{Session: "s1", Handle: "reviewer", ValidHandle: true},
 				{Session: "s1", Handle: "person", Human: true, ValidHandle: true, PresenceSource: "notifier_live"},
 			},
@@ -507,6 +670,9 @@ func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
 	if got := seats["host/s1/builder"].Workers; got != 1 {
 		t.Errorf("live builder workers = %d, want 1", got)
 	}
+	if got := seats["host/s1/builder"].Role; got != "release" {
+		t.Errorf("builder role = %q", got)
+	}
 	if got := seats["host/s1/reviewer"].Workers; got != 0 {
 		t.Errorf("recorded-ready reviewer workers = %d, want 0 without a live process", got)
 	}
@@ -536,6 +702,26 @@ func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
 		}
 		return out
 	}
+
+	// Regression for kd4u1: a bead assigned to user without the human label was offered to a builder.
+	t.Run("a queued bead assigned to the owner waits for the owner", func(t *testing.T) {
+		cloned := cloneState()
+		cloned.Messages = nil
+		cloned.Input.Results[1].Result.Items = nil
+		alias := cloned.Tasks["task-demo-ready"].Authority
+		fact := cloned.Facts[alias]
+		fact.Fact.Owner = Owner{Kind: OwnerHuman, Display: "user"}
+		fact.Fact.Reason.Field = "assignee"
+		cloned.Facts[alias] = fact
+		world, err := cloned.PlanWorld(DefaultConfig(), fresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		moves := plan.Explain(world, "demo-ready")
+		if len(moves) != 1 || moves[0].Verb != plan.Wait || moves[0].Because.WaitFor != "the owner" {
+			t.Fatalf("owner assignment = %+v, want one wait for the owner", moves)
+		}
+	})
 
 	t.Run("closed pull requests never name an open card", func(t *testing.T) {
 		cloned := cloneState()

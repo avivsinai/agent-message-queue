@@ -22,6 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -147,6 +148,10 @@ func TestTeamNewRealPrepareMatchesAcrossSetupAndSubmit(t *testing.T) {
 	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
 	if result.Reason != "" || result.Indeterminate || result.ID == "" || applyCalls != 1 {
 		t.Fatalf("real Prepare creation result = %+v, apply calls = %d", result, applyCalls)
+	}
+	stored, err := team.ReadRecord(fixture.store.BaseRoot, preview.Request.Name)
+	if err != nil || stored.Coordinator != "" {
+		t.Fatalf("owner-created record coordinator = %q, %v; want empty", stored.Coordinator, err)
 	}
 }
 

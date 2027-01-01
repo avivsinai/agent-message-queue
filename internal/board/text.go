@@ -645,10 +645,18 @@ func writeFlowOverview(b *strings.Builder, m Model) {
 // at which the card entered it. A card with an open pull request and no such
 // time shows the open age of the pull request; any other card shows no age.
 func writeFlow(b *strings.Builder, m Model, now time.Time) {
+	planView := loadWorkPlan(m, now)
+	if len(m.Flow) == 0 && planView == nil {
+		return
+	}
+	fmt.Fprintf(b, "\n== Flow ==\n")
+	if planView != nil {
+		writeWorkPlan(b, planView)
+	}
 	if len(m.Flow) == 0 {
 		return
 	}
-	fmt.Fprintf(b, "\n== Flow ==\n  %s\n", flowLegend)
+	fmt.Fprintf(b, "  %s\n", flowLegend)
 	cards := m.FlowCards()
 	for _, v := range m.Flow {
 		fmt.Fprintf(b, "  %s (%d)\n", v.Title, len(v.CardIDs)+v.Omitted)

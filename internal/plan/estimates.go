@@ -3,6 +3,7 @@ package plan
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 )
 
@@ -22,17 +23,40 @@ type durationStat struct {
 	n   int
 }
 
+type stageTimes struct {
+	durationStat
+	samples []time.Duration
+}
+
+func (s *stageTimes) add(d time.Duration) {
+	s.durationStat.add(d)
+	s.samples = append(s.samples, d)
+}
+
+// A small sample cannot resolve the slowest five percent. In that case
+// compare with three times the observed mean. Normal waits under an hour
+// never require the lead's attention.
+func (s stageTimes) slowAfter() (time.Duration, bool) {
+	switch {
+	case s.n == 0:
+		return 0, false
+	case s.n < 20:
+		return max(time.Hour, 3*(s.sum/time.Duration(s.n))), true
+	default:
+		return max(time.Hour, s.samples[s.n-1-s.n/20]), true
+	}
+}
+
 type passStat struct {
 	pass, n int
 }
 
 type estimates struct {
-	build, review, repair [3]durationStat
+	build, review, repair [3]stageTimes
 	first, later          [3]passStat
 	twoFirst, twoLater    [3]passStat
 	twoDuration           [3]durationStat
 	end                   durationStat
-	builds                [3][]time.Duration
 	reject                map[string]passStat
 	projectReject         passStat
 }
@@ -46,7 +70,6 @@ func readEstimates(history []HistoryRow) estimates {
 		case Build:
 			if !row.HoursUnknown {
 				e.build[z].add(d)
-				e.builds[z] = append(e.builds[z], d)
 			}
 		case Inspect:
 			if !row.HoursUnknown {
@@ -88,6 +111,11 @@ func readEstimates(history []HistoryRow) estimates {
 				e.end.add(d)
 			}
 		}
+	}
+	for z := range e.build {
+		slices.Sort(e.build[z].samples)
+		slices.Sort(e.review[z].samples)
+		slices.Sort(e.repair[z].samples)
 	}
 	return e
 }
@@ -143,7 +171,7 @@ func (e estimates) remaining(item Item, elapsed, ownerWait float64) float64 {
 	if item.Stage == Building {
 		used := time.Duration(max(0, elapsed) * float64(time.Hour))
 		var left durationStat
-		for _, d := range e.builds[sizeOf(item.Class)] {
+		for _, d := range e.build[sizeOf(item.Class)].samples {
 			if d > used {
 				left.add(d - used)
 			}
@@ -184,7 +212,7 @@ func (e estimates) report() []Estimate {
 		start := starts[z]
 		for _, row := range []struct {
 			name     string
-			stat     durationStat
+			stat     stageTimes
 			fallback float64
 		}{{"build", e.build[z], start.build}, {"review", e.review[z], start.review}, {"rework", e.repair[z], start.repair}} {
 			out = append(out, Estimate{Name: fmt.Sprintf("%s:%s", row.name, size), Hours: row.stat.value(row.fallback), Samples: row.stat.n})

@@ -22,6 +22,8 @@ const usage = `usage:
   amq-link up                              run the companion of this user
   amq-link pair                            exchange a pairing request with the local bridge
   amq-link relay --config FILE             run a private relay on a server
+  amq-link status [--config FILE] [--json] [--require-pqc]
+                                           inspect local companion or relay status
   amq-link identity [--new] [--file FILE]  show or create a transport identity
   amq-link --version
 `
@@ -47,9 +49,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	err := command(ctx, args, stdout, stderr)
+	var silent *exitcode.SilentExitError
 	switch {
 	case err == nil:
 		return exitcode.ExitSuccess
+	case errors.As(err, &silent):
+		return silent.Code
 	case errors.Is(err, flag.ErrHelp):
 		_, _ = fmt.Fprint(stdout, usage)
 		return exitcode.ExitSuccess

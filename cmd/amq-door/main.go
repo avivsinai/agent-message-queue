@@ -44,6 +44,8 @@ Commands:
       End the login of NAME at once. The mail stays.
   up [--no-self-upgrade]
       Serve the tools until stopped.
+  status [--json] [--require-pqc]
+      Report local runtime health, observed TLS security, and resource limits.
   version
 
 Run it as the account that owns the queue. The settings are in
@@ -68,7 +70,7 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	var webhook string
-	var token, noUpgrade bool
+	var token, noUpgrade, asJSON, requirePQC bool
 	names := 0
 	switch command {
 	case "help", "--help", "-h":
@@ -85,6 +87,9 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		names = 1
 	case "up":
 		fs.BoolVar(&noUpgrade, "no-self-upgrade", false, "do not apply a newer installed release")
+	case "status":
+		fs.BoolVar(&asJSON, "json", false, "print status as JSON")
+		fs.BoolVar(&requirePQC, "require-pqc", false, "fail unless observed TLS connections use post-quantum key exchange")
 	default:
 		return fail(fmt.Errorf("unknown command %q", command), 2)
 	}
@@ -119,6 +124,8 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			_ = fail(fmt.Errorf("continue with the installed program: %w", err), 0)
 		}
 		err = runUp(ctx, stderr, noUpgrade)
+	case "status":
+		return runStatus(stdout, asJSON, requirePQC)
 	}
 	if err != nil {
 		return fail(err, 1)

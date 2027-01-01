@@ -98,7 +98,7 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	html := out.String()
 	markup := withoutEmbeddedAssets(html)
 	for _, want := range []string{
-		`data-default-view="teams"`, `<div class="brand"><span class="brand-name"><span class="brand-kit">AMQ board</span>`,
+		`data-default-view="teams"`, `<div class="brand"><span class="brand-name">AMQ Board</span>`,
 		`aria-label="Inbox, 2 waiting"`, `data-view="teams"`, `data-view="inbox"`, `data-view="rules"`,
 	} {
 		if !strings.Contains(html, want) {
@@ -304,16 +304,24 @@ func TestPageShellLiveAndStaleStates(t *testing.T) {
 func TestConfiguredDisplayTitleDoesNotChangeProjectIdentity(t *testing.T) {
 	m := Model{Project: "demo", Dir: "/work/demo", Config: Config{DisplayTitle: "Team board"}}
 	page := buildPage(m, "")
-	if page.Project != "Team board" || page.Model.Dir != "demo" || m.Project != "demo" {
-		t.Fatalf("display title changed project identity: page=%q model=%q source=%q", page.Project, page.Model.Dir, m.Project)
+	if page.Model.Dir != "demo" || m.Project != "demo" {
+		t.Fatalf("display title changed project identity: model=%q source=%q", page.Model.Dir, m.Project)
 	}
 	var out strings.Builder
 	if err := WriteHTML(&out, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`<title>Team board · AMQ board</title>`, `<span class="brand-kit">AMQ board</span><span class="brand-project">Team board</span>`} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("configured display page lacks %q", want)
+	html := out.String()
+	if !strings.Contains(html, `<title>Team board</title>`) {
+		t.Error("configured display page does not use its configured title")
+	}
+	sidebar := sourceBlock(t, html, `<nav id="sidebar"`, `</nav>`)
+	if got := strings.Count(sidebar, `<span class="brand-name">Team board</span>`); got != 1 {
+		t.Errorf("sidebar configured title count = %d, want 1", got)
+	}
+	for _, unwanted := range []string{"AMQ Board", "demo", "brand-kit", "brand-project"} {
+		if strings.Contains(sidebar, unwanted) {
+			t.Errorf("sidebar retains project title content %q", unwanted)
 		}
 	}
 }

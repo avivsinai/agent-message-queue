@@ -8,9 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +35,10 @@ const (
 	claudePrintJSONLCwdTail = 1 << 20
 )
 
+// ClaudeRateLimitRecorder receives the probed home and transcript separately
+// from the stream. The event itself cannot establish the session's identity.
+type ClaudeRateLimitRecorder func(home, transcript string, events iter.Seq2[time.Time, []byte]) error
+
 // ClaudePrint is the honest submitted seat into an existing Claude Code
 // session. It spawns `claude -p --resume <uuid>` with stream-json replay ack,
 // never raises a GUI (ActivationNone), and never claims the turn finished —
@@ -58,9 +62,8 @@ type ClaudePrint struct {
 	StateDir  string
 	AckWait   time.Duration
 	Now       func() time.Time
-	// RecordRateLimitEvent receives the config home and one stream event.
 	// Recording is best-effort and never changes submission or turn handling.
-	RecordRateLimitEvent func(home string, data []byte) error
+	RecordRateLimitEvent ClaudeRateLimitRecorder
 }
 
 func (ClaudePrint) Name() string { return claudePrintName }
@@ -109,18 +112,17 @@ func (c ClaudePrint) Inject(ctx context.Context, target string, payload string) 
 		return err
 	}
 	defer unlock()
-	_, claudePath, cwd, configDir, err := c.probe(ctx, target)
+	transcript, claudePath, cwd, configDir, err := c.probe(ctx, target)
 	if err != nil {
 		return fmt.Errorf("inject Claude print: %w", err)
 	}
-	logPath, err := c.streamLogPath(uuid)
+	logPath, err := c.prepareStreamLog(uuid, configDir, transcript)
 	if err != nil {
 		return fmt.Errorf("inject Claude print: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 		return fmt.Errorf("inject Claude print: create log dir: %w", err)
 	}
-	pruneClaudePrintLogs(filepath.Dir(logPath), claudePrintKeepLogs)
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("inject Claude print: open log: %w", err)
@@ -153,7 +155,7 @@ func (c ClaudePrint) Inject(ctx context.Context, target string, payload string) 
 		waitCh <- proc.Wait()
 		close(processDone)
 	}()
-	go c.followRateLimitEvents(logPath, configDir, processDone)
+	go c.followRateLimitEvents(logPath, configDir, transcript, processDone)
 	var waitErr error
 	exited := false
 	for {
@@ -225,7 +227,7 @@ func encodeClaudePrintUserMessage(payload string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func (c ClaudePrint) probe(ctx context.Context, target string) (uuid, claudePath, cwd, configDir string, err error) {
+func (c ClaudePrint) probe(ctx context.Context, target string) (transcript, claudePath, cwd, configDir string, err error) {
 	normalized, err := c.NormalizeTarget(target)
 	if err != nil {
 		return "", "", "", "", err
@@ -234,7 +236,7 @@ func (c ClaudePrint) probe(ctx context.Context, target string) (uuid, claudePath
 	if err != nil {
 		return "", "", "", "", err
 	}
-	uuid, err = parseClaudePrintSessionUUID(normalized)
+	uuid, err := parseClaudePrintSessionUUID(normalized)
 	if err != nil {
 		return "", "", "", "", err
 	}
@@ -242,11 +244,11 @@ func (c ClaudePrint) probe(ctx context.Context, target string) (uuid, claudePath
 	if err != nil {
 		return "", "", "", "", err
 	}
-	jsonl, err := findClaudePrintJSONL(configDir, uuid)
+	transcript, err = findClaudePrintJSONL(configDir, uuid)
 	if err != nil {
 		return "", "", "", "", err
 	}
-	cwd, err = lastJSONLCwd(jsonl)
+	cwd, err = lastJSONLCwd(transcript)
 	if err != nil {
 		return "", "", "", "", err
 	}
@@ -256,7 +258,7 @@ func (c ClaudePrint) probe(ctx context.Context, target string) (uuid, claudePath
 	if err := c.refuseLiveOwner(configDir, uuid); err != nil {
 		return "", "", "", "", err
 	}
-	return uuid, claudePath, cwd, configDir, nil
+	return transcript, claudePath, cwd, configDir, nil
 }
 
 func (c ClaudePrint) pinExecutable(ctx context.Context) (string, error) {
@@ -284,28 +286,6 @@ func (c ClaudePrint) configDir() (string, error) {
 // session directory; older ones are removed before a new inject starts.
 const claudePrintKeepLogs = 8
 
-// pruneClaudePrintLogs removes all but the newest keep-1 stream logs in dir,
-// so that with the log the caller creates next there are at most keep. Names
-// start with a UTC timestamp, so name order is age order. Failures are
-// ignored: a log that stays is only disk use.
-func pruneClaudePrintLogs(dir string, keep int) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	var logs []string
-	for _, entry := range entries {
-		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".stream.jsonl") {
-			logs = append(logs, entry.Name())
-		}
-	}
-	sort.Strings(logs)
-	for len(logs) > keep-1 {
-		_ = os.Remove(filepath.Join(dir, logs[0]))
-		logs = logs[1:]
-	}
-}
-
 func (c ClaudePrint) stateDir() (string, error) {
 	if strings.TrimSpace(c.StateDir) != "" {
 		return c.StateDir, nil
@@ -317,7 +297,10 @@ func (c ClaudePrint) stateDir() (string, error) {
 	return home, nil
 }
 
-func (c ClaudePrint) streamLogPath(uuid string) (string, error) {
+// prepareStreamLog runs under the session's inject lock. ReadDir sorts
+// names by their UTC start time. Even an unusable newest log rules out
+// looking farther back for a reading.
+func (c ClaudePrint) prepareStreamLog(uuid, home, transcript string) (string, error) {
 	root, err := c.stateDir()
 	if err != nil {
 		return "", err
@@ -326,8 +309,43 @@ func (c ClaudePrint) streamLogPath(uuid string) (string, error) {
 	if c.Now != nil {
 		now = c.Now().UTC()
 	}
-	name := now.Format("20060102T150405.000Z") + ".stream.jsonl"
-	return filepath.Join(root, "claude-print", uuid, name), nil
+	dir := filepath.Join(root, "claude-print", uuid)
+	const extension = ".stream.jsonl"
+	const layout = "20060102T150405.000000000Z"
+	suffix := extension
+	var since time.Time
+	if c.RecordRateLimitEvent != nil {
+		binding, first := claudePrintQuotaBinding(home, transcript, uuid, now)
+		if binding != "" {
+			since = first
+			suffix = "." + binding + extension
+		}
+	}
+	logPath := filepath.Join(dir, now.Format(layout)+suffix)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return logPath, nil
+	}
+	var newest string
+	var logs []string
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), extension) {
+			newest = entry.Name()
+			if entry.Type().IsRegular() {
+				logs = append(logs, newest)
+			}
+		}
+	}
+	if stamp, ok := strings.CutSuffix(newest, suffix); ok && !since.IsZero() {
+		if start, err := time.Parse(layout, stamp); err == nil && !start.Before(since) && start.Before(now) {
+			c.recoverClaudeQuota(filepath.Join(dir, newest), home, transcript, uuid, since, start, now)
+		}
+	}
+	for len(logs) >= claudePrintKeepLogs {
+		_ = os.Remove(filepath.Join(dir, logs[0]))
+		logs = logs[1:]
+	}
+	return logPath, nil
 }
 
 func (c ClaudePrint) ackWait() time.Duration {
@@ -560,7 +578,7 @@ func scanJSONLCwd(r io.Reader, dropPartialFirstLine bool) (string, error) {
 	return cwd, scanner.Err()
 }
 
-func (c ClaudePrint) followRateLimitEvents(logPath, configDir string, done <-chan struct{}) {
+func (c ClaudePrint) followRateLimitEvents(logPath, configDir, transcript string, done <-chan struct{}) {
 	if c.RecordRateLimitEvent == nil {
 		return
 	}
@@ -574,31 +592,31 @@ func (c ClaudePrint) followRateLimitEvents(logPath, configDir string, done <-cha
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if readClaudeRateLimitEvents(reader, &pending, false, configDir, c.RecordRateLimitEvent) != nil {
+		if readClaudeRateLimitEvents(reader, &pending, false, configDir, transcript, c.RecordRateLimitEvent) != nil {
 			return
 		}
 		select {
 		case <-done:
 			// Wait has finished, so the child's last writes are visible.
-			_ = readClaudeRateLimitEvents(reader, &pending, true, configDir, c.RecordRateLimitEvent)
+			_ = readClaudeRateLimitEvents(reader, &pending, true, configDir, transcript, c.RecordRateLimitEvent)
 			return
 		case <-ticker.C:
 		}
 	}
 }
 
-func readClaudeRateLimitEvents(reader *bufio.Reader, pending *[]byte, final bool, configDir string, record func(string, []byte) error) error {
+func readClaudeRateLimitEvents(reader *bufio.Reader, pending *[]byte, final bool, configDir, transcript string, record ClaudeRateLimitRecorder) error {
 	for {
 		chunk, err := reader.ReadBytes('\n')
 		*pending = append(*pending, chunk...)
 		if err == nil {
-			recordClaudeRateLimitEventLine(*pending, configDir, record)
+			recordClaudeRateLimitEventLine(*pending, configDir, transcript, record)
 			*pending = (*pending)[:0]
 			continue
 		}
 		if errors.Is(err, io.EOF) {
 			if final && len(*pending) > 0 {
-				recordClaudeRateLimitEventLine(*pending, configDir, record)
+				recordClaudeRateLimitEventLine(*pending, configDir, transcript, record)
 				*pending = nil
 			}
 			return nil
@@ -607,7 +625,7 @@ func readClaudeRateLimitEvents(reader *bufio.Reader, pending *[]byte, final bool
 	}
 }
 
-func recordClaudeRateLimitEventLine(line []byte, configDir string, record func(string, []byte) error) {
+func recordClaudeRateLimitEventLine(line []byte, configDir, transcript string, record ClaudeRateLimitRecorder) {
 	line = bytes.TrimSpace(line)
 	var event struct {
 		Type string `json:"type"`
@@ -616,7 +634,9 @@ func recordClaudeRateLimitEventLine(line []byte, configDir string, record func(s
 		return
 	}
 	if record != nil {
-		_ = record(configDir, bytes.Clone(line))
+		_ = record(configDir, transcript, func(yield func(time.Time, []byte) bool) {
+			yield(time.Now(), bytes.Clone(line))
+		})
 	}
 }
 

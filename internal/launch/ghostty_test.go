@@ -691,8 +691,8 @@ func TestGhosttyMainUsesDeclarationSplitTree(t *testing.T) {
 		fake.windows[0].terminals[0] + " down",
 		fake.windows[0].terminals[1] + " right",
 		fake.windows[0].terminals[2] + " right",
-		fake.windows[0].terminals[1] + " down",
-		fake.windows[0].terminals[2] + " down",
+		fake.windows[0].terminals[3] + " right",
+		fake.windows[0].terminals[4] + " right",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("split tree = %#v, want %#v", got, want)
