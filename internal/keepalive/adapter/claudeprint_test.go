@@ -153,9 +153,9 @@ func TestClaudePrintFeedsRateLimitEventWithoutBlockingTurn(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var gotHome, gotType string
-	adapter := ClaudePrint{RecordRateLimitEvent: func(home string, data []byte) error {
-		gotHome = home
+	var gotHome, gotTranscript, gotType string
+	adapter := ClaudePrint{RecordRateLimitEvent: func(home, transcript string, data []byte) error {
+		gotHome, gotTranscript = home, transcript
 		var event struct {
 			Type string `json:"type"`
 		}
@@ -167,15 +167,16 @@ func TestClaudePrintFeedsRateLimitEventWithoutBlockingTurn(t *testing.T) {
 	}}
 	reader := bufio.NewReader(iotest.OneByteReader(strings.NewReader(line + "\n")))
 	var pending []byte
-	if err := readClaudeRateLimitEvents(reader, &pending, false, "/home/claude", adapter.RecordRateLimitEvent); err != nil {
+	const transcript = "/home/claude/projects/work/one.jsonl"
+	if err := readClaudeRateLimitEvents(reader, &pending, false, "/home/claude", transcript, adapter.RecordRateLimitEvent); err != nil {
 		t.Fatal(err)
 	}
 	matched, err := claudePrintAckSeen(logPath, "done")
 	if err != nil || !matched {
 		t.Fatalf("ack = %v, %v; recorder error must not break the turn", matched, err)
 	}
-	if gotHome != "/home/claude" || gotType != "rate_limit_event" {
-		t.Fatalf("recorded home/type = %q/%q", gotHome, gotType)
+	if gotHome != "/home/claude" || gotTranscript != transcript || gotType != "rate_limit_event" {
+		t.Fatalf("recorded home/transcript/type = %q/%q/%q", gotHome, gotTranscript, gotType)
 	}
 }
 
