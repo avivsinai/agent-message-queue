@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.348.0](https://github.com/avivsinai/agent-message-queue/compare/v0.347.0...v0.348.0) (2027-01-01)
+
+
+### Features
+
+* **board:** add six-stage retro delivery flow ([#3369](https://github.com/avivsinai/agent-message-queue/issues/3369)) ([66f691c](https://github.com/avivsinai/agent-message-queue/commit/66f691c5a2e8f076aec2927e55ae20a385284c7d))
+
+
+### Performance Improvements
+
+* **ci:** fast-path documentation-only PRs ([#3381](https://github.com/avivsinai/agent-message-queue/issues/3381)) ([06dc7e5](https://github.com/avivsinai/agent-message-queue/commit/06dc7e5ab3ecce55f3dcc0cb9dc1384421514858))
+* **release:** drop redundant release-tag test runs ([#3382](https://github.com/avivsinai/agent-message-queue/issues/3382)) ([ce4f709](https://github.com/avivsinai/agent-message-queue/commit/ce4f7096ad52330066274db66c0d19cb6b8b8965))
+
 ## [0.347.0](https://github.com/avivsinai/agent-message-queue/compare/v0.346.0...v0.347.0) (2027-01-01)
 
 
