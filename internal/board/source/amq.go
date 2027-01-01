@@ -59,6 +59,8 @@ type AMQCapture struct {
 	SessionErr               error
 	Who                      []byte
 	WhoErr                   error
+	DoctorBatchErr           error
+	DoctorObservedAt         time.Time
 	Doctor                   map[string][]byte // session name -> doctor --ops --json
 	DoctorErr                map[string]error
 	ClosePreview             map[string][]byte // session name -> launch close --dry-run --json
@@ -73,91 +75,140 @@ type AMQCapture struct {
 	ObservedAt               time.Time
 }
 
-func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
-	c := AMQCapture{Doctor: map[string][]byte{}, DoctorErr: map[string]error{}, ClosePreview: map[string][]byte{}, CloseErr: map[string]error{}}
-	c.Env, c.EnvErr = env.Run.Run(ctx, env.Dir, []string{"amq", "env", "--json"})
-	c.SessionList, c.SessionErr = env.Run.Run(ctx, env.Dir, []string{"amq", "session", "list", "--json"})
-	if c.SessionErr == nil {
-		c.Who, c.WhoErr = env.Run.Run(ctx, env.Dir, []string{"amq", "who", "--json"})
-		if sessions, _, err := parseSessionList(c.SessionList); err == nil {
-			readDoctorFacts(ctx, env, sessions, &c)
-			a.readClosePreviews(ctx, env, sessions, &c)
-		}
-		argv := []string{"amq", "thread", "open", "--all-sessions", "--json"}
-		if a.MaxAge != "" {
-			argv = append(argv, "--max-age", a.MaxAge)
-		}
-		c.ThreadOpen, c.ThreadErr = env.Run.Run(ctx, env.Dir, argv)
-		if env.HasInstructionLifecycle {
-			c.InstructionList, c.InstructionErr = env.Run.Run(ctx, env.Dir, instructionListArgv(c.Env))
-			if tooLarge := instructionHistoryTooLarge(c.InstructionErr); tooLarge || instructionDeviationsFlagUnsupported(c.InstructionErr) {
-				c.InstructionList, c.InstructionErr = env.Run.Run(ctx, env.Dir, instructionListOpenRootArgv(instructionBaseRoot(c.Env)))
-				c.InstructionHistoryUnread = tooLarge
+// Each reader owns its capture fields. Only timings, preview maps and
+// failure reporting are shared between readers.
+type amqRead struct {
+	AMQCapture
+	pending sync.WaitGroup
+	mu      sync.Mutex
+	timings []string
+	failure any
+}
+
+// Return a worker panic to the source boundary in board.Acquire after
+// every reader finishes. A failed source cannot stop the watch.
+func (r *amqRead) start(read func()) {
+	r.pending.Go(func() {
+		defer func() {
+			if p := recover(); p != nil {
+				r.mu.Lock()
+				r.failure = p
+				r.mu.Unlock()
 			}
+		}()
+		read()
+	})
+}
+
+func (r *amqRead) run(ctx context.Context, env board.Env, argv []string) ([]byte, error) {
+	start := time.Now()
+	data, err := env.Run.Run(ctx, env.Dir, argv)
+	elapsed := time.Since(start)
+	// Log only fixed operation names. Arguments can name paths and seats.
+	name := argv[1]
+	if name == "instruction" && !slices.Contains(argv, "--state") {
+		name = "unrecorded"
+	}
+	r.mu.Lock()
+	r.timings = append(r.timings, fmt.Sprintf("%s=%s", name, elapsed.Round(time.Millisecond)))
+	r.mu.Unlock()
+	return data, err
+}
+
+func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
+	var c amqRead
+	c.Env, c.EnvErr = c.run(ctx, env, []string{"amq", "env", "--json"})
+	c.SessionList, c.SessionErr = c.run(ctx, env, []string{"amq", "session", "list", "--json"})
+	if c.SessionErr == nil {
+		// Independent reads share the deadline, not each other's failures.
+		c.start(func() {
+			argv := []string{"amq", "thread", "open", "--all-sessions", "--json"}
+			if a.MaxAge != "" {
+				argv = append(argv, "--max-age", a.MaxAge)
+			}
+			c.ThreadOpen, c.ThreadErr = c.run(ctx, env, argv)
+		})
+		c.start(func() { c.Who, c.WhoErr = c.run(ctx, env, []string{"amq", "who", "--json"}) })
+		if sessions, _, err := parseSessionList(c.SessionList); err == nil {
+			c.start(func() {
+				readDoctorFacts(ctx, env, sessions, &c)
+				c.DoctorObservedAt = env.Now()
+			})
+			a.startClosePreviews(ctx, env, sessions, &c)
+		}
+		if env.HasInstructionLifecycle {
+			c.start(func() {
+				c.InstructionList, c.InstructionErr = c.run(ctx, env, instructionListArgv(c.Env))
+				if tooLarge := instructionHistoryTooLarge(c.InstructionErr); tooLarge || instructionDeviationsFlagUnsupported(c.InstructionErr) {
+					c.InstructionList, c.InstructionErr = c.run(ctx, env, instructionListOpenRootArgv(instructionBaseRoot(c.Env)))
+					c.InstructionHistoryUnread = tooLarge
+				}
+			})
 		} else {
 			c.InstructionList = []byte("[]")
 		}
 		if env.HasUnrecordedCapture {
-			c.UnrecordedList, c.UnrecordedErr = env.Run.Run(ctx, env.Dir, unrecordedInstructionListArgv(c.Env))
+			c.start(func() { c.UnrecordedList, c.UnrecordedErr = c.run(ctx, env, unrecordedInstructionListArgv(c.Env)) })
 		} else {
 			// No base-root candidate means a known zero without a slow read.
 			c.UnrecordedList = []byte("[]")
 		}
+		c.pending.Wait()
+		if c.failure != nil {
+			panic(c.failure)
+		}
 	}
 	c.ObservedAt = env.Now()
-	return BuildAMQ(c)
+	result := BuildAMQ(c.AMQCapture)
+	if result.Status == board.StatusDegraded || c.InstructionErr != nil || c.UnrecordedErr != nil {
+		log.Printf("amq-board: AMQ read timings: %s", strings.Join(c.timings, " "))
+	}
+	return result
 }
 
 // Close previews are independent session reads. Bound their fan-out so one
 // slow session cannot serialize every later session into the source deadline.
 const maxConcurrentClosePreviews = 4
 
-func (a AMQ) readClosePreviews(ctx context.Context, env board.Env, sessions []sessionRow, c *AMQCapture) {
-	type preview struct {
-		session string
-		data    []byte
-		err     error
-	}
-	results := make(chan preview, len(sessions))
+func (a AMQ) startClosePreviews(ctx context.Context, env board.Env, sessions []sessionRow, c *amqRead) {
+	c.ClosePreview = make(map[string][]byte)
+	c.CloseErr = make(map[string]error)
 	sem := make(chan struct{}, maxConcurrentClosePreviews)
-	var wg sync.WaitGroup
 	for _, s := range sessions {
 		if s.Name == "" {
 			continue
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		c.start(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			previewCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			result := preview{session: s.Name}
+			var data []byte
+			var err error
 			previewEnv := env
 			if a.SessionEnv != nil {
-				previewEnv, result.err = a.SessionEnv(previewCtx, env, s.Name)
+				previewEnv, err = a.SessionEnv(previewCtx, env, s.Name)
 			}
-			if result.err == nil {
-				result.data, result.err = previewEnv.Run.Run(previewCtx, previewEnv.Dir, []string{"amq", "launch", "close", "--session", s.Name, "--dry-run", "--json"})
+			if err == nil {
+				data, err = c.run(previewCtx, previewEnv, []string{"amq", "launch", "close", "--session", s.Name, "--dry-run", "--json"})
 			}
-			results <- result
-		}()
-	}
-	wg.Wait()
-	close(results)
-	for result := range results {
-		c.ClosePreview[result.session], c.CloseErr[result.session] = result.data, result.err
+			c.mu.Lock()
+			c.ClosePreview[s.Name], c.CloseErr[s.Name] = data, err
+			c.mu.Unlock()
+		})
 	}
 }
 
-func readDoctorFacts(ctx context.Context, env board.Env, sessions []sessionRow, c *AMQCapture) {
+func readDoctorFacts(ctx context.Context, env board.Env, sessions []sessionRow, c *amqRead) {
 	if len(sessions) == 0 {
 		return
 	}
-	data, err := env.Run.Run(ctx, env.Dir, []string{"amq", "doctor", "--facts", "--all-sessions", "--json"})
+	c.Doctor = make(map[string][]byte, len(sessions))
+	c.DoctorErr = make(map[string]error)
+	data, err := c.run(ctx, env, []string{"amq", "doctor", "--facts", "--all-sessions", "--json"})
 	if exitcode.GetExitCode(err) == exitcode.ExitUsage && strings.HasSuffix(err.Error(), "flag provided but not defined: -facts") {
 		for _, s := range sessions {
-			c.Doctor[s.Name], c.DoctorErr[s.Name] = env.Run.Run(ctx, env.Dir, []string{"amq", "doctor", "--ops", "--json", "--root", s.Path})
+			c.Doctor[s.Name], c.DoctorErr[s.Name] = c.run(ctx, env, []string{"amq", "doctor", "--ops", "--json", "--root", s.Path})
 		}
 		return
 	}
@@ -165,13 +216,14 @@ func readDoctorFacts(ctx context.Context, env board.Env, sessions []sessionRow, 
 	if err == nil {
 		err = json.Unmarshal(data, &rows)
 	}
+	if err != nil {
+		c.DoctorBatchErr = err
+		return
+	}
 	for _, s := range sessions {
-		switch {
-		case err != nil:
-			c.DoctorErr[s.Name] = err
-		case rows[s.Path] == nil:
+		if rows[s.Path] == nil {
 			c.DoctorErr[s.Name] = errors.New("queue missing from doctor facts")
-		default:
+		} else {
 			c.Doctor[s.Name] = rows[s.Path]
 		}
 	}
@@ -283,12 +335,26 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	} else {
 		who = w
 	}
-	for _, s := range sessions {
+	observed := c.DoctorObservedAt
+	if observed.IsZero() {
+		observed = c.ObservedAt
+	}
+	for i, s := range sessions {
 		counted := map[string]board.RosterEntry{}
 		display := board.SessionLabel(s.Name)
-		if err := c.DoctorErr[s.Name]; err != nil {
+		if c.DoctorBatchErr != nil {
+			if i == 0 {
+				n := len(sessions)
+				base := sessions[n-1].Name == ""
+				if base {
+					n--
+				}
+				fail("%s", board.PublicCommandDetail(board.AMQStateFailure(n, base), c.DoctorBatchErr))
+				res.ReadFailed = true
+			}
+		} else if err := c.DoctorErr[s.Name]; err != nil {
 			fail("%s", board.PublicCommandDetail("doctor failed for session "+display, err))
-		} else if entries, gate, err := parseDoctorOps(s.Name, c.Doctor[s.Name], c.ObservedAt); err != nil {
+		} else if entries, gate, err := parseDoctorOps(s.Name, c.Doctor[s.Name], observed); err != nil {
 			if errors.Is(err, errDoctorReported) {
 				fail("doctor reported an error for session %s", display)
 			} else {
@@ -352,25 +418,19 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	if c.ThreadErr != nil {
 		fail("%s", board.PublicCommandDetail("thread open failed", c.ThreadErr))
 		res.ReadFailed = true
-		return res
-	}
-	items, cov, version, err := parseThreadOpen(c.ThreadOpen)
-	if err != nil {
+	} else if items, cov, version, err := parseThreadOpen(c.ThreadOpen); err != nil {
 		fail("thread open output not accepted")
 		res.ReadFailed = true
-		return res
+	} else {
+		res.Items, res.Coverage, res.Version = items, cov, version
 	}
-	res.Items, res.Coverage, res.Version = items, cov, version
 	if c.InstructionErr != nil {
 		log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", c.InstructionErr))
 	}
 	if c.InstructionErr == nil && c.InstructionList != nil {
-		rows, truncated, readErr := readInstructionList(c.InstructionList)
-		res.Instructions, res.InstructionsTruncated, err = rows, truncated, readErr
+		res.Instructions, res.InstructionsTruncated, err = readInstructionList(c.InstructionList)
 		res.InstructionHistoryUnread = c.InstructionHistoryUnread
-		if err == nil {
-			res.InstructionsRead = true
-		}
+		res.InstructionsRead = err == nil
 	}
 	if c.UnrecordedErr != nil {
 		log.Printf("amq-board: %s", board.PublicCommandDetail("unrecorded instruction read failed", c.UnrecordedErr))

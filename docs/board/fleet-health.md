@@ -76,8 +76,17 @@ A limit read before later activity shows as "limit reported N ago;
 active since" (or "the account was active since"); a limit with no
 reset time shows only when it was read. The board records managed launch `role`, `cwd` and `model`, harness,
 note and notifier mode, doorbell-parked and roster JSON keys from
-`amq who --json` and `amq doctor --ops --json` at sync; `--json` carries
-`stations` and `dormant_mailboxes` for every seat and dormant mailbox.
+`amq who --json` and `amq doctor --facts --all-sessions --json` at sync.
+Older clients use `amq doctor --ops --json` per queue. Board JSON includes
+`stations` and `dormant_mailboxes`.
+
+After listing sessions, sync reads mailbox state and open requests in
+parallel under one 60-second deadline. If the mailbox command times out,
+the Floor reports one warning for the batch. Successful request reads
+remain available. Missing mailbox counts and activity times stay unknown
+until the next successful read. The private watch log records command
+durations on a failed read.
+
 Project names come from the configured project, then the root folder name.
 The user-only `title` display setting can replace that visible page name; it
 does not change project identity, labels, hashes, or routing. An exact home
