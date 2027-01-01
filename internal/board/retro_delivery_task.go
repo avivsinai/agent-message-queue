@@ -497,13 +497,7 @@ func (idx retroDeliveryReviewIndex) history(review *retroDeliveryReviewState, ro
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
-		left, right := a.round, b.round
-		if left == 0 {
-			left = a.handoffRound
-		}
-		if right == 0 {
-			right = b.handoffRound
-		}
+		left, right := a.effectiveRound(), b.effectiveRound()
 		if left != right {
 			return left < right
 		}

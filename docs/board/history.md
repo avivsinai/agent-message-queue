@@ -191,6 +191,28 @@ object gives `count` (the sum over covered rows, null when none are covered),
 `covered` (rows with known review data) and `total` (all rows). This projection does not change the
 Models view or its `cost_per_accepted` rendering.
 
+`delivery.flow` measures released work without inventing missing timestamps.
+`actual.mean_seconds` is the mean ready-to-release time over rows with both
+timestamps. `stages` always contains ready, build, review, repair, merge, and
+release in that order. Each stage has its own `covered` count and null mean
+when its own timestamps are missing or out of order; another stage's missing
+evidence does not erase it. Ready is ready-to-start, build is start to the
+first review request, and release is merge-to-release. A review round ends at
+its last verdict. Repair is the time between rounds and is zero for one round.
+Merge is the last verdict-to-merge interval. Untyped direct responses use
+their handoff sequence, and verdict records without request times add no
+review interval.
+
+`wait_share` sums ready, merge, and release time across rows with all six
+stages and divides by their ready-to-release time. `wait_rows` is that row
+count. `ready_while_seat_free` and `repair_while_builder_busy` compare those
+intervals with other recorded build and repair intervals for the same session
+and seat, including intervals from rows with incomplete release chains. Their
+`seconds`, `of_seconds`, `covered`, and `reason` fields distinguish measured
+time from missing evidence. Incomplete history, a missing seat name, or a
+potentially overlapping incomplete build or repair interval makes the
+affected figure not known. An empty session is the valid base-root identity.
+
 ### Propose an owner review audit
 
 This is opt-in through the user's `~/.amq/board.json`, not project config:

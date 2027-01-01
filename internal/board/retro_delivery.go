@@ -25,6 +25,7 @@ type RetroDeliveryReport struct {
 	// ChangeRequests totals the typed changes-requested verdicts of rows with
 	// known review data.
 	ChangeRequests RetroDeliveryChangeRequests `json:"change_requests"`
+	Flow           RetroFlowReport             `json:"flow"`
 }
 
 // RetroDeliveryChangeRequests counts typed changes-requested review verdicts
@@ -84,6 +85,13 @@ type retroDeliveryReviewHistory struct {
 	requestedAt  time.Time
 	reviewedAt   time.Time
 	handoffRound int
+}
+
+func (r retroDeliveryReviewHistory) effectiveRound() int {
+	if r.round != 0 {
+		return r.round
+	}
+	return r.handoffRound
 }
 
 // RetroDeliveryCI is an exact repository-and-SHA CI match. Retries is null
@@ -215,8 +223,11 @@ type retroDeliveryReviewRound struct {
 
 // deliveryHistory selects deliveries in [since, until) but retains their
 // later evidence through the caller's clock, including for compare windows.
-func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDeliveryReport {
-	report := RetroDeliveryReport{
+func (s Snapshot) deliveryHistory(since, until, through time.Time) (report RetroDeliveryReport) {
+	defer func() {
+		report.Flow = buildRetroFlow(report)
+	}()
+	report = RetroDeliveryReport{
 		Schema: 1, Since: since.UTC(), Until: until.UTC(),
 		Rows: []RetroDeliveryRow{}, Seats: []RetroDeliverySeat{},
 	}
