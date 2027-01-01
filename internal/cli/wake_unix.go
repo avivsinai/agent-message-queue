@@ -2771,7 +2771,7 @@ func (s *wakeStart) loadStartupSettings() error {
 	if err != nil {
 		return err
 	}
-	s.inputGuard = s.newInputGuard()
+	s.inputGuard = s.newInputGuard(startupSettings.settings.inputGuard)
 	startupSettings.applied.inputGuard = s.inputGuard.status(startupSettings.settings)
 	startupSettings.applied.draftSensorOff = s.inputGuard.draftSensorFailed()
 	startupSettings.applied.attended = startupSettings.settings.attended

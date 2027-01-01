@@ -49,34 +49,9 @@ func (g *wakeInputGuard) lastKeyAtTime() time.Time {
 	return time.Unix(0, at)
 }
 
-// recordInputArrival reports whether the arrival belongs to the wake's own
-// doorbell. Only one- and two-byte user arrivals start a draft hold.
-func (g *wakeInputGuard) recordInputArrival(count int, now time.Time) bool {
-	if g.consumeOwnArrival(count, now) || g.ownWrite.Load() {
-		return true
-	}
-	if count >= 1 && count <= 2 {
-		g.lastKeyAt.Store(now.UnixNano())
-	}
-	return false
-}
-
-func (g *wakeInputGuard) consumeOwnArrival(count int, now time.Time) bool {
-	if until := g.ownBytesUntil.Load(); until != 0 {
-		if now.After(time.Unix(0, until)) {
-			g.ownBytes.Store(0)
-		}
-	}
-	for {
-		remaining := g.ownBytes.Load()
-		if remaining == 0 {
-			return false
-		}
-		left := max(remaining-int64(count), int64(0))
-		if g.ownBytes.CompareAndSwap(remaining, left) {
-			return true
-		}
-	}
+func (g *wakeInputGuard) noteOwnDoorbellWrite(count int, now time.Time) {
+	g.ownBytes.Add(int64(count))
+	g.ownBytesUntil.Store(now.Add(wakeOwnArrivalWindow).UnixNano())
 }
 
 func (g *wakeInputGuard) draftSensorFailed() bool {
@@ -426,15 +401,12 @@ func (cfg *wakeConfig) draftInputAt(read time.Time, armed bool) (time.Time, bool
 // base is the first observation time for a future terminal read.
 func (cfg *wakeConfig) staleReleaseAt(read, base time.Time, armed bool) (time.Time, bool) {
 	stale := cfg.staleReleaseFor()
-	if runtime.GOOS == "darwin" {
-		stale = cfg.settings.inputStaleFor
-	}
 	if stale <= 0 {
 		return time.Time{}, false
 	}
 	release := base.Add(stale)
 	if keyAt, draft := cfg.draftInputAt(read, armed); draft {
-		if !cfg.inputGuard.draftSensor.Load() {
+		if runtime.GOOS != "darwin" {
 			keyAt = base
 		}
 		if draftRelease := keyAt.Add(hookStaleReleaseTime); draftRelease.After(release) {

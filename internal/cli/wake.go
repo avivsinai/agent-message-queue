@@ -2611,8 +2611,7 @@ func writeTerminalChunk(cfg *wakeConfig, chunk string, kind wakeTerminalWriteKin
 		if cfg.inputGuard != nil {
 			cfg.inputGuard.lastOwnRead = time.Time{}
 			if kind == wakeTerminalWriteDoorbell {
-				cfg.inputGuard.ownBytes.Add(int64(len(chunk)))
-				cfg.inputGuard.ownBytesUntil.Store(time.Now().Add(wakeOwnArrivalWindow).UnixNano())
+				cfg.inputGuard.noteOwnDoorbellWrite(len(chunk), time.Now())
 			}
 			if kind == wakeTerminalWriteDoorbell {
 				cfg.inputGuard.factNeedsSample = true

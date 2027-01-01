@@ -403,16 +403,20 @@ submit hook for items it delivers from a queue, so a draft typed before such
 a delivery is older than the stamp. On Darwin, a kqueue sensor watches the
 terminal without reading bytes. Only an arrival of 1 or 2 bytes marks a
 possible key. On a seat with a submit hook, its time starts a five-minute
-draft hold when it is later than the last submit stamp. A seat without a
-stamp keeps `input_stale_for`. The release is the later of the last key plus
-five minutes and the last read plus `input_stale_for`. Focus, mouse and
+draft hold when it is later than the last submit stamp. A typed-doorbell
+seat without a stamp keeps `input_stale_for`. A hook-doorbell seat keeps its
+five-minute minimum. The release is the later of the last key plus five
+minutes and the ordinary read release. Focus, mouse and
 query-answer reports use only the read wait and do not extend a draft hold.
 A later submit ends the draft hold. If the sensor cannot start or stops, the
-seat uses `input_stale_for`, and `amq wake check` reports
-`draft_sensor: off`. Other systems keep the read-based rule. CJK typed one
-character at a time and a paste with no key after it count as reports, so
-they get `input_stale_for`, not five minutes. A wake restart loses the time
-of the last key.
+seat uses the ordinary read release, and `amq wake check` reports
+`draft_sensor: off`. CJK typed one character at a time and a paste with no
+key after it count as reports, so they get the ordinary read release, not a
+key-based five-minute hold. A wake restart loses the time of the last key.
+The sensor starts only when the input guard is on at wake startup. Turning
+the guard off stops it. Turning the guard back on keeps it off until the
+wake restarts. Non-Darwin seats do not run the sensor. On Linux the terminal
+input guard is unavailable, so the wake keeps its plain input behavior.
 An Enter with no text is sent only when nothing was read since the wake's
 own write, and it always follows the wake's own text in the same delivery:
 the wake sends one Enter after the doorbell text, no second one, and no bare

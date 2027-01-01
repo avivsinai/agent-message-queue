@@ -2,8 +2,5 @@
 
 package cli
 
-import "errors"
-
-func startWakeInputArrivals(*wakeInputGuard, string) error {
-	return errors.New("wake input arrival sensor requires Darwin")
-}
+// Linux has no terminal input guard or arrival sensor.
+func (g *wakeInputGuard) startDraftSensor(string) {}

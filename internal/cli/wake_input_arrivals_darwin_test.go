@@ -10,8 +10,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -112,8 +114,8 @@ func TestWakeDraftSensorASCIIDraftWaitsFiveMinutes(t *testing.T) {
 	if got := h.cfg.inputDecision(false, properInputGuard("claude")); got != inputUnknown {
 		t.Fatalf("decision at 4m59s = %q, want unknown", got)
 	}
-	h.now = keyAt
-	h.expectRelease(keyAt.Add(5 * time.Minute))
+	h.now = h.lastRead
+	h.expectRelease(h.lastRead.Add(hookStaleReleaseTime))
 }
 
 func TestWakeDraftSensorLaterFocusDoesNotExtendDraft(t *testing.T) {
@@ -169,11 +171,9 @@ func TestWakeDraftSensorOffUsesInputStaleFor(t *testing.T) {
 
 func TestWakeDraftSensorIgnoresOwnDoorbellBytes(t *testing.T) {
 	h := newInjectedDraftSensor(t)
-	h.cfg.inputGuard.ownBytes.Add(67)
-	h.cfg.inputGuard.ownBytesUntil.Store(h.now.Add(time.Second).UnixNano())
-	h.cfg.inputGuard.ownWrite.Store(true)
+	h.cfg.inputGuard.noteOwnDoorbellWrite(67, h.now)
 	h.cfg.inputGuard.recordInputArrival(67, h.now)
-	h.cfg.inputGuard.ownBytes.Add(1)
+	h.cfg.inputGuard.noteOwnDoorbellWrite(1, h.now)
 	h.cfg.inputGuard.recordInputArrival(1, h.now)
 	h.cfg.inputGuard.ownWrite.Store(false)
 	if got := h.cfg.inputGuard.lastKeyAtTime(); !got.IsZero() {
@@ -184,24 +184,64 @@ func TestWakeDraftSensorIgnoresOwnDoorbellBytes(t *testing.T) {
 	h.expectRelease(h.lastRead.Add(30 * time.Second))
 }
 
+func TestWakeDraftSensorOwnWritePathSuppressesDelayedEnter(t *testing.T) {
+	h, _, _ := guardedClaudeDoorbell(t)
+	if err := h.cfg.inputGuard.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.advance(30 * time.Second)
+	write := h.cfg.terminalWrite
+	h.cfg.terminalWrite = func(chunk string, before func() error) error {
+		return write(chunk, func() error {
+			if err := before(); err != nil {
+				return err
+			}
+			// Model an arrival delivered after the synchronous write flag
+			// cleared. Only the recorded byte count can suppress it.
+			h.cfg.inputGuard.ownWrite.Store(false)
+			h.cfg.inputGuard.recordInputArrival(len(chunk), time.Now())
+			return nil
+		})
+	}
+	h.send("pending", "normal")
+	h.scan(h.cfg)
+	if len(h.injected) == 0 {
+		t.Fatal("test setup did not write a doorbell")
+	}
+	if got := h.cfg.inputGuard.lastKeyAtTime(); !got.IsZero() {
+		t.Fatalf("wake's own delayed Enter became a user key at %s", got)
+	}
+}
+
 func TestWakeDraftSensorStartFailureReportsOff(t *testing.T) {
 	root := setupPresenceSourceFixture(t)
 	lock := wakeLock{PID: 4242, ProcessStart: "verified-start", BootID: "verified-boot", Executable: "amq", Generation: "sensor-generation",
 		Args: []string{"amq", "wake", "--root", root, "--me", "notifier"}}
 	writeWakeLockForTest(t, root, "notifier", lock)
-	guard := &wakeInputGuard{}
-	if err := startWakeInputArrivals(guard, filepath.Join(root, "missing-tty")); err == nil {
-		t.Fatal("missing tty started the arrival sensor")
-	}
-	guard.draftSensorOff.Store(true)
 	dir, err := openExistingWakeAgentDir(root, "notifier")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = dir.Close() }()
-	if err := recordWakeSettingsApplied(dir, inspectWakeLock(root, "notifier"), wakeSettingsAppliedStatus{draftSensorOff: true}, time.Second); err != nil {
-		t.Fatal(err)
+	parents := launch.Ancestors()
+	if len(parents) == 0 {
+		t.Fatal("missing wake owner")
 	}
+	host := parents[0]
+	guard := (&wakeStart{root: root, me: "notifier", harness: "claude", activeAgentDir: dir,
+		requestedOwner: &wakeOwner{PID: host.PID, ProcessStart: host.ProcessStart, BootID: host.BootID},
+		currentWake: wakeLockInspection{Lock: wakeLock{
+			TTY: filepath.Join(root, "missing-tty"), WakeMode: wakeInjectModeRaw,
+		}}}).newInputGuard(true)
+	if !guard.draftSensorFailed() {
+		t.Fatal("start failure did not mark the sensor off")
+	}
+	cfg := wakeConfig{settings: defaultWakeSettings(), inputGuard: guard}
+	cfg.settings.inputGuard = true
+	cfg.recordSettingsApplied = func(status wakeSettingsAppliedStatus) error {
+		return recordWakeSettingsApplied(dir, inspectWakeLock(root, "notifier"), status, time.Second)
+	}
+	noteWakeSettingsApplied(&cfg, wakeSettingsAppliedStatus{})
 	output, err := captureEnvStdout(t, func() error {
 		return runWakeCheck([]string{"--root", root, "--me", "notifier"})
 	})
@@ -227,17 +267,51 @@ func TestWakeDraftSensorStartFailureReportsOff(t *testing.T) {
 }
 
 type wakeDraftSensorPTY struct {
-	guard  *wakeInputGuard
-	master *os.File
-	slave  *os.File
-	stop   string
-	log    string
-	cmd    *exec.Cmd
-	done   chan error
-	once   sync.Once
+	guard    *wakeInputGuard
+	master   *os.File
+	slave    *os.File
+	stop     string
+	log      string
+	cmd      *exec.Cmd
+	done     chan error
+	once     sync.Once
+	sensorFD int
 }
 
-func newWakeDraftSensorPTY(t *testing.T) *wakeDraftSensorPTY {
+func wakeSensorTestFDSet(t *testing.T) map[int]bool {
+	t.Helper()
+	entries, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := make(map[int]bool, len(entries))
+	for _, entry := range entries {
+		if fd, err := strconv.Atoi(entry.Name()); err == nil {
+			set[fd] = true
+		}
+	}
+	return set
+}
+
+func newWakeSensorTTYFD(t *testing.T, tty *os.File) int {
+	t.Helper()
+	target, err := tty.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for fd := range wakeSensorTestFDSet(t) {
+		if fd <= 2 || fd == int(tty.Fd()) {
+			continue
+		}
+		info, err := os.Stat("/dev/fd/" + strconv.Itoa(fd))
+		if err == nil && os.SameFile(target, info) {
+			return fd
+		}
+	}
+	return -1
+}
+
+func newWakeDraftSensorPTY(t *testing.T, sensorEnabled bool) *wakeDraftSensorPTY {
 	t.Helper()
 	root := secureTempDirForTest(t)
 	if err := fsq.EnsureAgentDirs(root, "codex"); err != nil {
@@ -295,9 +369,20 @@ ready:
 	start := wakeStart{root: root, me: "codex", harness: "claude", activeAgentDir: dir,
 		requestedOwner: &wakeOwner{PID: host.PID, ProcessStart: host.ProcessStart, BootID: host.BootID},
 		currentWake:    wakeLockInspection{Lock: wakeLock{TTY: slave.Name(), WakeMode: wakeInjectModeRaw}}}
-	h.guard = start.newInputGuard()
-	if h.guard.draftSensorFailed() {
-		t.Fatal("real pty draft sensor did not start")
+	h.guard = start.newInputGuard(sensorEnabled)
+	h.sensorFD = newWakeSensorTTYFD(t, slave)
+	if sensorEnabled {
+		if h.guard.draftSensorFailed() {
+			t.Fatal("real pty draft sensor did not start")
+		}
+		if h.sensorFD < 0 {
+			t.Fatal("real pty draft sensor has no second tty descriptor")
+		}
+	} else {
+		if h.sensorFD >= 0 || h.guard.stopArrivals != nil || h.guard.draftSensor.Load() {
+			t.Fatalf("guard-off startup allocated a sensor: fd=%d stop=%t active=%t",
+				h.sensorFD, h.guard.stopArrivals != nil, h.guard.draftSensor.Load())
+		}
 	}
 	return h
 }
@@ -314,9 +399,244 @@ func (h *wakeDraftSensorPTY) stopReader() {
 	})
 }
 
+const wakeDraftSensorNoCTTYHelperEnv = "AMQ_TEST_WAKE_DRAFT_SENSOR_NO_CTTY"
+const wakeDraftSensorNoCTTYTTYEnv = "AMQ_TEST_WAKE_DRAFT_SENSOR_NO_CTTY_TTY"
+
+func TestWakeDraftSensorNoCTTYHelper(t *testing.T) {
+	if os.Getenv(wakeDraftSensorNoCTTYHelperEnv) != "1" {
+		t.Skip("subprocess no-controlling-terminal helper")
+	}
+	ttyPath := os.Getenv(wakeDraftSensorNoCTTYTTYEnv)
+	guard := &wakeInputGuard{}
+	if err := startWakeInputArrivals(guard, ttyPath); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = guard.Close() }()
+	fd, err := unix.Open("/dev/tty", unix.O_RDWR|unix.O_NOCTTY, 0)
+	if err == nil {
+		_ = unix.Close(fd)
+		t.Fatal("sensor acquired a controlling terminal")
+	}
+}
+
+func TestWakeDraftSensorDescriptorFlags(t *testing.T) {
+	h := newWakeDraftSensorPTY(t, true)
+	descriptorFlags, err := unix.FcntlInt(uintptr(h.sensorFD), unix.F_GETFD, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if descriptorFlags&unix.FD_CLOEXEC == 0 {
+		t.Fatalf("second tty descriptor flags = %#x, missing FD_CLOEXEC", descriptorFlags)
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binary, "-test.run=^TestWakeDraftSensorNoCTTYHelper$")
+	cmd.Env = append(os.Environ(), wakeDraftSensorNoCTTYHelperEnv+"=1", wakeDraftSensorNoCTTYTTYEnv+"="+h.slave.Name())
+	cmd.Stdin = h.slave
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("no-controlling-terminal helper: %v\n%s", err, output)
+	}
+}
+
+func TestWakeDraftSensorGuardOffStartsNoWatcher(t *testing.T) {
+	h := newWakeDraftSensorPTY(t, false)
+	cfg := wakeConfig{
+		settings:   defaultWakeSettings(),
+		inputGuard: h.guard,
+		settingsSource: func() ([]byte, bool, error) {
+			return []byte(`{"schema":1,"settings":{"input_guard":true}}`), true, nil
+		},
+		diagnosticIsTTY:       func() bool { return false },
+		recordSettingsApplied: func(wakeSettingsAppliedStatus) error { return nil },
+	}
+	cfg.settings.inputGuard = false
+	if !cfg.reloadSettings() || !cfg.settings.inputGuard {
+		t.Fatal("enabling input_guard did not reload")
+	}
+	if newWakeSensorTTYFD(t, h.slave) >= 0 ||
+		h.guard.stopArrivals != nil || h.guard.draftSensor.Load() || !h.guard.draftSensorFailed() {
+		t.Fatal("enabling the guard restarted the sensor before a wake restart")
+	}
+}
+
+func TestWakeDraftSensorLateReadReportsKeepTheirSizes(t *testing.T) {
+	t.Run("ten then eleven bytes", func(t *testing.T) {
+		h := newWakeDraftSensorPTY(t, true)
+		h.stopReader()
+		if _, err := io.WriteString(h.master, strings.Repeat("m", 10)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if _, err := io.WriteString(h.master, "m"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if got := h.guard.lastKeyAtTime(); !got.IsZero() {
+			t.Fatalf("aggregated reports became a key at %s", got)
+		}
+	})
+	t.Run("late key then focus", func(t *testing.T) {
+		h := newWakeDraftSensorPTY(t, true)
+		h.stopReader()
+		if _, err := io.WriteString(h.master, "f"); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(time.Second)
+		for h.guard.lastKeyAtTime().IsZero() && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		keyAt := h.guard.lastKeyAtTime()
+		if keyAt.IsZero() {
+			t.Fatal("key was not observed")
+		}
+		time.Sleep(25 * time.Millisecond)
+		var one [1]byte
+		if _, err := io.ReadFull(h.slave, one[:]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(h.master, "\x1b[I"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if got := h.guard.lastKeyAtTime(); !got.Equal(keyAt) {
+			t.Fatalf("focus after a late read moved the key from %s to %s", keyAt, got)
+		}
+	})
+}
+
+func TestWakeDraftSensorHangupDoesNotWriteForeignFiles(t *testing.T) {
+	h := newWakeDraftSensorPTY(t, true)
+	h.stopReader()
+	var statuses []wakeSettingsAppliedStatus
+	cfg := wakeConfig{
+		settings:   defaultWakeSettings(),
+		inputGuard: h.guard,
+		settingsSource: func() ([]byte, bool, error) {
+			return []byte(`{"schema":1,"settings":{"input_guard":true}}`), true, nil
+		},
+		diagnosticIsTTY: func() bool { return false },
+		recordSettingsApplied: func(status wakeSettingsAppliedStatus) error {
+			statuses = append(statuses, status)
+			return nil
+		},
+	}
+	cfg.settings.inputGuard = true
+	cfg.reloadSettings()
+	if len(statuses) != 1 || statuses[0].draftSensorOff {
+		t.Fatalf("initial settings report = %+v", statuses)
+	}
+	if err := h.master.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for !h.guard.draftSensorFailed() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !h.guard.draftSensorFailed() {
+		t.Fatal("terminal hangup did not stop the watcher")
+	}
+	if _, err := unix.FcntlInt(uintptr(h.sensorFD), unix.F_GETFD, 0); !errors.Is(err, unix.EBADF) {
+		t.Fatalf("second tty descriptor after hangup: err=%v, want EBADF", err)
+	}
+	if cfg.reloadSettings() {
+		t.Fatal("unchanged settings unexpectedly reloaded")
+	}
+	if len(statuses) != 2 || !statuses[1].draftSensorOff {
+		t.Fatalf("settings after watcher exit = %+v, want one off report", statuses)
+	}
+	dir := t.TempDir()
+	files := make([]*os.File, 0, 64)
+	for i := 0; i < 64; i++ {
+		file, err := os.Create(filepath.Join(dir, "probe-"+strconv.Itoa(i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, file)
+	}
+	defer func() {
+		for _, file := range files {
+			_ = file.Close()
+		}
+	}()
+	if err := h.guard.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(data) != 0 {
+			t.Fatalf("Close wrote %q into unrelated file %s", data, file.Name())
+		}
+	}
+}
+
+const wakeDraftSensorWakeExitHelperEnv = "AMQ_TEST_WAKE_DRAFT_SENSOR_WAKE_EXIT"
+
+func TestWakeDraftSensorWakeExitHelper(t *testing.T) {
+	root := os.Getenv(wakeDraftSensorWakeExitHelperEnv)
+	if root == "" {
+		t.Skip("subprocess wake-exit helper")
+	}
+	owner, err := encodeWakeOwnerEnv(currentAuthoritativeOwnerForCoopWakeTest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envWakeOwner, owner)
+	t.Setenv("AMQ_WAKE_NO_SELF_UPGRADE", "1")
+	sentinel := errors.New("stop test wake")
+	var guard *wakeInputGuard
+	err = runWakeWithLoop([]string{
+		"--root", root, "--me", "codex", "--harness", "claude",
+		"--inject-mode", wakeInjectModeRaw, "--input-guard=true",
+		"--interrupt-cmd", "none", "--no-self-upgrade",
+	}, func(cfg wakeConfig) error {
+		guard = cfg.inputGuard
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("wake exit error = %v, want sentinel", err)
+	}
+	if guard == nil || guard.stopArrivals != nil || !guard.draftSensorFailed() {
+		t.Fatalf("wake exit left the sensor active: guard=%+v", guard)
+	}
+	if fd := newWakeSensorTTYFD(t, os.Stdin); fd >= 0 {
+		t.Fatalf("wake exit left second tty descriptor %d open", fd)
+	}
+}
+
+func TestWakeDraftSensorWakeExitClosesWatcher(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if _, err := captureEnvStdout(t, func() error {
+		return runInit([]string{"--root", root, "--agents", "codex"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binary, "-test.run=^TestWakeDraftSensorWakeExitHelper$")
+	cmd.Env = append(os.Environ(), wakeDraftSensorWakeExitHelperEnv+"="+root)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	master, err := pty.Start(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, _ := io.ReadAll(master)
+	_ = master.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("wake-exit helper: %v\n%s", err, output)
+	}
+}
+
 func TestWakeDraftSensorRealPTYAndTerminalClose(t *testing.T) {
 	before := runtime.NumGoroutine()
-	h := newWakeDraftSensorPTY(t)
+	h := newWakeDraftSensorPTY(t, true)
 	h.stopReader()
 	if _, err := io.WriteString(h.master, "f"); err != nil {
 		t.Fatal(err)

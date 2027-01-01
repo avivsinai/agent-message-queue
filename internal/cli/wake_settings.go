@@ -948,8 +948,14 @@ func (cfg *wakeConfig) reloadSettings() bool {
 			// is the owner's own input and stays (oneSubmit).
 			clearWakeInputState(cfg)
 		}
+		inputGuardWasEnabled := cfg.settings.inputGuard
+		if next.inputGuard && !inputGuardWasEnabled && cfg.inputGuard != nil {
+			// The sensor is startup-only. Enabling the guard later keeps the
+			// read-based fallback until the wake restarts.
+			cfg.inputGuard.draftSensorOff.Store(true)
+		}
 		cfg.settings = next
-		if !next.inputGuard && cfg.inputGuard != nil {
+		if !next.inputGuard && inputGuardWasEnabled && cfg.inputGuard != nil {
 			_ = cfg.inputGuard.Close()
 		}
 		var files []string

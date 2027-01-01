@@ -36,6 +36,10 @@ func waitForWakeOwnArrivals(t *testing.T, cfg *wakeConfig) {
 	t.Helper()
 	// A fast reader can consume the bytes before kqueue reports them. Model
 	// the production ownership-window expiry before injecting user keys.
+	if !cfg.inputGuard.draftSensor.Load() || cfg.inputGuard.stopArrivals == nil {
+		cfg.inputGuard.ownBytes.Store(0)
+		return
+	}
 	deadline := time.Now().Add(wakeOwnArrivalWindow + 25*time.Millisecond)
 	for cfg.inputGuard.ownBytes.Load() > 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -112,8 +116,14 @@ func doorbellOnPrivateTTY(t *testing.T, hooked bool, mode string, guard bool, ho
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = dir.Close() })
+	flagSettings := defaultWakeSettings()
+	flagSettings.inputGuard = guard
+	var explicitSettings []string
+	if guard {
+		explicitSettings = []string{"input_guard"}
+	}
 	start := wakeStart{flags: newWakeStartFlags(), root: h.root, me: "codex", harness: seatHarness, injectMode: mode,
-		flagSettings: defaultWakeSettings(), activeAgentDir: dir,
+		flagSettings: flagSettings, explicitSettings: explicitSettings, activeAgentDir: dir,
 		requestedOwner: &wakeOwner{PID: host.PID, ProcessStart: host.ProcessStart, BootID: host.BootID},
 		currentWake:    wakeLockInspection{Lock: wakeLock{PID: os.Getpid(), TTY: slave.Name(), WakeMode: mode}}}
 	writeWakeLockForTest(t, h.root, "codex", start.currentWake.Lock)
@@ -231,7 +241,6 @@ func writeEmptyInputHoldPresenceFixture(t *testing.T, h *wakeHoldHarness) {
 func readKeysForTest(read func(string), text string) {
 	for _, b := range []byte(text) {
 		read(string(b))
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -607,8 +616,12 @@ func TestResumeWakeInputDeliveryClockStepHoldsEnter(t *testing.T) {
 	}
 }
 
-// Without a sensed key, the published channel does not extend input_stale_for.
-func TestInputDecisionHookChannelWithoutKeyUsesStaleFor(t *testing.T) {
+// agent-message-queue-1l1c live check 2 (0.276.0): on a seat whose doorbell is
+// the harness hook, the hook delivers the mail at the turn end or while idle,
+// so the wake does not need to type over a half-typed line after input_stale_for.
+// A hook seat waits at least five minutes before the stale release; a typed
+// seat keeps the setting as the release time.
+func TestInputDecisionHookChannelHoldsDraftFiveMinutes(t *testing.T) {
 	base := time.Now()
 	for _, tc := range []struct {
 		name    string
@@ -616,7 +629,7 @@ func TestInputDecisionHookChannelWithoutKeyUsesStaleFor(t *testing.T) {
 		age     time.Duration
 		want    wakeInputDecision
 	}{
-		{name: "hook, 1 minute old releases", channel: wakeChannelHook, age: time.Minute, want: inputStale},
+		{name: "hook, 1 minute old holds", channel: wakeChannelHook, age: time.Minute, want: inputUnknown},
 		{name: "hook, past five minutes releases", channel: wakeChannelHook, age: 5*time.Minute + time.Second, want: inputStale},
 		{name: "typed, 1 minute old releases", channel: wakeChannelTyped, age: time.Minute, want: inputStale},
 	} {
@@ -1072,6 +1085,7 @@ func TestWakeTypesCleanAndStaleDoorbells(t *testing.T) {
 			releaseAfter := 30 * time.Second
 			if stale {
 				readKeysForTest(read, "draft")
+				h.cfg.inputGuard.lastKeyAt.Store(time.Now().UnixNano())
 				h.advance(30 * time.Second)
 				releaseAfter = hookStaleReleaseTime
 			}
