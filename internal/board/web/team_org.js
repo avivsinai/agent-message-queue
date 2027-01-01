@@ -243,13 +243,12 @@
     var old = view.querySelector("[data-team-list-old]");
     if (old && chart.filter !== "all" && Array.prototype.some.call(old.querySelectorAll("[data-team-list-row]"), function (row) { return !row.hidden; })) { old.open = true; }
   }
-  // The page opens the List. The chart is one press away, and a saved
-  // choice comes back on the next load.
+  // The page opens the List, and a saved choice comes back on the next load.
   function storageKey() {
     if (chart.modeKey === null) {
       chart.modeKey = window.amqPage.storageKey + ":team-chart";
       try {
-        var saved = window.sessionStorage.getItem(chart.modeKey);
+        var saved = window.localStorage.getItem(chart.modeKey);
         if (saved === "list" || saved === "canvas") { chart.mode = saved; }
       } catch (e) { /* storage is optional */ }
     }
@@ -261,7 +260,11 @@
     var listMode = chart.mode === "list";
     p.frame.hidden = listMode;
     list.hidden = !listMode;
-    Array.prototype.forEach.call(view.querySelectorAll('.tool-btn[data-team-org-mode="list"]'), function (b) { b.setAttribute("aria-pressed", String(listMode)); });
+    var switcher = view.querySelector("[data-team-org-switch]");
+    if (switcher) { switcher.hidden = false; }
+    Array.prototype.forEach.call(view.querySelectorAll("[data-team-org-mode]"), function (b) {
+      b.setAttribute("aria-pressed", String(b.getAttribute("data-team-org-mode") === chart.mode));
+    });
     if (listMode) { applyFilter(view, chart.filter); }
   }
   function render(view) {
@@ -333,9 +336,9 @@
     var modeButton = target.closest("[data-team-org-mode]");
     if (modeButton) {
       chart.mode = modeButton.getAttribute("data-team-org-mode") === "list" ? "list" : "canvas";
-      try { window.sessionStorage.setItem(storageKey(), chart.mode); } catch (e) { /* storage is optional */ }
+      try { window.localStorage.setItem(storageKey(), chart.mode); } catch (e) { /* storage is optional */ }
       render(view);
-      focus(chart.mode === "list" ? view.querySelector('[data-team-list] [data-team-org-mode="canvas"]') : view.querySelector('.tool-btn[data-team-org-mode="list"]'));
+      focus(view.querySelector('[data-team-org-switch] [data-team-org-mode="' + chart.mode + '"]'));
       return;
     }
     var filter = target.closest("[data-team-list-filter]");

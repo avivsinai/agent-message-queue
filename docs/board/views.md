@@ -151,8 +151,9 @@ lead to waiting seats. Links use Inbox targets; an omitted Inbox row opens
 the Inbox view. Desktop Canvas places the same nested list in a fixed frame.
 Drag pans, and arrow keys pan when the frame itself has focus. Control or
 Command with the wheel and a trackpad pinch zoom. Plus and minus zoom and zero
-fits on the focused frame. Buttons provide the same zoom and Fit actions plus
-Canvas and List. Desktop List is a flat server-rendered table of the
+fits on the focused frame. Buttons provide the same zoom and Fit actions. The
+Teams header has a Chart and List switch. List is the default, and the browser
+remembers the choice for this board address. Desktop List is a flat server-rendered table of the
 coordinator, team agents, and non-team stations, with state, current owned
 work, last recorded activity, and filters. The Team column links to the team,
 also when that team has no chart yet. It says Not on a team only when no agent
