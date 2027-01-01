@@ -67,6 +67,7 @@ cannot give a useful summary; older findings do not need it.
 ### How a review works
 
 - **Identity invariants (every peer review):** verify every agent lookup uses the `(root, session, handle)` triple and every fact stays bound to its exact source message (never widened to a thread, question, or handle).
+- **Uncovered head only:** Before assigning a review or second read, read the PR's full comment/activity list and confirm that the proposed reviewer has no verdict at the exact head. An existing verdict from that seat already covers it: choose a different seat for a second read or close the assignment as covered. A queue audit alone is not coverage evidence.
 - **Risky areas:** changes in risky areas (delivery/wake, bridge, launch/recovery, message format, board acquisition/write routes, security checks, CI) require a gate reviewer who did not build them. Unknown class = risky.
 - **Two-round cap:** Round 2 reviews only the fix diff. Never start a third round — decide between shipping with a named known limit, cutting scope, or escalating by the door rule. **Never weaken a requirement to make a fix pass.**
 - **Model diversity:** Prefer a reviewer on another model.
