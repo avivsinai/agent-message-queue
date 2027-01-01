@@ -135,7 +135,7 @@ func TestPublicWorktreeLabelsHideNativeAndHomeFolders(t *testing.T) {
 	}
 }
 
-func TestPublicPageHeaderUsesLabelForEmptyProject(t *testing.T) {
+func TestPublicPageTitleHidesEmptyProjectDirectory(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
@@ -147,8 +147,8 @@ func TestPublicPageHeaderUsesLabelForEmptyProject(t *testing.T) {
 	if err := WriteHTML(&page, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(page.String(), home) || !strings.Contains(page.String(), `<title>repo · AMQ board</title>`) {
-		t.Fatalf("empty-project header exposes its directory: %s", page.String())
+	if strings.Contains(page.String(), home) || !strings.Contains(page.String(), `<title>AMQ Board - repo</title>`) {
+		t.Fatalf("empty-project title exposes its directory or hides its label: %s", page.String())
 	}
 	raw, err := json.Marshal(model)
 	if err != nil {
@@ -156,6 +156,16 @@ func TestPublicPageHeaderUsesLabelForEmptyProject(t *testing.T) {
 	}
 	if strings.Contains(string(raw), home) || !strings.Contains(string(raw), `"project":"repo"`) {
 		t.Fatalf("empty-project JSON exposes its directory: %s", raw)
+	}
+}
+
+// Regression for PR 3324 review: the fallback project label must be clean in the browser tab.
+func TestEmptyProjectTitleCleansDirectoryLabel(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	page := buildPage(Model{Dir: filepath.Join(home, "re\npo")}, "")
+	if got, want := page.TabTitle, "AMQ Board - re?po"; got != want {
+		t.Fatalf("empty-project tab title = %q, want %q", got, want)
 	}
 }
 
