@@ -19,10 +19,11 @@ fi
 hook_body() {
   cat << 'EOF'
 #!/bin/sh
-# Pre-push hook: runs the static gates before allowing push; CI runs tests
+# Pre-push hook: runs the gate that CI cannot run, and the format check.
+# CI runs every other static gate and the tests on each pull request.
 
 # The local ref of a deletion is "(delete)". Read all rows to distinguish a
-# mixed push, and keep the complete checks for an empty or malformed input.
+# mixed push, and keep the checks for an empty or malformed input.
 has_ref=0
 has_new_ref=0
 while read -r local_ref local_sha remote_ref remote_sha; do
@@ -46,7 +47,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR \
 
 echo "Running pre-push checks..."
 
-if ! make check; then
+if ! make check-public-source fmt-check; then
     echo ""
     echo "❌ Pre-push checks failed. Fix the issues above before pushing."
     exit 1
