@@ -144,7 +144,7 @@ unconfirmed, or unreported permission-marker evidence; missing evidence says
 `prompt state not reported`, never `no prompt`. Missing
 or ambiguous coordinators and leads, undeclared roles, and empty teams are
 named without hiding seats. A route that names no open team hides the chart.
-With no open team, Teams gives `amq team new` with a Copy button. Nodes use
+With no open team, Teams asks the coordinator to start one. Nodes use
 the measured seat state of `--view floor` and the Inbox wait count.
 The summary counts unique seats, seats that wait for the owner, running seats,
 folded old seats, and unreadable teams. Folded seats count only as old. On the page a seat waits for an open question or review
@@ -173,8 +173,8 @@ prompt, or needs-attention/waiting state. A seat with no recorded activity also
 needs no role or model before it can fold. The summary counts these seats as
 old, not in their former state group.
 Its panel gives a wake check and one way to message the seat: the message
-form for a base-root seat on the live page, else the command with a Copy
-button. Such a seat has no second card under the List. With no team chart,
+form for a base-root seat on the live page, else guidance to use the live
+board. Such a seat has no second card under the List. With no team chart,
 the List still shows the non-team seats. Focus reveals an off-screen card, and
 page replacement restores its frame position. Print shows the whole chart without its frame.
 The chart adds no execution controls or another data read.

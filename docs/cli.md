@@ -83,6 +83,7 @@ options not repeated here.
 - [amq dispatch next](#amq-dispatch-next)
 - [amq dispatch assign](#amq-dispatch-assign)
 - [amq dispatch move](#amq-dispatch-move)
+- [amq dispatch park](#amq-dispatch-park)
 - [amq dispatch land](#amq-dispatch-land)
 - [amq dispatch finish](#amq-dispatch-finish)
 - [amq dlq list](#amq-dlq-list)
@@ -163,7 +164,7 @@ Commands:
   drain        Drain new messages (read, move to cur, emit receipts)
   monitor      Combined watch+drain for co-op mode
   reply        Reply to a message (auto thread/refs)
-  dispatch     Plan, assign, move, land, or finish local work items
+  dispatch     Plan, assign, move, park, land, or finish local work items
   handoff      Hand a candidate commit to a reviewer and tell the requester
   dlq          Dead letter queue management
   wake         Seats wake delivery and recovery
@@ -990,9 +991,10 @@ amq dispatch - Manage assignments in one local queue. The current project suppli
 
 Subcommands:
   plan    Show what limits the project and what each free seat does next
-  next    Claim the next ready fleet item for an idle seat
+  next    Claim the next ready fleet item when admission allows
   assign  Send a brief and assign its optional tracker card
   move    Replace an assignment and notify the former seat
+  park    Record or resume a named wait on active work
   land    Squash-merge the reviewed head and finish even if checkout sync fails
   finish  Close a work item on verified merge or explicit disposition
 
@@ -1294,9 +1296,9 @@ Configuration precedence (highest to lowest):
   Outside Git: ~/.amqrc > detected .agent-mail
   Me:   flags > env (AM_ME)
 
-Note: .amqrc only configures 'root'. Agent identity ('me') is set
-per-terminal via --me or AM_ME, since different terminals may use
-different agents on the same project.
+Note: .amqrc configures 'root', 'project', 'peers', and 'dispatch', not 'me'.
+Agent identity ('me') is set per-terminal via --me or AM_ME, since different
+terminals may use different agents on the same project.
 
 Examples:
   amq_context="$(amq env --me claude)" && eval "$amq_context"
@@ -1596,12 +1598,14 @@ Usage:
 
 Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.
 A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).
-With --stop, AMQ checks every live Claude seat's own session record and types /exit once through its verified terminal wake when idle and proven safe, and asks each live idle pi seat to exit through its bridge. A busy turn, changed conversation, unsent editor text, an open prompt, or a seat process or terminal that AMQ cannot verify refuses the stop. Dry-run prints every Claude result. Seats stop one after another, so an earlier seat can already be stopped when a later one refuses; the layout then stays open, and a second run continues with the seats that still run. Leftover wakes of exited seats are retired or recovered under exact generation/owner CAS before closing.
+With --stop, AMQ asks idle pi seats to exit through their bridge. It checks each Claude session record and types /exit once through its verified terminal wake. Busy seats, open prompts, unverified identities and unsent pi or Claude input prevent the stop.
+On macOS, AMQ sends one SIGTERM to an idle native Codex process in its own managed tmux or Rex pane. It checks the saved chat, live local server and terminal wake again before acting. Use --dry-run to see the checks and resume commands.
+Seats stop one after another. If a later seat refuses, the layout stays open. Quit that seat by hand and run close again. AMQ verifies the owners and generations of leftover wakes before retiring or recovering them.
 With --remove-worktrees, seat worktrees are audited after a successful close. Only merged, clean, unlocked linked worktrees are removed without force; kept paths and reasons are reported without changing the close result.
 
 Options:
   -dry-run
-        Inspect without locking or closing terminals
+        Inspect without stopping seats or closing terminals
   -if-generation string
         Require this exact binding generation
   -json
@@ -1613,7 +1617,7 @@ Options:
   -session string
         Existing session under the current project
   -stop
-        Check Claude session records and ask live idle pi and Claude seats to exit; other live seats stay refused
+        Stop verified idle pi, Claude and managed Codex seats. Codex seats get a stop signal. Text typed but not sent is lost.
   -wait duration
         Wait deadline for --stop seat exit, wake retirement and recovery (1s..120s) (default 15s)
 ```
@@ -2618,7 +2622,7 @@ $ amq dispatch assign --help
 Usage:
   amq dispatch assign <work-item> [options]
 
-Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. Assign JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds. Remote host assignments require a sender completion or news clock; queued is not delivery.
+Assign, move, park, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. Assign JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds. Remote host assignments require a sender completion or news clock; queued is not delivery.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
@@ -2653,7 +2657,7 @@ $ amq dispatch move --help
 Usage:
   amq dispatch move <work-item> [options]
 
-Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Assign, move, park, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
@@ -2681,6 +2685,35 @@ Options:
         auto, beads, or none (default "auto")
 ```
 
+## amq dispatch park
+
+```text
+$ amq dispatch park --help
+Usage:
+  amq dispatch park <work-item> [options]
+
+Assign, move, park, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. Park records a named wait on the owner, an outside person, or an outside event and frees the worker; --resume ends that wait. Only the holder or requester may write either event. Review waiting is derived from the handover and needs no park.
+Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
+
+Options:
+  -expect string
+        Opener message ID of the assignment to change
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -reason string
+        Reason for reassignment or disposition
+  -resume
+        End the active wait
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -tracker string
+        auto, beads, or none (default "auto")
+```
+
 ## amq dispatch land
 
 ```text
@@ -2688,7 +2721,7 @@ $ amq dispatch land --help
 Usage:
   amq dispatch land <work-item> [options]
 
-Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. A verified merged PR records delivery at merge time for the assignee; an exact-head AMQ GO also records review. Replay fills missing events without duplicates. A finish by disposition records no delivery.
+Assign, move, park, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. A verified merged PR records delivery at merge time for the assignee; an exact-head AMQ GO also records review. Replay fills missing events without duplicates. A finish by disposition records no delivery.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
@@ -2715,7 +2748,7 @@ $ amq dispatch finish --help
 Usage:
   amq dispatch finish <work-item> [options]
 
-Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. A verified merged PR records delivery at merge time for the assignee; an exact-head AMQ GO also records review. Replay fills missing events without duplicates. A finish by disposition records no delivery.
+Assign, move, park, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. A verified merged PR records delivery at merge time for the assignee; an exact-head AMQ GO also records review. Replay fills missing events without duplicates. A finish by disposition records no delivery.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:

@@ -331,42 +331,33 @@ func findLink(mf manifest.File, name string) (manifest.Link, bool) {
 }
 
 // mutateLinkManifest applies an edit to the named link in the manifest file
-// and writes the file back. schema_version is bumped to 3 whenever any
-// events block is present, so an older amq-remote fails loudly instead of
-// silently ignoring the events config.
+// under the manifest lock and writes the file back.
 func mutateLinkManifest(stateDir, name string, edit func(*manifest.Link) error) error {
-	path := manifest.DefaultPath(stateDir)
-	mf, err := manifest.Load(path)
+	var editErr error
+	err := editManifestAt(manifest.DefaultPath(stateDir), func(mf *manifest.File) bool {
+		found := false
+		for i := range mf.Links {
+			if mf.Links[i].Name != name {
+				continue
+			}
+			if err := edit(&mf.Links[i]); err != nil {
+				editErr = err
+				return false
+			}
+			found = true
+			break
+		}
+		if !found {
+			editErr = protocol.Refuse(protocol.CodeInvalid, "unknown link: %s", name)
+			return false
+		}
+		mf.SchemaVersion = linkManifestSchemaVersion(*mf)
+		return true
+	})
 	if err != nil {
 		return err
 	}
-	found := false
-	hasEvents := false
-	for i := range mf.Links {
-		if mf.Links[i].Name != name {
-			if mf.Links[i].Events != nil {
-				hasEvents = true
-			}
-			continue
-		}
-		if err := edit(&mf.Links[i]); err != nil {
-			return err
-		}
-		if mf.Links[i].Events != nil {
-			hasEvents = true
-		}
-		found = true
-	}
-	if !found {
-		return protocol.Refuse(protocol.CodeInvalid, "unknown link: %s", name)
-	}
-	if hasEvents && mf.SchemaVersion != manifest.LinkEventsConfigVersion {
-		mf.SchemaVersion = manifest.LinkEventsConfigVersion
-	}
-	if err := manifest.Validate(mf); err != nil {
-		return err
-	}
-	return manifest.Write(path, mf)
+	return editErr
 }
 
 // multiStringFlag collects repeatable string flags.

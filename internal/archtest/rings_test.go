@@ -53,7 +53,7 @@ var layerMembers = map[string]string{
 		cmd/amq-push cmd/amq-remote cmd/amq-zap internal/cli`,
 	"support": `
 		integrations/pi internal/archtest internal/relay/relaytest internal/remote/fake
-		internal/testenv scripts/check-parallel-global`,
+		internal/testenv scripts/check-docs-links scripts/check-parallel-global`,
 }
 
 func checkLayer(t *testing.T, from string, allowed ...string) {
@@ -289,6 +289,9 @@ func TestGitCommandsBelongToWorkspace(t *testing.T) {
 				((literalString(argv[1]) == "rev-parse" && literalString(argv[2]) == "--is-shallow-repository") ||
 					(literalString(argv[1]) == "merge-base" && literalString(argv[2]) == "--is-ancestor")) {
 				return true
+			}
+			if pkg == "scripts/check-docs-links" && len(argv) >= 2 && literalString(argv[1]) == "ls-files" {
+				return true // The standalone docs check reads tracked file names without mutating the repository.
 			}
 			t.Errorf("%s: Git command outside the workspace package or board read queries", fset.Position(node.Pos()))
 			return true

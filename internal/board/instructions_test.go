@@ -159,7 +159,8 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	}
 	if strings.Count(html.String(), `data-dispatch-form="instruction.accept"`) != 1 ||
 		!strings.Contains(html.String(), "You accepted the other way.") || strings.Contains(html.String(), ">accept-deviated-1") || !strings.Contains(text.String(), "deviation accepted: accept-deviated-1") ||
-		!strings.Contains(html.String(), "amq instruction accept deviated-1 --expected resolve-deviated-1 --me user --json") ||
+		!strings.Contains(html.String(), "Only you can do this, in a terminal. Ask the coordinator for the exact command.") ||
+		strings.Contains(html.String(), "amq instruction accept deviated-1") ||
 		!strings.Contains(text.String(), "amq env --me user --shell sh") || !strings.Contains(text.String(), "Owner instructions (8 open or deviated)") {
 		t.Fatalf("deviation acceptance controls or accepted state are missing: text=%s", text.String())
 	}

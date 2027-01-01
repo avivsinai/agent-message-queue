@@ -192,9 +192,9 @@ func TestUsageRowsShowOneFigureAndFoldTheRest(t *testing.T) {
 		`data-label="Cache writes, 7 d">1.9M<span class="cell-sub">kept 5 min: 1.2M ($4.50)</span><span class="cell-sub">kept 1 h: 700.0K ($4.20)</span><span class="cell-sub">or more: some files not read</span></td>`,
 		`<details class="usage-disclosure item-details" id="usage-about"><summary>About these figures</summary>`,
 		`<div class="usage-limit is-plain">`,
-		// The setting key of an account with no billing kind is text to read,
-		// with the home as its public label, and its button copies it.
-		`<span class="usage-row-label">OpenRouter<code class="usage-setting">usage.accounts[openrouter@container:992c198f0029]</code></span><button type="button" class="btn small copy" data-command="usage.accounts[openrouter@container:992c198f0029]" data-copy-text aria-label="Copy the setting key of OpenRouter">Copy</button>`,
+		// The setting key stays visible without a copy control.
+		"The board does not know how these accounts are billed. Only you can set how they are billed, in a terminal. Ask the coordinator for the exact command.",
+		`<span class="usage-row-label">OpenRouter<code class="usage-setting">usage.accounts[openrouter@container:992c198f0029]</code></span>`,
 		`<div class="usage-limit-who">OpenRouter</div>`,
 	} {
 		if !strings.Contains(page, want) {

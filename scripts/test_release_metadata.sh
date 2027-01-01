@@ -19,7 +19,7 @@ cp "$ROOT/scripts/resolve-release-metadata.sh" "$REPO/scripts/"
 cp "$ROOT/scripts/check-release-version.sh" "$REPO/scripts/"
 cp "$ROOT/scripts/prepare-release-tag.sh" "$REPO/scripts/"
 cp "$ROOT/scripts/create-release-tag.sh" "$REPO/scripts/"
-cp "$ROOT/scripts/release_changelog_section.py" "$REPO/scripts/"
+cp "$ROOT/scripts/"release_*.py "$REPO/scripts/"
 chmod +x "$REPO/scripts/resolve-release-metadata.sh" "$REPO/scripts/check-release-version.sh" \
   "$REPO/scripts/release_changelog_section.py"
 
@@ -125,7 +125,16 @@ case "$*" in
       fi
       echo linked >> "$lookups"
     fi
-    printf '[[{"number":7,"merged_at":"2026-06-22T00:00:00Z","base":{"ref":"main"},"title":"chore(release): v9.9.9","merge_commit_sha":"%s"}]]\n' "$TEST_RELEASE_SHA"
+    printf '[[{"number":7,"merged_at":"2026-06-22T00:00:00Z","base":{"ref":"main"},"head":{"sha":"%s"},"title":"chore(release): v9.9.9","merge_commit_sha":"%s"}]]\n' "$TEST_RELEASE_HEAD" "$TEST_RELEASE_SHA"
+    ;;
+  "api repos/example/amq/git/commits/${TEST_RELEASE_HEAD} --jq .tree.sha")
+    git rev-parse "${TEST_RELEASE_HEAD}^{tree}"
+    ;;
+  "api --paginate --slurp repos/example/amq/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${TEST_RELEASE_SHA}&per_page=100")
+    printf '[{"workflow_runs":[{"id":17,"event":"push","head_branch":"main","head_sha":"%s","status":"completed","conclusion":"success"}]}]\n' "$TEST_RELEASE_SHA"
+    ;;
+  "api --paginate --slurp repos/example/amq/actions/runs/17/jobs?per_page=100")
+    echo '[{"jobs":[]}]'
     ;;
   "api --method POST repos/example/amq/git/refs -f ref=refs/tags/v9.9.9 -f sha=${TEST_RELEASE_SHA}")
     test "$GH_TOKEN" = app-token
@@ -137,7 +146,7 @@ esac
 GH
 chmod +x "$TMPDIR/bin/gh"
 export PATH="$TMPDIR/bin:$PATH"
-export TEST_RELEASE_SHA="$release_squash" TEST_ORIGIN="$TMPDIR/origin.git"
+export TEST_RELEASE_SHA="$release_squash" TEST_RELEASE_HEAD="$feature_squash" TEST_ORIGIN="$TMPDIR/origin.git"
 export TAG_REQUEST_LOG="$TMPDIR/tag-request"
 : > "$TMPDIR/prepared"
 (
@@ -149,6 +158,15 @@ export TAG_REQUEST_LOG="$TMPDIR/tag-request"
       ./scripts/prepare-release-tag.sh
   }
   prepare_release_tag
+
+  # In #3346 the squash included another PR. Its tree needs separate CI.
+  : > "$TMPDIR/prepared"
+  other="$(git commit-tree "$(git mktree </dev/null)" -m 'release before the other merge')"
+  if result="$(TEST_RELEASE_HEAD="$other" prepare_release_tag 2>&1)"; then
+    echo "release tag accepted an untested merge tree" >&2
+    exit 1
+  fi
+  grep -F 'ci run 17 reports macos_cli as missing' <<<"$result"
 
   # Run 46953134551: the merged PR appeared after the first association lookup.
   ln -s "$(type -P true)" "$TMPDIR/bin/sleep"

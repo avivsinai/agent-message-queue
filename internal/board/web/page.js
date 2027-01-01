@@ -323,54 +323,6 @@
   window.addEventListener("load", function () { window.setTimeout(function () { if (window.location.hash === "#" + current || panelAddress && window.location.hash === panelAddress) { window.scrollTo(0, 0); document.body.setAttribute("tabindex", "-1"); document.body.focus({preventScroll: true}); document.body.removeAttribute("tabindex"); } }, 0); });
   document.addEventListener("toggle", function (event) { if (event.target.matches(".item-details")) { save(); } }, true);
 
-  // A command that runs from the project folder says so only once it is
-  // copied, or when copying fails.
-  function folderNote(button) { return button.hasAttribute("data-project-folder") ? " Run it from the project folder." : ""; }
-  // A Copy button holds a command, unless it says that it holds other text.
-  function copyNoun(button) { return button.hasAttribute("data-copy-text") ? "text" : "command"; }
-  // Copying fails where the page has no clipboard (a LAN address is not a
-  // secure context). Only then the command appears, selected in a field
-  // under its button, with one sentence that says why; a second failure
-  // reuses it.
-  function manualCopy(button, command) {
-    button.classList.add("is-failed");
-    var fallback = button.nextElementSibling;
-    if (!fallback || !fallback.classList.contains("copy-fallback")) {
-      // The shared command field: .cmd, its .cmd-label, and a textarea.
-      fallback = document.createElement("span");
-      fallback.className = "cmd copy-fallback";
-      var label = document.createElement("label");
-      label.className = "cmd-label";
-      var text = document.createElement("textarea");
-      text.readOnly = true;
-      text.rows = 3;
-      text.spellcheck = false;
-      text.setAttribute("aria-label", copyNoun(button) === "text" ? "Text to copy" : "Command to copy");
-      label.append("This browser cannot copy here. Select the " + copyNoun(button) + " and copy it yourself." + folderNote(button), text);
-      fallback.append(label);
-      button.after(fallback);
-    }
-    var field = fallback.querySelector("textarea");
-    field.value = command;
-    field.focus();
-    field.select();
-    say("Copy did not work in this browser. The " + copyNoun(button) + " is selected.");
-  }
-  document.addEventListener("click", function (event) {
-    var button = event.target.closest("button.copy");
-    if (!button) { return; }
-    var command = button.getAttribute("data-command");
-    if (command === null) { return; }
-    var label = button.textContent;
-    if (!navigator.clipboard || !window.isSecureContext) { manualCopy(button, command); return; }
-    navigator.clipboard.writeText(command).then(function () {
-      var where = folderNote(button);
-      button.classList.remove("is-failed"); button.textContent = where ? "Copied." + where : "Copied";
-      say(copyNoun(button) === "text" ? "Copied." : "Command copied. Paste it in your terminal." + where);
-      window.setTimeout(function () { button.textContent = label; }, 1500);
-    }, function () { manualCopy(button, command); });
-  });
-
   var timeNode = document.getElementById("live-time");
   var publishedAt = timeNode ? Date.parse(timeNode.dateTime) : NaN;
   var confirmedAt = timeNode && timeNode.dataset.confirmed ? Date.parse(timeNode.dataset.confirmed) : publishedAt;
@@ -715,10 +667,6 @@
       }
       function showThread(thread) {
         threadButton.hidden = !thread;
-        if (!thread) { return; }
-        var command = "amq thread --id " + thread;
-        if (button.dataset.session) { command += " --session " + button.dataset.session; }
-        threadButton.dataset.command = command;
       }
       var savedAttempt = validActionId(button.dataset.actionId);
       if (!savedAttempt && !fresh()) {
@@ -769,9 +717,9 @@
       var button = form.querySelector("button[type=submit]"), output = form.querySelector(".owner-send-result");
       var check = form.querySelector(".check-thread");
       function report(message, error) { output.textContent = message; output.classList.toggle("is-error", error); say(message); }
-      function uncertain(command) {
-        report("Result unknown. Check the thread:", true);
-        if (command) { check.querySelector("input").value = command; check.querySelector("button").dataset.command = command; check.hidden = false; }
+      function uncertain() {
+        report("The message result is unconfirmed. Ask the team lead to check the thread before you send again.", true);
+        check.hidden = false;
       }
       if (form.dataset.draft !== undefined && signature(form) !== form.dataset.draft) { delete form.dataset.actionId; }
       if (!text.value.trim()) { report("Enter a message.", true); return; }
@@ -796,7 +744,7 @@
         if (response.ok && reply && reply.id) {
           report((reply.replayed ? "Already sent; saved result replayed: " : "Sent to " + reply.recipient + ": ") + reply.id, false);
           delete form.dataset.actionId; delete form.dataset.draft; text.value = ""; clearSend(form);
-        } else if (reply && reply.indeterminate && reply.check_thread) { uncertain(reply.check_thread); }
+        } else if (reply && reply.indeterminate) { uncertain(); }
         else if (reply) { report(reply.reason || "Delivery is unconfirmed. Your action id is preserved.", true); }
         else { report("The board restarted. Open its new URL; this draft stays only in this tab.", true); }
       } catch (_) { report("No response. Retry with the same action id; the board prevents a duplicate send.", true); }
@@ -810,8 +758,7 @@
       if (!output) { return; }
       var key = storageKey + ":close-ask:" + row.dataset.session;
       function report(message, error) { output.textContent = message; output.classList.toggle("is-error", error); say(message); }
-      // The Copy button of an unconfirmed close stays usable while the row is blocked.
-      function buttons() { return Array.from(row.querySelectorAll("button:not(.copy)")); }
+      function buttons() { return Array.from(row.querySelectorAll("button")); }
       function busy(value) { buttons().forEach(function (button) { button.disabled = value; }); }
       async function dispatch(button, payload) {
         if (row.dataset.busy) { return; }
@@ -837,9 +784,9 @@
           }
           if (reply && reply.indeterminate) {
             row.dataset.blocked = "true";
-            report("State is unconfirmed. Check the team in your terminal before you try again.", true);
-            var copy = row.querySelector("[data-launch-check]");
-            if (copy) { copy.dataset.command = reply.check_thread || "amq session list --json"; copy.hidden = false; }
+            report("State is unconfirmed. Try again only after the coordinator checks this.", true);
+            var instruction = row.querySelector("[data-launch-check]");
+            if (instruction) { instruction.hidden = false; }
             return;
           }
           report("Not changed: " + ((reply && reply.reason) || "the board did not answer"), true);
@@ -884,6 +831,12 @@
         ask.addEventListener("click", function (event) {
           if (ask.disabled || row.dataset.busy) { return; }
           if (!fresh()) { report("Reload the page before asking the team lead.", true); return; }
+          if (ask.dataset.stopWarning && !ask.dataset.confirmed) {
+            ask.dataset.confirmed = "true";
+            ask.textContent = "Confirm request to the team lead";
+            report("Save drafts before the lead uses --stop. " + ask.dataset.stopWarning, false);
+            return;
+          }
           ask.dataset.actionId = validActionId(ask.dataset.actionId) ? ask.dataset.actionId : newActionId();
           var session = ask.dataset.session;
           var text = "Close this team safely, in this order:\n1. Tell every coder to exit gracefully.\n2. Confirm every coder has exited.\n3. Exit the lead seat yourself.\n4. Tell user that every seat is vacant and the owner can close the session from the board.\nDo not kill a live or uncertain seat.";
@@ -970,7 +923,7 @@
           check();
         } else if (reply && reply.indeterminate) {
           report(reply.reason || "Dispatch state is unconfirmed. Inspect the thread before retrying.", true);
-          if (reply.check_thread) { checkBox.querySelector("input").value = reply.check_thread; checkBox.querySelector("button").dataset.command = reply.check_thread; checkBox.querySelector("button").textContent = "Copy thread command (Run from the project folder)"; checkBox.hidden = false; }
+          checkBox.hidden = false;
         } else if (reply && reply.reason) {
           report(reply.reason, true);
           delete form.dataset.actionId; delete form.dataset.draft;
@@ -1005,6 +958,12 @@
   var barLive = document.getElementById("bar-live");
   var barLiveText = document.getElementById("bar-live-text");
   var liveMessage = "", liveError = false, liveWaiting = false;
+  function collectorReason(model) {
+    if (model && typeof model.collector === "string") { return model.collector; }
+    var source = ((model && model.sources) || []).find(function (source) { return source.name === "board-collector" && source.status === "degraded"; });
+    return source ? source.detail : "";
+  }
+  var collectorFailReason = collectorReason(typeof snapshot === "undefined" ? null : snapshot);
   // A failed update says what kind of failure it was, in plain words. The
   // kind comes from what the page can tell apart; a raw error message never
   // reaches the page. A failed publication gives the board's own public
@@ -1035,8 +994,9 @@
   }
   function syncLiveStatus() {
     if (!liveNode || !liveFail) { return; }
-    liveNode.hidden = liveError;
-    liveFail.hidden = !liveError;
+    var failed = liveError || collectorFailReason !== "";
+    liveNode.hidden = failed;
+    liveFail.hidden = !failed;
     liveFailAge.textContent = "Showing data from " + liveAge() + ".";
     // The light is green only beside the word Live. An out-of-date board
     // never reads as live: the footer agrees with the stale notice at the
@@ -1044,15 +1004,15 @@
     // its line stays. While an update by hand runs the light is grey: the
     // page does not know yet what the board will send.
     var current = fresh();
-    var paused = !liveError && (liveWaiting || !current || !!liveMessage);
+    var paused = !failed && (liveWaiting || !current || !!liveMessage);
     if (barLive && barLiveText) {
       barLive.hidden = false;
-      barLive.classList.toggle("is-failed", liveError);
+      barLive.classList.toggle("is-failed", failed);
       barLive.classList.toggle("is-paused", paused);
-      barLiveText.textContent = liveError ? "Not updating" : liveMessage ? "Updating" : liveWaiting ? "Paused" : !current ? "Out of date" : "Live";
+      barLiveText.textContent = failed ? "Not updating" : liveMessage ? "Updating" : liveWaiting ? "Paused" : !current ? "Out of date" : "Live";
     }
-    if (liveError) {
-      liveFailText.textContent = "Could not load new data." + (liveFailReason ? " " + liveFailReason : "");
+    if (failed) {
+      liveFailText.textContent = (liveError ? "Could not load new data." + (liveFailReason ? " " + liveFailReason : "") + (collectorFailReason ? " " : "") : "") + collectorFailReason;
       return;
     }
     liveNode.classList.toggle("is-paused", paused);
@@ -1196,6 +1156,7 @@
     return !!next && (!before || !before.isEqualNode(next));
   }
   var ownerOverlayCleared = false;
+  var appliedCollectorReason = collectorFailReason || "";
   function clearOwnerOverlay() {
     ownerOverlayCleared = true;
     var section = document.querySelector("[data-owner-instructions]");
@@ -1282,6 +1243,7 @@
       }
       var changed = snapshotVisibleContentChanged(page);
       applyFreshPage(page);
+      appliedCollectorReason = collectorReason(model);
       deferredSnapshot = null;
       setSnapshotUpdateWaiting(false);
       var now = Date.now();
@@ -1308,12 +1270,16 @@
       if (!model || typeof model.generated_at !== "string") { throw liveFailure("unreadable"); }
       if (typeof model.generation === "number" && typeof snapshot.generation === "number" && model.generation < snapshot.generation) { return; }
       var publicationError = (model.sources || []).find(function (source) { return source.name === "board-state" && source.status === "degraded"; });
+      var collectorError = (model.sources || []).find(function (source) { return source.name === "board-collector" && source.status === "degraded"; });
+      var nextCollectorReason = collectorError ? collectorError.detail : "";
+      var collectorChanged = nextCollectorReason !== appliedCollectorReason;
+      collectorFailReason = nextCollectorReason;
       var overlayChanged = ownerOverlayCleared || (model.overlay_revision || null) !== (snapshot.overlay_revision || null);
       if (overlayChanged) { clearOwnerOverlay(); }
       if (typeof model.stale !== "boolean" || !Number.isFinite(model.published_age_seconds)) { throw liveFailure("unreadable"); }
       var previousPublication = snapshot.published_at || snapshot.generated_at;
       var holdChanged = typeof model.answer_hold_ms === "number" && model.answer_hold_ms !== Number(document.body.dataset.answerHoldMs);
-      var newer = overlayChanged || holdChanged || model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
+      var newer = collectorChanged || overlayChanged || holdChanged || model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
       if (newer && snapshotUpdateBlocked(automatic)) {
         deferSnapshot(model);
         if (publicationError) { stateError(true, "publication", publicationError.detail); }

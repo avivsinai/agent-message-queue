@@ -81,7 +81,7 @@ func (r *ModelCostReading) covers(ref usage.SessionRef, window usage.HistoryWind
 // note states the age of the reading and what it does not hold.
 func (r *ModelCostReading) note(unread int) string {
 	if r.ReadAt.IsZero() {
-		return "The usage of this project is not read yet. The next usage pass of amq-board sync --watch fills it."
+		return "The usage of this project is not read yet. The next board collection fills it."
 	}
 	text := "The usage history is " + age(max(r.Now.Sub(r.ReadAt), 0)) + " old"
 	switch {

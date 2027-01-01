@@ -420,8 +420,8 @@ func TestLiveUpdateKeepsTheAnswerCard(t *testing.T) {
   for (const when of ["the reply", "the next update"]) {
     assert.strictEqual(row().dataset.delivery, "unconfirmed", "after " + when);
     assert.strictEqual(row().querySelector(".answer-state-title").textContent, "Not confirmed", "after " + when);
-    const thread = row().querySelector(".check-thread button");
-    assert.ok(shown(thread) && thread.dataset.command === "amq thread --id p2p/lead__user", "the thread command is lost after " + when);
+    const thread = row().querySelector(".check-thread");
+    assert.ok(shown(thread) && thread.textContent === "Use Update the page to check for the answer.", "the update instruction is lost after " + when);
     assert.ok(!shown(row().querySelector("[data-answer-retry]")) && !shown(bar()), "a second send is offered after " + when);
     if (when === "the reply") assert.ok(await update(), "the update did not replace the unconfirmed card");
   }` + none},
@@ -443,7 +443,7 @@ func TestLiveUpdateKeepsTheAnswerCard(t *testing.T) {
     assert.strictEqual(row().dataset.delivery, "refused", "after " + when);
     assert.strictEqual(row().querySelector(".answer-state-title").textContent, "Not sent", "after " + when);
     assert.strictEqual(row().querySelector("[data-answer-state] .answer-result").textContent, "The question changed. Reload the page.", "after " + when);
-    assert.ok(!shown(row().querySelector("[data-answer-retry]")) && !shown(row().querySelector("[data-answer-copy]")), "a changed question offers the old answer again after " + when);
+    assert.ok(!shown(row().querySelector("[data-answer-retry]")) && !shown(row().querySelector(".card-fallback")), "a changed question offers the old answer again after " + when);
     if (when === "the reply") assert.ok(await update(), "the update did not replace the card");
   }
   fire("click", row().querySelector("[data-answer-retry]"));
@@ -454,7 +454,7 @@ func TestLiveUpdateKeepsTheAnswerCard(t *testing.T) {
   for (const when of ["the reply", "the next update"]) {
     assert.strictEqual(row().dataset.delivery, "refused", "after " + when);
     assert.ok(row().querySelector("[data-answer-state] .answer-result").textContent.startsWith("Owner mailbox route changed. Nothing reached "), "the reason is lost after " + when);
-    assert.ok(shown(row().querySelector("[data-answer-retry]")) && shown(row().querySelector("[data-answer-copy]")), "Try again or the copy button is lost after " + when);
+    assert.ok(shown(row().querySelector("[data-answer-retry]")) && row().querySelector(".answer-note").textContent === "Use Try again.", "Try again or its instruction is lost after " + when);
     assert.ok(pick(row(), "Small fix").checked && !pick(row(), "Small fix").disabled, "the refused choice is lost or locked after " + when);
     if (when === "the reply") assert.ok(await update(), "the update did not replace the refused card");
   }

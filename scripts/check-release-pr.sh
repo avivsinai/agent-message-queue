@@ -124,37 +124,8 @@ PY
 base_sha="$(printf '%s\n' "$pr_fields" | sed -n '1p')"
 head_sha="$(printf '%s\n' "$pr_fields" | sed -n '2p')"
 
-# 2. Verify a completed main push CI success run (not cancelled) on the exact PR base SHA.
-gh api --paginate --slurp \
-  "repos/${repository}/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${base_sha}&per_page=100" \
-  > "$scratch/runs.json"
-
-main_ci_url="$(python3 - "$scratch/runs.json" "$base_sha" <<'PY'
-import json, sys
-
-pages = json.load(open(sys.argv[1], encoding="utf-8"))
-base_sha = sys.argv[2]
-runs = []
-for page in pages:
-    if isinstance(page, dict):
-        runs.extend(page.get("workflow_runs") or [])
-
-seen = []
-for run in runs:
-    if run.get("event") != "push" or run.get("head_branch") != "main" or run.get("head_sha") != base_sha:
-        continue
-    status = run.get("status") or ""
-    conclusion = run.get("conclusion") or ""
-    seen.append(f"{run.get('id')}:{status}/{conclusion or 'pending'}")
-    if status == "completed" and conclusion == "success":
-        print(run.get("html_url") or str(run.get("id")))
-        raise SystemExit(0)
-
-detail = ", ".join(seen) if seen else "no main push ci.yml runs found"
-print(f"release-pr-check: FAIL main CI has no completed success run on base {base_sha} ({detail})", file=sys.stderr)
-raise SystemExit(1)
-PY
-)"
+# 2. Require main push CI and all three macOS jobs on the release PR.
+main_ci_url="$(python3 "$script_dir/release_ci.py" pr "$repository" "$base_sha" "$head_sha" "$pr")"
 
 # A private bare repository that borrows the caller's objects, so fetches never
 # write refs or objects into the caller checkout.
@@ -430,16 +401,11 @@ fi
 ensure_private_git
 git -C "$scratch/git" fetch --no-tags --quiet "$origin_url" "refs/heads/main"
 main_sha="$(git -C "$scratch/git" rev-parse --verify 'FETCH_HEAD^{commit}')"
-ancestor_status=0
-git -C "$scratch/git" merge-base --is-ancestor "$main_sha" "$head_sha" || ancestor_status=$?
-if [[ "$ancestor_status" -eq 1 ]]; then
-  missing_count="$(git -C "$scratch/git" rev-list --count "${head_sha}..${main_sha}")"
-  echo "release-pr-check: FAIL release PR #${pr} head ${head_sha} does not contain ${missing_count} commit(s) on main:" >&2
+parents="$(git -C "$scratch/git" show -s --format=%P "$head_sha")"
+if [[ "$main_sha" != "$base_sha" || "$parents" != "$main_sha" ]]; then
+  echo "release-pr-check: FAIL release PR #${pr} must have current main ${main_sha} as its only parent" >&2
   git -C "$scratch/git" log --format=%s --max-count=10 "${head_sha}..${main_sha}" >&2
   echo "run scripts/release.sh ${version} again to refresh the release PR, then check it again" >&2
-  exit 1
-elif [[ "$ancestor_status" -ne 0 ]]; then
-  echo "release-pr-check: FAIL cannot compare main ${main_sha} with release head ${head_sha}" >&2
   exit 1
 fi
 

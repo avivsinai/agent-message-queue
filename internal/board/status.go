@@ -3,7 +3,6 @@ package board
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -229,7 +228,7 @@ type statusSource struct {
 	Alert, Partial bool
 	Muted          bool
 	// Steps are the owner steps the board detects for this source, such as
-	// binding a Claude task list. A command step is copied, never shown.
+	// binding a Claude task list. A command step names the owner terminal.
 	Steps       []ownerStep
 	NothingToDo bool
 }
@@ -310,11 +309,9 @@ func (v StatusView) coordinatorProblems() int {
 	return n
 }
 
-// statusMailbox is one mailbox row on Health. Action is a read-only
-// command the board cannot run itself: copied, never shown.
+// statusMailbox is one mailbox row on Health.
 type statusMailbox struct {
 	Name, Detail, State string
-	Action              *Action
 }
 
 // statusMailboxes lists each agent mailbox that holds set-aside messages or
@@ -343,22 +340,11 @@ func statusMailboxes(m Model) []statusMailbox {
 				Detail: pluralize(agent.DLQCount, "message") + " to " + handle + " in " + session + " could not be read, so AMQ set them aside.",
 				State:  "set aside",
 			}
-			if action, ok := dlqList(m.BaseRoot, agent.Session, agent.Handle); ok {
-				row.Detail += " To see them, run the command in the project folder."
-				row.Action = &action
-			}
+			row.Detail += " Ask the coordinator to inspect them."
 			out = append(out, row)
 		}
 	}
 	return out
-}
-
-// dlqList builds the read-only list of one mailbox's set-aside messages.
-func dlqList(baseRoot, session, handle string) (Action, bool) {
-	if !filepath.IsAbs(baseRoot) || hasControl(baseRoot) || !validHandle(handle) || session != "" && !validHandle(session) {
-		return Action{}, false
-	}
-	return newProjectAction(filepath.Join(baseRoot, session), session, handle, "list set-aside messages", "amq", "dlq", "list", "--me", handle), true
 }
 
 func hasEnabledSources(sources []SourceView) bool {

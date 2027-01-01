@@ -43,6 +43,7 @@ const (
 	teamApplied         = "applied"
 	teamMissionSending  = "mission-sending"
 	teamMissionSent     = "mission-sent"
+	teamStarting        = board.TeamRequestStarting
 	teamCompensating    = "compensating"
 	teamComplete        = "complete"
 	teamRefused         = "refused"
@@ -133,6 +134,7 @@ var teamStateChoicePolicy = map[string]teamChoicePolicy{
 	teamApplied:              teamChoicesNone,
 	teamMissionSending:       teamChoicesNone,
 	teamMissionSent:          teamChoicesNone,
+	teamStarting:             teamChoicesNone,
 	teamCompensating:         teamChoicesNone,
 	teamComplete:             teamChoicesNone,
 	teamRefused:              teamChoicesNone,
@@ -152,6 +154,7 @@ type teamCreateOperations struct {
 	confirmedTrust     bool
 	apply              func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error)
 	exec               ownerCommandFunc
+	startup            teamStartupProbe
 	closeRunner        board.Runner
 	afterSessionCreate func()
 	beforeSetupApply   func()
@@ -949,7 +952,7 @@ func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, r
 	if record.State == teamLaunchPrepared || record.State == teamLaunchAborting {
 		return runTeamLaunch(ctx, store, env, record, q, plan, operations)
 	}
-	if record.State == teamApplied || record.State == teamMissionSent || record.State == teamCompensating {
+	if record.State == teamApplied || record.State == teamMissionSent || record.State == teamStarting || record.State == teamCompensating {
 		if record.State == teamCompensating && operations.afterUndo != nil {
 			operations.afterUndo()
 		} else if operations.afterLaunchCommit != nil {
@@ -1882,7 +1885,7 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 		}
 		record.State = teamMissionSent
 	}
-	if record.State != teamMissionSent || plan.Mission.ID == "" || plan.Mission.Thread == "" || plan.Mission.Recipient != plan.Request.Name+"-lead" {
+	if (record.State != teamMissionSent && record.State != teamStarting) || plan.Mission.ID == "" || plan.Mission.Thread == "" || plan.Mission.Recipient != plan.Request.Name+"-lead" {
 		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "the saved Mission result is invalid; inspect the exact outbox before completion", nil)
 	}
 	coordinator := ""
@@ -1896,9 +1899,15 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 	if err != nil {
 		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "Mission was sent but the Team record could not be written; do not resend it", err)
 	}
-	plan.Mission.Outcome = "done"
-	if err := teamSaveProgress(store, q, teamMissionSent, teamComplete, plan.Mission, plan); err != nil {
-		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "the Team record was written but completion could not be saved; do not resend Mission", err)
+	if record.State != teamStarting {
+		plan.Mission.Outcome, plan.Mission.OK, plan.Mission.Reason = "starting", false, "Team "+plan.Request.Name+" is starting."
+		if err := teamSaveProgress(store, q, teamMissionSent, teamStarting, plan.Mission, plan); err != nil {
+			return teamIndeterminate(result, store, plan.Request, teamMissionSent, "The Team record was written but startup could not be saved. Do not resend Mission", err)
+		}
+		record.State = teamStarting
 	}
-	return plan.Mission
+	if operations.exec == nil {
+		operations.exec = execPinnedOwnerAMQ
+	}
+	return checkTeamStartup(ctx, store, env, record, q, plan, operations, child)
 }

@@ -25,7 +25,7 @@ func TestRulesRenderRealPermissions(t *testing.T) {
 	html := withoutEmbeddedAssets(out.String())
 	for _, want := range []string{
 		"Tool permissions", "git push", "Rule written",
-		`data-command="amq permissions forget p1" aria-label="Copy the forget command">Copy command</button>`,
+		"Only you can do this, in a terminal. Ask the coordinator for the exact command.",
 		`data-permission-filter="rule"`, `data-permission-filter="blocked"`,
 		// Review finding: PR #2767 review found raw Go time in Rules > Tool permissions.
 		`datetime="2026-12-19T12:00:00Z">Dec 20, 02:00 &#43;14</time>`,
@@ -34,8 +34,8 @@ func TestRulesRenderRealPermissions(t *testing.T) {
 			t.Errorf("Rules page lacks %q", want)
 		}
 	}
-	if strings.Contains(html, ">amq permissions forget p1<") {
-		t.Error("Rules shows the forget command instead of only copying it")
+	if strings.Contains(html, "amq permissions forget") || strings.Contains(html, "Copy command") {
+		t.Error("Rules offers the forget command to copy")
 	}
 }
 
@@ -267,9 +267,8 @@ func TestHealthFactsKeepEightPixelsBetweenFactsOnAPhone(t *testing.T) {
 }
 
 // A check problem names its remedy command in the terminal text. Health
-// shows the problem's words and copies the command that check.go set,
-// never showing it.
-func TestHealthProblemCopiesItsRemedyCommand(t *testing.T) {
+// shows the problem's words and names the coordinator without a command.
+func TestHealthProblemNamesCoordinatorWithoutCopyingRemedy(t *testing.T) {
 	now := time.Date(2026, 12, 11, 6, 40, 0, 0, time.UTC)
 	dead := func(handle string) Station {
 		return Station{Session: "s1", Handle: handle, State: StationOff, Counted: true, Now: []string{"one"},
@@ -292,18 +291,17 @@ func TestHealthProblemCopiesItsRemedyCommand(t *testing.T) {
 	if strings.Contains(problems, "`") || strings.Contains(problems, "agent_safe") || strings.Contains(problems, "data-command") {
 		t.Errorf("Health shows or copies the remedy command:\n%s", problems)
 	}
-	// One dead seat has a whole command, and the page copies it.
+	// One dead seat has a whole remedy in the terminal face, and the page names its actor.
 	m.Stations = []Station{dead("amit2")}
 	problems, _, _ = strings.Cut(viewHTML(t, renderClarityPage(t, m), `<ul class="health-problems status-problems"`), "</ul>")
-	if !strings.Contains(problems, `data-command="amq --session s1 wake check --me amit2 --json">Copy command</button>`) {
-		t.Errorf("Health does not copy the one seat's wake check:\n%s", problems)
+	if !strings.Contains(problems, "Ask the coordinator to fix this problem.") || strings.Contains(problems, "data-command") {
+		t.Errorf("Health does not name the coordinator without a command:\n%s", problems)
 	}
 }
 
-// A withdrawal fix with --reason '<reason>', run as copied, would write a
-// real withdrawal whose reason is the placeholder. Such a fix gets a plain sentence and no Copy button. A
-// dead wake on the same silent seat still copies its whole wake check, and
-// the page keeps the withdrawal sentence the terminal also gives.
+// A withdrawal fix with --reason '<reason>' gets a plain sentence. A dead
+// wake on the same silent seat names the coordinator without its wake check,
+// and the page keeps the withdrawal sentence the terminal also gives.
 func TestHealthCopiesNoFixWithAPlaceholder(t *testing.T) {
 	now := time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC)
 	root := "/work/.agent-mail/s1"
@@ -328,15 +326,15 @@ func TestHealthCopiesNoFixWithAPlaceholder(t *testing.T) {
 	dark := health("")
 	for _, want := range []string{
 		"shows no mail or usage for 2 h. Its wake is dead",
-		`data-command="amq --session s1 wake check --me beta --json">Copy command</button>`,
+		"Ask the coordinator to fix this problem.",
 		withdraw,
 	} {
 		if !strings.Contains(dark, want) {
 			t.Errorf("a silent seat with a dead wake lacks %s:\n%s", want, dark)
 		}
 	}
-	if strings.Contains(dark, "&lt;reason&gt;") {
-		t.Errorf("a silent seat with a dead wake copies the withdrawal placeholder:\n%s", dark)
+	if strings.Contains(dark, "&lt;reason&gt;") || strings.Contains(dark, "data-command") {
+		t.Errorf("a silent seat with a dead wake offers a command:\n%s", dark)
 	}
 	// Two merged pull requests make the accepted one a choice: the finish
 	// command names <accepted-PR-number>, so the page says it in words.

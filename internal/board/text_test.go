@@ -46,6 +46,31 @@ func TestTextBoundsSourceTitlesAndMarksInferredOwners(t *testing.T) {
 	}
 }
 
+// Review finding: clean returned invalid UTF-8, such as a raw 0x9b byte, unchanged through its fast path.
+func TestCleanReplacesInvalidUTF8C1Bytes(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"a\x9b2Jb", "a\uFFFD2Jb"},
+		{"\x9d0;x\x9c", "\uFFFD0;x\uFFFD"},
+	} {
+		got := clean(tc.raw)
+		if got != tc.want || !utf8.ValidString(got) {
+			t.Errorf("clean(%q) = %q, want valid UTF-8 %q without a raw C1 byte", tc.raw, got, tc.want)
+		}
+	}
+}
+
+// Review finding: the older-obligation print emitted an unclean participant label.
+func TestOlderObligationCleansParticipantLabel(t *testing.T) {
+	var b strings.Builder
+	writeInbox(&b, Inbox{Older: &OlderObligations{Agents: []OlderAgent{{
+		Participant: Participant{Session: "alpha", Handle: "worker\x1b[2J"}, Count: 1, State: OlderSeatLive,
+	}}}}, time.Now(), true)
+	text := b.String()
+	if strings.Contains(text, "\x1b") || !strings.Contains(text, "worker?[2J in alpha") {
+		t.Fatalf("older-obligation text did not clean the participant label: %q", text)
+	}
+}
+
 func TestAgeReadsInWordsWithUnits(t *testing.T) {
 	// Lead ruling on the sfci card work: ages read with a space and a full
 	// unit word, and one helper owns every face's duration words.

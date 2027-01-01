@@ -122,8 +122,8 @@ func TestOwnerSendPageOnlyBaseSeatForms(t *testing.T) {
 	if err := WriteHTML(&static, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(static.String(), "<form data-owner-send-form") || !strings.Contains(static.String(), "amq_context=") || !strings.Contains(static.String(), `amq send --me user --to worker --body -)"`) || !strings.Contains(static.String(), `aria-label="Copy command: message worker">Copy command</button>`) {
-		t.Fatal("static page lost its copy-only fallback or gained live authority")
+	if strings.Contains(static.String(), "<form data-owner-send-form") || !strings.Contains(static.String(), "This copy of the board is read-only. Open the live board to message worker.") || strings.Contains(static.String(), "amq send") || strings.Contains(static.String(), "amq_context=") {
+		t.Fatal("static page lost its read-only direction or offered a command")
 	}
 	if strings.Contains(static.String(), "/authenticated/base") || strings.Contains(static.String(), "# Run from the project folder") {
 		t.Fatal("static page exposed a root or mixed display text into the command")

@@ -628,7 +628,7 @@ func TestModelCostHistoryAnswersAfterTheIndexAndTheBoardMovedOn(t *testing.T) {
 	}
 }
 
-const modelCostNextPass = "The usage of this project is not read yet. The next usage pass of amq-board sync --watch fills it."
+const modelCostNextPass = "The usage of this project is not read yet. The next board collection fills it."
 
 // Field defect: a project without a stored answer merged the whole history in
 // the report, so each report of it ended with "board read timed out".

@@ -2,7 +2,6 @@ package board
 
 import (
 	"encoding/json"
-	stdhtml "html"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -187,9 +186,9 @@ func TestTeamListNamesTheSessionOfARepeatedHandle(t *testing.T) {
 }
 
 // A seat on no team opens a side panel from the List. The panel names its
-// session, its unread mail and the command that messages it, and, when its
-// doorbell has a delivery state, says how to check the wake in one plain
-// sentence with a Copy button. A command is copied, never shown.
+// session, its unread mail and the live board that messages it, and, when its
+// doorbell has a delivery state, asks the coordinator to check the wake.
+// A command is never shown.
 func TestTeamListNoTeamSeatPanelNamesSessionAndWakeCheck(t *testing.T) {
 	for _, test := range []struct {
 		name  string
@@ -236,8 +235,8 @@ func TestTeamListNoTeamSeatPanelNamesSessionAndWakeCheck(t *testing.T) {
 			if !strings.Contains(html, `data-org-open="solo/helper" aria-expanded="false" aria-controls="`+row.PanelID+`">helper</button>`) {
 				t.Fatal("the non-team row does not open its side panel")
 			}
-			if !test.chart && !strings.Contains(html, `To start a team yourself, run the command in the repository. <button type="button" class="btn small copy" data-command="amq team new"`) {
-				t.Fatal("Teams with no team does not give the command that starts one")
+			if !test.chart && !strings.Contains(html, "No teams yet. Ask the coordinator to start one, then approve it in the Inbox.") {
+				t.Fatal("Teams with no team does not name the coordinator and owner approval")
 			}
 			if !strings.Contains(html, `<span class="cell-sub">2 unread messages, oldest 1 min</span>`) {
 				t.Fatal("the non-team row does not say its unread mail")
@@ -249,14 +248,11 @@ func TestTeamListNoTeamSeatPanelNamesSessionAndWakeCheck(t *testing.T) {
 			if !strings.Contains(panel, `<span class="detail-key">Unread mail</span><span class="detail-value">2 unread messages, oldest 1 min</span>`) {
 				t.Fatalf("side panel lacks the unread mail: %s", panel)
 			}
-			if !strings.Contains(panel, `To message helper, run the command in the project folder. <button type="button" class="btn small copy" data-command="`) || !strings.Contains(panel, `aria-label="Copy command: message helper">Copy command</button>`) || !strings.Contains(panel, "amq send --session solo --me user --to helper") {
-				t.Fatalf("side panel lacks the message command and its Copy button: %s", panel)
+			if !strings.Contains(panel, "This copy of the board is read-only. Open the live board to message helper.") || strings.Contains(panel, "amq send") {
+				t.Fatalf("side panel lacks the live-board direction: %s", panel)
 			}
-			if !strings.Contains(panel, `To see what its wake is doing, run the wake check in the project folder. <button type="button" class="btn small copy" data-command="`) || !strings.Contains(panel, `data-project-folder aria-label="Copy wake check for helper">Copy wake check</button>`) {
-				t.Fatalf("side panel lacks the wake check sentence and Copy button: %s", panel)
-			}
-			if !strings.Contains(panel, "amq wake check --me helper --json --locate-seat") {
-				t.Fatalf("Copy button does not copy the wake check: %s", panel)
+			if !strings.Contains(panel, `<p class="note">Ask the coordinator to check this.</p>`) {
+				t.Fatalf("side panel lacks the wake check instruction: %s", panel)
 			}
 			visible := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(panel, " ")
 			if strings.Contains(visible, "amq") || strings.Contains(visible, root) || strings.Contains(visible, "--") {
@@ -297,11 +293,10 @@ func TestTeamListBaseRootSeatOnNoTeamGetsTheWakeCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	panel := sourceBlock(t, withoutEmbeddedAssets(out.String()), `<aside class="org-detail" id="`+row.PanelID+`"`, "</aside>")
-	copied := regexp.MustCompile(`data-command="([^"]*)"[^>]*aria-label="Copy wake check for helper"`).FindStringSubmatch(panel)
-	if copied == nil {
-		t.Fatalf("side panel lacks the wake check Copy button: %s", panel)
+	if !strings.Contains(panel, `<p class="note">Ask the coordinator to check this.</p>`) {
+		t.Fatalf("side panel lacks the wake check instruction: %s", panel)
 	}
-	command := stdhtml.UnescapeString(copied[1])
+	command := row.WakeCheck.Command
 	if !strings.Contains(command, "amq env --me helper --shell sh") || !strings.Contains(command, "amq wake check --me helper --json --locate-seat") || strings.Contains(command, "--session") {
 		t.Fatalf("wake check copies %q, want the base-root inspection", command)
 	}

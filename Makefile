@@ -1,4 +1,4 @@
-.PHONY: build test fmt fmt-check vet lint check ci smoke contract-check check-skills check-docs-cli docs-cli hook-env-check mod-tidy-check check-board-page check-public-source handoff-check check-handoff
+.PHONY: build test fmt fmt-check vet lint check ci smoke contract-check check-skills check-docs-cli check-docs-links docs-cli hook-env-check mod-tidy-check check-board-page check-public-source handoff-check check-handoff
 
 GO_FILES := $(shell find . -name '*.go' -not -path './vendor/*' -not -path './.worktrees/*' -not -path './.agent-mail/*' -not -path './.git/*')
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
@@ -85,7 +85,7 @@ smoke:
 	./scripts/smoke-test.sh
 
 # Static gates the pre-push hook runs; tests and smoke run in CI.
-check: check-public-source check-skills check-docs-cli check-board-page check-handoff mod-tidy-check fmt-check vet lint
+check: check-public-source check-skills check-docs-cli check-docs-links check-board-page check-handoff mod-tidy-check fmt-check vet lint
 
 ci: check test smoke contract-check hook-env-check
 
@@ -150,6 +150,10 @@ docs-cli:
 		trap 'rm -rf "$$tmp_dir"' EXIT; \
 		go build -o "$$tmp_dir/amq" ./cmd/amq; \
 		python3 scripts/generate-cli-docs.py --binary "$$tmp_dir/amq" --output docs/cli.md
+
+# Check relative links and heading anchors in tracked Markdown files.
+check-docs-links:
+	@go run ./scripts/check-docs-links
 
 # Check generated CLI docs without modifying the worktree.
 check-docs-cli:

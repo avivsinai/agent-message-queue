@@ -130,18 +130,12 @@ func TestHTMLInboxShowsDecidedRecords(t *testing.T) {
 	html := out.String()
 	// The row says until when the owner can overrule.
 	until := `You can overrule until <time datetime="` + m.Inbox.Decided[0].overruleUntil.Format(time.RFC3339) + `">`
-	for _, want := range []string{"Decided without you", "chose", "Three retries", "Not chosen:", "To undo: change the setting back", until, "Overrule: choose One retry", ">Copy overrule: One retry</button>", ">Copy read exact thread</button>"} {
+	for _, want := range []string{"Decided without you", "chose", "Three retries", "Not chosen:", "To undo: change the setting back", until, "This copy of the board is read-only. Open the live board to answer.", "Ask the coordinator to read this thread to you."} {
 		if !strings.Contains(html, want) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
-	// No page names a view the board does not have, and no Copy button says
-	// it twice.
-	for _, gone := range []string{"History", "Copy Copy", "Copy Read"} {
-		if strings.Contains(withoutEmbeddedAssets(html), gone) {
-			t.Errorf("page shows %q", gone)
-		}
-	}
+	assertNoCopyCommandSurface(t, viewHTML(t, html, `<section class="view view-inbox"`))
 }
 
 // Only what an agent decided for the owner is listed: the owner's own

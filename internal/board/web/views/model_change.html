@@ -3,7 +3,7 @@
 {{end}}
 
 {{define "model-change-status"}}
-  <span class="coders-model-request" data-model-request-state="{{.State}}">{{if eq .State "requested"}}Requested {{modelName .Model}} from {{.Lead}}{{else if eq .State "replaced"}}Replaced with {{modelName .Model}}; conversation resumed{{else if eq .State "refused"}}Refused: {{or .Reason "action not applied"}}{{else}}Result unknown; inspect {{if .Thread}}saved thread{{else}}the seat and replacement journal{{end}}{{end}}</span><span class="coders-at">Requested <time datetime="{{.RequestedAt}}">{{.RequestedAt.Local.Format "Jan 2, 15:04"}}</time></span>{{with .CheckThread}}<span class="coders-at">The answer arrives in a thread. <button type="button" class="btn small copy" data-command="{{.}}" data-project-folder>Copy thread command</button></span>{{end}}
+  <span class="coders-model-request" data-model-request-state="{{.State}}">{{if eq .State "requested"}}Requested {{modelName .Model}} from {{.Lead}}{{else if eq .State "replaced"}}Replaced with {{modelName .Model}}; conversation resumed{{else if eq .State "refused"}}Refused: {{or .Reason "action not applied"}}{{else}}Result unknown; inspect {{if .Thread}}saved thread{{else}}the seat and replacement journal{{end}}{{end}}</span><span class="coders-at">Requested <time datetime="{{.RequestedAt}}">{{.RequestedAt.Local.Format "Jan 2, 15:04"}}</time></span>{{with .CheckThread}}<span class="coders-at">The answer arrives in a thread. Ask the coordinator to read this thread to you.</span>{{end}}
 {{end}}
 
 {{define "model-change-panel"}}

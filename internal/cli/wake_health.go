@@ -6,12 +6,14 @@ type wakeHealthDecision struct {
 	Status        string `json:"status"`
 	Detail        string `json:"detail"`
 	InputReadFact string `json:"-"`
+	DeliveryIdle  bool   `json:"-"`
 }
 
 type wakeHealthRequest struct {
-	reply     chan wakeHealthDecision
-	exit      *wakeControlExitRequest
-	exitReply chan wakeControlExitResponse
+	reply        chan wakeHealthDecision
+	holdDelivery <-chan struct{}
+	exit         *wakeControlExitRequest
+	exitReply    chan wakeControlExitResponse
 }
 
 const (

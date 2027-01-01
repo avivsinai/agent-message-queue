@@ -32,3 +32,12 @@ jq -e --arg sha "$sha" --arg title "chore(release): ${tag}" '
   echo "::error::Release tag requires exactly one matching merged main release PR."
   exit 1
 }
+
+# A concurrent merge can change the tree after the release PR passed CI.
+# The squash commit then needs its own complete macOS run before tagging.
+head="$(jq -er 'add[0].head.sha | select(test("^[0-9a-f]{40}$"))' <<<"$pulls")"
+tested_tree="$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${head}" --jq '.tree.sha')"
+if [[ "$tested_tree" != "$(git rev-parse "${sha}^{tree}")" ]]; then
+  echo "The merge changed the release tree. Checking CI on $sha."
+  python3 ./scripts/release_ci.py tag "$GITHUB_REPOSITORY" "$sha"
+fi
