@@ -283,6 +283,11 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	if options.coders < -1 {
 		return board.TeamCreateRequest{}, exitcode.UsageError("--coders cannot be negative")
 	}
+	explicitCoders := len(options.coderValues) != 0 || options.explicit["coders"] &&
+		(options.coders == 0 || options.harness != "" && options.coderModel != "")
+	if options.request && options.agentNotice != "" && !haveDefaults && (options.lead == "" || !explicitCoders) {
+		return board.TeamCreateRequest{}, exitcode.UsageError("ask the owner for the lead and each coder's harness and model. If the owner says to remember the choice, save it with amq team defaults")
+	}
 	// Flags come first, then saved defaults. Without both, the lead runs the
 	// lead model of the repository, with one coder: the first default coder
 	// of a team.roots entry, else a coder like the lead.

@@ -211,6 +211,91 @@ func TestTeamNewRequestUsesDefaultsAndCoderOverrides(t *testing.T) {
 	}
 }
 
+func TestTeamNewCoordinatorRequestRequiresOwnerSeatChoice(t *testing.T) {
+	agentRequest := func(options teamNewOptions) teamNewOptions {
+		options.request = true
+		options.agentNotice = "Agent request: no trust token."
+		return options
+	}
+	lead := board.TeamCreateSeat{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"}
+	coder := board.TeamCreateSeat{Type: "coder", Harness: "codex", Model: "gpt-5.5"}
+	secondCoder := board.TeamCreateSeat{Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"}
+	savedDefaults := teamDefaults{Launcher: "tmux", Seats: []board.TeamCreateSeat{lead, coder}}
+	repository := board.TeamRepository{Name: "demo", Harness: "claude",
+		Models:        map[string]string{"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5"},
+		DefaultCoders: []string{"sonnet"}, LauncherPreference: []string{"tmux"}}
+	refusal := "ask the owner for the lead and each coder's harness and model. If the owner says to remember the choice, save it with amq team defaults"
+	for _, test := range []struct {
+		name         string
+		options      teamNewOptions
+		defaults     teamDefaults
+		haveDefaults bool
+		wantSeats    []board.TeamCreateSeat
+		refuse       bool
+	}{
+		{
+			name: "repeated coder flags give mixed seats",
+			options: agentRequest(teamNewOptions{lead: "claude:claude-opus-5-5", coders: -1,
+				coderValues: []string{"codex:gpt-5.5", "pi:openai/gpt-5.5:high"}, launcher: "tmux",
+				explicit: map[string]bool{"lead": true, "coder": true, "request": true}}),
+			wantSeats: []board.TeamCreateSeat{lead, coder, secondCoder},
+		},
+		{
+			name: "counted coders have a harness and model",
+			options: agentRequest(teamNewOptions{lead: "claude:claude-opus-5-5", coders: 2,
+				harness: "codex", coderModel: "gpt-5.5", launcher: "tmux",
+				explicit: map[string]bool{"lead": true, "coders": true, "harness": true, "coder-model": true, "request": true}}),
+			wantSeats: []board.TeamCreateSeat{lead, coder, coder},
+		},
+		{
+			name: "explicit zero coders gives a lead alone",
+			options: agentRequest(teamNewOptions{lead: "claude:claude-opus-5-5", coders: 0, launcher: "tmux",
+				explicit: map[string]bool{"lead": true, "coders": true, "request": true}}),
+			wantSeats: []board.TeamCreateSeat{lead},
+		},
+		{
+			name: "lead without a coder choice refuses",
+			options: agentRequest(teamNewOptions{lead: "claude:claude-opus-5-5", coders: -1, launcher: "tmux",
+				explicit: map[string]bool{"lead": true, "request": true}}),
+			refuse: true,
+		},
+		{
+			name: "coder count without a harness and model refuses",
+			options: agentRequest(teamNewOptions{lead: "claude:claude-opus-5-5", coders: 2, launcher: "tmux",
+				explicit: map[string]bool{"lead": true, "coders": true, "request": true}}),
+			refuse: true,
+		},
+		{
+			name: "coders without a lead refuse",
+			options: agentRequest(teamNewOptions{coders: -1, coderValues: []string{"codex:gpt-5.5"}, launcher: "tmux",
+				explicit: map[string]bool{"coder": true, "request": true}}),
+			refuse: true,
+		},
+		{
+			name: "saved owner defaults pass", options: agentRequest(teamNewOptions{coders: -1}),
+			defaults: savedDefaults, haveDefaults: true, wantSeats: savedDefaults.Seats,
+		},
+		{
+			name:      "direct owner request keeps repository defaults",
+			options:   teamNewOptions{coders: -1, request: true},
+			wantSeats: []board.TeamCreateSeat{lead, {Type: "coder", Harness: "claude", Model: "claude-sonnet-5-5"}},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request, err := teamNewRequest(test.options, test.defaults, test.haveDefaults, repository)
+			if test.refuse {
+				if exitcode.GetExitCode(err) != 2 || err.Error() != refusal {
+					t.Fatalf("request error = %v, want %q", err, refusal)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(request.Seats, test.wantSeats) {
+				t.Fatalf("request seats = %+v, err = %v; want %+v", request.Seats, err, test.wantSeats)
+			}
+		})
+	}
+}
+
 // Review finding: --lead without saved defaults sliced an empty defaults list.
 // Without saved defaults, one coder runs like the lead.
 func TestTeamNewRequestLeadWithoutSavedDefaults(t *testing.T) {
