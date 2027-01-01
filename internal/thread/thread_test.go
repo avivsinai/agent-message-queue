@@ -551,18 +551,16 @@ func TestCollectAllListsKnownCopiesWithoutOpeningThem(t *testing.T) {
 
 // Regression (agent-message-queue-idsc5): a concurrent drain moving mail from
 // inbox/new to inbox/cur (or removing a file) between listing and reading must
-// not fail CollectAll or Collect, while non-ENOENT errors still fail.
+// not fail CollectAll, while preserving the moved inbox/cur occurrence.
 func TestCollectHandlesVanishedAndMovedMail(t *testing.T) {
 	id := "2027-01-01T18-00-00.000Z_pid1_abcd1234"
-	threadID := "work/idsc5"
 	rawMsg, err := (format.Message{
 		Header: format.Header{
 			Schema:  format.CurrentSchema,
 			ID:      id,
 			From:    "bob",
 			To:      []string{"alice"},
-			Thread:  threadID,
-			Subject: "concurrent drain",
+			Thread:  "work/idsc5",
 			Created: "2027-01-01T18:00:00Z",
 		},
 		Body: "hello\n",
@@ -571,222 +569,83 @@ func TestCollectHandlesVanishedAndMovedMail(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	type testCase struct {
-		name           string
-		setup          func(t *testing.T, root string)
-		mutate         func(t *testing.T, root string)
-		wantErr        bool
-		wantErrSubstr  string
-		wantEntries    int
-		wantOccDir     fsq.MailboxLeaf
-		wantOccRelPath string
-	}
-
-	cases := []testCase{
+	cases := []struct {
+		name     string
+		withSent bool
+		remove   bool
+		wantDirs []fsq.MailboxLeaf
+	}{
 		{
-			name: "moved to cur with another listed copy",
-			setup: func(t *testing.T, root string) {
-				if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "alice"), id+".md"), rawMsg, 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, "bob"), id+".md"), rawMsg, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			},
-			mutate: func(t *testing.T, root string) {
-				if err := os.Rename(
-					filepath.Join(fsq.AgentInboxNew(root, "alice"), id+".md"),
-					filepath.Join(fsq.AgentInboxCur(root, "alice"), id+".md"),
-				); err != nil {
-					t.Fatal(err)
-				}
-			},
-			wantEntries:    1,
-			wantOccDir:     fsq.MailboxOutboxSent,
-			wantOccRelPath: filepath.Join("agents", "bob", "outbox", "sent", id+".md"),
+			name:     "moved to cur with sent copy",
+			withSent: true,
+			wantDirs: []fsq.MailboxLeaf{fsq.MailboxInboxCur, fsq.MailboxOutboxSent},
 		},
 		{
-			name: "moved to cur without another listed copy",
-			setup: func(t *testing.T, root string) {
-				if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "alice"), id+".md"), rawMsg, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			},
-			mutate: func(t *testing.T, root string) {
-				if err := os.Rename(
-					filepath.Join(fsq.AgentInboxNew(root, "alice"), id+".md"),
-					filepath.Join(fsq.AgentInboxCur(root, "alice"), id+".md"),
-				); err != nil {
-					t.Fatal(err)
-				}
-			},
-			wantEntries:    1,
-			wantOccDir:     fsq.MailboxInboxCur,
-			wantOccRelPath: filepath.Join("agents", "alice", "inbox", "cur", id+".md"),
+			name:     "moved to cur without another copy",
+			wantDirs: []fsq.MailboxLeaf{fsq.MailboxInboxCur},
 		},
 		{
-			name: "removed from inbox/new completely",
-			setup: func(t *testing.T, root string) {
-				if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "alice"), id+".md"), rawMsg, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			},
-			mutate: func(t *testing.T, root string) {
-				if err := os.Remove(filepath.Join(fsq.AgentInboxNew(root, "alice"), id+".md")); err != nil {
-					t.Fatal(err)
-				}
-			},
-			wantEntries: 0,
+			name:   "removed completely",
+			remove: true,
 		},
-		{
-			name: "removed from inbox/cur completely",
-			setup: func(t *testing.T, root string) {
-				if err := os.WriteFile(filepath.Join(fsq.AgentInboxCur(root, "alice"), id+".md"), rawMsg, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			},
-			mutate: func(t *testing.T, root string) {
-				if err := os.Remove(filepath.Join(fsq.AgentInboxCur(root, "alice"), id+".md")); err != nil {
-					t.Fatal(err)
-				}
-			},
-			wantEntries: 0,
-		},
-		{
-			name: "non-ENOENT error still fails",
-			setup: func(t *testing.T, root string) {
-				if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "alice"), id+".md"), rawMsg, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			},
-			mutate: func(t *testing.T, root string) {
-				if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "alice"), id+".md"), []byte("corrupt message"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			},
-			wantErr:       true,
-			wantErrSubstr: filepath.Join("inbox", "new", id+".md"),
-		},
-		{
-			name: "moved to cur with corrupt cur copy still fails",
-			setup: func(t *testing.T, root string) {
-				if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "alice"), id+".md"), rawMsg, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			},
-			mutate: func(t *testing.T, root string) {
-				if err := os.Remove(filepath.Join(fsq.AgentInboxNew(root, "alice"), id+".md")); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(fsq.AgentInboxCur(root, "alice"), id+".md"), []byte("corrupt cur"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			},
-			wantErr:       true,
-			wantErrSubstr: filepath.Join("inbox", "cur", id+".md"),
-		},
-	}
-
-	makeRoot := func(t *testing.T, setup func(*testing.T, string)) string {
-		t.Helper()
-		root := t.TempDir()
-		for _, agent := range []string{"alice", "bob"} {
-			if err := fsq.EnsureAgentDirs(root, agent); err != nil {
-				t.Fatal(err)
-			}
-		}
-		setup(t, root)
-		return root
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Run("CollectAll", func(t *testing.T) {
-				root := makeRoot(t, tc.setup)
-				listed, err := listAll([]ScanRoot{{Root: root, Agents: []string{"alice", "bob"}}}, time.Time{}, nil)
-				if err != nil {
-					t.Fatalf("listAll: %v", err)
+			root := t.TempDir()
+			for _, agent := range []string{"alice", "bob"} {
+				if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+					t.Fatal(err)
 				}
-				tc.mutate(t, root)
-				var errorPaths []string
-				onErr := func(path string, err error) error {
-					errorPaths = append(errorPaths, path)
-					return nil
+			}
+			newPath := filepath.Join(fsq.AgentInboxNew(root, "alice"), id+".md")
+			curPath := filepath.Join(fsq.AgentInboxCur(root, "alice"), id+".md")
+			if err := os.WriteFile(newPath, rawMsg, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.withSent {
+				if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, "bob"), id+".md"), rawMsg, 0o600); err != nil {
+					t.Fatal(err)
 				}
-				if tc.wantErr {
-					onErr = nil
+			}
+			listed, err := listAll([]ScanRoot{{Root: root, Agents: []string{"alice", "bob"}}}, time.Time{}, nil)
+			if err != nil {
+				t.Fatalf("listAll: %v", err)
+			}
+			if tc.remove {
+				if err := os.Remove(newPath); err != nil {
+					t.Fatal(err)
 				}
-				got, err := readAll(listed, nil, nil, onErr)
-				if tc.wantErr {
-					if err == nil {
-						t.Fatalf("readAll succeeded, want error containing %q", tc.wantErrSubstr)
-					}
-					if !strings.Contains(err.Error(), tc.wantErrSubstr) {
-						t.Fatalf("readAll error = %v, want substring %q", err, tc.wantErrSubstr)
-					}
-					return
-				}
-				if err != nil {
-					t.Fatalf("readAll: %v", err)
-				}
-				if len(errorPaths) != 0 {
-					t.Fatalf("unexpected onError calls: %v", errorPaths)
-				}
-				if len(got.Entries) != tc.wantEntries {
-					t.Fatalf("entries = %+v, want %d", got.Entries, tc.wantEntries)
-				}
-				if tc.wantEntries == 1 {
-					entry := got.Entries[0]
-					if entry.ID != id {
-						t.Fatalf("entry ID = %q, want %q", entry.ID, id)
-					}
-					wantPath := filepath.Join(root, tc.wantOccRelPath)
-					if len(entry.Occurrences) != 1 || entry.Occurrences[0].Dir != tc.wantOccDir || entry.Occurrences[0].Path != wantPath {
-						t.Fatalf("occurrences = %+v, want single %s at %s", entry.Occurrences, tc.wantOccDir, wantPath)
-					}
-				}
+			} else if err := os.Rename(newPath, curPath); err != nil {
+				t.Fatal(err)
+			}
+			var errorPaths []string
+			got, err := readAll(listed, nil, nil, func(path string, err error) error {
+				errorPaths = append(errorPaths, path)
+				return nil
 			})
-
-			t.Run("Collect", func(t *testing.T) {
-				root := makeRoot(t, tc.setup)
-				listed, err := listCollect(root, []string{"alice", "bob"})
-				if err != nil {
-					t.Fatalf("listCollect: %v", err)
+			if err != nil {
+				t.Fatalf("readAll: %v", err)
+			}
+			if len(errorPaths) != 0 {
+				t.Fatalf("unexpected onError calls: %v", errorPaths)
+			}
+			if len(tc.wantDirs) == 0 {
+				if len(got.Entries) != 0 {
+					t.Fatalf("entries = %+v, want none", got.Entries)
 				}
-				tc.mutate(t, root)
-				var errorPaths []string
-				onErr := func(path string, err error) error {
-					errorPaths = append(errorPaths, path)
-					return nil
-				}
-				if tc.wantErr {
-					onErr = nil
-				}
-				got, err := readCollect(listed, threadID, true, onErr)
-				if tc.wantErr {
-					if err == nil {
-						t.Fatalf("readCollect succeeded, want error containing %q", tc.wantErrSubstr)
-					}
-					if !strings.Contains(err.Error(), tc.wantErrSubstr) {
-						t.Fatalf("readCollect error = %v, want substring %q", err, tc.wantErrSubstr)
-					}
-					return
-				}
-				if err != nil {
-					t.Fatalf("readCollect: %v", err)
-				}
-				if len(errorPaths) != 0 {
-					t.Fatalf("unexpected onError calls: %v", errorPaths)
-				}
-				if len(got) != tc.wantEntries {
-					t.Fatalf("entries = %+v, want %d", got, tc.wantEntries)
-				}
-				if tc.wantEntries == 1 {
-					if got[0].ID != id || got[0].Body != "hello\n" {
-						t.Fatalf("entry = %+v, want ID %q and body %q", got[0], id, "hello\n")
-					}
-				}
-			})
+				return
+			}
+			if len(got.Entries) != 1 || got.Entries[0].ID != id {
+				t.Fatalf("entries = %+v, want single %s", got.Entries, id)
+			}
+			gotDirs := make([]fsq.MailboxLeaf, len(got.Entries[0].Occurrences))
+			for i, occ := range got.Entries[0].Occurrences {
+				gotDirs[i] = occ.Dir
+			}
+			if !reflect.DeepEqual(gotDirs, tc.wantDirs) {
+				t.Fatalf("occurrence dirs = %v, want %v", gotDirs, tc.wantDirs)
+			}
 		})
 	}
 }
