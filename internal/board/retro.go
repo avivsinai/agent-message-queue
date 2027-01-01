@@ -321,9 +321,9 @@ func (s Snapshot) WriteRetroText(w io.Writer, view RetroView, period string) err
 			if err := writeRetroDeliveryCohort(w, *view.Delivery); err != nil {
 				return err
 			}
-			if err := WriteRetroFlow(w, view.Delivery.Flow); err != nil {
-				return err
-			}
+		}
+		if err := WriteRetroFlow(w, view.Delivery.Flow); err != nil {
+			return err
 		}
 	}
 	if err := WriteRetroEscapes(w, view.Escapes); err != nil {
@@ -504,7 +504,7 @@ func WriteRetroFlow(w io.Writer, flow RetroFlowReport) error {
 	if flow.WaitShare == nil {
 		b.WriteString("  Waiting share: not known (no task has all six stages)\n")
 	} else {
-		fmt.Fprintf(&b, "  At least %.0f %% of the time a task was waiting for a seat. (%d tasks with all steps).\n", *flow.WaitShare*100, flow.WaitRows)
+		fmt.Fprintf(&b, "  At least %.0f %% of the time to the user was waiting between recorded steps. (%d tasks with all steps).\n", *flow.WaitShare*100, flow.WaitRows)
 	}
 	b.WriteString("  Waiting inside a review or a repair is not counted.\n")
 	for _, stage := range flow.Stages {

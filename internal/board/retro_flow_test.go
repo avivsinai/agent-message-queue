@@ -182,3 +182,50 @@ func TestRetroFlowDirectGOAndLandRecord(t *testing.T) {
 		t.Fatalf("direct verdict stages = %+v", got.Stages)
 	}
 }
+
+// PR #3369 review: uncovered history hides the detailed cohort, not known stage evidence.
+func TestRetroFlowTextSurvivesIncompleteHistory(t *testing.T) {
+	row := flowRow("private-task", 0, 10, 70, 80, []retroDeliveryReviewHistory{
+		flowReview(1, 20, 30, "fix"), flowReview(2, 50, 60, "pass"),
+	})
+	report := RetroDeliveryReport{HistoryCovered: false, HistoryReason: "history_incomplete", Rows: []RetroDeliveryRow{row}}
+	report.Flow = buildRetroFlow(report)
+	view := RetroView{Since: flowTime(0), Delivery: &report}
+	state := Snapshot{}
+	var text bytes.Buffer
+	if err := state.WriteRetroText(&text, view, "80m"); err != nil {
+		t.Fatal(err)
+	}
+	got := text.String()
+	for _, want := range []string{
+		"Flow (1 tasks reached the user)",
+		"At least 38 % of the time to the user was waiting between recorded steps",
+		"    ready: mean 10m (waiting, 1 of 1)",
+		"    build: mean 10m (1 of 1)",
+		"    review: mean 20m (1 of 1)",
+		"    repair: mean 20m (1 of 1)",
+		"    merge: mean 10m (waiting, 1 of 1)",
+		"    release: mean 10m (waiting, 1 of 1)",
+		"ready while the seat was free: not known (the history is incomplete)",
+		"repair while the builder was busy: not known (the history is incomplete)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("text does not contain %q:\n%s", want, got)
+		}
+	}
+	for _, unwanted := range []string{"private-task", "s/builder", "author-model", "optimal", "at most", "no queue"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("text contains %q:\n%s", unwanted, got)
+		}
+	}
+
+	window := RetroWindow{Since: flowTime(0), Until: flowTime(80), Retro: &view}
+	var comparison bytes.Buffer
+	if err := state.WriteRetroComparison(&comparison, RetroComparison{Current: window, Previous: window}, "80m"); err != nil {
+		t.Fatal(err)
+	}
+	compared := comparison.String()
+	if strings.Count(compared, "Flow (1 tasks reached the user)") != 2 || strings.Contains(compared, "private-task") {
+		t.Fatalf("comparison must show aggregate flow in both windows without task details:\n%s", compared)
+	}
+}
