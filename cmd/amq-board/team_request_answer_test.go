@@ -111,7 +111,7 @@ func readyTeamRequestOperations(t *testing.T, base string, applyCall *int) teamC
 			SubjectDigest: request.SubjectDigest, Backend: "tmux", Outcome: "applied", Disposition: launchapi.MutationDispositionCommittedV1,
 			BindingGeneration: "generation-1", Roster: teamTestRoster(roster, present), Observations: observations}, nil
 	}
-	return teamCreateOperations{prepare: prepare, apply: apply, confirmedTrust: true}
+	return teamCreateOperations{prepare: prepare, apply: apply, confirmedTrust: true, startup: readyTeamStartup}
 }
 
 func (f teamRequestAnswerFixture) sign(t *testing.T) board.AnswerRequest {
@@ -126,7 +126,7 @@ func (f teamRequestAnswerFixture) sign(t *testing.T) board.AnswerRequest {
 }
 
 func (f teamRequestAnswerFixture) submit(q board.AnswerRequest) board.AnswerResult {
-	return submitTeamRequestAnswer(context.Background(), f.store, f.env, f.state, q, f.detailed, f.ops.apply, func(context.Context) bool { return true })
+	return submitTeamRequestAnswer(context.Background(), f.store, f.env, f.state, q, f.detailed, f.ops.apply, f.ops.startup, func(context.Context) bool { return true })
 }
 
 func TestTeamRequestApproveCreatesOnceAndNotifiesOnce(t *testing.T) {
@@ -348,6 +348,10 @@ func TestTeamRequestRefusedOutcomesAreTerminal(t *testing.T) {
 		replay := f.submit(signed)
 		if !replay.Replayed || replay.Outcome != "declined" || replay.ID != "notice-one" {
 			t.Fatalf("decline replay = %+v", replay)
+		}
+		body, err := os.ReadFile(filepath.Join(f.evidence, "notice-body-1"))
+		if err != nil || !strings.Contains(string(body), f.answer.ActionID) || !strings.Contains(string(body), f.request.Name) {
+			t.Fatalf("decline notice body = %q, %v", body, err)
 		}
 	})
 	t.Run("expired", func(t *testing.T) {

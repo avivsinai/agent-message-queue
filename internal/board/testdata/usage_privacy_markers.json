@@ -22,7 +22,8 @@
     "openLinkWire.CredentialID",
     "openLinkWire.ClientData",
     "openLinkWire.Authenticator",
-    "openLinkWire.Signature"
+    "openLinkWire.Signature",
+    "startup_hold"
   ],
   "paths": {
     "InboxTriage.Label": true,

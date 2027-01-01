@@ -20,6 +20,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
@@ -99,6 +100,9 @@ func fakeTeamNewCommittedApply(plan teamCreatePlan, calls *int) func(context.Con
 		*calls++
 		handles := make([]string, 0, len(plan.Fleet.Agents))
 		for _, agent := range plan.Fleet.Agents {
+			if err := writeTeamStartupTicketRecord(plan.Repository.ProjectRoot, plan.SessionRoot, agent.Handle, internallaunch.ExecutionAcknowledged, false); err != nil {
+				return launchapi.ApplyResultV1{}, fmt.Errorf("write fake launch ticket for %s: %w", agent.Handle, err)
+			}
 			handles = append(handles, agent.Handle)
 		}
 		return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
