@@ -359,7 +359,7 @@ func CoordinatorLine(coordinator TeamCoordinator) string {
 	if !coordinator.Routed() {
 		return "No coordinator is published; the lead brief has no upward relay command."
 	}
-	return fmt.Sprintf("Coordinator: %s in session %s; qualifying direct owner messages are relayed upward.", coordinator.Handle, coordinator.Session)
+	return fmt.Sprintf("Coordinator: %s in session %s; qualifying direct owner messages are relayed upward.", clean(coordinator.Handle), clean(coordinator.Session))
 }
 
 // PublishedCoordinator reads the same fresh roster as New Team. Zero

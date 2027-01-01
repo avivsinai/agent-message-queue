@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -207,10 +208,13 @@ func distinct(in []string) []string {
 	return out
 }
 
-// HasControl reports whether s holds a control character (see isControl).
+// HasControl reports whether s is invalid UTF-8 or holds a control character (see isControl).
 func HasControl(s string) bool { return hasControl(s) }
 
 func hasControl(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
 	for _, r := range s {
 		if isControl(r) {
 			return true

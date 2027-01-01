@@ -515,7 +515,7 @@ func writeInstructions(b *strings.Builder, m Model) {
 			}
 			fmt.Fprintf(b, "  %s #%d due %s state=%s: %s\n", label, promise.Number, promise.Due, promise.State, firstLine(promise.Text))
 			for _, redate := range promise.History {
-				fmt.Fprintf(b, "    re-dated from %s at %s: %s\n", redate.PreviousDue, redate.RedatedAt, firstLine(redate.Reason))
+				fmt.Fprintf(b, "    re-dated from %s at %s: %s\n", clean(redate.PreviousDue), clean(redate.RedatedAt), firstLine(redate.Reason))
 			}
 		}
 	}
