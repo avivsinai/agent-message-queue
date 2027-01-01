@@ -913,7 +913,7 @@ func accountState(a AccountUsage, now time.Time) string {
 	state := "inactive"
 	if a.Active {
 		if len(a.ActiveHomes) > 0 {
-			return source + " · active in " + filepath.Base(a.ActiveHomes[0])
+			return source + " · active in " + clean(filepath.Base(a.ActiveHomes[0]))
 		}
 		state = "active"
 	}
