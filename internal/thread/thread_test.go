@@ -608,7 +608,7 @@ func TestCollectHandlesVanishedAndMovedMail(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			listed, err := listAll([]ScanRoot{{Root: root, Agents: []string{"alice", "bob"}}}, time.Time{}, nil)
+			listed, err := listAll([]ScanRoot{{Root: root, Agents: []string{"alice", "bob"}, CountReads: true}}, time.Time{}, nil)
 			if err != nil {
 				t.Fatalf("listAll: %v", err)
 			}
@@ -630,6 +630,9 @@ func TestCollectHandlesVanishedAndMovedMail(t *testing.T) {
 			if len(errorPaths) != 0 {
 				t.Fatalf("unexpected onError calls: %v", errorPaths)
 			}
+			if got.HeaderReads != 2 {
+				t.Fatalf("HeaderReads = %d, want 2 (inbox/new attempt + inbox/cur fallback)", got.HeaderReads)
+			}
 			if len(tc.wantDirs) == 0 {
 				if len(got.Entries) != 0 {
 					t.Fatalf("entries = %+v, want none", got.Entries)
@@ -638,6 +641,9 @@ func TestCollectHandlesVanishedAndMovedMail(t *testing.T) {
 			}
 			if len(got.Entries) != 1 || got.Entries[0].ID != id {
 				t.Fatalf("entries = %+v, want single %s", got.Entries, id)
+			}
+			if got.Entries[0].Occurrences[0].Version != (fsq.FileVersion{}) {
+				t.Fatalf("freshly moved occurrence recorded settled version %+v, want zero", got.Entries[0].Occurrences[0].Version)
 			}
 			gotDirs := make([]fsq.MailboxLeaf, len(got.Entries[0].Occurrences))
 			for i, occ := range got.Entries[0].Occurrences {

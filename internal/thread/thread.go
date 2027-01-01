@@ -405,20 +405,22 @@ func readAll(listed listedScan, known map[string]KnownEntry, cache HeaderCache, 
 			// version by cachedHeader; retain it for persistence.
 			pr.occurrence.Version = pr.cached.Version
 		default:
-			if pr.countReads {
-				headerReads.Add(1)
-			}
-			version, stable, versionErr := fsq.LstatVersion(pr.occurrence.Path, time.Now())
-			if stable && versionErr == nil && pr.isRegular {
-				pr.occurrence.Version = version
-			}
-			pr.header, pr.gone, pr.err = readListedFile(pr.root, &pr.occurrence, format.ReadHeaderFile)
-			if pr.err == nil && !pr.gone && pr.occurrence.Path != pr.path {
-				pr.path = pr.occurrence.Path
-				if version, stable, versionErr := fsq.LstatVersion(pr.occurrence.Path, time.Now()); stable && versionErr == nil {
+			pr.header, pr.gone, pr.err = readListedFile(pr.root, &pr.occurrence, func(path string) (format.Header, error) {
+				if pr.countReads {
+					headerReads.Add(1)
+				}
+				pr.occurrence.Version = fsq.FileVersion{}
+				isRegular := pr.isRegular
+				if path != pr.path {
+					info, lstatErr := os.Lstat(path)
+					isRegular = lstatErr == nil && info.Mode().IsRegular()
+				}
+				version, stable, versionErr := fsq.LstatVersion(path, time.Now())
+				if stable && versionErr == nil && isRegular {
 					pr.occurrence.Version = version
 				}
-			}
+				return format.ReadHeaderFile(path)
+			})
 		}
 	}
 	readHeaderSlots := func(slots []*pendingRead) {
