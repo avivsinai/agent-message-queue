@@ -76,7 +76,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board query <` + boardQueryUsageList() + `> --root DIR [options]
 
 Board views: ` + viewList + `.
-Views read the published project snapshot. Only sync reads sources.
+Views read the published project snapshot; sync and serve read sources.
 The board check command prints one line per floor problem from the published
 snapshot and exits 6 when there is one; it refuses a snapshot older than the
 liveness window.

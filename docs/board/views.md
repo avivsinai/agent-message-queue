@@ -40,20 +40,7 @@ recovery does not resend notices for ongoing incidents.
 | --- | --- |
 | *(none)* | First look at Inbox, Floor, Flow stage counts, the next few cards, list-price cost and source gaps. |
 | `--json` | Every public field: History, full Roster, request bodies. Native session IDs used by usage, hooks and retry, transcript paths, per-file model stops and usage-listing IDs stay private. |
-| `--view inbox` | Items that wait on the owner. |
-| `--view home` | Bounded owner items and decisions, Flow and fleet summaries. |
-| `--view decisions` | The newest 50 retained decision records, total count, door type, refs and resolution state. |
-| `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
-| `--view floor` | Seats, observed state, dormant mailbox counts. |
-| `--view newteam` | Configured repositories and models for one owner-approved team setup. Paths, launch preferences and executable arguments stay server-side. |
-| `--view team` | Declared session teams, derived Mission and Repo facts, shared seat facts and a bounded direct conversation. |
-| `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. It reads the saved history and never collects; while no history is saved it says so and names `amq-board sync --watch`. |
-| `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
-| `--view orders` | Active standing orders from the owner, newest first, with the full text. |
-| `--view instructions` | Owner-only view of open and deviated promoted or imported instructions in the authenticated owner's queue, with exact words, capture source seat, promoter, lifecycle, assignee and overdue clock. The live owner page offers Done, Drop, and Ask again on current open rows. Done uses the existing resolve operation. Ask again sends the exact words to the assignee with the instruction ref; the message format appends a final newline when the captured words lack one. Drop records an owner-only withdrawn resolution through the existing CLI and owner-action journal. Deviations retain their reason and acceptance. Accept records the exact current deviation through the same owner-proof path; stale, agent, repeat and non-deviated requests are refused. At most 128 deviated rows are retained within the sidecar room left by current open and error rows, including promise text, with the omitted count shown; open rows and their overdue alerts are independent of that cap. If history is too large to read, open rows still show and the page says the history was not read. An older CLI without `--include-deviations` gets an open-only retry only for the exact unsupported-flag usage error. It also reports the count and oldest age of verified, unpromoted base-root captures as information, with no Floor problem, check failure or notice. Session roots are not included. Each unavailable optional read says `not read`; an unrecorded-read failure has a null JSON count, never zero. Non-owner static HTML and JSON omit these rows and show this summary as `not read` with a null count. Optional reads do not change AMQ status or coverage. |
-| `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
-| `--view sources` | Source status, observation times, coverage. |
-| `--view next` | Ranked actions and the cards they name. |
+| `--view NAME` | One named view from the published snapshot. Run `amq-board --help` for the current list of view names. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference, a PR/issue number (`#1664` or `1664`), or a printed admission anchor. Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
 
 The HTML Inbox filters the waiting items with Kind chips and a Team select. They show when more than 7 items wait or the project has more than one team; the select shows with more than one team. Each count covers every waiting item, including rows beyond the default display limit. The `kind` and `team` URL query parameters restore the selection; a present empty `team=` selects the base queue, while an absent parameter selects all teams. A team option uses its valid AMQ team record name, or the session label when no readable record exists. The team with the most waiting items comes first; equal counts keep name order.
@@ -397,6 +384,11 @@ files; on Linux it is `MemAvailable`. JSON has them in `status.machine` with
 the watch), or `unknown`. A value that was not read is `unknown` in text and
 `null` in JSON, never 0. Windows has no reading. The board makes no decision
 from these numbers.
+
+
+## Instructions
+
+`amq-board --view instructions` is an owner-only view of open and deviated promoted or imported instructions in the authenticated owner's queue, with exact words, capture source seat, promoter, lifecycle, assignee and overdue clock. The live owner page offers Done, Drop, and Ask again on current open rows. Done uses the existing resolve operation. Ask again sends the exact words to the assignee with the instruction ref; the message format appends a final newline when the captured words lack one. Drop records an owner-only withdrawn resolution through the existing CLI and owner-action journal. Deviations retain their reason and acceptance. Accept records the exact current deviation through the same owner-proof path; stale, agent, repeat and non-deviated requests are refused. At most 128 deviated rows are retained within the sidecar room left by current open and error rows, including promise text, with the omitted count shown; open rows and their overdue alerts are independent of that cap. If history is too large to read, open rows still show and the page says the history was not read. An older CLI without `--include-deviations` gets an open-only retry only for the exact unsupported-flag usage error. It also reports the count and oldest age of verified, unpromoted base-root captures as information, with no Floor problem, check failure or notice. Session roots are not included. Each unavailable optional read says `not read`; an unrecorded-read failure has a null JSON count, never zero. Non-owner static HTML and JSON omit these rows and show this summary as `not read` with a null count. Optional reads do not change AMQ status or coverage.
 
 
 ## Work dispatch
