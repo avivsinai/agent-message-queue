@@ -56,12 +56,17 @@ func teamRequestInbox(s Snapshot, now time.Time) (items []OwnerItem, answered []
 			if teamRequestPending(record) {
 				item.ReplyBy = &request.ExpiresAt
 				item.teamRequestPrevious = priorTeamRequestDenial(records, record)
-			} else if record.State == TeamRequestLaunchPrepared {
+			} else if record.State == TeamRequestLaunchPrepared || record.State == TeamRequestStarting {
 				item.Title = "Team request " + request.Request.Name + " — Approved, start not confirmed"
-				if !request.TrustRequired {
+				if record.State == TeamRequestStarting {
+					item.Title = "Team request " + request.Request.Name + " — starting"
+				}
+				if record.Result.Reason != "" {
+					item.Summary = record.Result.Reason
+				} else if !request.TrustRequired {
 					item.Summary = "The approval was saved. The start outcome is not confirmed."
 				}
-				item.Options = []OwnerOption{{Label: TeamRequestCheckAgain, Effect: format.DecisionEffectAllow, Summary: "Run the same approved request again."}}
+				item.Options = []OwnerOption{{Label: TeamRequestCheckAgain, Effect: format.DecisionEffectAllow, Summary: "Check the seats again. Launch nothing."}}
 			} else {
 				item.Title = "Team request " + request.Request.Name + " needs recovery"
 				item.Summary = "The approved request reached " + record.State + ". No additional launch choice is available on this card."
@@ -88,7 +93,7 @@ func teamRequestPending(record OwnerActionRecord) bool {
 }
 
 func teamRequestAnswerable(record OwnerActionRecord) bool {
-	return !record.Terminal && (record.State == OwnerActionPending || record.State == TeamRequestLaunchPrepared)
+	return !record.Terminal && (record.State == OwnerActionPending || record.State == TeamRequestLaunchPrepared || record.State == TeamRequestStarting)
 }
 
 func teamRequestTrustLine(request TeamRequest) string {
@@ -145,6 +150,15 @@ func teamRequestOutcomeWords(record OwnerActionRecord) string {
 	switch outcome {
 	case "created":
 		message := "Created team " + record.TeamRequest.Request.Name + "."
+		if record.TeamRequest.NoticeID == "" {
+			return message + " Requester notification is not confirmed."
+		}
+		return message + " The requester was notified."
+	case "start_failed":
+		message := "Startup failed for team " + record.TeamRequest.Request.Name + "."
+		if record.Result.Reason != "" {
+			message += " " + record.Result.Reason
+		}
 		if record.TeamRequest.NoticeID == "" {
 			return message + " Requester notification is not confirmed."
 		}

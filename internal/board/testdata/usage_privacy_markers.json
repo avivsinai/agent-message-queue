@@ -1,5 +1,6 @@
 {
   "reviewed_derived_fields": [
+    "pageModel.Collector",
     "ProjectPane.AnswerHoldMS",
     "Snapshot.Input.Config.AnswerHold",
     "Snapshot.Input.Config.OwnerQuestionReminder",
@@ -22,7 +23,8 @@
     "openLinkWire.CredentialID",
     "openLinkWire.ClientData",
     "openLinkWire.Authenticator",
-    "openLinkWire.Signature"
+    "openLinkWire.Signature",
+    "startup_hold"
   ],
   "paths": {
     "InboxTriage.Label": true,

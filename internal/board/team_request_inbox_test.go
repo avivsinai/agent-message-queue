@@ -220,6 +220,42 @@ func TestTeamRequestInboxShowsRecoveryWithCheckAgain(t *testing.T) {
 `)
 }
 
+func TestTeamRequestInboxStartingOffersCheckAgain(t *testing.T) {
+	store, _ := acquisitionTestStore(t)
+	now := time.Now().UTC()
+	request := TeamCreateRequest{SchemaVersion: 1, Name: "alpha", Repository: "demo", Mission: "Do the work.", Coders: []TeamCreateCoder{}}
+	public, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := fmt.Sprintf("A-%08x-0123456789ab", now.Unix()/60)
+	q := AnswerRequest{Action: ActionTeamCreate, ActionID: id, Payload: string(public)}
+	record, _, err := store.RequestTeamCreate(q, TeamRequester{Handle: "claude", Root: store.BaseRoot, RootID: store.BaseRootID},
+		"sha256:"+strings.Repeat("a", 64), now.Add(time.Hour), json.RawMessage(`{"version":2}`), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := AnswerResult{Outcome: "starting", Reason: "Claude seat alpha-lead waits at its folder trust prompt. Answer that prompt in the seat's terminal."}
+	if err := store.CommitOwnerAction(q, OwnerActionPending, TeamRequestStarting, result, record.Payload, false); err != nil {
+		t.Fatal(err)
+	}
+	items, answered, err := teamRequestInbox(Snapshot{BaseRoot: store.BaseRoot, labelKey: store.labelKey}, now)
+	if err != nil || len(items) != 1 || len(answered) != 0 {
+		t.Fatalf("starting projection: items=%d answered=%d err=%v", len(items), len(answered), err)
+	}
+	page := buildInboxItem(items[0], now)
+	if len(page.Options) != 1 || page.Options[0].Label != TeamRequestCheckAgain || !strings.Contains(page.Title, "starting") || page.Summary != result.Reason {
+		t.Fatalf("starting card = %+v", page)
+	}
+	if page.Options[0].Summary != "Check the seats again. Launch nothing." {
+		t.Fatalf("Check again help = %q", page.Options[0].Summary)
+	}
+	latest, found, err := store.ReadOwnerAction(id)
+	if err != nil || !found || !teamRequestAnswerable(latest) {
+		t.Fatalf("starting request is not answerable: %+v, %t, %v", latest, found, err)
+	}
+}
+
 func TestTeamRequestInboxUnreadableJournalIsVisible(t *testing.T) {
 	store, _ := acquisitionTestStore(t)
 	if _, err := store.writeFile("owner-actions/not-json.txt", []byte("x"), 0o600); err != nil {
@@ -245,5 +281,10 @@ func TestTeamRequestOutcomeDoesNotClaimUnconfirmedNotice(t *testing.T) {
 	record.TeamRequest.NoticeID = "notice-one"
 	if got := teamRequestOutcomeWords(record); !strings.Contains(got, "was notified") {
 		t.Fatalf("confirmed notice outcome = %q", got)
+	}
+	record.State = "refused"
+	record.Result = AnswerResult{Outcome: "start_failed", Reason: "Seat alpha-lead exited during startup."}
+	if got := teamRequestOutcomeWords(record); !strings.Contains(got, "Startup failed") || !strings.Contains(got, "alpha-lead") || strings.Contains(got, "No new team action") {
+		t.Fatalf("failed startup outcome = %q", got)
 	}
 }

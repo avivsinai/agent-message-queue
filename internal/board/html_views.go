@@ -155,6 +155,8 @@ func sourceDisplayName(name string) string {
 		return "Usage"
 	case "board-state":
 		return "Board snapshot"
+	case "board-collector":
+		return "Data collection"
 	case "board-capacity":
 		return "Board size limit"
 	case "board-watcher":

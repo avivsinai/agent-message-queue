@@ -481,6 +481,19 @@ func TestCollectBodyFailureAllowsLaterReadableCopy(t *testing.T) {
 	}
 }
 
+func withoutOccurrenceVersions(res ScanResult) ScanResult {
+	out := res
+	out.Entries = make([]Entry, len(res.Entries))
+	for i, entry := range res.Entries {
+		entry.Occurrences = append([]Occurrence(nil), entry.Occurrences...)
+		for j := range entry.Occurrences {
+			entry.Occurrences[j].Version = fsq.FileVersion{}
+		}
+		out.Entries[i] = entry
+	}
+	return out
+}
+
 // Board history (l6dl) already holds immutable listing fields. Only a matching
 // mailbox filename can reuse them; the scan still discovers all occurrences.
 func TestCollectAllListsKnownCopiesWithoutOpeningThem(t *testing.T) {
@@ -505,17 +518,33 @@ func TestCollectAllListsKnownCopiesWithoutOpeningThem(t *testing.T) {
 	write(path, known)
 	write(filepath.Join(fsq.AgentOutboxSent(root, "alice"), id+".md"), known)
 	write(filepath.Join(inbox, "old-name.md"), KnownEntry{ID: "fresh", Thread: "work", Created: "2026-01-01T00:00:00Z"})
-	roots := []ScanRoot{{Root: root}}
+	roots := []ScanRoot{{Root: root, CountReads: true}}
 	want, err := CollectAll(roots, time.Time{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want.HeaderReads != 2 {
+		t.Fatalf("HeaderReads without hints = %d, want 2", want.HeaderReads)
 	}
 	if err := os.WriteFile(path, []byte("unreadable header"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	hints := map[string]KnownEntry{id: known, "removed": {ID: "removed", Thread: "old"}}
 	got, err := CollectAll(roots, time.Time{}, hints, nil)
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("scan with known copies = %+v, %v; want %+v", got, err, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.HeaderReads != 1 {
+		t.Fatalf("HeaderReads with hints = %d, want 1", got.HeaderReads)
+	}
+	// Regression: PR #3339 (job macos_rest 164632303214) flaked when a file
+	// crossed fsq.FileVersionSettle between the two scans. Occurrence.Version
+	// and HeaderReads are scan metadata, not part of listing equivalence.
+	gotCmp := withoutOccurrenceVersions(got)
+	wantCmp := withoutOccurrenceVersions(want)
+	gotCmp.HeaderReads = 0
+	wantCmp.HeaderReads = 0
+	if !reflect.DeepEqual(gotCmp, wantCmp) {
+		t.Fatalf("scan with known copies = %+v; want %+v", gotCmp, wantCmp)
 	}
 }
