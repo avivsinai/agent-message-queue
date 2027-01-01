@@ -159,6 +159,16 @@ func TestPublicPageTitleHidesEmptyProjectDirectory(t *testing.T) {
 	}
 }
 
+// Regression for PR 3324 review: the fallback project label must be clean in the browser tab.
+func TestEmptyProjectTitleCleansDirectoryLabel(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	page := buildPage(Model{Dir: filepath.Join(home, "re\npo")}, "")
+	if got, want := page.TabTitle, "AMQ Board - re?po"; got != want {
+		t.Fatalf("empty-project tab title = %q, want %q", got, want)
+	}
+}
+
 func TestPublicProjectionLabelsLegacyCodexHome(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "legacy-codex-parent", "legacy-codex-home")
 	raw := "codex home " + home + " is absent"

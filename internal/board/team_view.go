@@ -435,7 +435,7 @@ func projectLabel(project, root string) string {
 		return ""
 	}
 	home, _ := os.UserHomeDir()
-	return teamCwd(root, home)
+	return clean(teamCwd(root, home))
 }
 
 func teamRepoLabel(project, root string) string {
