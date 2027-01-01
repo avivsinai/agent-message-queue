@@ -8,6 +8,30 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.347.0](https://github.com/avivsinai/agent-message-queue/compare/v0.346.0...v0.347.0) (2027-01-01)
+
+
+### Features
+
+* **dispatch:** follow plans with serialized login claims ([#3371](https://github.com/avivsinai/agent-message-queue/issues/3371)) ([74a6336](https://github.com/avivsinai/agent-message-queue/commit/74a63369b2b35498c11f7bc6c033bbe56733854e))
+* **door:** add one-step init, doctor, setup commands and amq-door skill ([#3373](https://github.com/avivsinai/agent-message-queue/issues/3373)) ([fcc9f66](https://github.com/avivsinai/agent-message-queue/commit/fcc9f666fb4656866012639260faf3c0ca742e36))
+
+
+### Bug Fixes
+
+* **board:** clean folder paths and child errors in terminal text ([#3366](https://github.com/avivsinai/agent-message-queue/issues/3366)) ([a601a08](https://github.com/avivsinai/agent-message-queue/commit/a601a08673c4bdd64fe32a1c16d27f33c718aef5))
+* **board:** clean the remaining names in terminal text ([#3364](https://github.com/avivsinai/agent-message-queue/issues/3364)) ([bce028b](https://github.com/avivsinai/agent-message-queue/commit/bce028b52b3d033c2b4c7edf52d710e0c4be1094))
+* **board:** keep requests available during doctor timeout ([#3375](https://github.com/avivsinai/agent-message-queue/issues/3375)) ([a9a0bcc](https://github.com/avivsinai/agent-message-queue/commit/a9a0bcc6a0267bd14d1f17f5d1c3d88e8f0d3137))
+* **board:** keep Teams controls clear and focused ([#3376](https://github.com/avivsinai/agent-message-queue/issues/3376)) ([ef12db9](https://github.com/avivsinai/agent-message-queue/commit/ef12db925db02e4c90cc1de992f8486ede8c0091))
+* **cli:** discover nested commands from registry ([#3370](https://github.com/avivsinai/agent-message-queue/issues/3370)) ([0e4e1f9](https://github.com/avivsinai/agent-message-queue/commit/0e4e1f9d5e52b5c3e081eb0edd5870782dcaf6d3))
+* **close:** stop Claude seats without dialog hooks ([#3362](https://github.com/avivsinai/agent-message-queue/issues/3362)) ([ce2b7f5](https://github.com/avivsinai/agent-message-queue/commit/ce2b7f5d637a2f627fcab16acae04033a4387aa7))
+* **thread:** handle mail moved to cur during collect ([#3365](https://github.com/avivsinai/agent-message-queue/issues/3365)) ([70ccdd6](https://github.com/avivsinai/agent-message-queue/commit/70ccdd6210b4855b67e3ffb47d439b91ada7e171))
+
+
+### Performance Improvements
+
+* **thread:** find previous reviews by identity ([#3368](https://github.com/avivsinai/agent-message-queue/issues/3368)) ([6408c7c](https://github.com/avivsinai/agent-message-queue/commit/6408c7cddb8359c77c8fc4416ce75a5183f04038))
+
 ## [0.346.0](https://github.com/avivsinai/agent-message-queue/compare/v0.345.0...v0.346.0) (2027-01-01)
 
 
