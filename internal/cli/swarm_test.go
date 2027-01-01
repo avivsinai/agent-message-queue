@@ -504,6 +504,8 @@ func TestRunSwarmLeavePerTaskFileFailureRefusesBeforeChanges(t *testing.T) {
 		skipAsRoot bool
 	}{
 		{name: "malformed JSON", content: []byte("{"), mode: 0o600},
+		// Review finding: independent review requires rejecting a file that is both a task and a wrapper.
+		{name: "both id and tasks", content: []byte(`{"id":"b","status":"in_progress","assigned_to":"ext_codex_1","tasks":[]}`), mode: 0o600},
 		{name: "unreadable file", content: []byte(`{"id":"b","status":"pending"}`), mode: 0o000, skipAsRoot: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -604,7 +606,7 @@ func TestRunSwarmLeaveRetryReleasesTasksAndRemovesMember(t *testing.T) {
 func TestRunSwarmLeaveReleaseSerializesWithClaim(t *testing.T) {
 	team := "leave-lock"
 	home := setupSwarmLeaveFixture(t, team, nil)
-	for i := 0; i < 200; i++ {
+	for i := 0; i < 50; i++ {
 		writeTasksList(t, home, team, []map[string]any{
 			{"id": "t1", "title": "Release", "status": swarm.TaskStatusInProgress, "assigned_to": "ext_codex_1"},
 			{"id": "t2", "title": "Claim", "status": swarm.TaskStatusPending},

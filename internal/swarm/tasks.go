@@ -121,6 +121,9 @@ func decodeTaskFileStrict(name string, data []byte) ([]Task, error) {
 		return nil, fmt.Errorf("decode task file %s: %w", name, err)
 	}
 	if _, wrapped := fields["tasks"]; wrapped {
+		if _, task := fields["id"]; task {
+			return nil, fmt.Errorf("decode task file %s: both id and tasks", name)
+		}
 		tasks, err := parseTasksFromList(data)
 		if err != nil {
 			return nil, fmt.Errorf("decode task file %s: %w", name, err)
