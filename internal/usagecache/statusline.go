@@ -104,10 +104,10 @@ func recordClaudeStatuslineReading(in statuslineInput, home string, now time.Tim
 	if !ok {
 		return nil
 	}
-	return recordClaudeEntry(e, home, root)
+	return recordClaudeEntries(home, root, e)
 }
 
-func recordClaudeEntry(e statuslineEntry, home, root string) error {
+func recordClaudeEntries(home, root string, entries ...statuslineEntry) error {
 	path := filepath.Join(root, "usage", statuslineFactFile)
 	cache, _, readErr := readStatuslineFile(path)
 	if errors.Is(readErr, errCorruptStatusline) {
@@ -116,18 +116,12 @@ func recordClaudeEntry(e statuslineEntry, home, root string) error {
 		return readErr
 	}
 	old := cache.Homes[home]
-	e.FiveHour = e.mergeWindow(old.FiveHour, e.FiveHour)
-	e.SevenDay = e.mergeWindow(old.SevenDay, e.SevenDay)
+	e := old
+	for _, reading := range entries {
+		e = reading.merge(e)
+	}
 	if e.FiveHour == old.FiveHour && e.SevenDay == old.SevenDay {
 		return nil
-	}
-	// Older readers have one transcript field for both windows. Never give
-	// them a common login when the windows came from different sessions.
-	if e.FiveHour != nil && e.SevenDay != nil && e.FiveHour.TranscriptPath != e.SevenDay.TranscriptPath {
-		e.TranscriptPath = ""
-	}
-	if old.ObservedAt.After(e.ObservedAt) {
-		e.ObservedAt, e.Source = old.ObservedAt, old.source()
 	}
 	if cache.Homes == nil {
 		cache.Homes = make(map[string]statuslineEntry)
@@ -140,6 +134,23 @@ func recordClaudeEntry(e statuslineEntry, home, root string) error {
 	}
 	_, err = fsq.WriteStateFile(root, filepath.Join("usage", statuslineFactFile), append(data, '\n'), 0o600)
 	return err
+}
+
+func (e statuslineEntry) merge(old statuslineEntry) statuslineEntry {
+	e.FiveHour = e.mergeWindow(old.FiveHour, e.FiveHour)
+	e.SevenDay = e.mergeWindow(old.SevenDay, e.SevenDay)
+	if e.FiveHour == old.FiveHour && e.SevenDay == old.SevenDay {
+		return old
+	}
+	// Older readers have one transcript field for both windows. Never give
+	// them a common login when the windows came from different sessions.
+	if e.FiveHour != nil && e.SevenDay != nil && e.FiveHour.TranscriptPath != e.SevenDay.TranscriptPath {
+		e.TranscriptPath = ""
+	}
+	if old.ObservedAt.After(e.ObservedAt) {
+		e.ObservedAt, e.Source = old.ObservedAt, old.source()
+	}
+	return e
 }
 
 func statuslineReading(in statuslineInput, home string, now time.Time) (statuslineEntry, bool) {
@@ -229,8 +240,13 @@ func (e statuslineEntry) mergeWindow(old, next *statuslineWindow) *statuslineWin
 		return old
 	}
 	next.ObservedAt, next.Source, next.TranscriptPath = e.ObservedAt, e.Source, e.TranscriptPath
-	if old != nil && e.ObservedAt.Sub(old.ObservedAt) < statuslineRefreshAfter && windowsEqual(old, next) {
-		return old
+	// A resumed transcript can change logins without changing the percentage.
+	// Its observation time selects the login on the board.
+	if old != nil && windowsEqual(old, next) {
+		boundStream := e.Source == claudeStreamSource && e.TranscriptPath != ""
+		if e.ObservedAt.Equal(old.ObservedAt) || !boundStream && e.ObservedAt.Sub(old.ObservedAt) < statuslineRefreshAfter {
+			return old
+		}
 	}
 	return next
 }

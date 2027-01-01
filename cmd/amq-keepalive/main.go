@@ -62,7 +62,7 @@ func main() {
 		signal.Stop(signals)
 		cancel()
 	}()
-	code := (app.App{SelfVersion: getVersion(), RecordClaudeRateLimitEvent: usagecache.RecordClaudeRateLimitEvent}).Run(ctx, os.Args[1:])
+	code := (app.App{SelfVersion: getVersion(), RecordClaudeRateLimitEvent: usagecache.RecordClaudeRateLimitEvents}).Run(ctx, os.Args[1:])
 	signal.Stop(signals)
 	cancel()
 	os.Exit(code)
