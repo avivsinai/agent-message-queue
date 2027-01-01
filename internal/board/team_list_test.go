@@ -571,6 +571,116 @@ func TestTeamListNamesAnUnplacedCoordinatorThatWaitsOnAPrompt(t *testing.T) {
 // needs a look, one with unread mail and one with a task; it named two agents
 // of one name without their sessions; and it closed on a live update, which
 // keeps open only a disclosure with the shared class and an id.
+func TestTeamListSessionlessCardUsesOnlyLatestActiveSeat(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name                string
+		firstAge, secondAge time.Duration
+		wantSession         string
+	}{
+		{name: "one seat active", firstAge: time.Hour, secondAge: 32 * 24 * time.Hour, wantSession: "one"},
+		{name: "newest of two active seats", firstAge: 2 * time.Hour, secondAge: time.Hour, wantSession: "two"},
+		{name: "equal latest activity is ambiguous", firstAge: time.Hour, secondAge: time.Hour},
+		{name: "no seat active", firstAge: 25 * time.Hour, secondAge: 32 * 24 * time.Hour},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			seat := func(session string, activityAge time.Duration) RosterAgent {
+				return RosterAgent{RosterEntry: RosterEntry{
+					Session: session, Handle: "codex", Role: "coder", Model: "gpt", ValidHandle: true, Counted: true,
+					LastSentAt: now.Add(-activityAge), Doorbell: &SeatDoorbell{ProcessGone: true},
+				}}
+			}
+			m := Model{GeneratedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
+				{Session: "one", Agents: []RosterAgent{seat("one", test.firstAge)}},
+				{Session: "two", Agents: []RosterAgent{seat("two", test.secondAge)}},
+			}, Columns: []ColumnView{{ID: "doing", Cards: []Card{{
+				ID: "card-1", Title: "Fix the team page", Stage: StageInProgress, StageSince: now.Add(-time.Hour),
+				Owners: []Owner{{Kind: OwnerAgent, Handle: "codex"}},
+			}}}}}
+			buildFloor(&m, now, m.Config, now, "")
+			rows, _ := buildTeamListRows(m, nil, m.FlowCards())
+			if len(rows) != 2 {
+				t.Fatalf("List has %d rows, want both same-handle seats: %+v", len(rows), rows)
+			}
+			for _, row := range rows {
+				want := "assigned to codex, session not known"
+				if row.Session == test.wantSession {
+					want = "Fix the team page"
+				}
+				if row.Doing != want {
+					t.Errorf("%s/codex Doing now = %q, want %q", row.Session, row.Doing, want)
+				}
+			}
+		})
+	}
+}
+
+// Regression agent-message-queue-crj9r: role-less mailboxes with no measured
+// activity stayed outside the old fold and filled Teams with no-signal rows.
+func TestTeamListFoldsUnmeasuredOldSeatsOnlyWhenNothingKeepsThem(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name         string
+		role, model  string
+		state        StationState
+		lastActivity time.Time
+		unread       int
+		waiting      bool
+		wantOld      bool
+	}{
+		{name: "no activity", state: StationNotMeasured, wantOld: true},
+		{name: "declared role", role: "coder", state: StationNotMeasured},
+		{name: "declared model", model: "gpt", state: StationNotMeasured},
+		{name: "open owner question", state: StationNotMeasured, waiting: true},
+		{name: "unread owner mail", state: StationNotMeasured, unread: 1},
+		{name: "recent activity", state: StationOff, lastActivity: now.Add(-time.Hour)},
+		{name: "open prompt", state: StationDialog},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entry := RosterEntry{Session: "alpha", Handle: "old", Role: test.role, Model: test.model, ValidHandle: true, Counted: true, UnreadCount: test.unread}
+			m := Model{GeneratedAt: now, Config: DefaultConfig(),
+				Roster:   []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: entry}}}},
+				Stations: []Station{{Session: "alpha", Handle: "old", Role: test.role, State: test.state, LastActivity: test.lastActivity, Counted: true, Unread: test.unread}},
+			}
+			if test.waiting {
+				m.TeamPage.ownerWaiting = []TeamOwnerQuestion{{FromSession: "alpha", By: "old"}}
+			}
+			rows, _ := buildTeamListRows(m, &TeamOrgPage{}, nil)
+			if len(rows) != 1 || rows[0].Old != test.wantOld {
+				t.Fatalf("rows = %+v, want old=%t", rows, test.wantOld)
+			}
+		})
+	}
+}
+
+func TestTeamSummaryCountsFoldedUnmeasuredSeatsAsOld(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	m := Model{BaseRoot: root, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(),
+		Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "lead", Role: "lead", Model: "opus", ValidHandle: true}},
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "old-one", ValidHandle: true, Counted: true}},
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "old-two", ValidHandle: true, Counted: true}},
+		}}},
+		Stations: []Station{
+			{Session: "alpha", Handle: "lead", Role: "lead", State: StationWorking, LastActivity: now},
+			{Session: "alpha", Handle: "old-one", State: StationNotMeasured, Counted: true},
+			{Session: "alpha", Handle: "old-two", State: StationNotMeasured, Counted: true},
+		},
+	}
+	(Snapshot{BaseRoot: root}).fillTeam(&m)
+	team := teamsHTML(t, m)
+	summary := strings.TrimPrefix(sourceBlock(t, team, `<p class="org-summary" data-team-org-summary>`, "</p>"), `<p class="org-summary" data-team-org-summary>`)
+	if summary != "3 agents in 1 team. 1 running, and 2 old." {
+		t.Fatalf("Teams summary = %q", summary)
+	}
+	fold := sourceBlock(t, team, `<details class="list-old`, "</details>")
+	if !strings.Contains(fold, `<summary>2 agents not seen for 7 days</summary>`) {
+		t.Fatalf("old fold = %s", fold)
+	}
+}
+
 func TestTeamListFoldsOnlyAgentsThatNothingWaitsOn(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	seen := now.Add(-8 * 24 * time.Hour)

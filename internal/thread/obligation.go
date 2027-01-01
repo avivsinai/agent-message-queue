@@ -216,25 +216,8 @@ func ScanObligations(scanRoots []ScanRoot, cutoff time.Time, onError func(string
 // nil roots, omitting diagnostic slices (Ambiguous, Unresolved, Skipped) that
 // callers consuming only Obligations discard.
 func ReduceObligationsOnly(entries []Entry, cutoff time.Time, settled func(id string) bool) []*Obligation {
-	red := &Reduction{
-		cutoff:          cutoff,
-		settled:         settled,
-		omitDiagnostics: true,
-		records:         make(map[string]*record, len(entries)),
-		order:           make([]*record, len(entries)),
-		byThread:        map[string][]*Obligation{},
-		Deferred:        map[string]int{},
-		Outbound:        map[string]int{},
-	}
-	pool := make([]record, len(entries))
-	for i := range entries {
-		rec := &pool[i]
-		rec.entry = &entries[i]
-		rec.sender = senderOf(&entries[i])
-		red.records[entries[i].ID] = rec
-		red.order[i] = rec
-	}
-	red.run()
+	red := Reduction{cutoff: cutoff, settled: settled, omitDiagnostics: true}
+	red.run(entries)
 	return red.Obligations
 }
 
@@ -264,25 +247,12 @@ func ReduceObligations(roots []ScanRoot, entries []Entry, cutoff time.Time, sett
 		Skipped:         []Skipped{},
 		Unresolved:      []Unresolved{},
 		Ambiguous:       []Ambiguous{},
-		Outbound:        map[string]int{},
 		OutboundOpeners: []RoutedOpener{},
-		Deferred:        map[string]int{},
 		roots:           roots,
 		cutoff:          cutoff,
 		settled:         settled,
-		records:         make(map[string]*record, len(entries)),
-		order:           make([]*record, len(entries)),
-		byThread:        map[string][]*Obligation{},
 	}
-	pool := make([]record, len(entries))
-	for i := range entries {
-		rec := &pool[i]
-		rec.entry = &entries[i]
-		rec.sender = senderOf(&entries[i])
-		red.records[entries[i].ID] = rec
-		red.order[i] = rec
-	}
-	red.run()
+	red.run(entries)
 	return red
 }
 
@@ -292,7 +262,21 @@ func (red *Reduction) add(entry *Entry) *record {
 	return rec
 }
 
-func (red *Reduction) run() {
+func (red *Reduction) run(entries []Entry) {
+	red.Outbound = map[string]int{}
+	red.Deferred = map[string]int{}
+	red.byThread = map[string][]*Obligation{}
+	red.records = make(map[string]*record, len(entries))
+	red.order = make([]*record, len(entries))
+	pool := make([]record, len(entries))
+	for i := range entries {
+		rec := &pool[i]
+		rec.entry = &entries[i]
+		rec.sender = senderOf(&entries[i])
+		red.records[entries[i].ID] = rec
+		red.order[i] = rec
+	}
+
 	// Load: read each missing direct parent by name, so the message set is
 	// fixed before anything is classified.
 	for i := 0; i < len(red.order); i++ {
@@ -303,11 +287,7 @@ func (red *Reduction) run() {
 		}
 	}
 	sort.SliceStable(red.order, func(i, j int) bool {
-		a, b := red.order[i].entry, red.order[j].entry
-		if !a.RawTime.Equal(b.RawTime) {
-			return a.RawTime.Before(b.RawTime)
-		}
-		return a.ID < b.ID
+		return lessEntries(red.order[i].entry, red.order[j].entry)
 	})
 
 	// Classify from headers alone: the direct parent, whether the lineage
@@ -362,24 +342,47 @@ func (red *Reduction) run() {
 			red.Deferred[rec.sender.Session]++
 		}
 	}
+	red.markReplies()
+}
+
+// markReplies checks all headers once, including ones with unresolved lineage.
+// Explicit references need only the right handles, even with clock skew.
+// Other news must reach the exact requester from the exact owner.
+func (red *Reduction) markReplies() {
+	type pair struct{ sender, recipient Participant }
+	watched := map[string][]*Obligation{}
+	latest := map[pair]*Entry{}
 	for _, ob := range red.Obligations {
 		if ob.Opener.NewsBy == "" {
 			continue
 		}
-		ob.OwnerReplied = slices.ContainsFunc(red.order, func(rec *record) bool {
-			if rec.sender.Handle != ob.Owner.Handle || !slices.Contains(rec.entry.To, ob.Requester.Handle) ||
-				!NewsAbout(ob.Opener, rec.entry) {
-				return false
+		watched[ob.Opener.ID] = append(watched[ob.Opener.ID], ob)
+		latest[pair{ob.Owner, ob.Requester}] = nil
+	}
+	if len(watched) == 0 {
+		return
+	}
+	for _, rec := range red.order {
+		for _, id := range rec.entry.Refs {
+			for _, ob := range watched[id] {
+				if rec.sender.Handle == ob.Owner.Handle && slices.Contains(rec.entry.To, ob.Requester.Handle) {
+					ob.OwnerReplied = true
+				}
 			}
-			if slices.Contains(rec.entry.Refs, ob.Opener.ID) {
-				return true
+		}
+		rec.visitDirectParties(func(sender, recipient Participant) {
+			key := pair{sender, recipient}
+			if _, ok := latest[key]; ok {
+				latest[key] = rec.entry // red.order is chronological.
 			}
-			// A message that does not name the opener is news only between
-			// the obligation's own two parties: a report to the same handle
-			// in another session did not reach this requester.
-			to, ok := recipientOf(rec, ob.Requester.Handle)
-			return ok && rec.sender == ob.Owner && to == ob.Requester
 		})
+	}
+	for _, rows := range watched {
+		for _, ob := range rows {
+			if msg := latest[pair{ob.Owner, ob.Requester}]; msg != nil && msg.RawTime.After(ob.Opener.RawTime) {
+				ob.OwnerReplied = true
+			}
+		}
 	}
 }
 
@@ -930,8 +933,12 @@ func recipientOf(rec *record, handle string) (Participant, bool) {
 // uses for cross-thread news checks.
 func VisitEntryDirectParties(e *Entry, yield func(sender, recipient Participant)) {
 	rec := record{entry: e, sender: senderOf(e)}
-	for _, handle := range e.To {
-		if to, ok := recipientOf(&rec, handle); ok {
+	rec.visitDirectParties(yield)
+}
+
+func (rec *record) visitDirectParties(yield func(sender, recipient Participant)) {
+	for _, handle := range rec.entry.To {
+		if to, ok := recipientOf(rec, handle); ok {
 			yield(rec.sender, to)
 		}
 	}

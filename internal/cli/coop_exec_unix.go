@@ -63,6 +63,7 @@ type coopExecRun struct {
 	rootFlag                *string
 	sessionFlag             *string
 	meFlag                  *string
+	roleFlag                *string
 	noInitFlag              *bool
 	noGitignoreFlag         *bool
 	noWakeFlag              *bool
@@ -111,8 +112,9 @@ type coopExecRun struct {
 	wakeStartupHold *os.File
 	// managedProvider is the managed launch ticket's provider: the harness
 	// a wrapped seat runs behind its wrapper executable.
-	managedProvider    string
-	managedCodexDaemon bool
+	managedProvider       string
+	managedCodexDaemon    bool
+	managedTicketVerified bool
 	// invocation identifies the worker. terminalFacts describes the outer program.
 	invocation    harness.Invocation
 	terminalFacts harness.Facts
@@ -156,8 +158,12 @@ func runCoopExec(args []string) error {
 		if ticket, ticketErr := launch.LoadExecutionTicket(c.managedGuard.root, c.agentHandle); ticketErr == nil && ticket.LaunchNonce == c.managedLaunchNonce {
 			c.managedProvider = ticket.Provider
 			c.managedCodexDaemon = ticket.Provider == launch.CodexProvider && ticket.PreSpawnAcquire
+			c.managedTicketVerified = true
 			c.invocation = managedInvocation(ticket)
 			managedTicket = &ticket
+			if flagWasVisited(c.fs, "role") && ticket.Launch != nil && ticket.Launch.Role != "" && ticket.Launch.Role != *c.roleFlag {
+				return UsageError("--role %q conflicts with managed launch role %q", *c.roleFlag, ticket.Launch.Role)
+			}
 		}
 	}
 	if err := refuseManagedNameFlagOnWrapperArgs(c, managedTicket); err != nil {
@@ -175,6 +181,12 @@ func runCoopExec(args []string) error {
 	}
 	if err := c.classifyHarness(); err != nil {
 		return err
+	}
+	if flagWasVisited(c.fs, "role") {
+		if c.invocation.Launch == nil {
+			c.invocation.Launch = &agentidentity.LaunchFacts{}
+		}
+		c.invocation.Launch.Role = *c.roleFlag
 	}
 
 	if err := managedCodexDumbTerminalRefusal(managedTicket); err != nil {
@@ -196,6 +208,15 @@ func runCoopExec(args []string) error {
 			if len(missing) > 0 {
 				return UsageError("interactive Codex requires terminal stdin and stdout (missing: %s)", strings.Join(missing, " and "))
 			}
+		}
+	}
+	if flagWasVisited(c.fs, "role") && c.root != "" {
+		roleRoot := c.root
+		if c.selectorFree {
+			roleRoot = filepath.Join(roleRoot, c.defaultSession)
+		}
+		if err := checkCoopExecRoleConflict(roleRoot, c.agentHandle, *c.roleFlag); err != nil {
+			return err
 		}
 	}
 	command, selected := c.cmdName, c.binaryPath
@@ -372,6 +393,7 @@ func (c *coopExecRun) defineFlags(args []string) ([]string, func()) {
 	c.rootFlag = c.fs.String("root", "", "Root directory (override auto-detection)")
 	c.sessionFlag = c.fs.String("session", "", "Session name (shorthand for --root .agent-mail/<name>)")
 	c.meFlag = c.fs.String("me", "", "Agent handle (override auto-derivation from command name)")
+	c.roleFlag = c.fs.String("role", "", "Declared role to record in the agent identity")
 	c.noInitFlag = c.fs.Bool("no-init", false, "Don't auto-initialize if .amqrc is missing")
 	c.noGitignoreFlag = c.fs.Bool("no-gitignore", false, "When auto-initializing, do not modify .gitignore")
 	c.noWakeFlag = c.fs.Bool("no-wake", false, "Don't start amq wake in background")
@@ -399,6 +421,7 @@ func (c *coopExecRun) defineFlags(args []string) ([]string, func()) {
 		"If neither --session nor --root is given, defaults to the declared",
 		"default_session from .amq/launch.json, or collab when none is declared.",
 		"The agent handle is derived from the command basename unless --me is set.",
+		"--role records the seat's declared role in its identity. Omitting --role keeps a recorded role. A different role that is already recorded is refused. For a seat started by amq launch, a later plain coop exec keeps the role but drops the launch cwd and model.",
 		"",
 		"Examples:",
 		"  amq coop exec claude                              # Exec into Claude Code (declared session or collab)",
@@ -457,6 +480,14 @@ func refuseManagedNameFlagOnWrapperArgs(c *coopExecRun, ticket *launch.Execution
 // session naming choice, the wake injector and managed execution options.
 func (c *coopExecRun) validateFlags() error {
 	var err error
+	if flagWasVisited(c.fs, "role") {
+		if *c.roleFlag == "" {
+			return UsageError("--role must not be blank")
+		}
+		if err := (&agentidentity.LaunchFacts{Role: *c.roleFlag}).Validate(); err != nil {
+			return UsageError("--role: %v", err)
+		}
+	}
 	c.named, err = resolveCoopNamedEnabled(flagWasVisited(c.fs, "named"), *c.namedFlag)
 	if err != nil {
 		return err
@@ -1198,7 +1229,7 @@ func (c *coopExecRun) execAgent() error {
 			startNamer(c.root, c.agentHandle, createdChatID)
 		}
 	}
-	publishAgentIdentity(c.root, c.rootID, c.agentHandle, c.invocation)
+	publishAgentIdentityWithRolePolicy(c.root, c.rootID, c.agentHandle, c.invocation, !c.managedTicketVerified)
 
 	// Managed plans carry their optional signal slots.
 	argv := []string{c.cmdName}
@@ -1995,6 +2026,22 @@ func splitDashDash(args []string) ([]string, []string) {
 	return args, nil
 }
 
+// checkCoopExecRoleConflict prevents a resume from replacing a different
+// non-empty role already recorded for the seat.
+func checkCoopExecRoleConflict(root, handle, requested string) error {
+	recorded, err := agentidentity.Read(root, handle)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return ActionRequiredError("read the recorded seat role: %v", err)
+	}
+	if recorded.Launch == nil || recorded.Launch.Role == "" || recorded.Launch.Role == requested {
+		return nil
+	}
+	return UsageError("--role %q conflicts with recorded role %q", requested, recorded.Launch.Role)
+}
+
 // publishAgentIdentity records which harness is about to run as handle in the
 // handle's existing mailbox below root, so other agents see the handle as
 // observed. rootID is the root's identity token captured when the root was
@@ -2003,6 +2050,10 @@ func splitDashDash(args []string) ([]string, []string) {
 // it. It is discovery metadata only; a failure warns and never stops the
 // start.
 func publishAgentIdentity(root, rootID, handle string, invocation harness.Invocation) {
+	publishAgentIdentityWithRolePolicy(root, rootID, handle, invocation, true)
+}
+
+func publishAgentIdentityWithRolePolicy(root, rootID, handle string, invocation harness.Invocation, preserveRecordedRole bool) {
 	err := func() error {
 		admission, err := admitZapGate(root)
 		if err != nil {
@@ -2024,6 +2075,27 @@ func publishAgentIdentity(root, rootID, handle string, invocation harness.Invoca
 		rec := agentidentity.New(handle, invocation.Harness, invocation.Wrapper, time.Now())
 		rec.UserAlias = invocation.UserAlias
 		rec.Launch = invocation.Launch
+		if preserveRecordedRole {
+			recorded, readErr := agentidentity.ReadPinned(deliveryRoot, handle)
+			if readErr == nil && recorded.Launch != nil && recorded.Launch.Role != "" {
+				requestedRole := ""
+				if rec.Launch != nil {
+					requestedRole = rec.Launch.Role
+				}
+				if requestedRole != recorded.Launch.Role {
+					if requestedRole != "" {
+						_ = writeStderr("warning: keeping recorded role %q for %s instead of requested role %q\n", recorded.Launch.Role, handle, requestedRole)
+					}
+					if rec.Launch == nil {
+						rec.Launch = &agentidentity.LaunchFacts{}
+					} else {
+						launchFacts := *rec.Launch
+						rec.Launch = &launchFacts
+					}
+					rec.Launch.Role = recorded.Launch.Role
+				}
+			}
+		}
 		return agentidentity.Publish(deliveryRoot, rec)
 	}()
 	if err != nil {

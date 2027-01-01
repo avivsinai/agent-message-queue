@@ -8,6 +8,36 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.346.0](https://github.com/avivsinai/agent-message-queue/compare/v0.345.0...v0.346.0) (2027-01-01)
+
+
+### Features
+
+* **board:** one Chart and List switch on the Teams page ([#3345](https://github.com/avivsinai/agent-message-queue/issues/3345)) ([63564d4](https://github.com/avivsinai/agent-message-queue/commit/63564d45dcd4376ed99c1b6c1f5d8d5c7fe13c2c))
+* **coop:** record a declared role with amq coop exec --role ([#3332](https://github.com/avivsinai/agent-message-queue/issues/3332)) ([5046ea7](https://github.com/avivsinai/agent-message-queue/commit/5046ea765fcbb0884f69a188994a13ba37545dcd))
+* **dispatch:** admit work during review and parked waits ([#3339](https://github.com/avivsinai/agent-message-queue/issues/3339)) ([578caa6](https://github.com/avivsinai/agent-message-queue/commit/578caa68f16dd36f45964b00a500950a2919c48c))
+* **launch:** stop verified idle Codex seats on team close ([#3348](https://github.com/avivsinai/agent-message-queue/issues/3348)) ([3e6ca89](https://github.com/avivsinai/agent-message-queue/commit/3e6ca896374977a0e7c2bb2558592f9c1e351be5)), closes [#3200](https://github.com/avivsinai/agent-message-queue/issues/3200)
+
+
+### Bug Fixes
+
+* **acp:** handle detached observer after turn completion in mirror test ([#3359](https://github.com/avivsinai/agent-message-queue/issues/3359)) ([71a9fca](https://github.com/avivsinai/agent-message-queue/commit/71a9fcad1eed8cacf984e07df5eaaf90035e4666))
+* **board:** clean home and participant names in terminal text ([#3354](https://github.com/avivsinai/agent-message-queue/issues/3354)) ([f4e7098](https://github.com/avivsinai/agent-message-queue/commit/f4e70982f8b70592f608b6b92c394fe52ddca0ce))
+* **board:** complete a team request only after its seats start ([#3330](https://github.com/avivsinai/agent-message-queue/issues/3330)) ([6e63156](https://github.com/avivsinai/agent-message-queue/commit/6e6315604b1ccd2d256425c2fe8bd33aaf58673b))
+* **board:** explain inactive collection ([#3317](https://github.com/avivsinai/agent-message-queue/issues/3317)) ([682d280](https://github.com/avivsinai/agent-message-queue/commit/682d28067ec36d4e11f206053d485b81c783d6b0))
+* **board:** fold old Teams seats and clarify work ownership ([#3350](https://github.com/avivsinai/agent-message-queue/issues/3350)) ([e372028](https://github.com/avivsinai/agent-message-queue/commit/e372028b908e343a6c16ec0b30c74a174d6d90bd))
+* **board:** replace command copy buttons with plain guidance ([#3318](https://github.com/avivsinai/agent-message-queue/issues/3318)) ([14eb77a](https://github.com/avivsinai/agent-message-queue/commit/14eb77a06efc8d186ad476d1093824bedb995ca2))
+* **board:** restore delivered planner history ([#3347](https://github.com/avivsinai/agent-message-queue/issues/3347)) ([d1ad324](https://github.com/avivsinai/agent-message-queue/commit/d1ad324f97ffd51c6b6c2bb2c5ce91f2e64c38ba))
+* **plan:** disclose starting time estimates ([#3360](https://github.com/avivsinai/agent-message-queue/issues/3360)) ([0a52ce2](https://github.com/avivsinai/agent-message-queue/commit/0a52ce2f6822441ed85de65a6d37e034e2ffae68))
+* **remote:** preserve events schema and lock manifest on link add ([#3352](https://github.com/avivsinai/agent-message-queue/issues/3352)) ([1133913](https://github.com/avivsinai/agent-message-queue/commit/11339134aee11d3edb10e0c5a5fc34e4c828c551))
+* **team:** tell the requester when a Claude seat waits at folder trust ([#3331](https://github.com/avivsinai/agent-message-queue/issues/3331)) ([003432e](https://github.com/avivsinai/agent-message-queue/commit/003432ed06f75ab32f251f6da5012fdb775c4002))
+
+
+### Performance Improvements
+
+* **ci:** reserve macOS for pull requests and release commits ([#3353](https://github.com/avivsinai/agent-message-queue/issues/3353)) ([33c5fad](https://github.com/avivsinai/agent-message-queue/commit/33c5fad2e2f82bac759ece9280429d4c079961ee))
+* **thread:** check timed requests for replies in one pass ([#3361](https://github.com/avivsinai/agent-message-queue/issues/3361)) ([9c69237](https://github.com/avivsinai/agent-message-queue/commit/9c6923753b5d986625e5f4b18ee999650da6a5bb))
+
 ## [0.345.0](https://github.com/avivsinai/agent-message-queue/compare/v0.344.0...v0.345.0) (2027-01-01)
 
 

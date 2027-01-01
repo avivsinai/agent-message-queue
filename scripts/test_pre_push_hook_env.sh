@@ -61,10 +61,10 @@ if ! env \
   exit 1
 fi
 
-[ -f "$REPORT" ] || { echo "FAIL: hook never ran make check"; exit 1; }
+[ -f "$REPORT" ] || { echo "FAIL: hook never ran make"; exit 1; }
 leaked="$(cat "$REPORT")"
 if [ -n "$(printf '%s' "$leaked" | tr -d ' ')" ]; then
-  echo "FAIL: hook leaked git env into make check:$leaked"
+  echo "FAIL: hook leaked git env into make:$leaked"
   exit 1
 fi
 
@@ -84,8 +84,8 @@ rm -f "$CALL_REPORT"
 path="$BIN:$PATH"
 if ! env MAKE_ENV_REPORT="$WORK/normal-env" MAKE_CALL_REPORT="$CALL_REPORT" PATH="$path" \
   git -C "$REPO" push -q origin HEAD:refs/heads/merged > "$normal_out" 2>&1 ||
-  [ "$(cat "$CALL_REPORT" 2>/dev/null || true)" != "make check" ]; then
-  echo "FAIL: normal push did not run exactly one make check"
+  [ "$(cat "$CALL_REPORT" 2>/dev/null || true)" != "make check-public-source fmt-check" ]; then
+  echo "FAIL: normal push did not run exactly the two local checks"
   cat "$normal_out"
   exit 1
 fi

@@ -3,8 +3,10 @@
   <div class="team-org-page" data-team-org-page>
   <header class="org-head">
     <div><h1 id="heading-{{$.Route}}">Teams</h1>{{if .Org}}<p class="org-summary" data-team-org-summary>{{$chart.Summary}}</p>{{end}}</div>
-    {{if .Org}}{{with $chart.Waiting}}<button type="button" class="waits-pill" data-org-open="{{(index . 0).Key}}"><span class="pill-dot" aria-hidden="true"></span>{{if eq (len .) 1}}{{(index . 0).Handle}} waits for you{{else}}{{len .}} wait for you{{end}}</button>{{end}}{{end}}
-    {{if .Org}}<div class="chips team-view-switch" role="group" aria-label="Teams view" data-team-org-switch hidden><button type="button" class="chip" aria-pressed="false" data-team-org-mode="canvas">Chart</button><button type="button" class="chip" aria-pressed="true" data-team-org-mode="list">List</button></div>{{end}}
+    {{if .Org}}<div class="team-head-actions">
+      {{with $chart.Waiting}}<button type="button" class="waits-pill" data-org-open="{{(index . 0).Key}}"><span class="pill-dot" aria-hidden="true"></span>{{if eq (len .) 1}}{{(index . 0).Handle}} waits for you{{else}}{{len .}} wait for you{{end}}</button>{{end}}
+      <div class="chips team-view-switch" role="group" aria-label="Teams view" data-team-org-switch hidden><button id="team-org-mode-chart" type="button" class="chip" aria-pressed="false" data-team-org-mode="canvas">Chart</button><button id="team-org-mode-list" type="button" class="chip" aria-pressed="true" data-team-org-mode="list">List</button></div>
+    </div>{{end}}
   </header>
   {{if .RecordReadError}}<p class="read-error">Team records could not be read.</p>{{end}}
   {{if .ModelRequestReadError}}<p class="read-error">Model requests not read.</p>{{end}}
@@ -36,9 +38,9 @@
             </div>
           </div>
         </div>
-        <div class="org-tools" role="group" aria-label="Zoom">
-          <button type="button" class="btn tool-btn" aria-label="Zoom out" data-team-org-zoom="out">−</button><span class="zoom-level" data-team-org-percent></span><button type="button" class="btn tool-btn" aria-label="Zoom in" data-team-org-zoom="in">+</button><button type="button" class="btn tool-btn" aria-label="Fit the chart" data-team-org-fit>Fit</button>
-        </div>
+      </div>
+      <div class="org-tools" role="group" aria-label="Zoom">
+        <button type="button" class="btn tool-btn" aria-label="Zoom out" data-team-org-zoom="out">−</button><span class="zoom-level" data-team-org-percent></span><button type="button" class="btn tool-btn" aria-label="Zoom in" data-team-org-zoom="in">+</button><button type="button" class="btn tool-btn" aria-label="Fit the chart" data-team-org-fit>Fit</button>
       </div>
       {{template "team-list" $.Data}}
       <div class="org-legend" data-team-org-legend>

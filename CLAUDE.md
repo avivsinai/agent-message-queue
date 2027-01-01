@@ -31,7 +31,7 @@ make test           # go test ./... in both modules (cmd/amq-link has its own go
 make fmt            # gofmt -w
 make vet            # go vet
 make lint           # golangci-lint
-make check          # static gates the pre-push hook runs
+make check          # all static gates; the pre-push hook runs two, CI the rest
 make ci             # check plus tests, smoke, contract, and hook-env checks
 make check-skills   # validate canonical and symlinked skill content
 scripts/worktree.sh add <name> [<base-ref>]  # detached worktree under ~/workspace/agent-message-queue-wt

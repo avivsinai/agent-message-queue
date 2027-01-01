@@ -115,10 +115,13 @@ type Station struct {
 	// NotCounted names assigned tracker items excluded from the seat's
 	// current workload and explains each exclusion.
 	NotCounted []string `json:"not_counted,omitempty"`
-	// HandleSessions is set when a card names the handle without a session
-	// and the handle has a mailbox in that many sessions: the card is listed
-	// under each of them, and the board does not guess which one works on it.
+	// HandleSessions records how many sessions have a card owner's handle
+	// when the card names no session. It keeps the shared-handle routing
+	// fact; the card itself belongs only to the most recently active seat.
 	HandleSessions int `json:"handle_sessions,omitempty"`
+	// sessionlessWork keeps an unassigned handle-only card visible in the
+	// Teams words without making it the seat's current work.
+	sessionlessWork bool
 	// Says is the agent's presence note and Status its free-text presence
 	// status: self-reports, quoted, never facts. The published station
 	// keeps the seat's own text whatever its age; what the plate shows and
@@ -280,6 +283,8 @@ type DormantMailboxes struct {
 // advanced first.
 var nowStages = map[Stage]int{StageInProgress: 0, StageInReview: 1, StageReady: 2, StageBlocked: 3}
 
+const sessionlessOwnerActiveFor = 24 * time.Hour
+
 // seatWorkRank is a card's rank among a seat's current work, and whether it
 // is seat work at all. A Ready card that waits for the owner is the owner's
 // to act on: no seat can begin it.
@@ -345,9 +350,31 @@ func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time, notifie
 		}
 	}
 	handleSessions := map[string]int{}
+	type latestHandleOwner struct {
+		key  [2]string
+		at   time.Time
+		tied bool
+	}
+	latestOwners := map[string]latestHandleOwner{}
 	for _, rs := range m.Roster {
 		for _, a := range append(append([]RosterAgent{}, rs.Agents...), rs.Quiet...) {
 			handleSessions[a.Handle]++
+			if a.Human || len(byHandle[a.Handle]) == 0 {
+				continue
+			}
+			at, _, _, _ := lastActivity(a, observed)
+			if at.IsZero() || now.Sub(at) > sessionlessOwnerActiveFor {
+				continue
+			}
+			key := [2]string{a.Session, a.Handle}
+			current, ok := latestOwners[a.Handle]
+			switch {
+			case !ok || at.After(current.at):
+				latestOwners[a.Handle] = latestHandleOwner{key: key, at: at}
+			case at.Equal(current.at) && key != current.key:
+				current.tied = true
+				latestOwners[a.Handle] = current
+			}
 		}
 	}
 	for _, rs := range m.Roster {
@@ -361,10 +388,13 @@ func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time, notifie
 			work := append([]owned{}, bySeat[key]...)
 			ownsWork := len(work) > 0 || openObligation[key]
 			if shared := byHandle[a.Handle]; len(shared) > 0 {
-				work = append(work, shared...)
-				// A card that names only the handle is this seat's work
-				// when no other session has the handle.
-				ownsWork = ownsWork || handleSessions[a.Handle] == 1
+				// Without a session, only the one most recently active seat can
+				// own the card. No recent seat, or a tie, admits no seat.
+				owner, ok := latestOwners[a.Handle]
+				if ok && !owner.tied && owner.key == key {
+					work = append(work, shared...)
+					ownsWork = true
+				}
 			}
 			// The notifier handle stays on the Floor when it is a seat by
 			// evidence: it owns a card, has usage, a live wake, or unread
@@ -386,6 +416,7 @@ func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time, notifie
 				dormant++
 				continue
 			}
+			st.sessionlessWork = len(byHandle[a.Handle]) > 0
 			st.NotCounted = excluded[a.Handle]
 			slices.Sort(st.NotCounted)
 			for _, w := range work {
