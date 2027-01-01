@@ -223,3 +223,35 @@ other users can have write permission. The door does not take any other file,
 such as one that root installed, and the log does not always say so. Restart
 the door then. `--no-self-upgrade` turns the upgrade off. A door built with
 `go build` has no release version and also needs a restart.
+
+## Status
+
+`amq-door status` reports local runtime health, observed TLS security, and
+resource limits without modifying state or exposing secrets:
+
+```sh
+amq-door status                 # short text summary
+amq-door status --json          # structured JSON report
+amq-door status --require-pqc   # fail unless observed TLS connections use PQC
+```
+
+A running `amq-door up` atomically writes a bounded state file at
+`~/.amq/door/status.json` (mode `0600` in the `0700` state directory) tagged
+with its schema version, process generation, config generation, and observation
+timestamp. The command reads that local file and probes the `.up` process lock;
+there is no public HTTP status endpoint.
+
+- **Exit codes**: `0` when healthy; `6` when not running, unhealthy, or
+  unknown. Missing, stale, malformed, or older-generation state files are
+  reported as `unknown` and exit `6`, never as healthy.
+- **Observed TLS**: Direct TLS reports the real negotiated `tls_version` and
+  `curve` for observed connections. Behind a reverse proxy, TLS is reported as
+  `unknown` because the door cannot certify TLS terminated at the proxy. With
+  `--require-pqc`, any non-PQC fallback (such as `X25519`), proxy-terminated
+  `unknown` state, or lack of observed connections fails with exit `6`; the
+  flag does not change what `amq-door up` accepts.
+- **Resources**: Concurrency and rate limits (`in_flight_requests`,
+  `mailbox_in_flight_requests`, `amq_processes`, `mailbox_rate`,
+  `refused_bearers_rate`, `oauth_rate`) are reported as typed
+  `{used, limit, unit, headroom}` objects with fixed cardinality. Counters
+  reset across process generations.

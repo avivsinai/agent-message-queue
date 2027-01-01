@@ -30,6 +30,7 @@ type door struct {
 	amq     *amqCLI
 	log     *log.Logger
 	bearers bearers
+	metrics *doorMetrics
 }
 
 type (

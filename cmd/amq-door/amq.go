@@ -61,6 +61,14 @@ type runner func(ctx context.Context, stdin string, maxOutput int, args ...strin
 type amqCLI struct {
 	config func() *config
 	run    runner
+	slots  chan struct{}
+}
+
+func (a *amqCLI) inFlightCount() int {
+	if a == nil || a.slots == nil {
+		return 0
+	}
+	return len(a.slots)
 }
 
 func newAMQ(cfg func() *config, dir string) *amqCLI {
@@ -74,7 +82,7 @@ func newAMQ(cfg func() *config, dir string) *amqCLI {
 		}
 		return runProgram(ctx, cfg(), dir, stdin, maxOutput, args...)
 	}
-	return &amqCLI{config: cfg, run: run}
+	return &amqCLI{config: cfg, run: run, slots: slots}
 }
 
 func runProgram(ctx context.Context, cfg *config, dir, stdin string, maxOutput int, args ...string) (output, error) {

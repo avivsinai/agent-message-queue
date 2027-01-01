@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -22,7 +23,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
@@ -130,6 +130,19 @@ func (l *limiter) allow(key string, limit int) bool {
 	return entry.count <= limit
 }
 
+func (l *limiter) maxCount(now time.Time) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	peak := 0
+	for _, elem := range l.entries {
+		entry := elem.Value.(*limitEntry)
+		if now.Sub(entry.window) < time.Minute && entry.count > peak {
+			peak = entry.count
+		}
+	}
+	return peak
+}
+
 // bearers bounds the file checks that refused bearers cause. When the count of
 // one minute is used up, only a bearer that the door knows gets a file check,
 // so a stranger cannot shut out an agent that works.
@@ -190,6 +203,15 @@ func (b *bearers) forget(l login) {
 	}
 }
 
+func (b *bearers) currentRefused(now time.Time) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.window.IsZero() || now.Sub(b.window) >= time.Minute {
+		return 0
+	}
+	return b.refused
+}
+
 // clientKeyOf groups the addresses that one IPv6 client normally controls.
 // Behind a proxy, the client is the last entry of X-Forwarded-For: the proxy
 // wrote it, and a client can write only the entries before it.
@@ -245,6 +267,24 @@ func (g *gate) leave(key string) {
 	}
 }
 
+func (g *gate) count(key string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.running[key]
+}
+
+func (g *gate) maxCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	peak := 0
+	for _, n := range g.running {
+		if n > peak {
+			peak = n
+		}
+	}
+	return peak
+}
+
 // handler serves the tools and the login at the configured origin.
 func (d *door) handler(clientKey []byte) http.Handler {
 	login := &oauthServer{door: d, key: clientKey}
@@ -256,15 +296,17 @@ func (d *door) handler(clientKey []byte) http.Handler {
 		// The Host check below is stricter.
 		DisableLocalhostProtection: true,
 	})
-	var requests, authorizeLimit, tokenLimit, registerLimit limiter
-	var inFlight, total gate
+	if d.metrics == nil {
+		d.metrics = newDoorMetrics(newGeneration(), time.Now().UTC(), cfg.endsTLS())
+	}
+	metrics := d.metrics
 	limited := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := auth.TokenInfoFromContext(r.Context()).UserID
-		if !requests.allow(name, d.config.Load().RequestsPerMinute) || !inFlight.enter(name, maxMailboxRequests) {
+		if !metrics.requests.allow(name, d.config.Load().RequestsPerMinute) || !metrics.inFlight.enter(name, maxMailboxRequests) {
 			tooMany(w)
 			return
 		}
-		defer inFlight.leave(name)
+		defer metrics.inFlight.leave(name)
 		tools.ServeHTTP(w, r)
 	})
 	const metadataPath = "/.well-known/oauth-protected-resource"
@@ -293,10 +335,10 @@ func (d *door) handler(clientKey []byte) http.Handler {
 	mux.Handle(metadataPath+mcpPath, metadata)
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", login.serverMetadata)
 	mux.HandleFunc("GET /.well-known/openid-configuration", login.serverMetadata)
-	mux.Handle("GET "+authorizePath, public(&authorizeLimit, login.authorize))
-	mux.Handle("POST "+authorizePath, http.NewCrossOriginProtection().Handler(public(&authorizeLimit, login.authorize)))
-	mux.Handle("POST "+tokenPath, public(&tokenLimit, login.token))
-	registerHandler := public(&registerLimit, login.register)
+	mux.Handle("GET "+authorizePath, public(&metrics.authorizeLimit, login.authorize))
+	mux.Handle("POST "+authorizePath, http.NewCrossOriginProtection().Handler(public(&metrics.authorizeLimit, login.authorize)))
+	mux.Handle("POST "+tokenPath, public(&metrics.tokenLimit, login.token))
+	registerHandler := public(&metrics.registerLimit, login.register)
 	mux.HandleFunc("POST "+registerPath, func(w http.ResponseWriter, r *http.Request) {
 		if d.config.Load().DisableDynamicRegistration {
 			http.NotFound(w, r)
@@ -310,11 +352,11 @@ func (d *door) handler(clientKey []byte) http.Handler {
 			http.Error(w, "wrong host", http.StatusMisdirectedRequest)
 			return
 		}
-		if !total.enter("", maxRequests) {
+		if !metrics.total.enter("", maxRequests) {
 			tooMany(w)
 			return
 		}
-		defer total.leave("")
+		defer metrics.total.leave("")
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		mux.ServeHTTP(w, r)
@@ -361,6 +403,9 @@ func (d *door) reload(certificate *atomic.Pointer[tls.Certificate]) error {
 	}
 	certificate.Store(pair)
 	d.config.Store(next)
+	if d.metrics != nil && !reflect.DeepEqual(running, next) {
+		d.metrics.configGen.Add(1)
+	}
 	return later
 }
 
@@ -400,14 +445,18 @@ func runUp(ctx context.Context, stderr io.Writer, noUpgrade bool) error {
 	if err != nil {
 		return err
 	}
-	release, ok, err := lock.TryExclusive(filepath.Join(state.dir, "locks", ".up"))
+	generation := newGeneration()
+	release, ok, err := acquireUpLock(filepath.Join(state.dir, "locks", upLockName), generation)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return errors.New("another amq-door up already runs with these settings")
 	}
-	defer release()
+	defer func() {
+		_ = os.Remove(filepath.Join(state.dir, statusFileName))
+		release()
+	}()
 	cfg, err := loadConfig(state.dir)
 	if err != nil {
 		return err
@@ -422,7 +471,11 @@ func runUp(ctx context.Context, stderr io.Writer, noUpgrade bool) error {
 	if err != nil {
 		return err
 	}
-	d := &door{state: state, log: logger}
+	d := &door{
+		state:   state,
+		log:     logger,
+		metrics: newDoorMetrics(generation, time.Now().UTC(), cfg.endsTLS()),
+	}
 	d.config.Store(cfg)
 	d.amq = newAMQ(d.config.Load, state.dir)
 	if d.project, err = d.amq.project(ctx); err != nil {
@@ -441,6 +494,7 @@ func runUp(ctx context.Context, stderr io.Writer, noUpgrade bool) error {
 			ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 			WriteTimeout: toolTimeout + 30*time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10,
 			TLSConfig: doorTLSConfig(&certificate),
+			ConnState: d.metrics.connState,
 		}
 		listener, err := net.Listen("tcp", cfg.Listen)
 		if err != nil {
@@ -503,13 +557,21 @@ func (d *door) serveUntilUpgrade(ctx context.Context, failed <-chan error, upgra
 	upgrades := time.NewTicker(upgradeInterval)
 	defer upgrades.Stop()
 	var swept time.Time
-	for {
+	var notify <-chan struct{}
+	if d.metrics != nil {
+		notify = d.metrics.notify
+	}
+	tick := func() {
 		changed.report("settings", d.reload(certificate))
 		changed.report("webhooks", ringer.pass(ctx))
+		changed.report("status", d.writeStatus(time.Now()))
 		if now := time.Now(); now.Sub(swept) >= sweepInterval {
 			changed.report("old results", d.state.sweepResults(now))
 			swept = now
 		}
+	}
+	tick()
+	for {
 		select {
 		case <-ctx.Done():
 			return nil, nil
@@ -519,7 +581,10 @@ func (d *door) serveUntilUpgrade(ctx context.Context, failed <-chan error, upgra
 			if candidate := upgrade(now); candidate != nil {
 				return candidate, nil
 			}
+		case <-notify:
+			changed.report("status", d.writeStatus(time.Now()))
 		case <-poll.C:
+			tick()
 		}
 	}
 }
