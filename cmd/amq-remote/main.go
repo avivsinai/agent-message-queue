@@ -53,9 +53,10 @@ const linkUsage = `  link add NAME URL --code CODE
   link call TOOL --args J  Call a linked server's tool (--wait for the final state,
                            --idempotency-key K; resume K after a lost answer)
   link events add|remove --link NAME --to SEAT
-                           Add or remove an event subscription on a linked server
+                           Subscribe a seat or remove it from every local
+                           subscription for this link
   link events list|off --link NAME
-                           List or disable event subscriptions on a linked server
+                           List or turn off this link's local event subscriptions
   mcp --link NAME          Serve a linked server's tools as a stdio MCP server
 `
 
