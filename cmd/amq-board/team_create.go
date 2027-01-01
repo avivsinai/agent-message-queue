@@ -1780,7 +1780,7 @@ func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordi
 	return brief + "Engineering quality bar (every change):\n" + teamLeadQualityBar + "\n\nTask tags:\n" + teamLeadTagRule, nil
 }
 
-func committedTeamRecord(plan teamCreatePlan) (team.Record, error) {
+func committedTeamRecord(plan teamCreatePlan, coordinator string) (team.Record, error) {
 	root := plan.Repository.ProjectRoot
 	var allocations []teamCreateSeatAllocation
 	if plan.Request.SchemaVersion == 2 {
@@ -1795,7 +1795,7 @@ func committedTeamRecord(plan teamCreatePlan) (team.Record, error) {
 	}
 	lead := plan.Fleet.Agents[0]
 	record := team.Record{Schema: team.SchemaVersion, Name: plan.Request.Name, Repo: root, Session: plan.Request.Name, State: "open",
-		SubjectDigest: plan.SubjectDigest, CreatedUTC: plan.Created.UTC().Format(time.RFC3339),
+		SubjectDigest: plan.SubjectDigest, Coordinator: coordinator, CreatedUTC: plan.Created.UTC().Format(time.RFC3339),
 		Lead: team.Seat{Handle: lead.Handle, Program: lead.Command[0], Model: lead.Command[2], Worktree: root}, Coders: []team.Seat{}}
 	if plan.Request.SchemaVersion != 2 {
 		for _, coder := range plan.Fleet.Agents[1:] {
@@ -1885,7 +1885,11 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 	if record.State != teamMissionSent || plan.Mission.ID == "" || plan.Mission.Thread == "" || plan.Mission.Recipient != plan.Request.Name+"-lead" {
 		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "the saved Mission result is invalid; inspect the exact outbox before completion", nil)
 	}
-	teamRecord, err := committedTeamRecord(plan)
+	coordinator := ""
+	if record.TeamRequest != nil {
+		coordinator = record.TeamRequest.Requester.Handle
+	}
+	teamRecord, err := committedTeamRecord(plan, coordinator)
 	if err == nil {
 		err = team.EnsureRecord(store.BaseRoot, teamRecord)
 	}

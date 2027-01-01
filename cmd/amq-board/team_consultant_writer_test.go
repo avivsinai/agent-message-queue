@@ -202,7 +202,7 @@ func TestTeamConsultantPreviewAndRecordUseCanonicalOrder(t *testing.T) {
 		t.Fatalf("preview canonical order: types=%v handles=%v", gotTypes, gotHandles)
 	}
 	plan.SubjectDigest = "sha256:" + strings.Repeat("a", 64)
-	record, err := committedTeamRecord(plan)
+	record, err := committedTeamRecord(plan, "")
 	if err != nil {
 		t.Fatal(err)
 	}
