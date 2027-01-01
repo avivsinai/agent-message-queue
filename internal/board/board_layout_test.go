@@ -356,8 +356,12 @@ func TestBoardPageLayout(t *testing.T) {
 
 // cssMediaBlocks returns the bodies of every @media block whose query is exactly query.
 func cssMediaBlocks(css, query string) string {
+	return cssAtRuleBlocks(css, "media", query)
+}
+
+func cssAtRuleBlocks(css, rule, query string) string {
 	var out strings.Builder
-	head := "@media" + query + "{"
+	head := "@" + rule + query + "{"
 	for rest := css; ; {
 		i := strings.Index(rest, head)
 		if i < 0 {

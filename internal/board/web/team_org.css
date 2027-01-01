@@ -2,8 +2,9 @@
    consultants beside their team lead. The rules below are the reference ones; AMQ additions follow them. */
 .org-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px 24px; }
 .org-summary { margin: 8px 0 0; max-width: 66ch; color: var(--body); font-size: 17px; line-height: 1.45; }
+.org-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
+.org-actions:not(:has(> :not([hidden]))) { display: none; }
 .team-view-switch { margin: 0; }
-.team-head-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
 .waits-pill { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 16px 4px 12px; border: 0; border-radius: 999px; background: var(--wait); color: #FFFFFF; font-size: 14px; font-weight: 600; }
 .waits-pill:hover { background: var(--wait-ink); }
 .pill-dot { width: 8px; height: 8px; border-radius: 50%; background: #FFFFFF; }
@@ -11,7 +12,7 @@
 .org-warn { margin: 10px 0 0; color: var(--body); font-size: 13px; }
 .org-body { display: grid; align-items: start; gap: 16px; margin-top: 20px; }
 .org-body.with-detail { grid-template-columns: minmax(0, 1fr) 340px; }
-.org-main { position: relative; min-width: 0; }
+.org-main { position: relative; min-width: 0; container-type: inline-size; }
 /* The chart is a canvas: one transformed layer (.org-stage) inside a fixed frame; drag pans, Control-wheel or pinch zooms */
 .org-frame { position: relative; height: clamp(380px, calc(100vh - 260px), 880px); overflow: hidden; overflow: clip; border: 1px solid var(--line); border-radius: 16px; background: var(--card); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
 .org-frame.dragging { cursor: grabbing; }
@@ -170,7 +171,12 @@ a.ask-link:hover { background: var(--wait-ink); color: #FFFFFF; }
 .list-old li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; padding: 8px 0; }
 .list-old li > :first-child { flex: 1 1 12ch; font-weight: 600; }
 .list-old time { color: var(--muted); font-size: 13px; }
-@media (max-width: 600px) { .agent-table td:empty { display: none; } }
+@media (max-width: 600px) {
+  .agent-table td:empty { display: none; }
+}
+@container (max-width: 480px) {
+  .org-tools { position: static; width: max-content; max-width: 100%; margin: 8px 0 0 auto; }
+}
 @media (pointer: coarse) { .org-list .linkish { display: inline-flex; align-items: center; min-height: 44px; } }
 /* Below the chart: seats on no team and closed teams. */
 .team-other-seat h3 { margin: 0 0 4px; font-size: 16px; }
