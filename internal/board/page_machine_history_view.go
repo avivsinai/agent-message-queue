@@ -596,6 +596,6 @@ func writeMachineModelRows(b *strings.Builder, rows []MachineHistoryModel) {
 			noPrice = " [No price]"
 		}
 		fmt.Fprintf(b, "    %s (%s)%s: %s tokens; cached %s; %s; unpriced %s\n",
-			row.Model, row.Harness, noPrice, machineTokens(row.Tokens.Total), machineTokens(row.Tokens.CacheRead), machineMoneyWithUnpriced(row.CostUSD, row.Unpriced), machineTokens(row.Unpriced))
+			clean(row.Model), row.Harness, noPrice, machineTokens(row.Tokens.Total), machineTokens(row.Tokens.CacheRead), machineMoneyWithUnpriced(row.CostUSD, row.Unpriced), machineTokens(row.Unpriced))
 	}
 }

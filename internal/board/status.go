@@ -644,7 +644,7 @@ func statusSeatState(state StationState) string {
 func writeStatus(b *strings.Builder, m Model) {
 	v := statusForModel(m)
 	for _, row := range v.Unreleased {
-		fmt.Fprintf(b, "Unreleased %s: %s\n", clean(row.Repo), row.description(m.GeneratedAt))
+		fmt.Fprintf(b, "Unreleased %s: %s\n", clean(row.Repo), clean(row.description(m.GeneratedAt)))
 	}
 	if v.BoardPublisher != "" {
 		fmt.Fprintf(b, "%s\n", v.BoardPublisher)

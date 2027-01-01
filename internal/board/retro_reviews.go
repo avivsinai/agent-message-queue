@@ -235,7 +235,7 @@ func WriteRetroReviewText(w io.Writer, report RetroReviewReport) error {
 			seat := retroSeatLabel(row.Session, row.Handle, row.Handle == thread.HumanHandle)
 			if _, err := fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n", seat,
 				row.Go, row.ChangesRequested, row.Hold, row.Commits, row.N,
-				row.Unknown, row.DeclaredUnconfirmed, row.VerdictConflicts, retroReviewModel(row)); err != nil {
+				row.Unknown, row.DeclaredUnconfirmed, row.VerdictConflicts, clean(retroReviewModel(row))); err != nil {
 				return err
 			}
 		}

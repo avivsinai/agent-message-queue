@@ -227,7 +227,7 @@ func quotaItems(accounts []AccountUsage, now time.Time) []quotaItem {
 				continue
 			}
 			item := quotaItem{
-				Account: accountDisplayName(a), Subject: strings.TrimSpace(l.Bucket + " " + subject),
+				Account: accountDisplayName(a), Subject: clean(strings.TrimSpace(l.Bucket + " " + subject)),
 				Remaining: remainingQuota(&l),
 			}
 			if l.ResetsAt != nil {
