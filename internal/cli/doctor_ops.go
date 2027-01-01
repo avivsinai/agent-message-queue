@@ -382,14 +382,14 @@ func runOpsChecksWithDeliveryRoot(
 				),
 			})
 		}
-		if agent.InputHold != "" {
+		if agent.InputHold != "" && agent.UnreadCount > 0 {
 			result.Hints = append(result.Hints, opsHint{
 				Code:   "input_hold",
 				Status: "warn",
 				Message: fmt.Sprintf(
 					"Agent %s input hold: %s until %s (the owner may be typing)",
 					agent.Handle,
-					agent.InputHold,
+					wakeInputHoldText(agent.InputHold),
 					agent.InputHoldUntil.UTC().Format("15:04:05")+" UTC",
 				),
 			})

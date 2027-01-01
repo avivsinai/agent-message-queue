@@ -130,6 +130,13 @@ func (cfg *wakeConfig) setInputHold(read, at time.Time, armed bool) {
 	cfg.inputGuard.staleKind = kind
 }
 
+func wakeInputHoldText(kind string) string {
+	if kind == "read" {
+		return "recent terminal input"
+	}
+	return kind
+}
+
 func activeWakeInputHold(kind, until string, now time.Time) (string, time.Time) {
 	if kind != "draft" && kind != "read" {
 		return "", time.Time{}

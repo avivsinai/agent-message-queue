@@ -1332,7 +1332,7 @@ func writeWakeCheckText(result wakeCheckResult) error {
 		if until, err := time.Parse(time.RFC3339Nano, release); err == nil {
 			release = until.UTC().Format("15:04:05") + " UTC"
 		}
-		lines = append(lines, fmt.Sprintf("  input hold: %s until %s (the owner may be typing)", result.InputHold, release))
+		lines = append(lines, fmt.Sprintf("  input hold: %s until %s (the owner may be typing)", wakeInputHoldText(result.InputHold), release))
 	}
 	if delivery := result.DoorbellDelivery; delivery != nil {
 		lines = append(lines, "  Doorbell: "+delivery.description())

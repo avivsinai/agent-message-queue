@@ -284,6 +284,21 @@ func TestWakeInputHoldPresenceClearsAfterDoorbell(t *testing.T) {
 	}
 }
 
+// Review finding: mail read in another terminal cleared the cohort but left its input hold visible.
+func TestWakeInputHoldPresenceClearsWhenMailDrains(t *testing.T) {
+	h := newDraftInputHoldPresenceTest(t)
+	record, _ := readWakeInputHoldPresenceFixture(t, h)
+	if record.InputHold == "" {
+		t.Fatal("test setup did not persist the input hold")
+	}
+	h.drain()
+	h.scan(h.cfg)
+	record, _ = readWakeInputHoldPresenceFixture(t, h)
+	if record.InputHold != "" || record.InputHoldUntil != "" {
+		t.Fatalf("drained mail left input hold %q until %q", record.InputHold, record.InputHoldUntil)
+	}
+}
+
 // agent-message-queue-1l1c: a queued or system item runs the same submit hook
 // as an owner's Enter, so a submit stamp newer than the last read never proves
 // the editor is empty. A draft read before that delivery must hold the

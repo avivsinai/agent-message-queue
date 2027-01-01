@@ -452,7 +452,15 @@ starts, so an existing session takes the new hook at its next start.
 seat, `proper (cursor)` for an armed raw or paste Cursor seat, and
 `input guard: plain` for a seat without the hook. `amq wake check
 --json` records this as `input_guard` (`wake.input_guard` in schema v2).
-While a doorbell waits, `presence.json` records `input_hold` as `draft` or `read` and `input_hold_until` as its UTC release time. For a live notifier, `amq wake check` and `amq doctor` show the active hold and release time, and the wake clears both fields when the hold ends or the doorbell is sent.
+While a doorbell waits, `presence.json` records `input_hold` as `draft`
+or `read`, plus `input_hold_until` as its UTC release time. For a live
+notifier, `amq wake check` shows them at `input_hold` and
+`input_hold_until`, or `wake.input_hold` and `wake.input_hold_until` in
+schema 2. Doctor agent JSON uses `input_hold` and `input_hold_until`.
+Text uses "recent terminal input" for `read`. The wake clears both fields
+when delivery finishes or its mail drains. Readers hide an expired hold
+even when no new attempt runs. `input_stale_for 0` holds without a release
+time and is not shown as an active input hold.
 For a doorbell pass that consults the input guard, the notification result records `input_guard` and, when enabled, `input_decision` (`plain`, `clean_own`, `unknown`, or `stale`). Records written by an earlier version may still carry `clean_submit`; that value is accepted on read.
 A `written` result with `input_decision: unknown` means the wake did not type the doorbell text on that pass, so measure an observed hold from the first such result to the later write for the same pending messages and use that pass’s decision to identify the release reason.
 

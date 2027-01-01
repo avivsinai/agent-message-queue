@@ -86,7 +86,7 @@ func TestDoctorReportsActiveInputHoldNextToParkedDoorbell(t *testing.T) {
 			parked = i
 		case "input_hold":
 			input = i
-			if !strings.Contains(hint.Message, "notifier") || !strings.Contains(hint.Message, "read") ||
+			if !strings.Contains(hint.Message, "notifier") || !strings.Contains(hint.Message, "recent terminal input") ||
 				!strings.Contains(hint.Message, until.Format("15:04:05")+" UTC") {
 				t.Errorf("input hold message = %q", hint.Message)
 			}
@@ -94,5 +94,57 @@ func TestDoctorReportsActiveInputHoldNextToParkedDoorbell(t *testing.T) {
 	}
 	if parked < 0 || input != parked+1 {
 		t.Fatalf("doorbell_parked=%d input_hold=%d, want adjacent hints: %+v", parked, input, result.Hints)
+	}
+}
+
+func TestDoctorInputHoldRequiresUnreadMail(t *testing.T) {
+	root := setupPresenceSourceFixture(t)
+	writeInputHoldPresenceForTest(t, root, "notifier", "draft", time.Now().Add(5*time.Minute), false)
+	result := runOpsChecks(root, "test", false)
+	for _, hint := range result.Hints {
+		if hint.Code == "input_hold" {
+			t.Fatalf("doctor showed an input hold with no unread mail: %+v", hint)
+		}
+	}
+}
+
+func TestInputHoldReadersRequireLiveWakeAndFutureRelease(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		live  bool
+		until func(time.Time) time.Time
+	}{
+		{name: "expired", live: true, until: func(now time.Time) time.Time { return now.Add(-time.Minute) }},
+		{name: "no live wake", live: false, until: func(now time.Time) time.Time { return now.Add(5 * time.Minute) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var root, agent string
+			if test.live {
+				root = setupPresenceSourceFixture(t)
+				agent = "notifier"
+			} else {
+				root = secureTempDirForTest(t)
+				agent = "worker"
+				if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeInputHoldPresenceForTest(t, root, agent, "draft", test.until(time.Now()), false)
+			output, err := captureEnvStdout(t, func() error {
+				return runWakeCheck([]string{"--root", root, "--me", agent, "--json"})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(output, `"input_hold"`) {
+				t.Errorf("wake check showed an inactive input hold: %s", output)
+			}
+			result := runOpsChecks(root, "test", false)
+			for _, hint := range result.Hints {
+				if hint.Code == "input_hold" {
+					t.Errorf("doctor showed an inactive input hold: %+v", hint)
+				}
+			}
+		})
 	}
 }

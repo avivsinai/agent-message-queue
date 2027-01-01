@@ -1809,7 +1809,7 @@ func persistWakeDoorbellStatus(cfg *wakeConfig) error {
 	if !parked {
 		desired.attempts = 0
 	}
-	if cfg.inputGuard != nil && !cfg.inputGuard.staleAt.IsZero() {
+	if cfg.doorbell.phase == wakeDoorbellRetrying && cfg.inputGuard != nil && !cfg.inputGuard.staleAt.IsZero() {
 		desired.inputHold = cfg.inputGuard.staleKind
 		if desired.inputHold == "" {
 			desired.inputHold = "read"
