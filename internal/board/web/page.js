@@ -1006,10 +1006,11 @@
   var barLiveText = document.getElementById("bar-live-text");
   var liveMessage = "", liveError = false, liveWaiting = false;
   function collectorReason(model) {
+    if (model && typeof model.collector === "string") { return model.collector; }
     var source = ((model && model.sources) || []).find(function (source) { return source.name === "board-collector" && source.status === "degraded"; });
     return source ? source.detail : "";
   }
-  collectorFailReason = collectorReason(typeof snapshot === "undefined" ? null : snapshot);
+  var collectorFailReason = collectorReason(typeof snapshot === "undefined" ? null : snapshot);
   // A failed update says what kind of failure it was, in plain words. The
   // kind comes from what the page can tell apart; a raw error message never
   // reaches the page. A failed publication gives the board's own public
@@ -1202,7 +1203,6 @@
     return !!next && (!before || !before.isEqualNode(next));
   }
   var ownerOverlayCleared = false;
-  var collectorFailReason;
   var appliedCollectorReason = collectorFailReason || "";
   function clearOwnerOverlay() {
     ownerOverlayCleared = true;

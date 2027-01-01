@@ -1,5 +1,6 @@
 {
   "reviewed_derived_fields": [
+    "pageModel.Collector",
     "ProjectPane.AnswerHoldMS",
     "Snapshot.Input.Config.AnswerHold",
     "Snapshot.Input.Config.OwnerQuestionReminder",

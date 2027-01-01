@@ -660,7 +660,7 @@ const context = {
   document,
   window:{amqInbox:{pending(){return false;}}, getSelection(){return {isCollapsed:true};}, setTimeout(){return 1;}},
   Date:{now(){return now;}}, Promise, JSON, Number, Error,
-  snapshot:model(0), liveWaiting:false, syncLiveStatus(){}, stateError(){}, stateText(){},
+  snapshot:model(0), collectorFailReason:"", liveWaiting:false, syncLiveStatus(){}, stateError(){}, stateText(){},
   liveFailure(kind){return new Error(kind);}, responseFailure(){return new Error("status");}, networkFailure(){throw new Error("network");},
   snapshotVisibleContentChanged(){return true;}, say(text){announcements.push(text);},
   collectorReason(model){const source = ((model && model.sources) || []).find(source => source.name === "board-collector" && source.status === "degraded"); return source ? source.detail : "";},
