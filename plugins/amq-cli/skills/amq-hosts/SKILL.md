@@ -1,6 +1,6 @@
 ---
 name: amq-hosts
-version: 0.344.0 # x-release-please-version
+version: 0.345.0 # x-release-please-version
 description: "Connect AMQ queues across more than one computer. Use when pairing hosts with amq-bridge and amq-link, moving a project queue and Git worktrees with amq-zap, or giving a hosted HTTPS agent a mailbox with amq-door. Not for local single-host messaging (use amq-cli) or remote phone/Buzz session control (use amq-remote)."
 metadata:
   short-description: Multi-host AMQ companions (bridge, link, zap, door)

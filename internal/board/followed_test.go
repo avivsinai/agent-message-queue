@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,8 +87,8 @@ func TestFollowedReplyIsToldOnceAcrossRestarts(t *testing.T) {
 	}
 	wantFollowed(t, c.items(followedIssue(old, fresh, bot, own)))
 	raw, err := os.ReadFile(filepath.Join(c.store.Dir, followedFile))
-	if err != nil || strings.Contains(string(raw), "ann") {
-		t.Fatalf("state = %s, %v; want identities without logins", raw, err)
+	if err != nil || !strings.Contains(string(raw), "answered by ann") {
+		t.Fatalf("state = %s, %v; want persisted board event summary", raw, err)
 	}
 }
 
@@ -240,4 +241,339 @@ func TestFollowedOtherAccountStartsAgain(t *testing.T) {
 	if strings.Contains(body, "C_1") {
 		t.Fatalf("message lists another account's news: %q", body)
 	}
+}
+
+func TestFollowedOpenedElsewhereHappyPath(t *testing.T) {
+	pr := FollowedItem{
+		ID:          "PR_1",
+		Repo:        "upstream/tool",
+		Title:       "Fix edge case",
+		URL:         "https://github.com/upstream/tool/pull/42",
+		Number:      42,
+		PullRequest: true,
+		CreatedAt:   followedStart.Add(-time.Hour),
+	}
+	c := newFollowedClock(t, pr)
+
+	// New reply appears in the quiet "Opened elsewhere" board group.
+	prWithReply := pr
+	prWithReply.Replies = []FollowedEvent{{
+		ID: "C_1", What: "Reply", Who: "maintainer",
+		URL: "https://github.com/upstream/tool/pull/42#issuecomment-1",
+		At:  followedStart.Add(5 * time.Minute),
+	}}
+	wantFollowed(t, c.items(prWithReply), "Reply by maintainer")
+
+	state, err := c.store.ReadFollowed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var html bytes.Buffer
+	m := Model{Config: DefaultConfig(), GeneratedAt: c.now, Followed: state.View(false)}
+	if err := WriteHTML(&html, m, ""); err != nil {
+		t.Fatalf("WriteHTML: %v", err)
+	}
+	page := html.String()
+	for _, want := range []string{
+		"Opened elsewhere",
+		"Fix edge case",
+		"upstream/tool#42",
+		"answered by maintainer",
+		"2026-01-02 12:05 UTC",
+		"https://github.com/upstream/tool/pull/42#issuecomment-1",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("board HTML missing %q", want)
+		}
+	}
+	for _, forbid := range []string{"find a reviewer", "ready to merge"} {
+		if strings.Contains(strings.ToLower(page), forbid) {
+			t.Errorf("board HTML must not contain %q", forbid)
+		}
+	}
+
+	// Merge sends one passive message, updates board row to "merged", and never repeats after restart.
+	merged := prWithReply
+	merged.Ended = &FollowedEvent{
+		ID: "M_1", What: "Merged", Who: "maintainer",
+		URL: "https://github.com/upstream/tool/pull/42",
+		At:  followedStart.Add(15 * time.Minute),
+	}
+	wantFollowed(t, c.items(merged), "Merged by maintainer", "asks for no action")
+	// Simulate restart: new read against stored state repeats nothing.
+	wantFollowed(t, c.items(merged))
+
+	state, err = c.store.ReadFollowed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := state.View(false)
+	if len(view.Items) != 1 || view.Items[0].Event != "merged" {
+		t.Fatalf("merged view = %+v", view)
+	}
+}
+
+func TestFollowedOpenedElsewhereTable(t *testing.T) {
+	t.Run("check result stability across two reads", func(t *testing.T) {
+		pr := FollowedItem{
+			ID: "PR_chk", Repo: "o/r", Title: "Add feature", URL: "https://github.com/o/r/pull/9",
+			Number: 9, PullRequest: true, CreatedAt: followedStart.Add(-time.Hour),
+		}
+		c := newFollowedClock(t, pr)
+		failed := pr
+		failed.Check = &FollowedEvent{
+			ID: "check:abc1234567:failed", What: "Checks failed", Detail: "abc1234",
+			URL: "https://github.com/o/r/pull/9/checks", At: followedStart.Add(5 * time.Minute),
+		}
+		// Single read holds candidate without emitting (guards against between-workflow flap).
+		wantFollowed(t, c.items(failed))
+		// Pending check resets the candidate.
+		wantFollowed(t, c.items(pr))
+		// First read after reset still holds candidate.
+		wantFollowed(t, c.items(failed))
+		// Second consecutive read with same {oid, state} emits once.
+		wantFollowed(t, c.items(failed), "Checks failed (abc1234), 2026-01-02 12:05 UTC: https://github.com/o/r/pull/9/checks", "asks for no action")
+		// Same head+state after restart sends nothing twice.
+		wantFollowed(t, c.items(failed))
+		// A 2-read-stable rerun on an already-notified head updates the board row without emitting a duplicate notice.
+		rerunPassed := pr
+		rerunPassed.Check = &FollowedEvent{
+			ID: "check:abc1234567:passed", What: "Checks passed", Detail: "abc1234",
+			URL: "https://github.com/o/r/pull/9/checks", At: followedStart.Add(6 * time.Minute),
+		}
+		wantFollowed(t, c.items(rerunPassed))
+		st, err := c.store.ReadFollowed()
+		if err != nil || len(st.View(false).Items) != 1 || st.View(false).Items[0].Event != "checks failed" {
+			t.Fatalf("after 1st rerun read view = %+v, err = %v; want previous confirmed 'checks failed'", st.View(false), err)
+		}
+		wantFollowed(t, c.items(rerunPassed))
+		st, err = c.store.ReadFollowed()
+		if err != nil || len(st.View(false).Items) != 1 || st.View(false).Items[0].Event != "checks passed" {
+			t.Fatalf("after 2nd rerun read view = %+v, err = %v; want updated 'checks passed'", st.View(false), err)
+		}
+		// New head flipping FAILURE -> SUCCESS -> SUCCESS replaces pending candidate without emitting FAILURE,
+		// then emits SUCCESS once on the second consecutive SUCCESS read and never again after restart.
+		flipFail := pr
+		flipFail.Check = &FollowedEvent{
+			ID: "check:def9876543:failed", What: "Checks failed", Detail: "def9876",
+			URL: "https://github.com/o/r/pull/9/checks", At: followedStart.Add(24 * time.Minute),
+		}
+		passed := pr
+		passed.Check = &FollowedEvent{
+			ID: "check:def9876543:passed", What: "Checks passed", Detail: "def9876",
+			URL: "https://github.com/o/r/pull/9/checks", At: followedStart.Add(25 * time.Minute),
+		}
+		wantFollowed(t, c.items(flipFail))
+		wantFollowed(t, c.items(passed))
+		wantFollowed(t, c.items(passed), "Checks passed (def9876)")
+		wantFollowed(t, c.items(passed))
+	})
+
+	t.Run("baseline check vs later failure chronology and reply ordering", func(t *testing.T) {
+		// Baseline check with unknown time must not hide a real reply, even across reloads,
+		// while a later 2-read-stable failure after a reply must update the row, emit once,
+		// and not be hidden behind the earlier reply.
+		pr := FollowedItem{
+			ID: "PR_base", Repo: "o/r", Title: "Baseline PR", URL: "https://github.com/o/r/pull/10",
+			Number: 10, PullRequest: true, CreatedAt: followedStart.Add(-2 * time.Hour),
+			Replies: []FollowedEvent{{
+				ID: "C_base", What: "Reply", Who: "maintainer",
+				URL: "https://github.com/o/r/pull/10#issuecomment-1",
+				At:  followedStart.Add(-30 * time.Minute),
+			}},
+			Check: &FollowedEvent{
+				ID: "check:1111111:passed", What: "Checks passed", Detail: "1111111",
+				URL: "https://github.com/o/r/pull/10/checks",
+			},
+		}
+		c := newFollowedClock(t, pr)
+		// Same baseline check on reload still does not hide the real reply.
+		wantFollowed(t, c.items(pr))
+		st, err := c.store.ReadFollowed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := st.View(false); len(v.Items) != 1 || v.Items[0].Event != "answered by maintainer" {
+			t.Fatalf("baseline view = %+v; want 'answered by maintainer' not hidden by baseline check", v)
+		}
+
+		// Baseline SUCCESS -> PENDING -> FAILURE -> FAILURE on the same head after a reply
+		// must emit once and show "checks failed" (observed time > reply time), surviving reload.
+		pending := pr
+		pending.Check = nil
+		pending.Replies = append(append([]FollowedEvent(nil), pr.Replies...), FollowedEvent{
+			ID: "C_after", What: "Reply", Who: "maintainer",
+			URL: "https://github.com/o/r/pull/10#issuecomment-2",
+			At:  followedStart.Add(15 * time.Minute),
+		})
+		wantFollowed(t, c.items(pending), "Reply by maintainer")
+
+		failed := pending
+		failed.Check = &FollowedEvent{
+			ID: "check:1111111:failed", What: "Checks failed", Detail: "1111111",
+			URL: "https://github.com/o/r/pull/10/checks",
+		}
+		// Read 1 at +30m holds pending candidate with observed time +30m (> reply at +15m).
+		wantFollowed(t, c.items(failed))
+		// Read 2 at +40m confirms: emits once with first observed time (+30m) and updates row.
+		wantFollowed(t, c.items(failed), "Checks failed (1111111), 2026-01-02 12:30 UTC")
+		// Reload preserves observed time (+30m) so "checks failed" stays ahead of the +15m reply.
+		wantFollowed(t, c.items(failed))
+		st, err = c.store.ReadFollowed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := st.View(false)
+		if len(v.Items) != 1 || v.Items[0].Event != "checks failed" || !v.Items[0].EventAt.Equal(followedStart.Add(30*time.Minute)) {
+			t.Fatalf("after confirmed failure view = %+v; want 'checks failed' at 12:30 UTC", v)
+		}
+	})
+
+	t.Run("legacy persisted check record derives notified head", func(t *testing.T) {
+		pr := FollowedItem{
+			ID: "PR_leg", Repo: "o/r", Title: "Legacy PR", URL: "https://github.com/o/r/pull/12",
+			Number: 12, PullRequest: true, CreatedAt: followedStart.Add(-time.Hour),
+		}
+		c := newFollowedClock(t)
+		legacy := FollowedState{
+			Schema: followedSchema,
+			Viewer: "U_me",
+			ReadAt: followedStart,
+			Items: map[string]followedRecord{
+				pr.ID: {
+					Repo:        pr.Repo,
+					Number:      pr.Number,
+					Title:       pr.Title,
+					URL:         pr.URL,
+					PullRequest: true,
+					CheckID:     "check:legacy1234:failed",
+					CheckAt:     followedStart.Add(-5 * time.Minute),
+				},
+			},
+		}
+		if err := c.store.WriteFollowed(legacy); err != nil {
+			t.Fatal(err)
+		}
+		failed := pr
+		failed.Check = &FollowedEvent{
+			ID: "check:legacy1234:failed", What: "Checks failed", Detail: "legacy1",
+			URL: "https://github.com/o/r/pull/12/checks",
+		}
+		passed := pr
+		passed.Check = &FollowedEvent{
+			ID: "check:legacy1234:passed", What: "Checks passed", Detail: "legacy1",
+			URL: "https://github.com/o/r/pull/12/checks",
+		}
+		// Same failed -> passed -> passed updates the board row without emitting a duplicate notice.
+		wantFollowed(t, c.items(failed))
+		wantFollowed(t, c.items(passed))
+		wantFollowed(t, c.items(passed))
+		st, err := c.store.ReadFollowed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := st.View(false); len(v.Items) != 1 || v.Items[0].Event != "checks passed" {
+			t.Fatalf("legacy rerun view = %+v; want 'checks passed' with no duplicate notice", v)
+		}
+	})
+
+	t.Run("merged PR preserves final check alongside merge", func(t *testing.T) {
+		pr := FollowedItem{
+			ID: "PR_mchk", Repo: "o/r", Title: "Merged with checks", URL: "https://github.com/o/r/pull/11",
+			Number: 11, PullRequest: true, CreatedAt: followedStart.Add(-time.Hour),
+		}
+		c := newFollowedClock(t, pr)
+		// First read sees final check while open.
+		withCheck := pr
+		withCheck.Check = &FollowedEvent{
+			ID: "check:aaaaaaa:passed", What: "Checks passed", Detail: "aaaaaaa",
+			URL: "https://github.com/o/r/pull/11/checks", At: followedStart.Add(5 * time.Minute),
+		}
+		wantFollowed(t, c.items(withCheck))
+		// Second read: PR merged between reads with same final check present.
+		merged := withCheck
+		merged.Ended = &FollowedEvent{
+			ID: "M_11", What: "Merged", Who: "maintainer",
+			URL: "https://github.com/o/r/pull/11", At: followedStart.Add(8 * time.Minute),
+		}
+		wantFollowed(t, c.items(merged), "Checks passed (aaaaaaa)", "Merged by maintainer")
+		wantFollowed(t, c.items(merged))
+		st, _ := c.store.ReadFollowed()
+		if v := st.View(false); len(v.Items) != 1 || v.Items[0].Event != "merged" {
+			t.Fatalf("merged with checks view = %+v", v)
+		}
+	})
+
+	t.Run("close", func(t *testing.T) {
+		it := followedIssue()
+		it.Title = "Bug report"
+		c := newFollowedClock(t, it)
+		it.Ended = &FollowedEvent{
+			ID: "E_close", What: "Closed", Detail: "completed", Who: "ann",
+			URL: "https://github.com/o/r/issues/1", At: followedStart.Add(6 * time.Minute),
+		}
+		wantFollowed(t, c.items(it), "Closed by ann (completed)")
+		wantFollowed(t, c.items(it))
+		st, _ := c.store.ReadFollowed()
+		if v := st.View(false); len(v.Items) != 1 || v.Items[0].Event != "closed" {
+			t.Fatalf("closed view = %+v", v)
+		}
+	})
+
+	t.Run("cut-off counts shown", func(t *testing.T) {
+		it := followedIssue()
+		it.Title = "Long thread"
+		it.RepliesCut = true
+		c := newFollowedClock(t, it)
+		c.read(FollowedRead{
+			Items:       []FollowedItem{it},
+			OpenTotal:   62,
+			OpenCut:     12,
+			ClosedTotal: 55,
+			ClosedCut:   5,
+			OpenCutAt:   followedStart.Add(-time.Hour),
+			ClosedCutAt: followedStart.Add(-time.Hour),
+		})
+		st, _ := c.store.ReadFollowed()
+		v := st.View(false)
+		joined := strings.Join(v.CutNotes, "\n")
+		for _, want := range []string{"12 older open items not read", "5 older closed items not read", "1 item had older replies or reviews not read"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("cut notes = %q, want %q", joined, want)
+			}
+		}
+		if !v.Items[0].HistoryCut {
+			t.Errorf("item HistoryCut = false, want true")
+		}
+	})
+
+	t.Run("failed read says not read never no news", func(t *testing.T) {
+		c := newFollowedClock(t, followedIssue())
+		c.read(FollowedRead{Err: "gh api graphql failed (exit 1)"})
+		st, _ := c.store.ReadFollowed()
+		v := st.View(false)
+		if !strings.Contains(v.ReadError, "not read") || strings.Contains(strings.ToLower(v.ReadError), "no news") {
+			t.Fatalf("ReadError = %q; want 'not read' and never 'no news'", v.ReadError)
+		}
+	})
+
+	t.Run("private opt-out drops private rows", func(t *testing.T) {
+		priv := followedIssue()
+		priv.ID, priv.Repo, priv.Title, priv.Private = "I_priv", "org/secret", "Secret issue", true
+		c := newFollowedClock(t)
+		c.read(FollowedRead{IncludePrivate: true, Items: []FollowedItem{priv}})
+		st, _ := c.store.ReadFollowed()
+		if len(st.View(true).Items) != 1 || !st.View(true).Items[0].Private {
+			t.Fatalf("private opt-in view = %+v", st.View(true))
+		}
+		// Opting out hides private rows immediately on View(false), even before the next poll.
+		if len(st.View(false).Items) != 0 {
+			t.Fatalf("immediate private opt-out kept private row: %+v", st.View(false))
+		}
+		c.read(FollowedRead{IncludePrivate: false})
+		st, _ = c.store.ReadFollowed()
+		if len(st.View(true).Items) != 0 {
+			t.Fatalf("private opt-out poll kept private row in state: %+v", st.View(true))
+		}
+	})
 }

@@ -88,8 +88,14 @@ func (index retroDeliveryTaskTimes) readyAt(event modelEvent) *time.Time {
 	return retroTimePointer(index.ready[retroDeliveryTaskTimeKey{namespace: event.namespace, root: event.root, task: event.task}], event.at)
 }
 
-func (index retroDeliveryTaskTimes) startedAt(event modelEvent) *time.Time {
-	return retroTimePointer(index.started[retroDeliveryStartedKey{namespace: event.namespace, task: event.task}], event.at)
+func (index retroDeliveryTaskTimes) startedAt(event modelEvent) (*time.Time, string) {
+	if at := retroTimePointer(index.started[retroDeliveryStartedKey{namespace: event.namespace, task: event.task}], event.at); at != nil {
+		return at, "recorded"
+	}
+	if at := retroTimePointer(event.seatAssignedAt, event.at); at != nil {
+		return at, "assigned"
+	}
+	return nil, ""
 }
 
 // deliveryModel is the model that did a delivered task, between the builder's
@@ -237,7 +243,8 @@ type retroDeliveryReviewResponse struct {
 }
 
 type retroDeliveryReviewIndex struct {
-	byTask map[retroDeliveryReviewKey][]retroDeliveryReviewResponse
+	byTask         map[retroDeliveryReviewKey][]retroDeliveryReviewResponse
+	requestsByTask map[retroDeliveryReviewKey][]retroDeliveryReviewRequest
 }
 
 type retroDeliveryReviewRequest struct {
@@ -294,7 +301,14 @@ func newRetroDeliveryReviewIndex(s Snapshot) retroDeliveryReviewIndex {
 		}
 		requests[requestKey] = candidate
 	}
-	index := retroDeliveryReviewIndex{byTask: map[retroDeliveryReviewKey][]retroDeliveryReviewResponse{}}
+	index := retroDeliveryReviewIndex{
+		byTask:         map[retroDeliveryReviewKey][]retroDeliveryReviewResponse{},
+		requestsByTask: map[retroDeliveryReviewKey][]retroDeliveryReviewRequest{},
+	}
+	for _, request := range requests {
+		key := retroDeliveryReviewKey{namespace: request.namespace, root: request.root, taskRef: request.taskRef}
+		index.requestsByTask[key] = append(index.requestsByTask[key], request)
+	}
 	seen := map[string]bool{}
 	for _, message := range s.Messages {
 		if message.Kind != format.KindReviewResponse || message.ID == "" {
@@ -352,17 +366,87 @@ func (idx retroDeliveryReviewIndex) reviewTimes(namespace, root, taskRef string,
 // their typed round and verdict when the response itself carried that event.
 // Conflicting typed verdicts remove outcomes, not the measured timings.
 func (idx retroDeliveryReviewIndex) history(review *retroDeliveryReviewState, root string, after, through time.Time) []retroDeliveryReviewHistory {
-	responses := idx.byTask[retroDeliveryReviewKey{namespace: review.namespace, root: root, taskRef: review.task}]
-	out := make([]retroDeliveryReviewHistory, 0, len(responses)+len(review.rounds))
-	matched := map[string]bool{}
-	for _, response := range responses {
+	var responses []retroDeliveryReviewResponse
+	for _, response := range idx.byTask[retroDeliveryReviewKey{namespace: review.namespace, root: root, taskRef: review.task}] {
 		if !after.IsZero() && !response.at.After(after) || response.at.After(through) {
 			continue
 		}
+		responses = append(responses, response)
+	}
+	sort.Slice(responses, func(i, j int) bool {
+		if !responses[i].requestedAt.Equal(responses[j].requestedAt) {
+			return responses[i].requestedAt.Before(responses[j].requestedAt)
+		}
+		if responses[i].requestID != responses[j].requestID {
+			return responses[i].requestID < responses[j].requestID
+		}
+		if responses[i].responseID != responses[j].responseID {
+			return responses[i].responseID < responses[j].responseID
+		}
+		return responses[i].reviewer < responses[j].reviewer
+	})
+	eligibleRequests := map[string]bool{}
+	for _, response := range responses {
+		eligibleRequests[response.requestID] = true
+	}
+	for _, request := range idx.requestsByTask[retroDeliveryReviewKey{namespace: review.namespace, root: root, taskRef: review.task}] {
+		if !after.IsZero() && !request.at.After(after) || request.at.After(through) {
+			continue
+		}
+		eligibleRequests[request.id] = true
+	}
+	requests := make([]retroDeliveryReviewRequest, 0, len(eligibleRequests))
+	for _, request := range idx.requestsByTask[retroDeliveryReviewKey{namespace: review.namespace, root: root, taskRef: review.task}] {
+		if eligibleRequests[request.id] {
+			requests = append(requests, request)
+		}
+	}
+	sort.Slice(requests, func(i, j int) bool {
+		if !requests[i].at.Equal(requests[j].at) {
+			return requests[i].at.Before(requests[j].at)
+		}
+		return requests[i].id < requests[j].id
+	})
+	handoffRounds := map[string]int{}
+	for _, request := range requests {
+		handoffRounds[request.id] = len(handoffRounds) + 1
+	}
+	// Structured AMQ verdicts are authoritative for their exact opener head,
+	// including an earlier changes-requested head before the delivered head.
+	// Model events remain valid when they match the same direct response.
+	type verdictEvidence struct {
+		verdict string
+		at      time.Time
+		session string
+	}
+	typed := map[string]verdictEvidence{}
+	conflicting := map[string]bool{}
+	if review.approvals != nil {
+		for key, evidence := range review.approvals.byKey {
+			if key.namespace != review.namespace || key.taskRef != review.task {
+				continue
+			}
+			for _, verdict := range evidence {
+				if verdict.root != root || verdict.requestID == "" || verdict.response == "" {
+					continue
+				}
+				pair := verdict.requestID + "\x00" + verdict.response + "\x00" + verdict.reviewer
+				if previous, ok := typed[pair]; ok && previous.verdict != verdict.verdict {
+					conflicting[pair] = true
+					continue
+				}
+				typed[pair] = verdictEvidence{verdict: verdict.verdict, at: verdict.requestedAt, session: verdict.session}
+			}
+		}
+	}
+	out := make([]retroDeliveryReviewHistory, 0, len(responses)+len(review.rounds))
+	matched := map[string]bool{}
+	for _, response := range responses {
 		entry := retroDeliveryReviewHistory{
 			reviewer: response.reviewer, session: response.session,
 			requestID: response.requestID, responseID: response.responseID,
 			requestedAt: response.requestedAt, reviewedAt: response.at,
+			handoffRound: handoffRounds[response.requestID],
 		}
 		if !review.ambiguous {
 			for round, cycle := range review.rounds {
@@ -380,7 +464,26 @@ func (idx retroDeliveryReviewIndex) history(review *retroDeliveryReviewState, ro
 				}
 			}
 		}
+		pair := response.requestID + "\x00" + response.responseID + "\x00" + response.reviewer
+		if verdict, ok := typed[pair]; ok && !conflicting[pair] && verdict.at.Equal(response.requestedAt) &&
+			(verdict.session == "" || response.session == "" || verdict.session == response.session) {
+			entry.verdict = verdict.verdict
+		}
 		out = append(out, entry)
+	}
+	answeredRequests := map[string]bool{}
+	for _, response := range responses {
+		answeredRequests[response.requestID] = true
+	}
+	for _, request := range requests {
+		if answeredRequests[request.id] {
+			continue
+		}
+		// An unanswered handoff ends repair work, but has no reviewer, verdict,
+		// response time, or learned review duration.
+		out = append(out, retroDeliveryReviewHistory{
+			requestID: request.id, requestedAt: request.at, handoffRound: handoffRounds[request.id],
+		})
 	}
 	if !review.ambiguous {
 		for _, cycle := range review.rounds {
@@ -394,8 +497,15 @@ func (idx retroDeliveryReviewIndex) history(review *retroDeliveryReviewState, ro
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
-		if a.round != b.round {
-			return a.round < b.round
+		left, right := a.round, b.round
+		if left == 0 {
+			left = a.handoffRound
+		}
+		if right == 0 {
+			right = b.handoffRound
+		}
+		if left != right {
+			return left < right
 		}
 		if !a.reviewedAt.Equal(b.reviewedAt) {
 			return a.reviewedAt.Before(b.reviewedAt)

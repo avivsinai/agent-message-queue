@@ -53,6 +53,9 @@ type GitHub struct {
 	// cache identity, since an account switch changes that login but not
 	// the token. Empty: the configured login.
 	Account string
+	// FollowPrivate explicitly opts ReadFollowed into private and internal
+	// repositories outside the board. Off by default.
+	FollowPrivate bool
 }
 
 func (GitHub) Name() string { return "github" }

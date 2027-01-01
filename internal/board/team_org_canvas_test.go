@@ -232,7 +232,7 @@ function boot() {
   // page.js shares this board's storage key as window.amqPage.storageKey.
   const window = {amqPage: {storageKey: "amq-board-ui:" + JSON.parse(MODEL).dir}, listeners: [],
     addEventListener(type, fn) { this.listeners.push({type, fn}); },
-    sessionStorage: {getItem(k) { return store[k] === undefined ? null : store[k]; }, setItem(k, v) { store[k] = String(v); }}};
+    localStorage: {getItem(k) { return store[k] === undefined ? null : store[k]; }, setItem(k, v) { store[k] = String(v); }}};
   // Each frame's size observer; resize() reports a new size to all of them.
   const observers = [];
   class ResizeObserver { constructor(fn) { this.fn = fn; } observe() { observers.push(this); } }
@@ -462,10 +462,10 @@ assert.strictEqual(transform(), resized, "a resize kept the seat centres from be
 dispatch(frame(), "keydown", {key: "0"});
 app.document.activeElement = null;
 
-// List swaps the frame for the table and keeps its mode and filter across updates; Show the chart returns.
-dispatch(view.querySelector('.tool-btn[data-team-org-mode="list"]'), "click");
+// List swaps the frame for the table and keeps its mode and filter across updates; Chart returns.
+dispatch(view.querySelector('[data-team-org-switch] [data-team-org-mode="list"]'), "click");
 assert.ok(frame().hidden && !view.querySelector("[data-team-list]").hidden, "List did not swap the chart for the table");
-assert.strictEqual(view.querySelector('.tool-btn[data-team-org-mode="list"]').getAttribute("aria-pressed"), "true");
+assert.strictEqual(view.querySelector('[data-team-org-switch] [data-team-org-mode="list"]').getAttribute("aria-pressed"), "true");
 assert.strictEqual(app.store[modeKey], "list", "List mode was not saved");
 const shown = () => view.querySelectorAll("[data-team-list-row]").filter(r => !r.hidden).map(r => r.querySelector("[data-org-open]").textContent);
 assert.deepStrictEqual(shown(), ["hub", "alpha-lead", "alpha-adviser", "alpha-1", "alpha-2", "beta-lead"]);
@@ -478,9 +478,9 @@ view = load(HTML);
 app.render(view);
 assert.ok(frame().hidden, "a live update left List mode");
 assert.deepStrictEqual(shown(), ["alpha-2"], "a live update dropped the list filter");
-dispatch(view.querySelector('[data-team-list] [data-team-org-mode="canvas"]'), "click");
-assert.ok(!frame().hidden && view.querySelector("[data-team-list]").hidden, "Show the chart did not return");
-assert.strictEqual(app.document.activeElement, view.querySelector('.tool-btn[data-team-org-mode="list"]'), "focus did not return to List");
+dispatch(view.querySelector('[data-team-org-switch] [data-team-org-mode="canvas"]'), "click");
+assert.ok(!frame().hidden && view.querySelector("[data-team-list]").hidden, "Chart did not return");
+assert.strictEqual(app.document.activeElement, view.querySelector('[data-team-org-switch] [data-team-org-mode="canvas"]'), "focus did not return to Chart");
 
 // A saved mode comes back on load; a hidden chart is fitted only once it shows.
 app = boot();
@@ -510,8 +510,42 @@ assert.strictEqual(transform(), at((390 - 768 * 0.75) / 2, 24, 0.75), "the first
 	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": section, "MODEL": model})
 }
 
-// The Teams page opens the List on a phone and on a wide screen. The toggle
-// still switches, and a saved choice wins.
+func TestTeamViewSwitchServedHTML(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		chart bool
+		want  []string
+	}{
+		{name: "List is pressed and Chart is not", chart: true, want: []string{
+			`aria-pressed="false" data-team-org-mode="canvas"`,
+			`aria-pressed="true" data-team-org-mode="list"`,
+		}},
+		{name: "a team with no chart has no switch"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{{Session: "alpha"}}}}
+			if test.chart {
+				m = quietSeatOnNoTeamModel(t, true)
+			}
+			html := teamsHTML(t, m)
+			if test.want == nil {
+				if strings.Contains(html, `data-team-org-switch`) {
+					t.Fatal("a team with no chart shows the Chart and List switch")
+				}
+				return
+			}
+			for _, want := range test.want {
+				if !strings.Contains(html, want) {
+					t.Errorf("served Teams HTML lacks %q", want)
+				}
+			}
+		})
+	}
+}
+
+// The Teams page opens the List on a phone and on a wide screen. One header
+// switch works in both views. A saved choice wins across loads. Bad or missing
+// storage shows the List, and no script shows only the List.
 func TestTeamOrgScriptOpensTheListFirst(t *testing.T) {
 	js, err := os.ReadFile("web/team_org.js")
 	if err != nil {
@@ -520,21 +554,23 @@ func TestTeamOrgScriptOpensTheListFirst(t *testing.T) {
 	section, model := teamOrgScriptPage(t, nil, "")
 	harness := `
 const vm = require("vm"), assert = require("assert");
-function boot(width) {
-  const store = {};
+function boot(width, shared, noStorage) {
+  const store = shared || {};
   const document = {listeners: [], activeElement: null, addEventListener(type, fn) { this.listeners.push({type, fn}); }};
   documentRef = document;
   const window = {innerWidth: width, amqPage: {storageKey: "amq-board-ui:" + JSON.parse(MODEL).dir}, listeners: [],
-    addEventListener(type, fn) { this.listeners.push({type, fn}); },
-    sessionStorage: {getItem(k) { return store[k] === undefined ? null : store[k]; }, setItem(k, v) { store[k] = String(v); }}};
+    addEventListener(type, fn) { this.listeners.push({type, fn}); }};
+  if (!noStorage) {
+    window.localStorage = {getItem(k) { return store[k] === undefined ? null : store[k]; }, setItem(k, v) { store[k] = String(v); }};
+  }
   class ResizeObserver { observe() {} }
   const context = {document, window, ResizeObserver, WeakSet, Math, JSON, Number, Array, String};
   vm.createContext(context);
   vm.runInContext(SCRIPT, context);
   return {render: window.amqRenderTeamOrg, store};
 }
-function open(width, saved) {
-  const app = boot(width);
+function open(width, saved, shared, noStorage) {
+  const app = boot(width, shared, noStorage);
   if (saved) app.store["amq-board-ui:" + JSON.parse(MODEL).dir + ":team-chart"] = saved;
   const view = parse(HTML);
   view.querySelector("[data-team-org-frame]").size = [width, 600];
@@ -542,18 +578,41 @@ function open(width, saved) {
   return view;
 }
 const listShown = view => view.querySelector("[data-team-org-frame]").hidden && !view.querySelector("[data-team-list]").hidden;
+const chartShown = view => !view.querySelector("[data-team-org-frame]").hidden && view.querySelector("[data-team-list]").hidden;
+const modeButton = (view, mode) => view.querySelector('[data-team-org-switch] [data-team-org-mode="' + mode + '"]');
+const switchShown = view => { const group = view.querySelector("[data-team-org-switch]"); return !!group && !group.hidden; };
 
 let view = open(390);
-assert.ok(listShown(view), "a 390 px screen opened the chart");
-assert.strictEqual(view.querySelector('.tool-btn[data-team-org-mode="list"]').getAttribute("aria-pressed"), "true");
-dispatch(view.querySelector('[data-team-list] [data-team-org-mode="canvas"]'), "click");
-assert.ok(!view.querySelector("[data-team-org-frame]").hidden && view.querySelector("[data-team-list]").hidden, "Show the chart did not open the chart on a narrow screen");
-dispatch(view.querySelector('.tool-btn[data-team-org-mode="list"]'), "click");
+assert.ok(listShown(view), "a 390 px screen opened the Chart");
+assert.ok(switchShown(view), "the switch is not visible in List view");
+assert.strictEqual(modeButton(view, "canvas").getAttribute("aria-pressed"), "false");
+assert.strictEqual(modeButton(view, "list").getAttribute("aria-pressed"), "true");
+dispatch(modeButton(view, "canvas"), "click");
+assert.ok(chartShown(view), "Chart did not open on a narrow screen");
+assert.ok(switchShown(view), "the switch is not visible in Chart view");
+assert.strictEqual(modeButton(view, "canvas").getAttribute("aria-pressed"), "true");
+assert.strictEqual(modeButton(view, "list").getAttribute("aria-pressed"), "false");
+assert.strictEqual(documentRef.activeElement, modeButton(view, "canvas"), "focus did not stay on Chart");
+dispatch(modeButton(view, "list"), "click");
 assert.ok(listShown(view), "List did not come back");
+assert.strictEqual(documentRef.activeElement, modeButton(view, "list"), "focus did not stay on List");
 
-assert.ok(listShown(open(1440)), "a wide screen opened the chart");
-assert.ok(!listShown(open(390, "canvas")), "the saved chart choice lost to the screen width");
+assert.ok(listShown(open(1440)), "a wide screen opened the Chart");
+assert.ok(chartShown(open(390, "canvas")), "the saved Chart choice lost to the screen width");
 assert.ok(listShown(open(1440, "list")), "the saved List choice lost to the screen width");
+const shared = {};
+const firstTab = boot(390, shared);
+const firstView = parse(HTML);
+firstView.querySelector("[data-team-org-frame]").size = [390, 600];
+firstTab.render(firstView);
+dispatch(modeButton(firstView, "canvas"), "click");
+assert.ok(chartShown(open(1440, null, shared)), "a new tab did not use the last choice");
+assert.ok(listShown(open(390, "invalid")), "a bad saved value did not show the List");
+assert.ok(listShown(open(390, null, null, true)), "missing storage did not show the List");
+const noScript = parse(HTML);
+assert.ok(listShown(noScript), "the no-script page did not show the List");
+const noScriptSwitch = noScript.querySelector("[data-team-org-switch]");
+assert.ok(noScriptSwitch && noScriptSwitch.hidden, "the no-script page showed a dead switch");
 `
 	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": section, "MODEL": model})
 }
@@ -565,7 +624,7 @@ const vm = require("vm"), assert = require("assert");
 const document = {listeners: [], activeElement: null, addEventListener(type, fn) { this.listeners.push({type, fn}); }};
 documentRef = document;
 const window = {amqPage: {storageKey: "amq-board-ui:fixture"}, listeners: [], addEventListener(type, fn) { this.listeners.push({type, fn}); },
-  sessionStorage: {getItem() { return "canvas"; }, setItem() {}}};
+  localStorage: {getItem() { return "canvas"; }, setItem() {}}};
 class ResizeObserver { observe() {} }
 vm.runInContext(SCRIPT, vm.createContext({document, window, ResizeObserver, WeakSet, Math, JSON, Number, Array, String}));
 const view = parse(HTML);
@@ -640,7 +699,7 @@ func TestTeamOrgScriptReturnsFocusToThePillWhenAFilterHidesTheRow(t *testing.T) 
 	harness := teamDetailsBootJS + `
 const pill = view.querySelector(".waits-pill"), key = pill.getAttribute("data-org-open");
 const panel = view.querySelector('[data-org-detail="' + key + '"]');
-dispatch(view.querySelector('.tool-btn[data-team-org-mode="list"]'), "click");
+dispatch(view.querySelector('[data-team-org-switch] [data-team-org-mode="list"]'), "click");
 const row = view.querySelector('[data-team-list] [data-org-open="' + key + '"]');
 const groups = " " + row.closest("[data-team-list-row]").getAttribute("data-team-list-groups") + " ";
 const chip = view.querySelectorAll(".chip[data-team-list-filter]").find(c => c.getAttribute("data-team-list-filter") !== "all" && !groups.includes(" " + c.getAttribute("data-team-list-filter") + " "));
@@ -721,9 +780,9 @@ assert.ok(document.activeElement === chip, "focus did not go to the pressed List
 	})
 	t.Run("the chart shows and the List does not", func(t *testing.T) {
 		harness := teamDetailsBootJS + open + `
-dispatch(view.querySelector('.tool-btn[data-team-org-mode="list"]'), "click");
+dispatch(view.querySelector('[data-team-org-switch] [data-team-org-mode="list"]'), "click");
 dispatch(row, "click");
-dispatch(view.querySelector('[data-team-list] [data-team-org-mode="canvas"]'), "click");
+dispatch(view.querySelector('[data-team-org-switch] [data-team-org-mode="canvas"]'), "click");
 assert.ok(!panel.hidden && view.querySelector("[data-team-list]").hidden, "fixture: the details stay open and the chart replaces the List");
 ` + closed + `
 const heading = view.querySelector("[data-team-org-page] h1");
@@ -828,9 +887,8 @@ assert.ok(text().classList.contains("clamped") && more().textContent === "Show a
 // to move the chart" and showed the path to who waits for you, though the
 // List shows no chart. The legend explains the chart's dots and lines, so
 // List mode hides it with the chart frame (the script test above checks that
-// the frame is hidden). With no script the List is the page, and the button
-// that opens the chart does nothing: it shows only when the page script runs.
-func TestTeamListHidesTheChartLegendAndTheDeadChartButton(t *testing.T) {
+// the frame is hidden). The old controls inside the chart and List are gone.
+func TestTeamListHidesTheChartLegendAndHasNoOldModeControls(t *testing.T) {
 	section, _ := teamOrgScriptPage(t, nil, "")
 	main := sourceBlock(t, section, `<div class="org-main">`, `<aside`)
 	frame, legend := strings.Index(main, `<div class="org-frame"`), strings.Index(main, `<div class="org-legend"`)
@@ -846,8 +904,8 @@ func TestTeamListHidesTheChartLegendAndTheDeadChartButton(t *testing.T) {
 			t.Errorf("the legend lacks the chart line %q", line)
 		}
 	}
-	if !strings.Contains(main, `<button type="button" class="chip" data-team-org-mode="canvas">Show the chart</button>`) {
-		t.Error("the List has no button that opens the chart")
+	if strings.Contains(main, `data-team-org-mode=`) {
+		t.Error("an old Chart or List control remains outside the Teams header")
 	}
 	for _, selector := range []string{".org-frame[hidden] ~ .org-legend", ":root:not(.enhanced) .org-list .chips"} {
 		if got := cssRuleDeclarations(assetText(t, "team_org.css"), selector); got["display"] != "none" {
