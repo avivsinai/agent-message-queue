@@ -962,6 +962,8 @@ type agentsUnreadableRunner struct {
 }
 
 func (r agentsUnreadableRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
+	inProcessAMQRunnerMu.Lock()
+	defer inProcessAMQRunnerMu.Unlock()
 	mode := os.FileMode(0o700)
 	if len(argv) > 1 && (argv[1] == "session" || argv[1] == "who" || argv[1] == "doctor") {
 		mode = 0
@@ -969,7 +971,8 @@ func (r agentsUnreadableRunner) Run(ctx context.Context, dir string, argv []stri
 	if err := os.Chmod(r.agents, mode); err != nil {
 		return nil, err
 	}
-	return r.inProcessAMQRunner.Run(ctx, dir, argv)
+	defer func() { _ = os.Chmod(r.agents, 0o700) }()
+	return r.runUnlocked(argv)
 }
 
 func (r agentsUnreadableRunner) RunLimited(ctx context.Context, dir string, argv []string, _ int) ([]byte, error) {

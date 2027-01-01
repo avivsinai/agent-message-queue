@@ -123,7 +123,31 @@ func doctorReasonPrefix(detail, prefix string) (string, bool) {
 	return prefix + session, session == "base root" || validHandle(session)
 }
 
+// AMQStateFailure names the scope of one failed doctor command. The base
+// queue, when present, is separate from the named sessions.
+func AMQStateFailure(sessions int, base bool) string {
+	scope := fmt.Sprintf("%d sessions", sessions)
+	if sessions == 1 {
+		scope = "1 session"
+	}
+	if base {
+		if sessions == 0 {
+			scope = "the base queue"
+		} else {
+			scope += " and the base queue"
+		}
+	}
+	return "AMQ state of " + scope + " was not read"
+}
+
 func publicAMQReason(detail string) bool {
+	if strings.HasPrefix(detail, "AMQ state of ") {
+		var n int
+		if _, err := fmt.Sscanf(detail, "AMQ state of %d", &n); err != nil || n < 1 {
+			return publicExitReason(detail, AMQStateFailure(0, true))
+		}
+		return publicExitReason(detail, AMQStateFailure(n, false)) || publicExitReason(detail, AMQStateFailure(n, true))
+	}
 	for _, prefix := range []string{"env failed", "session list failed", "who failed", "thread open failed"} {
 		if publicExitReason(detail, prefix) {
 			return true

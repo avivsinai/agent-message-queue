@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
@@ -174,6 +175,43 @@ const (
 	refR1   = "amq-obligation:s1/2026-10-22T10-00-00.000Z_pid103_ee55ff66/beta"
 	refR2   = "amq-obligation:s1/2026-10-22T10-30-00.000Z_pid104_a1b2c3d4/beta"
 )
+
+type slowDoctor struct{ fakeRunner }
+
+func (r slowDoctor) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
+	if strings.Join(argv, " ") == "amq doctor --facts --all-sessions --json" {
+		<-ctx.Done()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return r.fakeRunner.Run(ctx, dir, argv)
+}
+
+// Floor incident agent-message-queue-p4mze: a batch timeout lost the open
+// requests and repeated the same failure for every session and the base.
+func TestDoctorTimeoutKeepsOpenRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		runner := slowDoctor{fakeRunner{t: t, outputs: outputs("thread-open.json"), edit: map[string]func(string) string{
+			"amq session list --json": func(s string) string {
+				return strings.Replace(s, `"sessions":`, `"base":{"path":"/fixture/.agent-mail","agents":["lead"]},"sessions":`, 1)
+			},
+		}}}
+		env := board.Env{
+			Run: runner, Now: time.Now, LookPath: func(string) (string, error) { return "/bin/amq", nil },
+			HasInstructionLifecycle: true, HasUnrecordedCapture: true,
+		}
+		input := board.Acquire(t.Context(), env, []board.Source{source.AMQ{}}, board.DefaultConfig(), "test")
+		got := input.Results[0].Result
+		detail := board.PublicSourceDetail("amq", got.Detail)
+		if len(got.Items) != 4 || got.ReadFailed || detail != "AMQ state of 2 sessions and the base queue was not read: deadline exceeded" {
+			t.Fatalf("got %d requests, read failed %t, detail %q", len(got.Items), got.ReadFailed, detail)
+		}
+		if !got.InstructionsRead || !got.UnrecordedRead {
+			t.Fatalf("owner reads lost: instructions %t, unrecorded %t", got.InstructionsRead, got.UnrecordedRead)
+		}
+	})
+}
 
 type launchPreviewTimeoutRunner struct {
 	fakeRunner
