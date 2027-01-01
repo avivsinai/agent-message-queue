@@ -335,17 +335,21 @@ func TestFollowedOpenedElsewhereTable(t *testing.T) {
 		wantFollowed(t, c.items(failed), "Checks failed (abc1234), 2026-01-02 12:05 UTC: https://github.com/o/r/pull/9/checks", "asks for no action")
 		// Same head+state after restart sends nothing twice.
 		wantFollowed(t, c.items(failed))
-		// Flap on the already-emitted head does not emit again.
-		flapped := pr
-		flapped.Check = &FollowedEvent{
+		// A 2-read-stable rerun on an already-notified head updates the board row without emitting a duplicate notice.
+		rerunPassed := pr
+		rerunPassed.Check = &FollowedEvent{
 			ID: "check:abc1234567:passed", What: "Checks passed", Detail: "abc1234",
 			URL: "https://github.com/o/r/pull/9/checks", At: followedStart.Add(6 * time.Minute),
 		}
-		wantFollowed(t, c.items(flapped))
-		wantFollowed(t, c.items(flapped))
+		wantFollowed(t, c.items(rerunPassed))
 		st, err := c.store.ReadFollowed()
 		if err != nil || len(st.View(false).Items) != 1 || st.View(false).Items[0].Event != "checks failed" {
-			t.Fatalf("check failed view = %+v, err = %v", st.View(false), err)
+			t.Fatalf("after 1st rerun read view = %+v, err = %v; want previous confirmed 'checks failed'", st.View(false), err)
+		}
+		wantFollowed(t, c.items(rerunPassed))
+		st, err = c.store.ReadFollowed()
+		if err != nil || len(st.View(false).Items) != 1 || st.View(false).Items[0].Event != "checks passed" {
+			t.Fatalf("after 2nd rerun read view = %+v, err = %v; want updated 'checks passed'", st.View(false), err)
 		}
 		// New head flipping FAILURE -> SUCCESS -> SUCCESS replaces pending candidate without emitting FAILURE,
 		// then emits SUCCESS once on the second consecutive SUCCESS read and never again after restart.
@@ -365,8 +369,10 @@ func TestFollowedOpenedElsewhereTable(t *testing.T) {
 		wantFollowed(t, c.items(passed))
 	})
 
-	t.Run("baseline check does not hide maintainer reply", func(t *testing.T) {
-		// Existing check with no GitHub timestamp must not outrank a real maintainer reply on first display.
+	t.Run("baseline check vs later failure chronology and reply ordering", func(t *testing.T) {
+		// Baseline check with unknown time must not hide a real reply, even across reloads,
+		// while a later 2-read-stable failure after a reply must update the row, emit once,
+		// and not be hidden behind the earlier reply.
 		pr := FollowedItem{
 			ID: "PR_base", Repo: "o/r", Title: "Baseline PR", URL: "https://github.com/o/r/pull/10",
 			Number: 10, PullRequest: true, CreatedAt: followedStart.Add(-2 * time.Hour),
@@ -381,13 +387,93 @@ func TestFollowedOpenedElsewhereTable(t *testing.T) {
 			},
 		}
 		c := newFollowedClock(t, pr)
+		// Same baseline check on reload still does not hide the real reply.
+		wantFollowed(t, c.items(pr))
 		st, err := c.store.ReadFollowed()
 		if err != nil {
 			t.Fatal(err)
 		}
-		v := st.View(false)
-		if len(v.Items) != 1 || v.Items[0].Event != "answered by maintainer" {
+		if v := st.View(false); len(v.Items) != 1 || v.Items[0].Event != "answered by maintainer" {
 			t.Fatalf("baseline view = %+v; want 'answered by maintainer' not hidden by baseline check", v)
+		}
+
+		// Baseline SUCCESS -> PENDING -> FAILURE -> FAILURE on the same head after a reply
+		// must emit once and show "checks failed" (observed time > reply time), surviving reload.
+		pending := pr
+		pending.Check = nil
+		pending.Replies = append(append([]FollowedEvent(nil), pr.Replies...), FollowedEvent{
+			ID: "C_after", What: "Reply", Who: "maintainer",
+			URL: "https://github.com/o/r/pull/10#issuecomment-2",
+			At:  followedStart.Add(15 * time.Minute),
+		})
+		wantFollowed(t, c.items(pending), "Reply by maintainer")
+
+		failed := pending
+		failed.Check = &FollowedEvent{
+			ID: "check:1111111:failed", What: "Checks failed", Detail: "1111111",
+			URL: "https://github.com/o/r/pull/10/checks",
+		}
+		// Read 1 at +30m holds pending candidate with observed time +30m (> reply at +15m).
+		wantFollowed(t, c.items(failed))
+		// Read 2 at +40m confirms: emits once with first observed time (+30m) and updates row.
+		wantFollowed(t, c.items(failed), "Checks failed (1111111), 2026-01-02 12:30 UTC")
+		// Reload preserves observed time (+30m) so "checks failed" stays ahead of the +15m reply.
+		wantFollowed(t, c.items(failed))
+		st, err = c.store.ReadFollowed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := st.View(false)
+		if len(v.Items) != 1 || v.Items[0].Event != "checks failed" || !v.Items[0].EventAt.Equal(followedStart.Add(30*time.Minute)) {
+			t.Fatalf("after confirmed failure view = %+v; want 'checks failed' at 12:30 UTC", v)
+		}
+	})
+
+	t.Run("legacy persisted check record derives notified head", func(t *testing.T) {
+		pr := FollowedItem{
+			ID: "PR_leg", Repo: "o/r", Title: "Legacy PR", URL: "https://github.com/o/r/pull/12",
+			Number: 12, PullRequest: true, CreatedAt: followedStart.Add(-time.Hour),
+		}
+		c := newFollowedClock(t)
+		legacy := FollowedState{
+			Schema: followedSchema,
+			Viewer: "U_me",
+			ReadAt: followedStart,
+			Items: map[string]followedRecord{
+				pr.ID: {
+					Repo:        pr.Repo,
+					Number:      pr.Number,
+					Title:       pr.Title,
+					URL:         pr.URL,
+					PullRequest: true,
+					CheckID:     "check:legacy1234:failed",
+					CheckAt:     followedStart.Add(-5 * time.Minute),
+				},
+			},
+		}
+		if err := c.store.WriteFollowed(legacy); err != nil {
+			t.Fatal(err)
+		}
+		failed := pr
+		failed.Check = &FollowedEvent{
+			ID: "check:legacy1234:failed", What: "Checks failed", Detail: "legacy1",
+			URL: "https://github.com/o/r/pull/12/checks",
+		}
+		passed := pr
+		passed.Check = &FollowedEvent{
+			ID: "check:legacy1234:passed", What: "Checks passed", Detail: "legacy1",
+			URL: "https://github.com/o/r/pull/12/checks",
+		}
+		// Same failed -> passed -> passed updates the board row without emitting a duplicate notice.
+		wantFollowed(t, c.items(failed))
+		wantFollowed(t, c.items(passed))
+		wantFollowed(t, c.items(passed))
+		st, err := c.store.ReadFollowed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := st.View(false); len(v.Items) != 1 || v.Items[0].Event != "checks passed" {
+			t.Fatalf("legacy rerun view = %+v; want 'checks passed' with no duplicate notice", v)
 		}
 	})
 

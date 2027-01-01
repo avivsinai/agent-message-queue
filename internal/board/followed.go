@@ -71,26 +71,28 @@ type FollowedRead struct {
 }
 
 type followedRecord struct {
-	Repo           string    `json:"repo"`
-	Number         int       `json:"number"`
-	Title          string    `json:"title,omitempty"`
-	URL            string    `json:"url,omitempty"`
-	PullRequest    bool      `json:"pull_request,omitempty"`
-	Private        bool      `json:"private,omitempty"`
-	RepliesAt      time.Time `json:"replies_at,omitzero"`
-	ReviewsAt      time.Time `json:"reviews_at,omitzero"`
-	Seen           []string  `json:"seen,omitempty"`
-	CheckID        string    `json:"check_id,omitempty"`
-	CheckHead      string    `json:"check_head,omitempty"`
-	CheckAt        time.Time `json:"check_at,omitzero"`
-	PendingCheckID string    `json:"pending_check_id,omitempty"`
-	PendingCheckAt time.Time `json:"pending_check_at,omitzero"`
-	EndedID        string    `json:"ended_id,omitempty"`
-	EndedAt        time.Time `json:"ended_at,omitzero"`
-	HistoryCut     bool      `json:"history_cut,omitempty"`
-	LastEvent      string    `json:"last_event,omitempty"`
-	LastEventAt    time.Time `json:"last_event_at,omitzero"`
-	LastEventURL   string    `json:"last_event_url,omitempty"`
+	Repo              string    `json:"repo"`
+	Number            int       `json:"number"`
+	Title             string    `json:"title,omitempty"`
+	URL               string    `json:"url,omitempty"`
+	PullRequest       bool      `json:"pull_request,omitempty"`
+	Private           bool      `json:"private,omitempty"`
+	RepliesAt         time.Time `json:"replies_at,omitzero"`
+	ReviewsAt         time.Time `json:"reviews_at,omitzero"`
+	Seen              []string  `json:"seen,omitempty"`
+	CheckID           string    `json:"check_id,omitempty"`
+	CheckHead         string    `json:"check_head,omitempty"`
+	NotifiedCheckHead string    `json:"notified_check_head,omitempty"`
+	CheckBaseline     bool      `json:"check_baseline,omitempty"`
+	CheckAt           time.Time `json:"check_at,omitzero"`
+	PendingCheckID    string    `json:"pending_check_id,omitempty"`
+	PendingCheckAt    time.Time `json:"pending_check_at,omitzero"`
+	EndedID           string    `json:"ended_id,omitempty"`
+	EndedAt           time.Time `json:"ended_at,omitzero"`
+	HistoryCut        bool      `json:"history_cut,omitempty"`
+	LastEvent         string    `json:"last_event,omitempty"`
+	LastEventAt       time.Time `json:"last_event_at,omitzero"`
+	LastEventURL      string    `json:"last_event_url,omitempty"`
 	// Missing counts complete reads without the item, and MissingAt is the
 	// last good read before the first of them.
 	Missing   int       `json:"missing,omitempty"`
@@ -447,19 +449,25 @@ func (state FollowedState) missing(present map[string]bool, read FollowedRead, s
 // A final check result is emitted only after two successive scheduled reads
 // observe the same {oid, state}, preventing between-workflow flap notices.
 func (r followedRecord) advance(it FollowedItem, now time.Time, first bool) (followedRecord, []string, int) {
+	notifiedHead := cmp.Or(r.NotifiedCheckHead, r.CheckHead)
+	if notifiedHead == "" && r.CheckID != "" && !r.CheckBaseline {
+		// Legacy persisted record (before NotifiedCheckHead existed): treat its recorded head as notified.
+		notifiedHead = followedCheckHead(r.CheckID, "")
+	}
 	next := followedRecord{
-		Repo:        it.Repo,
-		Number:      it.Number,
-		Title:       cmp.Or(cleanFollowedTitle(it.Title), r.Title),
-		URL:         cmp.Or(it.URL, r.URL),
-		PullRequest: it.PullRequest,
-		Private:     it.Private,
-		RepliesAt:   r.RepliesAt,
-		ReviewsAt:   r.ReviewsAt,
-		CheckID:     r.CheckID,
-		CheckHead:   r.CheckHead,
-		CheckAt:     r.CheckAt,
-		HistoryCut:  it.RepliesCut || it.ReviewsCut,
+		Repo:              it.Repo,
+		Number:            it.Number,
+		Title:             cmp.Or(cleanFollowedTitle(it.Title), r.Title),
+		URL:               cmp.Or(it.URL, r.URL),
+		PullRequest:       it.PullRequest,
+		Private:           it.Private,
+		RepliesAt:         r.RepliesAt,
+		ReviewsAt:         r.ReviewsAt,
+		CheckID:           r.CheckID,
+		NotifiedCheckHead: notifiedHead,
+		CheckBaseline:     r.CheckBaseline,
+		CheckAt:           r.CheckAt,
+		HistoryCut:        it.RepliesCut || it.ReviewsCut,
 	}
 	var news []FollowedEvent
 	var newestAnswer *FollowedEvent
@@ -490,38 +498,49 @@ func (r followedRecord) advance(it FollowedItem, now time.Time, first bool) (fol
 	collect(it.Replies, it.RepliesCut, &next.RepliesAt)
 	collect(it.Reviews, it.ReviewsCut, &next.ReviewsAt)
 	var activeCheck *FollowedEvent
-	checkSynthetic := false
+	checkBaseline := false
 	if c := it.Check; c != nil && c.ID != "" {
 		head := followedCheckHead(c.ID, c.Detail)
 		check := *c
 		switch {
 		case first:
-			// First read establishes baseline without emitting or stamping synthetic now.
-			next.CheckID, next.CheckHead, next.CheckAt = check.ID, head, check.At
-			checkSynthetic = check.At.IsZero()
+			// First read establishes baseline without notifying or stamping synthetic now.
+			next.CheckID = check.ID
+			next.CheckAt = check.At
+			next.CheckBaseline = true
+			next.NotifiedCheckHead = ""
+			checkBaseline = check.At.IsZero()
 			activeCheck = &check
-		case check.ID == r.CheckID || (head != "" && head == r.CheckHead):
-			// Already confirmed/emitted for this head: keep recorded state and never flap-emit.
+		case check.ID == r.CheckID:
+			// Unchanged confirmed (or baseline) result: preserve stored time and baseline distinction.
 			confirmed := check
-			if check.ID != r.CheckID {
-				confirmed.ID = r.CheckID
-				confirmed.What = followedCheckWhat(r.CheckID)
-			}
 			confirmed.At = cmp.Or(r.CheckAt, check.At)
-			checkSynthetic = confirmed.At.IsZero() || (c.At.IsZero() && r.CheckAt.IsZero())
+			checkBaseline = r.CheckBaseline && confirmed.At.IsZero()
 			activeCheck = &confirmed
 		case check.ID == r.PendingCheckID:
 			// Two successive scheduled reads observed the same final {oid, state}.
-			checkSynthetic = check.At.IsZero()
 			confirmedAt := cmp.Or(check.At, r.PendingCheckAt, now)
 			check.At = confirmedAt
-			next.CheckID, next.CheckHead, next.CheckAt = check.ID, head, confirmedAt
+			next.CheckID = check.ID
+			next.CheckAt = confirmedAt
+			next.CheckBaseline = false
 			activeCheck = &check
-			news = append(news, check)
+			if head == "" || head != notifiedHead {
+				next.NotifiedCheckHead = head
+				news = append(news, check)
+			}
 		default:
 			// First observation of this {oid, state}: hold as pending until confirmed next read.
 			next.PendingCheckID = check.ID
 			next.PendingCheckAt = cmp.Or(check.At, now)
+			if r.CheckID != "" && head != "" && followedCheckHead(r.CheckID, "") == head {
+				prev := check
+				prev.ID = r.CheckID
+				prev.What = followedCheckWhat(r.CheckID)
+				prev.At = r.CheckAt
+				checkBaseline = r.CheckBaseline && prev.At.IsZero()
+				activeCheck = &prev
+			}
 		}
 	}
 	slices.SortStableFunc(news, func(a, b FollowedEvent) int { return a.At.Compare(b.At) })
@@ -531,7 +550,7 @@ func (r followedRecord) advance(it FollowedItem, now time.Time, first bool) (fol
 			news = append(news, *e)
 		}
 	}
-	next.LastEvent, next.LastEventAt, next.LastEventURL = followedBoardEvent(it, newestAnswer, activeCheck, checkSynthetic)
+	next.LastEvent, next.LastEventAt, next.LastEventURL = followedBoardEvent(it, newestAnswer, activeCheck, checkBaseline)
 	lines := make([]string, 0, len(news)+2)
 	for _, e := range news {
 		lines = append(lines, e.line())
@@ -564,7 +583,7 @@ func followedCheckWhat(id string) string {
 	return "Checks failed"
 }
 
-func followedBoardEvent(it FollowedItem, answer, check *FollowedEvent, checkSynthetic bool) (string, time.Time, string) {
+func followedBoardEvent(it FollowedItem, answer, check *FollowedEvent, checkBaseline bool) (string, time.Time, string) {
 	if e := it.Ended; e != nil {
 		label := "closed"
 		if e.What == "Merged" {
@@ -582,8 +601,8 @@ func followedBoardEvent(it FollowedItem, answer, check *FollowedEvent, checkSynt
 		at, link = answer.At, answer.URL
 	}
 	if check != nil {
-		// A synthetic/baseline check timestamp never outranks a real GitHub reply or review.
-		if answer == nil || (!checkSynthetic && !check.At.IsZero() && !check.At.Before(at)) {
+		// A baseline check with unknown time never outranks a real GitHub reply or review.
+		if answer == nil || (!checkBaseline && !check.At.IsZero() && !check.At.Before(at)) {
 			label = strings.ToLower(check.What)
 			at, link = check.At, check.URL
 		}

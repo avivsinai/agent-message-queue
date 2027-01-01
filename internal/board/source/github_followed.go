@@ -44,7 +44,7 @@ fragment found on SearchResultItemConnection {
     ... on PullRequest { id number title state createdAt updatedAt closedAt repository { nameWithOwner visibility }
       comments(last: 20) { ...replies }
       reviews(last: 20) { pageInfo { hasPreviousPage } nodes { id url state submittedAt author { __typename login } } }
-      commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state } } } }
+      commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
       timelineItems(last: 2, itemTypes: [MERGED_EVENT, CLOSED_EVENT]) { nodes { ...ended } } }
   }
 }
@@ -127,8 +127,7 @@ type ghFollowedList[T any] struct {
 
 type ghFollowedCommit struct {
 	Commit struct {
-		OID               string    `json:"oid"`
-		CommittedDate     time.Time `json:"committedDate"`
+		OID               string `json:"oid"`
 		StatusCheckRollup *struct {
 			State string `json:"state"`
 		} `json:"statusCheckRollup"`
@@ -330,7 +329,6 @@ func followedHeadCheck(commits []ghFollowedCommit, link string) *board.FollowedE
 		ID:     "check:" + c.OID + ":" + state,
 		What:   what,
 		Detail: short,
-		At:     c.CommittedDate,
 		URL:    link + "/checks",
 	}
 }
