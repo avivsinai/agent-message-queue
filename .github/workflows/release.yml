@@ -59,7 +59,8 @@ jobs:
     if: needs.prepare.result == 'success' && needs.prepare.outputs.tag != ''
     runs-on: macos-latest
     # Each darwin binary is notarized in its build hook (up to 20 minutes per
-    # submission), and GoReleaser runs only a few hooks at a time.
+    # submission); --parallelism 12 runs notarization waves concurrently while
+    # keeping timeout-minutes generous for Notary Service slowdowns.
     timeout-minutes: 90
     permissions:
       contents: write
@@ -209,7 +210,7 @@ jobs:
         with:
           distribution: goreleaser
           version: '~> v2'
-          args: release --clean ${{ steps.goreleaser_config.outputs.args }} --release-notes ${{ runner.temp }}/RELEASE_NOTES.md
+          args: release --clean --parallelism 12 ${{ steps.goreleaser_config.outputs.args }} --release-notes ${{ runner.temp }}/RELEASE_NOTES.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ steps.tap-app.outputs.token || secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
