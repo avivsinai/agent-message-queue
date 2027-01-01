@@ -204,6 +204,28 @@ jobs:
           repositories: homebrew-tap,scoop-bucket
           permission-contents: write
 
+      - name: Bound concurrent Go builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          real_go="$(command -v go)"
+          wrapper_dir="$RUNNER_TEMP/amq-go-bin"
+          slot_dir="$RUNNER_TEMP/amq-go-build-slots"
+          mkdir -p "$wrapper_dir" "$slot_dir"
+          if [[ -f scripts/bounded-go.sh ]]; then
+            cp scripts/bounded-go.sh "$wrapper_dir/go"
+          else
+            git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+            git show "$GITHUB_SHA:scripts/bounded-go.sh" > "$wrapper_dir/go"
+          fi
+          chmod 755 "$wrapper_dir/go"
+          echo "$wrapper_dir" >> "$GITHUB_PATH"
+          {
+            echo "AMQ_REAL_GO=$real_go"
+            echo "AMQ_GO_BUILD_SLOT_DIR=$slot_dir"
+            echo "AMQ_GO_BUILD_SLOTS=$(sysctl -n hw.ncpu)"
+          } >> "$GITHUB_ENV"
+
       - name: Release
         id: publish_release
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
