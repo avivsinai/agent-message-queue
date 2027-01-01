@@ -105,8 +105,8 @@ func TestServeCollectorDefersToRunningWatch(t *testing.T) {
 		return board.Snapshot{}, errors.New("unexpected acquisition")
 	})
 	collector.collect(t.Context())
-	if calls.Load() != 0 || collector.stopped.Load() {
-		t.Fatalf("calls = %d, stopped = %t", calls.Load(), collector.stopped.Load())
+	if calls.Load() != 0 || collector.isStopped() {
+		t.Fatalf("calls = %d, stopped = %t", calls.Load(), collector.isStopped())
 	}
 }
 
@@ -147,7 +147,7 @@ func TestServeCollectorYieldsToWatch(t *testing.T) {
 		t.Fatal("watch did not take the lock from serve")
 	}
 	collector.Stop()
-	if collector.stopped.Load() {
+	if collector.isStopped() {
 		t.Fatal("a wanted watch is reported as a stopped collector")
 	}
 }
@@ -180,6 +180,60 @@ func TestServeCollectorRestartsAfterRefresh(t *testing.T) {
 	restartServeCollector(t.Context(), collector, serveResumedOld)
 	defer collector.Stop()
 	waitCollectorSignal(t, started)
+}
+
+func TestServeCollectorHealthFollowsState(t *testing.T) {
+	store, initial := retroServeStore(t)
+	var collector serveCollector
+	cfg := board.DefaultFileConfig()
+	cache := newServeSnapshot(&store, t.TempDir(), "", &collector)
+	cache.retro = retroSchedulerForFixture(store)
+	cache.history = nil
+	build := serveBuilder(cache, time.Now, t.Logf, func() {})
+	model := build(t.Context(), cfg)
+	if hasStoppedCollectorSource(model) {
+		t.Fatal("starting collector shows a failure")
+	}
+	if !cache.ready(t.Context(), cfg.Board, initial.Generation, cache.bucket) {
+		t.Fatal("unchanged collector state was not ready")
+	}
+	collector.state.Store(collectorStopped)
+	if cache.ready(t.Context(), cfg.Board, initial.Generation, cache.bucket) {
+		t.Fatal("stopped collector kept the old page ready")
+	}
+	model = build(t.Context(), cfg)
+	if !hasStoppedCollectorSource(model) {
+		t.Fatalf("stopped collector source missing: %+v", model.Sources)
+	}
+	var page strings.Builder
+	if err := board.WriteHTML(&page, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Data collection", collectorStoppedDetail} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("Health lacks %q", want)
+		}
+	}
+	pane, err := board.PaneJSON(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(pane, []byte(collectorStoppedDetail)) {
+		t.Fatalf("pane lacks collector reason: %s", pane)
+	}
+	collector.state.Store(collectorRunning)
+	if cache.ready(t.Context(), cfg.Board, initial.Generation, cache.bucket) {
+		t.Fatal("collector recovery kept the old page ready")
+	}
+	if model = build(t.Context(), cfg); hasStoppedCollectorSource(model) {
+		t.Fatal("collector recovery kept the failure source")
+	}
+}
+
+func hasStoppedCollectorSource(model board.Model) bool {
+	return slices.ContainsFunc(model.Sources, func(source board.SourceView) bool {
+		return source.Name == "board-collector" && source.Status == board.StatusDegraded && source.Detail == collectorStoppedDetail
+	})
 }
 
 func waitCollectorSignal(t *testing.T, started <-chan struct{}) {

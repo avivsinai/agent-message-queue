@@ -762,6 +762,15 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   await context.check(true);
   assert.deepStrictEqual(applied, [3, 4, 5, 6, 8, 10, 11, 12], "a late older publication replaced the newer page");
   assert.strictEqual(fetches.length, beforeOlder + 1, "an older publication fetched the HTML page");
+
+  generation = 15;
+  publicationSources = [{name:"board-collector", status:"degraded", detail:"collector stopped"}];
+  await context.check(true);
+  assert.strictEqual(context.collectorFailReason, "collector stopped", "polling missed the collector failure");
+  publicationSources = [];
+  generation = 16;
+  await context.check(true);
+  assert.strictEqual(context.collectorFailReason, "", "polling kept a recovered collector failure");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, block)

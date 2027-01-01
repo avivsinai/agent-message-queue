@@ -256,6 +256,36 @@ assert.ok(nodes["bar-live"].classList.contains("is-failed") && !nodes["bar-live"
 	runPageScript(t, harness, block)
 }
 
+func TestStoppedCollectorFooterNamesCoordinator(t *testing.T) {
+	block := pageScriptBlock(t, "  var liveNode = document.getElementById(\"live\");", "  function stateText(value)")
+	harness := `
+const vm = require("vm"), assert = require("assert");
+function node() { return {hidden: false, textContent: "", classList: {toggle() {}}}; }
+const nodes = {"live": node(), "live-text": node(), "live-fail": node(), "live-fail-text": node(), "live-fail-age": node(), "bar-live": node(), "bar-live-text": node()};
+const now = Date.parse("2026-12-23T10:00:00Z");
+const reason = "No collector is running, so this board is not updated. Ask the coordinator to restart the board.";
+const context = {
+  document: {getElementById(id) { return nodes[id] || null; }},
+  window: {setInterval() { return 0; }},
+  Date: {now() { return now; }},
+  publishedAt: now, confirmedAt: now,
+  snapshot: {sources: [{name: "board-collector", status: "degraded", detail: reason}]},
+  ageText() { return "0s"; }, fresh() { return true; },
+};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+context.syncLiveStatus();
+assert.strictEqual(nodes["live-fail"].hidden, false);
+assert.strictEqual(nodes["live-fail-text"].textContent, reason);
+assert.strictEqual(nodes["bar-live-text"].textContent, "Not updating");
+context.collectorFailReason = "";
+context.syncLiveStatus();
+assert.strictEqual(nodes["live-fail"].hidden, true);
+assert.strictEqual(nodes["live-text"].textContent, "Live · updated 0 s ago");
+`
+	runPageScript(t, harness, block)
+}
+
 // A failed update names the kind of failure in plain words: the board is
 // not reachable, it refused or no longer serves the page, it had an error, or
 // it sent data the page cannot read. The raw error text never reaches the

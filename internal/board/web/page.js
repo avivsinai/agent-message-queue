@@ -1005,6 +1005,11 @@
   var barLive = document.getElementById("bar-live");
   var barLiveText = document.getElementById("bar-live-text");
   var liveMessage = "", liveError = false, liveWaiting = false;
+  function collectorReason(model) {
+    var source = ((model && model.sources) || []).find(function (source) { return source.name === "board-collector" && source.status === "degraded"; });
+    return source ? source.detail : "";
+  }
+  collectorFailReason = collectorReason(typeof snapshot === "undefined" ? null : snapshot);
   // A failed update says what kind of failure it was, in plain words. The
   // kind comes from what the page can tell apart; a raw error message never
   // reaches the page. A failed publication gives the board's own public
@@ -1035,8 +1040,9 @@
   }
   function syncLiveStatus() {
     if (!liveNode || !liveFail) { return; }
-    liveNode.hidden = liveError;
-    liveFail.hidden = !liveError;
+    var failed = liveError || collectorFailReason !== "";
+    liveNode.hidden = failed;
+    liveFail.hidden = !failed;
     liveFailAge.textContent = "Showing data from " + liveAge() + ".";
     // The light is green only beside the word Live. An out-of-date board
     // never reads as live: the footer agrees with the stale notice at the
@@ -1044,15 +1050,15 @@
     // its line stays. While an update by hand runs the light is grey: the
     // page does not know yet what the board will send.
     var current = fresh();
-    var paused = !liveError && (liveWaiting || !current || !!liveMessage);
+    var paused = !failed && (liveWaiting || !current || !!liveMessage);
     if (barLive && barLiveText) {
       barLive.hidden = false;
-      barLive.classList.toggle("is-failed", liveError);
+      barLive.classList.toggle("is-failed", failed);
       barLive.classList.toggle("is-paused", paused);
-      barLiveText.textContent = liveError ? "Not updating" : liveMessage ? "Updating" : liveWaiting ? "Paused" : !current ? "Out of date" : "Live";
+      barLiveText.textContent = failed ? "Not updating" : liveMessage ? "Updating" : liveWaiting ? "Paused" : !current ? "Out of date" : "Live";
     }
-    if (liveError) {
-      liveFailText.textContent = "Could not load new data." + (liveFailReason ? " " + liveFailReason : "");
+    if (failed) {
+      liveFailText.textContent = (liveError ? "Could not load new data." + (liveFailReason ? " " + liveFailReason : "") + (collectorFailReason ? " " : "") : "") + collectorFailReason;
       return;
     }
     liveNode.classList.toggle("is-paused", paused);
@@ -1196,6 +1202,7 @@
     return !!next && (!before || !before.isEqualNode(next));
   }
   var ownerOverlayCleared = false;
+  var collectorFailReason;
   function clearOwnerOverlay() {
     ownerOverlayCleared = true;
     var section = document.querySelector("[data-owner-instructions]");
@@ -1308,12 +1315,16 @@
       if (!model || typeof model.generated_at !== "string") { throw liveFailure("unreadable"); }
       if (typeof model.generation === "number" && typeof snapshot.generation === "number" && model.generation < snapshot.generation) { return; }
       var publicationError = (model.sources || []).find(function (source) { return source.name === "board-state" && source.status === "degraded"; });
+      var collectorError = (model.sources || []).find(function (source) { return source.name === "board-collector" && source.status === "degraded"; });
+      var nextCollectorReason = collectorError ? collectorError.detail : "";
+      var collectorChanged = nextCollectorReason !== (collectorFailReason || "");
+      collectorFailReason = nextCollectorReason;
       var overlayChanged = ownerOverlayCleared || (model.overlay_revision || null) !== (snapshot.overlay_revision || null);
       if (overlayChanged) { clearOwnerOverlay(); }
       if (typeof model.stale !== "boolean" || !Number.isFinite(model.published_age_seconds)) { throw liveFailure("unreadable"); }
       var previousPublication = snapshot.published_at || snapshot.generated_at;
       var holdChanged = typeof model.answer_hold_ms === "number" && model.answer_hold_ms !== Number(document.body.dataset.answerHoldMs);
-      var newer = overlayChanged || holdChanged || model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
+      var newer = collectorChanged || overlayChanged || holdChanged || model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
       if (newer && snapshotUpdateBlocked(automatic)) {
         deferSnapshot(model);
         if (publicationError) { stateError(true, "publication", publicationError.detail); }
