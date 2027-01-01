@@ -8,6 +8,20 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.343.0](https://github.com/avivsinai/agent-message-queue/compare/v0.342.3...v0.343.0) (2027-01-01)
+
+
+### Features
+
+* **lead:** require task tags and verifiable coder briefs ([#3319](https://github.com/avivsinai/agent-message-queue/issues/3319)) ([772fa4a](https://github.com/avivsinai/agent-message-queue/commit/772fa4a4a1b71ec0c16368510b4b31118ad8efcc))
+
+
+### Bug Fixes
+
+* **board:** wait for an active collector ([#3315](https://github.com/avivsinai/agent-message-queue/issues/3315)) ([0dd61c1](https://github.com/avivsinai/agent-message-queue/commit/0dd61c13a23ba6f621182a7ea603015248157d8d))
+* **launch:** let a coordinator close and resume its own teams from the hub ([#3314](https://github.com/avivsinai/agent-message-queue/issues/3314)) ([e6c2e77](https://github.com/avivsinai/agent-message-queue/commit/e6c2e77ffd7416e44516fa01c7351c200a16db3b))
+* **team:** require owner seat choices for coordinator requests ([#3313](https://github.com/avivsinai/agent-message-queue/issues/3313)) ([cb064ae](https://github.com/avivsinai/agent-message-queue/commit/cb064aebd53e9b118c3b6d04e1797262169e24bf))
+
 ## [0.342.3](https://github.com/avivsinai/agent-message-queue/compare/v0.342.2...v0.342.3) (2027-01-01)
 
 
