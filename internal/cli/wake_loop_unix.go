@@ -851,8 +851,19 @@ func (l *wakeLoop) run(maintenanceTicks, settingsTicks <-chan time.Time) error {
 				continue
 			}
 			decision := wakeHealthDecision{Status: l.healthStatus(), InputReadFact: l.cfg.inputReadFact()}
+			if request.holdDelivery != nil && decision.Status == wakeHealthHealthy {
+				c := &l.cfg
+				decision.DeliveryIdle = c.harness == harness.Codex && c.wakeOwner != nil &&
+					c.injectVia == "" && c.beforeTerminalWrite != nil && c.beforeTerminalWrite() == nil &&
+					c.activeSeatExit == nil && !c.inputRecoveryRequired && !c.ownTextPending && !c.ownSubmitPending &&
+					!c.inputDelivery.pending() && !c.inputDelivery.blocksDemotion() && !c.doorbell.pendingInput() &&
+					(c.commands == nil || c.commands.typing.ID == "")
+			}
 			select {
 			case request.reply <- decision:
+				if decision.DeliveryIdle {
+					<-request.holdDelivery
+				}
 			default:
 			}
 		case <-l.restartCh:

@@ -28,7 +28,7 @@ func closeStopSeatHolder(ticket *launch.ExecutionTicket) *launch.HolderIdentity 
 	if holder := ticket.SeatExecHolder(); holder != nil {
 		return holder
 	}
-	if ticket.Provider == launch.ClaudeProvider {
+	if ticket.Provider == launch.ClaudeProvider || ticket.Provider == launch.CodexProvider && ticket.PreSpawnAcquire {
 		return ticket.ExecutionProcess
 	}
 	return nil
@@ -58,7 +58,10 @@ func claudeDryRunRefusalRemedy(handle, reason string, err error) error {
 	return errors.New(text + ". Exit the seat yourself, then run close again.")
 }
 
-func claudeTypedExitRemedy(provider, handle string, err error) error {
+func stopExitRemedy(provider, handle string, err error) error {
+	if provider == launch.CodexProvider {
+		return fmt.Errorf("AMQ sent one stop signal to %s. %w. Check the terminal and quit Codex by hand if it still runs", handle, err)
+	}
 	if provider != launch.ClaudeProvider {
 		return err
 	}
@@ -66,6 +69,36 @@ func claudeTypedExitRemedy(provider, handle string, err error) error {
 		return errors.New("AMQ typed /exit into " + handle + " but it has not exited. Exit the seat yourself, then run close again.")
 	}
 	return claudeDryRunRefusalRemedy(handle, "", err)
+}
+
+func codexCloseRefusal(target *launch.LayoutCloseTarget, err error) (string, error) {
+	target.StopPreflight = "stop_preconditions_unproven"
+	target.StopState = "still_running"
+	target.Outcome = "refused"
+	target.ResumeCommand = ""
+	target.StopDetail = fmt.Sprintf("seat %s: %s. Quit Codex by hand, then run close again.", target.Handle, strings.TrimSuffix(err.Error(), "."))
+	return target.StopPreflight, errors.New(target.StopDetail)
+}
+
+// An exec record or the launch ticket alone can prove a live process.
+// Both must meet the same provider and ownership rules.
+func liveStopHolder(req launch.StopSeatsRequest, target *launch.LayoutCloseTarget, ticket *launch.ExecutionTicket, why string) (*launch.HolderIdentity, string, error) {
+	target.StopState = "still_running"
+	if ticket == nil {
+		return nil, "seat_ownership_unverified", fmt.Errorf("live process for %s has no matching launch execution ticket (%s)", target.Handle, why)
+	}
+	if !req.CanPlanStop(ticket.Provider) {
+		return nil, launch.StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet (%s); exit it gracefully, then retry", ticket.Provider, target.Handle, why)
+	}
+	if ticket.Provider == launch.CodexProvider && (!ticket.PreSpawnAcquire || launch.CodexDaemonSocket(*ticket) == "") {
+		reason, err := codexCloseRefusal(target, errors.New("the launch did not bind a local Codex server"))
+		return nil, reason, err
+	}
+	holder := closeStopSeatHolder(ticket)
+	if holder == nil {
+		return nil, "seat_ownership_unverified", fmt.Errorf("%s seat %s is live (%s), but the launch did not record it as a process that AMQ may stop; exit the seat, then retry", ticket.Provider, target.Handle, why)
+	}
+	return holder, "", nil
 }
 
 type closeStopWakeKind int
@@ -94,8 +127,9 @@ type closeStopWakeItem struct {
 }
 
 type closeStopPlan struct {
-	root  string
-	items []closeStopWakeItem
+	root    string
+	items   []closeStopWakeItem
+	request launch.StopSeatsRequest
 }
 
 // stopPiSeat is the production bridge seam. Keeping the provider client here
@@ -156,15 +190,12 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 		case launch.LeaseStale:
 			continue
 		case launch.LeaseValid:
-			req.Targets[idx].StopState = "still_running"
 			ticket := tickets[record.Me]
-			if ticket == nil {
-				return nil, record.Me, "seat_ownership_unverified", fmt.Errorf("live process for %s has no matching launch execution ticket (%s)", record.Me, why)
+			holder, reason, err := liveStopHolder(req, &req.Targets[idx], ticket, why)
+			if err != nil {
+				return nil, record.Me, reason, err
 			}
-			if !launch.HasConditionalStopSeam(ticket.Provider) || !req.StopLive {
-				return nil, record.Me, launch.StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet (%s); exit it gracefully, then retry", ticket.Provider, record.Me, why)
-			}
-			if holder := closeStopSeatHolder(ticket); holder == nil || *holder != record.Holder {
+			if *holder != record.Holder {
 				return nil, record.Me, "seat_ownership_unverified", fmt.Errorf("live %s seat %s does not match its launch execution holder", ticket.Provider, record.Me)
 			}
 		default:
@@ -192,13 +223,9 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 		case launch.LeaseStale:
 			t.StopState = "already_exited"
 		case launch.LeaseValid:
-			t.StopState = "still_running"
-			if !launch.HasConditionalStopSeam(ticket.Provider) {
-				return nil, t.Handle, launch.StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet (%s); exit it gracefully, then retry", ticket.Provider, t.Handle, why)
-			}
-			holder := closeStopSeatHolder(ticket)
-			if holder == nil {
-				return nil, t.Handle, "seat_ownership_unverified", fmt.Errorf("%s seat %s is live (%s), but the launch did not record it as a process that AMQ may stop; exit the seat, then retry", ticket.Provider, t.Handle, why)
+			holder, reason, err := liveStopHolder(req, t, ticket, why)
+			if err != nil {
+				return nil, t.Handle, reason, err
 			}
 			if state, why := launch.InspectHolder(*holder); state != launch.LeaseValid {
 				return nil, t.Handle, "seat_ownership_unverified", fmt.Errorf("live %s seat %s does not run under its launch execution holder (%s)", ticket.Provider, t.Handle, why)
@@ -208,6 +235,8 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 				t.StopSeam = launch.StopSeamPiBridge
 			case launch.ClaudeProvider:
 				t.StopSeam = launch.StopSeamClaudeTerminal
+			case launch.CodexProvider:
+				t.StopSeam = launch.StopSeamCodexSignal
 			}
 			live[t.Handle] = *holder
 		default:
@@ -234,6 +263,9 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 				t.WakeState = "refused"
 			}
 			if ticket := tickets[t.Handle]; ticket != nil {
+				if ticket.Provider == launch.CodexProvider && live[t.Handle].PID != 0 {
+					reason, err = codexCloseRefusal(t, err)
+				}
 				t.StopPreflight = reason
 				t.StopDetail = err.Error()
 				if live[t.Handle].PID != 0 {
@@ -286,7 +318,7 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 		wait = launch.DefaultCloseStopWait
 	}
 	deadline := time.Now().Add(wait)
-	for _, provider := range []string{launch.ClaudeProvider, launch.PiProvider} {
+	for _, provider := range []string{launch.ClaudeProvider, launch.CodexProvider, launch.PiProvider} {
 		for _, item := range items {
 			if item.holder.PID == 0 || item.ticket.Provider != provider {
 				continue
@@ -294,6 +326,17 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			var reason string
 			var err error
 			switch item.ticket.Provider {
+			case launch.CodexProvider:
+				target := &req.Targets[item.index]
+				ctx, cancel := context.WithDeadline(context.Background(), deadline)
+				reason, err = closeCodexSeat(ctx, req, item, target, false)
+				cancel()
+				if reason == "" {
+					target.StopPreflight = "ready"
+					target.ResumeCommand = "codex resume " + item.ticket.ConversationID
+				} else if firstHandle == "" {
+					firstHandle, firstReason, firstErr = item.handle, reason, err
+				}
 			case launch.PiProvider:
 				_, reason, err = preflightPiSeat(root, item.handle, item.holder)
 				if reason != "" {
@@ -357,7 +400,7 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			}
 		}
 	}
-	return &closeStopPlan{root: root, items: items}, "", "", nil
+	return &closeStopPlan{root: root, items: items, request: req}, "", "", nil
 }
 
 func (p *closeStopPlan) Apply(
@@ -404,6 +447,11 @@ func (p *closeStopPlan) Apply(
 				provider = item.ticket.Provider
 			}
 			switch provider {
+			case launch.CodexProvider:
+				reason, err = closeCodexSeat(ctx, p.request, item, &targets[item.index], true)
+				if reason == "" {
+					asked = item.index
+				}
 			case launch.PiProvider:
 				var pid int
 				pid, reason, err = preflightPiSeat(p.root, item.handle, item.holder)
@@ -432,13 +480,13 @@ func (p *closeStopPlan) Apply(
 					break
 				}
 				if state != launch.LeaseValid {
-					return item.handle, "stop_indeterminate", claudeTypedExitRemedy(provider, item.handle, fmt.Errorf("process exit for %s could not be verified (%s)", item.handle, why))
+					return item.handle, "stop_indeterminate", stopExitRemedy(provider, item.handle, fmt.Errorf("process exit for %s could not be verified (%s)", item.handle, why))
 				}
 				if (ctx != nil && ctx.Err() != nil) || !time.Now().Before(deadline) {
 					if waitAfterReplyLoss {
 						return item.handle, reason, err
 					}
-					return item.handle, "stop_timed_out", claudeTypedExitRemedy(provider, item.handle, fmt.Errorf("%s seat %s has not exited before the stop deadline", provider, item.handle))
+					return item.handle, "stop_timed_out", stopExitRemedy(provider, item.handle, fmt.Errorf("%s seat %s has not exited before the stop deadline", provider, item.handle))
 				}
 				if ctx != nil {
 					select {
@@ -446,7 +494,7 @@ func (p *closeStopPlan) Apply(
 						if waitAfterReplyLoss {
 							return item.handle, reason, err
 						}
-						return item.handle, "stop_timed_out", claudeTypedExitRemedy(provider, item.handle, fmt.Errorf("%s seat %s has not exited before the stop deadline", provider, item.handle))
+						return item.handle, "stop_timed_out", stopExitRemedy(provider, item.handle, fmt.Errorf("%s seat %s has not exited before the stop deadline", provider, item.handle))
 					case <-time.After(25 * time.Millisecond):
 					}
 				} else {
@@ -585,7 +633,11 @@ func (p *closeStopPlan) reportSeatStates(targets []launch.LayoutCloseTarget, ask
 // wakeEndsWithSeat reports whether a terminal wake names the live seat process
 // as its owner. Its lock carries the seat only as resume_owner.
 func wakeEndsWithSeat(lock wakeLock, handle string, ticket *launch.ExecutionTicket) bool {
-	if ticket == nil || !launch.HasConditionalStopSeam(ticket.Provider) || lock.ResumeSchema != wakelock.ResumeSchemaV2 || lock.ResumeOwner == nil {
+	if ticket == nil || lock.ResumeSchema != wakelock.ResumeSchemaV2 || lock.ResumeOwner == nil {
+		return false
+	}
+	managedCodex := ticket.Provider == launch.CodexProvider && ticket.PreSpawnAcquire
+	if !managedCodex && !launch.HasConditionalStopSeam(ticket.Provider) {
 		return false
 	}
 	holder, owner := closeStopSeatHolder(ticket), *lock.ResumeOwner

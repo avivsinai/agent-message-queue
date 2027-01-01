@@ -38,12 +38,17 @@ func queue(t *testing.T) string {
 
 func inspect(t *testing.T, path string) (bool, error) {
 	t.Helper()
+	return InspectClosedRoot(openQueue(t, path))
+}
+
+func openQueue(t *testing.T, path string) *fsq.DeliveryRoot {
+	t.Helper()
 	identity, err := fsq.SnapshotDeliveryRoot(path)
 	must(t, err)
 	root, err := fsq.OpenDeliveryRoot(path, identity)
 	must(t, err)
-	defer func() { _ = root.Close() }()
-	return InspectClosedRoot(root)
+	t.Cleanup(func() { _ = root.Close() })
+	return root
 }
 
 func must(t *testing.T, err error) {
@@ -264,6 +269,8 @@ func TestBindingStopsAMoveUntilDetach(t *testing.T) {
 		t.Fatalf("binding of another project: used %v, %v", used, err)
 	}
 	must(t, binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Name: "builder-queue", Root: root, Handle: "builder", Display: "builder"}))
+	// Review: the automatic mailbox binding refused an idle Codex stop.
+	must(t, CheckIdle(openQueue(t, root)))
 	if _, err := inspect(t, root); err == nil || !strings.Contains(err.Error(), "amq-remote detach --name builder-queue") {
 		t.Fatalf("binding of this project: %v", err)
 	}

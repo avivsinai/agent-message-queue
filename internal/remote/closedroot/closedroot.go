@@ -107,33 +107,48 @@ func exact(pattern string) *regexp.Regexp { return regexp.MustCompile(`^(?:` + p
 // it cannot read. The caller holds root and has no running writer in it.
 func InspectClosedRoot(root *fsq.DeliveryRoot) (used bool, err error) {
 	s := &scan{root: root, option: " --root " + hookfile.ShellQuote(root.Base())}
+	if err := s.work(); err != nil {
+		return false, err
+	}
+	bound, err := s.bindings()
+	return s.used || bound, err
+}
+
+// CheckIdle checks for pending work while a queue is still served. A mailbox
+// binding alone is harmless, but an unresolved native run can still be active.
+// The caller must separately rule out a direct binding to the target chat.
+func CheckIdle(root *fsq.DeliveryRoot) error {
+	return (&scan{root: root, live: true}).work()
+}
+
+func (s *scan) work() error {
 	// An open request also has an open journal; its own refusal says more.
 	if err := s.requests(); err != nil {
-		return false, err
+		return err
 	}
 	if err := s.state(stateDir, fileKind, dirs); err != nil {
-		return false, err
+		return err
 	}
-	seats, err := root.ReadDir("agents")
+	seats, err := s.root.ReadDir("agents")
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
+		return err
 	}
 	for _, seat := range seats {
 		if !seat.IsDir() {
 			continue
 		}
 		if err := s.state(path.Join("agents", seat.Name(), stateDir), replyKind, exact(`replies`)); err != nil {
-			return false, err
+			return err
 		}
 	}
-	bound, err := s.bindings()
-	return s.used || bound, err
+	return s.root.VerifyBase()
 }
 
 type scan struct {
 	root   *fsq.DeliveryRoot
 	option string // the --root option of a command for this root
 	used   bool
+	live   bool
 }
 
 func fileKind(name string) kind {
@@ -360,6 +375,8 @@ func (s *scan) requests() error {
 			reason = "this request is " + string(r.State) + "; run amq-remote up" + s.option + "; answer the request, or run amq-remote cancel " + ref + " with the same --root; then stop amq-remote"
 		case !r.State.Terminal():
 			return unreadable(rel)
+		case s.live && (r.OwesCancel() || r.OwesResult()):
+			reason = "this request has an unresolved native run"
 		case r.PublishedRevision < r.Revision || len(r.OwedOutcomes) > 0:
 			reason = "the result of request " + ref + " was not delivered; " + s.run("when the result is delivered")
 		default:

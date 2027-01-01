@@ -884,6 +884,12 @@
         ask.addEventListener("click", function (event) {
           if (ask.disabled || row.dataset.busy) { return; }
           if (!fresh()) { report("Reload the page before asking the team lead.", true); return; }
+          if (ask.dataset.stopWarning && !ask.dataset.confirmed) {
+            ask.dataset.confirmed = "true";
+            ask.textContent = "Confirm request to the team lead";
+            report("Save drafts before the lead uses --stop. " + ask.dataset.stopWarning, false);
+            return;
+          }
           ask.dataset.actionId = validActionId(ask.dataset.actionId) ? ask.dataset.actionId : newActionId();
           var session = ask.dataset.session;
           var text = "Close this team safely, in this order:\n1. Tell every coder to exit gracefully.\n2. Confirm every coder has exited.\n3. Exit the lead seat yourself.\n4. Tell user that every seat is vacant and the owner can close the session from the board.\nDo not kill a live or uncertain seat.";

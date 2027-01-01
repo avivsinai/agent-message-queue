@@ -107,7 +107,10 @@ func TestTeamRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 			{Name: "closed", Agents: []string{"lead"}, Close: &LaunchCloseState{Outcome: "already_closed"}},
 			{Name: "reboot", Close: &LaunchCloseState{Outcome: "action_required", Generation: "g-reboot"}, Reboot: &LaunchRebootState{Status: "eligible", Generation: "g-reboot"}},
 		},
-		Conversations: []Conversation{{Session: "closed", Handle: "lead", ID: "saved-conversation", Source: "launch", State: "ready"}},
+		Conversations: []Conversation{
+			{Session: "closed", Handle: "lead", ID: "saved-conversation", Source: "launch", State: "ready"},
+			{Session: "live", Handle: "coder", Provider: "codex", Source: "launch", State: "ready"},
+		},
 	}
 	model.TeamPage = TeamViewPage{Sessions: []TeamSessionPage{
 		{Session: "vacant", ID: "team/vacant", Name: "vacant"},
@@ -127,7 +130,7 @@ func TestTeamRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 	if err := writePage(&page, model, data, boardViews, loadPageTemplate()); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"session-launch", `data-session="vacant"`, ">Close team<", "Ask the team lead to close the team", ">Resume team<", "Ready to close", "Closed", "Ready to reopen after a restart"} {
+	for _, want := range []string{"session-launch", `data-session="vacant"`, ">Close team<", "Ask the team lead to close the team", `data-stop-warning="Codex seats get a stop signal. Text typed but not sent is lost."`, ">Resume team<", "Ready to close", "Closed", "Ready to reopen after a restart"} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("Team does not contain %q", want)
 		}
