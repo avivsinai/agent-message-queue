@@ -56,7 +56,7 @@ def requires_code(paths):
 
 def changed_paths(base_sha, head_sha):
     result = subprocess.run(
-        ["git", "diff", "--name-only", "-z", f"{base_sha}...{head_sha}"],
+        ["git", "diff", "--raw", "-z", f"{base_sha}...{head_sha}"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
@@ -64,11 +64,31 @@ def changed_paths(base_sha, head_sha):
     if result.returncode != 0:
         print("CI change classification failed; running code jobs", file=sys.stderr)
         return None
-    return [
-        path
-        for path in result.stdout.decode("utf-8", errors="surrogateescape").split("\0")
-        if path
-    ]
+    entries = result.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+    paths = []
+    index = 0
+    try:
+        while index < len(entries):
+            header = entries[index]
+            index += 1
+            if not header:
+                continue
+            fields = header.split(" ")
+            if len(fields) != 5 or not fields[0].startswith(":") or not fields[4]:
+                return None
+            old_mode = int(fields[0][1:], 8)
+            new_mode = int(fields[1], 8)
+            if old_mode & 0o111 or new_mode & 0o111:
+                print("Executable file mode changed; running code jobs", file=sys.stderr)
+                return None
+            path_count = 2 if fields[4][0] in "RC" else 1
+            if index + path_count > len(entries):
+                return None
+            paths.extend(entries[index : index + path_count])
+            index += path_count
+    except ValueError:
+        return None
+    return [path for path in paths if path]
 
 
 def classify(args):
