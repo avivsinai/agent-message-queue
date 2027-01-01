@@ -16,7 +16,11 @@ func DaemonPID(socketPath string) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = conn.Close() }()
-	raw, err := conn.(*net.UnixConn).SyscallConn()
+	return daemonPeerPID(conn.(*net.UnixConn), socketPath)
+}
+
+func daemonPeerPID(conn *net.UnixConn, socketPath string) (int, error) {
+	raw, err := conn.SyscallConn()
 	if err != nil {
 		return 0, err
 	}

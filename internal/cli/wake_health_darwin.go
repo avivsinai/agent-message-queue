@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"time"
 
@@ -19,6 +20,12 @@ func probeWakeHealthPlatform(root, me string, inspection wakeLockInspection) wak
 }
 
 func probeWakeHealthPlatformContext(ctx context.Context, root, me string, inspection wakeLockInspection) wakeHealthDecision {
+	return probeWakeDelivery(ctx, root, me, inspection, nil)
+}
+
+// A non-nil check runs while the verified wake loop holds delivery. Older
+// wakes omit the affirmative answer, so they cannot admit a stop.
+func probeWakeDelivery(ctx context.Context, root, me string, inspection wakeLockInspection, check func()) wakeHealthDecision {
 	unknown := func(detail string) wakeHealthDecision {
 		return wakeHealthDecision{Status: wakeHealthUnknown, Detail: detail}
 	}
@@ -58,14 +65,25 @@ func probeWakeHealthPlatformContext(ctx context.Context, root, me string, inspec
 			timeout = remaining
 		}
 	}
+	until := time.Now().Add(timeout)
 	conn, err := dialDarwinUnixAt(agentDir, name, timeout)
 	if err != nil {
 		return unresponsive("wake health endpoint is unresponsive")
 	}
 	defer func() { _ = conn.Close() }()
+	if check != nil {
+		peer, ok := conn.(*net.UnixConn)
+		if !ok {
+			return unknown("wake peer is not a local socket")
+		}
+		if pid, err := darwinPeerPID(peer); err != nil || pid != inspection.Lock.PID {
+			return unknown("wake control peer changed")
+		}
+	}
 	request := wakeControlHealthRequest{
-		Generation: inspection.Lock.Generation,
-		Operation:  wakeControlHealthOperation,
+		Generation:    inspection.Lock.Generation,
+		Operation:     wakeControlHealthOperation,
+		CheckDelivery: check != nil,
 	}
 	if err := json.NewEncoder(conn).Encode(request); err != nil {
 		return unresponsive("wake health endpoint is unresponsive")
@@ -81,5 +99,8 @@ func probeWakeHealthPlatformContext(ctx context.Context, root, me string, inspec
 		return unresponsive("wake health endpoint returned an invalid response")
 	}
 	detail := fmt.Sprintf("wake loop reports %s", response.Status)
+	if check != nil && response.Status == wakeHealthHealthy && response.DeliveryIdle && ctx.Err() == nil && time.Now().Before(until) {
+		check()
+	}
 	return wakeHealthDecision{Status: response.Status, Detail: detail, InputReadFact: response.InputReadFact}
 }

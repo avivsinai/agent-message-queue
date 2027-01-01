@@ -1,6 +1,10 @@
 package board
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+)
 
 func publishedLeadHandles(model Model) map[string]string {
 	leads := map[string]map[string]struct{}{}
@@ -42,11 +46,12 @@ func PublishedLeadHandle(model Model, session string) string {
 }
 
 type pageSessionAction struct {
-	Session    string
-	Generation string
-	LeadHandle string
-	Reason     string
-	Enabled    bool
+	Session     string
+	Generation  string
+	LeadHandle  string
+	StopWarning string
+	Reason      string
+	Enabled     bool
 }
 
 type sessionLaunchView struct {
@@ -89,6 +94,7 @@ func applyLaunchState(page *sessionLaunchView, launch SessionInfo, conversations
 		// and the page shows no close status for it. After the owner asks the
 		// team lead to close, the page script says it waits for the team.
 		page.CloseAction = &pageSessionAction{Session: launch.Name, LeadHandle: page.LeadHandle, Reason: "Exit every seat first. Ask requires exactly one published lead."}
+		page.CloseAction.StopWarning = closeStopWarning(launch.Name, conversations)
 	default:
 		reason := "close preview is unavailable"
 		if launch.Close.Reason != "" {
@@ -97,6 +103,15 @@ func applyLaunchState(page *sessionLaunchView, launch SessionInfo, conversations
 		page.LaunchState = "Close state unknown: " + clean(reason)
 		page.CloseAction = &pageSessionAction{Session: launch.Name, Reason: "Launch state is unknown; no close action."}
 	}
+}
+
+func closeStopWarning(session string, conversations []Conversation) string {
+	for _, c := range conversations {
+		if c.Session == session && c.Source == "launch" && c.Provider == launch.CodexProvider {
+			return launch.CodexStopWarning
+		}
+	}
+	return ""
 }
 
 func launchConversationsReady(launch SessionInfo, conversations []Conversation) bool {

@@ -1596,12 +1596,14 @@ Usage:
 
 Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.
 A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).
-With --stop, AMQ checks every live Claude seat's own session record and types /exit once through its verified terminal wake when idle and proven safe, and asks each live idle pi seat to exit through its bridge. A busy turn, changed conversation, unsent editor text, an open prompt, or a seat process or terminal that AMQ cannot verify refuses the stop. Dry-run prints every Claude result. Seats stop one after another, so an earlier seat can already be stopped when a later one refuses; the layout then stays open, and a second run continues with the seats that still run. Leftover wakes of exited seats are retired or recovered under exact generation/owner CAS before closing.
+With --stop, AMQ asks idle pi seats to exit through their bridge. It checks each Claude session record and types /exit once through its verified terminal wake. Busy seats, open prompts, unverified identities and unsent pi or Claude input prevent the stop.
+On macOS, AMQ sends one SIGTERM to an idle native Codex process in its own managed tmux or Rex pane. It checks the saved chat, live local server and terminal wake again before acting. Use --dry-run to see the checks and resume commands.
+Seats stop one after another. If a later seat refuses, the layout stays open. Quit that seat by hand and run close again. AMQ verifies the owners and generations of leftover wakes before retiring or recovering them.
 With --remove-worktrees, seat worktrees are audited after a successful close. Only merged, clean, unlocked linked worktrees are removed without force; kept paths and reasons are reported without changing the close result.
 
 Options:
   -dry-run
-        Inspect without locking or closing terminals
+        Inspect without stopping seats or closing terminals
   -if-generation string
         Require this exact binding generation
   -json
@@ -1613,7 +1615,7 @@ Options:
   -session string
         Existing session under the current project
   -stop
-        Check Claude session records and ask live idle pi and Claude seats to exit; other live seats stay refused
+        Stop verified idle pi, Claude and managed Codex seats. Codex seats get a stop signal. Text typed but not sent is lost.
   -wait duration
         Wait deadline for --stop seat exit, wake retirement and recovery (1s..120s) (default 15s)
 ```

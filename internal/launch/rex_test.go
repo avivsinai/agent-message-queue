@@ -1050,6 +1050,40 @@ func TestRexReclaimByRecordedIdentity(t *testing.T) {
 	}
 }
 
+// A retry can find a surviving Codex pane after a sibling has exited.
+func TestCodexCloseChecksSurvivingRexPane(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	req := rexCreateRequest(t)
+	created, err := b.Create(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab := f.launched()
+	tab.Panes = tab.Panes[1:]
+	pane := &tab.Panes[0]
+	pane.PID = 2345
+	holder := &HolderIdentity{PID: pane.PID, ProcessStart: "1.123456000", BootID: "boot"}
+	cwd, id, err := canonicalDirectory(req.ProjectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := created.Binding
+	block := strings.TrimPrefix(pane.ID, "block:")
+	window, _, err := parseRexWindowResource(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := ExecutionTicket{
+		Handle: "codex", Backend: binding.Backend, Provider: CodexProvider, State: ExecutionAcknowledged,
+		Cwd: cwd, CwdIdentity: id, ExecutionProcess: holder, PreSpawnAcquire: true,
+		RexSeat: &rexExecution{Layout: binding.LaunchNonce, Block: block, Window: window, Instance: f.instance, Holder: holder},
+	}
+	stop := StopSeatsRequest{Root: req.Root, Binding: binding, StopLive: true, closeBackend: b}
+	if err := stop.CheckCodexTerminal(t.Context(), ticket, LayoutCloseTarget{Handle: "codex", Resource: rexBlockPrefix + block}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // PR #1664 review: a tab can gain a user's own pane, so the changed inventory must refuse close.
 func TestRexCloseRefusesChangedTab(t *testing.T) {
 	b, f := newFakeRexBackend(t)

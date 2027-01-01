@@ -383,6 +383,31 @@ func TestDarwinWakeHealthForwardsToLoopAndReturnsStatus(t *testing.T) {
 	if got.Status != wakeHealthHealthy || got.InputReadFact != "clean_own" {
 		t.Fatalf("health probe = %#v, want healthy", got)
 	}
+
+	released := make(chan struct{})
+	go func() {
+		request := <-healthRequests
+		request.reply <- wakeHealthDecision{Status: wakeHealthHealthy, DeliveryIdle: true}
+		<-request.holdDelivery
+		close(released)
+	}()
+	checked := false
+	probeWakeDelivery(t.Context(), root, agent, inspectWakeLock(root, agent), func() {
+		checked = true
+		select {
+		case <-released:
+			t.Error("delivery resumed during the idle check")
+		default:
+		}
+	})
+	if !checked {
+		t.Fatal("the verified wake did not hold delivery")
+	}
+	select {
+	case <-released:
+	case <-time.After(wakeControlHealthTimeout):
+		t.Fatal("the wake did not resume delivery after the check")
+	}
 }
 
 // Regression: machine audits on 2026-10-26 and session4 on 2026-10-30 found

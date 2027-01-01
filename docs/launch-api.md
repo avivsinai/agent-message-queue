@@ -1481,9 +1481,10 @@ generation. Once the stop is proven, failures keep their specific reason and
 retain `stop_state: stopped`. If the live, acknowledged execution ticket
 already names the requested model, replacement first writes any differing
 model declaration and its trust, then returns `model_already_applied` without
-planning a stop. Other live providers, live tmux seats created without
-`recover_exited_seats: true`, and ordinary close or replacement without this
-exact model-resume request retain their existing refusals.
+planning a stop. Replacement refuses other live providers and live tmux
+seats created without `recover_exited_seats: true`. The
+[Codex stop for closing a layout](launch-recovery.md#close-a-vacant-layout)
+does not apply to seat replacement or removal.
 
 The command and provider remain identical. Only the provider's normal model
 argument and agy reasoning effort may differ. Codex also permits its normal

@@ -75,7 +75,7 @@
       {{if .CloseOutcome}}<div class="session-launch" data-close-outcome="{{.CloseOutcome}}" data-session="{{.Session}}">
         {{with .LaunchState}}<span class="session-launch-state">{{.}}</span>{{end}}
         {{if $.WriteToken}}
-          {{with .CloseAction}}{{if .Enabled}}<button type="button" class="btn danger" data-launch-start="close.session" data-session="{{.Session}}" data-generation="{{.Generation}}">Close team</button>{{else if .LeadHandle}}<button type="button" class="btn danger" data-ask-close data-session="{{.Session}}" data-lead="{{.LeadHandle}}">Ask the team lead to close the team</button>{{else}}<span class="session-launch-reason">{{.Reason}}</span>{{end}}{{end}}
+          {{with .CloseAction}}{{if .Enabled}}<button type="button" class="btn danger" data-launch-start="close.session" data-session="{{.Session}}" data-generation="{{.Generation}}">Close team</button>{{else if .LeadHandle}}<button type="button" class="btn danger" data-ask-close data-session="{{.Session}}" data-lead="{{.LeadHandle}}"{{with .StopWarning}} data-stop-warning="{{.}}"{{end}}>Ask the team lead to close the team</button>{{else}}<span class="session-launch-reason">{{.Reason}}</span>{{end}}{{end}}
           {{with .ResumeAction}}<button type="button" class="btn" data-launch-start="resume.session" data-session="{{.Session}}" data-generation="{{.Generation}}" {{if not .Enabled}}disabled title="{{.Reason}}"{{end}}>Resume team</button>{{if .Reason}}<span class="session-launch-reason">{{.Reason}}</span>{{end}}{{end}}
           <span class="session-launch-result" role="status" aria-live="polite"></span><button type="button" class="btn small copy" data-launch-check data-project-folder hidden>Copy check command</button>
         {{end}}

@@ -997,7 +997,7 @@ func TestLaunchCloseOtherNamespaceNamesContainer(t *testing.T) {
 
 // The real Claude PTY proof found that a fresh tmux ticket has only
 // ExecutionProcess; recovery and replacement add the anchored holder instead.
-func TestCloseStopSeatHolderAcceptsFreshClaudeExecution(t *testing.T) {
+func TestCloseStopSeatHolderRequiresManagedExecution(t *testing.T) {
 	holder := launch.HolderIdentity{PID: 123, ProcessStart: "start", BootID: "boot"}
 	ticket := &launch.ExecutionTicket{Provider: launch.ClaudeProvider, ExecutionProcess: &holder}
 	if got := closeStopSeatHolder(ticket); got == nil || *got != holder {
@@ -1005,7 +1005,11 @@ func TestCloseStopSeatHolderAcceptsFreshClaudeExecution(t *testing.T) {
 	}
 	ticket.Provider = launch.CodexProvider
 	if got := closeStopSeatHolder(ticket); got != nil {
-		t.Fatalf("unapproved provider holder=%+v, want nil", got)
+		t.Fatalf("Codex without a local server holder=%+v, want nil", got)
+	}
+	ticket.PreSpawnAcquire = true
+	if got := closeStopSeatHolder(ticket); got == nil || *got != holder {
+		t.Fatalf("managed Codex holder=%+v, want exact ExecutionProcess", got)
 	}
 }
 
