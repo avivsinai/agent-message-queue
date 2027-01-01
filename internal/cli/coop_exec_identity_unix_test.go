@@ -239,7 +239,7 @@ func TestCoopExecRoleIdentity(t *testing.T) {
 	}
 }
 
-// PR #3332 maintainer review: a conflicting role must be refused before provisioning creates queue state.
+// Review finding: a conflicting role must be refused before provisioning creates queue state.
 func TestCoopExecRoleConflictDoesNotProvision(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	root := filepath.Join(secureTempDirForTest(t), "queue")
@@ -281,7 +281,7 @@ func TestCoopExecRoleConflictDoesNotProvision(t *testing.T) {
 	}
 }
 
-// PR #3332 review: the early conflict check must inspect the selected default session, not its base root.
+// Review finding: the early conflict check must inspect the selected default session, not its base root.
 func TestCoopExecRoleConflictUsesDefaultSession(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	baseRoot := initCoopProjectForTest(t, "reviewer")
@@ -303,7 +303,7 @@ func TestCoopExecRoleConflictUsesDefaultSession(t *testing.T) {
 	}
 }
 
-// PR #3332 review: a concurrent publisher can record a different role after the early conflict check.
+// Review finding: a concurrent publisher can record a different role after the early conflict check.
 func TestPublishAgentIdentityKeepsRecordedRole(t *testing.T) {
 	root := filepath.Join(secureTempDirForTest(t), "queue")
 	if err := fsq.EnsureRootDirs(root); err != nil {
