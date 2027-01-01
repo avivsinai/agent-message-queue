@@ -1,0 +1,246 @@
+//go:build darwin || linux
+
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+)
+
+func isolateDialogHookNotice(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude"))
+	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
+	fakeClaudeOnPath(t, "2.1.310")
+}
+
+func dialogHookNoticeAgents(harness string) []launch.ProjectAgentConfig {
+	adapter := harness
+	if harness == "cursor" {
+		adapter = launch.CursorProvider
+	}
+	return []launch.ProjectAgentConfig{{Handle: "owner", Adapter: adapter}}
+}
+
+func installDialogHookForNoticeTest(t *testing.T, harness string) {
+	t.Helper()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	installDialogHookAtForNoticeTest(t, harness, bin)
+}
+
+func installDialogHookAtForNoticeTest(t *testing.T, harness, bin string) {
+	t.Helper()
+	_, _, err := captureEnvOutput(t, func() error {
+		switch harness {
+		case "claude":
+			hooks := dialogguard.ClaudeHooks(bin, dialogguard.ClaudeEventsFor(dialogguard.ClaudeVersion{}, false))
+			return claude.InstallCommandHooks(os.Getenv("HOME"), hooks)
+		case "codex":
+			return installCodexDialogHook(bin, false)
+		case "cursor":
+			return installCursorDialogHook(bin, false)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDialogHookNoticeRealStatus(t *testing.T) {
+	for _, harness := range []string{"claude", "codex", "cursor"} {
+		t.Run(harness+" missing", func(t *testing.T) {
+			isolateDialogHookNotice(t)
+			notices := dialogHookNotices(dialogHookNoticeAgents(harness))
+			if len(notices) != 1 || notices[0].Harness != harness {
+				t.Fatalf("notices = %+v", notices)
+			}
+		})
+		t.Run(harness+" installed", func(t *testing.T) {
+			// Review finding: the real installed-hook check could write settings without failing a test.
+			isolateDialogHookNotice(t)
+			installDialogHookForNoticeTest(t, harness)
+			before := snapshotLaunchTree(t, os.Getenv("HOME"))
+			if notices := dialogHookNotices(dialogHookNoticeAgents(harness)); len(notices) != 0 {
+				t.Fatalf("installed hook notices = %+v", notices)
+			}
+			assertDialogHookHomeUnchanged(t, before)
+		})
+		t.Run(harness+" stale", func(t *testing.T) {
+			// Review finding: stale Claude commands and missing Codex or Cursor binaries had no notice coverage.
+			isolateDialogHookNotice(t)
+			bin := filepath.Join(os.Getenv("HOME"), "amq-stale-test")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			installDialogHookAtForNoticeTest(t, harness, bin)
+			if harness == "claude" {
+				path := claude.SettingsPath(os.Getenv("HOME"))
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				changed := strings.Replace(string(raw), "wake dialog close", "wake dialog submit", 1)
+				if changed == string(raw) {
+					t.Fatal("installed Claude hook has no command to make stale")
+				}
+				if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				check := dialogguard.CheckClaudeAt(path, dialogguard.ClaudeVersion{}, false)
+				if check.State != dialogguard.Stale {
+					t.Fatalf("Claude fixture state = %q (%s), want %q", check.State, check.Message, dialogguard.Stale)
+				}
+			} else if err := os.Remove(bin); err != nil {
+				t.Fatal(err)
+			}
+			// Review finding: the real stale-hook check could write settings without failing a test.
+			before := snapshotLaunchTree(t, os.Getenv("HOME"))
+			if notices := dialogHookNotices(dialogHookNoticeAgents(harness)); len(notices) != 1 || notices[0].Harness != harness {
+				t.Fatalf("stale hook notices = %+v", notices)
+			}
+			assertDialogHookHomeUnchanged(t, before)
+		})
+	}
+	t.Run("untrusted codex stays quiet", func(t *testing.T) {
+		isolateDialogHookNotice(t)
+		installDialogHookForNoticeTest(t, "codex")
+		check, present := checkCodexDialogHook()
+		if !present || check.Status == "ok" {
+			t.Fatalf("Codex fixture is not untrusted: %+v, %t", check, present)
+		}
+		// Review finding: the real untrusted-Codex check could write settings without failing a test.
+		before := snapshotLaunchTree(t, os.Getenv("HOME"))
+		if notices := dialogHookNotices(dialogHookNoticeAgents("codex")); len(notices) != 0 {
+			t.Fatalf("untrusted Codex notices = %+v", notices)
+		}
+		assertDialogHookHomeUnchanged(t, before)
+	})
+}
+
+func TestDialogHookNoticeClaudeDoesNotProbeVersion(t *testing.T) {
+	isolateDialogHookNotice(t)
+	if err := os.MkdirAll(os.Getenv("CLAUDE_CONFIG_DIR"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(os.Getenv("HOME"), "claude-calls")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '" + log + "'\necho '2.1.310 (Claude Code)'\n"
+	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "claude"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if notices := dialogHookNotices(dialogHookNoticeAgents("claude")); len(notices) != 1 {
+		t.Fatalf("notices = %+v", notices)
+	}
+	if raw, err := os.ReadFile(log); err == nil && len(raw) != 0 {
+		t.Fatalf("status probed claude: %s", raw)
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+
+func assertDialogHookHomeUnchanged(t *testing.T, before map[string]string) {
+	t.Helper()
+	after := snapshotLaunchTree(t, os.Getenv("HOME"))
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("notice check changed HOME: before=%v after=%v", before, after)
+	}
+}
+
+func TestDialogHookNoticeSetupAndLaunchJSON(t *testing.T) {
+	t.Run("notice call writes nothing", func(t *testing.T) {
+		// Review finding: a notice implementation that wrote settings kept every row green.
+		isolateDialogHookNotice(t)
+		before := snapshotLaunchTree(t, os.Getenv("HOME"))
+		if notices := dialogHookNotices(dialogHookNoticeAgents("claude")); len(notices) != 1 {
+			t.Fatalf("notices = %+v", notices)
+		}
+		assertDialogHookHomeUnchanged(t, before)
+	})
+	t.Run("setup preview", func(t *testing.T) {
+		// Review finding: setup preview had no whole-HOME read-only assertion.
+		setupProjectFixture(t, "claude")
+		isolateDialogHookNotice(t)
+		before := snapshotLaunchTree(t, os.Getenv("HOME"))
+		stdout, _, err := captureEnvOutput(t, func() error {
+			return runSetup([]string{"--agents", "claude", "--default-session", "collab", "--launcher-preference", "commands", "--preview", "--json"})
+		})
+		var result struct {
+			DialogHooks []dialogHookNotice `json:"dialog_hooks"`
+		}
+		if err != nil || json.Unmarshal([]byte(stdout), &result) != nil || len(result.DialogHooks) != 1 || result.DialogHooks[0].Harness != "claude" {
+			t.Fatalf("setup result = %s, err=%v", stdout, err)
+		}
+		assertDialogHookHomeUnchanged(t, before)
+	})
+	t.Run("launch dry run", func(t *testing.T) {
+		// Review finding: launch dry-run had no whole-HOME read-only assertion.
+		launchCLIFixture(t, "collab")
+		isolateDialogHookNotice(t)
+		before := snapshotLaunchTree(t, os.Getenv("HOME"))
+		stdout, _, runErr := captureEnvOutput(t, func() error {
+			return runLaunch([]string{"--session", "collab", "--dry-run", "--json"})
+		})
+		var result struct {
+			DialogHooks []dialogHookNotice `json:"dialog_hooks"`
+		}
+		if GetExitCode(runErr) != ExitActionRequired || json.Unmarshal([]byte(stdout), &result) != nil || len(result.DialogHooks) != 1 || result.DialogHooks[0].Harness != "claude" {
+			t.Fatalf("launch result = %s, err=%v", stdout, runErr)
+		}
+		assertDialogHookHomeUnchanged(t, before)
+	})
+}
+
+func TestDialogHookNoticeText(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		args []string
+	}{
+		{name: "setup preview", args: []string{"--preview"}},
+		{name: "setup apply", args: []string{"-y"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Review finding: setup text paths could drop the notice without failing a test.
+			setupProjectFixture(t, "claude")
+			isolateDialogHookNotice(t)
+			args := append([]string{"--agents", "claude", "--default-session", "collab", "--launcher-preference", "commands"}, test.args...)
+			stdout, _, err := captureEnvOutput(t, func() error { return runSetup(args) })
+			if err != nil || !strings.Contains(stdout, "claude dialog hook is missing or stale") {
+				t.Fatalf("setup text = %q, err=%v", stdout, err)
+			}
+		})
+	}
+	t.Run("launch dry run", func(t *testing.T) {
+		// Review finding: launch text could drop the notice without failing a test.
+		launchCLIFixture(t, "collab")
+		isolateDialogHookNotice(t)
+		stdout, _, runErr := captureEnvOutput(t, func() error {
+			return runLaunch([]string{"--session", "collab", "--dry-run"})
+		})
+		if GetExitCode(runErr) != ExitActionRequired || !strings.Contains(stdout, "claude dialog hook is missing or stale") {
+			t.Fatalf("launch text = %q, err=%v", stdout, runErr)
+		}
+	})
+}
+
+func TestDialogHookNoticeStatusError(t *testing.T) {
+	// Review finding: an unknown home state was described as a missing or stale hook.
+	notice := dialogHookNoticeFor("claude", "", errors.New("home unavailable"))
+	if !strings.Contains(notice.Message, "could not be checked") || strings.Contains(notice.Message, "missing or stale") {
+		t.Fatalf("status error message = %q", notice.Message)
+	}
+}

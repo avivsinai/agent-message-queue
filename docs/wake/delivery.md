@@ -175,6 +175,14 @@ a dialog that an opted-in writer reports in the `.wake.dialog` marker:
 | Grok | Grok's own terminal status under `amq coop exec grok` ([below](grok.md#dialog-guard-grok-prompts)) |
 | pi | the AMQ pi extension, installed in pi |
 
+`amq setup` reports a missing or stale hook for declared Claude Code, Codex,
+and Cursor seats in `dialog_hooks` and prints the install command. Setup never
+installs them. Direct `amq launch` reconciliation, including `--dry-run` and
+`--resume-only`, reports the same notice for those seats. Launch never installs
+them. Public API modes (`--plan`, `--prepare`, `--apply`, `--request`),
+`amq launch resume`, `amq launch seat`, reconciliation errors, and owner-error
+returns do not report dialog hooks.
+
 `amq coop exec` prints one line on stderr before it starts the harness:
 `dialog guard: plain`, or `dialog guard: proper (<harness>)` when the guard
 of that harness is on. A guarded launch, or a managed launch with unclear

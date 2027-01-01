@@ -429,9 +429,11 @@ func checkCodexDialogHook() (doctorCheck, bool) {
 	switch {
 	case len(missing) == len(codexDialogHookEvents):
 		check.Message = "not installed: a wake doorbell can answer a Codex approval prompt; " + remedy
+		check.dialogHookNeedsInstall = true
 		return check, true
 	case len(missing) > 0:
 		check.Message = fmt.Sprintf("partly installed, missing %s; %s", strings.Join(missing, ", "), remedy)
+		check.dialogHookNeedsInstall = true
 		return check, true
 	}
 	var untrusted []string
@@ -441,11 +443,13 @@ func checkCodexDialogHook() (doctorCheck, bool) {
 			match := codexDialogHookBinRe.FindStringSubmatch(entry.Command)
 			if match == nil {
 				check.Message = fmt.Sprintf("stale form on %s; %s", event, remedy)
+				check.dialogHookNeedsInstall = true
 				return check, true
 			}
 			bin := strings.ReplaceAll(match[1], `'\''`, `'`)
 			if _, err := os.Stat(bin); err != nil {
 				check.Message = fmt.Sprintf("the hook runs a missing amq binary %s; %s", bin, remedy)
+				check.dialogHookNeedsInstall = true
 				return check, true
 			}
 			want := codexDialogHooks(bin, store)
@@ -453,6 +457,7 @@ func checkCodexDialogHook() (doctorCheck, bool) {
 			// An async open would let the prompt show before the marker.
 			if entry.Command != current.Command || entry.Matcher != current.Matcher || entry.Timeout != current.Timeout || entry.Async {
 				check.Message = fmt.Sprintf("stale form on %s (command, matcher, timeout or async); %s", event, remedy)
+				check.dialogHookNeedsInstall = true
 				return check, true
 			}
 			state := config.Hooks.State[entry.key(path, event)]

@@ -758,6 +758,13 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	model.Inbox.Items[0].Thread = []OwnerThreadMessage{{ID: "OwnerItem.Thread[0].ID" + nativeMarkerSuffix, From: "OwnerItem.Thread[0].From" + nativeMarkerSuffix, Kind: "OwnerItem.Thread[0].Kind" + nativeMarkerSuffix, Created: "OwnerItem.Thread[0].Created" + nativeMarkerSuffix, Body: "OwnerItem.Thread[0].Body" + nativeMarkerSuffix}}
 	model.RemovableWorktrees = []RemovableWorktree{{Label: worktreeLabel + nativeMarkerSuffix}}
 	faces := nativeFaceRenderers(model, markedSnapshot)
+	// Review finding: an empty dialog_hooks field let AnswerResult skip privacy classification.
+	dialogHooks := markNativeStrings(reflect.ValueOf([]dialogHookNotice{{
+		Harness: "claude", Settings: "/fixture/claude/settings.json",
+		Message: "claude dialog hook is missing or stale, so a wake doorbell can answer an open approval dialog. Install: amq wake install-dialog-hook --harness claude",
+	}}), "AnswerResult.DialogHooks", marked).Interface().([]dialogHookNotice)
+	answerResult := AnswerResult{DialogHooks: dialogHooks}
+	faces["action-result/json"] = func() ([]byte, error) { return json.Marshal(answerResult) }
 	for name, render := range nativeCoderServedFaces(t, model) {
 		faces[name] = render
 	}

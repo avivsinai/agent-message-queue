@@ -1168,7 +1168,8 @@ func claudeDialogHookCheck(version dialogguard.ClaudeVersion, known bool) (docto
 	if check.State == dialogguard.OK {
 		status = "ok"
 	}
-	return doctorCheck{Name: "Claude dialog hook", Status: status, Message: check.Message}, true
+	needsInstall := check.State == dialogguard.Missing || check.State == dialogguard.Incomplete || check.State == dialogguard.Stale
+	return doctorCheck{Name: "Claude dialog hook", Status: status, Message: check.Message, dialogHookNeedsInstall: needsInstall}, true
 }
 
 // dialogGuardEnabled reports whether the AMQ dialog hook of the harness

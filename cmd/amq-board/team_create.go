@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
@@ -1019,9 +1020,10 @@ type teamSetupPreviewResult struct {
 }
 
 type teamSetupResult struct {
-	Status  string
-	Preview teamSetupPreviewResult
-	Written []string
+	Status      string
+	Preview     teamSetupPreviewResult
+	Written     []string
+	DialogHooks []dialogguard.HookNotice `json:"dialog_hooks,omitempty"`
 }
 
 func teamSetupArgs(plan teamCreatePlan) []string {
@@ -1222,6 +1224,7 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 	if err := decodeTeamCommand(raw, runErr, &applied); err != nil || applied.Status != "configured" && applied.Status != "unchanged" || applied.Preview.Digest != plan.SetupDigest {
 		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "setup apply did not confirm its result; inspect the declaration before retrying", err)
 	}
+	plan.Mission.DialogHooks = applied.DialogHooks
 	// A folder that took the repository path while setup ran may hold the
 	// setup files now; a person decides which folder to keep.
 	if plan.repositoryFolderChanged() {
@@ -1879,7 +1882,7 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 			}
 			return teamIndeterminate(result, store, plan.Request, teamMissionSending, "Mission delivery result is unknown; inspect the thread and board log before retrying", errors.New(reason))
 		}
-		plan.Mission = board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name, ID: sent.ID, Thread: sent.Thread, Recipient: lead}
+		plan.Mission = board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name, ID: sent.ID, Thread: sent.Thread, Recipient: lead, DialogHooks: plan.Mission.DialogHooks}
 		if err := teamSaveProgress(store, q, teamMissionSending, teamMissionSent, result, plan); err != nil {
 			return teamIndeterminate(result, store, plan.Request, teamMissionSending, "Mission committed but its result could not be saved; inspect the exact outbox before completion", err)
 		}

@@ -506,8 +506,15 @@ func printTeamNewResult(writer io.Writer, result board.AnswerResult) error {
 	if result.Indeterminate {
 		return exitcode.ActionRequiredError("team action %s needs inspection before retry", result.ActionID)
 	}
-	_, err := fmt.Fprintf(writer, "Team %s launched. Lead: %s Thread: %s\n", result.Session, result.Recipient, result.Thread)
-	return err
+	if _, err := fmt.Fprintf(writer, "Team %s launched. Lead: %s Thread: %s\n", result.Session, result.Recipient, result.Thread); err != nil {
+		return err
+	}
+	for _, notice := range result.DialogHooks {
+		if _, err := fmt.Fprintln(writer, notice.Message); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // teamNewTerminal reports whether stdin and stdout are both terminals.
