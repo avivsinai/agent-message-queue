@@ -22,6 +22,30 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Classify changed files
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 scripts/classify_ci_changes.py \
+            --event-name "$EVENT_NAME" \
+            --pr-title "$PR_TITLE" \
+            --base-sha "$BASE_SHA" \
+            --head-sha "$HEAD_SHA"
+
   static:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -64,6 +88,8 @@ jobs:
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -pyflakes=
       - name: Test shard runner
         run: python3 scripts/test_test_shards.py
+      - name: Test CI change classifier
+        run: python3 -m unittest scripts/test_classify_ci_changes.py
       - name: Module, contract, and hook checks
         run: make mod-tidy-check contract-check hook-env-check
       - name: Save Go build cache from main
@@ -74,6 +100,8 @@ jobs:
           key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   unit:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -115,6 +143,8 @@ jobs:
           key: amq-go-mod-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
   unit_cli:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -145,6 +175,8 @@ jobs:
           key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   runtime:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -177,6 +209,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
+          cache: 'npm'
       - name: pi extension test
         run: |
           npm ci --legacy-peer-deps --ignore-scripts
@@ -191,6 +224,8 @@ jobs:
           key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   cross:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -233,24 +268,30 @@ jobs:
           key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   # Keep the required check name while its independent parts run in parallel.
-  # always() makes cancellation or a skipped dependency visible here; only five
-  # exact success results allow this job to pass.
+  # A docs-only skip is complete and explicit; every other result needs success.
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    needs: [static, unit, unit_cli, runtime, cross]
+    needs: [changes, static, unit, unit_cli, runtime, cross]
     if: always()
     steps:
       - name: Verify parallel jobs
         env:
+          CODE: ${{ needs.changes.outputs.code }}
           STATIC: ${{ needs.static.result }}
           UNIT: ${{ needs.unit.result }}
           UNIT_CLI: ${{ needs.unit_cli.result }}
           RUNTIME: ${{ needs.runtime.result }}
           CROSS: ${{ needs.cross.result }}
         run: |
-          printf 'static=%s unit=%s unit_cli=%s runtime=%s cross=%s\n' "$STATIC" "$UNIT" "$UNIT_CLI" "$RUNTIME" "$CROSS"
-          [ "$STATIC" = success ] && [ "$UNIT" = success ] && [ "$UNIT_CLI" = success ] && [ "$RUNTIME" = success ] && [ "$CROSS" = success ]
+          printf 'code=%s static=%s unit=%s unit_cli=%s runtime=%s cross=%s\n' "$CODE" "$STATIC" "$UNIT" "$UNIT_CLI" "$RUNTIME" "$CROSS"
+          [ "$STATIC" = success ] || exit 1
+          case "$CODE/$UNIT/$UNIT_CLI/$RUNTIME/$CROSS" in
+            true/success/success/success/success) ;;
+            false/skipped/skipped/skipped/skipped)
+              echo "Documentation/skills-only PR: code jobs skipped" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            *) exit 1 ;;
+          esac
 
   # Native Windows leg for the exclusive drain-claim contract (issue #485).
   # Cross-compilation cannot exercise the bug: os.Root.Rename on Windows is
@@ -259,6 +300,8 @@ jobs:
   # failures tracked separately. The job also runs internal/testenv to cover
   # the private test home on native Windows.
   windows-claim-test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     defaults:
       run:
@@ -321,9 +364,11 @@ jobs:
   # `go test ./...` step. The third worker was added only after macos_rest
   # measured more than one minute slower than macos_cli in a full branch run.
   macos_cli:
-    # Run on every PR and release commit. An unknown push message keeps the tests.
+    needs: changes
+    # Code PRs and release commits always run. Ordinary main pushes keep the
+    # existing skip, and documentation-only PRs skip the complete native leg.
     if: &run-macos >-
-      ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || !github.event.head_commit.message || startsWith(github.event.head_commit.message, 'chore(release): v') }}
+      ${{ needs.changes.outputs.code == 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || !github.event.head_commit.message || startsWith(github.event.head_commit.message, 'chore(release): v')) }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -339,6 +384,9 @@ jobs:
       - name: Restore Go caches and stabilize checkout inputs
         uses: ./.github/actions/go-cache
       - name: Install tmux for the isolated launch end-to-end test
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: command -v tmux >/dev/null || brew install tmux
       - name: Test internal/cli
         env:
@@ -356,6 +404,7 @@ jobs:
           key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   macos_board_launch:
+    needs: changes
     if: *run-macos
     runs-on: macos-latest
     timeout-minutes: 30
@@ -372,6 +421,9 @@ jobs:
       - name: Restore Go caches and stabilize checkout inputs
         uses: ./.github/actions/go-cache
       - name: Install tmux for the isolated launch end-to-end test
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: command -v tmux >/dev/null || brew install tmux
       - name: Test cmd/amq-board and internal/launch
         env:
@@ -391,6 +443,7 @@ jobs:
           key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   macos_rest:
+    needs: changes
     if: *run-macos
     runs-on: macos-latest
     timeout-minutes: 30
@@ -414,6 +467,9 @@ jobs:
       - name: Load before macOS tests
         run: uptime && sysctl -n hw.ncpu vm.loadavg
       - name: Install tmux for the isolated launch end-to-end test
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: command -v tmux >/dev/null || brew install tmux
       - name: Test remaining packages
         env:
@@ -458,7 +514,7 @@ jobs:
   macos-test:
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    needs: [macos_cli, macos_board_launch, macos_rest]
+    needs: [changes, macos_cli, macos_board_launch, macos_rest]
     if: always()
     steps:
       - name: Refuse a cancelled run
@@ -466,15 +522,18 @@ jobs:
         run: exit 1
       - name: Verify parallel jobs
         env:
+          CODE: ${{ needs.changes.outputs.code }}
           RUN_MACOS: *run-macos
           CLI: ${{ needs.macos_cli.result }}
           BOARD_LAUNCH: ${{ needs.macos_board_launch.result }}
           REST: ${{ needs.macos_rest.result }}
         run: |
-          printf 'cli=%s board_launch=%s rest=%s\n' "$CLI" "$BOARD_LAUNCH" "$REST"
-          case "$RUN_MACOS/$CLI/$BOARD_LAUNCH/$REST" in
-            true/success/success/success) ;;
-            false/skipped/skipped/skipped)
+          printf 'code=%s cli=%s board_launch=%s rest=%s\n' "$CODE" "$CLI" "$BOARD_LAUNCH" "$REST"
+          case "$CODE/$RUN_MACOS/$CLI/$BOARD_LAUNCH/$REST" in
+            true/true/success/success/success) ;;
+            true/false/skipped/skipped/skipped)
               echo "macOS not run on this push" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            false/false/skipped/skipped/skipped)
+              echo "Documentation/skills-only PR: macOS jobs skipped" | tee -a "$GITHUB_STEP_SUMMARY" ;;
             *) exit 1 ;;
           esac
