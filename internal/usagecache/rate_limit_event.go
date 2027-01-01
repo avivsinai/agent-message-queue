@@ -2,6 +2,7 @@ package usagecache
 
 import (
 	"encoding/json"
+	"iter"
 	"math"
 	"path/filepath"
 	"time"
@@ -39,16 +40,36 @@ func RecordClaudeRateLimitEvent(home, transcript string, data []byte) error {
 }
 
 func recordClaudeRateLimitEventAt(home, transcript string, data []byte, now time.Time, root string) error {
-	entry, ok := claudeRateLimitEventReading(data, now)
-	if !ok {
+	return recordClaudeRateLimitEvents(home, transcript, func(yield func(time.Time, []byte) bool) {
+		yield(now, data)
+	}, root)
+}
+
+// RecordClaudeRateLimitEvents accepts live and recovered observations from
+// one print session. The caller supplies the time of each original reading.
+func RecordClaudeRateLimitEvents(home, transcript string, events iter.Seq2[time.Time, []byte]) error {
+	return recordClaudeRateLimitEvents(home, transcript, events, "")
+}
+
+func recordClaudeRateLimitEvents(home, transcript string, events iter.Seq2[time.Time, []byte], root string) error {
+	var entries []statuslineEntry
+	for at, data := range events {
+		if entry, ok := claudeRateLimitEventReading(data, at); ok {
+			entries = append(entries, entry)
+		}
+	}
+	if len(entries) == 0 {
 		return nil
 	}
-	home, ok = canonicalClaudeRateLimitHome(home)
+	home, ok := canonicalClaudeRateLimitHome(home)
 	if !ok {
 		return nil
 	}
 	if transcript != "" {
-		entry.TranscriptPath = claudeStreamTranscript(home, transcript)
+		path := claudeStreamTranscript(home, transcript)
+		for i := range entries {
+			entries[i].TranscriptPath = path
+		}
 	}
 	if root == "" {
 		var err error
@@ -57,7 +78,7 @@ func recordClaudeRateLimitEventAt(home, transcript string, data []byte, now time
 			return err
 		}
 	}
-	return recordClaudeEntry(entry, home, root)
+	return recordClaudeEntries(home, root, entries...)
 }
 
 func claudeStreamTranscript(home, transcript string) string {

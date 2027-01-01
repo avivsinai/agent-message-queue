@@ -117,8 +117,10 @@ The JSON field `kind_source` identifies these sources as `declared`,
 `statusline`, `harness`, or `home-login`.
 
 AMQ `claude-print` records each observed `rate_limit_event` against the
-transcript of the session it resumes. Other workers can send status-line
-JSON or one stream event to `amq-board statusline`. A relayed stream event
+transcript of the session it resumes. A late reading from the last run
+can appear at the next injection if AMQ can confirm the same login.
+Other workers can send status-line JSON or one stream event to
+`amq-board statusline`. A relayed stream event
 identifies only the home (`CLAUDE_CONFIG_DIR` or `~/.claude`). Without a
 confirmed transcript the board leaves the login unknown.
 The quota relay reads no transcript content, credentials or Claude settings. It
