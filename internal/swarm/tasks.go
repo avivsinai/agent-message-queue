@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ const (
 type Task struct {
 	ID            string         `json:"id"`
 	Title         string         `json:"title"`
+	Subject       string         `json:"subject,omitempty"`
 	Description   string         `json:"description,omitempty"`
 	Status        string         `json:"status"`
 	AssignedTo    string         `json:"assigned_to,omitempty"`
@@ -168,6 +170,50 @@ func ClaimTask(teamName, taskID, agentID string) error {
 	})
 }
 
+// errSkipTaskUpdate rejects one raw candidate and continues scanning duplicate IDs.
+var errSkipTaskUpdate = errors.New("skip task update")
+
+// ReleaseTasks returns an agent's in-progress tasks to the unassigned pending queue.
+func ReleaseTasks(teamName, agentHandle, agentID string) ([]Task, error) {
+	var released []Task
+	err := withTasksLock(teamName, func() error {
+		tasks, err := ListTasks(teamName)
+		if err != nil {
+			return fmt.Errorf("list tasks for release: %w", err)
+		}
+		for _, task := range tasks {
+			if task.Status != TaskStatusInProgress || !isAssignedToMe(task.AssignedTo, agentHandle, agentID) {
+				continue
+			}
+			err := updateTaskRaw(teamName, task.ID, func(raw map[string]any) error {
+				status, _ := raw["status"].(string)
+				assigned, _ := raw["assigned_to"].(string)
+				if status != TaskStatusInProgress || !isAssignedToMe(assigned, agentHandle, agentID) {
+					return errSkipTaskUpdate
+				}
+				raw["status"] = TaskStatusPending
+				delete(raw, "assigned_to")
+				raw["updated_at"] = time.Now().UTC().Format(time.RFC3339)
+				return nil
+			})
+			if errors.Is(err, errSkipTaskUpdate) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("release task %q: %w", task.ID, err)
+			}
+			task.Status = TaskStatusPending
+			task.AssignedTo = ""
+			released = append(released, task)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return released, nil
+}
+
 // CompleteTask marks a task as completed, optionally attaching proof-of-work evidence.
 func CompleteTask(teamName, taskID, agentHandle, agentID string, evidence map[string]any) error {
 	return withTasksLock(teamName, func() error {
@@ -294,6 +340,7 @@ func updateTaskRaw(teamName, taskID string, mutate func(map[string]any) error) e
 		return fmt.Errorf("read tasks directory: %w", err)
 	}
 
+	skipped := false
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
@@ -313,10 +360,14 @@ func updateTaskRaw(teamName, taskID string, mutate func(map[string]any) error) e
 		}
 		id, _ := raw["id"].(string)
 		if id == taskID {
-			if err := mutate(raw); err != nil {
+			err := mutate(raw)
+			if errors.Is(err, errSkipTaskUpdate) {
+				skipped = true
+			} else if err != nil {
 				return err
+			} else {
+				return atomicWriteJSON(path, raw)
 			}
-			return atomicWriteJSON(path, raw)
 		}
 
 		// Try wrapper format: {"tasks": [...]}
@@ -327,7 +378,12 @@ func updateTaskRaw(teamName, taskID string, mutate func(map[string]any) error) e
 					continue
 				}
 				if tid, _ := task["id"].(string); tid == taskID {
-					if err := mutate(task); err != nil {
+					err := mutate(task)
+					if errors.Is(err, errSkipTaskUpdate) {
+						skipped = true
+						continue
+					}
+					if err != nil {
 						return err
 					}
 					return atomicWriteJSON(path, raw)
@@ -336,6 +392,9 @@ func updateTaskRaw(teamName, taskID string, mutate func(map[string]any) error) e
 		}
 	}
 
+	if skipped {
+		return errSkipTaskUpdate
+	}
 	return fmt.Errorf("task %q %w in team %q", taskID, ErrNotFound, teamName)
 }
 
@@ -360,18 +419,21 @@ func updateTaskInList(path string, data []byte, taskID, teamName string, mutate 
 		if id != taskID {
 			continue
 		}
-		if err := mutate(task); err != nil {
+		found = true
+		err := mutate(task)
+		if errors.Is(err, errSkipTaskUpdate) {
+			continue
+		}
+		if err != nil {
 			return err
 		}
-		found = true
-		break
+		return atomicWriteJSON(path, wrapper)
 	}
 
-	if !found {
-		return fmt.Errorf("task %q %w in team %q", taskID, ErrNotFound, teamName)
+	if found {
+		return errSkipTaskUpdate
 	}
-
-	return atomicWriteJSON(path, wrapper)
+	return fmt.Errorf("task %q %w in team %q", taskID, ErrNotFound, teamName)
 }
 
 func atomicWriteJSON(path string, v any) error {

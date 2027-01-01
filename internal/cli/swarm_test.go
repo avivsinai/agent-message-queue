@@ -59,6 +59,40 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 	return captureEnvStdout(t, fn)
 }
 
+func setupSwarmLeaveFixture(t *testing.T, team string, tasks []map[string]any) string {
+	t.Helper()
+	home := setupClaudeHome(t)
+	writeTeamConfig(t, home, team, map[string]any{
+		"name": team,
+		"members": []any{
+			map[string]any{"name": "codex", "agent_id": "ext_codex_1", "agent_type": swarm.AgentTypeCodex},
+			map[string]any{"name": "other", "agent_id": "ext_other", "agent_type": swarm.AgentTypeCodex},
+		},
+	})
+	writeTasksList(t, home, team, tasks)
+	return home
+}
+
+func readRawSwarmTasks(t *testing.T, home, team string) map[string]map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(home, ".claude", "tasks", team, "tasks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wrapper struct {
+		Tasks []map[string]any `json:"tasks"`
+	}
+	if err := json.Unmarshal(data, &wrapper); err != nil {
+		t.Fatal(err)
+	}
+	tasks := make(map[string]map[string]any, len(wrapper.Tasks))
+	for _, task := range wrapper.Tasks {
+		id, _ := task["id"].(string)
+		tasks[id] = task
+	}
+	return tasks
+}
+
 func TestRunSwarm_ListJoinLeaveTasksClaimComplete_JSON(t *testing.T) {
 	home := setupClaudeHome(t)
 
@@ -224,7 +258,238 @@ func TestRunSwarm_ListJoinLeaveTasksClaimComplete_JSON(t *testing.T) {
 		if got["removed"] != true {
 			t.Fatalf("removed = %v, want true", got["removed"])
 		}
+		released, ok := got["released_tasks"].([]any)
+		if !ok || len(released) != 0 {
+			t.Fatalf("released_tasks = %#v, want empty list", got["released_tasks"])
+		}
 	})
+}
+
+func TestRunSwarmLeaveReleasesOnlyAgentInProgressTasks(t *testing.T) {
+	team := "leave-release"
+	home := setupSwarmLeaveFixture(t, team, []map[string]any{
+		{"id": "t1", "title": "First", "status": swarm.TaskStatusInProgress, "assigned_to": "ext_codex_1"},
+		{"id": "t2", "title": "Second", "status": swarm.TaskStatusInProgress, "assigned_to": "ext_codex_1"},
+		{"id": "t3", "title": "Done", "status": swarm.TaskStatusCompleted, "assigned_to": "ext_codex_1"},
+		{"id": "t4", "title": "Other", "status": swarm.TaskStatusInProgress, "assigned_to": "ext_other"},
+		{"id": "t5", "title": "Failed", "status": swarm.TaskStatusFailed, "assigned_to": "ext_codex_1"},
+		{"id": "t6", "title": "Blocked", "status": swarm.TaskStatusBlocked, "assigned_to": "ext_codex_1"},
+	})
+
+	out, err := captureStdout(t, func() error {
+		return runSwarmLeave([]string{"--team", team, "--agent-id", "ext_codex_1", "--json"})
+	})
+	if err != nil {
+		t.Fatalf("runSwarmLeave: %v", err)
+	}
+	var got struct {
+		ReleasedTasks []string `json:"released_tasks"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("unmarshal: %v (output: %s)", err, out)
+	}
+	if joined := strings.Join(got.ReleasedTasks, ","); joined != "t1,t2" {
+		t.Fatalf("released_tasks = %q, want t1,t2", joined)
+	}
+
+	tasks := readRawSwarmTasks(t, home, team)
+	for _, id := range []string{"t1", "t2"} {
+		if tasks[id]["status"] != swarm.TaskStatusPending {
+			t.Errorf("%s status = %v, want pending", id, tasks[id]["status"])
+		}
+		if assigned, ok := tasks[id]["assigned_to"]; ok {
+			t.Errorf("%s assigned_to = %v, want absent", id, assigned)
+		}
+	}
+	for id, want := range map[string]string{"t3": swarm.TaskStatusCompleted, "t4": swarm.TaskStatusInProgress, "t5": swarm.TaskStatusFailed, "t6": swarm.TaskStatusBlocked} {
+		if tasks[id]["status"] != want {
+			t.Errorf("%s status = %v, want %s", id, tasks[id]["status"], want)
+		}
+		wantAssignee := "ext_codex_1"
+		if id == "t4" {
+			wantAssignee = "ext_other"
+		}
+		if tasks[id]["assigned_to"] != wantAssignee {
+			t.Errorf("%s assigned_to = %v, want %s", id, tasks[id]["assigned_to"], wantAssignee)
+		}
+	}
+}
+
+func TestRunSwarmLeaveReleasesHandleAndCaseInsensitiveID(t *testing.T) {
+	team := "leave-handle"
+	home := setupSwarmLeaveFixture(t, team, []map[string]any{
+		{"id": "t-handle", "title": "Handle", "status": swarm.TaskStatusInProgress, "assigned_to": "codex"},
+		{"id": "t-case", "title": "Case", "status": swarm.TaskStatusInProgress, "assigned_to": "EXT_CODEX_1"},
+	})
+
+	out, err := captureStdout(t, func() error {
+		return runSwarmLeave([]string{"--team", team, "--agent-id", "ext_codex_1", "--json"})
+	})
+	if err != nil {
+		t.Fatalf("runSwarmLeave: %v", err)
+	}
+	var got struct {
+		ReleasedTasks []string `json:"released_tasks"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if joined := strings.Join(got.ReleasedTasks, ","); joined != "t-handle,t-case" {
+		t.Fatalf("released_tasks = %q, want t-handle,t-case", joined)
+	}
+	for id, task := range readRawSwarmTasks(t, home, team) {
+		if task["status"] != swarm.TaskStatusPending {
+			t.Errorf("%s status = %v, want pending", id, task["status"])
+		}
+		if assigned, ok := task["assigned_to"]; ok {
+			t.Errorf("%s assigned_to = %v, want absent", id, assigned)
+		}
+	}
+}
+
+func TestRunSwarmLeaveSkipsNonMatchingDuplicateID(t *testing.T) {
+	team := "leave-duplicate"
+	home := setupSwarmLeaveFixture(t, team, nil)
+	tasksDir := filepath.Join(home, ".claude", "tasks", team)
+	if err := os.Remove(filepath.Join(tasksDir, "tasks.json")); err != nil {
+		t.Fatal(err)
+	}
+	for name, task := range map[string]map[string]any{
+		"a.json": {"id": "dup", "title": "Other done", "status": swarm.TaskStatusCompleted, "assigned_to": "ext_other"},
+		"b.json": {"id": "dup", "title": "Mine", "status": swarm.TaskStatusInProgress, "assigned_to": "ext_codex_1"},
+	} {
+		data, err := json.Marshal(task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tasksDir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, err := captureStdout(t, func() error {
+		return runSwarmLeave([]string{"--team", team, "--agent-id", "ext_codex_1", "--json"})
+	})
+	if err != nil {
+		t.Fatalf("runSwarmLeave: %v", err)
+	}
+	for name, wantStatus := range map[string]string{"a.json": swarm.TaskStatusCompleted, "b.json": swarm.TaskStatusPending} {
+		data, err := os.ReadFile(filepath.Join(tasksDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var task map[string]any
+		if err := json.Unmarshal(data, &task); err != nil {
+			t.Fatal(err)
+		}
+		if task["status"] != wantStatus {
+			t.Errorf("%s status = %v, want %s", name, task["status"], wantStatus)
+		}
+		if name == "a.json" && task["assigned_to"] != "ext_other" {
+			t.Errorf("other task assigned_to = %v, want ext_other", task["assigned_to"])
+		}
+		if name == "b.json" {
+			if assigned, ok := task["assigned_to"]; ok {
+				t.Errorf("released task assigned_to = %v, want absent", assigned)
+			}
+		}
+	}
+}
+
+func TestRunSwarmLeaveUnknownMemberDoesNotReleaseTasks(t *testing.T) {
+	team := "leave-unknown"
+	home := setupSwarmLeaveFixture(t, team, []map[string]any{
+		{"id": "t1", "title": "Keep", "status": swarm.TaskStatusInProgress, "assigned_to": "missing"},
+	})
+
+	_, err := captureStdout(t, func() error {
+		return runSwarmLeave([]string{"--team", team, "--agent-id", "missing"})
+	})
+	want := `member with agent ID "missing" not found in team "leave-unknown"`
+	if err == nil || err.Error() != want {
+		t.Fatalf("runSwarmLeave error = %v, want %q", err, want)
+	}
+	task := readRawSwarmTasks(t, home, team)["t1"]
+	if task["status"] != swarm.TaskStatusInProgress || task["assigned_to"] != "missing" {
+		t.Fatalf("unknown member changed task: %#v", task)
+	}
+}
+
+func TestRunSwarmLeaveQuotesOutputAndUsesSubject(t *testing.T) {
+	team := "leave-output"
+	setupSwarmLeaveFixture(t, team, []map[string]any{
+		{"id": "t1\nforged", "title": "Keep\rextras", "status": swarm.TaskStatusInProgress, "assigned_to": "ext_codex_1"},
+		{"id": "t2", "subject": "Native subject", "status": swarm.TaskStatusInProgress, "assigned_to": "ext_codex_1"},
+	})
+
+	out, err := captureStdout(t, func() error {
+		return runSwarmLeave([]string{"--team", team, "--agent-id", "ext_codex_1"})
+	})
+	if err != nil {
+		t.Fatalf("runSwarmLeave: %v", err)
+	}
+	for _, want := range []string{`Released task "t1\nforged": "Keep\rextras"`, `Released task "t2": "Native subject"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("leave output = %q, want %q", out, want)
+		}
+	}
+}
+
+func TestRunSwarmLeavePreservesFieldsAndPrintsReleasedTasks(t *testing.T) {
+	team := "leave-raw"
+	home := setupSwarmLeaveFixture(t, team, []map[string]any{
+		{"id": "t1", "title": "Keep extras", "status": swarm.TaskStatusInProgress, "assigned_to": "ext_codex_1", "updated_at": "unchanged", "custom_field": "preserve_me", "nested": map[string]any{"answer": 42}},
+	})
+
+	out, err := captureStdout(t, func() error {
+		return runSwarmLeave([]string{"--team", team, "--agent-id", "ext_codex_1"})
+	})
+	if err != nil {
+		t.Fatalf("runSwarmLeave: %v", err)
+	}
+	if !strings.Contains(out, "t1") || !strings.Contains(out, "Keep extras") {
+		t.Fatalf("leave output = %q, want released id and title", out)
+	}
+	task := readRawSwarmTasks(t, home, team)["t1"]
+	if task["custom_field"] != "preserve_me" {
+		t.Fatalf("released task custom field changed: %#v", task)
+	}
+	updatedAt, _ := task["updated_at"].(string)
+	if updatedAt == "unchanged" {
+		t.Fatal("released task updated_at did not change")
+	}
+	if _, err := time.Parse(time.RFC3339, updatedAt); err != nil {
+		t.Fatalf("released task updated_at = %q: %v", updatedAt, err)
+	}
+	nested, ok := task["nested"].(map[string]any)
+	if !ok || nested["answer"] != float64(42) {
+		t.Fatalf("nested field = %#v, want answer=42", task["nested"])
+	}
+}
+
+func TestRunSwarmLeaveReleaseFailureKeepsMember(t *testing.T) {
+	team := "leave-failure"
+	home := setupSwarmLeaveFixture(t, team, nil)
+	if err := os.WriteFile(filepath.Join(home, ".claude", "tasks", team, "tasks.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := captureStdout(t, func() error {
+		return runSwarmLeave([]string{"--team", team, "--agent-id", "ext_codex_1"})
+	})
+	if err == nil {
+		t.Fatal("runSwarmLeave succeeded with an unreadable task list")
+	}
+	cfg, loadErr := swarm.LoadTeam(team)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	for _, member := range cfg.Members {
+		if member.AgentID == "ext_codex_1" {
+			return
+		}
+	}
+	t.Fatal("leaving member was unregistered after task release failed")
 }
 
 func TestRunSwarmClaim_DependencyGating_ReturnsError(t *testing.T) {
