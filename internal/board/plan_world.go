@@ -290,6 +290,9 @@ func planCardNeedsOwner(card Card) bool {
 		if item.Ref.Kind != RefBead || item.State == StateDone {
 			continue
 		}
+		if card.Stage == StageReady && item.State == StateQueued && item.Owner.Kind == OwnerHuman {
+			return true
+		}
 		for _, evidence := range item.Evidence {
 			if evidence.Field == "issue_type" && evidence.Value == "decision" {
 				return true
