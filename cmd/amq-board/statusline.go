@@ -16,7 +16,7 @@ func statusline(args []string, stdin io.Reader, stdout io.Writer) int {
 	data, _ := io.ReadAll(io.LimitReader(stdin, 1<<20+1))
 	_ = usagecache.RecordClaudeStatusline(data)
 	if home, err := harness.UserClaudeConfigDir(); err == nil {
-		_ = usagecache.RecordClaudeRateLimitEvent(home, data)
+		_ = usagecache.RecordClaudeRateLimitEvent(home, "", data)
 	}
 	return 0
 }

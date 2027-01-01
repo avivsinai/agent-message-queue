@@ -35,6 +35,7 @@ type Presentation struct {
 	Stages     []StageSummary
 	OrderNote  string
 	Moves      []MoveRow
+	Notices    []string
 	Unknown    []string
 	From       string
 }
@@ -132,6 +133,7 @@ func Present(world World, computed Plan, now time.Time, opts PresentOptions) Pre
 			Reason:   move.Because.Summary(),
 		})
 	}
+	out.Notices = computed.ProjectLines()
 	out.Unknown = presentUnknowns(computed.Unknown, world, seatName, opts.AccountName)
 	if !computed.ComputedAt.IsZero() && !now.IsZero() {
 		age := max(0, now.Sub(computed.ComputedAt))

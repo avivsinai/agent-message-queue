@@ -140,6 +140,9 @@ func planText(world plan.World, computed plan.Plan) string {
 		rows = append(rows, []string{move.Seat, string(move.Verb), move.Item, move.Reason})
 	}
 	out.WriteString(planTable(rows))
+	for _, line := range presented.Notices {
+		fmt.Fprintln(&out, sanitizeForTTY(line))
+	}
 	for i, line := range presented.Unknown {
 		if i == 0 {
 			out.WriteString("\nNot known:\n")

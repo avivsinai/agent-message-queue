@@ -43,7 +43,7 @@ func TestDispatchPlanPrintsTheStoredPlan(t *testing.T) {
 		{ID: "#3171", Title: "empty board", Stage: plan.Review, Class: plan.Small, Priority: plan.P1, Since: ago(38), Holder: id("ada"), Authors: []string{id("ada")}},
 		{ID: "qx41", Title: "quality report", Stage: plan.Rework, Class: plan.Medium, Priority: plan.P1, Since: ago(6), Holder: id("ada"), Authors: []string{id("ada")}},
 		{ID: "nz4u", Title: "task size", Stage: plan.Ready, Class: plan.Small, Priority: plan.P2, Since: ago(300)},
-		{ID: "r7km", Stage: plan.Ready, Priority: plan.P3, Since: ago(6000)},
+		{ID: "r7km", Stage: plan.Ready, Priority: plan.P3, Since: ago(6000), ReadySince: ago(6000)},
 	}
 	if err := planstore.Write(root, world, plan.Compute(world)); err != nil {
 		t.Fatal(err)
@@ -61,6 +61,7 @@ In order of priority and the time that is left.
  ada   rework  qx41 quality report  this seat built it and still knows it: waits 6 min, priority 1, about 1.2 h until users have it
  cleo  build   nz4u task size       waits 5.0 h, priority 2, about 1.5 h until users have it
  dana  wait                         its account has too little usage left for one more task: 5 % left, a task uses about 19 %, tasks to pay for 1; until Thu 02:00 UTC
+Ready for over 72 hours without a start: r7km (4 days). Raise the priority, split the work or close it.
 
 Not known:
  class of r7km: counted as medium size

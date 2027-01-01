@@ -43,13 +43,14 @@ func TestWorkPlanRendersStoredPlanStaleAndMissing(t *testing.T) {
 				Reviews:  1,
 			},
 			{
-				ID:       "nz4u",
-				Title:    "task size",
-				Stage:    plan.Ready,
-				Since:    computedAt.Add(-20 * time.Minute),
-				Class:    plan.SizeUnknown,
-				Priority: plan.P2,
-				Reviews:  1,
+				ID:         "nz4u",
+				Title:      "task size",
+				Stage:      plan.Ready,
+				Since:      computedAt.Add(-20 * time.Minute),
+				ReadySince: computedAt.Add(-80 * time.Hour),
+				Class:      plan.SizeUnknown,
+				Priority:   plan.P2,
+				Reviews:    1,
 			},
 			{
 				ID:             "#3317",
@@ -133,6 +134,10 @@ func TestWorkPlanRendersStoredPlanStaleAndMissing(t *testing.T) {
 	for _, move := range computed.Moves {
 		wantBoth = append(wantBoth, move.Because.Summary())
 	}
+	if len(computed.ProjectLines()) == 0 {
+		t.Fatal("expected ProjectLines for ready item waiting over 72 hours")
+	}
+	wantBoth = append(wantBoth, computed.ProjectLines()...)
 	for _, needle := range wantBoth {
 		if !strings.Contains(htmlStr, needle) {
 			t.Errorf("fresh HTML missing %q", needle)

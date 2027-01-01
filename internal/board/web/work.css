@@ -70,6 +70,7 @@ ol.work-stack .work-card::before { content: counter(work); position: absolute; l
 a.work-plan-item { color: var(--ink); text-decoration: underline; text-decoration-color: var(--wire); text-underline-offset: 2px; }
 a.work-plan-item:hover { text-decoration-color: var(--ink); }
 .work-plan-reason { color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.work-plan-notice { margin: 6px 0 0; color: var(--body); font-size: 13px; line-height: 1.4; }
 .work-plan-foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-top: 6px; }
 .work-plan-unknown { color: var(--muted); font-size: 12px; }
 .work-plan-unknown > summary { cursor: pointer; }

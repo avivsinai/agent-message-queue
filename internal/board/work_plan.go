@@ -29,6 +29,7 @@ type workPlan struct {
 	Stages         []workPlanStage
 	OrderNote      string
 	Moves          []workPlanMove
+	Notices        []string
 	Unknown        []string
 	UnknownSummary string
 	From           string
@@ -123,6 +124,9 @@ func buildWorkPlan(m Model, world plan.World, computed plan.Plan, now time.Time)
 			External:  link.external,
 			Reason:    clean(move.Reason),
 		})
+	}
+	for _, line := range presented.Notices {
+		p.Notices = append(p.Notices, clean(line))
 	}
 	for _, line := range presented.Unknown {
 		p.Unknown = append(p.Unknown, clean(line))
@@ -284,6 +288,9 @@ func writeWorkPlan(b *strings.Builder, p *workPlan) {
 		}
 		_ = table.Flush()
 		b.WriteString(buf.String())
+	}
+	for _, line := range p.Notices {
+		fmt.Fprintf(b, "  %s\n", line)
 	}
 	if len(p.Unknown) > 0 {
 		b.WriteString("  Not known:\n")
