@@ -1,5 +1,9 @@
 # AMQ keepalive
 
+Reference for the **Seats** keepalive companion: terminal targets, injection,
+reattachment, supervision, and platform limits. See
+[Architecture](architecture.md#parts-and-bounded-contexts).
+
 `amq-keepalive` keeps an AMQ wake bound to a terminal adapter target that an
 operator explicitly registers. It is a companion binary, not a daemon and not
 part of the core `amq` process. Wake state is created and retired through the

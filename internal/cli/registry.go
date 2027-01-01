@@ -107,16 +107,18 @@ func init() {
 		},
 		{Name: "trace", Summary: "Join current evidence for a message", Handler: runTrace},
 		{
-			Name:     "gate",
-			Summary:  "Classify one-way tool calls",
-			Handler:  runGate,
-			Children: gateChildren(),
+			Name:            "gate",
+			Summary:         "Classify one-way tool calls",
+			LongDescription: []string{"Reference: docs/one-way-actions.md."},
+			Handler:         runGate,
+			Children:        gateChildren(),
 		},
 		{
-			Name:     "permissions",
-			Summary:  "Inspect and decide permission-learning patterns",
-			Handler:  runPermissions,
-			Children: permissionChildren(),
+			Name:            "permissions",
+			Summary:         "Inspect and decide permission-learning patterns",
+			LongDescription: []string{"Reference: docs/permission-learning.md."},
+			Handler:         runPermissions,
+			Children:        permissionChildren(),
 		},
 		{
 			Name:        "presence",
@@ -167,7 +169,7 @@ func init() {
 		},
 		{
 			Name:    "wake",
-			Summary: "Background waker (TIOCSTI injection)",
+			Summary: "Seats wake delivery and recovery",
 			Handler: runWake,
 			Children: []CommandInfo{
 				{Name: "check", Summary: "Inspect wake start and restart capability without mutation"},
@@ -184,9 +186,10 @@ func init() {
 		{Name: "upgrade", Summary: "Upgrade amq to the latest release", Handler: runUpgradeRegistry},
 		{Name: "env", Summary: "Output shell commands to set environment variables", Handler: runEnv},
 		{
-			Name:        "coop",
-			Summary:     "Co-op mode setup (init, exec, join, hooks)",
-			Description: "Co-op mode for multi-agent collaboration",
+			Name:            "coop",
+			Summary:         "Co-op mode setup (init, exec, join, hooks)",
+			Description:     "Messages and Seats in one co-op session",
+			LongDescription: []string{"Guide: COOP.md. Wake operations: docs/wake-operations.md."},
 			Examples: []string{
 				"amq coop exec claude",
 				"amq coop exec codex -- --dangerously-bypass-approvals-and-sandbox",
@@ -333,6 +336,14 @@ func findCommand(name string) *CommandInfo {
 func topLevelUsageLines() []string {
 	lines := []string{
 		"amq - agent message queue",
+		"",
+		"Parts:",
+		"  Messages   Crash-safe mail, threads, and receipts.",
+		"  Seats      Opt-in wake, launch, remote control, and action policy.",
+		"  Team work  Optional work items, board, and teams.",
+		"  Several computers  Optional multi-host routing and remote seats.",
+		"",
+		"Docs: README.md, INSTALL.md, COOP.md, docs/architecture.md",
 		"",
 		"Usage:",
 		"  amq <command> [options]",

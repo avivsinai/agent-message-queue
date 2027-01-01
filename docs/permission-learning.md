@@ -1,5 +1,10 @@
 # Permission learning
 
+Reference for owner-consented permission learning within **Action policy**.
+The one-way-action gate owns irreversible-call classification; see
+[One-way actions](one-way-actions.md) and
+[Architecture](architecture.md#parts-and-bounded-contexts).
+
 Permission learning groups permission prompts and automatic denials into
 sanitized patterns. A pattern key contains an opaque digest of the canonical
 repository root, the riskiest command part, and the risk class. The redacted

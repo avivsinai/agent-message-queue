@@ -35,8 +35,14 @@ Install AMQ skills so your coding agents know the commands and role rules:
   the hot-reload contract.
 - [Session routing](session-routing.md) — identities, roots, cross-session
   access, and worktree isolation.
-- [Wake operations](wake-operations.md) — inspect, configure, repair, recover,
-  and retire wake notifications safely.
+- [Wake operations](wake-operations.md) — start, inspect, and choose the
+  owning wake topic.
+- Operate wakes: [inspection and recovery](wake/inspection.md),
+  [doorbell delivery](wake/delivery.md), and
+  [settings and self-upgrade](wake/settings.md).
+- Harness dialog guards: [Claude Code](wake/claude-code.md),
+  [Codex](wake/codex.md), [Cursor](wake/cursor.md), [agy](wake/agy.md),
+  [Grok](wake/grok.md), and [pi](wake/pi.md).
 - [Keepalive](amq-keepalive.md) — attach wake notifications to terminal
   targets and manage reattachment.
 - [Trace a message](trace.md) — delivery evidence and its limits.

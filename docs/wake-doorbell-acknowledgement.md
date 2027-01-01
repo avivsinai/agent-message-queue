@@ -1,5 +1,8 @@
 # Wake doorbell acknowledgement policy
 
+Architecture for **Seats** doorbell attempts and acknowledgement. Operational
+procedures live in [Doorbell delivery](wake/delivery.md).
+
 This is the binding contract for owner-bound wake input retries.
 
 The normative words MUST, MUST NOT, SHOULD, and MAY describe the behavior
@@ -78,7 +81,7 @@ while the cohort remains unread.
 - By default, the first notification for a newly pending cohort is eligible
   immediately after debounce. The `hold_normal` and `hold_low` settings (`--hold-normal`, `--hold-low`, or
   `amq wake config`) delay
-  that first attempt by priority; see [Wake operations](wake-operations.md#hold-by-priority).
+  that first attempt by priority; see [Doorbell delivery](wake/delivery.md#hold-by-priority).
 - Outside the bridgeless-pi re-ring above, doorbell (input-injecting)
   attempts wait 5s after the first attempt and double after each later one
   (5s, 10s, 20s, ...) up to a 2-minute cap,

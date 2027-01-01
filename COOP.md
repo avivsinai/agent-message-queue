@@ -1,7 +1,10 @@
 # Co-op mode
 
-Co-op mode lets agents work in parallel and coordinate through AMQ. AMQ is the
-messaging layer; the initiator or external orchestrator owns the task plan.
+Guide for **Messages**, **Seats**, and **Team work** in one AMQ session. Co-op
+lets agents work in parallel and coordinate through AMQ. The initiator or
+external orchestrator owns the task plan. See
+[Architecture](docs/architecture.md#parts-and-bounded-contexts) for the product
+parts and their boundaries.
 
 ## Swarm vs co-op
 
@@ -705,22 +708,15 @@ amq wake --me claude --inject-mode none --bell &
 amq coop exec --require-wake --wake-inject-mode none claude
 ```
 
-`none` never writes terminal input. The default wake rings a plain doorbell:
-text and Enter on every harness and terminal, with no holds or screen reading,
-so it can activate an approval dialog. See
-[Wake operations](docs/wake-operations.md#plain-doorbell-and-the-opt-in-dialog-guard)
-for the opt-in dialog guards, attended seats and the macOS input guard. `amq coop exec`
-prints which dialog guard a seat uses; choose `none` when no synthetic input
+`none` never writes terminal input. Doorbell behavior, attended seats, the
+macOS input guard, and the opt-in dialog guards live in
+[Doorbell delivery](docs/wake/delivery.md#plain-doorbell-and-the-opt-in-dialog-guard).
+`amq coop exec` prints which dialog guard a seat uses; choose `none` when no
+synthetic input is permitted.
 
 A revision-10 pi bridge steers only the wake's urgent mail at pi's next tool
 boundary; it never interrupts a running command or grants task authority.
 See [pi bridge protocol](docs/pi-bridge-protocol.md#bridge-revision-10-urgent-wake-steering).
-is permitted. On an attended seat the person reads the notice and mentions
-the mail at the next prompt; nothing is typed into the terminal. Only the harness's documented, version-checked guard can reduce dialog
-collisions. A wake binary that knows the `attended` key honours it and reports
-`attended: true` in `amq wake check --json`; a wake binary that does not know
-the key refuses a settings file containing it and keeps its previous settings
-(or defaults on start).
 
 COOP does not duplicate harness-version limits or command flags. The
 [compatibility manifest](docs/remote-compat.md) states the tested seams;
@@ -729,25 +725,7 @@ the generated [CLI reference](docs/cli.md) and
 
 ### Supervisor recipes
 
-AMQ stays daemon-free, and notification and consumption stay separate:
-`wake` notifies; `monitor` drains and emits receipts. Supervise the two
-processes separately, with an absolute queue root and owner-only logs:
-
-```ini
-# systemd -- the monitor unit changes only ExecStart.
-[Service]
-Environment=AM_ROOT=/absolute/path/to/shared/.agent-mail/collab
-ExecStart=/usr/local/bin/amq wake --me claude --inject-mode none --bell
-Restart=always
-RestartSec=2
-# ExecStart=/usr/local/bin/amq monitor --me claude --timeout 0 --include-body --json
-```
-
-For launchd, use the same absolute arguments in `ProgramArguments`, one
-plist for `wake` and one for `monitor`, enable `KeepAlive`, and throttle
-restarts. On macOS, supervise Ghostty or cmux seats with `amq-keepalive`;
-see [the companion install and operations guide](docs/amq-keepalive.md).
-Platform limits live in the [capability matrix](INSTALL.md#platform-capability-matrix).
+See [Wake settings: supervisor recipes](docs/wake/settings.md#supervisor-recipes).
 
 ## Message format and spec workflow
 

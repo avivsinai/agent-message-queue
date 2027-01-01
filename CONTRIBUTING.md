@@ -1,5 +1,9 @@
 # Contributing
 
+Guide for building, testing, reviewing, and submitting an AMQ change. Release
+owners follow [Release](docs/release.md); security reports follow
+[Security](SECURITY.md#reporting-a-vulnerability).
+
 AMQ accepts focused fixes, features, and documentation improvements. Read the
 principles in CLAUDE.md (Project Overview) before you design or review a change.
 

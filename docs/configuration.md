@@ -1,5 +1,8 @@
 # Configuration
 
+Reference for AMQ configuration. Product part names follow
+[Architecture](architecture.md#parts-and-bounded-contexts).
+
 AMQ configuration has four scopes. Each scope has one home, and a setting
 lives in the narrowest scope that owns it.
 
@@ -186,13 +189,13 @@ built-in default, then `~/.amq/wake.settings`, then the agent's `.wake.settings`
 
 A key that a layer does not set falls through to the next layer. An explicit
 agent value pins its key, including a value equal to the default. See
-[Wake operations](wake-operations.md#live-settings) for the wake keys and the
+[Wake settings](wake/settings.md#live-settings) for the wake keys and the
 commands that edit each layer.
 
 `hook_doorbell` defaults to false. Set it for one seat with
 `amq wake config --hook-doorbell=true` or for the machine with
 `amq wake config --machine --hook-doorbell=true`. It applies while the wake
-runs. See [Hook doorbell](wake-operations.md#hook-doorbell).
+runs. See [Hook doorbell](wake/delivery.md#hook-doorbell).
 
 Root routing is a separate chain with its own eligibility rules, not a
 per-key overlay. See [Session routing and safety](session-routing.md).
@@ -369,7 +372,7 @@ file runs without that layer, so a refused file never blocks a start or a
 self-upgrade. A self-upgrade under a refused machine file can therefore change
 the effective settings. While the machine file is refused, a running wake keeps
 its last good machine settings, and `amq wake config` shows the values without
-the machine layer. See [Wake operations](wake-operations.md#live-settings).
+the machine layer. See [Wake settings](wake/settings.md#live-settings).
 
 ## Commands not replaced in place
 
@@ -703,12 +706,12 @@ instead of editing either file by hand. Keep mode 0600 after a hand edit.
 Identity and transport belong to a wake for its process lifetime: `--me`,
 `--root`, `--harness`, `--inject-mode`, `--inject-via`, `--inject-arg`,
 `--inject-cmd`, `--interrupt-cmd`, `--retry-until`, and `--no-self-upgrade`. After
-[inspecting the wake](wake-operations.md#inspect-before-mutation), restart it
+[inspecting the wake](wake/inspection.md#inspect-before-mutation), restart it
 from its owning terminal or supervisor to change these values. The
-`hook_doorbell` key enables the [hook doorbell](wake-operations.md#hook-doorbell).
+`hook_doorbell` key enables the [hook doorbell](wake/delivery.md#hook-doorbell).
 
 `held_notice` defaults to true. False stops new desktop notices for
-[dialog-held doorbells](wake-operations.md#dialog-guard-claude-code) at the
+[dialog-held doorbells](wake/claude-code.md#dialog-guard-claude-code) at the
 next held attempt. The terminal attention floor stays. `self_upgrade` defaults
 to true. False stops new candidates at the next 30-second maintenance tick. An
 already published replacement finishes. True cannot enable a wake started with

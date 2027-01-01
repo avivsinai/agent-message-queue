@@ -1,5 +1,9 @@
 # Installation and distribution
 
+Reference for installing and updating `amq`, its skills, and the companion
+programs for **Seats**, **Team work**, and **Several computers**. Take only the
+part you need. See [Architecture](docs/architecture.md#parts-and-bounded-contexts).
+
 The [README getting started guide](README.md#getting-started) is the canonical
 first-run path. This page is the one home for binary installs, skill installs,
 companions, upgrades, and platform limits.

@@ -1,5 +1,9 @@
 # Security Policy
 
+Reference for AMQ's trust boundaries, accepted limits, known risks, and
+vulnerability reporting. Product part names follow
+[Architecture](docs/architecture.md#parts-and-bounded-contexts).
+
 ## Security Model
 
 AMQ's core queue is for local communication between agents that run under

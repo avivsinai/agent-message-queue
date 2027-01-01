@@ -133,6 +133,14 @@ options not repeated here.
 $ amq --help
 amq - agent message queue
 
+Parts:
+  Messages   Crash-safe mail, threads, and receipts.
+  Seats      Opt-in wake, launch, remote control, and action policy.
+  Team work  Optional work items, board, and teams.
+  Several computers  Optional multi-host routing and remote seats.
+
+Docs: README.md, INSTALL.md, COOP.md, docs/architecture.md
+
 Usage:
   amq <command> [options]
 
@@ -158,7 +166,7 @@ Commands:
   dispatch     Plan, assign, move, land, or finish local work items
   handoff      Hand a candidate commit to a reviewer and tell the requester
   dlq          Dead letter queue management
-  wake         Background waker (TIOCSTI injection)
+  wake         Seats wake delivery and recovery
   upgrade      Upgrade amq to the latest release
   env          Output shell commands to set environment variables
   coop         Co-op mode setup (init, exec, join, hooks)
@@ -301,6 +309,7 @@ Usage:
   amq launch [options]
 
 Reconcile one existing AMQ session from the committed launch declaration.
+Guide: docs/launch-api.md. Recovery: docs/launch-recovery.md.
 Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.
 An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how the owner confirms an untrusted launch plan from a terminal outside an agent session or authorizes it explicitly with `trust_exact_subject` from that terminal.
 With an enrolled AMQ Remote machine-agent credential, each live seat gets its owner mailbox binding and an optional phone_link result (linked, off, or unavailable). Without it, phone files and output stay unchanged. Link failures do not change launch success. Explicit /amq-remote off wins.
@@ -660,6 +669,8 @@ Options:
 $ amq gate --help
 amq gate - Classify one-way tool calls
 
+Reference: docs/one-way-actions.md.
+
 Subcommands:
   check   Classify a harness-shaped tool call from stdin as allow, ask, or deny
   status  Report which harnesses have an action-gate adapter
@@ -672,6 +683,8 @@ Use "amq gate <subcommand> --help" for details.
 ```text
 $ amq permissions --help
 amq permissions - Inspect and decide permission-learning patterns
+
+Reference: docs/permission-learning.md.
 
 Subcommands:
   status  Report whether AMQ owns learning questions
@@ -1070,7 +1083,8 @@ $ amq wake --help
 Usage:
   amq wake --me <agent> [options]
 
-Background waker: injects terminal notification when messages arrive.
+Seats wake: offers a doorbell when messages arrive; an attempt is not consumption proof.
+Read docs/wake-operations.md before changing a wake.
 Run as background job before starting CLI: amq wake --me claude --interrupt-cmd none &
 
 Inject modes:
@@ -1327,7 +1341,9 @@ Options:
 
 ```text
 $ amq coop --help
-amq coop - Co-op mode for multi-agent collaboration
+amq coop - Messages and Seats in one co-op session
+
+Guide: COOP.md. Wake operations: docs/wake-operations.md.
 
 Subcommands:
   init             Initialize project for co-op mode

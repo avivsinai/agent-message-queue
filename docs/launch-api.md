@@ -1,5 +1,9 @@
 # Public Launch API
 
+Reference for the **Seats** launch API. See
+[Architecture](architecture.md#parts-and-bounded-contexts) for the boundary
+between seat launch, wake, remote control, and team work.
+
 AMQ exposes a versioned launch contract for tools that must plan and apply a
 session without parsing human output. The Go package is `launchapi`. The JSON
 contract is [schemas/launch-api-v1.schema.json](../schemas/launch-api-v1.schema.json).
