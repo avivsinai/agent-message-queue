@@ -347,6 +347,91 @@ func TestPublishAgentIdentityKeepsRecordedRole(t *testing.T) {
 	}
 }
 
+// PR #3332 review finding: a verified managed launch ticket must refresh a
+// previously recorded seat role instead of keeping the stale role.
+func TestManagedLaunchRefreshesRecordedRole(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	project := secureTempDirForTest(t)
+	root := filepath.Join(project, "session")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "reviewer"); err != nil {
+		t.Fatal(err)
+	}
+	recorded := agentidentity.New("reviewer", harness.Claude, "", time.Now())
+	recorded.Launch = &agentidentity.LaunchFacts{Role: "lead", Cwd: "/work/old", Model: "old/model"}
+	publishCoopExecTestIdentity(t, root, recorded)
+
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	amqExecutable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := "62626262-6262-4262-8262-626262626262"
+	lease, err := launch.AcquireLease(deliveryRoot, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("reviewer"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{
+		Handle: "reviewer", LaunchNonce: nonce, Mode: launch.AdapterModeMint,
+		Provider: launch.ClaudeProvider, Launch: &agentidentity.LaunchFacts{Role: "coder", Cwd: project, Model: "new/model"},
+		ProjectRoot: project, SessionRoot: root, Cwd: project,
+		ProviderExecutable: "/usr/bin/true", AMQExecutable: amqExecutable,
+		TargetArgv: []string{"/usr/bin/true"},
+		Execution:  &launch.PrepareExecutionOptions{WakeMode: "disabled", AuditReason: "test"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteExecutionTicket(deliveryRoot, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteConversation(deliveryRoot, lease, launch.ConversationRecord{
+		Version: launch.ConversationVersion, Handle: "reviewer", State: launch.CapturePending, LaunchNonce: nonce,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(project)
+	t.Setenv(launch.InternalLaunchNonceEnv, nonce)
+	self := os.Getpid()
+	owner := wakeOwner{PID: self, ProcessStart: "12345", BootID: "11111111-1111-1111-1111-111111111111", SessionID: 99}
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: pid == self, StartToken: owner.ProcessStart, BootID: owner.BootID}
+	})
+	stubWakeProcessSID(t, func(int) (int, error) { return owner.SessionID, nil })
+	sentinel := errors.New("exec sentinel")
+	oldExec := coopExecProcess
+	coopExecProcess = func(string, []string, []string) error { return sentinel }
+	t.Cleanup(func() { coopExecProcess = oldExec })
+
+	err = runCoopExec([]string{"--root", root, "--me", "reviewer", "--no-wake", "--managed-no-wake-reason", "test", "/usr/bin/true"})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("managed coop exec = %v, want exec sentinel", err)
+	}
+	got, err := agentidentity.Read(root, "reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Launch == nil || got.Launch.Role != "coder" || got.Launch.Cwd != project || got.Launch.Model != "new/model" {
+		t.Fatalf("managed launch identity = %+v, want refreshed coder launch facts", got.Launch)
+	}
+}
+
 func publishCoopExecTestIdentity(t *testing.T, root string, record agentidentity.Record) {
 	t.Helper()
 	identity, err := fsq.SnapshotDeliveryRoot(root)
