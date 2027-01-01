@@ -2602,7 +2602,7 @@ $ amq dispatch assign --help
 Usage:
   amq dispatch assign <work-item> [options]
 
-Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. Assign JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds.
+Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue. Assign JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds. Remote host assignments require a sender completion or news clock; queued is not delivery.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
@@ -2625,7 +2625,7 @@ Options:
   -subject string
         Assignment subject
   -to string
-        Local assignee
+        Local assignee or host/agent (queued, not delivered)
   -tracker string
         auto, beads, or none (default "auto")
 ```

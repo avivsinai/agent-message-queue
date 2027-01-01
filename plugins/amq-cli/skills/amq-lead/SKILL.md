@@ -1,6 +1,6 @@
 ---
 name: amq-lead
-version: 0.341.0 # x-release-please-version
+version: 0.342.0 # x-release-please-version
 description: "Lead an AMQ fleet when assigning work, checking stalled seats, reviewing a worker result, deciding whether to merge, running a retrospective, or escalating a decision to the owner. Not for sending one message (use amq-cli) or for reading the board alone (use amq-board)."
 metadata:
   short-description: The lead's loop for a fleet of agents on AMQ
@@ -73,7 +73,7 @@ cannot give a useful summary; older findings do not need it.
 
 ## Measure a template quality change
 
-After an owner-approved coder-template edit is applied, track one open fleet `todo` labelled `quality-change` carrying the baseline from `amq-board models` (see `amq-quality-tuner` for the `quality-change` / `quality-change-result` JSON schemas and [cmd/amq-board/README.md#models](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#models) for the measurement window and 72 h / 10% unsettled rules). Run `amq-board models` to check `review_due` (30 settled tasks or 14 days), verify `current.verified` before recording a result, and close the `todo` with `outcome: "kept"` or `"rolled_back"` (`amq-board models` never applies or reverts edits).
+After an owner-approved coder-template edit is applied, track one open fleet `todo` labelled `quality-change` carrying the baseline from `amq-board models` (see `amq-quality-tuner` for the `quality-change` / `quality-change-result` JSON schemas and [docs/board/usage.md#models](https://github.com/avivsinai/agent-message-queue/blob/main/docs/board/usage.md#models) for the measurement window and 72 h / 10% unsettled rules). Run `amq-board models` to check `review_due` (30 settled tasks or 14 days), verify `current.verified` before recording a result, and close the `todo` with `outcome: "kept"` or `"rolled_back"` (`amq-board models` never applies or reverts edits).
 
 ## Owner decisions (`user`)
 

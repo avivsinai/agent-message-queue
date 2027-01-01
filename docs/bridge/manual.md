@@ -403,6 +403,8 @@ beyond that one readdir every 5 s.
 
 A locally authorized `amq send --to host-b/agent` or a reply to a `host-b/agent` sender invokes `amq-bridge put --root R --dest-alias host-b/agent`. The command reads the complete message on stdin, takes its source handle from the authorized payload, requires the pinned host, and queues a signed record for the next exchange. Cross-host `--wait-for`, `--project`, and `--session` are refused. `--follow-up` and `--news-within` arm in the sender's local mailbox against the exact `host-b/agent`; bridge transfer receipts do not settle those clocks, and an offline host does not stop them from firing.
 
+`amq dispatch assign ITEM --to host-b/agent --follow-up 30m` (or `--news-within`) uses this same signed path. The sender keeps the work record and tracker; the remote host gets an ordinary local request and never writes the sender's tracker. Queued output is not a delivery or work receipt. The receiver has no remote-dispatch command, and the remote assignee does not consume a local planner seat or trigger local silence detection. Retry reuses the opener and does not create another transfer; inspect the printed `amq trace` and `amq-bridge status` commands after an uncertain failure. The original requester or `user` finishes the item after the normal reviewed merge flow. Remote move and land are refused.
+
 For a config-only peer submit, enqueue one AMQ message on stdin:
 
 ```sh

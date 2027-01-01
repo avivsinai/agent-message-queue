@@ -218,14 +218,6 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		return fmt.Errorf("read message %s: %w", *idFlag, err)
 	}
 
-	// Disallow reply on sent cross-session/cross-project messages.
-	// If the message was found in outbox/sent and has a reply_to, the user
-	// is trying to follow up on their own send. This is under-specified
-	// (no target metadata in outbox copy).
-	if originalBox == "sent" && originalMsg.Header.ReplyTo != "" {
-		return fmt.Errorf("cannot reply to a sent cross-session/cross-project message (reply_to points back to you); use amq send --session/--project for follow-ups")
-	}
-
 	// Determine recipient and delivery root.
 	if originalMsg.Header.From == me && len(originalMsg.Header.To) == 1 {
 		if _, isHost, hostErr := parseBridgeRecipient(originalMsg.Header.To[0]); hostErr != nil {
@@ -234,6 +226,12 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			return UsageError("cannot reply to your own sent host message; use amq send --to %s for a follow-up", originalMsg.Header.To[0])
 		}
 	}
+	// Disallow reply on sent cross-session/cross-project messages. Host
+	// recipients use the more specific follow-up guidance above.
+	if originalBox == "sent" && originalMsg.Header.ReplyTo != "" {
+		return fmt.Errorf("cannot reply to a sent cross-session/cross-project message (reply_to points back to you); use amq send --session/--project for follow-ups")
+	}
+
 	var recipient string
 	var deliveryRoot string
 	var targetSession string

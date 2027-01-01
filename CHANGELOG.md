@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.342.0](https://github.com/avivsinai/agent-message-queue/compare/v0.341.0...v0.342.0) (2026-12-31)
+
+
+### Features
+
+* **dispatch:** route assignments to paired hosts ([#3299](https://github.com/avivsinai/agent-message-queue/issues/3299)) ([965f0e1](https://github.com/avivsinai/agent-message-queue/commit/965f0e19cf5b5ab2342c1216f2becbfe28f8ad65))
+
 ## [0.341.0](https://github.com/avivsinai/agent-message-queue/compare/v0.340.0...v0.341.0) (2026-12-31)
 
 

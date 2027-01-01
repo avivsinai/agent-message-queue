@@ -104,7 +104,7 @@ in its `refs`. A change has both that withdrawal and a replacement
 `standing-order` whose `refs` links the withdrawn ID. The board sends matching
 seats passive status notices. The coop SessionStart hook lists active records
 for each seat from only the base-root owner mailbox in the `standing-orders`
-thread. See [Standing orders](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#standing-orders).
+thread. See [Standing orders](https://github.com/avivsinai/agent-message-queue/blob/main/docs/board/owner-requests.md#standing-orders).
 
 ## Follow-up and news clocks
 
@@ -129,6 +129,14 @@ exact identity settles them: a local agent or the same handle on another host
 settles nothing. Progress settles only the news clock; a closing reply settles
 both. The clocks fire while the host is offline. Cross-host `--wait-for`,
 `--project`, and `--session` remain refused.
+
+Remote `dispatch assign --to host/agent` retains one routed recipient
+obligation on the sender without adding a local unread obligation. It requires
+a completion or news clock, queues one ordinary signed `todo`, and leaves the
+remote tracker untouched. The receiver replies on the same opaque work thread;
+a closing reply closes the routed request and clocks, while only the original
+requester or `user` finishes the sender's work item. Retries reuse the opener
+and repair only missing clocks. Remote move and land remain unsupported.
 
 `--reminder-notify wake|passive` chooses whether either notice wakes the sender
 (the default) or waits in the inbox. Use `passive` for an advisory check and

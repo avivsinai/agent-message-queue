@@ -46,6 +46,7 @@ type Result struct {
 	Notice           string         `json:"notice_id,omitempty"`
 	BusClosed        bool           `json:"bus_closed"`
 	BusCommitted     bool           `json:"bus_committed"`
+	Routed           bool           `json:"routed,omitempty"`
 	FailedLeg        string         `json:"failed_leg,omitempty"`
 	Error            string         `json:"error,omitempty"`
 	TrackerError     string         `json:"tracker_error,omitempty"`
@@ -99,10 +100,18 @@ type Services struct {
 	PullRequest  func(item, externalRef string, number int) (DispatchPR, error)
 	Preflight    func(recipients ...string) error
 	Send         func(threadID string, msg Message) (string, error)
+	RepairClocks func(opener thread.Entry) error
+}
+
+type routedAssignment struct {
+	opener   *thread.Entry
+	closed   bool
+	closedBy *thread.Entry
 }
 
 type history struct {
 	requests []*thread.Obligation
+	routed   []*routedAssignment
 	messages []thread.Entry
 	reviews  []thread.Entry
 	// events holds this item's typed task events from every thread.
@@ -149,6 +158,35 @@ func loadHistory(root thread.ScanRoot, threadID, item string) (history, error) {
 			return c
 		}
 		return strings.Compare(a.Opener.ID, b.Opener.ID)
+	})
+	messagesByID := make(map[string]*thread.Entry, len(h.messages))
+	for i := range h.messages {
+		messagesByID[h.messages[i].ID] = &h.messages[i]
+	}
+	for i := range red.OutboundOpeners {
+		routed := &red.OutboundOpeners[i]
+		opener := messagesByID[routed.ID]
+		if opener == nil || opener.Kind != format.KindTodo || len(opener.To) != 1 || !strings.Contains(opener.To[0], "/") {
+			continue
+		}
+		ref, ok, err := format.ParseTaskRef(opener.Context)
+		foreign := err == nil && opener.ContextError == "" && (!ok || ref != item)
+		if routed.Closed && foreign {
+			continue
+		}
+		if foreign && !routed.Closed {
+			return h, exitcode.ActionRequiredError("conflicting routed request %s in reserved thread %s", opener.ID, threadID)
+		}
+		if err != nil || !ok || ref != item || opener.ContextError != "" || routed.Session != root.Session {
+			return h, exitcode.ActionRequiredError("conflicting routed request %s in reserved thread %s", opener.ID, threadID)
+		}
+		h.routed = append(h.routed, &routedAssignment{opener: opener, closed: routed.Closed, closedBy: routed.ClosedBy})
+	}
+	slices.SortFunc(h.routed, func(a, b *routedAssignment) int {
+		if c := a.opener.RawTime.Compare(b.opener.RawTime); c != 0 {
+			return c
+		}
+		return strings.Compare(a.opener.ID, b.opener.ID)
 	})
 	return h, nil
 }
@@ -207,7 +245,7 @@ func ValidateAssignmentTarget(r Request) error {
 }
 
 func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
-	result := Result{Item: r.Item, Thread: format.DispatchThreadID(r.Item), Tracker: "none"}
+	result := Result{Item: r.Item, Thread: format.DispatchThreadID(r.Item), Tracker: "none", Routed: strings.Contains(r.To, "/")}
 	if err := ValidateAssignmentTarget(r); err != nil {
 		result.Error = err.Error()
 		return result, err
@@ -340,17 +378,42 @@ func (o *operation) todo(predecessor string) error {
 
 func (o *operation) assign() error {
 	var existing *thread.Obligation
+	var routed *routedAssignment
+	open := 0
 	for _, ob := range o.h.requests {
 		if !ob.Open() {
 			continue
 		}
-		if existing != nil {
-			return exitcode.ActionRequiredError("multiple open assignments; inspect %s", o.Result.Thread)
-		}
-		if ob.Owner.Handle != o.To {
-			return exitcode.UsageError("already assigned to %s; use dispatch move", ob.Owner.Handle)
-		}
+		open++
 		existing = ob
+	}
+	for _, candidate := range o.h.routed {
+		if candidate.closed {
+			continue
+		}
+		open++
+		routed = candidate
+	}
+	if open > 1 {
+		return exitcode.ActionRequiredError("multiple open assignments; inspect %s", o.Result.Thread)
+	}
+	if existing != nil && existing.Owner.Handle != o.To {
+		return exitcode.UsageError("already assigned to %s; use dispatch move", existing.Owner.Handle)
+	}
+	if routed != nil {
+		if !slices.Contains(routed.opener.To, o.To) {
+			return exitcode.UsageError("already assigned to %s; finish or withdraw the remote assignment before reopening it", strings.Join(routed.opener.To, ","))
+		}
+		o.Result.Opener = routed.opener.ID
+		o.Result.Assignee = o.To
+		o.Result.BusCommitted = true
+		if o.RepairClocks != nil {
+			if err := o.RepairClocks(*routed.opener); err != nil {
+				o.Result.FailedLeg = "clocks"
+				return err
+			}
+		}
+		return nil
 	}
 	if existing != nil {
 		o.Result.Opener = existing.Opener.ID
@@ -358,9 +421,15 @@ func (o *operation) assign() error {
 		o.Result.BusCommitted = true
 		return nil
 	}
-	if !o.Reopen && len(o.h.requests) != 0 {
-		last := o.h.requests[len(o.h.requests)-1]
-		return exitcode.ActionRequiredError("item %s has a finished assignment %s; pass --reopen to start a new one", o.Item, last.Opener.ID)
+	if !o.Reopen && len(o.h.requests)+len(o.h.routed) != 0 {
+		last := ""
+		if len(o.h.requests) != 0 {
+			last = o.h.requests[len(o.h.requests)-1].Opener.ID
+		}
+		if len(o.h.routed) != 0 {
+			last = o.h.routed[len(o.h.routed)-1].opener.ID
+		}
+		return exitcode.ActionRequiredError("item %s has a finished assignment %s; pass --reopen to start a new one", o.Item, last)
 	}
 	if o.card != nil {
 		if !o.Reopen && o.card.Status == "in_progress" && o.card.Assignee != "" && o.card.Assignee != o.To {
@@ -377,6 +446,14 @@ func (o *operation) assign() error {
 }
 
 func (o *operation) move() error {
+	if o.currentRouted() != nil {
+		return exitcode.UsageError("move is not supported for a remote host assignment; finish or withdraw the remote assignment before assigning locally")
+	}
+	for _, candidate := range o.h.routed {
+		if !candidate.closed {
+			return exitcode.ActionRequiredError("multiple open assignments; inspect %s", o.Result.Thread)
+		}
+	}
 	requests := o.h.requests
 	if len(requests) == 0 {
 		return exitcode.UsageError("move requires an existing assignment to a different seat")
@@ -489,6 +566,11 @@ func (o *operation) finishAssignment() (*thread.Obligation, error) {
 			return nil, exitcode.ActionRequiredError("an earlier assignment is still open; complete dispatch move first")
 		}
 	}
+	for _, candidate := range o.h.routed {
+		if !candidate.closed {
+			return nil, exitcode.ActionRequiredError("multiple open assignments; inspect %s", o.Result.Thread)
+		}
+	}
 	seat := current.Owner.Handle
 	if o.Actor == seat {
 		return nil, exitcode.UsageError("assignees cannot finish their own item")
@@ -527,7 +609,35 @@ func (o *operation) preflightFinish(current *thread.Obligation) error {
 	return o.Preflight(recipients...)
 }
 
+func (o *operation) currentRouted() *routedAssignment {
+	if len(o.h.routed) == 0 {
+		return nil
+	}
+	current := o.h.routed[len(o.h.routed)-1]
+	if len(o.h.requests) == 0 {
+		return current
+	}
+	local := o.h.requests[len(o.h.requests)-1].Opener
+	if local.RawTime.After(current.opener.RawTime) || (local.RawTime.Equal(current.opener.RawTime) && local.ID > current.opener.ID) {
+		return nil
+	}
+	return current
+}
+
 func (o *operation) finish(landed *DispatchPR) error {
+	if current := o.currentRouted(); current != nil {
+		for _, ob := range o.h.requests {
+			if ob.Open() {
+				return exitcode.ActionRequiredError("multiple open assignments; inspect %s", o.Result.Thread)
+			}
+		}
+		for _, candidate := range o.h.routed {
+			if candidate != current && !candidate.closed {
+				return exitcode.ActionRequiredError("multiple open assignments; inspect %s", o.Result.Thread)
+			}
+		}
+		return o.finishRouted(current, landed)
+	}
 	current, err := o.finishAssignment()
 	if err != nil {
 		return err

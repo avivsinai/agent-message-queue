@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
@@ -90,7 +91,11 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 	var body string
 	var follow, news time.Duration
 	if action == "assign" || action == "move" {
-		fs.StringVar(&r.To, "to", "", "Local assignee")
+		assigneeHelp := "Local assignee"
+		if action == "assign" {
+			assigneeHelp = "Local assignee or host/agent (queued, not delivered)"
+		}
+		fs.StringVar(&r.To, "to", "", assigneeHelp)
 		fs.StringVar(&body, "body", "", "Brief text, @file, or - for stdin")
 		fs.DurationVar(&follow, "follow-up", 0, followUpHelp)
 		fs.DurationVar(&news, "news-within", 0, newsWithinHelp)
@@ -115,7 +120,7 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 	tracker := fs.String("tracker", "auto", "auto, beads, or none")
 	description := "Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue."
 	if action == "assign" {
-		description += " Assign JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds."
+		description += " Assign JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds. Remote host assignments require a sender completion or news clock; queued is not delivery."
 	}
 	if action == "finish" || action == "land" {
 		description += " A verified merged PR records delivery at merge time for the assignee; an exact-head AMQ GO also records review. Replay fills missing events without duplicates. A finish by disposition records no delivery."
@@ -161,7 +166,15 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 		}
 	}
 	if action == "assign" || action == "move" {
-		if err := fsq.ValidateHandle(r.To); err != nil {
+		_, routed, routeErr := parseBridgeRecipient(r.To)
+		if routeErr != nil {
+			return UsageError("--to: %v", routeErr)
+		}
+		if routed {
+			if action == "move" {
+				return UsageError("remote host assignments cannot be moved; finish or withdraw the assignment, then reopen it")
+			}
+		} else if err := fsq.ValidateHandle(r.To); err != nil {
 			return UsageError("--to: %v", err)
 		}
 		if follow < 0 || news < 0 {
@@ -259,13 +272,22 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 			}
 		}
 		svc.Send = func(threadID string, msg dispatch.Message) (string, error) {
+			if action == "assign" && strings.Contains(msg.To, "/") && follow <= 0 && news <= 0 {
+				return "", UsageError("remote assignment requires --follow-up or --news-within")
+			}
 			return sendDispatchMessage(auth, step, follow, news, threadID, msg)
+		}
+		svc.RepairClocks = func(opener thread.Entry) error {
+			return repairDispatchClocks(auth, follow, news, opener)
 		}
 		svc.Preflight = func(recipients ...string) error {
 			queue := endpointQueue{root: auth.deliveryFS, decls: roster.For(auth.deliveryRoot, classifyRoot(auth.deliveryRoot))}
 			return checkEndpointSendPeers(queue, r.Actor, defaultMe(), queue, false, recipients...)
 		}
 		res, err := dispatch.Run(r, auth.deliveryFS, svc)
+		if err != nil && action == "assign" && res.Routed && res.Opener != "" {
+			err = errors.Join(err, writeRemoteDispatchInspection(auth.deliveryRoot, r.Actor, res.Opener))
+		}
 		if common.JSON {
 			if err != nil {
 				return errors.Join(err, writeJSON(os.Stdout, res))
@@ -291,6 +313,12 @@ func dispatchWithOrigin(args []string, run, medianRun func([]string) ([]byte, er
 		}
 		if action == "finish" {
 			return writeStdout("%s: finish recorded; request closed=%t. Worktree cleanup belongs to %s.\n", sanitizeForTTY(r.Item), res.BusClosed, res.Assignee)
+		}
+		if res.Routed {
+			if err := writeStdout("%s: queued for %s (request %s, tracker %s); queued is not a delivery receipt\n", sanitizeForTTY(r.Item), res.Assignee, res.Opener, res.Tracker); err != nil {
+				return err
+			}
+			return writeDispatchSizeWarning(action, medianRun, res)
 		}
 		if err := writeStdout("%s: assigned to %s (request %s, tracker %s)\n", sanitizeForTTY(r.Item), res.Assignee, res.Opener, res.Tracker); err != nil {
 			return err
@@ -371,8 +399,9 @@ func sendDispatchMessage(auth outgoingMessage, step []string, follow, news time.
 		}
 		m.body = msg.Body
 		out, err := sendOutgoingAuthorized(m)
-		if err == nil {
-			id = out.ID
+		id = out.ID
+		if m.targetHost != "" && !out.OutboxWritten {
+			id = ""
 		}
 		return errors.Join(err, out.OutboxErr, out.ClockErr)
 	})

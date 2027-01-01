@@ -561,12 +561,12 @@ program and its arguments that prints the output of `amq-board usage-snapshot
 invalid entry, says so in its log and keeps the last good configuration. A sync
 that starts with an invalid entry warns, and keeps the last reading of each
 computer whose entry it cannot find. See
-[Usage of several computers](../cmd/amq-board/README.md#usage-of-several-computers).
+[Usage of several computers](board/usage.md#usage-of-several-computers).
 
 ## Machine agent credential
 
 The AMQ Remote machine agent that runs inside `amq-remote serve` (see
-[Machine agent](../cmd/amq-remote/README.md#machine-agent))
+[Machine agent](remote/machine-agent.md))
 keeps its credential in the user scope, in
 `~/.amq/remote/machine/<agent pubkey>/` (mode 0700):
 
