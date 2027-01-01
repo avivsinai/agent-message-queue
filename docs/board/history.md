@@ -193,38 +193,25 @@ Models view or its `cost_per_accepted` rendering.
 
 `delivery.flow` measures released work without inventing missing timestamps.
 `actual.mean_seconds` is the mean ready-to-release time over rows with both
-timestamps. `no_wait.mean_seconds` holds each row's recorded operations fixed
-and removes only time between them: ready-to-start, final-review-to-merge, and
-merge-to-release. Build is start to first review request; one review round is
-the span from its first request to its last response, so parallel reviewers
-are not summed. Untyped direct responses use their handoff sequence, not a
-shared zero round. Land-time verdicts without request times add no operation
-interval; repair is the span between review rounds. Complete evidence
-for every stage is required. `covered` and `total` accompany each mean, and an
-uncovered mean is null, never zero.
+timestamps. `stages` always contains ready, build, review, repair, merge, and
+release in that order. Each stage has its own `covered` count and null mean
+when its own timestamps are missing or out of order; another stage's missing
+evidence does not erase it. Ready is ready-to-start, build is start to the
+first review request, and release is merge-to-release. A review round ends at
+its last verdict. Repair is the time between rounds and is zero for one round.
+Merge is the last verdict-to-merge interval. Untyped direct responses use
+their handoff sequence, and verdict records without request times add no
+review interval.
 
-`stages` divides the same covered timelines into scheduling, build, review,
-repair, merge, and release. `share_of_wait` is the stage's share of the
-between-operation wait; it is null when that wait is zero. This is a no-queue
-bound for the same recorded operations, not a claim that another policy is
-optimal or that all recorded waiting is removable. `scheduling` totals the
-ready-to-start interval and the part that does not overlap another recorded
-build or repair by that seat. This is evidence of recorded availability, not
-proof that a process was idle. `repair` totals repair intervals and their
-overlap with another build or repair by the same seat. Unknown builder
-identity makes `seat_available_seconds` and `builder_busy_seconds` null.
-
-`reviewers` counts a non-strict author paired with a strict final reviewer.
-A direct final GO and its land-time public record count as one verdict.
-Strictness is the upper half by raw typed changes-requested rate among seats
-with at least eight verdicts in the cohort. The author must be qualified and
-outside that half, and every final reviewer must be qualified; otherwise the
-row is not covered and `share` remains null when no row qualifies. This raw
-pairing measure does not claim that strictness proves defect detection.
-`post_delivery_findings` counts delivered `fix-of` tasks after the source
-task's delivery. Unresolved lineage, missing review evidence, or missing
-chronology increments `unknown`, not a zero finding count. Incomplete
-history makes the whole `post_delivery_findings` value null.
+`wait_share` sums ready, merge, and release time across rows with all six
+stages and divides by their ready-to-release time. `wait_rows` is that row
+count. `ready_while_seat_free` and `repair_while_builder_busy` compare those
+intervals with other recorded build and repair intervals for the same session
+and seat, including intervals from rows with incomplete release chains. Their
+`seconds`, `of_seconds`, `covered`, and `reason` fields distinguish measured
+time from missing evidence. Incomplete history, a missing seat name, or a
+potentially overlapping incomplete build or repair interval makes the
+affected figure not known. An empty session is the valid base-root identity.
 
 ### Propose an owner review audit
 

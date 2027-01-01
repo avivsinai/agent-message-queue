@@ -493,3 +493,47 @@ func (s Snapshot) historyGapText() string {
 	}
 	return "unavailable: no history source in the snapshot"
 }
+
+// WriteRetroFlow prints aggregate timing evidence without task or seat names.
+func WriteRetroFlow(w io.Writer, flow RetroFlowReport) error {
+	if flow.Total == 0 {
+		return nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nFlow (%d tasks reached the user):\n  ready to user: %s (%d of %d tasks)\n", flow.Total, retroFlowMeanText(flow.Actual), flow.Actual.Covered, flow.Total)
+	if flow.WaitShare == nil {
+		b.WriteString("  Waiting share: not known (no task has all six stages)\n")
+	} else {
+		fmt.Fprintf(&b, "  At least %.0f %% of the time a task was waiting for a seat. (%d tasks with all steps).\n", *flow.WaitShare*100, flow.WaitRows)
+	}
+	b.WriteString("  Waiting inside a review or a repair is not counted.\n")
+	for _, stage := range flow.Stages {
+		coverage := fmt.Sprintf("%d of %d", stage.Covered, flow.Total)
+		if stage.Wait {
+			coverage = "waiting, " + coverage
+		}
+		fmt.Fprintf(&b, "    %s: %s (%s)\n", stage.Stage, retroFlowMeanText(stage.RetroFlowMean), coverage)
+	}
+	fmt.Fprintf(&b, "  ready while the seat was free: %s\n  repair while the builder was busy: %s\n  waiting for the owner: not known (no record of it in the history)\n", retroFlowPartText(flow.Idle), retroFlowPartText(flow.RepairBusy))
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+func retroFlowMeanText(mean RetroFlowMean) string {
+	if mean.MeanSeconds == nil {
+		return "not known (no rows have both times)"
+	}
+	return "mean " + retroFlowDuration(*mean.MeanSeconds)
+}
+func retroFlowPartText(part RetroFlowPart) string {
+	if part.Seconds == nil || part.OfSeconds == nil {
+		return "not known (" + part.Reason + ")"
+	}
+	return fmt.Sprintf("%s of %s (%d tasks)", retroFlowDuration(*part.Seconds), retroFlowDuration(*part.OfSeconds), part.Covered)
+}
+func retroFlowDuration(value float64) string {
+	text := seconds(value).Round(time.Second).String()
+	if strings.HasSuffix(text, "m0s") {
+		return strings.TrimSuffix(text, "0s")
+	}
+	return text
+}

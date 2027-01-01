@@ -226,10 +226,6 @@ type retroDeliveryReviewRound struct {
 func (s Snapshot) deliveryHistory(since, until, through time.Time) (report RetroDeliveryReport) {
 	defer func() {
 		report.Flow = buildRetroFlow(report)
-		if report.HistoryCovered {
-			findings := s.retroFlowPostDeliveryFindings(since, until)
-			report.Flow.Findings = &findings
-		}
 	}()
 	report = RetroDeliveryReport{
 		Schema: 1, Since: since.UTC(), Until: until.UTC(),
