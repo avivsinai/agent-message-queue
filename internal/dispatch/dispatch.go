@@ -350,6 +350,9 @@ func (o *operation) send(leg string, m Message, target *string) error {
 }
 
 func (o *operation) todo(predecessor string) error {
+	if _, _, err := format.ParseTaskRef(map[string]any{format.TaskRefKey: o.Item}); err != nil {
+		return exitcode.UsageError("%v", err)
+	}
 	if strings.TrimSpace(o.Body) == "" {
 		return exitcode.UsageError("dispatch requires a non-empty brief; supply --body")
 	}
@@ -372,7 +375,7 @@ func (o *operation) todo(predecessor string) error {
 	o.Result.Assignee = o.To
 	return o.send("todo", Message{
 		Kind: format.KindTodo, To: o.To, Subject: o.Subject, Body: o.Body,
-		Context: ctx,
+		Label: "task:" + o.Item, Context: ctx,
 	}, &o.Result.Opener)
 }
 
