@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/plan"
 	"github.com/avivsinai/agent-message-queue/internal/planstore"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 // workViewPage combines the Work page's card columns with the stored flow plan
@@ -58,11 +59,16 @@ func buildWorkViewPage(m Model, inboxLink bool) workViewPage {
 }
 
 // loadWorkPlan reads the published planstore record for the board's base root.
-// Missing, foreign, future, or unreadable records return nil so page and text
-// rendering never fail.
+// When .amqrc sets dispatch.plan to "off", or when the record is missing,
+// foreign, future, or unreadable, it returns nil so rendering never fails.
 func loadWorkPlan(m Model, now time.Time) *workPlan {
 	if m.BaseRoot == "" {
 		return nil
+	}
+	if rc, err := (route.Walker{}).FindAmqrcForRoot(m.BaseRoot); err == nil {
+		if mode, err := rc.DispatchPlan(); err == nil && mode == route.DispatchPlanOff {
+			return nil
+		}
 	}
 	if now.IsZero() {
 		now = time.Now()

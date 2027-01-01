@@ -2,6 +2,8 @@ package board
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -315,5 +317,59 @@ func TestWorkPlanItemLinksDisambiguateReposAndSkipIssues(t *testing.T) {
 	}
 	if got := links["#8"].href; strings.Contains(got, "/pull/") {
 		t.Errorf("issue #8 linked as pull request: %q", got)
+	}
+}
+
+func TestWorkPlanHonorsDispatchPlanOffAndSurvivesRefusedAmqrc(t *testing.T) {
+	projectDir := t.TempDir()
+	baseRoot := filepath.Join(projectDir, ".agent-mail")
+	if err := os.Mkdir(baseRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	project, err := fsq.StableTreeIdentity(baseRoot)
+	if err != nil {
+		t.Fatalf("StableTreeIdentity: %v", err)
+	}
+	computedAt := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	world := plan.World{Project: project, Host: "host1", Now: computedAt, Generation: 9}
+	if err := planstore.Write(baseRoot, world, plan.Compute(world)); err != nil {
+		t.Fatalf("planstore.Write: %v", err)
+	}
+	m := Model{
+		BaseRoot:    baseRoot,
+		Config:      DefaultConfig(),
+		GeneratedAt: computedAt.Add(15 * time.Second),
+		Flow:        []StageView{{ID: StageReady, Title: StageReady.Title()}},
+	}
+	rcPath := filepath.Join(projectDir, ".amqrc")
+
+	// dispatch.plan = "off" hides the stored plan in both HTML and text.
+	if err := os.WriteFile(rcPath, []byte(`{"root":".agent-mail","dispatch":{"plan":"off"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var offHTML, offText bytes.Buffer
+	if err := WriteHTML(&offHTML, m, ""); err != nil {
+		t.Fatalf("WriteHTML off: %v", err)
+	}
+	if err := WriteViewText(&offText, m, "flow"); err != nil {
+		t.Fatalf("WriteViewText off: %v", err)
+	}
+	if strings.Contains(offHTML.String(), `id="work-plan"`) || strings.Contains(offText.String(), "Now limited by:") {
+		t.Fatalf("dispatch.plan=off unexpectedly rendered stored plan")
+	}
+
+	// A refused dispatch.plan edit never crashes page or text rendering.
+	if err := os.WriteFile(rcPath, []byte(`{"root":".agent-mail","dispatch":{"plan":"follow"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var refusedHTML, refusedText bytes.Buffer
+	if err := WriteHTML(&refusedHTML, m, ""); err != nil {
+		t.Fatalf("WriteHTML refused: %v", err)
+	}
+	if err := WriteViewText(&refusedText, m, "flow"); err != nil {
+		t.Fatalf("WriteViewText refused: %v", err)
+	}
+	if !strings.Contains(refusedHTML.String(), `id="work-plan"`) || !strings.Contains(refusedText.String(), "Now limited by:") {
+		t.Fatalf("refused dispatch.plan edit unexpectedly failed to render stored plan")
 	}
 }
