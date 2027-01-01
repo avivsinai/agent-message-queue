@@ -70,11 +70,13 @@ The decoder accepts only the underscore placement target enum and the
 declaration as `layout.type` and from the public placement enum. The first
 declared seat gets a pane across the full window width on top; the other seats
 sit below in declaration order, left to right. On Ghostty the followers form
-a grid of at most two lower rows; after an `equalize_splits` action the lead's
-height equals the height of one split-tree branch, so a single lower row leaves
-the lead at half the window and a two-row lower grid leaves the lead at one
-third. On tmux the followers form a single flat lower row with the lead set to
-exactly half the window through `main-pane-height 50%` and `main-horizontal`.
+a single flat lower row; after an `equalize_splits` action the lead and the
+follower row each take half the window height. A Ghostty team that started
+before this version keeps its two lower rows until it is launched again, and
+adding a seat to that running team puts the new coder in its second lower row.
+On tmux the followers also form
+a single flat lower row, with the lead set to exactly half the window through
+`main-pane-height 50%` and `main-horizontal`.
 On Rex the lead takes the top half and the followers form a single flat lower
 row.
 cmux does not support it and uses its default columns layout with
