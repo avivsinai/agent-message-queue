@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="{{.CSP}}">
 <meta name="color-scheme" content="light">
 <meta name="referrer" content="no-referrer">
-<title>{{if .Inbox.Count}}({{.Inbox.Count}}) {{end}}{{.Project}} · AMQ board</title>
+<title>{{if .Inbox.Count}}({{.Inbox.Count}}) {{end}}{{.TabTitle}}</title>
 <link rel="icon" type="image/svg+xml" href="{{template "queue-mark"}}">
 <style>{{.CSS}}</style>
 </head>
@@ -15,7 +15,7 @@
 <a class="skip" href="#content">Skip to content</a>
 <div class="shell" id="app">
   <aside class="sidebar"><nav id="sidebar" class="sidebar-nav" aria-label="Main">
-    <div class="brand"><span class="brand-name"><span class="brand-kit">AMQ board</span><span class="brand-project">{{.Project}}</span></span>{{if .Live}}<span class="bar-live" id="bar-live" hidden><span class="live-dot" aria-hidden="true"></span><span id="bar-live-text"></span></span>{{end}}<button type="button" class="btn menu-toggle" aria-expanded="false" aria-controls="menu-items"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>Menu<span class="menu-count">{{range .PrimaryNav}}{{if and (eq .ID "inbox") .Count}}<span class="nav-count" aria-hidden="true">{{.Count}}</span><span class="sr-only">, {{.Count}} waiting in Inbox</span>{{end}}{{end}}</span></button></div>
+    <div class="brand"><span class="brand-name">{{.Title}}</span>{{if .Live}}<span class="bar-live" id="bar-live" hidden><span class="live-dot" aria-hidden="true"></span><span id="bar-live-text"></span></span>{{end}}<button type="button" class="btn menu-toggle" aria-expanded="false" aria-controls="menu-items"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>Menu<span class="menu-count">{{range .PrimaryNav}}{{if and (eq .ID "inbox") .Count}}<span class="nav-count" aria-hidden="true">{{.Count}}</span><span class="sr-only">, {{.Count}} waiting in Inbox</span>{{end}}{{end}}</span></button></div>
     <div class="menu-items" id="menu-items"><div class="nav-items">{{range .PrimaryNav}}{{template "nav-link" .}}{{if and (eq .ID "teams") $.Teams}}<div class="team-items" role="group" aria-label="Teams">{{range $.Teams}}<a class="nav-item team-item" href="#{{.ID}}" data-view-link="teams">{{.Name}}</a>{{end}}</div>{{end}}{{end}}</div></div>
     <time id="live-time" class="sr-only"{{if .Generated}} datetime="{{.Generated}}"{{if .Confirmed}} data-confirmed="{{.Confirmed}}"{{end}}{{end}}>{{.Clock}}</time>
     {{if or .Live .PasskeyText}}<div class="sidebar-footer">

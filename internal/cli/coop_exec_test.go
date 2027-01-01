@@ -59,6 +59,7 @@ func putBareCommandOnPATH(t *testing.T, name string) {
 }
 
 func TestCoopExecNamedDefaultsOn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	root := secureTempDirForTest(t)
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)

@@ -223,14 +223,21 @@ func runSyncWithContext(parent context.Context, args []string) int {
 		}
 	}
 	if *watch {
-		release, lockErr := startBoardWatchLock(store.Dir, log)
+		wanted, lockErr := startBoardWatchIntentLock(store.Dir, log)
+		if lockErr == nil {
+			defer wanted()
+			var release func()
+			release, lockErr = waitBoardWatchLock(ctx, store.Dir, log)
+			if lockErr == nil {
+				defer release()
+			}
+		}
 		if lockErr != nil {
 			if !errors.Is(lockErr, errBoardWatcherRunning) {
 				_, _ = fmt.Fprintln(log, lockErr)
 			}
 			return exitGeneral
 		}
-		defer release()
 	}
 	var initial board.Snapshot
 	if *watch {
@@ -362,6 +369,9 @@ type syncRun struct {
 	planRequests           chan planRequest
 	planWG                 sync.WaitGroup
 	planStopped            bool
+	planMode               string // last good dispatch.plan mode ("advise" or "off")
+	planModeLoaded         bool
+	planModeWarning        string // last refusal logged; a repeat is not logged
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a

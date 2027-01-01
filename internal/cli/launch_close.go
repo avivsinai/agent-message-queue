@@ -53,16 +53,39 @@ func runLaunchClose(args []string) error {
 			err = UsageError("invalid session: %v", nameErr)
 		}
 	}
+	coordinatorRouted := false
+	coordinatorProjectRoot := ""
+	if err == nil && *root == "" {
+		record, routed, routeErr := declaredCoordinatorTeam(*session)
+		if routeErr != nil {
+			err = routeErr
+		} else if routed {
+			if openErr := requireOpenCoordinatorTeam(record); openErr != nil {
+				err = openErr
+			} else {
+				coordinatorRouted = true
+				coordinatorProjectRoot = record.Repo
+			}
+		}
+	}
 	result := launch.NewLayoutCloseResult(*session, *dry)
 	var admission *zapgate.Handle
 	result.RemoveWorktrees = *removeWorktrees
 	projectRoot := ""
 	if err == nil && *removeWorktrees {
-		projectRoot, err = discoverLaunchCloseProjectRoot()
+		if coordinatorRouted {
+			projectRoot, err = canonicalLaunchCloseProjectPath(coordinatorProjectRoot)
+		} else {
+			projectRoot, err = discoverLaunchCloseProjectRoot()
+		}
 	}
 	if err == nil {
 		var pinned *fsq.DeliveryRoot
-		pinned, err = openLaunchCloseSession(*session, *root)
+		if coordinatorRouted {
+			pinned, err = openCoordinatorLaunchCloseSession(*session)
+		} else {
+			pinned, err = openLaunchCloseSession(*session, *root)
+		}
 		if err == nil {
 			defer func() { _ = pinned.Close() }()
 			if !*dry {
@@ -176,6 +199,14 @@ func canonicalLaunchCloseProjectPath(path string) (string, error) {
 }
 
 func openLaunchCloseSession(session, explicitRoot string) (*fsq.DeliveryRoot, error) {
+	return openLaunchCloseSessionRoute(session, explicitRoot, false)
+}
+
+func openCoordinatorLaunchCloseSession(session string) (*fsq.DeliveryRoot, error) {
+	return openLaunchCloseSessionRoute(session, "", true)
+}
+
+func openLaunchCloseSessionRoute(session, explicitRoot string, coordinatorRouted bool) (*fsq.DeliveryRoot, error) {
 	base := detectAgentMailDir()
 	rc, err := findAndLoadAmqrc()
 	switch {
@@ -214,19 +245,32 @@ func openLaunchCloseSession(session, explicitRoot string) (*fsq.DeliveryRoot, er
 	if err != nil {
 		return nil, err
 	}
-	mismatch, err := sessionPinMismatchWithPin(target, pin)
-	if err != nil {
-		return nil, err
-	}
-	if mismatch != nil {
-		return nil, ContextMismatchError("refusing launch close: %s", mismatch.Error())
-	}
-	if pin.Present && (pin.Session != session || pin.BaseRoot != base) {
-		return nil, ContextMismatchError("selected session differs from the managed pin")
+	if coordinatorRouted {
+		if !pin.IdentityPin || pin.Session == "" || pin.Session == session || pin.BaseRoot != base {
+			return nil, ContextMismatchError("coordinator route does not match the managed hub pin")
+		}
+		if err := verifyRootUnderBase(pin.BaseRoot, pin.BaseRootID, pin.Session, pin.ExpectedRoot, pin.RootID); err != nil {
+			return nil, err
+		}
+	} else {
+		mismatch, err := sessionPinMismatchWithPin(target, pin)
+		if err != nil {
+			return nil, err
+		}
+		if mismatch != nil {
+			return nil, ContextMismatchError("refusing launch close: %s", mismatch.Error())
+		}
+		if pin.Present && (pin.Session != session || pin.BaseRoot != base) {
+			return nil, ContextMismatchError("selected session differs from the managed pin")
+		}
 	}
 	if ambient := strings.TrimSpace(os.Getenv(envRoot)); ambient != "" {
 		source := absPath(resolveRoot(ambient))
-		if source != base && source != target || pin.Present && source != pin.ExpectedRoot {
+		mismatch := coordinatorRouted && source != pin.ExpectedRoot
+		if !coordinatorRouted {
+			mismatch = source != base && source != target || pin.Present && source != pin.ExpectedRoot
+		}
+		if mismatch {
 			return nil, ContextMismatchError("AM_ROOT differs from the selected project or session")
 		}
 	}
@@ -249,7 +293,7 @@ func openLaunchCloseSession(session, explicitRoot string) (*fsq.DeliveryRoot, er
 	if err != nil {
 		return nil, err
 	}
-	if pin.IdentityPin && verifyTreeIdentityInfo(child.FileInfo(), pin.RootID) != TreeRelationSame {
+	if !coordinatorRouted && pin.IdentityPin && verifyTreeIdentityInfo(child.FileInfo(), pin.RootID) != TreeRelationSame {
 		_ = child.Close()
 		return nil, ContextMismatchError("session root identity changed")
 	}

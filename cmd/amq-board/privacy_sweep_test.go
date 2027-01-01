@@ -610,8 +610,23 @@ func expectPrivacyProjectHeader(t *testing.T, sweep privacySweep, output []byte)
 	if label == "" || strings.Contains(label, string(filepath.Separator)) {
 		t.Fatalf("public project label = %q", label)
 	}
-	if got := strings.Count(string(output), `<span class="brand-kit">AMQ board</span><span class="brand-project">`+label+`</span>`); got == 0 {
-		t.Fatalf("public project header is missing label %q", label)
+	page := string(output)
+	start := strings.Index(page, `<div class="brand">`)
+	if start < 0 {
+		t.Fatal("public board header is missing")
+	}
+	end := strings.Index(page[start:], "</div>")
+	if end < 0 {
+		t.Fatal("public board header is not closed")
+	}
+	header := page[start : start+end]
+	if got := strings.Count(header, `<span class="brand-name">AMQ Board</span>`); got != 1 {
+		t.Fatalf("public board title count = %d, want 1", got)
+	}
+	for _, private := range []string{sweep.dir, label} {
+		if strings.Contains(header, private) {
+			t.Errorf("public board header exposes project content %q", private)
+		}
 	}
 }
 

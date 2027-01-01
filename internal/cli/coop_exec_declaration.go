@@ -51,6 +51,18 @@ func loadProjectLaunchConfig() (launch.ProjectConfig, bool, error) {
 	if err != nil || !present {
 		return launch.ProjectConfig{}, present, err
 	}
+	return loadProjectLaunchConfigPath(path)
+}
+
+func loadProjectLaunchConfigAt(projectRoot string) (launch.ProjectConfig, bool, error) {
+	cfg, present, err := loadProjectLaunchConfigPath(filepath.Join(projectRoot, setupConfigPath))
+	if errors.Is(err, os.ErrNotExist) {
+		return launch.ProjectConfig{}, false, nil
+	}
+	return cfg, present, err
+}
+
+func loadProjectLaunchConfigPath(path string) (launch.ProjectConfig, bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return launch.ProjectConfig{}, false, fmt.Errorf("cannot read %s: %w", path, err)

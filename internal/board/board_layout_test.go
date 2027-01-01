@@ -120,7 +120,7 @@ func TestBoardPageLayout(t *testing.T) {
 
 	t.Run("narrow widths fold the reference sidebar", func(t *testing.T) {
 		// At 860px and below the sidebar is a static block on top: one 56px
-		// bar with the project's name, the live state and a Menu button. Once
+		// bar with the board's name, the live state and a Menu button. Once
 		// the script runs, its links and footer fold under that button, so
 		// the page starts below the bar. It is not a slide-in drawer behind a scrim.
 		narrow := cssMediaBlocks(sharedCSS, "(max-width:860px)")
@@ -128,6 +128,7 @@ func TestBoardPageLayout(t *testing.T) {
 			".sidebar { flex: 1 1 100%; max-width: 100%; position: static; height: auto; overflow-y: visible; }",
 			".sidebar-nav { min-height: 0; padding: 0 6px; border-right: 0; border-bottom: 1px solid var(--line); }",
 			".brand { min-height: 56px; padding: 0 10px; }",
+			".brand-name { overflow: hidden; overflow-wrap: normal; text-overflow: ellipsis; white-space: nowrap; }",
 			".bar-live { display: inline-flex;",
 			// A closed menu hides the links and the footer, but never a failed update.
 			`.enhanced .sidebar-nav:has(.menu-toggle[aria-expanded="false"]) :is(.menu-items, .sidebar-footer:not(:has(.live-fail:not([hidden]))), .sidebar-footer > :not(.live-fail)) { display: none; }`,
@@ -171,8 +172,9 @@ func TestBoardPageLayout(t *testing.T) {
 		nav, fold := boardHTMLElement(root, "id", "sidebar"), boardHTMLElement(root, "id", "menu-items")
 		toggle := boardHTMLElement(root, "aria-controls", "menu-items")
 		bar := boardHTMLElement(root, "class", "brand")
-		if word := boardHTMLElement(root, "id", "bar-live"); bar == nil || word == nil || toggle == nil || !boardHTMLWithin(word, bar) || !boardHTMLWithin(toggle, bar) || boardHTMLElement(root, "class", "brand-project") == nil {
-			t.Error("the bar lacks the project's name, the live state or the Menu button")
+		title := boardHTMLElement(root, "class", "brand-name")
+		if word := boardHTMLElement(root, "id", "bar-live"); bar == nil || title == nil || word == nil || toggle == nil || !boardHTMLWithin(title, bar) || !boardHTMLWithin(word, bar) || !boardHTMLWithin(toggle, bar) || boardHTMLElement(root, "class", "brand-project") != nil {
+			t.Error("the bar lacks the board's name, the live state or the Menu button")
 		}
 		if nav == nil || fold == nil || toggle == nil || toggle.tag != "button" || toggle.attr("aria-expanded") != "false" || !boardHTMLWithin(toggle, nav) || boardHTMLWithin(toggle, fold) {
 			t.Fatal("the menu lacks a Menu button outside the folded links that names them")

@@ -24,14 +24,14 @@ Write `~/.amq/door/config.json` as the account of the door. The directory
 
 | Field | Meaning |
 | --- | --- |
-| `origin` | The public address, in lower case and without a path. The door answers only for this host name. |
+| `origin` | The public address, in lower case and without a path. An explicit default port `:443` is refused; omit it. The door answers only for this host name. |
 | `listen` | The local address and port of the server. Without `tls_cert` and `tls_key` it must be a loopback IP address with a port, such as `127.0.0.1:8765` or `[::1]:8765`. |
 | `tls_cert`, `tls_key` | The certificate chain and the key for the host name of `origin`. With both, the door ends TLS itself (requiring TLS 1.3 and preferring hybrid post-quantum `X25519MLKEM768`). Leave out both when a [proxy](#behind-a-proxy) on this computer ends TLS. |
 | `root` | The base root of one initialized queue. |
 | `amq` | The program that each tool runs. |
 | `path` | The `PATH` of that program. Include the directory of `amq-bridge` when a mailbox writes to another machine. The default is `/usr/local/bin:/usr/bin:/bin`. |
 | `requests_per_minute` | The limit for one mailbox. The default is 120. |
-| `oauth_clients` | Optional list of pre-registered OAuth 2.1 clients for directories that issue fixed credentials instead of using dynamic client registration. Each entry sets `client_id`, `redirect_uris`, optional `token_endpoint_auth_method` (`none`, `client_secret_basic`, or `client_secret_post`), and `client_secret_sha256` (lowercase 64-character hex SHA-256 of the secret; plaintext secrets are refused). Changes apply on reload without a restart. |
+| `oauth_clients` | Optional list of pre-registered OAuth 2.1 clients for directories that issue fixed credentials instead of using dynamic client registration. Each entry sets `client_id`, `redirect_uris`, optional `token_endpoint_auth_method` (`none`, `client_secret_basic`, or `client_secret_post`), and `client_secret_sha256` (lowercase 64-character hex SHA-256 of the secret; plaintext secrets are refused). The method defaults to `client_secret_basic` when a secret hash is present and `none` otherwise. Changes apply on reload without a restart. |
 | `disable_dynamic_registration` | Optional boolean (default `false`). When `true`, `POST /register` returns `404` and `registration_endpoint` is omitted from `/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration`, while pre-registered `oauth_clients` and fixed `--token` logins continue to work. Changes apply on reload without a restart. A client that registered earlier stays valid; it still needs a login code or its saved login. |
 
 On Linux, an ordinary account may not open port 443 by default: let the service
@@ -88,12 +88,14 @@ amq-door add writer --token          # prints the address and a fixed token
 amq-door add writer --webhook URL    # also calls URL when mail waits
 amq-door remove writer               # ends the login
 amq-door up                          # serves until stopped
+amq-door version                     # prints the version
+amq-door --version                   # same
 ```
 
 `add` makes the mailbox and one login. It refuses a mailbox that exists and
-that the door did not make, and it refuses the owner's mailbox `user`. The
-login code works once, for 15 minutes. Give the address to the hosted agent,
-and type the login code on the page that opens. A client that cannot log in
+that the door did not make, and it refuses the reserved mailboxes `user`,
+`buzz` and `amq-remote`. The login code works once, for 15 minutes. Give the
+address to the hosted agent, and type the login code on the page that opens. A client that cannot log in
 with a browser sends the fixed token as `Authorization: Bearer TOKEN`. The
 door shows each secret once and stores only a hash.
 
@@ -111,8 +113,10 @@ amq-bridge link allow --root "$HOME/q" --peer west writer
 Mail waiting with `reason=acl` arrives on the next successful retry.
 
 `remove` ends the login code, the tokens and the webhook before it returns.
-The mail stays. A later `add` of the same name gives a new login to the same
-mailbox, and the old one stays dead. This is also the way to a new login code
+If an earlier tool or webhook call prevents removal from finishing before its
+timeout, `remove` returns an error after revoking the login and says that the
+call still runs. The mail stays. A later `add` of the same name gives a new
+login to the same mailbox, and the old one stays dead. This is also the way to a new login code
 after a lost or expired login.
 
 A login belongs to one queue root and one address. After a change of `origin`,
@@ -178,8 +182,10 @@ posts the text `you have mail`, and nothing else. While mail still waits, it
 calls again 10 minutes, 1 hour and 6 hours after the first call. The schedule
 starts again when the door sees the mailbox empty; it looks every five
 seconds. The door does not repeat a failed call before the next time in the
-schedule, and a restart of the door can cause one more call. It follows no
-redirect and refuses a private or local destination.
+schedule. A restart starts a new in-memory schedule, so mail that still waits
+can cause another immediate call and repeat the 10-minute, 1-hour and 6-hour
+reminders. The door follows no redirect and refuses a private or local
+destination.
 
 ## Operation
 
@@ -217,3 +223,42 @@ other users can have write permission. The door does not take any other file,
 such as one that root installed, and the log does not always say so. Restart
 the door then. `--no-self-upgrade` turns the upgrade off. A door built with
 `go build` has no release version and also needs a restart.
+
+## Status
+
+`amq-door status` reports local runtime health, observed TLS security, and
+resource limits without modifying state or exposing secrets:
+
+```sh
+amq-door status                 # short text summary
+amq-door status --json          # structured JSON report
+amq-door status --require-pqc   # fail unless observed TLS connections use PQC
+```
+
+A running `amq-door up` atomically writes a bounded state file at
+`~/.amq/door/status.json` (mode `0600` in the `0700` state directory) tagged
+with its schema version, process generation, config generation, and observation
+timestamp. The command reads that local file and probes the `.up` process lock;
+there is no public HTTP status endpoint.
+
+- **Exit codes**: `0` when healthy; `6` when not running, unhealthy, or
+  unknown. Missing, stale, malformed, or older-generation state files are
+  reported as `unknown` and exit `6`, never as healthy.
+- **Observed TLS**: Direct TLS reports the real negotiated `tls_version` and
+  `curve` for observed connections. Behind a reverse proxy, TLS is reported as
+  `unknown` because the door cannot certify TLS terminated at the proxy. With
+  `--require-pqc`, any non-PQC fallback (such as `X25519`), proxy-terminated
+  `unknown` state, or lack of observed connections fails with exit `6`; the
+  flag does not change what `amq-door up` accepts. `--require-pqc` remembers:
+  one connection without post-quantum key exchange keeps the check unhealthy
+  until `amq-door` restarts; inspect `last_observed_at` on that entry to see
+  when it last happened.
+- **Resources**: Concurrency and rate limits (`in_flight_requests`,
+  `mailbox_in_flight_requests`, `amq_processes`, `mailbox_rate`,
+  `refused_bearers_rate`, `oauth_rate`) are reported as typed
+  `{used, limit, unit, headroom}` objects with fixed cardinality. For
+  per-mailbox (`mailbox_in_flight_requests`, `mailbox_rate`) and per-address
+  (`oauth_rate`) limits, `used` is the busiest one; `oauth_rate` reports the
+  highest of the three OAuth endpoint limits (`/authorize`, `/token`,
+  `/register`). Refused attempts count toward rate windows too, so `used` can
+  exceed `limit`. Counters reset across process generations.

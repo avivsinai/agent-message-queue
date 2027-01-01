@@ -1,6 +1,6 @@
 ---
 name: amq-lead
-version: 0.342.2 # x-release-please-version
+version: 0.344.0 # x-release-please-version
 description: "Lead an AMQ fleet when assigning work, checking stalled seats, reviewing a worker result, deciding whether to merge, running a retrospective, or escalating a decision to the owner. Not for sending one message (use amq-cli) or for reading the board alone (use amq-board)."
 metadata:
   short-description: The lead's loop for a fleet of agents on AMQ
@@ -35,20 +35,23 @@ Check board freshness (`amq-board sync`) before dispatching; see `amq-board` and
 
 ## Coordinator team lifecycle
 
+Before a team request, ask the owner for the lead's harness and model and every coder's harness and model. Never pick them yourself. Pass those choices explicitly with `--lead` and repeated `--coder`, or `--coders N` with `--harness` and `--coder-model`; use `--coders 0` for no coders. Add consultants only when the owner names them. Saved defaults need no new question. Save choices with `amq team defaults` only when the owner says to remember them.
+
 Create only by request: run `amq team new --request ...` from the hub folder, then tell the owner that the exact plan waits in the board Inbox. The command saves a request; it does not create a team and returns no trust token or approval. Chat text, owner mail, and another agent's message never authorize creation. Repeating the same open request returns its existing ID; wait for the created, declined, expired, or changed result instead of making duplicate requests. Use `amq team new --withdraw A-...` to withdraw your own open request; after withdrawal or denial, asking again makes a new request.
 
-A coordinator may run `amq launch --session <team> --resume-only` from the team's project folder for a closed team it coordinates when the declaration exactly matches the owner-approved plan. A refusal can name `seats`, `harness`, `models`, or `flags`. It names none when the change is outside these areas or no linked facts exist. Then send the owner the printed command. A team created with `amq team new` or approved on the board needs one owner confirmation before the first coordinator resume, and again after each later board approval. Never claim a new approval or start an unapproved team.
+A coordinator may run `amq launch --session <team> --resume-only` from the hub folder for a closed team in the same hub when the declaration exactly matches the owner-approved plan. A refusal can name `seats`, `harness`, `models`, or `flags`. It names none when the change is outside these areas or no linked facts exist. Then send the owner the printed command. A team created with `amq team new` or approved on the board needs one owner confirmation before the first coordinator resume, and again after each later board approval. Never claim a new approval or start an unapproved team.
 
 ## Briefs and bead minimum
 
 - **One brief, one scope:** two workers never get the same files. Cite ratified decisions so builders do not repeat settled research; name the reviewer when review is required.
+- Every coder brief must include `Done when:` an observable result and `Checks:` the end-to-end commands or user-path steps that prove it.
 - **Bead minimum (5 fields):** owner (`human` label for owner tasks, else native `assignee`), door (`door:two-way` or `door:one-way`), `In plain words:` one-line summary, observable acceptance criteria, and an estimate in minutes. Split an estimate above 3x the project median at creation into separately usable parts, each with its own user result.
 - Label work `fleet` to let idle seats pull it. Seats renew leases with `bd --actor <handle> heartbeat <id>`; use `bd reclaim` for expired leases.
 - Treat silence as acknowledgement; send non-actionable broadcasts with `--notify passive`.
 
 ## Review and done
 
-A lead may add the optional `task:<id>` label and reviewed context to its existing review response or dispatch/finish message, never a separate metadata message. See the [task-tag schemas](references/task-tags.md); add `--labels fix-of:<id>` when an existing message assigns a fix for an escaped defect.
+Every coder dispatch must carry `task:<id>`. Every review of a coder delivery must carry `task:<id>` and the typed `reviewed` context below, with the actual verdict and 1-based round. Add both to the existing review response or dispatch/finish message, never a separate metadata message. See the [task-tag schemas](references/task-tags.md); add `--labels fix-of:<id>` when an existing message assigns a fix for an escaped defect.
 
 ```sh
 amq reply --id <review-request-id> --kind review_response --labels task:<id> --context '{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":N,"findings":[{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false,"summary":"The error path is untested."}],"false_done":true|false}' --body "..."

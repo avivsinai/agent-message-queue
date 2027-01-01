@@ -47,6 +47,7 @@ func fakeForkCodexForTest(t *testing.T, config, launchDir string) string {
 // would run, the kind of the Startup hold, and whether a hold exists.
 func forkLaunchForTest(t *testing.T, options func(otherDir string) []string) (args []string, command, hold string, held bool) {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 	setCodexTerminalForTest(t, "xterm-256color")
 	master, terminal, err := pty.Open()
 	if err != nil {
