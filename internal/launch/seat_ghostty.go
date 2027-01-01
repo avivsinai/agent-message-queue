@@ -2483,165 +2483,47 @@ func recoverRemoveGhosttySeatOp(req SeatRemoveRequest, journal LaunchJournal, cu
 
 func rollbackRemoveGhosttyIntentUnderLease(req SeatRemoveRequest, ghosttyBackend *GhosttyBackend, journal LaunchJournal, windowID string, boundTerms []string, oldTermID string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
-	if err != nil {
-		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
-		return r
-	}
-	defer func() {
-		if relErr := lease.Release(); relErr != nil && r.ExitCode == 0 {
-			r.refuse("lease_release_failed", relErr.Error())
+	return rollbackRemoveSeatRecoveryUnderLease(req, journal, "previous ghostty seat remove attempt made no backend mutation and the journal was cleared cleanly; rerun amq launch seat remove", func(r *SeatReplaceResult) bool {
+		if _, _, ctxErr := verifyGhosttySeatContext(req.Context, ghosttyBackend, op.Baseline); ctxErr != nil {
+			r.refuse("layout_changed", ctxErr.Error())
+			return false
 		}
-	}()
-	if err := lease.LockHandles(boundHandlesSorted(op.Baseline)...); err != nil {
-		r.refuse("handle_lock_unavailable", err.Error())
-		return r
-	}
-	liveJournal, hasLiveJournal, jErr := loadOptionalJournal(req.Root)
-	if jErr != nil || !hasLiveJournal || !reflect.DeepEqual(liveJournal, journal) {
-		r.refuse("launch_journal_unresolved", "seat removal journal changed before lock acquisition")
-		return r
-	}
-	liveBinding, bErr := LoadBinding(req.Root)
-	if bErr != nil || !reflect.DeepEqual(liveBinding, op.Baseline) {
-		r.refuse("binding_changed", "binding changed before seat remove rollback")
-		return r
-	}
-	if req.Generation != "" && req.Generation != liveBinding.EffectiveGeneration() {
-		r.refuse("generation_mismatch", "preview the current generation before rolling back")
-		return r
-	}
-	if _, _, ctxErr := verifyGhosttySeatContext(req.Context, ghosttyBackend, op.Baseline); ctxErr != nil {
-		r.refuse("layout_changed", ctxErr.Error())
-		return r
-	}
-	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
-	if invErr != nil || !hasWin || !sameStringSet(liveTerms, boundTerms) {
-		r.refuse("seat_remove_unfinished", "ghostty window state changed before clean rollback; rerun to inspect")
-		return r
-	}
-	if !verifyGhosttyTargetPaneVacant(req.Context, ghosttyBackend, oldTermID, op.Handle, op.PriorTicket, req.Stop, &r) {
-		return r
-	}
-	if err := verifyTicketMatchesPreflight(req.Root, op.Handle, op.PriorTicket); err != nil {
-		r.refuse("seat_rollback_conflict", err.Error())
-		return r
-	}
-	if err := ClearJournal(req.Root, lease, liveJournal); err != nil {
-		r.refuse("journal_clear_failed", err.Error())
-		return r
-	}
-	r.refuse("seat_op_aborted_clean", "previous ghostty seat remove attempt made no backend mutation and the journal was cleared cleanly; rerun amq launch seat remove")
-	return r
+		hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+		if invErr != nil || !hasWin || !sameStringSet(liveTerms, boundTerms) {
+			r.refuse("seat_remove_unfinished", "ghostty window state changed before clean rollback; rerun to inspect")
+			return false
+		}
+		if !verifyGhosttyTargetPaneVacant(req.Context, ghosttyBackend, oldTermID, op.Handle, op.PriorTicket, req.Stop, r) {
+			return false
+		}
+		if err := verifyTicketMatchesPreflight(req.Root, op.Handle, op.PriorTicket); err != nil {
+			r.refuse("seat_rollback_conflict", err.Error())
+			return false
+		}
+		return true
+	}, r)
 }
 
 func finalizeRemoveGhosttySeatUnderLease(req SeatRemoveRequest, ghosttyBackend *GhosttyBackend, journal LaunchJournal, cand BindingRecord, windowID string, siblingTerms []string, oldTermID string, expectPublished bool, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
-	if err != nil {
-		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
-		return r
-	}
-	defer func() {
-		if relErr := lease.Release(); relErr != nil && r.ExitCode == 0 {
-			r.refuse("lease_release_failed", relErr.Error())
+	return finalizeRemoveSeatRecoveryUnderLease(req, journal, cand, expectPublished, true, stopPlan, stopTargets, func(r *SeatReplaceResult) bool {
+		if _, _, ctxErr := verifyGhosttySeatContext(req.Context, ghosttyBackend, op.Baseline); ctxErr != nil {
+			r.refuse("layout_changed", ctxErr.Error())
+			return false
 		}
-	}()
-	if err := lease.LockHandles(boundHandlesSorted(op.Baseline)...); err != nil {
-		r.refuse("handle_lock_unavailable", err.Error())
-		return r
-	}
-	liveJournal, hasLiveJournal, jErr := loadOptionalJournal(req.Root)
-	if jErr != nil || !hasLiveJournal || !reflect.DeepEqual(liveJournal, journal) {
-		r.refuse("launch_journal_unresolved", "seat removal journal changed before lock acquisition")
-		return r
-	}
-	curBinding, bErr := LoadBinding(req.Root)
-	if bErr != nil {
-		r.refuse("binding_unreadable", bErr.Error())
-		return r
-	}
-	if expectPublished {
-		if !reflect.DeepEqual(curBinding, cand) {
-			r.refuse("binding_changed", "binding changed after seat removal publication")
-			return r
-		}
-	} else if !reflect.DeepEqual(curBinding, op.Baseline) && !reflect.DeepEqual(curBinding, cand) {
-		r.refuse("binding_changed", "binding changed before seat removal finalization")
-		return r
-	}
-	if req.Generation != "" && req.Generation != curBinding.EffectiveGeneration() {
-		r.refuse("generation_mismatch", "preview the current generation before finalizing seat removal")
-		return r
-	}
-	if _, _, ctxErr := verifyGhosttySeatContext(req.Context, ghosttyBackend, op.Baseline); ctxErr != nil {
-		r.refuse("layout_changed", ctxErr.Error())
-		return r
-	}
-	if oldLive, cntErr := ghosttyBackend.countLiveTerminals(req.Context, []string{oldTermID}); cntErr != nil || oldLive > 0 {
-		if cntErr == nil && oldLive > 0 {
-			r.refuse("seat_leaf_moved", fmt.Sprintf("ghostty terminal %s still exists", oldTermID))
-			return r
-		}
-		r.refuse("layout_changed", fmt.Sprintf("cannot confirm absence of ghostty terminal %s: %v", oldTermID, cntErr))
-		return r
-	}
-	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
-	if invErr != nil || !hasWin || !sameStringSet(liveTerms, siblingTerms) {
-		r.refuse("layout_changed", fmt.Sprintf("surviving siblings in ghostty window %s changed before finalization", windowID))
-		return r
-	}
-	if !expectPublished {
-		if reason, dErr := verifyHandleUndeclared(req.LoadConfig, op.Handle); dErr != nil {
-			r.refuse(reason, dErr.Error())
-			return r
-		}
-		if !verifyRemoveTicketHoldersStale(op.PriorTicket, op.Handle, req.Stop, &r) {
-			return r
-		}
-		if req.Stop && stopPlan != nil {
-			stopWait := req.Wait
-			if stopWait == 0 {
-				stopWait = DefaultCloseStopWait
+		if oldLive, cntErr := ghosttyBackend.countLiveTerminals(req.Context, []string{oldTermID}); cntErr != nil || oldLive > 0 {
+			if cntErr == nil && oldLive > 0 {
+				r.refuse("seat_leaf_moved", fmt.Sprintf("ghostty terminal %s still exists", oldTermID))
+				return false
 			}
-			stopCtx, cancel := context.WithTimeout(req.Context, stopWait)
-			defer cancel()
-			checkState := func() error {
-				cur, cErr := LoadBinding(req.Root)
-				if cErr != nil || !reflect.DeepEqual(cur, op.Baseline) {
-					return errors.New("launch binding changed during wake retirement")
-				}
-				lj, hp, je := loadOptionalJournal(req.Root)
-				if je != nil || !hp || !reflect.DeepEqual(lj, journal) {
-					return errors.New("seat removal journal changed during wake retirement")
-				}
-				return nil
-			}
-			_, wakeReason, wakeErr := stopPlan.Apply(stopCtx, stopTargets, checkState)
-			if len(stopTargets) > 0 {
-				r.Target.WakeState = stopTargets[0].WakeState
-			}
-			if wakeErr != nil {
-				if wakeReason == "" {
-					wakeReason = "wake_retire_failed"
-				}
-				r.refuse(wakeReason, wakeErr.Error())
-				return r
-			}
-		} else {
-			if _, _, ok := preflightRemoveVacancyOrStop(req, op.Baseline, op.OldResource, op.PriorTicket, &r); !ok {
-				return r
-			}
+			r.refuse("layout_changed", fmt.Sprintf("cannot confirm absence of ghostty terminal %s: %v", oldTermID, cntErr))
+			return false
 		}
-	}
-	if op.Phase == SeatOpPhaseIntent {
-		journal.Phase = JournalCreated
-		journal.SeatOp.Phase = SeatOpPhaseMutated
-		journal.SeatOp.CandidateBinding = &cand
-		if err := WriteJournal(req.Root, lease, journal); err != nil {
-			r.refuse("journal_write_failed", err.Error())
-			return r
+		hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+		if invErr != nil || !hasWin || !sameStringSet(liveTerms, siblingTerms) {
+			r.refuse("layout_changed", fmt.Sprintf("surviving siblings in ghostty window %s changed before finalization", windowID))
+			return false
 		}
-	}
-	return commitRemoveSeatUnderLease(req, lease, journal, cand, op.PriorTicket, r)
+		return true
+	}, r)
 }
