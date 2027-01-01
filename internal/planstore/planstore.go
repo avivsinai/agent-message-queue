@@ -35,6 +35,18 @@ type record struct {
 	Plan   plan.Plan  `json:"plan"`
 }
 
+func (r *record) checkSnapshot() error {
+	switch {
+	case r.Plan.Project != r.World.Project:
+		return errors.New("the plan and its facts belong to different projects")
+	case r.Plan.Generation != r.World.Generation:
+		return fmt.Errorf("the plan is from snapshot %d but its facts are from snapshot %d", r.Plan.Generation, r.World.Generation)
+	case !r.Plan.ComputedAt.Equal(r.World.Now):
+		return errors.New("the plan and its facts have different timestamps")
+	}
+	return nil
+}
+
 // Write replaces the stored value in one rename. World must belong to the
 // project of baseRoot: World.Project is fsq.StableTreeIdentity(baseRoot), the
 // board's base_root_id. A generation older than the stored one is refused; the
@@ -51,7 +63,11 @@ func Write(baseRoot string, world plan.World, computed plan.Plan) error {
 	if err := checkProject(project, world); err != nil {
 		return err
 	}
-	data, err := json.Marshal(record{Schema: planSchema, World: world, Plan: computed})
+	next := record{Schema: planSchema, World: world, Plan: computed}
+	if err := next.checkSnapshot(); err != nil {
+		return err
+	}
+	data, err := json.Marshal(next)
 	if err != nil {
 		return err
 	}
@@ -176,5 +192,5 @@ func decode(dir *fsq.DeliveryRoot) (stored record, err error) {
 	if stored.Schema != planSchema {
 		return stored, fmt.Errorf("%s has plan schema %d, want %d", dir.DisplayPath(planFile), stored.Schema, planSchema)
 	}
-	return stored, nil
+	return stored, stored.checkSnapshot()
 }
