@@ -243,7 +243,8 @@ type retroDeliveryReviewResponse struct {
 }
 
 type retroDeliveryReviewIndex struct {
-	byTask map[retroDeliveryReviewKey][]retroDeliveryReviewResponse
+	byTask         map[retroDeliveryReviewKey][]retroDeliveryReviewResponse
+	requestsByTask map[retroDeliveryReviewKey][]retroDeliveryReviewRequest
 }
 
 type retroDeliveryReviewRequest struct {
@@ -300,7 +301,14 @@ func newRetroDeliveryReviewIndex(s Snapshot) retroDeliveryReviewIndex {
 		}
 		requests[requestKey] = candidate
 	}
-	index := retroDeliveryReviewIndex{byTask: map[retroDeliveryReviewKey][]retroDeliveryReviewResponse{}}
+	index := retroDeliveryReviewIndex{
+		byTask:         map[retroDeliveryReviewKey][]retroDeliveryReviewResponse{},
+		requestsByTask: map[retroDeliveryReviewKey][]retroDeliveryReviewRequest{},
+	}
+	for _, request := range requests {
+		key := retroDeliveryReviewKey{namespace: request.namespace, root: request.root, taskRef: request.taskRef}
+		index.requestsByTask[key] = append(index.requestsByTask[key], request)
+	}
 	seen := map[string]bool{}
 	for _, message := range s.Messages {
 		if message.Kind != format.KindReviewResponse || message.ID == "" {
@@ -377,11 +385,31 @@ func (idx retroDeliveryReviewIndex) history(review *retroDeliveryReviewState, ro
 		}
 		return responses[i].reviewer < responses[j].reviewer
 	})
-	handoffRounds := map[string]int{}
+	eligibleRequests := map[string]bool{}
 	for _, response := range responses {
-		if handoffRounds[response.requestID] == 0 {
-			handoffRounds[response.requestID] = len(handoffRounds) + 1
+		eligibleRequests[response.requestID] = true
+	}
+	for _, request := range idx.requestsByTask[retroDeliveryReviewKey{namespace: review.namespace, root: root, taskRef: review.task}] {
+		if !after.IsZero() && !request.at.After(after) || request.at.After(through) {
+			continue
 		}
+		eligibleRequests[request.id] = true
+	}
+	requests := make([]retroDeliveryReviewRequest, 0, len(eligibleRequests))
+	for _, request := range idx.requestsByTask[retroDeliveryReviewKey{namespace: review.namespace, root: root, taskRef: review.task}] {
+		if eligibleRequests[request.id] {
+			requests = append(requests, request)
+		}
+	}
+	sort.Slice(requests, func(i, j int) bool {
+		if !requests[i].at.Equal(requests[j].at) {
+			return requests[i].at.Before(requests[j].at)
+		}
+		return requests[i].id < requests[j].id
+	})
+	handoffRounds := map[string]int{}
+	for _, request := range requests {
+		handoffRounds[request.id] = len(handoffRounds) + 1
 	}
 	// Structured AMQ verdicts are authoritative for their exact opener head,
 	// including an earlier changes-requested head before the delivered head.
@@ -442,6 +470,20 @@ func (idx retroDeliveryReviewIndex) history(review *retroDeliveryReviewState, ro
 			entry.verdict = verdict.verdict
 		}
 		out = append(out, entry)
+	}
+	answeredRequests := map[string]bool{}
+	for _, response := range responses {
+		answeredRequests[response.requestID] = true
+	}
+	for _, request := range requests {
+		if answeredRequests[request.id] {
+			continue
+		}
+		// An unanswered handoff ends repair work, but has no reviewer, verdict,
+		// response time, or learned review duration.
+		out = append(out, retroDeliveryReviewHistory{
+			requestID: request.id, requestedAt: request.at, handoffRound: handoffRounds[request.id],
+		})
 	}
 	if !review.ambiguous {
 		for _, cycle := range review.rounds {

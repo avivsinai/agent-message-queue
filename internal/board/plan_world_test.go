@@ -394,6 +394,14 @@ func TestPlanHistoryJoinsStructuredReviewVerdicts(t *testing.T) {
 			Context: map[string]any{"review_verdict": map[string]any{"verdict": round.verdict, "commit": heads[i]}},
 		}
 	}
+	unansweredKey := "models#request-structured-unanswered"
+	state.Messages[unansweredKey] = Message{
+		Namespace: "models", Key: unansweredKey, Root: state.BaseRoot, ID: "request-structured-unanswered",
+		Session: "alpha", From: "alpha-1", To: []string{"alpha-lead"}, Kind: format.KindReviewRequest,
+		Thread: "p2p/alpha-1__alpha-lead", Created: created.Add(80 * time.Minute).Format(time.RFC3339Nano),
+		Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead"}}},
+		Context: map[string]any{"handoff": map[string]any{"commit": strings.Repeat("d", 40), "reviewer": "alpha-lead"}, "task_ref": task},
+	}
 	delivery := modelHistoryDelivery(task, strings.Repeat("a", 40), "S")
 	delivery["head"] = heads[1]
 	modelHistoryEvent(t, &state, created, "delivery-structured", "alpha", "alpha-1", "handoff", 120, delivery, "task:"+task)
@@ -420,17 +428,17 @@ func TestPlanHistoryJoinsStructuredReviewVerdicts(t *testing.T) {
 	for _, row := range durations {
 		durationByRound[row.Round] = row
 	}
-	if durationByRound[1].Hours != 10.0/60.0 || durationByRound[2].Hours != 0.25 {
+	if durationByRound[1].Hours != 10.0/60.0 || durationByRound[3].Hours != 0.25 {
 		t.Errorf("structured review durations = %#v", durations)
 	}
 	verdictByRound := map[int]plan.HistoryRow{}
 	for _, row := range verdicts {
 		verdictByRound[row.Round] = row
 	}
-	if verdictByRound[1].Pass == nil || *verdictByRound[1].Pass || verdictByRound[2].Pass == nil || !*verdictByRound[2].Pass {
+	if verdictByRound[1].Pass == nil || *verdictByRound[1].Pass || verdictByRound[3].Pass == nil || !*verdictByRound[3].Pass {
 		t.Errorf("structured review outcomes = %#v", verdicts)
 	}
-	if repairs[0].Hours != 0.5 || !repairs[0].StartedAt.Equal(created.Add(70*time.Minute)) || !repairs[0].FinishedAt.Equal(created.Add(100*time.Minute)) {
+	if repairs[0].Hours != 10.0/60.0 || !repairs[0].StartedAt.Equal(created.Add(70*time.Minute)) || !repairs[0].FinishedAt.Equal(created.Add(80*time.Minute)) {
 		t.Errorf("structured repair = %#v", repairs[0])
 	}
 }
