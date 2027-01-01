@@ -66,6 +66,7 @@ func TestCoopExecRoleIdentity(t *testing.T) {
 		wantIdentity bool
 		board        bool
 		ticketRole   string
+		initialRole  string
 	}{
 		{name: "coordinator", roles: []string{"coordinator"}, wantRole: "coordinator", wantIdentity: true, board: true},
 		{name: "lead", roles: []string{"lead"}, wantRole: "lead", wantIdentity: true, board: true},
@@ -73,6 +74,8 @@ func TestCoopExecRoleIdentity(t *testing.T) {
 		{name: "invalid role", roles: []string{"not a role"}, wantErr: "launch role"},
 		{name: "no role flag", roles: []string{""}, wantIdentity: true},
 		{name: "empty then role", roles: []string{"", "coder"}, wantRole: "coder", wantIdentity: true, board: true},
+		{name: "role then omitted", roles: []string{"lead", ""}, wantRole: "lead", wantIdentity: true, board: true},
+		{name: "launch role then plain exec", roles: []string{""}, wantRole: "lead", wantIdentity: true, board: true, initialRole: "lead"},
 		{name: "same recorded role", roles: []string{"lead", "lead"}, wantRole: "lead", wantIdentity: true, board: true},
 		{name: "different recorded role", roles: []string{"lead", "coder"}, wantRole: "lead", wantErr: "conflicts with recorded role", wantIdentity: true},
 		{name: "managed different role", roles: []string{"coder"}, wantErr: "conflicts with managed launch role", ticketRole: "lead"},
@@ -80,6 +83,17 @@ func TestCoopExecRoleIdentity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := filepath.Join(secureTempDirForTest(t), "queue")
+			if tc.initialRole != "" {
+				if err := fsq.EnsureRootDirs(root); err != nil {
+					t.Fatal(err)
+				}
+				if err := fsq.EnsureAgentDirs(root, "reviewer"); err != nil {
+					t.Fatal(err)
+				}
+				record := agentidentity.New("reviewer", harness.Claude, "", time.Now())
+				record.Launch = &agentidentity.LaunchFacts{Role: tc.initialRole, Cwd: "/work/team", Model: "provider/model"}
+				publishCoopExecTestIdentity(t, root, record)
+			}
 			if tc.ticketRole != "" {
 				project := secureTempDirForTest(t)
 				root = filepath.Join(project, "session")
@@ -200,6 +214,67 @@ func TestCoopExecRoleIdentity(t *testing.T) {
 				t.Fatalf("board source roster = %+v, want role %q", result.Roster, tc.wantRole)
 			}
 		})
+	}
+}
+
+// PR #3332 maintainer review: a conflicting role must be refused before provisioning creates queue state.
+func TestCoopExecRoleConflictDoesNotProvision(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	root := filepath.Join(secureTempDirForTest(t), "queue")
+	if err := os.MkdirAll(filepath.Join(root, "agents", "reviewer"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(root, "meta", "config.json")
+	if err := os.WriteFile(configPath, []byte("{\"version\":1,\"agents\":[\"reviewer\"]}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	record := agentidentity.New("reviewer", harness.Claude, "", time.Now())
+	record.Launch = &agentidentity.LaunchFacts{Role: "lead"}
+	publishCoopExecTestIdentity(t, root, record)
+	beforeFiles := snapshotTree(t, root)
+	beforeConfig, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldExec := coopExecProcess
+	coopExecProcess = func(string, []string, []string) error { return errors.New("unexpected exec") }
+	t.Cleanup(func() { coopExecProcess = oldExec })
+
+	err = runCoopExec([]string{"--root", root, "--me", "reviewer", "--no-wake", "--named=false", "-y", "--role", "coder", "sh"})
+	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "conflicts with recorded role") {
+		t.Fatalf("role refusal = %v (exit %d), want recorded-role usage refusal", err, GetExitCode(err))
+	}
+	if afterFiles := snapshotTree(t, root); !slices.Equal(afterFiles, beforeFiles) {
+		t.Fatalf("conflicting role changed root files:\nbefore: %v\nafter:  %v", beforeFiles, afterFiles)
+	}
+	afterConfig, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(afterConfig, beforeConfig) {
+		t.Fatalf("conflicting role changed config.json:\nbefore: %s\nafter:  %s", beforeConfig, afterConfig)
+	}
+}
+
+func publishCoopExecTestIdentity(t *testing.T, root string, record agentidentity.Record) {
+	t.Helper()
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agentidentity.Publish(deliveryRoot, record); err != nil {
+		_ = deliveryRoot.Close()
+		t.Fatal(err)
+	}
+	if err := deliveryRoot.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

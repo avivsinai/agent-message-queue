@@ -208,6 +208,15 @@ func runCoopExec(args []string) error {
 			}
 		}
 	}
+	if flagWasVisited(c.fs, "role") && c.root != "" {
+		roleRoot := c.root
+		if c.selectorFree {
+			roleRoot = filepath.Join(roleRoot, c.defaultSession)
+		}
+		if err := checkCoopExecRoleConflict(roleRoot, c.agentHandle, *c.roleFlag); err != nil {
+			return err
+		}
+	}
 	command, selected := c.cmdName, c.binaryPath
 	if managedTicket != nil {
 		index := 0
@@ -227,11 +236,6 @@ func runCoopExec(args []string) error {
 	admission.Release()
 	if err != nil {
 		return err
-	}
-	if flagWasVisited(c.fs, "role") {
-		if err := checkCoopExecRoleConflict(c.root, c.agentHandle, *c.roleFlag); err != nil {
-			return err
-		}
 	}
 	if !*c.noWakeFlag {
 		if err := prepareCoopWakeLock(
@@ -2065,6 +2069,21 @@ func publishAgentIdentity(root, rootID, handle string, invocation harness.Invoca
 		rec := agentidentity.New(handle, invocation.Harness, invocation.Wrapper, time.Now())
 		rec.UserAlias = invocation.UserAlias
 		rec.Launch = invocation.Launch
+		if rec.Launch == nil || rec.Launch.Role == "" {
+			recorded, readErr := agentidentity.ReadPinned(deliveryRoot, handle)
+			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+				return fmt.Errorf("read the recorded seat role: %w", readErr)
+			}
+			if readErr == nil && recorded.Launch != nil && recorded.Launch.Role != "" {
+				if rec.Launch == nil {
+					rec.Launch = &agentidentity.LaunchFacts{}
+				} else {
+					launchFacts := *rec.Launch
+					rec.Launch = &launchFacts
+				}
+				rec.Launch.Role = recorded.Launch.Role
+			}
+		}
 		return agentidentity.Publish(deliveryRoot, rec)
 	}()
 	if err != nil {
