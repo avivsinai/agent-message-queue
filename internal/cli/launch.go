@@ -81,7 +81,10 @@ func runLaunchEngine(args []string) error {
 		"With an enrolled AMQ Remote machine-agent credential, each live seat gets its owner mailbox binding and an optional phone_link result (linked, off, or unavailable). Without it, phone files and output stay unchanged. Link failures do not change launch success. Explicit /amq-remote off wins.")
 	usage := func() {
 		baseUsage()
-		_ = writeStdout("\nSubcommands:\n  close  Close a vacant managed layout and release its binding.\n  resume  Reopen eligible layouts after a reboot.\n  seat  Replace or remove one exited tmux seat of a managed launch.\n")
+		_ = writeStdout("\nSubcommands:\n")
+		for _, child := range findCommand("launch").Children {
+			_ = writeStdout("  %s  %s\n", child.Name, child.Summary)
+		}
 	}
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err

@@ -27,6 +27,7 @@ Use `amq send --to bob --json` and ignore `amq-remote attach --self`.
 amq thread settle \\
   --older-than 1d --dry-run
 amq coop exec claude -- --dangerously-skip-permissions
+amq launch seat add --handle coder
 ```
 | View | `amq-board --view inbox\\|floor --json` |
 """
@@ -37,10 +38,12 @@ amq coop exec claude -- --dangerously-skip-permissions
     assert send.flags == ("--to", "--json"), send
     settle = by_command[("amq thread settle", 3)]
     assert settle.flags == ("--older-than", "--dry-run"), settle
-    coop = by_command[("amq coop exec", 5)]
+    coop = by_command[("amq coop exec claude", 5)]
     assert coop.flags == (), coop
-    board = by_command[("amq-board", 7)]
+    board = by_command[("amq-board", 8)]
     assert board.flags == ("--view", "--json"), board
+    seat_add = by_command[("amq launch seat add", 6)]
+    assert seat_add.flags == ("--handle",), seat_add
     assert all(ref.binary != "amq-remote" for ref in refs)
 
 
@@ -100,7 +103,10 @@ def test_removed_subcommand_reports_skill_file_and_line() -> None:
         "```sh\namq wake removed --json\n```", "skills/demo/references/ops.md"
     )
     assert not errors, errors
-    catalogs = {"amq": catalog({(): "", ("wake",): ""}), "amq-board": catalog({(): ""})}
+    catalogs = {
+        "amq": catalog({(): "", ("wake",): "", ("wake", "check"): ""}),
+        "amq-board": catalog({(): ""}),
+    }
     errors = check.check_references(refs, catalogs)
     assert errors == ["skills/demo/references/ops.md:2: amq wake removed: unknown command"]
 

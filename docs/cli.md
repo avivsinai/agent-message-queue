@@ -611,6 +611,11 @@ Options:
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
+
+Subcommands:
+  open    List open review requests, questions, and todos
+  list    List retained thread IDs and message IDs
+  settle  Settle open requests older than a duration or resolved on the board
 ```
 
 ## amq owner
@@ -1259,6 +1264,17 @@ Options:
         Allow automatic replacement by a newer installed AMQ image (false stops it live; true needs a wake started without --no-self-upgrade) (default true)
   -strict
         Error on unknown handles (default: send and reply warn)
+
+Subcommands:
+  check                  Inspect wake start and restart capability without mutation
+  config                 Show or change the live settings of a running wake
+  repair                 Restart a proven-stale wake from a saved inject-via target
+  restart                Ask a live owner-bound wake to replace itself
+  recover-owner          Recover an exact owner-bound wake claim
+  retire                 Retire an exact managed wake and its matching retained state
+  dialog                 Claude Code hook receiver: mark a dialog open or closed
+  install-dialog-hook    Hold the doorbell while a Claude Code, Codex or Cursor dialog is open
+  uninstall-dialog-hook  Remove the dialog guard hooks
 ```
 
 ## amq upgrade

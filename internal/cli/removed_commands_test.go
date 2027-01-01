@@ -139,12 +139,14 @@ func TestRegistryExposesLaunchAndThreadSettleChildren(t *testing.T) {
 		{path: []string{"help", "launch", "close"}, want: "amq launch close"},
 		{path: []string{"help", "launch", "resume"}, want: "amq launch resume"},
 		{path: []string{"help", "launch", "seat"}, want: "amq launch seat"},
+		{path: []string{"help", "launch", "seat", "add"}, want: "amq launch seat add"},
 		{path: []string{"help", "thread", "settle"}, want: "amq thread settle"},
 	} {
 		t.Run(strings.Join(tc.path, "_"), func(t *testing.T) {
-			out, err := captureEnvStdout(t, func() error {
+			stdout, stderr, err := captureEnvOutput(t, func() error {
 				return Run(tc.path, "test")
 			})
+			out := stdout + stderr
 			if err != nil {
 				t.Fatalf("Run(%v) error = %v", tc.path, err)
 			}
