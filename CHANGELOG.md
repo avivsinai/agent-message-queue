@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.342.3](https://github.com/avivsinai/agent-message-queue/compare/v0.342.2...v0.342.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **coop:** name Codex trust startup holds ([#3310](https://github.com/avivsinai/agent-message-queue/issues/3310)) ([c6414ac](https://github.com/avivsinai/agent-message-queue/commit/c6414acbdf2c73001cea46e16a1e55b16be6ee7c))
+
 ## [0.342.2](https://github.com/avivsinai/agent-message-queue/compare/v0.342.1...v0.342.2) (2027-01-01)
 
 
