@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/plan"
 )
 
 func TestRetroDeliveryRequiresExactFullSHA(t *testing.T) {
@@ -369,6 +370,18 @@ func TestRetroDeliveryShowsFinalGOTimeSeparateFromRecord(t *testing.T) {
 	}
 	if row.Review.ReviewedAt.Sub(*row.Review.ApprovedAt) != 391*time.Second {
 		t.Fatalf("approval-to-record gap = %v, want 391s", row.Review.ReviewedAt.Sub(*row.Review.ApprovedAt))
+	}
+	var passes int
+	for _, history := range planDeliveryHistory(row, "host", newPlanSeatIdentity("host", nil), nil, nil) {
+		if history.Kind == plan.Inspect && history.Pass != nil && *history.Pass {
+			passes++
+			if !history.StartedAt.Equal(goAt) {
+				t.Errorf("final GO outcome time = %v, want typed response %v", history.StartedAt, goAt)
+			}
+		}
+	}
+	if passes != 1 {
+		t.Fatalf("final GO outcomes = %d, want one direct verdict plus a public land record", passes)
 	}
 }
 

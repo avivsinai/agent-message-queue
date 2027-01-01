@@ -778,6 +778,36 @@ func planDeliveryHandoffKey(row RetroDeliveryRow) (planDeliveryHandoff, bool) {
 	return key, true
 }
 
+// duplicateFinalApprovalOutcomes identifies the land-time public record of a
+// direct exact-head GO. Both records remain visible in retro, but they are one
+// reader outcome. Without the direct GO, the model record remains the fallback.
+func duplicateFinalApprovalOutcomes(row RetroDeliveryRow) map[string]bool {
+	final := row.Review
+	if final == nil || final.ApprovedAt == nil {
+		return nil
+	}
+	direct := false
+	for _, review := range row.historyReviews {
+		pass, known := planPass(review.verdict)
+		if known && pass && review.requestID != "" && review.reviewer == final.Reviewer && review.reviewedAt.Equal(*final.ApprovedAt) {
+			direct = true
+			break
+		}
+	}
+	if !direct {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, review := range row.historyReviews {
+		pass, known := planPass(review.verdict)
+		if known && pass && review.requestID == "" && review.responseID != "" &&
+			review.round == final.Round && review.reviewer == final.Reviewer && review.reviewedAt.Equal(final.ReviewedAt) {
+			out[review.responseID] = true
+		}
+	}
+	return out
+}
+
 func planReviewGroup(review retroDeliveryReviewHistory) string {
 	if review.round > 0 {
 		return fmt.Sprintf("model:%d", review.round)
@@ -824,6 +854,7 @@ func planDeliveryHistory(row RetroDeliveryRow, host string, identity planSeatIde
 	durationGroups := map[string][]retroDeliveryReviewHistory{}
 	verdicts := map[string]retroDeliveryReviewHistory{}
 	groupReviewers := map[string]map[string]bool{}
+	duplicateApprovals := duplicateFinalApprovalOutcomes(row)
 	for _, review := range row.historyReviews {
 		group := planReviewGroup(review)
 		if group != "" && review.reviewer != "" {
@@ -835,7 +866,7 @@ func planDeliveryHistory(row RetroDeliveryRow, host string, identity planSeatIde
 		if _, typed := planPass(review.verdict); typed && review.requestID != "" && !review.requestedAt.IsZero() && !review.reviewedAt.Before(review.requestedAt) {
 			durationGroups[group] = append(durationGroups[group], review)
 		}
-		if _, known := planPass(review.verdict); !known || group == "" {
+		if _, known := planPass(review.verdict); !known || group == "" || duplicateApprovals[review.responseID] {
 			continue
 		}
 		key := group + "\x00" + review.reviewer
