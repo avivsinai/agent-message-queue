@@ -3224,6 +3224,7 @@ to be terminals too; otherwise it starts directly.
 If neither --session nor --root is given, defaults to the declared
 default_session from .amq/launch.json, or collab when none is declared.
 The agent handle is derived from the command basename unless --me is set.
+--role records the seat's declared role in its identity. A different role that is already recorded is refused.
 
 Examples:
   amq coop exec claude                              # Exec into Claude Code (declared session or collab)
@@ -3257,6 +3258,8 @@ Options:
         Don't start amq wake in background
   -require-wake
         Fail if amq wake cannot start and acquire its lock
+  -role string
+        Declared role to record in the agent identity
   -root string
         Root directory (override auto-detection)
   -session string

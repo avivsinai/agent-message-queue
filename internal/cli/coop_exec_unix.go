@@ -63,6 +63,7 @@ type coopExecRun struct {
 	rootFlag                *string
 	sessionFlag             *string
 	meFlag                  *string
+	roleFlag                *string
 	noInitFlag              *bool
 	noGitignoreFlag         *bool
 	noWakeFlag              *bool
@@ -158,6 +159,9 @@ func runCoopExec(args []string) error {
 			c.managedCodexDaemon = ticket.Provider == launch.CodexProvider && ticket.PreSpawnAcquire
 			c.invocation = managedInvocation(ticket)
 			managedTicket = &ticket
+			if flagWasVisited(c.fs, "role") && ticket.Launch != nil && ticket.Launch.Role != "" && ticket.Launch.Role != *c.roleFlag {
+				return UsageError("--role %q conflicts with managed launch role %q", *c.roleFlag, ticket.Launch.Role)
+			}
 		}
 	}
 	if err := refuseManagedNameFlagOnWrapperArgs(c, managedTicket); err != nil {
@@ -175,6 +179,12 @@ func runCoopExec(args []string) error {
 	}
 	if err := c.classifyHarness(); err != nil {
 		return err
+	}
+	if flagWasVisited(c.fs, "role") {
+		if c.invocation.Launch == nil {
+			c.invocation.Launch = &agentidentity.LaunchFacts{}
+		}
+		c.invocation.Launch.Role = *c.roleFlag
 	}
 
 	if err := managedCodexDumbTerminalRefusal(managedTicket); err != nil {
@@ -217,6 +227,11 @@ func runCoopExec(args []string) error {
 	admission.Release()
 	if err != nil {
 		return err
+	}
+	if flagWasVisited(c.fs, "role") {
+		if err := checkCoopExecRoleConflict(c.root, c.agentHandle, *c.roleFlag); err != nil {
+			return err
+		}
 	}
 	if !*c.noWakeFlag {
 		if err := prepareCoopWakeLock(
@@ -372,6 +387,7 @@ func (c *coopExecRun) defineFlags(args []string) ([]string, func()) {
 	c.rootFlag = c.fs.String("root", "", "Root directory (override auto-detection)")
 	c.sessionFlag = c.fs.String("session", "", "Session name (shorthand for --root .agent-mail/<name>)")
 	c.meFlag = c.fs.String("me", "", "Agent handle (override auto-derivation from command name)")
+	c.roleFlag = c.fs.String("role", "", "Declared role to record in the agent identity")
 	c.noInitFlag = c.fs.Bool("no-init", false, "Don't auto-initialize if .amqrc is missing")
 	c.noGitignoreFlag = c.fs.Bool("no-gitignore", false, "When auto-initializing, do not modify .gitignore")
 	c.noWakeFlag = c.fs.Bool("no-wake", false, "Don't start amq wake in background")
@@ -399,6 +415,7 @@ func (c *coopExecRun) defineFlags(args []string) ([]string, func()) {
 		"If neither --session nor --root is given, defaults to the declared",
 		"default_session from .amq/launch.json, or collab when none is declared.",
 		"The agent handle is derived from the command basename unless --me is set.",
+		"--role records the seat's declared role in its identity. A different role that is already recorded is refused.",
 		"",
 		"Examples:",
 		"  amq coop exec claude                              # Exec into Claude Code (declared session or collab)",
@@ -457,6 +474,14 @@ func refuseManagedNameFlagOnWrapperArgs(c *coopExecRun, ticket *launch.Execution
 // session naming choice, the wake injector and managed execution options.
 func (c *coopExecRun) validateFlags() error {
 	var err error
+	if flagWasVisited(c.fs, "role") {
+		if *c.roleFlag == "" {
+			return UsageError("--role must not be blank")
+		}
+		if err := (&agentidentity.LaunchFacts{Role: *c.roleFlag}).Validate(); err != nil {
+			return UsageError("--role: %v", err)
+		}
+	}
 	c.named, err = resolveCoopNamedEnabled(flagWasVisited(c.fs, "named"), *c.namedFlag)
 	if err != nil {
 		return err
@@ -1993,6 +2018,22 @@ func splitDashDash(args []string) ([]string, []string) {
 		}
 	}
 	return args, nil
+}
+
+// checkCoopExecRoleConflict prevents a resume from replacing a different
+// non-empty role already recorded for the seat.
+func checkCoopExecRoleConflict(root, handle, requested string) error {
+	recorded, err := agentidentity.Read(root, handle)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return ActionRequiredError("read the recorded seat role: %v", err)
+	}
+	if recorded.Launch == nil || recorded.Launch.Role == "" || recorded.Launch.Role == requested {
+		return nil
+	}
+	return UsageError("--role %q conflicts with recorded role %q", requested, recorded.Launch.Role)
 }
 
 // publishAgentIdentity records which harness is about to run as handle in the
