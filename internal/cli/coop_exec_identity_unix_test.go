@@ -214,6 +214,9 @@ func TestCoopExecRoleIdentity(t *testing.T) {
 			} else if record.Launch == nil || record.Launch.Role != tc.wantRole {
 				t.Fatalf("recorded launch = %+v, want role %q", record.Launch, tc.wantRole)
 			}
+			if tc.initialRole != "" && (record.Launch.Cwd != "" || record.Launch.Model != "") {
+				t.Fatalf("plain exec kept launch cwd or model: %+v", record.Launch)
+			}
 			if !tc.board {
 				return
 			}
