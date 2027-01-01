@@ -204,7 +204,7 @@ func TestDoctorTimeoutKeepsOpenRequests(t *testing.T) {
 		input := board.Acquire(t.Context(), env, []board.Source{source.AMQ{}}, board.DefaultConfig(), "test")
 		got := input.Results[0].Result
 		detail := board.PublicSourceDetail("amq", got.Detail)
-		if len(got.Items) != 4 || !got.ReadFailed || detail != "AMQ state of 2 sessions and the base queue was not read: deadline exceeded" {
+		if len(got.Items) != 4 || got.ReadFailed || detail != "AMQ state of 2 sessions and the base queue was not read: deadline exceeded" {
 			t.Fatalf("got %d requests, read failed %t, detail %q", len(got.Items), got.ReadFailed, detail)
 		}
 		if !got.InstructionsRead || !got.UnrecordedRead {

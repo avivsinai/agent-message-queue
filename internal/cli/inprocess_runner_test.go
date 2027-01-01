@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 )
 
@@ -11,7 +12,17 @@ import (
 // backend, so it is left unavailable.
 type inProcessAMQRunner struct{ t *testing.T }
 
+// CLI output capture is process-global, so in-process calls must stay serial
+// even when a board source issues independent runner calls concurrently.
+var inProcessAMQRunnerMu sync.Mutex
+
 func (r inProcessAMQRunner) Run(_ context.Context, _ string, argv []string) ([]byte, error) {
+	inProcessAMQRunnerMu.Lock()
+	defer inProcessAMQRunnerMu.Unlock()
+	return r.runUnlocked(argv)
+}
+
+func (r inProcessAMQRunner) runUnlocked(argv []string) ([]byte, error) {
 	if len(argv) < 2 || argv[0] != "amq" || argv[1] == "launch" {
 		return nil, fmt.Errorf("%v is not available in this test", argv)
 	}

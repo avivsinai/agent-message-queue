@@ -350,7 +350,6 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 					n--
 				}
 				fail("%s", board.PublicCommandDetail(board.AMQStateFailure(n, base), c.DoctorBatchErr))
-				res.ReadFailed = true
 			}
 		} else if err := c.DoctorErr[s.Name]; err != nil {
 			fail("%s", board.PublicCommandDetail("doctor failed for session "+display, err))
