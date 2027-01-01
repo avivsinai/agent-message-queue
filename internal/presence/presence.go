@@ -37,6 +37,8 @@ type Presence struct {
 	NotifierReason   string        `json:"notifier_reason,omitempty"`
 	DoorbellParked   bool          `json:"doorbell_parked,omitempty"`
 	DoorbellAttempts uint          `json:"doorbell_attempts,omitempty"`
+	InputHold        string        `json:"input_hold,omitempty"`
+	InputHoldUntil   string        `json:"input_hold_until,omitempty"`
 }
 
 func New(handle, status, note string, now time.Time) Presence {

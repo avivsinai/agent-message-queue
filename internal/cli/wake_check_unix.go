@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -30,6 +31,8 @@ type wakeCheckResult struct {
 	BaselineAt               string `json:"baseline_at,omitempty"`
 	InputGuard               string `json:"input_guard"`
 	InputReadFact            string `json:"input_read_fact"`
+	InputHold                string `json:"input_hold,omitempty"`
+	InputHoldUntil           string `json:"input_hold_until,omitempty"`
 	Attended                 bool   `json:"attended"`
 	WakeStatus               string `json:"wake_status"`
 	HealthStatus             string `json:"health_status,omitempty"`
@@ -93,10 +96,12 @@ type wakeCheckObservation struct {
 	SelfUpgrade wakeCheckSelfUpgradeObservation
 	// BaselineAt is the mtime of this generation's prepared marker. It is
 	// outside the stability comparison.
-	BaselineAt string
-	InputGuard string
-	Attended   bool
-	Doorbell   wakeChannel
+	BaselineAt     string
+	InputGuard     string
+	InputHold      string
+	InputHoldUntil string
+	Attended       bool
+	Doorbell       wakeChannel
 }
 
 type wakeCheckSnapshot struct {
@@ -238,6 +243,8 @@ func inspectWakeCheckSnapshotContext(ctx context.Context, root, me string) wakeC
 	snapshot.Decision.Wake.BaselineAt = wakeCheckOptionalString(second.BaselineAt)
 	if snapshot.Decision.Wake.Live {
 		snapshot.Decision.Wake.InputGuard = second.InputGuard
+		snapshot.Decision.Wake.InputHold = second.InputHold
+		snapshot.Decision.Wake.InputHoldUntil = second.InputHoldUntil
 		snapshot.Decision.Wake.Attended = second.Attended
 		snapshot.Decision.Wake.Doorbell = second.Doorbell
 		applyWakeCheckHealth(&snapshot.Decision, probeWakeHealthPlatformContext(ctx, root, me, second.Inspection))
@@ -279,6 +286,17 @@ func observeWakeCheck(root, me string) (wakeCheckObservation, error) {
 		observation.InputGuard = applied.InputGuard
 		observation.Attended = applied.Attended
 		observation.Doorbell = publishedWakeChannel(applied.Doorbell, observation.Inspection.Lock.WakeMode)
+		if observation.Inspection.Status == wakeLockValid && observation.Inspection.IdentityConfirmed {
+			data, _, exists, readErr := readWakeRepairMetadataAt(dirfd, "presence.json", "wake presence", filepath.Join(agentPath, "presence.json"), maxWakeMetadataFileBytes)
+			var recorded presence.Presence
+			if readErr == nil && exists && presence.Decode(data, &recorded) == nil {
+				kind, until := activeWakeInputHold(recorded.InputHold, recorded.InputHoldUntil, time.Now())
+				observation.InputHold = kind
+				if kind != "" {
+					observation.InputHoldUntil = until.Format(time.RFC3339Nano)
+				}
+			}
+		}
 		observation.BaselineAt = observeWakeCheckBaselineAt(dirfd, agentDir, observation.Inspection)
 		var boundSelectionErr error
 		observation.Repair = assessWakeRepair(
@@ -658,6 +676,8 @@ func renderWakeCheckV1(decision wakeCheckDecision) wakeCheckResult {
 		BaselineAt:               wakeCheckStringValue(decision.Wake.BaselineAt, ""),
 		InputGuard:               wakeInputGuardValue(decision.Wake.InputGuard),
 		InputReadFact:            wakeInputReadFactValue(decision.Wake.ReadFact),
+		InputHold:                decision.Wake.InputHold,
+		InputHoldUntil:           decision.Wake.InputHoldUntil,
 		Attended:                 decision.Wake.Attended,
 		Doorbell:                 decision.Wake.Doorbell,
 		WaiterLive:               decision.Wake.WaiterLive,
@@ -1306,6 +1326,13 @@ func writeWakeCheckText(result wakeCheckResult) error {
 		if hold.Remedy != "" {
 			lines = append(lines, "  "+hold.Remedy)
 		}
+	}
+	if result.InputHold != "" {
+		release := result.InputHoldUntil
+		if until, err := time.Parse(time.RFC3339Nano, release); err == nil {
+			release = until.UTC().Format("15:04:05") + " UTC"
+		}
+		lines = append(lines, fmt.Sprintf("  input hold: %s until %s (the owner may be typing)", result.InputHold, release))
 	}
 	if delivery := result.DoorbellDelivery; delivery != nil {
 		lines = append(lines, "  Doorbell: "+delivery.description())

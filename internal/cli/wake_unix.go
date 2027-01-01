@@ -2300,7 +2300,7 @@ func runWakeWithLoop(args []string, loop wakeLoopFunc) (returnErr error) {
 	}
 
 	defer func() {
-		_ = setWakeDoorbellStatusInDir(s.activeAgentDir, s.me, false, 0)
+		_ = setWakeDoorbellStatusInDir(s.activeAgentDir, s.me, false, 0, "", "")
 	}()
 	s.recordStartupSelfUpgrade(&cfg)
 	return loop(cfg)
@@ -2877,7 +2877,7 @@ func (s *wakeStart) prepareNotifier() error {
 	); err != nil {
 		return fmt.Errorf("record wake notifier status: %w", err)
 	}
-	if err := setWakeDoorbellStatusInDir(s.activeAgentDir, s.me, false, 0); err != nil {
+	if err := setWakeDoorbellStatusInDir(s.activeAgentDir, s.me, false, 0, "", ""); err != nil {
 		return fmt.Errorf("clear wake doorbell status: %w", err)
 	}
 	if s.initialNotifierStatus == wakeInjectorUnsupportedStatus {
@@ -2981,8 +2981,8 @@ func (s *wakeStart) newLoopConfig() wakeConfig {
 		recordNotifierStatus: func(status, mode, reason string) error {
 			return setWakeNotifierStatusInDir(activeAgentDir, me, status, mode, reason)
 		},
-		recordDoorbellStatus: func(parked bool, attempts uint) error {
-			return setWakeDoorbellStatusInDir(activeAgentDir, me, parked, attempts)
+		recordDoorbellStatus: func(parked bool, attempts uint, inputHold, inputHoldUntil string) error {
+			return setWakeDoorbellStatusInDir(activeAgentDir, me, parked, attempts, inputHold, inputHoldUntil)
 		},
 		settingsSource:          wakeSettingsSourceInDir(activeAgentDir, currentWake, startupSettings.seed),
 		dialogHoldReason:        wakeDialogHoldReasonInDir(activeAgentDir),

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -176,6 +177,110 @@ func TestWakeHoldsDoorbellAfterInputSinceSubmit(t *testing.T) {
 	notice := captureWakeStderr(t, func() { h.scan(h.cfg) })
 	if len(h.injected) != 0 || notice == "" || !h.cfg.lastAttemptTransientAttention {
 		t.Fatalf("after draft: wrote %q, transient notice %q", h.injected, notice)
+	}
+}
+
+type wakeInputHoldPresenceFixture struct {
+	InputHold      string `json:"input_hold"`
+	InputHoldUntil string `json:"input_hold_until"`
+}
+
+func readWakeInputHoldPresenceFixture(t *testing.T, h *wakeHoldHarness) (wakeInputHoldPresenceFixture, time.Time) {
+	t.Helper()
+	path := filepath.Join(h.root, "agents", "codex", "presence.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record wakeInputHoldPresenceFixture
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record, info.ModTime()
+}
+
+func writeEmptyInputHoldPresenceFixture(t *testing.T, h *wakeHoldHarness) {
+	t.Helper()
+	path := filepath.Join(h.root, "agents", "codex", "presence.json")
+	if err := os.WriteFile(path, []byte(`{"schema":1,"handle":"codex","status":"active","last_seen":"2027-01-01T00:00:00Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newDraftInputHoldPresenceTest(t *testing.T) *wakeHoldHarness {
+	t.Helper()
+	h, read, _ := guardedClaudeDoorbell(t)
+	read("draft")
+	writeEmptyInputHoldPresenceFixture(t, h)
+	h.send("pending", "normal")
+	h.scan(h.cfg)
+	return h
+}
+
+// Review finding: an active input hold was only in memory, so the owner could not see its kind or release time.
+func TestWakeInputHoldPresenceRecordsDraftAndRead(t *testing.T) {
+	for _, kind := range []string{"draft", "read"} {
+		t.Run(kind, func(t *testing.T) {
+			var h *wakeHoldHarness
+			if kind == "draft" {
+				h = newDraftInputHoldPresenceTest(t)
+			} else {
+				h, _, _ = guardedClaudeDoorbell(t)
+				readAt := h.now.Add(-10 * time.Second)
+				submitAt := h.now
+				h.cfg.inputGuard.lastSubmit = time.Time{}
+				h.cfg.inputGuard.submitTime = func() time.Time { return submitAt }
+				h.cfg.inputGuard.sample = func() (ttyInputState, error) {
+					return ttyInputState{hasLastRead: true, lastRead: readAt}, nil
+				}
+				writeEmptyInputHoldPresenceFixture(t, h)
+				h.send("pending", "normal")
+				h.scan(h.cfg)
+			}
+			if h.cfg.inputGuard.staleAt.IsZero() {
+				t.Fatal("test setup did not hold the doorbell")
+			}
+			record, _ := readWakeInputHoldPresenceFixture(t, h)
+			wantUntil := h.cfg.inputGuard.staleAt.UTC().Format(time.RFC3339Nano)
+			if record.InputHold != kind || record.InputHoldUntil != wantUntil {
+				t.Fatalf("presence input hold = %q until %q, want %q until %q", record.InputHold, record.InputHoldUntil, kind, wantUntil)
+			}
+		})
+	}
+}
+
+func TestWakeInputHoldPresenceDoesNotRewriteSameRelease(t *testing.T) {
+	h := newDraftInputHoldPresenceTest(t)
+	record, before := readWakeInputHoldPresenceFixture(t, h)
+	if record.InputHold == "" {
+		t.Fatal("test setup did not persist the input hold")
+	}
+	h.advance(time.Second)
+	h.scan(h.cfg)
+	_, after := readWakeInputHoldPresenceFixture(t, h)
+	if !after.Equal(before) {
+		t.Fatalf("unchanged input hold rewrote presence.json: %s -> %s", before, after)
+	}
+}
+
+func TestWakeInputHoldPresenceClearsAfterDoorbell(t *testing.T) {
+	h := newDraftInputHoldPresenceTest(t)
+	record, _ := readWakeInputHoldPresenceFixture(t, h)
+	if record.InputHold == "" {
+		t.Fatal("test setup did not persist the input hold")
+	}
+	h.advance(h.cfg.inputGuard.staleAt.Sub(h.now) + time.Second)
+	h.scan(h.cfg)
+	if len(h.injected) == 0 {
+		t.Fatal("the stale hold did not release the doorbell")
+	}
+	record, _ = readWakeInputHoldPresenceFixture(t, h)
+	if record.InputHold != "" || record.InputHoldUntil != "" {
+		t.Fatalf("sent doorbell left input hold %q until %q", record.InputHold, record.InputHoldUntil)
 	}
 }
 

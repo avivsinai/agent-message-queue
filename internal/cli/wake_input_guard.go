@@ -25,7 +25,8 @@ type wakeInputGuard struct {
 	factNeedsSample bool
 	// staleAt is when the read that held this attempt's doorbell turns
 	// stale; zero when the attempt was not held by a read.
-	staleAt time.Time
+	staleAt   time.Time
+	staleKind string
 }
 
 const (
@@ -90,6 +91,7 @@ func (cfg *wakeConfig) beginInputAttempt() {
 	if cfg.inputGuard != nil {
 		cfg.inputGuard.plainAttempt = false
 		cfg.inputGuard.staleAt = time.Time{}
+		cfg.inputGuard.staleKind = ""
 	}
 }
 
@@ -115,6 +117,28 @@ func (cfg *wakeConfig) retryWhenInputStale(now time.Time) {
 	if at.Before(cfg.doorbell.nextAttempt) {
 		cfg.doorbell.nextAttempt = at
 	}
+}
+
+// setInputHold records the release and its visibility kind without changing
+// the read evidence or the release decision.
+func (cfg *wakeConfig) setInputHold(read, at time.Time, armed bool) {
+	kind := "read"
+	if cfg.likelyDraftInput(read, armed) {
+		kind = "draft"
+	}
+	cfg.inputGuard.staleAt = at
+	cfg.inputGuard.staleKind = kind
+}
+
+func activeWakeInputHold(kind, until string, now time.Time) (string, time.Time) {
+	if kind != "draft" && kind != "read" {
+		return "", time.Time{}
+	}
+	at, err := time.Parse(time.RFC3339Nano, until)
+	if err != nil || !at.After(now) {
+		return "", time.Time{}
+	}
+	return kind, at.UTC()
 }
 
 // resumeOwedInput serves retained bytes outside a new notification.
@@ -238,7 +262,7 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 				return inputStale
 			}
 			if !owedEnter {
-				g.staleAt = since.Add(stale)
+				cfg.setInputHold(state.lastRead, since.Add(stale), armed)
 			}
 		}
 		return inputUnknown
@@ -257,7 +281,7 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		}
 		if !owedEnter {
 			// Staleness releases only a full doorbell, never an owed Enter.
-			g.staleAt = state.lastRead.Add(stale)
+			cfg.setInputHold(state.lastRead, state.lastRead.Add(stale), armed)
 		}
 	}
 	return inputUnknown
@@ -295,12 +319,16 @@ func (cfg *wakeConfig) staleReleaseFor() time.Duration {
 }
 
 // A read after the last submit can be an owner's unfinished draft. Without
-// a submit stamp, any read except the wake's own can be that draft. Those
-// reads wait at least five minutes. An armed read at or before the submit
-// keeps the configured release time.
+// a submit stamp, any read except the wake's own can be that draft.
+func (cfg *wakeConfig) likelyDraftInput(read time.Time, armed bool) bool {
+	return !armed || read.After(cfg.inputGuard.lastSubmit)
+}
+
+// Likely drafts wait at least five minutes. An armed read at or before the
+// submit keeps the configured release time.
 func (cfg *wakeConfig) staleReleaseAfter(read time.Time, armed bool) time.Duration {
 	stale := cfg.staleReleaseFor()
-	if stale <= 0 || (armed && !read.After(cfg.inputGuard.lastSubmit)) {
+	if stale <= 0 || !cfg.likelyDraftInput(read, armed) {
 		return stale
 	}
 	return max(stale, hookStaleReleaseTime)
