@@ -29,7 +29,7 @@ one duplex stream between two hosts: a pipe, a transport command or a
 [link](#link). `amq-bridge apply-file` reads the signed envelope below.
 
 On a pipe, both ends use standard input and output, and each names the pinned
-host at the other end. See [peer exchange](../cmd/amq-bridge/README.md#peer-exchange) for the
+host at the other end. See [peer exchange](bridge/manual.md#peer-exchange) for the
 commands. The initiator opens the handshake
 against the responder's pinned key. The session is duplex, so records and
 signed outcomes move in both directions. `amq` Core remains local and
@@ -75,7 +75,7 @@ signed `STORED` receipt stay as they are, and the sender removes a record only
 after that receipt. A companion opens no queue and loads no bridge key. A relay
 cannot read the exchange. The end of a stream is not a receipt.
 [Two-host fleets](adr-two-host-fleets.md) says what a host may trust; for the use,
-see [pair two computers](../cmd/amq-bridge/README.md#pair-two-computers) and
+see [pair two computers](bridge/pair.md#pair-two-computers) and
 [amq-link](../cmd/amq-link/README.md).
 
 ### Envelope

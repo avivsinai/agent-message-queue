@@ -53,9 +53,9 @@ Bidirectional exchange means all of:
 
 Two paired hosts exchange mail over a [link](adr-bridge-protocol.md#link),
 directly or through a private relay, or over a duplex pipe that the operator
-provides. See [pair two computers](../cmd/amq-bridge/README.md#pair-two-computers)
+provides. See [pair two computers](bridge/pair.md#pair-two-computers)
 for the link and the
-[peer exchange commands](../cmd/amq-bridge/README.md#peer-exchange) for the pipe.
+[peer exchange commands](bridge/manual.md#peer-exchange) for the pipe.
 Mail and signed outcomes travel in both directions. The initiator
 needs no inbound network login. The signed envelope and local apply path are
 frozen in [the companion bridge protocol ADR](adr-bridge-protocol.md).
