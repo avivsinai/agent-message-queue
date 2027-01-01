@@ -116,8 +116,10 @@ amq-link status [--json] [--require-pqc]
 
 A running `relay` writes `<config>.status.json` beside its configuration file
 (for example, `relay.json.status.json`); a running `up` writes `status.json` in
-`~/.amq/link/`. Each state file is mode `0600` in
-a `0700` directory owned by the process user and is updated atomically. It
+`~/.amq/link/`. Each state file is mode `0600` in a `0700` directory owned by
+the process user and is updated atomically. Live status refreshes on startup,
+on configuration reload, and on the one-second reload tick (never on individual
+inbound connections). It
 carries the schema version, process generation, configuration generation,
 observation timestamp, live connections with their negotiated security protocol
 and TLS version and curve, and typed `{used, limit, unit, headroom}` resource

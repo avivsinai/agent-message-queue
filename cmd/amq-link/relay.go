@@ -196,11 +196,8 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 	s.node.host.SetStreamHandler(guestsProtocol, s.setGuests)
 	s.node.host.SetStreamHandler(inviteProtocol, s.invite)
 	s.node.host.SetStreamHandler(joinProtocol, s.join)
-	s.members.setOnChange(s.notifyStatus)
-	s.node.sec.setOnChange(s.notifyStatus)
 	s.node.swarm.Notify(&network.NotifyBundle{
-		ConnectedF:    func(network.Network, network.Conn) { s.notifyStatus() },
-		DisconnectedF: func(_ network.Network, c network.Conn) { s.members.forget(c); s.notifyStatus() },
+		DisconnectedF: func(_ network.Network, c network.Conn) { s.members.forget(c) },
 	})
 	if err := s.node.swarm.Listen(config.listen); err != nil {
 		return nil, fmt.Errorf("cannot listen: %w", err)
@@ -208,7 +205,6 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 	// Reserve the status generation only after Listen succeeds so a failed
 	// duplicate start never clobbers a live relay's generation or state file.
 	if w, werr := newStatusWriter(config.dir, relayStatusFileName(config.name)); werr == nil {
-		w.start(s.writeStatus)
 		s.status.Store(w)
 		s.writeStatus()
 	}
@@ -329,12 +325,6 @@ func (s *relayServer) use(config *relayConfig) {
 		s.endGrant(g, nil)
 	}
 	s.node.sweep(s.gate)
-}
-
-func (s *relayServer) notifyStatus() {
-	if w := s.status.Load(); w != nil {
-		w.notify()
-	}
 }
 
 func (s *relayServer) writeStatus() {

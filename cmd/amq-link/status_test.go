@@ -35,6 +35,7 @@ func TestRelayStatusHappyPathAndLifecycle(t *testing.T) {
 
 	_ = atRelay(t, k1, route)
 	_ = atRelay(t, k2, route)
+	server.writeStatus()
 
 	// Verify state file permissions (0600 in 0700 dir).
 	info, err := os.Stat(statusPath)
@@ -53,22 +54,16 @@ func TestRelayStatusHappyPathAndLifecycle(t *testing.T) {
 		t.Fatalf("sibling config status exit = %d, want %d (stdout=%s)", code, exitcode.ExitActionRequired, out.String())
 	}
 
-	// JSON status with --require-pqc succeeds once the async status worker
-	// flushes both reservations.
+	// JSON status with --require-pqc succeeds when both clients negotiated PQ TLS 1.3.
+	out.Reset()
+	errBuf.Reset()
+	code := run(t.Context(), []string{"status", "--config", cfgPath, "--json", "--require-pqc"}, &out, &errBuf)
+	if code != exitcode.ExitSuccess {
+		t.Fatalf("status --json --require-pqc exit = %d, want 0 (stdout=%s stderr=%s)", code, out.String(), errBuf.String())
+	}
 	var report statusReport
-	deadline := time.Now().Add(time.Second)
-	for {
-		out.Reset()
-		errBuf.Reset()
-		code := run(t.Context(), []string{"status", "--config", cfgPath, "--json", "--require-pqc"}, &out, &errBuf)
-		if code == exitcode.ExitSuccess && json.Unmarshal(out.Bytes(), &report) == nil &&
-			len(report.Connections) == 2 && report.Resources != nil && report.Resources.Reservations != nil && *report.Resources.Reservations.Used == 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for status --json --require-pqc (code=%d stdout=%s stderr=%s)", code, out.String(), errBuf.String())
-		}
-		time.Sleep(10 * time.Millisecond)
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("unmarshal status JSON: %v", err)
 	}
 	if !report.Running || report.Health != "healthy" || report.PQC != "verified" {
 		t.Fatalf("unexpected report: running=%v health=%q pqc=%q reason=%q", report.Running, report.Health, report.PQC, report.Reason)

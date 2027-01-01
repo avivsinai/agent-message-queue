@@ -141,19 +141,12 @@ type statusReport struct {
 // secTracker records the negotiated security parameters of every live libp2p
 // connection upgraded by a node.
 type secTracker struct {
-	mu       sync.Mutex
-	active   map[*trackedSecureConn]connObservation
-	onChange func()
+	mu     sync.Mutex
+	active map[*trackedSecureConn]connObservation
 }
 
 func newSecTracker() *secTracker {
 	return &secTracker{active: make(map[*trackedSecureConn]connObservation)}
-}
-
-func (t *secTracker) setOnChange(fn func()) {
-	t.mu.Lock()
-	t.onChange = fn
-	t.mu.Unlock()
 }
 
 func (t *secTracker) wrap(inner sec.SecureTransport) sec.SecureTransport {
@@ -245,11 +238,7 @@ func (o *observingSecurity) record(insecure net.Conn, sc sec.SecureConn, directi
 	wrapped := &trackedSecureConn{SecureConn: sc, tracker: o.tracker}
 	o.tracker.mu.Lock()
 	o.tracker.active[wrapped] = obs
-	cb := o.tracker.onChange
 	o.tracker.mu.Unlock()
-	if cb != nil {
-		cb()
-	}
 	return wrapped
 }
 
@@ -263,11 +252,7 @@ func (c *trackedSecureConn) Close() error {
 	c.once.Do(func() {
 		c.tracker.mu.Lock()
 		delete(c.tracker.active, c)
-		cb := c.tracker.onChange
 		c.tracker.mu.Unlock()
-		if cb != nil {
-			cb()
-		}
 	})
 	return c.SecureConn.Close()
 }
@@ -337,10 +322,6 @@ type statusWriter struct {
 
 	mu     sync.Mutex
 	closed bool
-
-	trigger chan struct{}
-	done    chan struct{}
-	wg      sync.WaitGroup
 }
 
 func genFileName(statusName string) string {
@@ -366,37 +347,7 @@ func newStatusWriter(dir, name string) (*statusWriter, error) {
 		genName:   genName,
 		gen:       gen,
 		startedAt: time.Now().UTC(),
-		trigger:   make(chan struct{}, 1),
-		done:      make(chan struct{}),
 	}, nil
-}
-
-// start runs one bounded worker that coalesces asynchronous status refresh
-// triggers so connection/close callbacks never re-enter caller locks.
-func (w *statusWriter) start(publish func()) {
-	if w == nil || publish == nil {
-		return
-	}
-	w.wg.Go(func() {
-		for {
-			select {
-			case <-w.done:
-				return
-			case <-w.trigger:
-				publish()
-			}
-		}
-	})
-}
-
-func (w *statusWriter) notify() {
-	if w == nil {
-		return
-	}
-	select {
-	case w.trigger <- struct{}{}:
-	default:
-	}
 }
 
 func readGeneration(dir, genName string) (int64, bool, error) {
@@ -475,19 +426,11 @@ func (w *statusWriter) close() {
 		return
 	}
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.closed {
-		w.mu.Unlock()
 		return
 	}
 	w.closed = true
-	done := w.done
-	w.mu.Unlock()
-	if done != nil {
-		close(done)
-		w.wg.Wait()
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	if cur, exists, err := readGeneration(w.dir, w.genName); err == nil && exists && cur > w.gen {
 		return
 	}

@@ -366,20 +366,8 @@ func (c *companion) attachStatus(dir string) {
 		return
 	}
 	c.configGen.Store(1)
-	w.start(c.writeStatus)
 	c.status.Store(w)
-	c.node.sec.setOnChange(c.notifyStatus)
-	c.node.swarm.Notify(&network.NotifyBundle{
-		ConnectedF:    func(network.Network, network.Conn) { c.notifyStatus() },
-		DisconnectedF: func(network.Network, network.Conn) { c.notifyStatus() },
-	})
 	c.writeStatus()
-}
-
-func (c *companion) notifyStatus() {
-	if w := c.status.Load(); w != nil {
-		w.notify()
-	}
 }
 
 func (c *companion) writeStatus() {
@@ -508,7 +496,6 @@ func (c *companion) begin(id peer.ID, cancel context.CancelCauseFunc) (*exchange
 	x := &exchange{peer: id, cancel: cancel}
 	c.exchanges[x] = struct{}{}
 	c.mu.Unlock()
-	c.notifyStatus()
 	return x, nil
 }
 
@@ -527,7 +514,6 @@ func (c *companion) end(x *exchange) {
 	c.mu.Lock()
 	delete(c.exchanges, x)
 	c.mu.Unlock()
-	c.notifyStatus()
 }
 
 // outbound serves one local adapter that asks for a peer.
