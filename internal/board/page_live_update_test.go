@@ -661,6 +661,7 @@ const context = {
   snapshot:model(0), liveWaiting:false, syncLiveStatus(){}, stateError(){}, stateText(){},
   liveFailure(kind){return new Error(kind);}, responseFailure(){return new Error("status");}, networkFailure(){throw new Error("network");},
   snapshotVisibleContentChanged(){return true;}, say(text){announcements.push(text);},
+  collectorReason(model){const source = ((model && model.sources) || []).find(source => source.name === "board-collector" && source.status === "degraded"); return source ? source.detail : "";},
   fetch(url){
     assert.strictEqual(url, "pane.json"); fetches.push(url);
     return Promise.resolve({ok:true, json(){return Promise.resolve(model(generation));}});
@@ -774,6 +775,68 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, block)
+}
+
+// PR 3317 maintainer review: collector state can change without a new publication generation.
+func TestPageScriptDeferredSnapshotCollectorChange(t *testing.T) {
+	block := pageScriptBlock(t, "  var ownerOverlayCleared = false;", "  [\"pointerdown\", \"pointermove\"")
+	tests := []struct {
+		name           string
+		initialSources string
+		nextSources    string
+	}{
+		{name: "failure", initialSources: `[]`, nextSources: `[{name:"board-collector", status:"degraded", detail:"collector stopped"}]`},
+		{name: "recovery", initialSources: `[{name:"board-collector", status:"degraded", detail:"collector stopped"}]`, nextSources: `[]`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			harness := strings.NewReplacer(
+				"INITIAL_SOURCES", test.initialSources,
+				"NEXT_SOURCES", test.nextSources,
+			).Replace(`
+const vm = require("vm");
+const assert = require("assert");
+const initialSources = INITIAL_SOURCES;
+const nextSources = NEXT_SOURCES;
+const applied = [];
+let hidden = false;
+function model(sources) {
+  return {generation:16, generated_at:"2026-12-17T08:00:16Z", published_at:"2026-12-17T08:00:16Z", confirmed_at:null,
+    overlay_revision:"overlay-1", answer_hold_ms:15000, stale:false, published_age_seconds:0, sources};
+}
+const document = {
+  get hidden(){return hidden;}, title:"demo", activeElement:null, body:{dataset:{answerHoldMs:"15000"}},
+  querySelector(){return null;}, querySelectorAll(){return [];}, getElementById(){return null;}, addEventListener(){}
+};
+const context = {
+  document,
+  window:{amqInbox:{pending(){return false;}}, getSelection(){return {isCollapsed:true};}, setTimeout(){return 1;}},
+  Date:{now(){return 10000;}}, Promise, JSON, Number, Error,
+  snapshot:model(initialSources), liveWaiting:false, syncLiveStatus(){}, stateError(){}, stateText(){},
+  liveFailure(kind){return new Error(kind);}, responseFailure(){return new Error("status");}, networkFailure(){throw new Error("network");},
+  snapshotVisibleContentChanged(){return false;}, say(){},
+  collectorReason(model){const source = ((model && model.sources) || []).find(source => source.name === "board-collector" && source.status === "degraded"); return source ? source.detail : "";},
+  fetch(){return Promise.resolve({ok:true, json(){return Promise.resolve(model(nextSources));}});},
+  freshPage(pageModel){return Promise.resolve({model:pageModel, document:{title:"demo"}, views:[]});},
+  applyFreshPage(page){applied.push(page.model); context.snapshot = page.model;}
+};
+context.collectorFailReason = initialSources.length ? initialSources[0].detail : "";
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+(async function(){
+  hidden = true;
+  await context.check(true);
+  await context.check(true);
+  assert.deepStrictEqual(applied, [], "a hidden tab applied a snapshot");
+  hidden = false;
+  await context.resumeSnapshotUpdate();
+  assert.strictEqual(applied.length, 1, "the deferred collector change was not applied");
+  assert.strictEqual(applied[0].sources, nextSources, "the applied page kept the old collector state");
+})().catch(function(error){console.error(error.stack); process.exitCode = 1;});
+`)
+			runPageScript(t, harness, block)
+		})
+	}
 }
 
 func TestPageScriptSnapshotScrollAnchor(t *testing.T) {

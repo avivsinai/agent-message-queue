@@ -1317,7 +1317,7 @@
       var publicationError = (model.sources || []).find(function (source) { return source.name === "board-state" && source.status === "degraded"; });
       var collectorError = (model.sources || []).find(function (source) { return source.name === "board-collector" && source.status === "degraded"; });
       var nextCollectorReason = collectorError ? collectorError.detail : "";
-      var collectorChanged = nextCollectorReason !== (collectorFailReason || "");
+      var collectorChanged = nextCollectorReason !== collectorReason(snapshot);
       collectorFailReason = nextCollectorReason;
       var overlayChanged = ownerOverlayCleared || (model.overlay_revision || null) !== (snapshot.overlay_revision || null);
       if (overlayChanged) { clearOwnerOverlay(); }
