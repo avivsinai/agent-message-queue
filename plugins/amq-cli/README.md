@@ -53,6 +53,7 @@ Verify with `amq --version`.
 - `amq-board` — fleet board inspection, stalled-seat checks, and retrospectives
 - `amq-remote` — remote session binding, mirroring, and disconnection
 - `amq-hosts` — multi-host mail bridging (`amq-bridge`, `amq-link`), fenced project moves (`amq-zap`), and hosted agent mailboxes (`amq-door`)
+- `amq-door` — declarative edge manifest generation, read-only health probing, and staged Door/Relay/tunnel onboarding (`amq-door init|doctor|setup`)
 - `amq-spec` — two-agent parallel research and design convergence
 - `amq-quality-audit` — opt-in audit of delivered diffs when the board audit gate is due
 - `amq-quality-tuner` — opt-in coder-template proposal from reviewed audit misses

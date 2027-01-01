@@ -36,6 +36,17 @@ var version = "dev"
 const helpText = `Usage: amq-door COMMAND [options]
 
 Commands:
+  init --out FILE --origin URL [--relay URL] [--transport ssh|gcloud-iap|local]
+       [--target HOST] [--user USER] [--project ID] [--zone ZONE]
+       [--tunnel cloudflare|caddy|tailscale|none] [--tunnel-name NAME]
+       [--force] [--json]
+      Generate a declarative, secret-free edge manifest for door onboarding.
+  doctor (--config FILE | --origin URL [--relay URL]) [--json]
+      Run read-only health and security checks for a door edge.
+  setup --config FILE [--dry-run | --apply] [--json]
+      Plan (default) or apply idempotent door, relay, tunnel, client, and peer
+      onboarding steps. Fails closed with exit 6 when interactive auth or owner
+      approval is required.
   add NAME [--webhook URL] [--token]
       Give the new mailbox NAME one login. Prints the address and a login code
       for one use, or with --token a fixed bearer token. With --webhook the
@@ -71,6 +82,10 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	var webhook string
 	var token, noUpgrade, asJSON, requirePQC bool
+	var initOpts initOptions
+	var doctorCfg, doctorOrigin, doctorRelay string
+	var setupCfg string
+	var setupDryRun, setupApply bool
 	names := 0
 	switch command {
 	case "help", "--help", "-h":
@@ -79,6 +94,29 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "version", "--version":
 		_, _ = fmt.Fprintln(stdout, version)
 		return 0
+	case "init":
+		fs.StringVar(&initOpts.Out, "out", "", "path to write the declarative edge manifest JSON")
+		fs.StringVar(&initOpts.Origin, "origin", "", "public HTTPS origin for amq-door (e.g. https://door.example.com)")
+		fs.StringVar(&initOpts.RelayOrigin, "relay", "", "optional public HTTPS origin for amq-link relay")
+		fs.StringVar(&initOpts.Transport, "transport", "", "transport kind: ssh, gcloud-iap, or local")
+		fs.StringVar(&initOpts.Target, "target", "", "remote host (ssh) or instance name (gcloud-iap)")
+		fs.StringVar(&initOpts.User, "user", "", "optional remote login user")
+		fs.StringVar(&initOpts.Project, "project", "", "cloud project ID (required for gcloud-iap)")
+		fs.StringVar(&initOpts.Zone, "zone", "", "cloud zone (required for gcloud-iap)")
+		fs.StringVar(&initOpts.Tunnel, "tunnel", "", "ingress kind: cloudflare, caddy, tailscale, or none")
+		fs.StringVar(&initOpts.TunnelName, "tunnel-name", "", "tunnel name when --tunnel=cloudflare")
+		fs.BoolVar(&initOpts.Force, "force", false, "overwrite an existing output file")
+		fs.BoolVar(&asJSON, "json", false, "print result as JSON")
+	case "doctor":
+		fs.StringVar(&doctorCfg, "config", "", "path to edge manifest JSON")
+		fs.StringVar(&doctorOrigin, "origin", "", "public HTTPS origin to probe")
+		fs.StringVar(&doctorRelay, "relay", "", "optional public HTTPS relay origin to probe (with --origin)")
+		fs.BoolVar(&asJSON, "json", false, "print report as JSON")
+	case "setup":
+		fs.StringVar(&setupCfg, "config", "", "path to edge manifest JSON")
+		fs.BoolVar(&setupDryRun, "dry-run", false, "plan actions without making changes (default)")
+		fs.BoolVar(&setupApply, "apply", false, "apply onboarding changes")
+		fs.BoolVar(&asJSON, "json", false, "print report as JSON")
 	case "add":
 		names = 1
 		fs.StringVar(&webhook, "webhook", "", "HTTPS address to call when mail waits")
@@ -109,6 +147,14 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if len(positional) != names {
 		return fail(fmt.Errorf("%s takes %d name(s), got %d", command, names, len(positional)), 2)
+	}
+	switch command {
+	case "init":
+		return runInit(initOpts, asJSON, stdout, stderr)
+	case "doctor":
+		return runDoctor(ctx, doctorOptions{ConfigPath: doctorCfg, Origin: doctorOrigin, RelayOrigin: doctorRelay, AsJSON: asJSON}, stdout, stderr)
+	case "setup":
+		return runSetup(ctx, setupOptions{ConfigPath: setupCfg, DryRun: setupDryRun, Apply: setupApply, AsJSON: asJSON}, stdout, stderr)
 	}
 	if runtime.GOOS == "windows" {
 		return fail(errors.New("the door runs on Linux and macOS"), 1)

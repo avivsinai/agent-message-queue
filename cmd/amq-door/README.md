@@ -77,6 +77,22 @@ Caddy, Cloudflare Tunnel, and Tailscale Serve examples moved to
 
 ## Commands
 
+Declarative onboarding and read-only health checks:
+
+```sh
+amq-door init --out edge.json --origin https://door.example.com [--relay https://relay.example.com] [--transport ssh|gcloud-iap|local] [--target HOST] [--tunnel cloudflare|caddy|tailscale|none]
+amq-door setup --config edge.json --dry-run --json
+amq-door setup --config edge.json --apply --json
+amq-door doctor --config edge.json --json
+amq-door doctor --origin https://door.example.com --json
+```
+
+`edge.json` stores no secrets (plaintext secret fields and secret values are
+rejected). `setup` defaults to `--dry-run`, streams tunnel credentials over
+stdin, never logs secrets, and exits `6` with `status: "auth_required"` or
+`"peer_action_required"` when human authentication or owner-terminal approval
+is needed.
+
 Mailbox creation, fixed tokens, paired-host write access, removal, and login
 recovery moved to [Commands](../../docs/door/operation.md#commands).
 
