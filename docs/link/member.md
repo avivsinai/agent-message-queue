@@ -109,6 +109,10 @@ at once. Other members can call it through the relay after it reserves a
 place again, usually in about a second. An identity change takes effect at
 the next start.
 
+Use `amq-link status` to inspect a running companion's live connections,
+negotiated security, and open-exchange headroom (see
+[Check status](relay.md#check-status)).
+
 ## How an exchange finds its path
 
 Direct addresses start first and at the same time. The relay follows after

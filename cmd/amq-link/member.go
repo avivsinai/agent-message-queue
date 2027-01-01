@@ -55,13 +55,15 @@ func (r *rules) allows(id, via peer.ID) bool {
 
 // companion joins the local adapters of one user to the paired peers.
 type companion struct {
-	say      *reporter
-	registry *linkipc.Registry
-	node     *node
-	gate     *gate
-	tcp      *tcp.TcpTransport
-	link     *relayLink
-	rules    atomic.Pointer[rules]
+	say       *reporter
+	registry  *linkipc.Registry
+	node      *node
+	gate      *gate
+	tcp       *tcp.TcpTransport
+	link      *relayLink
+	rules     atomic.Pointer[rules]
+	status    *statusWriter
+	configGen atomic.Int64
 
 	mu        sync.Mutex
 	exchanges map[*exchange]struct{}
@@ -103,6 +105,12 @@ func runMember(ctx context.Context, say *reporter) error {
 		return err
 	}
 	defer func() { _ = c.node.Close() }()
+	c.attachStatus(dir)
+	defer func() {
+		if c.status != nil {
+			c.status.close()
+		}
+	}()
 	say.linef("ready as %s with %d bound peers", c.node.id, len(c.rules.Load().peers))
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -325,6 +333,67 @@ func (c *companion) refresh() {
 	}
 	c.apply(settings)
 	c.once("listen", c.listen())
+	if !errors.Is(err, errMalformed) {
+		c.configGen.Add(1)
+	}
+	c.writeStatus()
+}
+
+func (c *companion) attachStatus(dir string) {
+	w, err := newStatusWriter(dir, memberStatusName)
+	if err != nil {
+		return
+	}
+	c.configGen.Store(1)
+	c.status = w
+	c.node.sec.setOnChange(c.writeStatus)
+	c.node.swarm.Notify(&network.NotifyBundle{
+		ConnectedF:    func(network.Network, network.Conn) { c.writeStatus() },
+		DisconnectedF: func(network.Network, network.Conn) { c.writeStatus() },
+	})
+	c.writeStatus()
+}
+
+func (c *companion) writeStatus() {
+	if c.status == nil {
+		return
+	}
+	c.mu.Lock()
+	openExchanges := int64(len(c.exchanges))
+	stopping := c.stopping
+	c.mu.Unlock()
+	r := c.rules.Load()
+	var relayID peer.ID
+	if r != nil && r.relay != nil {
+		relayID = r.relay.id
+	}
+	conns := c.node.sec.snapshot(func(id peer.ID, detected string) string {
+		if relayID != "" && id == relayID {
+			return "member-to-relay"
+		}
+		return detected
+	})
+	res := statusResources{
+		OpenExchanges: newResource(int64Ptr(openExchanges), int64Ptr(maxExchanges), "exchanges"),
+	}
+	if relayID != "" {
+		var reserved int64
+		c.link.mu.Lock()
+		if c.link.up && c.node.swarm.Connectedness(relayID) == network.Connected {
+			reserved = 1
+		}
+		c.link.mu.Unlock()
+		res.Reservations = newResource(int64Ptr(reserved), int64Ptr(1), "reservations")
+	}
+	c.status.write(statusSnapshot{
+		Mode:             "member",
+		PeerID:           c.node.id.String(),
+		ConfigGeneration: c.configGen.Load(),
+		ObservedAt:       time.Now().UTC(),
+		Ready:            !stopping,
+		Connections:      conns,
+		Resources:        res,
+	})
 }
 
 // serve opens one exchange for each local caller.
@@ -390,8 +459,8 @@ func (c *companion) stop() {
 // begin counts an exchange with id.
 func (c *companion) begin(id peer.ID, cancel context.CancelCauseFunc) (*exchange, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.stopping {
+		c.mu.Unlock()
 		return nil, errStopping
 	}
 	same := 0
@@ -401,10 +470,13 @@ func (c *companion) begin(id peer.ID, cancel context.CancelCauseFunc) (*exchange
 		}
 	}
 	if len(c.exchanges) >= maxExchanges || same >= maxPerPeer {
+		c.mu.Unlock()
 		return nil, linkipc.RefusalBusy
 	}
 	x := &exchange{peer: id, cancel: cancel}
 	c.exchanges[x] = struct{}{}
+	c.mu.Unlock()
+	c.writeStatus()
 	return x, nil
 }
 
@@ -421,8 +493,9 @@ func (c *companion) routed(x *exchange, via peer.ID) error {
 
 func (c *companion) end(x *exchange) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	delete(c.exchanges, x)
+	c.mu.Unlock()
+	c.writeStatus()
 }
 
 // outbound serves one local adapter that asks for a peer.

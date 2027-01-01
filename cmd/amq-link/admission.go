@@ -19,6 +19,7 @@ type admission struct {
 	pending  map[peer.ID]*rendezvous
 	reserved map[peer.ID]network.Conn
 	circuits map[network.Stream][2]peer.ID
+	onChange func()
 }
 
 type guestGrant struct {
@@ -126,7 +127,6 @@ func (m *relayMembers) take(id peer.ID) *rendezvous {
 
 func (m *relayMembers) forget(conn network.Conn) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.reserved[conn.RemotePeer()] == conn {
 		delete(m.reserved, conn.RemotePeer())
 	}
@@ -135,6 +135,19 @@ func (m *relayMembers) forget(conn network.Conn) {
 			p.cancel()
 		}
 	}
+	cb := m.onChange
+	m.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+func (m *relayMembers) counts() (reservations, circuits int64) {
+	m.mu.RLock()
+	reservations = int64(len(m.reserved))
+	circuits = int64(len(m.circuits))
+	m.mu.RUnlock()
+	return reservations, circuits
 }
 
 func (m *relayMembers) revoke() []guestGrant {

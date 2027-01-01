@@ -79,29 +79,43 @@ func (s *hopStream) Reset() error {
 
 func (m *relayMembers) reserve(conn network.Conn) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if conn.IsClosed() {
+		m.mu.Unlock()
 		return
 	}
 	if m.reserved == nil {
 		m.reserved = make(map[peer.ID]network.Conn)
 	}
 	m.reserved[conn.RemotePeer()] = conn
+	cb := m.onChange
+	m.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 }
 
 func (m *relayMembers) track(s network.Stream, dest peer.ID) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.circuits == nil {
 		m.circuits = make(map[network.Stream][2]peer.ID)
 	}
 	m.circuits[s] = [2]peer.ID{s.Conn().RemotePeer(), dest}
+	cb := m.onChange
+	m.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 }
 
 func (m *relayMembers) end(s network.Stream) {
 	m.mu.Lock()
+	_, existed := m.circuits[s]
 	delete(m.circuits, s)
+	cb := m.onChange
 	m.mu.Unlock()
+	if existed && cb != nil {
+		cb()
+	}
 }
 
 func (m *relayMembers) reservation(id peer.ID) network.Conn {

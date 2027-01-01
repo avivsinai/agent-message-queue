@@ -100,17 +100,20 @@ func runRelay(ctx context.Context, path string, say *reporter) error {
 			say.linef("warning: %s", text)
 		}
 		said = text
+		server.writeStatus()
 	}
 }
 
 // relayServer is one running relay with fixed listen address and limits.
 type relayServer struct {
-	config  *relayConfig
-	refused *relayConfig // an edit of the fixed parts that did not start
-	node    *node
-	gate    *gate
-	relay   *relay.Relay
-	members *relayMembers
+	config    *relayConfig
+	refused   *relayConfig // an edit of the fixed parts that did not start
+	node      *node
+	gate      *gate
+	relay     *relay.Relay
+	members   *relayMembers
+	status    *statusWriter
+	configGen atomic.Int64
 }
 
 // outdated reports an edit of the listen address or the limits, which need a
@@ -179,9 +182,19 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 	s.node.host.SetStreamHandler(guestsProtocol, s.setGuests)
 	s.node.host.SetStreamHandler(inviteProtocol, s.invite)
 	s.node.host.SetStreamHandler(joinProtocol, s.join)
-	s.node.swarm.Notify(&network.NotifyBundle{DisconnectedF: func(_ network.Network, c network.Conn) { s.members.forget(c) }})
+	s.node.swarm.Notify(&network.NotifyBundle{
+		ConnectedF:    func(network.Network, network.Conn) { s.writeStatus() },
+		DisconnectedF: func(_ network.Network, c network.Conn) { s.members.forget(c); s.writeStatus() },
+	})
 	if err := s.node.swarm.Listen(config.listen); err != nil {
 		return nil, fmt.Errorf("cannot listen: %w", err)
+	}
+	s.configGen.Store(1)
+	if w, werr := newStatusWriter(config.dir, relayStatusName); werr == nil {
+		s.status = w
+		s.members.onChange = s.writeStatus
+		s.node.sec.setOnChange(s.writeStatus)
+		s.writeStatus()
 	}
 	say.linef("relay %s ready on %s for %d members", id, config.listen, len(config.members))
 	return s, nil
@@ -254,9 +267,13 @@ func (s *relayServer) loadCertificate(config *relayConfig) error {
 func (s *relayServer) reload(next *relayConfig) error {
 	err := s.loadCertificate(next)
 	s.use(next)
+	if err == nil {
+		s.configGen.Add(1)
+	}
 	if err == nil && next.identity != s.config.identity {
 		err = errors.New("a changed identity file name needs a restart")
 	}
+	s.writeStatus()
 	return err
 }
 
@@ -270,7 +287,32 @@ func (s *relayServer) use(config *relayConfig) {
 	s.node.sweep(s.gate)
 }
 
+func (s *relayServer) writeStatus() {
+	if s.status == nil {
+		return
+	}
+	reservations, circuits := s.members.counts()
+	limits := s.config.limits
+	conns := s.node.sec.snapshot(func(peer.ID, string) string { return "member-to-relay" })
+	s.status.write(statusSnapshot{
+		Mode:             "relay",
+		PeerID:           s.node.id.String(),
+		ConfigGeneration: s.configGen.Load(),
+		ObservedAt:       time.Now().UTC(),
+		Ready:            s.members.cert.Load() != nil,
+		Connections:      conns,
+		Resources: statusResources{
+			Circuits:     newResource(int64Ptr(circuits), int64Ptr(limits.Circuits), "circuits"),
+			Reservations: newResource(int64Ptr(reservations), int64Ptr(limits.Reservations), "reservations"),
+			CircuitBytes: newResource(nil, int64Ptr(limits.CircuitBytes), "bytes"),
+		},
+	})
+}
+
 func (s *relayServer) close() {
+	if s.status != nil {
+		s.status.close()
+	}
 	_ = s.relay.Close()
 	_ = s.node.Close()
 }
