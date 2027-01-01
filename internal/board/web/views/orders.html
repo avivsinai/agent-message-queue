@@ -43,8 +43,8 @@
         {{if .Reason}}<p class="note rules-line">Reason: {{.Reason}}</p>{{end}}
         {{if .AcceptedID}}<p class="note rules-line">You accepted the other way.</p>{{end}}
         {{if .CanAccept}}<form class="rules-accept" data-dispatch-form="instruction.accept" data-item="{{.ID}}" data-expect="{{.CurrentID}}">
-          {{if $.WriteToken}}<button type="submit" class="btn primary">Accept this deviation</button>{{else}}<p class="note rules-line">To accept it, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.AcceptCopy}}" aria-label="Copy the accept command">Copy command</button></p>{{end}}
-          <p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn copy">Copy command</button></div>
+          {{if $.WriteToken}}<button type="submit" class="btn primary">Accept this deviation</button>{{else}}<p class="note rules-line">Only you can do this, in a terminal. Ask the coordinator for the exact command.</p>{{end}}
+          <p class="dispatch-result" role="status" aria-live="polite"></p><p class="check-thread" hidden>The acceptance result is unconfirmed, so ask the coordinator to check it before you use Accept this deviation again.</p>
         </form>{{end}}
         {{range .PromiseRows}}<div class="note rules-promise">
           <p>Promise #{{.Number}}{{if .Overdue}} · <span class="rules-overdue">Overdue</span>{{end}}{{with clockText .Due}} · due {{.}}{{end}} · {{.State}}: {{.Text}}</p>
@@ -53,9 +53,9 @@
           {{if .ClosedAt}}<p>Closed {{clockText .ClosedAt}}{{if .CloseReason}}: {{.CloseReason}}{{end}}</p>{{end}}
         </div>{{end}}</div>
         {{if and $.WriteToken .CanAct}}<div class="actions rules-actions">
-          <form data-dispatch-form="instruction.done" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" class="btn">Done</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn copy">Copy command</button></div></form>
-          <form data-dispatch-form="instruction.drop" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" class="btn">Drop</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn copy">Copy command</button></div></form>
-          {{if .CanAgain}}<form data-dispatch-form="instruction.again" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" class="btn">Ask again</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn copy">Copy command</button></div></form>{{end}}
+          <form data-dispatch-form="instruction.done" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" class="btn">Done</button><p class="dispatch-result" role="status" aria-live="polite"></p><p class="check-thread" hidden>The completion result is unconfirmed, so ask the coordinator to check it before you use Done again.</p></form>
+          <form data-dispatch-form="instruction.drop" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" class="btn">Drop</button><p class="dispatch-result" role="status" aria-live="polite"></p><p class="check-thread" hidden>The drop result is unconfirmed, so ask the coordinator to check it before you use Drop again.</p></form>
+          {{if .CanAgain}}<form data-dispatch-form="instruction.again" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" class="btn">Ask again</button><p class="dispatch-result" role="status" aria-live="polite"></p><p class="check-thread" hidden>The repeat request is unconfirmed, so ask the coordinator to check it before you use Ask again.</p></form>{{end}}
         </div>{{end}}
       </article>{{end}}</div>{{else if and .Read (not .ReadError) (not .Truncated)}}<p class="note rules-line">No one-time instructions.</p>{{end}}
     {{end}}
@@ -75,7 +75,7 @@
       <p class="order-text">{{.Pattern}}</p>
       <div class="meta"><span>Project: {{.Project}}</span><span>Last seen <time datetime="{{.LastSeenAt}}">{{.LastSeenText}}</time></span></div>
       <div class="rules-tags"><span class="tag rules-state{{if eq .Answer "blocked"}} is-blocked{{else if eq .Answer "rule"}} is-rule{{end}}">{{if eq .Answer "rule"}}Rule written{{else if eq .Answer "remembered"}}Remembered{{else}}Blocked{{end}}</span><span class="tag">Risk: {{.Risk}}</span></div>
-      {{with .Forget}}<p class="note rules-line">To forget this answer, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.Command}}" aria-label="Copy the forget command">Copy command</button></p>{{end}}
+      {{with .Forget}}<p class="note rules-line">Only you can do this, in a terminal. Ask the coordinator for the exact command.</p>{{end}}
     </article>{{end}}</div>{{else if not .Errors}}<p class="note rules-line">No tool permissions are decided.</p>{{end}}
   </section>{{end}}{{end}}
   {{if and (not $none) ($.HasView "inbox")}}<p class="note rules-foot">Permission questions that wait on you are in your <a href="#inbox">Inbox</a>.</p>{{end}}

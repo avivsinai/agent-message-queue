@@ -2,7 +2,6 @@ package board
 
 import (
 	"encoding/json"
-	stdhtml "html"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -509,10 +508,8 @@ func TestInboxShowsAPlainMessageOnceAndAQuestionOnce(t *testing.T) {
 }
 
 // The board cannot read mail for the owner. Under the plain message rows,
-// once and not per row, one line says to read them in the terminal and one
-// Copy button copies the read command without showing it. The command reads
-// every session that has a card. With no message card there is no line and
-// no button.
+// one line asks the coordinator to read the thread. The read command still
+// covers every session that has a card. With no message card there is no line.
 func TestInboxMessageCardsShareOneReadLine(t *testing.T) {
 	now := requestNow
 	const line = "Read these messages in your terminal."
@@ -545,11 +542,11 @@ func TestInboxMessageCardsShareOneReadLine(t *testing.T) {
 	if at := strings.Index(html, line); at < cards[len(cards)-1][1] {
 		t.Error("the read line is not under the message cards")
 	}
-	buttons := regexp.MustCompile(`<button type="button" class="btn copy" data-command="([^"]*)" data-project-folder>Copy read command</button>`).FindAllStringSubmatch(html, -1)
-	if len(buttons) != 1 {
-		t.Fatalf("read buttons = %d, want one", len(buttons))
+	readLine := sourceBlock(t, html, `<div class="owner-messages-read"`, "</div>")
+	if !strings.Contains(readLine, "Ask the coordinator to read this thread to you.") || strings.Contains(readLine, "data-command=") {
+		t.Fatalf("read line does not give the coordinator instruction: %s", readLine)
 	}
-	command := stdhtml.UnescapeString(buttons[0][1])
+	command := ownerMessagesRead(s.Project(DefaultConfig(), now, "test").Inbox)
 	for _, want := range []string{"--session collab", "--session review", "amq drain --me user --limit 2 --include-body", "amq drain --me user --limit 1 --include-body"} {
 		if !strings.Contains(command, want) {
 			t.Errorf("read command %q lacks %q", command, want)
@@ -604,9 +601,12 @@ func TestInboxMessageCardsShareOneReadLine(t *testing.T) {
 			if !strings.Contains(html, `<p class="note">`+row.note+`</p>`) {
 				t.Errorf("the read line does not say %q", row.note)
 			}
-			buttons := regexp.MustCompile(`data-command="([^"]*)" data-project-folder>Copy read command</button>`).FindAllStringSubmatch(html, -1)
-			if len(buttons) != 1 || !strings.Contains(stdhtml.UnescapeString(buttons[0][1]), "--session review") {
-				t.Errorf("read buttons = %q, want one that reads the review session", buttons)
+			readLine := sourceBlock(t, html, `<div class="owner-messages-read"`, "</div>")
+			if !strings.Contains(readLine, "Ask the coordinator to read this thread to you.") || strings.Contains(readLine, "data-command=") {
+				t.Errorf("read line does not give the coordinator instruction: %s", readLine)
+			}
+			if command := ownerMessagesRead(s.Project(DefaultConfig(), now, "test").Inbox); !strings.Contains(command, "--session review") {
+				t.Errorf("read command does not cover the review session: %q", command)
 			}
 			if strings.Contains(html, "subject decided") || strings.Contains(html, "subject settled") {
 				t.Error("a decision got a message card")
@@ -757,9 +757,9 @@ func TestInboxReviewCardReadsThePublishedStore(t *testing.T) {
 	}
 }
 
-// Mail in the base root is read too: the one Copy button drains the base
-// root next to the named sessions, and with only base-root mail it still
-// shows. The released mail rows keep no base-root command.
+// Mail in the base root is read too: the read command drains the base root
+// next to the named sessions. The page asks the coordinator for the read.
+// The released mail rows keep no base-root command.
 func TestInboxReadLineCoversBaseRootMail(t *testing.T) {
 	now := requestNow
 	base := requestMessage("base", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "", now.Add(-time.Hour))
@@ -790,11 +790,11 @@ func TestInboxReadLineCoversBaseRootMail(t *testing.T) {
 				t.Fatal(err)
 			}
 			html := withoutEmbeddedAssets(out.String())
-			buttons := regexp.MustCompile(`<button type="button" class="btn copy" data-command="([^"]*)" data-project-folder>Copy read command</button>`).FindAllStringSubmatch(html, -1)
-			if len(buttons) != 1 {
-				t.Fatalf("read buttons = %d, want one", len(buttons))
+			readLine := sourceBlock(t, html, `<div class="owner-messages-read"`, "</div>")
+			if !strings.Contains(readLine, "Ask the coordinator to read this thread to you.") || strings.Contains(readLine, "data-command=") {
+				t.Fatalf("read line does not give the coordinator instruction: %s", readLine)
 			}
-			command := stdhtml.UnescapeString(buttons[0][1])
+			command := ownerMessagesRead(m.Inbox)
 			var sessions []string
 			for _, env := range regexp.MustCompile(`amq env (?:--session (\S+) )?--me user --shell sh`).FindAllStringSubmatch(command, -1) {
 				sessions = append(sessions, env[1])

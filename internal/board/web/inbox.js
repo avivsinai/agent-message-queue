@@ -366,16 +366,11 @@
       return {event: "review_disposition", version: 1, task: row.dataset.auditTask, reviewed_event: row.dataset.reviewedEvent, dispositions: findings};
     }
     function controls(row) { return row.querySelectorAll("[data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], [data-dialog-option], [data-dialog-text], [data-dialog-deny], .own-words textarea"); }
-    // The page answers its cards itself, so their terminal fallbacks (copy
-    // buttons, a no-command note) wait hidden. notSent shows them on a card
-    // with no answer bar: the terminal is then the owner's way to answer. A
-    // copy button copies without showing the command.
+    // Plain terminal and coordinator fallbacks wait hidden while the page
+    // answers its cards itself. notSent shows them when no board step remains.
     function fallbacks(row) { return row.querySelectorAll("[data-terminal-fallback]"); }
     function notSent(row, message, note) {
       fallbacks(row).forEach(function (node) { node.hidden = false; });
-      if (row.querySelector("[data-terminal-fallback] [data-project-folder], [data-terminal-fallback][data-project-folder]")) {
-        note = (note ? note + " " : "") + "Run it from the project folder.";
-      }
       result(row, message, note, true);
     }
     function disable(row, disabled) { controls(row).forEach(function (node) { node.disabled = disabled; }); }
@@ -398,7 +393,6 @@
     var passkey = page.passkey ? page.passkey() : null;
     function onThisComputer() { return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname || "localhost"); }
     function passkeyHere() { return !passkey ? "" : onThisComputer() ? passkey.state || "" : passkey.proxy || ""; }
-    function passkeySetup() { return "amq-board passkey add" + (onThisComputer() ? "" : " --address " + window.location.origin); }
     // A one-way door on an address with no passkey cannot send from the page:
     // the card says so before the owner chooses.
     function needsPasskey(row) { return row.dataset.oneWay === "true" && passkeyHere() === "unregistered"; }
@@ -438,23 +432,6 @@
     function named(row, name) {
       return choices(row).filter(function (input) { return name.own ? input.hasAttribute("data-own-words") : input.dataset.option === name.option; })[0] || null;
     }
-    // The command that sends the chosen answer from a terminal: the option's
-    // own, or the one that reads the owner's words.
-    function copyOf(row, input) {
-      var free = row.querySelector("[data-own-words]");
-      var from = input.dataset.answerCommand ? input : free && free.dataset.answerCommand ? free : null;
-      if (!from) { return null; }
-      var where = from.hasAttribute("data-project-folder") ? " in the project folder" : "";
-      var copy = {command: from.dataset.answerCommand, folder: where !== ""};
-      if (from === input && input.hasAttribute("data-option")) {
-        copy.label = "Copy the command for answer " + input.dataset.letter;
-        copy.note = "The command sends the same answer from a terminal" + where + ".";
-      } else {
-        copy.label = "Copy the answer command";
-        copy.note = "The command reads your answer from a terminal" + where + ".";
-      }
-      return copy;
-    }
     // attemptOf reads the chosen row: what it sends and how the card names it.
     // missing says why the row cannot send yet.
     function attemptOf(row) {
@@ -471,7 +448,7 @@
       if (row.dataset.permlearn === "true") { payload.action = permissionWrite ? "permlearn.write" : "permlearn.block"; }
       if (!own) { payload.option = input.dataset.option; }
       if (field) { payload.text = field.value; }
-      var attempt = {payload: payload, chosen: nameOf(input), effect: input.dataset.effect, copy: copyOf(row, input),
+      var attempt = {payload: payload, chosen: nameOf(input), effect: input.dataset.effect,
         // A one-way door and a permission write go through the passkey: no
         // hold on the page, no undo.
         signed: row.dataset.oneWay === "true" || permissionWrite};
@@ -589,42 +566,27 @@
       notice.hidden = !told && !setup;
       notice.classList.toggle("is-error", refused);
       notice.classList.toggle("is-warning", saved || unconfirmed || setup);
-      var words = told ? coded(view.text) : setup ? ["Run ", {code: passkeySetup()}, " once in a terminal, or answer from a terminal."] : [];
-      var choice = setup && chosen(row), terminal = refused ? view.copy : choice ? copyOf(row, choice) : null;
+      var words = told ? coded(view.text) : setup ? ["Only you can do this, in a terminal. Ask the coordinator for the exact command."] : [];
       notice.querySelector(".answer-state-title").textContent = refused ? "Not sent" : saved ? "Saved, not finished" : unconfirmed ? "Not confirmed" :
         setup ? "This answer needs a passkey. No passkey is set up here." : "";
       // The line is a status: it is written only when its words change.
       var line = notice.querySelector(".answer-result");
       if (line.textContent !== plain(words)) { write(line, words); }
-      notice.querySelector(".answer-note").textContent = told ? view.note || "" : terminal ? terminal.note : "";
+      var note = told ? view.note || "" : "";
+      if ((refused || saved) && view.attempt) { note = page.fresh() ? "Use Try again." : "Use Update the page."; }
+      notice.querySelector(".answer-note").textContent = note;
       // Try again exists only for an answer that is known not sent and can go
       // again as it is, and for a saved choice that the server says the same
       // step can finish. On a page that is out of date the update comes first.
-      var retry = notice.querySelector("[data-answer-retry]"), update = notice.querySelector("[data-answer-update]"), add = notice.querySelector("[data-passkey-setup]");
-      var copy = notice.querySelector("[data-answer-copy]"), check = notice.querySelector(".check-thread");
+      var retry = notice.querySelector("[data-answer-retry]"), update = notice.querySelector("[data-answer-update]");
+      var check = notice.querySelector(".check-thread");
       var again = (refused || saved) && !!view.attempt;
       retry.hidden = !again || !page.fresh();
-      update.hidden = !again || page.fresh();
-      add.hidden = !setup;
-      if (setup) { add.dataset.command = passkeySetup(); }
+      update.hidden = !unconfirmed && (!again || page.fresh());
       notice.querySelector("[data-passkey-again]").hidden = !setup;
       notice.querySelector("[data-passkey-said]").textContent = passkeyChecked || "After the setup:";
-      // Before a choice the copy button says what it waits for.
-      var waits = setup && !choice && choices(row).some(function (input) { return input.dataset.answerCommand; });
-      copy.hidden = !terminal && !waits;
-      copy.disabled = waits;
-      if (terminal) {
-        copy.textContent = terminal.label;
-        copy.dataset.command = terminal.command;
-        if (terminal.folder) { copy.dataset.projectFolder = ""; } else { delete copy.dataset.projectFolder; }
-      } else if (waits) {
-        copy.textContent = "Choose an answer to copy its command";
-        delete copy.dataset.command;
-      }
-      var thread = check.querySelector("button");
-      if (unconfirmed && view.check) { thread.dataset.command = view.check; }
-      check.hidden = !(unconfirmed && thread.dataset.command);
-      notice.querySelector(".answer-state-actions").hidden = retry.hidden && update.hidden && add.hidden && copy.hidden && check.hidden;
+      check.hidden = !unconfirmed;
+      notice.querySelector(".answer-state-actions").hidden = retry.hidden && update.hidden && check.hidden;
     }
     // reopens says that a card in this state takes another choice.
     function reopens(state) { return state === "refused" || state === "saved"; }
@@ -650,8 +612,7 @@
       if (["sending", "sent", "unconfirmed"].indexOf(state) < 0) { return null; }
       var line = row.querySelector(".answer-result"), note = row.querySelector(".answer-note"), check = row.querySelector(".check-thread");
       return {state:state, message:line ? line.textContent : "", note:note ? note.textContent : "", check:check ? {
-        command:check.querySelector("button").dataset.command,
-        text:check.querySelector("button").textContent
+        text:check.textContent
       } : null};
     }
     // An acknowledged card stays open for an answer; its line says what was told.
@@ -674,8 +635,7 @@
       if (saved.state === "unconfirmed" && row.dataset.overrule) { disable(row, false); }
       if (saved.state === "unconfirmed" && saved.check) {
         var check = row.querySelector(".check-thread");
-        check.querySelector("button").dataset.command = saved.check.command;
-        check.querySelector("button").textContent = saved.check.text;
+        check.textContent = saved.check.text;
         check.hidden = false;
       }
     }
@@ -810,7 +770,7 @@
       // Refused means that nothing was sent, so the card offers Try again.
       function refuse(target, why) {
         if (saved) { unfinished(target, why, attempt); return; }
-        var view = {attempt: attempt, chosen: attempt.chosen, copy: attempt.copy, note: attempt.copy ? attempt.copy.note : "",
+        var view = {attempt: attempt, chosen: attempt.chosen,
           text: sentence(why) + " Nothing reached " + to + "."};
         show(target, "refused", view);
         page.say("Not sent. " + view.text);
@@ -881,14 +841,14 @@
         // so offers Try again, only when the server says that a retry is right.
         unfinished(target, outcome.why, outcome.retry ? attempt : null);
       } else {
-        // The answer may have reached the agent: the card offers no way to
-        // send again, only the thread.
-        var view = {chosen: attempt.chosen, check: outcome.command || "", note: outcome.reason ? sentence(outcome.reason) : "",
-          text: "The board does not know if " + to + " got " + attempt.name + ". Read the thread before you answer again."};
+        // The answer may have reached the agent. The page checks for it before
+        // the owner answers again.
+        var view = {chosen: attempt.chosen, note: outcome.reason ? sentence(outcome.reason) : "",
+          text: "The board does not know if " + to + " got " + attempt.name + ". Use Update the page before you answer again."};
         show(target, "unconfirmed", view);
         page.say("Not confirmed. " + view.text);
         var thread = target.querySelector(".check-thread");
-        moveFocus(target, thread.hidden ? target : thread.querySelector("button"));
+        moveFocus(target, thread.hidden ? target : target.querySelector("[data-answer-update]"));
       }
     }
     content.addEventListener("click", function (event) {
@@ -1160,7 +1120,7 @@
           return;
         }
         if (!navigator.onLine) {
-          notSent(row, "Not sent: the board server did not answer. Nothing was sent.", "Try again, or copy the answer and run it in your terminal.");
+          notSent(row, "Not sent: the board server did not answer. Nothing was sent.", "Use Send dispositions to try again.");
           return;
         }
         var questionID = row.dataset.question;
@@ -1186,12 +1146,10 @@
           delete target.dataset.delivery;
           disable(target, false);
           if (outcome.kind === "closed") { result(target, "Not sent: it was already answered or closed.", "Reload the page.", true); }
-          else { notSent(target, "Not sent: " + outcome.why + ".", "Copy the answer and run it in your terminal."); }
+          else { notSent(target, "Not sent: " + outcome.why + ".", "Use Send dispositions to try again."); }
         } else {
           target.dataset.delivery = "unconfirmed";
           var check = target.querySelector(".check-thread");
-          if (outcome.command) { check.querySelector("button").dataset.command = outcome.command; }
-          check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
           check.hidden = false;
           result(target, "Delivery unconfirmed. Check the thread:", outcome.reason || "", true);
         }
@@ -1230,7 +1188,7 @@
       if (!row || button.disabled || row.dataset.delivery === "sending" || row.dataset.delivery === "sent" || stale(row)) { return; }
       var option = button.dataset.overruleOption;
       if (!navigator.onLine) {
-        notSent(row, "Not sent: the board server did not answer. Nothing was sent.", "Copy the command and run it in your terminal.");
+        notSent(row, "Not sent: the board server did not answer. Nothing was sent.", "Use the same Overrule: choose button to try again.");
         return;
       }
       var key = deliveryKey(row);
@@ -1270,7 +1228,7 @@
           overruleDone(target);
           delete target.dataset.delivery;
           disable(target, false);
-          notSent(target, "Not sent: " + reply.reason + ".", "Copy the command and run it in your terminal.");
+          notSent(target, "Not sent: " + reply.reason + ".", "Use the same Overrule: choose button to try again.");
           rememberDelivery(target);
         } else { uncertain(); }
       } catch (_) { uncertain(); }

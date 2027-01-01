@@ -1089,8 +1089,8 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				if tc.name == "root/html" {
 					// The page names the project folder in a message body by its label.
 					expectPublicContent(t, "message body folder label", out, "Inspect "+board.ProjectLabel("", sweep.dir)+"/private/report.go", false)
-					// The page shows no command: the list command is copied, never shown.
-					expectPublicContent(t, "native-ID worktree note", out, "The board cannot write its remove command. List the worktrees in the project folder to find it.", false)
+					// The page names the coordinator without showing a command.
+					expectPublicContent(t, "native-ID worktree note", out, "The board cannot identify this worktree safely, so ask the coordinator to identify it and its owner for removal.", false)
 					expectPrivacyProjectHeader(t, sweep, out)
 				}
 				if tc.name == "floor/text" || tc.name == "floor/json" {

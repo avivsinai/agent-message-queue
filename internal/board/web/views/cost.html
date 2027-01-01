@@ -24,8 +24,8 @@
     </div>
     {{with .AboutLines}}<details class="usage-disclosure item-details" id="usage-about"><summary>About these figures</summary>{{range .}}<p class="note">{{.}}</p>{{end}}</details>{{end}}
     {{with .KindUnset}}<details class="usage-disclosure item-details" id="usage-billing"><summary>Set how an account is billed</summary>
-      <p class="note">The board does not know if these accounts are subscriptions or pay for each token. To tell it, add the setting key of an account to the board settings file.</p>
-      {{range .}}<div class="usage-line"><span class="usage-row-label">{{.Account}}<code class="usage-setting">{{.KindKey}}</code></span><button type="button" class="btn small copy" data-command="{{.KindKey}}" data-copy-text aria-label="Copy the setting key of {{.Account}}">Copy</button></div>{{end}}
+      <p class="note">The board does not know how these accounts are billed. Only you can set how they are billed, in a terminal. Ask the coordinator for the exact command.</p>
+      {{range .}}<div class="usage-line"><span class="usage-row-label">{{.Account}}<code class="usage-setting">{{.KindKey}}</code></span></div>{{end}}
     </details>{{end}}
     {{if .Fleet}}<details class="usage-disclosure item-details" id="usage-fleet"><summary>Fleet usage</summary><p class="note">{{.Fleet}}</p>{{range .OtherSessions}}<p class="note">{{.}}</p>{{end}}</details>{{end}}
   </div>

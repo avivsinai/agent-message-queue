@@ -26,8 +26,7 @@ Inbox. Its HTML routes are Inbox, Work, Teams, Rules, Health,
 and Usage. Rules contains
 standing rules and owner instructions. Usage contains
 cost and model outcomes. Every figure comes from the published model. The page shows publication freshness and
-each source not fully read. An unanswered copy action falls back to a
-selectable command field. The live page polls `pane.json` every
+each source not fully read. The live page polls `pane.json` every
 15 seconds and applies a newer publication or confirmed read-clock
 projection in place when the page is idle. It keeps the current view,
 drafts, delivery state, focus and scroll position. Replacement waits for
@@ -97,8 +96,9 @@ roster, and validates the recipient in the child roster. The command supplies
 the canonical direct thread and reads literal text on stdin. It requires an
 owner-unpinned serve process, under the same guard as browser answers.
 The close-team handoff uses the same authenticated route to a declared lead
-in the pinned named session. Other named-session plates keep their copy-only
-send commands; no session field can select a cross-project or fanout send.
+in the pinned named session. Other named-session plates direct the owner to
+the live board for messaging. No session field can select a cross-project or
+fanout send.
 
 Every Close/Resume preview and command resolves and validates the selected
 session's authenticated context. The board's base identity cannot substitute

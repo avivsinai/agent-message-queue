@@ -213,7 +213,7 @@ func passkeyStateText(state string) string {
 }
 
 // staleText is the page's stale notice in plain words. The terminal faces
-// print StalenessText; the page offers the command only as a copy button.
+// print StalenessText; the page names the coordinator as its recovery actor.
 func staleText(m Model) string {
 	if !m.Stale {
 		return ""

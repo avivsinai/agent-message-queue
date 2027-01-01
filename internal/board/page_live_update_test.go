@@ -430,8 +430,7 @@ window.amqInbox.pending = function () { return holdPending; };
     if (state === "unconfirmed") {
       const check = before.querySelector(".check-thread");
       check.hidden = false;
-      check.querySelector("button").dataset.command = "amq trace --id request-1";
-      check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
+      check.textContent = "unconfirmed thread instruction";
     }
     nextModel.generation = 8 + index;
     await retryClick({target:{closest(){return {};}}});
@@ -442,15 +441,12 @@ window.amqInbox.pending = function () { return holdPending; };
     assert.strictEqual(restored.querySelector(".answer-result").textContent, state + " result", state + " result was lost");
     assert.strictEqual(restored.querySelector(".answer-note").textContent, state + " note", state + " note was lost");
     assert.ok(restored.querySelectorAll("[data-audit-disposition]").every(button => button.disabled), state + " controls were re-enabled");
-    // The server shows the copy buttons of an answerable card, so a page
-    // without script has a way to answer;
-    // the live page hides them on every card it can answer itself.
-    assert.strictEqual(restored.copies.hidden, true, state + " card kept its copy buttons beside working answer boxes");
+    // The live page hides the plain fallback beside working answer boxes.
+    assert.strictEqual(restored.copies.hidden, true, state + " card kept its fallback beside working answer boxes");
     if (state === "unconfirmed") {
       const check = restored.querySelector(".check-thread");
-      assert.strictEqual(check.hidden, false, "unconfirmed Check Thread receipt was lost");
-      assert.strictEqual(check.querySelector("button").dataset.command, "amq trace --id request-1", "Check Thread copy command was lost");
-      assert.strictEqual(check.querySelector("button").textContent, "Copy thread command (Run from the project folder)", "Check Thread button text was lost");
+      assert.strictEqual(check.hidden, false, "unconfirmed thread instruction was lost");
+      assert.strictEqual(check.textContent, "unconfirmed thread instruction", "unconfirmed instruction text was lost");
     }
     assert.strictEqual(fetches.length, deliveryBase + 11 + index * 2, state + " replacement did not finish");
   }

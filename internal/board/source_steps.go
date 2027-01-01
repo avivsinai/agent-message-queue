@@ -160,8 +160,8 @@ func sanitizeLegacyClaudePart(part string, translations map[string]string) strin
 	return legacyClaudePublicDetail
 }
 
-// ownerStep is one owner step: a command the owner can copy, or words when
-// the step is not a command.
+// ownerStep is one owner step: a command for the terminal face, or words
+// when the step is not a command.
 type ownerStep struct {
 	Text    string
 	Command *Action

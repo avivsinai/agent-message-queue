@@ -4,13 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,32 +93,24 @@ func TestFullJSONWithEvidenceUsesPublicMessageKeys(t *testing.T) {
 }
 
 // CI run 48974768887: parallel runner load delayed a completed command's pipe copy beyond exec.WaitDelay. Run this process-level command test outside the parallel set.
-var copyCommandAttr = regexp.MustCompile(`data-command="([^"]*)"`)
-
 func TestRequestsPageExactThreadCommandExecutes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
 	}
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
-	var page strings.Builder
-	if err := board.WriteHTML(&page, f.model, "test"); err != nil {
-		t.Fatal(err)
-	}
-	// The page shows no command; each copy button carries one.
-	var commands []string
-	for _, match := range copyCommandAttr.FindAllStringSubmatch(page.String(), -1) {
-		if command := html.UnescapeString(match[1]); strings.Contains(command, "amq thread --id ") && !slices.Contains(commands, command) {
-			commands = append(commands, command)
+	ownerRoot := filepath.Join(f.store.BaseRoot, "owner")
+	commands := make([]string, 0, 2)
+	for _, threadID := range []string{"publish", "internal"} {
+		read, ok := board.ShowThread(ownerRoot, "owner", threadID)
+		if !ok {
+			t.Fatalf("no exact-thread command for %s", threadID)
 		}
-	}
-	if len(commands) == 0 {
-		t.Fatal("Requests page has no Copy button for the exact-thread command")
+		commands = append(commands, read.Command)
 	}
 	tools := t.TempDir()
 	if err := os.Symlink(amqTestExe, filepath.Join(tools, "amq")); err != nil {
 		t.Fatal(err)
 	}
-	ownerRoot := filepath.Join(f.store.BaseRoot, "owner")
 	for _, command := range commands {
 		threadID, want, unwanted := "publish", "When?", "Ready?"
 		if strings.Contains(command, "--id internal") {

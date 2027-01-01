@@ -431,8 +431,8 @@ func nativeCoderServedFaces(t *testing.T, model Model) map[string]func() ([]byte
 	if err := writeLiveHTML(&html, model, token, ""); err != nil {
 		t.Fatalf("render live model HTML: %v", err)
 	}
-	if !strings.Contains(html.String(), ">Copy thread command</button>") {
-		t.Fatal("served HTML fixture does not contain the model-request thread")
+	if !strings.Contains(html.String(), "Ask the coordinator to read this thread to you.") {
+		t.Fatal("served HTML fixture does not contain the model-request thread instruction")
 	}
 	pane, err := PaneJSON(model)
 	if err != nil {

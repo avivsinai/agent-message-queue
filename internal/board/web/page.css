@@ -194,14 +194,11 @@ textarea, .text-input { width: 100%; padding: 9px 11px; border: 1px solid var(--
 .live-fail .live-dot, .is-failed > .live-dot { background: var(--danger); }
 .live-fail [role="alert"] { display: block; }
 .live-fail .linkish { color: var(--danger); font-weight: 700; text-decoration-color: currentColor; }
-/* A link styled as a button or a chip, the quiet button, a failed copy, an icon in a button. */
+/* A link styled as a button or a chip, the quiet button, an icon in a button. */
 a.btn, a.chip { display: inline-flex; align-items: center; text-decoration: none; }
 /* A ghost button has no box, so it takes the link's underline to read as an action. */
 .btn.ghost { border-color: transparent; background: transparent; text-decoration: underline; text-decoration-color: var(--field); text-decoration-thickness: 1px; text-underline-offset: 3px; }
 .btn.ghost:hover { background: var(--active); text-decoration-color: currentColor; }
-.btn.is-failed, .btn.is-failed:hover { background: var(--card); color: var(--danger); border-color: var(--danger-line); }
-/* Shown only when copying fails: a .cmd field on its own row. */
-.copy-fallback { flex-basis: 100%; width: 100%; }
 .btn[aria-busy="true"] { cursor: wait; }
 .btn svg { width: 16px; height: 16px; vertical-align: -3px; }
 .linkish { border: 0; background: transparent; padding: 0; cursor: pointer; text-align: left; }
@@ -244,9 +241,6 @@ h2.section .aside { font-weight: 400; color: var(--muted); font-size: 13px; marg
 @media (pointer: coarse), (max-width: 860px) {
   .btn, .chip, .nav-item, .tabs > a { min-height: 44px; }
 }
-@media (pointer: coarse) {
-  .cmd textarea { font-size: 16px; }
-}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
@@ -279,9 +273,6 @@ details[open] > summary:not(.btn)::before { transform: translateY(-3px) rotate(4
 dl { display: grid; grid-template-columns: minmax(7rem, 1fr) minmax(0, 3fr); gap: .5rem 1rem; font-size: .875rem; }
 dt { color: var(--muted); }
 dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.cmd { display: flex; align-items: flex-end; gap: .75rem; flex-wrap: wrap; margin-top: 1rem; }
-.cmd textarea{field-sizing:content;max-height:16rem;overflow:auto;font:14px/1.5 var(--code)}
-.cmd-label { display: grid; gap: .5rem; color: var(--muted); flex: 1 1 18rem; min-width: 0; font-size: .875rem; }
 /* The status table of the reference design: Health and Usage share it. */
 .status-table-wrap { overflow-x: auto; }
 .status-table { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -300,7 +291,6 @@ dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .review-meta { color: var(--muted); margin-block: .5rem 1.5rem; overflow-wrap: anywhere; }
 .review-body { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; font: 1rem/1.6 var(--font-code); }
 
-.check-thread input { display: block; width: 100%; margin: .5rem 0; }
 .answer-result, .answer-note { overflow-wrap: anywhere; }
 .owner-send form { display: grid; gap: .75rem; max-width: 42rem; }
 .owner-send label { display: grid; gap: .375rem; }
@@ -354,9 +344,8 @@ dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .mark-door { position: relative; display: inline-block; box-sizing: border-box; width: .75rem; height: 1rem; border: 1.5px solid var(--ink); border-radius: 0; margin: 0 .375rem 0 0; vertical-align: -.1875rem; }
 .mark-door::before { content: ""; position: absolute; top: .25rem; bottom: .25rem; right: -1.5px; width: .25rem; background: var(--surface); }
 
-/* The stale notice opens the page column, above the view's title: its words
-   on the left, the Copy command button on the right, or on its own line
-   below the words when the column is narrow. */
+/* The stale notice opens the page column, above the view's title. Its words
+   and the coordinator's action wrap onto separate lines in a narrow column. */
 .snapshot-stale { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 24px; padding: 10px 14px; border-radius: 12px; background: var(--warning-bg); font-size: 14px; }
 .snapshot-stale > [data-stale-text] { flex: 1 1 20rem; }
 

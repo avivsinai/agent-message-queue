@@ -25,7 +25,7 @@
     </div>{{end}}
   </nav></aside>
   <main id="content" tabindex="-1"{{if .WriteToken}} data-write-token="{{.WriteToken}}"{{end}}><div class="page" id="page">
-      <p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}><span data-stale-text>{{.StaleText}}</span> <button type="button" class="btn copy" data-command="amq-board sync" data-project-folder>Copy command</button></p>
+      <p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}><span data-stale-text>{{.StaleText}}</span> <span>Ask the coordinator to restart the board.</span></p>
       {{if .AnswerNotice}}<p class="answer-note" data-answer-notice>{{.AnswerNotice}}</p>{{end}}
 {{end}}
 {{define "page-end"}}</div></main>
