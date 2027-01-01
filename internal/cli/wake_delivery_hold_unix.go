@@ -408,6 +408,7 @@ func inspectWakeDialogEntries(entries []wakeDialogEntry, name, root, handle stri
 		}
 		if valid && m.Event == wakeDialogStartupEvent {
 			out.startup = describeWakeStartupHold(root, handle, m, since, now)
+			out.startup.Kind = m.Kind
 		}
 		if !valid {
 			m = wakeDialogMarker{Harness: name}
