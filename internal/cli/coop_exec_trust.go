@@ -759,9 +759,9 @@ func startupDialogMarkerFor(binaryPath string, args []string, wd string, recorde
 	// that setting in effect).
 	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness, Cwd: dir, Kind: wakeStartupKindUpdate}
 	if trust != startupTrustAccepted {
-		if cacheRuledOut {
-			marker.Kind = wakeStartupKindReview
-		}
+		// The legacy empty kind names folder trust. Update and hook-review
+		// advice cannot tell the owner how to answer that screen.
+		marker.Kind = ""
 		return marker, true
 	}
 	// Codex asks hooks/list for its config.cwd, which starts from the
@@ -1176,16 +1176,20 @@ func codexStartupHoldRelease(marker wakeDialogMarker) string {
 	if marker.RolloutEvidence {
 		hook = codexStartupRolloutRelease
 	}
-	switch {
-	case marker.Kind == wakeStartupKindResumeDir:
+	switch marker.Kind {
+	case wakeStartupKindResumeDir:
 		return "Codex resumes the thread in its own directory or may ask which directory to use (tui.resume_cwd is session or cannot be read), where a trust, hook review or directory screen can show; " + hook
-	case marker.Kind == wakeStartupKindReview:
+	case wakeStartupKindReview:
 		return fmt.Sprintf("Codex may ask whether to trust %s or to review new or changed hooks, and a trust record does not show that the hook review closed; %s", marker.Cwd, hook)
-	case marker.Kind == wakeStartupKindUpdate:
+	case wakeStartupKindUpdate:
 		return "Codex may show its update prompt, whose default choice runs the upgrade; " + hook +
 			"; setting " + codexUpdateCheckKey + " = false in $CODEX_HOME/config.toml (default ~/.codex/config.toml) prevents ordinary update prompts; it does not release this open hold, and a later launch starts without one only when Codex reports the check off and no requirement turns it on"
-	case codexlaunch.NearestGitAncestor(marker.Cwd) == "":
-		return fmt.Sprintf("Codex may ask whether to trust %s, which is outside a git checkout, where AMQ cannot read Codex's decision; %s", marker.Cwd, hook)
+	case "":
+		outsideGit := ""
+		if codexlaunch.NearestGitAncestor(marker.Cwd) == "" {
+			outsideGit = ", outside a git checkout, where AMQ cannot read Codex's decision"
+		}
+		return fmt.Sprintf("Codex may ask whether to trust %s%s. An update prompt (its default choice runs the upgrade) can show before it, and a hook review after it. Answer them, trust the folder, then send the first prompt (for example resume with a prompt). %s", marker.Cwd, outsideGit, hook)
 	}
 	return fmt.Sprintf("Codex asks whether to trust %s; %s", marker.Cwd, hook)
 }
