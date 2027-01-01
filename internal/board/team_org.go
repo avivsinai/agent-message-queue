@@ -21,6 +21,7 @@ type TeamOrgPage struct {
 	// every row and every team of the List.
 	noChart, noTeam []TeamOrgNode
 	noChartTeams    int
+	old             map[teamOrgSeatKey]bool
 }
 
 type TeamOrgTeam struct {
@@ -552,11 +553,16 @@ func buildTeamOrgChart(org *TeamOrgPage) teamOrgChart {
 	}
 	seen := map[string]bool{}
 	chips := map[string]int{}
+	old := 0
 	count := func(node TeamOrgNode) {
 		if seen[node.Key()] {
 			return
 		}
 		seen[node.Key()] = true
+		if org.old[teamOrgSeatKey{session: node.Session, handle: node.Handle}] {
+			old++
+			return
+		}
 		chips[node.Chip()]++
 		if node.Chip() == "waits" {
 			chart.Waiting = append(chart.Waiting, node)
@@ -626,7 +632,13 @@ func buildTeamOrgChart(org *TeamOrgPage) teamOrgChart {
 		}
 	}
 	chart.Summary = strings.TrimSpace(text + strings.Join(more, ", "))
-	if len(more) > 0 {
+	if old > 0 {
+		if len(more) > 0 {
+			chart.Summary += ", and"
+		}
+		chart.Summary += fmt.Sprintf(" %d old", old)
+	}
+	if len(more) > 0 || old > 0 {
 		chart.Summary += "."
 	}
 	// The bar is measured in half columns: column i spans [2i, 2i+2], its
