@@ -258,14 +258,6 @@
       "description": "Shared reading surface with a title and reason.",
       "html": "<article class=\"ds-list\"><h2>Review the proposed change</h2><p>A review request needs your response.</p></article>",
       "css": ".ds-list{font-family:var(--font-ui);border:1px solid var(--divider);border-radius:.75rem;padding:1.25rem 1.5rem;background:var(--surface);color:var(--ink)}.ds-list h2{margin:0;font-size:1.125rem;font-weight:600;line-height:1.4445}.ds-list p{margin:.5rem 0 0;font-size:1rem;line-height:1.5}"
-    },
-    {
-      "name": "Command Field",
-      "kind": "input",
-      "refersTo": "command",
-      "description": "Selectable readonly command in inline context.",
-      "html": "<label class=\"ds-command\">Inspect source<textarea readonly rows=\"2\" spellcheck=\"false\">amq --help</textarea></label>",
-      "css": ".ds-command{font-family:var(--font-ui);display:grid;gap:.5rem;color:var(--muted);font-size:.875rem}.ds-command textarea{width:100%;min-height:4.5rem;resize:vertical;padding:.75rem;border:1px solid var(--control);border-radius:.5rem;background:var(--surface);color:var(--ink);font-family:var(--font-code);font-size:.875rem;line-height:1.5}.ds-command textarea:focus-visible{outline:3px solid var(--accent);outline-offset:3px;}"
     }
   ],
   "narrative": {
