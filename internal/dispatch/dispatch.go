@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/plan"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -28,6 +29,8 @@ type Request struct {
 	Resume                    bool
 	PR                        int
 	Root                      thread.ScanRoot
+	BaseRoot                  string
+	Follow                    *FollowRequest
 }
 
 type Message struct {
@@ -38,24 +41,27 @@ type Message struct {
 }
 
 type Result struct {
-	Landing          *LandingResult `json:"landing,omitempty"`
-	Item             string         `json:"task_ref"`
-	Thread           string         `json:"thread"`
-	Tracker          string         `json:"tracker"`
-	Opener           string         `json:"opener_id,omitempty"`
-	Settlement       string         `json:"settle_id,omitempty"`
-	Notice           string         `json:"notice_id,omitempty"`
-	BusClosed        bool           `json:"bus_closed"`
-	BusCommitted     bool           `json:"bus_committed"`
-	Routed           bool           `json:"routed,omitempty"`
-	FailedLeg        string         `json:"failed_leg,omitempty"`
-	Error            string         `json:"error,omitempty"`
-	TrackerError     string         `json:"tracker_error,omitempty"`
-	Assignee         string         `json:"assignee,omitempty"`
-	Parked           bool           `json:"parked,omitempty"`
-	ParkEvent        string         `json:"park_event_id,omitempty"`
-	Priority         *int           `json:"priority,omitempty"`
-	EstimatedMinutes *int           `json:"estimated_minutes,omitempty"`
+	Landing           *LandingResult `json:"landing,omitempty"`
+	Item              string         `json:"task_ref"`
+	Thread            string         `json:"thread"`
+	Tracker           string         `json:"tracker"`
+	Opener            string         `json:"opener_id,omitempty"`
+	Settlement        string         `json:"settle_id,omitempty"`
+	Notice            string         `json:"notice_id,omitempty"`
+	BusClosed         bool           `json:"bus_closed"`
+	BusCommitted      bool           `json:"bus_committed"`
+	Routed            bool           `json:"routed,omitempty"`
+	FailedLeg         string         `json:"failed_leg,omitempty"`
+	Error             string         `json:"error,omitempty"`
+	TrackerError      string         `json:"tracker_error,omitempty"`
+	Assignee          string         `json:"assignee,omitempty"`
+	Parked            bool           `json:"parked,omitempty"`
+	ParkEvent         string         `json:"park_event_id,omitempty"`
+	Priority          *int           `json:"priority,omitempty"`
+	EstimatedMinutes  *int           `json:"estimated_minutes,omitempty"`
+	PlanMove          *plan.Move     `json:"plan_move,omitempty"`
+	PlanFallback      string         `json:"plan_fallback,omitempty"`
+	PlanBudgetUnknown []string       `json:"plan_budget_unknown,omitempty"`
 }
 
 // MarshalJSON keeps non-Beads envelopes unchanged while emitting an explicit

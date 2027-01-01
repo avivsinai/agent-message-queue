@@ -78,7 +78,7 @@ func TestSyncPlanHotReloadsDispatchPlanAndKeepsLastGood(t *testing.T) {
 			t.Fatal(err)
 		}
 		rcPath := filepath.Join(filepath.Dir(run.store.BaseRoot), ".amqrc")
-		if err := os.WriteFile(rcPath, []byte(`{"root":".agent-mail","dispatch":{"plan":"follow"}}`), 0o600); err != nil {
+		if err := os.WriteFile(rcPath, []byte(`{"root":".agent-mail","dispatch":{"plan":"auto"}}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		var logs []string
@@ -125,6 +125,13 @@ func TestSyncPlanHotReloadsDispatchPlanAndKeepsLastGood(t *testing.T) {
 				wantLogs: 0,
 			},
 			{
+				name:     "follow writes plan",
+				content:  `{"root":".agent-mail","dispatch":{"plan":"follow"}}`,
+				passes:   1,
+				wantPlan: true,
+				wantLogs: 0,
+			},
+			{
 				name:     "off removes plan without restart",
 				content:  `{"root":".agent-mail","dispatch":{"plan":"off"}}`,
 				passes:   1,
@@ -133,7 +140,7 @@ func TestSyncPlanHotReloadsDispatchPlanAndKeepsLastGood(t *testing.T) {
 			},
 			{
 				name:     "refused edit logs once and keeps off",
-				content:  `{"root":".agent-mail","dispatch":{"plan":"follow"}}`,
+				content:  `{"root":".agent-mail","dispatch":{"plan":"auto"}}`,
 				passes:   2,
 				wantPlan: false,
 				wantLogs: 1,

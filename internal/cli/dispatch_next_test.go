@@ -144,6 +144,14 @@ func (cards pullTestCards) run(argv []string) ([]byte, error) {
 		}
 	case slices.Contains(argv, "--assignee"):
 		return []byte("[]"), nil
+	case slices.Equal(argv, []string{"bd", "--readonly", "--sandbox", "list", "--status", "in_progress", "--limit", "0", "--json"}):
+		rows := pullTestCards{}
+		for _, card := range cards {
+			if card.Status == "in_progress" {
+				rows = append(rows, card)
+			}
+		}
+		return json.Marshal(rows)
 	case slices.Contains(argv, "ready") && slices.Contains(argv, "--unassigned") && slices.Contains(argv, "fleet"):
 		var rows pullTestCards
 		for _, c := range cards {

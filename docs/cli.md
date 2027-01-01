@@ -2616,7 +2616,7 @@ Usage:
   amq dispatch next [--me <seat>] [--json]
 
 Claim a ready, unassigned Beads item labeled fleet. The project .amqrc must name dispatch.lead.
-Items are ordered by priority, then oldest. Exit 3 means no claimable item. Epics are not offered. JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds.
+Items are ordered by priority, then oldest unless dispatch.plan is follow and a fresh plan names this seat's Build move. A planned wait exits 6 with its reason; a missing, stale, foreign, or no-move plan falls back with one explanatory line. Exit 3 means no claimable item. Epics are not offered. JSON includes priority and estimated_minutes when available; missing and outlier estimates warn without blocking. The optional median read is capped at 2 seconds.
 An assigned Beads item in progress blocks a claim unless it is an epic or has an open blocker.
 Other open todos and review requests in the default thread open window block a new claim.
 

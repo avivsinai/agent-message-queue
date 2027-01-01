@@ -335,16 +335,22 @@ func TestDispatchPlanHonorsDispatchPlanSetting(t *testing.T) {
 		t.Fatalf("dispatchPlan off json = %q, want mode=off and no plan", gotJSON)
 	}
 
-	for _, content := range []string{
-		`{"root":".agent-mail","dispatch":{"plan":"follow"}}`,
-		`{"root":".agent-mail","dispatch":{"plan":"auto"}}`,
-	} {
-		if err := os.WriteFile(rcPath, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		err := dispatchPlan([]string{"--root", root}, now.Add(time.Second))
-		if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), `accepted values are "off" and "advise"`) {
-			t.Fatalf("dispatchPlan(%s) err = %v (code %d), want exit 2 naming accepted values", content, err, GetExitCode(err))
-		}
+	if err := os.WriteFile(rcPath, []byte(`{"root":".agent-mail","dispatch":{"plan":"follow"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	followText, err := captureStdout(t, func() error {
+		return dispatchPlan([]string{"--root", root}, now.Add(time.Second))
+	})
+	if err != nil || !strings.Contains(followText, "Advice only") {
+		t.Fatalf("dispatchPlan(follow) = %q, %v; want the read-only stored plan", followText, err)
+	}
+
+	content := `{"root":".agent-mail","dispatch":{"plan":"auto"}}`
+	if err := os.WriteFile(rcPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = dispatchPlan([]string{"--root", root}, now.Add(time.Second))
+	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), `accepted values are "off", "advise", and "follow"`) {
+		t.Fatalf("dispatchPlan(%s) err = %v (code %d), want exit 2 naming accepted values", content, err, GetExitCode(err))
 	}
 }

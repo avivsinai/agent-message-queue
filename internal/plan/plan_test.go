@@ -401,6 +401,22 @@ func TestReviewDoesNotUseBudgetAndLoadDoesNotRefuse(t *testing.T) {
 	}
 }
 
+func TestAccountBudgetRefusalDeduplicatesReviewHolder(t *testing.T) {
+	// Regression from the awtt.8 exact-head review: a Review-stage tracker card
+	// is the same held work, not another build against the login budget.
+	items := []Item{
+		{ID: "review", Stage: Review, Holder: "h/a/a", Authors: []string{"h/a/a"}, Class: Medium, Since: testNow},
+		ready("next", P2, Medium, 0),
+	}
+	w := testWorld(items, testSeat("a"), testSeat("b"))
+	w.History = fiveAccountStarts()
+	w.Seats[0].Account, w.Seats[1].Account = "acct", "acct"
+	w.Accounts = accountWindow(.8) // One active task fits; two do not.
+	if reason, refused := AccountBudgetRefusal(w, "h/a/a", map[string]string{"review": "a"}); refused {
+		t.Fatalf("Review-stage holder counted as another build: %+v", reason)
+	}
+}
+
 func TestComputeDistinguishesReadyAndBlockedWork(t *testing.T) {
 	items := []Item{
 		ready("takeable", P2, Small, 0),

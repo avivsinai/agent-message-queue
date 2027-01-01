@@ -378,7 +378,33 @@ func (c *computer) refusal(si, seat int) (Reason, bool) {
 	if s.verb == Build || s.verb == Repair && (holder < 0 || c.seats[holder].Account != account) {
 		extra = 1
 	}
-	tasks := c.accountSpend(account) + extra
+	return c.accountBudgetRefusal(seat, extra, nil)
+}
+
+// HasKnownAccountBudget reports whether the seat's login has at least one
+// usable usage window. An unknown budget never becomes a zero limit.
+func HasKnownAccountBudget(world World, seatID string) bool {
+	c := newComputer(world)
+	seat := c.seatIndex(seatID)
+	return seat >= 0 && len(c.budgets[c.seats[seat].Account]) > 0
+}
+
+// AccountBudgetRefusal applies the planner's login-budget rule to one extra
+// build. fresh maps currently in-progress tracker items to their holder handle;
+// it closes the gap between the stored World and a serialized claim. The
+// function is pure: it reads no tracker, filesystem, clock, or network state.
+func AccountBudgetRefusal(world World, seatID string, fresh map[string]string) (Reason, bool) {
+	c := newComputer(world)
+	seat := c.seatIndex(seatID)
+	if seat < 0 {
+		return Reason{}, false
+	}
+	return c.accountBudgetRefusal(seat, 1, fresh)
+}
+
+func (c *computer) accountBudgetRefusal(seat, extra int, fresh map[string]string) (Reason, bool) {
+	account := c.seats[seat].Account
+	tasks := c.accountSpend(account) + extra + c.freshAccountSpend(account, fresh)
 	for _, b := range c.budgets[account] {
 		if b.left-b.use*float64(tasks) < 0 {
 			r := because(ReasonAccountBudget, map[string]float64{"window_left": b.left, "use_per_task": b.use, "active_tasks": float64(tasks)})
@@ -387,6 +413,36 @@ func (c *computer) refusal(si, seat int) (Reason, bool) {
 		}
 	}
 	return Reason{}, false
+}
+
+func (c *computer) freshAccountSpend(account string, fresh map[string]string) int {
+	count := 0
+	for itemID, handle := range fresh {
+		belongs := false
+		for _, seat := range c.seats {
+			// A handle associated with more than one login counts for each of
+			// them: the tracker item does not identify which seat holds it.
+			belongs = belongs || seat.Handle == handle && seat.Account == account
+		}
+		if !belongs {
+			continue
+		}
+		alreadyCounted := false
+		for _, item := range c.items {
+			if item.ID != itemID {
+				continue
+			}
+			holder := c.seatIndex(item.Holder)
+			alreadyCounted = holder >= 0 && c.seats[holder].Handle == handle && c.seats[holder].Account == account
+			if alreadyCounted {
+				break
+			}
+		}
+		if !alreadyCounted {
+			count++
+		}
+	}
+	return count
 }
 
 func hardRule(text, waitFor string, numbers map[string]float64) (Reason, bool) {
