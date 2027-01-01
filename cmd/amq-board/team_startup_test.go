@@ -236,8 +236,20 @@ func TestTeamRequestStartupWaitsForProcess(t *testing.T) {
 	if saved.Terminal || saved.State != teamStarting {
 		t.Fatalf("missing process request state = %+v", saved)
 	}
+	view, err := f.store.ReadView(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := view.ProjectFresh(board.DefaultConfig(), f.env.Now(), "test", f.store.Freshness())
+	if err := view.FillModel(t.Context(), &model, true); err != nil {
+		t.Fatal(err)
+	}
+	const replaceCommand = "amq launch seat replace --session alpha --handle alpha-lead"
+	if len(model.Inbox.Items) != 1 || !strings.Contains(model.Inbox.Items[0].Summary, replaceCommand) {
+		t.Fatalf("starting card lacks seat replacement command: %+v", model.Inbox.Items)
+	}
 
-	if err := writeTeamStartupTicketRecord(plan.Repository.ProjectRoot, plan.SessionRoot, "alpha-lead", internallaunch.ExecutionPending, false); err != nil {
+	if err := writeTeamStartupTicketRecord(plan.Repository.ProjectRoot, plan.SessionRoot, "alpha-lead", internallaunch.ExecutionAcknowledged, false); err != nil {
 		t.Fatal(err)
 	}
 	plan, err = decodeTeamCreatePlan(saved.Payload, f.request, f.store)
