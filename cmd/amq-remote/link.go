@@ -1208,22 +1208,25 @@ func applyLinkAdd(mf *manifest.File, name, linkURL string) {
 	mf.SchemaVersion = linkManifestSchemaVersion(*mf)
 }
 
-// validateLinkAddManifest checks that the manifest can be read and updated
-// with link name before redeeming a single-use code with the server.
+// validateLinkAddManifest checks that the manifest lock can be acquired and
+// that the manifest can be read and updated with link name before redeeming a
+// single-use code with the server.
 func validateLinkAddManifest(stateDir, name, linkURL string) error {
-	if !lock.AdvisoryLockAvailable() {
-		return errors.New("refusing to update the manifest without an advisory file lock")
-	}
 	path := manifest.DefaultPath(stateDir)
-	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("manifest %s is a symlink; refusing", path)
-	}
-	mf, err := manifest.Load(path)
+	var validateErr error
+	err := editManifestAt(path, func(mf *manifest.File) bool {
+		if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			validateErr = fmt.Errorf("manifest %s is a symlink; refusing", path)
+			return false
+		}
+		applyLinkAdd(mf, name, linkURL)
+		validateErr = manifest.Validate(*mf)
+		return false
+	})
 	if err != nil {
 		return err
 	}
-	applyLinkAdd(&mf, name, linkURL)
-	return manifest.Validate(mf)
+	return validateErr
 }
 
 // dropManifestLink removes one link from the manifest under the same lock

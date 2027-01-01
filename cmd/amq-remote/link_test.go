@@ -75,26 +75,24 @@ func TestLinkRemoveRetiresSink(t *testing.T) {
 	}
 }
 
-// link add redeems the code, pins the consent key whose fingerprint the user
-// typed, and declares the link in the manifest.
-//
-// Regression (first-run audit, finding 1): link add in a plain terminal
-// needed --root or AM_ROOT, and attach --self --link in a session with
-// another root found no link. The link now lives in the machine root, link
-// add starts its endpoint, and a session with its own AM_ROOT shares through
-// the machine root. The pin keeps the tool profiles the server grants, which
-// attach checks --tools against (finding 8).
-func TestLinkAddPinsTypedFingerprint(t *testing.T) {
-	ck := linkio.ConsentKey{CredentialID: "C32Z2-E6ARE-BkrOVOybpw", SPKI: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE", Alg: -7,
-		RPID: "sign.example.test", Origin: "https://sign.example.test"}
+// newTestLinkAddServer starts a fake link info/redeem server for linkAdd tests
+// and returns the server, the consent key it issues, and its fingerprint.
+func newTestLinkAddServer(t *testing.T, info linkInfo) (*httptest.Server, linkio.ConsentKey, string) {
+	t.Helper()
+	ck := linkio.ConsentKey{
+		CredentialID: "C32Z2-E6ARE-BkrOVOybpw",
+		SPKI:         "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE",
+		Alg:          -7,
+		RPID:         "sign.example.test",
+		Origin:       "https://sign.example.test",
+	}
 	fp, err := linkio.Fingerprint(ck)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/link/info", func(w http.ResponseWriter, _ *http.Request) {
-		profiles := []string{"read"}
-		_ = json.NewEncoder(w).Encode(linkInfo{ServerID: "srv_example", LinkURL: "wss://link.example.test/api/v1/link", ToolProfiles: &profiles})
+		_ = json.NewEncoder(w).Encode(info)
 	})
 	mux.HandleFunc("POST /api/v1/link/redeem", func(w http.ResponseWriter, r *http.Request) {
 		var req redeemRequest
@@ -105,14 +103,38 @@ func TestLinkAddPinsTypedFingerprint(t *testing.T) {
 		spki, _ := base64.RawURLEncoding.DecodeString(req.DeviceKey)
 		pub, err := x509.ParsePKIXPublicKey(spki)
 		sig, _ := base64.RawURLEncoding.DecodeString(req.Signature)
-		if err != nil || req.Code != "K7Q4-M2XD" || !ed25519.Verify(pub.(ed25519.PublicKey), linkio.RedeemMessage("srv_example", req.Code, req.TS), sig) {
+		if err != nil || req.Code != "K7Q4-M2XD" || !ed25519.Verify(pub.(ed25519.PublicKey), linkio.RedeemMessage(info.ServerID, req.Code, req.TS), sig) {
 			http.Error(w, "bad redeem", http.StatusForbidden)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(redeemReply{DeviceID: linkio.HostOf(spki), ServerID: "srv_example", User: "Example User", ConsentKeys: []linkio.ConsentKey{ck}})
+		_ = json.NewEncoder(w).Encode(redeemReply{
+			DeviceID:    linkio.HostOf(spki),
+			ServerID:    info.ServerID,
+			User:        "Example User",
+			ConsentKeys: []linkio.ConsentKey{ck},
+		})
 	})
 	srv := httptest.NewServer(mux)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return srv, ck, fp
+}
+
+// link add redeems the code, pins the consent key whose fingerprint the user
+// typed, and declares the link in the manifest.
+//
+// Regression (first-run audit, finding 1): link add in a plain terminal
+// needed --root or AM_ROOT, and attach --self --link in a session with
+// another root found no link. The link now lives in the machine root, link
+// add starts its endpoint, and a session with its own AM_ROOT shares through
+// the machine root. The pin keeps the tool profiles the server grants, which
+// attach checks --tools against (finding 8).
+func TestLinkAddPinsTypedFingerprint(t *testing.T) {
+	profiles := []string{"read"}
+	srv, ck, fp := newTestLinkAddServer(t, linkInfo{
+		ServerID:     "srv_example",
+		LinkURL:      "wss://link.example.test/api/v1/link",
+		ToolProfiles: &profiles,
+	})
 
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -779,46 +801,10 @@ func TestLinkAddPreservesEventsSchemaVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ck := linkio.ConsentKey{
-		CredentialID: "C32Z2-E6ARE-BkrOVOybpw",
-		SPKI:         "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE",
-		Alg:          -7,
-		RPID:         "sign.example.test",
-		Origin:       "https://sign.example.test",
-	}
-	fp, err := linkio.Fingerprint(ck)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/link/info", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(linkInfo{
-			ServerID: "srv_second",
-			LinkURL:  "wss://second.example.test/api/v1/link",
-		})
+	srv, _, fp := newTestLinkAddServer(t, linkInfo{
+		ServerID: "srv_second",
+		LinkURL:  "wss://second.example.test/api/v1/link",
 	})
-	mux.HandleFunc("POST /api/v1/link/redeem", func(w http.ResponseWriter, r *http.Request) {
-		var req redeemRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Error(err)
-			return
-		}
-		spki, _ := base64.RawURLEncoding.DecodeString(req.DeviceKey)
-		pub, err := x509.ParsePKIXPublicKey(spki)
-		sig, _ := base64.RawURLEncoding.DecodeString(req.Signature)
-		if err != nil || req.Code != "K7Q4-M2XD" || !ed25519.Verify(pub.(ed25519.PublicKey), linkio.RedeemMessage("srv_second", req.Code, req.TS), sig) {
-			http.Error(w, "bad redeem", http.StatusForbidden)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(redeemReply{
-			DeviceID:    linkio.HostOf(spki),
-			ServerID:    "srv_second",
-			User:        "Example User",
-			ConsentKeys: []linkio.ConsentKey{ck},
-		})
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
 
 	if _, code, err := linkAdd([]string{"--root", root, "second", srv.URL, "--code", "K7Q4-M2XD"}, strings.NewReader(fp+"\n"), io.Discard, &jsonProbe{}); err != nil || code != 0 {
 		t.Fatalf("link add = %d, %v", code, err)
@@ -836,42 +822,76 @@ func TestLinkAddPreservesEventsSchemaVersion(t *testing.T) {
 }
 
 // Regression (agent-message-queue-5twy5): link add must refuse an unreadable
-// manifest before redeeming the one-time code with the server.
+// manifest or an unacquirable manifest lock before redeeming the one-time code.
 func TestLinkAddRefusesUnreadableManifestBeforeRedeem(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("AM_ROOT", "")
-	prevStart := startEndpoint
-	startEndpoint = func(_, _ string) error { return nil }
-	t.Cleanup(func() { startEndpoint = prevStart })
-
-	root := mkQueue(t, t.TempDir())
-	stateDir := filepath.Join(root, stateDirName)
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name      string
+		setup     func(t *testing.T, stateDir string)
+		wantInErr string
+	}{
+		{
+			name: "corrupt manifest",
+			setup: func(t *testing.T, stateDir string) {
+				if err := os.MkdirAll(stateDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(manifest.DefaultPath(stateDir), []byte("{corrupt manifest"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "blocked manifest lock",
+			setup: func(t *testing.T, stateDir string) {
+				mf := manifest.File{SchemaVersion: manifest.SchemaVersion, Layer: manifest.Layer}
+				if err := manifest.Write(manifest.DefaultPath(stateDir), mf); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(manifest.DefaultPath(stateDir)+".lock", 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantInErr: "open lock file",
+		},
 	}
-	if err := os.WriteFile(manifest.DefaultPath(stateDir), []byte("{corrupt manifest"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
-	var redeemCalls atomic.Int32
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/link/info", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(linkInfo{
-			ServerID: "srv_example",
-			LinkURL:  "wss://link.example.test/api/v1/link",
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("AM_ROOT", "")
+			prevStart := startEndpoint
+			startEndpoint = func(_, _ string) error { return nil }
+			t.Cleanup(func() { startEndpoint = prevStart })
+
+			root := mkQueue(t, t.TempDir())
+			stateDir := filepath.Join(root, stateDirName)
+			tc.setup(t, stateDir)
+
+			var redeemCalls atomic.Int32
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/v1/link/info", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(linkInfo{
+					ServerID: "srv_example",
+					LinkURL:  "wss://link.example.test/api/v1/link",
+				})
+			})
+			mux.HandleFunc("POST /api/v1/link/redeem", func(w http.ResponseWriter, _ *http.Request) {
+				redeemCalls.Add(1)
+				http.Error(w, "should not redeem", http.StatusInternalServerError)
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+
+			_, _, err := linkAdd([]string{"--root", root, "example", srv.URL, "--code", "K7Q4-M2XD"}, strings.NewReader(""), io.Discard, &jsonProbe{})
+			if err == nil {
+				t.Fatalf("link add succeeded for %s, want error", tc.name)
+			}
+			if tc.wantInErr != "" && (!strings.Contains(err.Error(), tc.wantInErr) || !strings.Contains(err.Error(), "manifest.json.lock")) {
+				t.Fatalf("link add error = %v, want lock open failure for manifest.json.lock", err)
+			}
+			if got := redeemCalls.Load(); got != 0 {
+				t.Fatalf("redeem calls = %d, want 0", got)
+			}
 		})
-	})
-	mux.HandleFunc("POST /api/v1/link/redeem", func(w http.ResponseWriter, _ *http.Request) {
-		redeemCalls.Add(1)
-		http.Error(w, "should not redeem", http.StatusInternalServerError)
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-
-	if _, _, err := linkAdd([]string{"--root", root, "example", srv.URL, "--code", "K7Q4-M2XD"}, strings.NewReader(""), io.Discard, &jsonProbe{}); err == nil {
-		t.Fatal("link add succeeded with corrupt manifest, want error")
-	}
-	if got := redeemCalls.Load(); got != 0 {
-		t.Fatalf("redeem calls = %d, want 0", got)
 	}
 }
