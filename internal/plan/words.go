@@ -25,6 +25,9 @@ var numberWords = []struct {
 }{
 	{"waiting_hours", func(v float64) string { return "waits " + Span(v) }},
 	{"opened_hours", func(v float64) string { return "opened " + Span(v) + " ago" }},
+	{"oldest_hours", func(v float64) string { return "oldest waits " + Span(v) }},
+	{"stage_hours", func(v float64) string { return "in this stage for " + Span(v) }},
+	{"threshold_hours", func(v float64) string { return "check after " + Span(v) }},
 	{"priority", count("priority %.0f")},
 	{"remaining_hours", count("about %.1f h until users have it")},
 	{"reviewer_rejection_rate", percent("this seat sends back %.0f %% of its reviews")},
