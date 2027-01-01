@@ -68,8 +68,8 @@ After the release PR merges:
    head's tree. If another merge changed the tree, it waits up to 55 minutes
    for successful CI on the release commit, including all three macOS jobs.
    Missing or unsuccessful results block the tag. After CI passes, rerun the
-   failed Release Tag job. The workflow also verifies version metadata,
-   tests, smoke checks and embedded versions.
+   failed Release Tag job. The workflow also verifies version metadata and
+   embedded versions in the release build.
 2. A repository-scoped GitHub App creates the immutable tag. PR and tag
    creation fail closed without an App token (there is no legacy token
    fallback). Tags are immutable: a retry accepts only the same commit.

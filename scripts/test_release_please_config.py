@@ -99,7 +99,12 @@ def test_release_please_workflow_is_pr_only_and_staged() -> None:
     assert "./scripts/prepare-release-tag.sh" in tagger
     assert "./scripts/create-release-tag.sh" in tagger
     assert "needs: [prepare, verify]" in tagger
-    assert "make test" in tagger and "make smoke" in tagger
+    assert "cache: false" in tagger
+    assert "uses: ./.github/actions/go-cache" in tagger
+    assert "./scripts/check-release-version.sh" in tagger
+    assert "make build" in tagger
+    assert "Check embedded version" in tagger
+    assert "make test" not in tagger and "make smoke" not in tagger
     publisher = (ROOT / ".github/workflows/release.yml").read_text()
     assert 'tags:\n      - "v*"' in publisher
     assert "Create release tag" not in publisher

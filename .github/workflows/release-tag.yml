@@ -57,12 +57,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches and stabilize checkout inputs
+        uses: ./.github/actions/go-cache
       - name: Verify release metadata
         run: ./scripts/check-release-version.sh "${{ needs.prepare.outputs.version }}"
-      - name: Run tests
-        run: make test
-      - name: Run smoke tests
-        run: make smoke
       - name: Build CLI
         run: VERSION=${{ needs.prepare.outputs.tag }} make build
       - name: Check embedded version
