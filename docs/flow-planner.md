@@ -1,7 +1,8 @@
 # Flow planner
 
 AMQ reads recorded facts, computes a deterministic plan that a person can
-check, and prints it with `amq dispatch plan`.
+check, and displays it through `amq dispatch plan` and the board's Work view
+(HTML and `amq-board --view flow`).
 
 ## Facts, plan, and act
 
@@ -22,7 +23,7 @@ recorded facts.
 ## Moves and policy
 
 `internal/plan` plans moves with a closed set of verbs: `review`, `rework`,
-`build`, and `wait` (`release` is recorded in finished history only). Every
+`build`, `release`, `unstick`, and `wait`. Every
 move names its seat, item, cause with numbers, and what it supersedes. A `wait`
 move always states its cause and the time or event that ends it.
 
@@ -109,11 +110,13 @@ refused-edit behavior.
 `dispatch.plan` on each refresh, keeping the last good value on a refused edit;
 when `dispatch.plan` is `off`, it skips computation and removes any stored
 `plan.json`, and `amq dispatch plan` reports that the planner is off instead of
-showing old advice. Computation uses no model calls, no network, and no extra
+showing old advice. The board's Work page (HTML and `amq-board --view flow`)
+reads the same stored plan above the Work columns, omits it when missing,
+unusable, or `dispatch.plan` is `off`, and shows its age first when stale.
+Computation uses no model calls, no network, and no extra
 process. A planner failure never fails the sync. When no published plan is
 available, `amq dispatch plan` exits `6` with the command to start the sync.
 
-**Known limit:** `release` and `unstick` moves, surfacing ready work older than
-72 hours, `amq dispatch next` `advise`/`follow` integration, and the
+**Known limit:** `amq dispatch next` `advise`/`follow` integration and the
 shared-login claim lock are tracked in
 [issue 3144](https://github.com/avivsinai/agent-message-queue/issues/3144).
