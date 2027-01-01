@@ -377,7 +377,8 @@ func teamNewUpdateBoard(env board.Env, missing error, ask bool, input *teamNewIn
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(stdout, "No board in %s. If this queue had a board, stop and restore %s. Press Enter to make a new board. ", queue.BaseRoot, boardStoreStateDir(queue.BaseRoot)); err != nil {
+	baseRoot := board.Clean(queue.BaseRoot)
+	if _, err := fmt.Fprintf(stdout, "No board in %s. If this queue had a board, stop and restore %s. Press Enter to make a new board. ", baseRoot, board.Clean(boardStoreStateDir(queue.BaseRoot))); err != nil {
 		return err
 	}
 	if yes, err := readTeamNewEnter(input); err != nil && !errors.Is(err, io.EOF) {
@@ -392,7 +393,7 @@ func teamNewUpdateBoard(env board.Env, missing error, ask bool, input *teamNewIn
 	if hooks.init(ctx) != 0 {
 		return exitcode.ActionRequiredError("board creation failed; fix the amq-board sync --init error above, then run team new again")
 	}
-	_, err = fmt.Fprintf(stdout, "Board: created for %s\n", queue.BaseRoot)
+	_, err = fmt.Fprintf(stdout, "Board: created for %s\n", baseRoot)
 	return err
 }
 
