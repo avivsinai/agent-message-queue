@@ -8,7 +8,7 @@ FIX="$(mktemp -d "${TMPDIR:-/tmp}/amq-check-skills.XXXXXX")"
 cleanup() { rm -rf "$FIX"; }
 trap cleanup EXIT INT TERM
 
-SKILLS=(amq-cli amq-spec amq-remote amq-board amq-hosts amq-lead amq-builder amq-reviewer amq-quality-audit amq-quality-tuner)
+SKILLS=(amq-cli amq-spec amq-remote amq-board amq-hosts amq-door amq-lead amq-builder amq-reviewer amq-quality-audit amq-quality-tuner)
 
 mkdir -p "$FIX/.claude/skills" "$FIX/.agents/skills" "$FIX/.grok/skills"
 for skill in "${SKILLS[@]}"; do

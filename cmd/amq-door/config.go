@@ -127,8 +127,32 @@ func (c *config) validate() error {
 	if c.RequestsPerMinute < 1 {
 		return errors.New("requests_per_minute must be at least 1")
 	}
+	if err := validateStaticClients(c.OAuthClients); err != nil {
+		return err
+	}
+	root, err := os.Stat(c.Root)
+	if err != nil {
+		return err
+	}
+	if !root.IsDir() {
+		return errors.New("root is not a directory")
+	}
+	if err := ownedfile.ValidatePathOwnership("root", c.Root, root); err != nil {
+		return err
+	}
+	program, err := os.Stat(c.AMQ)
+	if err != nil {
+		return err
+	}
+	if !program.Mode().IsRegular() || program.Mode().Perm()&0o111 == 0 {
+		return errors.New("amq is not a program")
+	}
+	return nil
+}
+
+func validateStaticClients(clients []staticClient) error {
 	seenClients := map[string]bool{}
-	for i, sc := range c.OAuthClients {
+	for i, sc := range clients {
 		if sc.ClientID == "" || len(sc.ClientID) > 200 || strings.ContainsAny(sc.ClientID, " \t\r\n\x00:") {
 			return fmt.Errorf("oauth_clients[%d]: client_id must be 1..200 non-whitespace characters without ':'", i)
 		}
@@ -152,23 +176,6 @@ func (c *config) validate() error {
 		default:
 			return fmt.Errorf("oauth_clients[%d]: unsupported token_endpoint_auth_method %q", i, sc.AuthMethod)
 		}
-	}
-	root, err := os.Stat(c.Root)
-	if err != nil {
-		return err
-	}
-	if !root.IsDir() {
-		return errors.New("root is not a directory")
-	}
-	if err := ownedfile.ValidatePathOwnership("root", c.Root, root); err != nil {
-		return err
-	}
-	program, err := os.Stat(c.AMQ)
-	if err != nil {
-		return err
-	}
-	if !program.Mode().IsRegular() || program.Mode().Perm()&0o111 == 0 {
-		return errors.New("amq is not a program")
 	}
 	return nil
 }

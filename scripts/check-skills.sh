@@ -13,7 +13,7 @@ echo "Checking skill symlinks..."
 [[ "$(readlink "skills")" == "plugins/amq-cli/skills" ]] || fail "skills symlink target wrong"
 [[ -d "plugins/amq-cli/skills" ]] || fail "plugins/amq-cli/skills directory missing"
 
-SKILLS=(amq-cli amq-spec amq-remote amq-board amq-hosts amq-lead amq-builder amq-reviewer amq-quality-audit amq-quality-tuner)
+SKILLS=(amq-cli amq-spec amq-remote amq-board amq-hosts amq-door amq-lead amq-builder amq-reviewer amq-quality-audit amq-quality-tuner)
 
 for dest in .claude .agents .grok; do
 	for skill in "${SKILLS[@]}"; do
