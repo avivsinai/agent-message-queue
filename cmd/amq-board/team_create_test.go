@@ -281,20 +281,29 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 			panic(err)
 		}
 		write(teamSetupResult{Status: "configured", Preview: preview, Written: []string{".amq/launch.json"}})
+	case "wake":
+		if !slices.Equal(argv, []string{"wake", "check", "--me", teamTestFlag(argv, "--me"), "--root", child, "--json", "--json-schema", "2"}) || teamTestFlag(argv, "--me") == "" {
+			fail()
+		}
+		write(map[string]any{})
 	case "send":
 		if teamTestFlag(argv, "--thread") == teamRequestResultThread {
 			count, _ := os.ReadFile(teamTestEvidence("notice-count"))
 			if len(count) != 0 {
-				panic("Team request result was sent twice")
+				panic("Team request final notice was sent twice")
 			}
-			if err := os.WriteFile(teamTestEvidence("notice-count"), []byte("1"), 0o600); err != nil {
+			next, id := "1", "notice-one"
+			if err := os.WriteFile(teamTestEvidence("notice-count"), []byte(next), 0o600); err != nil {
 				panic(err)
 			}
 			body, err := io.ReadAll(os.Stdin)
 			if err != nil || len(body) == 0 || teamTestFlag(argv, "--root") != base || teamTestFlag(argv, "--to") != "claude" || os.Getenv("AM_ME") != "user" {
 				fail()
 			}
-			write(map[string]any{"id": "notice-one", "thread": teamRequestResultThread, "to": []string{"claude"}, "outbox": map[string]bool{"written": true}})
+			if err := os.WriteFile(teamTestEvidence("notice-body-"+next), body, 0o600); err != nil {
+				panic(err)
+			}
+			write(map[string]any{"id": id, "thread": teamRequestResultThread, "to": []string{"claude"}, "outbox": map[string]bool{"written": true}})
 			return
 		}
 		count, _ := os.ReadFile(teamTestEvidence("send-count"))
@@ -575,6 +584,10 @@ func teamTestRoster(desired, present []string) launchapi.RosterDriftV1 {
 	return launchapi.RosterDriftV1{Desired: desired, Present: present, Extra: []string{"claude", "user"}}
 }
 
+func readyTeamStartup(context.Context, board.Env, teamCreatePlan, ownerCommandFunc) teamStartupReport {
+	return teamStartupReport{state: teamSeatReady}
+}
+
 func newTeamTestOperations(t *testing.T, base string, capability bool, applyCall *int) teamCreateOperations {
 	t.Helper()
 	operations := newTeamTestOperationsForRecovery(t, base, capability, applyCall, true)
@@ -593,6 +606,7 @@ func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool
 	}
 	var actions []launchapi.RequiredActionV1
 	return teamCreateOperations{
+		startup: readyTeamStartup,
 		prepare: func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
 			if err := request.Validate(); err != nil {
 				t.Fatalf("invalid fake prepare request: %v, request = %+v", err, request)

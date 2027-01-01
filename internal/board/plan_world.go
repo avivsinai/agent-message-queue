@@ -686,17 +686,35 @@ func planHistory(s Snapshot, model Model, activity TaskActivityReport, requests 
 		accounts[plan.SeatID(seat.Host, seat.Session, seat.Handle)] = seat.Account
 	}
 	var deliveries []RetroDeliveryRow
-	deliveredTasks := map[string]bool{}
 	if !s.HistoryBaseline.IsZero() && !s.HistoryBaseline.After(now) {
 		deliveries = s.deliveryHistory(s.HistoryBaseline, now, now).Rows
-		for _, row := range deliveries {
-			deliveredTasks[row.Task] = true
+	}
+	projectedDeliveries := make([][]plan.HistoryRow, len(deliveries))
+	deliveredWithBuild := map[string]bool{}
+	seenHandoffs := map[planDeliveryHandoff]bool{}
+	for i, row := range deliveries {
+		projected := planDeliveryHistory(row, s.HostID, identity, accounts, seats)
+		filtered := projected[:0]
+		for _, history := range projected {
+			if history.Kind == plan.Build && !history.HoursUnknown {
+				deliveredWithBuild[row.Task] = true
+				if handoff, ok := planDeliveryHandoffKey(row); ok {
+					if seenHandoffs[handoff] {
+						// Redelivery retains evidence but does not add a second build
+						// for the same assignment and exact head.
+						continue
+					}
+					seenHandoffs[handoff] = true
+				}
+			}
+			filtered = append(filtered, history)
 		}
+		projectedDeliveries[i] = filtered
 	}
 	for _, row := range activity.History {
-		if deliveredTasks[row.BeadID] || deliveredTasks[row.CardID] {
-			// Retro delivery has the stage boundaries needed to keep repair work
-			// out of build duration. Activity is the fallback for other tasks.
+		if deliveredWithBuild[row.BeadID] || deliveredWithBuild[row.CardID] {
+			// A measured delivery build replaces activity. Without one, activity
+			// remains the fallback instead of losing the task on both paths.
 			continue
 		}
 		if !row.Exclusive || row.ActiveSeconds == nil || *row.ActiveSeconds <= 0 || row.StartedAt == nil {
@@ -728,14 +746,83 @@ func planHistory(s Snapshot, model Model, activity TaskActivityReport, requests 
 			})
 		}
 	}
-	for _, row := range deliveries {
-		rows = append(rows, planDeliveryHistory(row, s.HostID, identity, accounts, seats)...)
+	for _, projected := range projectedDeliveries {
+		rows = append(rows, projected...)
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return planHistoryFinished(rows[i]).After(planHistoryFinished(rows[j])) })
 	if len(rows) > planHistoryLimit {
 		rows = rows[:planHistoryLimit]
 	}
 	return rows
+}
+
+type planDeliveryHandoff struct {
+	task, session, seat, repository, sha string
+	startedAt                            time.Time
+}
+
+func planDeliveryHandoffKey(row RetroDeliveryRow) (planDeliveryHandoff, bool) {
+	if row.StartedAt == nil || row.SHA == nil || *row.SHA == "" {
+		return planDeliveryHandoff{}, false
+	}
+	repository := row.RepoLabel
+	if row.Repository != nil {
+		repository = row.Repository
+	}
+	key := planDeliveryHandoff{
+		task: row.Task, session: row.Session, seat: row.Seat, sha: *row.SHA, startedAt: row.StartedAt.UTC(),
+	}
+	if repository != nil {
+		key.repository = *repository
+	}
+	return key, true
+}
+
+// duplicateFinalApprovalOutcomes identifies the land-time public record of a
+// direct exact-head GO. Both records remain visible in retro, but they are one
+// reader outcome. Without the direct GO, the model record remains the fallback.
+func duplicateFinalApprovalOutcomes(row RetroDeliveryRow) map[string]bool {
+	final := row.Review
+	if final == nil || final.ApprovedAt == nil {
+		return nil
+	}
+	direct := false
+	for _, review := range row.historyReviews {
+		pass, known := planPass(review.verdict)
+		if known && pass && review.requestID != "" && review.reviewer == final.Reviewer && review.reviewedAt.Equal(*final.ApprovedAt) {
+			direct = true
+			break
+		}
+	}
+	if !direct {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, review := range row.historyReviews {
+		pass, known := planPass(review.verdict)
+		if known && pass && review.requestID == "" && review.responseID != "" &&
+			review.round == final.Round && review.reviewer == final.Reviewer && review.reviewedAt.Equal(final.ReviewedAt) {
+			out[review.responseID] = true
+		}
+	}
+	return out
+}
+
+func planReviewGroup(review retroDeliveryReviewHistory) string {
+	if review.round > 0 {
+		return fmt.Sprintf("model:%d", review.round)
+	}
+	if review.requestID != "" {
+		return "request:" + review.requestID
+	}
+	return ""
+}
+
+func planReviewRound(review retroDeliveryReviewHistory) int {
+	if review.round > 0 {
+		return review.round
+	}
+	return review.handoffRound
 }
 
 func planDeliveryHistory(row RetroDeliveryRow, host string, identity planSeatIdentity, accounts map[string]string, seats []plan.Seat) []plan.HistoryRow {
@@ -763,27 +850,26 @@ func planDeliveryHistory(row RetroDeliveryRow, host string, identity planSeatIde
 
 	// A duration row represents the whole review round. Verdict rows carry no
 	// duration, so two readers contribute two outcomes but only one stage time.
+	// Model rounds and exact AMQ request handoffs use separate group identities.
 	durationGroups := map[string][]retroDeliveryReviewHistory{}
 	verdicts := map[string]retroDeliveryReviewHistory{}
-	roundReviewers := map[int]map[string]bool{}
+	groupReviewers := map[string]map[string]bool{}
+	duplicateApprovals := duplicateFinalApprovalOutcomes(row)
 	for _, review := range row.historyReviews {
-		if review.round > 0 && review.reviewer != "" {
-			if roundReviewers[review.round] == nil {
-				roundReviewers[review.round] = map[string]bool{}
+		group := planReviewGroup(review)
+		if group != "" && review.reviewer != "" {
+			if groupReviewers[group] == nil {
+				groupReviewers[group] = map[string]bool{}
 			}
-			roundReviewers[review.round][review.reviewer] = true
+			groupReviewers[group][review.reviewer] = true
 		}
-		if review.requestID != "" && !review.requestedAt.IsZero() && !review.reviewedAt.Before(review.requestedAt) {
-			key := fmt.Sprintf("round:%d", review.round)
-			if review.round == 0 {
-				key = "request:" + review.requestID + "\x00" + review.responseID
-			}
-			durationGroups[key] = append(durationGroups[key], review)
+		if _, typed := planPass(review.verdict); typed && review.requestID != "" && !review.requestedAt.IsZero() && !review.reviewedAt.Before(review.requestedAt) {
+			durationGroups[group] = append(durationGroups[group], review)
 		}
-		if _, known := planPass(review.verdict); !known || review.round == 0 {
+		if _, known := planPass(review.verdict); !known || group == "" || duplicateApprovals[review.responseID] {
 			continue
 		}
-		key := fmt.Sprintf("%d\x00%s", review.round, review.reviewer)
+		key := group + "\x00" + review.reviewer
 		if previous, ok := verdicts[key]; !ok || review.reviewedAt.After(previous.reviewedAt) {
 			verdicts[key] = review
 		}
@@ -801,7 +887,7 @@ func planDeliveryHistory(row RetroDeliveryRow, host string, identity planSeatIde
 				knownReaders[review.reviewer] = true
 			}
 		}
-		if group[0].round > 0 && len(knownReaders) < len(roundReviewers[group[0].round]) {
+		if len(knownReaders) < len(groupReviewers[key]) {
 			// A partial reader set does not measure the whole review round.
 			continue
 		}
@@ -819,12 +905,12 @@ func planDeliveryHistory(row RetroDeliveryRow, host string, identity planSeatIde
 			reviewers[review.reviewer] = true
 		}
 		reviews := max(1, len(reviewers))
-		if len(roundReviewers[group[0].round]) > reviews {
-			reviews = len(roundReviewers[group[0].round])
+		if len(groupReviewers[key]) > reviews {
+			reviews = len(groupReviewers[key])
 		}
 		history := plan.HistoryRow{
 			Kind: plan.Inspect, Size: size, Hours: end.Sub(start).Hours(),
-			StartedAt: start.UTC(), FinishedAt: end.UTC(), Reviews: reviews, Round: group[0].round,
+			StartedAt: start.UTC(), FinishedAt: end.UTC(), Reviews: reviews, Round: planReviewRound(group[0]),
 		}
 		if len(reviewers) == 1 {
 			for reviewer := range reviewers {
@@ -846,32 +932,35 @@ func planDeliveryHistory(row RetroDeliveryRow, host string, identity planSeatIde
 		out = append(out, plan.HistoryRow{
 			Account: accounts[reviewer], Kind: plan.Inspect, Size: size, HoursUnknown: true,
 			StartedAt: review.reviewedAt.UTC(), FinishedAt: review.reviewedAt.UTC(),
-			Reviews: max(1, len(roundReviewers[review.round])), Round: review.round, Reviewer: reviewer, Pass: &pass,
+			Reviews: max(1, len(groupReviewers[planReviewGroup(review)])), Round: planReviewRound(review), Reviewer: reviewer, Pass: &pass,
 		})
 	}
 
-	negativeRounds := map[int]bool{}
+	negativeGroups := map[string]bool{}
 	for _, review := range verdicts {
 		if pass, known := planPass(review.verdict); known && !pass {
-			negativeRounds[review.round] = true
+			negativeGroups[planReviewGroup(review)] = true
 		}
 	}
-	repairRounds := make([]int, 0, len(negativeRounds))
-	for round := range negativeRounds {
-		repairRounds = append(repairRounds, round)
+	repairGroups := make([]string, 0, len(negativeGroups))
+	for group := range negativeGroups {
+		repairGroups = append(repairGroups, group)
 	}
-	sort.Ints(repairRounds)
-	for _, round := range repairRounds {
+	sort.Strings(repairGroups)
+	for _, group := range repairGroups {
 		var start, end time.Time
-		for _, review := range row.historyReviews {
-			if review.round == round && review.reviewedAt.After(start) {
-				start = review.reviewedAt
+		round := 0
+		for _, review := range verdicts {
+			if planReviewGroup(review) == group && review.reviewedAt.After(start) {
+				start, round = review.reviewedAt, planReviewRound(review)
 			}
-			if review.round > round && review.requestID != "" && !review.requestedAt.IsZero() && (end.IsZero() || review.requestedAt.Before(end)) {
+		}
+		for _, review := range row.historyReviews {
+			if review.requestID != "" && review.requestedAt.After(start) && (end.IsZero() || review.requestedAt.Before(end)) {
 				end = review.requestedAt
 			}
 		}
-		if !start.IsZero() && !end.IsZero() && !end.Before(start) {
+		if !start.IsZero() && !end.IsZero() {
 			out = append(out, plan.HistoryRow{
 				Account: account, Kind: plan.Repair, Size: size, Hours: end.Sub(start).Hours(),
 				StartedAt: start.UTC(), FinishedAt: end.UTC(), Round: round,

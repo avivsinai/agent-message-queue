@@ -12,6 +12,7 @@ const (
 	TeamRequestDecline        = "Decline"
 	TeamRequestCheckAgain     = "Check again"
 	TeamRequestLaunchPrepared = "launch-prepared"
+	TeamRequestStarting       = "starting"
 )
 
 // TeamRequestSignoffDigest binds a passkey to one saved request and decision.
@@ -63,8 +64,8 @@ func (s Store) TeamRequestSignoffDigest(q AnswerRequest, rootID string, _ time.T
 	if !found || record.TeamRequest == nil {
 		return "", ErrQuestionClosed
 	}
-	if record.Terminal || record.State != OwnerActionPending && record.State != TeamRequestLaunchPrepared ||
-		record.State == TeamRequestLaunchPrepared && q.Option != TeamRequestCheckAgain ||
+	if record.Terminal || record.State != OwnerActionPending && record.State != TeamRequestLaunchPrepared && record.State != TeamRequestStarting ||
+		(record.State == TeamRequestLaunchPrepared || record.State == TeamRequestStarting) && q.Option != TeamRequestCheckAgain ||
 		record.State == OwnerActionPending && q.Option == TeamRequestCheckAgain {
 		return "", ErrQuestionClosed
 	}

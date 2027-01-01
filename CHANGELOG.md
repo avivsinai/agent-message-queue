@@ -8,6 +8,24 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.345.0](https://github.com/avivsinai/agent-message-queue/compare/v0.344.0...v0.345.0) (2027-01-01)
+
+
+### Features
+
+* **board:** show stored flow plan on the Work page ([#3326](https://github.com/avivsinai/agent-message-queue/issues/3326)) ([ce06a0d](https://github.com/avivsinai/agent-message-queue/commit/ce06a0d273668de2b6a045fc8c5bfc41b2f4d194))
+* **dispatch:** flag due releases, stalled work and old ready tasks ([#3337](https://github.com/avivsinai/agent-message-queue/issues/3337)) ([7b8de6a](https://github.com/avivsinai/agent-message-queue/commit/7b8de6ac1058284c295fcf6a5822dcaf03291ba8))
+* **door:** add amq-door status health and TLS security check ([#3338](https://github.com/avivsinai/agent-message-queue/issues/3338)) ([06967cd](https://github.com/avivsinai/agent-message-queue/commit/06967cdc6d684607358f0a650c04c9515c691c17)), closes [#3176](https://github.com/avivsinai/agent-message-queue/issues/3176)
+* **link:** add amq-link status health and TLS security check ([#3328](https://github.com/avivsinai/agent-message-queue/issues/3328)) ([73e5333](https://github.com/avivsinai/agent-message-queue/commit/73e533319bd39db30bd43efd37733159c7af69be)), closes [#3176](https://github.com/avivsinai/agent-message-queue/issues/3176)
+
+
+### Bug Fixes
+
+* **board:** collect updates while serving ([#3316](https://github.com/avivsinai/agent-message-queue/issues/3316)) ([c5954ed](https://github.com/avivsinai/agent-message-queue/commit/c5954ed9e719987956f85d44abd585a8f1fe57b9))
+* **board:** show one "AMQ Board" title and keep the project in the tab ([#3324](https://github.com/avivsinai/agent-message-queue/issues/3324)) ([b98bc04](https://github.com/avivsinai/agent-message-queue/commit/b98bc048395e192d06bc183fdbe09b1846e0caa6))
+* **launch:** keep the main layout followers in one row ([#3325](https://github.com/avivsinai/agent-message-queue/issues/3325)) ([10d9511](https://github.com/avivsinai/agent-message-queue/commit/10d95113ab5ed469f090d3c4a55855391cdb9924))
+* **usage:** recover late Claude quota readings on the next injection ([#3342](https://github.com/avivsinai/agent-message-queue/issues/3342)) ([a8d5680](https://github.com/avivsinai/agent-message-queue/commit/a8d5680f5af4d0f3ce1d30b65f4e089124a57545))
+
 ## [0.344.0](https://github.com/avivsinai/agent-message-queue/compare/v0.343.0...v0.344.0) (2027-01-01)
 
 

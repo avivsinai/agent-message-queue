@@ -28,6 +28,13 @@
   </div></details>{{end}}
   {{- /* This line names the filters: it shows only when they are on the page. */}}
   {{if .More}}<p class="note" data-inbox-more data-inbox-more-count="{{.MoreCount}}"><span data-inbox-more-items>{{.More}}</span> not shown here. Choose a kind{{if gt (len .TeamFilters) 1}} or a team{{end}} above to see them.</p>{{end}}
+  {{- with .Elsewhere}}<section class="inbox-group" id="inbox-elsewhere" aria-labelledby="inbox-elsewhere-head">
+    <h2 class="inbox-group-head" id="inbox-elsewhere-head">Opened elsewhere{{if .Items}} <span class="inbox-group-count">{{len .Items}}</span>{{end}}</h2>
+    {{if .ReadError}}<p class="read-error">{{.ReadError}}</p>{{end}}
+    {{range .CutNotes}}<p class="note">{{.}}</p>{{end}}
+    {{if .Items}}<div class="list">{{range .Items}}<article class="row"><h3 class="row-title"><a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Title}}</a></h3><p class="row-meta"><span>{{.Repo}}#{{.Number}}</span>{{if .Private}}<span>private</span>{{end}}<span>{{.Event}}</span>{{if .EventAt}}<span><time datetime="{{.EventAt}}">{{.EventTime}}</time></span>{{end}}{{if .HistoryCut}}<span>older activity not read</span>{{end}}</p></article>{{end}}</div>
+    {{- else if not .ReadError}}<p class="note">{{.Empty}}</p>{{end}}
+  </section>{{end}}
   </section>
   {{- /* With nothing waiting, Waiting shows the lists of this part too. */}}
   <section data-inbox-panel="answered" id="inbox/answered" data-tab-panel{{if and (not .Items) (or .Answered .Decided .DecidedAway)}} data-inbox-quiet{{end}}>
