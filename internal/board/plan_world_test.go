@@ -360,6 +360,131 @@ func TestPlanHistoryLeavesIncompleteTwoReaderDurationUnknown(t *testing.T) {
 	}
 }
 
+func TestPlanHistoryJoinsStructuredReviewVerdicts(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	state.HostID = "host"
+	const task = "task-structured"
+	if state.Tasks == nil {
+		state.Tasks = map[string]Task{}
+	}
+	state.Tasks[task] = Task{ID: task, Aliases: []string{task}, Fact: Item{State: StateDone, UpdatedAt: created}}
+	heads := []string{strings.Repeat("b", 40), strings.Repeat("c", 40)}
+	for i, round := range []struct {
+		requestID, responseID string
+		requestAt, responseAt time.Time
+		verdict               string
+	}{
+		{"request-structured-1", "response-structured-1", created.Add(60 * time.Minute), created.Add(70 * time.Minute), "changes_requested"},
+		{"request-structured-2", "response-structured-2", created.Add(100 * time.Minute), created.Add(115 * time.Minute), "go"},
+	} {
+		requestKey := "models#" + round.requestID
+		state.Messages[requestKey] = Message{
+			Namespace: "models", Key: requestKey, Root: state.BaseRoot, ID: round.requestID,
+			Session: "alpha", From: "alpha-1", To: []string{"alpha-lead"}, Kind: format.KindReviewRequest,
+			Thread: "p2p/alpha-1__alpha-lead", Created: round.requestAt.Format(time.RFC3339Nano),
+			Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead"}}},
+			Context: map[string]any{"handoff": map[string]any{"commit": heads[i], "reviewer": "alpha-lead"}, "task_ref": task},
+		}
+		responseKey := "models#" + round.responseID
+		state.Messages[responseKey] = Message{
+			Namespace: "models", Key: responseKey, Root: state.BaseRoot, ID: round.responseID,
+			Session: "alpha", From: "alpha-lead", To: []string{"alpha-1"}, Kind: format.KindReviewResponse,
+			Thread: "p2p/alpha-1__alpha-lead", Refs: []string{round.requestID}, Created: round.responseAt.Format(time.RFC3339Nano),
+			Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead"}}},
+			Context: map[string]any{"review_verdict": map[string]any{"verdict": round.verdict, "commit": heads[i]}},
+		}
+	}
+	delivery := modelHistoryDelivery(task, strings.Repeat("a", 40), "S")
+	delivery["head"] = heads[1]
+	modelHistoryEvent(t, &state, created, "delivery-structured", "alpha", "alpha-1", "handoff", 120, delivery, "task:"+task)
+
+	rows := planHistory(state, Model{}, TaskActivityReport{}, nil, []plan.Seat{
+		{Host: "host", Session: "alpha", Handle: "alpha-1"},
+		{Host: "host", Session: "alpha", Handle: "alpha-lead"},
+	}, created.Add(180*time.Minute))
+	var durations, verdicts, repairs []plan.HistoryRow
+	for _, row := range rows {
+		switch {
+		case row.Kind == plan.Inspect && !row.HoursUnknown:
+			durations = append(durations, row)
+		case row.Kind == plan.Inspect && row.Pass != nil:
+			verdicts = append(verdicts, row)
+		case row.Kind == plan.Repair:
+			repairs = append(repairs, row)
+		}
+	}
+	if len(durations) != 2 || len(verdicts) != 2 || len(repairs) != 1 {
+		t.Fatalf("structured verdict history: durations=%d verdicts=%d repairs=%d rows=%#v", len(durations), len(verdicts), len(repairs), rows)
+	}
+	durationByRound := map[int]plan.HistoryRow{}
+	for _, row := range durations {
+		durationByRound[row.Round] = row
+	}
+	if durationByRound[1].Hours != 10.0/60.0 || durationByRound[2].Hours != 0.25 {
+		t.Errorf("structured review durations = %#v", durations)
+	}
+	verdictByRound := map[int]plan.HistoryRow{}
+	for _, row := range verdicts {
+		verdictByRound[row.Round] = row
+	}
+	if verdictByRound[1].Pass == nil || *verdictByRound[1].Pass || verdictByRound[2].Pass == nil || !*verdictByRound[2].Pass {
+		t.Errorf("structured review outcomes = %#v", verdicts)
+	}
+	if repairs[0].Hours != 0.5 || !repairs[0].StartedAt.Equal(created.Add(70*time.Minute)) || !repairs[0].FinishedAt.Equal(created.Add(100*time.Minute)) {
+		t.Errorf("structured repair = %#v", repairs[0])
+	}
+}
+
+func TestPlanHistoryDeduplicatesRedeliveredHandoff(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	state.HostID = "host"
+	state.Facts = map[string]AliasFact{}
+	const task = "task-redelivered"
+	assignment := func(id string, at time.Time) {
+		key := state.BaseRoot + "#" + id
+		state.Messages[key] = Message{
+			Namespace: "models", Root: state.BaseRoot, Key: key, ID: id,
+			Kind: format.KindTodo, Thread: format.DispatchThreadID(task), Session: "alpha", From: "alpha-lead", To: []string{"alpha-1"},
+			Created: at.Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task},
+		}
+	}
+	assignment("assignment-redelivered-1", created)
+	requestKey := state.BaseRoot + "#request-redelivered"
+	state.Messages[requestKey] = Message{
+		Namespace: "models", Root: state.BaseRoot, Key: requestKey, ID: "request-redelivered",
+		Kind: format.KindReviewRequest, Thread: "p2p/alpha-1__alpha-lead", Session: "alpha", From: "alpha-1", To: []string{"alpha-lead"},
+		Created: created.Add(60 * time.Minute).Format(time.RFC3339Nano), Context: map[string]any{"task_ref": task},
+	}
+	modelHistoryEvent(t, &state, created, "response-redelivered", "alpha", "alpha-lead", format.KindReviewResponse, 70, map[string]any{"task": task})
+	responseKey := state.BaseRoot + "#response-redelivered"
+	response := state.Messages[responseKey]
+	response.Thread, response.To, response.Refs = "p2p/alpha-1__alpha-lead", []string{"alpha-1"}, []string{"request-redelivered"}
+	state.Messages[responseKey] = response
+	sha := strings.Repeat("d", 40)
+	for _, delivery := range []struct {
+		id     string
+		minute int
+	}{{"delivery-redelivered-1", 120}, {"delivery-redelivered-duplicate", 121}} {
+		modelHistoryEvent(t, &state, created, delivery.id, "alpha", "alpha-1", "handoff", delivery.minute, modelHistoryDelivery(task, sha, "S"), "task:"+task)
+	}
+	assignment("assignment-redelivered-2", created.Add(130*time.Minute))
+	modelHistoryEvent(t, &state, created, "delivery-redelivered-reassigned", "alpha", "alpha-1", "handoff", 140, modelHistoryDelivery(task, sha, "S"), "task:"+task)
+
+	rows := planHistory(state, Model{}, TaskActivityReport{}, nil, []plan.Seat{{Host: "host", Session: "alpha", Handle: "alpha-1"}}, created.Add(180*time.Minute))
+	var builds []plan.HistoryRow
+	for _, row := range rows {
+		if row.Kind == plan.Build {
+			builds = append(builds, row)
+		}
+	}
+	if len(builds) != 2 {
+		t.Fatalf("redelivered handoff builds = %d, want duplicate once plus reassignment once: %#v", len(builds), rows)
+	}
+	if builds[0].Hours != 10.0/60.0 || !builds[0].StartedAt.Equal(created.Add(130*time.Minute)) || builds[1].Hours != 1 || !builds[1].StartedAt.Equal(created) {
+		t.Fatalf("redelivered handoff intervals = %#v", builds)
+	}
+}
+
 func TestPlanHistoryBoundsNewestCompletions(t *testing.T) {
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	activity := TaskActivityReport{History: make([]HistoryTaskActivity, planHistoryLimit+1)}

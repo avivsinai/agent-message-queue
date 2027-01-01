@@ -75,14 +75,15 @@ type RetroDeliveryRow struct {
 }
 
 type retroDeliveryReviewHistory struct {
-	round       int
-	verdict     string
-	reviewer    string
-	session     string
-	requestID   string
-	responseID  string
-	requestedAt time.Time
-	reviewedAt  time.Time
+	round        int
+	verdict      string
+	reviewer     string
+	session      string
+	requestID    string
+	responseID   string
+	requestedAt  time.Time
+	reviewedAt   time.Time
+	handoffRound int
 }
 
 // RetroDeliveryCI is an exact repository-and-SHA CI match. Retries is null
