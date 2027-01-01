@@ -43,6 +43,8 @@ recovery does not resend notices for ongoing incidents.
 | `--view NAME` | One named view from the published snapshot. Run `amq-board --help` for the current list of view names. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference, a PR/issue number (`#1664` or `1664`), or a printed admission anchor. Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
 
+View limits and data boundaries: `decisions` retains the newest 50 decision records with total count, door type, refs, and resolution state; `requests` reports counts, coverage, and up to five recent requests per addressee, unreplied first; `orders` lists active standing orders newest first with full text; `history` lists the newest historical tasks first in text and the full history in JSON; `next` lists ranked actions and the cards they name; and `newteam` keeps paths, launch preferences, and executable arguments server-side.
+
 The HTML Inbox filters the waiting items with Kind chips and a Team select. They show when more than 7 items wait or the project has more than one team; the select shows with more than one team. Each count covers every waiting item, including rows beyond the default display limit. The `kind` and `team` URL query parameters restore the selection; a present empty `team=` selects the base queue, while an absent parameter selects all teams. A team option uses its valid AMQ team record name, or the session label when no readable record exists. The team with the most waiting items comes first; equal counts keep name order.
 
 The Inbox opens with one lead fact, such as "8 wait on you. 3 block work, and 2 are one-way doors."; a part that is zero is left out. Beside it, one link gives the Health figure and one gives the plan left that Usage shows first; each is the figure its own page prints, and an unknown figure has no link. Four tabs follow: Waiting, Answered, Between agents and Messages (`#inbox`, `#inbox/answered`, `#inbox/between`, `#inbox/mail`). A plain message in the owner's unread mail is on Messages: the messages with one subject from one agent are one row that opens to show each of them. A message counts in no waiting figure. The search box beside the tabs narrows the rows of every tab, and opens "Show n more" while a row in it matches.
@@ -51,7 +53,7 @@ On a live owner page, an opened row of Messages has a Dismiss button. It hides e
 
 Permission-learning items keep `kind: "question"`. Their optional `permission` object carries the learned-question metadata. Decided learned records and filter counts are in top-level `tool_permissions`. CLI views read the admitted permission-learning stores to attach these optional fields; unavailable data does not change an item's question kind.
 
-The Usage view keeps machine-history reading, pending, failed and stale states distinct from recorded totals. Missing or unusable totals are null, not zero; unavailable-price tokens keep their count. A full history index warns in the main flow that new sessions are not counted, while scan details stay under History status.
+The Usage view keeps machine-history reading, pending, failed and stale states distinct from recorded totals. Missing or unusable totals are null, not zero; unavailable-price tokens keep their count. A full history index warns in the main flow that new sessions are not counted, while scan details stay under History status. It reads the saved history and never collects; while no history is saved it says so and names `amq-board sync --watch`.
 
 The page-header links select one local-history window for machine-wide totals, teams/models and By project. They also select the matching 5 h or 7 d project/fleet presentation. For 30 d and All, plan limits remain visible and the page explains that the board has no matching project/fleet window. Model JSON keeps the full project source facts; window selection does not recollect them. The lower project/fleet card reports its separate account and status-line sources, with native or list-price estimates, so its seat figures can differ from local history. The combined page keeps the account limits inside its one total card and one visible By model table. Local-history models take precedence; account-facts models remain when machine totals are unavailable. Standalone Cost keeps its existing account and limits presentation. The project/fleet money line, when shown, precedes the price date and limit bars.
 
@@ -59,7 +61,7 @@ Native history session IDs and paths do not enter the public machine projection.
 
 History has a separate publication age from the project facts. JSON exposes `published_at`, `published_age_seconds`, `stale` and any normalized publication error code. The page shows `Usage N old, STALE` when an attempt is older than twice the ten-minute publication cadence or a document write/read or journal read fails (reporting `history_write` or `cache_read`). Failed publish attempts carry the last healthy publication time in `history_publish.verified_at` (omitted when no earlier healthy time is known) so the age and window end survive consecutive failed writes and server restarts. If `serve` has seen no healthy publication and the journal gives no healthy time (it is missing, unreadable, was set aside and rebuilt — including while that recovery pass still runs — or an older `watch` wrote a failed attempt without `verified_at`), serving anchors at the document's `source_time`, marked STALE (an unreadable document with no cached snapshot shows no figures). The failed attempt's time remains visible separately. An overdue publication is described as overdue, not failed. A failed write retains the last verified figures when available and exposes `history_write`; the cause stays under History status. A later healthy publication clears that state.
 
-Home JSON keeps bounded raw records, integer totals and allocated empty arrays.
+Home shows bounded owner items and decisions alongside Flow and fleet summaries. Home JSON keeps bounded raw records, integer totals and allocated empty arrays.
 `decided[].reply_disposition` is `recorded` or `not_recorded` from the published
 owner reply, not from whether a body was hydrated; the reply body is omitted.
 Home text names stale or unavailable fleet evidence instead of treating it as a
@@ -200,8 +202,9 @@ Flow places each current card in one stage, first match wins:
   or an open `todo` assigns the work to an agent. Started work that waits
   for the owner stays here.
 - **Shipped** — done or merged within `shipped_window` with a recorded
-  close time; beads use `closed_at`. Codex goals and Claude tasks record no
-  close time, so their finished work stays in History.
+  close time; beads use `closed_at`. In text, Shipped lists the newest twelve
+  and counts the rest. Codex goals and Claude tasks record no close time, so
+  their finished work stays in History.
 - **Ready** — assigned, not started; or not started and waiting for the
   owner, such as an open decision.
 - **Backlog** — everything else that is current. A card that waits for the
