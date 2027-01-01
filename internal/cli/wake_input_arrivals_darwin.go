@@ -58,15 +58,13 @@ func wakeDraftSensorError(err error) string {
 func (g *wakeInputGuard) startDraftSensor(tty string) {
 	if err := startWakeInputArrivals(g, tty); err != nil {
 		_ = writeStderr("amq wake: draft sensor off: %s\n", wakeDraftSensorError(err))
-		return
 	}
-	g.draftSensorRunning.Store(true)
 }
 
 // startWakeInputArrivals watches a second descriptor of the same tty. It
 // never reads bytes and closes that descriptor on every exit.
 func startWakeInputArrivals(g *wakeInputGuard, tty string) error {
-	fd, err := unix.Open(tty, unix.O_RDONLY|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(tty, unix.O_RDONLY|unix.O_NOCTTY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
@@ -95,6 +93,7 @@ func startWakeInputArrivals(g *wakeInputGuard, tty string) error {
 	}
 	stopping := make(chan struct{})
 	done := make(chan struct{})
+	g.draftSensorRunning.Store(true)
 	go watchWakeInputArrivals(g, queue, fd, stopping, done)
 	var once sync.Once
 	var stopErr error
@@ -107,6 +106,7 @@ func startWakeInputArrivals(g *wakeInputGuard, tty string) error {
 				_, stopErr = unix.Kevent(queue, []unix.Kevent_t{trigger}, nil, nil)
 			}
 			<-done
+			stopErr = errors.Join(stopErr, unix.Close(queue))
 		})
 		return stopErr
 	}
@@ -118,10 +118,7 @@ func watchWakeInputArrivals(g *wakeInputGuard, queue, watchFD int, stopping chan
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(done)
-	defer func() {
-		_ = unix.Close(queue)
-		_ = unix.Close(watchFD)
-	}()
+	defer func() { _ = unix.Close(watchFD) }()
 	defer g.draftSensorRunning.Store(false)
 	defer close(stopping)
 	for {

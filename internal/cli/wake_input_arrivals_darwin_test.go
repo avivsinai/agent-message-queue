@@ -306,6 +306,71 @@ func TestWakeDraftSensorKeventErrorHasDiagnostic(t *testing.T) {
 	}
 }
 
+// Review finding: Close raced a hangup and failed while the watcher closed the kqueue first.
+func TestWakeDraftSensorCloseDuringHangup(t *testing.T) {
+	for i := 0; i < 2000; i++ {
+		master, slave, err := pty.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldStdin := os.Stdin
+		os.Stdin = slave
+		guard := &wakeInputGuard{}
+		err = startWakeInputArrivals(guard, slave.Name())
+		os.Stdin = oldStdin
+		if err != nil {
+			_ = master.Close()
+			_ = slave.Close()
+			t.Fatalf("iteration %d: start sensor: %v", i, err)
+		}
+		if err := master.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := guard.Close(); err != nil {
+			_ = slave.Close()
+			t.Fatalf("iteration %d: Close during hangup: %v", i, err)
+		}
+		if err := slave.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Review finding: opening a dead terminal without O_NONBLOCK kept wake startup blocked.
+func TestWakeDraftSensorDeadTerminalStartReturns(t *testing.T) {
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdin := os.Stdin
+	os.Stdin = slave
+	if err := master.Close(); err != nil {
+		t.Fatal(err)
+	}
+	guard := &wakeInputGuard{}
+	started := make(chan struct{})
+	go func() {
+		guard.startDraftSensor(slave.Name())
+		close(started)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		os.Stdin = oldStdin
+		_ = slave.Close()
+		t.Fatal("sensor start stayed blocked after the terminal hangup")
+	}
+	os.Stdin = oldStdin
+	defer func() { _ = guard.Close(); _ = slave.Close() }()
+	deadline := time.Now().Add(time.Second)
+	for !guard.draftSensorFailed() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !guard.draftSensorFailed() {
+		t.Fatal("dead terminal did not leave the sensor off")
+	}
+}
+
 type wakeDraftSensorPTY struct {
 	guard    *wakeInputGuard
 	master   *os.File
