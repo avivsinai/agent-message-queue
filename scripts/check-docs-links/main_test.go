@@ -83,6 +83,19 @@ func TestCheck(t *testing.T) {
 			source: "[saved](guide.md#saved)",
 			files:  map[string]string{"guide.md": "# Guide\n\n<a id=\"saved\"></a>\n"},
 		},
+		// PR #3344 review: only real attributes on rendered elements count.
+		{
+			name:    "HTML comment is not an anchor",
+			source:  "[bad](guide.md#absent)",
+			files:   map[string]string{"guide.md": "<!-- <a id=\"absent\"> -->\n"},
+			wantErr: "anchor not found",
+		},
+		{
+			name:    "data-id is not an anchor",
+			source:  "[bad](guide.md#absent)",
+			files:   map[string]string{"guide.md": "<a data-id=\"absent\"></a>\n"},
+			wantErr: "anchor not found",
+		},
 		{
 			name:   "non-Markdown fragment",
 			source: "[line](main.go#L10)",

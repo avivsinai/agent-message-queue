@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"unicode"
 
@@ -17,12 +16,10 @@ import (
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
+	"golang.org/x/net/html"
 )
 
-var (
-	markdownParser    = goldmark.New(goldmark.WithExtensions(extension.GFM)).Parser()
-	htmlAnchorPattern = regexp.MustCompile(`<a\s[^>]*\b(?:id|name)="([^"]+)"`)
-)
+var markdownParser = goldmark.New(goldmark.WithExtensions(extension.GFM)).Parser()
 
 type link struct {
 	target string
@@ -46,9 +43,20 @@ func parseDocument(source string) document {
 		}
 		doc.links = append(doc.links, link{target: string(destination), line: line})
 	}
-	addHTMLAnchors := func(html []byte) {
-		for _, match := range htmlAnchorPattern.FindAllSubmatch(html, -1) {
-			doc.anchors[string(match[1])] = true
+	addHTMLAnchors := func(fragment []byte) {
+		tokenizer := html.NewTokenizer(bytes.NewReader(fragment))
+		for {
+			switch tokenizer.Next() {
+			case html.ErrorToken:
+				return
+			case html.StartTagToken, html.SelfClosingTagToken:
+				token := tokenizer.Token()
+				for _, attr := range token.Attr {
+					if attr.Key == "id" || token.Data == "a" && attr.Key == "name" {
+						doc.anchors[attr.Val] = true
+					}
+				}
+			}
 		}
 	}
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
