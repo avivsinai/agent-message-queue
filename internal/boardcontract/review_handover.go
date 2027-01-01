@@ -35,6 +35,7 @@ type reviewHandoverRequest struct {
 func ReduceReviewHandover(entries []thread.Entry, item string) ReviewHandoverState {
 	var state ReviewHandoverState
 	var requests []reviewHandoverRequest
+	malformed := map[string]int{}
 	latestAssignment := -1
 	for index, entry := range entries {
 		if entry.ContextError != "" {
@@ -52,7 +53,11 @@ func ReduceReviewHandover(entries []thread.Entry, item string) ReviewHandoverSta
 		case format.KindReviewRequest:
 			state.LatestRequestFrom = entry.From
 			commit, present, err := ParseHandoffCommit(entry.Context)
-			if err != nil || !present {
+			if err != nil {
+				malformed[entry.From] = index
+				continue
+			}
+			if !present {
 				continue
 			}
 			requests = append(requests, reviewHandoverRequest{index: index, id: entry.ID, from: entry.From, commit: commit, to: append([]string(nil), entry.To...)})
@@ -64,6 +69,10 @@ func ReduceReviewHandover(entries []thread.Entry, item string) ReviewHandoverSta
 	latest := requests[len(requests)-1]
 	state.Holder, state.Commit, state.RequestID = latest.from, latest.commit, latest.id
 	if latest.index < latestAssignment {
+		return state
+	}
+	if index, present := malformed[state.Holder]; present && index > latest.index {
+		state.Invalid = true
 		return state
 	}
 	current := make([]reviewHandoverRequest, 0, len(requests))

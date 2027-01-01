@@ -268,6 +268,21 @@ func TestDispatchHandoverRequiresACommit(t *testing.T) {
 			t.Fatalf("missing handoff remedy: err=%v, ready=%+v", err, ready)
 		}
 	})
+	t.Run("malformed later commit fails closed", func(t *testing.T) {
+		root := pullTestQueue(t)
+		active := []dispatch.Card{{ID: "work-old", Status: "in_progress", Assignee: "seat"}}
+		ready := pullTestCards{{ID: "work-new", Title: "Next", Description: "Build next.", Status: "open", Labels: []string{"fleet"}}}
+		waitingAssignment(t, root, "work-old")
+		waitingReview(t, root, "work-old")
+		runSendJSONForTest(t, "--root", root, "--me", "seat", "--to", "other",
+			"--kind", format.KindReviewRequest, "--subject", "replacement review",
+			"--context", `{"task_ref":"work-old","handoff":{"commit":"not-a-commit"}}`,
+			"--body", "Malformed retained handoff.", "--json")
+		err := waitingNextError(t, root, waitingTestRun(active, ready))
+		if GetExitCode(err) != ExitActionRequired || ready[0].Assignee != "" {
+			t.Fatalf("malformed newer handoff admitted a build: err=%v ready=%+v", err, ready)
+		}
+	})
 }
 
 func TestDispatchParkRecoversFromInvalidEvidence(t *testing.T) {
