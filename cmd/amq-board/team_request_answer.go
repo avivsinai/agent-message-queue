@@ -261,11 +261,24 @@ func deliverTeamRequestResult(ctx context.Context, store board.Store, env board.
 		if current.TeamRequest.NoticeID != "" {
 			return nil
 		}
-		return deliverTeamRequestResultLocked(ctx, store, env, current, outcome)
+		return deliverTeamRequestResultLocked(ctx, store, env, current, outcome, "", false)
 	})
 }
 
-func deliverTeamRequestResultLocked(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, outcome string) error {
+func deliverTeamRequestStartupNotice(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, reason string) error {
+	return lock.WithExclusiveFileLock(filepath.Join(store.Dir, "owner-actions.lock"), func() error {
+		current, found, err := store.ReadOwnerAction(record.ActionID)
+		if err != nil || !found || current.TeamRequest == nil || current.State != teamStarting {
+			return errors.New("team request startup state is unavailable")
+		}
+		if current.TeamRequest.StartupNoticeID != "" {
+			return nil
+		}
+		return deliverTeamRequestResultLocked(ctx, store, env, current, "starting", reason, true)
+	})
+}
+
+func deliverTeamRequestResultLocked(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, outcome, body string, startup bool) error {
 	requester := record.TeamRequest.Requester
 	_, pinned, err := resolveBoardSelection(ctx, env, boardSelection{root: requester.Root, me: thread.HumanHandle})
 	if err != nil {
@@ -281,7 +294,11 @@ func deliverTeamRequestResultLocked(ctx context.Context, store board.Store, env 
 	}
 	name := record.TeamRequest.Request.Name
 	subject := fmt.Sprintf("Team request %s: %s", name, outcome)
-	body := fmt.Sprintf("Team request %s for %s: %s.\n", record.ActionID, name, outcome)
+	if body == "" {
+		body = fmt.Sprintf("Team request %s for %s: %s.\n", record.ActionID, name, outcome)
+	} else {
+		body += "\n"
+	}
 	if outcome == "start_failed" && record.Result.Reason != "" {
 		body = record.Result.Reason + "\n"
 	}
@@ -297,6 +314,9 @@ func deliverTeamRequestResultLocked(ctx context.Context, store board.Store, env 
 	if runErr != nil || json.Unmarshal(raw, &report) != nil || report.ID == "" || report.Thread != teamRequestResultThread ||
 		!slices.Equal(report.To, []string{requester.Handle}) || !report.Outbox.Written {
 		return errors.New("requester notice did not confirm its outbox record")
+	}
+	if startup {
+		return store.RecordTeamRequestStartupNotice(record.ActionID, report.ID, report.Thread)
 	}
 	return store.RecordTeamRequestNotice(record.ActionID, report.ID, report.Thread)
 }

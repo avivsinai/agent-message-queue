@@ -485,6 +485,7 @@ func wakeCheckOptionalInt(value int) *int {
 // open, and what releases it.
 type wakeStartupHoldStatus struct {
 	Harness    string `json:"harness"`
+	Kind       string `json:"kind"`
 	Dir        string `json:"dir"`
 	AgeSeconds int64  `json:"age_seconds"`
 	OpenedAt   string `json:"opened_at,omitempty"`

@@ -289,10 +289,13 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 	case "send":
 		if teamTestFlag(argv, "--thread") == teamRequestResultThread {
 			count, _ := os.ReadFile(teamTestEvidence("notice-count"))
-			if len(count) != 0 {
-				panic("Team request final notice was sent twice")
+			if len(count) > 1 {
+				panic("Team request sent more than one startup notice and one final notice")
 			}
 			next, id := "1", "notice-one"
+			if len(count) == 1 {
+				next, id = "2", "notice-two"
+			}
 			if err := os.WriteFile(teamTestEvidence("notice-count"), []byte(next), 0o600); err != nil {
 				panic(err)
 			}

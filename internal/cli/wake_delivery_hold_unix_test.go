@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
@@ -209,5 +210,19 @@ func TestHeldMarkerWithMissingNames(t *testing.T) {
 				t.Errorf("wanted %q in wake check: %v\n%s", tc.text, err, out)
 			}
 		})
+	}
+}
+
+func TestWakeStartupHoldJSONIncludesMarkerKind(t *testing.T) {
+	raw, err := json.Marshal(wakeStartupHoldStatus{Harness: harness.Codex, Kind: "resume-dir"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["kind"] != "resume-dir" {
+		t.Fatalf("startup hold kind = %#v, raw=%s", got["kind"], raw)
 	}
 }

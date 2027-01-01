@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 )
@@ -145,6 +147,7 @@ func TestProbeTeamStartup(t *testing.T) {
 		name, harness, kind string
 		state               teamStartupState
 	}{
+		{name: "Claude trust pending", harness: "claude", state: teamSeatTrustWait},
 		{name: "Claude native startup does not block", harness: "claude", kind: "native", state: teamSeatReady},
 		{name: "Codex hold does not block", harness: "codex", state: teamSeatReady},
 	} {
@@ -159,6 +162,103 @@ func TestProbeTeamStartup(t *testing.T) {
 				t.Fatalf("report = %+v, want state %v", report, test.state)
 			}
 		})
+	}
+}
+
+func TestProbeTeamStartupProductionWakeJSON(t *testing.T) {
+	buildAMQTestBinary()
+	for _, test := range []struct {
+		name, harness, kind string
+		state               teamStartupState
+	}{
+		{name: "Claude trust pending", harness: "claude", state: teamSeatTrustWait},
+		{name: "Codex hold completes", harness: "codex", state: teamSeatReady},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clearBoardOwnerIdentity(t)
+			t.Setenv("HOME", t.TempDir())
+			root := t.TempDir()
+			initCmd := exec.Command(amqTestExe, "init", "--root", root, "--agents", "alpha-lead")
+			initCmd.Dir = t.TempDir()
+			if raw, err := initCmd.CombinedOutput(); err != nil {
+				t.Fatalf("amq init: %v: %s", err, raw)
+			}
+			identity, err := fsq.StableTreeIdentity(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := teamCreatePlan{SessionRoot: root, SessionRootID: identity}
+			plan.Request.Name = "alpha"
+			plan.Fleet.Agents = []internallaunch.ProjectAgentConfig{{Handle: "alpha-lead"}}
+			writeTeamStartupTicket(t, root, "alpha-lead", internallaunch.ExecutionAcknowledged, false)
+			marker, err := json.Marshal(map[string]any{"schema": 1, "event": "Startup", "harness": test.harness, "kind": test.kind, "cwd": t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(fsq.AgentBase(root, "alpha-lead"), dialogguard.FileName), marker, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			checkCmd := exec.Command(amqTestExe, "wake", "check", "--root", root, "--me", "alpha-lead", "--json", "--json-schema", "2")
+			checkCmd.Dir = t.TempDir()
+			raw, err := checkCmd.Output()
+			if err != nil {
+				t.Fatalf("amq wake check: %v: %s", err, raw)
+			}
+			var wire struct {
+				StartupHold *struct{ Kind *string } `json:"startup_hold"`
+			}
+			if err := json.Unmarshal(raw, &wire); err != nil || wire.StartupHold == nil || wire.StartupHold.Kind == nil || *wire.StartupHold.Kind != test.kind {
+				t.Fatalf("production startup hold = %+v, err=%v, raw=%s", wire.StartupHold, err, raw)
+			}
+			report := probeTeamStartup(t.Context(), board.Env{}, plan, func(context.Context, board.Env, string, []string, io.Reader) ([]byte, error) {
+				return raw, nil
+			})
+			if report.state != test.state {
+				t.Fatalf("report = %+v, want state %v, raw=%s", report, test.state, raw)
+			}
+		})
+	}
+}
+
+func TestTeamRequestStartupNoticeAndCompletion(t *testing.T) {
+	f := newTeamRequestAnswerFixture(t)
+	want := "Claude seat alpha-lead waits at its folder trust prompt. Answer that prompt in the seat's terminal."
+	f.ops.startup = func(context.Context, board.Env, teamCreatePlan, ownerCommandFunc) teamStartupReport {
+		return teamStartupReport{state: teamSeatTrustWait, reason: want}
+	}
+	result := f.submit(f.sign(t))
+	if result.OK || result.Outcome != "starting" || result.Reason != want {
+		t.Fatalf("trust result = %+v", result)
+	}
+	saved, found, err := f.store.ReadOwnerAction(f.answer.ActionID)
+	if err != nil || !found || saved.Terminal || saved.State != teamStarting || saved.TeamRequest.StartupNoticeID == "" || saved.TeamRequest.NoticeID != "" {
+		t.Fatalf("saved trust state = %+v, %t, %v", saved, found, err)
+	}
+	if body, err := os.ReadFile(filepath.Join(f.evidence, "notice-body-1")); err != nil || string(body) != want+"\n" {
+		t.Fatalf("trust notice body = %q, %v", body, err)
+	}
+	f.q.Option = board.TeamRequestCheckAgain
+	result = f.submit(f.sign(t))
+	if result.Outcome != "starting" {
+		t.Fatalf("repeated trust result = %+v", result)
+	}
+	if count, err := os.ReadFile(filepath.Join(f.evidence, "notice-count")); err != nil || string(count) != "1" {
+		t.Fatalf("repeated trust notice count = %q, %v", count, err)
+	}
+	f.ops.startup = readyTeamStartup
+	result = f.submit(f.sign(t))
+	if !result.OK || result.Outcome != "created" {
+		t.Fatalf("ready result = %+v", result)
+	}
+	saved, _, _ = f.store.ReadOwnerAction(f.answer.ActionID)
+	if saved.State != teamComplete || saved.TeamRequest.NoticeID == "" {
+		t.Fatalf("completed request = %+v", saved)
+	}
+	if count, err := os.ReadFile(filepath.Join(f.evidence, "notice-count")); err != nil || string(count) != "2" {
+		t.Fatalf("final notice count = %q, %v", count, err)
+	}
+	if count, err := os.ReadFile(filepath.Join(f.evidence, "send-count")); err != nil || string(count) != "1" {
+		t.Fatalf("mission resend count = %q, %v", count, err)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -16,6 +17,7 @@ type teamStartupState uint8
 const (
 	teamSeatStarting teamStartupState = iota
 	teamSeatReady
+	teamSeatTrustWait
 	teamSeatExited
 )
 
@@ -69,16 +71,22 @@ func probeTeamStartupRoot(ctx context.Context, child board.Env, plan teamCreateP
 			return teamStartingReport(plan, "Startup evidence for seat "+seat.Handle+" is unavailable.")
 		}
 		var check struct {
-			StartupHold *struct{ Harness string } `json:"startup_hold"`
+			StartupHold *struct{ Harness, Kind string } `json:"startup_hold"`
 		}
 		if json.Unmarshal(raw, &check) != nil {
 			return teamStartingReport(plan, "Startup evidence for seat "+seat.Handle+" is unreadable.")
+		}
+		// An empty-kind Claude Startup marker exists only while folder trust
+		// is pending. Codex holds release at its first typed prompt.
+		if check.StartupHold != nil && check.StartupHold.Harness == internallaunch.ClaudeProvider && check.StartupHold.Kind == "" {
+			return teamStartupReport{state: teamSeatTrustWait,
+				reason: "Claude seat " + seat.Handle + " waits at its folder trust prompt. Answer that prompt in the seat's terminal."}
 		}
 	}
 	return teamStartupReport{state: teamSeatReady}
 }
 
-func checkTeamStartup(ctx context.Context, store board.Store, record board.OwnerActionRecord, q board.AnswerRequest,
+func checkTeamStartup(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest,
 	plan teamCreatePlan, operations teamCreateOperations, child board.Env) board.AnswerResult {
 	probe := operations.startup
 	if probe == nil {
@@ -108,17 +116,30 @@ func checkTeamStartup(ctx context.Context, store board.Store, record board.Owner
 	}
 	if record.TeamRequest == nil {
 		result.Reason += " Resume with amq team new --action-id " + q.ActionID + "."
-	} else {
+	} else if status.state != teamSeatTrustWait {
 		result.Reason += " Check again."
 	}
-	return saveTeamStarting(store, record, q, plan, result)
+	return saveTeamStarting(ctx, store, env, record, q, plan, result, status.state == teamSeatTrustWait)
 }
 
-func saveTeamStarting(store board.Store, record board.OwnerActionRecord, q board.AnswerRequest,
-	plan teamCreatePlan, result board.AnswerResult) board.AnswerResult {
+func saveTeamStarting(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest,
+	plan teamCreatePlan, result board.AnswerResult, notifyTrust bool) board.AnswerResult {
 	plan.Mission = result
 	if err := teamSaveProgress(store, q, record.State, teamStarting, result, plan); err != nil {
 		return teamIndeterminate(result, store, plan.Request, record.State, "The startup result could not be saved. Do not resend Mission", err)
+	}
+	if !notifyTrust || record.TeamRequest == nil {
+		return result
+	}
+	latest, found, err := store.ReadOwnerAction(q.ActionID)
+	if err != nil || !found {
+		log.Printf("amq-board: team request %q startup notice state unreadable: %v", q.ActionID, err)
+		result.Reason += " Requester notice was not confirmed."
+		return result
+	}
+	if err := deliverTeamRequestStartupNotice(ctx, store, env, latest, result.Reason); err != nil {
+		log.Printf("amq-board: team request %q startup notice unconfirmed: %v", q.ActionID, err)
+		result.Reason += " Requester notice was not confirmed."
 	}
 	return result
 }
