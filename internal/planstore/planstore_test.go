@@ -16,6 +16,16 @@ import (
 
 func TestReadRefusals(t *testing.T) {
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	writeRecord := func(t *testing.T, dir string, r record) {
+		t.Helper()
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, planFile), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(t *testing.T, dir string, world plan.World)
@@ -31,22 +41,24 @@ func TestReadRefusals(t *testing.T) {
 		{name: "future", now: now.Add(-time.Second), want: "from the future"},
 		{name: "another project", want: "another project", change: func(t *testing.T, dir string, world plan.World) {
 			world.Project = "v1:darwin:1:1"
-			data, err := json.Marshal(record{Schema: planSchema, World: world, Plan: plan.Compute(world)})
-			if err != nil {
-				t.Fatal(err)
+			writeRecord(t, dir, record{Schema: planSchema, World: world, Plan: plan.Compute(world)})
+		}},
+		// Regression: dispatch plan --why labelled facts from snapshot 7 as snapshot 6.
+		{name: "mixed snapshots", want: "plan is from snapshot 6", change: func(t *testing.T, dir string, world plan.World) {
+			older := world
+			older.Generation = 6
+			computed := plan.Compute(older)
+			root := filepath.Dir(filepath.Dir(dir))
+			if err := Write(root, world, computed); err == nil {
+				t.Error("Write accepted a plan from another snapshot")
 			}
-			if err := os.WriteFile(filepath.Join(dir, planFile), data, 0o600); err != nil {
-				t.Fatal(err)
+			if _, got, err := Read(root, world.Now); err != nil || got.Generation != world.Generation {
+				t.Errorf("lost the previous plan: generation %d, %v", got.Generation, err)
 			}
+			writeRecord(t, dir, record{Schema: planSchema, World: world, Plan: computed})
 		}},
 		{name: "wrong schema", want: "plan schema 2, want 1", change: func(t *testing.T, dir string, world plan.World) {
-			data, err := json.Marshal(record{Schema: planSchema + 1, World: world, Plan: plan.Compute(world)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, planFile), data, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeRecord(t, dir, record{Schema: planSchema + 1, World: world, Plan: plan.Compute(world)})
 		}},
 		{name: "too large", want: "larger than", change: func(t *testing.T, dir string, _ plan.World) {
 			if err := os.Truncate(filepath.Join(dir, planFile), maxFileBytes+1); err != nil {
