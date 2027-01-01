@@ -11,6 +11,7 @@ import (
 func TestRetroDeliveryStartedAtStaysInBeadsNamespace(t *testing.T) {
 	since := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
 	startedAt := since.Add(time.Hour)
+	assignedAt := startedAt.Add(15 * time.Minute)
 	deliveredAt := since.Add(2 * time.Hour)
 	state := Snapshot{
 		HistoryBaseline: since,
@@ -22,6 +23,14 @@ func TestRetroDeliveryStartedAtStaysInBeadsNamespace(t *testing.T) {
 		}}},
 	}
 	for _, namespace := range []string{"namespace-a", "namespace-b"} {
+		if namespace == "namespace-b" {
+			state.Messages["assignment-b"] = Message{
+				Namespace: namespace, Root: "/" + namespace, Key: "assignment-b", ID: "assignment-b",
+				Kind: format.KindTodo, Thread: format.DispatchThreadID("shared-1"), Session: "session-" + namespace,
+				From: "lead", To: []string{"worker"}, Created: assignedAt.Format(time.RFC3339Nano),
+				Context: map[string]any{"task_ref": "shared-1"},
+			}
+		}
 		id := "delivery-" + namespace
 		state.Messages[id] = Message{
 			Namespace: namespace, Root: "/" + namespace, Key: id, ID: id,
@@ -41,8 +50,14 @@ func TestRetroDeliveryStartedAtStaysInBeadsNamespace(t *testing.T) {
 	for _, row := range report.Rows {
 		if row.Session == "session-namespace-a" {
 			assertRetroDeliveryTime(t, "namespace A start", row.StartedAt, startedAt)
-		} else if row.StartedAt != nil {
-			t.Fatalf("namespace B inherited namespace A start: %+v", row)
+			if row.StartSource != "recorded" {
+				t.Fatalf("namespace A start source = %q", row.StartSource)
+			}
+		} else {
+			assertRetroDeliveryTime(t, "namespace B start", row.StartedAt, assignedAt)
+			if row.StartSource != "assigned" {
+				t.Fatalf("namespace B did not use its own assignment: %+v", row)
+			}
 		}
 	}
 }
