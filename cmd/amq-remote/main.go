@@ -52,6 +52,8 @@ const linkUsage = `  link add NAME URL --code CODE
   link tools               The tools a linked server offers this machine
   link call TOOL --args J  Call a linked server's tool (--wait for the final state,
                            --idempotency-key K; resume K after a lost answer)
+  link events add|list|remove|off --link NAME
+                           Manage event subscriptions delivered from a linked server
   mcp --link NAME          Serve a linked server's tools as a stdio MCP server
 `
 

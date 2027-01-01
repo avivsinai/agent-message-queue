@@ -1294,9 +1294,9 @@ Configuration precedence (highest to lowest):
   Outside Git: ~/.amqrc > detected .agent-mail
   Me:   flags > env (AM_ME)
 
-Note: .amqrc only configures 'root'. Agent identity ('me') is set
-per-terminal via --me or AM_ME, since different terminals may use
-different agents on the same project.
+Note: .amqrc configures 'root', 'project', 'peers', and 'dispatch', not 'me'.
+Agent identity ('me') is set per-terminal via --me or AM_ME, since different
+terminals may use different agents on the same project.
 
 Examples:
   amq_context="$(amq env --me claude)" && eval "$amq_context"

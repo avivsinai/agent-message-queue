@@ -532,7 +532,7 @@ func writeLinkStatus(stateDir, name string, st linkio.Status) {
 // link dispatches the link subcommands; --help prints their usage.
 func link(args []string, stdin io.Reader, stdout io.Writer, probe *jsonProbe) (any, int, error) {
 	if len(args) == 0 {
-		return nil, protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "link needs a subcommand: add, keys, local-key, confirm, grant, remove, status, tools or call")
+		return nil, protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "link needs a subcommand: add, keys, local-key, confirm, grant, remove, status, tools, call or events")
 	}
 	switch args[0] {
 	case "--help", "-h":
