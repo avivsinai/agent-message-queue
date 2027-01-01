@@ -53,23 +53,28 @@ ol.work-stack .work-card::before { content: counter(work); position: absolute; l
 .work-nrow { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr) auto; gap: 2px 20px; align-items: baseline; padding: 10px 14px; }
 .view-work .work-nrow .work-who { margin-top: 0; font-size: 14px; }
 .view-work .work-req { color: var(--body); font-size: 14px; overflow-wrap: anywhere; }
-/* Flow plan: constraint, open-now stage counts, one line per seat, unknowns, and snapshot age above the columns. */
-.work-plan { margin-top: 16px; }
-.work-plan .work-head { margin-top: 0; }
-.work-plan-stale { margin: 0 0 8px; color: var(--wait-ink); font-size: 13px; font-weight: 600; }
-.work-plan-constraint { margin: 0 0 6px; color: var(--ink); font-size: 14px; line-height: 1.5; }
-.work-plan-stages { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin: 0 0 12px; color: var(--body); font-size: 13px; }
+/* Flow plan: compact constraint, open-now stage counts, one line per seat, folded unknowns, and snapshot age above the columns. */
+.work-plan { margin-top: 12px; }
+.work-plan .work-head { margin: 0 0 8px; padding-bottom: 6px; }
+.work-plan-stale { margin: 0 0 6px; color: var(--wait-ink); font-size: 13px; font-weight: 600; }
+.work-plan-constraint { margin: 0 0 4px; color: var(--ink); font-size: 14px; line-height: 1.4; }
+.work-plan-stages { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; margin: 0 0 6px; color: var(--body); font-size: 13px; line-height: 1.4; }
 .work-plan-label { color: var(--muted); font-weight: 500; }
 .work-plan-stage b { color: var(--ink); font-weight: 600; }
-.work-plan-move { display: grid; grid-template-columns: minmax(0, 140px) minmax(56px, auto) minmax(0, 220px) minmax(0, 1fr); gap: 2px 16px; align-items: baseline; padding: 10px 14px; font-size: 13px; }
-.work-plan-seat { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+.work-plan-order { margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+.work-plan-move { display: grid; grid-template-columns: minmax(0, 130px) 56px minmax(0, 260px) minmax(0, 1fr); gap: 2px 12px; align-items: baseline; padding: 6px 12px; font-size: 13px; line-height: 1.35; }
+.work-plan-seat { color: var(--ink); font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.work-plan-seat.is-no-seat { color: var(--muted); font-weight: 500; }
 .work-plan-verb { color: var(--body); font-family: var(--code); font-size: 12px; }
-.work-plan-item { color: var(--ink); overflow-wrap: anywhere; }
-.work-plan-reason { color: var(--muted); overflow-wrap: anywhere; }
-.work-plan-unknown { margin-top: 10px; color: var(--muted); font-size: 13px; }
-.work-plan-unknown p { margin: 0 0 4px; }
-.work-plan-unknown ul { margin: 0; padding-left: 18px; }
-.work-plan-meta { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+.work-plan-item { color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+a.work-plan-item { color: var(--ink); text-decoration: underline; text-decoration-color: var(--wire); text-underline-offset: 2px; }
+a.work-plan-item:hover { text-decoration-color: var(--ink); }
+.work-plan-reason { color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.work-plan-foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-top: 6px; }
+.work-plan-unknown { color: var(--muted); font-size: 12px; }
+.work-plan-unknown > summary { cursor: pointer; }
+.work-plan-unknown ul { margin: 4px 0 0; padding-left: 18px; }
+.work-plan-meta { margin: 0; color: var(--muted); font-size: 12px; }
 @media (max-width: 1240px) {
   .work-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 28px; }
 }
@@ -79,7 +84,7 @@ ol.work-stack .work-card::before { content: counter(work); position: absolute; l
   .work-cols, .work-brow { grid-template-columns: minmax(0, 1fr); }
   .work-nrow { grid-template-columns: minmax(0, 1fr) auto; }
   .work-nrow .work-req { grid-column: 1 / -1; grid-row: 2; }
-  .work-plan-move { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; }
-  .work-plan-item, .work-plan-reason { grid-column: 1 / -1; }
+  .work-plan-move { grid-template-columns: minmax(0, 1fr) auto; gap: 1px 10px; padding: 6px 10px; }
+  .work-plan-item, .work-plan-reason { grid-column: 1 / -1; white-space: normal; overflow-wrap: anywhere; }
   .work-cols { margin-top: 20px; }
 }

@@ -17,7 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/planstore"
 )
 
-const planSyncCommand = "amq-board sync --watch"
+const planSyncCommand = plan.SyncCommand
 
 func dispatchPlan(args []string, now time.Time) error {
 	fs := flag.NewFlagSet("dispatch plan", flag.ContinueOnError)
@@ -62,9 +62,9 @@ func dispatchPlan(args []string, now time.Time) error {
 	}
 	age := max(0, now.Sub(computed.ComputedAt))
 	if age > configuredPlanFreshnessWindow(root) {
-		text = fmt.Sprintf("This plan is %s old. Check that %s runs.\n\n", planAge(age), planSyncCommand) + text
+		text = fmt.Sprintf("This plan is %s old. Check that %s runs.\n\n", plan.Age(age), planSyncCommand) + text
 	}
-	return writeStdout("%s\nFrom: snapshot %d, %s old. Advice only.\n", text, computed.Generation, planAge(age))
+	return writeStdout("%s\nFrom: snapshot %d, %s old. Advice only.\n", text, computed.Generation, plan.Age(age))
 }
 
 func configuredPlanFreshnessWindow(root string) time.Duration {
@@ -91,61 +91,36 @@ func planProjectConfigPath(root string) string {
 }
 
 func planText(world plan.World, computed plan.Plan) string {
+	presented := plan.Present(world, computed, time.Time{}, plan.PresentOptions{})
 	var out strings.Builder
-	fmt.Fprintf(&out, "Now limited by: %s.\nOpen now:", sanitizeForTTY(computed.Constraint))
-	for _, stage := range computed.Stages {
-		if stage.Open == 0 {
-			continue
-		}
-		fmt.Fprintf(&out, "  %s %d", sanitizeForTTY(stage.Stage.Word()), stage.Open)
-		if stage.Available > 0 {
-			fmt.Fprintf(&out, " (%s)", stage.Takers())
+	fmt.Fprintf(&out, "Now limited by: %s.\nOpen now:", sanitizeForTTY(presented.Constraint))
+	for _, stage := range presented.Stages {
+		fmt.Fprintf(&out, "  %s %d", sanitizeForTTY(stage.Name), stage.Open)
+		if stage.Detail != "" {
+			fmt.Fprintf(&out, " (%s)", sanitizeForTTY(stage.Detail))
 		}
 	}
 	out.WriteString("\n\n")
-	names, items := planSeatNames(world), planItemNames(world)
+	if presented.OrderNote != "" {
+		fmt.Fprintf(&out, "%s\n", sanitizeForTTY(presented.OrderNote))
+	}
 	var rows [][]string
-	for _, move := range computed.Moves {
-		rows = append(rows, []string{names(move.Seat), string(move.Verb), items(move.Item), move.Because.String()})
+	for _, move := range presented.Moves {
+		rows = append(rows, []string{move.Seat, string(move.Verb), move.Item, move.Reason})
 	}
 	out.WriteString(planTable(rows))
-	// One line for each missing input, with everything that it touches.
-	type missing struct{ field, effect string }
-	var order []missing
-	touched := map[missing][]string{}
-	for _, unknown := range computed.Unknown {
-		key := missing{unknown.Field, unknown.Effect}
-		if _, seen := touched[key]; !seen {
-			order = append(order, key)
-		}
-		touched[key] = append(touched[key], strings.TrimSpace(unknown.Item+" "+names(unknown.Seat)))
-	}
-	for i, key := range order {
+	for i, line := range presented.Unknown {
 		if i == 0 {
 			out.WriteString("\nNot known:\n")
 		}
-		subject := strings.ReplaceAll(key.field, "_", " ")
-		who := touched[key]
-		switch key.field {
-		case "author":
-			subject = "who built " + strings.Join(who, ", ")
-		case "holder":
-			subject = "who holds " + strings.Join(who, ", ")
-		default:
-			if len(who) > 3 {
-				subject += fmt.Sprintf(" of %s and %d more", strings.Join(who[:3], ", "), len(who)-3)
-			} else if who[0] != "" {
-				subject += " of " + strings.Join(who, ", ")
-			}
-		}
-		fmt.Fprintf(&out, " %s: %s\n", sanitizeForTTY(subject), sanitizeForTTY(key.effect))
+		fmt.Fprintf(&out, " %s\n", sanitizeForTTY(line))
 	}
 	return out.String()
 }
 
 // planWhyText prints the moves of one item. The seats that do not get it come last.
 func planWhyText(world plan.World, moves []plan.Move) string {
-	names, item := planSeatNames(world), planItemNames(world)(moves[0].Item)
+	names, item := plan.SeatNames(world), sanitizeForTTY(plan.ItemNames(world)(moves[0].Item))
 	var out strings.Builder
 	var rows [][]string
 	for _, move := range moves {
@@ -175,45 +150,4 @@ func planTable(rows [][]string) string {
 	}
 	_ = table.Flush()
 	return out.String()
-}
-
-// planSeatNames gives the handle of a seat, with its session when the handle
-// is not unique, and the whole identity for a seat outside the world.
-func planSeatNames(world plan.World) func(string) string {
-	seats, handles := map[string]plan.Seat{}, map[string]int{}
-	for _, seat := range world.Seats {
-		seats[plan.SeatID(seat.Host, seat.Session, seat.Handle)] = seat
-		handles[seat.Handle]++
-	}
-	return func(id string) string {
-		seat, known := seats[id]
-		switch {
-		case !known:
-			return id
-		case handles[seat.Handle] > 1:
-			return seat.Session + "/" + seat.Handle
-		}
-		return seat.Handle
-	}
-}
-
-func planItemNames(world plan.World) func(string) string {
-	titles := map[string]string{}
-	for _, item := range world.Items {
-		titles[item.ID] = item.Title
-	}
-	return func(id string) string {
-		title := []rune(sanitizeForTTY(titles[id]))
-		if len(title) > 40 {
-			title = append(title[:39], '…')
-		}
-		return strings.TrimSpace(sanitizeForTTY(id) + " " + string(title))
-	}
-}
-
-func planAge(age time.Duration) string {
-	if age < time.Minute {
-		return fmt.Sprintf("%.0f s", age.Seconds())
-	}
-	return plan.Span(age.Hours())
 }

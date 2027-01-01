@@ -3,15 +3,16 @@ package board
 import (
 	"bytes"
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/plan"
 	"github.com/avivsinai/agent-message-queue/internal/planstore"
 )
-
-const workPlanSyncCommand = "amq-board sync --watch"
 
 // workViewPage combines the Work page's card columns with the stored flow plan
 // when one is available for the project.
@@ -21,12 +22,14 @@ type workViewPage struct {
 }
 
 type workPlan struct {
-	StaleNote  string
-	Constraint string
-	Stages     []workPlanStage
-	Moves      []workPlanMove
-	Unknown    []string
-	From       string
+	StaleNote      string
+	Constraint     string
+	Stages         []workPlanStage
+	OrderNote      string
+	Moves          []workPlanMove
+	Unknown        []string
+	UnknownSummary string
+	From           string
 }
 
 type workPlanStage struct {
@@ -36,10 +39,13 @@ type workPlanStage struct {
 }
 
 type workPlanMove struct {
-	Seat   string
-	Verb   string
-	Item   string
-	Reason string
+	Seat     string
+	NoSeat   bool
+	Verb     string
+	Item     string
+	Href     string
+	External bool
+	Reason   string
 }
 
 func buildWorkViewPage(m Model, inboxLink bool) workViewPage {
@@ -63,137 +69,161 @@ func loadWorkPlan(m Model, now time.Time) *workPlan {
 	if err != nil {
 		return nil
 	}
-	return buildWorkPlan(world, computed, now, FreshnessWindow(m.Config))
+	return buildWorkPlan(m, world, computed, now)
 }
 
-func buildWorkPlan(world plan.World, computed plan.Plan, now time.Time, freshness time.Duration) *workPlan {
+func buildWorkPlan(m Model, world plan.World, computed plan.Plan, now time.Time) *workPlan {
+	presented := plan.Present(world, computed, now, plan.PresentOptions{
+		Freshness:   FreshnessWindow(m.Config),
+		AccountName: workPlanAccountProjector(m),
+	})
+	links := workPlanItemLinks(m)
 	p := &workPlan{
-		Constraint: clean(computed.Constraint),
+		StaleNote:  clean(presented.StaleNote),
+		Constraint: clean(presented.Constraint),
+		OrderNote:  clean(presented.OrderNote),
+		From:       clean(presented.From),
 	}
-	for _, stage := range computed.Stages {
-		if stage.Open == 0 {
-			continue
-		}
+	for _, stage := range presented.Stages {
 		p.Stages = append(p.Stages, workPlanStage{
-			Name:   clean(stage.Stage.Word()),
+			Name:   clean(stage.Name),
 			Open:   stage.Open,
-			Detail: clean(workPlanStageDetail(stage)),
+			Detail: clean(stage.Detail),
 		})
 	}
-	seatName, itemName := workPlanSeatNames(world), workPlanItemNames(world)
-	for _, move := range computed.Moves {
+	for _, move := range presented.Moves {
+		link := links[move.ItemID]
 		p.Moves = append(p.Moves, workPlanMove{
-			Seat:   clean(seatName(move.Seat)),
-			Verb:   clean(string(move.Verb)),
-			Item:   clean(itemName(move.Item)),
-			Reason: clean(move.Because.String()),
+			Seat:     clean(move.Seat),
+			NoSeat:   move.Seat == plan.NoSeatLabel,
+			Verb:     clean(string(move.Verb)),
+			Item:     clean(move.Item),
+			Href:     link.href,
+			External: link.external,
+			Reason:   clean(move.Reason),
 		})
 	}
-	p.Unknown = workPlanUnknowns(computed.Unknown, seatName)
-	if !computed.ComputedAt.IsZero() {
-		planAge := max(0, now.Sub(computed.ComputedAt))
-		ageWords := workPlanAge(planAge)
-		if freshness > 0 && planAge > freshness {
-			p.StaleNote = fmt.Sprintf("This plan is %s old. Check that %s runs.", ageWords, workPlanSyncCommand)
-		}
-		p.From = fmt.Sprintf("From: snapshot %d, %s old. Advice only.", computed.Generation, ageWords)
-	} else {
-		p.From = fmt.Sprintf("From: snapshot %d. Advice only.", computed.Generation)
+	for _, line := range presented.Unknown {
+		p.Unknown = append(p.Unknown, clean(line))
+	}
+	if len(p.Unknown) > 0 {
+		p.UnknownSummary = plan.UnknownSummary(len(p.Unknown))
 	}
 	return p
 }
 
-func workPlanStageDetail(stage plan.StagePlan) string {
-	var parts []string
-	if stage.Admission > 0 {
-		parts = append(parts, fmt.Sprintf("up to %d per worker", stage.Admission))
-	}
-	if stage.Available > 0 || (stage.Stage == plan.Building && (stage.Blocked != 0 || stage.Backlog != 0)) {
-		parts = append(parts, stage.Takers())
-	}
-	return strings.Join(parts, "; ")
-}
-
-func workPlanSeatNames(world plan.World) func(string) string {
-	seats, handles := map[string]plan.Seat{}, map[string]int{}
-	for _, seat := range world.Seats {
-		seats[plan.SeatID(seat.Host, seat.Session, seat.Handle)] = seat
-		handles[seat.Handle]++
-	}
-	return func(id string) string {
-		seat, known := seats[id]
-		switch {
-		case !known:
-			return id
-		case handles[seat.Handle] > 1:
-			return seat.Session + "/" + seat.Handle
+// workPlanAccountProjector maps raw plan account IDs to the Usage page's
+// display name or a path-free public alias, omitting any raw local path.
+func workPlanAccountProjector(m Model) func(string) string {
+	pageNames := map[string]string{}
+	if m.Usage != nil {
+		for _, a := range m.Usage.Accounts {
+			name := clean(accountPageName(a, m.Usage.Accounts))
+			if name == "" || strings.ContainsAny(name, `/\`) {
+				continue
+			}
+			if a.Key != "" {
+				pageNames[a.Key] = name
+			}
+			if len(m.labelKey) == boardLabelKeySize {
+				if pub := publicAccountKey(m.labelKey, a.Key); pub != "" {
+					pageNames[pub] = name
+				}
+			}
 		}
-		return seat.Handle
 	}
-}
-
-func workPlanItemNames(world plan.World) func(string) string {
-	titles := map[string]string{}
-	for _, item := range world.Items {
-		titles[item.ID] = item.Title
-	}
-	return func(id string) string {
-		if id == "" {
+	return func(accountID string) string {
+		if accountID == "" {
 			return ""
 		}
-		title := []rune(clean(titles[id]))
-		if len(title) > 40 {
-			title = append(title[:39], '…')
+		if name := pageNames[accountID]; name != "" {
+			return name
 		}
-		return strings.TrimSpace(clean(id) + " " + string(title))
+		if len(m.labelKey) == boardLabelKeySize {
+			pub := publicAccountKey(m.labelKey, accountID)
+			if name := pageNames[pub]; name != "" {
+				return name
+			}
+			if pub != "" && !strings.ContainsAny(pub, `/\`) {
+				return clean(pub)
+			}
+			return ""
+		}
+		if filepath.IsAbs(accountID) || strings.ContainsAny(accountID, `/\`) {
+			return ""
+		}
+		return clean(accountID)
 	}
 }
 
-func workPlanUnknowns(unknowns []plan.Unknown, seatName func(string) string) []string {
-	type missing struct{ field, effect string }
-	var order []missing
-	seen := map[missing]bool{}
-	touched := map[missing][]string{}
-	for _, u := range unknowns {
-		key := missing{u.Field, u.Effect}
-		if !seen[key] {
-			seen[key] = true
-			order = append(order, key)
-		}
-		if target := strings.TrimSpace(u.Item + " " + seatName(u.Seat)); target != "" {
-			touched[key] = append(touched[key], target)
-		}
-	}
-	out := make([]string, 0, len(order))
-	for _, key := range order {
-		subject := strings.ReplaceAll(key.field, "_", " ")
-		who := touched[key]
-		switch key.field {
-		case "author":
-			if len(who) > 0 {
-				subject = "who built " + strings.Join(who, ", ")
-			}
-		case "holder":
-			if len(who) > 0 {
-				subject = "who holds " + strings.Join(who, ", ")
-			}
-		default:
-			if len(who) > 3 {
-				subject += fmt.Sprintf(" of %s and %d more", strings.Join(who[:3], ", "), len(who)-3)
-			} else if len(who) > 0 {
-				subject += " of " + strings.Join(who, ", ")
-			}
-		}
-		out = append(out, clean(subject)+": "+clean(key.effect))
-	}
-	return out
+type workPlanLink struct {
+	href     string
+	external bool
 }
 
-func workPlanAge(d time.Duration) string {
-	if d < time.Minute {
-		return fmt.Sprintf("%.0f s", max(0, d.Seconds()))
+// workPlanItemLinks maps plan item IDs (PR "#N" or bead ID) to a GitHub PR URL
+// or the card's Work stage anchor.
+func workPlanItemLinks(m Model) map[string]workPlanLink {
+	links := map[string]workPlanLink{}
+	for _, c := range m.FlowCards() {
+		stageHref := workPlanStageAnchor(c.Stage)
+		var cardPR string
+		for _, it := range c.Items {
+			if it.Ref.Kind == RefForge {
+				if u := forgeItemHTTPSURL(it); u != "" {
+					if n := pullNumber(it); n != "" {
+						links["#"+n] = workPlanLink{href: u, external: true}
+					}
+					if cardPR == "" {
+						cardPR = u
+					}
+				} else if n := pullNumber(it); n != "" && stageHref != "" {
+					if _, exists := links["#"+n]; !exists {
+						links["#"+n] = workPlanLink{href: stageHref}
+					}
+				}
+			}
+		}
+		for _, it := range c.Items {
+			if it.Ref.Kind != RefBead || it.Ref.ID == "" {
+				continue
+			}
+			switch {
+			case stageHref != "":
+				links[it.Ref.ID] = workPlanLink{href: stageHref}
+			case cardPR != "":
+				links[it.Ref.ID] = workPlanLink{href: cardPR, external: true}
+			}
+		}
 	}
-	return plan.Span(d.Hours())
+	return links
+}
+
+func workPlanStageAnchor(stage Stage) string {
+	switch stage {
+	case StageReady, StageInProgress, StageInReview, StageShipped, StageBlocked, StageBacklog:
+		return "#work-" + string(stage)
+	default:
+		return ""
+	}
+}
+
+func forgeItemHTTPSURL(it Item) string {
+	if rest, ok := strings.CutPrefix(it.Ref.ID, "github.com/"); ok {
+		repo, n, ok := strings.Cut(rest, "#")
+		if ok && boardcontract.IsRepoSlug(repo) && n != "" && strings.Trim(n, "0123456789") == "" {
+			return "https://github.com/" + repo + "/pull/" + n
+		}
+	}
+	for _, e := range it.Evidence {
+		if e.URL == "" {
+			continue
+		}
+		if u, err := url.Parse(e.URL); err == nil && u.Scheme == "https" && u.Host != "" {
+			return e.URL
+		}
+	}
+	return ""
 }
 
 func writeWorkPlan(b *strings.Builder, p *workPlan) {
@@ -214,6 +244,9 @@ func writeWorkPlan(b *strings.Builder, p *workPlan) {
 			parts = append(parts, token)
 		}
 		fmt.Fprintf(b, "  Open now: %s\n", strings.Join(parts, "  "))
+	}
+	if p.OrderNote != "" {
+		fmt.Fprintf(b, "  %s\n", p.OrderNote)
 	}
 	if len(p.Moves) > 0 {
 		var buf bytes.Buffer
