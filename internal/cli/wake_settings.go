@@ -720,6 +720,7 @@ type wakeSettingsAppliedStatus struct {
 	heldSession     string
 	doorbell        wakeChannel
 	inputGuard      string
+	draftSensorOff  bool
 	attended        bool
 	status          string
 	digest          string
@@ -982,6 +983,7 @@ func noteWakeSettingsApplied(cfg *wakeConfig, status wakeSettingsAppliedStatus) 
 	status.heldHookPending = len(cfg.heldHookSubmitted) > 0
 	status.heldSession = cfg.heldHookSession
 	status.inputGuard = cfg.inputGuard.status(cfg.settings)
+	status.draftSensorOff = cfg.inputGuard.draftSensorFailed()
 	cfg.reportedInputGuard = status.inputGuard
 	status.attended = cfg.settings.attended
 	status.doorbell = wakeDoorbellChannel(cfg.settings, cfg)

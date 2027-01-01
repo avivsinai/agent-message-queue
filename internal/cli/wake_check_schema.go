@@ -119,6 +119,7 @@ type wakeCheckWakeDecision struct {
 	WaiterLive     bool
 	InputGuard     string
 	ReadFact       string
+	DraftSensor    string
 	InputHold      string
 	InputHoldUntil string
 	Attended       bool
@@ -240,6 +241,7 @@ type wakeCheckStartV2 struct {
 type wakeCheckWakeV2 struct {
 	InputGuard     string  `json:"input_guard"`
 	ReadFact       string  `json:"input_read_fact"`
+	DraftSensor    string  `json:"draft_sensor,omitempty"`
 	InputHold      string  `json:"input_hold,omitempty"`
 	InputHoldUntil string  `json:"input_hold_until,omitempty"`
 	Attended       bool    `json:"attended"`
@@ -333,6 +335,7 @@ func renderWakeCheckV2(decision wakeCheckDecision) wakeCheckResultV2 {
 		Wake: wakeCheckWakeV2{
 			InputGuard:     wakeInputGuardValue(decision.Wake.InputGuard),
 			ReadFact:       wakeInputReadFactValue(decision.Wake.ReadFact),
+			DraftSensor:    decision.Wake.DraftSensor,
 			InputHold:      decision.Wake.InputHold,
 			InputHoldUntil: decision.Wake.InputHoldUntil,
 			Attended:       decision.Wake.Attended,

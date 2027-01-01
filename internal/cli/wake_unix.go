@@ -2257,6 +2257,9 @@ func runWakeWithLoop(args []string, loop wakeLoopFunc) (returnErr error) {
 	if err := s.loadStartupSettings(); err != nil {
 		return err
 	}
+	if s.inputGuard != nil {
+		defer func() { returnErr = errors.Join(returnErr, s.inputGuard.Close()) }()
+	}
 	if s.currentWake.Lock.ControlSocket != "" {
 		s.healthRequests = make(chan wakeHealthRequest)
 		controlCleanup, stop, markStopped, controlErr := startWakeControlListenerInDirWithRestart(
@@ -2770,6 +2773,7 @@ func (s *wakeStart) loadStartupSettings() error {
 	}
 	s.inputGuard = s.newInputGuard()
 	startupSettings.applied.inputGuard = s.inputGuard.status(startupSettings.settings)
+	startupSettings.applied.draftSensorOff = s.inputGuard.draftSensorFailed()
 	startupSettings.applied.attended = startupSettings.settings.attended
 	startupSettings.applied.doorbell = wakeDoorbellChannel(startupSettings.settings, &wakeConfig{
 		me:         s.me,

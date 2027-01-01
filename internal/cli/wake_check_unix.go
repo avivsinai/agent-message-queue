@@ -31,6 +31,7 @@ type wakeCheckResult struct {
 	BaselineAt               string `json:"baseline_at,omitempty"`
 	InputGuard               string `json:"input_guard"`
 	InputReadFact            string `json:"input_read_fact"`
+	DraftSensor              string `json:"draft_sensor,omitempty"`
 	InputHold                string `json:"input_hold,omitempty"`
 	InputHoldUntil           string `json:"input_hold_until,omitempty"`
 	Attended                 bool   `json:"attended"`
@@ -98,6 +99,7 @@ type wakeCheckObservation struct {
 	// outside the stability comparison.
 	BaselineAt     string
 	InputGuard     string
+	DraftSensor    string
 	InputHold      string
 	InputHoldUntil string
 	Attended       bool
@@ -243,6 +245,7 @@ func inspectWakeCheckSnapshotContext(ctx context.Context, root, me string) wakeC
 	snapshot.Decision.Wake.BaselineAt = wakeCheckOptionalString(second.BaselineAt)
 	if snapshot.Decision.Wake.Live {
 		snapshot.Decision.Wake.InputGuard = second.InputGuard
+		snapshot.Decision.Wake.DraftSensor = second.DraftSensor
 		snapshot.Decision.Wake.InputHold = second.InputHold
 		snapshot.Decision.Wake.InputHoldUntil = second.InputHoldUntil
 		snapshot.Decision.Wake.Attended = second.Attended
@@ -284,6 +287,7 @@ func observeWakeCheck(root, me string) (wakeCheckObservation, error) {
 		)
 		applied, _ := readWakeSettingsAppliedAt(dirfd, agentDir, observation.Inspection)
 		observation.InputGuard = applied.InputGuard
+		observation.DraftSensor = applied.DraftSensor
 		observation.Attended = applied.Attended
 		observation.Doorbell = publishedWakeChannel(applied.Doorbell, observation.Inspection.Lock.WakeMode)
 		if observation.Inspection.Status == wakeLockValid && observation.Inspection.IdentityConfirmed {
@@ -676,6 +680,7 @@ func renderWakeCheckV1(decision wakeCheckDecision) wakeCheckResult {
 		BaselineAt:               wakeCheckStringValue(decision.Wake.BaselineAt, ""),
 		InputGuard:               wakeInputGuardValue(decision.Wake.InputGuard),
 		InputReadFact:            wakeInputReadFactValue(decision.Wake.ReadFact),
+		DraftSensor:              decision.Wake.DraftSensor,
 		InputHold:                decision.Wake.InputHold,
 		InputHoldUntil:           decision.Wake.InputHoldUntil,
 		Attended:                 decision.Wake.Attended,
@@ -1326,6 +1331,9 @@ func writeWakeCheckText(result wakeCheckResult) error {
 		if hold.Remedy != "" {
 			lines = append(lines, "  "+hold.Remedy)
 		}
+	}
+	if result.DraftSensor == "off" {
+		lines = append(lines, "  draft sensor off")
 	}
 	if result.InputHold != "" {
 		release := result.InputHoldUntil

@@ -2175,6 +2175,10 @@ func deliverWakeNotification(cfg *wakeConfig, notice wakeNotification, deferForI
 		return deliverWakeNotificationViaInjector(cfg, notice, plainText)
 	}
 
+	if cfg.inputGuard != nil {
+		cfg.inputGuard.ownWrite.Store(true)
+		defer cfg.inputGuard.ownWrite.Store(false)
+	}
 	mode := effectiveInjectMode(cfg)
 	if cfg.debug {
 		_ = writeWakeDiagnostic(cfg, "amq wake [debug]: mode=%s text_len=%d\n", mode, len(inputText))
@@ -2605,6 +2609,10 @@ func writeTerminalChunk(cfg *wakeConfig, chunk string, kind wakeTerminalWriteKin
 		}
 		if cfg.inputGuard != nil {
 			cfg.inputGuard.lastOwnRead = time.Time{}
+			if kind == wakeTerminalWriteDoorbell {
+				cfg.inputGuard.lastOwnWrite = cfg.wakeDoorbellNow()
+				cfg.inputGuard.ownBytes.Add(int64(len(chunk)))
+			}
 			if kind == wakeTerminalWriteDoorbell {
 				cfg.inputGuard.factNeedsSample = true
 			}

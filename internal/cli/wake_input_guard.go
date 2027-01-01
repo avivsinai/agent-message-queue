@@ -4,6 +4,7 @@ import (
 	"errors"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,6 +20,7 @@ type wakeInputGuard struct {
 	plainAttempt    bool // sampling failed during this attempt; use legacy behavior until its next retry
 	lastSubmit      time.Time
 	lastOwnRead     time.Time
+	lastOwnWrite    time.Time
 	factOwnRead     time.Time
 	futureRead      time.Time
 	futureSince     time.Time
@@ -27,6 +29,51 @@ type wakeInputGuard struct {
 	// stale; zero when the attempt was not held by a read.
 	staleAt   time.Time
 	staleKind string
+
+	lastKeyAt      atomic.Int64
+	ownWrite       atomic.Bool
+	ownBytes       atomic.Int64
+	stopArrivals   func() error
+	draftSensor    bool
+	draftSensorOff bool
+}
+
+func (g *wakeInputGuard) lastKeyAtTime() time.Time {
+	if g == nil {
+		return time.Time{}
+	}
+	at := g.lastKeyAt.Load()
+	if at == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, at)
+}
+
+func (g *wakeInputGuard) consumeOwnArrival(count int) bool {
+	for {
+		remaining := g.ownBytes.Load()
+		if remaining == 0 {
+			return false
+		}
+		left := max(remaining-int64(count), int64(0))
+		if g.ownBytes.CompareAndSwap(remaining, left) {
+			return true
+		}
+	}
+}
+
+func (g *wakeInputGuard) draftSensorFailed() bool {
+	return g != nil && g.draftSensorOff
+}
+
+func (g *wakeInputGuard) Close() error {
+	if g == nil || g.stopArrivals == nil {
+		return nil
+	}
+	stop := g.stopArrivals
+	g.stopArrivals = nil
+	g.draftSensor = false
+	return stop()
 }
 
 const (
@@ -123,7 +170,7 @@ func (cfg *wakeConfig) retryWhenInputStale(now time.Time) {
 // the read evidence or the release decision.
 func (cfg *wakeConfig) setInputHold(read, at time.Time, armed bool) {
 	kind := "read"
-	if cfg.likelyDraftInput(read, armed) {
+	if _, draft := cfg.draftInputAt(read, armed); draft {
 		kind = "draft"
 	}
 	cfg.inputGuard.staleAt = at
@@ -151,6 +198,10 @@ func activeWakeInputHold(kind, until string, now time.Time) (string, time.Time) 
 // resumeOwedInput serves retained bytes outside a new notification.
 func (cfg *wakeConfig) resumeOwedInput(output wakePayload) error {
 	cfg.beginInputAttempt()
+	if cfg.inputGuard != nil {
+		cfg.inputGuard.ownWrite.Store(true)
+		defer cfg.inputGuard.ownWrite.Store(false)
+	}
 	_, err := resumeWakeInputDelivery(cfg)
 	if errors.Is(err, errWakeInputHeld) {
 		return deliverWakeTransientAttention(cfg, output, nil)
@@ -264,12 +315,12 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// A clock step can leave a valid read stamp in the future. Its age is
 		// unknown, so the release time runs from when the wake first saw it.
 		since := g.seenFutureRead(state.lastRead, now)
-		if stale := cfg.staleReleaseAfter(state.lastRead, armed); stale > 0 && state.pendingBytes == 0 {
-			if now.Sub(since) >= stale {
+		if release, ok := cfg.staleReleaseAt(state.lastRead, since, armed); ok && state.pendingBytes == 0 {
+			if !now.Before(release) {
 				return inputStale
 			}
 			if !owedEnter {
-				cfg.setInputHold(state.lastRead, since.Add(stale), armed)
+				cfg.setInputHold(state.lastRead, release, armed)
 			}
 		}
 		return inputUnknown
@@ -282,13 +333,13 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// follow bytes the reader has not taken.
 		return inputUnknown
 	}
-	if stale := cfg.staleReleaseAfter(state.lastRead, armed); stale > 0 {
-		if now.Sub(state.lastRead) >= stale {
+	if release, ok := cfg.staleReleaseAt(state.lastRead, state.lastRead, armed); ok {
+		if !now.Before(release) {
 			return inputStale
 		}
 		if !owedEnter {
 			// Staleness releases only a full doorbell, never an owed Enter.
-			cfg.setInputHold(state.lastRead, state.lastRead.Add(stale), armed)
+			cfg.setInputHold(state.lastRead, release, armed)
 		}
 	}
 	return inputUnknown
@@ -325,20 +376,46 @@ func (cfg *wakeConfig) staleReleaseFor() time.Duration {
 	return hookStaleReleaseTime
 }
 
-// A read after the last submit can be an owner's unfinished draft. Without
-// a submit stamp, any read except the wake's own can be that draft.
-func (cfg *wakeConfig) likelyDraftInput(read time.Time, armed bool) bool {
-	return !armed || read.After(cfg.inputGuard.lastSubmit)
+// draftInputAt returns the arrival that starts a likely-draft hold. Other
+// systems and a failed Darwin sensor keep the read-based rule.
+func (cfg *wakeConfig) draftInputAt(read time.Time, armed bool) (time.Time, bool) {
+	g := cfg.inputGuard
+	if runtime.GOOS == "darwin" && g.draftSensor {
+		keyAt := g.lastKeyAtTime()
+		if keyAt.IsZero() {
+			return time.Time{}, false
+		}
+		if armed && keyAt.After(g.lastSubmit) || !armed && keyAt.After(g.lastOwnWrite) {
+			return keyAt, true
+		}
+		return time.Time{}, false
+	}
+	if !armed || read.After(g.lastSubmit) {
+		return read, true
+	}
+	return time.Time{}, false
 }
 
-// Likely drafts wait at least five minutes. An armed read at or before the
-// submit keeps the configured release time.
-func (cfg *wakeConfig) staleReleaseAfter(read time.Time, armed bool) time.Duration {
+// staleReleaseAt combines the ordinary read wait with the likely-draft wait.
+// base is the first observation time for a future terminal read.
+func (cfg *wakeConfig) staleReleaseAt(read, base time.Time, armed bool) (time.Time, bool) {
 	stale := cfg.staleReleaseFor()
-	if stale <= 0 || !cfg.likelyDraftInput(read, armed) {
-		return stale
+	if stale <= 0 {
+		return time.Time{}, false
 	}
-	return max(stale, hookStaleReleaseTime)
+	if cfg.inputGuard.draftSensor {
+		stale = cfg.settings.inputStaleFor
+	}
+	release := base.Add(stale)
+	if keyAt, draft := cfg.draftInputAt(read, armed); draft {
+		if !cfg.inputGuard.draftSensor {
+			keyAt = base
+		}
+		if draftRelease := keyAt.Add(hookStaleReleaseTime); draftRelease.After(release) {
+			release = draftRelease
+		}
+	}
+	return release, true
 }
 
 // enterHeld reports whether an Enter that carries no text must not be
