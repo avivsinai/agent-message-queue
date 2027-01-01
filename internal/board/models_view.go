@@ -522,6 +522,16 @@ func writeModelsText(b *strings.Builder, m Model) {
 		current := qualityMeasurementRate(change.Current)
 		fmt.Fprintf(b, "Quality change: %s %s · %s -> %s\n", clean(change.Change.Model), clean(change.Change.Miss), baseline, current)
 		fmt.Fprintf(b, "  Recorded baseline: %s.\n", modelsMissRate(&change.Change.BaselineRate, change.Change.BaselineN))
+		if bar := change.Change.KeepBar; bar != nil && change.MaxMissRate != nil {
+			maximum := *change.MaxMissRate
+			fmt.Fprintf(b, "  Keep bar: miss rate at most %.1f%% (%d weeks, %.1f x %.1f%% weekly swing, history sufficient %t).\n",
+				100*maximum, bar.HistoryWeeks, bar.SwingMultiplier, 100*bar.WeeklySwing, bar.HistorySufficient)
+		}
+		if change.Verdict == "bar_changed" && change.BarChangeCause != "" {
+			fmt.Fprintf(b, "  Verdict: bar_changed (%s).\n", change.BarChangeCause)
+		} else if change.Verdict != "" {
+			fmt.Fprintf(b, "  Verdict: %s.\n", change.Verdict)
+		}
 		fmt.Fprintf(b, "  Verification window: %s – %s · verified %t\n", modelsTime(change.Current.Since), modelsTime(change.Current.Until), change.Current.Verified)
 		fmt.Fprintf(b, "  Template %s · %s\n", clean(change.Change.Template), clean(change.Change.Edit))
 		baselineStatus := qualityReviewStatus(change.Baseline, false)
@@ -539,7 +549,9 @@ func writeModelsText(b *strings.Builder, m Model) {
 			fmt.Fprintf(b, "  Review due at 30 settled tasks (%d so far) or %s.\n", change.TasksSinceStart, modelsTime(change.Change.Started.Add(QualityChangeMaxAge)))
 		case change.ReviewDue && (change.Baseline.waitingReviews || change.Current.waitingReviews):
 		case change.ReviewDue && change.Baseline.Rate != nil && change.Current.Rate != nil:
-			b.WriteString("  Keep or roll back now.\n")
+			if change.Verdict == "" {
+				b.WriteString("  Keep or roll back now.\n")
+			}
 		case change.ReviewDue:
 			b.WriteString("  Comparison unknown.\n")
 		case change.Baseline.Rate != nil && change.Current.Rate != nil:

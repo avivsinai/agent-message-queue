@@ -34,7 +34,7 @@ Run:
 amq-board models --json > "$scratch/models.json"
 ```
 
-Keep `tuner-gate.json`, `models.json`, `proposal.md`, `decision.json`, and `change.json` in this scratch directory, not the current folder. Read `model`, `miss`, and `count` from `tuner-gate.json`; the gate already skipped held keys and chose among qualifying rows. Use that exact model and miss to find their tagged entries and three examples in the schema `1` report. Because the gate count is summed across teams, collect the three examples across all rows for that model and miss, newest first, not from one row. Do not select another model or miss from the JSON. Confirm that the gate count is at least 30 and that the selected entries have three examples. If those facts are absent, the report is incomplete: report that to the host and send no owner question.
+Keep `tuner-gate.json`, `models.json`, `proposal.md`, `decision.json`, and `change.json` in this scratch directory, not the current folder. Read `model`, `miss`, `count`, and `keep_bar` from `tuner-gate.json`; the gate already skipped held keys, chose among qualifying rows, and fixed the keep-or-rollback threshold from weekly history. Preserve the complete `keep_bar` object unchanged in the proposal and change records. Use that exact model and miss to find their tagged entries and three examples in the schema `1` report. Because the gate count is summed across teams, collect the three examples across all rows for that model and miss, newest first, not from one row. Do not select another model or miss from the JSON. Confirm that the gate count is at least 30 and that the selected entries have three examples. If those facts are absent, the report is incomplete: report that to the host and send no owner question.
 
 Read all three examples, newest first as supplied by the report. Each example carries `task`, `msg_id`, `sha`, `repo`, `team`, `lead_verdict`, `sev`, and `in_brief`. Use `amq trace <msg_id>` to find its thread, then read the bodies without changing inbox state:
 
@@ -58,9 +58,10 @@ Write `proposal.md` with:
 - why this edit addresses the examples, and what it must not change;
 - the baseline: `baseline_rate = count / baseline_n`, where `baseline_n` sums `tasks.delivered - tasks.awaiting_review` over that model's `size:"all"` rows across every team. The rate is findings per settled task and can exceed 100%;
 - the measurement rule below, including who applies the edit and who measures it;
+- the exact `keep_bar`: four complete weekly rates before the running report, their mean absolute adjacent swing, and twice that swing as `required_reduction`. At window open, `max_miss_rate` is the refreshed `baseline_rate - required_reduction`, clamped to zero. `history_sufficient: false` means the verdict is `not_enough_history`, never keep.
 - `Default: Leave unchanged`.
 
-Write `decision.json` with `event: "quality-proposal"`, the selected `model` and `miss`, and a `decision` with two options, `Apply edit` and `Leave unchanged`. Recommend `Apply edit` only when the evidence supports it. Set `blocking` to false and `if_later` to state that the template stays unchanged and no measurement starts. Use the `context.decision` contract in the `amq-cli` message-format reference; do not invent extra decision fields.
+Write `decision.json` with `event: "quality-proposal"`, the selected `model` and `miss`, the exact top-level `keep_bar` from `tuner-gate.json`, and a `decision` with two options, `Apply edit` and `Leave unchanged`. Recommend `Apply edit` only when the evidence supports it. Set `blocking` to false and `if_later` to state that the template stays unchanged and no measurement starts. Use the `context.decision` contract in the `amq-cli` message-format reference; do not invent extra decision fields.
 
 Send one owner question as the lead so the owner's answer returns to the lead:
 
@@ -88,6 +89,7 @@ The context carries these fields, with no parallel store:
 ```json
 {
   "event": "quality-change",
+  "proposal_id": "<owner-question-message-id>",
   "model": "example/large",
   "miss": "X1",
   "template": "templates/coder.md",
@@ -97,15 +99,22 @@ The context carries these fields, with no parallel store:
   "baseline_since": "2026-11-24T12:00:00Z",
   "baseline_until": "2026-12-01T12:00:00Z",
   "started": "2026-12-01T12:00:00Z",
-  "window_seconds": 604800
+  "window_seconds": 604800,
+  "keep_bar": {
+    "history_weeks": 4,
+    "swing_multiplier": 2,
+    "weekly_swing": 0.05,
+    "required_reduction": 0.1,
+    "history_sufficient": true
+  }
 }
 ```
 
-Refresh `amq-board models --json` when applying the edit. Recompute `baseline_rate` as the selected miss count divided by the sum of `tasks.delivered - tasks.awaiting_review` over that model's `size:"all"` rows across every team, and set `baseline_n` to that denominator. The rate is findings per settled task and can exceed 100%. Set `baseline_since` and `baseline_until` from its RFC 3339 report window, set `started` equal to `baseline_until`, and set `window_seconds` to the integer difference between the baseline bounds. `baseline_since` must be before `baseline_until`, and the difference must equal `window_seconds`.
+Set `proposal_id` to the approved owner question's message ID and copy `keep_bar` unchanged from its context. Refresh `amq-board models --json` when applying the edit. Recompute `baseline_rate` as the selected miss count divided by the sum of `tasks.delivered - tasks.awaiting_review` over that model's `size:"all"` rows across every team, and set `baseline_n` to that denominator. The rate is findings per settled task and can exceed 100%. Set `baseline_since` and `baseline_until` from its RFC 3339 report window, set `started` equal to `baseline_until`, and set `window_seconds` to the integer difference between the baseline bounds. `baseline_since` must be before `baseline_until`, and the difference must equal `window_seconds`. A sufficient bar needs `window_seconds: 604800`. A `user` answer of `Apply edit` must reference the proposal before `started`. Send the todo immediately. A start more than one minute before its creation is `bar_changed`.
 
 `amq-board models` compares the baseline with the settled tasks of a fixed, equal-length window that starts at `started`. 30 settled tasks or 14 days makes the review due; neither closes the window. Record a rate only when current.verified is true, with n = current.n; until then the current rate is unknown.
 
-The lead decides whether to keep or roll back the edit; neither the board nor this skill applies or reverts it. Close the todo normally and put the measured result in the closing reply context:
+Once the baseline is verified, the board computes `quality_change.max_miss_rate` from that measured baseline and the required reduction. The recorded baseline is for the record only. After `review_due` and `current.verified`, a rate at or below the maximum and strictly below the measured baseline is `keep`. Anything else is `rolled_back`. Zero swing therefore still requires a real rate drop. Missing weekly history or a measurement that never verifies is `not_enough_history`. A mismatch is `bar_changed`, with `proposal mismatch`, `window`, or `answer` as its cause. A pruned proposal is `proposal_pruned`. Before the measurement is ready the verdict is `pending`. The lead applies `keep` and rolls back for `rolled_back`, `not_enough_history`, `bar_changed`, or `proposal_pruned`. `pending` permits neither outcome. Neither the board nor this skill applies or reverts the edit. Close the todo normally and put the measured result in the closing reply context:
 
 ```json
 {"event":"quality-change-result","outcome":"kept","rate":0.1,"n":30}

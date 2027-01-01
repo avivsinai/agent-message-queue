@@ -327,8 +327,26 @@ miss, and count when due.
 
 One open todo labelled `quality-change` tracks the approved template edit. Its
 flat context carries `event`, `model`, `miss`, `template`, `edit`,
-`baseline_rate`, `baseline_n`, `baseline_since`, `baseline_until`, `started`
-and `window_seconds`. The baseline ends exactly at `started`; `window_seconds`
+`baseline_rate`, `baseline_n`, `baseline_since`, `baseline_until`, `started`,
+`window_seconds`, `proposal_id` and `keep_bar`. The proposal fixes `keep_bar`:
+`history_weeks`, `swing_multiplier`, `weekly_swing`, `required_reduction` and
+`history_sufficient`. The gate measures the mean absolute change between
+consecutive complete weekly miss rates in four windows before the running
+report. Four weeks give three changes. Fewer than four verified weeks leaves
+history insufficient. The required reduction is twice that swing. Once the
+baseline is verified, the board subtracts it from that measured baseline,
+clamped to zero, to report `quality_change.max_miss_rate`. The recorded rate
+stays in the todo for the record. The fixed rule requires four weeks,
+multiplier two, a reduction of twice the recorded swing, and a seven-day
+measurement window when history is sufficient. A tuner report shorter than
+72 hours cannot supply complete weekly history. An invalid or changed bar,
+missing proposal ID, different proposal model or miss, or reused proposal
+reports `verdict: "bar_changed"`. A user answer of `Apply edit` must reference
+the proposal before the window start. A missing or declined answer gives the
+`answer` cause. A retroactive or non-seven-day window gives the `window` cause.
+The start must be after the proposal, no later than the todo creation, and
+within one minute before it. A pruned proposal reports
+`proposal_pruned`. The baseline ends exactly at `started`, and `window_seconds`
 records the baseline duration. The current measurement covers
 `[started, started+window_seconds)`, so it has the same length as the baseline.
 Thirty settled tasks or `started+14d` makes `review_due` true; neither closes
@@ -345,5 +363,16 @@ unsettled tasks leave its rate in progress. After 72 hours, at most 10% of its
 delivered tasks may be excluded as unsettled; text shows the settled count and
 the excluded count. More than 10% makes that side unknown. While the current
 window is open, text shows settled-task progress and `unknown`. `pending_reviews`
-counts selected tasks that have not settled. The lead decides and closes the todo.
-The board never edits the template.
+counts selected tasks that have not settled. Once review is due and the current
+rate is verified, `quality_change.verdict` is `keep` only at or below the
+maximum computed from the measured baseline and strictly below that baseline.
+Any other verified
+rate is `rolled_back`, including an equal rate when the swing is zero. Missing
+weekly history or a measurement that never verifies gives
+`not_enough_history`, never keep. While review
+is not due or verification still waits for the allowed review delay, the
+verdict is `pending`. Once the window and that delay pass without a verified
+rate, the verdict is `not_enough_history`. A legacy todo with no bar keeps an
+empty verdict and the old lead-decision behavior. The lead
+applies a computed verdict and closes the todo. The board never edits the
+template.
