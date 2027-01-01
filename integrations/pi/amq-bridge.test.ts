@@ -317,8 +317,8 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 	const waitFor = async (cond: () => boolean) => {
 		for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 20));
 	};
-	const emit = async (name: string, event: object = {}) => {
-		for (const h of handlers.get(name) ?? []) await h({ type: name, ...event }, ctx);
+	const emit = async (name: string, event: object = {}, eventCtx: object = ctx) => {
+		for (const h of handlers.get(name) ?? []) await h({ type: name, ...event }, eventCtx);
 	};
 	return {
 		root,
@@ -736,6 +736,37 @@ for (const [order, steps] of Object.entries(promptOrders)) {
 		}
 	});
 }
+
+// Regression for agent-message-queue-glem4: a closed chat must not stay
+// reachable through the process-global prompt map, and its late shutdown must
+// not remove the entry installed by a newer chat for the same mailbox.
+test("session shutdown releases only its own prompt chat", async () => {
+	const h = harness();
+	const key = path.join(h.root, "agents", "pi-seat");
+	type HeldPrompts = { chat: { ctx: object; draw: () => void; manager?: object } | null };
+	await h.start();
+	const all = (globalThis as { [k: symbol]: Map<string, HeldPrompts> | undefined })[Symbol.for("amq.pi-bridge.prompts.v1")];
+	assert.ok(all);
+	const held = all.get(key);
+	assert.ok(held);
+	try {
+		assert.equal(held.chat?.ctx, h.ctx);
+		// The host facade wraps every event in a fresh context proxy. The
+		// underlying session manager, not the wrapper, identifies the chat.
+		await h.emit("session_shutdown", { reason: "new" }, { ...h.ctx });
+		assert.equal(held.chat, null);
+
+		await h.start();
+		const newerManager = {};
+		const newer = { ctx: { ...h.ctx, sessionManager: newerManager }, draw: () => {}, manager: newerManager };
+		held.chat = newer;
+		await h.emit("session_shutdown", { reason: "new" }, { ...h.ctx });
+		assert.equal(held.chat, newer);
+	} finally {
+		held.chat = null;
+		await h.done();
+	}
+});
 
 // Review of agent-message-queue-wvaw: pi quit while a second session of its
 // process had a question open. Only the exit of the process ends that question.
