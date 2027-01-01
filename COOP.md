@@ -425,6 +425,19 @@ free seat, with the reason. `--why <item>` says who takes one item and why the
 other seats do not. It is advice: it claims and sends nothing. The background
 sync `amq-board sync --watch` writes the plan.
 
+The plan names a release when merged changes still wait for publication.
+It counts a release as running from the merge of its Release Please pull
+request to publication. It cannot see a workflow run before that merge.
+Missing or stale GitHub evidence leaves the release status unknown.
+
+The plan asks the lead to check a build, review or repair that takes longer
+than the 95th percentile for its size and stage. With fewer than 20 measured
+durations it uses three times their mean. Without measurements it makes no
+such request. The current worker keeps the task. Only one seat with the
+declared role `release` or `lead` can receive the corresponding move.
+Otherwise the reminder appears on a project line. A separate line lists
+ready work that has waited more than 72 hours without a recorded start.
+
 Set `dispatch.lead` in the project's `.amqrc` and label ready Beads items `fleet` so idle builders can claim them with `amq dispatch next` and notify the lead. Epics are not offered.
 A seat can take another task when its only Beads items in progress are epics
 or tasks with open blockers. If Beads cannot confirm a blocker, the task

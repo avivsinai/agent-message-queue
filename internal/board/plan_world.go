@@ -40,12 +40,13 @@ func (s Snapshot) PlanWorld(cfg Config, fresh Freshness) (plan.World, error) {
 		Project: project, Host: s.HostID, Now: at.UTC(), Generation: s.Generation,
 		Items: []plan.Item{}, Seats: seats, Accounts: planAccounts(s.Usage, at),
 		Machines: planMachines(s.HostID, fresh.Machine, at),
+		Releases: planReleases(s, cfg, at),
 		// The plan projection does not rebuild the page inbox. Keep its owner
 		// question count unknown rather than printing a false zero.
 		Owner:   plan.OwnerState{},
 		History: []plan.HistoryRow{},
 	}
-	items, reviews := planItems(s, model, activity, seats, at)
+	items, reviews := planItems(s, projection.plan, activity, seats, at)
 	world.Items = items
 	world.History = planHistory(s, model, activity, reviews, seats, at)
 	return world, nil
@@ -67,7 +68,8 @@ type planReviewRequest struct {
 	opened   time.Time
 }
 
-func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []plan.Seat, now time.Time) ([]plan.Item, map[string][]planReviewRequest) {
+func planItems(s Snapshot, projection *taskActivityPlan, activity TaskActivityReport, seats []plan.Seat, now time.Time) ([]plan.Item, map[string][]planReviewRequest) {
+	model := projection.model
 	host := s.HostID
 	identity := newPlanSeatIdentity(host, seats)
 	cards := planCards(model)
@@ -75,6 +77,15 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 	active := make(map[string]ActiveTaskActivity, len(activity.Active))
 	for _, row := range activity.Active {
 		active[row.CardID] = row
+	}
+	started := make(map[string]bool, len(activity.History))
+	for _, row := range activity.History {
+		started[row.CardID], started[row.BeadID] = true, true
+	}
+	for _, events := range projection.index.events {
+		for _, event := range events {
+			started[event.ID] = true
+		}
 	}
 	requests := map[string][]planReviewRequest{}
 	for _, ask := range model.openWork {
@@ -116,8 +127,8 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 		authors := planCardAuthors(card, identity)
 		item := plan.Item{
 			ID: itemIDs[card.ID], Title: card.Title, Stage: stage,
-			Since: planCardSince(card, requests[card.ID]), OpenedAt: card.OpenedAt,
-			Class: plan.SizeUnknown, Priority: plan.PriorityUnknown,
+			OpenedAt: card.OpenedAt,
+			Class:    plan.SizeUnknown, Priority: plan.PriorityUnknown,
 			NeedsOwner: owner, OwnerGate: owner && planCardOneWay(card),
 			Reviews: 1,
 		}
@@ -170,6 +181,11 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 			// unknown ID keeps that fact explicit without inventing a blocker.
 			item.Blockers = []string{"unknown:" + item.ID}
 		}
+		row, working := active[card.ID]
+		if stage == plan.Ready && !working && len(item.Blockers) == 0 && len(requests[card.ID]) == 0 &&
+			!started[card.ID] && !started[item.ID] && planNeverStarted(card) {
+			item.ReadySince = (Station{}).readySince(card)
+		}
 		for _, verdict := range card.ReviewVerdicts {
 			if !verdict.Historical {
 				if id := identity.id(verdict.Seat.Session, verdict.Seat.Handle); id != "" {
@@ -177,7 +193,7 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 				}
 			}
 		}
-		if row, ok := active[card.ID]; ok && (stage == plan.Building || stage == plan.Rework || stage == plan.Review) {
+		if working && (stage == plan.Building || stage == plan.Rework || stage == plan.Review) {
 			for _, seat := range row.Owners {
 				if seat.Kind != "agent" {
 					continue
@@ -219,6 +235,7 @@ func planItems(s Snapshot, model Model, activity TaskActivityReport, seats []pla
 				item.Stage = plan.Merge
 			}
 		}
+		planEventTimes(&item, card, requests[card.ID], row, now)
 		item.Authors = sortedStrings(item.Authors)
 		item.Blockers = sortedStrings(item.Blockers)
 		item.Read = sortedStrings(item.Read)
@@ -310,22 +327,72 @@ func planCardOneWay(card Card) bool {
 	return false
 }
 
-func planCardSince(card Card, requests []planReviewRequest) time.Time {
-	if !card.StageEntered.IsZero() {
-		return card.StageEntered
+// The last edit bounds how long a queued task has waited. It does not
+// establish when a build or a review started.
+func planNeverStarted(card Card) bool {
+	if !recordedStart(&card).IsZero() || len(card.ReviewVerdicts) != 0 {
+		return false
 	}
-	var at time.Time
+	queued := false
+	for _, it := range card.Items {
+		if ForgeType(it) == ForgePullRequest || it.State == StateActive || it.State == StateDone {
+			return false
+		}
+		queued = queued || it.Ref.Kind == RefBead && it.State == StateQueued
+	}
+	return queued
+}
+
+func planEventTimes(item *plan.Item, card Card, requests []planReviewRequest, active ActiveTaskActivity, now time.Time) {
+	record := func(at time.Time, event string) {
+		if !at.IsZero() && !at.After(now) && !at.Before(item.LastEventAt) {
+			item.LastEventAt, item.LastEvent = at, event
+		}
+	}
+	item.Since = card.StageEntered
+	for _, member := range card.Items {
+		record(member.UpdatedAt, "work updated")
+	}
+	// Activity can fall back to the card's last edit. That fallback cannot
+	// date an actual start, even for a card in progress.
+	if active.StartedAt != nil && (!active.StartedAt.Equal(card.StageSince) || !card.StageEntered.IsZero() || !recordedStart(&card).IsZero()) {
+		record(*active.StartedAt, "work started")
+		if item.Stage == plan.Building && item.Since.IsZero() {
+			item.Since = *active.StartedAt
+		}
+	}
+	// An approval is activity, not a fresh start for an outstanding reader.
+	var firstRequest, firstRepair, lastApproval time.Time
 	for _, request := range requests {
-		if request.opened.After(at) {
-			at = request.opened
+		record(request.opened, "review requested")
+		if !request.opened.IsZero() && !request.opened.After(now) && (firstRequest.IsZero() || request.opened.Before(firstRequest)) {
+			firstRequest = request.opened
 		}
 	}
 	for _, verdict := range card.ReviewVerdicts {
-		if !verdict.Historical && verdict.Created.After(at) {
-			at = verdict.Created
+		if verdict.Historical || verdict.Created.IsZero() || verdict.Created.After(now) {
+			continue
+		}
+		record(verdict.Created, "review verdict")
+		if pass, known := planPass(verdict.Verdict); known {
+			if pass {
+				lastApproval = later(lastApproval, verdict.Created)
+			} else if firstRepair.IsZero() || verdict.Created.Before(firstRepair) {
+				firstRepair = verdict.Created
+			}
 		}
 	}
-	return at
+	switch item.Stage {
+	case plan.Review:
+		if item.Since.IsZero() {
+			item.Since = firstRequest
+		}
+	case plan.Rework:
+		// StageEntered dates the board's entire review, including any repair.
+		item.Since = firstRepair
+	case plan.Merge:
+		item.Since = later(item.Since, lastApproval)
+	}
 }
 
 // planItemIDs names work by its published PR number or bead ID. Internal
@@ -506,17 +573,23 @@ func planSeats(s Snapshot, stations []Station) []plan.Seat {
 		live[plan.SeatID(s.HostID, station.Session, station.Handle)]++
 	}
 	byID := map[string]plan.Seat{}
+	conflict := map[string]bool{}
 	for _, named := range s.Input.Results {
 		for _, entry := range named.Result.Roster {
 			if entry.Handle == "" || entry.Human {
 				continue
 			}
 			workers := live[plan.SeatID(s.HostID, entry.Session, entry.Handle)]
-			seat := plan.Seat{Host: s.HostID, Session: entry.Session, Handle: entry.Handle, Workers: workers}
+			seat := plan.Seat{Host: s.HostID, Session: entry.Session, Handle: entry.Handle, Workers: workers, Role: entry.Role}
 			id := plan.SeatID(seat.Host, seat.Session, seat.Handle)
-			if old, ok := byID[id]; !ok || seat.Workers > old.Workers {
-				byID[id] = seat
+			old := byID[id].Role
+			if entry.LaunchIdentityConflict || old != "" && seat.Role != "" && old != seat.Role {
+				conflict[id] = true
 			}
+			if seat.Role == "" {
+				seat.Role = old
+			}
+			byID[id] = seat
 		}
 	}
 	accountFor := map[string]string{}
@@ -538,6 +611,9 @@ func planSeats(s Snapshot, stations []Station) []plan.Seat {
 	}
 	out := make([]plan.Seat, 0, len(byID))
 	for id, seat := range byID {
+		if conflict[id] || seat.Role != "release" && seat.Role != "lead" {
+			seat.Role = ""
+		}
 		if !ambiguous[id] {
 			seat.Account = accountFor[id]
 		}

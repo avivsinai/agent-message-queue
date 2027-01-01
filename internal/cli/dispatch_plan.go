@@ -109,6 +109,9 @@ func planText(world plan.World, computed plan.Plan) string {
 		rows = append(rows, []string{names(move.Seat), string(move.Verb), items(move.Item), move.Because.String()})
 	}
 	out.WriteString(planTable(rows))
+	for _, line := range computed.ProjectLines() {
+		fmt.Fprintln(&out, sanitizeForTTY(line))
+	}
 	// One line for each missing input, with everything that it touches.
 	type missing struct{ field, effect string }
 	var order []missing
