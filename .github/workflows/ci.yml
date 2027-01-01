@@ -62,14 +62,13 @@ jobs:
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -pyflakes=
       - name: Test shard runner
         run: python3 scripts/test_test_shards.py
+      - name: Go build cache pruner
+        run: python3 -m unittest scripts/test_prune_gocache.py
       - name: Module, contract, and hook checks
         run: make mod-tidy-check contract-check hook-env-check
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/amq-go-build-cache
-          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+        uses: ./.github/actions/go-cache-save
 
   unit:
     runs-on: ubuntu-latest
@@ -101,10 +100,7 @@ jobs:
         run: make check-handoff
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/amq-go-build-cache
-          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+        uses: ./.github/actions/go-cache-save
       - name: Save shared OS Go module cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -137,10 +133,7 @@ jobs:
           scripts/test_shards.py ./internal/cli 4
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/amq-go-build-cache
-          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+        uses: ./.github/actions/go-cache-save
 
   runtime:
     runs-on: ubuntu-latest
@@ -183,10 +176,7 @@ jobs:
         run: make smoke
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/amq-go-build-cache
-          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+        uses: ./.github/actions/go-cache-save
 
   cross:
     runs-on: ubuntu-latest
@@ -225,10 +215,7 @@ jobs:
           govulncheck -C cmd/amq-link ./...
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/amq-go-build-cache
-          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+        uses: ./.github/actions/go-cache-save
 
   # Keep the required check name while its independent parts run in parallel.
   # always() makes cancellation or a skipped dependency visible here; only five
@@ -309,10 +296,7 @@ jobs:
         run: go test ./internal/route ./internal/cli -run '^(TestTreeRelationUsesPhysicalIdentity|TestSetupWithoutAnAmqrcUsesTheGitRepository|TestSetupWithoutProjectRootFlagResolvesParentWorktreeTop|TestPinnedSessionReadsItsMailInItsOwnProject|TestRootLocalAmqrcCanDeclareLegitimateCustomBase|TestSend_CrossSessionStampsReplyTo|TestDoctorAcceptsTheRootAsItsOwnBaseRoot)$' -count=1 -v
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/amq-go-build-cache
-          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+        uses: ./.github/actions/go-cache-save
 
   # Darwin uses a fixed package partition, never a diff-selected test set.
   # Together the three workers run exactly the packages from the former single
@@ -345,10 +329,7 @@ jobs:
           scripts/test_shards.py ./internal/cli 4
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/amq-go-build-cache
-          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+        uses: ./.github/actions/go-cache-save
 
   macos_board_launch:
     runs-on: macos-latest
@@ -379,10 +360,7 @@ jobs:
           grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' test.log
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/amq-go-build-cache
-          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+        uses: ./.github/actions/go-cache-save
 
   macos_rest:
     runs-on: macos-latest
@@ -436,10 +414,7 @@ jobs:
           AMQ_WAKE_PROCESS_TESTS=1 go test -p 1 -count=1 -run '^(TestStartWakeWaitsForReadyFileAndPassesTarget|TestStartWakeDoesNotInheritCoopOwnerToken|TestStartWakeRefreshesOnlyConclusivelyDifferentLiveImages|TestStartWakeFailsWhenProcessExitsBeforeReady|TestStartWakePreservesAlreadyTextWithoutRelabelingFailure|TestStartWakeCancelAfterReadyDoesNotKillEstablishedWake|TestStartWakeTimesOutWhenReadyFileNeverAppears|TestStartWakeDrainSurvivesLauncherProcessExit|TestRetireWakeEmitsExactArgvAndParsesRetired)$' ./internal/keepalive/amq/
       - name: Save Go build cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/amq-go-build-cache
-          key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+        uses: ./.github/actions/go-cache-save
       - name: Save shared OS Go module cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

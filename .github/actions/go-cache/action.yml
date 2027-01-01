@@ -18,10 +18,6 @@ runs:
         key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
         restore-keys: |
           amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
-    - name: Prune Go build cache on main pushes
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-      shell: bash
-      run: python3 scripts/prune_gocache.py "${RUNNER_TEMP}/amq-go-build-cache" --max-mb 512
     - name: Restore shared OS Go module cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

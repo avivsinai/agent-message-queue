@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Cap Go build cache size by evicting oldest-mtime bucket entries first."""
+"""Cap Go build cache size by approximate-LRU eviction of oldest-mtime bucket entries.
+
+Eviction order is approximate because Go 1.26.12
+(src/cmd/go/internal/cache/cache.go:337-370) updates entry access times at most
+once per hour.
+"""
 
 import argparse
 import os
@@ -77,8 +82,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--max-mb",
         type=float,
-        default=512.0,
-        help="Maximum retained bucket size in MiB (default: 512)",
+        default=768.0,
+        help="Maximum retained bucket size in MiB (default: 768)",
     )
     args = parser.parse_args(argv)
     max_bytes = int(args.max_mb * _MIB)
