@@ -71,7 +71,10 @@ declaration as `layout.type` and from the public placement enum. The first
 declared seat gets a pane across the full window width on top; the other seats
 sit below in declaration order, left to right. On Ghostty the followers form
 a single flat lower row; after an `equalize_splits` action the lead and the
-follower row each take half the window height. On tmux the followers also form
+follower row each take half the window height. A Ghostty team that started
+before this version keeps its two lower rows until it is launched again, and
+adding a seat to that running team puts the new coder in its second lower row.
+On tmux the followers also form
 a single flat lower row, with the lead set to exactly half the window through
 `main-pane-height 50%` and `main-horizontal`.
 On Rex the lead takes the top half and the followers form a single flat lower
