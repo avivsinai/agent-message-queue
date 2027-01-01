@@ -18,6 +18,7 @@ import (
 func TestManagedCoopExecDoesNotForwardPrivateLaunchNonce(t *testing.T) {
 	for _, provider := range []string{launch.ClaudeProvider, launch.CodexProvider} {
 		t.Run(provider, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
 			project := secureTempDirForTest(t)
 			session := filepath.Join(project, "session")
 			if err := fsq.EnsureRootDirs(session); err != nil {

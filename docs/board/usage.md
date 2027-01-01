@@ -102,13 +102,13 @@ before it resets`.
 
 Claude Code's native `session-owner` record identifies subsequent usage in
 that session. The first dated record under an owner establishes the earliest
-observed time for joining a status-line reading. A home with no identified
+observed time for joining a quota reading. A home with no identified
 sessions has one account keyed by `provider@<canonical-home>`. When a home
 also has identified sessions, spend without an owner uses the separate
 `#unattributed` key. A declaration can spell a home under `~`.
 
 For an identified Claude account, the board uses the declared billing kind
-first, then a current five-hour or weekly status-line window from its
+first, then a current five-hour or weekly quota window from its
 transcript, then a matching organization from the login status. A complete
 native home read showing one owner can also use that home's consistent
 login kind and plan. After a login switch, the board shows the home's login
@@ -116,16 +116,18 @@ kind on the previous sole owner until the new login records its first turn.
 The JSON field `kind_source` identifies these sources as `declared`,
 `statusline`, `harness`, or `home-login`.
 
-AMQ `claude-print` records `rate_limit_event` stream readings for its pinned
-Claude config home. An owner with another worker can instead relay documented
-status-line JSON or one stream-event line into `amq-board statusline`; the
-stream path uses `CLAUDE_CONFIG_DIR`, or `~/.claude`, to identify the home.
-These feeders read only the documented home attribution, plan windows and
-reset times, never the transcript, credentials or Claude settings. The relay
+AMQ `claude-print` records each observed `rate_limit_event` against the
+transcript of the session it resumes. A late reading from the last run
+can appear at the next injection if AMQ can confirm the same login.
+Other workers can send status-line JSON or one stream event to
+`amq-board statusline`. A relayed stream event
+identifies only the home (`CLAUDE_CONFIG_DIR` or `~/.claude`). Without a
+confirmed transcript the board leaves the login unknown.
+The quota relay reads no transcript content, credentials or Claude settings. It
 always exits 0 without output. Current live Claude windows print the percent
 left, reset time, reading age and, for a stream reading, `from Claude stream`.
-The newest reading wins across sources, and a partial stream event preserves
-the other known window. Without one, Claude shows
+Each window keeps its own latest value, time, source and transcript.
+A five-hour update leaves the weekly reading intact. Without a reading, Claude shows
 `No pre-limit quota reading (terminal status line not wired; use AMQ
 claude-print or pipe Claude rate_limit_event lines to amq-board statusline)`;
 saved post-rejection resets still display separately. A turn mixing priced
@@ -243,7 +245,8 @@ Each model's top miss types
 open inline with task, commit, verdict, severity, and brief-coverage examples.
 Repository examples show only the directory label, never a machine-local path.
 The window's coverage and the unmatched-message rate stay visible above the
-table. A null rate or unavailable cost displays **unavailable**, or **not read
+table. Models notes report `untagged_review=N` when in-window review responses
+lack `task:<id>` metadata. A null rate or unavailable cost displays **unavailable**, or **not read
 yet** for usage that the next pass reads, never zero; a partial cost is marked
 as a lower bound.
 

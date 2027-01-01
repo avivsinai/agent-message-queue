@@ -22,7 +22,8 @@ func TestPlanItemsSeparatesWorkingFromRead(t *testing.T) {
 		{ID: "build", Title: "build", Stage: StageInProgress, Owners: []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}}},
 		{ID: "review", Title: "review", Stage: StageInReview, StageEntered: stageEntered, OpenedAt: now.Add(-2 * time.Hour), Owners: []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}}},
 		{ID: "rework", Title: "rework", Stage: StageInReview, ReviewVerdicts: []ReviewVerdict{{Verdict: "no_go", Seat: Participant{Session: "s1", Handle: "reviewer"}}}},
-		{ID: "ready", Title: "ready", Stage: StageReady, Owners: []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}}},
+		{ID: "ready", Title: "ready", Stage: StageReady, Owners: []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}},
+			Items: []Item{{Ref: Ref{Kind: RefBead, ID: "ready"}, State: StateQueued, UpdatedAt: now.Add(-80 * time.Hour)}}},
 		{ID: "owner", Title: "owner", Stage: StageReady, Owners: []Owner{{Kind: OwnerHuman, Handle: "person"}}, Items: []Item{{Ref: Ref{Kind: RefBead, ID: "owner"}, Evidence: []Evidence{{Field: "issue_type", Value: "decision"}}}}},
 		{ID: "shipped", Stage: StageShipped},
 	}}}, openWork: []openWorkAsk{{Kind: "review_request", BeadID: "review", Owner: Participant{Session: "s1", Handle: "reviewer"}, Opened: requested}}}
@@ -34,7 +35,7 @@ func TestPlanItemsSeparatesWorkingFromRead(t *testing.T) {
 		}},
 	}}
 	seats := []plan.Seat{{Host: "host", Session: "s1", Handle: "builder"}, {Host: "host", Session: "s1", Handle: "reviewer"}}
-	items, _ := planItems(Snapshot{HostID: "host"}, model, activity, seats, now)
+	items, _ := planItems(Snapshot{HostID: "host"}, &taskActivityPlan{model: model}, activity, seats, now)
 	if len(items) != 5 {
 		t.Fatalf("items = %d, want 5: %+v", len(items), items)
 	}
@@ -69,6 +70,12 @@ func TestPlanItemsSeparatesWorkingFromRead(t *testing.T) {
 	if got := byID["ready"].Assignee; got != "host/s1/builder" {
 		t.Errorf("ready assignee = %q", got)
 	}
+	if got := byID["ready"]; !got.Since.IsZero() || !got.ReadySince.Equal(now.Add(-80*time.Hour)) {
+		t.Errorf("ready wait = %+v", got)
+	}
+	if got := byID["build"]; !got.Since.Equal(started) || got.LastEvent != "work started" || !got.LastEventAt.Equal(started) {
+		t.Errorf("build timing = %+v", got)
+	}
 	if got := byID["owner"].Stage; got != plan.Owner || len(byID["owner"].Working) != 0 {
 		t.Errorf("owner-only card = %+v", byID["owner"])
 	}
@@ -98,19 +105,31 @@ func TestPlanItemsSecondReviewSurvivesFirstGO(t *testing.T) {
 			model := Model{Columns: []ColumnView{{Cards: []Card{{
 				ID: "review", Stage: StageInReview,
 				Owners:         []Owner{{Kind: OwnerAgent, Session: "s1", Handle: "builder"}},
-				ReviewVerdicts: []ReviewVerdict{{Verdict: "go", Seat: Participant{Session: "s1", Handle: "reviewer1"}}},
+				ReviewVerdicts: []ReviewVerdict{{Verdict: "go", Created: now.Add(-time.Minute), Seat: Participant{Session: "s1", Handle: "reviewer1"}}},
 			}}}}, openWork: tc.openWork}
 			seats := []plan.Seat{
 				{Host: "host", Session: "s1", Handle: "builder"},
 				{Host: "host", Session: "s1", Handle: "reviewer1"},
 				{Host: "host", Session: "s1", Handle: "reviewer2"},
 			}
-			items, _ := planItems(Snapshot{HostID: "host"}, model, tc.activity, seats, now)
+			items, _ := planItems(Snapshot{HostID: "host"}, &taskActivityPlan{model: model}, tc.activity, seats, now)
 			if len(items) != 1 {
 				t.Fatalf("items = %+v", items)
 			}
 			if items[0].Stage != plan.Review || items[0].Reviews != 2 {
 				t.Fatalf("one GO with another reader outstanding = stage %q reviews %d, want review/2; item=%+v", items[0].Stage, items[0].Reviews, items[0])
+			}
+			// A review found that the first approval reset the other reader's wait.
+			if len(tc.openWork) > 0 && !items[0].Since.Equal(tc.openWork[0].Opened) {
+				t.Errorf("review since = %s, want first open request at %s", items[0].Since, tc.openWork[0].Opened)
+			}
+			if len(tc.openWork) > 0 {
+				// An undated request for changes cannot use the earlier review's clock.
+				model.Columns[0].Cards[0].ReviewVerdicts[0] = ReviewVerdict{Verdict: "no-go"}
+				repairs, _ := planItems(Snapshot{HostID: "host"}, &taskActivityPlan{model: model}, tc.activity, seats, now)
+				if len(repairs) != 1 || repairs[0].Stage != plan.Rework || !repairs[0].Since.IsZero() {
+					t.Errorf("repair without dated verdict = %+v", repairs)
+				}
 			}
 		})
 	}
@@ -461,7 +480,7 @@ func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
 		{Name: "amq", Result: Result{
 			Status: StatusOK, ObservedAt: now,
 			Roster: []RosterEntry{
-				{Session: "s1", Handle: "builder", ValidHandle: true, PresenceSource: "notifier_live"},
+				{Session: "s1", Handle: "builder", Role: "release", ValidHandle: true, PresenceSource: "notifier_live"},
 				{Session: "s1", Handle: "reviewer", ValidHandle: true},
 				{Session: "s1", Handle: "person", Human: true, ValidHandle: true, PresenceSource: "notifier_live"},
 			},
@@ -507,6 +526,9 @@ func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
 	if got := seats["host/s1/builder"].Workers; got != 1 {
 		t.Errorf("live builder workers = %d, want 1", got)
 	}
+	if got := seats["host/s1/builder"].Role; got != "release" {
+		t.Errorf("builder role = %q", got)
+	}
 	if got := seats["host/s1/reviewer"].Workers; got != 0 {
 		t.Errorf("recorded-ready reviewer workers = %d, want 0 without a live process", got)
 	}
@@ -536,6 +558,26 @@ func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
 		}
 		return out
 	}
+
+	// Regression for kd4u1: a bead assigned to user without the human label was offered to a builder.
+	t.Run("a queued bead assigned to the owner waits for the owner", func(t *testing.T) {
+		cloned := cloneState()
+		cloned.Messages = nil
+		cloned.Input.Results[1].Result.Items = nil
+		alias := cloned.Tasks["task-demo-ready"].Authority
+		fact := cloned.Facts[alias]
+		fact.Fact.Owner = Owner{Kind: OwnerHuman, Display: "user"}
+		fact.Fact.Reason.Field = "assignee"
+		cloned.Facts[alias] = fact
+		world, err := cloned.PlanWorld(DefaultConfig(), fresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		moves := plan.Explain(world, "demo-ready")
+		if len(moves) != 1 || moves[0].Verb != plan.Wait || moves[0].Because.WaitFor != "the owner" {
+			t.Fatalf("owner assignment = %+v, want one wait for the owner", moves)
+		}
+	})
 
 	t.Run("closed pull requests never name an open card", func(t *testing.T) {
 		cloned := cloneState()

@@ -428,6 +428,7 @@ func TestExitedPiSeatRequiresBridgeBeforeRecovery(t *testing.T) {
 // and exited-seat vacancy checks must not reject non-ResumeProven providers
 // such as Codex on Rex before inspecting holder and wake evidence.
 func TestCheckFreshSeatRuntimeRexCodex(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	root := secureTempDirForTest(t)
 	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
 		t.Fatal(err)
@@ -468,5 +469,32 @@ func TestCheckFreshSeatRuntimeRexCodex(t *testing.T) {
 	}
 	if _, err := checkManagedSeatRuntime(liveCodex, launch.SeatReplacement, liveCodex.SessionRoot); err == nil {
 		t.Fatal("checkManagedSeatRuntime SeatReplacement unexpectedly allowed non-ResumeProven Codex")
+	}
+
+	// Regression (PR 3310 Linux CI): a matching live record must fail closed.
+	// Keep it in a separate private store so the parent test still has none.
+	t.Run("matching live exec record refuses", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		rootID, err := fsq.StableTreeIdentity(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		startUnix, err := launch.ProcessStartUnix(self)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+			Harness: launch.CodexProvider, Holder: self, StartUnix: startUnix,
+			Root: root, BaseRoot: filepath.Dir(root), Session: "demo",
+			Me: "coder", RootID: rootID, BaseRootID: rootID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := checkManagedSeatRuntime(exitedTicket, launch.SeatExited, root); err == nil || !strings.Contains(err.Error(), "seat process for coder is not proven exited") {
+			t.Fatalf("checkManagedSeatRuntime with a matching live exec record = %v, want exit refusal", err)
+		}
+	})
+	if _, err := checkManagedSeatRuntime(exitedTicket, launch.SeatExited, root); err != nil {
+		t.Fatalf("checkManagedSeatRuntime without exec records after isolated regression row: %v", err)
 	}
 }

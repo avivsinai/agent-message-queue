@@ -28,7 +28,7 @@ type App struct {
 	SelfVersion string
 	// RecordClaudeRateLimitEvent is supplied by the entry point because the
 	// usage cache belongs to a different bounded context.
-	RecordClaudeRateLimitEvent func(home string, data []byte) error
+	RecordClaudeRateLimitEvent adapter.ClaudeRateLimitRecorder
 
 	adapterLogState *adapterLogState
 }

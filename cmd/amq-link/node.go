@@ -48,6 +48,7 @@ type node struct {
 	host     host.Host
 	upgrader transport.Upgrader
 	limits   network.ResourceManager
+	sec      *secTracker
 }
 
 // newNode closes everything it opened if it fails.
@@ -120,7 +121,8 @@ func newNode(key crypto.PrivKey, gate connmgr.ConnectionGater, limits rcmgr.Part
 	if err != nil {
 		return nil, err
 	}
-	up, err := upgrader.New([]sec.SecureTransport{tlsSec, noiseSec}, muxers, nil, manager, gate, upgrader.WithAcceptTimeout(openLimit))
+	tracker := newSecTracker()
+	up, err := upgrader.New([]sec.SecureTransport{tracker.wrap(tlsSec), tracker.wrap(noiseSec)}, muxers, nil, manager, gate, upgrader.WithAcceptTimeout(openLimit))
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +141,7 @@ func newNode(key crypto.PrivKey, gate connmgr.ConnectionGater, limits rcmgr.Part
 		_ = s.SetDeadline(time.Time{})
 		_ = handle(name, s)
 	})
-	return &node{id: id, swarm: sw, host: h, upgrader: up, limits: manager}, nil
+	return &node{id: id, swarm: sw, host: h, upgrader: up, limits: manager, sec: tracker}, nil
 }
 
 // The blank host closes its swarm. The peer store and the resource

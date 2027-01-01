@@ -117,6 +117,39 @@ func TestCodexStartOutsideAGitCheckoutHoldsTheDoorbell(t *testing.T) {
 	}
 }
 
+// Field: a resumed Codex 0.179.0 seat outside git was held with update_prompt
+// even with update checks off. The pending folder-trust screen must name the
+// trust remedy instead of an update remedy that cannot release it.
+func TestCodexPendingTrustNamesTrustScreen(t *testing.T) {
+	_, config, real, _ := newCodexProperModeHarness(t)
+	if err := os.Remove(filepath.Join(real, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	const thread = "01a165af-5f6d-7270-bb60-671490b46ea1"
+	// The resume-directory probe reads all three replies before pending trust
+	// returns. Removing them changes the marker kind to resume_dir.
+	configRead := `{"id":4,"result":{"config":{"check_for_update_on_startup":false,"tui":{"resume_cwd":"current"}}}}`
+	bin := fakeCodexForTest(t, filepath.Dir(config), "0.179.0", emptyCodexHooksForTest(), `{"id":3,"result":{"requirements":null}}`, configRead)
+	// A newer cached release keeps update uncertainty in force. Pending trust
+	// must still name its own screen rather than the update screen.
+	cache := fmt.Sprintf(`{"latest_version":"0.180.0","last_checked_at":%q,"dismissed_version":null}`, time.Now().UTC().Format(time.RFC3339))
+	if err := os.WriteFile(filepath.Join(filepath.Dir(config), codexVersionFile), []byte(cache), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-c", "check_for_update_on_startup=false", "-c", `tui.resume_cwd="current"`, "--dangerously-bypass-approvals-and-sandbox", "resume", thread}
+	marker, hold := startupDialogMarkerFor(bin, args, real, false, nil)
+	if !hold || marker.Kind != "" {
+		t.Fatalf("pending-trust marker = %+v, hold %v; want the legacy trust kind", marker, hold)
+	}
+	release := codexStartupHoldRelease(marker)
+	if !strings.Contains(release, "trust the folder") || !strings.Contains(release, codexStartupHookRelease) ||
+		!strings.Contains(release, "update prompt") || !strings.Contains(release, "its default choice runs the upgrade") ||
+		!strings.Contains(release, "hook review") || !strings.Contains(release, "outside a git checkout, where AMQ cannot read Codex's decision") ||
+		strings.Contains(release, codexUpdateCheckKey) || strings.Contains(release, ";") {
+		t.Fatalf("pending-trust release advice = %q", release)
+	}
+}
+
 // Live run on amq 0.110.0, 2026-10-25 (codex-cli 0.163.0): a seat restarted
 // in an already trusted checkout showed Codex's update prompt, whose default
 // choice runs brew upgrade, and coop exec wrote no Startup marker. A seat
@@ -291,8 +324,12 @@ func TestCodex164MarkerIsNotReleasedByTheTrustRecord(t *testing.T) {
 	}
 	raw, err := os.ReadFile(marker)
 	var got wakeDialogMarker
-	if err != nil || json.Unmarshal(raw, &got) != nil || got.Kind != wakeStartupKindReview {
-		t.Fatalf("Startup marker %q, %v; want kind %s for an untrusted 0.164 checkout", raw, err, wakeStartupKindReview)
+	if err != nil || json.Unmarshal(raw, &got) != nil || got.Kind != "" {
+		t.Fatalf("Startup marker %q, %v; want the legacy trust kind for an untrusted 0.164 checkout", raw, err)
+	}
+	release := codexStartupHoldRelease(got)
+	if !strings.Contains(release, "trust the folder") || strings.Contains(release, "outside a git checkout") || strings.Contains(release, ";") {
+		t.Fatalf("in-git pending-trust release advice = %q", release)
 	}
 	if err := os.Chtimes(marker, h.now, h.now); err != nil {
 		t.Fatal(err)

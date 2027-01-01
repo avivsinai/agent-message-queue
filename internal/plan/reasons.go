@@ -13,6 +13,8 @@ const (
 	ReasonNoFreeWorker   = "no_free_worker"
 	ReasonOtherSeatFirst = "other_seat_first"
 	ReasonStage          = "stage"
+	ReasonReleaseDue     = "release_due"
+	ReasonStalled        = "stalled"
 )
 
 var reasonText = map[string]string{

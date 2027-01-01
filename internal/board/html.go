@@ -122,7 +122,8 @@ type pageData struct {
 	CSS               template.CSS
 	JS                template.JS
 	CSP               string
-	Project           string
+	Title             string
+	TabTitle          string
 	Health            string
 	PasskeyText       string
 	Generated         string
@@ -297,10 +298,13 @@ func buildPage(m Model, regenerate string) pageData {
 		confirmed = confirmationTime(m).Format(time.RFC3339)
 		clock = published.Local().Format("Jan 2, 15:04 MST")
 	}
-	project := projectLabel(m.Project, m.Dir)
-	displayTitle := clean(project)
-	if m.Config.DisplayTitle != "" {
-		displayTitle = clean(m.Config.DisplayTitle)
+	title := "AMQ Board"
+	tabTitle := title
+	if project := projectLabel(m.Project, m.Dir); project != "" {
+		tabTitle += " - " + project
+	}
+	if configured := clean(m.Config.DisplayTitle); configured != "" {
+		title, tabTitle = configured, configured
 	}
 	p := pageData{
 		AnswerLimit:       answerTextLimit,
@@ -315,7 +319,8 @@ func buildPage(m Model, regenerate string) pageData {
 		CSS:             template.CSS(pageCSS),
 		JS:              template.JS(pageJS),
 		CSP:             pageCSP,
-		Project:         displayTitle,
+		Title:           title,
+		TabTitle:        tabTitle,
 		Health:          HealthLine(m, now),
 		PasskeyText:     passkeyText(m),
 		Generated:       generated,

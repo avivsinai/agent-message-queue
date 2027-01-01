@@ -7,6 +7,7 @@
   <div id="work-board" data-tab-panel>
   <nav class="work-jump" aria-label="Stages">{{if .BlockedCount}}<a class="chip" href="#work-blocked">Blocked {{.BlockedCount}}</a>{{end}}{{range .Columns}}<a class="chip" href="#{{.ID}}">{{.Title}} {{.Count}}</a>{{end}}{{if .NoCard}}<a class="chip" href="#work-nocard">No card {{len .NoCard}}</a>{{end}}</nav>
   {{with .Unread}}<p class="work-unread">{{.}}</p>{{end}}
+  {{with .Plan}}{{template "work-plan" .}}{{end}}
   {{if .NoCardFirst}}{{template "work-nocard" .}}{{end}}
   {{if .BlockedCount}}<section id="work-blocked" aria-labelledby="work-blocked-h">
     <h2 class="work-head" id="work-blocked-h"><i class="work-mark is-work-blocked" aria-hidden="true"></i>Blocked<span class="work-count">{{.BlockedCount}}</span></h2>
@@ -42,6 +43,16 @@
   </section>
 </section>
 {{end}}
+{{define "work-plan"}}<section class="work-plan" id="work-plan" aria-labelledby="work-plan-h">
+    <h2 class="work-head" id="work-plan-h">Plan</h2>
+    {{with .StaleNote}}<p class="work-plan-stale">{{.}}</p>{{end}}
+    <p class="work-plan-constraint"><b>Now limited by:</b> {{.Constraint}}.</p>
+    {{if .Stages}}<p class="work-plan-stages"><span class="work-plan-label">Open now:</span> {{range .Stages}}<span class="work-plan-stage"><b>{{.Name}} {{.Open}}</b>{{with .Detail}} ({{.}}){{end}}</span>{{end}}</p>{{end}}
+    {{with .OrderNote}}<p class="work-plan-order">{{.}}</p>{{end}}
+    {{if .Moves}}<div class="work-list work-plan-moves">{{range .Moves}}<div class="work-plan-move"><span class="work-plan-seat{{if .NoSeat}} is-no-seat{{end}}">{{.Seat}}</span><span class="work-plan-verb">{{.Verb}}</span>{{if .Href}}<a class="work-plan-item" href="{{.Href}}"{{with .ItemTitle}} title="{{.}}"{{end}}{{if .External}} target="_blank" rel="noopener noreferrer"{{end}}>{{.Item}}</a>{{else}}<span class="work-plan-item"{{with .ItemTitle}} title="{{.}}"{{end}}>{{.Item}}</span>{{end}}<span class="work-plan-reason" title="{{.Reason}}">{{.Reason}}</span></div>{{end}}</div>{{end}}
+    {{range .Notices}}<p class="work-plan-notice">{{.}}</p>{{end}}
+    <div class="work-plan-foot">{{if .Unknown}}<details class="item-details work-fold work-plan-unknown"><summary>{{.UnknownSummary}}</summary><ul>{{range .Unknown}}<li>{{.}}</li>{{end}}</ul></details>{{end}}{{with .From}}<p class="work-plan-meta">{{.}}</p>{{end}}</div>
+  </section>{{end}}
 {{define "work-nocard"}}{{if .NoCard}}<section id="work-nocard" aria-labelledby="work-nocard-h">
     <h2 class="work-head" id="work-nocard-h">Work without a card<span class="work-count">{{len .NoCard}}</span></h2>
     <div class="work-list">{{range .NoCard}}<div class="work-nrow">{{template "work-who" .}}{{with .Request}}<p class="work-req">{{.}}</p>{{end}}{{with .Time}}<p class="work-age">{{.}}</p>{{end}}</div>{{end}}</div>

@@ -44,6 +44,7 @@ func prewarmExecutableForTest(t *testing.T, path string) {
 // Field report: launching Codex selected an older PATH installation that
 // rejected the configured model. Doctor named the files, but launch was silent.
 func TestCoopExecWarnsWhenPATHSelectsOlderHarness(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	setCodexTerminalForTest(t, "xterm-256color")
 	master, terminal, err := pty.Open()
 	if err != nil {
@@ -120,6 +121,7 @@ func TestCoopExecChecksCodexTerminalsBeforeStartup(t *testing.T) {
 		{"TERM=dumb image launch", []string{"--no-daemon", "-i", "screenshot.png"}, "TERM=dumb", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
 			master, terminal, err := pty.Open()
 			if err != nil {
 				t.Fatal(err)

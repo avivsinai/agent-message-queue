@@ -271,10 +271,12 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 				fmt.Fprintf(b, "  %s · settled in chat %s\n", cleanTitle(it.Title), it.AnsweredAt.Format(time.RFC3339))
 			} else {
 				fmt.Fprintf(b, "  %s · answered %s: %s\n", cleanTitle(it.Title), it.AnsweredAt.Format(time.RFC3339), clean(it.Answer))
-				if it.ReadBy != "" {
-					fmt.Fprintf(b, "    read by %s at %s\n", clean(it.ReadBy), it.ReadAt.Format(time.RFC3339))
-				} else {
-					fmt.Fprintf(b, "    delivered, not read yet\n")
+				if !it.journalOnly {
+					if it.ReadBy != "" {
+						fmt.Fprintf(b, "    read by %s at %s\n", clean(it.ReadBy), it.ReadAt.Format(time.RFC3339))
+					} else {
+						fmt.Fprintf(b, "    delivered, not read yet\n")
+					}
 				}
 			}
 			if it.Read != nil {
@@ -643,10 +645,18 @@ func writeFlowOverview(b *strings.Builder, m Model) {
 // at which the card entered it. A card with an open pull request and no such
 // time shows the open age of the pull request; any other card shows no age.
 func writeFlow(b *strings.Builder, m Model, now time.Time) {
+	planView := loadWorkPlan(m, now)
+	if len(m.Flow) == 0 && planView == nil {
+		return
+	}
+	fmt.Fprintf(b, "\n== Flow ==\n")
+	if planView != nil {
+		writeWorkPlan(b, planView)
+	}
 	if len(m.Flow) == 0 {
 		return
 	}
-	fmt.Fprintf(b, "\n== Flow ==\n  %s\n", flowLegend)
+	fmt.Fprintf(b, "  %s\n", flowLegend)
 	cards := m.FlowCards()
 	for _, v := range m.Flow {
 		fmt.Fprintf(b, "  %s (%d)\n", v.Title, len(v.CardIDs)+v.Omitted)

@@ -112,10 +112,9 @@ type metricsReviews struct {
 }
 
 // metricsModel is one model's quality in the window. Nil rates and cost mean
-// unavailable; those metrics are omitted. Every rate is unavailable while a
-// delivered task in the window has no model, because each denominator could
-// miss that task. A task with an unclear event order does the same to the rates
-// of its own model.
+// unavailable. Those metrics are omitted. Tasks without a known model are
+// counted separately and do not change known-model rows. A task with an
+// unclear event order makes rates and cost unavailable for each possible owner.
 type metricsModel struct {
 	Model              string   `json:"model"`
 	DeliveredTasks     int      `json:"delivered_tasks"`
@@ -277,7 +276,7 @@ func buildMetricsReport(state board.Snapshot, cfg board.Config, fresh board.Fres
 				continue
 			}
 			row := metricsModel{Model: quality.Model, DeliveredTasks: quality.Tasks.Delivered}
-			if unattributed > 0 || models.UnclearOrder.Hides(quality.Model) {
+			if models.UnclearOrder.Hides(quality.Model) {
 				report.Models = append(report.Models, row)
 				continue
 			}
@@ -415,7 +414,7 @@ func renderPrometheusMetrics(report metricsReport) string {
 			}
 		}
 	}
-	unattributed := newPromFamily("amq_model_unattributed_tasks", "Tasks delivered in the window without a known model; model ratios are omitted when above 0.")
+	unattributed := newPromFamily("amq_model_unattributed_tasks", "Tasks delivered in the window without a known model. They are excluded from per-model quality rows.")
 	if report.ModelUnattributedTasks != nil {
 		unattributed.add(windowLabels, float64(*report.ModelUnattributedTasks))
 	}

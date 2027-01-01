@@ -376,6 +376,9 @@ type syncRun struct {
 	planRequests           chan planRequest
 	planWG                 sync.WaitGroup
 	planStopped            bool
+	planMode               string // last good dispatch.plan mode ("advise" or "off")
+	planModeLoaded         bool
+	planModeWarning        string // last refusal logged; a repeat is not logged
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a

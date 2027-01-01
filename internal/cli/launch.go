@@ -176,6 +176,28 @@ func runLaunchEngine(args []string) error {
 	if err := validateSessionName(session); err != nil {
 		return UsageError("--session: %v", err)
 	}
+	if *resumeOnlyFlag && !common.rootExplicit() {
+		record, routed, routeErr := declaredCoordinatorTeam(session)
+		if routeErr != nil {
+			return routeErr
+		}
+		if routed {
+			if err := requireOpenCoordinatorTeam(record); err != nil {
+				return err
+			}
+			projectRoot = record.Repo
+			cfg, present, err = loadProjectLaunchConfigAt(projectRoot)
+			if err != nil {
+				return err
+			}
+			if !present {
+				return NotFoundError("committed launch config not found in team project; run 'amq setup'")
+			}
+			if cfg.DefaultSession != session {
+				return ContextMismatchError("team project declaration selects session %q, not %q", cfg.DefaultSession, session)
+			}
+		}
+	}
 	routeSession := session
 	if common.rootExplicit() {
 		routeSession = ""
