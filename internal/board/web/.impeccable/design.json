@@ -200,7 +200,7 @@
       },
       "code": {
         "displayName": "Code",
-        "purpose": "Selectable commands and references."
+        "purpose": "References."
       }
     },
     "shadows": [],
@@ -228,11 +228,11 @@
   },
   "components": [
     {
-      "name": "Copy Button",
+      "name": "Action Button",
       "kind": "button",
       "refersTo": "button",
       "description": "A written action with visible hover and focus.",
-      "html": "<button class=\"ds-button\">Copy command</button>",
+      "html": "<button class=\"ds-button\">Send answer</button>",
       "css": ".ds-button{font-family:var(--font-ui);min-height:2.75rem;padding:.625rem .875rem;border:1px solid var(--control);border-radius:.5rem;background:var(--surface);color:var(--accent);font-size:.9375rem;font-weight:600;line-height:1.3334;cursor:pointer}.ds-button:hover{background:var(--selected)}.ds-button:active{background:var(--subtle)}.ds-button:focus-visible{outline:3px solid var(--accent);outline-offset:3px;}"
     },
     {
@@ -262,7 +262,7 @@
   ],
   "narrative": {
     "northStar": "The Work Navigator",
-    "overview": "The Work Navigator uses a fog canvas, white records, a pine sidebar, and restrained teal actions. System UI and local serif stacks support reading; monospace identifies commands. Amber marks blocking work and seats that need a look. Inline disclosures reveal context, and local assets carry the system without external dependencies.",
+    "overview": "The Work Navigator uses a fog canvas, white records, a pine sidebar, and restrained teal actions. System UI and local serif stacks support reading; monospace identifies references. Amber marks blocking work and seats that need a look. Inline disclosures reveal context, and local assets carry the system without external dependencies.",
     "keyCharacteristics": [
       "Five pages, Inbox, Teams, Rules, Usage, and Health, in one flat menu; a sidebar at 861 px and above, and a Menu button below it.",
       "Readable titles, body text, and metadata at distinct sizes.",
@@ -287,7 +287,7 @@
       }
     ],
     "dos": [
-      "Do keep command text selectable and show a written copy result.",
+      "Do give the next step in one plain sentence when no board action exists.",
       "Do use inline disclosure for evidence and secondary context.",
       "Do preserve readable type when the layout becomes one column."
     ],
