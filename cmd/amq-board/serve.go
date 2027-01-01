@@ -31,9 +31,8 @@ import (
 
 const serveUsage = `Usage: amq-board serve [--session <name>] [--port <n>] [--proxy-origin <https origin>] [--no-self-upgrade]
 
-Serve the published board on localhost. The token URL protects the page.
-Refresh reloads the snapshot; it never reads sources or starts inference.
-Run amq-board sync --watch separately for source updates.
+Serve the board on localhost. The token URL protects the page.
+Serve collects updates when no other collector holds the board watch lock.
 Configuration reloads on refresh; a refused edit keeps the last good value.
 The project identity is fixed at start. Ctrl-C or SIGTERM stops the view.
 --port keeps one localhost port across restarts. --proxy-origin also accepts
@@ -143,6 +142,8 @@ func runServe(args []string) int {
 		return exitcode.GetExitCode(err)
 	}
 	store.ProjectID = project
+	collector := newServeCollector(ctx, dir, pinned, store, func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) })
+	defer collector.Stop()
 	cache := &serveSnapshot{store: &store, now: time.Now, history: readHistoryViewStore, retroDir: dir, retroRunner: execRunner{amqExe: amq}}
 	passkeys, err := passkey.OwnerFile()
 	if err != nil {
@@ -417,6 +418,7 @@ loop:
 			if !ready {
 				continue
 			}
+			collector.Stop()
 			nextLn, nextV6, outcome := stepBoardServeRefresh(serveRefreshInput{
 				srv: &srv, ln: ln, v6: v6, admitted: admitted, dec: dec, refresh: refresh,
 				env: os.Environ(), argv: os.Args, logf: logf,
@@ -429,6 +431,7 @@ loop:
 				},
 				waitPageWork: live.WaitTimeout,
 			})
+			restartServeCollector(ctx, collector, outcome)
 			switch outcome {
 			case serveRefreshedNext:
 				break loop
@@ -454,6 +457,12 @@ loop:
 	live.Wait()
 	removeServeFile(record.PID)
 	return code
+}
+
+func restartServeCollector(ctx context.Context, collector *serveCollector, outcome serveRefreshOutcome) {
+	if outcome == serveResumedOld || outcome == serveHoldCandidate {
+		collector.Start(ctx)
+	}
 }
 
 // cleanServeObservation gives a failed Serve or cancellation priority when

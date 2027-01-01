@@ -4,6 +4,10 @@
 
 ## The page
 
+The live server takes the board watch lock and collects updates when no other
+collector holds it. Only one collector runs. A `sync --watch` requests priority,
+and a serving collector yields the lock to it.
+
 The live server binds 127.0.0.1 and [::1] on the same port, which is a free port
 unless `--port` fixes it. It publishes the page as `http://localhost:<port>`
 and redirects the page from `127.0.0.1` to that address. It

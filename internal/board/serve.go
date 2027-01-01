@@ -19,7 +19,7 @@ import (
 // ServeEvery is the clock bucket of a live view: requests inside one bucket
 // serve the retained page, and the first request of a later bucket rebuilds
 // clock-bound values from the published facts. A view reads no source;
-// `amq-board sync --watch` acquires them.
+// `amq-board serve` or `amq-board sync --watch` acquires them.
 const ServeEvery = 60 * time.Second
 
 // buildKey identifies what the retained bytes depend on: the published
