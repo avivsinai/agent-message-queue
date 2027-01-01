@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -160,15 +161,24 @@ func (e Entry) GetRawTime() time.Time {
 // Collect scans agent mailboxes and returns messages for a thread.
 // onError is called when a message cannot be parsed; returning a non-nil error aborts the scan.
 func Collect(root, threadID string, agents []string, includeBody bool, onError func(path string, err error) error) ([]Entry, error) {
-	entries := []Entry{}
-	settled := make(map[string]struct{})
+	listed, err := listCollect(root, agents)
+	if err != nil {
+		return nil, err
+	}
+	return readCollect(listed, threadID, includeBody, onError)
+}
+
+type listedCopy struct {
+	root       string
+	occurrence Occurrence
+}
+
+func listCollect(root string, agents []string) ([]listedCopy, error) {
+	leaves := []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent}
+	var listed []listedCopy
 	for _, agent := range agents {
-		dirs := []string{
-			fsq.AgentInboxNew(root, agent),
-			fsq.AgentInboxCur(root, agent),
-			fsq.AgentOutboxSent(root, agent),
-		}
-		for _, dir := range dirs {
+		for _, leaf := range leaves {
+			dir := fsq.AgentMailboxPath(root, agent, leaf)
 			files, err := os.ReadDir(dir)
 			if err != nil {
 				if os.IsNotExist(err) {
@@ -184,52 +194,172 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 				if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
 					continue
 				}
-				if _, ok := settled[strings.TrimSuffix(name, ".md")]; ok {
-					continue
-				}
-				path := filepath.Join(dir, name)
-				header, err := format.ReadHeaderFile(path)
-				if err != nil {
-					if onError == nil {
-						return nil, fmt.Errorf("parse message %s: %w", path, err)
-					}
-					if cbErr := onError(path, err); cbErr != nil {
-						return nil, cbErr
-					}
-					continue
-				}
-				if _, ok := settled[header.ID]; ok {
-					continue
-				}
-				if header.Thread != threadID {
-					settled[header.ID] = struct{}{}
-					continue
-				}
-				entry := EntryFromHeader(header)
-				// Only messages in the thread have their bodies read.
-				if includeBody {
-					msg, err := format.ReadMessageFile(path)
-					if err != nil {
-						if onError == nil {
-							return nil, fmt.Errorf("parse message %s: %w", path, err)
-						}
-						if cbErr := onError(path, err); cbErr != nil {
-							return nil, cbErr
-						}
-						continue
-					}
-					entry = EntryFromHeader(msg.Header)
-					entry.Body = msg.Body
-				}
-				settled[header.ID] = struct{}{}
-				entries = append(entries, entry)
+				listed = append(listed, listedCopy{
+					root:       root,
+					occurrence: Occurrence{Agent: agent, Dir: leaf, Path: filepath.Join(dir, name)},
+				})
 			}
+		}
+	}
+	return listed, nil
+}
+
+func readCollect(listed []listedCopy, threadID string, includeBody bool, onError func(path string, err error) error) ([]Entry, error) {
+	entries := []Entry{}
+	settled := make(map[string]struct{})
+	var chains [][]listedCopy
+	chainByName := make(map[string]int, len(listed))
+	for _, item := range listed {
+		filenameID := strings.TrimSuffix(filepath.Base(item.occurrence.Path), ".md")
+		if idx, ok := chainByName[filenameID]; ok {
+			chains[idx] = append(chains[idx], item)
+			continue
+		}
+		chainByName[filenameID] = len(chains)
+		chains = append(chains, []listedCopy{item})
+	}
+	readPath := func(path string) (bool, error) {
+		header, err := format.ReadHeaderFile(path)
+		if err != nil {
+			return false, err
+		}
+		if _, ok := settled[header.ID]; ok {
+			return true, nil
+		}
+		if header.Thread != threadID {
+			settled[header.ID] = struct{}{}
+			return true, nil
+		}
+		entry := EntryFromHeader(header)
+		// Only messages in the thread have their bodies read.
+		if includeBody {
+			msg, err := format.ReadMessageFile(path)
+			if err != nil {
+				return false, err
+			}
+			entry = EntryFromHeader(msg.Header)
+			entry.Body = msg.Body
+		}
+		settled[header.ID] = struct{}{}
+		entries = append(entries, entry)
+		return true, nil
+	}
+	for _, chain := range chains {
+		err := resolveListedCopies(
+			chain,
+			func(item listedCopy) (string, Occurrence) { return item.root, item.occurrence },
+			func(_ int, item listedCopy) (bool, error) {
+				filenameID := strings.TrimSuffix(filepath.Base(item.occurrence.Path), ".md")
+				if _, ok := settled[filenameID]; ok {
+					return true, nil
+				}
+				return readPath(item.occurrence.Path)
+			},
+			func(_ string, cur Occurrence) (bool, error) {
+				return readPath(cur.Path)
+			},
+			onError,
+		)
+		if err != nil {
+			return nil, err
 		}
 	}
 
 	format.SortByTimestamp(entries)
 
 	return entries, nil
+}
+
+// inboxCurFallback returns the inbox/cur occurrence for a vanished inbox/new
+// copy of the same agent, or false when the copy was not in inbox/new.
+func inboxCurFallback(root string, occ Occurrence) (Occurrence, bool) {
+	if occ.Dir != fsq.MailboxInboxNew {
+		return Occurrence{}, false
+	}
+	cur := occ
+	cur.Dir = fsq.MailboxInboxCur
+	cur.Path = filepath.Join(fsq.AgentInboxCur(root, occ.Agent), filepath.Base(occ.Path))
+	cur.Version = fsq.FileVersion{}
+	return cur, true
+}
+
+// resolveListedCopies visits listed copies of one message filename in order.
+// When opening a listed copy fails solely because the file no longer exists
+// (os.ErrNotExist), it tries any other listed copies first; if none resolve
+// the message, it tries the matching inbox/cur path for each vanished
+// inbox/new copy not already listed; if still absent, the message is omitted
+// without error. Any other error is reported through onError (or returned when
+// onError is nil).
+func resolveListedCopies[T any](
+	chain []T,
+	metaOf func(T) (root string, occ Occurrence),
+	visit func(idx int, item T) (resolved bool, err error),
+	visitCurFallback func(root string, cur Occurrence) (resolved bool, err error),
+	onError func(path string, err error) error,
+) error {
+	type vanished struct {
+		root string
+		occ  Occurrence
+	}
+	var vanishedNew []vanished
+	listedPaths := make(map[string]struct{}, len(chain))
+	for _, item := range chain {
+		_, occ := metaOf(item)
+		listedPaths[occ.Path] = struct{}{}
+	}
+	anyResolved := false
+	for i, item := range chain {
+		resolved, err := visit(i, item)
+		if err != nil {
+			root, occ := metaOf(item)
+			if errors.Is(err, os.ErrNotExist) {
+				if occ.Dir == fsq.MailboxInboxNew {
+					vanishedNew = append(vanishedNew, vanished{root: root, occ: occ})
+				}
+				continue
+			}
+			if onError == nil {
+				return fmt.Errorf("parse message %s: %w", occ.Path, err)
+			}
+			if cbErr := onError(occ.Path, err); cbErr != nil {
+				return cbErr
+			}
+			continue
+		}
+		if resolved {
+			anyResolved = true
+		}
+	}
+	if anyResolved {
+		return nil
+	}
+	for _, v := range vanishedNew {
+		cur, ok := inboxCurFallback(v.root, v.occ)
+		if !ok {
+			continue
+		}
+		if _, alreadyListed := listedPaths[cur.Path]; alreadyListed {
+			continue
+		}
+		listedPaths[cur.Path] = struct{}{}
+		resolved, err := visitCurFallback(v.root, cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if onError == nil {
+				return fmt.Errorf("parse message %s: %w", cur.Path, err)
+			}
+			if cbErr := onError(cur.Path, err); cbErr != nil {
+				return cbErr
+			}
+			continue
+		}
+		if resolved {
+			return nil
+		}
+	}
+	return nil
 }
 
 // scanReadConcurrency bounds the concurrent header reads in one CollectAll
@@ -251,11 +381,104 @@ func CollectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 	return collectAll(roots, cutoff, known, nil, onError)
 }
 
+type pendingRead struct {
+	root       string
+	occurrence Occurrence
+	dupes      []*pendingRead
+	path       string
+	rel        string
+	isRegular  bool
+	known      KnownEntry
+	knownOK    bool
+	prepared   bool
+	countReads bool
+	cached     CachedHeader
+	cachedOK   bool
+	header     format.Header
+	err        error
+}
+
+type listedScan struct {
+	pending []*pendingRead
+	pruned  map[string]int
+}
+
 func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry, cache HeaderCache, onError func(path string, err error) error) (ScanResult, error) {
-	result := ScanResult{Entries: []Entry{}, Pruned: map[string]int{}}
-	var headerReads atomic.Int64
-	byID := make(map[string]int)
+	listed, err := listAll(roots, cutoff, onError)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	return readAll(listed, known, cache, onError)
+}
+
+func listAll(roots []ScanRoot, cutoff time.Time, onError func(path string, err error) error) (listedScan, error) {
+	listed := listedScan{pruned: map[string]int{}}
 	leaves := []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent}
+	byName := make(map[string]*pendingRead)
+	for _, scanRoot := range roots {
+		agents := scanRoot.Agents
+		if agents == nil {
+			var err error
+			agents, err = fsq.ListAgents(scanRoot.Root)
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return listedScan{}, err
+			}
+		}
+		for _, agent := range agents {
+			for _, leaf := range leaves {
+				dir := fsq.AgentMailboxPath(scanRoot.Root, agent, leaf)
+				files, err := os.ReadDir(dir)
+				if err != nil {
+					if os.IsNotExist(err) {
+						continue
+					}
+					if !scanRoot.SkipUnread || onError == nil {
+						return listedScan{}, err
+					}
+					if cbErr := onError(dir, err); cbErr != nil {
+						return listedScan{}, cbErr
+					}
+					continue
+				}
+				for _, file := range files {
+					name := file.Name()
+					if file.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
+						continue
+					}
+					if stamp, ok := format.IDTime(name); ok && !cutoff.IsZero() && stamp.Before(cutoff) {
+						listed.pruned[scanRoot.Session]++
+						continue
+					}
+					path := filepath.Join(dir, name)
+					occurrence := Occurrence{Session: scanRoot.Session, Agent: agent, Dir: leaf, Path: path}
+					// Every copy of a message is named <id>.md, so a copy of an
+					// id already read is recorded without opening it again.
+					filenameID := strings.TrimSuffix(name, ".md")
+					pr := &pendingRead{root: scanRoot.Root, occurrence: occurrence, path: path, isRegular: file.Type().IsRegular(), countReads: scanRoot.CountReads}
+					pr.rel, _ = filepath.Rel(scanRoot.Root, path)
+					if slot, ok := byName[filenameID]; ok {
+						slot.dupes = append(slot.dupes, pr)
+						continue
+					}
+					byName[filenameID] = pr
+					listed.pending = append(listed.pending, pr)
+				}
+			}
+		}
+	}
+	return listed, nil
+}
+
+func readAll(listed listedScan, known map[string]KnownEntry, cache HeaderCache, onError func(path string, err error) error) (ScanResult, error) {
+	result := ScanResult{Entries: []Entry{}, Pruned: listed.pruned}
+	if result.Pruned == nil {
+		result.Pruned = map[string]int{}
+	}
+	var headerReads atomic.Int64
+	byID := make(map[string]int, len(listed.pending))
 	// The walk is serial and deterministic: roots, agents, leaves, files in
 	// the same order as a serial read, so occurrence order and the
 	// duplicate-filename shortcut are unchanged. Only the per-file header
@@ -263,26 +486,6 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 	// and its result lands in an indexed slot. Assembly replays the slots
 	// in walk order. If a first copy fails, its duplicates are read lazily
 	// until one succeeds, preserving the serial scan's recovery behavior.
-	type pendingRead struct {
-		occurrence Occurrence
-		dupes      []*pendingRead
-		path       string
-		rel        string
-		isRegular  bool
-		known      KnownEntry
-		knownOK    bool
-		prepared   bool
-		countReads bool
-		cached     CachedHeader
-		cachedOK   bool
-		header     format.Header
-		err        error
-	}
-	var pending []*pendingRead
-	// byID values below zero point at a pending slot (-1-i) whose header
-	// is not read yet; a duplicate copy of that filename appends its
-	// occurrence to the slot and is resolved during assembly.
-	slotOf := func(idx int) int { return -1 - idx }
 	read := func(pr *pendingRead) {
 		if !pr.prepared {
 			pr.prepared = true
@@ -343,99 +546,63 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 		close(next)
 		wg.Wait()
 	}
-	for _, scanRoot := range roots {
-		agents := scanRoot.Agents
-		if agents == nil {
-			var err error
-			agents, err = fsq.ListAgents(scanRoot.Root)
-			if err != nil {
-				if os.IsNotExist(err) {
-					continue
-				}
-				return ScanResult{}, err
-			}
+	recordEntry := func(pr *pendingRead) {
+		if idx, ok := byID[pr.header.ID]; ok {
+			result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, pr.occurrence)
+			return
 		}
-		for _, agent := range agents {
-			for _, leaf := range leaves {
-				dir := fsq.AgentMailboxPath(scanRoot.Root, agent, leaf)
-				files, err := os.ReadDir(dir)
-				if err != nil {
-					if os.IsNotExist(err) {
-						continue
-					}
-					if !scanRoot.SkipUnread || onError == nil {
-						return ScanResult{}, err
-					}
-					if cbErr := onError(dir, err); cbErr != nil {
-						return ScanResult{}, cbErr
-					}
-					continue
-				}
-				for _, file := range files {
-					name := file.Name()
-					if file.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
-						continue
-					}
-					if stamp, ok := format.IDTime(name); ok && !cutoff.IsZero() && stamp.Before(cutoff) {
-						result.Pruned[scanRoot.Session]++
-						continue
-					}
-					path := filepath.Join(dir, name)
-					occurrence := Occurrence{Session: scanRoot.Session, Agent: agent, Dir: leaf, Path: path}
-					// Every copy of a message is named <id>.md, so a copy of an
-					// id already read is recorded without opening it again.
-					filenameID := strings.TrimSuffix(name, ".md")
-					pr := &pendingRead{occurrence: occurrence, path: path, isRegular: file.Type().IsRegular(), countReads: scanRoot.CountReads}
-					pr.rel, _ = filepath.Rel(scanRoot.Root, path)
-					if idx, ok := byID[filenameID]; ok {
-						if idx >= 0 {
-							result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, occurrence)
-						} else {
-							slot := pending[slotOf(idx)]
-							slot.dupes = append(slot.dupes, pr)
-						}
-						continue
-					}
-					byID[filenameID] = -1 - len(pending)
-					pending = append(pending, pr)
-				}
-			}
-		}
+		entry := EntryFromHeader(pr.header)
+		entry.Occurrences = []Occurrence{pr.occurrence}
+		byID[pr.header.ID] = len(result.Entries)
+		result.Entries = append(result.Entries, entry)
 	}
-	readHeaderSlots(pending)
-	for _, first := range pending {
+	readHeaderSlots(listed.pending)
+	for _, first := range listed.pending {
 		chain := append([]*pendingRead{first}, first.dupes...)
-		for i, pr := range chain {
-			filenameID := strings.TrimSuffix(filepath.Base(pr.path), ".md")
-			// Once this filename has produced an entry, later copies were
-			// never opened by the serial scan: record them without errors
-			// or file versions, even if a speculative read was attempted.
-			if idx, ok := byID[filenameID]; ok && idx >= 0 {
-				occurrence := pr.occurrence
-				occurrence.Version = fsq.FileVersion{}
-				result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, occurrence)
-				continue
-			}
-			if i > 0 {
-				read(pr)
-			}
-			if pr.err != nil {
-				if onError == nil {
-					return ScanResult{}, fmt.Errorf("parse message %s: %w", pr.path, pr.err)
+		err := resolveListedCopies(
+			chain,
+			func(pr *pendingRead) (string, Occurrence) { return pr.root, pr.occurrence },
+			func(i int, pr *pendingRead) (bool, error) {
+				filenameID := strings.TrimSuffix(filepath.Base(pr.path), ".md")
+				// Once this filename has produced an entry, later copies were
+				// never opened by the serial scan: record them without errors
+				// or file versions, even if a speculative read was attempted.
+				if idx, ok := byID[filenameID]; ok {
+					occurrence := pr.occurrence
+					occurrence.Version = fsq.FileVersion{}
+					result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, occurrence)
+					return true, nil
 				}
-				if cbErr := onError(pr.path, pr.err); cbErr != nil {
-					return ScanResult{}, cbErr
+				if i > 0 {
+					read(pr)
 				}
-				continue
-			}
-			if idx, ok := byID[pr.header.ID]; ok && idx >= 0 {
-				result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, pr.occurrence)
-				continue
-			}
-			entry := EntryFromHeader(pr.header)
-			entry.Occurrences = []Occurrence{pr.occurrence}
-			byID[pr.header.ID] = len(result.Entries)
-			result.Entries = append(result.Entries, entry)
+				if pr.err != nil {
+					return false, pr.err
+				}
+				recordEntry(pr)
+				return true, nil
+			},
+			func(root string, cur Occurrence) (bool, error) {
+				info, lstatErr := os.Lstat(cur.Path)
+				curPR := &pendingRead{
+					root:       root,
+					occurrence: cur,
+					path:       cur.Path,
+					isRegular:  lstatErr == nil && info.Mode().IsRegular(),
+					countReads: first.countReads,
+				}
+				curPR.rel, _ = filepath.Rel(root, cur.Path)
+				read(curPR)
+				if curPR.err != nil {
+					return false, curPR.err
+				}
+				recordEntry(curPR)
+				return true, nil
+			},
+			onError,
+		)
+		if err != nil {
+			return ScanResult{}, err
 		}
 	}
 	format.SortByTimestamp(result.Entries)
