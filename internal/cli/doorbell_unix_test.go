@@ -971,7 +971,8 @@ func (r agentsUnreadableRunner) Run(ctx context.Context, dir string, argv []stri
 	if err := os.Chmod(r.agents, mode); err != nil {
 		return nil, err
 	}
-	return r.inProcessAMQRunner.runUnlocked(argv)
+	defer func() { _ = os.Chmod(r.agents, 0o700) }()
+	return r.runUnlocked(argv)
 }
 
 func (r agentsUnreadableRunner) RunLimited(ctx context.Context, dir string, argv []string, _ int) ([]byte, error) {
