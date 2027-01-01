@@ -219,12 +219,124 @@ func TestMetricsCountsTasksDeliveredBeforeRelaunch(t *testing.T) {
 	deliver("before", "fix", launched.Add(-10*time.Minute))
 	addMetricsReview(s, "before", "pass", 2, launched.Add(-5*time.Minute))
 	report, text := export()
-	if !strings.Contains(text, `amq_model_unattributed_tasks{window="1h0m0s"} 1`) || strings.Contains(text, "_ratio") || strings.Contains(text, "amq_model_mean_rework_rounds") {
+	if !strings.Contains(text, `amq_model_unattributed_tasks{window="1h0m0s"} 1`) ||
+		!strings.Contains(text, `amq_model_first_pass_ratio{window="1h0m0s",model="model-a"} 1`) ||
+		!strings.Contains(text, `amq_model_mean_rework_rounds{window="1h0m0s",model="model-a"} 1`) {
 		t.Fatalf("relaunch: %s", text)
 	}
 	data, err := renderMetrics(report, "json")
-	if err != nil || !strings.Contains(string(data), `"model_unattributed_tasks": 1`) || strings.Contains(string(data), "first_pass_ratio") {
+	if err != nil || !strings.Contains(string(data), `"model_unattributed_tasks": 1`) || !strings.Contains(string(data), `"first_pass_ratio": 1`) {
 		t.Fatalf("relaunch: %s %v", data, err)
+	}
+}
+
+// Owner report: one delivered task without a known model hid the quality rows
+// of every model, including models whose own task evidence was complete.
+func TestMetricsUnattributedTaskKeepsKnownQualityAcrossFaces(t *testing.T) {
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	state := settledCostState(t, at, "one", "two")
+	state.PublishedAt = at.Add(time.Hour)
+	for i, entry := range state.Input.Results[0].Result.Roster {
+		switch entry.Handle {
+		case "one":
+			state.Input.Results[0].Result.Roster[i].Model = "model-a"
+		case "two":
+			state.Input.Results[0].Result.Roster[i].Model = "model-b"
+		}
+	}
+	store, _ := settledCostStore(t, at, "one", "two")
+	storeModelCostAnswer(t, store, state, settledCostPrices(1))
+	state = attachModelCostHistory(state, store, settledCostPrices(1), state.PublishedAt)
+	addMetricsDelivery(state, "unknown", "missing", at.Add(30*time.Minute))
+
+	output := captureTestStdout(t, func() {
+		code := modelsPublishedAt(modelsOptions{since: "1h", json: true}, state, board.DefaultFileConfig(), board.Freshness{}, state.PublishedAt,
+			func(state board.Snapshot, since, until time.Time) (board.ModelHistory, error) {
+				_, _, report, err := state.PublishedMetricsHistory(since, until, board.DefaultConfig())
+				return board.ModelHistory{Report: report}, err
+			})
+		if code != 0 {
+			t.Fatalf("models JSON exit = %d", code)
+		}
+	})
+	var cli board.ModelsReport
+	if err := json.Unmarshal([]byte(output), &cli); err != nil {
+		t.Fatal(err)
+	}
+	if cli.Unattributed == nil || cli.Unattributed.DeliveredTasks != 1 || len(cli.Models) != 2 {
+		t.Fatalf("CLI attribution = %#v, models = %#v", cli.Unattributed, cli.Models)
+	}
+	const summary = "1 task had no known model and is not counted"
+	if got := strings.Count(output, summary); got != 1 {
+		t.Errorf("CLI summary count = %d in %s", got, output)
+	}
+	var html strings.Builder
+	if err := board.WriteLiveHTML(&html, board.Model{Models: &cli}); err != nil {
+		t.Fatal(err)
+	}
+	page := html.String()
+	if got := strings.Count(page, summary); got != 1 {
+		t.Errorf("board summary count = %d", got)
+	}
+	for _, want := range []string{">100%</strong>", ">1 round</strong>", ">$1.00</strong>"} {
+		if got := strings.Count(page, want); got != 2 {
+			t.Errorf("board has %d rows with %q, want 2", got, want)
+		}
+	}
+
+	report, err := buildMetricsReport(state, board.DefaultConfig(), board.Freshness{}, state.PublishedAt, "1h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := renderMetrics(report, "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exported metricsReport
+	if err := json.Unmarshal(data, &exported); err != nil {
+		t.Fatal(err)
+	}
+	if exported.ModelUnattributedTasks == nil || *exported.ModelUnattributedTasks != 1 {
+		t.Fatalf("metrics attribution = %#v", exported.ModelUnattributedTasks)
+	}
+	quality := make(map[string]board.ModelQuality, len(cli.Models))
+	for _, row := range cli.Models {
+		quality[row.Model] = row
+	}
+	metrics := make(map[string]metricsModel, len(exported.Models))
+	for _, row := range exported.Models {
+		metrics[row.Model] = row
+	}
+	prom := renderPrometheusMetrics(report)
+	if !strings.Contains(prom, `amq_model_unattributed_tasks{window="1h0m0s"} 1`) {
+		t.Errorf("metrics lost the unattributed count: %s", prom)
+	}
+	for _, name := range []string{"model-a", "model-b"} {
+		qualityRow, metricRow := quality[name], metrics[name]
+		if qualityRow.Rates.FirstPass == nil || *qualityRow.Rates.FirstPass != 1 ||
+			qualityRow.Rates.ReworkRoundsMean == nil || *qualityRow.Rates.ReworkRoundsMean != 1 ||
+			qualityRow.CostPerAccepted.USD == nil || *qualityRow.CostPerAccepted.USD != 1 {
+			t.Errorf("%s CLI quality = %#v", name, qualityRow)
+		}
+		for _, ratio := range []*float64{qualityRow.Rates.Takeover, qualityRow.Rates.Escape, qualityRow.Rates.FalseDone} {
+			if ratio == nil || *ratio != 0 {
+				t.Errorf("%s CLI ratios = %#v", name, qualityRow.Rates)
+			}
+		}
+		if metricRow.FirstPassRatio == nil || *metricRow.FirstPassRatio != 1 ||
+			metricRow.MeanReworkRounds == nil || *metricRow.MeanReworkRounds != 1 ||
+			metricRow.CostPerAcceptedUSD == nil || *metricRow.CostPerAcceptedUSD != 1 {
+			t.Errorf("%s metrics quality = %#v, CLI quality = %#v", name, metricRow, qualityRow)
+		}
+		for _, want := range []string{
+			`amq_model_first_pass_ratio{window="1h0m0s",model="` + name + `"} 1`,
+			`amq_model_mean_rework_rounds{window="1h0m0s",model="` + name + `"} 1`,
+			`amq_model_cost_per_accepted_usd{window="1h0m0s",model="` + name + `"} 1`,
+		} {
+			if !strings.Contains(prom, want) {
+				t.Errorf("metrics lack %q", want)
+			}
+		}
 	}
 }
 

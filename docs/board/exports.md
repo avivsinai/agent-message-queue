@@ -140,9 +140,10 @@ are gauges. Even totals can decrease as requests leave the window.
   snapshots omit the separate usage rows needed to calculate it.
 - `amq_model_unattributed_tasks` (JSON `model_unattributed_tasks`) counts tasks
   delivered in the window without a known model, for example before a seat was
-  relaunched or by a seat that left the roster. When it is above 0, the ratio,
-  mean and cost rows of all models are left out and the task counts stay. It
-  does not count a task whose event order is unclear, also when the model of
+  relaunched or by a seat that left the roster. These tasks are left out of
+  per-model ratio, mean and cost rows. Every known model keeps its own rows.
+  The unattributed count stays visible. It does not count a task whose event
+  order is unclear, also when the model of
   that task is not known; see `order_unclear` below.
 - `amq_model_left_out_tasks` (JSON `model_left_out_tasks`) counts other tasks
   delivered in the window that are in no model row. The `reason` label has two
