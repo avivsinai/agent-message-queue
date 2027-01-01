@@ -84,7 +84,8 @@ smoke:
 	AMQ_WAKE_OWNER=smoke-inherited-wake-owner \
 	./scripts/smoke-test.sh
 
-# Static gates the pre-push hook runs; tests and smoke run in CI.
+# All static gates. The pre-push hook runs check-public-source and fmt-check,
+# and CI runs the rest on each pull request.
 check: check-public-source check-skills check-docs-cli check-docs-links check-board-page check-handoff mod-tidy-check fmt-check vet lint
 
 ci: check test smoke contract-check hook-env-check
