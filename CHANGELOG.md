@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.344.0](https://github.com/avivsinai/agent-message-queue/compare/v0.343.0...v0.344.0) (2027-01-01)
+
+
+### Features
+
+* **route:** add dispatch.plan config and flow planner docs ([#3327](https://github.com/avivsinai/agent-message-queue/issues/3327)) ([e6b5f0f](https://github.com/avivsinai/agent-message-queue/commit/e6b5f0f2e1610e7ab42b02d33b5b38821b9d7494))
+
+
+### Bug Fixes
+
+* **board:** keep owner-assigned work out of agent build plans ([#3329](https://github.com/avivsinai/agent-message-queue/issues/3329)) ([dac4791](https://github.com/avivsinai/agent-message-queue/commit/dac47918a0525dd3efed12a14cbc573c46747e84))
+* **dispatch:** reject plans that do not match their snapshot ([#3333](https://github.com/avivsinai/agent-message-queue/issues/3333)) ([409a2fa](https://github.com/avivsinai/agent-message-queue/commit/409a2fac41b6f470054716fa23270437194e6d49))
+* **pi:** release prompt state when a chat closes ([#3334](https://github.com/avivsinai/agent-message-queue/issues/3334)) ([3814011](https://github.com/avivsinai/agent-message-queue/commit/3814011048cc4b52a382deb8c7d575bdb927e037))
+* **usage:** keep Claude quota windows tied to their own sessions ([#3335](https://github.com/avivsinai/agent-message-queue/issues/3335)) ([6acbc7d](https://github.com/avivsinai/agent-message-queue/commit/6acbc7d67eb18b50d3a8bcbc54e087b08af918e6))
+
 ## [0.343.0](https://github.com/avivsinai/agent-message-queue/compare/v0.342.3...v0.343.0) (2027-01-01)
 
 
