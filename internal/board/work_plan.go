@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -39,13 +40,14 @@ type workPlanStage struct {
 }
 
 type workPlanMove struct {
-	Seat     string
-	NoSeat   bool
-	Verb     string
-	Item     string
-	Href     string
-	External bool
-	Reason   string
+	Seat      string
+	NoSeat    bool
+	Verb      string
+	Item      string
+	ItemTitle string
+	Href      string
+	External  bool
+	Reason    string
 }
 
 func buildWorkViewPage(m Model, inboxLink bool) workViewPage {
@@ -85,22 +87,32 @@ func buildWorkPlan(m Model, world plan.World, computed plan.Plan, now time.Time)
 		From:       clean(presented.From),
 	}
 	for _, stage := range presented.Stages {
+		detail := stage.Detail
+		// Avoid repeating the taker/ready breakdown already printed in "Now limited by:".
+		if strings.HasPrefix(presented.Constraint, stage.Name+". ") {
+			if stage.Admission > 0 {
+				detail = fmt.Sprintf("up to %d per worker", stage.Admission)
+			} else {
+				detail = ""
+			}
+		}
 		p.Stages = append(p.Stages, workPlanStage{
 			Name:   clean(stage.Name),
 			Open:   stage.Open,
-			Detail: clean(stage.Detail),
+			Detail: clean(detail),
 		})
 	}
 	for _, move := range presented.Moves {
 		link := links[move.ItemID]
 		p.Moves = append(p.Moves, workPlanMove{
-			Seat:     clean(move.Seat),
-			NoSeat:   move.Seat == plan.NoSeatLabel,
-			Verb:     clean(string(move.Verb)),
-			Item:     clean(move.Item),
-			Href:     link.href,
-			External: link.external,
-			Reason:   clean(move.Reason),
+			Seat:      clean(move.Seat),
+			NoSeat:    move.Seat == plan.NoSeatLabel,
+			Verb:      clean(string(move.Verb)),
+			Item:      clean(move.Item),
+			ItemTitle: clean(move.FullItem),
+			Href:      link.href,
+			External:  link.external,
+			Reason:    clean(move.Reason),
 		})
 	}
 	for _, line := range presented.Unknown {
@@ -161,39 +173,51 @@ type workPlanLink struct {
 	external bool
 }
 
-// workPlanItemLinks maps plan item IDs (PR "#N" or bead ID) to a GitHub PR URL
-// or the card's Work stage anchor.
+// workPlanItemLinks maps each Flow card's plan item ID (from planItemIDs) to
+// its exact open GitHub PR URL or Work stage anchor, omitting any ambiguous
+// match and never linking issues or closed items as pull requests.
 func workPlanItemLinks(m Model) map[string]workPlanLink {
+	flowCards := m.FlowCards()
+	cards := make([]Card, 0, len(flowCards))
+	for _, c := range flowCards {
+		cards = append(cards, c)
+	}
+	sort.Slice(cards, func(i, j int) bool { return cards[i].ID < cards[j].ID })
+	ids := planItemIDs(cards)
+
 	links := map[string]workPlanLink{}
-	for _, c := range m.FlowCards() {
-		stageHref := workPlanStageAnchor(c.Stage)
-		var cardPR string
+	ambiguous := map[string]bool{}
+	record := func(itemID string, link workPlanLink) {
+		if itemID == "" || link.href == "" || ambiguous[itemID] {
+			return
+		}
+		if prev, exists := links[itemID]; exists && prev != link {
+			delete(links, itemID)
+			ambiguous[itemID] = true
+			return
+		}
+		links[itemID] = link
+	}
+	for _, c := range cards {
+		itemID := ids[c.ID]
+		if itemID == "" {
+			continue
+		}
+		var openPRs []Item
 		for _, it := range c.Items {
-			if it.Ref.Kind == RefForge {
-				if u := forgeItemHTTPSURL(it); u != "" {
-					if n := pullNumber(it); n != "" {
-						links["#"+n] = workPlanLink{href: u, external: true}
-					}
-					if cardPR == "" {
-						cardPR = u
-					}
-				} else if n := pullNumber(it); n != "" && stageHref != "" {
-					if _, exists := links["#"+n]; !exists {
-						links["#"+n] = workPlanLink{href: stageHref}
-					}
-				}
+			if it.Ref.Kind == RefForge && ForgeType(it) == ForgePullRequest && it.State != StateDone {
+				openPRs = append(openPRs, it)
 			}
 		}
-		for _, it := range c.Items {
-			if it.Ref.Kind != RefBead || it.Ref.ID == "" {
+		sort.Slice(openPRs, func(i, j int) bool { return openPRs[i].Ref.ID < openPRs[j].Ref.ID })
+		if len(openPRs) > 0 {
+			if u := forgeItemHTTPSURL(openPRs[0]); u != "" {
+				record(itemID, workPlanLink{href: u, external: true})
 				continue
 			}
-			switch {
-			case stageHref != "":
-				links[it.Ref.ID] = workPlanLink{href: stageHref}
-			case cardPR != "":
-				links[it.Ref.ID] = workPlanLink{href: cardPR, external: true}
-			}
+		}
+		if stageHref := workPlanStageAnchor(c.Stage); stageHref != "" {
+			record(itemID, workPlanLink{href: stageHref})
 		}
 	}
 	return links

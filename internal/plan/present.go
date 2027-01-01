@@ -40,46 +40,33 @@ type Presentation struct {
 }
 
 type StageSummary struct {
-	Name   string
-	Open   int
-	Detail string
+	Name      string
+	Open      int
+	Admission int
+	Takers    string
+	Detail    string
 }
 
 type MoveRow struct {
-	Seat   string
-	Verb   Verb
-	ItemID string
-	Item   string
-	Reason string
+	Seat     string
+	Verb     Verb
+	ItemID   string
+	Item     string
+	FullItem string
+	Reason   string
 }
 
-var summaryNumberWords = []struct {
-	name string
-	text func(float64) string
-}{
-	{"waiting_hours", func(v float64) string { return "waits " + Span(v) }},
-	{"opened_hours", func(v float64) string { return "opened " + Span(v) + " ago" }},
-	{"priority", count("priority %.0f")},
-	{"remaining_hours", count("about %.1f h until users have it")},
-	{"open_builds", count("open builds %.0f")},
-	{"admission", count("limit %.0f")},
-	{"window_left", percent("%.0f %% left")},
-	{"use_per_task", percent("a task uses about %.0f %%")},
-	{"active_tasks", count("tasks to pay for %.0f")},
-	{"open_questions", count("questions open for the owner %.0f")},
-	{"required_reviews", count("reviews needed %.0f")},
-	{"authors", count("authors %.0f")},
-	{"reviewers_before", count("possible reviewers %.0f")},
-	{"reviewers_after", count("without this seat %.0f")},
-}
-
-// Summary formats a reason for a compact move row. For ReasonOrder it omits the
-// repeated order text (shown once above the rows) and omits seat-selection
-// tie-breakers (reviewer rejection rate and open builds), which stay in String
-// for --why and in JSON output.
+// Summary formats a reason for a compact move row using the shared numberWords
+// table from words.go so newly added reason fields stay in sync. For default
+// ReasonOrder moves it omits the repeated order text (shown once above the
+// rows) and omits seat-selection tie-breakers (reviewer rejection rate and
+// open builds), which stay in String for --why and in JSON output.
 func (r Reason) Summary() string {
 	var numbers []string
-	for _, word := range summaryNumberWords {
+	for _, word := range numberWords {
+		if word.name == "reviewer_rejection_rate" {
+			continue
+		}
 		if word.name == "open_builds" && (r.Code == ReasonOrder || r.Code == ReasonBuilder) {
 			continue
 		}
@@ -115,13 +102,19 @@ func Present(world World, computed Plan, now time.Time, opts PresentOptions) Pre
 		if stage.Open == 0 {
 			continue
 		}
+		takers := ""
+		if stage.Available > 0 || (stage.Stage == Building && (stage.Blocked != 0 || stage.Backlog != 0)) {
+			takers = stage.Takers()
+		}
 		out.Stages = append(out.Stages, StageSummary{
-			Name:   stage.Stage.Word(),
-			Open:   stage.Open,
-			Detail: stageDetail(stage),
+			Name:      stage.Stage.Word(),
+			Open:      stage.Open,
+			Admission: stage.Admission,
+			Takers:    takers,
+			Detail:    stageDetail(stage.Admission, takers),
 		})
 	}
-	seatName, itemName := SeatNames(world), ItemNames(world)
+	seatName, itemName, fullItemName := SeatNames(world), ItemNames(world), fullItemNames(world)
 	for _, move := range computed.Moves {
 		if move.Because.Code == ReasonOrder && move.Because.Text == reasonText[ReasonOrder] {
 			out.OrderNote = OrderSummary
@@ -131,11 +124,12 @@ func Present(world World, computed Plan, now time.Time, opts PresentOptions) Pre
 			seat = NoSeatLabel
 		}
 		out.Moves = append(out.Moves, MoveRow{
-			Seat:   seat,
-			Verb:   move.Verb,
-			ItemID: move.Item,
-			Item:   itemName(move.Item),
-			Reason: move.Because.Summary(),
+			Seat:     seat,
+			Verb:     move.Verb,
+			ItemID:   move.Item,
+			Item:     itemName(move.Item),
+			FullItem: fullItemName(move.Item),
+			Reason:   move.Because.Summary(),
 		})
 	}
 	out.Unknown = presentUnknowns(computed.Unknown, world, seatName, opts.AccountName)
@@ -193,6 +187,19 @@ func ItemNames(world World) func(string) string {
 	}
 }
 
+func fullItemNames(world World) func(string) string {
+	titles := map[string]string{}
+	for _, item := range world.Items {
+		titles[item.ID] = item.Title
+	}
+	return func(id string) string {
+		if id == "" {
+			return ""
+		}
+		return strings.TrimSpace(id + " " + titles[id])
+	}
+}
+
 // Age formats a plan age as seconds under a minute and Span above.
 func Age(d time.Duration) string {
 	if d < time.Minute {
@@ -209,24 +216,28 @@ func UnknownSummary(n int) string {
 	return fmt.Sprintf("%d things are not known", n)
 }
 
-func stageDetail(stage StagePlan) string {
+func stageDetail(admission int, takers string) string {
 	var parts []string
-	if stage.Admission > 0 {
-		parts = append(parts, fmt.Sprintf("up to %d per worker", stage.Admission))
+	if admission > 0 {
+		parts = append(parts, fmt.Sprintf("up to %d per worker", admission))
 	}
-	if stage.Available > 0 || (stage.Stage == Building && (stage.Blocked != 0 || stage.Backlog != 0)) {
-		parts = append(parts, stage.Takers())
+	if takers != "" {
+		parts = append(parts, takers)
 	}
 	return strings.Join(parts, "; ")
 }
 
 func presentUnknowns(unknowns []Unknown, world World, seatName func(string) string, accountName func(string) string) []string {
-	type missing struct{ field, effect string }
+	type missing struct {
+		field, effect string
+		login         bool
+	}
 	var order []missing
 	seen := map[missing]bool{}
 	touched := map[missing][]string{}
 	for _, u := range unknowns {
-		key := missing{sanitizeUnknownAccount(world, u.Field, accountName), u.Effect}
+		field, isLogin := sanitizeUnknownAccount(world, u.Field, accountName)
+		key := missing{field: field, effect: u.Effect, login: isLogin}
 		if !seen[key] {
 			seen[key] = true
 			order = append(order, key)
@@ -237,8 +248,18 @@ func presentUnknowns(unknowns []Unknown, world World, seatName func(string) stri
 	}
 	out := make([]string, 0, len(order))
 	for _, key := range order {
-		subject := strings.ReplaceAll(key.field, "_", " ")
 		who := touched[key]
+		if key.login {
+			subject := key.field
+			if len(who) > 3 {
+				subject += fmt.Sprintf(", used by %s and %d more", strings.Join(who[:3], ", "), len(who)-3)
+			} else if len(who) > 0 {
+				subject += ", used by " + strings.Join(who, ", ")
+			}
+			out = append(out, subject+": "+key.effect)
+			continue
+		}
+		subject := strings.ReplaceAll(key.field, "_", " ")
 		switch key.field {
 		case "author":
 			if len(who) > 0 {
@@ -260,10 +281,10 @@ func presentUnknowns(unknowns []Unknown, world World, seatName func(string) stri
 	return out
 }
 
-func sanitizeUnknownAccount(world World, field string, accountName func(string) string) string {
+func sanitizeUnknownAccount(world World, field string, accountName func(string) string) (string, bool) {
 	rest, isAccount := strings.CutPrefix(field, "account.")
 	if !isAccount {
-		return field
+		return field, false
 	}
 	accountID, windowName := splitAccountField(world, rest)
 	var pub string
@@ -277,13 +298,13 @@ func sanitizeUnknownAccount(world World, field string, accountName func(string) 
 	}
 	switch {
 	case pub != "" && windowName != "":
-		return "account." + pub + "." + windowName
+		return "login " + pub + " (" + windowName + ")", true
 	case pub != "":
-		return "account." + pub
+		return "login " + pub, true
 	case windowName != "":
-		return "account." + windowName
+		return "login (" + windowName + ")", true
 	default:
-		return "account"
+		return "login", true
 	}
 }
 

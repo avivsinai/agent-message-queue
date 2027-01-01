@@ -85,7 +85,11 @@ func TestWorkPlanRendersStoredPlanStaleAndMissing(t *testing.T) {
 		Columns: []ColumnView{
 			{ID: ColumnUnclaimed, Cards: []Card{
 				{ID: "card-nz4u", Stage: StageReady, Items: []Item{{Ref: Ref{Kind: RefBead, ID: "nz4u"}}}},
-				{ID: "card-3171", Stage: StageInReview, Items: []Item{{Ref: prRef}}},
+				{ID: "card-3171", Stage: StageInReview, Items: []Item{{
+					Ref:      prRef,
+					State:    StateActive,
+					Evidence: []Evidence{{Field: "type", Value: ForgePullRequest}},
+				}}},
 			}},
 		},
 	}
@@ -141,12 +145,12 @@ func TestWorkPlanRendersStoredPlanStaleAndMissing(t *testing.T) {
 	if !strings.Contains(textStr, "Not known:") {
 		t.Errorf("fresh text missing Not known section:\n%s", textStr)
 	}
-	// Item names link to their PR or stage column on the HTML page.
-	if !strings.Contains(htmlStr, `href="https://github.com/acme/app/pull/3171"`) {
-		t.Errorf("fresh HTML missing PR link for #3171")
+	// Item names link to their PR or stage column on the HTML page, with full-text tooltips.
+	if !strings.Contains(htmlStr, `href="https://github.com/acme/app/pull/3171" title="#3171 empty board"`) {
+		t.Errorf("fresh HTML missing PR link or tooltip for #3171")
 	}
-	if !strings.Contains(htmlStr, `href="#work-ready"`) {
-		t.Errorf("fresh HTML missing card stage link for nz4u")
+	if !strings.Contains(htmlStr, `href="#work-ready" title="nz4u task size"`) {
+		t.Errorf("fresh HTML missing card stage link or tooltip for nz4u")
 	}
 	// Order text and reviewer/open-build tie-breakers must not repeat on every row.
 	for _, unwanted := range []string{"first by priority and the time it still needs", "this seat sends back", "open builds 0"} {
@@ -270,15 +274,46 @@ func TestWorkPlanRedactsPrivateAccountUnknownPaths(t *testing.T) {
 				t.Fatalf("WriteViewText: %v", err)
 			}
 			for face, rendered := range map[string]string{"HTML": htmlOut.String(), "text": textOut.String()} {
-				if !strings.Contains(rendered, "this account has no usable usage window; no usage limit was counted") {
-					t.Errorf("%s missing account unknown effect", face)
+				if !strings.Contains(rendered, "login, used by alice: this account has no usable usage window; no usage limit was counted") {
+					t.Errorf("%s missing human-readable login unknown wording", face)
 				}
-				for _, leak := range []string{privatePath, "/private/home/user"} {
+				for _, leak := range []string{privatePath, "/private/home/user", "account.foo", "account./"} {
 					if strings.Contains(rendered, leak) {
-						t.Errorf("%s leaked private path %q", face, leak)
+						t.Errorf("%s leaked %q", face, leak)
 					}
 				}
 			}
 		})
+	}
+}
+
+// Regression for PR #3326 review finding: workPlanItemLinks must use
+// planItemIDs, link only exact open pull requests, and never turn an issue or
+// colliding "#N" across two repositories into an arbitrary /pull/ link.
+func TestWorkPlanItemLinksDisambiguateReposAndSkipIssues(t *testing.T) {
+	prA, _ := GitHubRepoRef("acme/alpha", 7)
+	prB, _ := GitHubRepoRef("acme/beta", 7)
+	issueRef, _ := GitHubRepoRef("acme/alpha", 8)
+	m := Model{
+		Columns: []ColumnView{
+			{ID: ColumnUnclaimed, Cards: []Card{
+				{ID: "card-a", Stage: StageInReview, Items: []Item{{Ref: prA, State: StateActive, Evidence: []Evidence{{Field: "type", Value: ForgePullRequest}}}}},
+				{ID: "card-b", Stage: StageInReview, Items: []Item{{Ref: prB, State: StateActive, Evidence: []Evidence{{Field: "type", Value: ForgePullRequest}}}}},
+				{ID: "card-issue", Stage: StageReady, Items: []Item{{Ref: issueRef, State: StateQueued, Evidence: []Evidence{{Field: "type", Value: "issue"}}}}},
+			}},
+		},
+	}
+	links := workPlanItemLinks(m)
+	if _, exists := links["#7"]; exists {
+		t.Errorf("ambiguous #7 should not be linked: %+v", links["#7"])
+	}
+	if got := links[prA.ID].href; got != "https://github.com/acme/alpha/pull/7" {
+		t.Errorf("links[%q] = %q, want alpha PR", prA.ID, got)
+	}
+	if got := links[prB.ID].href; got != "https://github.com/acme/beta/pull/7" {
+		t.Errorf("links[%q] = %q, want beta PR", prB.ID, got)
+	}
+	if got := links["#8"].href; strings.Contains(got, "/pull/") {
+		t.Errorf("issue #8 linked as pull request: %q", got)
 	}
 }
