@@ -73,6 +73,28 @@ type pageInbox struct {
 	ClosedBetween  []InboxBetweenRow
 	UnknownBetween []InboxBetweenRow
 	HasTeams       bool
+	// Elsewhere is the quiet "Opened elsewhere" group when follow_own_items_in
+	// is enabled for this project. It never counts as waiting on the owner.
+	Elsewhere *pageElsewhere
+}
+
+type pageElsewhere struct {
+	ReadError string
+	CutNotes  []string
+	Items     []pageElsewhereItem
+	Empty     string
+}
+
+type pageElsewhereItem struct {
+	Title      string
+	Repo       string
+	Number     int
+	Private    bool
+	Event      string
+	EventAt    string
+	EventTime  string
+	URL        string
+	HistoryCut bool
 }
 
 type pageInboxFilter struct {
@@ -597,7 +619,35 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 			}
 		}
 	}
+	if m.Followed != nil {
+		p.Elsewhere = buildElsewherePage(m.Followed)
+	}
 	return p
+}
+
+func buildElsewherePage(v *FollowedView) *pageElsewhere {
+	out := &pageElsewhere{
+		ReadError: v.ReadError,
+		CutNotes:  v.CutNotes,
+		Empty:     v.Empty,
+	}
+	for _, it := range v.Items {
+		row := pageElsewhereItem{
+			Title:      it.Title,
+			Repo:       it.Repo,
+			Number:     it.Number,
+			Private:    it.Private,
+			Event:      it.Event,
+			URL:        it.URL,
+			HistoryCut: it.HistoryCut,
+		}
+		if !it.EventAt.IsZero() {
+			row.EventAt = it.EventAt.UTC().Format(time.RFC3339)
+			row.EventTime = it.EventAt.UTC().Format(followedTime)
+		}
+		out.Items = append(out.Items, row)
+	}
+	return out
 }
 
 // inboxPlainLimit is how many items Waiting shows with no filter above them.

@@ -208,6 +208,7 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		service, serviceErr := inspectBoardService(execRunner{})
 		state, model = refreshRequestedView(readCtx, store, cfg.Board, state, model, service, serviceErr, requestErr)
 	}
+	attachFollowed(&model, store, cfg, dir)
 	switch {
 	case view != "" || task != "":
 		if view == "cost" {

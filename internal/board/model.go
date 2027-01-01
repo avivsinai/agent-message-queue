@@ -187,6 +187,8 @@ type Model struct {
 	UnrecordedRead           bool               `json:"-"`
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
+	// Followed holds the quiet "Opened elsewhere" board group when enabled.
+	Followed *FollowedView `json:"followed,omitempty"`
 	// Decisions are retained decision records, including older and one-way
 	// records that never appear among the Inbox's overrule actions.
 	Decisions DecisionView `json:"decisions"`
