@@ -517,8 +517,8 @@ func TestTeamViewSwitchServedHTML(t *testing.T) {
 		want  []string
 	}{
 		{name: "List is pressed and Chart is not", chart: true, want: []string{
-			`aria-pressed="false" data-team-org-mode="canvas"`,
-			`aria-pressed="true" data-team-org-mode="list"`,
+			`id="team-org-mode-chart" type="button" class="chip" aria-pressed="false" data-team-org-mode="canvas"`,
+			`id="team-org-mode-list" type="button" class="chip" aria-pressed="true" data-team-org-mode="list"`,
 		}},
 		{name: "a team with no chart has no switch"},
 	} {
@@ -540,6 +540,28 @@ func TestTeamViewSwitchServedHTML(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// crj9r: a live update restores focus by id, the header actions share one
+// centre line, and the phone zoom controls do not cover the You node.
+func TestTeamOrgHeaderAndPhoneControlsRegression(t *testing.T) {
+	html := teamsHTML(t, noTeamAsksModel(t, time.Minute, nil))
+	header := sourceBlock(t, html, `<header class="org-head">`, "</header>")
+	actions := sourceBlock(t, header, `<div class="team-head-actions">`, "</div>")
+	for _, want := range []string{`class="waits-pill"`, `data-team-org-switch`, `id="team-org-mode-chart"`, `id="team-org-mode-list"`} {
+		if !strings.Contains(actions, want) {
+			t.Errorf("header actions lack %q", want)
+		}
+	}
+	css := assetText(t, "team_org.css")
+	for _, want := range []string{
+		".team-head-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }",
+		"@media (max-width: 600px) {\n  .org-tools { top: auto; bottom: 10px; }\n}",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("Teams CSS lacks %q", want)
+		}
 	}
 }
 

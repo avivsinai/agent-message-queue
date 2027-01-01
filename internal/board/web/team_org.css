@@ -3,6 +3,7 @@
 .org-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px 24px; }
 .org-summary { margin: 8px 0 0; max-width: 66ch; color: var(--body); font-size: 17px; line-height: 1.45; }
 .team-view-switch { margin: 0; }
+.team-head-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
 .waits-pill { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 16px 4px 12px; border: 0; border-radius: 999px; background: var(--wait); color: #FFFFFF; font-size: 14px; font-weight: 600; }
 .waits-pill:hover { background: var(--wait-ink); }
 .pill-dot { width: 8px; height: 8px; border-radius: 50%; background: #FFFFFF; }
@@ -18,6 +19,9 @@
 .org-frame.dragging .org-stage { will-change: transform; }
 .org-chart { padding: 20px 4px 28px; }
 .org-tools { position: absolute; top: 10px; right: 10px; z-index: 1; display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); cursor: default; }
+@media (max-width: 600px) {
+  .org-tools { top: auto; bottom: 10px; }
+}
 .btn.tool-btn { min-width: 32px; min-height: 32px; display: grid; place-items: center; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; font-size: 13px; }
 .btn.tool-btn:hover { background: var(--active); }
 .zoom-level { min-width: 44px; color: var(--muted); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
