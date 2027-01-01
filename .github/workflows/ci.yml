@@ -319,6 +319,9 @@ jobs:
   # `go test ./...` step. The third worker was added only after macos_rest
   # measured more than one minute slower than macos_cli in a full branch run.
   macos_cli:
+    # Run on every PR and release commit. An unknown push message keeps the tests.
+    if: &run-macos >-
+      ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || !github.event.head_commit.message || startsWith(github.event.head_commit.message, 'chore(release): v') }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -351,6 +354,7 @@ jobs:
           key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   macos_board_launch:
+    if: *run-macos
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -385,6 +389,7 @@ jobs:
           key: amq-go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
 
   macos_rest:
+    if: *run-macos
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -447,19 +452,27 @@ jobs:
           path: ${{ runner.temp }}/amq-go-mod-cache
           key: amq-go-mod-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
-  # Preserve the second required check name with the same exact-success rule
-  # as build. A failed, cancelled, or skipped macOS worker cannot pass it.
+  # The required check accepts a skip only when all three jobs were excluded.
   macos-test:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     needs: [macos_cli, macos_board_launch, macos_rest]
     if: always()
     steps:
+      - name: Refuse a cancelled run
+        if: cancelled()
+        run: exit 1
       - name: Verify parallel jobs
         env:
+          RUN_MACOS: *run-macos
           CLI: ${{ needs.macos_cli.result }}
           BOARD_LAUNCH: ${{ needs.macos_board_launch.result }}
           REST: ${{ needs.macos_rest.result }}
         run: |
           printf 'cli=%s board_launch=%s rest=%s\n' "$CLI" "$BOARD_LAUNCH" "$REST"
-          [ "$CLI" = success ] && [ "$BOARD_LAUNCH" = success ] && [ "$REST" = success ]
+          case "$RUN_MACOS/$CLI/$BOARD_LAUNCH/$REST" in
+            true/success/success/success) ;;
+            false/skipped/skipped/skipped)
+              echo "macOS not run on this push" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            *) exit 1 ;;
+          esac

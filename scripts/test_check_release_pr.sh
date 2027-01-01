@@ -26,7 +26,7 @@ git -C "$work" remote add origin "$origin"
 mkdir -p "$work/scripts" "$work/.claude-plugin" "$work/skills/amq-cli"
 cp "$ROOT/scripts/check-release-pr.sh" "$work/scripts/check-release-pr.sh"
 cp "$ROOT/scripts/check-release-version.sh" "$work/scripts/check-release-version.sh"
-cp "$ROOT/scripts/release_changelog_section.py" "$work/scripts/release_changelog_section.py"
+cp "$ROOT/scripts/"release_*.py "$work/scripts/"
 chmod +x "$work/scripts/check-release-pr.sh" "$work/scripts/check-release-version.sh"
 
 cat > "$work/release-please-config.json" <<'JSON'
@@ -108,10 +108,26 @@ case "$*" in
     echo "example/amq"
     ;;
   'api repos/example/amq/pulls/42')
-    printf '{"number":42,"state":"open","draft":false,"title":"chore(release): v1.1.0","changed_files":%s,"base":{"ref":"main","sha":"%s"},"head":{"sha":"%s"}}\n' "$FIXTURE_CHANGED_FILES" "$FIXTURE_BASE" "$FIXTURE_HEAD"
+    printf '{"number":42,"state":"open","draft":false,"title":"chore(release): v%s","changed_files":%s,"base":{"ref":"main","sha":"%s"},"head":{"sha":"%s"}}\n' "${FIXTURE_VERSION:-1.1.0}" "$FIXTURE_CHANGED_FILES" "$FIXTURE_BASE" "$FIXTURE_HEAD"
     ;;
   "api --paginate --slurp repos/example/amq/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${FIXTURE_BASE}&per_page=100")
     cat "$FIXTURE_RUNS"
+    ;;
+  "api --paginate --slurp repos/example/amq/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${FIXTURE_HEAD}&per_page=100")
+    cat <<JSON
+[{"workflow_runs":[{"id":53163447736,"event":"pull_request","head_sha":"$FIXTURE_HEAD","status":"completed","conclusion":"success",
+  "pull_requests":[{"number":42,"head":{"sha":"$FIXTURE_HEAD"},"base":{"ref":"main","sha":"$FIXTURE_BASE"}}]}]}]
+JSON
+    ;;
+  "api --paginate --slurp repos/example/amq/actions/runs/53163447736/jobs?per_page=100")
+    # Release PR #3346, reduced to the fields used by the check.
+    cat <<JSON
+[{"jobs":[
+  {"name":"macos_rest","head_sha":"$FIXTURE_HEAD","status":"completed","conclusion":"success","run_id":53163447736},
+  {"name":"macos_cli","head_sha":"$FIXTURE_HEAD","status":"completed","conclusion":"${FIXTURE_CLI:-success}","run_id":53163447736},
+  {"name":"macos_board_launch","head_sha":"$FIXTURE_HEAD","status":"completed","conclusion":"success","run_id":53163447736}
+]}]
+JSON
     ;;
   'api --paginate --slurp repos/example/amq/pulls/42/files?per_page=100')
     cat "$FIXTURE_FILES"
@@ -144,38 +160,36 @@ cat > "$scratch/files-ok.json" <<'JSON'
 ]
 JSON
 
-out="$(PATH="$scratch/bin:$PATH" FIXTURE_BASE="$base_sha" FIXTURE_HEAD="$head_sha" \
-  FIXTURE_CHANGED_FILES=4 FIXTURE_RUNS="$scratch/runs.json" FIXTURE_FILES="$scratch/files-ok.json" \
-  bash "$work/scripts/check-release-pr.sh" 42 1.1.0)"
-case "$out" in
-  "release-pr-check: PASS pr=#42 version=1.1.0 base=${base_sha} head=${head_sha} main_ci=https://example.test/runs/11 files=4") ;;
-  *) echo "unexpected PASS output: $out" >&2; exit 1 ;;
-esac
+# Release review found that a successful workflow can omit a macOS job.
+# A release behind main also missed two changes in v0.306.1.
+for scenario in current skipped moved; do
+  cli=success
+  case "$scenario" in
+    skipped) cli=skipped ;;
+    moved)
+      later="$scratch/later"
+      git clone -b main --quiet "$origin" "$later"
+      git -C "$later" -c user.name=Test -c user.email=test@example.com commit --quiet --allow-empty -m "feat: later change"
+      git -C "$later" push --quiet origin HEAD:refs/heads/main
+      ;;
+  esac
+  rc=0
+  out="$(PATH="$scratch/bin:$PATH" FIXTURE_BASE="$base_sha" FIXTURE_HEAD="$head_sha" FIXTURE_CLI="$cli" \
+    FIXTURE_CHANGED_FILES=4 FIXTURE_RUNS="$scratch/runs.json" FIXTURE_FILES="$scratch/files-ok.json" \
+    bash "$work/scripts/check-release-pr.sh" 42 1.1.0 2>&1)" || rc=$?
+  case "$scenario/$rc/$out" in
+    "current/0/release-pr-check: PASS pr=#42 version=1.1.0 base=${base_sha} head=${head_sha} main_ci=https://example.test/runs/11 files=4") ;;
+    skipped/1/*"53163447736"*"macos_cli"*"skipped"*) ;;
+    moved/1/*"feat: later change"*"run scripts/release.sh 1.1.0 again"*) ;;
+    *) echo "unexpected $scenario result ($rc): $out" >&2; exit 1 ;;
+  esac
+done
 
 # Confirm read-only: base checkout did not acquire head_sha or dirty files.
 if git -C "$work" cat-file -e "${head_sha}^{commit}" 2>/dev/null; then
   echo "expected base checkout git store to remain unmodified" >&2
   exit 1
 fi
-
-# Regression (v0.306.1): the release PR was merged behind main and its notes
-# missed two changes.
-later="$scratch/later"
-git clone -b main --quiet "$origin" "$later"
-git -C "$later" config user.name "Test"
-git -C "$later" config user.email "test@example.com"
-git -C "$later" commit --quiet --allow-empty -m "feat: later change"
-git -C "$later" push --quiet origin HEAD:refs/heads/main
-if err="$(PATH="$scratch/bin:$PATH" FIXTURE_BASE="$base_sha" FIXTURE_HEAD="$head_sha" \
-  FIXTURE_CHANGED_FILES=4 FIXTURE_RUNS="$scratch/runs.json" FIXTURE_FILES="$scratch/files-ok.json" \
-  bash "$work/scripts/check-release-pr.sh" 42 1.1.0 2>&1)"; then
-  echo "expected a release PR behind main to fail" >&2
-  exit 1
-fi
-case "$err" in
-  *"feat: later change"*"run scripts/release.sh 1.1.0 again"*) ;;
-  *) echo "unexpected behind-main error: $err" >&2; exit 1 ;;
-esac
 
 # Extra file must fail closed and direct to ordinary review.
 cat > "$scratch/files-extra.json" <<'JSON'
@@ -250,33 +264,7 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$tampered_work/scripts/check-release-v
 chmod +x "$tampered_work/scripts/check-release-version.sh"
 git -C "$tampered_work" commit -qam "tampered caller checker"
 
-cat > "$scratch/bin/gh-badver" <<'GH'
-#!/usr/bin/env bash
-set -euo pipefail
-case "$*" in
-  'repo view --json nameWithOwner --jq .nameWithOwner')
-    echo "example/amq"
-    ;;
-  'api repos/example/amq/pulls/42')
-    printf '{"number":42,"state":"open","draft":false,"title":"chore(release): v1.2.0","changed_files":4,"base":{"ref":"main","sha":"%s"},"head":{"sha":"%s"}}\n' "$FIXTURE_BASE" "$FIXTURE_HEAD"
-    ;;
-  "api --paginate --slurp repos/example/amq/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${FIXTURE_BASE}&per_page=100")
-    cat "$FIXTURE_RUNS"
-    ;;
-  'api --paginate --slurp repos/example/amq/pulls/42/files?per_page=100')
-    cat "$FIXTURE_FILES"
-    ;;
-  *)
-    echo "Unexpected gh invocation: $*" >&2
-    exit 1
-    ;;
-esac
-GH
-mkdir -p "$scratch/bin-badver"
-cp "$scratch/bin/gh-badver" "$scratch/bin-badver/gh"
-chmod +x "$scratch/bin-badver/gh"
-
-if err="$(PATH="$scratch/bin-badver:$PATH" FIXTURE_BASE="$base_sha" FIXTURE_HEAD="$head_sha" \
+if err="$(PATH="$scratch/bin:$PATH" FIXTURE_VERSION=1.2.0 FIXTURE_CHANGED_FILES=4 FIXTURE_BASE="$base_sha" FIXTURE_HEAD="$head_sha" \
   FIXTURE_RUNS="$scratch/runs.json" FIXTURE_FILES="$scratch/files-ok.json" \
   bash "$tampered_work/scripts/check-release-pr.sh" 42 1.2.0 2>&1)"; then
   echo "expected pinned base_sha checker to reject version mismatch despite tampered caller script" >&2
