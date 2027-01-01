@@ -19,7 +19,7 @@ func runLaunchClose(args []string) error {
 	session := fs.String("session", "", "Existing session under the current project")
 	root := fs.String("root", "", "Existing named session root under the current project")
 	dry := fs.Bool("dry-run", false, "Inspect without stopping seats or closing terminals")
-	stop := fs.Bool("stop", false, "Stop verified idle pi, Claude and managed Codex seats. "+launch.CodexStopWarning)
+	stop := fs.Bool("stop", false, "Stop verified idle pi, Claude and managed Codex seats. "+launch.CloseStopWarning(true, true))
 	removeWorktrees := fs.Bool("remove-worktrees", false, "Remove merged, clean seat worktrees after closing; never force removal")
 	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop seat exit, wake retirement and recovery (1s..120s)")
 	nonce := fs.String("if-generation", "", "Require this exact binding generation")
@@ -181,16 +181,31 @@ func runLaunchClose(args []string) error {
 func planCloseWithWarning(req launch.StopSeatsRequest) (launch.StopSeatPlan, string, string, error) {
 	plan, handle, reason, err := planStopCloseSeats(req)
 	if err == nil && !req.DryRun {
-		for _, t := range req.Targets {
-			if t.StopSeam == launch.StopSeamCodexSignal {
-				if err := writeStderr("%s\n", launch.CodexStopWarning); err != nil {
-					return nil, t.Handle, "stop_warning_failed", err
-				}
-				break
+		if warning, handle := launchCloseStopWarning(req.Targets); warning != "" {
+			if err := writeStderr("%s\n", warning); err != nil {
+				return nil, handle, "stop_warning_failed", err
 			}
 		}
 	}
 	return plan, handle, reason, err
+}
+
+func launchCloseStopWarning(targets []launch.LayoutCloseTarget) (string, string) {
+	handle := ""
+	for _, target := range targets {
+		if target.StopSeam == launch.StopSeamClaudeTerminal || target.StopSeam == launch.StopSeamCodexSignal {
+			handle = target.Handle
+			break
+		}
+	}
+	return launch.CloseStopWarning(
+		slices.ContainsFunc(targets, func(target launch.LayoutCloseTarget) bool {
+			return target.StopSeam == launch.StopSeamClaudeTerminal
+		}),
+		slices.ContainsFunc(targets, func(target launch.LayoutCloseTarget) bool {
+			return target.StopSeam == launch.StopSeamCodexSignal
+		}),
+	), handle
 }
 
 func discoverLaunchCloseProjectRoot() (string, error) {

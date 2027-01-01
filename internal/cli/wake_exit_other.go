@@ -10,6 +10,8 @@ var preflightClaudeExit = func(wakeControlExitRequest) (string, error) {
 	return "stop_preconditions_unproven", fmt.Errorf("conditional exit needs macOS terminal input evidence")
 }
 
+func claudeExitPrefersStopSignal(wakeControlExitRequest) bool { return false }
+
 func validateWakeSeatExit(*wakeConfig, wakeControlExitRequest) (string, error) {
 	return "stop_preconditions_unproven", fmt.Errorf("conditional exit needs macOS terminal input evidence")
 }

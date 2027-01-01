@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 func TestLiveSessionWithoutLaunchBindingIsNotClosedLaunch(t *testing.T) {
@@ -95,6 +97,15 @@ func TestUnboundSessionKeepsLaunchEvidenceOnlyWithoutLiveSeats(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCloseStopWarningIncludesNoHookClaudeSignal(t *testing.T) {
+	got := closeStopWarning("live", []Conversation{
+		{Session: "live", Source: "launch", Provider: launch.ClaudeProvider},
+	})
+	if got != launch.ClaudeStopWarning {
+		t.Fatalf("warning=%q", got)
 	}
 }
 

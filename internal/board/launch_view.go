@@ -106,12 +106,15 @@ func applyLaunchState(page *sessionLaunchView, launch SessionInfo, conversations
 }
 
 func closeStopWarning(session string, conversations []Conversation) string {
+	var claudeSeat, codexSeat bool
 	for _, c := range conversations {
-		if c.Session == session && c.Source == "launch" && c.Provider == launch.CodexProvider {
-			return launch.CodexStopWarning
+		if c.Session != session || c.Source != "launch" {
+			continue
 		}
+		claudeSeat = claudeSeat || c.Provider == launch.ClaudeProvider
+		codexSeat = codexSeat || c.Provider == launch.CodexProvider
 	}
-	return ""
+	return launch.CloseStopWarning(claudeSeat, codexSeat)
 }
 
 func launchConversationsReady(launch SessionInfo, conversations []Conversation) bool {

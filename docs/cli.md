@@ -1617,7 +1617,7 @@ Options:
   -session string
         Existing session under the current project
   -stop
-        Stop verified idle pi, Claude and managed Codex seats. Codex seats get a stop signal. Text typed but not sent is lost.
+        Stop verified idle pi, Claude and managed Codex seats. A Claude seat without its dialog hook gets one stop signal. Text typed but not sent is lost. Codex seats get a stop signal. Text typed but not sent is lost.
   -wait duration
         Wait deadline for --stop seat exit, wake retirement and recovery (1s..120s) (default 15s)
 ```

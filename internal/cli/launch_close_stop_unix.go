@@ -35,10 +35,12 @@ func closeStopSeatHolder(ticket *launch.ExecutionTicket) *launch.HolderIdentity 
 }
 
 func claudeExitRequest(item closeStopWakeItem, deadline time.Time) wakeControlExitRequest {
-	return wakeControlExitRequest{
+	request := wakeControlExitRequest{
 		Operation: wakeControlExitOperation, Generation: item.expectedGen, Seat: item.holder,
 		Provider: item.ticket.Provider, SessionID: item.ticket.ConversationID, NotAfter: deadline,
 	}
+	request.StopSignal = claudeExitPrefersStopSignal(request)
+	return request
 }
 
 func claudeDryRunRefusalRemedy(handle, reason string, err error) error {
@@ -58,7 +60,7 @@ func claudeDryRunRefusalRemedy(handle, reason string, err error) error {
 	return errors.New(text + ". Exit the seat yourself, then run close again.")
 }
 
-func stopExitRemedy(provider, handle string, err error) error {
+func stopExitRemedy(provider, handle string, stopSignal bool, err error) error {
 	if provider == launch.CodexProvider {
 		return fmt.Errorf("AMQ sent one stop signal to %s. %w. Check the terminal and quit Codex by hand if it still runs", handle, err)
 	}
@@ -66,6 +68,9 @@ func stopExitRemedy(provider, handle string, err error) error {
 		return err
 	}
 	if err != nil && strings.Contains(err.Error(), "has not exited before the stop deadline") {
+		if stopSignal {
+			return errors.New("AMQ sent one stop signal to " + handle + " but it has not exited. Exit the seat yourself, then run close again.")
+		}
 		return errors.New("AMQ typed /exit into " + handle + " but it has not exited. Exit the seat yourself, then run close again.")
 	}
 	return claudeDryRunRefusalRemedy(handle, "", err)
@@ -357,6 +362,7 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 				req.Targets[item.index].StopPreflight = reason
 				if reason == "" {
 					req.Targets[item.index].StopPreflight = "ready"
+					req.Targets[item.index].ResumeCommand = "claude --resume " + item.ticket.ConversationID
 				}
 				if reason != "" || err != nil {
 					detail := reason
@@ -442,6 +448,7 @@ func (p *closeStopPlan) Apply(
 			}
 			var reason string
 			var err error
+			stopSignal := false
 			provider := launch.PiProvider
 			if item.ticket != nil {
 				provider = item.ticket.Provider
@@ -461,7 +468,9 @@ func (p *closeStopPlan) Apply(
 				}
 			case launch.ClaudeProvider:
 				asked = item.index
-				reason, err = requestWakeSeatExit(p.root, item.handle, claudeExitRequest(item, deadline), false)
+				request := claudeExitRequest(item, deadline)
+				stopSignal = request.StopSignal
+				reason, err = requestWakeSeatExit(p.root, item.handle, request, false)
 			}
 			var replyLost *wakeExitReplyLostError
 			waitAfterReplyLoss := provider == launch.ClaudeProvider && reason == "stop_indeterminate" && errors.As(err, &replyLost)
@@ -480,13 +489,13 @@ func (p *closeStopPlan) Apply(
 					break
 				}
 				if state != launch.LeaseValid {
-					return item.handle, "stop_indeterminate", stopExitRemedy(provider, item.handle, fmt.Errorf("process exit for %s could not be verified (%s)", item.handle, why))
+					return item.handle, "stop_indeterminate", stopExitRemedy(provider, item.handle, stopSignal, fmt.Errorf("process exit for %s could not be verified (%s)", item.handle, why))
 				}
 				if (ctx != nil && ctx.Err() != nil) || !time.Now().Before(deadline) {
 					if waitAfterReplyLoss {
 						return item.handle, reason, err
 					}
-					return item.handle, "stop_timed_out", stopExitRemedy(provider, item.handle, fmt.Errorf("%s seat %s has not exited before the stop deadline", provider, item.handle))
+					return item.handle, "stop_timed_out", stopExitRemedy(provider, item.handle, stopSignal, fmt.Errorf("%s seat %s has not exited before the stop deadline", provider, item.handle))
 				}
 				if ctx != nil {
 					select {
@@ -494,7 +503,7 @@ func (p *closeStopPlan) Apply(
 						if waitAfterReplyLoss {
 							return item.handle, reason, err
 						}
-						return item.handle, "stop_timed_out", stopExitRemedy(provider, item.handle, fmt.Errorf("%s seat %s has not exited before the stop deadline", provider, item.handle))
+						return item.handle, "stop_timed_out", stopExitRemedy(provider, item.handle, stopSignal, fmt.Errorf("%s seat %s has not exited before the stop deadline", provider, item.handle))
 					case <-time.After(25 * time.Millisecond):
 					}
 				} else {
