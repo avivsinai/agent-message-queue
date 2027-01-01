@@ -3,6 +3,7 @@ package board
 import (
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,15 @@ import (
 // Gap map v11 #3: a newer live generation used to wait for another click.
 // The replacement must retain the reader's state without reloading the page.
 func TestPageScriptNewerSnapshotReplacesCardsInPlace(t *testing.T) {
+	section, _ := teamOrgScriptPage(t, nil, "")
+	root, err := parseBoardHTML(section)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chartButton := boardHTMLElement(root, "data-team-org-mode", "canvas")
+	if chartButton == nil {
+		t.Fatal("Teams page has no Chart button")
+	}
 	harness := `const vm = require("vm");
 const assert = require("assert");
 let stored = "", activeElement, modelElement, currentTime;
@@ -38,8 +48,8 @@ function disclosure(view, id) {
   summary.parentElement = node;
   return node;
 }
-function focusedButton(view) {
-  return element({id:"card-action", view, closest(s){return s === ".view" ? this.view : null;}});
+function focusedButton(view, id) {
+  return element({id:id, view, closest(s){return s === ".view" ? this.view : null;}});
 }
 function sendForm(view, handle) {
   const text = element({value:view.title + " default"});
@@ -94,7 +104,8 @@ function view(title) {
     },
     replaceWith(next){currentViews[currentViews.indexOf(node)] = next; window.scrollY = 0;}});
   node.details = disclosure(node, node.title === "Old card" ? "record-details" : "");
-  node.button = focusedButton(node);
+  node.button = focusedButton(node, "card-action");
+  node.chartButton = focusedButton(node, CHART_BUTTON_ID);
   node.send = sendForm(node, "reviewer");
   node.openDetails = disclosure(node, "open-details");
   node.openDetails.open = title === "Old card";
@@ -181,6 +192,7 @@ const document = {
     if (id === "inbox") return currentViews[1];
     if (id === "inbox-search") return currentViews[1].search;
     if (id === "card-action") return currentViews[0].button;
+    if (CHART_BUTTON_ID && id === CHART_BUTTON_ID) return currentViews[0].chartButton;
     if (id === "record-details") return currentViews[0].details;
     if (id === currentViews[0].openDetails.id) return currentViews[0].openDetails;
     if (id === "card-action") return currentViews[0].button;
@@ -450,8 +462,16 @@ window.amqInbox.pending = function () { return holdPending; };
     }
     assert.strictEqual(fetches.length, deliveryBase + 11 + index * 2, state + " replacement did not finish");
   }
+  // The Teams Chart button keeps focus by its rendered, stable id.
+  currentViews[0] = oldView;
+  activeElement = oldView.chartButton;
+  nextModel.generation++;
+  await retryClick({target:{closest(){return {};}}});
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(activeElement, currentViews[0].chartButton, "Chart button lost focus through a live replacement");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
+	harness = strings.ReplaceAll(harness, "CHART_BUTTON_ID", strconv.Quote(chartButton.attr("id")))
 	runPageScript(t, harness, assetText(t, "inbox.js")+"\n"+assetText(t, "page.js"))
 }
 

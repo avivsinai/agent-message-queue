@@ -20,7 +20,8 @@
   function parts(view) {
     var frame = view && view.querySelector("[data-team-org-frame]");
     if (!frame) { return null; }
-    return {frame:frame, stage:frame.querySelector("[data-team-org-stage]"), level:view.querySelector("[data-team-org-percent]")};
+    var tools = view.querySelector(".org-tools");
+    return {frame:frame, stage:frame.querySelector("[data-team-org-stage]"), tools:tools, level:tools && tools.querySelector("[data-team-org-percent]")};
   }
   // A chart smaller than the frame stays inside it; a larger one keeps a
   // 24 px margin at its edges, so a pan never loses the chart.
@@ -125,7 +126,7 @@
     }
     frame.addEventListener("pointerdown", function (event) {
       swallowClick = false;
-      if (event.button !== 0 || event.target.closest(".org-tools")) { return; }
+      if (event.button !== 0) { return; }
       drag = {id:event.pointerId, x:event.clientX, y:event.clientY, moved:false};
     });
     frame.addEventListener("pointermove", function (event) {
@@ -259,6 +260,7 @@
     if (!p || !list) { return; }
     var listMode = chart.mode === "list";
     p.frame.hidden = listMode;
+    if (p.tools) { p.tools.hidden = listMode; }
     list.hidden = !listMode;
     var switcher = view.querySelector("[data-team-org-switch]");
     if (switcher) { switcher.hidden = false; }

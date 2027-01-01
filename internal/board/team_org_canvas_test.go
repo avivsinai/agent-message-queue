@@ -543,12 +543,112 @@ func TestTeamViewSwitchServedHTML(t *testing.T) {
 	}
 }
 
+// Review finding: at 1440 px the separate header children put the switch far
+// from the waits pill, and flex-end alignment put their tops 6 px apart.
+func TestTeamHeaderActionsShareACenterAlignedGroup(t *testing.T) {
+	section, _ := teamOrgScriptPage(t, nil, "")
+	root, err := parseBoardHTML(section)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pill, modeSwitch *boardHTMLNode
+	for _, node := range boardHTMLDescendants(root) {
+		if boardHTMLAttrHas(node, "class", "waits-pill") {
+			pill = node
+		}
+		if _, ok := node.attrs["data-team-org-switch"]; ok {
+			modeSwitch = node
+		}
+	}
+	if pill == nil || modeSwitch == nil || pill.parent == nil || pill.parent != modeSwitch.parent || !boardHTMLAttrHas(pill.parent, "class", "org-actions") {
+		t.Fatal("the waits pill and Chart/List switch are not in one .org-actions group")
+	}
+	rules := cssRuleDeclarations(assetText(t, "team_org.css"), ".org-actions")
+	if rules["display"] != "flex" || rules["align-items"] != "center" {
+		t.Fatalf("action group rules = %v, want display flex and align-items center", rules)
+	}
+}
+
+// With no script and no waiting seats, every action is hidden. The empty
+// flex group must not leave its 12 px gap in the narrow header.
+func TestTeamEmptyHeaderActionsTakeNoSpace(t *testing.T) {
+	section := teamsHTML(t, quietSeatOnNoTeamModel(t, true))
+	root, err := parseBoardHTML(section)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actions *boardHTMLNode
+	for _, node := range boardHTMLDescendants(root) {
+		if boardHTMLAttrHas(node, "class", "org-actions") {
+			actions = node
+		}
+	}
+	if actions == nil || len(actions.children) == 0 {
+		t.Fatal("fixture has no rendered action group with its no-script switch")
+	}
+	for _, child := range actions.children {
+		if _, hidden := child.attrs["hidden"]; !hidden {
+			t.Fatal("fixture has a visible action, want no script and no waiting seats")
+		}
+	}
+	rules := cssRuleDeclarations(assetText(t, "team_org.css"), ".org-actions:not(:has(> :not([hidden])))")
+	if rules["display"] != "none" {
+		t.Fatalf("empty action group rules = %v, want display none", rules)
+	}
+}
+
+// Review finding: the absolute zoom bar covered the You node on a phone and
+// at 1024 px with details open. A narrow chart frame puts the tools in flow.
+func TestTeamPhoneZoomToolsFollowTheChartFrame(t *testing.T) {
+	section, _ := teamOrgScriptPage(t, nil, "")
+	root, err := parseBoardHTML(section)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frame, tools *boardHTMLNode
+	for _, node := range boardHTMLDescendants(root) {
+		if _, ok := node.attrs["data-team-org-frame"]; ok {
+			frame = node
+		}
+		if boardHTMLAttrHas(node, "class", "org-tools") {
+			tools = node
+		}
+	}
+	if frame == nil || tools == nil || boardHTMLWithin(tools, frame) || frame.parent != tools.parent {
+		t.Fatal("the zoom tools still overlap the chart frame")
+	}
+	frameAt, toolsAt := -1, -1
+	for i, child := range frame.parent.children {
+		if child == frame {
+			frameAt = i
+		}
+		if child == tools {
+			toolsAt = i
+		}
+	}
+	if frameAt < 0 || toolsAt != frameAt+1 {
+		t.Fatalf("frame and tools child positions = %d and %d, want adjacent frame then tools", frameAt, toolsAt)
+	}
+	mainRules := cssRuleDeclarations(assetText(t, "team_org.css"), ".org-main")
+	if mainRules["position"] != "relative" {
+		t.Fatalf("chart main rules = %v, want position relative to contain the desktop zoom tools", mainRules)
+	}
+	if mainRules["container-type"] != "inline-size" {
+		t.Fatalf("chart main rules = %v, want an inline-size container for the zoom tools", mainRules)
+	}
+	css := strings.Join(strings.Fields(assetText(t, "team_org.css")), "")
+	narrow := cssAtRuleBlocks(css, "container", "(max-width:480px)")
+	if got := cssRuleDeclarations(narrow, ".org-tools"); got["position"] != "static" {
+		t.Fatalf("narrow-frame zoom tools rules = %v, want position static below the frame", got)
+	}
+}
+
 // crj9r: a live update restores focus by id, the header actions share one
 // centre line, and phone zoom controls follow the chart in normal flow.
 func TestTeamOrgHeaderAndPhoneControlsRegression(t *testing.T) {
 	html := teamsHTML(t, noTeamAsksModel(t, time.Minute, nil))
 	header := sourceBlock(t, html, `<header class="org-head">`, "</header>")
-	actions := sourceBlock(t, header, `<div class="team-head-actions">`, "</div>")
+	actions := sourceBlock(t, header, `<div class="org-actions">`, "</div>")
 	for _, want := range []string{`class="waits-pill"`, `data-team-org-switch`, `id="team-org-mode-chart"`, `id="team-org-mode-list"`} {
 		if !strings.Contains(actions, want) {
 			t.Errorf("header actions lack %q", want)
@@ -565,8 +665,8 @@ func TestTeamOrgHeaderAndPhoneControlsRegression(t *testing.T) {
 	}
 	css := assetText(t, "team_org.css")
 	for _, want := range []string{
-		".team-head-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }",
-		".org-main { position: relative; min-width: 0; }",
+		".org-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }",
+		".org-main { position: relative; min-width: 0; container-type: inline-size; }",
 		"@media (max-width: 600px) {\n  .org-tools { position: static; width: max-content; max-width: 100%; margin: 8px 0 0 auto; }\n}",
 	} {
 		if !strings.Contains(css, want) {
@@ -609,8 +709,8 @@ function open(width, saved, shared, noStorage) {
   app.render(view);
   return view;
 }
-const listShown = view => view.querySelector("[data-team-org-frame]").hidden && !view.querySelector("[data-team-list]").hidden;
-const chartShown = view => !view.querySelector("[data-team-org-frame]").hidden && view.querySelector("[data-team-list]").hidden;
+const listShown = view => view.querySelector("[data-team-org-frame]").hidden && !view.querySelector("[data-team-list]").hidden && view.querySelector(".org-tools").hidden;
+const chartShown = view => !view.querySelector("[data-team-org-frame]").hidden && view.querySelector("[data-team-list]").hidden && !view.querySelector(".org-tools").hidden;
 const modeButton = (view, mode) => view.querySelector('[data-team-org-switch] [data-team-org-mode="' + mode + '"]');
 const switchShown = view => { const group = view.querySelector("[data-team-org-switch]"); return !!group && !group.hidden; };
 
@@ -645,6 +745,8 @@ const noScript = parse(HTML);
 assert.ok(listShown(noScript), "the no-script page did not show the List");
 const noScriptSwitch = noScript.querySelector("[data-team-org-switch]");
 assert.ok(noScriptSwitch && noScriptSwitch.hidden, "the no-script page showed a dead switch");
+const noScriptTools = noScript.querySelector(".org-tools");
+assert.ok(noScriptTools && noScriptTools.hidden, "the no-script page showed dead zoom tools");
 `
 	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": section, "MODEL": model})
 }
