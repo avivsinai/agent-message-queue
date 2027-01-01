@@ -32,7 +32,7 @@ func runThread(args []string) error {
 	includeBody := fs.Bool("include-body", false, "Include body in output")
 	limitFlag := fs.Int("limit", 0, "Limit number of messages (0 = no limit)")
 
-	usage := usageWithFlags(fs, "amq thread --id <thread_id> [options]")
+	usage := usageWithSubcommands(usageWithFlags(fs, "amq thread --id <thread_id> [options]"), findCommand("thread"))
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {

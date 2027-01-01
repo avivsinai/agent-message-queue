@@ -114,17 +114,17 @@ func routeHelp(path []string) error {
 		return cmd.Handler([]string{"--help"})
 	}
 
-	// Only subcommand groups accept a second path segment.
 	if len(cmd.Children) == 0 {
 		return UsageError("command %q has no subcommands. Run 'amq %s --help' for details", path[0], path[0])
 	}
 
-	if len(path) > 2 {
-		return UsageError("too many arguments. Run 'amq %s %s --help' for details", path[0], path[1])
+	node := cmd
+	for _, name := range path[1:] {
+		if node = findChild(node.Children, name); node == nil {
+			break // The command handler retains its existing unknown-path error.
+		}
 	}
-
-	// Pass "subcommand --help" to the group handler.
-	return cmd.Handler([]string{path[1], "--help"})
+	return cmd.Handler(append(path[1:], "--help"))
 }
 
 func isVersionArg(arg string) bool {

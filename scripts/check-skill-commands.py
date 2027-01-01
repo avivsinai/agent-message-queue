@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+from itertools import takewhile
 import re
 import shlex
 import subprocess
@@ -57,6 +58,14 @@ class Catalog:
     usage: dict[tuple[str, ...], str] = field(default_factory=dict)
     loader: Callable[[tuple[str, ...]], str] | None = None
     _flags: dict[tuple[str, ...], set[str]] = field(default_factory=dict)
+
+    def resolve(self, path: tuple[str, ...]) -> tuple[tuple[str, ...], bool]:
+        prefix = ()
+        for name in path:
+            if (*prefix, name) not in self.known:
+                return prefix, not any(item[:-1] == prefix for item in self.known if item)
+            prefix = (*prefix, name)
+        return prefix, True
 
     def flags(self, path: tuple[str, ...]) -> set[str]:
         if path not in self._flags:
@@ -161,9 +170,7 @@ def references_in_text(text: str, filename: str) -> tuple[list[Reference], list[
                 flags = token_flags(args)
                 if args and args[0].startswith("<"):
                     continue
-                words = [word for word in args[:2] if COMMAND.fullmatch(word)]
-                if args and not COMMAND.fullmatch(args[0]):
-                    words = []
+                words = list(takewhile(lambda word: COMMAND.fullmatch(word), args))
                 alternatives = [word.split("|") for word in words]
                 paths = [()]
                 for choices in alternatives:
@@ -268,18 +275,19 @@ def check_references(
     errors: list[str] = []
     for ref in refs:
         catalog = catalogs[ref.binary]
-        if ref.path not in catalog.known:
+        path, valid = catalog.resolve(ref.path)
+        if not valid:
             errors.append(f"{ref.file}:{ref.line}: {ref.command}: unknown command")
             continue
         try:
-            flags = catalog.flags(ref.path)
+            flags = catalog.flags(path)
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             errors.append(f"{ref.file}:{ref.line}: {ref.command} --help failed: {exc}")
             continue
         for flag in ref.flags:
             if flag in flags:
                 continue
-            if ref.binary == "amq" and not ref.path and amq_root_flag and amq_root_flag(flag):
+            if ref.binary == "amq" and not path and amq_root_flag and amq_root_flag(flag):
                 continue
             errors.append(f"{ref.file}:{ref.line}: {ref.command}: unknown flag {flag}")
     return errors

@@ -26,47 +26,54 @@ func runCompletion(args []string) error {
 	}
 }
 
-func generateBashCompletion() error {
-	// Build top-level command names from the registry.
-	// "completion" is already in the registry; also include "help".
-	topNames := commandNames()
-	allNames := append(topNames, "help")
-	topList := strings.Join(allNames, " ")
-
-	// Build case branches for subcommand groups.
-	var caseBranches strings.Builder
-	for _, cmd := range commands {
-		if len(cmd.Children) == 0 {
-			continue
+func walkCommandGroups(entries []CommandInfo, parent string, visit func(string, *CommandInfo)) {
+	for i := range entries {
+		cmd := &entries[i]
+		path := cmd.Name
+		if parent != "" {
+			path = parent + " " + cmd.Name
 		}
-		names := childNames(&cmd)
-		fmt.Fprintf(&caseBranches, "            %s) COMPREPLY=($(compgen -W \"%s\" -- \"${cur}\")) ;;\n",
-			cmd.Name, strings.Join(names, " "))
+		if len(cmd.Children) > 0 {
+			visit(path, cmd)
+		}
+		walkCommandGroups(cmd.Children, path, visit)
 	}
+}
+
+func commandCasePattern(path string) string {
+	if strings.Contains(path, " ") {
+		return `"` + path + `"`
+	}
+	return path
+}
+
+func generateBashCompletion() error {
+	topList := strings.Join(append(commandNames(commands), "help"), " ")
+	var caseBranches strings.Builder
+	walkCommandGroups(commands, "", func(path string, cmd *CommandInfo) {
+		fmt.Fprintf(&caseBranches, "            %s) COMPREPLY=($(compgen -W \"%s\" -- \"${cur}\")) ;;\n",
+			commandCasePattern(path), strings.Join(commandNames(cmd.Children), " "))
+	})
 
 	script := fmt.Sprintf(`#!/usr/bin/env bash
 # amq shell completions for bash
 # Usage: eval "$(amq completion bash)"
 
 _amq() {
-    local cur prev
+    local cur path
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
-    prev="${COMP_WORDS[COMP_CWORD-1]}"
+    path="${COMP_WORDS[*]:1:COMP_CWORD-1}"
 
     local commands="%s"
 
-    # Complete subcommands for groups
-    case "${prev}" in
+    case "${path}" in
 %s            *) ;;
     esac
 
-    # If we already set completions (subcommand case), return
     if [ ${#COMPREPLY[@]} -gt 0 ]; then
         return 0
     fi
-
-    # Default: complete top-level commands at position 1
     if [ "${COMP_CWORD}" -eq 1 ]; then
         COMPREPLY=($(compgen -W "${commands}" -- "${cur}"))
     fi
@@ -89,23 +96,15 @@ func generateZshCompletion() error {
 	// "completion" is already in the registry; also include "help".
 	fmt.Fprintf(&cmdEntries, "        'help:Show help for a command'\n")
 
-	// Build subcommand cases for groups.
 	var subcmdCases strings.Builder
-	for _, cmd := range commands {
-		if len(cmd.Children) == 0 {
-			continue
-		}
-		fmt.Fprintf(&subcmdCases, "        %s)\n", cmd.Name)
-		fmt.Fprintf(&subcmdCases, "            local -a subcmds\n")
-		fmt.Fprintf(&subcmdCases, "            subcmds=(\n")
+	walkCommandGroups(commands, "", func(path string, cmd *CommandInfo) {
+		fmt.Fprintf(&subcmdCases, "        %s)\n            local -a subcmds\n            subcmds=(\n", commandCasePattern(path))
 		for _, child := range cmd.Children {
 			summary := strings.ReplaceAll(child.Summary, "'", "'\\''")
 			fmt.Fprintf(&subcmdCases, "                '%s:%s'\n", child.Name, summary)
 		}
-		fmt.Fprintf(&subcmdCases, "            )\n")
-		fmt.Fprintf(&subcmdCases, "            _describe 'subcommand' subcmds\n")
-		fmt.Fprintf(&subcmdCases, "            ;;\n")
-	}
+		fmt.Fprintf(&subcmdCases, "            )\n            _describe 'subcommand' subcmds\n            ;;\n")
+	})
 
 	script := fmt.Sprintf(`#compdef amq
 # amq shell completions for zsh
@@ -121,7 +120,7 @@ _amq() {
         return
     fi
 
-    case "${words[2]}" in
+    case "${(j: :)words[2,-2]}" in
 %s        *)
             ;;
     esac
@@ -136,9 +135,17 @@ _amq "$@"
 func generateFishCompletion() error {
 	var buf strings.Builder
 
-	buf.WriteString("# amq shell completions for fish\n")
-	buf.WriteString("# Usage: amq completion fish | source\n")
-	buf.WriteString("#    or: amq completion fish > ~/.config/fish/completions/amq.fish\n\n")
+	buf.WriteString(`# amq shell completions for fish
+# Usage: amq completion fish | source
+#    or: amq completion fish > ~/.config/fish/completions/amq.fish
+
+function __amq_using_command
+    set -l tokens (commandline -opc)
+    set -e tokens[1]
+    test (string join ' ' -- $tokens) = "$argv[1]"
+end
+
+`)
 
 	// Top-level commands.
 	for _, cmd := range commands {
@@ -149,18 +156,14 @@ func generateFishCompletion() error {
 	// "completion" is already in the registry; also include "help".
 	fmt.Fprintf(&buf, "complete -c amq -n '__fish_use_subcommand' -a help -d 'Show help for a command'\n")
 
-	// Subcommands for groups.
-	for _, cmd := range commands {
-		if len(cmd.Children) == 0 {
-			continue
-		}
+	walkCommandGroups(commands, "", func(path string, cmd *CommandInfo) {
 		buf.WriteString("\n")
 		for _, child := range cmd.Children {
 			desc := strings.ReplaceAll(child.Summary, "'", "\\'")
-			fmt.Fprintf(&buf, "complete -c amq -n '__fish_seen_subcommand_from %s' -a %s -d '%s'\n",
-				cmd.Name, child.Name, desc)
+			fmt.Fprintf(&buf, "complete -c amq -n '__amq_using_command \"%s\"' -a %s -d '%s'\n",
+				path, child.Name, desc)
 		}
-	}
+	})
 
 	_, err := fmt.Fprint(os.Stdout, buf.String())
 	return err
