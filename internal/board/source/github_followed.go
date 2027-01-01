@@ -23,9 +23,11 @@ const (
 	followedCloseSlack = time.Hour
 )
 
-// followedQuery asks for no title, body or excerpt, so no text written by
-// others can reach a notice, the state file or a log. An issue's timeline can
-// use the fragment ended too, because ClosedEvent is in both timeline unions.
+// followedQuery asks for no comment body, review body, or issue body, so no
+// comment text written by others can reach a notice, the state file, or the
+// board. Only the item title is read for the quiet "Opened elsewhere" group.
+// An issue's timeline can use the fragment ended too, because ClosedEvent is
+// in both timeline unions.
 const followedQuery = `query BoardFollowed($open: String!, $closed: String!) {
   viewer { id login }
   open: search(type: ISSUE, first: 50, query: $open) { ...found }
@@ -36,12 +38,13 @@ fragment found on SearchResultItemConnection {
   pageInfo { hasNextPage }
   nodes {
     __typename
-    ... on Issue { id number state stateReason createdAt updatedAt closedAt repository { nameWithOwner visibility }
+    ... on Issue { id number title state stateReason createdAt updatedAt closedAt repository { nameWithOwner visibility }
       comments(last: 20) { ...replies }
       timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) { nodes { ...ended } } }
-    ... on PullRequest { id number state createdAt updatedAt closedAt repository { nameWithOwner visibility }
+    ... on PullRequest { id number title state createdAt updatedAt closedAt repository { nameWithOwner visibility }
       comments(last: 20) { ...replies }
       reviews(last: 20) { pageInfo { hasPreviousPage } nodes { id url state submittedAt author { __typename login } } }
+      commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
       timelineItems(last: 2, itemTypes: [MERGED_EVENT, CLOSED_EVENT]) { nodes { ...ended } } }
   }
 }
@@ -54,24 +57,30 @@ fragment ended on PullRequestTimelineItems {
 
 // followedSearch excludes at most maxGitHubRepos repositories, so the search
 // text stays bounded; the check of each result covers every board repository.
-func followedSearch(terms string, boardRepos []string) string {
-	q := "author:@me is:public -user:@me " + terms + " sort:updated-desc"
+// Private repositories are excluded unless includePrivate is explicitly true.
+func followedSearch(terms string, boardRepos []string, includePrivate bool) string {
+	scope := "is:public "
+	if includePrivate {
+		scope = ""
+	}
+	q := "author:@me " + scope + "-user:@me " + terms + " sort:updated-desc"
 	for _, r := range boardRepos[:min(len(boardRepos), maxGitHubRepos)] {
 		q += " -repo:" + r
 	}
 	return q
 }
 
-func followedArgv(boardRepos []string, since time.Time) []string {
+func followedArgv(boardRepos []string, since time.Time, includePrivate bool) []string {
 	closed := "is:closed closed:>=" + since.Add(-followedCloseSlack).UTC().Format(time.RFC3339)
 	return []string{"gh", "api", "graphql", "--hostname", "github.com",
-		"-f", "open=" + followedSearch("is:open", boardRepos),
-		"-f", "closed=" + followedSearch(closed, boardRepos), "-f", "query=" + followedQuery}
+		"-f", "open=" + followedSearch("is:open", boardRepos, includePrivate),
+		"-f", "closed=" + followedSearch(closed, boardRepos, includePrivate), "-f", "query=" + followedQuery}
 }
 
 // ReadFollowed reads the account's own open and recently closed items in
-// public repositories outside the board, with one GitHub call. since is the
-// time from which the closed ones are needed.
+// repositories outside the board, with one GitHub GraphQL call. Private
+// repositories are excluded unless FollowPrivate is explicitly true. since is
+// the time from which the closed ones are needed.
 func (g GitHub) ReadFollowed(ctx context.Context, env board.Env, since time.Time) board.FollowedRead {
 	ctx, cancel := context.WithTimeout(ctx, followedTimeout)
 	defer cancel()
@@ -83,11 +92,11 @@ func (g GitHub) ReadFollowed(ctx context.Context, env board.Env, since time.Time
 		// The board's own repository would look like an outside one.
 		return board.FollowedRead{Err: board.PublicCommandDetail("board repositories unknown", err)}
 	}
-	out, err := env.Run.RunLimited(ctx, env.Dir, followedArgv(repos, since), followedMaxOutput)
+	out, err := env.Run.RunLimited(ctx, env.Dir, followedArgv(repos, since, g.FollowPrivate), followedMaxOutput)
 	if err != nil {
 		return board.FollowedRead{Err: board.PublicCommandDetail("gh api graphql failed", err)}
 	}
-	read, err := buildFollowed(out, repos)
+	read, err := buildFollowed(out, repos, g.FollowPrivate)
 	if err != nil {
 		return board.FollowedRead{Err: err.Error()}
 	}
@@ -116,10 +125,20 @@ type ghFollowedList[T any] struct {
 	Nodes      []T                                         `json:"nodes"`
 }
 
+type ghFollowedCommit struct {
+	Commit struct {
+		OID               string `json:"oid"`
+		StatusCheckRollup *struct {
+			State string `json:"state"`
+		} `json:"statusCheckRollup"`
+	} `json:"commit"`
+}
+
 type ghFollowedItem struct {
 	Type        string                                     `json:"__typename"`
 	ID          string                                     `json:"id"`
 	Number      int                                        `json:"number"`
+	Title       string                                     `json:"title"`
 	State       string                                     `json:"state"`
 	StateReason string                                     `json:"stateReason"`
 	CreatedAt   time.Time                                  `json:"createdAt"`
@@ -128,7 +147,18 @@ type ghFollowedItem struct {
 	Repository  struct{ NameWithOwner, Visibility string } `json:"repository"`
 	Comments    ghFollowedList[ghFollowedEvent]            `json:"comments"`
 	Reviews     ghFollowedList[ghFollowedEvent]            `json:"reviews"`
+	Commits     ghFollowedList[ghFollowedCommit]           `json:"commits"`
 	Timeline    ghFollowedList[ghFollowedEvent]            `json:"timelineItems"`
+}
+
+func followedCutCount(s *ghFollowedList[ghFollowedItem]) int {
+	if !s.PageInfo.HasNextPage {
+		return 0
+	}
+	if cut := s.IssueCount - len(s.Nodes); cut > 0 {
+		return cut
+	}
+	return 1
 }
 
 // followedCutAt is the oldest update a cut list reaches, zero for a complete
@@ -154,7 +184,7 @@ var (
 
 // buildFollowed accepts a whole answer or none of it: an error, a missing
 // search or a record without identity never reads as "no news".
-func buildFollowed(raw []byte, boardRepos []string) (board.FollowedRead, error) {
+func buildFollowed(raw []byte, boardRepos []string, includePrivate bool) (board.FollowedRead, error) {
 	var r struct {
 		Data struct {
 			Viewer       struct{ ID, Login string }
@@ -166,12 +196,23 @@ func buildFollowed(raw []byte, boardRepos []string) (board.FollowedRead, error) 
 	if json.Unmarshal(raw, &r) != nil || len(r.Errors) > 0 || d.Viewer.ID == "" || d.Viewer.Login == "" || d.Open == nil || d.Closed == nil {
 		return board.FollowedRead{}, errFollowedAnswer
 	}
-	read := board.FollowedRead{Viewer: d.Viewer.ID, BoardRepos: boardRepos, OpenTotal: d.Open.IssueCount, OpenCutAt: followedCutAt(d.Open), ClosedCutAt: followedCutAt(d.Closed)}
+	read := board.FollowedRead{
+		Viewer:         d.Viewer.ID,
+		IncludePrivate: includePrivate,
+		BoardRepos:     boardRepos,
+		OpenTotal:      d.Open.IssueCount,
+		OpenCut:        followedCutCount(d.Open),
+		ClosedTotal:    d.Closed.IssueCount,
+		ClosedCut:      followedCutCount(d.Closed),
+		OpenCutAt:      followedCutAt(d.Open),
+		ClosedCutAt:    followedCutAt(d.Closed),
+	}
 	seen := map[string]bool{}
 	for _, n := range slices.Concat(d.Open.Nodes, d.Closed.Nodes) {
 		repo := strings.ToLower(n.Repository.NameWithOwner)
 		owner, _, _ := strings.Cut(repo, "/")
-		if n.Repository.Visibility != "PUBLIC" || strings.EqualFold(owner, d.Viewer.Login) || slices.Contains(boardRepos, repo) || seen[n.ID] {
+		visOK := n.Repository.Visibility == "PUBLIC" || (includePrivate && (n.Repository.Visibility == "PRIVATE" || n.Repository.Visibility == "INTERNAL"))
+		if !visOK || strings.EqualFold(owner, d.Viewer.Login) || slices.Contains(boardRepos, repo) || seen[n.ID] {
 			continue
 		}
 		it, ok := n.followed(d.Viewer.Login)
@@ -189,9 +230,19 @@ func (n ghFollowedItem) followed(viewer string) (board.FollowedItem, bool) {
 	if kind == "" || n.ID == "" || n.Number <= 0 || n.UpdatedAt.IsZero() || !boardcontract.IsRepoSlug(n.Repository.NameWithOwner) {
 		return board.FollowedItem{}, false
 	}
-	it := board.FollowedItem{ID: n.ID, Repo: n.Repository.NameWithOwner, Number: n.Number, PullRequest: kind == "pull", CreatedAt: n.CreatedAt,
-		RepliesCut: n.Comments.PageInfo.HasPreviousPage, ReviewsCut: n.Reviews.PageInfo.HasPreviousPage}
-	link := fmt.Sprintf("https://github.com/%s/%s/%d", it.Repo, kind, it.Number)
+	link := fmt.Sprintf("https://github.com/%s/%s/%d", n.Repository.NameWithOwner, kind, n.Number)
+	it := board.FollowedItem{
+		ID:          n.ID,
+		Repo:        n.Repository.NameWithOwner,
+		Title:       n.Title,
+		URL:         link,
+		Number:      n.Number,
+		PullRequest: kind == "pull",
+		Private:     n.Repository.Visibility != "PUBLIC",
+		CreatedAt:   n.CreatedAt,
+		RepliesCut:  n.Comments.PageInfo.HasPreviousPage,
+		ReviewsCut:  n.Reviews.PageInfo.HasPreviousPage,
+	}
 	event := func(e ghFollowedEvent, what string, at time.Time, by *ghActor) (board.FollowedEvent, bool) {
 		out := board.FollowedEvent{ID: e.ID, What: what, At: at, URL: link}
 		if by != nil {
@@ -224,6 +275,9 @@ func (n ghFollowedItem) followed(viewer string) (board.FollowedItem, bool) {
 		e.Detail = map[string]string{"APPROVED": "approved", "CHANGES_REQUESTED": "changes requested", "COMMENTED": "comment", "DISMISSED": "dismissed"}[rv.State]
 		it.Reviews = append(it.Reviews, e)
 	}
+	if it.PullRequest {
+		it.Check = followedHeadCheck(n.Commits.Nodes, link)
+	}
 	if n.State == "OPEN" {
 		return it, true
 	}
@@ -244,4 +298,37 @@ func (n ghFollowedItem) followed(viewer string) (board.FollowedItem, bool) {
 	}
 	it.Ended = &e
 	return it, ok
+}
+
+// followedHeadCheck returns a final check-result event for the newest head
+// commit, or nil when checks are absent or still pending. The identity pairs
+// the head commit OID with the normalized final state so one result is never
+// delivered twice across restarts.
+func followedHeadCheck(commits []ghFollowedCommit, link string) *board.FollowedEvent {
+	if len(commits) == 0 {
+		return nil
+	}
+	c := commits[len(commits)-1].Commit
+	if c.OID == "" || c.StatusCheckRollup == nil {
+		return nil
+	}
+	var state, what string
+	switch c.StatusCheckRollup.State {
+	case "SUCCESS":
+		state, what = "passed", "Checks passed"
+	case "FAILURE", "ERROR":
+		state, what = "failed", "Checks failed"
+	default:
+		return nil
+	}
+	short := c.OID
+	if len(short) > 7 {
+		short = short[:7]
+	}
+	return &board.FollowedEvent{
+		ID:     "check:" + c.OID + ":" + state,
+		What:   what,
+		Detail: short,
+		URL:    link + "/checks",
+	}
 }

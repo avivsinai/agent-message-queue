@@ -237,11 +237,15 @@ each refresh; a refused edit keeps the last good value.
 
 `forges.github.follow_own_items_in` in `~/.amq/board.json` is the absolute path
 of the one project whose `amq-board sync --watch` reports news on the issues and
-pull requests that the user's GitHub account opened in public repositories
-outside the board. Unset or empty is off. The project file cannot set it. The
-watch reads at most every ten minutes; a longer `forges.github.ttl` also delays
-this news. The watch reloads this setting on each refresh; a refused edit keeps
-the last good value. See the [board README](../cmd/amq-board/README.md).
+pull requests that the user's GitHub account opened in repositories outside the
+board, and whose board page shows the quiet **Opened elsewhere** group. Unset or
+empty is off. `forges.github.follow_own_items_private` is a separate boolean
+opt-in (`false` by default) that includes private and internal outside
+repositories when `follow_own_items_in` is set. The project file cannot set
+either key. The watch makes one GitHub GraphQL request at most every ten
+minutes; a longer `forges.github.ttl` also delays this news. Both `sync --watch`
+and `serve` reload these settings on each refresh; a refused edit keeps the last
+good value. See [Fleet health](board/fleet-health.md).
 
 ## Board Retro mail
 
