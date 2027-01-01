@@ -179,7 +179,13 @@ type Reduction struct {
 	records         map[string]*record
 	order           []*record
 	byThread        map[string][]*Obligation
+	reviews         map[reviewKey]*Obligation
 	lookups         int
+}
+
+type reviewKey struct {
+	ref              string
+	requester, owner Participant
 }
 
 // record is one message with its resolved sender, its direct parent, and
@@ -216,9 +222,20 @@ func ScanObligations(scanRoots []ScanRoot, cutoff time.Time, onError func(string
 // nil roots, omitting diagnostic slices (Ambiguous, Unresolved, Skipped) that
 // callers consuming only Obligations discard.
 func ReduceObligationsOnly(entries []Entry, cutoff time.Time, settled func(id string) bool) []*Obligation {
-	red := Reduction{cutoff: cutoff, settled: settled, omitDiagnostics: true}
+	return reduceObligations(nil, entries, cutoff, settled, true).Obligations
+}
+
+func reduceObligations(roots []ScanRoot, entries []Entry, cutoff time.Time, settled func(id string) bool, omitDiagnostics bool) *Reduction {
+	red := &Reduction{
+		roots: roots, cutoff: cutoff, settled: settled, omitDiagnostics: omitDiagnostics,
+		Outbound: map[string]int{}, Deferred: map[string]int{},
+		byThread: map[string][]*Obligation{}, reviews: map[reviewKey]*Obligation{},
+	}
+	if !omitDiagnostics {
+		red.Skipped, red.Unresolved, red.Ambiguous, red.OutboundOpeners = []Skipped{}, []Unresolved{}, []Ambiguous{}, []RoutedOpener{}
+	}
 	red.run(entries)
-	return red.Obligations
+	return red
 }
 
 // ReduceObligations applies the obligation rules to entries in one pass in
@@ -243,17 +260,7 @@ func ReduceObligationsOnly(entries []Entry, cutoff time.Time, settled func(id st
 // is settled; when the parent's lineage settles later (clock skew), the
 // action is deferred until then and counted in Deferred.
 func ReduceObligations(roots []ScanRoot, entries []Entry, cutoff time.Time, settled func(id string) bool) *Reduction {
-	red := &Reduction{
-		Skipped:         []Skipped{},
-		Unresolved:      []Unresolved{},
-		Ambiguous:       []Ambiguous{},
-		OutboundOpeners: []RoutedOpener{},
-		roots:           roots,
-		cutoff:          cutoff,
-		settled:         settled,
-	}
-	red.run(entries)
-	return red
+	return reduceObligations(roots, entries, cutoff, settled, false)
 }
 
 func (red *Reduction) add(entry *Entry) *record {
@@ -263,9 +270,6 @@ func (red *Reduction) add(entry *Entry) *record {
 }
 
 func (red *Reduction) run(entries []Entry) {
-	red.Outbound = map[string]int{}
-	red.Deferred = map[string]int{}
-	red.byThread = map[string][]*Obligation{}
 	red.records = make(map[string]*record, len(entries))
 	red.order = make([]*record, len(entries))
 	pool := make([]record, len(entries))
@@ -781,19 +785,14 @@ func (red *Reduction) supersedeReviews(rec *record, opened []*Obligation) {
 	if !ok {
 		return
 	}
-	for _, old := range red.Obligations {
-		if old.Closed || old.Opener.Kind != format.KindReviewRequest || !lessEntries(old.Opener, rec.entry) {
-			continue
+	for _, replacement := range opened {
+		key := reviewKey{ref: ref, requester: replacement.Requester, owner: replacement.Owner}
+		if old := red.reviews[key]; old != nil && !old.Closed && lessEntries(old.Opener, rec.entry) {
+			touch(old, rec.entry)
+			old.Closed = true
+			old.ClosedBy = rec.entry
 		}
-		if oldRef, found := ReviewTaskRef(old.Opener); found && oldRef == ref {
-			for _, replacement := range opened {
-				if replacement.Requester == old.Requester && replacement.Owner == old.Owner {
-					touch(old, rec.entry)
-					old.Closed = true
-					old.ClosedBy = rec.entry
-				}
-			}
-		}
+		red.reviews[key] = replacement
 	}
 }
 
