@@ -1156,10 +1156,12 @@ func cleanTitle(s string) string {
 	return string(runes)
 }
 
-// clean makes one data value safe for a terminal line: control characters,
+// Clean makes one data value safe for a terminal line: control characters,
 // including newlines and escape sequences, become "?", so source text can
 // neither move the cursor nor forge a line such as a command. Invalid UTF-8
 // bytes become U+FFFD, so the result is always valid UTF-8.
+func Clean(s string) string { return clean(s) }
+
 func clean(s string) string {
 	if utf8.ValidString(s) && !hasDisplayControl(s) {
 		return s

@@ -293,7 +293,7 @@ func verifyWorkingDirProject(envDir string, environ []string, selectRoute boardS
 
 	localBase, err := localProjectBaseRoot(walker, absDir)
 	if err != nil {
-		return exitcode.ContextMismatchError("cannot verify working directory %s against pinned AM_BASE_ROOT %s: %v; %s", absDir, pinnedBase, err, pinMismatchRemedy)
+		return exitcode.ContextMismatchError("cannot verify working directory %s against pinned AM_BASE_ROOT %s: %s; %s", board.Clean(absDir), board.Clean(pinnedBase), board.Clean(err.Error()), pinMismatchRemedy)
 	}
 	if localBase != "" {
 		if walker.RelateTrees(localBase, pinnedBase) == route.TreeRelationSame {
@@ -304,7 +304,7 @@ func verifyWorkingDirProject(envDir string, environ []string, selectRoute boardS
 				return nil
 			}
 		}
-		return exitcode.ContextMismatchError("working directory %s resolves to project root %s, which differs from pinned AM_BASE_ROOT %s; %s", absDir, localBase, pinnedBase, pinMismatchRemedy)
+		return exitcode.ContextMismatchError("working directory %s resolves to project root %s, which differs from pinned AM_BASE_ROOT %s; %s", board.Clean(absDir), board.Clean(localBase), board.Clean(pinnedBase), pinMismatchRemedy)
 	}
 
 	if cwdInGit {
@@ -318,14 +318,14 @@ func verifyWorkingDirProject(envDir string, environ []string, selectRoute boardS
 					cwdRoot = mainBase
 				}
 			}
-			return exitcode.ContextMismatchError("working directory %s belongs to git project %s, which differs from pinned AM_BASE_ROOT %s; %s", absDir, cwdRoot, pinnedBase, pinMismatchRemedy)
+			return exitcode.ContextMismatchError("working directory %s belongs to git project %s, which differs from pinned AM_BASE_ROOT %s; %s", board.Clean(absDir), board.Clean(cwdRoot), board.Clean(pinnedBase), pinMismatchRemedy)
 		}
 	}
 
 	if beadsDir, ok := walker.FindRootInParents(absDir, ".beads"); ok {
 		beadsProject := filepath.Dir(beadsDir)
 		if walker.RelateTrees(beadsProject, pinnedProjectDir) != route.TreeRelationSame {
-			return exitcode.ContextMismatchError("working directory %s resolves to tracker project %s, which differs from pinned AM_BASE_ROOT %s; %s", absDir, beadsProject, pinnedBase, pinMismatchRemedy)
+			return exitcode.ContextMismatchError("working directory %s resolves to tracker project %s, which differs from pinned AM_BASE_ROOT %s; %s", board.Clean(absDir), board.Clean(beadsProject), board.Clean(pinnedBase), pinMismatchRemedy)
 		}
 	}
 	return nil
