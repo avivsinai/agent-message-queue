@@ -23,7 +23,7 @@ func TestTeamRemoveCoderControlVisibility(t *testing.T) {
 	if got := strings.Count(live.String(), `data-coder-remove data-session="alpha"`); got != 1 {
 		t.Fatalf("coder removal controls = %d", got)
 	}
-	for _, want := range []string{`Ask to remove coder-1`, `data-coder-remove-result`, `data-coder-remove-thread`, `data-coder-remove-retry`} {
+	for _, want := range []string{`Ask to remove coder-1`, `data-coder-remove-result`, `Use Ask to remove coder-1 to check the request, then read the team conversation for the answer.`, `data-coder-remove-retry`} {
 		if !strings.Contains(live.String(), want) {
 			t.Errorf("live Team lacks %q", want)
 		}
@@ -115,7 +115,7 @@ vm.createContext(context);
   if (keys !== "action,action_id,handle,kind,session") throw new Error("payload has client-controlled fields: " + keys);
   if (payload.action !== "team.coder.remove.request" || payload.action_id !== id || payload.kind !== "question") throw new Error("wrong removal payload");
   if (button.dataset.actionId || store.has(key)) throw new Error("successful result did not clear the saved attempt");
-  if (thread.dataset.command !== "amq thread --id p2p/source-lead__user --session source") throw new Error("wrong read-only thread command");
+  if (thread.dataset.command !== undefined) throw new Error("the thread instruction retained a command");
   button.dataset.actionId = id;
   mode = "replayed";
   await clicks[clicks.length - 1]({target:button, preventDefault(){}});

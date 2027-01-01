@@ -411,7 +411,7 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 			if event.Question != nil {
 				question := event.Question
 				fmt.Fprintf(b, "    %s · %s asked in the Inbox · %s\n", question.ID, question.By, question.Created)
-				fmt.Fprintf(b, "      %s · %s\n", question.Title, question.StateLabel)
+				fmt.Fprintf(b, "      %s · %s\n", clean(question.Title), question.StateLabel)
 				continue
 			}
 			message := event.Message

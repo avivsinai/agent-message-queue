@@ -41,10 +41,12 @@ type StopSeatsRequest struct {
 	// ModelOnlyReplacement requires a bridge-owned wake so no external
 	// injector can write to the provider while native shutdown is in flight.
 	ModelOnlyReplacement bool
-	// StopLive lets the plan stop a verified live Pi seat. Layout close and
-	// native model replacement set it. Other replacement and removal paths
-	// prove the exit themselves; the current ticket may name their new seat.
+	// Layout close and native model replacement can plan live exits. Other
+	// replacement and removal paths prove the exit themselves because the
+	// current ticket may name their new seat.
 	StopLive bool
+	// Only a full layout close can prove ownership of a disposable terminal.
+	closeBackend Backend
 }
 
 // LayoutCloseRequest targets a pinned session. Wake inspection lives with the
@@ -75,6 +77,7 @@ type LayoutCloseTarget struct {
 	StopState     string `json:"stop_state,omitempty"`
 	StopPreflight string `json:"stop_preflight,omitempty"`
 	StopDetail    string `json:"stop_detail,omitempty"`
+	ResumeCommand string `json:"resume_command,omitempty"`
 	WakeState     string `json:"wake_state,omitempty"`
 }
 
@@ -85,6 +88,7 @@ type LayoutCloseResult struct {
 	Generation      *string               `json:"generation"`
 	DryRun          bool                  `json:"dry_run"`
 	Stop            bool                  `json:"stop,omitempty"`
+	StopWarning     string                `json:"stop_warning,omitempty"`
 	WaitSeconds     float64               `json:"wait_seconds,omitempty"`
 	Outcome         string                `json:"outcome"`
 	Reason          string                `json:"reason"`
@@ -146,6 +150,22 @@ const StopSeamPiBridge = "pi_bridge_shutdown"
 // StopSeamClaudeTerminal marks a target whose live Claude Code seat the
 // stop plan checks through its verified terminal wake without typing.
 const StopSeamClaudeTerminal = "claude_terminal_exit"
+
+const StopSeamCodexSignal = "codex_signal"
+
+const ClaudeStopWarning = "A Claude seat without its dialog hook gets one stop signal. Text typed but not sent is lost."
+const CodexStopWarning = "Codex seats get a stop signal. Text typed but not sent is lost."
+
+func CloseStopWarning(claudeSeat, codexSeat bool) string {
+	var warnings []string
+	if claudeSeat {
+		warnings = append(warnings, ClaudeStopWarning)
+	}
+	if codexSeat {
+		warnings = append(warnings, CodexStopWarning)
+	}
+	return strings.Join(warnings, " ")
+}
 
 // stopVacancyPoll spaces the vacancy checks between a seat's exit and the
 // terminal's own report of it.
@@ -450,7 +470,7 @@ func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget, pl
 		}
 		if state, why := InspectHolder(holder); state != LeaseStale {
 			why = fmt.Sprintf("pid %d: %s", holder.PID, why)
-			if planStop && state == LeaseValid && HasConditionalStopSeam(ticket.Provider) {
+			if planStop && state == LeaseValid && (HasConditionalStopSeam(ticket.Provider) || ticket.Provider == CodexProvider) {
 				continue
 			}
 			if req.Stop {
@@ -507,8 +527,12 @@ func (req LayoutCloseRequest) runStopPhases(binding BindingRecord, backend Backe
 		r.Targets[i].StopSeam = "none"
 	}
 	plan, handle, reason, err := req.PlanStopSeats(StopSeatsRequest{
-		Root: req.Root, Binding: binding, Targets: r.Targets, DryRun: req.DryRun, Wait: wait, StopLive: true,
+		Root: req.Root, Binding: binding, Targets: r.Targets, DryRun: req.DryRun, Wait: wait, StopLive: true, closeBackend: backend,
 	})
+	r.StopWarning = CloseStopWarning(
+		slices.ContainsFunc(r.Targets, func(t LayoutCloseTarget) bool { return t.StopSeam == StopSeamClaudeTerminal }),
+		slices.ContainsFunc(r.Targets, func(t LayoutCloseTarget) bool { return t.StopSeam == StopSeamCodexSignal }),
+	)
 	if err != nil {
 		r.refuse(reason, err.Error())
 		markTargetRefused(r.Targets, handle)

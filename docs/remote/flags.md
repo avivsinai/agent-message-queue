@@ -6,21 +6,21 @@ Reference for `amq-remote`. Return to the [companion start page](../../cmd/amq-r
 
 Flags may appear before or after the positional argument.
 `amq-remote COMMAND --help` prints the flags and exits 0 for the client
-commands, `serve`, `up`, `share`, `requests`, `attach`, `detach`,
-`bindings`, `dialogs`, `channel reset`, `mirror`, the `link` commands,
-`mcp`, `service install|uninstall|status`, and `doctor`. `machine request
---help` and `machine enroll --help` print their usage summary and exit 0
-(`machine --help` and `service --help` exit 2). `statusline --help` prints
-nothing and exits 0; `version --help` prints the version and exits 0; the
-`claude` install/uninstall commands and `pi bridge-path` print no flag list
-and exit 2.
+commands, `serve`, `up`, `instruction capture setup`, `share`, `requests`,
+`attach`, `detach`, `bindings`, `dialogs`, `channel reset`, `mirror`, the
+`link` commands, `mcp`, `service install|uninstall|status`, and `doctor`.
+`machine request --help` and `machine enroll --help` print their usage summary
+and exit 0 (`machine --help` and `service --help` exit 2). `statusline --help`
+prints nothing and exits 0; `version --help` prints the version and exits 0;
+the `claude` and `agy` install/uninstall commands and `pi bridge-path` print
+no flag list and exit 2.
 
 ### Common
 
 | Flag | Default | Commands |
 | --- | --- | --- |
-| `--root DIR` | `AM_ROOT`; link commands and `mcp`: the link's root; `service`: the machine root | every command except `machine request`, `machine enroll`, `dialogs`, `statusline`, `version`, `pi bridge-path`, and the `claude` subcommands |
-| `--json` | false | `sessions`, `inspect`, `submit`, `status`, `wait`, `cancel`, `requests`, `requests release`, `attach`, `detach`, `bindings`, `dialogs`, `channel reset`, `mirror`, the `link` commands, `service`, `doctor`, and `mcp` (errors only; `mcp` always speaks JSON-RPC on stdout) |
+| `--root DIR` | `AM_ROOT`; link commands and `mcp`: the link's root; `service`: the machine root | every command except `machine request`, `machine enroll`, `dialogs`, `statusline`, `version`, `pi bridge-path`, and the `claude` and `agy` subcommands |
+| `--json` | false | `instruction capture setup`, `sessions`, `inspect`, `submit`, `status`, `wait`, `cancel`, `requests`, `requests release`, `attach`, `detach`, `bindings`, `dialogs`, `channel reset`, `mirror`, the `link` commands, `service`, `doctor`, and `mcp` (errors only; `mcp` always speaks JSON-RPC on stdout) |
 
 ### `serve` and `up`
 

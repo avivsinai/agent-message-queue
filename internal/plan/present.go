@@ -278,9 +278,30 @@ func presentUnknowns(unknowns []Unknown, world World, seatName func(string) stri
 				subject += " of " + strings.Join(who, ", ")
 			}
 		}
+		if title, ok := startingTimeTitle(key.field); ok {
+			out = append(out, title+" are "+key.effect+".")
+			continue
+		}
 		out = append(out, subject+": "+key.effect)
 	}
 	return out
+}
+
+func startingTimeTitle(field string) (string, bool) {
+	switch field {
+	case "build_time":
+		return "Build times", true
+	case "review_time":
+		return "Review times", true
+	case "repair_time":
+		return "Repair times", true
+	case "release_time":
+		return "Release times", true
+	case "review_pass_rate":
+		return "Review pass rates", true
+	default:
+		return "", false
+	}
 }
 
 func sanitizeUnknownAccount(world World, field string, accountName func(string) string) (string, bool) {

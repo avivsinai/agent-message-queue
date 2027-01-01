@@ -1978,9 +1978,9 @@ func newWakeStartFlags() *wakeStartFlags {
 	f.noSelfUpgrade = fs.Bool("no-self-upgrade", false, "Disable automatic replacement by a newer installed AMQ image")
 	f.resumePreflight = fs.Bool(wakeResumePreflightFlag, false, "Internal: validate an exact wake resume without starting")
 
-	f.usage = usageWithHiddenFlags(fs, "amq wake --me <agent> [options]",
+	f.usage = usageWithSubcommands(usageWithHiddenFlags(fs, "amq wake --me <agent> [options]",
 		[]string{"ready-file", "accept-existing-wake", "refuse-unverified-wake", "repair-lineage", wakeResumePreflightFlag},
-		wakeUsageNotes...)
+		wakeUsageNotes...), findCommand("wake"))
 	return f
 }
 

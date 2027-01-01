@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -840,10 +841,32 @@ func TestDarwinWakeExitClientBackstop(t *testing.T) {
 	}
 }
 
-func TestClaudeExitHookRefusalNamesInstallCommand(t *testing.T) {
-	_, request := newWakeExitTestWithHooks(t, false)
+func TestClaudeExitSignalPathRefusesDisabledHook(t *testing.T) {
+	_, request := newWakeExitTest(t)
+	home, err := harness.UserClaudeConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "settings.json")
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(body, &settings); err != nil {
+		t.Fatal(err)
+	}
+	settings["disableAllHooks"] = true
+	body, err = json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	request.StopSignal = true
 	reason, err := preflightClaudeExit(request)
-	if reason != "stop_preconditions_unproven" || err == nil || !strings.Contains(err.Error(), "`amq wake install-dialog-hook`") {
+	if reason != "stop_preconditions_unproven" || err == nil || !strings.Contains(err.Error(), "disableAllHooks") {
 		t.Fatalf("reason=%q err=%v", reason, err)
 	}
 }

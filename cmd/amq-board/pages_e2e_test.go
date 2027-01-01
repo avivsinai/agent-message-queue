@@ -34,8 +34,7 @@ func pageView(t *testing.T, page, route string) string {
 }
 
 // visibleCommandText returns command text a reader would see in a view:
-// scripts, styles, tags and attribute values (where Copy command keeps its
-// command) are not seen.
+// scripts, styles, tags and attribute values are not seen.
 func visibleCommandText(view string) []string {
 	return pageCommandText.FindAllString(pageHiddenParts.ReplaceAllString(view, " "), -1)
 }

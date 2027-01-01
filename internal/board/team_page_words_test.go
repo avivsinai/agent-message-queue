@@ -200,10 +200,9 @@ func TestTeamPageShowsNoCloseStatusUntilACloseIsAsked(t *testing.T) {
 	}
 }
 
-// The close controls hold the hidden Copy button that the page script fills
-// with the check command when a close is unconfirmed. The script finds it
-// inside the same close controls. A page without write authority has none.
-func TestTeamPageLaunchRowHoldsTheHiddenCheckCopyButton(t *testing.T) {
+// The close controls hold a hidden coordinator instruction for an
+// unconfirmed result. A page without write authority has none.
+func TestTeamPageLaunchRowHoldsTheHiddenCheckInstruction(t *testing.T) {
 	m := teamEveryStateModel(t, SessionInfo{Name: "alpha", Agents: []string{"alpha-lead", "alpha-1", "alpha-2"}, Close: &LaunchCloseState{Outcome: "action_required"}})
 	var page strings.Builder
 	if err := writeLiveHTML(&page, m, "owner-token", ""); err != nil {
@@ -213,8 +212,8 @@ func TestTeamPageLaunchRowHoldsTheHiddenCheckCopyButton(t *testing.T) {
 	if len(launch) != 2 {
 		t.Fatal("the running team has no close controls")
 	}
-	if want := `<span class="session-launch-result" role="status" aria-live="polite"></span><button type="button" class="btn small copy" data-launch-check data-project-folder hidden>Copy check command</button>`; !strings.Contains(launch[1], want) {
-		t.Fatalf("close controls lack the hidden check Copy button:\n%s", launch[1])
+	if want := `<span class="session-launch-result" role="status" aria-live="polite"></span><span class="note" data-launch-check hidden>Ask the coordinator to check this.</span>`; !strings.Contains(launch[1], want) {
+		t.Fatalf("close controls lack the hidden check instruction:\n%s", launch[1])
 	}
 	readOnly := teamsSection(t, teamEveryStateHTML(t, m))
 	if strings.Contains(readOnly, "data-launch-check") {

@@ -81,6 +81,7 @@ func runCoopWait(ctx context.Context) error {
 type coopWaiter struct {
 	requiresOptIn bool
 	claudeHost    launch.HolderIdentity
+	queues        bool // a background Codex hook can enqueue a turn itself
 	// session keys the rang record: what one session heard says nothing
 	// about another that takes the handle.
 	session string
@@ -142,34 +143,46 @@ func waitCoopMail(ctx context.Context, root, me string, w coopWaiter) error {
 	events := newCoopWaitEvents(root, me, extra...)
 	defer events.close()
 	var (
-		release  func()
-		layers   wakeSettingsLayers
-		debounce time.Time // when the debounce of the due mail ends; zero: none runs
-		inbox    coopInbox
-		promoted time.Time
+		waiterLock *os.File
+		layers     wakeSettingsLayers
+		debounce   time.Time // when the debounce of the due mail ends; zero: none runs
+		inbox      coopInbox
+		promoted   time.Time
 	)
-	defer func() {
-		if release != nil {
-			release()
+	release := func() {
+		if waiterLock != nil {
+			_ = waiterLock.Close()
+			waiterLock = nil
 		}
-	}()
+	}
+	defer release()
 	for {
 		if os.Getppid() != w.parent || !coopWaitOwns(ownerPath, owner) || !w.held() || w.gone() {
 			return nil
 		}
-		if release == nil {
+		if waiterLock == nil {
 			// The older waiter exits within one poll of reading the owner
 			// file; until then it alone may ring.
-			held, ok, err := lock.TryExclusive(filepath.Join(agent, coopWaitLockFile))
+			f, err := os.OpenFile(filepath.Join(agent, coopWaitLockFile), os.O_CREATE|os.O_RDWR, 0o600)
 			if err != nil {
 				return nil
 			}
-			if ok {
-				release = held
+			waiterLock = f
+			ok, err := lock.TryLock(f)
+			if ok && w.queues {
+				// An idle waiter can last for days. Let a managed close
+				// share the lock until a hook actually has mail to submit.
+				ok, err = lock.TryLockShared(f)
+			}
+			if err != nil {
+				return nil
+			}
+			if !ok {
+				release()
 			}
 		}
 		wait := coopWaitPoll
-		if events.live() && release != nil {
+		if events.live() && waiterLock != nil {
 			wait = coopWaitIdle
 		}
 		quiet, debouncing := false, false
@@ -178,7 +191,7 @@ func waitCoopMail(ctx context.Context, root, me string, w coopWaiter) error {
 		// settings files are read only when mail is unread.
 		wake := observeSeatWake(root, me)
 		held := w.claudeHost.PID != 0 && wake.live && wake.heldSession != "" && wake.heldSession == w.session && !wake.attended
-		if release != nil && (held || (wake.heldSession == "" && wake.ringer(false) == doorbellHook)) {
+		if waiterLock != nil && (held || (wake.heldSession == "" && wake.ringer(false) == doorbellHook)) {
 			if hookMailInRecovery(root) {
 				return nil
 			}
@@ -232,6 +245,21 @@ func waitCoopMail(ctx context.Context, root, me string, w coopWaiter) error {
 						}
 						continue
 					}
+					if w.queues {
+						// Conversion can drop the shared lock. Recheck the
+						// owner before recording or submitting anything.
+						ok, err := lock.TryLock(waiterLock)
+						if err != nil || !coopWaitOwns(ownerPath, owner) || !w.held() {
+							return nil
+						}
+						if !ok || readSeatDoorbell(root, me).ringer != doorbellHook {
+							release()
+							if !events.wait(ctx, coopWaitPoll) {
+								return nil
+							}
+							continue
+						}
+					}
 					before, beforeErr := os.Lstat(statePath)
 					if err := writeCoopHookState(statePath, nextCoopWaitState(seen.rang, pending, due)); err != nil {
 						return nil
@@ -254,6 +282,9 @@ func waitCoopMail(ctx context.Context, root, me string, w coopWaiter) error {
 					}
 					// A stale ring owns no announcement or debounce. This
 					// waiter still serves the next arrival in the same chat.
+					if w.queues {
+						release()
+					}
 					inbox = coopInbox{}
 					debounce = time.Time{}
 				default:

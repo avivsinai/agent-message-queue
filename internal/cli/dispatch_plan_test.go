@@ -64,7 +64,12 @@ In order of priority and the time that is left.
 Ready for over 72 hours without a start: r7km (4 days). Raise the priority, split the work or close it.
 
 Not known:
+ Build times are starting values: 0 of 5 measured builds.
  class of r7km: counted as medium size
+ Release times are starting values: 0 of 5 measured releases.
+ Repair times are starting values: 0 of 5 measured repairs (S, M).
+ Review pass rates are starting values: 0 of 5 measured reviews (S, M).
+ Review times are starting values: 0 of 5 measured reviews (S); 4 of 5 measured reviews (M).
  usage of ada, ben, cleo: this seat has no account; no usage limit was counted
 
 From: snapshot 91822, 40 s old. Advice only.

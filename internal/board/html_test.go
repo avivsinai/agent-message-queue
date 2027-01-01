@@ -2,7 +2,6 @@ package board
 
 import (
 	"encoding/json"
-	"html"
 	"io/fs"
 	"path"
 	"reflect"
@@ -204,41 +203,31 @@ func TestHTMLCardShowsSummaryAndPrefixChip(t *testing.T) {
 }
 
 // Health names each source the board did not read in full. A source row
-// offers a step the board detects (a command the owner copies but never
-// sees), says "Nothing for you to do" only when it knows no step exists, and
-// otherwise says neither.
+// names a detected owner step without copying a command, says "Nothing for
+// you to do" only when it knows no step exists, and otherwise says neither.
 func TestHealthSourceRowsOfferOwnerSteps(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
-	bindCommand := func(home, list string) string {
-		homeRef := publicClaudeBindingRef(testLabelKey, claudeHomeRefSource, home)
-		return projectCommand("", "", "", []string{"amq-board", "bind-claude-list", "--home", homeRef, "--list", claudeBindingRef(claudeTasksSource, list)})
-	}
 	const nothing = "<p>Nothing for you to do.</p>"
+	const ownerStep = "<p>Only you can do this, in a terminal. Ask the coordinator for the exact command.</p>"
 	rows := []struct {
-		name          string
-		result        Result
-		command, want string
+		name   string
+		result Result
+		want   string
 	}{
-		{"beads", Result{Status: StatusOK, Coverage: Coverage{Unresolved: 238, Detail: "238 mentioned bead ids over the lookup cap"}}, "", nothing},
-		{"claude-tasks", Result{Status: StatusOK, UnboundClaudeLists: []ClaudeUnboundList{{Home: "/h/.claude", List: "team-a"}}, Coverage: Coverage{Unresolved: 1, Detail: UnboundClaudeListGap(testLabelKey, "/h/.claude", "team-a")}},
-			bindCommand("/h/.claude", "team-a"), ""},
-		// Opaque fields keep a home containing the old text separator from
-		// corrupting the copy-ready command.
-		{"claude-tasks", Result{Status: StatusOK, UnboundClaudeLists: []ClaudeUnboundList{{Home: "/h in alias", List: "team-a"}}, Coverage: Coverage{Unresolved: 1, Detail: UnboundClaudeListGap(testLabelKey, "/h in alias", "team-a")}},
-			bindCommand("/h in alias", "team-a"), ""},
-		{"codex-goals", Result{Status: StatusUnavailable, Detail: SQLite3Missing}, "", "<p>Install sqlite3.</p>"},
-		{"github", Result{Status: StatusDegraded, Detail: "gh api graphql failed: HTTP 401"}, "", ""},
+		{"beads", Result{Status: StatusOK, Coverage: Coverage{Unresolved: 238, Detail: "238 mentioned bead ids over the lookup cap"}}, nothing},
+		{"claude-tasks", Result{Status: StatusOK, UnboundClaudeLists: []ClaudeUnboundList{{Home: "/h/.claude", List: "team-a"}}, Coverage: Coverage{Unresolved: 1, Detail: UnboundClaudeListGap(testLabelKey, "/h/.claude", "team-a")}}, ownerStep},
+		// A home containing the old text separator still gets the same safe owner step.
+		{"claude-tasks", Result{Status: StatusOK, UnboundClaudeLists: []ClaudeUnboundList{{Home: "/h in alias", List: "team-a"}}, Coverage: Coverage{Unresolved: 1, Detail: UnboundClaudeListGap(testLabelKey, "/h in alias", "team-a")}}, ownerStep},
+		{"codex-goals", Result{Status: StatusUnavailable, Detail: SQLite3Missing}, "<p>Install sqlite3.</p>"},
+		{"github", Result{Status: StatusDegraded, Detail: "gh api graphql failed: HTTP 401"}, ""},
 	}
 	for _, row := range rows {
 		row.result.ObservedAt = now
 		m := Build(Input{Results: []NamedResult{{Name: row.name, Result: row.result}}, Config: DefaultConfig(), Now: now})
 		m.Config.Pages = []string{"status"}
 		sources, _, _ := strings.Cut(viewHTML(t, renderClarityPage(t, m), `<table class="status-table health-sources">`), "</table>")
-		if hasCopy := strings.Contains(sources, "Copy command"); hasCopy != (row.command != "") {
-			t.Errorf("%s: copy step shown = %v, want %v", row.name, hasCopy, row.command != "")
-		}
-		if row.command != "" && (!strings.Contains(sources, `data-command="`+html.EscapeString(row.command)+`"`) || strings.Contains(sources, ">"+html.EscapeString(row.command)+"<")) {
-			t.Errorf("%s: the row does not copy, or shows, %s", row.name, row.command)
+		if strings.Contains(sources, "Copy command") || strings.Contains(sources, "data-command=") || strings.Contains(sources, "amq-board bind-claude-list") {
+			t.Errorf("%s: the row offers a command to copy", row.name)
 		}
 		if row.want != "" && !strings.Contains(sources, row.want) {
 			t.Errorf("%s: the Health source row lacks %s", row.name, row.want)
@@ -250,7 +239,7 @@ func TestHealthSourceRowsOfferOwnerSteps(t *testing.T) {
 }
 
 // The Agents view lists sessions with a live wake or recent presence first
-func TestHTMLInboxDecisionCopiesOneAnswerPerOption(t *testing.T) {
+func TestHTMLInboxDecisionShowsChoicesWithoutCommandButtons(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	answer := func(label, body string) Action {
 		return newAction(label, "amq", "send", "--me", "user", "--to", "demo-lead", "--kind", "answer", "--body", body)
@@ -277,10 +266,10 @@ func TestHTMLInboxDecisionCopiesOneAnswerPerOption(t *testing.T) {
 			t.Errorf("Inbox view lacks %q", want)
 		}
 	}
-	log, files, free := strings.Index(html, ">Copy answer: Log</button>"), strings.Index(html, ">Copy answer: Files</button>"), strings.Index(html, ">Copy free answer</button>")
-	if log < 0 || files < 0 || free < 0 || log > files || files > free {
-		t.Errorf("answer buttons missing or out of order: Log %d, Files %d, free %d", log, files, free)
+	if !strings.Contains(html, "Only you can do this, in a terminal. Ask the coordinator for the exact command.") {
+		t.Error("the read-only answer lacks its terminal instruction")
 	}
+	assertNoCopyCommandSurface(t, viewHTML(t, html, `<section class="view view-inbox"`))
 }
 
 // The Cost view lists each model row with its cost and share, in the order

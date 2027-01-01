@@ -527,7 +527,7 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 		return plan, errors.New("team progress repository is invalid")
 	}
 	if plan.repositoryFolderChanged() {
-		return plan, fmt.Errorf("the repository folder changed after this team action started: %s is missing or is another folder now; put the original folder back there, then resume again", plan.Repository.ProjectRoot)
+		return plan, fmt.Errorf("the repository folder changed after this team action started: %s is missing or is another folder now; put the original folder back there, then resume again", board.Clean(plan.Repository.ProjectRoot))
 	}
 	fleet, data, err := teamFleet(request, plan.Repository)
 	if err == nil && !bytes.Equal(data, plan.FleetData) {
@@ -1909,5 +1909,5 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 	if operations.exec == nil {
 		operations.exec = execPinnedOwnerAMQ
 	}
-	return checkTeamStartup(ctx, store, record, q, plan, operations, child)
+	return checkTeamStartup(ctx, store, env, record, q, plan, operations, child)
 }

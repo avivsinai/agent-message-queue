@@ -1,9 +1,11 @@
 package board
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Live owner overlays clear private DOM immediately and retry until a matching page is accepted.
@@ -428,8 +430,7 @@ window.amqInbox.pending = function () { return holdPending; };
     if (state === "unconfirmed") {
       const check = before.querySelector(".check-thread");
       check.hidden = false;
-      check.querySelector("button").dataset.command = "amq trace --id request-1";
-      check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
+      check.textContent = "unconfirmed thread instruction";
     }
     nextModel.generation = 8 + index;
     await retryClick({target:{closest(){return {};}}});
@@ -440,15 +441,12 @@ window.amqInbox.pending = function () { return holdPending; };
     assert.strictEqual(restored.querySelector(".answer-result").textContent, state + " result", state + " result was lost");
     assert.strictEqual(restored.querySelector(".answer-note").textContent, state + " note", state + " note was lost");
     assert.ok(restored.querySelectorAll("[data-audit-disposition]").every(button => button.disabled), state + " controls were re-enabled");
-    // The server shows the copy buttons of an answerable card, so a page
-    // without script has a way to answer;
-    // the live page hides them on every card it can answer itself.
-    assert.strictEqual(restored.copies.hidden, true, state + " card kept its copy buttons beside working answer boxes");
+    // The live page hides the plain fallback beside working answer boxes.
+    assert.strictEqual(restored.copies.hidden, true, state + " card kept its fallback beside working answer boxes");
     if (state === "unconfirmed") {
       const check = restored.querySelector(".check-thread");
-      assert.strictEqual(check.hidden, false, "unconfirmed Check Thread receipt was lost");
-      assert.strictEqual(check.querySelector("button").dataset.command, "amq trace --id request-1", "Check Thread copy command was lost");
-      assert.strictEqual(check.querySelector("button").textContent, "Copy thread command (Run from the project folder)", "Check Thread button text was lost");
+      assert.strictEqual(check.hidden, false, "unconfirmed thread instruction was lost");
+      assert.strictEqual(check.textContent, "unconfirmed thread instruction", "unconfirmed instruction text was lost");
     }
     assert.strictEqual(fetches.length, deliveryBase + 11 + index * 2, state + " replacement did not finish");
   }
@@ -658,9 +656,10 @@ const context = {
   document,
   window:{amqInbox:{pending(){return false;}}, getSelection(){return {isCollapsed:true};}, setTimeout(){return 1;}},
   Date:{now(){return now;}}, Promise, JSON, Number, Error,
-  snapshot:model(0), liveWaiting:false, syncLiveStatus(){}, stateError(){}, stateText(){},
+  snapshot:model(0), collectorFailReason:"", liveWaiting:false, syncLiveStatus(){}, stateError(){}, stateText(){},
   liveFailure(kind){return new Error(kind);}, responseFailure(){return new Error("status");}, networkFailure(){throw new Error("network");},
   snapshotVisibleContentChanged(){return true;}, say(text){announcements.push(text);},
+  collectorReason(model){const source = ((model && model.sources) || []).find(source => source.name === "board-collector" && source.status === "degraded"); return source ? source.detail : "";},
   fetch(url){
     assert.strictEqual(url, "pane.json"); fetches.push(url);
     return Promise.resolve({ok:true, json(){return Promise.resolve(model(generation));}});
@@ -762,9 +761,146 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   await context.check(true);
   assert.deepStrictEqual(applied, [3, 4, 5, 6, 8, 10, 11, 12], "a late older publication replaced the newer page");
   assert.strictEqual(fetches.length, beforeOlder + 1, "an older publication fetched the HTML page");
+
+  generation = 15;
+  publicationSources = [{name:"board-collector", status:"degraded", detail:"collector stopped"}];
+  await context.check(true);
+  assert.strictEqual(context.collectorFailReason, "collector stopped", "polling missed the collector failure");
+  publicationSources = [];
+  generation = 16;
+  await context.check(true);
+  assert.strictEqual(context.collectorFailReason, "", "polling kept a recovered collector failure");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, block)
+}
+
+// Review finding: collector state can change without a new publication generation, and a deferred update compared the footer reason with itself.
+func TestPageScriptDeferredSnapshotCollectorChange(t *testing.T) {
+	block := pageScriptBlock(t, "  var ownerOverlayCleared = false;", "  [\"pointerdown\", \"pointermove\"")
+	tests := []struct {
+		name           string
+		initialSources string
+		nextSources    string
+	}{
+		{name: "failure", initialSources: `[]`, nextSources: `[{name:"board-collector", status:"degraded", detail:"collector stopped"}]`},
+		{name: "recovery", initialSources: `[{name:"board-collector", status:"degraded", detail:"collector stopped"}]`, nextSources: `[]`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			harness := strings.NewReplacer(
+				"INITIAL_SOURCES", test.initialSources,
+				"NEXT_SOURCES", test.nextSources,
+			).Replace(`
+const vm = require("vm");
+const assert = require("assert");
+const initialSources = INITIAL_SOURCES;
+const nextSources = NEXT_SOURCES;
+const applied = [];
+let hidden = false;
+function model(sources) {
+  return {generation:16, generated_at:"2026-12-17T08:00:16Z", published_at:"2026-12-17T08:00:16Z", confirmed_at:null,
+    overlay_revision:"overlay-1", answer_hold_ms:15000, stale:false, published_age_seconds:0, sources};
+}
+const document = {
+  get hidden(){return hidden;}, title:"demo", activeElement:null, body:{dataset:{answerHoldMs:"15000"}},
+  querySelector(){return null;}, querySelectorAll(){return [];}, getElementById(){return null;}, addEventListener(){}
+};
+const context = {
+  document,
+  window:{amqInbox:{pending(){return false;}}, getSelection(){return {isCollapsed:true};}, setTimeout(){return 1;}},
+  Date:{now(){return 10000;}}, Promise, JSON, Number, Error,
+  snapshot:model(initialSources), liveWaiting:false, syncLiveStatus(){}, stateError(){}, stateText(){},
+  liveFailure(kind){return new Error(kind);}, responseFailure(){return new Error("status");}, networkFailure(){throw new Error("network");},
+  snapshotVisibleContentChanged(){return false;}, say(){},
+  collectorReason(model){const source = ((model && model.sources) || []).find(source => source.name === "board-collector" && source.status === "degraded"); return source ? source.detail : "";},
+  fetch(){return Promise.resolve({ok:true, json(){return Promise.resolve(model(nextSources));}});},
+  freshPage(pageModel){return Promise.resolve({model:pageModel, document:{title:"demo"}, views:[]});},
+  applyFreshPage(page){applied.push(page.model); context.snapshot = page.model;}
+};
+context.collectorFailReason = initialSources.length ? initialSources[0].detail : "";
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+(async function(){
+  hidden = true;
+  await context.check(true);
+  await context.check(true);
+  assert.deepStrictEqual(applied, [], "a hidden tab applied a snapshot");
+  hidden = false;
+  await context.resumeSnapshotUpdate();
+  assert.strictEqual(applied.length, 1, "the deferred collector change was not applied");
+  assert.strictEqual(applied[0].sources, nextSources, "the applied page kept the old collector state");
+})().catch(function(error){console.error(error.stack); process.exitCode = 1;});
+`)
+			runPageScript(t, harness, block)
+		})
+	}
+}
+
+func TestPageScriptCollectorReasonTracksAppliedPage(t *testing.T) {
+	block := pageScriptBlock(t, "  var ownerOverlayCleared = false;", "  [\"pointerdown\", \"pointermove\"")
+	published := time.Date(2026, 12, 17, 8, 0, 16, 0, time.UTC)
+	pageJSON, err := json.Marshal(buildPageModel(Model{GeneratedAt: published, PublishedAt: published, Generation: 16, OverlayRevision: "overlay-1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name           string
+		initialSources string
+		nextSources    string
+	}{
+		// Review finding: a steady collector failure must not replace the page on every poll.
+		{name: "steady failure", initialSources: `[]`, nextSources: `[{name:"board-collector", status:"degraded", detail:"collector stopped"}]`},
+		// Review finding: collector recovery at one generation must replace the old Health view.
+		{name: "recovery", initialSources: `[{name:"board-collector", status:"degraded", detail:"collector stopped"}]`, nextSources: `[]`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			harness := strings.NewReplacer(
+				"PAGE_MODEL", string(pageJSON),
+				"INITIAL_SOURCES", test.initialSources,
+				"NEXT_SOURCES", test.nextSources,
+			).Replace(`
+const vm = require("vm");
+const assert = require("assert");
+const initialSources = INITIAL_SOURCES;
+const nextSources = NEXT_SOURCES;
+const snapshot = PAGE_MODEL;
+const freshModel = PAGE_MODEL;
+const applied = [];
+let health = initialSources.length ? initialSources[0].detail : "";
+function model(sources) {
+  return {generation:16, generated_at:"2026-12-17T08:00:16Z", published_at:"2026-12-17T08:00:16Z", confirmed_at:null,
+    overlay_revision:"overlay-1", answer_hold_ms:15000, stale:false, published_age_seconds:0, sources};
+}
+const document = {
+  hidden:false, title:"demo", activeElement:null, body:{dataset:{answerHoldMs:"15000"}},
+  querySelector(){return null;}, querySelectorAll(){return [];}, getElementById(){return null;}, addEventListener(){}
+};
+const context = {
+  document,
+  window:{amqInbox:{pending(){return false;}}, getSelection(){return {isCollapsed:true};}, setTimeout(){return 1;}},
+  Date:{now(){return 10000;}}, Promise, JSON, Number, Error,
+  snapshot, liveWaiting:false, syncLiveStatus(){}, stateError(){}, stateText(){},
+  liveFailure(kind){return new Error(kind);}, responseFailure(){return new Error("status");}, networkFailure(){throw new Error("network");},
+  snapshotVisibleContentChanged(){return false;}, say(){},
+  collectorReason(model){const source = ((model && model.sources) || []).find(source => source.name === "board-collector" && source.status === "degraded"); return source ? source.detail : "";},
+  fetch(){return Promise.resolve({ok:true, json(){return Promise.resolve(model(nextSources));}});},
+  freshPage(){return Promise.resolve({model:freshModel, document:{title:"demo"}, health:nextSources.length ? nextSources[0].detail : "", views:[]});},
+  applyFreshPage(page){applied.push(page.model); context.snapshot = page.model; health = page.health;}
+};
+context.collectorFailReason = initialSources.length ? initialSources[0].detail : "";
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+(async function(){
+  for (let i = 0; i < 3; i++) {await context.check(true);}
+  assert.strictEqual(health, nextSources.length ? nextSources[0].detail : "", "Health kept the old collector state");
+  assert.strictEqual(applied.length, 1, "three polls at one generation did not apply the page exactly once");
+})().catch(function(error){console.error(error.stack); process.exitCode = 1;});
+`)
+			runPageScript(t, harness, block)
+		})
+	}
 }
 
 func TestPageScriptSnapshotScrollAnchor(t *testing.T) {

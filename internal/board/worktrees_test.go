@@ -309,15 +309,14 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	html := htmlBuf.String()
 	// Health names the worktree once, by its own folder: no path (owner rule: no code on the page).
 	health := viewHTML(t, html, `<section class="view view-status"`)
-	if !strings.Contains(health, `<span class="worktree-name">`+wantPath+`</span>`) || strings.Count(html, `class="worktree-name"`) != 1 || strings.Contains(html, `>`+wantLabel+`<`) || !strings.Contains(health, "added by agy") || !strings.Contains(html, wantCmd) {
+	if !strings.Contains(health, `<span class="worktree-name">`+wantPath+`</span>`) || strings.Count(html, `class="worktree-name"`) != 1 || strings.Contains(html, `>`+wantLabel+`<`) || !strings.Contains(health, "added by agy") || !strings.Contains(health, "This worktree is merged and clean, so ask agy to remove it.") || strings.Contains(html, wantCmd) {
 		t.Fatalf("floor HTML missing removable worktree details")
 	}
 	if strings.Contains(html, wtMergedDirty) || strings.Contains(html, wtUnmerged) {
 		t.Fatalf("floor HTML listed non-removable worktree")
 	}
-	// The remove command is copied, never shown on the page.
-	if strings.Contains(html, "worktree-cmd") || !strings.Contains(html, `aria-label="Copy remove command for `+wantPath+`">Copy command</button>`) {
-		t.Fatalf("floor HTML shows the remove command or lost its copy button")
+	if strings.Contains(html, "worktree-cmd") || strings.Contains(html, "Copy command") || strings.Contains(html, "Copy list command") {
+		t.Fatalf("floor HTML offers a worktree command to copy")
 	}
 
 	// Review finding (PR #2070): a launch reuse entry (not creation) leaves seat unknown.
@@ -568,10 +567,10 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 			t.Fatalf("native-ID worktree output lost its row or reason: %s", output)
 		}
 	}
-	// The page shows no private id, path or command text: it names the row in
-	// words and copies the command that lists worktrees without showing it.
+	// The page shows no private id, path or command text: it names the row and
+	// the coordinator who identifies its owner.
 	if page := nativeHTML.String(); strings.Contains(page, nativeLabel) || strings.Contains(page, privateWorktreeIDReason) || strings.Contains(page, nativeID) || strings.Contains(page, ancestorID) ||
-		!strings.Contains(page, `<span class="worktree-name">Folder with a private name</span>`) || !strings.Contains(page, `data-command="git worktree list" aria-label="Copy the command that lists worktrees">Copy list command</button>`) {
+		!strings.Contains(page, `<span class="worktree-name">Folder with a private name</span>`) || !strings.Contains(page, "The board cannot identify this worktree safely, so ask the coordinator to identify it and its owner for removal.") || strings.Contains(page, "git worktree") {
 		t.Fatalf("native-ID worktree page row shows private or code text, or lost its words: %s", page)
 	}
 	if strings.Contains(nativeHTML.String(), `data-command=""`) || strings.Contains(nativeHTML.String(), `aria-label="Copy remove command for `+nativeLabel+`"`) {

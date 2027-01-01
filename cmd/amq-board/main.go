@@ -76,7 +76,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board query <` + boardQueryUsageList() + `> --root DIR [options]
 
 Board views: ` + viewList + `.
-Views read the published project snapshot. Only sync reads sources.
+Views read the published project snapshot; sync and serve read sources.
 The board check command prints one line per floor problem from the published
 snapshot and exits 6 when there is one; it refuses a snapshot older than the
 liveness window.
@@ -692,10 +692,8 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 		if len(stderr.buf) == 0 {
 			return stdout.buf, err
 		}
-		// Tools print warnings before the error; the last line is the cause.
-		lines := strings.Split(strings.TrimSpace(string(stderr.buf)), "\n")
-		if msg := strings.TrimSpace(lines[len(lines)-1]); msg != "" {
-			message := fmt.Errorf("%s: %s", argv[0], strings.TrimPrefix(msg, argv[0]+": "))
+		if msg := commandStderrLine(argv[0], stderr.buf); msg != "" {
+			message := fmt.Errorf("%s: %s", argv[0], msg)
 			logPrivateCommandError(argv, message)
 			if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 {
 				return stdout.buf, exitcode.WithExitCode(cmd.ProcessState.ExitCode(), message)
@@ -714,6 +712,14 @@ func parsedLaunchCloseActionRequired(argv []string, stdout []byte, state *os.Pro
 	}
 	var report ownerLaunchCloseReport
 	return json.Unmarshal(stdout, &report) == nil && report.Schema == "amq/launch-close/v1" && report.Outcome == "action_required" && report.ExitCode == exitcode.ExitActionRequired
+}
+
+// commandStderrLine keeps the last stderr line as the cause and makes it
+// safe for the terminal without changing which line the caller reports.
+func commandStderrLine(program string, stderr []byte) string {
+	lines := strings.Split(strings.TrimSpace(string(stderr)), "\n")
+	msg := strings.TrimSpace(lines[len(lines)-1])
+	return board.Clean(strings.TrimPrefix(msg, program+": "))
 }
 
 var noGitRepositoryNotice sync.Once
@@ -816,9 +822,8 @@ func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, ma
 			if len(stderr.buf) == 0 {
 				return waitErr
 			}
-			lines := strings.Split(strings.TrimSpace(string(stderr.buf)), "\n")
-			if msg := strings.TrimSpace(lines[len(lines)-1]); msg != "" {
-				message := fmt.Errorf("%s: %s", argv[0], strings.TrimPrefix(msg, argv[0]+": "))
+			if msg := commandStderrLine(argv[0], stderr.buf); msg != "" {
+				message := fmt.Errorf("%s: %s", argv[0], msg)
 				if argv[0] == "amq" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 {
 					return exitcode.WithExitCode(cmd.ProcessState.ExitCode(), message)
 				}

@@ -484,7 +484,7 @@ func writeModelsText(b *strings.Builder, m Model) {
 		b.WriteString(page.EmptyText + "\n")
 	}
 	for _, model := range page.Models {
-		fmt.Fprintf(b, "%s (team %s, size %s)\n", model.Name, model.Team, model.Size)
+		fmt.Fprintf(b, "%s (team %s, size %s)\n", clean(model.Name), clean(model.Team), model.Size)
 		fmt.Fprintf(b, "  Attribution: %s", model.Attribution.Value)
 		if model.Attribution.Detail != "" {
 			fmt.Fprintf(b, " (%s)", model.Attribution.Detail)
@@ -513,17 +513,17 @@ func writeModelsText(b *strings.Builder, m Model) {
 			fmt.Fprintf(b, "    %s %s: %s\n", miss.Code, miss.Label, miss.Count)
 			for _, example := range miss.Examples {
 				fmt.Fprintf(b, "      %s · %s · %s · %s severity · %s · team %s · %s\n",
-					example.Task, example.SHA, example.Verdict, example.Severity, example.Brief, example.Team, example.Repo)
+					clean(example.Task), example.SHA, example.Verdict, example.Severity, example.Brief, clean(example.Team), clean(example.Repo))
 			}
 		}
 	}
 	if change := m.Models.QualityChange; change != nil {
 		baseline := qualityMeasurementRate(change.Baseline)
 		current := qualityMeasurementRate(change.Current)
-		fmt.Fprintf(b, "Quality change: %s %s · %s -> %s\n", change.Change.Model, change.Change.Miss, baseline, current)
+		fmt.Fprintf(b, "Quality change: %s %s · %s -> %s\n", clean(change.Change.Model), clean(change.Change.Miss), baseline, current)
 		fmt.Fprintf(b, "  Recorded baseline: %s.\n", modelsMissRate(&change.Change.BaselineRate, change.Change.BaselineN))
 		fmt.Fprintf(b, "  Verification window: %s – %s · verified %t\n", modelsTime(change.Current.Since), modelsTime(change.Current.Until), change.Current.Verified)
-		fmt.Fprintf(b, "  Template %s · %s\n", change.Change.Template, change.Change.Edit)
+		fmt.Fprintf(b, "  Template %s · %s\n", clean(change.Change.Template), clean(change.Change.Edit))
 		baselineStatus := qualityReviewStatus(change.Baseline, false)
 		currentStatus := qualityReviewStatus(change.Current, change.open)
 		if baselineStatus != "" {

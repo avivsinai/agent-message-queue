@@ -49,7 +49,7 @@ type pageCount struct {
 
 type pageProblem struct {
 	Kind, KindLabel, Text, SeatID, Detail string
-	// Command is the lead's remedy. The page copies it and never shows it.
+	// Command is the lead's remedy. The page names the lead and never shows it.
 	Command string
 	// Manual is the plain sentence for a remedy the board cannot copy
 	// whole, because it needs a detail such as a reason or a choice.
@@ -59,8 +59,8 @@ type pageProblem struct {
 }
 
 // pageRemovableWorktree is one removable worktree as the page names it: its
-// own folder name, never a path, a private id or a hash. Command is copied,
-// never shown; without one the page copies the command that lists worktrees.
+// own folder name, never a path, a private id or a hash. Command only tells
+// the template whether the board can identify the worktree safely.
 type pageRemovableWorktree struct {
 	Name, Seat, Command string
 }
@@ -155,6 +155,8 @@ func sourceDisplayName(name string) string {
 		return "Usage"
 	case "board-state":
 		return "Board snapshot"
+	case "board-collector":
+		return "Data collection"
 	case "board-capacity":
 		return "Board size limit"
 	case "board-watcher":

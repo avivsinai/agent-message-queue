@@ -169,7 +169,7 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 	}
 	top, err := workspace.TopLevel(canonical)
 	if err != nil {
-		return board.TeamRepository{}, false, fmt.Errorf("team new requires a Git worktree, and %s is not in one; pass the path of the repository", canonical)
+		return board.TeamRepository{}, false, fmt.Errorf("team new requires a Git worktree, and %s is not in one; pass the path of the repository", board.Clean(canonical))
 	}
 	topInfo, err := os.Stat(top)
 	if err != nil {
@@ -191,7 +191,7 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 	// An entry that names this folder by another path would leave it
 	// unlisted, and the preview would replace the settings of the entry.
 	if other != nil {
-		return board.TeamRepository{}, false, exitcode.UsageError("team.roots entry %q names this repository as %s; change its project_root to %s", other.Name, other.ProjectRoot, top)
+		return board.TeamRepository{}, false, exitcode.UsageError("team.roots entry %q names this repository as %s; change its project_root to %s", other.Name, board.Clean(other.ProjectRoot), board.Clean(top))
 	}
 	if len(matches) > 1 {
 		names := make([]string, len(matches))
@@ -642,7 +642,7 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 }
 
 func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
-	repository := preview.Request.Repository + " (" + preview.ProjectRoot + ")"
+	repository := preview.Request.Repository + " (" + board.Clean(preview.ProjectRoot) + ")"
 	if preview.Unlisted {
 		repository += ", not in team.roots; this preview approves the path"
 	}
@@ -676,14 +676,14 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 		}
 	}
 	for _, seat := range preview.Seats {
-		if _, err := fmt.Fprintf(writer, "Seat %s %s: %s %s\n  command: %s\n", seat.Type, seat.Handle, seat.Harness, seat.Model, strings.Join(seat.Argv, " ")); err != nil {
+		if _, err := fmt.Fprintf(writer, "Seat %s %s: %s %s\n  command: %s\n", seat.Type, seat.Handle, seat.Harness, seat.Model, board.Clean(strings.Join(seat.Argv, " "))); err != nil {
 			return err
 		}
 		if _, err := fmt.Fprintf(writer, "  executable identity: %s\n", seat.ExecutableIdentity); err != nil {
 			return err
 		}
 		if seat.Wrapper != "" {
-			if _, err := fmt.Fprintf(writer, "  wrapper: %s\n  wrapper identity: %s\n", seat.Wrapper, seat.WrapperIdentity); err != nil {
+			if _, err := fmt.Fprintf(writer, "  wrapper: %s\n  wrapper identity: %s\n", board.Clean(seat.Wrapper), seat.WrapperIdentity); err != nil {
 				return err
 			}
 		}
@@ -703,12 +703,12 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 			}
 		}
 		if seat.Cwd != "" {
-			if _, err := fmt.Fprintf(writer, "  cwd: %s\n", seat.Cwd); err != nil {
+			if _, err := fmt.Fprintf(writer, "  cwd: %s\n", board.Clean(seat.Cwd)); err != nil {
 				return err
 			}
 		}
 		if seat.Worktree != "" {
-			if _, err := fmt.Fprintf(writer, "  worktree: %s\n", seat.Worktree); err != nil {
+			if _, err := fmt.Fprintf(writer, "  worktree: %s\n", board.Clean(seat.Worktree)); err != nil {
 				return err
 			}
 		}
@@ -718,7 +718,7 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 			}
 		}
 		if seat.Type == "consultant" {
-			if _, err := fmt.Fprintf(writer, "  Consultant: the lead is instructed to request advice only; the consultant can still edit files in %s.\n", preview.ProjectRoot); err != nil {
+			if _, err := fmt.Fprintf(writer, "  Consultant: the lead is instructed to request advice only; the consultant can still edit files in %s.\n", board.Clean(preview.ProjectRoot)); err != nil {
 				return err
 			}
 		}

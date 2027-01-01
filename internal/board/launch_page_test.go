@@ -38,7 +38,7 @@ function button(data) {
     setAttribute(){}, removeAttribute(){}, closest(selector) { return selector === "form" ? this : row; }};
 }
 const output = {textContent:"", classList:{toggle(){}}};
-const launchCheck = button({launchCheck:""}); launchCheck.hidden = true;
+const launchCheck = button({launchCheck:""}); launchCheck.hidden = true; launchCheck.textContent = "Ask the coordinator to check this.";
 const confirm = button(), close = button({"launchStart":"close.session", session:"vacant", generation:"generation-v"}), reopen = button({"launchStart":"resume.session", session:"vacant", generation:"generation-r"}), ask = button({askClose:"", session:"vacant", lead:"leader"});
 close.textContent = "Close team"; reopen.textContent = "Resume team";
 let askAvailable = false;
@@ -46,7 +46,7 @@ const row = {
   dataset:{session:"vacant", closeOutcome:"would_close"},
   querySelector(selector) { return selector === ".session-launch-result" ? output : selector === "[data-launch-check]" ? launchCheck : selector === "[data-ask-close]" && askAvailable ? ask : null; },
   querySelectorAll(selector) {
-    return selector === "[data-launch-start]" ? [close, reopen] : selector === "[data-confirm-close]" ? [confirm] : selector === "button:not(.copy)" ? [close, reopen, ask] : [];
+    return selector === "[data-launch-start]" ? [close, reopen] : selector === "[data-confirm-close]" ? [confirm] : selector === "button" ? [close, reopen, ask] : [];
   }
 };
 const requests = [], saved = [], removed = [], stored = new Map();
@@ -101,6 +101,9 @@ vm.runInContext(SCRIPT, context);
   if (requests.length !== 2 || output.textContent !== "Reload the page before asking the team lead.") throw new Error("Ask on an out-of-date page says " + JSON.stringify(output.textContent));
   context.confirmedAt = Date.now();
   context.reply = {reason:"refused"};
+  ask.dataset.stopWarning = "Codex seats get a stop signal. Text typed but not sent is lost.";
+  await ask.handlers.click();
+  if (requests.length !== 2 || !output.textContent.includes(ask.dataset.stopWarning)) throw new Error("Ask did not warn before sending the request");
   await ask.handlers.click();
   if (saved.length || row.dataset.waiting) throw new Error("refused Ask was saved as a sent handoff");
   context.reply = {id:"ask-1", outcome:"sent"};
@@ -115,9 +118,7 @@ vm.runInContext(SCRIPT, context);
   context.reply = {indeterminate:true, check_thread:CHECK_COMMAND};
   await close.handlers.click();
   if (!/State is unconfirmed/.test(output.textContent) || !row.dataset.blocked) throw new Error("uncertain execution enabled automatic retry");
-  // The page names no command: the check command the board sent is only on
-  // the Copy button.
-  if (/amq /.test(output.textContent) || launchCheck.hidden || launchCheck.disabled || launchCheck.dataset.command !== CHECK_COMMAND) throw new Error("unconfirmed close showed a command or no usable Copy button: " + output.textContent);
+  if (/amq /.test(output.textContent) || launchCheck.hidden || launchCheck.dataset.command !== undefined || launchCheck.textContent !== "Ask the coordinator to check this.") throw new Error("unconfirmed close lacks the coordinator instruction: " + output.textContent);
 })().catch(err => { console.error(err); process.exit(1); });
 `
 	// The board answers an unconfirmed close with the session list command

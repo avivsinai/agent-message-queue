@@ -253,7 +253,7 @@ div.option > .option-why { display: block; }
   .answer-receipt > .btn { grid-column: 2; justify-self: start; min-height: 44px; margin-top: 6px; }
 }
 
-/* Details and copy buttons: one quiet line in the item. An open disclosure
+/* Details and guidance share one quiet line in the item. An open disclosure
    takes the full width below that line. */
 .card-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; margin-top: 14px; font-size: 14px; }
 .card-links > details[open] { flex-basis: 100%; }
@@ -262,7 +262,6 @@ div.option > .option-why { display: block; }
 .card-links > details > summary { color: var(--muted); font-size: inherit; }
 .card-links > details > summary:hover, .card-links .linkish:hover { color: var(--accent-text); }
 .card-links .linkish { color: var(--muted); text-decoration: none; }
-.card-copy { display: inline-flex; flex-wrap: wrap; gap: 2px 18px; }
 .question-thread-content, .card-links .detail-content { margin: 8px 0 4px; }
 .question-thread-list { display: grid; gap: 12px; padding-left: 20px; }
 .question-thread-list > li { min-width: 0; }

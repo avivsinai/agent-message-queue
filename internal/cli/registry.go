@@ -42,9 +42,16 @@ func init() {
 		{
 			Name: "launch", Summary: "Launch or resume a configured AMQ session", Handler: runLaunch,
 			Children: []CommandInfo{
-				{Name: "close", Summary: "Close a vacant managed layout and release its binding"},
-				{Name: "resume", Summary: "Restore sessions after a proven host reboot"},
-				{Name: "seat", Summary: "Add, replace, or remove one seat of a running managed launch"},
+				{Name: "close", Summary: "Close a vacant managed layout and release its binding."},
+				{Name: "resume", Summary: "Reopen eligible layouts after a reboot."},
+				{
+					Name: "seat", Summary: "Replace or remove one exited tmux seat of a managed launch.", Handler: runLaunchSeat,
+					Children: []CommandInfo{
+						{Name: "add", Summary: "Declare and join one managed seat to a running tmux, Rex, or Ghostty layout."},
+						{Name: "replace", Summary: "Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation."},
+						{Name: "remove", Summary: "Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout."},
+					},
+				},
 			},
 		},
 		{
@@ -142,14 +149,15 @@ func init() {
 		{Name: "monitor", Summary: "Combined watch+drain for co-op mode", Handler: runMonitor},
 		{Name: "reply", Summary: "Reply to a message (auto thread/refs)", Handler: runReply},
 		{
-			Name: "dispatch", Summary: "Plan, assign, move, land, or finish local work items",
+			Name: "dispatch", Summary: "Plan, assign, move, park, land, or finish local work items",
 			Description: "Manage assignments in one local queue. The current project supplies Beads and GitHub evidence.",
 			Handler:     runDispatch,
 			Children: []CommandInfo{
 				{Name: "plan", Summary: "Show what limits the project and what each free seat does next"},
-				{Name: "next", Summary: "Claim the next ready fleet item for an idle seat"},
+				{Name: "next", Summary: "Claim the next ready fleet item when admission allows"},
 				{Name: "assign", Summary: "Send a brief and assign its optional tracker card"},
 				{Name: "move", Summary: "Replace an assignment and notify the former seat"},
+				{Name: "park", Summary: "Record or resume a named wait on active work"},
 				{Name: "land", Summary: "Squash-merge the reviewed head and finish even if checkout sync fails"},
 				{Name: "finish", Summary: "Close a work item on verified merge or explicit disposition"},
 			},
@@ -322,11 +330,14 @@ func runUpgradeRegistry(args []string) error {
 	return runUpgrade(args, "dev")
 }
 
-// findCommand returns the top-level command by name.
 func findCommand(name string) *CommandInfo {
-	for i := range commands {
-		if commands[i].Name == name {
-			return &commands[i]
+	return findChild(commands, name)
+}
+
+func findChild(entries []CommandInfo, name string) *CommandInfo {
+	for i := range entries {
+		if entries[i].Name == name {
+			return &entries[i]
 		}
 	}
 	return nil
@@ -475,23 +486,10 @@ func writeLines(lines []string) error {
 	return nil
 }
 
-// commandNames returns top-level command names in their registry order.
-func commandNames() []string {
-	names := make([]string, 0, len(commands))
-	for _, cmd := range commands {
+func commandNames(entries []CommandInfo) []string {
+	names := make([]string, 0, len(entries))
+	for _, cmd := range entries {
 		names = append(names, cmd.Name)
-	}
-	return names
-}
-
-// childNames returns child command names in registry order.
-func childNames(cmd *CommandInfo) []string {
-	if cmd == nil {
-		return nil
-	}
-	names := make([]string, 0, len(cmd.Children))
-	for _, child := range cmd.Children {
-		names = append(names, child.Name)
 	}
 	return names
 }

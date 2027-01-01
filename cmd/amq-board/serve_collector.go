@@ -11,6 +11,14 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
 
+const collectorStoppedDetail = "No collector is running, so this board is not updated. Ask the coordinator to restart the board."
+
+const (
+	collectorStarting int32 = iota
+	collectorRunning
+	collectorStopped
+)
+
 type serveCollector struct {
 	dir     string
 	env     board.Env
@@ -18,7 +26,7 @@ type serveCollector struct {
 	logf    func(string, ...any)
 	acquire func(context.Context) (board.Snapshot, error)
 	mu      sync.Mutex
-	stopped atomic.Bool
+	state   atomic.Int32
 	failure string
 	cancel  context.CancelFunc
 	done    chan struct{}
@@ -36,7 +44,7 @@ func (c *serveCollector) Start(ctx context.Context) {
 	ctx, c.cancel = context.WithCancel(ctx)
 	c.done = make(chan struct{})
 	done := c.done
-	c.stopped.Store(true)
+	c.state.Store(collectorStarting)
 	c.mu.Unlock()
 	go func() {
 		defer close(done)
@@ -64,7 +72,11 @@ func (c *serveCollector) mark(stopped bool, err error) {
 	if err != nil && !errors.Is(err, context.Canceled) {
 		detail = board.PublicCommandDetail("board collector unavailable", err)
 	}
-	c.stopped.Store(stopped)
+	if stopped {
+		c.state.Store(collectorStopped)
+	} else {
+		c.state.Store(collectorRunning)
+	}
 	c.mu.Lock()
 	changed := detail != "" && detail != c.failure
 	c.failure = detail
@@ -73,6 +85,8 @@ func (c *serveCollector) mark(stopped bool, err error) {
 		c.logf("amq-board: %s\n", detail)
 	}
 }
+
+func (c *serveCollector) isStopped() bool { return c.state.Load() == collectorStopped }
 
 // collect holds the lock until its scheduler ends or a watch requests it.
 func (c *serveCollector) collect(ctx context.Context) {

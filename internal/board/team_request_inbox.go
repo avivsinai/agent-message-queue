@@ -97,7 +97,7 @@ func teamRequestAnswerable(record OwnerActionRecord) bool {
 }
 
 func teamRequestTrustLine(request TeamRequest) string {
-	return fmt.Sprintf("This also trusts exactly this launch: %s, %d seats", request.TrustProjectRoot, len(request.TrustSeats))
+	return fmt.Sprintf("This also trusts exactly this launch: %s, %d seats", clean(request.TrustProjectRoot), len(request.TrustSeats))
 }
 
 func teamRequestTrustNotes(request TeamRequest) []Action {
@@ -107,7 +107,7 @@ func teamRequestTrustNotes(request TeamRequest) []Action {
 		if len(seat.BypassArgs) > 0 {
 			line += " (bypass arguments: " + Quote(seat.BypassArgs) + ")"
 		}
-		notes = append(notes, Action{Command: line})
+		notes = append(notes, Action{Command: clean(line)})
 	}
 	return notes
 }

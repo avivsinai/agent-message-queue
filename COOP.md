@@ -443,6 +443,8 @@ Otherwise the reminder appears on a project line. A separate line lists
 ready work that has waited more than 72 hours without a recorded start.
 
 Set `dispatch.lead` in the project's `.amqrc` and label ready Beads items `fleet` so idle builders can claim them with `amq dispatch next` and notify the lead. Epics are not offered.
+
+An active build or rejected repair holds its worker. A current exact-head review request hands the work over and frees the worker even if a non-verdict response closes the review thread; a repair verdict makes it held again. `next` admits fewer than two open, non-parked builds per seat, and refuses a third with exit 6 until one merges or is parked. For a wait on the owner, an outside person, or a named outside event, the holder or requester records `amq dispatch park <id> --reason "..."` on the work thread; `amq dispatch park <id> --resume` ends the interval. Parked work consumes no build admission. Review waiting needs no park command.
 A seat can take another task when its only Beads items in progress are epics
 or tasks with open blockers. If Beads cannot confirm a blocker, the task
 counts. A refusal lists the tasks that count, then the excluded items and

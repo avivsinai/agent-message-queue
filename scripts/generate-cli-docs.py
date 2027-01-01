@@ -13,25 +13,6 @@ import tempfile
 
 ENTRY = re.compile(r"^  ([A-Za-z0-9_-]+)\s{2,}(.+?)\s*$")
 
-# `wake` and `thread` dispatch these children, but their help is a long
-# option reference and does not print a Subcommands section. Keep this
-# small source-backed supplement so the public operator commands are covered.
-SOURCE_SUBCOMMANDS = {
-    "thread": ("open", "list", "settle"),
-    "wake": (
-        "check",
-        "config",
-        "repair",
-        "restart",
-        "recover-owner",
-        "retire",
-        "dialog",
-        "install-dialog-hook",
-        "uninstall-dialog-hook",
-    ),
-}
-
-
 def entries(help_text: str, heading: str) -> list[tuple[str, str]]:
     """Read the command rows immediately under a Commands/Subcommands heading."""
     lines = help_text.splitlines()
@@ -90,22 +71,12 @@ def collect(binary: Path) -> list[tuple[tuple[str, ...], str]]:
         home = Path(temp)
         root = command_help(binary, (), home)
         result: list[tuple[tuple[str, ...], str]] = [((), root)]
-        commands = entries(root, "Commands:")
-        if not commands:
+        if not entries(root, "Commands:"):
             raise RuntimeError("root help has no Commands section")
-
-        pending = [(name,) for name, _ in commands]
-        seen: set[tuple[str, ...]] = set()
-        while pending:
-            command = pending.pop(0)
-            if command in seen:
-                continue
-            seen.add(command)
-            text = command_help(binary, command, home)
-            result.append((command, text))
-            child_names = [name for name, _ in entries(text, "Subcommands:")]
-            child_names.extend(SOURCE_SUBCOMMANDS.get(" ".join(command), ()))
-            pending.extend((*command, name) for name in child_names)
+        for command, text in result:
+            heading = "Subcommands:" if command else "Commands:"
+            children = [(*command, name) for name, _ in entries(text, heading)]
+            result.extend((child, command_help(binary, child, home)) for child in children)
         return result
 
 

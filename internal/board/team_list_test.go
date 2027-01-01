@@ -2,7 +2,6 @@ package board
 
 import (
 	"encoding/json"
-	stdhtml "html"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -187,9 +186,9 @@ func TestTeamListNamesTheSessionOfARepeatedHandle(t *testing.T) {
 }
 
 // A seat on no team opens a side panel from the List. The panel names its
-// session, its unread mail and the command that messages it, and, when its
-// doorbell has a delivery state, says how to check the wake in one plain
-// sentence with a Copy button. A command is copied, never shown.
+// session, its unread mail and the live board that messages it, and, when its
+// doorbell has a delivery state, asks the coordinator to check the wake.
+// A command is never shown.
 func TestTeamListNoTeamSeatPanelNamesSessionAndWakeCheck(t *testing.T) {
 	for _, test := range []struct {
 		name  string
@@ -236,8 +235,8 @@ func TestTeamListNoTeamSeatPanelNamesSessionAndWakeCheck(t *testing.T) {
 			if !strings.Contains(html, `data-org-open="solo/helper" aria-expanded="false" aria-controls="`+row.PanelID+`">helper</button>`) {
 				t.Fatal("the non-team row does not open its side panel")
 			}
-			if !test.chart && !strings.Contains(html, `To start a team yourself, run the command in the repository. <button type="button" class="btn small copy" data-command="amq team new"`) {
-				t.Fatal("Teams with no team does not give the command that starts one")
+			if !test.chart && !strings.Contains(html, "No teams yet. Ask the coordinator to start one, then approve it in the Inbox.") {
+				t.Fatal("Teams with no team does not name the coordinator and owner approval")
 			}
 			if !strings.Contains(html, `<span class="cell-sub">2 unread messages, oldest 1 min</span>`) {
 				t.Fatal("the non-team row does not say its unread mail")
@@ -249,14 +248,11 @@ func TestTeamListNoTeamSeatPanelNamesSessionAndWakeCheck(t *testing.T) {
 			if !strings.Contains(panel, `<span class="detail-key">Unread mail</span><span class="detail-value">2 unread messages, oldest 1 min</span>`) {
 				t.Fatalf("side panel lacks the unread mail: %s", panel)
 			}
-			if !strings.Contains(panel, `To message helper, run the command in the project folder. <button type="button" class="btn small copy" data-command="`) || !strings.Contains(panel, `aria-label="Copy command: message helper">Copy command</button>`) || !strings.Contains(panel, "amq send --session solo --me user --to helper") {
-				t.Fatalf("side panel lacks the message command and its Copy button: %s", panel)
+			if !strings.Contains(panel, "This copy of the board is read-only. Open the live board to message helper.") || strings.Contains(panel, "amq send") {
+				t.Fatalf("side panel lacks the live-board direction: %s", panel)
 			}
-			if !strings.Contains(panel, `To see what its wake is doing, run the wake check in the project folder. <button type="button" class="btn small copy" data-command="`) || !strings.Contains(panel, `data-project-folder aria-label="Copy wake check for helper">Copy wake check</button>`) {
-				t.Fatalf("side panel lacks the wake check sentence and Copy button: %s", panel)
-			}
-			if !strings.Contains(panel, "amq wake check --me helper --json --locate-seat") {
-				t.Fatalf("Copy button does not copy the wake check: %s", panel)
+			if !strings.Contains(panel, `<p class="note">Ask the coordinator to check this.</p>`) {
+				t.Fatalf("side panel lacks the wake check instruction: %s", panel)
 			}
 			visible := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(panel, " ")
 			if strings.Contains(visible, "amq") || strings.Contains(visible, root) || strings.Contains(visible, "--") {
@@ -297,11 +293,10 @@ func TestTeamListBaseRootSeatOnNoTeamGetsTheWakeCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	panel := sourceBlock(t, withoutEmbeddedAssets(out.String()), `<aside class="org-detail" id="`+row.PanelID+`"`, "</aside>")
-	copied := regexp.MustCompile(`data-command="([^"]*)"[^>]*aria-label="Copy wake check for helper"`).FindStringSubmatch(panel)
-	if copied == nil {
-		t.Fatalf("side panel lacks the wake check Copy button: %s", panel)
+	if !strings.Contains(panel, `<p class="note">Ask the coordinator to check this.</p>`) {
+		t.Fatalf("side panel lacks the wake check instruction: %s", panel)
 	}
-	command := stdhtml.UnescapeString(copied[1])
+	command := row.WakeCheck.Command
 	if !strings.Contains(command, "amq env --me helper --shell sh") || !strings.Contains(command, "amq wake check --me helper --json --locate-seat") || strings.Contains(command, "--session") {
 		t.Fatalf("wake check copies %q, want the base-root inspection", command)
 	}
@@ -576,6 +571,116 @@ func TestTeamListNamesAnUnplacedCoordinatorThatWaitsOnAPrompt(t *testing.T) {
 // needs a look, one with unread mail and one with a task; it named two agents
 // of one name without their sessions; and it closed on a live update, which
 // keeps open only a disclosure with the shared class and an id.
+func TestTeamListSessionlessCardUsesOnlyLatestActiveSeat(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name                string
+		firstAge, secondAge time.Duration
+		wantSession         string
+	}{
+		{name: "one seat active", firstAge: time.Hour, secondAge: 32 * 24 * time.Hour, wantSession: "one"},
+		{name: "newest of two active seats", firstAge: 2 * time.Hour, secondAge: time.Hour, wantSession: "two"},
+		{name: "equal latest activity is ambiguous", firstAge: time.Hour, secondAge: time.Hour},
+		{name: "no seat active", firstAge: 25 * time.Hour, secondAge: 32 * 24 * time.Hour},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			seat := func(session string, activityAge time.Duration) RosterAgent {
+				return RosterAgent{RosterEntry: RosterEntry{
+					Session: session, Handle: "codex", Role: "coder", Model: "gpt", ValidHandle: true, Counted: true,
+					LastSentAt: now.Add(-activityAge), Doorbell: &SeatDoorbell{ProcessGone: true},
+				}}
+			}
+			m := Model{GeneratedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
+				{Session: "one", Agents: []RosterAgent{seat("one", test.firstAge)}},
+				{Session: "two", Agents: []RosterAgent{seat("two", test.secondAge)}},
+			}, Columns: []ColumnView{{ID: "doing", Cards: []Card{{
+				ID: "card-1", Title: "Fix the team page", Stage: StageInProgress, StageSince: now.Add(-time.Hour),
+				Owners: []Owner{{Kind: OwnerAgent, Handle: "codex"}},
+			}}}}}
+			buildFloor(&m, now, m.Config, now, "")
+			rows, _ := buildTeamListRows(m, nil, m.FlowCards())
+			if len(rows) != 2 {
+				t.Fatalf("List has %d rows, want both same-handle seats: %+v", len(rows), rows)
+			}
+			for _, row := range rows {
+				want := "assigned to codex, session not known"
+				if row.Session == test.wantSession {
+					want = "Fix the team page"
+				}
+				if row.Doing != want {
+					t.Errorf("%s/codex Doing now = %q, want %q", row.Session, row.Doing, want)
+				}
+			}
+		})
+	}
+}
+
+// Regression agent-message-queue-crj9r: role-less mailboxes with no measured
+// activity stayed outside the old fold and filled Teams with no-signal rows.
+func TestTeamListFoldsUnmeasuredOldSeatsOnlyWhenNothingKeepsThem(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name         string
+		role, model  string
+		state        StationState
+		lastActivity time.Time
+		unread       int
+		waiting      bool
+		wantOld      bool
+	}{
+		{name: "no activity", state: StationNotMeasured, wantOld: true},
+		{name: "declared role", role: "coder", state: StationNotMeasured},
+		{name: "declared model", model: "gpt", state: StationNotMeasured},
+		{name: "open owner question", state: StationNotMeasured, waiting: true},
+		{name: "unread owner mail", state: StationNotMeasured, unread: 1},
+		{name: "recent activity", state: StationOff, lastActivity: now.Add(-time.Hour)},
+		{name: "open prompt", state: StationDialog},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entry := RosterEntry{Session: "alpha", Handle: "old", Role: test.role, Model: test.model, ValidHandle: true, Counted: true, UnreadCount: test.unread}
+			m := Model{GeneratedAt: now, Config: DefaultConfig(),
+				Roster:   []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: entry}}}},
+				Stations: []Station{{Session: "alpha", Handle: "old", Role: test.role, State: test.state, LastActivity: test.lastActivity, Counted: true, Unread: test.unread}},
+			}
+			if test.waiting {
+				m.TeamPage.ownerWaiting = []TeamOwnerQuestion{{FromSession: "alpha", By: "old"}}
+			}
+			rows, _ := buildTeamListRows(m, &TeamOrgPage{}, nil)
+			if len(rows) != 1 || rows[0].Old != test.wantOld {
+				t.Fatalf("rows = %+v, want old=%t", rows, test.wantOld)
+			}
+		})
+	}
+}
+
+func TestTeamSummaryCountsFoldedUnmeasuredSeatsAsOld(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	m := Model{BaseRoot: root, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(),
+		Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "lead", Role: "lead", Model: "opus", ValidHandle: true}},
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "old-one", ValidHandle: true, Counted: true}},
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "old-two", ValidHandle: true, Counted: true}},
+		}}},
+		Stations: []Station{
+			{Session: "alpha", Handle: "lead", Role: "lead", State: StationWorking, LastActivity: now},
+			{Session: "alpha", Handle: "old-one", State: StationNotMeasured, Counted: true},
+			{Session: "alpha", Handle: "old-two", State: StationNotMeasured, Counted: true},
+		},
+	}
+	(Snapshot{BaseRoot: root}).fillTeam(&m)
+	team := teamsHTML(t, m)
+	summary := strings.TrimPrefix(sourceBlock(t, team, `<p class="org-summary" data-team-org-summary>`, "</p>"), `<p class="org-summary" data-team-org-summary>`)
+	if summary != "3 agents in 1 team. 1 running, and 2 old." {
+		t.Fatalf("Teams summary = %q", summary)
+	}
+	fold := sourceBlock(t, team, `<details class="list-old`, "</details>")
+	if !strings.Contains(fold, `<summary>2 agents not seen for 7 days</summary>`) {
+		t.Fatalf("old fold = %s", fold)
+	}
+}
+
 func TestTeamListFoldsOnlyAgentsThatNothingWaitsOn(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	seen := now.Add(-8 * 24 * time.Hour)

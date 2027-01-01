@@ -325,7 +325,7 @@ a release asset for `linux` and `darwin` on `amd64` and `arm64`.
 
 One machine agent per machine runs inside `amq-remote serve`; set it up
 once with a grant the owner signs in their own terminal. The owner reads
-and writes in Buzz (see the [README remote-control section](README.md#remote-control)). See
+and writes in Buzz (see the [remote companion](cmd/amq-remote/README.md)). See
 [the machine agent setup](docs/remote/machine-agent.md).
 
 To install a companion from its release asset, verify its entry in

@@ -2,6 +2,7 @@ package board
 
 import (
 	"bytes"
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -78,9 +79,9 @@ func TestEveryCSSVariableReadIsSet(t *testing.T) {
 	}
 }
 
-// The stale notice is one flex row: the words grow, the button wraps to its own line
-// when the column is narrow.
-func TestStaleNoticeLaysOutWordsThenButton(t *testing.T) {
+// The stale notice is one flex row: the words grow, and the coordinator's
+// action wraps to its own line when the column is narrow.
+func TestStaleNoticeLaysOutWordsThenAction(t *testing.T) {
 	notice := cssRuleDeclarations(pageCSS, ".snapshot-stale")
 	if notice["display"] != "flex" || notice["flex-wrap"] != "wrap" || notice["align-items"] != "center" {
 		t.Errorf("the stale notice is not a wrapping flex row: %v", notice)
@@ -98,11 +99,9 @@ func TestStaleNoticeLaysOutWordsThenButton(t *testing.T) {
 		t.Fatal("no stale notice")
 	}
 	rendered := html[at : at+strings.Index(html[at:], "</p>")]
-	// The sync copy has the project-folder hint, since sync reads the folder
-	// it runs in.
-	words, button := strings.Index(rendered, "<span data-stale-text>"), strings.Index(rendered, `<button type="button" class="btn copy" data-command="amq-board sync" data-project-folder>Copy command</button>`)
-	if words < 0 || button < 0 || words > button {
-		t.Errorf("the stale notice is not its words then a Copy command button that says to run it from the project folder: %s", rendered)
+	words, action := strings.Index(rendered, "<span data-stale-text>"), strings.Index(rendered, "<span>Ask the coordinator to restart the board.</span>")
+	if words < 0 || action < 0 || words > action || strings.Contains(rendered, "Copy command") || strings.Contains(rendered, "amq-board sync") {
+		t.Errorf("the stale notice is not its words then the coordinator's action: %s", rendered)
 	}
 }
 
@@ -253,6 +252,63 @@ context.syncLiveStatus();
 assert.strictEqual(nodes["bar-live-text"].textContent, "Not updating");
 assert.ok(nodes["bar-live"].classList.contains("is-failed") && !nodes["bar-live"].classList.contains("is-paused"), "a failed update keeps the bar's green light");
 `
+	runPageScript(t, harness, block)
+}
+
+// Review finding: a page opened with a stopped collector must show the failure without a page replacement.
+func TestStoppedCollectorFooterNamesCoordinator(t *testing.T) {
+	const reason = "No collector is running, so this board is not updated. Ask the coordinator to restart the board."
+	published := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	snapshot, err := json.Marshal(buildPageModel(Model{GeneratedAt: published, PublishedAt: published, Generation: 1, OverlayRevision: "overlay-1", Sources: []SourceView{{Name: "board-collector", Status: StatusDegraded, Detail: reason}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := pageScriptBlock(t, "  var liveNode = document.getElementById(\"live\");", "  document.addEventListener(\"click\", function (event) {\n    if (!event.target.closest(\"[data-retry]\"))")
+	harness := strings.Replace(`
+const vm = require("vm"), assert = require("assert");
+function node() { return {hidden: false, textContent: "", classList: {toggle() {}}}; }
+const nodes = {"live": node(), "live-text": node(), "live-fail": node(), "live-fail-text": node(), "live-fail-age": node(), "bar-live": node(), "bar-live-text": node()};
+const now = Date.parse("2026-12-23T10:00:00Z");
+const reason = "No collector is running, so this board is not updated. Ask the coordinator to restart the board.";
+const snapshot = SNAPSHOT;
+let applies = 0;
+const document = {
+  hidden: false, title: "demo", activeElement: null, body: {dataset: {answerHoldMs: "15000"}},
+  querySelector() { return null; }, querySelectorAll() { return []; }, addEventListener() {},
+  getElementById(id) { return nodes[id] || null; }
+};
+const context = {
+  document,
+  window: {setInterval() { return 0; }, setTimeout() { return 1; }, amqInbox: {pending() { return false; }}, getSelection() { return {isCollapsed: true}; }},
+  Date: {now() { return now; }}, Promise, JSON, Number, Error,
+  publishedAt: now, confirmedAt: now, snapshot,
+  ageText() { return "0s"; }, fresh() { return true; },
+  liveFailure(kind) { return new Error(kind); }, responseFailure() { return new Error("status"); }, networkFailure() { throw new Error("network"); },
+  snapshotVisibleContentChanged() { return false; }, say() {},
+  fetch(url) {
+    assert.strictEqual(url, "pane.json");
+    return Promise.resolve({ok: true, json() { return Promise.resolve({generation: 1, generated_at: "2026-12-23T10:00:00Z", published_at: "2026-12-23T10:00:00Z", confirmed_at: null,
+      overlay_revision: "overlay-1", answer_hold_ms: 15000, stale: false, published_age_seconds: 0, sources: [{name: "board-collector", status: "degraded", detail: reason}]}); }});
+  },
+  freshPage() { return Promise.resolve({model: snapshot, document: {title: "demo"}, views: []}); },
+  applyFreshPage() { applies++; }
+};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+(async function() {
+  context.syncLiveStatus();
+  assert.strictEqual(nodes["live-fail"].hidden, false);
+  assert.strictEqual(nodes["live-fail-text"].textContent, reason);
+  assert.strictEqual(nodes["bar-live-text"].textContent, "Not updating");
+  await context.check(true);
+  assert.strictEqual(applies, 0, "an unchanged stopped collector replaced the page on its first poll");
+  assert.strictEqual(nodes["live-fail-text"].textContent, reason);
+  context.collectorFailReason = "";
+  context.syncLiveStatus();
+  assert.strictEqual(nodes["live-fail"].hidden, true);
+  assert.strictEqual(nodes["live-text"].textContent, "Live · updated 0 s ago");
+})().catch(function(error) { console.error(error.stack); process.exitCode = 1; });
+`, "SNAPSHOT", string(snapshot), 1)
 	runPageScript(t, harness, block)
 }
 

@@ -3,8 +3,10 @@
   <div class="team-org-page" data-team-org-page>
   <header class="org-head">
     <div><h1 id="heading-{{$.Route}}">Teams</h1>{{if .Org}}<p class="org-summary" data-team-org-summary>{{$chart.Summary}}</p>{{end}}</div>
-    {{if .Org}}{{with $chart.Waiting}}<button type="button" class="waits-pill" data-org-open="{{(index . 0).Key}}"><span class="pill-dot" aria-hidden="true"></span>{{if eq (len .) 1}}{{(index . 0).Handle}} waits for you{{else}}{{len .}} wait for you{{end}}</button>{{end}}{{end}}
-    {{if .Org}}<div class="chips team-view-switch" role="group" aria-label="Teams view" data-team-org-switch hidden><button type="button" class="chip" aria-pressed="false" data-team-org-mode="canvas">Chart</button><button type="button" class="chip" aria-pressed="true" data-team-org-mode="list">List</button></div>{{end}}
+    {{if .Org}}<div class="team-head-actions">
+      {{with $chart.Waiting}}<button type="button" class="waits-pill" data-org-open="{{(index . 0).Key}}"><span class="pill-dot" aria-hidden="true"></span>{{if eq (len .) 1}}{{(index . 0).Handle}} waits for you{{else}}{{len .}} wait for you{{end}}</button>{{end}}
+      <div class="chips team-view-switch" role="group" aria-label="Teams view" data-team-org-switch hidden><button id="team-org-mode-chart" type="button" class="chip" aria-pressed="false" data-team-org-mode="canvas">Chart</button><button id="team-org-mode-list" type="button" class="chip" aria-pressed="true" data-team-org-mode="list">List</button></div>
+    </div>{{end}}
   </header>
   {{if .RecordReadError}}<p class="read-error">Team records could not be read.</p>{{end}}
   {{if .ModelRequestReadError}}<p class="read-error">Model requests not read.</p>{{end}}
@@ -36,9 +38,9 @@
             </div>
           </div>
         </div>
-        <div class="org-tools" role="group" aria-label="Zoom">
-          <button type="button" class="btn tool-btn" aria-label="Zoom out" data-team-org-zoom="out">−</button><span class="zoom-level" data-team-org-percent></span><button type="button" class="btn tool-btn" aria-label="Zoom in" data-team-org-zoom="in">+</button><button type="button" class="btn tool-btn" aria-label="Fit the chart" data-team-org-fit>Fit</button>
-        </div>
+      </div>
+      <div class="org-tools" role="group" aria-label="Zoom">
+        <button type="button" class="btn tool-btn" aria-label="Zoom out" data-team-org-zoom="out">−</button><span class="zoom-level" data-team-org-percent></span><button type="button" class="btn tool-btn" aria-label="Zoom in" data-team-org-zoom="in">+</button><button type="button" class="btn tool-btn" aria-label="Fit the chart" data-team-org-fit>Fit</button>
       </div>
       {{template "team-list" $.Data}}
       <div class="org-legend" data-team-org-legend>
@@ -56,12 +58,12 @@
       {{with .TeamID}}<a class="btn" href="#{{.}}">Open team</a>{{end}}
     </aside>{{end}}
     {{template "team-list-panels" $}}
-  </div>{{else}}{{if not (or $.Data.RecordReadError $.Data.NoChart)}}<p class="org-empty" data-team-org-empty>{{if $closed}}No open teams.{{else}}No teams yet. Ask the coordinator to set one up.{{end}} To start a team yourself, run the command in the repository. <button type="button" class="btn small copy" data-command="amq team new" aria-label="Copy the command that starts a team">Copy command</button></p>{{end}}
+  </div>{{else}}{{if not (or $.Data.RecordReadError $.Data.NoChart)}}<p class="org-empty" data-team-org-empty>{{if $closed}}No teams are open. Ask the coordinator to start one, or use Resume team below.{{else}}No teams yet. Ask the coordinator to start one, then approve it in the Inbox.{{end}}</p>{{end}}
   {{if $.Data.ListRows}}<h2 class="list-heading" id="team-list-heading">Agents</h2><div class="org-body" data-team-org-body><div class="org-main">{{template "team-list" $.Data}}</div>{{template "team-list-panels" $}}</div>{{end}}{{end}}
   {{with .NoChart}}<p class="org-empty" data-team-no-chart>No chart yet: {{range $i, $team := .}}{{if $i}}, {{end}}<a href="#{{$team.ID}}">{{$team.Name}}</a>{{end}}</p>{{end}}
   {{if .OwnerSeats}}<h2 class="list-heading" id="team-other-seats-heading">Coordinator</h2>
     {{range .OwnerSeats}}<article class="card team-other-seat" aria-label="{{.Handle}}"><h3>{{.Handle}}</h3><p>{{teamSeatWord .State}}{{if .Why}} · {{.Why}}{{end}}</p>
-      {{if and $.WriteToken .OwnerSend}}{{template "owner-send-form" (ownerSendForm .Handle .OwnerSendSession $.OwnerSendMaxBytes $.AnswerLimit)}}{{else if .Action}}<p class="note">To message {{.Handle}}, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.Action.Command}}" aria-label="Copy command: message {{.Handle}}">Copy command</button></p>{{end}}
+      {{if and $.WriteToken .OwnerSend}}{{template "owner-send-form" (ownerSendForm .Handle .OwnerSendSession $.OwnerSendMaxBytes $.AnswerLimit)}}{{else if .Action}}<p class="note">This copy of the board is read-only. Open the live board to message {{.Handle}}.</p>{{end}}
     </article>{{end}}{{end}}
   {{if $closed}}<h2 class="list-heading">Closed teams</h2><div class="card team-closed"><p class="team-small">A closed team keeps its mail. Open it to resume it.</p><ul class="team-closed-list">{{range .Sessions}}{{if .Closed}}<li><a class="tag" href="#{{.ID}}">{{.Name}}</a></li>{{end}}{{end}}</ul></div>{{end}}
   </div>
@@ -76,9 +78,9 @@
       {{if .CloseOutcome}}<div class="session-launch" data-close-outcome="{{.CloseOutcome}}" data-session="{{.Session}}">
         {{with .LaunchState}}<span class="session-launch-state">{{.}}</span>{{end}}
         {{if $.WriteToken}}
-          {{with .CloseAction}}{{if .Enabled}}<button type="button" class="btn danger" data-launch-start="close.session" data-session="{{.Session}}" data-generation="{{.Generation}}">Close team</button>{{else if .LeadHandle}}<button type="button" class="btn danger" data-ask-close data-session="{{.Session}}" data-lead="{{.LeadHandle}}">Ask the team lead to close the team</button>{{else}}<span class="session-launch-reason">{{.Reason}}</span>{{end}}{{end}}
+          {{with .CloseAction}}{{if .Enabled}}<button type="button" class="btn danger" data-launch-start="close.session" data-session="{{.Session}}" data-generation="{{.Generation}}">Close team</button>{{else if .LeadHandle}}<button type="button" class="btn danger" data-ask-close data-session="{{.Session}}" data-lead="{{.LeadHandle}}"{{with .StopWarning}} data-stop-warning="{{.}}"{{end}}>Ask the team lead to close the team</button>{{else}}<span class="session-launch-reason">{{.Reason}}</span>{{end}}{{end}}
           {{with .ResumeAction}}<button type="button" class="btn" data-launch-start="resume.session" data-session="{{.Session}}" data-generation="{{.Generation}}" {{if not .Enabled}}disabled title="{{.Reason}}"{{end}}>Resume team</button>{{if .Reason}}<span class="session-launch-reason">{{.Reason}}</span>{{end}}{{end}}
-          <span class="session-launch-result" role="status" aria-live="polite"></span><button type="button" class="btn small copy" data-launch-check data-project-folder hidden>Copy check command</button>
+          <span class="session-launch-result" role="status" aria-live="polite"></span><span class="note" data-launch-check hidden>Ask the coordinator to check this.</span>
         {{end}}
       </div>{{end}}
     </header>
@@ -107,7 +109,7 @@
           </div>
           {{if $change}}<div class="team-change" id="team-change-{{$team.Session}}-{{.Handle}}" hidden>
             <div class="team-change-actions">{{template "model-change-toggle" .}}{{if $remove}}<button type="button" class="btn small danger coders-change-open team-coder-remove" data-coder-remove data-session="{{$team.Session}}" data-handle="{{.Handle}}">Ask to remove {{.Handle}}</button>{{end}}</div>
-            {{if $remove}}<div class="team-coder-remove-feedback" data-coder-remove-area><span data-coder-remove-result role="status" aria-live="polite" hidden></span> <button type="button" class="btn small copy" data-coder-remove-thread hidden>Copy thread command</button> <button type="button" class="btn small coders-change-open" data-coder-remove-retry hidden>Ask again</button></div>{{end}}
+            {{if $remove}}<div class="team-coder-remove-feedback" data-coder-remove-area><span data-coder-remove-result role="status" aria-live="polite" hidden></span> <span class="note" data-coder-remove-thread hidden>Use Ask to remove {{.Handle}} to check the request, then read the team conversation for the answer.</span> <button type="button" class="btn small coders-change-open" data-coder-remove-retry hidden>Ask again</button></div>{{end}}
             {{template "model-change-panel" .}}
           </div>{{end}}</div>{{end}}
           {{if eq (teamCoderCount $team.Agents) 0}}<p class="team-small team-no-coders">No coders yet.</p>{{end}}
@@ -140,7 +142,7 @@
           <form class="composer inline" aria-label="Message {{$team.Name}}" data-owner-send-form data-session="{{$team.OwnerSendSession}}" data-handle="{{$team.OwnerSendHandle}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
             <textarea class="composer-text" rows="2" required data-owner-send-text aria-label="Message the {{$team.Name}} team" placeholder="Message the team. The team lead passes it on."></textarea>
             <div class="composer-row"><span class="calm-pill">To: team lead</span><input type="hidden" data-owner-send-kind value="todo"><button class="btn primary" type="submit">Send</button></div>
-            <p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn small copy">Copy command</button></div>
+            <p class="owner-send-result" role="status" aria-live="polite"></p><p class="check-thread" hidden>The message result is unconfirmed, so ask the team lead to check the thread before you use Send again.</p>
           </form>
         </div>{{end}}
       </section>
@@ -176,12 +178,12 @@
 {{define "owner-send-form"}}<details class="owner-send item-details"><summary>Message {{.Handle}}</summary><form data-owner-send-form data-session="{{.Session}}" data-handle="{{.Handle}}" data-owner-send-max-bytes="{{.MaxBytes}}" data-owner-send-limit="{{.Limit}}">
         <label>Kind<select data-owner-send-kind><option value="todo">Message</option><option value="question">Request</option></select></label>
         <label>Text<textarea rows="4" required data-owner-send-text></textarea></label>
-        <button type="submit" class="btn small primary">Send</button><p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn small copy">Copy command</button></div>
+        <button type="submit" class="btn small primary">Send</button><p class="owner-send-result" role="status" aria-live="polite"></p><p class="check-thread" hidden>The message result is unconfirmed, so ask {{.Handle}} to check the thread before you use Send again.</p>
       </form></details>{{end}}
 {{define "team-list-panels"}}{{range .Data.ListRows}}{{if .OffChart}}{{$row := .}}<aside class="org-detail" id="{{.PanelID}}" aria-label="Agent details" data-team-detail data-org-detail="{{.Session}}/{{.Handle}}" hidden>
       <div class="detail-top"><div><div class="detail-kicker">{{if .NoTeam}}Not on a team{{else}}{{.Team}}{{end}}</div><h2 class="detail-name">{{.Handle}}</h2></div><button type="button" class="close-btn" id="{{.PanelID}}-close" aria-label="Close details" data-org-close><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
       {{template "org-asks" .Node}}
       <div><div class="detail-row"><span class="detail-key">AMQ session</span><span class="detail-value">{{.SessionName}}</span></div><div class="detail-row"><span class="detail-key">State</span><span class="detail-value">{{.StateWord}}{{if .Why}} · {{.Why}}{{end}}</span></div>{{if .Doing}}<div class="detail-row"><span class="detail-key">Doing now</span><span class="detail-value">{{.Doing}}</span></div>{{end}}{{if .LastActivity}}<div class="detail-row"><span class="detail-key">Last activity</span><span class="detail-value">{{.LastActivity}}</span></div>{{end}}{{if .UnreadMail}}<div class="detail-row"><span class="detail-key">Unread mail</span><span class="detail-value">{{.UnreadMail}}</span></div>{{end}}</div>
-      {{if and $.WriteToken .OwnerSend}}{{template "owner-send-form" (ownerSendForm .Handle .Session $.OwnerSendMaxBytes $.AnswerLimit)}}{{else}}{{with .Message}}<p class="note">To message {{$row.Handle}}, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}} aria-label="Copy command: message {{$row.Handle}}">Copy command</button></p>{{end}}{{end}}
-      {{with .WakeCheck}}<p class="note">To see what its wake is doing, run the wake check in the project folder. <button type="button" class="btn small copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}} aria-label="Copy wake check for {{$row.Handle}}">Copy wake check</button></p>{{end}}
+      {{if and $.WriteToken .OwnerSend}}{{template "owner-send-form" (ownerSendForm .Handle .Session $.OwnerSendMaxBytes $.AnswerLimit)}}{{else}}{{with .Message}}<p class="note">This copy of the board is read-only. Open the live board to message {{$row.Handle}}.</p>{{end}}{{end}}
+      {{with .WakeCheck}}<p class="note">Ask the coordinator to check this.</p>{{end}}
     </aside>{{end}}{{end}}{{end}}

@@ -751,6 +751,14 @@ func usageWithFlags(fs *flag.FlagSet, usage string, notes ...string) func() {
 	}
 }
 
+func usageWithSubcommands(usage func(), cmd *CommandInfo) func() {
+	return func() {
+		usage()
+		_ = writeStdout("\nSubcommands:\n")
+		_ = writeLines(commandTableLines(cmd.Children))
+	}
+}
+
 func usageWithHiddenFlags(fs *flag.FlagSet, usage string, hiddenFlags []string, notes ...string) func() {
 	return func() {
 		writeUsageToWithHiddenFlags(os.Stdout, fs, usage, hiddenFlags, notes...)

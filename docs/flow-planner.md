@@ -65,6 +65,7 @@ or stale inputs stay neutral and are listed explicitly in the plan:
 - Unknown account budget or machine load applies no limit, and the plan states
   what it did not check.
 - Unknown history falls back to priority, then age.
+- Time and review-pass estimates disclose their starting values and measured sample counts until at least five samples are available.
 - An old reading or a passed reset window is treated as unknown.
 - No unknown input refuses a start, blocks a review, or ranks a model last.
 

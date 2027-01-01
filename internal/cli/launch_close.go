@@ -18,8 +18,8 @@ func runLaunchClose(args []string) error {
 	fs := flag.NewFlagSet("launch close", flag.ContinueOnError)
 	session := fs.String("session", "", "Existing session under the current project")
 	root := fs.String("root", "", "Existing named session root under the current project")
-	dry := fs.Bool("dry-run", false, "Inspect without locking or closing terminals")
-	stop := fs.Bool("stop", false, "Check Claude session records and ask live idle pi and Claude seats to exit; other live seats stay refused")
+	dry := fs.Bool("dry-run", false, "Inspect without stopping seats or closing terminals")
+	stop := fs.Bool("stop", false, "Stop verified idle pi, Claude and managed Codex seats. "+launch.CloseStopWarning(true, true))
 	removeWorktrees := fs.Bool("remove-worktrees", false, "Remove merged, clean seat worktrees after closing; never force removal")
 	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop seat exit, wake retirement and recovery (1s..120s)")
 	nonce := fs.String("if-generation", "", "Require this exact binding generation")
@@ -27,7 +27,9 @@ func runLaunchClose(args []string) error {
 	usage := usageWithFlags(fs, "amq launch close (--session NAME | --root PATH) [--stop] [--wait DURATION] [--remove-worktrees] [--dry-run] [--if-generation NONCE] [--json]",
 		"Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.",
 		"A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).",
-		"With --stop, AMQ checks every live Claude seat's own session record and types /exit once through its verified terminal wake when idle and proven safe, and asks each live idle pi seat to exit through its bridge. A busy turn, changed conversation, unsent editor text, an open prompt, or a seat process or terminal that AMQ cannot verify refuses the stop. Dry-run prints every Claude result. Seats stop one after another, so an earlier seat can already be stopped when a later one refuses; the layout then stays open, and a second run continues with the seats that still run. Leftover wakes of exited seats are retired or recovered under exact generation/owner CAS before closing.",
+		"With --stop, AMQ asks idle pi seats to exit through their bridge. It checks each Claude session record and types /exit once through its verified terminal wake. Busy seats, open prompts, unverified identities and unsent pi or Claude input prevent the stop.",
+		"On macOS, AMQ sends one SIGTERM to an idle native Codex process in its own managed tmux or Rex pane. It checks the saved chat, live local server and terminal wake again before acting. Use --dry-run to see the checks and resume commands.",
+		"Seats stop one after another. If a later seat refuses, the layout stays open. Quit that seat by hand and run close again. AMQ verifies the owners and generations of leftover wakes before retiring or recovering them.",
 		"With --remove-worktrees, seat worktrees are audited after a successful close. Only merged, clean, unlocked linked worktrees are removed without force; kept paths and reasons are reported without changing the close result.")
 	// FlagSet also calls Usage on parse errors. Only an explicit help request
 	// prints usage to stdout; JSON errors must remain a single document.
@@ -106,7 +108,7 @@ func runLaunchClose(args []string) error {
 			result = launch.CloseLayout(launch.LayoutCloseRequest{
 				Root: pinned, Admission: admission, Session: *session, Generation: *nonce, DryRun: *dry,
 				Stop: *stop, Wait: *wait, RemoveWorktrees: *removeWorktrees, ProjectRoot: projectRoot,
-				Backends: launchBackends(), CheckRuntime: checkCloseRuntime, PlanStopSeats: planStopCloseSeats, CallerHandle: caller,
+				Backends: launchBackends(), CheckRuntime: checkCloseRuntime, PlanStopSeats: planCloseWithWarning, CallerHandle: caller,
 			})
 			if result.ExitCode == ExitSuccess && !*dry {
 				if cleanupErr := cleanupClosedStartupSignals(pinned.Base(), result.Targets); cleanupErr != nil {
@@ -127,6 +129,11 @@ func runLaunchClose(args []string) error {
 			return err
 		}
 	} else {
+		if result.DryRun && result.StopWarning != "" {
+			if err := writeStdoutLine(result.StopWarning); err != nil {
+				return err
+			}
+		}
 		for _, target := range result.Targets {
 			if target.StopPreflight != "" {
 				line := target.Handle + ": " + target.StopPreflight
@@ -134,6 +141,11 @@ func runLaunchClose(args []string) error {
 					line += ": " + target.StopDetail
 				}
 				if err := writeStdoutLine(line); err != nil {
+					return err
+				}
+			}
+			if target.ResumeCommand != "" && (result.DryRun || target.StopState == "stopped") {
+				if err := writeStdoutLine(target.Handle + " resume: " + target.ResumeCommand); err != nil {
 					return err
 				}
 			}
@@ -164,6 +176,36 @@ func runLaunchClose(args []string) error {
 		return WithExitCode(result.ExitCode, errors.New(why))
 	}
 	return nil
+}
+
+func planCloseWithWarning(req launch.StopSeatsRequest) (launch.StopSeatPlan, string, string, error) {
+	plan, handle, reason, err := planStopCloseSeats(req)
+	if err == nil && !req.DryRun {
+		if warning, handle := launchCloseStopWarning(req.Targets); warning != "" {
+			if err := writeStderr("%s\n", warning); err != nil {
+				return nil, handle, "stop_warning_failed", err
+			}
+		}
+	}
+	return plan, handle, reason, err
+}
+
+func launchCloseStopWarning(targets []launch.LayoutCloseTarget) (string, string) {
+	handle := ""
+	for _, target := range targets {
+		if target.StopSeam == launch.StopSeamClaudeTerminal || target.StopSeam == launch.StopSeamCodexSignal {
+			handle = target.Handle
+			break
+		}
+	}
+	return launch.CloseStopWarning(
+		slices.ContainsFunc(targets, func(target launch.LayoutCloseTarget) bool {
+			return target.StopSeam == launch.StopSeamClaudeTerminal
+		}),
+		slices.ContainsFunc(targets, func(target launch.LayoutCloseTarget) bool {
+			return target.StopSeam == launch.StopSeamCodexSignal
+		}),
+	), handle
 }
 
 func discoverLaunchCloseProjectRoot() (string, error) {

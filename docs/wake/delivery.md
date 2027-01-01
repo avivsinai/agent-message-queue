@@ -215,9 +215,10 @@ it, and how the owner can read mail immediately. Both JSON schemas expose
 holds input but the evidence is uncertain. An unknown age omits
 `opened_at` and `age_seconds`. The notification loop has its own health
 status. A seat with the hook doorbell can report a held typed fallback
-while the hook channel remains enabled. Startup also retains its `startup_hold` object. The pre-marker
-launch pipe synchronizes one launch until it publishes its decision or
-exits and is outside the dialog inspection.
+while the hook channel remains enabled. Startup also retains its `startup_hold`
+object. Its `kind` is the marker kind. For Claude, an empty kind means folder
+trust is pending. The pre-marker launch pipe synchronizes one launch until it
+publishes its decision or exits and is outside the dialog inspection.
 
 Local send and reply report missing unguarded managed Startup evidence at
 120 seconds. Guarded holds retain their existing 10-minute attention

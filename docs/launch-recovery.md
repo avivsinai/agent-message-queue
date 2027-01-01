@@ -488,22 +488,47 @@ when AMQ recorded the seat's own terminal process: a launch does so with
 `recover_exited_seats`, and `amq launch seat replace` always does. Otherwise it
 stays refused. A Claude Code seat on macOS exits through its terminal wake
 only when Claude's own session record proves the exact interactive process,
-conversation, process start, and idle status, the dialog hooks prove no question
-or permission dialog is open, and the terminal's
-last read was AMQ's own completed write. That read fact is kept even while the
+conversation, process start, and idle status, no question or permission dialog
+is open, and the terminal's last read was AMQ's own completed write. With
+working dialog hooks, the wake uses those hooks to prove the dialog state. That read fact is kept even while the
 `input_guard` waiting policy is off. A seat with no AMQ doorbell since its wake
 started, AMQ's own unsubmitted text, or an earlier incomplete delivery refuses.
-The wake types `/exit` once, with no rescue Enter and no signal. A later read
-(including a focus report), an unusable read time, Linux, or any missing proof
-refuses and names the seat and reason. Only the read sampled after the raw
+With working dialog hooks, the wake types `/exit` once, with no rescue Enter
+and no signal. When the dialog hook is entirely missing, the wake instead sends
+one `SIGTERM` to the exact Claude process after the same final process, idle,
+dialog and terminal-read checks under its lock. A partial, disabled, stale or
+unreadable hook still refuses. The signal path loses text typed but not sent;
+the dry-run and close warning say so. A later read (including a focus report),
+an unusable read time, Linux, or any missing proof refuses and names the seat
+and reason. Only the read sampled after the raw
 `/exit` settle and one 10 ms poll (about 160 ms) is credited to AMQ. A key between the drain and
 that sample counts as AMQ's own, as for the doorbell guard; a read first visible
 after the sample fails closed. Any later read, including one during the final
 Claude check, refuses. Close refuses on paste seats; Claude uses raw delivery by
 default. Dry-run reports `stop_preflight: ready` or its refusal reason for
-every live Claude seat. Other live providers remain refused. Seats stop one
-after another, so an earlier seat can
-already be stopped when a later one refuses. The layout then stays open, and a
+every live Claude seat. A ready result prints `claude --resume ID`; run it in
+the original folder with the same Claude configuration directory. A signal-stop
+normally returns exit status 143.
+
+**Claude seats without dialog hooks and all stopped Codex seats get a stop
+signal. Text typed but not sent is lost.** Save any drafts first. Preview with `amq launch close --session NAME --stop --dry-run`.
+On macOS, `--stop` can stop a native Codex program running alone in its
+managed tmux or Rex pane. AMQ checks the process, its start time and boot,
+the pane and foreground terminal, the wake, the local daemon and the saved
+chat. The daemon must confirm the chat and folder, an idle turn, no open
+question, no background terminal and no queued message. AMQ refuses a shared
+chat, a delivery in progress, an unverified check or a seat without a local
+daemon. Quit that seat by hand and run close again.
+
+AMQ repeats the checks before sending one `SIGTERM` to the exact Codex
+process. A new turn can still start between the last check and the signal.
+AMQ sends no keys and no second signal. It waits for exit before closing the
+terminal because Codex can leave the terminal in raw mode. To continue a
+saved chat, run the printed `codex resume ID` command in its original folder
+with the same Codex home.
+
+Other live providers remain refused. Seats stop one after another. An earlier
+seat can already be stopped when a later one refuses. The layout then stays open, and a
 second run continues with the seats that still run. `--wait` is one absolute deadline shared by every seat for wake
 retirement, stop dispatch, exit observation, and owner-bound wake recovery. The wake's connection handler caps each Claude request at 30 seconds.
 If the wake accepts a Claude preflight but never replies, the handler returns `stop_timed_out` at the request deadline.
@@ -548,7 +573,9 @@ change the successful layout close; one failure does not prevent other
 eligible removals.
 
 The `amq/launch-close/v1` result gives the session, backend, generation,
-binding state, per-target outcomes and exit code. A feasible preview reports
+binding state, per-target outcomes and exit code. A Codex stop includes
+`stop_warning` and the target's `stop_seam: codex_signal`. A verified chat
+also has a `resume_command`. A feasible preview reports
 `would_close`. Apply reports `closed` after verifying terminal absence,
 persisting the close, removing the exact binding and syncing its directory.
 Before removing the binding, it atomically writes mode-0600

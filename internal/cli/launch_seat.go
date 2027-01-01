@@ -19,11 +19,11 @@ import (
 func runLaunchSeat(args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fs := flag.NewFlagSet("launch seat", flag.ContinueOnError)
-		usage := usageWithFlags(fs, "amq launch seat <subcommand> [options]",
+		usage := usageWithSubcommands(usageWithFlags(fs, "amq launch seat <subcommand> [options]",
 			"Manage one seat of a running managed launch without restarting surviving sibling seats.",
-			"Live seats are refused except for an idle Pi model-only replacement with --keep-conversation and --stop. Other live seats must exit first; --stop also retires a leftover wake on an already-exited seat.")
+			"Live seats are refused except for an idle Pi model-only replacement with --keep-conversation and --stop. Other live seats must exit first; --stop also retires a leftover wake on an already-exited seat."),
+			findChild(findCommand("launch").Children, "seat"))
 		usage()
-		_ = writeStdout("\nSubcommands:\n  add      Declare and join one managed seat to a running tmux, Rex, or Ghostty layout.\n  replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.\n  remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.\n")
 		if len(args) == 0 {
 			return UsageError("launch seat requires a subcommand: add, replace, or remove")
 		}

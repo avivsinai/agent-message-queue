@@ -43,8 +43,8 @@ func TestOneWayAnswerUsesSignoffWithoutClientHold(t *testing.T) {
   assert.strictEqual(row.dataset.delivery, "refused");
   assert.strictEqual(row.querySelector(".answer-state-title").textContent, "Not sent");
   assert.strictEqual(row.querySelector("[data-answer-state] .answer-result").textContent, "This browser has no passkey support. Open the page in Safari or Chrome, or answer in the terminal. Nothing reached " + to + ".");
-  const copy = row.querySelector("[data-answer-copy]");
-  assert.ok(shown(copy) && copy.textContent === "Copy the command for answer A" && copy.dataset.command, "the refused one-way answer has no terminal answer");
+  const retry = row.querySelector("[data-answer-retry]");
+  assert.ok(shown(retry) && row.querySelector(".answer-note").textContent === "Use Try again.", "the refused one-way answer has no next step");
 `)
 }
 
@@ -107,10 +107,9 @@ Object.assign(context, {AbortController, atob, btoa});
 `)
 }
 
-// With no passkey set up, a one-way card says so before the owner chooses:
-// the notice stands in the place of the bar, with the setup command one press
-// away and the terminal command of the chosen answer. Check again reads the
-// passkey state from the board and gives the bar back.
+// With no passkey set up, a one-way card says so before the owner chooses.
+// The notice gives the terminal instruction. Check again reads the passkey
+// state from the board and gives the bar back.
 func TestOneWayAnswerWithNoPasskeySaysSoBeforeTheChoice(t *testing.T) {
 	s := newServedInboxWith(t, oneWayAsk(t))
 	m := s.model
@@ -129,15 +128,14 @@ func TestOneWayAnswerWithNoPasskeySaysSoBeforeTheChoice(t *testing.T) {
 	}
 	runServedPage(t, off.String(), answerCardJS+`
   const row = card(`+strconv.Quote(s.item)+`), bar = row.querySelector("[data-answer-bar]"), notice = row.querySelector("[data-answer-state]");
-  const add = notice.querySelector("[data-passkey-setup]"), copy = notice.querySelector("[data-answer-copy]");
   assert.ok(!shown(bar) && shown(notice), "the card with no passkey shows the send bar");
   assert.strictEqual(notice.querySelector(".answer-state-title").textContent, "This answer needs a passkey. No passkey is set up here.");
-  assert.strictEqual(notice.querySelector(".answer-result").textContent, "Run amq-board passkey add once in a terminal, or answer from a terminal.");
-  assert.ok(shown(add) && add.textContent === "Copy the setup command" && add.dataset.command === "amq-board passkey add", "the setup command is not one press away");
-  assert.ok(shown(copy) && copy.disabled && copy.textContent === "Choose an answer to copy its command", "the answer copy button does not say what it waits for");
+  assert.strictEqual(notice.querySelector(".answer-result").textContent, "Only you can do this, in a terminal. Ask the coordinator for the exact command.");
+  assert.ok(shown(row.querySelector("[data-passkey-check]")), "the passkey check has no board action");
   assert.ok(!shown(row.querySelector("[data-door-step]")), "the door sentence promises a passkey step");
   choose(pick(row, "Go"));
-  assert.ok(!copy.disabled && copy.textContent === "Copy the command for answer A" && copy.dataset.command, "the chosen answer has no terminal command");
+  assert.strictEqual(notice.querySelector(".answer-result").textContent, "Only you can do this, in a terminal. Ask the coordinator for the exact command.");
+  assert.ok(shown(row.querySelector("[data-passkey-check]")), "the chosen answer loses the passkey check");
   assert.strictEqual(posts.length, 0, "the card sent a request");
 
   // The owner ran the setup command.
@@ -172,7 +170,7 @@ context.navigator.credentials = {get() { throw new Error("the prompt opened for 
   assert.strictEqual(row.dataset.delivery, "refused");
   assert.strictEqual(row.querySelector(".answer-state-title").textContent, "Not sent");
   assert.strictEqual(row.querySelector("[data-answer-state] .answer-result").textContent, "The question changed. Reload the page.");
-  assert.ok(!shown(row.querySelector("[data-answer-retry]")) && !shown(row.querySelector("[data-answer-copy]")), "a changed question offers the old answer again");
+  assert.ok(!shown(row.querySelector("[data-answer-retry]")) && !shown(row.querySelector(".card-fallback")), "a changed question offers the old answer again");
 `)
 }
 

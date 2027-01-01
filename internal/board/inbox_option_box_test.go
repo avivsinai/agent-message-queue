@@ -17,13 +17,12 @@ import (
 
 // optionBoxCard is one Inbox card as the owner sees it before any click: the
 // text outside hidden elements and closed disclosures (a closed disclosure
-// shows only its summary), the option boxes, the visible copy buttons, and
-// whether the card holds a command field.
+// shows only its summary), the option boxes, and whether the card holds a
+// command field.
 type optionBoxCard struct {
-	visible       string
-	boxes         []optionBox
-	visibleCopies []string
-	commandField  bool
+	visible      string
+	boxes        []optionBox
+	commandField bool
 }
 
 // optionBox is one option row. On a page that can answer, the row holds a
@@ -110,9 +109,6 @@ func readOptionBoxCard(t *testing.T, page, cardID string) optionBoxCard {
 				_, box.ownWords = attrs["data-own-words"]
 			}
 			stack = append(stack, f)
-			if command := attrs["data-command"]; command != "" && !hidden() {
-				card.visibleCopies = append(card.visibleCopies, command)
-			}
 			if value := attrs["value"]; value != "" && attrs["type"] != "hidden" && !hidden() {
 				card.visible += " " + value
 			}
@@ -164,7 +160,7 @@ func inOrder(text string, parts ...string) bool {
 // Against). On a page that can answer, the rows are one native radio group:
 // the recommended option starts chosen, "Answer in your own words" is the
 // last row, and no row is a button. No command text shows on any card. Every
-// page renders one copy button per option, so a page without script can
+// page renders a plain terminal fallback, so a page without script can
 // still answer; they copy without showing the command.
 func TestInboxOptionBoxesShowTheChoiceAndHideCommands(t *testing.T) {
 	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
@@ -248,10 +244,8 @@ func TestInboxOptionBoxesShowTheChoiceAndHideCommands(t *testing.T) {
 			if card.commandField || strings.Contains(card.visible, "amq ") || strings.Contains(out.String(), "Terminal commands") {
 				t.Errorf("a command shows on the card: field %t, text %q", card.commandField, card.visible)
 			}
-			for _, label := range []string{"Full rewrite", "Small fix", "Wait"} {
-				if !strings.Contains(card.visible, "Copy answer: "+label) {
-					t.Errorf("no copy button for %q on the %s", label, page.name)
-				}
+			if !strings.Contains(card.visible, "Only you can do this, in a terminal. Ask the coordinator for the exact command.") {
+				t.Errorf("no terminal instruction on the %s", page.name)
 			}
 		})
 	}
@@ -405,29 +399,15 @@ const answerCardJS = `
   const shown = node => { for (let n = node; n; n = n.parentNode) if (n.hidden) return false; return true; };
 `
 
-// Owner report: a refused answer said only "Not sent: ..." under the card
-// and left no next step. The card now shows one notice in the place of the
-// bar: the title "Not sent", a sentence that says why and that nothing was
-// sent, Try again, and one copy button for the chosen answer. Try again sends
-// the same answer once more. The Inbox shows no commands, so the copy button
-// copies without showing one.
-func TestRefusedAnswerOffersTryAgainAndOneCopy(t *testing.T) {
+// A refused answer shows one notice in place of the bar, with its reason
+// and Try again. Try again sends the same answer once more.
+func TestRefusedAnswerOffersTryAgain(t *testing.T) {
 	s := newServedInbox(t)
-	want := s.model.Inbox.Items[0].Answer
-	var command string
-	for _, answer := range want {
-		if answer.Label == "answer Small fix" {
-			command = answer.Command
-		}
-	}
-	if command == "" {
-		t.Fatalf("the question has no command for Small fix: %+v", want)
-	}
 	runServedPage(t, s.page(t), answerCardJS+`
   respond = () => ({status: 409, body: {reason: "the board could not check that this question is still open"}});
   const row = card(`+strconv.Quote(s.item)+`), to = row.dataset.answerTo;
-  const notice = row.querySelector("[data-answer-state]"), retry = row.querySelector("[data-answer-retry]"), copy = row.querySelector("[data-answer-copy]");
-  assert.ok(notice.hidden && !shown(retry) && !shown(copy), "the card shows a result before any answer");
+  const notice = row.querySelector("[data-answer-state]"), retry = row.querySelector("[data-answer-retry]");
+  assert.ok(notice.hidden && !shown(retry), "the card shows a result before any answer");
   choose(pick(row, "Small fix"));
   await press(row);
   assert.strictEqual(answers().length, 1, "the bar button did not post once");
@@ -435,13 +415,11 @@ func TestRefusedAnswerOffersTryAgainAndOneCopy(t *testing.T) {
   assert.strictEqual(row.querySelector(".answer-state-title").textContent, "Not sent");
   assert.strictEqual(notice.querySelector(".answer-result").textContent, "The board could not check that this question is still open. Nothing reached " + to + ".");
   assert.ok(shown(retry) && retry.textContent === "Try again", "a refused answer has no Try again");
-  assert.ok(shown(copy) && copy.textContent === "Copy the command for answer A", "a refused answer has no copy button for the chosen answer: " + copy.textContent);
-  assert.strictEqual(copy.dataset.command, `+strconv.Quote(command)+`, "the copy button holds another command");
-  assert.ok(notice.querySelector(".answer-note").textContent.startsWith("The command sends the same answer from a terminal"), notice.querySelector(".answer-note").textContent);
+  assert.strictEqual(notice.querySelector(".answer-note").textContent, "Use Try again.");
   // One state at a time: the notice takes the place of the bar, and the old
   // list of copy links stays hidden.
   assert.ok(row.querySelector("[data-answer-bar]").hidden && !row.querySelector(".answer-hold"), "the bar or the clock shows beside the notice");
-  assert.strictEqual(row.querySelector(".card-copy").hidden, true, "the refused card shows every copy link");
+  assert.strictEqual(row.querySelector(".card-fallback").hidden, true, "the refused card shows the terminal fallback beside Try again");
   assert.strictEqual(row.querySelectorAll(".cmd, textarea[readonly]").length, 0, "a command shows on the card");
 
   // Try again sends the refused answer again, at once.
@@ -476,11 +454,11 @@ func TestUnconfirmedAnswerOffersNoSecondSend(t *testing.T) {
   assert.strictEqual(row.dataset.delivery, "unconfirmed");
   const notice = row.querySelector("[data-answer-state]");
   assert.strictEqual(row.querySelector(".answer-state-title").textContent, "Not confirmed");
-  assert.strictEqual(notice.querySelector(".answer-result").textContent, "The board does not know if " + to + " got answer B. Read the thread before you answer again.");
-  const thread = row.querySelector(".check-thread button");
-  assert.ok(shown(thread) && thread.dataset.command === "amq thread --id p2p/lead__user", "the thread command is not offered");
-  const retry = row.querySelector("[data-answer-retry]"), send = row.querySelector("[data-answer]");
-  assert.ok(!shown(retry) && !shown(row.querySelector("[data-answer-copy]")) && !shown(send), "an uncertain answer offers a second send");
+  assert.strictEqual(notice.querySelector(".answer-result").textContent, "The board does not know if " + to + " got answer B. Use Update the page before you answer again.");
+  const thread = row.querySelector(".check-thread");
+  assert.ok(shown(thread) && thread.textContent === "Use Update the page to check for the answer.", "the update instruction is not offered");
+  const retry = row.querySelector("[data-answer-retry]"), send = row.querySelector("[data-answer]"), update = notice.querySelector("[data-answer-update]");
+  assert.ok(!shown(retry) && shown(update) && !shown(send), "an uncertain answer offers a second send or no update");
   assert.ok(row.querySelectorAll("[data-option], [data-own-words]").every(n => n.disabled), "an uncertain answer left the options open");
   // No press and no key sends it again.
   const mark = timers.length;
@@ -638,46 +616,6 @@ func TestHoldIgnoresTheSecondPressOfADoublePress(t *testing.T) {
 `)
 }
 
-// Copy buttons show no command. When a browser cannot copy (a LAN address
-// has no clipboard), and only then, the command shows, selected in one field under its button, with one plain
-// sentence; a second failure reuses that field, and another button gets
-// its own.
-func TestCopyFallbackShowsTheCommandOnlyWhenCopyFails(t *testing.T) {
-	s := newServedInbox(t)
-	var static strings.Builder
-	if err := WriteHTML(&static, s.model, ""); err != nil {
-		t.Fatal(err)
-	}
-	runServedPage(t, static.String(), `
-  const announce = document.getElementById("announce");
-  const button = document.querySelector("#inbox .owner-item .card-copy button.copy");
-  assert.ok(button && button.textContent === "Copy answer: Full rewrite", "the read-only card has no copy button");
-  assert.strictEqual(document.querySelector(".copy-fallback"), null, "the command showed before any copy");
-  fire("click", button);
-  const fallback = button.nextElementSibling;
-  assert.ok(fallback && fallback.classList.contains("copy-fallback"), "a failed copy showed no command");
-  const field = fallback.querySelector("textarea");
-  assert.strictEqual(field.value, button.getAttribute("data-command"), "the field holds the wrong command");
-  assert.ok(field.readOnly && field.textSelected && document.activeElement === field, "the command is not selected for copying");
-  assert.strictEqual(field.getAttribute("aria-label"), "Command to copy", "the field has no name");
-  // This answer runs from the project folder: only now does the page say so.
-  assert.strictEqual(fallback.querySelector("label").nodes[0], "This browser cannot copy here. Select the command and copy it yourself. Run it from the project folder.");
-  assert.ok(button.classList.contains("is-failed"), "the button does not show the failure");
-  assert.strictEqual(announce.textContent, "Copy did not work in this browser. The command is selected.");
-  fire("click", button);
-  assert.strictEqual(document.querySelectorAll(".copy-fallback").length, 1, "a second failure added a second field");
-
-  // No page shows a command in a field, so each button gets its own field:
-  // a second command never overwrites the first.
-  const other = Array.from(document.querySelectorAll("#inbox button.copy")).find(b => b.getAttribute("data-command") !== button.getAttribute("data-command"));
-  assert.ok(other, "the fixture has no second copy command");
-  fire("click", other);
-  assert.strictEqual(document.querySelectorAll(".copy-fallback").length, 2, "a second command reused the first field");
-  assert.strictEqual(field.value, button.getAttribute("data-command"), "a second failure overwrote the first command");
-  assert.strictEqual(other.nextElementSibling.querySelector("textarea").value, other.getAttribute("data-command"), "the second field holds the wrong command");
-`)
-}
-
 // The whole page script runs on the served page in the page's asset order,
 // so a load order that breaks the page fails here:
 // the page reads heading, line, search, one chip row, cards. A press on an
@@ -710,7 +648,7 @@ func TestServedInboxSendsTheChosenAnswerFromTheBar(t *testing.T) {
 	out := runServedPage(t, html, answerCardJS+`
   const row = card(`+strconv.Quote(s.item)+`);
   assert.ok(row, "the card does not name its question");
-  assert.strictEqual(row.querySelector(".card-copy").hidden, true, "a page that can answer showed the copy buttons");
+  assert.strictEqual(row.querySelector(".card-fallback").hidden, true, "a page that can answer showed the terminal fallback");
   const to = row.dataset.answerTo, send = row.querySelector("[data-answer]"), say = row.querySelector("[data-answer-say]");
   const rewrite = pick(row, "Full rewrite"), small = pick(row, "Small fix");
   assert.ok(rewrite && !rewrite.disabled && !small.disabled, "the live page did not enable the options");
@@ -882,8 +820,7 @@ func TestServedReviewCardAnswersFromThePage(t *testing.T) {
   // words. The card now has the control.
   const update = receipt.querySelector("[data-retry]");
   assert.ok(!update.hidden && update.textContent === "Update the page", "a closed review has no way to update the page");
-  assert.ok(!shown(row.querySelector("[data-answer-retry]")) && !shown(row.querySelector("[data-answer-copy]")), "a closed review offers a second send");
-  assert.strictEqual(row.querySelector(".card-copy").hidden, true, "a closed review shows its copy buttons");
+  assert.ok(!shown(row.querySelector("[data-answer-retry]")) && !shown(row.querySelector(".card-fallback")), "a closed review offers a second send or terminal fallback");
   await press(row);
   assert.strictEqual(answers().length, 1, "a closed review was sent again");
 `)

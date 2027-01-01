@@ -75,12 +75,14 @@ type TeamRequestTrust struct {
 // public request. Payload holds the private launch plan; PlanDigest is the
 // exact plan the owner approves. ExpiresAt is never renewed by a repeat.
 type TeamRequest struct {
-	Requester    TeamRequester     `json:"requester"`
-	Request      TeamCreateRequest `json:"request"`
-	PlanDigest   string            `json:"plan_digest"`
-	ExpiresAt    time.Time         `json:"expires_at"`
-	NoticeID     string            `json:"notice_id,omitempty"`
-	NoticeThread string            `json:"notice_thread,omitempty"`
+	Requester           TeamRequester     `json:"requester"`
+	Request             TeamCreateRequest `json:"request"`
+	PlanDigest          string            `json:"plan_digest"`
+	ExpiresAt           time.Time         `json:"expires_at"`
+	NoticeID            string            `json:"notice_id,omitempty"`
+	NoticeThread        string            `json:"notice_thread,omitempty"`
+	StartupNoticeID     string            `json:"startup_notice_id,omitempty"`
+	StartupNoticeThread string            `json:"startup_notice_thread,omitempty"`
 	TeamRequestTrust
 }
 
@@ -381,21 +383,41 @@ func (s Store) withdrawTeamRequest(actionID string, requester TeamRequester, now
 // RecordTeamRequestNotice preserves the confirmed requester result on the
 // terminal action. A recorded notice makes terminal replays read-only.
 func (s Store) RecordTeamRequestNotice(actionID, id, thread string) error {
+	return s.recordTeamRequestNotice(actionID, id, thread, false)
+}
+
+// RecordTeamRequestStartupNotice preserves the one trust-wait notice without
+// consuming the final result notice slot.
+func (s Store) RecordTeamRequestStartupNotice(actionID, id, thread string) error {
+	return s.recordTeamRequestNotice(actionID, id, thread, true)
+}
+
+func (s Store) recordTeamRequestNotice(actionID, id, thread string, startup bool) error {
 	if id == "" || thread == "" {
 		return errors.New("team request notice is incomplete")
 	}
 	record, found, err := s.ReadOwnerAction(actionID)
-	if err != nil || !found || record.TeamRequest == nil || !record.Terminal {
+	if err != nil || !found || record.TeamRequest == nil || !startup && !record.Terminal || startup && (record.Terminal || record.State != TeamRequestStarting) {
 		return errors.New("team request result is unavailable")
 	}
-	if record.TeamRequest.NoticeID == id && record.TeamRequest.NoticeThread == thread {
-		return nil
-	}
-	if record.TeamRequest.NoticeID != "" || record.TeamRequest.NoticeThread != "" {
-		return errors.New("team request already has another notice")
-	}
 	request := *record.TeamRequest
-	request.NoticeID, request.NoticeThread = id, thread
+	if startup {
+		if request.StartupNoticeID == id && request.StartupNoticeThread == thread {
+			return nil
+		}
+		if request.StartupNoticeID != "" || request.StartupNoticeThread != "" {
+			return errors.New("team request already has another startup notice")
+		}
+		request.StartupNoticeID, request.StartupNoticeThread = id, thread
+	} else {
+		if request.NoticeID == id && request.NoticeThread == thread {
+			return nil
+		}
+		if request.NoticeID != "" || request.NoticeThread != "" {
+			return errors.New("team request already has another notice")
+		}
+		request.NoticeID, request.NoticeThread = id, thread
+	}
 	record.TeamRequest = &request
 	return s.writeOwnerAction(record)
 }

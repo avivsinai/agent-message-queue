@@ -107,9 +107,9 @@ func TestDefaultViewsStayBoundedWithoutMessageBodies(t *testing.T) {
 		if strings.Contains(out, sentinel) {
 			t.Errorf("%s view carries a message body", face)
 		}
-		if !strings.Contains(out, "--json") {
-			t.Errorf("%s view does not point to --json", face)
-		}
+	}
+	if !strings.Contains(largeText, "--json") {
+		t.Error("text view does not point to --json")
 	}
 	if grow := len(largeText) - len(smallText); grow > 1024 {
 		t.Errorf("text view grew %d bytes for 40 more requests", grow)

@@ -1,5 +1,6 @@
 {
   "reviewed_derived_fields": [
+    "pageModel.Collector",
     "ProjectPane.AnswerHoldMS",
     "Snapshot.Input.Config.AnswerHold",
     "Snapshot.Input.Config.OwnerQuestionReminder",
@@ -1071,7 +1072,7 @@
     "Snapshot.TeamPage.Sessions[0].Agents[1].ModelChange.ModelChoices[1]": false,
     "Snapshot.TeamPage.Sessions[0].Agents[1].ModelChange.ModelIDs[0]": false,
     "Snapshot.TeamPage.Sessions[0].Agents[1].ModelChange.ModelRequest.ActionID": false,
-    "Snapshot.TeamPage.Sessions[0].Agents[1].ModelChange.ModelRequest.CheckThread": true,
+    "Snapshot.TeamPage.Sessions[0].Agents[1].ModelChange.ModelRequest.CheckThread": false,
     "Snapshot.TeamPage.Sessions[0].Agents[1].ModelChange.ModelRequest.Handle": false,
     "Snapshot.TeamPage.Sessions[0].Agents[1].ModelChange.ModelRequest.Lead": false,
     "Snapshot.TeamPage.Sessions[0].Agents[1].ModelChange.ModelRequest.Model": false,
@@ -1343,7 +1344,7 @@
     "OwnerMail.pageRead.Argv[4]": false,
     "OwnerMail.pageRead.Argv[5]": false,
     "OwnerMail.pageRead.Argv[6]": false,
-    "OwnerMail.pageRead.Command": true,
+    "OwnerMail.pageRead.Command": false,
     "OwnerMail.pageRead.Label": false,
     "OwnerMail.pageRead.Purpose": false,
     "TeamConversation.pageMission.Message.Badge": false,

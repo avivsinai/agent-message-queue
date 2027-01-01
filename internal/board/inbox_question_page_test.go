@@ -114,7 +114,7 @@ func TestInboxQuestionCapsLongBodyWithTerminalFallback(t *testing.T) {
 			if err := WriteHTML(&page, m, ""); err != nil {
 				t.Fatal(err)
 			}
-			for _, want := range []string{"<details class=\"item-details question-body\"", "<summary>" + tc.more + "</summary>", `Message is longer than the board shows. <button type="button" class="linkish copy" data-command="`, "The diff is on the branch."} {
+			for _, want := range []string{"<details class=\"item-details question-body\"", "<summary>" + tc.more + "</summary>", `Message is longer than the board shows. Use ` + tc.more + ` to see the rest.`, "The diff is on the branch."} {
 				if !strings.Contains(page.String(), want) {
 					t.Errorf("long %s page lacks %q", tc.kind, want)
 				}
@@ -129,12 +129,10 @@ func TestInboxQuestionCapsLongBodyWithTerminalFallback(t *testing.T) {
 	}
 }
 
-// No command shows on the page. Every card renders its copy buttons, so a page without script still
-// has a way to act; the live page hides them on cards it answers itself.
-// They copy without showing the command, and no card holds a command field.
-// A tool approval has no command at all: only the board action or the
-// tool's own owner channel approves it, and its card says so.
-func TestCardCopyButtonsGiveEveryCardAWayToAct(t *testing.T) {
+// No command or copy button shows on a card. A live card keeps its board
+// answer control. A read-only card tells the owner the next step in plain
+// words. A tool approval also names its external owner channel.
+func TestCardsKeepBoardActionOrPlainGuidanceWithoutCopyButtons(t *testing.T) {
 	// A question card comes from a real question message through the
 	// projection, so its answer plan and its options are ones the board makes.
 	question := func(options bool) Model {
@@ -172,17 +170,17 @@ func TestCardCopyButtonsGiveEveryCardAWayToAct(t *testing.T) {
 		return m
 	}
 	for _, tc := range []struct {
-		name       string
-		model      Model
-		writeToken string
-		// noCommand is the sentence a card with no command to copy shows.
-		noCommand string
+		name        string
+		model       Model
+		writeToken  string
+		guidance    string
+		boardAnswer bool
 	}{
-		{name: "answerable question", model: question(false), writeToken: "token"},
-		{name: "review with page answers", model: review(), writeToken: "token"},
-		{name: "question on a read-only page", model: question(false)},
-		{name: "gate on a read-only page", model: gate(), noCommand: "Use the authenticated board action or the tool's real owner channel."},
-		{name: "options on a read-only page", model: question(true)},
+		{name: "answerable question", model: question(false), writeToken: "token", boardAnswer: true},
+		{name: "review with page answers", model: review(), writeToken: "token", boardAnswer: true},
+		{name: "question on a read-only page", model: question(false), guidance: "Only you can do this, in a terminal. Ask the coordinator for the exact command."},
+		{name: "gate on a read-only page", model: gate(), guidance: "Use the authenticated board action or the tool's real owner channel."},
+		{name: "options on a read-only page", model: question(true), guidance: "Only you can do this, in a terminal. Ask the coordinator for the exact command."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := tc.model
@@ -199,26 +197,13 @@ func TestCardCopyButtonsGiveEveryCardAWayToAct(t *testing.T) {
 				t.Fatal(err)
 			}
 			card := readOptionBoxCard(t, page.String(), inboxAnchor(item.ID))
-			if tc.noCommand != "" {
-				if len(card.visibleCopies) != 0 || !strings.Contains(card.visible, tc.noCommand) {
-					t.Errorf("the card copies %q and says %q; want no copy and %q", card.visibleCopies, card.visible, tc.noCommand)
-				}
-			} else {
-				// A question card copies its answers; a card with no answer copies
-				// its read command. Each copy is one of the card's own commands.
-				own := map[string]bool{item.Read.Command: true}
-				for _, answer := range item.Answer {
-					own[answer.Command] = true
-				}
-				if len(card.visibleCopies) == 0 {
-					t.Error("the card offers no copy button")
-				}
-				for _, command := range card.visibleCopies {
-					if !own[command] {
-						t.Errorf("the card copies a command that is not its own: %q", command)
-					}
-				}
+			if tc.boardAnswer && !strings.Contains(page.String(), `data-answer disabled`) {
+				t.Error("the live card has no board answer button")
 			}
+			if tc.guidance != "" && !strings.Contains(card.visible, tc.guidance) {
+				t.Errorf("the card says %q; want %q", card.visible, tc.guidance)
+			}
+			assertNoCopyCommandSurface(t, page.String())
 			if card.commandField || strings.Contains(card.visible, "amq ") {
 				t.Errorf("a command shows on the card: field %t, text %q", card.commandField, card.visible)
 			}
