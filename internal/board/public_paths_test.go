@@ -135,7 +135,7 @@ func TestPublicWorktreeLabelsHideNativeAndHomeFolders(t *testing.T) {
 	}
 }
 
-func TestPublicPageHeaderUsesLabelForEmptyProject(t *testing.T) {
+func TestPublicPageTitleHidesEmptyProjectDirectory(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
@@ -147,8 +147,8 @@ func TestPublicPageHeaderUsesLabelForEmptyProject(t *testing.T) {
 	if err := WriteHTML(&page, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(page.String(), home) || !strings.Contains(page.String(), `<title>repo · AMQ board</title>`) {
-		t.Fatalf("empty-project header exposes its directory: %s", page.String())
+	if strings.Contains(page.String(), home) || !strings.Contains(page.String(), `<title>AMQ Board - repo</title>`) {
+		t.Fatalf("empty-project title exposes its directory or hides its label: %s", page.String())
 	}
 	raw, err := json.Marshal(model)
 	if err != nil {

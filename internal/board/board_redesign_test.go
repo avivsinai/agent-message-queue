@@ -13,7 +13,7 @@ func TestRedesignShellRoutesAndRemovals(t *testing.T) {
 	}
 	html := out.String()
 	for _, want := range []string{
-		`<div class="shell" id="app">`, `id="sidebar"`, `<span class="brand-kit">AMQ board</span>`,
+		`<div class="shell" id="app">`, `id="sidebar"`, `<span class="brand-name">AMQ Board</span>`,
 		`href="#inbox"`, `href="#work"`, `href="#teams"`,
 		`href="#rules"`, `href="#health"`, `href="#usage"`,
 		`id="live"`, `id="live-fail"`, `Try again`,
