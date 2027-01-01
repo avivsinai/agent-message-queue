@@ -135,6 +135,33 @@ func TestRelayStatusHappyPathAndLifecycle(t *testing.T) {
 		t.Fatalf("changed reload configGen = %d, want 2", got)
 	}
 
+	// Regression (#3328 review): a refused duplicate relay start on the same
+	// config and busy port must leave the live relay healthy, at gen 1, and
+	// still able to publish fresh observations.
+	dupCfg := &relayConfig{
+		name: "relay.json", dir: server.config.dir, identity: identityName, cert: "cert.pem", key: "key.pem",
+		listen: server.node.swarm.ListenAddresses()[0], members: map[peer.ID]bool{id1: true}, limits: limits,
+	}
+	if dup, dupErr := startRelay(dupCfg, newReporter(t.Output())); dupErr == nil {
+		dup.close()
+		t.Fatal("duplicate relay on busy port unexpectedly succeeded")
+	}
+	beforeObs := *report.ObservedAt
+	time.Sleep(5 * time.Millisecond)
+	server.writeStatus()
+	out.Reset()
+	errBuf.Reset()
+	if code := run(t.Context(), []string{"status", "--config", cfgPath, "--json", "--require-pqc"}, &out, &errBuf); code != exitcode.ExitSuccess {
+		t.Fatalf("status after refused duplicate start exit = %d, want 0 (stdout=%s)", code, out.String())
+	}
+	var afterDup statusReport
+	if err := json.Unmarshal(out.Bytes(), &afterDup); err != nil {
+		t.Fatalf("unmarshal after duplicate start: %v", err)
+	}
+	if !afterDup.Running || afterDup.Health != "healthy" || afterDup.Generation != 1 || afterDup.ObservedAt == nil || !afterDup.ObservedAt.After(beforeObs) {
+		t.Fatalf("live relay status degraded after refused duplicate start: %+v (prev observed=%v)", afterDup, beforeObs)
+	}
+
 	// Short text form succeeds and lists both clients.
 	out.Reset()
 	errBuf.Reset()

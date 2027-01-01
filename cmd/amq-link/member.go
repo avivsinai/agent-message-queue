@@ -62,7 +62,7 @@ type companion struct {
 	tcp           *tcp.TcpTransport
 	link          *relayLink
 	rules         atomic.Pointer[rules]
-	status        *statusWriter
+	status        atomic.Pointer[statusWriter]
 	configGen     atomic.Int64
 	configOK      atomic.Bool
 	lastConfigKey string
@@ -109,8 +109,8 @@ func runMember(ctx context.Context, say *reporter) error {
 	defer func() { _ = c.node.Close() }()
 	c.attachStatus(dir)
 	defer func() {
-		if c.status != nil {
-			c.status.close()
+		if w := c.status.Load(); w != nil {
+			w.close()
 		}
 	}()
 	say.linef("ready as %s with %d bound peers", c.node.id, len(c.rules.Load().peers))
@@ -366,7 +366,7 @@ func (c *companion) attachStatus(dir string) {
 		return
 	}
 	c.configGen.Store(1)
-	c.status = w
+	c.status.Store(w)
 	c.node.sec.setOnChange(c.writeStatus)
 	c.node.swarm.Notify(&network.NotifyBundle{
 		ConnectedF:    func(network.Network, network.Conn) { c.writeStatus() },
@@ -376,7 +376,8 @@ func (c *companion) attachStatus(dir string) {
 }
 
 func (c *companion) writeStatus() {
-	if c.status == nil {
+	w := c.status.Load()
+	if w == nil {
 		return
 	}
 	c.mu.Lock()
@@ -406,7 +407,7 @@ func (c *companion) writeStatus() {
 		c.link.mu.Unlock()
 		res.Reservations = newResource(int64Ptr(reserved), int64Ptr(1), "reservations")
 	}
-	c.status.write(statusSnapshot{
+	w.write(statusSnapshot{
 		Mode:                 "member",
 		PeerID:               c.node.id.String(),
 		ConfigGeneration:     c.configGen.Load(),

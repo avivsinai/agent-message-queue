@@ -116,7 +116,7 @@ type relayServer struct {
 	gate       *gate
 	relay      *relay.Relay
 	members    *relayMembers
-	status     *statusWriter
+	status     atomic.Pointer[statusWriter]
 	configGen  atomic.Int64
 	configOK   atomic.Bool
 	certDigest atomic.Pointer[[32]byte]
@@ -160,8 +160,8 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 	}
 	defer func() {
 		if err != nil {
-			if s.status != nil {
-				s.status.close()
+			if w := s.status.Load(); w != nil {
+				w.close()
 			}
 			_ = s.node.Close()
 		}
@@ -196,11 +196,8 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 	s.node.host.SetStreamHandler(guestsProtocol, s.setGuests)
 	s.node.host.SetStreamHandler(inviteProtocol, s.invite)
 	s.node.host.SetStreamHandler(joinProtocol, s.join)
-	if w, werr := newStatusWriter(config.dir, relayStatusFileName(config.name)); werr == nil {
-		s.status = w
-		s.members.setOnChange(s.writeStatus)
-		s.node.sec.setOnChange(s.writeStatus)
-	}
+	s.members.setOnChange(s.writeStatus)
+	s.node.sec.setOnChange(s.writeStatus)
 	s.node.swarm.Notify(&network.NotifyBundle{
 		ConnectedF:    func(network.Network, network.Conn) { s.writeStatus() },
 		DisconnectedF: func(_ network.Network, c network.Conn) { s.members.forget(c); s.writeStatus() },
@@ -208,7 +205,12 @@ func startRelay(config *relayConfig, say *reporter) (_ *relayServer, err error) 
 	if err := s.node.swarm.Listen(config.listen); err != nil {
 		return nil, fmt.Errorf("cannot listen: %w", err)
 	}
-	s.writeStatus()
+	// Reserve the status generation only after Listen succeeds so a failed
+	// duplicate start never clobbers a live relay's generation or state file.
+	if w, werr := newStatusWriter(config.dir, relayStatusFileName(config.name)); werr == nil {
+		s.status.Store(w)
+		s.writeStatus()
+	}
 	say.linef("relay %s ready on %s for %d members", id, config.listen, len(config.members))
 	return s, nil
 }
@@ -329,13 +331,14 @@ func (s *relayServer) use(config *relayConfig) {
 }
 
 func (s *relayServer) writeStatus() {
-	if s.status == nil {
+	w := s.status.Load()
+	if w == nil {
 		return
 	}
 	reservations, circuits := s.members.counts()
 	limits := s.config.limits
 	conns, total, fullPQC, truncated := s.node.sec.snapshot(func(peer.ID, string) string { return "member-to-relay" })
-	s.status.write(statusSnapshot{
+	w.write(statusSnapshot{
 		Mode:                 "relay",
 		ConfigName:           s.config.name,
 		PeerID:               s.node.id.String(),
@@ -355,8 +358,8 @@ func (s *relayServer) writeStatus() {
 }
 
 func (s *relayServer) close() {
-	if s.status != nil {
-		s.status.close()
+	if w := s.status.Load(); w != nil {
+		w.close()
 	}
 	_ = s.relay.Close()
 	_ = s.node.Close()
