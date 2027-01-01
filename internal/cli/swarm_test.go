@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/swarm"
 )
 
@@ -490,6 +492,117 @@ func TestRunSwarmLeaveReleaseFailureKeepsMember(t *testing.T) {
 		}
 	}
 	t.Fatal("leaving member was unregistered after task release failed")
+}
+
+// Review finding: a failed leave must be retryable so it releases the rest and removes the member.
+func TestRunSwarmLeaveRetryReleasesTasksAndRemovesMember(t *testing.T) {
+	team := "leave-retry"
+	home := setupSwarmLeaveFixture(t, team, []map[string]any{
+		{"id": "t1", "title": "First", "status": swarm.TaskStatusInProgress, "assigned_to": "ext_codex_1"},
+		{"id": "t2", "title": "Second", "status": swarm.TaskStatusInProgress, "assigned_to": "ext_codex_1"},
+	})
+	if err := os.WriteFile(filepath.Join(home, ".claude", "tasks", team, "tasks.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureStdout(t, func() error {
+		return runSwarmLeave([]string{"--team", team, "--agent-id", "ext_codex_1"})
+	}); err == nil {
+		t.Fatal("first leave succeeded with an unreadable task list")
+	}
+	cfg, err := swarm.LoadTeam(team)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FindMemberByAgentID("ext_codex_1") == nil {
+		t.Fatal("failed leave removed the member")
+	}
+	writeTasksList(t, home, team, []map[string]any{
+		{"id": "t1", "title": "First", "status": swarm.TaskStatusInProgress, "assigned_to": "ext_codex_1"},
+		{"id": "t2", "title": "Second", "status": swarm.TaskStatusInProgress, "assigned_to": "ext_codex_1"},
+	})
+	if _, err := captureStdout(t, func() error {
+		return runSwarmLeave([]string{"--team", team, "--agent-id", "ext_codex_1"})
+	}); err != nil {
+		t.Fatalf("second leave: %v", err)
+	}
+	for id, task := range readRawSwarmTasks(t, home, team) {
+		if task["status"] != swarm.TaskStatusPending || task["assigned_to"] != nil {
+			t.Errorf("%s was not released: %#v", id, task)
+		}
+	}
+	cfg, err = swarm.LoadTeam(team)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FindMemberByAgentID("ext_codex_1") != nil {
+		t.Fatal("second leave kept the member registered")
+	}
+}
+
+// Review finding: release and claim must share their lock so concurrent updates cannot lose either task write.
+func TestRunSwarmLeaveReleaseSerializesWithClaim(t *testing.T) {
+	team := "leave-lock"
+	home := setupSwarmLeaveFixture(t, team, nil)
+	for i := 0; i < 200; i++ {
+		writeTasksList(t, home, team, []map[string]any{
+			{"id": "t1", "title": "Release", "status": swarm.TaskStatusInProgress, "assigned_to": "ext_codex_1"},
+			{"id": "t2", "title": "Claim", "status": swarm.TaskStatusPending},
+		})
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var claimErr, releaseErr error
+		go func() {
+			defer wg.Done()
+			<-start
+			claimErr = swarm.ClaimTask(team, "t2", "ext_other")
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, releaseErr = swarm.ReleaseTasks(team, "codex", "ext_codex_1")
+		}()
+		close(start)
+		wg.Wait()
+		if claimErr != nil || releaseErr != nil {
+			t.Fatalf("iteration %d: claim = %v, release = %v", i, claimErr, releaseErr)
+		}
+		tasks := readRawSwarmTasks(t, home, team)
+		if tasks["t1"]["status"] != swarm.TaskStatusPending || tasks["t1"]["assigned_to"] != nil {
+			t.Fatalf("iteration %d: release was lost: %#v", i, tasks["t1"])
+		}
+		if tasks["t2"]["status"] != swarm.TaskStatusInProgress || tasks["t2"]["assigned_to"] != "ext_other" {
+			t.Fatalf("iteration %d: claim was lost: %#v", i, tasks["t2"])
+		}
+	}
+}
+
+// Review finding: swarm leave must not alter an assignment made through the real dispatch path.
+func TestRunSwarmLeavePreservesDispatchAssignment(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "lead", "codex")
+	assigned := dispatchResult(t, root, dispatchTool, "assign", "work-swarm-leave", "--me", "lead", "--to", "codex", "--body", "Keep this assignment.", "--tracker", "none")
+	t.Setenv(envRoot, root)
+	path := filepath.Join(fsq.AgentInboxNew(root, "codex"), assigned.Opener+".md")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	team := "leave-dispatch"
+	setupSwarmLeaveFixture(t, team, []map[string]any{
+		{"id": "t1", "title": "Swarm", "status": swarm.TaskStatusInProgress, "assigned_to": "ext_codex_1"},
+	})
+	if _, err := captureStdout(t, func() error {
+		return runSwarmLeave([]string{"--team", team, "--agent-id", "ext_codex_1"})
+	}); err != nil {
+		t.Fatalf("runSwarmLeave: %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("dispatch assignment changed:\nbefore %q\nafter %q", before, after)
+	}
 }
 
 func TestRunSwarmClaim_DependencyGating_ReturnsError(t *testing.T) {

@@ -51,6 +51,8 @@ func TestCheck(t *testing.T) {
 		// never neglect, and the stall rule on its unread mail stands.
 		{name: "not measured seat never neglects ready work", state: StationNotMeasured, stage: StageReady, card: "one"},
 		{name: "not measured seat never neglects an in-progress card", state: StationNotMeasured, stage: StageInProgress, card: "one"},
+		// Review finding: an Off seat with an open dispatch card must keep that card visible in check.
+		{name: "off seat keeps its open card in check", state: StationOff, stage: StageInProgress, want: ProblemNotWorked, card: "one"},
 		{name: "working owner is clean", state: StationWorking, stage: StageInProgress, card: "one"},
 		// An open prompt marker past dialog_wait is a floor problem: only
 		// a person at that terminal can answer it.
