@@ -537,6 +537,26 @@ func TestPlanWorldProjectsPublishedStagesNamesAndLiveSeats(t *testing.T) {
 		return out
 	}
 
+	// Regression for kd4u1: a bead assigned to user without the human label was offered to a builder.
+	t.Run("a queued bead assigned to the owner waits for the owner", func(t *testing.T) {
+		cloned := cloneState()
+		cloned.Messages = nil
+		cloned.Input.Results[1].Result.Items = nil
+		alias := cloned.Tasks["task-demo-ready"].Authority
+		fact := cloned.Facts[alias]
+		fact.Fact.Owner = Owner{Kind: OwnerHuman, Display: "user"}
+		fact.Fact.Reason.Field = "assignee"
+		cloned.Facts[alias] = fact
+		world, err := cloned.PlanWorld(DefaultConfig(), fresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		moves := plan.Explain(world, "demo-ready")
+		if len(moves) != 1 || moves[0].Verb != plan.Wait || moves[0].Because.WaitFor != "the owner" {
+			t.Fatalf("owner assignment = %+v, want one wait for the owner", moves)
+		}
+	})
+
 	t.Run("closed pull requests never name an open card", func(t *testing.T) {
 		cloned := cloneState()
 		addBead(&cloned, "demo-closed-pr", StateQueued, false)
