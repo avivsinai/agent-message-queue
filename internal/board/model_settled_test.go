@@ -207,6 +207,8 @@ func TestModelHistoryVerifiesBriefChangedReference(t *testing.T) {
 		{name: "legacy review request delivery", value: "change-message", referenceID: "change-message", referenceTask: "task-one", referenceMinute: 1, referenceFrom: "alpha-2", referenceKind: "review_request"},
 		// Review finding: every ordinary task label must agree with the referenced task.
 		{name: "conflicting second task label", value: "change-message", referenceID: "change-message", referenceTask: "task-one", referenceMinute: 1, referenceContext: map[string]any{"task": "task-one"}, referenceExtraLabels: []string{"task:task-two"}},
+		// Review finding: identical task labels are not conflicts and must still excuse the round.
+		{name: "identical repeated task label", value: "change-message", referenceID: "change-message", referenceTask: "task-one", referenceMinute: 1, referenceExtraLabels: []string{"task:task-one"}, valid: true},
 		{name: "message before delivery", value: "change-message", referenceID: "change-message", referenceTask: "task-one", referenceMinute: -1},
 		{name: "message at delivery", value: "change-message", referenceID: "change-message", referenceTask: "task-one"},
 		{name: "message at review", value: "change-message", referenceID: "change-message", referenceTask: "task-one", referenceMinute: 2},

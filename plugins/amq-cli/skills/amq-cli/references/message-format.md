@@ -199,7 +199,9 @@ round only when the referenced message exists in its retained history, carries
 the same task tag in the same message scope, and was sent after the later of
 the delivery message's send time and the time of the previous review of a different
 round, and before the
-current review. A message outside retained history makes the round count as
+current review. A delivery message, whether typed or a legacy `handoff` or
+`review_request`, is never a valid reference. Every ordinary `task:` label on
+the reference must name the same task. A message outside retained history makes the round count as
 rework. A message sent by any seat with a delivery processed before the review
 also makes the round count as rework. Each marked message that reaches
 verification and fails a check increments `brief_changed_rejected` once on
