@@ -32,6 +32,7 @@ amq-board                         # concise terminal view
 amq-board --json                  # full model, schema amq/board/v3
 amq-board --html --out board.html # one self-contained page
 amq-board serve                   # live page on localhost
+amq-board open                    # macOS: reuse or start the service, then open the page
 amq-board check                   # floor problems; exit 6 when any exist
 ```
 

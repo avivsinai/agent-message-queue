@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -9,6 +10,16 @@ import (
 )
 
 type boardScriptRunner func(ctx context.Context, argv []string, script string) error
+
+func openBoardURL(ctx context.Context, target string, run boardScriptRunner) error {
+	chrome := fmt.Sprintf(`tell application "Google Chrome" to open location %q`, target)
+	if err := runBoardBrowserScript(ctx, run, chrome); err != nil {
+		if fallbackErr := openBoardDefaultURL(ctx, target, run); fallbackErr != nil {
+			return errors.Join(fmt.Errorf("open board in Chrome: %w", err), fmt.Errorf("open board in default browser: %w", fallbackErr))
+		}
+	}
+	return nil
+}
 
 func openBoardDefaultURL(ctx context.Context, target string, run boardScriptRunner) error {
 	return runBoardBrowserScript(ctx, run, fmt.Sprintf(`open location %q`, target))

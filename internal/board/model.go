@@ -39,6 +39,11 @@ type NotificationSettings struct {
 	Popup string
 }
 
+// OpenSettings controls coordinator board startup. Enabled defaults to true.
+type OpenSettings struct {
+	Enabled bool
+}
+
 const NotificationPopupBlocking = "blocking"
 
 // Config holds the board's display settings and trusted team choices.
@@ -83,6 +88,7 @@ type Config struct {
 	RetroMail     bool `json:"-"`
 	OwnerAudit    OwnerAuditSettings
 	Notifications NotificationSettings
+	Open          OpenSettings `json:"-"`
 }
 
 // DialogWaitDefault is how long an open prompt marker must wait before the
@@ -92,7 +98,7 @@ const DialogWaitDefault = 3 * time.Minute
 
 // DefaultConfig is the configuration when no file sets one.
 func DefaultConfig() Config {
-	return Config{TeamRoots: []TeamRepository{}, LivenessWindow: boardcontract.DefaultLivenessWindow, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour, AnswerHold: 15 * time.Second, OwnerAudit: OwnerAuditSettings{MaxFindings: 5}}
+	return Config{TeamRoots: []TeamRepository{}, LivenessWindow: boardcontract.DefaultLivenessWindow, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour, AnswerHold: 15 * time.Second, OwnerAudit: OwnerAuditSettings{MaxFindings: 5}, Open: OpenSettings{Enabled: true}}
 }
 
 // NamedResult is one source's read, in source order.

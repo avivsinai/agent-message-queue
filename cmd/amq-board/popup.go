@@ -252,13 +252,12 @@ func (p *questionPopup) report(format string, args ...any) {
 func openPopupBoard(ctx context.Context, storeDir string, run boardScriptRunner) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	record, ok := readServeRecord(serveRecordPath())
-	if !ok || record.StoreDigest != storeDigest(storeDir) || !pidAlive(record.PID) {
-		return errors.New("no live board serves this project")
+	target, err := boardURLForStore(storeDir)
+	if err != nil {
+		return err
 	}
-	target := boardServeStatusURL(record)
 	if target == "" {
-		return errors.New("the board serve record has an invalid local URL")
+		return errors.New("no live board serves this project")
 	}
 	if err := openBoardDefaultURL(ctx, target, run); err != nil {
 		return fmt.Errorf("open board: %w", err)
