@@ -105,6 +105,26 @@ func TestWakeDraftSensorKeyWithinSubmitGraceUsesReadRelease(t *testing.T) {
 	h.expectRelease(h.lastRead.Add(30 * time.Second))
 }
 
+// Review finding: a delayed watcher event with no post-submit terminal read held an empty editor as a draft.
+func TestWakeDraftSensorLateWatcherWithReadAtSubmitUsesReadRelease(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		readDelay time.Duration
+	}{
+		{name: "read at submit"},
+		{name: "read rounded up within one second", readDelay: 500 * time.Millisecond},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newInjectedDraftSensor(t)
+			h.submitAt = h.now.Add(500 * time.Millisecond)
+			h.lastRead = h.submitAt.Add(test.readDelay)
+			h.now = h.submitAt.Add(3 * time.Second)
+			h.cfg.inputGuard.recordInputArrival(1, h.now)
+			h.expectRelease(h.lastRead.Add(30 * time.Second))
+		})
+	}
+}
+
 // Review finding: typing that continues past the submit grace must hold the new draft.
 func TestWakeDraftSensorTypingAfterSubmitGraceHolds(t *testing.T) {
 	h := newInjectedDraftSensor(t)

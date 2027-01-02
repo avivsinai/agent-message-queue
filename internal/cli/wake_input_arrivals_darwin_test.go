@@ -123,7 +123,7 @@ func TestWakeDraftSensorFutureKeyUsesFirstObservation(t *testing.T) {
 	h := newInjectedDraftSensor(t)
 	h.cfg.inputGuard.recordInputArrival(1, h.now)
 	h.now = h.now.Add(-time.Hour)
-	h.submitAt = h.now.Add(-time.Second)
+	h.submitAt = h.now.Add(-2 * time.Second)
 	h.lastRead = h.now
 	want := h.now.Add(hookStaleReleaseTime)
 	h.expectRelease(want)

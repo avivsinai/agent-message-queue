@@ -261,7 +261,7 @@ func (cfg *wakeConfig) retimeInputHold(state ttyInputState) {
 	if base.After(now) {
 		base = g.seenFutureRead(base, now)
 	}
-	if release, kind, ok := cfg.staleReleaseAt(base, true); ok {
+	if release, kind, ok := cfg.staleReleaseAt(state.lastRead, base, true); ok {
 		cfg.setInputHold(release, kind)
 		cfg.retryWhenInputStale(now)
 		persistWakeDoorbellStatusBestEffort(cfg)
@@ -332,7 +332,7 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// A clock step can leave a valid read stamp in the future. Its age is
 		// unknown, so the release time runs from when the wake first saw it.
 		since := g.seenFutureRead(state.lastRead, now)
-		if release, kind, ok := cfg.staleReleaseAt(since, armed); ok && state.pendingBytes == 0 {
+		if release, kind, ok := cfg.staleReleaseAt(state.lastRead, since, armed); ok && state.pendingBytes == 0 {
 			if !now.Before(release) {
 				return inputStale
 			}
@@ -350,7 +350,7 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// follow bytes the reader has not taken.
 		return inputUnknown
 	}
-	if release, kind, ok := cfg.staleReleaseAt(state.lastRead, armed); ok {
+	if release, kind, ok := cfg.staleReleaseAt(state.lastRead, state.lastRead, armed); ok {
 		if !now.Before(release) {
 			return inputStale
 		}
@@ -400,21 +400,24 @@ func (cfg *wakeConfig) staleReleaseFor() time.Duration {
 
 // SHORTCUT: Darwin read stamps have one-second granularity and watcher delivery
 // can trail the submit hook by another second. Any draft whose last key is
-// within this two-second window gets only the ordinary read release. Exact
-// harness key events or a tty API with sub-second read ordering can remove the
-// grace.
+// within this two-second window gets only the ordinary read release. A later
+// key starts a draft hold only with a terminal read more than one second after
+// the submit too, because Darwin rounds read stamps up to the next second.
+// Exact harness key events or a tty API with sub-second read ordering can
+// remove the grace.
 const submitEnterGrace = 2 * time.Second
 
 // staleReleaseAt combines the ordinary read wait with the likely-draft wait.
-// base is the first observation time for a future terminal read.
-func (cfg *wakeConfig) staleReleaseAt(base time.Time, armed bool) (time.Time, string, bool) {
+// read is the terminal's last read; base is instead the first observation time
+// for a future read, which cannot prove that the read followed a submit.
+func (cfg *wakeConfig) staleReleaseAt(read, base time.Time, armed bool) (time.Time, string, bool) {
 	stale := cfg.staleReleaseFor()
 	if stale <= 0 {
 		return time.Time{}, "", false
 	}
 	release, kind := base.Add(stale), "read"
 	g := cfg.inputGuard
-	if armed && g.draftKeyAfterSubmit() && g.draftSensorRunning.Load() {
+	if armed && g.draftKeyAfterSubmit(read) && g.draftSensorRunning.Load() {
 		keyAt := g.lastKeyAtTime()
 		if keyAt.After(g.lastSubmit) {
 			kind = "draft"
@@ -429,9 +432,9 @@ func (cfg *wakeConfig) staleReleaseAt(base time.Time, armed bool) (time.Time, st
 	return release, kind, true
 }
 
-func (g *wakeInputGuard) draftKeyAfterSubmit() bool {
+func (g *wakeInputGuard) draftKeyAfterSubmit(read time.Time) bool {
 	keyAt := g.lastKeyAtTime()
-	return keyAt.After(g.lastSubmit) && !keyAt.Before(g.lastSubmit.Add(submitEnterGrace))
+	return keyAt.After(g.lastSubmit) && read.After(g.lastSubmit.Add(time.Second)) && !keyAt.Before(g.lastSubmit.Add(submitEnterGrace))
 }
 
 // enterHeld reports whether an Enter that carries no text must not be
