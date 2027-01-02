@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -60,9 +61,9 @@ type ProjectAgentConfig struct {
 	// RoleFileResolved with the file read through a symbolic link when that
 	// file is elsewhere. The seat entry itself sets none of them.
 	Role string `json:"role,omitempty"`
-	// LaunchRole is a derived seat identity, not a role file name. It is
-	// launch evidence only and never changes the declaration digest.
-	LaunchRole        string               `json:"-"`
+	// LaunchRole is a saved seat identity, not a role file name. It is
+	// launch evidence only and never changes the execution declaration digest.
+	LaunchRole        string               `json:"launch_role,omitempty"`
 	RoleFile          string               `json:"-"`
 	RoleFileResolved  string               `json:"-"`
 	Adapter           string               `json:"adapter,omitempty"`
@@ -250,6 +251,11 @@ func (cfg ProjectConfig) Validate() error {
 			return fmt.Errorf("duplicate agent handle %q", agent.Handle)
 		}
 		seen[agent.Handle] = struct{}{}
+		if agent.LaunchRole != "" {
+			if err := fsq.ValidateHandle(agent.LaunchRole); err != nil {
+				return fmt.Errorf("agent %q has invalid launch role: %w", agent.Handle, err)
+			}
+		}
 		if agent.Worktree != nil {
 			path := agent.Worktree.Path
 			if err := agent.Worktree.Validate(); err != nil {
@@ -365,9 +371,13 @@ func (agent ProjectAgentConfig) validateExecution() error {
 	return nil
 }
 
-// A mailbox has no executable seat to authorize or recover.
+// executionDeclaration removes mailbox and launch-identity observations.
 func (cfg ProjectConfig) executionDeclaration() ProjectConfig {
 	cfg.External = nil
+	cfg.Agents = slices.Clone(cfg.Agents)
+	for i := range cfg.Agents {
+		cfg.Agents[i].LaunchRole = ""
+	}
 	return cfg
 }
 

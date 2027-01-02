@@ -243,6 +243,7 @@ func teamFleet(request board.TeamCreateRequest, repository board.TeamRepository)
 	return teamFleetEncoding(request, repository, false)
 }
 
+// legacyTeamFleet reconstructs byte-identical declarations without saved seat roles.
 func legacyTeamFleet(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
 	if request.SchemaVersion == 2 {
 		return teamFleetSchema2Recovery(request, repository, false)
@@ -258,15 +259,22 @@ func teamFleetEncoding(request board.TeamCreateRequest, repository board.TeamRep
 	named := true
 	fleet := internallaunch.ProjectConfig{Schema: internallaunch.ProjectConfigSchema, DefaultSession: request.Name, Named: &named, RecoverExitedSeats: !legacy,
 		Layout: internallaunch.LayoutIntent{Type: internallaunch.LayoutMain}, Agents: []internallaunch.ProjectAgentConfig{{
-			Handle: request.Name + "-lead", Command: []string{repository.Harness, "--model", leadModel}, Named: &named, ResumePolicy: internallaunch.ResumeFresh,
+			Handle: request.Name + "-lead", LaunchRole: "lead", Command: []string{repository.Harness, "--model", leadModel}, Named: &named, ResumePolicy: internallaunch.ResumeFresh,
 		}}}
+	if legacy {
+		fleet.Agents[0].LaunchRole = ""
+	}
 	for i, coder := range request.Coders {
 		model, ok := repository.Models[coder.Model]
 		if !ok || model == "" {
 			return internallaunch.ProjectConfig{}, nil, errors.New("coder model is not configured for this repository")
 		}
+		launchRole := "coder"
+		if legacy {
+			launchRole = ""
+		}
 		fleet.Agents = append(fleet.Agents, internallaunch.ProjectAgentConfig{
-			Handle: fmt.Sprintf("%s-%d", request.Name, i+1), Command: []string{repository.Harness, "--model", model}, Named: &named, ResumePolicy: internallaunch.ResumeFresh,
+			Handle: fmt.Sprintf("%s-%d", request.Name, i+1), LaunchRole: launchRole, Command: []string{repository.Harness, "--model", model}, Named: &named, ResumePolicy: internallaunch.ResumeFresh,
 			Worktree: &internallaunch.WorktreeDeclaration{Path: filepath.ToSlash(filepath.Join(".worktrees", request.Name+"-coder-"+strconv.Itoa(i+1))), Base: repository.Base},
 		})
 	}
@@ -337,6 +345,9 @@ func teamFleetSchema2Recovery(request board.TeamCreateRequest, repository board.
 			continue
 		}
 		agent := internallaunch.ProjectAgentConfig{Handle: allocation.Handle, Command: []string{seat.Harness, "--model", seat.Model}, Named: &named, ResumePolicy: internallaunch.ResumeFresh}
+		if recoverExited {
+			agent.LaunchRole = seat.Type
+		}
 		if allocation.WorktreePath != "" {
 			agent.Worktree = &internallaunch.WorktreeDeclaration{Path: allocation.WorktreePath, Base: repository.Base}
 		}
@@ -1151,11 +1162,6 @@ func prepareTeamSetup(ctx context.Context, env board.Env, plan teamCreatePlan) (
 		return teamSetupPreviewResult{}, "", errors.New("team setup identity differs from the approved request")
 	}
 	expectedAgents := slices.Clone(plan.Fleet.Agents)
-	for i := range expectedAgents {
-		// LaunchRole is derived from the declaration and is not serialized in
-		// the setup preview. Handles, argv, cwd and worktrees remain exact.
-		expectedAgents[i].LaunchRole = ""
-	}
 	_, err := hex.DecodeString(strings.TrimPrefix(preview.Digest, "sha256:"))
 	if !strings.HasPrefix(preview.Digest, "sha256:") || len(preview.Digest) != len("sha256:")+sha256.Size*2 || err != nil ||
 		!reflect.DeepEqual(preview.Agents, expectedAgents) || preview.Layout.Type != internallaunch.LayoutMain ||

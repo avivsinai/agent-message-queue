@@ -28,9 +28,9 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 		"schema":1,
 		"default_session":"alpha",
 		"agents":[
-			{"handle":"alpha-lead","command":["pi","--model","lead-model"]},
-			{"handle":"alpha-1","command":["pi","--model","coder-one-model"]},
-			{"handle":"alpha-2","command":["pi","--model","coder-two-model"]},
+			{"handle":"alpha-lead","launch_role":"lead","command":["pi","--model","lead-model"]},
+			{"handle":"alpha-1","launch_role":"coder","command":["pi","--model","coder-one-model"]},
+			{"handle":"alpha-2","launch_role":"coder","command":["pi","--model","coder-two-model"]},
 			{"handle":"alpha-coordinator","command":["claude","--model","coordinator-model"]}
 		],
 		"consultants":[
@@ -51,13 +51,9 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 				model = declared.Command[i+1]
 			}
 		}
+		// Review finding: handle-based test roles hid missing declaration roles.
 		role := declared.LaunchRole
-		switch declared.Handle {
-		case "alpha-lead":
-			role = "lead"
-		case "alpha-1", "alpha-2":
-			role = "coder"
-		case "alpha-coordinator":
+		if declared.Handle == "alpha-coordinator" {
 			role = "coordinator"
 		}
 		alphaAgents = append(alphaAgents, RosterAgent{RosterEntry: RosterEntry{

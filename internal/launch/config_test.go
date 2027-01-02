@@ -42,6 +42,38 @@ func TestProjectConfigRoundTripAndStrictAuthority(t *testing.T) {
 	}
 }
 
+// Review finding: saved team declarations had no seat roles for launch identity facts.
+func TestProjectConfigDeclaredLaunchRoleRoundTrip(t *testing.T) {
+	raw := []byte(`{"schema":1,"default_session":"alpha","agents":[{"handle":"alpha-lead","launch_role":"lead","command":["pi"]},{"handle":"alpha-1","launch_role":"coder","command":["pi"]}]}`)
+	parsed, err := ParseProjectConfig(".amq/launch.json", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"lead", "coder"} {
+		if parsed.Agents[i].LaunchRole != want {
+			t.Errorf("agent %d launch role = %q, want %q", i, parsed.Agents[i].LaunchRole, want)
+		}
+		if facts := launchFactsForDeclaration(parsed.Agents[i]); facts == nil || facts.Role != want {
+			t.Errorf("agent %d launch facts = %+v, want role %q", i, facts, want)
+		}
+	}
+	encoded, err := MarshalProjectConfig(parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"launch_role": "lead"`) {
+		t.Fatalf("declaration omitted launch role:\n%s", encoded)
+	}
+	reparsed, err := ParseProjectConfig(".amq/launch.json", encoded)
+	if err != nil || !reflect.DeepEqual(reparsed, parsed) {
+		t.Fatalf("launch role round trip changed config:\ngot %#v\nwant %#v\nerr %v", reparsed, parsed, err)
+	}
+	invalid := strings.Replace(string(raw), `"launch_role":"lead"`, `"launch_role":"Lead"`, 1)
+	if _, err := ParseProjectConfig(".amq/launch.json", []byte(invalid)); err == nil || !strings.Contains(err.Error(), "invalid launch role") {
+		t.Fatalf("invalid launch role error = %v", err)
+	}
+}
+
 func TestProjectConfigRejectsDuplicateJSONKeys(t *testing.T) {
 	for _, test := range []struct{ name, document, path string }{
 		{name: "top level", document: `{"schema":1,"agents":[],"agents":[{"handle":"claude","command":["claude"]}]}`, path: "$.agents"},

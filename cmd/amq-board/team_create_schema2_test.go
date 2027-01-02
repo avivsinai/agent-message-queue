@@ -33,6 +33,41 @@ func TestTeamFleetSchema2EnablesRecovery(t *testing.T) {
 	}
 }
 
+func TestTeamFleetDeclaresSeatLaunchRoles(t *testing.T) {
+	repository := board.TeamRepository{ProjectRoot: t.TempDir(), Harness: "claude", Models: map[string]string{"standard": "model-coder"},
+		HarnessModels: map[string]map[string]string{"codex": {"gpt": "gpt-5.5"}}}
+	tests := []struct {
+		name    string
+		request board.TeamCreateRequest
+	}{
+		// Review finding: schema-1 team create saved no lead or coder roles.
+		{name: "schema 1", request: board.TeamCreateRequest{Name: "alpha", Coders: []board.TeamCreateCoder{{Model: "standard"}, {Model: "standard"}}}},
+		// Review finding: schema-2 team create saved no lead or coder roles.
+		{name: "schema 2", request: board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Seats: []board.TeamCreateSeat{
+			{Type: "lead", Harness: "codex", Model: "gpt-5.5"},
+			{Type: "coder", Harness: "claude", Model: "model-coder"},
+			{Type: "coder", Harness: "claude", Model: "model-coder"},
+		}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fleet, encoded, err := teamFleet(test.request, repository)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := internallaunch.ParseProjectConfig(filepath.Join(repository.ProjectRoot, ".amq", "launch.json"), encoded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, want := range []string{"lead", "coder", "coder"} {
+				if fleet.Agents[i].LaunchRole != want || parsed.Agents[i].LaunchRole != want {
+					t.Errorf("agent %d roles = %q in memory, %q saved; want %q", i, fleet.Agents[i].LaunchRole, parsed.Agents[i].LaunchRole, want)
+				}
+			}
+		})
+	}
+}
+
 func TestTeamCreateSchemaTwoSavedActionContinuesToCompletion(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	raw, err := os.ReadFile(filepath.Join("testdata", "team_create_schema2_launch_prepared.json"))
@@ -230,7 +265,7 @@ func TestTeamCreateSchemaOnePlanMatchesReleasedGoldenExceptRecovery(t *testing.T
 	if !plan.Fleet.RecoverExitedSeats || !bytes.Contains(plan.FleetData, []byte(`"recover_exited_seats": true`)) {
 		t.Fatalf("new schema-1 plan did not enable recovery: %+v", plan.Fleet)
 	}
-	_, plan.FleetData, err = legacyTeamFleet(fixture.request, repository)
+	plan.Fleet, plan.FleetData, err = legacyTeamFleet(fixture.request, repository)
 	if err != nil {
 		t.Fatal(err)
 	}
